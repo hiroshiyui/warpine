@@ -7,8 +7,8 @@
    (ENUMEA_REFTYPE_FHANDLE) and by path (ENUMEA_REFTYPE_PATH) as DENA2
    entries; DosOpen's EAOP2 sets the EAs of the file it creates, and
    DosFindFirst's FIL_QUERYEASIZE reports a file's list size and
-   FIL_QUERYEASFROMLIST its EAs (ERROR_EAS_DIDNT_FIT when they do not fit); a file moved
-   while open keeps its EAs reachable by handle. Writes "ea_test: <name>: ok" or "... FAIL got <v> want <v>",
+   FIL_QUERYEASFROMLIST its EAs (ERROR_EAS_DIDNT_FIT when they do not fit); a file
+   that is moved takes its EAs along, and is not moved while open. Writes "ea_test: <name>: ok" or "... FAIL got <v> want <v>",
    then "ea_test: done <p>/<t>". */
 #define INCL_DOS
 #define INCL_DOSERRORS
@@ -177,9 +177,13 @@ int main(void)
     count = (ULONG)-1;
     DosEnumAttribute(ENUMEA_REFTYPE_FHANDLE, &hf2, 1, out, sizeof out, &count, ENUMEA_LEVEL_NO_VALUE);
     check("-> the new file has its EA", count, 1);
-    /* Moved while open: its EAs are still reached by handle. */
+    /* Not moved while open (ADR-0247); its EAs go with it when it is. */
     DosDelete((PSZ)MOVED);
-    check("DosMove(while open)", DosMove((PSZ)NEW_NAME, (PSZ)MOVED), NO_ERROR);
+    check("DosMove(while open)", DosMove((PSZ)NEW_NAME, (PSZ)MOVED), ERROR_SHARING_VIOLATION);
+    DosClose(hf2);
+    check("DosMove", DosMove((PSZ)NEW_NAME, (PSZ)MOVED), NO_ERROR);
+    check("DosOpen(the moved file)", DosOpen((PSZ)MOVED, &hf2, &action, 0, FILE_NORMAL, OPEN_ACTION_OPEN_IF_EXISTS,
+          OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL), NO_ERROR);
     eaop.fpFEA2List = fea_list(fbuf, "WARPINE.AFTER", "moved", NULL, NULL);
     check("DosSetFileInfo(after the move)", DosSetFileInfo(hf2, FIL_QUERYEASIZE, &eaop, sizeof eaop), NO_ERROR);
     count = (ULONG)-1;

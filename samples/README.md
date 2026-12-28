@@ -498,8 +498,11 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
 - **largefile_test** — Large files past 4 GB (49 checks):
   a sparse 5 GB file, data written and read back past 4 GB, 64-bit sizes at levels 11 / 12 and in FILEFINDBUF3L, the 32-bit level saturated, FILELOCKL ranges, the DosProtect*L forms, DosListIOL / DosListIO *Calls:*
   DosOpenL, DosSetFilePtrL, DosSetFileSizeL, DosSetFileLocksL, DosCancelLockRequestL, DosProtectOpenL, DosProtectSetFilePtrL, DosProtectSetFileSizeL, DosProtectSetFileLocksL, DosQueryFileInfo, DosQueryPathInfo, DosFindFirst
-- **ea_test** — Extended attributes by handle and by path (45 checks; `DosFindFirst` at `FIL_QUERYEASFROMLIST` and `ERROR_EAS_DIDNT_FIT` too):
-  DosSetFileInfo level 2 sets and deletes them, level 2 sizes, level 3 queries by handle and by path that never write past the FEA2LIST's cbList (ERROR_BUFFER_OVERFLOW, ERROR_EA_LIST_INCONSISTENT with oError), DosEnumAttribute by handle and by path, DosOpen's EAOP2 on a new file, DosFindFirst's cbList, a file moved while open *Calls:*
+- **file_rules_test** — What the file calls answer (ADR-0247), the program starting itself as another one that asks for the same file:
+  the sharing modes between two programs, an open file neither deleted, moved nor changed by name *Calls:*
+  DosOpen, DosClose, DosDelete, DosMove, DosQueryPathInfo, DosSetPathInfo, DosExecPgm
+- **ea_test** — Extended attributes by handle and by path (47 checks; `DosFindFirst` at `FIL_QUERYEASFROMLIST` and `ERROR_EAS_DIDNT_FIT` too):
+  DosSetFileInfo level 2 sets and deletes them, level 2 sizes, level 3 queries by handle and by path that never write past the FEA2LIST's cbList (ERROR_BUFFER_OVERFLOW, ERROR_EA_LIST_INCONSISTENT with oError), DosEnumAttribute by handle and by path, DosOpen's EAOP2 on a new file, DosFindFirst's cbList, a moved file's EAs *Calls:*
   DosSetFileInfo, DosQueryFileInfo, DosQueryPathInfo, DosEnumAttribute, DosOpen, DosClose, DosDelete
 - **attr_test** — File attributes (ADR-0091) in 15 ok/FAIL checks:
   hidden and system kept and reported, DosFindFirst's filter, writing archives a file again, DosCopy and DosMove carry the attributes, read-only together with hidden *Calls:*

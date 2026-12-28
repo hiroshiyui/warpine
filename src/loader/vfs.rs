@@ -14,6 +14,8 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use super::file_sharing::PathUse;
+
 // ── OS/2 Error Type ──
 
 /// OS/2 API error code.
@@ -465,6 +467,10 @@ pub trait VfsBackend: Send + Sync {
         shared: bool,
     ) -> VfsResult<()>;
 
+    /// Whether the programs that have `path` open let a call by name use it
+    /// so (ADR-0247 decision 3).
+    fn allows(&self, _path: &str, _wanted: PathUse) -> bool { true }
+
     /// Resolve a relative VFS path to an absolute host filesystem path.
     ///
     /// Used by `DosExecPgm` to locate the executable on the host for launching
@@ -717,9 +723,8 @@ pub const STD_HANDLES: u32 = 3;
 struct FileEntry {
     drive: u8,
     vfs_handle: VfsFileHandle,
-    /// The path it was opened by, relative to its drive's root, updated
-    /// by `rename_file` (the calls by handle on extended attributes reach
-    /// the file by it).
+    /// The path it was opened by, relative to its drive's root: the calls
+    /// by handle on extended attributes reach the file by it.
     rel_path: std::sync::Arc<str>,
     /// This handle number's I/O in flight: each [`IoTarget`] holds a clone
     /// (ADR-0168), so a number closed meanwhile stays reserved.
@@ -754,6 +759,10 @@ impl IoTarget {
     /// The host file when it is a FIFO or a character device (ADR-0035
     /// addendum), for I/O that waits in steps.
     pub fn stream_file(&self) -> Option<std::fs::File> { self.backend.stream_file(self.handle) }
+    /// Whether it was opened to read (`write`: to write), and is open yet.
+    pub fn may(&self, write: bool) -> VfsResult<()> {
+        if write { self.backend.write(self.handle, &[]) } else { self.backend.read(self.handle, &mut []) }.map(|_| ())
+    }
 }
 
 /// Read the whole file at `os2_path` (at most `max` bytes) holding `dm`
@@ -2189,23 +2198,32 @@ impl DriveManager {
         self.backend(drive)?.delete_dir(&rel_path)
     }
 
-    /// Delete a file.
+    /// `ERROR_SHARING_VIOLATION` when the programs that have the file open
+    /// do not let a call by name use it so.
+    pub fn need(&self, drive: u8, rel_path: &str, wanted: PathUse) -> VfsResult<()> {
+        // A file inside a package only reads.
+        if self.package_part(drive, rel_path).is_some() { return Ok(()); }
+        if self.backend(drive)?.allows(rel_path, wanted) { Ok(()) } else { Err(Os2Error::SHARING_VIOLATION) }
+    }
+
+    /// Delete a file. One that is open, in any program, is not.
     pub fn delete_file(&self, os2_path: &str) -> VfsResult<()> {
         let (drive, rel_path) = self.resolve_path(os2_path)?;
         self.check_guest_change_at(drive, &rel_path)?;
+        self.need(drive, &rel_path, PathUse::Remove)?;
         self.backend(drive)?.delete(&rel_path)
     }
 
     /// Rename or move a file within the same drive (DosMove).
-    /// Files open under the old name (or inside a renamed directory) are
-    /// reached by the new one afterwards, so the calls by handle on their
-    /// extended attributes follow them. As the Control Program Reference
+    /// A file that is open, in any program, is not moved, nor a directory
+    /// holding one this process has open (those of other processes are not
+    /// looked for). As the Control Program Reference
     /// says, a directory does not move into itself or one of its
     /// descendants (`ERROR_CIRCULARITY_REQUESTED`), nor while it, or one
     /// under it, is the drive's current directory (`ERROR_DIRECTORY_IN_CDS`;
     /// TODO(unverified): this process's only, other processes' current
     /// directories are not known here). An existing target is refused.
-    pub fn rename_file(&mut self, old_path: &str, new_path: &str) -> VfsResult<()> {
+    pub fn rename_file(&self, old_path: &str, new_path: &str) -> VfsResult<()> {
         let (drive_old, rel_old) = self.resolve_path(old_path)?;
         let (drive_new, rel_new) = self.resolve_path(new_path)?;
         if drive_old != drive_new {
@@ -2228,13 +2246,8 @@ impl DriveManager {
         if backend.query_path_info(&rel_new, 1).is_ok() && backend.to_host_path(&rel_new) != backend.to_host_path(&rel_old) {
             return Err(Os2Error::ACCESS_DENIED);
         }
-        self.backend(drive_old)?.rename(&rel_old, &rel_new)?;
-        let (Some(old), Some(new)) = (normalize_rel_path(&rel_old), normalize_rel_path(&rel_new)) else { return Ok(()) };
-        for e in self.file_handles.values_mut().filter(|e| e.drive == drive_old) {
-            let Some(rest) = renamed_rest(&e.rel_path, &old) else { continue };
-            e.rel_path = format!("{new}{rest}").into();
-        }
-        Ok(())
+        self.need(drive_old, &rel_old, PathUse::Remove)?;
+        self.backend(drive_old)?.rename(&rel_old, &rel_new)
     }
 
     /// Copy a file, replacing the target. A file is not copied onto itself
@@ -2334,6 +2347,7 @@ impl DriveManager {
     pub fn set_path_info(&self, os2_path: &str, level: u32, info: &FileStatus) -> VfsResult<()> {
         let (drive, rel_path) = self.resolve_path(os2_path)?;
         self.check_guest_change_at(drive, &rel_path)?;
+        self.need(drive, &rel_path, PathUse::Change)?;
         self.backend(drive)?.set_path_info(&rel_path, level, info)
     }
 
@@ -2876,21 +2890,36 @@ mod tests {
         assert!(dm.open_host_file(r"C:\NONE.TXT", HostOpen::Read).is_err());
     }
 
-    /// A copy carries the EAs and the attributes (read-only included),
-    /// on one drive and across drives (ADR-0091).
+    /// A file that is open is not deleted, moved or changed by name by
+    /// others, and moves once it is closed (ADR-0247 decision 3). Each
+    /// `DriveManager` stands for a process.
     #[test]
-    fn open_files_follow_a_rename() {
+    fn an_open_file_stays_where_it_is() {
         let c = tempfile::tempdir().unwrap();
         std::fs::create_dir(c.path().join("dir")).unwrap();
         std::fs::write(c.path().join("dir/a.txt"), b"x").unwrap();
-        let mut dm = DriveManager::new();
-        dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(c.path().to_path_buf()).unwrap()));
-        let (hf, _) = dm.open_file(r"C:\DIR\A.TXT", OpenMode::ReadOnly, SharingMode::DenyNone,
-                                   OpenFlags::from_raw(0x01), FileAttribute::NORMAL).unwrap();
-        assert_eq!(dm.rename_file(r"C:\DIR\A.TXT", r"C:\DIR\B.TXT"), Ok(()));
-        assert_eq!(dm.file_path(hf).unwrap().1, "DIR/B.TXT", "the file");
-        assert_eq!(dm.rename_file(r"C:\dir", r"C:\NEW"), Ok(()));
-        assert_eq!(dm.file_path(hf).unwrap().1, "NEW/B.TXT", "its directory");
+        let process = || {
+            let mut dm = DriveManager::new();
+            dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(c.path().to_path_buf()).unwrap()));
+            dm
+        };
+        let (mut one, other) = (process(), process());
+        let violation = Err(Os2Error::SHARING_VIOLATION);
+        let (hf, _) = one.open_file(r"C:\DIR\A.TXT", OpenMode::ReadOnly, SharingMode::DenyNone,
+                                    OpenFlags::from_raw(0x01), FileAttribute::NORMAL).unwrap();
+        for dm in [&one, &other] {
+            assert_eq!(dm.rename_file(r"C:\DIR\A.TXT", r"C:\DIR\B.TXT"), violation);
+            assert_eq!(dm.delete_file(r"C:\dir\a.txt"), violation);
+            assert_eq!(dm.need(2, "DIR/A.TXT", PathUse::Query), Ok(()), "only read");
+        }
+        assert_eq!(one.rename_file(r"C:\dir", r"C:\NEW"), violation, "its directory");
+        let status = FileStatus::default();
+        assert_eq!(one.set_path_info(r"C:\DIR\A.TXT", 1, &status), Ok(()), "its own");
+        assert_eq!(other.set_path_info(r"C:\DIR\A.TXT", 1, &status), violation);
+        one.close_file(hf).unwrap();
+        assert_eq!(other.rename_file(r"C:\DIR\A.TXT", r"C:\DIR\B.TXT"), Ok(()));
+        assert_eq!(one.rename_file(r"C:\dir", r"C:\NEW"), Ok(()));
+        assert_eq!(other.delete_file(r"C:\NEW\B.TXT"), Ok(()));
         assert_eq!(renamed_rest("DIRX/a", "DIR"), None, "a longer name is not inside");
     }
 

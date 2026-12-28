@@ -26,6 +26,7 @@ use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::managers::PIPE_HANDLE_BASE;
 use super::ipc::*;
+use super::file_sharing::PathUse;
 use super::vfs::*;
 
 /// The most one `DosRead` takes: far larger than any realistic single
@@ -908,7 +909,7 @@ impl super::Loader {
     /// `DosMove` of these names: 0 or the error.
     pub(crate) fn move_named(&self, old_name: &str, new_name: &str) -> u32 {
         let names = {
-            let mut dm = self.shared.drive_mgr.lock_or_recover();
+            let dm = self.shared.drive_mgr.lock_or_recover();
             // The fully qualified names, taken before the move (the
             // current directory is the same either way).
             let names = dm.qualified_name(old_name).ok().zip(dm.qualified_name(new_name).ok());
@@ -959,7 +960,7 @@ impl super::Loader {
         // A path inside a `.WAP`: the package read with the lock let go.
         super::vfs::ready_package(&self.shared.drive_mgr, &name);
         if level == FIL_QUERYEASFROMLIST || level == FIL_QUERYEASFROMLISTL {
-            return match self.ea_path(&name) {
+            return match self.ea_path(&name, PathUse::Query) {
                 Ok(target) => self.query_eas(Some(target), buf_ptr, buf_len),
                 Err(e) => e,
             };
@@ -971,6 +972,7 @@ impl super::Loader {
                 match dm.query_path_info(&name, FIL_STANDARD) {
                     Ok(status) => {
                         let target = dm.resolve_path(&name).ok();
+                        if let Some((drive, rel)) = &target && let Err(e) = dm.need(*drive, rel, PathUse::Query) { return e.0; }
                         if self.write_status_at_level(&dm, &status, target.as_ref(), level, buf_ptr) { NO_ERROR }
                         else { ERROR_INVALID_PARAMETER }
                     }
@@ -1101,7 +1103,7 @@ impl super::Loader {
                 let Some(hf) = self.guest_read::<u32>(pv_file) else { return ERROR_INVALID_PARAMETER };
                 self.ea_handle(hf)
             }
-            ENUMEA_REFTYPE_PATH => self.ea_path(&self.read_guest_string(pv_file)).map(Some),
+            ENUMEA_REFTYPE_PATH => self.ea_path(&self.read_guest_string(pv_file), PathUse::Query).map(Some),
             _ => Err(ERROR_INVALID_PARAMETER),
         };
         let target = match target { Ok(t) => t, Err(e) => return e };
@@ -1293,9 +1295,12 @@ impl super::Loader {
     // ── Helpers ──
 
     /// The drive and drive-relative path of `name`, whose EAs a call reads
-    /// or sets.
-    pub(crate) fn ea_path(&self, name: &str) -> Result<(u8, String), u32> {
-        self.shared.drive_mgr.lock_or_recover().resolve_path(name).map_err(|e| e.0)
+    /// or sets, if the programs that have it open let the call (`wanted`).
+    pub(crate) fn ea_path(&self, name: &str, wanted: PathUse) -> Result<(u8, String), u32> {
+        let dm = self.shared.drive_mgr.lock_or_recover();
+        let (drive, rel) = dm.resolve_path(name).map_err(|e| e.0)?;
+        dm.need(drive, &rel, wanted).map_err(|e| e.0)?;
+        Ok((drive, rel))
     }
 
     /// The drive and path open file `hf` was opened by; `None` for a pipe,

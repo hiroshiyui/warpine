@@ -457,10 +457,10 @@ impl super::Loader {
                     // Its host file is a copy of the descriptor, which a
                     // close leaves working: the backend's handle is asked
                     // first (round three's review).
-                    if target.seek(0, super::vfs::SeekMode::Current).is_err() { return Err(ERROR_INVALID_HANDLE); }
+                    target.may(false).map_err(|e| e.0)?;
                     let file = host.as_ref().ok_or(ERROR_NOT_SUPPORTED)?;
                     // As DosRead: another handle's lock there refuses it.
-                    if !super::vfs_hostdir::range_free_of_others_locks_at(file, req.offset as u64, req.len, false) {
+                    if !super::file_sharing::range_is_free(file, req.offset as u64, req.len as u64, false) {
                         return Err(super::vfs::Os2Error::LOCK_VIOLATION.0);
                     }
                     let n = file.read_at(&mut data, req.offset as u64).map_err(|_| ERROR_ACCESS_DENIED)?;
@@ -501,9 +501,9 @@ impl super::Loader {
                     return write_steps(file.as_raw_fd(), &req.data, cancelled);
                 }
                 if req.offset != WRPIO_POSITION {
-                    if target.seek(0, super::vfs::SeekMode::Current).is_err() { return Err(ERROR_INVALID_HANDLE); }
+                    target.may(true).map_err(|e| e.0)?;
                     let file = host.as_ref().ok_or(ERROR_NOT_SUPPORTED)?;
-                    if !super::vfs_hostdir::range_free_of_others_locks_at(file, req.offset as u64, req.data.len(), true) {
+                    if !super::file_sharing::range_is_free(file, req.offset as u64, req.data.len() as u64, true) {
                         return Err(super::vfs::Os2Error::LOCK_VIOLATION.0);
                     }
                     file.write_all_at(&req.data, req.offset as u64).map_err(|_| ERROR_ACCESS_DENIED)?;

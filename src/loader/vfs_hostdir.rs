@@ -24,6 +24,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use log::{debug, warn};
 
 use super::vfs::*;
+use super::file_sharing::{self, PathUse};
 use super::vfs_beneath::RootDir;
 use super::file_attrs::Store;
 use super::session_threads::ran_out;
@@ -105,12 +106,6 @@ fn metadata_to_file_status(meta: &fs::Metadata) -> FileStatus {
         file_alloc: size.saturating_add(511) & !511, // round up to 512-byte sectors
         attributes: FileAttribute(attrs),
     }
-}
-
-/// A 64-bit offset or length for `fcntl`'s locks, at most `off_t`'s
-/// largest (a range past it is cut there).
-fn off_t_of(v: u64) -> libc::off_t {
-    libc::off_t::try_from(v).unwrap_or(libc::off_t::MAX)
 }
 
 // ── Directory listing cache ──
@@ -423,7 +418,10 @@ pub(crate) fn attributes_match(entry_attrs: FileAttribute, filter: FileAttribute
 
 // ── Sharing mode tracking ──
 
-/// Tracks open files and their sharing modes for violation detection.
+/// This process's open files and their sharing modes. Other processes' are
+/// seen by the host's locks (`file_sharing.rs`); this table decides alone
+/// on a host file system without them, and tells whether an open file is
+/// the process's own.
 struct SharingTable {
     /// Maps canonical host path → list of (VfsFileHandle, OpenMode, SharingMode)
     entries: HashMap<PathBuf, Vec<(u64, OpenMode, SharingMode)>>,
@@ -445,15 +443,17 @@ impl SharingTable {
     ) -> VfsResult<()> {
         let existing = self.entries.entry(path.to_path_buf()).or_default();
 
-        for &(_, existing_mode, existing_sharing) in existing.iter() {
-            // Check if the new open conflicts with an existing open
-            if !is_sharing_compatible(existing_mode, existing_sharing, mode, sharing) {
-                return Err(Os2Error::SHARING_VIOLATION);
-            }
+        if !existing.iter().all(|&(_, m, s)| file_sharing::compatible((m, s), (mode, sharing))) {
+            return Err(Os2Error::SHARING_VIOLATION);
         }
 
         existing.push((handle_id, mode, sharing));
         Ok(())
+    }
+
+    /// Whether this process has `path`, or a file below it, open.
+    fn holds(&self, path: &Path) -> bool {
+        self.entries.contains_key(path) || self.entries.keys().any(|p| p.starts_with(path))
     }
 
     /// Remove a handle from the sharing table.
@@ -465,38 +465,6 @@ impl SharingTable {
             }
         }
     }
-}
-
-/// Check if two open modes and sharing modes are compatible.
-fn is_sharing_compatible(
-    existing_mode: OpenMode, existing_sharing: SharingMode,
-    new_mode: OpenMode, new_sharing: SharingMode,
-) -> bool {
-    // Check: does the existing open's sharing mode allow the new open's access mode?
-    let existing_allows_new = match existing_sharing {
-        SharingMode::DenyReadWrite => false, // deny all
-        SharingMode::DenyWrite => {
-            new_mode == OpenMode::ReadOnly
-        }
-        SharingMode::DenyRead => {
-            new_mode == OpenMode::WriteOnly
-        }
-        SharingMode::DenyNone => true,
-    };
-
-    // Check: does the new open's sharing mode allow the existing open's access mode?
-    let new_allows_existing = match new_sharing {
-        SharingMode::DenyReadWrite => false,
-        SharingMode::DenyWrite => {
-            existing_mode == OpenMode::ReadOnly
-        }
-        SharingMode::DenyRead => {
-            existing_mode == OpenMode::WriteOnly
-        }
-        SharingMode::DenyNone => true,
-    };
-
-    existing_allows_new && new_allows_existing
 }
 
 // ── Find state ──
@@ -513,45 +481,27 @@ struct FindState {
 struct OpenFileState {
     file: File,
     host_path: PathBuf,
+    /// What the program may do through it: the descriptor may do more (it
+    /// reads too, to carry the marks of `file_sharing.rs`).
+    mode: OpenMode,
     /// A FIFO or a character device (ADR-0035 addendum).
     stream: bool,
 }
 
-/// Whether `len` bytes from `file`'s position may be read (`write`: written)
-/// through it: no other handle holds a lock there that forbids it, as
-/// `DosRead` / `DosWrite` refuse with `ERROR_LOCK_VIOLATION` (code review
-/// 2026-12-04: the host's locks are advisory, so they stopped nothing). A
-/// shared lock of another handle forbids writing, an exclusive one both;
-/// the handle's own locks never stand in its way.
-fn range_free_of_others_locks(file: &File, len: usize, write: bool) -> bool {
-    use std::os::unix::io::AsRawFd;
-    if len == 0 { return true; }
-    // SAFETY: lseek on our own open descriptor; it only reports the offset.
-    let pos = unsafe { libc::lseek(file.as_raw_fd(), 0, libc::SEEK_CUR) };
-    if pos < 0 { return true; }
-    range_free_of_others_locks_at(file, pos as u64, len, write)
-}
+impl OpenFileState {
+    /// `ERROR_ACCESS_DENIED` unless it was opened to read (`write`: to
+    /// write).
+    fn may(&self, write: bool) -> VfsResult<()> {
+        let not = if write { OpenMode::ReadOnly } else { OpenMode::WriteOnly };
+        if self.mode == not { Err(Os2Error::ACCESS_DENIED) } else { Ok(()) }
+    }
 
-/// [`range_free_of_others_locks`] at offset `pos` rather than the
-/// position: a read or write at an offset (`WrpIoStart`'s, through a
-/// duplicate of the descriptor, whose open file and so whose locks it
-/// shares; code review 2026-12-11).
-pub(crate) fn range_free_of_others_locks_at(file: &File, pos: u64, len: usize, write: bool) -> bool {
-    use std::os::unix::io::AsRawFd;
-    if len == 0 { return true; }
-    let fd = file.as_raw_fd();
-    let Ok(pos) = libc::off_t::try_from(pos) else { return true };
-    let mut probe = libc::flock {
-        l_type: if write { libc::F_WRLCK } else { libc::F_RDLCK } as i16,
-        l_whence: libc::SEEK_SET as i16,
-        l_start: pos,
-        l_len: libc::off_t::try_from(len).unwrap_or(libc::off_t::MAX),
-        l_pid: 0,
-    };
-    // SAFETY: a live flock for the call; OFD locks need l_pid 0. F_OFD_GETLK
-    // only reports, and ignores this descriptor's own locks.
-    let rc = unsafe { libc::fcntl(fd, libc::F_OFD_GETLK, &mut probe) };
-    rc < 0 || probe.l_type == libc::F_UNLCK as i16
+    /// `ERROR_LOCK_VIOLATION` when another handle's lock forbids reading
+    /// (`write`: writing) `len` bytes at the file's position.
+    fn need_free(&self, len: usize, write: bool) -> VfsResult<()> {
+        let Ok(at) = (&self.file).stream_position() else { return Ok(()) };
+        if file_sharing::range_is_free(&self.file, at, len as u64, write) { Ok(()) } else { Err(Os2Error::LOCK_VIOLATION) }
+    }
 }
 
 // ── HostDirBackend ──
@@ -1038,13 +988,56 @@ impl HostDirBackend {
 
     /// `host` opened beneath the root with `O_PATH`, for a status read or
     /// changed through it.
-    /// Whether `host` (checked, beneath the root) is a FIFO, its last
-    /// name not followed.
-    fn is_fifo(&self, host: &Path) -> bool {
+    /// The checked path `path` opened for `DosOpen`, and whether it is a
+    /// stream (a FIFO or a character device). A regular file gets the
+    /// marks of its use before anything in it changes: only then is one
+    /// that is replaced emptied.
+    fn open_at_host(&self, path: &Path, mode: OpenMode, sharing: SharingMode, action: OpenAction) -> VfsResult<(File, bool)> {
         use std::os::unix::fs::FileTypeExt;
-        self.beneath.node(host).ok()
-            .and_then(|fd| File::from(fd).metadata().ok())
-            .is_some_and(|m| m.file_type().is_fifo())
+        let found = (action != OpenAction::Created).then(|| self.node(path).ok())
+            .flatten().and_then(|fd| File::from(fd).metadata().ok()).map(|m| m.file_type());
+        if found.is_some_and(|t| t.is_dir()) { return Err(Os2Error::ACCESS_DENIED); }
+        let stream = found.is_some_and(|t| t.is_fifo() || t.is_char_device());
+        // Creating or emptying needs write access on Linux; the marks need a
+        // descriptor that reads.
+        let access = match mode {
+            OpenMode::ReadOnly if action == OpenAction::Existed => libc::O_RDONLY,
+            OpenMode::WriteOnly if stream => libc::O_WRONLY,
+            _ => libc::O_RDWR,
+        };
+        // A FIFO opens without waiting for the other end (ADR-0035
+        // addendum): `DosOpen` waits for a reader in steps, and reads and
+        // writes wait in steps too; a blocking open could not be ended.
+        // Replacing one opens it too (code review 2026-12-11: it opened
+        // blocking, waiting for a reader under the drive manager's lock).
+        let fifo = found.is_some_and(|t| t.is_fifo());
+        let mut flags = if fifo { libc::O_NONBLOCK } else { 0 };
+        if action != OpenAction::Existed { flags |= libc::O_CREAT; }
+        let file = match self.beneath.open_file(path, access | flags, 0o666) {
+            // A file its owner may only write.
+            Err(e) if mode == OpenMode::WriteOnly && e.kind() == std::io::ErrorKind::PermissionDenied =>
+                self.beneath.open_file(path, libc::O_WRONLY | flags, 0o666),
+            other => other,
+        }.map_err(|e| {
+            // A write-only FIFO without a reader yet: DosOpen tries again.
+            if fifo && e.raw_os_error() == Some(libc::ENXIO) { return Os2Error::PIPE_NOT_CONNECTED; }
+            Self::map_io_error(&e)
+        })?;
+        if stream { return Ok((file, true)); }
+        if file_sharing::claim(&file, mode, sharing) == Err(file_sharing::Refused::Violation) {
+            return Err(Os2Error::SHARING_VIOLATION);
+        }
+        if action == OpenAction::Replaced { file.set_len(0).map_err(|e| Self::map_io_error(&e))?; }
+        Ok((file, false))
+    }
+
+    /// A second look at `host`'s file, for the marks others set on it;
+    /// `None` when it cannot be opened, or is no regular file.
+    fn probe(&self, host: &Path) -> Option<File> {
+        let path = self.sandboxed_path(host).ok()?;
+        if !self.beneath.metadata(&path).ok()?.is_file() { return None; }
+        [libc::O_RDONLY, libc::O_WRONLY].into_iter()
+            .find_map(|access| self.beneath.open_file(&path, access | libc::O_NONBLOCK, 0).ok())
     }
 
     fn node(&self, host: &Path) -> VfsResult<OwnedFd> {
@@ -1098,43 +1091,11 @@ impl VfsBackend for HostDirBackend {
         // unchecked path opened).
         let open_path = self.sandboxed_path(&host_path)?;
 
-        // Check sharing mode compatibility
+        // Its uses within this process, then below the computer's.
         let handle_id = self.alloc_id();
-        {
-            let mut sharing_table = self.sharing.lock().unwrap();
-            sharing_table.check_and_add(&host_path, handle_id, mode, sharing)?;
-        }
-
-        // The open flags: creating or truncating needs write access on
-        // Linux.
-        let writes = mode != OpenMode::ReadOnly || action != OpenAction::Existed;
-        let mut flags = match (mode, writes) {
-            (OpenMode::WriteOnly, _) => libc::O_WRONLY,
-            (OpenMode::ReadOnly, false) => libc::O_RDONLY,
-            _ => libc::O_RDWR,
-        };
-        if action == OpenAction::Created { flags |= libc::O_CREAT; }
-        if action == OpenAction::Replaced { flags |= libc::O_CREAT | libc::O_TRUNC; }
-        // A FIFO opens without waiting for the other end (ADR-0035
-        // addendum): `DosOpen` waits for a reader in steps, and reads and
-        // writes wait in steps too; a blocking open could not be ended.
-        // Replacing one opens it too (code review 2026-12-11: it opened
-        // blocking, waiting for a reader under the drive manager's lock).
-        let fifo = action != OpenAction::Created && self.is_fifo(&open_path);
-        if fifo { flags |= libc::O_NONBLOCK; }
-
-        let file = self.beneath.open_file(&open_path, flags, 0o666).map_err(|e| {
-            // Clean up sharing table on failure
-            let mut sharing_table = self.sharing.lock().unwrap();
-            sharing_table.remove(&host_path, handle_id);
-            // A write-only FIFO without a reader yet: DosOpen tries again.
-            if fifo && e.raw_os_error() == Some(libc::ENXIO) { return Os2Error::PIPE_NOT_CONNECTED; }
-            Self::map_io_error(&e)
-        })?;
-        let stream = file.metadata().is_ok_and(|m| {
-            use std::os::unix::fs::FileTypeExt;
-            m.file_type().is_fifo() || m.file_type().is_char_device()
-        });
+        self.sharing.lock().unwrap().check_and_add(&host_path, handle_id, mode, sharing)?;
+        let opened = self.open_at_host(&open_path, mode, sharing, action);
+        let (file, stream) = opened.inspect_err(|_| self.sharing.lock().unwrap().remove(&host_path, handle_id))?;
 
         // Invalidate cache if we created or replaced a file
         if (action == OpenAction::Created || action == OpenAction::Replaced)
@@ -1145,7 +1106,7 @@ impl VfsBackend for HostDirBackend {
         if mode != OpenMode::ReadOnly || action == OpenAction::Replaced {
             self.mark_archived(&host_path, file.as_fd());
         }
-        self.files.lock().unwrap().insert(handle_id, Arc::new(OpenFileState { file, host_path, stream }));
+        self.files.lock().unwrap().insert(handle_id, Arc::new(OpenFileState { file, host_path, mode, stream }));
         Ok((VfsFileHandle(handle_id), action))
     }
 
@@ -1161,17 +1122,15 @@ impl VfsBackend for HostDirBackend {
     // position is the handle's, shared by the process's threads as OS/2's.
     fn read(&self, handle: VfsFileHandle, buf: &mut [u8]) -> VfsResult<usize> {
         let entry = self.open_file(handle)?;
-        if !range_free_of_others_locks(&entry.file, buf.len(), false) {
-            return Err(Os2Error::LOCK_VIOLATION);
-        }
+        entry.may(false)?;
+        entry.need_free(buf.len(), false)?;
         (&entry.file).read(buf).map_err(|e| Self::map_io_error(&e))
     }
 
     fn write(&self, handle: VfsFileHandle, buf: &[u8]) -> VfsResult<usize> {
         let entry = self.open_file(handle)?;
-        if !range_free_of_others_locks(&entry.file, buf.len(), true) {
-            return Err(Os2Error::LOCK_VIOLATION);
-        }
+        entry.may(true)?;
+        entry.need_free(buf.len(), true)?;
         (&entry.file).write(buf).map_err(|e| Self::map_io_error(&e))
     }
 
@@ -1186,7 +1145,9 @@ impl VfsBackend for HostDirBackend {
     }
 
     fn set_file_size(&self, handle: VfsFileHandle, size: u64) -> VfsResult<()> {
-        self.open_file(handle)?.file.set_len(size).map_err(|e| Self::map_io_error(&e))
+        let entry = self.open_file(handle)?;
+        entry.may(true)?;
+        entry.file.set_len(size).map_err(|e| Self::map_io_error(&e))
     }
 
     fn flush(&self, handle: VfsFileHandle) -> VfsResult<()> {
@@ -1205,7 +1166,11 @@ impl VfsBackend for HostDirBackend {
         let host_path = self.root.join(path.trim_matches('/'));
         let handle_id = self.alloc_id();
         self.sharing.lock().unwrap().check_and_add(&host_path, handle_id, mode, sharing)?;
-        self.files.lock().unwrap().insert(handle_id, Arc::new(OpenFileState { file, host_path, stream: false }));
+        if file_sharing::claim(&file, mode, sharing) == Err(file_sharing::Refused::Violation) {
+            self.sharing.lock().unwrap().remove(&host_path, handle_id);
+            return Err(Os2Error::SHARING_VIOLATION);
+        }
+        self.files.lock().unwrap().insert(handle_id, Arc::new(OpenFileState { file, host_path, mode, stream: false }));
         Ok(VfsFileHandle(handle_id))
     }
 
@@ -1597,42 +1562,24 @@ impl VfsBackend for HostDirBackend {
         lock: &[FileLockRange],
         shared: bool,
     ) -> VfsResult<()> {
-        use std::os::unix::io::AsRawFd;
-
-        let files = self.files.lock().unwrap();
-        let entry = files.get(&handle.0).ok_or(Os2Error::INVALID_HANDLE)?;
-        let fd = entry.file.as_raw_fd();
-        // SAFETY: F_GETFL on our own open descriptor.
-        let writable = unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_ACCMODE != libc::O_RDONLY;
-        let set = |kind: i32, range: &FileLockRange| {
-            let flock = libc::flock {
-                l_type: kind as i16,
-                l_whence: libc::SEEK_SET as i16,
-                l_start: off_t_of(range.offset),
-                l_len: off_t_of(range.length),
-                l_pid: 0,
-            };
-            // SAFETY: a live flock for the call; OFD locks need l_pid 0.
-            unsafe { libc::fcntl(fd, libc::F_OFD_SETLK, &flock) }
-        };
-
+        let entry = self.open_file(handle)?;
+        let map = |e: std::io::Error| Self::map_io_error(&e);
         for range in unlock {
-            if set(libc::F_UNLCK, range) < 0 {
+            file_sharing::unlock_range(&entry.file, range.offset, range.length).map_err(map)?;
+        }
+        let shared = shared || entry.mode == OpenMode::ReadOnly;
+        for range in lock {
+            if !file_sharing::lock_range(&entry.file, range.offset, range.length, shared).map_err(map)? {
                 return Err(Os2Error::LOCK_VIOLATION);
             }
         }
-        let kind = if shared || !writable { libc::F_RDLCK } else { libc::F_WRLCK };
-        for range in lock {
-            if set(kind, range) < 0 {
-                let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-                if errno == libc::EACCES || errno == libc::EAGAIN {
-                    return Err(Os2Error::LOCK_VIOLATION);
-                }
-                return Err(Os2Error::ACCESS_DENIED);
-            }
-        }
-
         Ok(())
+    }
+
+    fn allows(&self, path: &str, wanted: PathUse) -> bool {
+        let Ok(host) = self.resolve_existing(path) else { return true };
+        if self.sharing.lock().unwrap().holds(&host) { return wanted != PathUse::Remove; }
+        self.probe(&host).is_none_or(|f| file_sharing::allows(&f, wanted))
     }
 
     /// The host file of `rel_path`, inside the drive's directory only (the
@@ -2361,33 +2308,6 @@ mod tests {
     }
 
     // ── Sharing compatibility ──
-
-    #[test]
-    fn test_sharing_compatibility() {
-        // DenyNone allows anything
-        assert!(is_sharing_compatible(
-            OpenMode::ReadWrite, SharingMode::DenyNone,
-            OpenMode::ReadWrite, SharingMode::DenyNone,
-        ));
-
-        // DenyReadWrite blocks everything
-        assert!(!is_sharing_compatible(
-            OpenMode::ReadOnly, SharingMode::DenyReadWrite,
-            OpenMode::ReadOnly, SharingMode::DenyNone,
-        ));
-
-        // DenyWrite allows read-only
-        assert!(is_sharing_compatible(
-            OpenMode::ReadOnly, SharingMode::DenyWrite,
-            OpenMode::ReadOnly, SharingMode::DenyNone,
-        ));
-
-        // DenyWrite blocks write
-        assert!(!is_sharing_compatible(
-            OpenMode::ReadOnly, SharingMode::DenyWrite,
-            OpenMode::WriteOnly, SharingMode::DenyNone,
-        ));
-    }
 
     // ── Extended Attributes ──
 

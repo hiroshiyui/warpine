@@ -729,7 +729,7 @@ impl super::Loader {
         let name = self.read_guest_string(psz_name);
         debug!("  DosSetPathInfo('{}', level={})", name, level);
         if level == FIL_QUERYEASIZE || level == FIL_QUERYEASIZEL {
-            return match self.ea_path(&name) {
+            return match self.ea_path(&name, super::file_sharing::PathUse::Change) {
                 Ok(target) => self.set_eas(Some(target), p_info, cb_info),
                 Err(e) => e,
             };

@@ -927,6 +927,10 @@ impl VfsBackend for MountedBackend {
         let (w, i) = self.untag(h.0)?;
         self.backend(w).set_file_locks(VfsFileHandle(i), unlock, lock, shared)
     }
+    fn allows(&self, path: &str, wanted: super::file_sharing::PathUse) -> bool {
+        let (w, rel) = self.route(path);
+        self.backend(w).allows(&rel, wanted)
+    }
     fn to_host_path(&self, rel: &str) -> Option<std::path::PathBuf> {
         match self.route(rel) { (0, _) => self.base.to_host_path(rel), _ => None }
     }

@@ -105,6 +105,7 @@ pub mod paging;
 pub(crate) mod track;
 pub(crate) mod exit_report;
 pub(crate) mod file_attrs;
+pub(crate) mod file_sharing;
 mod pm_track;
 mod vcpu;
 /// WE programs in long mode (ADR-0180).
