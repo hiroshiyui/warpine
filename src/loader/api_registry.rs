@@ -1091,6 +1091,9 @@ static REGISTRY: &[ApiEntry] = &[
     // The program's languages (ADR-0236).
     ApiEntry { ordinal: WARPINE_BASE + 60, module: "WARPINE", name: "WrpQueryLanguages", argc: 3,
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_query_languages(a[0], a[1], a[2])) },
+    // Which Warpine it is (ADR-0245).
+    ApiEntry { ordinal: WARPINE_BASE + 61, module: "WARPINE", name: "WrpQueryVersion", argc: 1,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_query_version(a[0])) },
 
     // ── PMDRAG — drag and drop (base PMDRAG_BASE = 21504; pm_drag.rs, ADR-0045)
     ApiEntry { ordinal: PMDRAG_BASE + 32, module: "PMDRAG", name: "DrgAccessDraginfo",          argc: 1,

@@ -30,6 +30,14 @@ use super::clock::{self, LocalTime};
 use super::constants::*;
 use crate::settings::locale_names::{list_text, offered_for, Aspect, Region, Said, MAX_SAID};
 
+/// Warpine's version as `WRPVERSION` has it: major, minor, patch.
+const VERSION: [u32; 3] = [number(env!("CARGO_PKG_VERSION_MAJOR")), number(env!("CARGO_PKG_VERSION_MINOR")), number(env!("CARGO_PKG_VERSION_PATCH"))];
+
+/// The number `text` is; no compilation when it is none.
+const fn number(text: &str) -> u32 {
+    match u32::from_str_radix(text, 10) { Ok(n) => n, Err(_) => panic!("no number") }
+}
+
 /// `WRP_LANGUAGES_MAX` (`warpine.h`): the longest list `WrpQueryLanguages`
 /// takes or gives, with its NUL.
 const WRP_LANGUAGES_MAX: usize = 1024;
@@ -390,6 +398,22 @@ impl super::Loader {
         NO_ERROR
     }
 
+    /// `WrpQueryVersion(PWRPVERSION pver)` (WARPINE.61, ADR-0245 decision 8):
+    /// Warpine's version, as much of it as the caller's `cb` has room for;
+    /// `cb` then counts what is filled. `ERROR_INVALID_PARAMETER` for a bad
+    /// pointer, or a `cb` without room for `ulMajor` (TODO(unverified):
+    /// Warpine's own call).
+    pub(crate) fn wrp_query_version(&self, p: u32) -> u32 {
+        let size = |n: usize| n * size_of::<u32>();
+        let Some(room) = self.guest_read::<u32>(p).filter(|_| p != 0) else { return ERROR_INVALID_PARAMETER };
+        if (room as usize) < size(2) { return ERROR_INVALID_PARAMETER; }
+        let fields = (room as usize / size(1)).min(1 + VERSION.len());
+        let mut answer = (size(fields) as u32).to_le_bytes().to_vec();
+        answer.extend(VERSION.iter().take(fields - 1).flat_map(|v| v.to_le_bytes()));
+        if self.guest_write_bytes(p, &answer).is_none() { return ERROR_INVALID_PARAMETER; }
+        NO_ERROR
+    }
+
     /// `WrpApplyInputMethods(VOID)` (WARPINE.54, ADR-0215 stage 5): System
     /// Setup has saved the user's input methods in the user profile; the
     /// session uses them from now on, the first at once. A package's process
@@ -715,6 +739,28 @@ mod tests {
         offer(&"en:".repeat(400));
         assert_eq!(l.wrp_query_languages(LIST, OUT, 64), ERROR_INVALID_PARAMETER, "a list without an end");
         assert_eq!((l.wrp_query_languages(0, 0, 64), l.wrp_query_languages(0xFFFF_0000, OUT, 64)), (ERROR_INVALID_PARAMETER, ERROR_INVALID_PARAMETER));
+    }
+
+    #[test]
+    fn the_version_is_told_as_far_as_the_caller_knows_it() {
+        assert_eq!(VERSION.map(|v| v.to_string()).join("."), env!("CARGO_PKG_VERSION"));
+        let l = Loader::new_mock();
+        const FULL: u32 = 16;
+        for (cb, filled) in [(FULL, FULL), (8, 8), (12, 12), (15, 12), (64, FULL), (u32::MAX, FULL)] {
+            l.guest_write_bytes(OUT, &[0xEE; 20]).unwrap();
+            l.guest_write::<u32>(OUT, cb).unwrap();
+            assert_eq!(l.wrp_query_version(OUT), NO_ERROR, "{cb}");
+            assert_eq!(l.guest_read::<u32>(OUT), Some(filled), "{cb}");
+            for (i, v) in (1..).zip(VERSION) {
+                assert_eq!(l.guest_read::<u32>(OUT + 4 * i), Some(if 4 * i < filled { v } else { 0xEEEE_EEEE }), "{cb}: field {i}");
+            }
+            assert_eq!(l.guest_read::<u32>(OUT + FULL), Some(0xEEEE_EEEE), "{cb}: nothing past what is known");
+        }
+        for cb in [0, 4, 7] {
+            l.guest_write::<u32>(OUT, cb).unwrap();
+            assert_eq!(l.wrp_query_version(OUT), ERROR_INVALID_PARAMETER, "{cb}");
+        }
+        assert_eq!((l.wrp_query_version(0), l.wrp_query_version(0xFFFF_0000)), (ERROR_INVALID_PARAMETER, ERROR_INVALID_PARAMETER));
     }
 
     #[test]

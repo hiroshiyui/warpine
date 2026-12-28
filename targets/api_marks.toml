@@ -142,6 +142,7 @@ WrpSetMem = "stable: memory"
 WrpQueryMem = "stable: memory"
 WrpQueryLocale = "stable: the user's locale"
 WrpQueryLanguages = "stable: the user's locale"
+WrpQueryVersion = "stable: which Warpine a program runs on"
 # A program carries the runtime that makes these: no program should itself.
 WrpRegisterUnwindTables = "stable: for language runtimes only"
 WrpDeregisterUnwindTables = "stable: for language runtimes only"

@@ -1158,6 +1158,7 @@ H(UconvObject)
     { "WrpQueryMem", F(WrpQueryMem), M_WARPINE, R_CODE, T_NONE, 3, { { K_DATA, T_NONE, 0, "pb" }, { K_DATA, T_NONE, sizeof(*(PULONGLONG)0), "pcb" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pflag" }, } },
     { "WrpQueryLocale", F(WrpQueryLocale), M_WARPINE, R_CODE, T_NONE, 3, { { K_VALUE, T_NONE, 0, "ulCategory" }, { K_TEXT, T_NONE, 0, "pszName" }, { K_SIZE, T_NONE, 0, "cb" }, } },
     { "WrpQueryLanguages", F(WrpQueryLanguages), M_WARPINE, R_CODE, T_NONE, 3, { { K_TEXT, T_NONE, 0, "pszOffered" }, { K_TEXT, T_NONE, 0, "pszLanguages" }, { K_SIZE, T_NONE, 0, "cb" }, } },
+    { "WrpQueryVersion", F(WrpQueryVersion), M_WARPINE, R_CODE, T_NONE, 1, { { K_DATA, T_NONE, sizeof(*(PWRPVERSION)0), "pver" }, } },
 #ifdef __x86_64__
     { "tcpip64_socket", F(socket), M_TCPIP64, R_VALUE, T_NONE, 3, { { K_VALUE, T_NONE, 0, "domain" }, { K_VALUE, T_NONE, 0, "type" }, { K_VALUE, T_NONE, 0, "protocol" }, } },
 #endif

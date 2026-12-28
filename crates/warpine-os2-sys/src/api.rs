@@ -11472,6 +11472,31 @@ unsafe extern "C" {
     pub fn WrpQueryLanguages(pszOffered: PCSZ, pszLanguages: PSZ, cb: ULONG) -> APIRET;
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct _WRPVERSION {
+    pub cb: ULONG,
+    pub ulMajor: ULONG,
+    pub ulMinor: ULONG,
+    pub ulPatch: ULONG,
+}
+const _: () = {
+    assert!(size_of::<_WRPVERSION>() == 16);
+    assert!(align_of::<_WRPVERSION>() == 4);
+    assert!(offset_of!(_WRPVERSION, cb) == 0);
+    assert!(offset_of!(_WRPVERSION, ulMajor) == 4);
+    assert!(offset_of!(_WRPVERSION, ulMinor) == 8);
+    assert!(offset_of!(_WRPVERSION, ulPatch) == 12);
+};
+
+pub type WRPVERSION = _WRPVERSION;
+
+pub type PWRPVERSION = *mut _WRPVERSION;
+
+unsafe extern "C" {
+    pub fn WrpQueryVersion(pver: PWRPVERSION) -> APIRET;
+}
+
 unsafe extern "C" {
     pub fn WrpQueryHostLocale() -> ULONG;
 }

@@ -63,6 +63,7 @@ static APIRET ask( const char *pszModule, ULONG ulOrdinal, const char *pszName )
 
 int main( void )
 {
+    WRPVERSION  ver = { sizeof ver, 0, 0, 0 };
     RESULTCODES rcResult = { 0, 0 };
     char        achFail[64];
 
@@ -75,7 +76,8 @@ int main( void )
     check( "RexxStart is not, for a WE program", ask( "REXX", 0, "RexxStart" ), ERROR_PROC_NOT_FOUND );
     check( "DosFlatToSel is not", ask( "DOSCALLS", 425, NULL ), ERROR_PROC_NOT_FOUND );
     check( "DosSleep is", ask( "DOSCALLS", 0, "DosSleep" ), NO_ERROR );
-    printf( "we_missing_test: done\n" );
+    check( "WrpQueryVersion tells whose they are", WrpQueryVersion( &ver ), NO_ERROR );
+    printf( "we_missing_test: done, on Warpine %u.%u.%u\n", ver.ulMajor, ver.ulMinor, ver.ulPatch );
     return 0;
 }
 #endif

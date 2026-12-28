@@ -1248,9 +1248,9 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 | EGL | 44 | provisional |  |
 | GLESV2 | 358 | provisional |  |
 | VULKAN | 217 | provisional |  |
-| WARPINE | 59 | provisional | **stable**, time: `WrpTime64`, `WrpGetDateTime64`, `WrpLocalTime64`, `WrpMakeTime64`; **stable**, memory: `WrpAllocMem`, `WrpSetMem`, `WrpQueryMem`; **stable**, the user's locale: `WrpQueryLocale`, `WrpQueryLanguages`; **stable**, for language runtimes only: `WrpRegisterUnwindTables`, `WrpDeregisterUnwindTables`, `WrpQueryUnwindTables`, `WrpQueryRuntimeBlock`, `WrpQueryCallbackCaller`, `WrpLeaveCallback`; **private**, the Workplace Shell's: `WrpSetTaskbarWindow`, `WrpSetTaskbarButtonRect`, `WrpQueryPipeClient`, `WrpGrantFile`; **private**, WrpSetSessionLocale has replaced it: `WrpSetSessionCountry`; **private**, System Setup's: `WrpSetSessionLocale`, `WrpQueryLocaleInfo`, `WrpQueryHostLocale`, `WrpApplyInputMethods`, `WrpClearEngineData`, `WrpQueryEngineLanguages`, `WrpQueryPackageGrants`; **private**, programs get its address from PM: `WrpBuiltinWindowProc` |
+| WARPINE | 60 | provisional | **stable**, time: `WrpTime64`, `WrpGetDateTime64`, `WrpLocalTime64`, `WrpMakeTime64`; **stable**, memory: `WrpAllocMem`, `WrpSetMem`, `WrpQueryMem`; **stable**, the user's locale: `WrpQueryLocale`, `WrpQueryLanguages`; **stable**, which Warpine a program runs on: `WrpQueryVersion`; **stable**, for language runtimes only: `WrpRegisterUnwindTables`, `WrpDeregisterUnwindTables`, `WrpQueryUnwindTables`, `WrpQueryRuntimeBlock`, `WrpQueryCallbackCaller`, `WrpLeaveCallback`; **private**, the Workplace Shell's: `WrpSetTaskbarWindow`, `WrpSetTaskbarButtonRect`, `WrpQueryPipeClient`, `WrpGrantFile`; **private**, WrpSetSessionLocale has replaced it: `WrpSetSessionCountry`; **private**, System Setup's: `WrpSetSessionLocale`, `WrpQueryLocaleInfo`, `WrpQueryHostLocale`, `WrpApplyInputMethods`, `WrpClearEngineData`, `WrpQueryEngineLanguages`, `WrpQueryPackageGrants`; **private**, programs get its address from PM: `WrpBuiltinWindowProc` |
 
-In all 2,459 calls: 1,029 stable, 1,417 provisional, 13 private.
+In all 2,460 calls: 1,030 stable, 1,417 provisional, 13 private.
 
 Headers:
 
@@ -3203,6 +3203,7 @@ They are `_System` (`APIENTRY`) calls returning an `APIRET`, and they take a sig
 | 58 | `WrpQueryLocale(ULONG ulCategory, PSZ pszName, ULONG cb)` | the locale (`zh_TW`) that decides `ulCategory` now: `WRP_LC_MESSAGES` (0), `WRP_LC_CTYPE`, `WRP_LC_COLLATE`, `WRP_LC_TIME`, `WRP_LC_MONETARY`, `WRP_LC_NUMERIC` (5). `ERROR_INVALID_PARAMETER`, `ERROR_BUFFER_OVERFLOW` |
 | 59 | `WrpQueryLocaleInfo(PCSZ pszLocale, ULONG ulCodePage, PCOUNTRYINFO pInfo, ULONG cb)` | the `COUNTRYINFO` that `DosQueryCtryInfo` would give after `WrpSetSessionLocale(pszLocale)` (NULL: gives now), the currency in code page `ulCodePage` (0: the process's); nothing changes. `cb` is the structure's size (44). `ERROR_INVALID_PARAMETER`, `ERROR_INVALID_CODE_PAGE` |
 | 60 | `WrpQueryLanguages(PCSZ pszOffered, PSZ pszLanguages, ULONG cb)` | the languages the program's user reads, best first, `:` between two (`zh_TW:ja_JP:en_US`; at most `WRP_LANGUAGES_MAX` bytes), as the program's environment had them when it started (ADR-0236). With `pszOffered`, the languages the program has texts in (`en:de:zh_TW`): those of them that suit the user, in the user's order and as the program wrote them; empty when none does. `ERROR_INVALID_PARAMETER`, `ERROR_BUFFER_OVERFLOW`. Sample: `c_lang_test` |
+| 61 | `WrpQueryVersion(PWRPVERSION pver)` | which Warpine the program runs on (ADR-0245): `ulMajor`, `ulMinor`, `ulPatch`. The caller sets `cb` to the size of its structure; as much as fits is filled, and `cb` then counts it. For an About box or a report: whether a call is there is asked with `DosQueryProcAddr`. `ERROR_INVALID_PARAMETER` for a bad pointer or a `cb` below 8. `DosQuerySysInfo` gives the version of OS/2, as ever |
 | 35 | `WrpIoCloseQueue(HIOQ)` | close the queue: requests in flight stop (a pipe or socket wait at once) and their completions are dropped; an unknown queue `ERROR_INVALID_HANDLE`. The records hold no pointer, so WE programs make the same calls. Sample: `wrp_aio_test` |
 
 A null pointer, or a time whose year is outside 1–9999, is `ERROR_INVALID_PARAMETER`; a `DATETIME` that names no real date or time is `ERROR_TS_DATETIME`. Sample: `datetime_test`.
@@ -4346,7 +4347,7 @@ GpiLoadFonts (400), GpiLoadPublicFonts (622), GpiUnloadPublicFonts (623)
 
 ### Summary
 
-Counts are taken from the static registry (`api_registry.rs`, 1875 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 511 ordinals;
+Counts are taken from the static registry (`api_registry.rs`, 1876 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 511 ordinals;
 `--compat` prints the same counts, and unit tests check this table against them and the PM ones against the dispatch arms).
 A stub accepts the call and does nothing; most return success.
 The counts of *What Stays the Same* are of the calls programs can link (`targets/os2api.def`), so four modules differ there:
@@ -4369,7 +4370,7 @@ VIOCALLS and KBDCALLS by the refused register calls, WARPINE by the thunk progra
 | HELPMGR (a first help window) | registry | 6 | 0 | 6 |
 | PMSPL (the PDF printer's queue) | registry | 15 | 0 | 15 |
 | PMCTLS (standard dialogs, circular slider) | registry | 6 | 0 | 6 |
-| WARPINE (Warpine's own extensions) | registry | 60 | 0 | 60 |
+| WARPINE (Warpine's own extensions) | registry | 61 | 0 | 61 |
 | PMDRAG (drag and drop, lazy drag) | registry | 41 | 0 | 41 |
 | SOM (the SOM runtime kernel) | registry | 185 | 2 | 187 |
 | REXX (the REXX API) | registry | 5 | 0 | 5 |
@@ -4385,7 +4386,7 @@ VIOCALLS and KBDCALLS by the refused register calls, WARPINE by the thunk progra
 | EGL (WE programs' EGL 1.5) | registry | 44 | 0 | 44 |
 | GLESV2 (WE programs' OpenGL ES) | registry | 358 | 0 | 358 |
 | LIBUNI (locales, characters, strings) | registry | 69 | 0 | 69 |
-| **Total** | | **2354** | **32** | **2386** |
+| **Total** | | **2355** | **32** | **2387** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 

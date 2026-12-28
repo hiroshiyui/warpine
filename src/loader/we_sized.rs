@@ -90,6 +90,7 @@ const TEXT_BOX: u32 = 5 * POINTL;
 /// A pointer's place in a WE program.
 const PLACE: u32 = 8;
 const WRPPACKAGEINFO: u32 = 1381;
+const WRPVERSION: u32 = 16;
 const WRPIOREQ: u32 = 24;
 const WRPIOREQ2: u32 = 32;
 const WRPIOCOMPLETION: u32 = 12;
@@ -463,6 +464,7 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("WARPINE", "WrpQueryLocale", &[w(1, Room { arg: 2 })]),
     ("WARPINE", "WrpQueryLocaleInfo", &[r(0, Strz), w(2, Room { arg: 3 })]),
     ("WARPINE", "WrpQueryLanguages", &[r(0, Strz), w(1, Room { arg: 2 })]),
+    ("WARPINE", "WrpQueryVersion", &[w(0, Own { min: 4, max: WRPVERSION })]),
     ("WARPINE", "WrpGrantFile", &[r(0, Str), r(1, Str)]),
     ("WARPINE", "WrpShowHostNotification", &[r(0, Strz), r(1, Strz)]),
     ("WARPINE", "WrpShowHostNotificationIcon", &[r(0, Strz), r(1, Strz)]),

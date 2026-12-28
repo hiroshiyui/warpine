@@ -267,6 +267,7 @@ H(DrgVerifyTypeSet, V(2, 16), Z(3, 16), WU(0, 8, T_HSTR), WU(0, 12, T_HSTR))
 /* WARPINE */
 H(WrpQueryLocale, V(2, 64), Z(1, 64))
 H(WrpQueryLanguages, V(2, 64), S(0, "ja:en"), Z(1, 64))
+H(WrpQueryVersion, W(0, 0, 16))
 /* PMGPI */
 H(DevPostDeviceModes, V(5, DPDM_QUERYJOBPROP), S(2, "PDF"), S(3, ""))
 /* PMSPL */

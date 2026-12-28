@@ -982,6 +982,7 @@ WARPINE.57    WrpSetSessionLocale       # NOTE: Warpine extension: the session's
 WARPINE.58    WrpQueryLocale            # NOTE: Warpine extension: the locale of one category (ADR-0233)
 WARPINE.59    WrpQueryLocaleInfo        # NOTE: Warpine extension: COUNTRYINFO of a locale not yet set (ADR-0233)
 WARPINE.60    WrpQueryLanguages         # NOTE: Warpine extension: the program's languages, best first, or those of the ones it has (ADR-0236)
+WARPINE.61    WrpQueryVersion           # NOTE: Warpine extension: the version of Warpine a program runs on (ADR-0245)
 
 # ── PMDRAG (drag and drop; pm_drag.rs, ADR-0045)
 PMDRAG.32     DrgAccessDraginfo

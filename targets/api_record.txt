@@ -2464,6 +2464,7 @@ WARPINE.57 WrpSetSessionLocale
 WARPINE.58 WrpQueryLocale
 WARPINE.59 WrpQueryLocaleInfo
 WARPINE.60 WrpQueryLanguages
+WARPINE.61 WrpQueryVersion
 mark DOSCALLS.DosAcknowledgeSignalException = stable
 mark DOSCALLS.DosAddMuxWaitSem = stable
 mark DOSCALLS.DosAllocMem = stable
@@ -3490,6 +3491,7 @@ mark WARPINE.WrpQueryLocale = stable
 mark WARPINE.WrpQueryMem = stable
 mark WARPINE.WrpQueryRuntimeBlock = stable
 mark WARPINE.WrpQueryUnwindTables = stable
+mark WARPINE.WrpQueryVersion = stable
 mark WARPINE.WrpRegisterUnwindTables = stable
 mark WARPINE.WrpSetMem = stable
 mark WARPINE.WrpTime64 = stable
@@ -4356,6 +4358,7 @@ call WrpQueryLocale = (u32, *char, u32) -> u32
 call WrpQueryMem = (*void, *u64, *u32) -> u32
 call WrpQueryRuntimeBlock = (**u32) -> u32
 call WrpQueryUnwindTables = (*void, **void) -> u32
+call WrpQueryVersion = (*struct _WRPVERSION) -> u32
 call WrpRegisterUnwindTables = (*void) -> u32
 call WrpSetMem = (*void, *u64, u32) -> u32
 call _Exit = (i32) -> void
@@ -5654,6 +5657,7 @@ struct _VSDRAGINFO = 32: 8 bytes, aligned to 2 | 64: 12 bytes, aligned to 2
 struct _VSDRAGINIT = 24 bytes, aligned to 2
 struct _VSTEXT = 32: 8 bytes, aligned to 2 | 64: 12 bytes, aligned to 2
 struct _WNDPARAMS = 32: 28 bytes, aligned to 2 | 64: 40 bytes, aligned to 2
+struct _WRPVERSION = 16 bytes, aligned to 4
 struct addrinfo = 32: 32 bytes, aligned to 4 | 64: 48 bytes, aligned to 8
 struct div_t = 8 bytes, aligned to 4
 struct fd_set = 260 bytes, aligned to 4
@@ -6902,6 +6906,10 @@ field _WNDPARAMS.fsStatus = at 0: u32
 field _WNDPARAMS.pCtlData = 32: at 24: *void | 64: at 32: *void
 field _WNDPARAMS.pPresParams = 32: at 16: *void | 64: at 20: *void
 field _WNDPARAMS.pszText = at 8: *char
+field _WRPVERSION.cb = at 0: u32
+field _WRPVERSION.ulMajor = at 4: u32
+field _WRPVERSION.ulMinor = at 8: u32
+field _WRPVERSION.ulPatch = at 12: u32
 field addrinfo.ai_addr = 32: at 24: *struct sockaddr | 64: at 32: *struct sockaddr
 field addrinfo.ai_addrlen = at 16: u32
 field addrinfo.ai_canonname = 32: at 20: *char | 64: at 24: *char

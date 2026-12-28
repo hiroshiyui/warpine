@@ -569,11 +569,11 @@ fn test_we_missing_calls(compiler: &str) {
     let (out, code) = run("we_nowhere.exe");
     assert!(out.contains("WE_NOWHERE.EXE needs modules that cannot be loaded:\n  NOWHERE.DLL, which was not found\n") && code == 1, "{compiler}: {code}\n{out}");
     let (out, code) = run("we_missing_test.exe");
-    assert!(!out.contains("FAIL") && out.contains("we_missing_test: done") && code == 0, "{compiler}: {code}\n{out}");
+    assert!(!out.contains("FAIL") && out.contains(concat!("we_missing_test: done, on Warpine ", env!("CARGO_PKG_VERSION"), "\n")) && code == 0, "{compiler}: {code}\n{out}");
     assert_eq!(out.matches("ok   ").count(), WE_MISSING_CHECKS, "{compiler}:\n{out}");
 }
 /// The checks of we_missing_test.
-const WE_MISSING_CHECKS: usize = 8;
+const WE_MISSING_CHECKS: usize = 9;
 
 tests! {
     test_we_missing_calls_from_gcc: test_we_missing_calls("gcc");
@@ -2279,7 +2279,7 @@ fn we_calls_answer_alike_at_three_places(compiler: &str) {
     assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let exe = dir.path().join("we_places.exe");
     // (arguments, the calls made, the fewest that succeed)
-    for (args, calls, succeed) in [(&[][..], WE_PLACES_DOS_CALLS, 139), (&["pm"][..], WE_PLACES_PM_CALLS, 165)] {
+    for (args, calls, succeed) in [(&[][..], WE_PLACES_DOS_CALLS, 140), (&["pm"][..], WE_PLACES_PM_CALLS, 165)] {
         let (out, code) = run_sample_args(exe.to_str().unwrap(), args, 60, &[("WARPINE_CRASH_DIALOG", "off")]);
         if out.contains("skip the three places") {
             assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
@@ -2617,6 +2617,7 @@ fn test_c_sdk(compiler: &str) {
     let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
     assert!(failures.is_empty(), "{compiler}: {failures:?}\n{out}");
     assert!(out.contains(&format!("c_sdk_test: built by {compiler}")), "{compiler}:\n{out}");
+    assert!(out.contains(concat!("c_sdk_test: on Warpine ", env!("CARGO_PKG_VERSION"), "\n")), "{compiler}:\n{out}");
     let done = out.lines().find_map(|l| l.strip_prefix("c_sdk_test: done ")).unwrap_or("");
     let (passed, total) = done.split_once('/').unwrap_or(("", "?"));
     assert!(total.parse::<u32>().is_ok_and(|t| t >= 50) && passed == total,

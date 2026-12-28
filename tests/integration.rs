@@ -4466,7 +4466,7 @@ const WE_AREA_GAPS: &str = "tests/we_area_gaps.txt";
 /// The calls samples/we_places makes: DOSCALLS', and PMWIN's with PMGPI's
 /// (its calls.inc, which `loader::we_places` writes; a call that becomes
 /// native joins it, and these counts with it).
-const WE_PLACES_DOS_CALLS: usize = 197;
+const WE_PLACES_DOS_CALLS: usize = 198;
 const WE_PLACES_PM_CALLS: usize = 272;
 
 /// The resources of a classic OS/2 .res file, by (type, name): memory

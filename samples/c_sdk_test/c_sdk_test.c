@@ -923,6 +923,20 @@ static void test_vio(void)
           "VioWrtCharStrAtt writes characters with the attribute");
 }
 
+/* WrpQueryVersion (WARPINE.61, ADR-0245); the test compares the version. */
+static void test_version(void)
+{
+    WRPVERSION ver = { sizeof ver, 0, 0, 0 };
+    ULONG aulOld[3] = { 2 * sizeof(ULONG), 0, 0x5A5A5A5A };    /* a program that knows ulMajor alone */
+
+    check(WrpQueryVersion(&ver) == NO_ERROR && ver.cb == sizeof ver, "WrpQueryVersion fills its structure");
+    printf("c_sdk_test: on Warpine %lu.%lu.%lu\n", (unsigned long)ver.ulMajor, (unsigned long)ver.ulMinor, (unsigned long)ver.ulPatch);
+    check(WrpQueryVersion((PWRPVERSION)aulOld) == NO_ERROR && aulOld[1] == ver.ulMajor && aulOld[2] == 0x5A5A5A5A,
+          "... and no more of a shorter one than it holds");
+    ver.cb = sizeof(ULONG);
+    check(WrpQueryVersion(&ver) == ERROR_INVALID_PARAMETER, "... and refuses one without a field");
+}
+
 /* Warpine's memory calls with 64-bit sizes from a 32-bit program
  * (WARPINE.48 to 50, ADR-0210 addendum 2026-12-20): the sizes ULONGLONGs
  * behind a pointer, the calls as DosAllocMem / DosSetMem / DosQueryMem,
@@ -986,6 +1000,7 @@ int main(int argc, char **argv, char **envp)
     test_exceptions();
     test_vio();
     test_wide_memory();
+    test_version();
     printf("c_sdk_test: done %d/%d\n", passed, total);
     return passed == total ? 0 : 1;
 }

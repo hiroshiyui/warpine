@@ -3,7 +3,7 @@
  * OS/2 calls: a program that uses them runs on Warpine only.
  *
  * What a later Warpine keeps (ADR-0243; the reference manual's What Stays
- * the Same lists every call): the memory and locale calls are stable, so is
+ * the Same lists every call): the memory, locale and version calls are stable, so is
  * what the language runtimes in every program use, and so are the time calls
  * (WrpTime64 ...), which no header declares yet. Most others are
  * provisional: they may change in a minor version. A few are private, and
@@ -515,6 +515,25 @@ APIRET APIENTRY WrpQueryLocaleInfo(PCSZ pszLocale, ULONG ulCodePage, PCOUNTRYINF
  * WRP_LANGUAGES_MAX - 1, ERROR_BUFFER_OVERFLOW when cb is too small. */
 #define WRP_LANGUAGES_MAX  1024    /* a buffer that always suffices */
 APIRET APIENTRY WrpQueryLanguages(PCSZ pszOffered, PSZ pszLanguages, ULONG cb);
+
+/* Which Warpine this is (WARPINE.61, ADR-0245; Warpine's own call): version
+ * 1.2.3 is ulMajor 1, ulMinor 2 and ulPatch 3. The caller sets cb to
+ * sizeof( WRPVERSION ); Warpine fills what that holds and it knows, and sets
+ * cb to the bytes it filled. A later Warpine may add fields at the end.
+ *
+ * It is for an About box or a report. Whether a call is there is asked with
+ * DosQueryProcAddr, which finds no call that Warpine lacks.
+ *
+ * ERROR_INVALID_PARAMETER for a bad pointer or a cb without room for
+ * ulMajor. DosQuerySysInfo gives the version of OS/2 that Warpine is
+ * compatible with. */
+typedef struct _WRPVERSION {
+    ULONG cb;
+    ULONG ulMajor;
+    ULONG ulMinor;
+    ULONG ulPatch;
+} WRPVERSION, *PWRPVERSION;
+APIRET APIENTRY WrpQueryVersion(PWRPVERSION pver);
 
 /* What the host's settings give of the locale (ADR-0225, Warpine's own
  * call): WRP_HOST_COUNTRY, WRP_HOST_CODEPAGE and WRP_HOST_LANGUAGE, whose
