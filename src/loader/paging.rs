@@ -1116,6 +1116,8 @@ mod tests {
         assert!(crate::loader::guest_mem::protected(WE_POOL_TABLES, 8) && crate::loader::guest_mem::protected(WE_POOL_DIRS, 1));
         assert!(!crate::loader::guest_mem::protected(WE_POOL_BASE, 8));
         assert!(l.guest_write::<u64>(WE_POOL_TABLES, 7).is_none(), "no guest pointer writes them");
+        assert!(l.guest_write::<u64>(WE_POOL_BASE, 7).is_none(), "free memory");
+        assert_eq!(l.pool_alloc_zeroed(PAGE_SIZE), Some(WE_POOL_BASE));
         assert!(l.guest_write::<u64>(WE_POOL_BASE, 7).is_some(), "the pool's memory is reached");
     }
 

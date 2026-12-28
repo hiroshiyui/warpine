@@ -18,6 +18,8 @@ const FOUND: &str = include_str!("../abuse_seeds.txt");
 
 /// How long a run may take, and how long what serves its session.
 const RUN: Duration = Duration::from_secs(300);
+/// How long the witness may take to begin, and to end when it is told.
+const WITNESS_ANSWERS: Duration = Duration::from_secs(60);
 const SESSION_END: Duration = Duration::from_secs(60);
 
 /// The memory of its own a program under abuse may come to, and what a long
@@ -171,16 +173,28 @@ enum End {
 fn abuse(width: &str, part: Part, args: &[&str], end: End) -> Option<(String, Vec<u64>)> {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make || !compiler_available("gcc") || (part == Part::Sockets && !own_network()) { return None; }
-    let what = format!("api_abuse ({width}) {}", args.join(" "));
+    // As `abuse_seeds.txt` names it.
+    let what = match end {
+        End::Itself => format!("api_abuse: {width} {}", args.join(" ")),
+        End::Killed(seed, times) => format!("api_abuse: {width} {BY_THE_HOST} {seed} {times} {}", part.name()),
+    };
     let home = tempfile::tempdir().expect("tempdir");
     let drive = home.path().join("warpine/drive_c");
     std::fs::create_dir_all(&drive).expect("drive C");
     std::fs::copy(built(width).join(part.program(width)), drive.join("API_ABUSE.EXE")).expect("copy the program");
 
     let mut witness = start(home.path(), Part::Base, &["witness", &RUN.as_millis().to_string()]);
-    let mut ready = String::new();
     let mut lines = std::io::BufReader::new(witness.stdout.take().expect("the witness's output"));
-    lines.read_line(&mut ready).expect("the witness's first line");
+    let (first, ready) = std::sync::mpsc::channel();
+    let seen = std::thread::spawn(move || {
+        let (mut line, mut rest) = (String::new(), String::new());
+        lines.read_line(&mut line).expect("the witness's first line");
+        first.send(line).ok();
+        std::io::Read::read_to_string(&mut lines, &mut rest).expect("the witness's output");
+        rest
+    });
+    let witness_err = read_while_it_runs(witness.stderr.take());
+    let ready = ready.recv_timeout(WITNESS_ANSWERS).unwrap_or_default();
     let run = || {
         let (_, err, code, memory) = end_of(start(home.path(), part, args));
         // (What it says goes to a file too: in a window nobody sees it.)
@@ -191,10 +205,18 @@ fn abuse(width: &str, part: Part, args: &[&str], end: End) -> Option<(String, Ve
         End::Killed(seed, times) => killed_by_the_host(home.path(), part, args, seed, times),
     };
     std::fs::write(drive.join("WITNESS.END"), "").expect("end the witness");
-    let mut seen = String::new();
-    std::io::Read::read_to_string(&mut lines, &mut seen).expect("the witness's output");
-    let witness_err = read_while_it_runs(witness.stderr.take()).join().unwrap();
-    let witness_code = witness.wait().expect("wait for the witness").code();
+    // One that waits for something the program left held fails, not the test's time.
+    let asked = Instant::now();
+    let witness_code = loop {
+        if let Some(status) = witness.try_wait().expect("wait for the witness") { break status.code(); }
+        if asked.elapsed() > WITNESS_ANSWERS {
+            witness.kill().expect("end the witness");
+            witness.wait().expect("wait for the witness");
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let (seen, witness_err) = (seen.join().unwrap(), witness_err.join().unwrap());
 
     // (A program ended in the middle of a line leaves any bytes there.)
     let last = || std::fs::read(drive.join("ABUSE.LOG")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
@@ -284,6 +306,16 @@ fn for_long(width: &str) {
     }
 }
 
+/// One run, as a line of `abuse_seeds.txt` names it.
+fn one_seed(width: &str, mode: &str, seed: &str, steps: &str, part: Part) {
+    if mode == BY_THE_HOST {
+        let number = |t: &str| t.parse().unwrap_or_else(|_| panic!("a number: {t}"));
+        abuse(width, part, &["random", seed, "100000000", part.name()], End::Killed(number(seed), number(steps) as u32));
+    } else {
+        abuse(width, part, &[mode, seed, steps, part.name()], End::Itself);
+    }
+}
+
 /// With the seed of this kind that never changes, and `ABUSE_SEEDS` new
 /// ones: the base's calls in `steps`, the others' in fewer.
 fn with_seeds(width: &str, mode: &str, steps: u32) {
@@ -293,11 +325,7 @@ fn with_seeds(width: &str, mode: &str, steps: u32) {
             let steps = if part == Part::Base { steps } else { steps.div_ceil(3) };
             let (word, number) = (seed.to_string(), steps.to_string());
             println!("{width} {mode} {seed} {steps} {}", part.name());
-            if mode == BY_THE_HOST {
-                abuse(width, part, &["random", &word, "100000000", part.name()], End::Killed(seed, steps));
-            } else {
-                abuse(width, part, &[mode, &word, &number, part.name()], End::Itself);
-            }
+            one_seed(width, mode, &word, &number, part);
         }
     }
 }
@@ -327,6 +355,6 @@ tests! {
 fn the_seeds_that_found_bugs() {
     for line in FOUND.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty()) {
         let [width, mode, seed, steps, part] = line.split_whitespace().collect::<Vec<_>>()[..] else { panic!("abuse_seeds.txt: {line}") };
-        abuse(width, Part::of(part), &[mode, seed, steps, part], End::Itself);
+        one_seed(width, mode, seed, steps, Part::of(part));
     }
 }

@@ -451,7 +451,7 @@ impl Host for ApiHost {
         match self.setup.from_vcpu.recv() {
             Ok(ToInterp::Returned(rv)) => CallbackEvent::Done(self.finish(rv)),
             Ok(ToInterp::Pool(requests)) => CallbackEvent::Pool(requests),
-            Err(_) => {
+            Ok(ToInterp::Left) | Err(_) => {
                 // The calling thread gave the program up.
                 self.setup.session.halt.store(true, Ordering::Release);
                 self.pending = None;

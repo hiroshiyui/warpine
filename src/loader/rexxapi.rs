@@ -168,6 +168,8 @@ pub enum ToInterp {
     Returned(u32),
     /// The handler asked the variable pool.
     Pool(Vec<PoolRequest>),
+    /// The handler was left without returning (`longjmp`, its thread's end).
+    Left,
 }
 
 /// A running RexxStart.
@@ -486,6 +488,16 @@ impl Loader {
             Wait::Chain(chain) => ChainEnd::Next(chain),
             Wait::Return(v) => ChainEnd::Return(v),
         }
+    }
+
+    /// A handler of session `id` was left without returning: nobody waits
+    /// in RexxStart any more, so the program ends.
+    pub(crate) fn rexx_left(&self, id: u32) {
+        let Some(session) = self.rexx_api().sessions.get(&id).cloned() else { return };
+        session.in_handler.store(false, Ordering::Release);
+        session.halt.store(true, Ordering::Release);
+        let _ = session.to_interp.lock_or_recover().send(ToInterp::Left);
+        self.rexx_end_session(&session, false);
     }
 
     /// The innermost session of thread `tid` whose handler runs.
@@ -817,7 +829,7 @@ impl Kind {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A mock loader with `len` bytes of guest memory for a test.
@@ -842,6 +854,22 @@ mod tests {
         assert_eq!(l.rexx_api().queues.len(), before + 1);
         l.guest_write_bytes(buf.wrapping_add(0x40), b"NONE\0").unwrap();
         assert_eq!(l.rexx_query(Kind::Subcom, buf.wrapping_add(0x40), unwritable, 0), Kind::Subcom.bad());
+    }
+
+    /// A REXX program of `l` in its handler: how the handler's call ends,
+    /// and whether the interpreter's thread is done.
+    pub(crate) fn in_a_handler(l: &Loader) -> (ChainThen, impl Fn() -> bool + use<>) {
+        let buf = l.alloc_zeroed(4096).unwrap();
+        l.guest_write_bytes(buf, b"TESTENV\0").unwrap();
+        assert_eq!(l.rexx_register_exe(Kind::Subcom, buf, 0x1234, 0), RXSUBCOM_OK);
+        const SOURCE: &[u8] = b"/**/ 'a command'";
+        l.guest_write_bytes(buf + 64, SOURCE).unwrap();
+        for (at, v) in [(32, SOURCE.len() as u32), (36, buf + 64), (40, 0), (44, 0)] { l.guest_write::<u32>(buf + at, v).unwrap(); }
+        let a = [0, 0, buf, buf + 32, buf, RXCOMMAND, 0, 0, 0, 0];
+        let ApiResult::CallChain(chain) = l.rexx_start(1, a) else { panic!("it calls the handler") };
+        let ChainThen::Rexx { session } = chain.then else { panic!("{:?}", chain.then) };
+        let thread = l.rexx_api().sessions[&session].thread.lock_or_recover().take().unwrap();
+        (chain.then, move || thread.is_finished())
     }
 
     #[test]

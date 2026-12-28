@@ -128,7 +128,7 @@ pub(super) fn is_16_bit(shared: &super::SharedState, file: &ProgramFile) -> bool
 }
 
 /// Whether program file `file` is a file that starts like an OS/2
-/// executable (an MZ stub, or a bare LX header) and is no 16-bit program
+/// executable (an MZ stub, or a bare LX or WE header) and is no 16-bit program
 /// (ADR-0220), or a package
 /// (ADR-0165: a `.WAP` file, a ZIP file's signature), which a child
 /// `warpine` runs as its program.
@@ -142,7 +142,7 @@ pub(super) fn is_executable(shared: &super::SharedState, file: &ProgramFile) -> 
     };
     let mut sig = [0u8; 2];
     file.module().open(shared).and_then(|mut f| f.read_exact(&mut sig)).is_ok()
-        && (matches!(&sig, b"MZ" | b"LX") && !is_16_bit(shared, file) || package && &sig == b"PK")
+        && (matches!(&sig, b"MZ" | b"LX" | b"WE") && !is_16_bit(shared, file) || package && &sig == b"PK")
 }
 
 impl super::Loader {
@@ -901,6 +901,18 @@ mod tests {
         // The file is back at its start (LIBCN0.DLL did not load).
         let mut file = std::io::Cursor::new(b"LX\0\0");
         assert_eq!((new_header_signature(&mut file), file.position()), (Some(*b"LX"), 0));
+    }
+
+    /// A program may have no MZ stub, at both widths.
+    #[test]
+    fn a_program_without_a_stub_is_one() {
+        let loader = super::super::Loader::new_mock();
+        let folder = tempfile::tempdir().unwrap();
+        for (head, is_one) in [(b"LX", true), (b"WE", true), (b"NE", false), (b"PK", false)] {
+            let path = folder.path().join("a.exe");
+            std::fs::write(&path, [head.as_slice(), &[0; 200]].concat()).unwrap();
+            assert_eq!(super::is_executable(&loader.shared, &ProgramFile::Host(path)), is_one, "{head:?}");
+        }
     }
 
     /// ADR-0244: what cannot be a program is refused before a child is made

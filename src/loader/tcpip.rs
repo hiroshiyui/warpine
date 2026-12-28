@@ -2336,19 +2336,10 @@ impl super::Loader {
     /// memory: one region each for the hostent, servent and netent the
     /// last call returned (`SCRATCH_*`). Its guest address, or 0 on OOM.
     fn ensure_hostent_scratch(&self) -> u32 {
-        let existing = self.shared.socket_mgr.lock_or_recover().scratch_addr;
-        if let Some(addr) = existing { return addr; }
-        // Warpine's own (ADR-0193 rule 3), out of DosFreeMem's reach.
-        match self.shared.mem_mgr.lock_or_recover().alloc_kept(SCRATCH_SIZE) {
-            Some(addr) => {
-                self.shared.socket_mgr.lock_or_recover().scratch_addr = Some(addr);
-                addr
-            }
-            None => {
-                warn!("ensure_hostent_scratch: out of guest memory");
-                0
-            }
-        }
+        self.net_buffer(|s| &mut s.scratch_addr, SCRATCH_SIZE).unwrap_or_else(|| {
+            warn!("ensure_hostent_scratch: out of guest memory");
+            0
+        })
     }
 }
 
@@ -2491,6 +2482,9 @@ mod tests {
                 done.send((rc, waits.shared.socket_mgr.lock_or_recover().last_sock_errno.load(Ordering::Relaxed))).unwrap();
             });
             // Until it waits, twice a slice.
+            let started = std::time::Instant::now();
+            let taken = || loader.shared.socket_mgr.lock_or_recover().lookup(s).is_none_or(|sock| std::sync::Arc::strong_count(&sock) > 2);
+            while !taken() && started.elapsed() < std::time::Duration::from_secs(10) { std::thread::yield_now(); }
             std::thread::sleep(SELECT_POLL_SLICE * 2);
             assert!(ended.try_recv().is_err(), "it waits");
             assert_eq!(loader.so_close(s), SOCK_SUCCESS);

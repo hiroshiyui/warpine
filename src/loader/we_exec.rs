@@ -2873,6 +2873,7 @@ mod tests {
         assert_eq!(l.we_lower(WE_HIGH_BASE + 0xA000_0000), Some(WE_POOL_BASE + 0xA000_0000));
         let last = WE_POOL_ALLOC_END - 0x1000;
         assert_eq!(l.we_lower(WE_HIGH_BASE + u64::from(last - WE_POOL_BASE)), Some(last));
+        let whole = l.shared.pool_mgr.lock_or_recover().alloc(WE_POOL_ALLOC_END - WE_POOL_BASE).expect("the whole pool");
         assert!(l.guest_write::<u32>(last + 0xFFC, 0x5A5A).is_some(), "its last page is memory");
         assert_eq!(l.we_lower(0x4000_0000), None, "the pool's own address");
         assert_eq!(l.we_lower(0x10_0000), Some(0x10_0000), "low memory as it is");
@@ -2887,6 +2888,7 @@ mod tests {
         assert_eq!(l.we_stack_arg(u64::MAX - 4, 0), None, "no wrap");
         assert_eq!(l.we_raise(WE_POOL_BASE + 0x1234), WE_HIGH_BASE + 0x1234);
         assert_eq!(l.we_raise(0x10_0000), 0x10_0000);
+        l.shared.pool_mgr.lock_or_recover().free(whole);
         // DosAllocMem(OBJ_ANY) allocates in the pool, DosFreeMem frees it.
         l.guest_write::<u64>(0x9000, 0).unwrap();
         assert_eq!(l.dos_alloc_mem(0x9000, 0x2000, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY), NO_ERROR);

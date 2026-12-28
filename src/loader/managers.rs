@@ -291,7 +291,7 @@ impl<A: Address> MemoryManager<A> {
     /// space above the last allocation (`DosMemAvail`).
     pub fn largest_free(&self) -> A {
         let top = self.limit.saturating_sub(self.next_free);
-        self.free_by_size.iter().next_back().map_or(top, |&(n, _)| n.max(top))
+        self.free_by_size.iter().rev().find(|&&(n, a)| a + n <= self.limit).map_or(top, |&(n, _)| n.max(top))
     }
 
     /// Whether `addr` lies in an allocated block.
@@ -327,7 +327,7 @@ impl<A: Address> MemoryManager<A> {
         // before and after the run stays free. Rare: a walk of the free blocks.
         let fit = self.free.iter().find_map(|(&b, &n)| {
             let a = b.checked_next_multiple_of(tile)?;
-            a.checked_add(size_pages).filter(|&e| e <= b + n).map(|_| (b, n, a))
+            a.checked_add(size_pages).filter(|&e| e <= b + n && e <= self.limit).map(|_| (b, n, a))
         });
         if let Some((b, n, addr)) = fit {
             self.remove_free(b);
@@ -370,7 +370,8 @@ impl<A: Address> MemoryManager<A> {
         let size = size.page_round_up()?;
         // First, the smallest freed block that fits (best fit, the lowest
         // address among equals), split, its rest staying free.
-        if let Some(&(n, addr)) = self.free_by_size.range((size, A::ZERO)..).next() {
+        // One in the reserve is not for the program (`alloc_record`).
+        if let Some(&(n, addr)) = self.free_by_size.range((size, A::ZERO)..).find(|&&(_, a)| a + size <= self.limit) {
             self.remove_free(addr);
             if n > size { self.insert_free(addr + size, n - size); }
             self.take(addr, size);
@@ -717,6 +718,23 @@ mod tests {
     /// marks keep the allocator's invariants after every step.
     /// At 64 bits (ADR-0210): blocks larger than 4 GB, past it, merged and
     /// reused as at 32; a size past the width fails, never wraps.
+    /// The reserve for exceptions' records stays theirs also when they are
+    /// freed out of order: a program's allocation does not take it.
+    #[test]
+    fn the_record_reserve_is_not_given_to_the_program() {
+        const PAGE: u32 = 0x1000;
+        let mut m = MemoryManager::<u32>::new(0x1_0000, 0x1_0000 + 2 * PAGE).with_record_reserve(2 * PAGE);
+        // (The reserve comes off the end of what it was given.)
+        while m.alloc(PAGE).is_some() {}
+        let (a, b) = (m.alloc_record(PAGE).unwrap(), m.alloc_record(PAGE).unwrap());
+        m.free(a);
+        assert_eq!((m.largest_free(), m.alloc(PAGE), m.alloc_tile_aligned(PAGE)), (0, None, None));
+        assert_eq!(m.alloc_record(PAGE), Some(a));
+        m.free(a);
+        m.free(b);
+        assert_eq!(m.alloc(PAGE), None);
+    }
+
     #[test]
     fn the_allocator_works_at_64_bits() {
         const GB: u64 = 1 << 30;

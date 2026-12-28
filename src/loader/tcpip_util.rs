@@ -177,16 +177,19 @@ impl super::Loader {
         None
     }
 
-    /// A per-process guest buffer of `size` bytes kept in `slot`.
+    /// A per-process guest buffer of `size` bytes kept in `slot`, made at
+    /// the first call. The socket and memory locks are never held together
+    /// (one thread took them in one order and one in the other: a review);
+    /// of a buffer two threads made at once the first is kept.
     pub(crate) fn net_buffer(&self, slot: fn(&mut super::tcpip::SocketManager) -> &mut Option<u32>, size: u32) -> Option<u32> {
-        let mut sockets = self.shared.socket_mgr.lock_or_recover();
-        if let Some(addr) = *slot(&mut sockets) { return Some(addr); }
+        if let Some(addr) = *slot(&mut self.shared.socket_mgr.lock_or_recover()) { return Some(addr); }
         // Warpine's own (ADR-0193 rule 3): a program freeing the address
         // `inet_ntoa` gave would have Warpine write its next answer into
         // whatever the block became.
         let addr = self.shared.mem_mgr.lock_or_recover().alloc_kept(size)?;
-        *slot(&mut sockets) = Some(addr);
-        Some(addr)
+        let kept = *slot(&mut self.shared.socket_mgr.lock_or_recover()).get_or_insert(addr);
+        if kept != addr { self.shared.mem_mgr.lock_or_recover().free(addr); }
+        Some(kept)
     }
 
     /// inet_addr: the network-order address of a dotted string, or

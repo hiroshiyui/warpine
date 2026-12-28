@@ -297,7 +297,9 @@ impl super::Loader {
     pub(crate) fn absent_page_takes_write(&self, page: u32) -> bool {
         if !self.shared.process_tables_ready.load(Ordering::Acquire) { return true; }
         if let Some(takes) = self.shared.vmem.lock_or_recover().takes_a_calls_write(page) { return takes; }
-        !self.shared.mem_mgr.lock_or_recover().is_free(page)
+        let pool = self.shared.we_pool.load(Ordering::Acquire) && (WE_POOL_BASE..WE_POOL_ALLOC_END).contains(&page);
+        let memory = if pool { &self.shared.pool_mgr } else { &self.shared.mem_mgr };
+        !memory.lock_or_recover().is_free(page)
     }
 
     /// Whether `addr` is an allocated page whose process-table entry is
@@ -995,6 +997,11 @@ mod tests {
         l.shared.mem_mgr.lock().unwrap().free(new);
         l.sync_allocations();
         assert!(!l.guest_output_ok(new, 4), "free memory");
+        // A WE program's OBJ_ANY memory, below 4 GB in Warpine's view.
+        assert!(l.enable_we_pool());
+        let block = l.pool_alloc_zeroed(PAGE_SIZE).unwrap();
+        assert!(l.guest_output_ok(block, PAGE_SIZE as usize));
+        assert!(!l.guest_output_ok(block, PAGE_SIZE as usize + 1), "nothing behind it");
     }
 
     /// A sparse stack: its top page committed, a guard below, the rest

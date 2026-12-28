@@ -482,6 +482,7 @@ mod tests {
         assert_eq!(l.read_at::<u32>(GuestPtr::narrow(gdt)), None);
         l.shared.we_program.store(true, Ordering::Relaxed);
         assert!(l.enable_we_pool());
+        assert_eq!(l.pool_alloc_zeroed(0x3000), Some(WE_POOL_BASE));
         let window = GuestPtr::wide(WE_HIGH_BASE + 0x2000);
         assert_eq!(l.write_at::<u64>(window, 0xAABB_CCDD_EEFF_0011), Some(()));
         assert_eq!(l.guest_read::<u64>(WE_POOL_BASE + 0x2000), Some(0xAABB_CCDD_EEFF_0011), "the window is the pool");

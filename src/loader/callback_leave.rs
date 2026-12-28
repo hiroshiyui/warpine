@@ -183,6 +183,8 @@ impl Loader {
     /// on, records stayed allocated, and at the nesting limit no procedure
     /// was called any more (api_abuse). Only within the thread's own stack:
     /// a program that switches stacks inside a procedure has not left it.
+    /// (One whose other stack is an array in a caller's frame cannot be told
+    /// from one that left: ADR-0110 addendum.)
     pub(crate) fn let_go_of_left(&self, vcpu_id: u32, stack: &mut Vec<CallbackFrame>, esp: u64) {
         let mut own_stack = None;
         while let Some(top) = stack.last() && top.call_cfa != 0 && esp >= top.call_cfa && leavable(&top.kind) {
@@ -264,7 +266,9 @@ impl Loader {
             | ChainThen::DialogMnemonic { .. } | ChainThen::MleOverflow { .. } | ChainThen::SomStoreLast { .. }
             | ChainThen::SomFindClassNamed { .. } | ChainThen::SomFindInFile { .. }
             | ChainThen::SomIrRepository { .. } | ChainThen::HelpSubitemNotFound { .. } | ChainThen::HelpKeys { .. }
-            | ChainThen::HelpAfterHooks { .. } | ChainThen::Rexx { .. } | ChainThen::StartProcess => {}
+            | ChainThen::HelpAfterHooks { .. } | ChainThen::StartProcess => {}
+            // The interpreter waits for an answer that does not come.
+            ChainThen::Rexx { session } => self.rexx_left(session),
             ChainThen::Drag => self.drag_left(tid, chain.steps.len()),
             // No frame changes its state: the innermost call's list goes.
             ChainThen::MultMinMax => {
@@ -519,6 +523,20 @@ pub(super) mod tests {
         let cfa = stack[0].call_cfa as u32;
         assert_eq!(l.callback_query(&mut stack, CallbackQuery::Leave { cfa }), ERROR_NOT_SUPPORTED);
         assert_eq!(stack.len(), 2, "nothing dropped");
+    }
+
+    /// A REXX program whose handler is left ends, and so does its thread:
+    /// it waited for the handler's answer for good.
+    #[test]
+    fn leaving_a_rexx_handler_ends_the_program() {
+        let l = Loader::new_mock();
+        let (then, done) = crate::loader::rexxapi::tests::in_a_handler(&l);
+        l.let_go(chain_frame(0, then));
+        let started = std::time::Instant::now();
+        while !done() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(10), "the interpreter goes on waiting");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
     /// Round eighty-one: every ending that ran in a modal loop takes the
