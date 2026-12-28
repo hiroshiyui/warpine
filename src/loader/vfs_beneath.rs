@@ -38,6 +38,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
+use super::session_threads::ran_out;
 
 /// A drive's root, held open: the start of every walk.
 #[derive(Debug)]
@@ -306,6 +307,16 @@ impl RootDir {
     /// Whether `host` exists inside the drive (a link followed).
     pub fn exists(&self, host: &Path) -> bool {
         self.metadata(host).is_ok()
+    }
+
+    /// [`Self::exists`], or the error of a process without a descriptor or
+    /// memory to look with, which is no answer.
+    pub fn found(&self, host: &Path) -> io::Result<bool> {
+        match self.metadata(host) {
+            Ok(_) => Ok(true),
+            Err(e) if ran_out(&e) => Err(e),
+            Err(_) => Ok(false),
+        }
     }
 
     /// The real host path of `host`: its links followed by the kernel's

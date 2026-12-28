@@ -26,6 +26,7 @@ use log::{debug, warn};
 use super::vfs::*;
 use super::vfs_beneath::RootDir;
 use super::file_attrs::Store;
+use super::session_threads::ran_out;
 
 // ── Helper: DOS date/time conversion ──
 
@@ -138,7 +139,7 @@ impl DirCache {
 
     /// Look up a component case-insensitively using the cache.
     /// Returns the original-cased name if found.
-    fn lookup(&self, root: &RootDir, dir: &Path, component_lower: &str) -> Option<String> {
+    fn lookup(&self, root: &RootDir, dir: &Path, component_lower: &str) -> std::io::Result<Option<String>> {
         let mut cache = self.entries.lock().unwrap();
 
         // A fresh entry that knows the name answers. A name it does not
@@ -147,19 +148,24 @@ impl DirCache {
         if let Some(entry) = cache.get(dir)
             && entry.created.elapsed().as_millis() < DIR_CACHE_TTL_MS
             && let Some(name) = entry.names.get(component_lower) {
-                return Some(name.clone());
+                return Ok(Some(name.clone()));
         }
 
         // Populate cache from readdir(), beneath the drive's root; a name
         // that is not UTF-8 can never be asked for.
         let mut names = HashMap::new();
-        for name in root.names(dir).ok()? {
+        let listed = match root.names(dir) {
+            Ok(names) => names,
+            Err(e) if ran_out(&e) => return Err(e),
+            Err(_) => return Ok(None),
+        };
+        for name in listed {
             let Ok(name) = name.into_string() else { continue };
             names.insert(name.to_ascii_lowercase(), name);
         }
         let result = names.get(component_lower).cloned();
         cache.insert(dir.to_path_buf(), DirCacheEntry { names, created: Instant::now() });
-        result
+        Ok(result)
     }
 
     /// Invalidate cache for a directory (call after creating/deleting/renaming files).
@@ -312,11 +318,12 @@ const SIDECAR_NEW_SUFFIX: &str = ".new";
 ///
 /// Both look beneath the drive's root (`vfs_beneath.rs`), never through a
 /// link out of it.
-fn resolve_component_case_insensitive(root: &RootDir, dir: &Path, component: &str, cache: &DirCache) -> Option<String> {
+fn resolve_component_case_insensitive(root: &RootDir, dir: &Path, component: &str, cache: &DirCache)
+    -> std::io::Result<Option<String>> {
     // Fast path: exact match
     let exact = dir.join(component);
-    if root.exists(&exact) {
-        return Some(component.to_string());
+    if root.found(&exact)? {
+        return Ok(Some(component.to_string()));
     }
 
     // Fallback: use cached directory listing for case-insensitive match
@@ -325,11 +332,14 @@ fn resolve_component_case_insensitive(root: &RootDir, dir: &Path, component: &st
 }
 
 /// Resolve a full relative path case-insensitively, walking from root.
-/// Returns the canonical host path if found, or None.
-fn resolve_path_case_insensitive_cached(beneath: &RootDir, rel_path: &str, cache: &DirCache) -> Option<PathBuf> {
+/// Returns the canonical host path if found, or None. An error when this
+/// process has no descriptor or memory left to look with: a file there was
+/// taken for one that is not, and the user's profile, read as empty then,
+/// could be written over (ADR-0244).
+fn resolve_path_case_insensitive_cached(beneath: &RootDir, rel_path: &str, cache: &DirCache) -> std::io::Result<Option<PathBuf>> {
     let root = beneath.root();
     if rel_path.is_empty() {
-        return Some(root.to_path_buf());
+        return Ok(Some(root.to_path_buf()));
     }
 
     let mut current = root.to_path_buf();
@@ -340,14 +350,15 @@ fn resolve_path_case_insensitive_cached(beneath: &RootDir, rel_path: &str, cache
         if component == ".." {
             // Go up, but never above root
             if current != root {
-                current = current.parent()?.to_path_buf();
+                let Some(parent) = current.parent() else { return Ok(None) };
+                current = parent.to_path_buf();
             }
             continue;
         }
-        let resolved = resolve_component_case_insensitive(beneath, &current, component, cache)?;
+        let Some(resolved) = resolve_component_case_insensitive(beneath, &current, component, cache)? else { return Ok(None) };
         current = current.join(resolved);
     }
-    Some(current)
+    Ok(Some(current))
 }
 
 // ── OS/2 wildcard matching (HPFS semantics) ──
@@ -647,7 +658,11 @@ impl HostDirBackend {
     /// For new files: resolves the parent case-insensitively, preserves the
     /// filename as given (case-preserving on creation).
     /// Resolve a relative path using the directory cache.
-    fn resolve_ci(&self, rel_path: &str) -> Option<PathBuf> {
+    fn resolve_ci(&self, rel_path: &str) -> VfsResult<Option<PathBuf>> {
+        self.look_up(rel_path).map_err(|e| Self::map_io_error(&e))
+    }
+
+    fn look_up(&self, rel_path: &str) -> std::io::Result<Option<PathBuf>> {
         if self.kernel_casefold.load(Ordering::Relaxed) {
             // Kernel handles case-insensitivity — just join and check
             // existence; `.` and `..` resolved first, so the host is never
@@ -657,19 +672,28 @@ impl HostDirBackend {
             // file has one path (code review 2026-12-04: "A.TXT" and
             // "a.txt" were two keys, so DosCopy of one onto the other
             // emptied it and sharing modes could be passed by case).
-            let rel = super::vfs::normalize_rel_path(rel_path)?;
-            if let Some(found) = resolve_path_case_insensitive_cached(&self.beneath, &rel, &self.dir_cache) {
-                return Some(found);
+            let Some(rel) = super::vfs::normalize_rel_path(rel_path) else { return Ok(None) };
+            if let Some(found) = resolve_path_case_insensitive_cached(&self.beneath, &rel, &self.dir_cache)? {
+                return Ok(Some(found));
             }
             let candidate = self.root.join(rel);
-            if self.beneath.exists(&candidate) { Some(candidate) } else { None }
+            Ok(self.beneath.found(&candidate)?.then_some(candidate))
         } else {
             resolve_path_case_insensitive_cached(&self.beneath, rel_path, &self.dir_cache)
         }
     }
 
+    /// `ERROR_PATH_NOT_FOUND` unless `host` is a folder of the drive.
+    fn need_dir(&self, host: &Path) -> VfsResult<()> {
+        match self.beneath.metadata(host) {
+            Ok(m) if m.is_dir() => Ok(()),
+            Err(e) if ran_out(&e) => Err(Self::map_io_error(&e)),
+            Ok(_) | Err(_) => Err(Os2Error::PATH_NOT_FOUND),
+        }
+    }
+
     fn resolve_existing(&self, rel_path: &str) -> VfsResult<PathBuf> {
-        let resolved = self.resolve_ci(rel_path)
+        let resolved = self.resolve_ci(rel_path)?
             .ok_or(Os2Error::FILE_NOT_FOUND)?;
         self.enforce_sandbox(&resolved)?;
         Ok(resolved)
@@ -696,17 +720,16 @@ impl HostDirBackend {
         let parent = if parent_rel.is_empty() {
             self.root.clone()
         } else {
-            self.resolve_ci(parent_rel)
+            self.resolve_ci(parent_rel)?
                 .ok_or(Os2Error::PATH_NOT_FOUND)?
         };
 
-        if !self.beneath.metadata(&parent).is_ok_and(|m| m.is_dir()) {
-            return Err(Os2Error::PATH_NOT_FOUND);
-        }
+        self.need_dir(&parent)?;
 
         // An entry that exists in another case is the same file (OS/2's
         // names are case-insensitive): never a second one beside it.
         let filename = resolve_component_case_insensitive(&self.beneath, &parent, filename, &self.dir_cache)
+            .map_err(|e| Self::map_io_error(&e))?
             .unwrap_or_else(|| filename.to_string());
         let full = parent.join(filename);
         self.enforce_sandbox(&full)?;
@@ -749,11 +772,13 @@ impl HostDirBackend {
                 let canon_parent = match self.beneath.canonical(parent) {
                     Ok(real) => real,
                     Err(e) if is(&e, libc::EACCES) => return denied("Parent path traversal", parent),
+                    Err(e) if ran_out(&e) => return Err(Self::map_io_error(&e)),
                     Err(_) => return Err(Os2Error::PATH_NOT_FOUND),
                 };
                 let filename = path.file_name().ok_or(Os2Error::PATH_NOT_FOUND)?;
                 canon_parent.join(filename)
             }
+            Err(e) if ran_out(&e) => return Err(Self::map_io_error(&e)),
             Err(_) => return Err(Os2Error::PATH_NOT_FOUND),
         };
 
@@ -889,6 +914,8 @@ impl HostDirBackend {
                 // Check for disk full via raw OS error
                 if let Some(os_err) = e.raw_os_error() {
                     if os_err == libc::ENOSPC { return Os2Error::DISK_FULL; }
+                    if matches!(os_err, libc::EMFILE | libc::ENFILE) { return Os2Error::TOO_MANY_OPEN_FILES; }
+                    if os_err == libc::ENOMEM { return Os2Error::NOT_ENOUGH_MEMORY; }
                     if os_err == libc::EINTR { return Os2Error::INTERRUPT; }
                     if os_err == libc::ENAMETOOLONG { return Os2Error::FILENAME_EXCED_RANGE; }
                 }
@@ -1035,7 +1062,7 @@ impl VfsBackend for HostDirBackend {
         _attributes: FileAttribute,
     ) -> VfsResult<(VfsFileHandle, OpenAction)> {
         // Try case-insensitive resolution of existing file
-        let existing = self.resolve_ci(path);
+        let existing = self.resolve_ci(path)?;
         let (host_path, action) = match (&existing, flags.exist_action, flags.new_action) {
             // File exists
             (Some(p), ExistAction::Open, _) => {
@@ -1186,7 +1213,7 @@ impl VfsBackend for HostDirBackend {
         let (host, flags) = match how {
             super::vfs::HostOpen::Read => (self.resolve_existing(rel)?, libc::O_RDONLY),
             super::vfs::HostOpen::Write { append } => {
-                let host = self.resolve_ci(rel).map_or_else(|| self.resolve_for_create(rel), Ok)?;
+                let host = self.resolve_ci(rel)?.map_or_else(|| self.resolve_for_create(rel), Ok)?;
                 (host, libc::O_WRONLY | libc::O_CREAT | if append { libc::O_APPEND } else { libc::O_TRUNC })
             }
         };
@@ -1228,13 +1255,11 @@ impl VfsBackend for HostDirBackend {
         let dir_path = if dir_part.is_empty() {
             self.root.clone()
         } else {
-            self.resolve_ci(dir_part)
+            self.resolve_ci(dir_part)?
                 .ok_or(Os2Error::PATH_NOT_FOUND)?
         };
         let canon_dir = self.sandboxed_path(&dir_path)?;
-        if !self.beneath.metadata(&canon_dir).is_ok_and(|m| m.is_dir()) {
-            return Err(Os2Error::PATH_NOT_FOUND);
-        }
+        self.need_dir(&canon_dir)?;
 
         // Collect all matching entries (wildcard + attribute filter), the
         // folder read beneath the drive's root (vfs_beneath.rs).
@@ -1373,7 +1398,11 @@ impl VfsBackend for HostDirBackend {
         // entry under another case is a rename that takes the caller's
         // spelling of the name (the Reference: DosMove "can be used to
         // change the case of a file").
-        let same = self.resolve_existing(new_path).is_ok_and(|existing| existing == old_host);
+        let same = match self.resolve_existing(new_path) {
+            Ok(existing) => existing == old_host,
+            Err(Os2Error::TOO_MANY_OPEN_FILES) => return Err(Os2Error::TOO_MANY_OPEN_FILES),
+            Err(_) => false,
+        };
         let new_host = match new_path.rsplit('/').next().filter(|n| same && !n.is_empty() && *n != "." && *n != "..") {
             Some(name) => old_host.with_file_name(name),
             None => self.resolve_for_create(new_path)?,
@@ -1911,7 +1940,7 @@ mod tests {
 
         // Should find it with different casing
         let cache = DirCache::new();
-        let resolved = resolve_path_case_insensitive_cached(&backend.beneath, "helloworld.txt", &cache);
+        let resolved = resolve_path_case_insensitive_cached(&backend.beneath, "helloworld.txt", &cache).unwrap();
         assert!(resolved.is_some());
         let resolved = resolved.unwrap();
         assert!(resolved.exists());
@@ -1931,6 +1960,26 @@ mod tests {
         assert_eq!(backend.resolve_for_create("old.TXT").unwrap(), tmp.path().canonicalize().unwrap().join("Old.txt"));
     }
 
+    /// ADR-0244: without a descriptor to look with, a file is not "not
+    /// found": the profile of a user would be read as empty and saved over,
+    /// and a second file made beside one in another case.
+    #[test]
+    fn a_lookup_without_descriptors_says_so() {
+        use super::super::session_threads::tests::without_descriptors;
+        without_descriptors("loader::vfs_hostdir::tests::a_lookup_without_descriptors_says_so", |use_up| {
+            let (tmp, backend) = create_temp_backend();
+            fs::write(tmp.path().join("Os2.ini"), b"kept").unwrap();
+            let open = |name: &str| backend.open(name, OpenMode::ReadOnly, SharingMode::DenyNone,
+                OpenFlags { exist_action: ExistAction::Open, new_action: NewAction::Fail }, FileAttribute::NORMAL).map(|_| ());
+            let all = use_up();
+            let found = (open("OS2.INI"), open("Os2.ini"), backend.resolve_for_create("OS2.INI"), backend.rename("Os2.ini", "NEW.INI"));
+            drop(all);
+            let short = Os2Error::TOO_MANY_OPEN_FILES;
+            assert_eq!(found, (Err(short), Err(short), Err(short), Err(short)));
+            assert_eq!((open("OS2.INI"), open("NONE.INI")), (Ok(()), Err(Os2Error::FILE_NOT_FOUND)));
+        });
+    }
+
     /// A file made outside the backend after its directory was cached is
     /// found at once, in any case.
     #[test]
@@ -1938,11 +1987,11 @@ mod tests {
         let (tmp, backend) = create_temp_backend();
         File::create(tmp.path().join("Old.txt")).unwrap();
         let cache = DirCache::new();
-        assert!(resolve_path_case_insensitive_cached(&backend.beneath, "old.txt", &cache).is_some());
+        assert!(resolve_path_case_insensitive_cached(&backend.beneath, "old.txt", &cache).unwrap().is_some());
         File::create(tmp.path().join("New.TXT")).unwrap();
-        let found = resolve_path_case_insensitive_cached(&backend.beneath, "NEW.txt", &cache);
+        let found = resolve_path_case_insensitive_cached(&backend.beneath, "NEW.txt", &cache).unwrap();
         assert_eq!(found, Some(backend.root.join("New.TXT")));
-        assert!(resolve_path_case_insensitive_cached(&backend.beneath, "none.txt", &cache).is_none());
+        assert!(resolve_path_case_insensitive_cached(&backend.beneath, "none.txt", &cache).unwrap().is_none());
     }
 
     #[test]
@@ -1952,7 +2001,7 @@ mod tests {
         File::create(tmp.path().join("MyDir/Test.Txt")).unwrap();
 
         let cache = DirCache::new();
-        let resolved = resolve_path_case_insensitive_cached(&backend.beneath, "mydir/test.txt", &cache);
+        let resolved = resolve_path_case_insensitive_cached(&backend.beneath, "mydir/test.txt", &cache).unwrap();
         assert!(resolved.is_some());
         assert!(resolved.unwrap().exists());
     }
