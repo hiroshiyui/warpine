@@ -396,6 +396,15 @@ impl<A: Address> PageMap<A> {
         Some(access_of(region.pages.get(index_of(base, addr))))
     }
 
+    /// Whether a call may write for the program at `addr`, on a page that
+    /// is not present: a guard page, and a thread's stack below its
+    /// committed part, where Warpine builds frames; not memory reserved
+    /// only. None outside every tracked allocation.
+    pub fn takes_a_calls_write(&self, addr: A) -> Option<bool> {
+        let (base, region) = self.find(addr)?;
+        Some(region.stack || committed(region.pages.get(index_of(base, addr))))
+    }
+
     /// How many pages of the allocation at `base` are committed.
     pub fn committed_pages(&self, base: A) -> Option<usize> {
         self.regions.get(&base).map(|r| r.pages.count(r.all(), committed))

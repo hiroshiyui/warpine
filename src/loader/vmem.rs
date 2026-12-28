@@ -289,6 +289,17 @@ impl super::Loader {
         }
     }
 
+    /// Whether a call may write for the program on the page at `page`,
+    /// whose process-table entry is not present: not where the program only
+    /// reserved memory, nor where it has none. The program traps there; a
+    /// call that wrote on would go through to what lies behind, its other
+    /// blocks and its threads' stacks (ADR-0244).
+    pub(crate) fn absent_page_takes_write(&self, page: u32) -> bool {
+        if !self.shared.process_tables_ready.load(Ordering::Acquire) { return true; }
+        if let Some(takes) = self.shared.vmem.lock_or_recover().takes_a_calls_write(page) { return takes; }
+        !self.shared.mem_mgr.lock_or_recover().is_free(page)
+    }
+
     /// Whether `addr` is an allocated page whose process-table entry is
     /// present now (a fault there came before this vCPU saw the
     /// allocation: run the instruction again).
@@ -483,8 +494,12 @@ impl super::Loader {
             Some(Err(e)) => return e,
             Some(Ok(o)) => o,
         };
+        // Pages of the program's own, zeroed in the same hold: not by a
+        // call's write for it, which looks at the page states itself.
         for &page in &outcome.committed {
-            self.write_out_bytes(page, &[0u8; PAGE_SIZE as usize]);
+            if self.shared.guest_mem.write_bytes(page, &[0u8; PAGE_SIZE as usize]).is_none() {
+                log::warn!("a page committed at {page:#x} lies outside guest memory");
+            }
         }
         drop(vmem);
         self.apply_page_changes(&outcome.changes);
@@ -947,6 +962,34 @@ mod tests {
         l.guest_write::<u32>(pcb, u32::MAX).unwrap();
         assert_eq!(l.dos_query_mem(MAGIC_API_BASE as u32, pcb, pflag), NO_ERROR);
         assert_eq!(l.guest_read::<u32>(pcb), Some(PAGE_SIZE), "no overflow from a huge size");
+    }
+
+    /// ADR-0244: a call writes for the program only where it has memory: a
+    /// read of 64 MB into a buffer of 32 bytes went through the reserved
+    /// page behind it and on over a thread's stack.
+    #[test]
+    fn a_call_does_not_write_past_the_programs_memory() {
+        let l = super::super::Loader::new_mock();
+        l.ensure_process_tables();
+        let (pp, two) = (0x3000, 2 * PAGE_SIZE);
+        assert_eq!(l.dos_alloc_mem(pp, two, PAG_READ | PAG_WRITE), NO_ERROR);
+        let block = l.guest_read::<u32>(pp).unwrap();
+        assert_eq!(l.dos_set_mem(block, PAGE_SIZE, RW), NO_ERROR);
+        let stack = l.shared.mem_mgr.lock().unwrap().alloc(0x10000).unwrap();
+        l.sparse_thread_stack(stack, 0x10000);
+        assert!(l.guest_output_ok(block + PAGE_SIZE - 32, 32));
+        assert!(!l.guest_output_ok(block + PAGE_SIZE - 32, 33), "the next page is only reserved");
+        assert!(l.guest_slice_mut(block, (stack + 0x10000 - block) as usize).is_none());
+        assert!(l.guest_write_bytes(block + PAGE_SIZE, &[1]).is_none());
+        assert_eq!(l.dos_set_mem(block + PAGE_SIZE, PAGE_SIZE, RW | PAG_GUARD), NO_ERROR);
+        assert!(l.guest_output_ok(block, two as usize), "a guard page is the program's");
+        assert!(l.guest_output_ok(stack + 0x8000, 0x8000), "a stack grows");
+        // Allocated just now, and not in the tables yet; then free.
+        let new = l.shared.mem_mgr.lock().unwrap().alloc(PAGE_SIZE).unwrap();
+        assert!(l.guest_output_ok(new, 4));
+        l.shared.mem_mgr.lock().unwrap().free(new);
+        l.sync_allocations();
+        assert!(!l.guest_output_ok(new, 4), "free memory");
     }
 
     /// A sparse stack: its top page committed, a guard below, the rest

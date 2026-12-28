@@ -726,6 +726,9 @@ impl super::Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Memory below the allocator's, for a call's outputs.
+    const PLACE: u32 = 0x1000;
     use crate::loader::session_records::{hex_name, unhex_name};
     use std::sync::Arc;
 
@@ -1029,8 +1032,8 @@ mod tests {
             });
             let _stop = Stop(&done);
             for i in 0..300 {
-                assert_eq!(l.arena_alloc(DYNAMIC_ALLOC_BASE, None, 0x1000, PAG_READ | PAG_WRITE), Some(NO_ERROR));
-                assert_eq!(l.guest_read::<u32>(DYNAMIC_ALLOC_BASE), Some(SHARED_ARENA_BASE), "the lowest block");
+                assert_eq!(l.arena_alloc(PLACE, None, 0x1000, PAG_READ | PAG_WRITE), Some(NO_ERROR));
+                assert_eq!(l.guest_read::<u32>(PLACE), Some(SHARED_ARENA_BASE), "the lowest block");
                 std::thread::yield_now();
                 assert_eq!(l.arena_free(SHARED_ARENA_BASE), Some(NO_ERROR));
                 let e = l.system_read::<u64>(pte).unwrap();
@@ -1051,8 +1054,8 @@ mod tests {
         let l = loader_in_session(d.path());
         l.shared.process_tables_ready.store(true, Ordering::Release);
         let pte = process_pte_at(SHARED_ARENA_BASE).unwrap();
-        assert_eq!(l.arena_alloc(DYNAMIC_ALLOC_BASE, None, 0x1000, PAG_READ | PAG_WRITE), Some(NO_ERROR));
-        assert_eq!(l.guest_read::<u32>(DYNAMIC_ALLOC_BASE), Some(SHARED_ARENA_BASE));
+        assert_eq!(l.arena_alloc(PLACE, None, 0x1000, PAG_READ | PAG_WRITE), Some(NO_ERROR));
+        assert_eq!(l.guest_read::<u32>(PLACE), Some(SHARED_ARENA_BASE));
         assert!(matches!(l.arena_fault(SHARED_ARENA_BASE, true, false), Some(super::super::vmem::FaultKind::Retry)), "mapped by a fault");
         let mapped = l.system_read::<u64>(pte).unwrap();
         assert_eq!(mapped & 1, 1, "present");

@@ -277,6 +277,12 @@ impl<A: Address> MemoryManager<A> {
         self.block_holding(addr).is_some()
     }
 
+    /// Whether `addr` lies in memory this allocator has and nobody holds.
+    pub fn is_free(&self, addr: A) -> bool {
+        (addr >= self.next_free && addr < self.limit)
+            || self.free.range(..=addr).next_back().is_some_and(|(&b, &n)| addr - b < n)
+    }
+
     pub fn alloc(&mut self, size: A) -> Option<A> {
         self.alloc_reporting(size).map(|(addr, _)| addr)
     }

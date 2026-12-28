@@ -777,8 +777,8 @@ impl super::Loader {
     /// Whether the guest's own pages let `len` bytes at `offset` be
     /// written: none of them is present read-only in the process's page
     /// tables (a read-only or code object of a module, memory `DosSetMem`
-    /// took write access from). A page that is not present (not yet
-    /// committed, a guard page) is left to the call, as before. Code
+    /// took write access from), and none is absent where the program has no
+    /// memory (`absent_page_takes_write`). Code
     /// review 2026-12-03: a host write for the guest (`DosRead` into its
     /// own code) bypassed the protection the guest itself has.
     fn guest_pages_writable(&self, offset: u32, len: usize) -> bool {
@@ -789,7 +789,7 @@ impl super::Loader {
             let Ok(p) = u32::try_from(p) else { return true };
             let Some(entry) = process_pte_at(p).and_then(|at| self.system_read::<u64>(at)) else { return true };
             let access = pte_access(entry);
-            access == super::paging::PageAccess::None || access.writable()
+            if access == super::paging::PageAccess::None { self.absent_page_takes_write(p) } else { access.writable() }
         })
     }
 

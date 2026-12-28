@@ -548,11 +548,11 @@ impl super::Loader {
             // tiled selector reaches all of it (16:16 entries, ADR-0138).
             let addr = if exec {
                 let whole = size.checked_next_multiple_of(TILE_SIZE).unwrap_or(size);
-                self.shared.mem_mgr.lock_or_recover().alloc_tile_kept(whole)
-                    .filter(|&a| self.guest_write_bytes(a, &vec![0u8; whole as usize]).is_some())
+                let tile = self.shared.mem_mgr.lock_or_recover().alloc_tile_kept(whole);
+                tile.filter(|&a| self.guest_write_bytes(a, &vec![0u8; whole as usize]).is_some())
             } else if obj.flags & super::vmem::LX_OBJECT_BIG == 0 && size <= TILE_SIZE {
-                self.shared.mem_mgr.lock_or_recover().alloc_tile_kept(size)
-                    .filter(|&a| self.guest_write_bytes(a, &vec![0u8; size as usize]).is_some())
+                let tile = self.shared.mem_mgr.lock_or_recover().alloc_tile_kept(size);
+                tile.filter(|&a| self.guest_write_bytes(a, &vec![0u8; size as usize]).is_some())
             } else {
                 self.alloc_zeroed_kept(size)
             };
