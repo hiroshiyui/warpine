@@ -36,8 +36,14 @@ enum {
     T_PFILE,        /* a file of DosProtectOpen's */
     T_MEMORY,       /* a block of DosAllocMem's */
     T_SHARED,       /* a block of DosAllocSharedMem's */
+    T_LISTENER,     /* a TCP socket that listens on the loopback */
+    T_FRESH,        /* a TCP socket no call was made on */
     T_FRAME,        /* a standard window's frame */
     T_PROC,         /* a window procedure */
+    T_DRAGINFO,     /* what DrgAllocDraginfo gives, its item set */
+    T_DRAGXFER,     /* what DrgAllocDragtransfer gives */
+    T_MENU,         /* a menu window with one item */
+    T_HELP,         /* a help instance */
     T_COUNT
 };
 
@@ -85,12 +91,30 @@ typedef struct {
 
 /* things.c: making and ending what calls need. */
 ULONG_PTR make_thing(THREAD *t, int kind);
-int still_there(int kind, ULONG_PTR h);
+int still_there(THREAD *t, int kind, ULONG_PTR h);
 void end_thing(THREAD *t, int kind, ULONG_PTR h);
 int set_up_things(void);
 void make_files(void);
 extern volatile ULONG_PTR nothing_calls;
 ULONG_PTR APIENTRY nothing(void);
+
+/* pm_things.c: the same for the PM's, in api_abuse_pm. */
+#ifdef ABUSE_PM
+void start_pm(THREAD *t);
+void end_pm(THREAD *t);
+void pump(THREAD *t);
+void end_waiting(THREAD *t);
+ULONG_PTR make_pm_thing(THREAD *t, int kind);
+int pm_still_there(THREAD *t, int kind, ULONG_PTR h);
+void end_pm_thing(THREAD *t, int kind, ULONG_PTR h);
+#else
+#define start_pm(t) ((void)(t))
+#define end_pm(t) ((void)(t))
+#define pump(t) ((void)(t))
+#define make_pm_thing(t, kind) 0
+#define pm_still_there(t, kind, h) 1
+#define end_pm_thing(t, kind, h) ((void)0)
+#endif
 
 /* witness.c: a program beside it that does no wrong. */
 int witness(ULONG ms);

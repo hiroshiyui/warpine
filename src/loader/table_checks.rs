@@ -13,10 +13,12 @@ use super::mutex_ext::MutexExt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Holdings { memory: usize, semaphores: usize, queues: usize, pipes: usize, files: usize }
 
-/// Calls that may fail and still have ended or made something, and why.
-const FAILS_AFTER_A_CHANGE: &[(&str, &str)] = &[
-    ("DosClose", "a file is closed even when its last write failed"),
-    ("DosLoadModule", "a DLL whose initialization failed ran, and what it made is its own"),
+/// Calls that may fail (with the error named, or any) and still have ended
+/// or made something, and why.
+const FAILS_AFTER_A_CHANGE: &[(&str, Option<u32>, &str)] = &[
+    ("DosClose", None, "a file is closed even when its last write failed"),
+    ("DosLoadModule", None, "a DLL whose initialization failed ran, and what it made is its own"),
+    ("DosFindFirst", Some(super::constants::ERROR_EAS_DIDNT_FIT), "it gives the first entry and the search's handle all the same"),
 ];
 
 /// Tables up to this many entries are checked after every call
@@ -114,7 +116,7 @@ impl super::Loader {
         self.check_kernel_invariants(ordinal);
         let (Some(before), Some(rc)) = (before, rc.filter(|&rc| rc != NO_ERROR)) else { return };
         let name = super::api_registry::find(ordinal).map_or("?", |e| e.name);
-        if FAILS_AFTER_A_CHANGE.iter().any(|(n, _)| *n == name) { return; }
+        if FAILS_AFTER_A_CHANGE.iter().any(|&(n, code, _)| n == name && code.is_none_or(|c| c == rc)) { return; }
         let now = self.holdings();
         assert!(now == before, "{name} failed with error {rc} and changed what the program holds: {before:?}, now {now:?}");
     }

@@ -1,5 +1,5 @@
 # Runs of samples/api_abuse whose seeds found a bug (ADR-0244):
-#   WIDTH MODE SEED STEPS    # what it found
+#   WIDTH MODE SEED STEPS PART    # what it found (PART: BASE, CONSOLE, SOCKETS, PM)
 # A seed names the same calls only as long as the table and the program stay
 # as they are (those of round 3 while it was built name others now): the
 # bug's own test is what keeps it away.

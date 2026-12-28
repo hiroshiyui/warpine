@@ -7,6 +7,15 @@
 #include <stdio.h>
 #include <string.h>
 
+/* The two widths' sockets are BSD's and TCP/IP 4.0's. */
+#ifdef __x86_64__
+#define CLOSE_SOCKET(s) close(s)
+#define IOCTL_SIZE(on)
+#else
+#define CLOSE_SOCKET(s) soclose(s)
+#define IOCTL_SIZE(on) , sizeof(on)
+#endif
+
 /* A function that any call may be given: it takes nothing and answers 0. */
 volatile ULONG_PTR nothing_calls;
 ULONG_PTR APIENTRY nothing(void)
@@ -42,6 +51,26 @@ void make_files(void)
     DosDelete((PCSZ)"CP1.TMP");
     DosCreateDir((PCSZ)"DD1.TMP", NULL);
     DosDeleteDir((PCSZ)"CD1.TMP");
+}
+
+/* A socket that never waits. */
+static int quiet_socket(int type)
+{
+    int s = socket(AF_INET, type, 0);
+    int on = 1;
+    if (s != -1) ioctl(s, FIONBIO, (char *)&on IOCTL_SIZE(on));
+    return s;
+}
+
+/* The loopback's address, with any free port, or a socket's own. */
+static void bind_here(int s, struct sockaddr_in *here)
+{
+    int n = sizeof *here;
+    memset(here, 0, sizeof *here);
+    here->sin_family = AF_INET;
+    here->sin_addr.s_addr = htonl(0x7F000001);
+    bind(s, (struct sockaddr *)here, sizeof *here);
+    getsockname(s, (struct sockaddr *)here, (void *)&n);
 }
 
 /* The named things, there for the whole run. */
@@ -155,6 +184,39 @@ ULONG_PTR make_thing(THREAD *t, int kind)
         PVOID p = NULL;
         return DosAllocSharedMem(&p, NULL, 2 * PAGE, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_GETTABLE | OBJ_GIVEABLE) ? 0 : (ULONG_PTR)p;
     }
+    case T_SOCKET: {
+        /* One that talks to itself. */
+        struct sockaddr_in here;
+        int s = quiet_socket(SOCK_DGRAM);
+        if (s == -1) return 0;
+        bind_here(s, &here);
+        connect(s, (struct sockaddr *)&here, sizeof here);
+        return (ULONG_PTR)s;
+    }
+    case T_LISTENER: {
+        struct sockaddr_in here;
+        int s = quiet_socket(SOCK_STREAM);
+        if (s == -1) return 0;
+        bind_here(s, &here);
+        listen(s, 2);
+        return (ULONG_PTR)s;
+    }
+    case T_FRESH: {
+        int s = quiet_socket(SOCK_STREAM);
+        return s == -1 ? 0 : (ULONG_PTR)s;
+    }
+    case T_HKBD: {
+        HKBD h = 0;
+        return KbdOpen(&h) ? 0 : h;
+    }
+    case T_HMOU: {
+        HMOU h = 0;
+        return MouOpen(NULL, &h) ? 0 : h;
+    }
+    case T_HVPS: {
+        HVPS h = 0;
+        return VioCreatePS(&h, 25, 80, 0, 1, 0) ? 0 : h;
+    }
     case T_UconvObject: {
         static const UniChar none[1] = { 0 };       /* the process's codepage */
         UconvObject o = 0;
@@ -165,12 +227,12 @@ ULONG_PTR make_thing(THREAD *t, int kind)
         return UniCreateLocaleObject(UNI_MBS_STRING_POINTER, "", &o) ? 0 : (ULONG_PTR)o;
     }
     default:
-        return 0;
+        return make_pm_thing(t, kind);
     }
 }
 
 /* Whether a thing that ends by itself is still there. */
-int still_there(int kind, ULONG_PTR h)
+int still_there(THREAD *t, int kind, ULONG_PTR h)
 {
     TID tid = (TID)h;
     if (kind == T_PID) {
@@ -179,7 +241,8 @@ int still_there(int kind, ULONG_PTR h)
         return DosWaitChild(DCWA_PROCESS, DCWW_NOWAIT, &codes, &which, (PID)h) == ERROR_CHILD_NOT_COMPLETE;
     }
     if (kind == T_TID) return DosWaitThread(&tid, DCWW_NOWAIT) == ERROR_THREAD_NOT_TERMINATED;
-    return 1;
+    (void)t;
+    return pm_still_there(t, kind, h);
 }
 
 void end_thing(THREAD *t, int kind, ULONG_PTR h)
@@ -198,8 +261,12 @@ void end_thing(THREAD *t, int kind, ULONG_PTR h)
     case T_HMODULE: DosFreeModule((HMODULE)h); break;
     case T_PID: DosKillProcess(DKP_PROCESS, (PID)h); break;
     case T_MEMORY: case T_SHARED: DosFreeMem((PVOID)h); break;
+    case T_SOCKET: case T_LISTENER: case T_FRESH: CLOSE_SOCKET((int)h); break;
+    case T_HKBD: KbdClose((HKBD)h); break;
+    case T_HMOU: MouClose((HMOU)h); break;
+    case T_HVPS: VioDestroyPS((HVPS)h); break;
     case T_UconvObject: UniFreeUconvObject((UconvObject)h); break;
     case T_LocaleObject: UniFreeLocaleObject((LocaleObject)h); break;
-    default: break;
+    default: end_pm_thing(t, kind, h); break;
     }
 }

@@ -6,8 +6,9 @@
 //! another program of the session has seen none of it.
 //!
 //! The runs here have seeds that never change. `ABUSE_SEEDS=N` adds N new
-//! ones of each kind (the weekly run); they are printed, and one that finds
-//! a bug goes into `tests/abuse_seeds.txt`.
+//! ones of each kind and a long run that looks at the memory (the weekly
+//! run, `ci/run.sh abuse`); one that finds a bug is named in its failure and
+//! goes into `tests/abuse_seeds.txt`.
 
 use super::*;
 use std::sync::OnceLock;
@@ -16,18 +17,78 @@ use std::sync::OnceLock;
 const FOUND: &str = include_str!("../abuse_seeds.txt");
 
 /// How long a run may take, and how long what serves its session.
-const RUN: Duration = Duration::from_secs(150);
+const RUN: Duration = Duration::from_secs(300);
 const SESSION_END: Duration = Duration::from_secs(60);
+
+/// The memory of its own a program under abuse may come to, and what a long
+/// run may add to it (MB): the program loses some of what it makes, as when
+/// a handle is written to a wrong place.
+const MOST_MEMORY: u64 = 1024;
+const MOST_GROWTH: u64 = 100;
+/// How often a run's memory is looked at.
+const LOOK_EVERY: Duration = Duration::from_millis(200);
 
 /// What an ended session leaves in its folder: the drives, and the empty
 /// folders packages' grants and keys go to.
 const LEFT: [&str; 3] = ["warpine", "warpine-package-grants", "warpine-package-keys"];
 
-/// The program for `width` (`lx`, `we`), built once.
+/// The parts of Warpine whose calls are made together, and how much of each
+/// mode with the seeds that never change.
+#[derive(Clone, Copy, PartialEq)]
+enum Part { Base, Console, Sockets, Pm }
+
+const PARTS: [Part; 4] = [Part::Base, Part::Console, Part::Sockets, Part::Pm];
+
+impl Part {
+    /// Its word for the program.
+    fn name(self) -> &'static str {
+        match self { Part::Base => "BASE", Part::Console => "CONSOLE", Part::Sockets => "SOCKETS", Part::Pm => "PM" }
+    }
+    /// Its program for `width`: the Presentation Manager's calls have one
+    /// of their own, as a program that imports them has no text screen.
+    fn program(self, width: &str) -> &'static str {
+        match (self == Part::Pm, width) {
+            (false, "lx") => "api_abuse.exe",
+            (false, _) => "api_abuse_we.exe",
+            (true, "lx") => "api_abuse_pm.exe",
+            (true, _) => "api_abuse_pm_we.exe",
+        }
+    }
+    fn of(name: &str) -> Part {
+        *PARTS.iter().find(|p| p.name() == name).unwrap_or_else(|| panic!("no part {name}"))
+    }
+}
+
+/// Descriptors a program's process may have, so that `full` uses them up.
+const DESCRIPTORS: &str = "1024";
+
+/// Runs its arguments with a network of their own, which has the loopback
+/// alone: nothing the calls send leaves it.
+const OWN_NETWORK: &str = r#"
+import fcntl, os, socket, struct, sys
+SIOCSIFFLAGS, IFF_UP = 0x8914, 1
+fcntl.ioctl(socket.socket(socket.AF_INET, socket.SOCK_DGRAM), SIOCSIFFLAGS, struct.pack("16sh14x", b"lo", IFF_UP))
+os.execvp(sys.argv[1], sys.argv[1:])
+"#;
+const UNSHARE: [&str; 8] = ["unshare", "--user", "--net", "--map-current-user", "--keep-caps", "python3", "-I", "-c"];
+
+/// Whether this host can give a program a network of its own.
+fn own_network() -> bool {
+    static CAN: OnceLock<bool> = OnceLock::new();
+    *CAN.get_or_init(|| {
+        let out = Command::new(UNSHARE[0]).args(&UNSHARE[1..]).args([OWN_NETWORK, "true"]).output();
+        let can = out.as_ref().is_ok_and(|o| o.status.success());
+        assert!(can || std::env::var_os("WARPINE_REQUIRE_NAMESPACES").is_none(), "no network of its own here, and it is required: {out:?}");
+        if !can { eprintln!("skipping the sockets' calls: no network of its own here"); }
+        can
+    })
+}
+
+/// The folder with the programs for `width` (`lx`, `we`), built once.
 fn built(width: &str) -> PathBuf {
     static LX: OnceLock<PathBuf> = OnceLock::new();
     static WE: OnceLock<PathBuf> = OnceLock::new();
-    let (once, name) = if width == "lx" { (&LX, "api_abuse.exe") } else { (&WE, "api_abuse_we.exe") };
+    let once = if width == "lx" { &LX } else { &WE };
     once.get_or_init(|| {
         let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("api_abuse-{width}"));
         std::fs::create_dir_all(&folder).expect("the program's folder");
@@ -38,22 +99,41 @@ fn built(width: &str) -> PathBuf {
             .args([shared_sdk::build("gcc"), shared_sdk::READY.to_string(), format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))])
             .output().expect("run make");
         assert!(out.status.success(), "make:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        folder.join(name)
+        folder
     }).clone()
 }
 
-/// A program of the test's session at `home`, its working folder drive C's root.
-fn start(home: &Path, args: &[&str]) -> std::process::Child {
+/// A program of the test's session at `home`, its working folder drive C's
+/// root: the console's calls in a text window, the sockets' with a network
+/// of their own, PM's on a desktop nobody sees.
+fn start(home: &Path, part: Part, args: &[&str]) -> std::process::Child {
     let drive = home.join("warpine/drive_c");
-    Command::new(warpine()).arg(drive.join("API_ABUSE.EXE")).args(args).current_dir(&drive)
+    let mut command = Command::new("prlimit");
+    command.arg(format!("--nofile={DESCRIPTORS}"));
+    if part == Part::Sockets { command.args(UNSHARE).arg(OWN_NETWORK); }
+    match part {
+        Part::Console => command.env("WARPINE_VIO", "window").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy"),
+        Part::Pm => command.env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy"),
+        _ => command.env("WARPINE_HEADLESS", "1"),
+    };
+    command.arg(warpine()).arg(drive.join("API_ABUSE.EXE")).args(args).current_dir(&drive)
         .env("XDG_DATA_HOME", home).env("XDG_STATE_HOME", home).env("XDG_RUNTIME_DIR", home)
-        .env("WARPINE_HEADLESS", "1").envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")
+        .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().expect("run warpine")
 }
 
-/// Its output, its errors and its exit code; ended after [`RUN`].
-fn end_of(mut child: std::process::Child) -> (String, String, i32) {
+/// Process `pid`'s memory that no file holds, in MB.
+fn own_memory(pid: u32) -> Option<u64> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let kb: u64 = status.lines().find_map(|l| l.strip_prefix("RssAnon:"))?.split_whitespace().next()?.parse().ok()?;
+    Some(kb / 1024)
+}
+
+/// Its output, its errors, its exit code and its memory over time; ended
+/// after [`RUN`].
+fn end_of(mut child: std::process::Child) -> (String, String, i32, Vec<u64>) {
+    let mut memory = Vec::new();
     let (out, err) = (read_while_it_runs(child.stdout.take()), read_while_it_runs(child.stderr.take()));
     let started = Instant::now();
     let code = loop {
@@ -63,9 +143,10 @@ fn end_of(mut child: std::process::Child) -> (String, String, i32) {
             child.wait().ok();
             break -1;
         }
+        if started.elapsed() >= LOOK_EVERY * memory.len() as u32 { memory.extend(own_memory(child.id())); }
         std::thread::sleep(Duration::from_millis(20));
     };
-    (out.join().unwrap(), err.join().unwrap(), code)
+    (out.join().unwrap(), err.join().unwrap(), code, memory)
 }
 
 /// The last lines of a long output.
@@ -74,36 +155,57 @@ fn end_part(text: &str) -> String {
     lines[lines.len().saturating_sub(40)..].join("\n")
 }
 
+/// How a run ends.
+#[derive(Clone, Copy)]
+enum End {
+    /// It says that it is done.
+    Itself,
+    /// The host kills it, this often, after a time that depends on the
+    /// number (`SIGKILL`: nothing of Warpine's can clean up).
+    Killed(u64, u32),
+}
+
 /// Run the program for `width` with `args`, beside a witness, and hold it
-/// to ADR-0244's rule 4. Its last line, with what it did.
-fn abuse(width: &str, args: &[&str]) -> Option<String> {
+/// to ADR-0244's rule 4. Its last line, with what it did, and its memory
+/// over time.
+fn abuse(width: &str, part: Part, args: &[&str], end: End) -> Option<(String, Vec<u64>)> {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
-    if !kvm_available() || !has_make || !compiler_available("gcc") { return None; }
+    if !kvm_available() || !has_make || !compiler_available("gcc") || (part == Part::Sockets && !own_network()) { return None; }
     let what = format!("api_abuse ({width}) {}", args.join(" "));
     let home = tempfile::tempdir().expect("tempdir");
     let drive = home.path().join("warpine/drive_c");
     std::fs::create_dir_all(&drive).expect("drive C");
-    std::fs::copy(built(width), drive.join("API_ABUSE.EXE")).expect("copy the program");
+    std::fs::copy(built(width).join(part.program(width)), drive.join("API_ABUSE.EXE")).expect("copy the program");
 
-    let mut witness = start(home.path(), &["witness", &RUN.as_millis().to_string()]);
+    let mut witness = start(home.path(), Part::Base, &["witness", &RUN.as_millis().to_string()]);
     let mut ready = String::new();
     let mut lines = std::io::BufReader::new(witness.stdout.take().expect("the witness's output"));
     lines.read_line(&mut ready).expect("the witness's first line");
-    let (out, err, code) = end_of(start(home.path(), args));
+    let run = || {
+        let (_, err, code, memory) = end_of(start(home.path(), part, args));
+        // (What it says goes to a file too: in a window nobody sees it.)
+        (std::fs::read(drive.join("ABUSE.OUT")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default(), err, code, memory)
+    };
+    let (out, err, code, memory) = match end {
+        End::Itself => run(),
+        End::Killed(seed, times) => killed_by_the_host(home.path(), part, args, seed, times),
+    };
     std::fs::write(drive.join("WITNESS.END"), "").expect("end the witness");
     let mut seen = String::new();
     std::io::Read::read_to_string(&mut lines, &mut seen).expect("the witness's output");
     let witness_err = read_while_it_runs(witness.stderr.take()).join().unwrap();
     let witness_code = witness.wait().expect("wait for the witness").code();
 
-    let last = || std::fs::read_to_string(drive.join("ABUSE.LOG")).unwrap_or_default();
+    // (A program ended in the middle of a line leaves any bytes there.)
+    let last = || std::fs::read(drive.join("ABUSE.LOG")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     let failed = |t: &str| ["panicked", "internal error", "invariant"].iter().any(|w| t.contains(w));
-    // (The program writes to the screen too, before its own lines.)
     let done = out.lines().rev().find(|l| l.contains("api_abuse: ") && l.contains(" done, "));
     assert!(code == 0 && done.is_some() && !out.contains("FAIL") && !failed(&err),
             "{what}: exit {code}\n{}\n{}\nits last calls:\n{}", end_part(&out), end_part(&err), last());
     assert!(ready.contains("ready") && witness_code == Some(0) && seen.contains(", 0 wrong") && !failed(&witness_err),
             "{what}: the witness, exit {witness_code:?}:\n{ready}{}\n{}", end_part(&seen), end_part(&witness_err));
+
+    assert!(memory.iter().all(|&mb| mb < MOST_MEMORY), "{what}: its memory in MB: {memory:?}\nits last calls:\n{}", last());
 
     let ended = Instant::now();
     loop {
@@ -118,8 +220,33 @@ fn abuse(width: &str, args: &[&str]) -> Option<String> {
     }
     let left: Vec<_> = std::fs::read_dir(home.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| !LEFT.contains(&n.as_str())).collect();
-    assert!(left.is_empty(), "{what}: left in the session's folder: {left:?}");
-    done.map(str::to_owned)
+    let inside: Vec<_> = left.iter().map(|f| (f, std::fs::read_dir(home.path().join(f)).into_iter().flatten().flatten().map(|e| e.file_name()).collect::<Vec<_>>())).collect();
+    assert!(left.is_empty(), "{what}: left in the session's folder: {inside:?}");
+    done.map(|d| (d.to_owned(), memory))
+}
+
+/// `args` begun `times` times and killed by the host; after each, the
+/// program can make everything it had by name again. What was said to
+/// standard error, and 0 as the exit code, with a line that says so.
+fn killed_by_the_host(home: &Path, part: Part, args: &[&str], seed: u64, times: u32) -> (String, String, i32, Vec<u64>) {
+    let mut errors = String::new();
+    for i in 0..times {
+        let mut child = start(home, part, args);
+        let err = read_while_it_runs(child.stderr.take());
+        let out = read_while_it_runs(child.stdout.take());
+        // Knuth's multiplier: times that look like chance, 100 to 1100 ms.
+        let ms = 100 + (seed + u64::from(i)).wrapping_mul(2_654_435_761) % (1 << 32) % 1000;
+        std::thread::sleep(Duration::from_millis(ms));
+        child.kill().expect("kill the program");
+        let status = child.wait().expect("wait for the killed program");
+        errors += &err.join().unwrap();
+        out.join().unwrap();
+        if let Some(code) = status.code() { return (format!("ended by itself before {ms} ms"), errors, code.max(1), Vec::new()); }
+        let (_, err, code, _) = end_of(start(home, part, &["setup"]));
+        errors += &err;
+        if code != 0 { return (format!("killed after {ms} ms, it left its names"), errors, code, Vec::new()); }
+    }
+    (format!("api_abuse: killed by the host done, {times} rounds"), errors, 0, Vec::new())
 }
 
 /// `count` of the line's "N calls", "N succeed" ...
@@ -131,38 +258,75 @@ fn count(line: &str, of: &str) -> usize {
 /// each way. Enough are right that their work is tested, not their refusal
 /// alone.
 fn one_by_one(width: &str) {
-    let Some(done) = abuse(width, &["single"]) else { return };
-    assert!(count(&done, "calls") > 10_000 && count(&done, "succeed") > 5_000, "{done}");
-}
-
-/// With the seed of this kind that never changes, and `ABUSE_SEEDS` new ones.
-fn with_seeds(width: &str, mode: &str, steps: &str) {
-    let new = std::env::var("ABUSE_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-    for seed in std::iter::once(1).chain((0..new).map(|i| now + i)) {
-        println!("api_abuse ({width}) {mode} {seed} {steps}");
-        abuse(width, &[mode, &seed.to_string(), steps]);
+    for (part, calls, succeed) in [(Part::Base, 10_000, 5_000), (Part::Console, 4_000, 2_000), (Part::Sockets, 1_800, 900), (Part::Pm, 4_000, 1_000)] {
+        let Some((done, _)) = abuse(width, part, &["single", part.name()], End::Itself) else { continue };
+        assert!(count(&done, "calls") > calls && count(&done, "succeed") > succeed, "{}: {done}", part.name());
     }
 }
+
+/// How many new seeds of each kind `ABUSE_SEEDS` asks for.
+fn new_seeds() -> u64 { std::env::var("ABUSE_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(0) }
+
+fn a_new_seed() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() }
+
+/// In the weekly run: calls in a random order for minutes, whose memory
+/// does not grow. That of the last quarter against the second's, as the
+/// first fills the tables.
+fn for_long(width: &str) {
+    if new_seeds() == 0 { return; }
+    let seed = a_new_seed().to_string();
+    for (part, steps) in [(Part::Base, "60000"), (Part::Console, "60000"), (Part::Sockets, "20000"), (Part::Pm, "12000")] {
+        let Some((_, memory)) = abuse(width, part, &["random", &seed, steps, part.name()], End::Itself) else { continue };
+        let quarter = memory.len() / 4;
+        let most = |n: usize| memory[n * quarter..(n + 1) * quarter].iter().max().copied().unwrap_or(0);
+        println!("{width} {} seed {seed}: {} MB, then {} MB", part.name(), most(1), most(3));
+        assert!(most(3) <= most(1) + MOST_GROWTH, "api_abuse ({width}) {} seed {seed}: its memory grows: {memory:?}", part.name());
+    }
+}
+
+/// With the seed of this kind that never changes, and `ABUSE_SEEDS` new
+/// ones: the base's calls in `steps`, the others' in fewer.
+fn with_seeds(width: &str, mode: &str, steps: u32) {
+    let (new, now) = (new_seeds(), a_new_seed());
+    for seed in std::iter::once(1).chain((0..new).map(|i| now + i)) {
+        for part in PARTS {
+            let steps = if part == Part::Base { steps } else { steps.div_ceil(3) };
+            let (word, number) = (seed.to_string(), steps.to_string());
+            println!("{width} {mode} {seed} {steps} {}", part.name());
+            if mode == BY_THE_HOST {
+                abuse(width, part, &["random", &word, "100000000", part.name()], End::Killed(seed, steps));
+            } else {
+                abuse(width, part, &[mode, &word, &number, part.name()], End::Itself);
+            }
+        }
+    }
+}
+
+/// The mode that is not the program's: the host ends it.
+const BY_THE_HOST: &str = "sigkill";
 
 tests! {
     each_call_one_by_one_lx: one_by_one("lx");
     each_call_one_by_one_we: one_by_one("we");
-    in_a_random_order_lx: with_seeds("lx", "random", "4000");
-    in_a_random_order_we: with_seeds("we", "random", "4000");
-    from_four_threads_lx: with_seeds("lx", "threads", "6000");
-    from_four_threads_we: with_seeds("we", "threads", "6000");
-    with_the_tables_full_lx: with_seeds("lx", "full", "1500");
-    with_the_tables_full_we: with_seeds("we", "full", "1500");
-    killed_at_any_moment_lx: with_seeds("lx", "killed", "8");
-    killed_at_any_moment_we: with_seeds("we", "killed", "8");
+    in_a_random_order_lx: with_seeds("lx", "random", 4000);
+    in_a_random_order_we: with_seeds("we", "random", 4000);
+    from_four_threads_lx: with_seeds("lx", "threads", 6000);
+    from_four_threads_we: with_seeds("we", "threads", 6000);
+    with_the_tables_full_lx: with_seeds("lx", "full", 1500);
+    with_the_tables_full_we: with_seeds("we", "full", 1500);
+    killed_at_any_moment_lx: with_seeds("lx", "killed", 8);
+    killed_at_any_moment_we: with_seeds("we", "killed", 8);
+    killed_by_the_host_lx: with_seeds("lx", BY_THE_HOST, 6);
+    killed_by_the_host_we: with_seeds("we", BY_THE_HOST, 6);
+    for_long_with_level_memory_lx: for_long("lx");
+    for_long_with_level_memory_we: for_long("we");
 }
 
 /// The seeds that found a bug, again.
 #[test]
 fn the_seeds_that_found_bugs() {
     for line in FOUND.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty()) {
-        let [width, mode, seed, steps] = line.split_whitespace().collect::<Vec<_>>()[..] else { panic!("abuse_seeds.txt: {line}") };
-        abuse(width, &[mode, seed, steps]);
+        let [width, mode, seed, steps, part] = line.split_whitespace().collect::<Vec<_>>()[..] else { panic!("abuse_seeds.txt: {line}") };
+        abuse(width, Part::of(part), &[mode, seed, steps, part], End::Itself);
     }
 }

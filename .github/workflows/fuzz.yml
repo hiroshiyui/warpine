@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Long fuzz runs (ADR-0112): every target of fuzz/ for ten minutes, once a
 # week and on demand, in the pinned image of vendor/setup_ci_image.sh. The
-# push CI (ci.yml) runs each target for a minute only.
+# push CI (ci.yml) runs each target for a minute only. Beside them the calls
+# under abuse with new seeds (ADR-0244).
 #
 # Supply chain: no third-party actions, as in ci.yml.
 name: Fuzz
@@ -78,3 +79,39 @@ jobs:
           esac
           export FUZZ_SECONDS
           ci/run.sh fuzz
+
+  abuse:
+    name: every stable call made wrongly, long
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Check out the commit (plain git)
+        env:
+          REPO: ${{ github.server_url }}/${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          git init -q .
+          git fetch -q --depth=1 "$REPO" "$SHA"
+          git checkout -q FETCH_HEAD
+
+      - name: Let the runner's user open /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Log in to GitHub's registry (read-only), for the published image
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          echo "$TOKEN" | podman login ghcr.io -u "$ACTOR" --password-stdin \
+            || echo "No registry login, so the image will be built"
+
+      - name: Make the calls in the pinned image
+        env:
+          CI_JOBS: "4"
+          CI_IMAGE_PULL: "1"
+        run: ci/run.sh abuse

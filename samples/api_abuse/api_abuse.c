@@ -13,6 +13,10 @@
  *   api_abuse witness MS                 a program beside it that does no wrong
  *   api_abuse nap N                      its child: does nothing, N * 20 ms
  *
+ * After SEED and the number come the calls meant: the words BASE, CONSOLE,
+ * SOCKETS, or a module's or a call's name; BASE without any. The same
+ * sources make api_abuse_pm, whose calls are the Presentation Manager's (PM).
+ *
  * calls.inc has the calls and their arguments (from the SDK's headers),
  * hints.inc what a call needs to succeed, things.c makes the handles.
  * Each argument's data lies at the end of a page with a hole behind it, so
@@ -24,14 +28,33 @@
  * Warpine is alive and its tables correct is the test's to see
  * (tests/integration/abuse.rs).
  *
+ * ABUSE.OUT has what it says, beside its standard output;
  * ABUSE.LOG holds the call each thread makes, written before it is made.
  */
 #include "abuse.h"
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define F(name) (ABUSEFN)(void *)(name)
+
+/* What it says goes to ABUSE.OUT too: in a text window the output is seen
+ * by nobody, and a call may write between its lines. */
+static HFILE report;
+
+static void say(const char *format, ...)
+{
+    char text[400];
+    ULONG n = 0, at = 0;
+    va_list args;
+    va_start(args, format);
+    n = (ULONG)vsnprintf(text, sizeof text, format, args);
+    va_end(args);
+    if (n >= sizeof text) n = sizeof text - 1;
+    fwrite(text, 1, n, stdout);
+    if (report && !DosSetFilePtr(report, 0, FILE_END, &at)) DosWrite(report, text, n, &at);
+}
 
 static const CALL calls[] = {
 #include "calls.inc"
@@ -44,6 +67,21 @@ static const char *const module_names[M_COUNT] = {
 static unsigned char wanted[M_COUNT];
 static char **named;                    /* the calls asked for by name */
 
+/* The modules by the parts of Warpine they are: what the words BASE,
+ * CONSOLE, SOCKETS and PM stand for. */
+static const struct { const char *name; unsigned char first, last; } parts[] = {
+    { "BASE", M_DOSCALLS, M_WARPINE }, { "CONSOLE", M_KBDCALLS, M_MOUCALLS }, { "SOCKETS", M_SO32DLL, M_TCPIP64 }, { "PM", M_PMWIN, M_HELPMGR } };
+
+/* Asks for the calls that `words` name: parts, modules or calls. */
+static void want(char **words)
+{
+    named = words;
+    for (; *words; words++) {
+        for (int m = 0; m < M_COUNT; m++) if (!strcmp(*words, module_names[m])) wanted[m] = 1;
+        for (int p = 0; p < 4; p++) if (!strcmp(*words, parts[p].name)) memset(wanted + parts[p].first, 1, parts[p].last - parts[p].first + 1);
+    }
+}
+
 static int is_wanted(const CALL *c)
 {
     if (wanted[c->module]) return 1;
@@ -54,7 +92,7 @@ static int is_wanted(const CALL *c)
 /* ── What a call needs ─────────────────────────────────────────────── */
 
 enum { O_VALUE = 1, O_TEXT, O_SIZE, O_WORD, O_THING, O_WORD_THING, O_INSIDE, O_BEFORE, O_POINTER, O_KEEP, O_DROP, O_SKIP };
-enum { B_NONE, B_REWIND, B_POST, B_FIND, B_ELEMENT, B_FILES, B_MUTEX, B_SUSPEND, B_MUX };
+enum { B_NONE, B_REWIND, B_POST, B_FIND, B_ELEMENT, B_FILES, B_MUTEX, B_SUSPEND, B_MUX, B_DATAGRAM, B_QUIT, B_PATH, B_BRACKET, B_AREA, B_SEGMENT, B_SAVED, B_DOCUMENT };
 
 typedef struct { unsigned char op, arg; unsigned short at; ULONG_PTR value; const char *text; } HINT_OP;
 #define MAX_OPS 12
@@ -84,9 +122,11 @@ static const HINT_OP *hint_of(const CALL *c)
     static const HINT_OP *found[CALLS];
     const HINT_OP *h = found[c - calls];
     if (h) return h;
+    const char *name = c->name;
+    if (!strncmp(name, "tcpip64_", 8)) name += 8;       /* SO32DLL's, for WE programs */
     h = none;
     for (unsigned i = 0; i < sizeof hints / sizeof hints[0]; i++) {
-        if (!strcmp(hints[i].name, c->name)) h = hints[i].op;
+        if (!strcmp(hints[i].name, name)) h = hints[i].op;
     }
     return found[c - calls] = h;
 }
@@ -121,7 +161,7 @@ static HFILE log_file;
 
 void fail(const char *what, const THREAD *t)
 {
-    printf("FAIL %s: %s, argument %d, way %d, step %lu\n", t->making ? t->making : "?", what, t->which_arg, t->which_way, (unsigned long)t->step);
+    say("FAIL %s: %s, argument %d, way %d, step %lu\n", t->making ? t->making : "?", what, t->which_arg, t->which_way, (unsigned long)t->step);
 }
 
 /* ── Things: those that are there, and those that were ─────────────── */
@@ -137,7 +177,7 @@ ULONG_PTR thing(THREAD *t, int kind)
     THINGS *s = t->things;
     ULONG_PTR h = s->live[kind][0];
     if (kind == T_PROC) return (ULONG_PTR)nothing;
-    if (h && (still_there(kind, h) || (forget(t, kind, h), h = s->live[kind][0]))) return h;
+    if (h && (still_there(t, kind, h) || (forget(t, kind, h), h = s->live[kind][0]))) return h;
     h = make_thing(t, kind);
     lock(s);
     if (h && !s->live[kind][0]) s->live[kind][0] = h;
@@ -153,6 +193,9 @@ static ULONG own_pid(void)
     return pib->pib_ulpid;
 }
 
+/* The keyboard's, the mouse's and the text screens' handles have 16 bits. */
+static ULONG_PTR bits_of(int kind) { return kind == T_HKBD || kind == T_HMOU || kind == T_HVPS ? 0xFFFF : ~(ULONG_PTR)0; }
+
 /* A call made one: kept while there is room. */
 static void keep(THREAD *t, const CALL *c, int kind, ULONG_PTR h)
 {
@@ -162,6 +205,8 @@ static void keep(THREAD *t, const CALL *c, int kind, ULONG_PTR h)
     /* DosOpenQueue names the queue's owner: this program, not to be killed. */
     if (kind == T_PID && (ULONG)h == own_pid()) return;
     if (has_op(c, O_DROP)) { end_thing(t, kind, h); return; }
+    /* TRUE, not a window: a dialog that ran and ended. */
+    if (kind == T_HWND && !still_there(t, kind, h)) return;
     lock(s);
     for (i = 1; i < KEPT && s->live[kind][i]; i++) {}
     if (i < KEPT) s->live[kind][i] = h;
@@ -199,15 +244,18 @@ static int has(const char *name, const char *const *parts)
 static int is_maker(const char *n)
 {
     static const char *const parts[] = { "Create", "Open", "Load", "FindFirst", "StartTimer", "AsyncTimer", "Dup", "ExecPgm", "BeginEnum",
-                                         "GetPS", "GetClipPS", "GetScreenPS", "CopyMetaFile", "AllocString", "socket", "accept", NULL };
+                                         "GetPS", "GetClipPS", "GetScreenPS", "CopyMetaFile", "FileDlg", "FontDlg", "DdeInitiate", "AllocString", "socket", "accept", NULL };
     return has(n, parts);
 }
 
 static int is_ender(const char *n)
 {
-    static const char *const parts[] = { "Close", "Destroy", "Delete", "Free", "ReleasePS", "Kill", "Stop", "EndEnum", "Terminate", "Unset", NULL };
+    static const char *const parts[] = { "Close", "Destroy", "Delete", "Free", "ReleasePS", "Kill", "Stop", "EndEnum", "Terminate", "Unset",
+                                         "soclose", "_close", NULL };
     return has(n, parts);
 }
+
+static int is_socket_call(const CALL *c) { return c->module >= M_SO32DLL && c->module <= M_TCPIP64; }
 
 static int gives_memory(const char *n)
 {
@@ -238,9 +286,10 @@ static unsigned char *data(THREAD *t, int i, ULONG size)
     return page + PAGE - size;
 }
 
-static void before(THREAD *t, int what)
+static void before(THREAD *t, const CALL *c, int what)
 {
     ULONG n = 0;
+    (void)c;
     switch (what) {
     case B_REWIND:
         DosSetFilePtr((HFILE)thing(t, T_HFILE), 0, FILE_BEGIN, &n);
@@ -258,6 +307,33 @@ static void before(THREAD *t, int what)
     case B_MUX: forget(t, T_HMUX, t->things->live[T_HMUX][0]); break;
     case B_FIND: forget(t, T_HDIR, t->things->live[T_HDIR][0]); break;
     case B_FILES: make_files(); break;
+#ifdef ABUSE_PM
+    /* What waits for messages gets the one that ends it. */
+    case B_QUIT: WinPostQueueMsg(t->hmq, WM_QUIT, NULL, NULL); break;
+    case B_PATH: {
+        HPS hps = (HPS)thing(t, T_HPS);
+        POINTL a = { 1, 1 }, b = { 9, 9 };
+        GpiBeginPath(hps, 1);
+        GpiMove(hps, &a);
+        GpiLine(hps, &b);
+        GpiEndPath(hps);
+        break;
+    }
+    case B_BRACKET: GpiBeginPath((HPS)thing(t, T_HPS), 1); break;
+    case B_AREA: GpiBeginArea((HPS)thing(t, T_HPS), BA_BOUNDARY); break;
+    case B_SEGMENT: {
+        HPS hps = (HPS)thing(t, T_HPS);
+        POINTL b = { 9, 9 };
+        GpiSetDrawingMode(hps, DM_RETAIN);
+        GpiOpenSegment(hps, 1);
+        GpiLine(hps, &b);
+        if (strcmp(c->name, "GpiCloseSegment")) GpiCloseSegment(hps);
+        break;
+    }
+    case B_SAVED: GpiSavePS((HPS)thing(t, T_HPS)); break;
+    case B_DOCUMENT: SplQmStartDoc((HSPL)thing(t, T_HSPL), (PCSZ)"abused"); break;
+#endif
+    case B_DATAGRAM: send((int)thing(t, T_SOCKET), "datagram", 8, 0); break;
     default: break;
     }
 }
@@ -271,7 +347,7 @@ static void right(THREAD *t, const CALL *c, ARGS *a)
     int i, k;
 
     memset(a, 0, sizeof *a);
-    for (k = 0; k < MAX_OPS && h[k].op; k++) if (h[k].op == O_BEFORE) before(t, (int)h[k].value);
+    for (k = 0; k < MAX_OPS && h[k].op; k++) if (h[k].op == O_BEFORE) before(t, c, (int)h[k].value);
     for (i = 0; i < c->argc; i++) a->size[i] = c->arg[i].size ? c->arg[i].size : PLAIN_DATA;
     for (k = 0; k < MAX_OPS && h[k].op; k++) {
         if (h[k].op == O_SIZE) a->size[h[k].arg] = (ULONG)h[k].value;
@@ -283,7 +359,10 @@ static void right(THREAD *t, const CALL *c, ARGS *a)
         switch (g->kind) {
         case K_SIZE: a->value[i] = i && a->data[i - 1] ? a->size[i - 1] : i + 1 < c->argc && c->arg[i + 1].kind >= K_INPUT ? a->size[i + 1] : 1; break;
         case K_TIME: a->value[i] = 1; break;
-        case K_HANDLE: a->value[i] = thing(t, g->thing); break;
+        case K_HANDLE:
+            /* 0 is the screen, and the keyboard every program has. */
+            a->value[i] = g->thing == T_HVIO || (g->thing == T_HKBD && any(t, 2)) ? 0 : thing(t, g->thing);
+            break;
         case K_FUNCTION: a->value[i] = (ULONG_PTR)nothing; break;
         case K_TEXT: case K_INPUT: case K_DATA: case K_HANDLE_OUT: case K_POINTER_OUT:
             if (g->kind == K_TEXT && !text[i]) text[i] = "abc";
@@ -513,10 +592,17 @@ static int make(THREAD *t, const CALL *c, ARGS *a)
     t->since = 0;
     t->answer = rc;
     ok = c->result == R_CODE ? (ULONG)rc == NO_ERROR : c->result == R_NONE ? 1 : (ULONG)rc != 0;
+    if (is_socket_call(c) && c->result == R_VALUE) ok = strstr(c->name, "info") ? !rc : (ULONG)rc != 0xFFFFFFFFUL;
     if (!ok) return 0;
     t->good++;
+#ifdef ABUSE_PM
+    /* A hook that is no function would end every later call. */
+    if (!strcmp(c->name, "WinSetHook")) {
+        WinReleaseHook((HAB)a->value[0], (HMQ)a->value[1], (LONG)a->value[2], (PFN)a->value[3], (HMODULE)a->value[4]);
+    }
+#endif
     if (is_ender(c->name)) {
-        for (i = 0; i < c->argc; i++) if (a->thing[i] && c->arg[i].kind != K_HANDLE_OUT) forget(t, a->thing[i], a->value[i]);
+        for (i = 0; i < c->argc; i++) if (a->thing[i] && c->arg[i].kind != K_HANDLE_OUT) forget(t, a->thing[i], a->value[i] & bits_of(a->thing[i]));
     }
     if (!strncmp(c->name, "DosProtectOpen", 14)) {
         /* A file and its lock: only the two together end it. */
@@ -536,6 +622,12 @@ static int make(THREAD *t, const CALL *c, ARGS *a)
             keep(t, c, c->arg[i].thing, h);
         }
         if (c->result == R_HANDLE) keep(t, c, c->thing, rc);
+        if (is_socket_call(c) && has_op(c, O_DROP)) end_thing(t, T_SOCKET, rc);
+    }
+    if (strstr(c->name, "getaddrinfo") && a->data[3] && !a->wrong[3]) {
+        struct addrinfo *found = NULL;
+        memcpy(&found, a->data[3], sizeof found);
+        freeaddrinfo(found);
     }
     if (gives_memory(c->name)) {
         for (i = 0; i < c->argc; i++) {
@@ -551,12 +643,14 @@ static int make(THREAD *t, const CALL *c, ARGS *a)
 }
 
 /* This program's own files, and copies of them to set them back from. */
-static HFILE own_files[4] = { 0, 1, 2 }, own_copies[4];
+#define OWN_FILES 5
+static HFILE own_files[OWN_FILES] = { 0, 1, 2 }, own_copies[OWN_FILES];
 
 static void keep_own_files(void)
 {
     own_files[3] = log_file;
-    for (int i = 0; i < 4; i++) {
+    own_files[4] = report;
+    for (int i = 0; i < OWN_FILES; i++) {
         own_copies[i] = 0xFFFFFFFFUL;
         DosDupHandle(own_files[i], &own_copies[i]);
     }
@@ -571,7 +665,7 @@ static void after(THREAD *t, const CALL *c)
         DosSetCurrentDir((PCSZ)"\\");
     }
     if (!strcmp(c->name, "DosDupHandle")) {
-        for (int i = 0; i < 4; i++) { HFILE h = own_files[i]; DosDupHandle(own_copies[i], &h); }
+        for (int i = 0; i < OWN_FILES; i++) { HFILE h = own_files[i]; DosDupHandle(own_copies[i], &h); }
     }
     if (strstr(c->name, "SetFileLocks")) {
         /* With the handle its locks go. */
@@ -579,6 +673,40 @@ static void after(THREAD *t, const CALL *c)
         if (h) { end_thing(t, T_HFILE, h); forget(t, T_HFILE, h); }
         if (p) { end_thing(t, T_PFILE, p); forget(t, T_PFILE, p); }
     }
+    if (is_socket_call(c)) {
+        /* One that waits now, or is of no more use: a new one next time. */
+        static const char *const changes[] = { "bind", "connect", "ioctl", "setsockopt", "shutdown", "cancel", "listen", NULL };
+        static const unsigned char kinds[] = { T_SOCKET, T_LISTENER, T_FRESH };
+        for (int i = 0; i < 3 && has(c->name, changes); i++) {
+            ULONG_PTR s = t->things->live[kinds[i]][0];
+            if (s) { end_thing(t, kinds[i], s); forget(t, kinds[i], s); }
+        }
+    }
+#ifdef ABUSE_PM
+    if (c->module >= M_PMWIN) {
+        /* A window it changed goes; what waits for this thread is done. */
+        static const char *const changes[] = { "Subclass", "SetWindow", "SetParent", "SetOwner", "SetCapture", "EnableWindow", "LockWindowUpdate",
+                                               "DestroyMsgQueue", "Terminate", "SetFocus", NULL };
+        t->since = now_ms();
+        if (!setjmp(t->back)) {
+            t->guarded = 1;
+            if (has(c->name, changes)) {
+                WinLockWindowUpdate(HWND_DESKTOP, NULLHANDLE);
+                WinSetCapture(HWND_DESKTOP, NULLHANDLE);
+                for (int kind = T_FRAME; kind; kind = kind == T_FRAME ? T_HWND : 0) {
+                    ULONG_PTR h = t->things->live[kind][0];
+                    if (h) { forget(t, kind, h); end_thing(t, kind, h); }
+                }
+            }
+            end_waiting(t);
+            pump(t);
+            t->guarded = 0;
+        } else t->raised++;
+        t->since = 0;
+    }
+#endif
+    if (!strcmp(c->name, "VioPopUp")) VioEndPopUp(0);
+    if (!strcmp(c->name, "VioScrLock")) VioScrUnLock(0);
     if (!strcmp(c->name, "DosSuspendThread")) {
         for (int i = 0; i < KEPT; i++) if (t->things->live[T_TID][i]) while (DosResumeThread((TID)t->things->live[T_TID][i]) == NO_ERROR) {}
     }
@@ -621,7 +749,7 @@ static ULONG APIENTRY caught(PEXCEPTIONREPORTRECORD r, PEXCEPTIONREGISTRATIONREC
     if ((r->ExceptionNum & 0xFFFF0000UL) != XCPT_FATAL_EXCEPTION) return XCPT_CONTINUE_SEARCH;
     t = of_tid(own_tid());
     if (!t || !t->guarded) {
-        printf("FAIL exception 0x%08lX outside a call, after %s, argument %d, way %d\n", (unsigned long)r->ExceptionNum,
+        say("FAIL exception 0x%08lX outside a call, after %s, argument %d, way %d\n", (unsigned long)r->ExceptionNum,
                t && t->making ? t->making : "?", t ? t->which_arg : 0, t ? t->which_way : 0);
         return XCPT_CONTINUE_SEARCH;
     }
@@ -670,7 +798,7 @@ static void single(THREAD *t, const CALL *c)
     ULONG_PTR answer;
     int ok;
 
-    if (why) { printf("not made %s: %s\n", c->name, why); return; }
+    if (why) { say("not made %s: %s\n", c->name, why); return; }
     right(t, c, &a);
     begin(t, c, -1, 0);
     ok = make(t, c, &a);
@@ -688,7 +816,7 @@ static void single(THREAD *t, const CALL *c)
             after(t, c);
         }
     }
-    printf("ok   %s.%s: right %s (0x%llX), %lu ways, %lu succeed, %lu raise\n", module_names[c->module], c->name,
+    say("ok   %s.%s: right %s (0x%llX), %lu ways, %lu succeed, %lu raise\n", module_names[c->module], c->name,
            ok > 0 ? "succeeds" : ok ? "raises" : "fails", (unsigned long long)answer,
            (unsigned long)(t->calls - calls0 - 1), (unsigned long)(t->good - good0), (unsigned long)(t->raised - raised0));
 }
@@ -726,7 +854,9 @@ static VOID APIENTRY one_of_them(ULONG_PTR which)
     t->tid = own_tid();
     rec.ExceptionHandler = (ERR)caught;
     DosSetExceptionHandler(&rec);
+    start_pm(t);
     random_calls(t, steps_each);
+    end_pm(t);
     DosUnsetExceptionHandler(&rec);
 }
 
@@ -757,7 +887,7 @@ static int from_threads(THREAD *t, ULONG steps)
 /* Uses up what there is: until a call fails, or as many as say it never will. */
 static void use_up(void)
 {
-    ULONG events = 0, mutexes = 0, queues = 0, pipes = 0, files = 0, blocks = 0, action = 0, size;
+    ULONG events = 0, mutexes = 0, queues = 0, pipes = 0, sockets = 0, files = 0, blocks = 0, action = 0, size;
     HFILE h = 0;
     HEV e = 0;
     HMTX m = 0;
@@ -770,22 +900,25 @@ static void use_up(void)
         snprintf(name, sizeof name, "\\QUEUES\\FULL%lu", (unsigned long)queues);
         if (DosCreateQueue(&q, QUE_FIFO, (PCSZ)name)) break;
     }
-    for (; pipes < 300; pipes++) {
+    while (files < 5000 && !DosOpen((PCSZ)THE_FILE, &h, &action, 0, FILE_NORMAL, OPEN_ACTION_OPEN_IF_EXISTS,
+                                    OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL)) files++;
+#ifndef ABUSE_PM
+    if (wanted[M_SO32DLL]) while (sockets < 5000 && socket(AF_INET, SOCK_DGRAM, 0) >= 0) sockets++;
+#endif
+    for (; pipes < 5000; pipes++) {
         snprintf(name, sizeof name, "\\PIPE\\FULL%lu", (unsigned long)pipes);
         if (DosCreateNPipe((PCSZ)name, &h, NP_ACCESS_DUPLEX, NP_NOWAIT | 1, 256, 256, 0)) break;
     }
-    while (files < 5000 && !DosOpen((PCSZ)THE_FILE, &h, &action, 0, FILE_NORMAL, OPEN_ACTION_OPEN_IF_EXISTS,
-                                    OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL)) files++;
     /* Reserved only: the addresses run out, not the host's memory. */
     for (size = 0x10000000; size >= PAGE; size >>= 1) while (blocks < 20000 && !DosAllocMem(&p, size, PAG_READ | PAG_WRITE)) blocks++;
-    printf("used up: %lu event and %lu mutex semaphores, %lu queues, %lu pipes, %lu files, %lu blocks\n", (unsigned long)events,
-           (unsigned long)mutexes, (unsigned long)queues, (unsigned long)pipes, (unsigned long)files, (unsigned long)blocks);
+    say("used up: %lu event and %lu mutex semaphores, %lu queues, %lu pipes, %lu sockets, %lu files, %lu blocks\n",
+        (unsigned long)events, (unsigned long)mutexes, (unsigned long)queues, (unsigned long)pipes, (unsigned long)sockets, (unsigned long)files, (unsigned long)blocks);
 }
 
 /* This program in another way, as a child: its process id. */
 static PID child(ULONG flag, const char *arguments, RESULTCODES *codes)
 {
-    char line[80];
+    char line[120];
     size_t n = sizeof SELF;
     memset(line, 0, sizeof line);
     memcpy(line, SELF, n);
@@ -794,24 +927,24 @@ static PID child(ULONG flag, const char *arguments, RESULTCODES *codes)
     return DosExecPgm(NULL, 0, flag, (PCSZ)line, NULL, codes, (PCSZ)SELF) ? 0 : codes->codeTerminate ? (PID)codes->codeTerminate : 1;
 }
 
-static int killed(THREAD *t, ULONG rounds)
+static int killed(THREAD *t, ULONG rounds, char **words)
 {
     RESULTCODES codes;
     for (ULONG i = 0; i < rounds; i++) {
-        char arguments[60];
+        char arguments[80];
         PID pid, which = 0;
         ULONG rc, ms = 20 + any(t, 400);
-        snprintf(arguments, sizeof arguments, "%s %lu 1000000", any(t, 2) ? "random" : "threads", (unsigned long)any(t, 1000000));
+        snprintf(arguments, sizeof arguments, "%s %lu 1000000 %s", any(t, 2) ? "random" : "threads", (unsigned long)any(t, 1000000), words[0]);
         pid = child(EXEC_ASYNCRESULT, arguments, &codes);
-        if (!pid) { printf("FAIL starting \"%s\"\n", arguments); return 0; }
+        if (!pid) { say("FAIL starting \"%s\"\n", arguments); return 0; }
         DosSleep(ms);
         rc = DosKillProcess(DKP_PROCESSTREE, pid);
-        if (rc && rc != ERROR_ZOMBIE_PROCESS) { printf("FAIL killing \"%s\" after %lu ms: %lu\n", arguments, (unsigned long)ms, (unsigned long)rc); return 0; }
+        if (rc && rc != ERROR_ZOMBIE_PROCESS) { say("FAIL killing \"%s\" after %lu ms: %lu\n", arguments, (unsigned long)ms, (unsigned long)rc); return 0; }
         rc = DosWaitChild(DCWA_PROCESS, DCWW_WAIT, &codes, &which, pid);
-        if (rc) { printf("FAIL waiting for \"%s\": %lu\n", arguments, (unsigned long)rc); return 0; }
+        if (rc) { say("FAIL waiting for \"%s\": %lu\n", arguments, (unsigned long)rc); return 0; }
         /* The names it had are free, whenever it ended. */
         if (!child(EXEC_SYNC, "setup", &codes) || codes.codeTerminate || codes.codeResult) {
-            printf("FAIL \"%s\", killed after %lu ms, left its names\n", arguments, (unsigned long)ms);
+            say("FAIL \"%s\", killed after %lu ms, left its names\n", arguments, (unsigned long)ms);
             return 0;
         }
         t->calls++;
@@ -826,6 +959,13 @@ int main(int argc, char **argv)
     THREAD *t;
     ULONG action = 0, steps = argc > 3 ? strtoul(argv[3], NULL, 0) : 1000;
     const char *mode = argc > 1 ? argv[1] : "nap";
+#ifdef ABUSE_PM
+    static char *base[] = { "PM", NULL };
+#else
+    static char *base[] = { "BASE", NULL };
+#endif
+    char **words = argv + (strcmp(mode, "single") ? 4 : 2);
+    if (words >= argv + argc) words = base;
     int ok = 1;
 
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -835,28 +975,31 @@ int main(int argc, char **argv)
     }
     if (!strcmp(mode, "witness")) return witness(argc > 2 ? strtoul(argv[2], NULL, 0) : 1000);
     if (!strcmp(mode, "setup")) return !set_up_things();
+    DosOpen((PCSZ)"ABUSE.OUT", &report, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_OPEN_IF_EXISTS,
+            OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL);
     t = new_thread(&things, strcmp(mode, "single") && argc > 2 ? strtoull(argv[2], NULL, 0) : 1);
-    if (!t) { printf("FAIL no memory\n"); return 1; }
-    if (!strcmp(mode, "killed")) return !killed(t, steps) || printf("api_abuse: killed done, %lu rounds\n", (unsigned long)t->calls) < 0;
+    if (!t) { say("FAIL no memory\n"); return 1; }
+    if (!strcmp(mode, "killed")) {
+        if (!killed(t, steps, words)) return 1;
+        say("api_abuse: killed done, %lu rounds\n", (unsigned long)t->calls);
+        return 0;
+    }
 
     /* A bad program or drive is told by an error, not in a window. */
     DosError(FERR_DISABLEHARDERR | FERR_DISABLEEXCEPTION);
-    for (int m = 0; m < M_COUNT; m++) wanted[m] = m <= M_WARPINE;
-    if (!strcmp(mode, "single") && argc > 2) {
-        memset(wanted, 0, sizeof wanted);
-        named = argv + 2;
-        for (int i = 2; i < argc; i++) for (int m = 0; m < M_COUNT; m++) if (!strcmp(argv[i], module_names[m])) wanted[m] = 1;
-    }
+    want(words);
     DosOpen((PCSZ)"ABUSE.LOG", &log_file, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
             OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL);
     keep_own_files();
-    if (!set_up_things()) { printf("FAIL setting up\n"); return 1; }
+    if (!set_up_things()) { say("FAIL setting up\n"); return 1; }
     stale_is_safe = !strcmp(mode, "single");
     set_up_pointers();
     t->tid = own_tid();
     threads[0] = t;
     rec.ExceptionHandler = (ERR)caught;
     DosSetExceptionHandler(&rec);
+
+    start_pm(t);
 
     /* (Without a thread that watches, so that Warpine's debug builds see
      * that no other one runs, and hold a call that failed to its word.) */
@@ -865,10 +1008,11 @@ int main(int argc, char **argv)
     } else if (!strcmp(mode, "random")) random_calls(t, steps);
     else if (!strcmp(mode, "threads")) ok = from_threads(t, steps);
     else if (!strcmp(mode, "full")) { use_up(); random_calls(t, steps); }
-    else { printf("FAIL no such mode: %s\n", mode); return 1; }
+    else { say("FAIL no such mode: %s\n", mode); return 1; }
 
+    end_pm(t);
     DosUnsetExceptionHandler(&rec);
-    if (!ok) { printf("FAIL %s: no threads\n", mode); return 1; }
-    printf("api_abuse: %s done, %lu calls, %lu succeed, %lu raise\n", mode, (unsigned long)t->calls, (unsigned long)t->good, (unsigned long)t->raised);
+    if (!ok) { say("FAIL %s: no threads\n", mode); return 1; }
+    say("api_abuse: %s done, %lu calls, %lu succeed, %lu raise\n", mode, (unsigned long)t->calls, (unsigned long)t->good, (unsigned long)t->raised);
     return 0;
 }

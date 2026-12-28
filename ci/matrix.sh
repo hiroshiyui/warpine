@@ -11,6 +11,7 @@
 #   ci/matrix.sh gcc      # every C sample from the pinned GCC, the integration tests on them
 #   ci/matrix.sh clang    # the same with the pinned clang
 #   ci/matrix.sh fuzz     # every fuzz target for FUZZ_SECONDS (default 600), seeded from Open Watcom's and GCC's samples
+#   ci/matrix.sh abuse    # every stable call wrongly, with ABUSE_SEEDS (default 10) new seeds, then a release build (ADR-0244)
 #
 # The entries run in parallel on GitHub (ADR-0106 addendum, 2026-12-09:
 # the slowest decides how long a run takes); ci/run.sh runs them in turn.
@@ -20,7 +21,7 @@
 # is left when the tests end.
 set -euo pipefail
 
-MODE=${1:?usage: ci/matrix.sh watcom|own-builds|push|lint|fuzz-1|fuzz-2|fuzz-3|gcc|clang|fuzz|probe}
+MODE=${1:?usage: ci/matrix.sh watcom|own-builds|push|lint|fuzz-1|fuzz-2|fuzz-3|gcc|clang|fuzz|abuse|probe}
 JOBS=${CI_JOBS:-2}
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 cd "$ROOT"
@@ -209,6 +210,17 @@ case "$MODE" in
         OUT_TAG=ci-gcc samples/build_sdk.sh gcc
         fuzz_all "$seconds" "${mine[@]}"
         ;;
+    abuse)
+        # The weekly long run of the calls under abuse (ADR-0244,
+        # .github/workflows/fuzz.yml): new seeds and minutes of random
+        # calls, then as users have Warpine, without the debug builds'
+        # checks. A failure names its seed.
+        export ABUSE_SEEDS=${ABUSE_SEEDS:-10}
+        step "the calls under abuse, $ABUSE_SEEDS new seeds of each kind"
+        cargo test --test integration -- --test-threads="$JOBS" "${OWN_BUILDS}abuse::"
+        step "the same with a release build"
+        ABUSE_SEEDS=1 cargo test --release --test integration -- --test-threads="$JOBS" "${OWN_BUILDS}abuse::"
+        ;;
     probe)
         # A quick check of PAE guests on this runner (ADR-0131 addendum,
         # .github/workflows/pae-probe.yml): one and several threads, and
@@ -234,7 +246,7 @@ case "$MODE" in
         WARPINE_SAMPLES="ci-$MODE" cargo test --test integration -- --test-threads="$JOBS" --skip "$OWN_BUILDS"
         ;;
     *)
-        echo "ci/matrix.sh: unknown entry $MODE (watcom, own-builds, push, lint, fuzz-1, fuzz-2, fuzz-3, gcc, clang, fuzz or probe)" >&2
+        echo "ci/matrix.sh: unknown entry $MODE (watcom, own-builds, push, lint, fuzz-1, fuzz-2, fuzz-3, gcc, clang, fuzz, abuse or probe)" >&2
         exit 2
         ;;
 esac
