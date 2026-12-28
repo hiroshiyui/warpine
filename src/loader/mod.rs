@@ -411,11 +411,11 @@ pub(crate) enum FrameKind {
 pub(crate) struct CallbackFrame {
     saved_rip: u64,
     saved_rsp: u64,
-    /// The CFA of the procedure called for this frame, returning to
-    /// `CALLBACK_RET_TRAP` (the stack pointer just past its return
-    /// address), once the call is set up: what `WrpQueryCallbackCaller`
-    /// matches exactly (ADR-0207 addendum 2026-12-18); 0 for frames whose
-    /// call returns elsewhere (`XCPT_RET_TRAP`) or before it is made.
+    /// The CFA of the procedure called for this frame (the stack pointer
+    /// just past its return address), once the call is set up: what
+    /// `WrpQueryCallbackCaller` matches exactly (ADR-0207 addendum
+    /// 2026-12-18), and what tells a call the program left by a longjmp
+    /// (`Loader::let_go_of_left`); 0 before the call is made.
     call_cfa: u64,
     pub kind: FrameKind,
 }

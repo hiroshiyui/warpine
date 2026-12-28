@@ -7465,6 +7465,15 @@ fn gui_pm_region_test_matches_golden() {
         "2500 dump {dump}\n2600 quit\n");
 }
 
+/// pm_longjmp_test (ADR-0110): window procedures left by longjmp, more
+/// often than calls may nest and out of a trap too, are still called; one
+/// left into another that sent it a message does not return in its place;
+/// a dialog left as it starts or in its loop is gone, its owner enabled.
+#[test]
+fn gui_procedures_left_by_longjmp_are_called_again() {
+    assert_sample_checks_pass("samples/pm_longjmp_test/pm_longjmp_test.exe", "pm_longjmp_test", 12);
+}
+
 /// pm_extras_test (ADR-0218, Warpine's own designs): elliptic, rounded and
 /// polygon regions against what GpiBox and GpiPolygons paint, raised and
 /// sunken borders, DosSysCtl, the font dialog's FNTM_COLORCHANGED, the file

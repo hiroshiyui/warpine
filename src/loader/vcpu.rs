@@ -1292,12 +1292,10 @@ impl super::Loader {
                             }
                         }
                         if rip == CALLBACK_RET_TRAP as u64 || rip == XCPT_RET_TRAP as u64 {
-                            // Exception and unwind handler calls the guest left
-                            // without returning (a handler that longjmp'd out):
-                            // a trap on a stack above where they were made
-                            // ends them (ADR-0110).
+                            // Calls the guest left without returning (by a
+                            // longjmp) are not the one that returns now.
                             let trap_esp = vcpu.get_regs().map_or(0, |r| r.rsp);
-                            drop_abandoned_handler_frames(self, callback_stack, trap_esp);
+                            self.let_go_above_return(callback_stack, trap_esp);
                             if let Some(frame) = callback_stack.pop() {
                                 let mut regs = vcpu.get_regs().unwrap();
                                 let result = regs.rax as u32;
@@ -1543,6 +1541,8 @@ impl super::Loader {
                                 None => continue,
                             }
                         }
+                        // Calls into the program it left by a longjmp end.
+                        self.let_go_of_left(vcpu_id, callback_stack, esp);
                         // A blocking call may be interrupted (interrupt.rs): a
                         // signal for thread 1 only when it can take it now.
                         let signals_ok = tid == MAIN_TID && self.can_take_signal(&*vcpu);
@@ -2205,7 +2205,7 @@ fn setup_exception_dispatch(
 
     // Push the callback frame so we know what to do when the handler returns.
     let made = push_frame(callback_stack, CallbackFrame {
-        call_cfa: 0,
+        call_cfa: u64::from(sp) + 4,
         saved_rip: saved.eip as u64,
         saved_rsp: saved.esp as u64,
         kind: FrameKind::ExceptionHandler {
@@ -2253,13 +2253,13 @@ fn drive_unwind(
     match step {
         Some((handler, rec)) => {
             let (report, ctx) = (unwind.report, unwind.ctx);
+            let sp = r.esp.wrapping_sub(20);
             let made = push_frame(callback_stack, CallbackFrame {
-                call_cfa: 0,
+                call_cfa: u64::from(sp) + 4,
                 saved_rip: r.eip as u64,
                 saved_rsp: r.esp as u64,
                 kind: FrameKind::UnwindHandler { unwind },
             });
-            let sp = r.esp.wrapping_sub(20);
             for (i, v) in [XCPT_RET_TRAP, report, rec, ctx, 0].into_iter().enumerate() {
                 loader.write_out::<u32>(sp.wrapping_add((i as u32).wrapping_mul(4)), v);
             }
@@ -2282,26 +2282,6 @@ fn drive_unwind(
         }
     }
     vcpu.set_regs(&regs).unwrap();
-}
-
-/// Drop the exception and unwind handler frames on top of `callback_stack`
-/// that the guest left without returning: a handler call is made below
-/// the stack it returns to, so a trap whose stack lies above that is
-/// another call's, and those frames' handlers are gone (a handler that
-/// longjmp'd out, ADR-0110). Their records are freed.
-fn drop_abandoned_handler_frames(loader: &super::Loader, callback_stack: &mut Vec<CallbackFrame>, trap_esp: u64) {
-    while let Some(top) = callback_stack.last()
-        && matches!(top.kind, FrameKind::ExceptionHandler { .. } | FrameKind::UnwindHandler { .. })
-        && trap_esp > top.saved_rsp
-    {
-        let Some(frame) = callback_stack.pop() else { break };
-        debug!("dropping an abandoned handler frame (returns to ESP 0x{:08X}, trap at 0x{:08X})", frame.saved_rsp, trap_esp);
-        match frame.kind {
-            FrameKind::ExceptionHandler { guest_allocs, .. } => loader.free_exception_records(guest_allocs),
-            FrameKind::UnwindHandler { mut unwind } => loader.free_exception_records(std::mem::take(&mut unwind.allocs)),
-            _ => {}
-        }
-    }
 }
 
 /// Drive the modal dialog message loop for WinDlgBox / WinProcessDlg.
@@ -3247,28 +3227,6 @@ pub(super) mod tests {
         assert!(table.take_vcpu().is_ok(), "the vCPU is kept for the next thread");
     }
 
-    /// ADR-0110: exception and unwind handler frames a trap's stack lies
-    /// above were left by their handler (a longjmp out); others stay.
-    #[test]
-    fn abandoned_handler_frames_are_dropped_on_a_later_trap() {
-        let loader = super::super::Loader::new_mock();
-        let xcpt = |saved_rsp: u64| CallbackFrame {
-            call_cfa: 0,
-            saved_rip: 0, saved_rsp,
-            kind: FrameKind::ExceptionHandler {
-                saved: Box::default(), next_handler: XCPT_CHAIN_END, exc_report: 0, ctx_record: 0,
-                guest_allocs: Vec::new(),
-            },
-        };
-        let mut stack = vec![CallbackFrame { call_cfa: 0, saved_rip: 0, saved_rsp: 0x9000, kind: FrameKind::PmCallback }, xcpt(0x4000)];
-        drop_abandoned_handler_frames(&loader, &mut stack, 0x3FF0);
-        assert_eq!(stack.len(), 2, "a trap below it: the handler is returning");
-        drop_abandoned_handler_frames(&loader, &mut stack, 0x8FF0);
-        assert_eq!(stack.len(), 1, "a trap above it: the handler was left");
-        assert!(matches!(stack[0].kind, FrameKind::PmCallback), "other frames stay");
-        drop_abandoned_handler_frames(&loader, &mut stack, 0xA000);
-        assert_eq!(stack.len(), 1, "never other kinds");
-    }
     use super::super::mutex_ext::MutexExt;
     use super::super::pm_types::OS2Message;
     use super::super::vm_backend::mock::MockVcpu;

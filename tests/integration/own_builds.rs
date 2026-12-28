@@ -6702,6 +6702,30 @@ fn gui_pm_extras_test_runs_as_a_we_program() {
     }
 }
 
+/// ADR-0110: pm_longjmp_test built as a WE program (`make we`) passes the
+/// same checks, its memory below 4 GB and in the area past it.
+#[test]
+fn gui_pm_longjmp_test_runs_as_a_we_program() {
+    let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has_make { return; }
+    let Some(compiler) = ["gcc", "clang"].into_iter().find(|c| compiler_available(c)) else { return };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/pm_longjmp_test", "we"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make we ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let script = dir.path().join("session.script");
+    std::fs::write(&script, "5000 quit\n").unwrap();
+    let exe = dir.path().join("pm_longjmp_test_we.exe");
+    for env in [&[][..], &[("WARPINE_HIGH_MEMORY", "area")][..]] {
+        let out = run_gui_script_args(exe.to_str().unwrap(), &[], &script, true, env);
+        let failed: Vec<&str> = out.lines().filter(|l| l.starts_with("pm_longjmp_test: ") && l.contains("FAIL")).collect();
+        assert!(failed.is_empty(), "{env:?}: {failed:#?}\n{out}");
+        assert!(out.contains("pm_longjmp_test: done 12/12"), "{env:?}: {out}");
+    }
+}
+
 /// ADR-0238: pm_printer_test built as a WE program (`make we`) passes the
 /// same checks (its records have pointers of its width), its memory below 4 GB and in the area past it.
 #[test]

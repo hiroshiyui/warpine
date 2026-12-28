@@ -27,7 +27,7 @@ use super::mutex_ext::MutexExt;
 use super::pm_hook::{self, ChainThen};
 use super::pm_remote::AfterSent;
 use super::{CallbackFrame, FrameKind, Loader};
-use crate::loader::constants::{ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, NO_ERROR};
+use crate::loader::constants::{ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, NO_ERROR, TIB_PSTACKLIMIT_OFFSET, TIB_PSTACK_OFFSET};
 
 /// What the unwinder asks of the thread's calls into it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,6 +173,48 @@ impl Loader {
                 for frame in stack.drain(at..).rev() { self.let_go(frame); }
                 NO_ERROR
             }
+        }
+    }
+
+    /// Let go of the calls into the program that it left without returning
+    /// (a window procedure or an exception handler that `longjmp`ed out):
+    /// the thread makes a call with its stack at `esp`, at or above where
+    /// they began, which code in them never does. Until then a dialog went
+    /// on, records stayed allocated, and at the nesting limit no procedure
+    /// was called any more (api_abuse). Only within the thread's own stack:
+    /// a program that switches stacks inside a procedure has not left it.
+    pub(crate) fn let_go_of_left(&self, vcpu_id: u32, stack: &mut Vec<CallbackFrame>, esp: u64) {
+        let mut own_stack = None;
+        while let Some(top) = stack.last() && top.call_cfa != 0 && esp >= top.call_cfa && leavable(&top.kind) {
+            let (bottom, end) = *own_stack.get_or_insert_with(|| self.stack_bounds(vcpu_id));
+            if top.call_cfa <= bottom || esp >= end { return; }
+            let Some(frame) = stack.pop() else { return };
+            log::debug!("a call into the program was left: made below {:#x}, the stack is at {esp:#x}", frame.call_cfa);
+            self.let_go(frame);
+        }
+    }
+
+    /// As [`Self::let_go_of_left`], at the return of a call with the stack
+    /// at `esp`: those above the one that returns, which is the one made
+    /// there. A procedure that returns elsewhere (one that took its
+    /// arguments off the stack) is the last one made; only handlers' calls
+    /// below its place go then (ADR-0110).
+    pub(crate) fn let_go_above_return(&self, stack: &mut Vec<CallbackFrame>, esp: u64) {
+        if let Some(at) = stack.iter().rposition(|f| f.call_cfa == esp && esp != 0) {
+            for frame in stack.drain(at + 1..).rev() { self.let_go(frame); }
+            return;
+        }
+        while let Some(frame) = stack.pop_if(|f| is_handler(&f.kind) && esp > f.saved_rsp) { self.let_go(frame); }
+    }
+
+    /// The stack of the thread on vCPU `vcpu_id` by its TIB: its lowest address and its end;
+    /// nothing without a TIB.
+    fn stack_bounds(&self, vcpu_id: u32) -> (u64, u64) {
+        let tib = self.shared.threads.table.lock_or_recover().tib_of(super::threads::tid_of_vcpu(vcpu_id));
+        let word = |at: u32| tib.and_then(|tib| self.guest_read::<u32>(tib.wrapping_add(at)));
+        match (word(TIB_PSTACK_OFFSET), word(TIB_PSTACKLIMIT_OFFSET)) {
+            (Some(bottom), Some(end)) => (bottom.into(), end.into()),
+            _ => (u64::MAX, 0),
         }
     }
 
@@ -378,6 +420,57 @@ pub(super) mod tests {
         assert_eq!(caller_frame(&stack, 0x8000), None, "between the two calls: neither");
         let unset = vec![CallbackFrame { saved_rip: 0, saved_rsp: 0x9000, call_cfa: 0, kind: FrameKind::PmCallback }];
         assert_eq!(caller_frame(&unset, 0), None);
+    }
+
+    fn handler(saved_rsp: u64) -> CallbackFrame {
+        frame(saved_rsp, FrameKind::ExceptionHandler { saved: Box::default(), next_handler: 0, exc_report: 0,
+                                                       ctx_record: 0, guest_allocs: Vec::new() })
+    }
+
+    /// Calls the program left by a longjmp end at the next call it makes
+    /// from the stack they were made on, whatever their kind (api_abuse:
+    /// they stayed until the thread ended, and at the nesting limit no
+    /// procedure was called any more).
+    #[test]
+    fn calls_left_by_a_longjmp_end_at_the_next_call() {
+        let l = Loader::new_mock();
+        let tib = l.shared.threads.table.lock_or_recover().tib_of(super::super::threads::tid_of_vcpu(0)).unwrap();
+        let bounds = |bottom: u32, end: u32| {
+            l.system_write::<u32>(tib + TIB_PSTACK_OFFSET, bottom).unwrap();
+            l.system_write::<u32>(tib + TIB_PSTACKLIMIT_OFFSET, end).unwrap();
+        };
+        bounds(0x1000, 0xA000);
+        let calls = || vec![frame(0x9000, FrameKind::PmCallback), frame(0x7000, FrameKind::PmCallback), handler(0x5000)];
+        let left_at = |esp: u64| { let mut s = calls(); l.let_go_of_left(0, &mut s, esp); s.len() };
+        assert_eq!(left_at(0x5000 - BELOW - 8), 3, "the handler makes a call");
+        assert_eq!(left_at(0x5000 - BELOW), 2, "the inner procedure does, after its handler left by a longjmp");
+        assert_eq!(left_at(0x9000 - BELOW - 8), 1, "the outer one does");
+        assert_eq!(left_at(0x9000 - 4), 0, "the same call again, where the first was made");
+        assert_eq!(left_at(0xB000), 3, "on another stack: nothing was left");
+        bounds(0xB000, 0xC000);
+        assert_eq!(left_at(0xB800), 3, "calls made on another stack stay");
+        bounds(0x1000, 0xA000);
+        let mut refused = vec![chain_frame(0, ChainThen::StartProcess)];
+        l.let_go_of_left(0, &mut refused, 0x9800);
+        assert_eq!(refused.len(), 1, "a kind that cannot be left");
+        let mut unset = vec![CallbackFrame::for_test(FrameKind::PmCallback)];
+        l.let_go_of_left(0, &mut unset, 0x9000);
+        assert_eq!(unset.len(), 1, "not set up yet");
+    }
+
+    /// The procedure that returns is the one called there: calls made in it
+    /// and left by a longjmp do not take its place (the thread went on
+    /// after the inner call's API).
+    #[test]
+    fn a_return_is_of_the_call_made_there() {
+        let l = Loader::new_mock();
+        let calls = || vec![frame(0x9000, FrameKind::PmCallback), frame(0x7000, FrameKind::PmCallback), handler(0x5000)];
+        let after = |esp: u64| { let mut s = calls(); l.let_go_above_return(&mut s, esp); s.len() };
+        assert_eq!(after(0x9000 - BELOW), 1, "the outer procedure's");
+        assert_eq!(after(0x7000 - BELOW), 2);
+        assert_eq!(after(0x5000 - BELOW), 3, "the handler's own (ADR-0110)");
+        assert_eq!(after(0x5000 - BELOW + 16), 3, "it took its arguments off the stack");
+        assert_eq!(after(0x7000 - BELOW + 16), 2, "a procedure that did: its handler was left, itself not");
     }
 
     #[test]
