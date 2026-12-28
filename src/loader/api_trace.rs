@@ -1147,10 +1147,12 @@ pub fn module_for_ordinal(ordinal: u32) -> &'static str {
     else                            { "?" }
 }
 
-/// Whether the calls of `module` answer with an error code (`APIRET`): the
-/// Control Program's; the others give a BOOL, a handle or a count.
+/// Whether the calls of `module` answer with an error code (`APIRET`,
+/// `SPLERR`), 0 being success: the Control Program's, the spooler's, REXX's
+/// and Warpine's own; the others give a BOOL, a handle or a count.
 pub fn returns_a_code(module: &str) -> bool {
-    matches!(module, "DOSCALLS" | "QUECALLS" | "NLS" | "MSG" | "SESMGR" | "MDM" | "VIOCALLS" | "KBDCALLS" | "MOUCALLS")
+    matches!(module, "DOSCALLS" | "QUECALLS" | "NLS" | "MSG" | "SESMGR" | "MDM" | "VIOCALLS" | "KBDCALLS" | "MOUCALLS"
+        | "PMSPL" | "REXX" | "REXXAPI" | "WARPINE")
 }
 
 // ── Ordinal → argument names ──────────────────────────────────────────────────

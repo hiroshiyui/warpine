@@ -573,7 +573,7 @@ fn test_we_missing_calls(compiler: &str) {
     assert_eq!(out.matches("ok   ").count(), WE_MISSING_CHECKS, "{compiler}:\n{out}");
 }
 /// The checks of we_missing_test.
-const WE_MISSING_CHECKS: usize = 9;
+const WE_MISSING_CHECKS: usize = 12;
 
 tests! {
     test_we_missing_calls_from_gcc: test_we_missing_calls("gcc");

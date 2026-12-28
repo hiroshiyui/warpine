@@ -1190,7 +1190,7 @@ fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: l
     } else {
         // A stack object past the program area, placed in the allocator
         // (ADR-0094 addendum).
-        loader.place_large_stack(&mut lx_file).and_then(|stack| loader.load_placed(&lx_file, &module, stack).map_err(|e| match e.kind() {
+        loader.place_large_stack(&mut lx_file).map_err(|e| format!("Failed to load executable: {e}")).and_then(|stack| loader.load_placed(&lx_file, &module, stack).map_err(|e| match e.kind() {
             // What it needs and this computer, or Warpine, does not have.
             std::io::ErrorKind::Unsupported => e.to_string(),
             _ => format!("Failed to load executable: {e}"),

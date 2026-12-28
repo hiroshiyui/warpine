@@ -89,7 +89,7 @@ const MODULES: &[(&str, u32)] = &[
     ("GLESV2",   35840),
     ("LIBUNI",   36864),
 ];
-const STUB_AREA_SIZE: u32 = 37888; // LIBUNI_BASE + 1024 (SOM is SOM_ORDINALS = 4096 wide, ADR-0070)
+const MISSING_BASE: u32 = 37888; // past the last module, LIBUNI_BASE + 1024 (SOM is SOM_ORDINALS = 4096 wide, ADR-0070)
 
 // Rust constant name used for each module's base in generated code.
 // Must match src/loader/constants.rs exactly.
@@ -165,7 +165,7 @@ fn upper_const(module: &str) -> &'static str {
         "OPENGL"   => "EGL_BASE",
         "EGL"      => "GLESV2_BASE",
         "GLESV2"   => "LIBUNI_BASE",
-        "LIBUNI"   => "STUB_AREA_SIZE",
+        "LIBUNI"   => "MISSING_BASE",
         _          => "?",
     }
 }
@@ -195,7 +195,7 @@ fn module_base(module: &str) -> Option<u32> {
 
 fn module_upper(module: &str) -> u32 {
     let pos = MODULES.iter().position(|(m, _)| *m == module).unwrap_or(0);
-    MODULES.get(pos + 1).map(|(_, b)| *b).unwrap_or(STUB_AREA_SIZE)
+    MODULES.get(pos + 1).map(|(_, b)| *b).unwrap_or(MISSING_BASE)
 }
 
 // ── Parser ───────────────────────────────────────────────────────────────────
@@ -376,7 +376,7 @@ fn resolve_const(name: &str) -> u32 {
         "EGL_BASE"      => 34816,
         "GLESV2_BASE"   => 35840,
         "LIBUNI_BASE"   => 36864,
-        "STUB_AREA_SIZE"=> 37888,
+        "MISSING_BASE"  => 37888,
         other => other.parse().unwrap_or(0),
     }
 }
@@ -671,7 +671,7 @@ fn cmd_gen_trace(entries: &[OrdEntry]) {
         if *module == "DOSCALLS" {
             writeln!(out, "    if ordinal < {upper_c} {{ {:?} }}", module).unwrap();
         } else if *module == "UCONV" {
-            writeln!(out, "    else if ordinal < STUB_AREA_SIZE {{ {:?} }}", module).unwrap();
+            writeln!(out, "    else if ordinal < MISSING_BASE {{ {:?} }}", module).unwrap();
         } else {
             writeln!(
                 out,
@@ -1655,7 +1655,7 @@ mod tests {
         assert_eq!(module_upper("OPENGL"),    34816); // EGL_BASE
         assert_eq!(module_upper("EGL"),       35840); // GLESV2_BASE
         assert_eq!(module_upper("GLESV2"),    36864); // LIBUNI_BASE
-        assert_eq!(module_upper("LIBUNI"),    STUB_AREA_SIZE);
+        assert_eq!(module_upper("LIBUNI"),    MISSING_BASE);
     }
 
     #[test]
@@ -1747,7 +1747,7 @@ mod tests {
         assert_eq!(upper_const("OPENGL"),    "EGL_BASE");
         assert_eq!(upper_const("EGL"),       "GLESV2_BASE");
         assert_eq!(upper_const("GLESV2"),    "LIBUNI_BASE");
-        assert_eq!(upper_const("LIBUNI"),    "STUB_AREA_SIZE");
+        assert_eq!(upper_const("LIBUNI"),    "MISSING_BASE");
     }
 
     #[test]
@@ -1776,7 +1776,7 @@ mod tests {
         assert_eq!(resolve_const("TCPIP64_BASE"),   29696);
         assert_eq!(resolve_const("TCPIP32_BASE"),   30720);
         assert_eq!(resolve_const("LIBUNI_BASE"),    36864);
-        assert_eq!(resolve_const("STUB_AREA_SIZE"), 37888);
+        assert_eq!(resolve_const("MISSING_BASE"), 37888);
     }
 
     #[test]

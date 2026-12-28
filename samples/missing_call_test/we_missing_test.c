@@ -18,6 +18,9 @@
 #define INCL_DOSPROCESS
 #define INCL_DOSMODULEMGR
 #define INCL_DOSERRORS
+#define INCL_DOSMEMMGR
+#define INCL_WINPROGRAMLIST
+#define INCL_WINERRORS
 #include <os2.h>
 #include <stdio.h>
 
@@ -61,16 +64,55 @@ static APIRET ask( const char *pszModule, ULONG ulOrdinal, const char *pszName )
     return rc != NO_ERROR ? 10000 + rc : DosQueryProcAddr( hmod, ulOrdinal, (PSZ)pszName, &pfn );
 }
 
+/* WinStartApp's answer, 0 for a program it does not start, and the error.
+ * Not imported: a program that imports PMWIN is a PM program. */
+static ULONG start_app( const char *pszName )
+{
+    typedef HAPP ( APIENTRY *PFNSTART )( HWND, PPROGDETAILS, PSZ, PVOID, ULONG );
+    typedef ERRORID ( APIENTRY *PFNERROR )( HAB );
+    HMODULE     hmodWin = NULLHANDLE, hmodShl = NULLHANDLE;
+    PFN         pfnStart = NULL, pfnError = NULL;
+    PROGDETAILS pd = { 0 };
+    char        achFail[64];
+
+    pd.Length = sizeof pd;
+    pd.progt.progc = PROG_DEFAULT;
+    pd.pszExecutable = (PSZ)pszName;
+    if( DosLoadModule( (PSZ)achFail, sizeof achFail, (PSZ)"PMWIN", &hmodWin ) != NO_ERROR
+        || DosLoadModule( (PSZ)achFail, sizeof achFail, (PSZ)"PMSHAPI", &hmodShl ) != NO_ERROR
+        || DosQueryProcAddr( hmodShl, 0, (PSZ)"WinStartApp", &pfnStart ) != NO_ERROR
+        || DosQueryProcAddr( hmodWin, 0, (PSZ)"WinGetLastError", &pfnError ) != NO_ERROR )
+        return 1;
+    if( ( (PFNSTART)(PVOID)pfnStart )( NULLHANDLE, &pd, NULL, NULL, 0 ) != NULLHANDLE )
+        return 2;
+    return ERRORIDERROR( ( (PFNERROR)(PVOID)pfnError )( NULLHANDLE ) );
+}
+
+/* Where the next block of memory would be. */
+static PVOID next_block( void )
+{
+    PVOID pv = NULL;
+
+    if( DosAllocMem( &pv, 0x10000, PAG_READ | PAG_WRITE ) == NO_ERROR )
+        DosFreeMem( pv );
+    return pv;
+}
+
 int main( void )
 {
+    PVOID       pvBefore;
     WRPVERSION  ver = { sizeof ver, 0, 0, 0 };
     RESULTCODES rcResult = { 0, 0 };
     char        achFail[64];
 
     check( "DosExecPgm refuses the program", DosExecPgm( (PSZ)achFail, sizeof achFail, EXEC_SYNC, NULL, NULL, &rcResult,
                                                          (PSZ)"we_needs.exe" ), ERROR_INVALID_ORDINAL );
+    check( "WinStartApp too", start_app( "we_needs.exe" ), PMERR_INVALID_APPL );
+    pvBefore = next_block();
     check( "DosLoadModule refuses the DLL", load( "WE_NEEDS" ), ERROR_INVALID_ORDINAL );
     check( "and the one without its module", load( "WE_NOWHR" ), ERROR_MOD_NOT_FOUND );
+    check( "and the first once more", load( "WE_NEEDS" ), ERROR_INVALID_ORDINAL );
+    check( "their memory is given back", next_block() == pvBefore, TRUE );
     check( "PMGPI.366 is not found", ask( "PMGPI", 366, NULL ), ERROR_PROC_NOT_FOUND );
     check( "PMGPI.356 is", ask( "PMGPI", 356, NULL ), NO_ERROR );
     check( "RexxStart is not, for a WE program", ask( "REXX", 0, "RexxStart" ), ERROR_PROC_NOT_FOUND );

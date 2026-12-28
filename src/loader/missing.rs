@@ -26,6 +26,9 @@ const FAIL: &str = "fail";
 const MAX_NAME_SHOWN: usize = 80;
 /// The most lines of one kind a refusal has.
 const MAX_LINES: usize = 40;
+/// The most missing imports of a file that are looked at: a file can name
+/// millions, and each keeps its names. As many as there are thunks.
+const MAX_MISSING: usize = MISSING_SLOTS as usize;
 
 /// The public names of ordinals (`doc/compat/*.tsv`), by module and
 /// ordinal: build.rs.
@@ -73,6 +76,12 @@ fn shown(name: &str) -> String {
     name.chars().take(MAX_NAME_SHOWN).map(|c| if c.is_ascii_graphic() { c } else { '?' }).collect()
 }
 
+/// The file name `name` as a message shows it: letters of any script stay,
+/// a control or direction character does not.
+fn shown_file(name: &str) -> String {
+    name.chars().map(|c| if c.is_alphanumeric() || c.is_ascii_graphic() || c == ' ' { c } else { '?' }).collect()
+}
+
 /// The name of `module`'s call `ordinal`: Warpine's own, or the public one.
 fn name_of(module: &str, ordinal: u32) -> Option<&'static str> {
     let own = module_base(module).and_then(|base| base.checked_add(ordinal)).and_then(api_registry::find).map(|e| e.name);
@@ -83,8 +92,12 @@ fn name_of(module: &str, ordinal: u32) -> Option<&'static str> {
 }
 
 impl Missing {
+    /// Any of those that share the last thunk.
+    fn one_of_many() -> Missing { Missing { module: String::new(), entry: Entry::Name(String::new()), why: Why::NoCall } }
+
     /// `PMGPI.366 GpiCorrelateChain`, `MYLIB.7`, `MYLIB.Open`.
     pub(crate) fn call(&self) -> String {
+        if *self == Self::one_of_many() { return "one of its many missing calls".into(); }
         let module = shown(&self.module);
         match &self.entry {
             Entry::Name(name) => format!("{module}.{}", shown(name)),
@@ -118,11 +131,11 @@ impl Missing {
 
 /// The message that refuses `owner`, which needs `missing`.
 fn refusal(owner: &str, missing: &[Missing]) -> String {
+    let owner = shown_file(owner);
     let lines = |of: &[Why], line: &dyn Fn(&Missing) -> String| -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        for text in missing.iter().filter(|m| of.contains(&m.why)).map(line) {
-            if !out.contains(&text) { out.push(text); }
-        }
+        // A file can name very many: each looked up, not compared with all.
+        let mut seen = HashSet::new();
+        let mut out: Vec<String> = missing.iter().filter(|m| of.contains(&m.why)).map(line).filter(|text| seen.insert(text.clone())).collect();
         let more = out.len().saturating_sub(MAX_LINES);
         out.truncate(MAX_LINES);
         if more > 0 { out.push(format!("and {more} more")); }
@@ -139,6 +152,9 @@ fn refusal(owner: &str, missing: &[Missing]) -> String {
     }), "");
     parts.join("\n")
 }
+
+/// The thunk of every missing import past the first `LAST_SLOT`.
+const LAST_SLOT: u32 = MISSING_SLOTS - 1;
 
 /// The missing imports of a process, each with its thunk.
 #[derive(Debug)]
@@ -158,12 +174,12 @@ impl Default for Imports {
 
 impl Imports {
     /// The ordinal of `missing`'s thunk, the same each time. The last one
-    /// is all others' once the rest are taken.
+    /// is all others' once the rest are taken, and names none of them.
     fn place(&mut self, missing: Missing) -> u32 {
         let key = (missing.module.clone(), missing.entry.clone());
         if let Some(&at) = self.places.get(&key) { return at; }
         let index = self.list.len() as u32;
-        if index >= MISSING_SLOTS { return MISSING_BASE + MISSING_SLOTS - 1; }
+        if index >= LAST_SLOT { return MISSING_BASE + LAST_SLOT; }
         self.list.push(missing);
         self.places.insert(key, MISSING_BASE + index);
         MISSING_BASE + index
@@ -203,7 +219,7 @@ pub(crate) fn refused_program(name: &str, lx: &LxFile) -> Option<(u32, String)> 
         module_base(&module)?;
         descriptors::builtin_ordinal(&module, &entry).filter(|&o| has_builtin(true, &module, o)).is_none()
             .then_some(Missing { module, entry, why: Why::NoCall })
-    }).collect();
+    }).take(MAX_MISSING).collect();
     Some((missing.first()?.code(), refusal(name, &missing)))
 }
 
@@ -241,6 +257,7 @@ impl Loader {
             let Err(why) = self.find_import(&module, &entry) else { continue };
             let why = if why == Why::NoModule && loading.contains(&module) { Why::Circle } else { why };
             missing.push(Missing { module, entry, why });
+            if missing.len() == MAX_MISSING { break; }
         }
         let Some(first) = missing.first() else { return Ok(()) };
         if self.is_we() { return Err(DllLoadError { rc: first.code(), message: refusal(owner, &missing) }); }
@@ -260,7 +277,9 @@ impl Loader {
     /// The missing import behind thunk `ordinal`, if it is one.
     fn missing_at(&self, ordinal: u32) -> Option<Missing> {
         let index = ordinal.checked_sub(MISSING_BASE)?;
-        self.shared.missing_imports.lock_or_recover().list.get(index as usize).cloned()
+        let imports = self.shared.missing_imports.lock_or_recover();
+        if index == LAST_SLOT && imports.list.len() as u32 == LAST_SLOT { return Some(Missing::one_of_many()); }
+        imports.list.get(index as usize).cloned()
     }
 
     /// The program called thunk `ordinal`: how it ends, when that is a
@@ -306,6 +325,30 @@ mod tests {
             TOOL.EXE needs modules that cannot be loaded:\n  MYLIB.DLL, which was not found\n  BACK.DLL, which needs it in turn", env!("CARGO_PKG_VERSION")));
         let many: Vec<Missing> = (0..100).map(|n| missing("MYLIB", Entry::Ordinal(n), Why::NoExport)).collect();
         assert!(refusal("A", &many).ends_with("\n  and 60 more"));
+        // Neither the file's own name reaches the terminal as it is.
+        assert!(refusal("\u{202e}\x1b[2J\u{e4}.EXE", &many).starts_with("??[2J\u{e4}.EXE needs "));
+    }
+
+    /// A file that names a million calls is refused at once, and what is
+    /// kept of them is bounded.
+    #[test]
+    fn a_file_that_needs_a_million_calls_is_soon_refused() {
+        use crate::lx::header::{FixupTarget, LxFixupRecord};
+        let record = |n: u32| LxFixupRecord { source_type: 0x07, target_flags: 0, source_offsets: vec![0], additive: None,
+                                         target: FixupTarget::ExternalOrdinal { module_ordinal: 1, proc_ordinal: 100_000 + n } };
+        let lx = LxFile {
+            header: Default::default(), object_table: vec![], page_map: vec![], fixup_page_table: vec![],
+            fixup_records_by_page: vec![(0..1_000_000).map(record).collect()],
+            resources: vec![], imported_modules: vec!["DOSCALLS".into()], import_procedure_names: vec![], exports: vec![],
+            nonresident_names: vec![], resident_names: vec![],
+            we: Some(crate::lx::we::WeExtension { cpu_level: 1, image_base: 0x10000, stack_reserve: 0, stack_commit: 0, unwind_object: 0 }),
+        };
+        let (code, text) = refused_program("MANY.EXE", &lx).expect("refused");
+        assert_eq!((code, text.lines().count()), (ERROR_INVALID_ORDINAL, MAX_LINES + 3));
+        assert!(text.contains(&format!("\n  and {} more\n", MAX_MISSING - MAX_LINES)), "{text}");
+        let l = Loader::new_mock();
+        l.check_imports("MANY.EXE", &lx, &HashSet::new()).expect("a 32-bit program goes on");
+        assert_eq!(l.shared.missing_imports.lock_or_recover().list.len() as u32, LAST_SLOT);
     }
 
     #[test]
@@ -316,8 +359,15 @@ mod tests {
         assert_eq!(imports.place(missing("A", Entry::Ordinal(2), Why::NoModule)), MISSING_BASE + 1);
         assert_eq!(imports.place(one), MISSING_BASE);
         for n in 0..MISSING_SLOTS { imports.place(missing("B", Entry::Ordinal(n), Why::NoModule)); }
-        assert_eq!(imports.place(missing("C", Entry::Ordinal(1), Why::NoModule)), MISSING_BASE + MISSING_SLOTS - 1);
-        assert_eq!(imports.list.len() as u32, MISSING_SLOTS);
+        assert_eq!(imports.place(missing("C", Entry::Ordinal(1), Why::NoModule)), MISSING_BASE + LAST_SLOT);
+        assert_eq!(imports.list.len() as u32, LAST_SLOT);
+        // The shared one names no call: any it named would be a wrong one.
+        let l = Loader::new_mock();
+        *l.shared.missing_imports.lock_or_recover() = imports;
+        let called = |ordinal| match l.missing_call(ordinal) { Some(CrashContext::MissingCall { call, .. }) => Some(call), _ => None };
+        assert_eq!(called(MISSING_BASE + LAST_SLOT).as_deref(), Some("one of its many missing calls"));
+        assert_eq!(called(MISSING_BASE + LAST_SLOT - 1), Some(format!("B.{}", LAST_SLOT - 3)));
+        assert_eq!(called(MISSING_BASE + MISSING_SLOTS), None);
     }
 
     /// A 32-bit program's missing calls: each with its thunk, which ends
@@ -334,6 +384,7 @@ mod tests {
         for (module, entry, call, why, failure) in [
             ("PMGPI", Entry::Ordinal(366), "PMGPI.366 GpiCorrelateChain", Why::NoCall, 0),
             ("PMWIN", Entry::Ordinal(5000), "PMWIN.5000", Why::NoCall, 0),
+            ("PMSPL", Entry::Name("SplSetJob".into()), "PMSPL.SplSetJob", Why::NoCall, ERROR_INVALID_FUNCTION),
             ("DOSCALLS", Entry::Name("DosNoSuch".into()), "DOSCALLS.DosNoSuch", Why::NoCall, ERROR_INVALID_FUNCTION),
             ("MYLIB", Entry::Ordinal(3), "MYLIB.3", Why::NoModule, 0)] {
             let ordinal = at(find(module, entry));

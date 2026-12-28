@@ -566,6 +566,9 @@ static void begin(THREAD *t, const CALL *c, int arg, int way)
     }
 }
 
+/* The calls that wait for what another thread may take from the socket. */
+static const char *const socket_waits[] = { "accept", "recv", "readv", NULL };
+
 /* Makes the call: whether it succeeded, as far as that shows. */
 static int make(THREAD *t, const CALL *c, ARGS *a)
 {
@@ -580,7 +583,7 @@ static int make(THREAD *t, const CALL *c, ARGS *a)
 #endif
     }
     t->calls++;
-    t->socket = is_socket_call(c) && c->argc && c->arg[0].kind == K_HANDLE ? a->value[0] : 0;
+    t->socket = is_socket_call(c) && has(c->name, socket_waits) ? a->value[0] : 0;
     t->since = now_ms();
     if (setjmp(t->back)) {
         t->since = 0;
@@ -726,7 +729,8 @@ static const char *skipped(const CALL *c)
 static THREAD *threads[MAX_THREADS];
 #define HANG_MS 10000
 /* Threads share their sockets: one may let a socket wait just before another
- * accepts on it. Such a wait is right, and ends with the socket. */
+ * accepts on it or reads from it. Such a wait is right, and ends with the
+ * socket; the report says so. */
 #define SOCKET_WAIT_MS 3000
 
 static THREAD *of_tid(ULONG tid)
@@ -775,6 +779,7 @@ static VOID APIENTRY watch(ULONG_PTR unused)
             if (since && t->socket && (LONG)(now - since) >= SOCKET_WAIT_MS) {
                 ULONG_PTR s = t->socket;
                 t->socket = 0;
+                say("%s waits on a socket of several threads: the socket ends\n", t->making ? t->making : "?");
                 end_thing(t, T_SOCKET, s);
             }
             if (!since || (LONG)(now - since) < HANG_MS) continue;

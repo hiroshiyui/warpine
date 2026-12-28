@@ -4173,6 +4173,7 @@ fn test_a_missing_call_ends_a_32_bit_program() {
     if !kvm_available() || !sample_exists(sample) { return; }
     for (mode, says, answer) in [
         (None, format!("It called DOSCALLS.114 DosSuppressPopUps, which Warpine {} does not have", env!("CARGO_PKG_VERSION")), 1),
+        (Some("thread"), format!("It called DOSCALLS.114 DosSuppressPopUps, which Warpine {} does not have", env!("CARGO_PKG_VERSION")), 1),
         (Some("module"), "It called NOWHERE.7, whose module was not found".to_string(), 0),
         (Some("name"), "It called NOWHERE.GoneByName, whose module was not found".to_string(), 0)] {
         let args: Vec<&str> = mode.into_iter().collect();
@@ -4183,6 +4184,13 @@ fn test_a_missing_call_ends_a_32_bit_program() {
         let (out, code) = run_sample_args(sample, &args, 20, &[("WARPINE_MISSING_CALLS", "fail")]);
         assert!(out.contains(&format!("missing_call_test: answered {answer}\r\n")) && code == 0, "{mode:?}: {code}\n{out}");
         assert_eq!((out.matches(": ok").count(), out.contains("FAIL")), (11, false), "{mode:?}:\n{out}");
+    }
+    // Called by an exit-list routine: the process ends already, with its own
+    // code, and the next routine still runs.
+    for (setting, answered) in [("stop", false), ("fail", true)] {
+        let (out, code) = run_sample_args(sample, &["exit"], 20, &[("WARPINE_CRASH_DIALOG", "off"), ("WARPINE_MISSING_CALLS", setting)]);
+        assert_eq!(out.contains("answered 1 to an exit routine"), answered, "{setting}:\n{out}");
+        assert!(out.contains("the exit list goes on, at the end: ok") && !out.contains("FAIL") && code == 0, "{setting}: {code}\n{out}");
     }
 }
 
