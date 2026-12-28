@@ -266,7 +266,7 @@ impl super::Loader {
                 let (Some(x1), Some(y1), Some(x2), Some(y2)) = (r(0), r(1), r(2), r(3)) else { return Some(ApiResult::Normal(0)) };
                 let Some(t) = self.ps_target(hps) else { return Some(self.pm_fail(vcpu_id, PMERR_INV_HPS)) };
                 self.draw_ps(&t, DrawOp::Box {
-                    x1, y1, x2: x2 - 1, y2: y2 - 1, color: 0, fill: true, mix: Mix::Invert,
+                    x1, y1, x2: x2.saturating_sub(1), y2: y2.saturating_sub(1), color: 0, fill: true, mix: Mix::Invert,
                 });
                 ApiResult::Normal(1)
             }

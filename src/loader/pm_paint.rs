@@ -766,9 +766,9 @@ impl Loader {
         // Into whatever the PS draws into (its window or a bitmap),
         // through its clip region.
         let Some(t) = self.ps_target(hps) else { return self.pm_fail(vcpu_id, PMERR_INV_HPS) };
-        // RECTL is exclusive at the top and right.
+        // RECTL is exclusive at the top and right; any numbers may be in it.
         self.draw_ps(&t, DrawOp::Box {
-            x1: x_left, y1: y_bottom, x2: x_right - 1, y2: y_top - 1,
+            x1: x_left, y1: y_bottom, x2: x_right.saturating_sub(1), y2: y_top.saturating_sub(1),
             color, fill: true, mix: Mix::Overpaint,
         });
         ApiResult::Normal(1)
@@ -1458,6 +1458,23 @@ mod tests {
 
     /// WinFillRect on a memory presentation space fills the bitmap selected
     /// into it (it used to look for the PS's window and draw nothing).
+    /// Any numbers may be in the rectangle of WinFillRect and WinInvertRect
+    /// (api_abuse: the right side less one overflowed).
+    #[test]
+    fn rectangles_of_any_numbers_are_filled_and_inverted() {
+        const ORD_WIN_INVERT_RECT: u32 = 767;
+        let (loader, _, win, _) = setup();
+        let hps = call(&loader, ORD_WIN_GET_PS, &[win]);
+        assert_ne!(hps, 0);
+        for a in [i32::MIN, -1, 0, i32::MAX] {
+            for b in [i32::MIN, 0, i32::MAX] {
+                put_rect(&loader, RC, Rectl::new(a, b, b, a));
+                assert_eq!(call(&loader, ORD_WIN_FILL_RECT, &[hps, RC, 2]), 1);
+                assert_eq!(call(&loader, ORD_WIN_INVERT_RECT, &[hps, RC]), 1);
+            }
+        }
+    }
+
     #[test]
     fn test_win_fill_rect_fills_the_bitmap_of_a_memory_ps() {
         use crate::gui::surface::Surface;
