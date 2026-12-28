@@ -1164,6 +1164,7 @@ H(UconvObject)
     { "WrpQueryVersion", F(WrpQueryVersion), M_WARPINE, R_CODE, T_NONE, 1, { { K_DATA, T_NONE, sizeof(*(PWRPVERSION)0), "pver" }, } },
     { "WrpIoStart", F(WrpIoStart), M_WARPINE, R_CODE, T_NONE, 4, { { K_HANDLE, T_HIOQ, 0, "hioq" }, { K_DATA, T_NONE, sizeof(*(PWRPIOREQUEST)0), "pReq" }, { K_VALUE, T_NONE, 0, "cReq" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pcStarted" }, } },
     { "WrpIoCollect", F(WrpIoCollect), M_WARPINE, R_CODE, T_NONE, 5, { { K_HANDLE, T_HIOQ, 0, "hioq" }, { K_DATA, T_NONE, sizeof(*(PWRPIORESULT)0), "pRes" }, { K_VALUE, T_NONE, 0, "cMax" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pcGot" }, { K_TIME, T_NONE, 0, "msTimeout" }, } },
+    { "WrpNotifyHost", F(WrpNotifyHost), M_WARPINE, R_CODE, T_NONE, 1, { { K_DATA, T_NONE, sizeof(*(PWRPHOSTNOTE)0), "pNote" }, } },
 #ifdef __x86_64__
     { "tcpip64_socket", F(socket), M_TCPIP64, R_VALUE, T_NONE, 3, { { K_VALUE, T_NONE, 0, "domain" }, { K_VALUE, T_NONE, 0, "type" }, { K_VALUE, T_NONE, 0, "protocol" }, } },
 #endif

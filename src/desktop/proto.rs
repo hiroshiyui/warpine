@@ -45,8 +45,9 @@
 /// manager, ADR-0231; 45 `Locale` in place of `Country`, ADR-0233;
 /// 46 `LANGUAGE=` in `Locale`, ADR-0236; 47 `touch` in `Input::Motion`,
 /// `Input::Button` and `Input::Wheel`, ADR-0240; 48 `Field::area` and
-/// `InputType::Address`, ADR-0215 stage 7).
-pub const PROTOCOL_VERSION: u32 = 48;
+/// `InputType::Address`, ADR-0215 stage 7; 49 `HostNotify::user` and
+/// `HostNote::user` of 64 bits, ADR-0246).
+pub const PROTOCOL_VERSION: u32 = 49;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -461,7 +462,7 @@ pub enum WinCall {
     /// and the closing go to the caller's window `hwnd` (0: none) as
     /// `HostNote` with `user` (ADR-0171 addendum).
     HostNotify { summary: String, body: String, image: Option<NoteImage>, actions: Vec<(String, String)>,
-                 hwnd: u32, user: u32 },
+                 hwnd: u32, user: u64 },
     // ── Input methods (ADR-0215 stage 5) ──
     /// The user's choice of input methods has changed, or, with an ID in
     /// `clear`, what that engine learned is to be deleted. At
@@ -786,7 +787,7 @@ pub enum ServerMsg {
     /// addendum): an action chosen or its closing (`kind`, `value`, as
     /// `WM_WRPHOSTNOTE` gives them), for window `hwnd` with the program's
     /// `user` value.
-    HostNote { hwnd: u32, user: u32, kind: u16, value: u16 },
+    HostNote { hwnd: u32, user: u64, kind: u16, value: u16 },
 }
 
 /// Why a packet was refused.
@@ -956,7 +957,7 @@ impl Writer {
                     self.text_max(label, MAX_NOTE_ACTION_TEXT);
                 }
                 self.u32(*hwnd);
-                self.u32(*user);
+                self.u64(*user);
             }
         }
     }
@@ -1165,7 +1166,7 @@ impl<'a> Reader<'a> {
                         .collect::<Result<_, DecodeError>>()?
                 },
                 hwnd: self.u32()?,
-                user: self.u32()?,
+                user: self.u64()?,
             },
             _ => return Err(DecodeError::BadValue),
         })
@@ -1599,7 +1600,7 @@ impl ServerMsg {
             ServerMsg::Locale { said } => { w = Writer::new(tag::S_LOCALE); w.text_max(said, MAX_NAME); }
             ServerMsg::HostNote { hwnd, user, kind, value } => {
                 w = Writer::new(tag::HOST_NOTE);
-                w.u32(*hwnd); w.u32(*user); w.u16(*kind); w.u16(*value);
+                w.u32(*hwnd); w.u64(*user); w.u16(*kind); w.u16(*value);
             }
         }
         finish(w)
@@ -1661,7 +1662,7 @@ impl ServerMsg {
                 let colors = (0..SYS_COLORS).map(|_| r.u32()).collect::<Result<_, _>>()?;
                 ServerMsg::SysColors { options, colors }
             }
-            tag::HOST_NOTE => ServerMsg::HostNote { hwnd: r.u32()?, user: r.u32()?, kind: r.u16()?, value: r.u16()? },
+            tag::HOST_NOTE => ServerMsg::HostNote { hwnd: r.u32()?, user: r.u64()?, kind: r.u16()?, value: r.u16()? },
             tag::S_LOCALE => ServerMsg::Locale { said: r.text_max(MAX_NAME)? },
             other => return Err(DecodeError::UnknownTag(other)),
         };
@@ -1820,7 +1821,7 @@ mod tests {
             ServerMsg::WorkArea { x: 0, y: 24, width: 640, height: 456, taskbar: 0x20_1000 },
             ServerMsg::SwitchChanged,
             ServerMsg::SysColors { options: 1, colors: (0..SYS_COLORS as u32).collect() },
-            ServerMsg::HostNote { hwnd: 0x8000_0002, user: 9, kind: 2, value: 1 },
+            ServerMsg::HostNote { hwnd: 0x8000_0002, user: 9 << 40, kind: 2, value: 1 },
             ServerMsg::Locale { said: "COUNTRY=JP;LANG=zh_TW".into() },
         ]
     }
@@ -1886,17 +1887,17 @@ mod tests {
         // other than 0 / 1, fewer bytes than its pixels.
         let note = ClientMsg::Call { id: 1, hwnd: SERVER_ADDRESS, call: WinCall::HostNotify { summary: "s".into(), body: String::new(),
             image: Some(NoteImage { width: 2, height: 1, rgba: vec![1; 8] }), actions: Vec::new(), hwnd: 0, user: 0 } }.encode();
-        let at = note.len() - 10 - 8 - 8; // the width, before the height, the pixels, no actions, hwnd and user
+        let at = note.len() - 14 - 8 - 8; // the width, before the height, the pixels, no actions, hwnd and user
         let mut wide = note.clone();
         wide[at..at + 4].copy_from_slice(&(MAX_NOTE_IMAGE_SIDE + 1).to_le_bytes());
         assert_eq!(ClientMsg::decode(&wide), Err(DecodeError::BadValue));
         let mut flag = note.clone();
         flag[at - 1] = 2;
         assert_eq!(ClientMsg::decode(&flag), Err(DecodeError::BadValue));
-        assert!(ClientMsg::decode(&note[..note.len() - 11]).is_err(), "short of its pixels");
+        assert!(ClientMsg::decode(&note[..note.len() - 15]).is_err(), "short of its pixels");
         // More actions than a notification offers.
         let mut many = note.clone();
-        let n = note.len() - 10;
+        let n = note.len() - 14;
         many[n..n + 2].copy_from_slice(&(MAX_NOTE_ACTIONS as u16 + 1).to_le_bytes());
         assert_eq!(ClientMsg::decode(&many), Err(DecodeError::TooMany));
         assert!(ClientMsg::decode(&note).is_ok());

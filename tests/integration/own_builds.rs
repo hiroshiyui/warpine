@@ -2279,7 +2279,7 @@ fn we_calls_answer_alike_at_three_places(compiler: &str) {
     assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let exe = dir.path().join("we_places.exe");
     // (arguments, the calls made, the fewest that succeed)
-    for (args, calls, succeed) in [(&[][..], WE_PLACES_DOS_CALLS, 140), (&["pm"][..], WE_PLACES_PM_CALLS, 165)] {
+    for (args, calls, succeed) in [(&[][..], WE_PLACES_DOS_CALLS, 140), (&["pm"][..], WE_PLACES_PM_CALLS, 160)] {
         let (out, code) = run_sample_args(exe.to_str().unwrap(), args, 60, &[("WARPINE_CRASH_DIALOG", "off")]);
         if out.contains("skip the three places") {
             assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
@@ -4271,8 +4271,8 @@ pub fn fake_host_bus(socket: &Path, caps: &'static [&'static str]) -> std::sync:
     kept
 }
 
-/// host_notify_test (ADR-0171 step 2): `WrpShowHostNotification` from a
-/// PM program, through the desktop server and with `WARPINE_DESKTOP=local`
+/// host_notify_test (ADR-0171 step 2): `WrpNotifyHost` (ADR-0246) from a
+/// PM program of either width, through the desktop server and with `WARPINE_DESKTOP=local`
 /// from the program itself, to a fake host notification service: the
 /// texts arrive as UTF-8 from "Warpine", the body escaped for a server
 /// reading markup, and past 20 in 10 s the session refuses; without a
@@ -4288,15 +4288,15 @@ fn notifications_reach_the_hosts_desktop() {
     let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
                 format!("BUILD={}", build.path().display()),
                 format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
-    let out = Command::new("make").args(["-s", "-C", "samples/host_notify_test"]).args(&vars).output().expect("run make");
+    let out = Command::new("make").args(["-s", "-C", "samples/host_notify_test", "all", "we"]).args(&vars).output().expect("run make");
     assert!(out.status.success(), "make:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let exe = build.path().join("host_notify_test.exe");
     // Each run in a session of its own, so each has a desktop server of its
     // own with the bus address it was started with.
-    let run = |desktop: Option<&str>, address: &str, mode: Option<&str>, target: &str| {
+    let run_of = |exe: &Path, desktop: Option<&str>, address: &str, mode: Option<&str>, target: &str| {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut cmd = Command::new("timeout");
-        cmd.arg("90").arg(warpine()).arg(&exe).args(mode)
+        cmd.arg("90").arg(warpine()).arg(exe).args(mode)
             .env_remove("WARPINE_HEADLESS").env_remove("WARPINE_DESKTOP")
             .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
             .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
@@ -4309,11 +4309,19 @@ fn notifications_reach_the_hosts_desktop() {
         let out = cmd.output().expect("run warpine");
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
+    let run = |desktop: Option<&str>, address: &str, mode: Option<&str>, target: &str| run_of(&exe, desktop, address, mode, target);
+    // A WE program's own value comes back whole, through the server and not.
+    for desktop in [None, Some("local")] {
+        let socket = build.path().join(format!("bus-we-{}", desktop.unwrap_or("server")));
+        let _kept = fake_host_bus(&socket, &["body"]);
+        let text = run_of(&build.path().join("host_notify_test_we.exe"), desktop, &format!("unix:path={}", socket.display()), None, "auto");
+        assert!(!text.contains("FAIL") && text.contains("host_notify_test: done 17/17"), "WE, {desktop:?}:\n{text}");
+    }
     for desktop in [None, Some("local")] {
         let socket = build.path().join(format!("bus-{}", desktop.unwrap_or("server")));
         let kept = fake_host_bus(&socket, &["body", "body-markup"]);
         let text = run(desktop, &format!("unix:path={}", socket.display()), None, "auto");
-        assert!(!text.contains("FAIL") && text.contains("host_notify_test: done 15/15"), "{desktop:?}:\n{text}");
+        assert!(!text.contains("FAIL") && text.contains("host_notify_test: done 17/17"), "{desktop:?}:\n{text}");
         let kept = kept.lock().unwrap();
         assert_eq!(kept.len(), 20, "{desktop:?}: the session's limit");
         assert_eq!(kept[0], ("Warpine".into(), "Warpine test".into(), "Größe &lt;b&gt;&amp;&lt;/b&gt;".into(), None), "{desktop:?}");
@@ -4324,23 +4332,23 @@ fn notifications_reach_the_hosts_desktop() {
     }
     let nobody = format!("unix:path={}", build.path().join("nobody").display());
     let text = run(None, &nobody, Some("none"), "auto");
-    assert!(!text.contains("FAIL") && text.contains("host_notify_test: done 4/4"), "no bus:\n{text}");
+    assert!(!text.contains("FAIL") && text.contains("host_notify_test: done 6/6"), "no bus:\n{text}");
     // ADR-0171 step 3: WARPINE_NOTIFICATIONS=desktop never asks the host;
     // `host` shows a notification nowhere when the host fails.
     let socket = build.path().join("bus-desktop");
     let kept = fake_host_bus(&socket, &["body"]);
     let text = run(None, &format!("unix:path={}", socket.display()), Some("none"), "desktop");
-    assert!(!text.contains("FAIL") && text.contains("host_notify_test: done 4/4"), "desktop:\n{text}");
+    assert!(!text.contains("FAIL") && text.contains("host_notify_test: done 6/6"), "desktop:\n{text}");
     assert!(kept.lock().unwrap().is_empty(), "the host was asked");
     let text = run(None, &nobody, Some("nowhere"), "host");
-    assert!(!text.contains("FAIL") && text.contains("host_notify_test: done 4/4"), "host:\n{text}");
+    assert!(!text.contains("FAIL") && text.contains("host_notify_test: done 6/6"), "host:\n{text}");
     // ci/check_desktop.sh's mode: a plain one, one with an icon, one with
     // actions, and what came back (the fake host chooses the first, then
     // closes it, dismissed).
     let socket = build.path().join("bus-one");
     let kept = fake_host_bus(&socket, &["body"]);
     let text = run(None, &format!("unix:path={}", socket.display()), Some("one"), "host");
-    assert!(!text.contains("FAIL") && text.contains("host_notify_test: done 6/6"), "one:\n{text}");
+    assert!(!text.contains("FAIL") && text.contains("host_notify_test: done 8/8"), "one:\n{text}");
     assert!(text.contains("event: action 1 chosen (Open)") && text.contains("event: closed, reason 2 (dismissed)"), "one:\n{text}");
     let kept = kept.lock().unwrap();
     assert_eq!(kept.len(), 3, "one:\n{text}");

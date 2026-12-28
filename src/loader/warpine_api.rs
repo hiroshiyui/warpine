@@ -27,6 +27,7 @@ use log::debug;
 use super::MutexExt;
 
 use super::clock::{self, LocalTime};
+use super::guest_ptr::GuestPtr;
 use super::constants::*;
 use crate::settings::locale_names::{list_text, offered_for, Aspect, Region, Said, MAX_SAID};
 
@@ -47,7 +48,7 @@ const WRP_LANGUAGES_MAX: usize = 1024;
 /// the window and value they go to; whether the thread hearing them runs.
 #[derive(Default)]
 struct LocalNotes {
-    watched: crate::hostbus::notifier::Watched<(u32, u32)>,
+    watched: crate::hostbus::notifier::Watched<(u32, u64)>,
     hearing: bool,
 }
 
@@ -63,15 +64,19 @@ impl super::Loader {
         let heard = crate::hostbus::notifier::listen(crate::hostbus::HostBus::session, move |ev| {
             let Some(((hwnd, user), kind, value)) = LOCAL_NOTES.lock_or_recover().watched.event(&ev) else { return };
             if let Some(shared) = shared.upgrade() {
-                shared.window_mgr.lock_or_recover().post_msg(hwnd, crate::hostbus::notifier::WM_WRPHOSTNOTE, user,
-                                                             crate::hostbus::notifier::host_note_mp2(kind, value));
+                shared.window_mgr.lock_or_recover().post_wide_msg(hwnd, crate::hostbus::notifier::WM_WRPHOSTNOTE, user,
+                                                                  crate::hostbus::notifier::host_note_mp2(kind, value).into());
             }
         });
         local.hearing = heard.is_ok();
     }
 }
 
-/// The longest text `WrpShowHostNotification` reads, in bytes, before
+/// `WRPHOSTNOTE`'s size, in a 32-bit and a WE program: cb, fl, pszSummary,
+/// pszBody, pszActions, hptrIcon, hwndNotify, ulUser.
+const WRPHOSTNOTE_SIZES: [u32; 2] = [32, 48];
+
+/// The longest text `WrpNotifyHost` reads, in bytes, before
 /// cutting it to 255 characters.
 const MAX_NOTIFICATION_BYTES: usize = 4095;
 
@@ -281,21 +286,6 @@ impl super::Loader {
         NO_ERROR
     }
 
-    /// `WrpShowHostNotification(PCSZ pszSummary, PCSZ pszBody)`
-    /// (WARPINE.29, ADR-0171 step 2): show a notification on the host's
-    /// desktop, from "Warpine", for 8 s; each text in the process codepage,
-    /// cut at 255 characters, `pszBody` may be NULL. Through the desktop
-    /// server, or from this process with `WARPINE_DESKTOP=local`.
-    /// `ERROR_ACCESS_DENIED` in a package's process (packages notify
-    /// through `org.warpine.Notifications`, which names them),
-    /// `ERROR_INVALID_PARAMETER` for a NULL, empty or unreadable summary,
-    /// `ERROR_BUSY` past the session's 20 in 10 s, `ERROR_NOT_SUPPORTED`
-    /// when the host has no notification service, it failed, or the
-    /// program has no desktop: the caller may show it its own way. With
-    /// `WARPINE_NOTIFICATIONS=desktop` the host is not asked
-    /// (`ERROR_NOT_SUPPORTED`); with `host` a failure there is
-    /// `ERROR_GEN_FAILURE`, shown nowhere (ADR-0171 step 3;
-    /// TODO(unverified): Warpine's own call).
     /// `WrpSetSessionCountry(ULONG ulCountry)` (WARPINE.44, round nine S6):
     /// System Setup's new country for the session's running programs. This
     /// program takes its formats at once; through the desktop server every
@@ -465,39 +455,56 @@ impl super::Loader {
         NO_ERROR
     }
 
-    pub(crate) fn wrp_show_host_notification(&self, psz_summary: u32, psz_body: u32) -> u32 {
-        self.show_host_notification(psz_summary, psz_body, None, Vec::new(), 0, 0)
-    }
-
-    /// `WrpShowHostNotificationEx(PCSZ pszSummary, PCSZ pszBody, HPOINTER
-    /// hptrIcon, PCSZ pszActions, HWND hwndNotify, ULONG ulUser)`
-    /// (WARPINE.31, ADR-0171 addendum): as `WrpShowHostNotificationIcon`
-    /// (`hptrIcon` may be NULLHANDLE), with buttons: `pszActions` a list of
-    /// key and label pairs, each NUL-terminated, ended by an empty string
-    /// (`"ok\0Open\0later\0Later\0\0"`), at most 4 pairs of at most
-    /// 64 bytes each, or NULL for none. When `hwndNotify` is a window of
-    /// this process, `WM_WRPHOSTNOTE` is posted to it with `mp1` =
-    /// `ulUser` and `mp2` = MPFROM2SHORT(kind, value): `WRPNOTE_ACTION`
-    /// with the chosen action's number (1 on), `WRPNOTE_CLOSED` with the
-    /// reason (1 expired, 2 dismissed, 3 closed, 4 undefined); events are
-    /// heard for the 64 latest such notifications. Actions without a
-    /// window, or a list past its bounds, are `ERROR_INVALID_PARAMETER`
-    /// (TODO(unverified): Warpine's own call).
-    pub(crate) fn wrp_show_host_notification_ex(&self, psz_summary: u32, psz_body: u32, hptr: u32, psz_actions: u32,
-                                                hwnd: u32, user: u32) -> u32 {
+    /// `WrpNotifyHost(PWRPHOSTNOTE pNote)` (WARPINE.64, ADR-0171, ADR-0246):
+    /// show a notification on the host's desktop, from "Warpine", for 8 s:
+    /// its summary and body (NULL: none) in the process codepage, each cut
+    /// at 255 characters; an icon of this process (`WrpLoadIcon`,
+    /// `WrpLoadPackageIcon`, `WinLoadPointer`: one made from an image, at
+    /// most 128 pels a side) or NULLHANDLE; and buttons, a list of key and
+    /// label pairs, each NUL-terminated, ended by an empty string
+    /// (`"ok\0Open\0later\0Later\0\0"`), at most 4 pairs of at most 64 bytes
+    /// each, or NULL. Through the desktop server, or from this process with
+    /// `WARPINE_DESKTOP=local`.
+    ///
+    /// When `hwndNotify` is a window of this process, `WM_WRPHOSTNOTE` is
+    /// posted to it with `mp1` = `ulUser` and `mp2` = MPFROM2SHORT(kind,
+    /// value): `WRPNOTE_ACTION` with the chosen action's number (1 on),
+    /// `WRPNOTE_CLOSED` with the reason (1 expired, 2 dismissed, 3 closed, 4
+    /// undefined); events are heard for the 64 latest such notifications.
+    ///
+    /// `ERROR_ACCESS_DENIED` in a package's process (packages notify through
+    /// `org.warpine.Notifications`, which names them);
+    /// `ERROR_INVALID_PARAMETER` for a record that is none, a flag, a NULL,
+    /// empty or unreadable summary, any other handle than such an icon's or
+    /// window's, actions without a window or past their bounds; `ERROR_BUSY`
+    /// past the session's 20 in 10 s; `ERROR_NOT_SUPPORTED` when the host has
+    /// no notification service, it failed, or the program has no desktop: the
+    /// caller may show it its own way. With `WARPINE_NOTIFICATIONS=desktop`
+    /// the host is not asked (`ERROR_NOT_SUPPORTED`); with `host` a failure
+    /// there is `ERROR_GEN_FAILURE`, shown nowhere (ADR-0171 step 3;
+    /// TODO(unverified): Warpine's own call).
+    pub(crate) fn wrp_notify_host(&self, p_note: GuestPtr) -> u32 {
+        use crate::hostbus::notifier;
+        if super::inherit::guest_read_only() { return ERROR_ACCESS_DENIED; }
+        let Some(mut r) = self.sized_record(p_note, WRPHOSTNOTE_SIZES) else { return ERROR_INVALID_PARAMETER };
+        let (flags, summary, body, actions) = (r.long(), r.pointer(), r.pointer(), r.pointer());
+        let (hptr, hwnd, user) = (r.long(), r.long(), r.word());
+        if flags != 0 { return ERROR_INVALID_PARAMETER; }
+        let cp = self.process_codepage();
+        let text = |p: GuestPtr| self.cstr_at(p, MAX_NOTIFICATION_BYTES)
+            .map(|b| notifier::fit(&super::codepage::cp_decode(&b, cp)));
+        let Some(summary) = text(summary).filter(|s| !s.is_empty()) else { return ERROR_INVALID_PARAMETER };
+        let Some(body) = (if body.is_null() { Some(String::new()) } else { text(body) }) else { return ERROR_INVALID_PARAMETER };
+        let Some(actions) = (if actions.is_null() { Some(Vec::new()) } else { self.notification_actions(actions) }) else {
+            return ERROR_INVALID_PARAMETER;
+        };
         let image = match self.notification_image(hptr) {
             Ok(i) => i,
             Err(rc) => return rc,
         };
-        let actions = if psz_actions == 0 { Vec::new() } else {
-            match self.notification_actions(psz_actions) {
-                Some(a) => a,
-                None => return ERROR_INVALID_PARAMETER,
-            }
-        };
         if hwnd != 0 && self.shared.window_mgr.lock_or_recover().get_window(hwnd).is_none() { return ERROR_INVALID_PARAMETER; }
         if !actions.is_empty() && hwnd == 0 { return ERROR_INVALID_PARAMETER; }
-        self.show_host_notification(psz_summary, psz_body, image, actions, hwnd, user)
+        self.show_host_notification(summary, body, image, actions, (hwnd, user))
     }
 
     /// An icon handle's image for a notification: `None` for NULLHANDLE,
@@ -516,16 +523,16 @@ impl super::Loader {
     /// The (key, label) pairs of a notification's action list at `psz`, in
     /// the process codepage; `None` past its bounds, for an odd count, an
     /// empty key or an unreadable list.
-    fn notification_actions(&self, psz: u32) -> Option<Vec<(String, String)>> {
+    fn notification_actions(&self, psz: GuestPtr) -> Option<Vec<(String, String)>> {
         use crate::hostbus::notifier::{MAX_ACTIONS, MAX_ACTION_TEXT};
         let cp = self.process_codepage();
         let mut texts = Vec::new();
         let mut at = psz;
         loop {
-            let b = self.guest_cstr(at, MAX_ACTION_TEXT + 1)?;
+            let b = self.cstr_at(at, MAX_ACTION_TEXT + 1)?;
             if b.is_empty() { break; }
             if b.len() > MAX_ACTION_TEXT || texts.len() >= MAX_ACTIONS * 2 { return None; }
-            at = at.checked_add(b.len() as u32 + 1)?;
+            at = at.checked_add(b.len() as u64 + 1)?;
             texts.push(super::codepage::cp_decode(&b, cp));
         }
         if texts.len() % 2 != 0 { return None; }
@@ -534,32 +541,12 @@ impl super::Loader {
         Some(pairs)
     }
 
-    /// `WrpShowHostNotificationIcon(PCSZ pszSummary, PCSZ pszBody,
-    /// HPOINTER hptrIcon)` (WARPINE.30, ADR-0171 addendum): as
-    /// `WrpShowHostNotification`, with an icon of this process
-    /// (`WrpLoadIcon`, `WrpLoadPackageIcon`, `WinLoadPointer`: one made
-    /// from an image, at most 128 pels a side) shown with it as the
-    /// specification's `image-data`. NULLHANDLE shows none;
-    /// `ERROR_INVALID_PARAMETER` for any other handle that is not such an
-    /// icon (TODO(unverified): Warpine's own call).
-    pub(crate) fn wrp_show_host_notification_icon(&self, psz_summary: u32, psz_body: u32, hptr: u32) -> u32 {
-        match self.notification_image(hptr) {
-            Ok(image) => self.show_host_notification(psz_summary, psz_body, image, Vec::new(), 0, 0),
-            Err(rc) => rc,
-        }
-    }
-
-    fn show_host_notification(&self, psz_summary: u32, psz_body: u32, image: Option<crate::hostbus::Image>,
-                              actions: Vec<(String, String)>, hwnd: u32, user: u32) -> u32 {
+    /// Show a notification on the host's desktop, its events to window
+    /// `to.0` (0: none) with the program's `to.1`.
+    fn show_host_notification(&self, summary: String, body: String, image: Option<crate::hostbus::Image>,
+                              actions: Vec<(String, String)>, to: (u32, u64)) -> u32 {
         use crate::hostbus::notifier;
-        if super::inherit::guest_read_only() { return ERROR_ACCESS_DENIED; }
-        let cp = self.process_codepage();
-        let text = |psz: u32| self.guest_cstr(psz, MAX_NOTIFICATION_BYTES)
-            .map(|b| notifier::fit(&super::codepage::cp_decode(&b, cp)));
-        let Some(summary) = text(psz_summary).filter(|s| !s.is_empty()) else { return ERROR_INVALID_PARAMETER };
-        let body = if psz_body == 0 { String::new() } else {
-            match text(psz_body) { Some(b) => b, None => return ERROR_INVALID_PARAMETER }
-        };
+        let (hwnd, user) = to;
         let target = notifier::Target::from_env();
         if target == notifier::Target::Desktop { return ERROR_NOT_SUPPORTED; }
         let rc = if let Some(link) = self.shared.desktop_link.get() {
@@ -577,7 +564,7 @@ impl super::Loader {
                 let early = LOCAL_NOTES.lock_or_recover().watched.watch(id, (hwnd, user), keys);
                 let wm = self.shared.window_mgr.lock_or_recover();
                 for ((hwnd, user), kind, value) in early {
-                    wm.post_msg(hwnd, notifier::WM_WRPHOSTNOTE, user, notifier::host_note_mp2(kind, value));
+                    wm.post_wide_msg(hwnd, notifier::WM_WRPHOSTNOTE, user, notifier::host_note_mp2(kind, value).into());
                 }
             }
             rc
@@ -721,6 +708,39 @@ mod tests {
                                exports_by_name: Default::default(), ref_count: 1, initterm_addr: None, is_builtin: false });
         drop(d);
         l
+    }
+
+    /// A notification is what its record says: a size too short, a flag,
+    /// no summary, a handle that is no icon, a window that is none and
+    /// buttons nobody hears of are refused. One that is right gets as far
+    /// as the desktop, which the mock has none of; so does a later
+    /// Warpine's record that uses nothing of what was added.
+    #[test]
+    fn a_notification_is_taken_from_its_record() {
+        const NOTE: u32 = OUT;
+        const TEXT: u32 = OUT + 0x100;
+        const BUTTONS: u32 = OUT + 0x200;
+        let l = Loader::new_mock();
+        l.guest_write_bytes(TEXT, b"Summary\0").unwrap();
+        l.guest_write_bytes(BUTTONS, b"ok\0Open\0\0").unwrap();
+        // cb, fl, summary, body, actions, icon, window, the program's own.
+        let right = [32, 0, TEXT, 0, 0, 0, 0, 7, 0];
+        let notify = |changes: &[(usize, u32)]| {
+            let mut note = right;
+            for &(k, v) in changes { note[k] = v; }
+            for (k, w) in note.iter().enumerate() { l.guest_write::<u32>(NOTE + k as u32 * 4, *w).unwrap(); }
+            l.wrp_notify_host(GuestPtr::narrow(NOTE))
+        };
+        for changes in [&[(0, 28)][..], &[(0, 36), (8, 1)], &[(1, 1)], &[(2, 0)], &[(2, TEXT + 7)], &[(3, 0xF000_0000)],
+                        &[(4, BUTTONS)], &[(5, 0x1234)], &[(6, 0x8000_0123)]] {
+            assert_eq!(notify(changes), ERROR_INVALID_PARAMETER, "{changes:?}");
+        }
+        assert_eq!(l.wrp_notify_host(GuestPtr::narrow(0)), ERROR_INVALID_PARAMETER);
+        // Not on the desktop of whoever runs the tests.
+        if crate::desktop::client::server_wanted() {
+            assert_eq!(notify(&[]), ERROR_NOT_SUPPORTED);
+            assert_eq!(notify(&[(0, 36)]), ERROR_NOT_SUPPORTED, "longer, the rest 0");
+        }
     }
 
     /// The mock's user reads American English alone.

@@ -263,7 +263,7 @@ enum Incoming {
 
 /// Where a notification's events go: the client's slot, its window and
 /// its value (ADR-0171 addendum).
-type NoteTarget = (u32, u32, u32);
+type NoteTarget = (u32, u32, u64);
 /// A `HostNotify` call the worker carries out: the client's slot and call
 /// id, where its events go (window 0: nowhere) and its action keys.
 type NoteJob = (u32, u32, NoteTarget, Vec<String>);
@@ -1907,7 +1907,7 @@ impl Server {
     /// refused at once (the session's limit).
     #[allow(clippy::too_many_arguments)]
     fn host_notify(&mut self, slot: u32, id: u32, summary: String, body: String, image: Option<crate::desktop::proto::NoteImage>,
-                   actions: Vec<(String, String)>, hwnd: u32, user: u32) -> Result<(), u32> {
+                   actions: Vec<(String, String)>, hwnd: u32, user: u64) -> Result<(), u32> {
         use crate::hostbus::notifier::{self, HostNotifications, Notifier};
         if self.notifier.is_none() {
             let (tx, wake) = (self.tx.clone(), self.wake.clone());

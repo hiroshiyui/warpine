@@ -94,7 +94,7 @@ CHECKS=(
     "vio-window|samples/hello/hello.exe|3000 quit|SDL video driver"
     "vio-audio|samples/audio_test/audio_test.exe|10000 quit|SDL audio driver"
     "wps-shell|$WPS/wps_shell_test.exe||wps_shell_test: done 16/16"
-    "host-notify|$WPS/host_notify_test.exe|45000 quit|host_notify_test: done 6/6"
+    "host-notify|$WPS/host_notify_test.exe|45000 quit|host_notify_test: done 8/8"
     "wps-taskbar|$WPS/wpshell.exe||wpshell: stopped"
     "pkg-audio|$PKG/AUDIO.WAP|15000 quit|pm_audio_test: done"
     "pkg-local|$PKG/LOCAL.WAP|5000 quit|pm_bench: done"

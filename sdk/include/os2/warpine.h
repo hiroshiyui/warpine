@@ -232,29 +232,39 @@ APIRET APIENTRY WrpBusFreeAny(struct any *p);
 #define WRPBUS_ACCESS_WRITE 0x0002
 APIRET APIENTRY WrpBusQueryCallerAccess(HBUS hbus, ULONG ulCall, PCSZ pszPath, PULONG pflAccess);
 
-/* A notification on the host's desktop (ADR-0171), from "Warpine", shown
- * for 8 s: its summary and body (NULL for none) in the process codepage,
- * each cut at 255 characters. Shown by the desktop server, or with
- * WARPINE_DESKTOP=local by the program itself. NO_ERROR when the host
- * showed it; ERROR_ACCESS_DENIED in a package's process (packages use the
- * Workplace Shell's org.warpine.Notifications); ERROR_INVALID_PARAMETER
- * for a NULL or empty summary; ERROR_BUSY past 20 notifications in 10 s
- * in the session; ERROR_NOT_SUPPORTED when the host has no notification
- * service or the program has no PM desktop. */
-APIRET APIENTRY WrpShowHostNotification(PCSZ pszSummary, PCSZ pszBody);
-/* The same with an icon of this process (WrpLoadIcon, WrpLoadPackageIcon,
- * WinLoadPointer; at most 128 pels a side), or NULLHANDLE for none
- * (WARPINE.30, ADR-0171 addendum). */
-APIRET APIENTRY WrpShowHostNotificationIcon(PCSZ pszSummary, PCSZ pszBody, HPOINTER hptrIcon);
-/* With buttons (WARPINE.31, ADR-0171 addendum): pszActions is a list of
- * key and label pairs, each NUL-terminated, ended by an empty string
- * ("ok\0Open\0\0"), at most 4 pairs of at most 64 bytes, or NULL. When
- * hwndNotify is one of this process's windows, WM_WRPHOSTNOTE is posted to
- * it: mp1 = ulUser, mp2 = MPFROM2SHORT(WRPNOTE_ACTION, the action's
- * number from 1) or MPFROM2SHORT(WRPNOTE_CLOSED, the reason: 1 expired,
- * 2 dismissed, 3 closed, 4 undefined). Actions need a window. */
-APIRET APIENTRY WrpShowHostNotificationEx(PCSZ pszSummary, PCSZ pszBody, HPOINTER hptrIcon, PCSZ pszActions,
-                                          HWND hwndNotify, ULONG ulUser);
+/* A notification on the host's desktop (ADR-0171, ADR-0246), from
+ * "Warpine", shown for 8 s by the desktop server, or with
+ * WARPINE_DESKTOP=local by the program itself. The record is zeroed but for
+ * its size, its summary and what else the notification has.
+ *
+ * pszActions, the buttons: key and label pairs, each NUL-terminated, ended
+ * by an empty string ("ok\0Open\0\0"), at most 4 pairs of at most 64
+ * bytes; they need a window. When hwndNotify is one of this process's
+ * windows, WM_WRPHOSTNOTE is posted to it: mp1 = ulUser, mp2 =
+ * MPFROM2SHORT(WRPNOTE_ACTION, the action's number from 1) or
+ * MPFROM2SHORT(WRPNOTE_CLOSED, the reason: 1 expired, 2 dismissed, 3 closed,
+ * 4 undefined).
+ *
+ * NO_ERROR when the host showed it; ERROR_ACCESS_DENIED in a package's
+ * process (packages use the Workplace Shell's org.warpine.Notifications);
+ * ERROR_INVALID_PARAMETER for a NULL or empty summary and whatever else is
+ * not as said here; ERROR_BUSY past 20 notifications in 10 s in the session;
+ * ERROR_NOT_SUPPORTED when the host has no notification service or the
+ * program has no PM desktop: the program may show it its own way. */
+typedef struct _WRPHOSTNOTE {
+    ULONG     cb;           /* sizeof(WRPHOSTNOTE) */
+    ULONG     fl;           /* 0 */
+    PCSZ      pszSummary;   /* in the process codepage, cut at 255 characters */
+    PCSZ      pszBody;      /* the same, or NULL */
+    PCSZ      pszActions;   /* the buttons, or NULL */
+    HPOINTER  hptrIcon;     /* an icon of this process (WrpLoadIcon,
+                             * WrpLoadPackageIcon, WinLoadPointer; at most
+                             * 128 pels a side), or NULLHANDLE */
+    HWND      hwndNotify;   /* who hears what becomes of it, or NULLHANDLE */
+    ULONG_PTR ulUser;       /* the program's, in its messages */
+} WRPHOSTNOTE;
+typedef WRPHOSTNOTE *PWRPHOSTNOTE;
+APIRET APIENTRY WrpNotifyHost(PWRPHOSTNOTE pNote);
 #define WM_WRPHOSTNOTE      0x0FB1  /* a notification's event; mp1 its ulUser */
 #define WRPNOTE_ACTION      1       /* an action chosen; its number in mp2's high word */
 #define WRPNOTE_CLOSED      2       /* it closed; the reason in mp2's high word */

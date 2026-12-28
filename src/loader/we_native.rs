@@ -794,6 +794,8 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
                handler: |l, _v, _i, a| ApiResult::Normal(l.wrp_io_start(value(a[0]), GuestPtr::wide(a[1]), value(a[2]), GuestPtr::wide(a[3]))) },
     WeNative { module: "WARPINE", name: "WrpIoCollect",
                handler: |l, _v, _i, a| ApiResult::Normal(l.wrp_io_collect(value(a[0]), GuestPtr::wide(a[1]), value(a[2]), GuestPtr::wide(a[3]), value(a[4]))) },
+    // WrpNotifyHost(pNote), whose strings are taken where they are.
+    WeNative { module: "WARPINE", name: "WrpNotifyHost", handler: |l, _v, _i, a| ApiResult::Normal(l.wrp_notify_host(GuestPtr::wide(a[0]))) },
 ];
 
 /// The native entry of call `name` of `module`, if it has one.
@@ -822,6 +824,7 @@ mod tests {
         "DosWaitThread", "DosQueryCp", "DosCreateEventSem", "DosResetEventSem", "DosWaitMuxWaitSem", "DosAddMuxWaitSem",
         "DosSetSignalExceptionFocus", "DosEnterMustComplete", "DosExitMustComplete", "DosFreeThreadLocalMemory", "DosDebug",
         "DosListIO", "DosListIOL", "DosQueryCtryInfo", "DosQueryDBCSEnv", "DosMapCase", "DosQueryCollate", "DosPutMessage",
+        "WrpNotifyHost",
     ];
 
     /// Arguments that are an address to ask about (`DosQueryMemState`'s).

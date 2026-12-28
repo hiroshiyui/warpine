@@ -2707,8 +2707,8 @@ impl SdlRenderer {
                 // An event of one of this program's notifications on the
                 // host (ADR-0171 addendum), for its window.
                 ServerMsg::HostNote { hwnd, user, kind, value } => {
-                    shared.window_mgr.lock_or_recover().post_msg(hwnd, crate::hostbus::notifier::WM_WRPHOSTNOTE, user,
-                                                                 crate::hostbus::notifier::host_note_mp2(kind, value));
+                    shared.window_mgr.lock_or_recover().post_wide_msg(hwnd, crate::hostbus::notifier::WM_WRPHOSTNOTE, user,
+                                                                      crate::hostbus::notifier::host_note_mp2(kind, value).into());
                 }
                 ServerMsg::Quit => return false,
                 ServerMsg::UnreadAsk => {

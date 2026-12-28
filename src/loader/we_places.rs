@@ -603,9 +603,7 @@ static HINTS: &[Hint] = &[
     Hint { name: "WrpQueryPackageGrants", strings: &[(0, "org.warpine.nobody")], values: &[(2, Lit(64))], sizes: &[(1, 64)], ..H },
     Hint { name: "WrpGrantFile", strings: &[(0, "org.warpine.nobody"), (1, "C:\\NOBODY.TXT")], ..H },
     // No summary: refused before anything is shown.
-    Hint { name: "WrpShowHostNotification", strings: &[(0, ""), (1, "body")], ..H },
-    Hint { name: "WrpShowHostNotificationIcon", strings: &[(0, ""), (1, "body")], ..H },
-    Hint { name: "WrpShowHostNotificationEx", strings: &[(0, ""), (1, "body"), (3, "")], ..H },
+    Hint { name: "WrpNotifyHost", sizes: &[(0, 48)], pokes: &[(0, 0, Lit(48))], ..H },
     // Refused: the program is not the Shell.
     Hint { name: "WrpSetTaskbarButtonRect", values: &[(0, Lit(1))], sizes: &[(1, 16)], ..H },
     Hint { name: "WrpWpsReserveHandle", strings: &[(0, "WPObject")], sizes: &[(1, 4)], volatile: &[1], ..H },

@@ -42,7 +42,7 @@
  * program their name is associated with when that is in C:\WARPINE\APPS
  * (a package, or one of Warpine's applications); a notification shows the
  * package that sent it. Notifications go to the host's desktop first
- * (ADR-0171 step 3, WrpShowHostNotification on a thread of their own, the
+ * (ADR-0171 step 3, WrpNotifyHost on a thread of their own, the
  * summary "<ID>: title" for a package), and to Warpine's desktop when the
  * host has no notification service or WARPINE_NOTIFICATIONS=desktop; at
  * most 5 in 10 s from one sender (a package by its ID, other programs
@@ -1435,7 +1435,7 @@ typedef struct {
      * with it to the host (ADR-0171 addendum); empty for none. */
     char wap[CCHMAXPATH];
     /* NotifyEx's: its id (0 for Notify's), and its actions as
-     * WrpShowHostNotificationEx takes them, key and label strings ended
+     * WrpNotifyHost takes them, key and label strings ended
      * by an empty one. */
     ULONG id;
     char  actions[NOTE_ACTIONS * 2 * NOTE_ACTION + 1];
@@ -1530,7 +1530,7 @@ static void show_notes( void )
 
 /* The host's thread: each waiting notification to the host's desktop,
  * and to Warpine's when the host has none for it (ERROR_NOT_SUPPORTED);
- * WrpShowHostNotification may wait for the host, which the Shell's own
+ * WrpNotifyHost may wait for the host, which the Shell's own
  * thread never does. */
 static void APIENTRY host_notes( ULONG_PTR unused )
 {
@@ -1547,23 +1547,20 @@ static void APIENTRY host_notes( ULONG_PTR unused )
             note = host_queue[0];
             memmove( host_queue, host_queue + 1, --host_queued * sizeof( NOTE ) );
             DosReleaseMutexSem( note_lock );
+            WRPHOSTNOTE shown = { sizeof( shown ), 0, note.summary, note.text, NULL, NULLHANDLE, NULLHANDLE, 0 };
+            /* With its package's icon; without, if it has none. */
+            if( note.wap[0] ) shown.hptrIcon = WrpLoadPackageIcon( note.wap, NOTE_ICON );
             if( note.id ) {
                 /* NotifyEx's (ADR-0171 addendum): its events come to the
                  * Shell's window as WM_WRPHOSTNOTE, its id as ulUser. */
-                HPOINTER icon = note.wap[0] ? WrpLoadPackageIcon( note.wap, NOTE_ICON ) : NULLHANDLE;
-                rc = WrpShowHostNotificationEx( note.summary, note.text, icon, note.actions[0] ? note.actions : NULL,
-                                                hwnd_shell, note.id );
-                if( icon ) WinDestroyPointer( icon );
-                /* Shown nowhere: its caller hears it ended. */
-                if( rc != NO_ERROR && rc != ERROR_NOT_SUPPORTED ) note_dropped( note.id );
-            } else if( note.wap[0] ) {
-                /* With its package's icon; without, if it has none. */
-                HPOINTER icon = WrpLoadPackageIcon( note.wap, NOTE_ICON );
-                rc = WrpShowHostNotificationIcon( note.summary, note.text, icon );
-                if( icon ) WinDestroyPointer( icon );
-            } else {
-                rc = WrpShowHostNotification( note.summary, note.text );
+                if( note.actions[0] ) shown.pszActions = note.actions;
+                shown.hwndNotify = hwnd_shell;
+                shown.ulUser = note.id;
             }
+            rc = WrpNotifyHost( &shown );
+            if( shown.hptrIcon ) WinDestroyPointer( shown.hptrIcon );
+            /* Shown nowhere: its caller hears it ended. */
+            if( note.id && rc != NO_ERROR && rc != ERROR_NOT_SUPPORTED ) note_dropped( note.id );
             if( rc == ERROR_NOT_SUPPORTED ) {
                 DosRequestMutexSem( note_lock, SEM_INDEFINITE_WAIT );
                 if( notes_queued < NOTE_MAX ) {

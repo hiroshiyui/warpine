@@ -91,9 +91,6 @@ const TEXT_BOX: u32 = 5 * POINTL;
 const PLACE: u32 = 8;
 const WRPPACKAGEINFO: u32 = 1381;
 const WRPVERSION: u32 = 16;
-/// The longest list of strings a call takes (a notification's actions:
-/// four pairs of at most 64 bytes).
-const STRING_LIST_MAX: u32 = 1024;
 const SWP: u32 = 36;
 /// `SWCNTRL`: seven words, the title's 64 bytes, the program type.
 const SWCNTRL: u32 = 96;
@@ -159,19 +156,6 @@ const HCINFOS_MAX: u32 = (super::pmspl::HCINFO_LEN * super::print_forms::FORMS.l
 fn escape_out(l: &super::Loader, a: &[u64]) -> Option<u32> {
     let n = l.read_at::<u32>(GuestPtr::wide(a.get(4).copied()?))?;
     Some(if (n as i32) < 0 { 0 } else { n })
-}
-
-/// A list of strings ended by an empty one, at argument `K`: to its
-/// last NUL, when it ends within [`STRING_LIST_MAX`] bytes.
-fn string_list<const K: usize>(l: &super::Loader, a: &[u64]) -> Option<u32> {
-    let start = *a.get(K)?;
-    let mut len = 0u32;
-    while len < STRING_LIST_MAX {
-        let one = l.whole_string_len(GuestPtr::wide(start.checked_add(u64::from(len))?))?;
-        len = len.checked_add(one)?;
-        if one == 1 { return Some(len); }
-    }
-    None
 }
 
 /// A buffer whose length the `ULONG` at argument `K` holds, in units of
@@ -463,9 +447,6 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("WARPINE", "WrpQueryLanguages", &[r(0, Strz), w(1, Room { arg: 2 })]),
     ("WARPINE", "WrpQueryVersion", &[w(0, Own { min: 4, max: WRPVERSION })]),
     ("WARPINE", "WrpGrantFile", &[r(0, Str), r(1, Str)]),
-    ("WARPINE", "WrpShowHostNotification", &[r(0, Strz), r(1, Strz)]),
-    ("WARPINE", "WrpShowHostNotificationIcon", &[r(0, Strz), r(1, Strz)]),
-    ("WARPINE", "WrpShowHostNotificationEx", &[r(0, Strz), r(1, Strz), r(3, With(string_list::<3>))]),
     ("WARPINE", "WrpSetTaskbarButtonRect", &[r(1, Bytes(RECTL))]),
     ("WARPINE", "WrpWpsReserveHandle", &[r(0, Strz), w(1, Bytes(LONG))]),
     ("WARPINE", "WrpQueryPipeClient", &[w(1, Room { arg: 2 })]),

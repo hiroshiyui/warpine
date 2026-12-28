@@ -606,6 +606,7 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             61 => "WrpQueryVersion",
             62 => "WrpIoStart",
             63 => "WrpIoCollect",
+            64 => "WrpNotifyHost",
             _ => "?",
         },
 

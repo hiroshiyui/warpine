@@ -79,6 +79,9 @@ pub fn find(ordinal: u32) -> Option<&'static ApiEntry> {
 /// loads, and gets [`RETIRED_ANSWER`]. `targets/api_marks.toml` says what
 /// replaces each; its ordinal is never given to another call.
 const RETIRED: &[(u32, &str)] = &[
+    (WARPINE_BASE + 29, "WrpShowHostNotification"),
+    (WARPINE_BASE + 30, "WrpShowHostNotificationIcon"),
+    (WARPINE_BASE + 31, "WrpShowHostNotificationEx"),
     (WARPINE_BASE + 33, "WrpIoSubmit"),
     (WARPINE_BASE + 34, "WrpIoWait"),
     (WARPINE_BASE + 45, "WrpIoSubmit2"),
@@ -1036,12 +1039,6 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| l.wrp_bus_api(27, &a) },
     ApiEntry { ordinal: WARPINE_BASE + 28, module: "WARPINE", name: "WrpBusQueryCallerAccess", argc: 4,
                handler: |l,_v,_i,a| l.wrp_bus_api(28, &a) },
-    ApiEntry { ordinal: WARPINE_BASE + 29, module: "WARPINE", name: "WrpShowHostNotification", argc: 2,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_show_host_notification(a[0],a[1])) },
-    ApiEntry { ordinal: WARPINE_BASE + 30, module: "WARPINE", name: "WrpShowHostNotificationIcon", argc: 3,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_show_host_notification_icon(a[0],a[1],a[2])) },
-    ApiEntry { ordinal: WARPINE_BASE + 31, module: "WARPINE", name: "WrpShowHostNotificationEx", argc: 6,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_show_host_notification_ex(a[0],a[1],a[2],a[3],a[4],a[5])) },
     ApiEntry { ordinal: WARPINE_BASE + 32, module: "WARPINE", name: "WrpIoOpenQueue", argc: 3,
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_io_open_queue(a[0],a[1],a[2])) },
     ApiEntry { ordinal: WARPINE_BASE + 35, module: "WARPINE", name: "WrpIoCloseQueue", argc: 1,
@@ -1115,6 +1112,8 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_io_start(a[0], GuestPtr::narrow(a[1]), a[2], GuestPtr::narrow(a[3]))) },
     ApiEntry { ordinal: WARPINE_BASE + 63, module: "WARPINE", name: "WrpIoCollect", argc: 5,
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_io_collect(a[0], GuestPtr::narrow(a[1]), a[2], GuestPtr::narrow(a[3]), a[4])) },
+    ApiEntry { ordinal: WARPINE_BASE + 64, module: "WARPINE", name: "WrpNotifyHost", argc: 1,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_notify_host(GuestPtr::narrow(a[0]))) },
 
     // ── PMDRAG — drag and drop (base PMDRAG_BASE = 21504; pm_drag.rs, ADR-0045)
     ApiEntry { ordinal: PMDRAG_BASE + 32, module: "PMDRAG", name: "DrgAccessDraginfo",          argc: 1,

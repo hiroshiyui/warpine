@@ -324,6 +324,12 @@ impl WindowManager {
         self.find_hmq_for_hwnd(hwnd).is_some_and(|h| self.post_to_queue(h, hwnd, msg, mp1, mp2))
     }
 
+    /// [`Self::post_msg`] with message parameters of 64 bits
+    /// ([`Self::post_wide_to_queue`]).
+    pub fn post_wide_msg(&self, hwnd: u32, msg: u32, mp1: u64, mp2: u64) -> bool {
+        self.find_hmq_for_hwnd(hwnd).is_some_and(|h| self.post_wide_to_queue(h, hwnd, msg, mp1, mp2))
+    }
+
     /// Post `msg` for `hwnd` (0: the queue itself) to queue `hmq`; false
     /// for no such queue or a full one: at most `MAX_POSTED_MESSAGES`
     /// wait, as PM's queue has a size (`WinCreateMsgQueue`'s `cmsg`; code

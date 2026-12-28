@@ -11307,16 +11307,65 @@ unsafe extern "C" {
     pub fn WrpBusQueryCallerAccess(hbus: HBUS, ulCall: ULONG, pszPath: PCSZ, pflAccess: PULONG) -> APIRET;
 }
 
-unsafe extern "C" {
-    pub fn WrpShowHostNotification(pszSummary: PCSZ, pszBody: PCSZ) -> APIRET;
+#[cfg(target_arch = "x86")]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct _WRPHOSTNOTE {
+    pub cb: ULONG,
+    pub fl: ULONG,
+    pub pszSummary: PCSZ,
+    pub pszBody: PCSZ,
+    pub pszActions: PCSZ,
+    pub hptrIcon: HPOINTER,
+    pub hwndNotify: HWND,
+    pub ulUser: ULONG_PTR,
 }
+#[cfg(target_arch = "x86")]
+const _: () = {
+    assert!(size_of::<_WRPHOSTNOTE>() == 32);
+    assert!(align_of::<_WRPHOSTNOTE>() == 4);
+    assert!(offset_of!(_WRPHOSTNOTE, cb) == 0);
+    assert!(offset_of!(_WRPHOSTNOTE, fl) == 4);
+    assert!(offset_of!(_WRPHOSTNOTE, pszSummary) == 8);
+    assert!(offset_of!(_WRPHOSTNOTE, pszBody) == 12);
+    assert!(offset_of!(_WRPHOSTNOTE, pszActions) == 16);
+    assert!(offset_of!(_WRPHOSTNOTE, hptrIcon) == 20);
+    assert!(offset_of!(_WRPHOSTNOTE, hwndNotify) == 24);
+    assert!(offset_of!(_WRPHOSTNOTE, ulUser) == 28);
+};
+#[cfg(target_arch = "x86_64")]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct _WRPHOSTNOTE {
+    pub cb: ULONG,
+    pub fl: ULONG,
+    pub pszSummary: PCSZ,
+    pub pszBody: PCSZ,
+    pub pszActions: PCSZ,
+    pub hptrIcon: HPOINTER,
+    pub hwndNotify: HWND,
+    pub ulUser: ULONG_PTR,
+}
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(size_of::<_WRPHOSTNOTE>() == 48);
+    assert!(align_of::<_WRPHOSTNOTE>() == 8);
+    assert!(offset_of!(_WRPHOSTNOTE, cb) == 0);
+    assert!(offset_of!(_WRPHOSTNOTE, fl) == 4);
+    assert!(offset_of!(_WRPHOSTNOTE, pszSummary) == 8);
+    assert!(offset_of!(_WRPHOSTNOTE, pszBody) == 16);
+    assert!(offset_of!(_WRPHOSTNOTE, pszActions) == 24);
+    assert!(offset_of!(_WRPHOSTNOTE, hptrIcon) == 32);
+    assert!(offset_of!(_WRPHOSTNOTE, hwndNotify) == 36);
+    assert!(offset_of!(_WRPHOSTNOTE, ulUser) == 40);
+};
+
+pub type WRPHOSTNOTE = _WRPHOSTNOTE;
+
+pub type PWRPHOSTNOTE = *mut WRPHOSTNOTE;
 
 unsafe extern "C" {
-    pub fn WrpShowHostNotificationIcon(pszSummary: PCSZ, pszBody: PCSZ, hptrIcon: HPOINTER) -> APIRET;
-}
-
-unsafe extern "C" {
-    pub fn WrpShowHostNotificationEx(pszSummary: PCSZ, pszBody: PCSZ, hptrIcon: HPOINTER, pszActions: PCSZ, hwndNotify: HWND, ulUser: ULONG) -> APIRET;
+    pub fn WrpNotifyHost(pNote: PWRPHOSTNOTE) -> APIRET;
 }
 
 pub type HIOQ = ULONG;
