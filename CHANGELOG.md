@@ -20,6 +20,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **`WrpNotifyHost`:** one call for a notification on the host's desktop, with an icon and buttons or without. What it gives the program back can be a pointer. It is stable, as is `WrpSetWindowInputType`.
 - **Time past 2038 for WE programs:** `os2/warpine.h` declares `WrpTime64`, `WrpGetDateTime64`, `WrpLocalTime64` and `WrpMakeTime64`, which only 32-bit programs could find by name.
 - **Structures that can grow:** those that begin with their size say what program and Warpine each know, so a later version can add to them.
+- **Files as OS/2 has them** (round six of the stable APIs, ADR-0247). What the calls on files do and answer now follows their public description:
+  - **Sharing modes hold between programs.** A file that one program has open for itself alone cannot be written, deleted or moved by another.
+  - **A program started by another has its open files,** not only its pipes.
+  - **`DosCopy` copies folders,** appends (`DCPY_APPEND`), and leaves nothing half done when it fails.
+  - **Every file on the host can be reached:** one whose name the program's codepage cannot write is shown under a stand-in name, `報告2026.TXT` as `__2026~Z17S.TXT`.
+  - **Large files for WE programs:** `DosOpenL`, `DosSetFilePtrL`, `DosSetFileSizeL` and their `DosProtect` forms.
+- **A list of the errors each call on files gives** (reference manual, *What the kernel's calls answer*), which a test program shows one by one.
 - **The setting `calls.missing`** (`--missing-calls`, `WARPINE_MISSING_CALLS`): with `fail` a missing call answers with an error and the 32-bit program goes on, as before.
 
 ### Changed
@@ -33,6 +40,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   | `WrpQueryPackageInfo` | `WrpQueryPackage` |
   | `WrpBusReceive` | `WrpBusGetMessage` |
   | `WrpSetSessionCountry` | `WrpSetSessionLocale`, with the whole locale (`COUNTRY=JP;LANG=zh_TW`): what is left out is set back |
+
+- **Answers that changed** (ADR-0247). A program that looked at the old ones will notice:
+
+  | Call | Before | Now |
+  |---|---|---|
+  | `DosCopy` onto an existing file | replaced it always | 5, unless `DCPY_EXISTING` or `DCPY_APPEND` |
+  | `DosDelete`, `DosMove`, `DosSetPathInfo` of a file in use | done | 32 |
+  | `DosOpen`: the file is there, and the call is to fail then | 80 | 110 |
+  | `DosOpen`: a reserved bit, no such mode or action | ignored | 87 or 12 |
+  | A folder on the path, or the drive, is not there | 2 or 15 | 3 |
+  | A name over 254 bytes, or a path over 259 | taken, or 2 | 206 |
+  | A new name with a sign none may have, or a device's | taken | 123, or 5 |
+  | `DosSetFileLocks` flags | the two bits exchanged | bit 0 shares, bit 1 is atomic |
+  | `DosWrite` on a full disk | a part, and 0 | 112, and nothing written |
+  | `DosSetFilePtr` before the start; of a pipe | 5; 1 | 131; 132 |
+  | A protected handle without its lock | 6 | 5 |
+  | `DosDeleteDir` of a folder with something in it | 145 | 5 |
+  | `DosSetPathInfo`, `DosSetFileInfo`, `DosSetFSInfo` with a short buffer | 111 | 122 |
+  | `DosFindFirst`, `DosFindNext` with no search's handle | a new search, or 18 | 6 |
+  | `DosEnumAttribute` of a file that is not there | 0, no attributes | 2 |
+  | `DosFSCtl`, `DosShutdown`, `DosDebug`, `DOS16REQUESTVDD` | 0, or 87 | 1; `DosFSCtl` answers `FSCTL_MAX_EASIZE` |
+- **Five calls that no public source describes** are provisional: `DosQueryFileMode16`, `DosRawReadNPipe`, `DosRawWriteNPipe`, `DosFlatToSel` and `DosSelToFlat`.
+- **The SDK's `MUST_HAVE_*`** have the values of the public headers. Programs built with the old ones find nothing when they search for folders only: build them again.
 
 ### Fixed
 - **Programs that leave a window procedure or exception handler by `longjmp`** go on working. A dialog left that way stayed on the screen, and after 512 times no window procedure was called any more.

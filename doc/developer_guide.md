@@ -4544,7 +4544,7 @@ The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named
 The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is:
 on a busy disk a session waits for it.
 
-The unit tests (4893: 4611 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 18 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (4932: 4649 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 19 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -4835,6 +4835,16 @@ samples/build_sdk.sh gcc && WARPINE_SAMPLES=gcc cargo test --test integration
 - **What it taught:**
   no access to guest memory while `vmem` or `mem_mgr` is held (`guest_write*`, `guest_output_ok` and long reads take both); no waiting for a thread under the window manager's lock; "cannot look" is no proof that something is gone.
 
+### The errors of the kernel's calls
+
+`targets/call_errors.toml` says what becomes of each error on a call's page (ADR-0247; its head explains the entries).
+
+- **A new error** needs its entry, and a line in `samples/kernel_errors` (`E(DosOpen, ERROR_SHARING_VIOLATION, "when", DosOpen(...))`) or, when no program can provoke it, a unit test named in the entry.
+  `tests/integration/kernel_errors.rs` compares both at both widths (`cargo test --test integration kernel_errors::`), and `gen_compat render` writes the manual's list.
+- **Debug builds end the program** at an answer the call's entry does not have (`table_checks.rs`): `DosClose answered 2 (ERROR_FILE_NOT_FOUND), which targets/call_errors.toml does not have for it`.
+  Decide first whether the call or the list is wrong; the page decides.
+- **The reader** `loader/call_errors.rs` is shared by the loader, `gen_compat` and the test through `#[path]`, so it names no other module.
+
 ### GUI regression tests
 
 PM rendering is tested end to end without a display.
@@ -5041,7 +5051,7 @@ Ordinal-based and name-based export maps. `DllManager` in `SharedState`. `jpos2d
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 4893 unit tests, 679 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 4932 unit tests, 685 integration tests, compatibility report (`warpine --compat`).
 
 ---
 
@@ -5116,7 +5126,8 @@ A call dated `later` or `unknown` counts in no version; correcting a date is an 
 A PM arm counts only when its comment is `// Name(` (see "A PM dispatcher arm" above).
 It also reads `targets/missing_calls.toml` (ADR-0245), the answer for each public call that is missing or a stub:
 a missing call without an answer fails the check, as does an answer to a call that is there, and `render` writes the counts into the reference manual (*Calls That Are Missing*).
-The file's table `[WE]` is held against the loader by `loader/missing.rs`'s `what_is_there_is_what_the_def_lists`, and `gen-abuse` leaves those calls out of the WE half of `samples/api_abuse`.
+`targets/call_errors.toml` (ADR-0247) gives the manual's list of the kernel calls' errors.
+In `missing_calls.toml` the table `[WE]` is held against the loader by `loader/missing.rs`'s `what_is_there_is_what_the_def_lists`, and `gen-abuse` leaves those calls out of the WE half of `samples/api_abuse`.
 
 The test `layer_map_matches_src_and_the_committed_diagram` runs the validation and the comparison, so adding, renaming or removing a module fails `cargo test` until `layers.toml` places it and `render` has been run.
 Flows describe the architecture and are not checked against the call graph.

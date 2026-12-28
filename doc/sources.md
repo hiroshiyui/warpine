@@ -10,6 +10,8 @@ A source used for a new feature is added here, and named in its ADR.
 - [IBM Toolkit 4.5 books on os2.kr](https://www.os2.kr/komh/os2books/os2tk45/) — the Toolkit 4.5 references as HTML; the Warp 4 dates of the chart.
 - The Toolkit 4.5 *Control Program Reference* on `DosQueryFSAttach`:
   [parameters](https://www.os2.kr/komh/os2books/os2tk45/cp1/1185_L2H_DosQueryFSAttachPara.html), its return codes and remarks (the pages before and after it), and EDM/2's [page](https://www.edm2.com/index.php/DosQueryFSAttach) — the three levels, and lists that count from 1.
+- The Toolkit 4.5 *Control Program Programming Reference* ([pages](https://github.com/komh/komh.github.io/tree/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/cp1)) and its [addendum](https://github.com/komh/komh.github.io/tree/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/addendum),
+  read whole for each kernel call's errors, limits and remarks (ADR-0247, `targets/call_errors.toml`).
 - [OS/2 manuals on bitsavers](https://bitsavers.org/pdf/ibm/pc/os2/) — the OS/2 2.0 Technical Library, the Warp 3 *PM Programming Reference*, the *Debugging Handbook* and the 1.x *Programmer's Reference*:
   the chart's dates ([`doc/compat/SOURCES.md`](compat/SOURCES.md), [ADR-0033](adr/0033-generated-compatibility-chart.md)).
 - [IBM OS/2 Warp 4 Toolkit Documents 1](https://archive.org/details/ToolkitDocs1) (Internet Archive,

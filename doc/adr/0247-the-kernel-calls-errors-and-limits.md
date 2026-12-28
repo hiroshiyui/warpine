@@ -44,7 +44,8 @@ The reading of the code also found behaviour that differs. The gravest:
 | `unsaid` | the page names no case; what Warpine does | the reason |
 | `own` | an error the page does not list, and when Warpine gives it | a test, marked unverified |
 
-- **The sample `kernel_errors`** provokes every error that a program can provoke, at both widths, and prints a line for each. The integration test compares the lines with the list: an error without a line fails, and so does a line without an entry.
+- **The sample `kernel_errors`** provokes every error that a program can provoke, at both widths, and prints a line for each.
+  The integration test compares the lines with the list: an error without a line fails, and so does a line without an entry.
 - **Errors a program cannot provoke** (a full disk, a host error) name the unit test that does.
 - **Debug builds check each answer:** a stable kernel call that returns an error its entry does not have is reported, and fails the integration tests. So the list stays complete.
 - **The manual's tables are made from the list.** Rounds 7 to 9 use the same list for their calls.
@@ -74,9 +75,12 @@ A stable call that does not fit the list is marked provisional (the plan's rule 
 ### 4. Names
 
 - **Too long:** a part over 254 bytes in the program's codepage, or longer than the host can store; or a whole path over 260 bytes with its end (`CCHMAXPATH`). `ERROR_FILENAME_EXCED_RANGE` in every call that takes a path.
-- **Not allowed in a new name:** control characters, `* ? < > | "`, and the names of devices, also those Warpine does not have (`PRN`, `AUX`, `COM1` … `COM4`, `LPT1` … `LPT3`). Dots and spaces at the end are dropped. An existing host file with such a name can still be opened.
+- **Not allowed in a new name:**
+  control characters, `* ? < > | "`, and the names of devices, also those Warpine does not have (`PRN`, `AUX`, `COM1` … `COM4`, `LPT1` … `LPT3`).
+  Dots and spaces at the end are dropped. An existing host file with such a name can still be opened.
 - **`DosCopy` to a device** writes to it.
-- **A host name the program cannot write** (Chinese in codepage 437, bytes that are no UTF-8, a name that is not allowed) is shown under a **stand-in name** that opens it: what can be written, `_` for the rest, then `~` and four characters made from the whole name, before the extension.
+- **A host name the program cannot write** (Chinese in codepage 437, bytes that are no UTF-8, a name that is not allowed) is shown under a **stand-in name** that opens it:
+  what can be written, `_` for the rest, then `~` and four characters made from the whole name, before the extension.
   `報告2026.TXT` is seen as `__2026~Z17S.TXT`. It is always the same for the same name, and never hides a real file of that name.
   Today such a file shows `?`, cannot be opened, and a new file may appear beside it.
   A program that uses UTF-8 sees the real name. This is no 8.3 alias; names that can be written have none.
@@ -91,7 +95,9 @@ A stable call that does not fit the list is marked provisional (the plan's rule 
   `SSF_TRACEOPT_*` is refused while `DosDebug` is a stub.
 - **`DosSetPriority`** checks everything, and keeps class and level: a new thread and a child inherit them, and the thread's information block shows them.
   It does not change how the host schedules, and the manual says so. The host lets an ordinary user only lower a priority, never raise it again.
-- **`DosError`** keeps its two switches for the process. That for exceptions decides whether the crash window appears, beside the user's own setting; the crash report is written in any case. Warpine has no hard-error windows, so the other one is only kept.
+- **`DosError`** keeps its two switches for the process.
+  That for exceptions decides whether the crash window appears, beside the user's own setting; the crash report is written in any case.
+  Warpine has no hard-error windows, so the other one is only kept.
 - **`DosKillProcess`** ends any program of the login's session, not only a child; a program in a package only those of its package, a confined one only its descendants.
 - **`DosKillThread`** of thread 1 ends the process. An exit routine owns the semaphores the process owned.
 - **WE programs** get the six large-file calls and `DosDumpProcess`, and their crash report shows R8 to R15 and the last calls.
@@ -147,3 +153,21 @@ By the twelve factors (https://12factor.net/): processes share nothing of their 
 - Rounds 7 to 9 have a list to fill instead of a method to invent.
 
 **Warpine's choices (unverified):** the stand-in names, the reserved device names, what a post without a waiter does, the scope of `DosKillProcess`, that priorities do not reach the host, and every `unsaid` and `own` entry of the list.
+
+## Addendum 2026-12-29: files and names (round six)
+
+Built: decisions 1 to 4 for the calls on files, 8, and the six large-file calls for WE.
+
+- **The list** has 65 calls. `like = "Call"` gives a call the errors of another (the `L` and `DosProtect` forms), and `[every call]` holds what is true of all.
+  An entry that a unit test holds names it: `answers (test): when`. `kernel_errors` shows 225 lines at each width.
+- **Found by writing it:** `DosOpenL` with a size the disk has no room for succeeded.
+  A path on a drive that is not there was `ERROR_INVALID_DRIVE`, which is on the pages of calls that take a drive's number only: it is `ERROR_PATH_NOT_FOUND`.
+  `DosWrite` wrote a zero for a buffer at address 0.
+- **A program in debug builds ends** at an answer the list does not have, for the calls that are in it.
+- `ERROR_EA_VALUE_UNSUPPORTABLE` (on `DosCreateDir`'s page) has no public number, so it is not in the list.
+- **Names:** `:` and the separators are refused in new names too.
+- **Range locks count when a file is emptied or copied:** a replacing `DosOpen` and `DosCopy` answer `ERROR_LOCK_VIOLATION` (own), and CMD's redirections ask for locks and sharing modes and carry a writer's marks.
+
+Left for 6b: `DosStartSession`'s `InheritOpt`. For 6c: `DosResetBuffer` on a named pipe, which the page has wait for the reader; closing a pipe under a waiting read; the rest of the list, after which a test asks for every described call.
+
+**Warpine's choices (unverified):** `doc/unverified.md`, *Files and names*.

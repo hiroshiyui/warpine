@@ -372,7 +372,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   a program does not start, and a DLL fails with `ERROR_BAD_EXE_FORMAT` (193).
   The LX format's description gives the table's fields, not what OS/2 does with such an entry.
 - **Searches and directory removal**:
-  a `*phdir` that is neither `HDIR_SYSTEM` nor an open search starts a new handle (not `ERROR_INVALID_HANDLE`); a reused search is ended before the new one starts, also when that fails; new handles are the lowest free number from 2; `DosDeleteDir` of a drive's root is `ERROR_ACCESS_DENIED`; a lock taken through a read-only handle is a shared lock, so it does not stop other handles' reads.
+  a reused search is ended before the new one starts, also when that fails; new handles are the lowest free number from 2; `DosDeleteDir` of a drive's root is `ERROR_ACCESS_DENIED`; a lock taken through a read-only handle is a shared lock, so it does not stop other handles' reads.
 - **Devices opened by `DosOpen`**:
   `CON` opened read-only is the keyboard, otherwise the screen; `CLOCK$` is refused with `ERROR_ACCESS_DENIED`; the action reported is `FILE_EXISTED`; `NUL`'s device attribute word is 4 (`DEV_NUL`) without the character-device bit, like the console's 3.
 - **The host's sleep, clock and time zone** (ADR-0222):
@@ -394,13 +394,35 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - re-adding a routine re-orders it;
   - at most 256 routines;
   - the exception chain emptied before each routine.
-- **`DosSetFilePtr` / `DosSetFilePtrL`**: `ERROR_INVALID_FUNCTION` for a method other than `FILE_BEGIN`, `FILE_CURRENT` or `FILE_END` (files and pipes alike).
+- **Files and names** (ADR-0247), beside each `own` and `unsaid` entry of `targets/call_errors.toml`:
+  - Sharing:
+    a process's own open file does not stop it from asking about or changing the file by name, only from deleting, moving or replacing it, and with several handles open it does not see other programs' either;
+    a folder is not moved while this process has a file open in it (others are not asked); on a host file system without locks the modes hold in one process; a file the file portal gives to write only has no marks for others.
+  - Opening:
+    a missing file with "fail if it is not there" is 2, although the page also has 110; the directory bit in the attributes is ignored; a read-only handle that replaced a file takes no writes; `OPEN_FLAGS_DASD` is 5; a file to be replaced with a range locked by another is 33; a file replaced through the portal keeps its extended attributes.
+  - Pointer and size:
+    a method other than 0, 1 and 2 is 1, for pipes too; a 32-bit pointer that would pass 4 GB, with a place for it, is 131 and stays; the size of a pipe or a device cannot be set (5); growth past the free space is 112, before anything is written.
+  - Locks: a cancelled wait is 95; the same range may be locked twice by one handle; a read-only handle's exclusive lock is shared at the host.
+  - Handles: a plain call on a protected handle is 5, also `DosDupHandle` onto one and `WrpIoStart`; `DosQueryFileInfo` does not ask for the sharing mode its page wants; `DosResetBuffer` on a pipe does nothing.
+  - Children:
+    protected handles, console duplicates and files of a package's own view are not passed; a package started from outside, and a program with a permissions file, get no files; 1024 handles and 100 KB of their names at most; a child can use the ranges its parent locked until the parent closes the file; when the parent is killed they stay locked until the child ends.
+  - Copying:
+    5 for an existing target without `DCPY_EXISTING`, for a file onto a folder, from a device, and onto `CLOCK$` or `KBD$`; 267 for a folder onto a file or into itself; an existing folder keeps its own EAs, dates and attributes;
+    what the host refuses of dates and attributes is left out; the source is opened denying nobody, the target denying all; a source with a range locked by another is 33; hidden folders of Warpine's own are skipped;
+    the host's mode bits come along.
+  - Names:
+    `:` and the separators refused in a new name; a device's name as a new one is 5; the form of a stand-in (`_`, `~` and four signs from the whole name); one that two files of a folder share opens neither (5); devices Warpine has get stand-ins too, names inside packages do not; a missing file whose name no file can have is 123, also where the page does not list it.
+  - `DosEditName`: a path is 123, a short buffer 111, only metalevel 1.
+  - Searches and EAs:
+    read-only and archived entries are always found (the page contradicts itself); an EA's name has the signs a file's may have (else 254); a new EA keeps the case it is given in; `oError` counts from the list's start; one EA has at most 65,535 bytes, a file's 65,536.
+  - Paths: a NULL path is 87, an empty one the current folder; `DosQueryPathInfo` level 5 does not look whether the folders are there.
+  - `DosFSCtl`: the order of its checks, and a file system found by the name that `DosQueryFSAttach` gives.
 - **List I/O** (`DosListIO` / `DosListIOL`):
   the first entry's error as the result; an entry with neither or both of `LISTIO_READ` / `LISTIO_WRITE` failing alone with `ERROR_INVALID_PARAMETER`; at most 4096 entries; unordered lists run in order.
 - **Large files**: a negative size, lock offset or range `ERROR_INVALID_PARAMETER`; `cbFile` / `cbFileAlloc` of 0xFFFFFFFF at the 32-bit levels for a file of 4 GB or more.
 - **Extended attribute lists**:
   `DosOpen`'s `EAOP2` set only when the open creates, replaces or truncates the file; `cbList` (levels 2 and 12, `DosFindFirst`) the size of an `FEA2LIST`; entries Warpine writes padded to four bytes;
-  nothing written when a level-3 query's list does not fit (`ERROR_BUFFER_OVERFLOW`); EA names matched without regard to case; `DosEnumAttribute` writing `DENA2` (`FEA2` without values) entries, from the toolkit's typedef;
+  a level-3 query whose list does not fit telling the size of all the EAs in `cbList`; EA names matched without regard to case; `DosEnumAttribute` writing `DENA2` (`FEA2` without values) entries, from the toolkit's typedef;
   a pipe taking `DosSetFileInfo` level 2 and keeping nothing.
 - **Shared memory**:
   - getting a block twice counting once;

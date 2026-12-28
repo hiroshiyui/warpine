@@ -757,12 +757,16 @@ Backslashes are translated to forward slashes. Paths cannot escape the volume ro
 ### Filesystem Features
 
 - **Case-insensitive, case-preserving** lookup (optimistic stat + readdir fallback)
-- **Long filenames** up to 254 characters (HPFS semantics)
+- **Long file names:** 254 bytes in the program's codepage, a path 260 with its end (`CCHMAXPATH`); longer is `ERROR_FILENAME_EXCED_RANGE` in every call that takes a path.
+- **New names** have no control characters, no `* ? < > | " : \ /` (`ERROR_INVALID_NAME`), and are no device's, also not one that Warpine does not have (`PRN`, `AUX`, `COM1` … `COM4`, `LPT1` … `LPT3`; `ERROR_ACCESS_DENIED`).
+  Dots and spaces at the end are dropped. A host file that has such a name can be opened.
+- **A host name the program cannot write** (`報告2026.TXT` in codepage 437) is shown under a stand-in that opens it, the same each time: `__2026~Z17S.TXT`.
+  One that two files of a folder share (rare) opens neither: `ERROR_ACCESS_DENIED`. A program whose codepage can write the name sees the name.
 - **Extended attributes** via Linux xattrs (`user.os2.ea.*`) with `.os2ea/` sidecar fallback:
   a sidecar holds at most 64 KB of a file's EAs (past it `ERROR_DISK_FULL`), a value longer than 65,535 bytes is `ERROR_EA_LIST_INCONSISTENT`, and a sidecar that cannot be read fails the change; a drive's root keeps no sidecar.
   Sidecars and `.vol_label` (at most 255 bytes) are regular files reached beneath the drive's root, never through a link, and a file's status, times and EAs are read and changed through a descriptor opened beneath the root (ADR-0009 amendment)
-- **File locking** via `fcntl(F_SETLK)` — sharing modes: DENY_NONE, DENY_WRITE, DENY_READ, DENY_READWRITE
-- **OS/2 wildcard matching** (`*`, `?`) in `DosFindFirst`/`DosFindNext`; `*.*` matches all files (HPFS)
+- **Sharing modes and range locks** are locks of the host's kernel, and hold for every program on the computer ([DOSCALLS](#doscalls-179-apis-171-implemented-8-stub))
+- **OS/2 wildcard matching** (`*`, `?`) in `DosFindFirst`/`DosFindNext`: `*.*` matches all files (HPFS), `?` nothing at a dot or at the end, and a name without a dot has one at its end
 - **Sandbox isolation** — path traversal beyond the volume root is blocked
 
 ### Reserved Device Names
@@ -1361,7 +1365,7 @@ The other kernel calls are not in the list yet.
 |---|---|
 | `DosCancelLockRequest`, `DosCancelLockRequestL` | *`ACCESS_DENIED`*, `CANCEL_VIOLATION`, `INVALID_HANDLE`, `INVALID_PARAMETER` |
 | `DosClose`, `DosProtectClose` | `ACCESS_DENIED`, `INVALID_HANDLE` |
-| `DosCopy` | `ACCESS_DENIED`, `DIRECTORY`, `DISK_FULL`, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, *`INTERRUPT`*, *`INVALID_NAME`*, `INVALID_PARAMETER`, `PATH_NOT_FOUND`, `SHARING_VIOLATION`, *`WRITE_PROTECT`* |
+| `DosCopy` | `ACCESS_DENIED`, `DIRECTORY`, `DISK_FULL`, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, *`INTERRUPT`*, *`INVALID_NAME`*, `INVALID_PARAMETER`, *`LOCK_VIOLATION`*, `PATH_NOT_FOUND`, `SHARING_VIOLATION`, *`WRITE_PROTECT`* |
 | `DosCreateDir` | `ACCESS_DENIED`, *`DISK_FULL`*, `EA_LIST_INCONSISTENT`, `FILENAME_EXCED_RANGE`, `INVALID_EA_NAME`, *`INVALID_NAME`*, `INVALID_PARAMETER`, `PATH_NOT_FOUND`, *`WRITE_PROTECT`* |
 | `DosDelete` | `ACCESS_DENIED`, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, *`INVALID_NAME`*, `INVALID_PARAMETER`, `PATH_NOT_FOUND`, `SHARING_VIOLATION`, *`WRITE_PROTECT`* |
 | `DosDeleteDir` | `ACCESS_DENIED`, `CURRENT_DIRECTORY`, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, *`INVALID_NAME`*, `INVALID_PARAMETER`, `PATH_NOT_FOUND`, *`WRITE_PROTECT`* |
@@ -1376,7 +1380,7 @@ The other kernel calls are not in the list yet.
 | `DosForceDelete` | as `DosDelete`, and `INVALID_NAME` |
 | `DosListIO`, `DosListIOL` | `ACCESS_DENIED`, *`DISK_FULL`*, *`INVALID_FUNCTION`*, `INVALID_HANDLE`, `INVALID_PARAMETER`, `LOCK_VIOLATION`, *`NEGATIVE_SEEK`*, *`SEEK_ON_DEVICE`*, `WRITE_FAULT` |
 | `DosMove` | `ACCESS_DENIED`, `CIRCULARITY_REQUESTED`, `DIRECTORY_IN_CDS`, *`DISK_FULL`*, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, *`INVALID_NAME`*, `INVALID_PARAMETER`, `NOT_SAME_DEVICE`, `PATH_NOT_FOUND`, `SHARING_VIOLATION`, *`WRITE_PROTECT`* |
-| `DosOpen`, `DosOpenL`, `DosProtectOpen`, `DosProtectOpenL` | `ACCESS_DENIED`, `DISK_FULL`, *`EA_LIST_INCONSISTENT`*, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, *`INTERRUPT`*, `INVALID_ACCESS`, *`INVALID_EA_NAME`*, *`INVALID_NAME`*, `INVALID_PARAMETER`, `OPEN_FAILED`, `PATH_NOT_FOUND`, `PIPE_BUSY`, `SHARING_VIOLATION`, `TOO_MANY_OPEN_FILES`, *`WRITE_PROTECT`* |
+| `DosOpen`, `DosOpenL`, `DosProtectOpen`, `DosProtectOpenL` | `ACCESS_DENIED`, `DISK_FULL`, *`EA_LIST_INCONSISTENT`*, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, *`INTERRUPT`*, `INVALID_ACCESS`, *`INVALID_EA_NAME`*, *`INVALID_NAME`*, `INVALID_PARAMETER`, *`LOCK_VIOLATION`*, `OPEN_FAILED`, `PATH_NOT_FOUND`, `PIPE_BUSY`, `SHARING_VIOLATION`, `TOO_MANY_OPEN_FILES`, *`WRITE_PROTECT`* |
 | `DosQueryCurrentDir` | `BUFFER_OVERFLOW`, `INVALID_DRIVE` |
 | `DosQueryCurrentDisk` | none |
 | `DosQueryFHState`, `DosProtectQueryFHState` | *`ACCESS_DENIED`*, `INVALID_HANDLE` |
@@ -1387,7 +1391,7 @@ The other kernel calls are not in the list yet.
 | `DosQueryPathInfo` | *`ACCESS_DENIED`*, `BUFFER_OVERFLOW`, `EA_LIST_INCONSISTENT`, `FILENAME_EXCED_RANGE`, *`FILE_NOT_FOUND`*, `INVALID_EA_NAME`, `INVALID_LEVEL`, *`INVALID_NAME`*, `PATH_NOT_FOUND`, `SHARING_VIOLATION` |
 | `DosQueryVerify` | none |
 | `DosRead`, `DosProtectRead` | `ACCESS_DENIED`, *`INTERRUPT`*, `INVALID_HANDLE`, `LOCK_VIOLATION`, `MORE_DATA`, `NO_DATA`, *`PIPE_NOT_CONNECTED`* |
-| `DosResetBuffer` | `INVALID_HANDLE` |
+| `DosResetBuffer` | `ACCESS_DENIED`, *`DISK_FULL`*, `INVALID_HANDLE` |
 | `DosSearchPath` | `BUFFER_OVERFLOW`, `ENVVAR_NOT_FOUND`, `FILE_NOT_FOUND`, `INVALID_PARAMETER` |
 | `DosSetCurrentDir` | `ACCESS_DENIED`, `FILENAME_EXCED_RANGE`, *`INVALID_NAME`*, `INVALID_PARAMETER`, `PATH_NOT_FOUND` |
 | `DosSetDefaultDisk` | `INVALID_DRIVE` |
@@ -1418,15 +1422,36 @@ DosProtectQueryFileInfo (646).
 - **`DosQueryProcType`** is always `PT_32BIT`.
 - **`DosSysCtl`** (876) answers function 2, `DOSSYSCTL_AM_I_DEBUGGED`, with 0: nothing debugs the process, under `--gdb` too. Any other function is `ERROR_INVALID_FUNCTION` (ADR-0218, unverified).
 - **`DosVerifyPidTid`** checks this process's threads only (`ERROR_INVALID_PROCID` otherwise).
-- **The `DosProtect*` calls** are the plain file calls guarded by an `FHLOCK` that `DosProtectOpen` returns. A wrong lock is `ERROR_INVALID_HANDLE`.
+- **The `DosProtect*` calls** are the plain file calls guarded by an `FHLOCK` that `DosProtectOpen` returns. A wrong lock is `ERROR_ACCESS_DENIED`, as is a plain call on a protected handle; a handle that is not protected takes the lock 0.
 - **Buffers** must be the program's memory to their end (ADR-0114):
-  where one runs on into memory that is free or only reserved, a call that writes into it fails before it writes anything, and so does one that reads more than 64 KB.
+  where one runs on into memory that is free or only reserved, a call that writes into it fails before it writes anything, and so do `DosWrite` and every call that reads more than 64 KB.
 - **`DosQueryModuleHandle`** answers for every built-in module (DOSCALLS, PMWIN, REXX …), which is always loaded.
 
 **File I/O:**
 DosOpen (273), DosClose (257), DosRead (281), DosWrite (282), DosDelete (259), DosCopy (258), DosMove (271), DosSetFilePtr (256), DosSetFileSize (272), DosQueryFileInfo (279), DosSetFileInfo (218), DosQueryPathInfo (223),
 DosSetPathInfo (219), DosEnumAttribute (372), DosOpenL (981), DosProtectOpenL (982), DosProtectSetFileLocksL (983), DosProtectSetFilePtrL (984), DosProtectSetFileSizeL (985), DosSetFileLocksL (986), DosCancelLockRequestL (987),
 DosSetFilePtrL (988), DosSetFileSizeL (989), DosListIOL (990), DosListIO (996)
+
+**Sharing** (ADR-0247). `DosOpen`'s sharing modes hold for the whole computer: between a program's handles, its programs, sessions and packages.
+Each open file holds locks of the host's kernel, far past any file's end, that say how it is used and what it denies others; they go with the handle and vanish when its process dies.
+On a host file system without such locks they hold within the process.
+An open file is not deleted, moved or replaced, nor changed by its name, and one that others write is not asked about by name: `ERROR_SHARING_VIOLATION`.
+
+**Handles.**
+- **`DosOpen`** gives a new file its size and attributes, and takes a replaced file's extended attributes away.
+  No room for the size is `ERROR_DISK_FULL`, and nothing is left behind.
+  `OPEN_FLAGS_DASD` is refused: no program reads a drive's sectors.
+- **A child** (`DosExecPgm`) has its parent's files, pipes and devices under the same numbers, with one position, unless they were opened or set `OPEN_FLAGS_NOINHERIT`.
+  Not passed are protected handles, and the files of a starter outside to a package or to a program with a permissions file.
+- **The limit** (`DosSetMaxFH`) counts files and pipes.
+- **`DosSetFilePtr`** refuses a position before the start (`ERROR_NEGATIVE_SEEK`) and pipes and devices (`ERROR_SEEK_ON_DEVICE`); a position past 4 GB can be told only by `DosSetFilePtrL`.
+
+**Writing.** `DosWrite` writes all or nothing: with too little room it answers `ERROR_DISK_FULL`, and the size and position stay.
+`DosResetBuffer` and `OPEN_FLAGS_WRITE_THROUGH` wait for the disk.
+
+**Locks.** A range locked with `DosSetFileLocks` refuses `DosRead` and `DosWrite` through other handles with `ERROR_LOCK_VIOLATION`: an exclusive lock both, a shared lock (flag bit 0) writes, its holder's too.
+`DosSetFileSize` respects it, and so do a `DosOpen` that replaces the file and a `DosCopy` of it. What is unlocked must be locked so; an atomic request (bit 1) changes the lock without letting go of it.
+`DosCancelLockRequest` ends another thread's wait, whose call answers `ERROR_INTERRUPT`.
 
 **Directory Operations:**
 DosCreateDir (270), DosDeleteDir (226), DosQueryCurrentDir (274), DosSetCurrentDir (255), DosQueryCurrentDisk (275), DosSetDefaultDisk (220), DosFindFirst (264), DosFindNext (265), DosFindClose (263)
@@ -1436,8 +1461,7 @@ DosCreateDir (270), DosDeleteDir (226), DosQueryCurrentDir (274), DosSetCurrentD
 `DosFindFirst` and `DosFindNext` return as many entries as fit the buffer, at most the count asked for; the rest come with the next `DosFindNext`.
 A search that returns nothing (`ERROR_NO_MORE_FILES`, `ERROR_BUFFER_OVERFLOW`) keeps no handle.
 `DosDeleteDir` refuses a drive's root (`ERROR_ACCESS_DENIED`) and the current directory (`ERROR_CURRENT_DIRECTORY`).
-A range another handle has locked (`DosSetFileLocks`) refuses `DosRead` and `DosWrite` through other handles with `ERROR_LOCK_VIOLATION`:
-an exclusive lock both, a shared lock writes.
+`DosFindFirst` knows the `MUST_HAVE_*` bits; `HDIR_CREATE`, `HDIR_SYSTEM` and the handle of an open search are all it takes.
 
 Moving and renaming:
 - **`DosMove`** moves or renames a file or directory on one drive (`ERROR_NOT_SAME_DEVICE` across drives).
@@ -1452,9 +1476,17 @@ Current directories:
 - **`DosQueryCurrentDir`** returns the directory with `\` separators, without the drive or a leading `\`. A drive that is not mounted is `ERROR_INVALID_DRIVE`.
 - **Children.** A child process (`DosExecPgm`, `WinStartApp`, CMD.EXE) starts with its parent's current drive and the current directory of each drive; `WinStartApp`'s start directory becomes its current one (ADR-0077).
 
-**`DosCopy`** copies within a drive or to another one, replacing the target whatever its option says (`DCPY_EXISTING`, `DCPY_APPEND` and `DCPY_FAILEAS` are not looked at yet); a file is never copied onto itself (`ERROR_ACCESS_DENIED`, unverified), which the host would empty, also not through a link.
+**`DosCopy`** copies within a drive or to another one:
+- An existing target is replaced with `DCPY_EXISTING` and appended to with `DCPY_APPEND`; without either the call fails (`ERROR_ACCESS_DENIED`), as it does for a read-only target.
+- A folder goes with all it contains. In a folder that is there already the files there stay, or are replaced with `DCPY_EXISTING`. Into itself, or onto a file, is `ERROR_DIRECTORY`.
+- Dates, attributes and extended attributes come along.
+- A copy that fails removes the file it made, or sets an appended one back to its size.
+- A copy to `NUL`, `CON` or `SCREEN$` writes to the device.
+- A file is never copied onto itself (`ERROR_ACCESS_DENIED`, unverified), which the host would empty, also not through a link.
+
 A symbolic link inside the drive is copied from, or onto, its target (the link stays); one leading out of the drive is refused.
-**`DosEditName`** writes the result only if it and its NUL fit the given length (`ERROR_BUFFER_OVERFLOW`); a NULL target is `ERROR_INVALID_PARAMETER`.
+**`DosEditName`** (metalevel 1 only) edits a name by a pattern, as `COPY` and `REN` do: `*` copies up to the next letter of the pattern, `?` one character, and a dot goes to the dot of its count.
+It writes the result only if it and its NUL fit the given length (`ERROR_BUFFER_OVERFLOW`); a NULL target is `ERROR_INVALID_PARAMETER`.
 A file created, copied or renamed onto a name that exists in another case reaches that entry: names stay unique without regard to case (ADR-0079).
 
 **Standard input.** `DosRead` on standard input that is a pipe or a file reads up to the requested length, with no echo and no CR → CR LF; echo and line editing are for the console only (ADR-0077).
@@ -1613,8 +1645,8 @@ A private list can hold shared semaphores too. Limits (Control Program Guide):
 DosExit (234), DosExecPgm (283), DosWaitChild (280), DosKillProcess (235), DosQueryAppType (323)
 
 `DosExecPgm` starts the child as a separate Warpine process.
-The child gets the argument block's two strings as its command line (`pib_pchcmd`; the program's full name sits right before it, after the environment), the environment given in `pEnv` or, for NULL, the parent's own, and every inheritable pipe handle at the same number:
-an anonymous pipe, or the client end of a named pipe (the server end stays with its process).
+The child gets the argument block's two strings as its command line (`pib_pchcmd`; the program's full name sits right before it, after the environment), the environment given in `pEnv` or, for NULL, the parent's own, and every inheritable handle at the same number:
+a file, an anonymous pipe, or the client end of a named pipe (the server end stays with its process).
 A handle made non-inheritable with `DosSetFHState(OPEN_FLAGS_NOINHERIT)` (or `NP_NOINHERIT`) is not passed, so a reader sees the end of the data once the other write handles are closed.
 The program's own OS/2 name (`C:\NAME.EXE`, what a shell starts to run a copy of itself) is its host executable.
 For `EXEC_ASYNC` / `EXEC_ASYNCRESULT` the child's process id is in `codeTerminate` (CP Reference).
@@ -1766,27 +1798,27 @@ A periodic timer does not make up for the ticks of a sleep, and no message tells
 Sample `clock_change_test`.
 
 File times are local time in `FDATE` / `FTIME`, clamped to 1980-01-01 00:00:00 … 2107-12-31 23:59:58 (what the 7-bit year from 1980 can hold) and not shifted by the session clock.
-`DosSetFileInfo` / `DosSetPathInfo` (`FIL_STANDARD`, a `FILESTATUS3` of at least 24 bytes, else `ERROR_BUFFER_OVERFLOW`) set the last-access and last-write times; a date and time of 0 / 0 leave a time unchanged, an invalid date or time fails with `ERROR_INVALID_PARAMETER`.
+`DosSetFileInfo` / `DosSetPathInfo` (`FIL_STANDARD`, a `FILESTATUS3` of at least 24 bytes, else `ERROR_INSUFFICIENT_BUFFER`) set the last-access and last-write times; a date and time of 0 / 0 leave a time unchanged, an invalid date or time fails with `ERROR_INVALID_PARAMETER`.
 The creation time (Linux cannot set one) is not set. Of the attributes, `FILE_READONLY` takes effect on files:
 it clears the host file's write permission (clearing the attribute gives the owner write access back), so the file reports `FILE_READONLY`, cannot be opened for writing, and `DosDelete` refuses it with `ERROR_ACCESS_DENIED`.
 A directory keeps its write permission, so new files can still be created in it. Hidden, system and archive have no host counterpart:
 Warpine keeps them as one byte beside the file (the extended attribute `user.warpine.attr`, or a sidecar in the folder's `.os2ea`, which programs never see or reach; ADR-0091) and reports them in `DosQueryPathInfo`, `DosQueryFileInfo` and `DosFindFirst`, whose filter shows hidden and system files only when asked for.
 A file is archived until the attribute is cleared, and again when it is opened for writing; a directory has none of them unless set.
 `DosCopy` gives the copy the source's EAs and attributes, and `DosMove` keeps them. Warpine's own choices (unverified):
-archived at the opening for writing rather than at the first write; EAs or attributes that cannot be copied are left out without an error.
+archived at the opening for writing rather than at the first write; dates and attributes that the target's host refuses are left out without an error, EAs are not.
 `DosSetFileMode` sets the attributes the same way.
-`DosSetPathInfo` level 2 (`FIL_QUERYEASIZE`) sets extended attributes from an `EAOP2` (at least 12 bytes, else `ERROR_BUFFER_OVERFLOW`) whose `fpFEA2List` names an `FEA2LIST` (at most 64 KB):
-each entry is set in order, an empty value deletes its EA; a list that is not well formed (an entry past `cbList`, an empty name, no NUL after a name, a next offset inside its entry) sets nothing, gives `ERROR_EA_LIST_INCONSISTENT` and puts the bad entry's offset from the list's start in `oError`.
+`DosSetPathInfo` level 2 (`FIL_QUERYEASIZE`) sets extended attributes from an `EAOP2` (at least 12 bytes, else `ERROR_INSUFFICIENT_BUFFER`) whose `fpFEA2List` names an `FEA2LIST` (at most 64 KB):
+the whole list is set or nothing of it, an empty value deletes its EA; a name that no file may have is `ERROR_INVALID_EA_NAME`; a list that is not well formed (an entry past `cbList`, an empty name, no NUL after a name, a next offset inside its entry) sets nothing, gives `ERROR_EA_LIST_INCONSISTENT` and puts the bad entry's offset from the list's start in `oError`.
 `DosSetFileInfo` level 2 does the same on the file a handle was opened by (a pipe takes the list and keeps nothing); other levels are `ERROR_INVALID_LEVEL`.
 `DosOpen` / `DosOpenL` take an `EAOP2` the same way: its list is checked before anything is opened (not well formed:
-`ERROR_EA_LIST_INCONSISTENT`, nothing opened) and set on the file when the open created, replaced or truncated it, not when it opened an existing one (unverified); EAs that cannot be set close the file again.
+`ERROR_EA_LIST_INCONSISTENT`, nothing opened) and set on the file when the open created, replaced or truncated it, not when it opened an existing one (unverified); EAs that cannot be set close the file again, and one just made is removed.
 Level 2 of `DosQueryPathInfo` / `DosQueryFileInfo` — and `DosFindFirst`'s `FIL_QUERYEASIZE` / `FIL_QUERYEASIZEL` entries — report in `cbList` the size of the `FEA2LIST` that holds every EA of the file (4 for none), so a buffer of that size takes them all.
 `DosFindFirst` / `DosFindNext` at `FIL_QUERYEASFROMLIST` (and `FIL_QUERYEASFROMLISTL`, unverified) take an `EAOP2` at the buffer's start naming a `GEA2LIST`;
 after it each entry is `oNextEntryOffset`, the status, the `FEA2LIST` of the EAs asked for (one the file lacks with no value), `cchName` and the name, doubleword-aligned (the Control Program Reference's layout);
 a first entry whose EAs do not fit comes alone in level 2's form with `ERROR_EAS_DIDNT_FIT` (275) and the search handle, a `GEA2LIST` not well formed is `ERROR_EA_LIST_INCONSISTENT` with `oError` set.
 A WE program's `EAOP2` there is its 24-byte one.
 Level 3 (`FIL_QUERYEASFROMLIST`) takes an `EAOP2` whose `fpGEA2List` names the EAs wanted and whose `fpFEA2List` is a buffer, its `cbList` the buffer's size:
-it gets an `FEA2LIST` of every EA asked for, in order, names matched without regard to case and one the file lacks given with no value; a `GEA2LIST` not well formed gives `ERROR_EA_LIST_INCONSISTENT` with `oError`, and a list that does not fit gives `ERROR_BUFFER_OVERFLOW` and writes nothing.
+it gets an `FEA2LIST` of every EA asked for, in order, names matched without regard to case and one the file lacks given with no value; a `GEA2LIST` not well formed gives `ERROR_EA_LIST_INCONSISTENT` with `oError`, and a list that does not fit gives `ERROR_BUFFER_OVERFLOW`, with the size of all the file's EAs in `cbList`.
 `DosEnumAttribute` (`ENUMEA_LEVEL_NO_VALUE`) takes a file handle (`ENUMEA_REFTYPE_FHANDLE`, 0, `pvFile` pointing at it) or a path (`ENUMEA_REFTYPE_PATH`, 1;
 other types `ERROR_INVALID_PARAMETER`) and writes, from the `ulEntry`th EA (1-based), at most `*pulCount` `DENA2` entries — `FEA2`s without values, `cbValue` giving the value's size — as many as fit in `cbBuf`, linked by `oNextEntryOffset`, their number in `*pulCount`.
 Entries Warpine writes are padded to four bytes. Warpine's choices (unverified):
@@ -1800,7 +1832,7 @@ Levels 11 (`FIL_STANDARDL`, a `FILESTATUS3L`:
 32 bytes), 12 (`FIL_QUERYEASIZEL`, `FILESTATUS4L`: 36) and 13 (`FIL_QUERYEASFROMLISTL`, as level 3) of `DosQueryPathInfo` / `DosQueryFileInfo`, levels 11 and 12 of `DosSetPathInfo` / `DosSetFileInfo`, and `DosFindFirst`'s `FIL_STANDARDL` / `FIL_QUERYEASIZEL` (`FILEFINDBUF3L` / `4L`) carry 64-bit sizes.
 At the 32-bit levels a file of 4 GB or more reports `cbFile` and `cbFileAlloc` of 0xFFFFFFFF (unverified).
 `DosListIO` / `DosListIOL` run a list of `LISTIO` / `LISTIOL` entries (`LISTIO_ORDERED` or `LISTIO_UNORDERED`, both in order):
-each seeks its handle by `CmdFlag`'s low bits to `Offset` (a `LONGLONG` in `LISTIOL`), then reads (`LISTIO_READ`) or writes (`LISTIO_WRITE`) `NumBytes` at `pBuffer`, and gets `Actual` and `RetCode`; the call returns the first entry's error (unverified), another mode or more than 4096 entries `ERROR_INVALID_PARAMETER`.
+each seeks its handle by `CmdFlag`'s low bits to `Offset` (a `LONGLONG` in `LISTIOL`), then reads (`LISTIO_READ`) or writes (`LISTIO_WRITE`) `NumBytes` at `pBuffer`, and gets `Actual` and `RetCode`; an ordered list ends at the first entry that fails; the call returns the first entry's error (unverified), another mode or more than 4096 entries `ERROR_INVALID_PARAMETER`.
 
 **Exception Handling:**
 DosRaiseException (356), DosUnwindException (357), DosSetSignalExceptionFocus (378), DosSendSignalException (379), DosAcknowledgeSignalException (418)
@@ -1878,8 +1910,8 @@ DosError (212), DosSetMaxFH (209), DosBeep (286), DosQueryHType (224), DosSetFil
 
 **Stubs:** `DosError` and `DosSetPriority` say they succeeded and change nothing (threads run at the host's priority); `DosDevIOCtl` and `DosQuerySysState` are always `ERROR_INVALID_FUNCTION`, for any device and any question.
 
-**Stubs (no-op):**
-DosDebug (317), DosShutdown (415), DOS16REQUESTVDD (267), DosFSCtl (285)
+DosDebug (317), DosShutdown (415) and DOS16REQUESTVDD (267) are `ERROR_INVALID_FUNCTION` too.
+**`DosFSCtl`** (285) finds the file system by a handle, a path or its name, and answers `FSCTL_MAX_EASIZE` (65,535 bytes for one extended attribute, 65,536 for a file's); any other function is `ERROR_INVALID_FUNCTION`.
 
 ### QUECALLS (8 APIs)
 

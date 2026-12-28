@@ -500,8 +500,12 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   DosOpenL, DosSetFilePtrL, DosSetFileSizeL, DosSetFileLocksL, DosCancelLockRequestL, DosProtectOpenL, DosProtectSetFilePtrL, DosProtectSetFileSizeL, DosProtectSetFileLocksL, DosQueryFileInfo, DosQueryPathInfo, DosFindFirst
 - **file_rules_test** — What the file calls answer (ADR-0247), the program starting itself as another one that asks for the same file:
   the sharing modes between two programs, an open file neither deleted, moved nor changed by name;
-  then what DosOpen refuses and gives a new file, the pointer and the size, locks and a wait for one cancelled, handle states, protected handles, the limit of handles *Calls:*
-  DosOpen, DosClose, DosDelete, DosMove, DosQueryPathInfo, DosSetPathInfo, DosExecPgm, DosSetFilePtr(L), DosSetFileSize(L), DosSetFileLocks, DosCancelLockRequest, DosQueryFHState, DosSetFHState, DosDupHandle, DosListIO, DosProtectOpen, DosProtectRead, DosProtectClose, DosResetBuffer, DosDevIOCtl, DosCreatePipe
+  then what DosOpen refuses and gives a new file, the pointer and the size, locks and a wait for one cancelled, handle states, protected handles, the limit of handles; a child with its parent's files; copies with each option, of folders and to devices; names, wildcards, folders, searches and extended attributes *Calls:*
+  DosCopy, DosEditName, DosCreateDir, DosDeleteDir, DosFindFirst, DosFindNext, DosEnumAttribute, DosFSCtl, DosOpen, DosClose, DosDelete, DosMove, DosQueryPathInfo, DosSetPathInfo, DosExecPgm, DosSetFilePtr(L), DosSetFileSize(L),
+  DosSetFileLocks, DosCancelLockRequest, DosQueryFHState, DosSetFHState, DosDupHandle, DosListIO, DosProtectOpen, DosProtectRead, DosProtectClose, DosResetBuffer, DosDevIOCtl, DosCreatePipe
+- **kernel_errors** — Each error of the kernel's calls provoked (ADR-0247), a line each: `ok   CALL ERROR: when`; built by GCC at both widths (`kernel_errors.exe`, `kernel_errors_we.exe`).
+  Its test holds the lines against `targets/call_errors.toml` *Calls:*
+  the calls on files, folders, extended attributes and drives
 - **ea_test** — Extended attributes by handle and by path (47 checks; `DosFindFirst` at `FIL_QUERYEASFROMLIST` and `ERROR_EAS_DIDNT_FIT` too):
   DosSetFileInfo level 2 sets and deletes them, level 2 sizes, level 3 queries by handle and by path that never write past the FEA2LIST's cbList (ERROR_BUFFER_OVERFLOW, ERROR_EA_LIST_INCONSISTENT with oError), DosEnumAttribute by handle and by path, DosOpen's EAOP2 on a new file, DosFindFirst's cbList, a moved file's EAs *Calls:*
   DosSetFileInfo, DosQueryFileInfo, DosQueryPathInfo, DosEnumAttribute, DosOpen, DosClose, DosDelete

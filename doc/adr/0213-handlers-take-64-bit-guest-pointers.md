@@ -1324,3 +1324,8 @@ Every pointer of theirs is taken where it lies, by `we_sized.rs`'s lengths, and 
 ## Addendum 2026-12-28: Warpine's own calls (ADR-0246)
 
 `REACH_COUNTS`: `Values` 341 (342), `Whole` 722 (719): nine calls ended, `WrpQueryVersion`, five new ones and the four time calls came. `WrpIoStart`, `WrpIoCollect` and `WrpNotifyHost` read their memory where it is.
+
+## Addendum 2026-12-29: the large-file calls (ADR-0247)
+
+`REACH_COUNTS`: `Values` 343 (341), `Whole` 726 (722): `DosOpenL`, `DosSetFilePtrL`, `DosSetFileSizeL` and their `DosProtect` forms.
+A `LONGLONG` by value is one register, which the generated table's 32-bit rows cannot take: `WIDE_VALUE_CALLS` in the generator names these calls, and each must be a native entry.

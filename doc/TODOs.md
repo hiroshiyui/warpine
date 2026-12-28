@@ -21,25 +21,21 @@ ADR-0243 says what 1.0 promises, and `targets/api_marks.toml` marks each call. W
 - [ ] **69 missing calls that cannot wait until after 1.0** (`before 1.0` in `targets/missing_calls.toml`, ADR-0245), each with its area:
   6 of the kernel and its sessions, 15 of windows, 48 of drawing (kept segments the largest part); and in `[WE]` 14 that only WE programs lack.
 - [ ] **Two DLLs that import from each other:** what the one loaded second needs of the first counts as missing, so a WE pair is refused and a 32-bit one ends at the call. OS/2 links them.
-- [ ] **30 stable calls are in no header** (`NO_PROTOTYPE` in `src/bin/gen_api/record.rs`):
-  `DosQueryFileMode16`, `DosRawReadNPipe`, `DosRawWriteNPipe`, `DosFlatToSel`, `DosSelToFlat`, five of UCONV, `bsdselect` and 19 of TCPIP32.
+- [ ] **25 stable calls are in no header** (`NO_PROTOTYPE` in `src/bin/gen_api/record.rs`):
+  five of UCONV, `bsdselect` and 19 of TCPIP32.
   Each gets a prototype, or is no longer marked stable.
 - [ ] **The record's gaps:** the bodies of inline functions (the VIO, KBD and MOU wrappers), and the C++ headers.
 - [ ] **`h_errno` for WE programs:** TCPIP64 has no `tcp_h_errno`, so a WE program cannot ask why a name was not found but by `getaddrinfo`.
 - [ ] **Each stable call's parameters, limits and errors** against the public references, with tests:
-  the kernel; windows and controls; drawing, profiles, printing, drag and drop, help; console, sockets, the C library.
+  the rest of the kernel (`targets/call_errors.toml`, ADR-0247: the files' calls are done); windows and controls; drawing, profiles, printing, drag and drop, help; console, sockets, the C library.
   A stub among them that reports success for nothing done should fail instead.
-  - [ ] **`DosCopy` ignores its options** (found 2026-12-27; `stubs.rs`).
-    It always replaces the target, also without `DCPY_EXISTING`, where the [documentation](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/cp1/198_L2H_DosCopyParameteropti.html) has the call fail; `DCPY_APPEND` replaces instead of appending:
-    a program can lose data by both. It copies no folders, and does not refuse unknown option bits.
   - [ ] **Found by the calls under abuse** (ADR-0244 addendum):
     - messages to controls with wrong parameters are not made yet (`WinSendMsg` to list boxes, entry fields, containers …);
-    - reads of less than 64 KB from memory the program does not have give old bytes or zeros instead of failing;
-    - pipes do not count against the program's file handles (`DosSetMaxFH`), and a `DosRead` of a pipe goes on waiting when another thread closes its handle;
-    - `DosCreateDir` takes device names and control characters;
+    - reads of less than 64 KB from memory the program does not have give old bytes or zeros instead of failing, but in `DosWrite`;
+    - a `DosRead` of a pipe goes on waiting when another thread closes its handle (round 6c);
     - `WinFillRect` and `WinInvertRect` with an empty rectangle draw a row of pels;
     - how often a process holds a shared block that it got several times (once, ADR-0049);
-    - `DosDumpProcess`, `DosOpenL`, `DosProtectOpenL`, `DosSetFilePtrL`, `DosSetFileSizeL` and their `DosProtect` forms are declared, but not available to WE programs;
+    - `DosDumpProcess` is declared, but not available to WE programs;
     - a WE program's crash report has no R8 to R15 and no history of calls.
   - [ ] Stubs a program may count on: `DosSetPriority`, `DosDevIOCtl` (no device has any function), `DosError`, `DosQuerySysState`.
 - [ ] **Files and upgrades:** each format's version, and the data of older releases.
@@ -185,12 +181,7 @@ The object model is SOM (ADR-0127).
   - [ ] Date the `unknown` exports (22 of os2386.lib, 7 elsewhere, and DIVE's 19): EDM/2's pages, looked up again 2026-12-16, give no version (doc/compat/SOURCES.md, group `addons`).
   - [ ] Check the Warp 3 data and dates (SOM 2.0, the VIO / MOU threshold, `VioGlobalReg`).
   - [ ] Chart Open32 (PMWINX): no public export list at hand (OpenGL, DIVE, MMIO, MCIAPI and LIBUNI are charted since round eight K5, from Open Watcom's import libraries; TCPIP32 is served, ADR-0182, and counted through SO32DLL / TCP32DLL).
-- [ ] **File names at the long end** (the user, 2026-12-23).
-  Drives keep HPFS's long names; no 8.3 names or `~1` aliases, but perhaps a drive option (reports FAT, takes only 8.3 names) if a real program needs it.
-  To test, and to answer with the documented error:
-  - [ ] A name over 254 characters: the manual gives that limit, but nothing in the loader enforces it or returns `ERROR_FILENAME_EXCED_RANGE` (206); the host counts 255 bytes of UTF-8, about 85 CJK characters.
-  - [ ] A path over `CCHMAXPATH` (260 bytes): host folders nest deeper than a program's buffers hold.
-  - [ ] A host file whose name the program's codepage cannot write (a Chinese name in codepage 437): every file a program is shown must be one it can open.
+- [ ] **A drive with 8.3 names** (the user, 2026-12-23): perhaps a drive option (reports FAT, takes only 8.3 names) if a real program needs it. Drives keep HPFS's long names, without `~1` aliases.
 
 ## Presentation Manager
 
