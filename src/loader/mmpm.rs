@@ -336,6 +336,10 @@ impl MmpmManager {
 const BEEP_RATE: u32 = 44100;
 /// DosBeep amplitude (fraction of full scale).
 const BEEP_AMPLITUDE: f32 = 0.30;
+/// The longest tone made in one piece: a longer one is played as several,
+/// so that a call never asks for more than about 5 MB (a program may ask
+/// for 49 days; ADR-0244).
+const BEEP_PIECE_MS: u32 = 60_000;
 /// Extra time allowed for MCI playback to drain after its nominal length.
 const PLAY_SLACK_MS: u64 = 500;
 /// Extra time allowed for a tone to drain after its nominal duration.
@@ -374,14 +378,22 @@ pub fn wait_or_stop(audio: &AudioService, voice: u32, max: std::time::Duration, 
 /// until `stop` says the call should stop (the tone is cut short then).
 /// Silent, and immediate, when no audio backend is attached.
 pub fn beep_tone(audio: &AudioService, freq_hz: u32, duration_ms: u32, stop: &dyn Fn() -> bool) {
-    if freq_hz == 0 || duration_ms == 0 {
+    if freq_hz == 0 {
         return;
     }
     let spec = PcmSpec { freq: BEEP_RATE, channels: 1, format: SampleFormat::S16 };
-    if let Some(voice) = audio.play(spec, beep_pcm(freq_hz, duration_ms), FULL_LEVELS) {
-        let limit = std::time::Duration::from_millis(duration_ms as u64 + BEEP_SLACK_MS);
-        if matches!(wait_or_stop(audio, voice, limit, stop), WaitEnd::TimedOut | WaitEnd::Cancelled) {
-            audio.stop(voice);
+    let mut left = duration_ms;
+    while left > 0 {
+        let piece = left.min(BEEP_PIECE_MS);
+        left -= piece;
+        let Some(voice) = audio.play(spec, beep_pcm(freq_hz, piece), FULL_LEVELS) else { return };
+        let limit = std::time::Duration::from_millis(u64::from(piece) + BEEP_SLACK_MS);
+        match wait_or_stop(audio, voice, limit, stop) {
+            WaitEnd::TimedOut | WaitEnd::Cancelled => {
+                audio.stop(voice);
+                return;
+            }
+            _ => {}
         }
     }
 }
@@ -1333,6 +1345,19 @@ mod tests {
         let start = std::time::Instant::now();
         beep_tone(&audio, 440, 5000, &|| false);
         assert!(start.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    /// A tone of 49 days asked for 378 GB and ended Warpine (ADR-0244).
+    #[test]
+    fn a_tone_of_any_length_is_made_in_pieces() {
+        let audio = AudioService::default();
+        let start = std::time::Instant::now();
+        beep_tone(&audio, u32::MAX, u32::MAX, &|| false);
+        assert!(start.elapsed() < std::time::Duration::from_secs(10), "no backend: one piece, then the end");
+        // Attached: the first piece plays, and a call told to stop stops.
+        audio.attach(Box::new(|| {}));
+        beep_tone(&audio, 440, u32::MAX, &|| true);
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
     }
 
     #[test]
