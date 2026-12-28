@@ -4521,7 +4521,7 @@ mod tests {
         assert_eq!(loader.dos_read(hw, TEXT, 1, PACTUAL), ERROR_ACCESS_DENIED);
         assert_eq!(loader.guest_read::<u32>(0x4600), Some(OPEN_ACCESS_WRITEONLY | OPEN_FLAGS_NOINHERIT));
         // Only the read end is passed to a child (both write handles are not).
-        let spec = loader.child_handles().spec();
+        let spec = loader.child_handles(true).spec();
         assert!(spec.starts_with(&format!("{hr},")) && !spec.contains(';'), "{spec}");
     }
 

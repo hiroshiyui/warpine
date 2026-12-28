@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use super::constants::{FH_STATE_NOT_INHERITED, OPEN_FLAGS_NOINHERIT, OPEN_FLAGS_PROTECTED_HANDLE};
 use super::file_sharing::PathUse;
 
 // ── OS/2 Error Type ──
@@ -534,6 +535,12 @@ pub trait VfsBackend: Send + Sync {
     fn adopt_host_file(&self, _path: &str, _file: std::fs::File, _mode: OpenMode, _sharing: SharingMode)
         -> VfsResult<VfsFileHandle> { Err(Os2Error::ACCESS_DENIED) }
 
+    /// Take `file`, which the parent process had open for `path` of this
+    /// volume, as an open file of it: one open file of two processes, with
+    /// one position, whose use is marked already.
+    fn inherit_host_file(&self, _path: &str, _file: std::fs::File, _mode: OpenMode, _sharing: SharingMode)
+        -> VfsResult<VfsFileHandle> { Err(Os2Error::ACCESS_DENIED) }
+
     /// The host file of an open handle that is a FIFO or a character
     /// device (a *stream*, ADR-0035 addendum): its I/O can wait for another
     /// program, so the caller waits in steps a signal can end. `None` for a
@@ -769,6 +776,19 @@ struct FileEntry {
     /// This handle number's I/O in flight: each [`IoTarget`] holds a clone
     /// (ADR-0168), so a number closed meanwhile stays reserved.
     busy: std::sync::Arc<()>,
+}
+
+/// A file handle passed to a child process (`inherit.rs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildFile {
+    pub handle: u32,
+    /// Its state (`DosQueryFHState`) as the child has it.
+    pub state: u32,
+    pub drive: u8,
+    /// Its path on the drive.
+    pub path: String,
+    /// Which open file: duplicates have the same.
+    pub file: u64,
 }
 
 /// How [`VfsBackend::open_host_file`] opens a file.
@@ -1897,6 +1917,36 @@ impl DriveManager {
         if !self.slot(ask.drive).is_some_and(|b| std::sync::Arc::ptr_eq(b, &ask.backend)) { return Err(Os2Error::INVALID_DRIVE); }
         let vfs_handle = ask.backend.adopt_host_file(&ask.rel_path, file, mode, sharing)?;
         Ok(self.add_file(ask.drive, vfs_handle, ask.rel_path))
+    }
+
+    /// The file handles a child process inherits: those the program opened
+    /// (Warpine's own have no state), without `OPEN_FLAGS_NOINHERIT` and
+    /// not protected, as a child is not told a handle's lock.
+    pub fn files_for_child(&self) -> Vec<ChildFile> {
+        let mut files: Vec<ChildFile> = self.file_handles.iter().filter_map(|(&handle, e)| {
+            let state = *self.fh_states.get(&handle)?;
+            let kept = state & (OPEN_FLAGS_NOINHERIT | OPEN_FLAGS_PROTECTED_HANDLE) != 0 || e.drive >= PACKAGE_VIEW_BASE;
+            (!kept).then(|| ChildFile { handle, state: state & !FH_STATE_NOT_INHERITED, drive: e.drive, path: e.rel_path.to_string(),
+                                        file: e.vfs_handle.0 })
+        }).collect();
+        files.sort_by_key(|f| f.handle);
+        files
+    }
+
+    /// Take handle `from.handle`, inherited from the parent process, whose
+    /// open file `file` is.
+    pub fn inherit_file(&mut self, from: &ChildFile, file: std::fs::File) -> VfsResult<()> {
+        let (mode, sharing) = (OpenMode::from_raw(from.state)?, SharingMode::from_raw(from.state)?);
+        let backend = self.slot(from.drive).ok_or(Os2Error::INVALID_DRIVE)?.clone();
+        // Number 0 to 2 is the console's until now; another in use is not
+        // the parent's to give.
+        if from.handle >= STD_HANDLES && self.handle_in_use(from.handle) { return Err(Os2Error::INVALID_TARGET_HANDLE); }
+        let vfs_handle = backend.inherit_host_file(&from.path, file, mode, sharing)?;
+        self.release_for_dup(from.handle);
+        self.file_handles.insert(from.handle, FileEntry { drive: from.drive, vfs_handle, rel_path: from.path.as_str().into(), busy: std::sync::Arc::default() });
+        self.file_refs.insert((from.drive, vfs_handle), 1);
+        self.set_fh_state(from.handle, from.state);
+        Ok(())
     }
 
     /// The file handles the process has open: the standard three and its

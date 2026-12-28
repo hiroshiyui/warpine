@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // What a child process started by `DosExecPgm` gets from its parent: the
-// command line, the environment and the inheritable pipe handles. A child
+// command line, the environment and the inheritable handles. A child
 // is a separate Warpine process, so these go through the host `exec`:
 //
 // - `WARPINE_OS2ARG0` / `WARPINE_OS2ARGS` — the two strings of DosExecPgm's
 //   argument block (program name, arguments), escaped (`escape`);
 // - `WARPINE_OS2ENV` — the environment block (DosExecPgm's, or the
 //   parent's own for a NULL `pEnv`), its strings separated by escaped NULs;
-// - `WARPINE_HANDLES` — the pipe handles the child inherits:
-//   `handle,fd,a,fhstate` for an anonymous pipe, and
+// - `WARPINE_HANDLES` — the handles the child inherits:
+//   `handle,fd,a,fhstate` for an anonymous pipe or NUL,
 //   `handle,fd,c,fhstate,openmode,pipemode,cbout,cbin,timeout,instances,namehex`
-//   for the client end of a named pipe. The host descriptors stay
+//   for the client end of a named pipe, and
+//   `handle,fd,f,fhstate,drive,file,pathhex` for a file, `file` the same
+//   for duplicates (`vfs::ChildFile`; taken once the drives are mounted,
+//   `take_inherited_files`). The host descriptors stay
 //   close-on-exec in the parent; only the child being started gets them
 //   (`pre_exec` clears the flag in the forked child just before `exec`), so
 //   no other process — and no other child started at the same time —
@@ -139,7 +142,10 @@ pub const MAX_ENV_BLOCK: usize = 64 * 1024;
 /// Largest argument string passed on.
 pub const MAX_ARGS: usize = 32 * 1024;
 /// Most handles passed to a child.
-const MAX_INHERITED: usize = 256;
+const MAX_INHERITED: usize = 1024;
+/// The longest `WARPINE_HANDLES`: the host takes no string of 128 KB. The
+/// handles past it (the highest numbers) are not passed.
+const MAX_HANDLES_TEXT: usize = 100 * 1024;
 /// Escape byte of `escape`.
 const ESC: u8 = 0x01;
 
@@ -898,8 +904,18 @@ pub struct Inherited {
     pub handle: u32,
     pub fd: RawFd,
     pub fh_state: u32,
-    /// The named pipe of a client end; `None` for an anonymous pipe.
-    pub client: Option<(PipeSpec, u32)>,
+    pub of: Passed,
+}
+
+/// What a passed handle is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Passed {
+    /// An end of an anonymous pipe, or NUL.
+    Pipe,
+    /// The client end of a named pipe, and its instance.
+    Client(PipeSpec, u32),
+    /// A file: its drive, which open file it is, and its path.
+    File { drive: u8, file: u64, path: String },
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -911,13 +927,19 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
 }
 
+fn encode_handle(i: &Inherited) -> String {
+    let (handle, fd, state) = (i.handle, i.fd, i.fh_state);
+    match &i.of {
+        Passed::Pipe => format!("{handle},{fd},a,{state}"),
+        Passed::Client(s, cur) => format!("{handle},{fd},c,{state},{},{},{},{},{},{cur},{}",
+            s.open_mode, s.pipe_mode, s.cb_out, s.cb_in, s.timeout, hex(s.name.as_bytes())),
+        Passed::File { drive, file, path } => format!("{handle},{fd},f,{state},{drive},{file},{}", hex(path.as_bytes())),
+    }
+}
+
 /// `WARPINE_HANDLES` for `list`.
 pub fn encode_handles(list: &[Inherited]) -> String {
-    list.iter().map(|i| match &i.client {
-        None => format!("{},{},a,{}", i.handle, i.fd, i.fh_state),
-        Some((s, cur)) => format!("{},{},c,{},{},{},{},{},{},{},{}", i.handle, i.fd, i.fh_state,
-            s.open_mode, s.pipe_mode, s.cb_out, s.cb_in, s.timeout, cur, hex(s.name.as_bytes())),
-    }).collect::<Vec<_>>().join(";")
+    list.iter().map(encode_handle).collect::<Vec<_>>().join(";")
 }
 
 /// Parse `WARPINE_HANDLES`; malformed entries are left out.
@@ -928,20 +950,22 @@ pub fn decode_handles(s: &str) -> Vec<Inherited> {
         let handle = n(0)?;
         let fd: RawFd = f.get(1)?.parse().ok().filter(|&fd: &RawFd| fd >= 0)?;
         let fh_state = n(3)?;
-        let client = match *f.get(2)? {
-            "a" if f.len() == 4 => None,
+        let of = match *f.get(2)? {
+            "a" if f.len() == 4 => Passed::Pipe,
+            "f" if f.len() == 7 => Passed::File { drive: u8::try_from(n(4)?).ok()?, file: f[5].parse().ok()?, path: String::from_utf8(unhex(f[6])?).ok()? },
             "c" if f.len() == 11 => {
                 let name = String::from_utf8(unhex(f[10])?).ok().filter(|n| npipe::is_pipe_name(n))?;
-                Some((PipeSpec { name, open_mode: n(4)?, pipe_mode: n(5)?, cb_out: n(6)?,
-                                 cb_in: n(7)?, timeout: n(8)? }, n(9)?))
+                Passed::Client(PipeSpec { name, open_mode: n(4)?, pipe_mode: n(5)?, cb_out: n(6)?,
+                                          cb_in: n(7)?, timeout: n(8)? }, n(9)?)
             }
             _ => return None,
         };
-        Some(Inherited { handle, fd, fh_state, client })
+        Some(Inherited { handle, fd, fh_state, of })
     }).collect()
 }
 
-/// Whether `fd` is an open pipe or socket (what a parent passes).
+/// Whether `fd` is an open pipe, socket or `/dev/null` (what a parent
+/// passes for a pipe's handle).
 fn is_pipe_fd(fd: RawFd) -> bool {
     // SAFETY: `st` is a plain struct fstat fills in; an invalid fd fails.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
@@ -949,10 +973,30 @@ fn is_pipe_fd(fd: RawFd) -> bool {
         return false;
     }
     let kind = st.st_mode & libc::S_IFMT;
-    kind == libc::S_IFIFO || kind == libc::S_IFSOCK
+    let null = || std::fs::metadata("/dev/null").is_ok_and(|m| std::os::unix::fs::MetadataExt::rdev(&m) == st.st_rdev);
+    kind == libc::S_IFIFO || kind == libc::S_IFSOCK || (kind == libc::S_IFCHR && null())
 }
 
-/// The pipe handles a child process inherits, with their descriptors.
+/// The descriptor passed as `fd`, for this process alone (close-on-exec). A
+/// standard stream stays the host's, and one taken already its handle's:
+/// the caller gets a duplicate.
+fn own_descriptor(fd: RawFd, taken: &mut std::collections::HashSet<RawFd>) -> Option<OwnedFd> {
+    if fd <= 2 || !taken.insert(fd) {
+        // SAFETY: F_DUPFD_CLOEXEC on a number: a descriptor that is not
+        // open is an error.
+        let d = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
+        // SAFETY: `d` is a new descriptor nothing else owns.
+        return (d >= 0).then(|| unsafe { OwnedFd::from_raw_fd(d) });
+    }
+    // SAFETY: fcntl on a number, as above.
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 { return None; }
+    // SAFETY: open, as the call above says; the parent passed this
+    // descriptor for this handle only, and nothing else in this process
+    // owns it.
+    Some(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// The handles a child process inherits, with their descriptors.
 pub struct ChildHandles {
     /// Duplicates owned until the child has started.
     owned: Vec<OwnedFd>,
@@ -1002,10 +1046,12 @@ impl ChildHandles {
 }
 
 impl super::Loader {
-    /// Collect the inheritable pipe handles for a child (`DosExecPgm`). An
-    /// anonymous pipe at a standard handle goes as the child's host
-    /// standard stream (`fd` 0–2); everything else as a duplicate.
-    pub(crate) fn child_handles(&self) -> ChildHandles {
+    /// Collect the inheritable handles for a child (`DosExecPgm`): the
+    /// pipes, and with `files` the files. An anonymous pipe or a file at a
+    /// standard handle goes as the child's host standard stream (`fd` 0–2);
+    /// everything else as a duplicate. Duplicates of the console are not
+    /// passed.
+    pub(crate) fn child_handles(&self, files: bool) -> ChildHandles {
         let hm = self.shared.handle_mgr.lock_or_recover();
         let mut out = ChildHandles { owned: Vec::new(), list: Vec::new() };
         let mut entries: Vec<(u32, PipeHandle)> = hm.iter()
@@ -1014,29 +1060,80 @@ impl super::Loader {
         drop(hm);
         entries.sort_by_key(|(h, _)| *h);
         for (h, e) in entries.into_iter().take(MAX_INHERITED) {
-            let (dup, client): (std::io::Result<OwnedFd>, _) = match &e.obj {
+            let (dup, of): (std::io::Result<OwnedFd>, _) = match &e.obj {
                 PipeObject::Host(_) if h <= 2 => {
-                    out.list.push(Inherited { handle: h, fd: h as RawFd, fh_state: e.fh_state, client: None });
+                    out.list.push(Inherited { handle: h, fd: h as RawFd, fh_state: e.fh_state, of: Passed::Pipe });
                     continue;
                 }
-                PipeObject::Host(f) => (f.try_clone().map(OwnedFd::from), None),
+                PipeObject::Host(f) => (f.try_clone().map(OwnedFd::from), Passed::Pipe),
                 PipeObject::Client(c) => (c.conn.try_clone_socket().map(OwnedFd::from),
-                                          Some((c.spec.clone(), c.cur_inst))),
+                                          Passed::Client(c.spec.clone(), c.cur_inst)),
                 // The server end stays in its process.
                 PipeObject::Server(_) => continue,
             };
             match dup {
                 Ok(fd) => {
-                    out.list.push(Inherited { handle: h, fd: fd.as_raw_fd(), fh_state: e.fh_state, client });
+                    out.list.push(Inherited { handle: h, fd: fd.as_raw_fd(), fh_state: e.fh_state, of });
                     out.owned.push(fd);
                 }
                 Err(err) => warn!("handle {h} not passed to the child: {err}"),
             }
         }
+        if files { self.add_child_files(&mut out); }
         out
     }
 
-    /// Take over the pipe handles a parent passed (`WARPINE_HANDLES`).
+    /// Add the files a child inherits: one descriptor for all duplicates of
+    /// one.
+    fn add_child_files(&self, out: &mut ChildHandles) {
+        let dm = self.shared.drive_mgr.lock_or_recover();
+        let mut text = encode_handles(&out.list).len();
+        let mut passed: std::collections::HashMap<(u8, u64), RawFd> = std::collections::HashMap::new();
+        for f in dm.files_for_child() {
+            let which = (f.drive, f.file);
+            let fd = match passed.get(&which) {
+                // The command's own standard stream is this file.
+                _ if f.handle <= 2 => f.handle as RawFd,
+                Some(&fd) => fd,
+                None => {
+                    let Some(file) = dm.clone_host_file(f.handle) else { continue };
+                    out.owned.push(OwnedFd::from(file));
+                    out.owned.last().map_or(-1, |o| o.as_raw_fd())
+                }
+            };
+            let one = Inherited { handle: f.handle, fd, fh_state: f.state, of: Passed::File { drive: f.drive, file: f.file, path: f.path } };
+            text += encode_handle(&one).len() + 1;
+            if text > MAX_HANDLES_TEXT || out.list.len() >= MAX_INHERITED {
+                warn!("handle {} and those after it are not passed to the child: too many", one.handle);
+                break;
+            }
+            passed.entry(which).or_insert(fd);
+            out.list.push(one);
+        }
+    }
+
+    /// Give the program the files its parent passed on, now that its drives
+    /// are there. One of a drive it has not stays closed.
+    pub(crate) fn take_inherited_files(&self) {
+        let files = std::mem::take(&mut *self.shared.inherited_files.lock_or_recover());
+        let mut dm = self.shared.drive_mgr.lock_or_recover();
+        let mut first: std::collections::HashMap<(u8, u64), u32> = std::collections::HashMap::new();
+        for (from, file) in files {
+            let which = (from.drive, from.file);
+            let taken = match (first.get(&which), file) {
+                (Some(&h), _) => dm.dup_file(h, Some(from.handle)).map(|_| dm.set_fh_state(from.handle, from.state)),
+                (None, Some(file)) => dm.inherit_file(&from, file),
+                (None, None) => continue,
+            };
+            match taken {
+                Ok(()) => { first.entry(which).or_insert(from.handle); }
+                Err(e) => warn!("inherited handle {}: {e}", from.handle),
+            }
+        }
+    }
+
+    /// Take over the handles a parent passed (`WARPINE_HANDLES`); its files
+    /// wait for the drives ([`Self::take_inherited_files`]).
     pub(crate) fn adopt_inherited_handles(&self) {
         let Some(spec) = std::env::var_os(HANDLES_ENV) else { return };
         let list = decode_handles(&spec.to_string_lossy());
@@ -1046,29 +1143,22 @@ impl super::Loader {
     pub(crate) fn adopt_handles(&self, list: &[Inherited]) {
         let mut taken = std::collections::HashSet::new();
         for i in list {
+            if let Passed::File { drive, file, path } = &i.of {
+                let from = super::vfs::ChildFile { handle: i.handle, state: i.fh_state, drive: *drive, path: path.clone(), file: *file };
+                // Duplicates come with one descriptor.
+                let own = if i.fd > 2 && taken.contains(&i.fd) { None } else { own_descriptor(i.fd, &mut taken).map(std::fs::File::from) };
+                self.shared.inherited_files.lock_or_recover().push((from, own));
+                continue;
+            }
             if !is_pipe_fd(i.fd) {
                 warn!("inherited handle {}: descriptor {} is not a pipe", i.handle, i.fd);
                 continue;
             }
-            // A standard stream stays the host's; the handle gets its own
-            // descriptor. Others are taken over once.
-            let fd = if i.fd <= 2 || !taken.insert(i.fd) {
-                // SAFETY: F_DUPFD_CLOEXEC on a valid descriptor.
-                let d = unsafe { libc::fcntl(i.fd, libc::F_DUPFD_CLOEXEC, 3) };
-                if d < 0 { continue; }
-                // SAFETY: `d` is a new descriptor nothing else owns.
-                unsafe { OwnedFd::from_raw_fd(d) }
-            } else {
-                // SAFETY: the parent passed this descriptor for this handle
-                // only; nothing else in this process owns it.
-                let fd = unsafe { OwnedFd::from_raw_fd(i.fd) };
-                // SAFETY: fcntl on the descriptor just taken over.
-                unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
-                fd
-            };
-            let obj = match &i.client {
-                None => PipeObject::Host(Arc::new(std::fs::File::from(fd))),
-                Some((spec, cur)) => {
+            let Some(fd) = own_descriptor(i.fd, &mut taken) else { continue };
+            let obj = match &i.of {
+                Passed::File { .. } => continue,
+                Passed::Pipe => PipeObject::Host(Arc::new(std::fs::File::from(fd))),
+                Passed::Client(spec, cur) => {
                     let Ok(conn) = npipe::Conn::new(std::os::unix::net::UnixStream::from(fd)) else { continue };
                     PipeObject::Client(Arc::new(npipe::client_end(spec.clone(), *cur, conn)))
                 }
@@ -1199,7 +1289,7 @@ mod tests {
         assert_eq!(inherited_libpath("WARPINE_TEST_NO_SUCH_VARIABLE"), "");
     }
     use super::super::Loader;
-    use super::super::constants::OPEN_FLAGS_NOINHERIT;
+    use super::super::constants::*;
     use std::io::{Read, Write};
 
     #[test]
@@ -1375,10 +1465,11 @@ mod tests {
     #[test]
     fn handle_specs_round_trip() {
         let list = vec![
-            Inherited { handle: 0, fd: 0, fh_state: 0, client: None },
-            Inherited { handle: 0x1003, fd: 7, fh_state: 2, client: Some((PipeSpec {
+            Inherited { handle: 0, fd: 0, fh_state: 0, of: Passed::Pipe },
+            Inherited { handle: 0x1003, fd: 7, fh_state: 2, of: Passed::Client(PipeSpec {
                 name: "\\PIPE\\A,B".into(), open_mode: 2, pipe_mode: 0x401, cb_out: 1, cb_in: 2, timeout: 50,
-            }, 1)) },
+            }, 1) },
+            Inherited { handle: 5, fd: 8, fh_state: 0x42, of: Passed::File { drive: 2, file: 1 << 40, path: "a;b,ü".into() } },
         ];
         assert_eq!(decode_handles(&encode_handles(&list)), list);
         assert!(decode_handles("x;1,-1,a,0;1,3,a;2,3,z,0;3,4,c,0,0,0,0,0,0,0,zz").is_empty());
@@ -1468,7 +1559,7 @@ mod tests {
         let hr = parent.guest_read::<u32>(0x4000).unwrap();
         let hw = parent.guest_read::<u32>(0x4004).unwrap();
         parent.shared.handle_mgr.lock().unwrap().entry_mut(hr).unwrap().fh_state |= OPEN_FLAGS_NOINHERIT;
-        let ch = parent.child_handles();
+        let ch = parent.child_handles(true);
         assert_eq!(ch.list.len(), 1, "only the write end");
         assert_eq!(ch.list[0].handle, hw);
         assert_eq!(ch.passed_fds().len(), 1);
@@ -1477,7 +1568,7 @@ mod tests {
         let dup = ch.owned[0].try_clone().unwrap();
         let fd = dup.as_raw_fd();
         std::mem::forget(dup); // ownership moves to the adopting loader
-        child.adopt_handles(&[Inherited { handle: hw, fd, fh_state: 1, client: None }]);
+        child.adopt_handles(&[Inherited { handle: hw, fd, fh_state: 1, of: Passed::Pipe }]);
         child.guest_write_bytes(0x5000, b"from child").unwrap();
         assert_eq!(child.dos_write(hw, 0x5000, 10, 0x5100), 0);
         drop(child);
@@ -1490,8 +1581,58 @@ mod tests {
         // Not a pipe: refused.
         let file = tempfile::tempfile().unwrap();
         let l = Loader::new_mock();
-        l.adopt_handles(&[Inherited { handle: 0x1000, fd: file.as_raw_fd(), fh_state: 0, client: None }]);
+        l.adopt_handles(&[Inherited { handle: 0x1000, fd: file.as_raw_fd(), fh_state: 0, of: Passed::Pipe }]);
         assert!(!l.shared.handle_mgr.lock().unwrap().contains(0x1000));
+    }
+
+    /// ADR-0247: a child has its parent's files under their numbers: one
+    /// position, duplicates still duplicates, the state without the bits a
+    /// child does not inherit; not one kept back, protected or Warpine's.
+    #[test]
+    fn files_go_to_the_child() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Data.txt"), b"0123456789").unwrap();
+        let loader = || {
+            let l = Loader::new_mock();
+            l.shared.drive_mgr.lock_or_recover().mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().into()).unwrap()));
+            l.guest_write_bytes(0x3000, b"C:\\DATA.TXT\0").unwrap();
+            l
+        };
+        const RW: u32 = OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE;
+        let parent = loader();
+        let open = |mode| {
+            assert_eq!(parent.dos_open(0x3000, 0x3100, 0x3104, 0x01, mode), 0);
+            parent.guest_read::<u32>(0x3100).unwrap()
+        };
+        let (a, kept, _) = (open(RW | OPEN_FLAGS_WRITE_THROUGH), open(RW | OPEN_FLAGS_NOINHERIT), open(RW | OPEN_FLAGS_PROTECTED_HANDLE));
+        let own = parent.shared.drive_mgr.lock_or_recover().open_file("C:\\DATA.TXT", super::super::vfs::OpenMode::ReadOnly,
+            super::super::vfs::SharingMode::DenyNone, super::super::vfs::OpenFlags::from_raw(1), super::super::vfs::FileAttribute::NORMAL).unwrap().0;
+        parent.guest_write::<u32>(0x3200, 0xFFFF_FFFF).unwrap();
+        assert_eq!(parent.dos_dup_handle(a, 0x3200), 0);
+        let twin = parent.guest_read::<u32>(0x3200).unwrap();
+        assert_eq!(parent.dos_set_file_ptr(a, 3, 0, 0x3204), 0);
+        assert_eq!(parent.child_handles(false).list, [], "none for a package");
+        let ch = parent.child_handles(true);
+        assert_eq!(ch.list.iter().map(|i| i.handle).collect::<Vec<_>>(), [a, twin]);
+        assert_eq!((ch.list[0].fd, ch.owned.len()), (ch.list[1].fd, 1), "one descriptor for both");
+        // As the child has it: descriptors of its own.
+        let child = loader();
+        let fd = std::os::fd::IntoRawFd::into_raw_fd(ch.owned[0].try_clone().unwrap());
+        child.adopt_handles(&ch.list.iter().cloned().map(|i| Inherited { fd, ..i }).collect::<Vec<_>>());
+        assert_eq!(child.dos_read(a, 0x4000, 2, 0x4100), ERROR_INVALID_HANDLE, "not before its drives are there");
+        child.take_inherited_files();
+        assert_eq!(child.fh_state(a), Some(RW));
+        assert_eq!(child.dos_read(twin, 0x4000, 2, 0x4100), 0);
+        assert_eq!(child.guest_read_bytes(0x4000, 2).unwrap(), b"34");
+        assert_eq!(child.dos_close(twin), 0);
+        assert_eq!(parent.dos_read(a, 0x4000, 2, 0x4100), 0);
+        assert_eq!(parent.guest_read_bytes(0x4000, 2).unwrap(), b"56", "read on where the child stopped");
+        for h in [kept, own] { assert_eq!(child.dos_close(h), ERROR_INVALID_HANDLE); }
+        // Open as long as one of the two has it.
+        drop(ch);
+        for h in [a, twin, kept, own] { parent.dos_close(h); }
+        assert!(!crate::loader::file_sharing::allows(&std::fs::File::open(dir.path().join("Data.txt")).unwrap(), crate::loader::file_sharing::PathUse::Remove));
+        assert_eq!(child.dos_close(a), 0);
     }
 
     /// `apply` passes the descriptor to the started process only.
@@ -1502,7 +1643,7 @@ mod tests {
         let hr = parent.guest_read::<u32>(0x4000).unwrap();
         let hw = parent.guest_read::<u32>(0x4004).unwrap();
         parent.shared.handle_mgr.lock().unwrap().entry_mut(hr).unwrap().fh_state |= OPEN_FLAGS_NOINHERIT;
-        let ch = parent.child_handles();
+        let ch = parent.child_handles(true);
         let fd = ch.passed_fds()[0];
         let mut cmd = std::process::Command::new("sh");
         // Through /proc: dash, /bin/sh on Debian, takes only single-digit

@@ -671,6 +671,8 @@ pub struct SharedState {
     pub pipe_sems: Mutex<npipe_sem::PipeSemTable>,
     /// Command line and environment the process was started with.
     pub startup: Mutex<inherit::StartupInfo>,
+    /// The open files the parent passed on, until the program starts.
+    pub inherited_files: Mutex<Vec<(vfs::ChildFile, Option<std::fs::File>)>>,
     /// Executable name as provided on the command line
     pub exe_name: Mutex<String>,
     /// The program's OS/2 path when only a drive serves its file (a
@@ -964,6 +966,7 @@ impl Loader {
             wps_shell: Default::default(),
             pipe_sems: Default::default(),
             startup: Mutex::new(startup),
+            inherited_files: Mutex::default(),
             exe_name: Mutex::new(String::new()),
             exe_drive_path: Mutex::new(None),
             package_dlls: Mutex::default(),
@@ -1025,7 +1028,8 @@ impl Loader {
         });
 
         let loader = Loader { vm, shared };
-        // Pipes a parent process passed on (DosExecPgm).
+        // What a parent process passed on (DosExecPgm): its pipes, and its
+        // files, which wait for the drives.
         loader.adopt_inherited_handles();
         loader
     }
@@ -1124,6 +1128,7 @@ impl Loader {
             wps_shell:    Default::default(),
             pipe_sems:    Default::default(),
             startup:      Default::default(),
+            inherited_files: Default::default(),
             exe_name:     Mutex::new(String::new()),
             exe_drive_path: Mutex::new(None),
             package_dlls: Mutex::default(),

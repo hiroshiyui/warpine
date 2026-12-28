@@ -959,6 +959,12 @@ impl VfsBackend for MountedBackend {
             _ => Err(Os2Error::WRITE_PROTECT),
         }
     }
+    fn inherit_host_file(&self, path: &str, file: std::fs::File, mode: OpenMode, sharing: SharingMode) -> VfsResult<VfsFileHandle> {
+        match self.route(path) {
+            (0, _) => Ok(VfsFileHandle(Self::tag(0, self.base.inherit_host_file(path, file, mode, sharing)?.0)?)),
+            _ => Err(Os2Error::ACCESS_DENIED),
+        }
+    }
     fn open_host_file(&self, rel: &str, how: super::vfs::HostOpen) -> VfsResult<std::fs::File> {
         match self.route(rel) { (0, _) => self.base.open_host_file(rel, how), _ => Err(Os2Error::ACCESS_DENIED) }
     }

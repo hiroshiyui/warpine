@@ -8603,7 +8603,8 @@ fn test_file_attributes() {
 }
 
 /// file_rules_test: a file one program has open, asked for by another
-/// (ADR-0247 decision 3): sharing modes, deleting, moving, its information.
+/// (ADR-0247 decision 3): sharing modes, deleting, moving, its information;
+/// the calls on an open file; the files a child program inherits.
 #[test]
 fn test_the_file_calls_rules() {
     assert_all_checks_pass("samples/file_rules_test/file_rules_test.exe", &[]);

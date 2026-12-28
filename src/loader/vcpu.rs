@@ -85,6 +85,7 @@ const MMIO_STORM_LIMIT: u32 = 1000;
 
 impl super::Loader {
     pub(crate) fn setup_guest(&self, lx_file: &LxFile) -> (u64, u64, u64) {
+        self.take_inherited_files();
         let entry_eip = lx_file.object_table[lx_file.header.eip_object as usize - 1].base_address as u64 + lx_file.header.eip as u64;
         let entry_esp = lx_file.object_table[lx_file.header.esp_object as usize - 1].base_address as u64 + lx_file.header.esp as u64;
 

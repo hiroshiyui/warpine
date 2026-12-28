@@ -29,6 +29,8 @@ pub(crate) struct NewChild {
     shared: Arc<SharedState>,
     /// The child's OS/2 process id.
     pub pid: u32,
+    /// Whether it inherits this process's open files, besides its pipes.
+    pub takes_files: bool,
     /// Until it is spawned.
     admission: Option<Admission>,
 }
@@ -52,7 +54,7 @@ impl NewChild {
             Some(dir) => { cmd.env(super::npipe::PIPE_DIR_ENV, dir); }
             None => { cmd.env_remove(super::npipe::PIPE_DIR_ENV); }
         }
-        Ok(NewChild { cmd, shared: Arc::clone(shared), pid: admission.pid, admission: Some(admission) })
+        Ok(NewChild { cmd, shared: Arc::clone(shared), pid: admission.pid, takes_files: false, admission: Some(admission) })
     }
 
     /// Make it a session of its own (`START`, `WinStartApp`): a text

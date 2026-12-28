@@ -1327,6 +1327,20 @@ impl VfsBackend for HostDirBackend {
         Ok(VfsFileHandle(handle_id))
     }
 
+    fn inherit_host_file(&self, path: &str, file: File, mode: OpenMode, sharing: SharingMode) -> VfsResult<VfsFileHandle> {
+        use std::os::unix::fs::FileTypeExt;
+        let kind = file.metadata().map_err(|e| Self::map_io_error(&e))?.file_type();
+        let stream = kind.is_fifo() || kind.is_char_device();
+        if !stream && !kind.is_file() { return Err(Os2Error::ACCESS_DENIED); }
+        // Its name may be gone, or out of this process's reach: it only
+        // stands for the file in the tables.
+        let host_path = self.resolve_existing(path).unwrap_or_else(|_| self.root.join(path.trim_matches('/')));
+        let handle_id = self.alloc_id();
+        self.sharing.lock().unwrap().check_and_add(&host_path, handle_id, mode, sharing)?;
+        self.files.lock().unwrap().insert(handle_id, Arc::new(OpenFileState { file, host_path, mode, stream, locks: Mutex::default(), given: AtomicBool::new(true) }));
+        Ok(VfsFileHandle(handle_id))
+    }
+
     fn open_host_file(&self, rel: &str, how: super::vfs::HostOpen) -> VfsResult<File> {
         let (host, flags) = match how {
             super::vfs::HostOpen::Read => (self.resolve_existing(rel)?, libc::O_RDONLY),

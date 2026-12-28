@@ -486,15 +486,8 @@ const MAX_FOLDER_SCANNED: usize = 65536;
 /// undo what the file was written for.
 fn program_permissions(file_path: &str) -> Option<wap::manifest::ProgramPermissions> {
     use std::io::Read;
-    use wap::manifest::{MAX_MANIFEST, PROGRAM_PERMISSIONS_EXTENSION, parse_program_permissions};
-    let program = std::path::Path::new(file_path);
-    // Any spelling of the name (`Prog.Permissions`): a file passed over
-    // would leave the program unconfined (code review of group A).
-    let stem = program.file_stem()?;
-    let folder = program.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
-    let path = std::fs::read_dir(folder).ok()?.flatten().take(MAX_FOLDER_SCANNED).map(|e| e.path())
-        .find(|p| p.file_stem().is_some_and(|s| s.eq_ignore_ascii_case(stem))
-                  && p.extension().is_some_and(|x| x.eq_ignore_ascii_case(PROGRAM_PERMISSIONS_EXTENSION)))?;
+    use wap::manifest::{MAX_MANIFEST, parse_program_permissions};
+    let path = permissions_file(std::path::Path::new(file_path))?;
     let file = match std::fs::File::open(&path) {
         Ok(file) => file,
         Err(e) => {
@@ -512,6 +505,18 @@ fn program_permissions(file_path: &str) -> Option<wap::manifest::ProgramPermissi
             std::process::exit(1);
         }
     }
+}
+
+/// The permissions file beside `program`, if there is one.
+pub(crate) fn permissions_file(program: &std::path::Path) -> Option<std::path::PathBuf> {
+    use wap::manifest::PROGRAM_PERMISSIONS_EXTENSION;
+    // Any spelling of the name (`Prog.Permissions`): a file passed over
+    // would leave the program unconfined (code review of group A).
+    let stem = program.file_stem()?;
+    let folder = program.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    std::fs::read_dir(folder).ok()?.flatten().take(MAX_FOLDER_SCANNED).map(|e| e.path())
+        .find(|p| p.file_stem().is_some_and(|s| s.eq_ignore_ascii_case(stem))
+                  && p.extension().is_some_and(|x| x.eq_ignore_ascii_case(PROGRAM_PERMISSIONS_EXTENSION)))
 }
 
 /// Confine this process as program `file_path`'s: as any program

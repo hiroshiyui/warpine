@@ -11,6 +11,7 @@
 #define INCL_DOSERRORS
 #include <os2.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define NAME  "RULES.DAT"
@@ -33,6 +34,32 @@ static APIRET open_as(const char *name, ULONG mode, PHFILE hf)
                    OPEN_ACTION_OPEN_IF_EXISTS | OPEN_ACTION_CREATE_IF_NEW, mode, NULL);
 }
 
+#define GO "\\SEM32\\RULES\\GO"
+
+/* What a child does with the handle it was given by number. */
+static APIRET inheritor(char op, HFILE hf)
+{
+    char two[2] = { 0, 0 };
+    ULONG n = 0, state = 0, type = 0xFFFF, attr;
+    HEV go = 0;
+    APIRET rc;
+    switch (op) {
+    case 'r':
+        /* The next two bytes, which the parent's pointer stands before. */
+        rc = DosRead(hf, two, 2, &n);
+        return rc != NO_ERROR ? rc : n == 2 && memcmp(two, "34", 2) == 0 ? 0 : 1001;
+    case 's': rc = DosQueryFHState(hf, &state); return rc != NO_ERROR ? rc : state;
+    case 'w':
+        rc = DosQueryHType(hf, &type, &attr);
+        if (rc != NO_ERROR || type != 0) return 1002;
+        return DosWrite(hf, "child\r\n", 7, &n);
+    case 'h':
+        rc = DosOpenEventSem((PSZ)GO, &go);
+        return rc != NO_ERROR ? rc : DosWaitEventSem(go, 20000);
+    }
+    return 999;
+}
+
 /* The other program: one call, its return code the program's. */
 static APIRET child(char op, const char *name)
 {
@@ -49,30 +76,45 @@ static APIRET child(char op, const char *name)
     case 'S':
         memset(&st, 0, sizeof st);
         return DosSetPathInfo((PSZ)name, FIL_STANDARD, &st, sizeof st, 0);
-    default: return 999;
+    default: return inheritor(op, (HFILE)atoi(name));
     }
     if (rc == NO_ERROR) DosClose(hf);
     return rc;
 }
 
-/* What the other program gets for `op` on the file. */
-static ULONG other(char op)
+/* The other program started for `op`, with `what` for its file. */
+static APIRET start(char op, const char *what, ULONG how, PRESULTCODES result)
 {
     CHAR args[CCHMAXPATH + 40], fail[40];
-    RESULTCODES result = { 0, 0 };
-    APIRET rc;
     int n = sprintf(args, "%s", program) + 1;
-    n += sprintf(args + n, "child %c %s", op, NAME) + 1;
+    n += sprintf(args + n, "child %c %s", op, what) + 1;
     args[n] = 0;
-    rc = DosExecPgm(fail, sizeof fail, EXEC_SYNC, (PSZ)args, NULL, &result, (PSZ)program);
+    return DosExecPgm(fail, sizeof fail, how, (PSZ)args, NULL, result, (PSZ)program);
+}
+
+static ULONG other_with(char op, const char *what)
+{
+    RESULTCODES result = { 0, 0 };
+    APIRET rc = start(op, what, EXEC_SYNC, &result);
     return rc != NO_ERROR ? 10000 + rc : result.codeResult;
+}
+
+/* What the other program gets for `op` on the file. */
+static ULONG other(char op) { return other_with(op, NAME); }
+
+/* What a child gets for `op` on the handle it inherits. */
+static ULONG heir(char op, HFILE hf)
+{
+    char number[12];
+    sprintf(number, "%lu", hf);
+    return other_with(op, number);
 }
 
 static void sharing(void)
 {
     HFILE hf;
     DosDelete((PSZ)NAME);
-    check("open to read, denying writing", open_as(NAME, OPEN_ACCESS_READONLY | OPEN_SHARE_DENYWRITE, &hf), NO_ERROR);
+    check("open to read, denying writing", open_as(NAME, OPEN_ACCESS_READONLY | OPEN_SHARE_DENYWRITE | OPEN_FLAGS_NOINHERIT, &hf), NO_ERROR);
     check("-> another program reads it", other('R'), NO_ERROR);
     check("-> but does not write it", other('W'), ERROR_SHARING_VIOLATION);
     check("-> it reads its information", other('Q'), NO_ERROR);
@@ -81,12 +123,12 @@ static void sharing(void)
     check("-> nor move it", other('M'), ERROR_SHARING_VIOLATION);
     check("-> nor does the program itself", DosDelete((PSZ)NAME), ERROR_SHARING_VIOLATION);
     DosClose(hf);
-    check("open to write, denying nothing", open_as(NAME, OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, &hf), NO_ERROR);
+    check("open to write, denying nothing", open_as(NAME, OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE | OPEN_FLAGS_NOINHERIT, &hf), NO_ERROR);
     check("-> another program writes it too", other('W'), NO_ERROR);
     check("-> but cannot deny writing", other('N'), ERROR_SHARING_VIOLATION);
     check("-> nor read its information", other('Q'), ERROR_SHARING_VIOLATION);
     DosClose(hf);
-    check("open denying all", open_as(NAME, OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYREADWRITE, &hf), NO_ERROR);
+    check("open denying all", open_as(NAME, OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYREADWRITE | OPEN_FLAGS_NOINHERIT, &hf), NO_ERROR);
     check("-> no other program reads it", other('R'), ERROR_SHARING_VIOLATION);
     DosClose(hf);
     check("closed: another program moves it", other('M'), NO_ERROR);
@@ -296,6 +338,58 @@ static void states(HFILE hf)
     check("pipes until no handle is left", n, ERROR_TOO_MANY_OPEN_FILES);
 }
 
+static void inheriting(void)
+{
+    HFILE hf, copy = 0xFFFFFFFF, saved = 0xFFFFFFFF, out = 1, lone;
+    ULONG n, action, lock;
+    HEV go;
+    PID pid;
+    RESULTCODES result = { 0, 0 };
+    char number[12];
+
+    open_full(NAME, 0, FILE_NORMAL, MAKE, RW, NULL, &hf);
+    DosWrite(hf, "0123456789", 10, &n);
+    DosSetFilePtr(hf, 3, FILE_BEGIN, &n);
+    check("a child reads on in the parent's file", heir('r', hf), NO_ERROR);
+    check("-> and the parent after it", position(hf), 5);
+    DosSetFilePtr(hf, 3, FILE_BEGIN, &n);
+    DosDupHandle(hf, &copy);
+    check("a duplicate is inherited too", heir('r', copy), NO_ERROR);
+    check("-> with the same pointer", position(hf), 5);
+    DosClose(copy);
+    DosSetFHState(hf, OPEN_FLAGS_WRITE_THROUGH);
+    check("write-through is not inherited", heir('s', hf), RW);
+    DosSetFHState(hf, OPEN_FLAGS_NOINHERIT);
+    check("a handle kept back", heir('r', hf), ERROR_INVALID_HANDLE);
+    DosSetFHState(hf, 0);
+    DosProtectOpen((PSZ)NAME, &lone, &action, 0, FILE_NORMAL, OPEN_ACTION_OPEN_IF_EXISTS, RW | OPEN_FLAGS_PROTECTED_HANDLE, NULL, &lock);
+    check("a protected handle", heir('r', lone), ERROR_INVALID_HANDLE);
+    DosProtectClose(lone, lock);
+
+    /* prog > file: the child's standard output is the file. */
+    DosSetFileSize(hf, 0);
+    DosSetFilePtr(hf, 0, FILE_BEGIN, &n);
+    fflush(stdout);
+    DosDupHandle(1, &saved);
+    DosDupHandle(hf, &out);
+    n = heir('w', 1);
+    DosDupHandle(saved, &out);
+    DosClose(saved);
+    check("standard output as a file", n, NO_ERROR);
+    check("-> written there", size_of(hf), 7);
+
+    /* The file stays open while the child has it. */
+    DosCreateEventSem((PSZ)GO, &go, 0, FALSE);
+    sprintf(number, "%lu", hf);
+    check("a child that goes on", start('h', number, EXEC_ASYNCRESULT, &result), NO_ERROR);
+    DosClose(hf);
+    check("-> keeps the file open", DosDelete((PSZ)NAME), ERROR_SHARING_VIOLATION);
+    DosPostEventSem(go);
+    DosWaitChild(DCWA_PROCESS, DCWW_WAIT, &result, &pid, result.codeTerminate);
+    check("-> until it ends", DosDelete((PSZ)NAME), NO_ERROR);
+    DosCloseEventSem(go);
+}
+
 int main(int argc, char **argv)
 {
     HFILE hf;
@@ -309,6 +403,7 @@ int main(int argc, char **argv)
     DosQueryModuleName(ppib->pib_hmte, sizeof program, program);
     sharing();
     opening();
+    inheriting();
     open_full(NAME, 0, FILE_NORMAL, MAKE, RW, NULL, &hf);
     pointer_and_size(hf);
     locks(hf);

@@ -282,6 +282,7 @@ impl super::Loader {
         };
         // What EXEC_ASYNC returns and DosWaitChild / DosKillProcess take.
         let pid = new.pid;
+        new.takes_files = program.takes_files();
         // The child's command line goes in `set_child_startup`'s variables
         // only: host arguments after the program would be split at blanks
         // and lose their quoting (code review 2026-12-08: a second, unused
@@ -386,8 +387,8 @@ impl super::Loader {
     /// (`text_screen::streams_for`). Standard handles the parent redirected
     /// go to the same file or pipe instead.
     fn run_and_wait(&self, mut new: NewChild) -> std::io::Result<Option<u32>> {
-        // Pipe handles the child inherits; kept open until it has started.
-        let child_handles = self.child_handles();
+        // The handles the child inherits; kept open until it has started.
+        let child_handles = self.child_handles(new.takes_files);
         child_handles.apply(&mut new.cmd);
         let mut relay = self.set_child_stdio(&mut new.cmd, true, true);
         let spawned = new.spawn();
@@ -417,8 +418,8 @@ impl super::Loader {
     /// Its streams are those of [`Self::run_and_wait`], but a thread
     /// forwards its stdout.
     fn run_beside(&self, mut new: NewChild, exec_flag: u32) -> std::io::Result<()> {
-        // Pipe handles the child inherits; kept open until it has started.
-        let child_handles = self.child_handles();
+        // The handles the child inherits; kept open until it has started.
+        let child_handles = self.child_handles(new.takes_files);
         child_handles.apply(&mut new.cmd);
         // The window's keys go to a child not waited for too, while it runs
         // (round four, ADR-0014 addendum); its relay ends by itself with
@@ -746,6 +747,19 @@ fn child_echo_off(gets_keys: bool, to_console: bool, own_quiet: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    /// ADR-0247: a program whose reach a permissions file or a manifest
+    /// sets is not given its starter's open files.
+    #[test]
+    fn a_confined_program_takes_no_files() {
+        use super::ProgramFile;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("Prog.exe");
+        assert!(ProgramFile::Host(program.clone()).takes_files());
+        assert!(!ProgramFile::Host(dir.path().join("OTHER.WAP")).takes_files());
+        std::fs::write(dir.path().join("PROG.Permissions"), "").unwrap();
+        assert!(!ProgramFile::Host(program).takes_files());
+    }
 
     /// Code review, round five: a child given this process's own key
     /// records is told not to echo when its output is not shown, as one
@@ -1230,6 +1244,19 @@ impl ProgramFile {
             ProgramFile::Packaged { os2, .. } => super::lx_loader::ModuleFile::Drive(os2.clone()),
             ProgramFile::InPackage { package, program, .. } => super::lx_loader::ModuleFile::InPackage {
                 package: package.to_string_lossy().into_owned(), path: program.clone() },
+        }
+    }
+
+    /// Whether the program gets the files its starter has open: not when
+    /// its manifest or its permissions file says what it may reach (another
+    /// package's, `PROG.PERMISSIONS`), as an open file is more than that
+    /// (ADR-0247; Warpine's own rule). What it gets as standard input and
+    /// output it has all the same.
+    pub(crate) fn takes_files(&self) -> bool {
+        match self {
+            ProgramFile::Packaged { .. } => true,
+            ProgramFile::InPackage { .. } => false,
+            ProgramFile::Host(p) => !crate::is_package(p) && crate::permissions_file(p).is_none(),
         }
     }
 
