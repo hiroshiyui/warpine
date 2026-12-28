@@ -1592,6 +1592,18 @@ struct LocalHost {
     pointer: super::pointer::HostPointer,
 }
 
+/// The screen row of a requested pop-up menu's top: its item with the middle
+/// `on_item` at `y` (from the desktop's bottom, `dh` high), the menu below
+/// it, or its bottom there. `y` is any number a program gave.
+fn popup_top(dh: i32, y: i32, on_item: Option<i32>, drops_down: bool, height: i32) -> i32 {
+    let row = (dh - 1).saturating_sub(y);
+    match on_item {
+        Some(middle) => row.saturating_sub(middle),
+        None if drops_down => row.saturating_add(1),
+        None => row.saturating_add(1).saturating_sub(height),
+    }
+}
+
 impl SdlRenderer {
     /// Create an `SdlRenderer` from an existing SDL context.
     ///
@@ -1791,12 +1803,8 @@ impl SdlRenderer {
         let face = req.face;
         // The menu's height, then where its top goes (screen rows from the top).
         let probe = PopupMenu::with_face(items.clone(), 0, 0, (dw, dh), false, face);
-        let screen_y = dh - 1 - req.y;
-        let top = match req.item.filter(|_| req.position_on_item).and_then(|id| probe.item_middle(id)) {
-            Some(middle) => screen_y - middle,
-            None if req.drops_down => screen_y + 1,
-            None => screen_y + 1 - probe.rect().height(),
-        };
+        let on_item = req.item.filter(|_| req.position_on_item).and_then(|id| probe.item_middle(id));
+        let top = popup_top(dh, req.y, on_item, req.drops_down, probe.rect().height());
         let mut menu = PopupMenu::with_face(items, req.x, top, (dw, dh), false, face);
         if let Some(id) = req.item {
             menu.highlight(id);
@@ -5112,6 +5120,19 @@ mod tests {
     /// strips, flipped to top-left coordinates and clipped to the desktop,
     /// in a halftone; a rectangle off the desktop has none, and a huge one
     /// no more pels than the desktop.
+    /// A pop-up menu's top for any position a program gives.
+    #[test]
+    fn a_popup_menus_top_for_any_position() {
+        assert_eq!(popup_top(768, 100, None, false, 60), 608);
+        assert_eq!(popup_top(768, 100, None, true, 60), 668);
+        assert_eq!(popup_top(768, 100, Some(30), false, 60), 637);
+        for y in [i32::MIN, i32::MAX] {
+            for (on_item, down) in [(None, false), (None, true), (Some(30), false)] {
+                assert_eq!(popup_top(768, y, on_item, down, 60) > 0, y < 0);
+            }
+        }
+    }
+
     #[test]
     fn a_tracking_outline_is_an_overlay_of_its_strips() {
         use super::{outline_overlay, OUTLINE_DARK, OUTLINE_LIGHT};

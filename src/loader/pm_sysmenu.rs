@@ -125,7 +125,7 @@ impl Loader {
         let cjk = wm.queue_codepage(owner).map_or(crate::gui::font::CjkRegion::Auto, crate::gui::font::CjkRegion::from_codepage);
         let face = crate::gui::font::FontSpec { cjk, ..wm.popup_menu_face(hwnd_menu) };
         let request = PopupRequest {
-            owner, menu: hwnd_menu, items, face, x: ox + x as i32, y: oy + y as i32,
+            owner, menu: hwnd_menu, items, face, x: ox.saturating_add(x as i32), y: oy.saturating_add(y as i32),
             position_on_item: fs & PU_POSITIONONITEM != 0, item, default,
             buttons: popup_buttons(fs), button1_down: fs & PU_MOUSEBUTTON1DOWN != 0, drops_down: false,
         };
@@ -337,6 +337,26 @@ mod tests {
             _ => None,
         }).collect();
         assert_eq!(got, vec!["~Save as".to_string()]);
+    }
+
+    /// A pop-up menu asked for at any position has one (api_abuse).
+    #[test]
+    fn a_popup_menu_at_any_position_is_shown() {
+        let loader = Loader::new_mock();
+        let (_, client, rx) = frame(&loader, STD);
+        let menu = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.tid_to_hmq[&0];
+            let menu = wm.create_window("#Menu".into(), HWND_DESKTOP, hmq);
+            wm.get_window_mut(menu).unwrap().menu_items = vec![
+                MenuItem { id: 7, style: 0, attr: 0, text: "~Open".into(), children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 }];
+            menu
+        };
+        for at in [i32::MAX, i32::MIN] {
+            assert_eq!(call(&loader, ORD_WIN_POPUP_MENU, &[client, client, menu, at as u32, at as u32, 7, PU_NONE]), 1);
+            run_owner_calls(&loader);
+            assert_eq!(messages(&rx).len(), 1);
+        }
     }
 
     /// `PU_MOUSEBUTTON1`–`3` choose the buttons that work a pop-up menu,
