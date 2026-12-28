@@ -58,6 +58,7 @@ impl Os2Error {
     pub const SEEK_ON_DEVICE: Self = Self(132);
     pub const DIRECTORY_NOT_EMPTY: Self = Self(145);
     pub const CANCEL_VIOLATION: Self = Self(173);
+    pub const INVALID_NAME: Self = Self(super::constants::ERROR_INVALID_NAME);
     pub const FILENAME_EXCED_RANGE: Self = Self(206);
     pub const PIPE_NOT_CONNECTED: Self = Self(233);
     pub const CIRCULARITY_REQUESTED: Self = Self(250);
@@ -524,6 +525,10 @@ pub trait VfsBackend: Send + Sync {
     /// pointer), so `DosExecPgm` can hand a redirected standard handle to a
     /// child process. `None` if the backend has no host file.
     fn clone_host_file(&self, _handle: VfsFileHandle) -> Option<std::fs::File> { None }
+
+    /// Show the entries' names as a program in `codepage` can write them
+    /// (`names::shown`).
+    fn show_names_in(&self, _codepage: &std::sync::Arc<std::sync::atomic::AtomicU32>) {}
 
     /// The host file of open file `handle`, to copy its data with, dropped
     /// before the handle is closed. `None`: copied by `read` and `write`.
@@ -1055,6 +1060,9 @@ pub struct DriveManager {
     /// the package's anchor. `None` outside packages.
     portal: Option<std::sync::Arc<PortalOpen>>,
     current_disk: u8,          // 0=A, 1=B, 2=C (internal), default 2
+    /// The program's codepage (`SharedState::active_codepage`): how long a
+    /// name is, and which names it can write (`names.rs`).
+    codepage: std::sync::Arc<std::sync::atomic::AtomicU32>,
     current_dirs: [String; 26],
     /// Host folders the guest may read but not change, though the host
     /// process may (`protect_from_guest`; a package's `C:\OS2`, ADR-0165
@@ -1137,6 +1145,7 @@ impl DriveManager {
             max_file_handles: DEFAULT_MAX_FILE_HANDLES,
             portal: None,
             current_disk: 2, // C:
+            codepage: std::sync::Arc::new(super::codepage::CP_UTF8.into()),
             current_dirs: [EMPTY_STRING; 26],
             guest_read_only: Vec::new(),
             guest_writable: Vec::new(),
@@ -1332,6 +1341,7 @@ impl DriveManager {
     /// Mount a backend on a drive letter (0=A, 1=B, ..., 25=Z).
     pub fn mount(&mut self, drive: u8, backend: Box<dyn VfsBackend>) {
         assert!(drive < 26, "Drive index must be 0-25");
+        backend.show_names_in(&self.codepage);
         self.drives[drive as usize] = Some(std::sync::Arc::from(backend));
     }
 
@@ -1445,7 +1455,7 @@ impl DriveManager {
             let root = cfg.as_ref()?.host_path.canonicalize().ok()?;
             let rel = host.strip_prefix(&root).ok()?;
             let parts: Vec<String> = rel.components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+                .map(|c| super::names::shown(c.as_os_str(), self.names_codepage()).into_owned()).collect();
             Some(format!("{}:\\{}", (b'A' + i as u8) as char, parts.join("\\")))
         })
     }
@@ -1712,9 +1722,16 @@ impl DriveManager {
                 format!("{}/{}", cur, rest)
             }
         };
+        let full = full_name(drive, normalize_rel_path(&resolved).as_deref().unwrap_or(&resolved));
+        super::names::check_length(&full, self.names_codepage())?;
 
         Ok((drive, resolved))
     }
+
+    /// The program's codepage, shared with the drives.
+    pub(crate) fn codepage(&self) -> std::sync::Arc<std::sync::atomic::AtomicU32> { self.codepage.clone() }
+
+    fn names_codepage(&self) -> u32 { self.codepage.load(std::sync::atomic::Ordering::Relaxed) }
 
     /// `os2_path`'s fully qualified name (`X:\dir\name`), as the drive's
     /// current directory makes it, with `.` and `..` resolved and the
@@ -1722,7 +1739,7 @@ impl DriveManager {
     pub fn qualified_name(&self, os2_path: &str) -> VfsResult<String> {
         let (drive, rel) = self.resolve_path(os2_path)?;
         let rel = normalize_rel_path(&rel).ok_or(Os2Error::PATH_NOT_FOUND)?;
-        Ok(format!("{}:\\{}", (b'A' + drive) as char, rel.replace('/', "\\")))
+        Ok(full_name(drive, &rel))
     }
 
     // ── File Handle Management ──
@@ -2370,12 +2387,6 @@ impl DriveManager {
         super::vfs_copy::copy_with(self, src_path, dst_path, super::constants::DCPY_EXISTING, &|| false)
     }
 
-    /// `os2_path` with its drive and from its root.
-    pub(super) fn full_path(&self, os2_path: &str) -> VfsResult<String> {
-        let (drive, rel) = self.resolve_path(os2_path)?;
-        Ok(format!("{}:\\{}", (b'A' + drive) as char, rel.trim_start_matches('/').replace('/', "\\")))
-    }
-
     /// Whether `os2_path` lies in a folder hidden from the program.
     pub(super) fn hidden_from_guest(&self, os2_path: &str) -> bool {
         self.resolve_path_unchecked(os2_path).is_ok_and(|(drive, rel)| self.check_guest_hidden(drive, &rel).is_err())
@@ -2583,6 +2594,9 @@ pub(crate) fn canonical_as_far_as_exists(path: &Path) -> PathBuf {
         }
     }
 }
+
+/// `X:\DIR\FILE` for `rel` (`/` between parts) of `drive`.
+fn full_name(drive: u8, rel: &str) -> String { format!("{}:\\{}", (b'A' + drive) as char, rel.replace('/', "\\")) }
 
 pub fn normalize_rel_path(rel_path: &str) -> Option<String> {
     let mut parts: Vec<&str> = Vec::new();

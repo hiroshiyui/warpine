@@ -81,6 +81,7 @@ pub mod queue_remote;
 pub mod vfs;
 pub mod vfs_beneath;
 pub mod vfs_copy;
+pub mod names;
 pub mod vfs_hostdir;
 pub mod vfs_package;
 pub mod package_keys;
@@ -746,7 +747,7 @@ pub struct SharedState {
     locale: Mutex<locale::Os2Locale>,
     /// Active process codepage — updated by DosSetProcessCp; read by DosQueryCp.
     /// Starts as `locale.codepage` (host locale or `WARPINE_CODEPAGE`).
-    pub active_codepage: AtomicU32,
+    pub active_codepage: Arc<AtomicU32>,
     /// Keyboard event queue of a text program's window.
     /// The VCPU thread blocks on `kbd_cond` when `use_sdl_text` is set.
     pub kbd_queue: Mutex<VecDeque<KbdKeyInfo>>,
@@ -863,6 +864,7 @@ impl Loader {
         let queue_mgr = QueueManager::new();
         let mut window_mgr = WindowManager::new();
         let mut drive_mgr = DriveManager::with_default_config();
+        let codepage = drive_mgr.codepage();
         // Mount HostDirBackend on C: using the configured path
         if let Some(config) = drive_mgr.drive_config(2).cloned() {
             match HostDirBackend::new(config.host_path.clone()) {
@@ -998,7 +1000,7 @@ impl Loader {
             verify: AtomicBool::new(false),
             exit_code: AtomicI32::new(0),
             proc_dump_enabled: AtomicBool::new(false),
-            active_codepage: AtomicU32::new(locale.codepage),
+            active_codepage: { codepage.store(locale.codepage, std::sync::atomic::Ordering::Relaxed); codepage },
             locale: Mutex::new(locale),
             kbd_queue: Mutex::new(VecDeque::new()),
             kbd_cond: Condvar::new(),
@@ -1087,6 +1089,8 @@ impl Loader {
         let mem_mgr = MemoryManager::new(DYNAMIC_ALLOC_BASE, DYNAMIC_ALLOC_END)
             .with_record_reserve(EXCEPTION_RECORD_RESERVE);
         let alloc_pending = mem_mgr.pending_flag();
+        let drive_mgr = DriveManager::with_drive_c(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(MOCK_DRIVE_C));
+        let codepage = drive_mgr.codepage();
         let shared = Arc::new(SharedState {
             mem_mgr:      Mutex::new(mem_mgr),
             handle_mgr:   mutex_ext::Ordered::new(HandleManager::new(), LOCK_LEVEL_HANDLE_MGR, "handle_mgr"),
@@ -1111,8 +1115,7 @@ impl Loader {
             pointers:     mutex_ext::Ordered::new(Default::default(), LOCK_LEVEL_POINTERS, "pointers"),
             // Never the user's own drive C (`$XDG_DATA_HOME/warpine/drive_c`):
             // a test drive under the build directory, shared by the tests.
-            drive_mgr:    mutex_ext::Ordered::new(DriveManager::with_drive_c(
-                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(MOCK_DRIVE_C)), LOCK_LEVEL_DRIVE_MGR, "drive_mgr"),
+            drive_mgr:    mutex_ext::Ordered::new(drive_mgr, LOCK_LEVEL_DRIVE_MGR, "drive_mgr"),
             // 25 × 80, not the host terminal's size: tests answer alike in any terminal.
             console_mgr:  Mutex::new(console::VioManager::with_size(MOCK_CONSOLE_ROWS, MOCK_CONSOLE_COLS)),
             avio: Mutex::default(),
@@ -1163,7 +1166,7 @@ impl Loader {
             // Pinned to the default country / codepage so tests do not
             // depend on the host's locale.
             locale:       Mutex::new(locale::Os2Locale::default()),
-            active_codepage: AtomicU32::new(437),
+            active_codepage: { codepage.store(437, std::sync::atomic::Ordering::Relaxed); codepage },
             kbd_queue:    Mutex::new(VecDeque::new()),
             kbd_cond:     Condvar::new(),
             kbd_relays:   AtomicU32::new(0), kbd_reading: Default::default(),

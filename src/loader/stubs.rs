@@ -634,61 +634,28 @@ impl super::Loader {
         self.dos_delete(psz_name) // alias to existing delete
     }
 
-    /// DosEditName (ordinal 261): wildcard filename transformation.
-    /// Transforms source name using edit string pattern (e.g., *.txt + *.bak → file.bak).
-    /// The result and its NUL must fit `cb_target` (`ERROR_BUFFER_OVERFLOW`).
-    pub fn dos_edit_name(&self, _meta_level: u32, psz_source: u32, psz_edit: u32, psz_target: u32, cb_target: u32) -> u32 {
+    /// DosEditName (ordinal 261): change a name as an edit string says
+    /// (`names::edit_name`). The result and its NUL must fit `cb_target`
+    /// (`ERROR_BUFFER_OVERFLOW`). A path is no name (`ERROR_INVALID_NAME`,
+    /// unverified).
+    pub fn dos_edit_name(&self, meta_level: u32, psz_source: u32, psz_edit: u32, psz_target: u32, cb_target: u32) -> u32 {
+        /// "Values greater than 1 are not feasible."
+        const METALEVEL: u32 = 1;
         // A name that cannot be read fails the call: it is not an empty
         // one (round nineteen; one refusal rule).
         if self.guest_read::<u8>(psz_source).is_none() || self.guest_read::<u8>(psz_edit).is_none() { return ERROR_INVALID_PARAMETER; }
+        if meta_level != METALEVEL || psz_target == 0 { return ERROR_INVALID_PARAMETER; }
         let source = self.read_guest_string(psz_source);
         let edit = self.read_guest_string(psz_edit);
         debug!("  DosEditName('{}', '{}')", source, edit);
+        if [&source, &edit].iter().any(|s| s.contains(['\\', '/', ':'])) { return ERROR_INVALID_NAME; }
 
         let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
-        let bytes = super::codepage::cp_encode(&Self::apply_edit_name(&source, &edit), cp);
-        if psz_target == 0 { return ERROR_INVALID_PARAMETER; }
-        if bytes.len() + 1 > cb_target as usize { return ERROR_BUFFER_OVERFLOW; }
-        let mut out = bytes;
+        let mut out = super::codepage::cp_encode(&super::names::edit_name(&source, &edit), cp);
         out.push(0);
+        if out.len() > cb_target as usize { return ERROR_BUFFER_OVERFLOW; }
         if self.guest_write_bytes(psz_target, &out).is_none() { return ERROR_INVALID_PARAMETER; }
         NO_ERROR
-    }
-
-    /// Apply OS/2 DosEditName wildcard transformation, per character:
-    /// `*` copies the rest of the source's component (up to a `.`), `?`
-    /// one character of it, `.` moves to the source's next component, and
-    /// any other character replaces one.
-    pub(crate) fn apply_edit_name(source: &str, edit: &str) -> String {
-        let src: Vec<char> = source.chars().collect();
-        let mut result = String::new();
-        let mut si = 0;
-        for ec in edit.chars() {
-            match ec {
-                '*' => {
-                    while si < src.len() && src[si] != '.' {
-                        result.push(src[si]);
-                        si += 1;
-                    }
-                }
-                '?' => {
-                    if si < src.len() && src[si] != '.' {
-                        result.push(src[si]);
-                        si += 1;
-                    }
-                }
-                '.' => {
-                    result.push('.');
-                    while si < src.len() && src[si] != '.' { si += 1; }
-                    if si < src.len() { si += 1; }
-                }
-                _ => {
-                    result.push(ec);
-                    if si < src.len() && src[si] != '.' { si += 1; }
-                }
-            }
-        }
-        result
     }
 
     /// DosSetFileInfo (ordinal 218): set an open file's times
@@ -2125,38 +2092,6 @@ mod tests {
         assert!(guest > 1_577_836_800);
     }
 
-    #[test]
-    fn test_edit_name_star_extension() {
-        assert_eq!(Loader::apply_edit_name("readme.txt", "*.bak"), "readme.bak");
-    }
-
-    #[test]
-    fn test_edit_name_star_star() {
-        assert_eq!(Loader::apply_edit_name("hello.exe", "*.*"), "hello.exe");
-    }
-
-    #[test]
-    fn test_edit_name_question_mark() {
-        assert_eq!(Loader::apply_edit_name("abc.txt", "??x.*"), "abx.txt");
-    }
-
-    #[test]
-    fn test_edit_name_literal() {
-        assert_eq!(Loader::apply_edit_name("anything.c", "output.o"), "output.o");
-    }
-
-    #[test]
-    fn test_edit_name_no_extension() {
-        assert_eq!(Loader::apply_edit_name("makefile", "*.bak"), "makefile.bak");
-    }
-
-    /// Names beyond ASCII edit by character.
-    #[test]
-    fn test_edit_name_non_ascii() {
-        assert_eq!(Loader::apply_edit_name("résumé.txt", "*.bak"), "résumé.bak");
-        assert_eq!(Loader::apply_edit_name("日本語.txt", "?x*.*"), "日x語.txt");
-    }
-
     /// The result and its NUL must fit the target buffer; a length of 0
     /// is an overflow, never a wrapped subtraction.
     #[test]
@@ -2166,12 +2101,15 @@ mod tests {
         loader.guest_write_bytes(src, b"readme.txt\0").unwrap();
         loader.guest_write_bytes(edit, b"*.bak\0").unwrap();
         loader.guest_write_bytes(target, &[0xAA; 16]).unwrap();
-        assert_eq!(loader.dos_edit_name(0, src, edit, target, 0), ERROR_BUFFER_OVERFLOW);
-        assert_eq!(loader.dos_edit_name(0, src, edit, target, 10), ERROR_BUFFER_OVERFLOW, "10 bytes and a NUL");
+        assert_eq!(loader.dos_edit_name(1, src, edit, target, 0), ERROR_BUFFER_OVERFLOW);
+        assert_eq!(loader.dos_edit_name(1, src, edit, target, 10), ERROR_BUFFER_OVERFLOW, "10 bytes and a NUL");
         assert_eq!(loader.guest_read::<u8>(target), Some(0xAA), "nothing written");
-        assert_eq!(loader.dos_edit_name(0, src, edit, target, 11), NO_ERROR);
+        assert_eq!(loader.dos_edit_name(1, src, edit, target, 11), NO_ERROR);
         assert_eq!(loader.read_guest_string(target), "readme.bak");
-        assert_eq!(loader.dos_edit_name(0, src, edit, 0, 11), ERROR_INVALID_PARAMETER);
+        assert_eq!(loader.dos_edit_name(1, src, edit, 0, 11), ERROR_INVALID_PARAMETER);
+        assert_eq!(loader.dos_edit_name(2, src, edit, target, 11), ERROR_INVALID_PARAMETER, "one level only");
+        loader.guest_write_bytes(edit, b"A\\*\0").unwrap();
+        assert_eq!(loader.dos_edit_name(1, src, edit, target, 11), ERROR_INVALID_NAME, "a path is no name");
     }
 
     #[test]

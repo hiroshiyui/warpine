@@ -2569,7 +2569,7 @@ fn a_package_in_its_namespaces_sees_only_its_grants() {
         assert_eq!(out, "", "refused, it does not run\n{err}");
         return;
     }
-    assert_eq!(out, "proc_test: pathinfo C:\\OTHER\\B.TXT 2", "beside its grant: not there\n{err}");
+    assert_eq!(out, "proc_test: pathinfo C:\\OTHER\\B.TXT 3", "beside its grant: no such folder\n{err}");
     // Its namespace registered with the bus as the package's (step 2).
     assert!(!err.contains("did not take the package's namespace") && !err.contains("namespace cannot be read"), "{err}");
     // Its package record written once, by its anchor: inside, the guarded
@@ -8608,6 +8608,23 @@ fn test_file_attributes() {
 #[test]
 fn test_the_file_calls_rules() {
     assert_all_checks_pass("samples/file_rules_test/file_rules_test.exe", &[]);
+}
+
+/// A host file whose name the program's codepage lacks: found, read and
+/// deleted under its stand-in (ADR-0247 decision 4).
+#[test]
+fn test_a_host_name_the_program_cannot_write() {
+    let sample = "samples/file_rules_test/file_rules_test.exe";
+    if !can_run(sample) { return; }
+    let data = tempfile::tempdir().expect("tempdir");
+    let drive_c = data.path().join("warpine/drive_c");
+    std::fs::create_dir_all(&drive_c).unwrap();
+    std::fs::write(drive_c.join("報告2026.TXT"), "report").unwrap();
+    let env = [("XDG_DATA_HOME", data.path().to_str().unwrap()), ("WARPINE_CODEPAGE", "437")];
+    let (out, code) = run_sample_args(sample, &["standin"], 30, &env);
+    assert!(out.contains("seen as __2026~Z17S.TXT") && out.contains("done 3/3"), "{out}");
+    assert_eq!(code, 0, "{out}");
+    assert!(!drive_c.join("報告2026.TXT").exists());
 }
 
 /// ea_test: extended attributes set by handle (DosSetFileInfo level 2),

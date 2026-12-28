@@ -11,7 +11,7 @@
 // opened as `DosOpen` opens them: beneath their drive's root (ADR-0009),
 // and refused when a program has them open against it (ADR-0247).
 
-use super::constants::{DCPY_APPEND, DCPY_EXISTING, DCPY_FAILEAS, MAX_PATH_BYTES};
+use super::constants::{DCPY_APPEND, DCPY_EXISTING, DCPY_FAILEAS};
 use super::mutex_ext::{MutexExt, Ordered};
 use super::vfs::*;
 
@@ -47,7 +47,7 @@ pub fn copy_unlocked(dm: &Ordered<DriveManager>, src: &str, dst: &str, option: u
 
 pub(crate) fn copy_with(dm: &impl Drives, src: &str, dst: &str, option: u32, stop: &dyn Fn() -> bool) -> VfsResult<()> {
     if option & !(DCPY_EXISTING | DCPY_APPEND | DCPY_FAILEAS) != 0 { return Err(Os2Error::INVALID_PARAMETER); }
-    let (src, dst) = dm.with(|dm| Ok((dm.full_path(src)?, dm.full_path(dst)?)))?;
+    let (src, dst) = dm.with(|dm| Ok((dm.qualified_name(src)?, dm.qualified_name(dst)?)))?;
     Copy { dm, option, stop }.entry(&src, &dst, false)
 }
 
@@ -105,9 +105,11 @@ impl<'a> Open<'a> {
         Ok((open, action))
     }
 
+    /// Refused only when somebody denies reading: a file open for writing
+    /// that denies nothing is copied as it is (unverified).
     fn source(backend: &'a dyn VfsBackend, rel: &str) -> VfsResult<Self> {
         let flags = OpenFlags { exist_action: ExistAction::Open, new_action: NewAction::Fail };
-        Ok(Self::new(backend, rel, OpenMode::ReadOnly, SharingMode::DenyWrite, flags)?.0)
+        Ok(Self::new(backend, rel, OpenMode::ReadOnly, SharingMode::DenyNone, flags)?.0)
     }
 }
 
@@ -145,8 +147,8 @@ impl<D: Drives> Copy<'_, D> {
     /// being copied.
     fn entry(&self, src: &str, dst: &str, within: bool) -> VfsResult<()> {
         if (self.stop)() { return Err(Os2Error::INTERRUPT); }
-        // It bounds the folders in one another too, links back up among them.
-        if src.len().max(dst.len()) >= MAX_PATH_BYTES { return Err(Os2Error::FILENAME_EXCED_RANGE); }
+        // The longest path bounds the folders in one another too, links back
+        // up among them.
         let plan = self.dm.with(|dm| dm.copy_plan(src, dst))?;
         let plan = &Ends {
             src: &*plan.src, dst: &*plan.dst, rel_src: &plan.rel_src, rel_dst: &plan.rel_dst,
@@ -364,11 +366,12 @@ mod tests {
             assert_eq!(copy(&dm, "C:\\SRC", target, DCPY_EXISTING), Os2Error::DIRECTORY.0, "{target}");
         }
         assert_eq!(std::fs::read_dir(c.path().join("src")).unwrap().count(), 1, "nothing made");
-        // A link back up ends where the host follows no more links, or at
-        // the longest path.
+        // A link back up ends at the longest path, or where the host follows
+        // no more links: which is first depends on the folder's order.
         std::os::unix::fs::symlink("..", c.path().join("src/up")).unwrap();
         let rc = copy(&dm, "C:\\SRC", "D:\\SRC", 0);
-        assert!([Os2Error::FILE_NOT_FOUND.0, Os2Error::PATH_NOT_FOUND.0, Os2Error::FILENAME_EXCED_RANGE.0].contains(&rc), "{rc}");
+        let ends = [Os2Error::FILENAME_EXCED_RANGE, Os2Error::FILE_NOT_FOUND, Os2Error::PATH_NOT_FOUND, Os2Error::ACCESS_DENIED];
+        assert!(ends.iter().any(|e| e.0 == rc), "{rc}");
     }
 
     /// A copy that fails leaves no half of a file, and an appended one as
@@ -397,7 +400,9 @@ mod tests {
         assert_eq!(copy(&dm, "C:\\B", "C:\\A", DCPY_EXISTING), Os2Error::SHARING_VIOLATION.0);
         assert!(dm.query_path_info("C:\\N", 1).is_err());
         dm.close_file(h).unwrap();
-        assert_eq!(copy(&dm, "C:\\A", "C:\\N", 0), 0);
+        let h = open(&mut dm, "C:\\A", SharingMode::DenyNone);
+        assert_eq!(copy(&dm, "C:\\A", "C:\\N", 0), 0, "open, but anybody may read it");
+        dm.close_file(h).unwrap();
     }
 
     #[test]

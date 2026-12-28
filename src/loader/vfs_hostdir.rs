@@ -14,17 +14,18 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Write, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Instant, SystemTime};
 
-use std::ffi::CString;
+use std::ffi::{CString, OsString};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use log::{debug, warn};
 
 use super::vfs::*;
 use super::file_sharing::{self, PathUse};
+use super::names::{self, wildcard_match};
 use super::vfs_beneath::RootDir;
 use super::file_attrs::Store;
 use super::session_threads::ran_out;
@@ -114,7 +115,9 @@ fn metadata_to_file_status(meta: &fs::Metadata) -> FileStatus {
 /// during case-insensitive path resolution.
 struct DirCacheEntry {
     /// Lowercased name → original name mapping.
-    names: HashMap<String, String>,
+    names: HashMap<String, OsString>,
+    /// Those a program may see under a stand-in (`names.rs`).
+    others: Vec<OsString>,
     /// When this cache entry was created.
     created: Instant,
 }
@@ -133,8 +136,12 @@ impl DirCache {
     }
 
     /// Look up a component case-insensitively using the cache.
-    /// Returns the original-cased name if found.
-    fn lookup(&self, root: &RootDir, dir: &Path, component_lower: &str) -> std::io::Result<Option<String>> {
+    /// Returns the original-cased name if found, or the name it is the
+    /// stand-in for.
+    fn lookup(&self, root: &RootDir, dir: &Path, component: &str) -> std::io::Result<Option<OsString>> {
+        let lower = component.to_ascii_lowercase();
+        let find = |entry: &DirCacheEntry| entry.names.get(&lower)
+            .or_else(|| entry.others.iter().find(|raw| names::stands_for(component, raw))).cloned();
         let mut cache = self.entries.lock().unwrap();
 
         // A fresh entry that knows the name answers. A name it does not
@@ -142,24 +149,21 @@ impl DirCache {
         // this backend (a shell redirection, another process).
         if let Some(entry) = cache.get(dir)
             && entry.created.elapsed().as_millis() < DIR_CACHE_TTL_MS
-            && let Some(name) = entry.names.get(component_lower) {
-                return Ok(Some(name.clone()));
+            && let Some(name) = find(entry) {
+                return Ok(Some(name));
         }
 
-        // Populate cache from readdir(), beneath the drive's root; a name
-        // that is not UTF-8 can never be asked for.
-        let mut names = HashMap::new();
+        // Populate cache from readdir(), beneath the drive's root.
         let listed = match root.names(dir) {
             Ok(names) => names,
             Err(e) if ran_out(&e) => return Err(e),
             Err(_) => return Ok(None),
         };
-        for name in listed {
-            let Ok(name) = name.into_string() else { continue };
-            names.insert(name.to_ascii_lowercase(), name);
-        }
-        let result = names.get(component_lower).cloned();
-        cache.insert(dir.to_path_buf(), DirCacheEntry { names, created: Instant::now() });
+        let others = listed.iter().filter(|n| names::may_need_stand_in(n)).cloned().collect();
+        let names = listed.into_iter().filter_map(|n| Some((n.to_str()?.to_ascii_lowercase(), n))).collect();
+        let entry = DirCacheEntry { names, others, created: Instant::now() };
+        let result = find(&entry);
+        cache.insert(dir.to_path_buf(), entry);
         Ok(result)
     }
 
@@ -314,16 +318,22 @@ const SIDECAR_NEW_SUFFIX: &str = ".new";
 /// Both look beneath the drive's root (`vfs_beneath.rs`), never through a
 /// link out of it.
 fn resolve_component_case_insensitive(root: &RootDir, dir: &Path, component: &str, cache: &DirCache)
-    -> std::io::Result<Option<String>> {
+    -> std::io::Result<Option<OsString>> {
     // Fast path: exact match
     let exact = dir.join(component);
     if root.found(&exact)? {
-        return Ok(Some(component.to_string()));
+        return Ok(Some(component.into()));
     }
 
     // Fallback: use cached directory listing for case-insensitive match
-    let lower = component.to_ascii_lowercase();
-    cache.lookup(root, dir, &lower)
+    if let Some(found) = cache.lookup(root, dir, component)? { return Ok(Some(found)); }
+
+    // OS/2 names end in no dot or space: "FOO." is FOO.
+    match names::without_end(component) {
+        "" => Ok(None),
+        same if same == component => Ok(None),
+        cut => resolve_component_case_insensitive(root, dir, cut, cache),
+    }
 }
 
 /// Resolve a full relative path case-insensitively, walking from root.
@@ -354,48 +364,6 @@ fn resolve_path_case_insensitive_cached(beneath: &RootDir, rel_path: &str, cache
         current = current.join(resolved);
     }
     Ok(Some(current))
-}
-
-// ── OS/2 wildcard matching (HPFS semantics) ──
-
-/// Match a filename against an OS/2 wildcard pattern (case-insensitive).
-///
-/// HPFS wildcard rules:
-/// - `*` matches any sequence of characters (including dots)
-/// - `?` matches any single character
-/// - `*.*` matches ALL files (including files without dots) — unlike DOS/FAT
-/// - `.` in the pattern only matches `.` in the name (no implicit dot insertion)
-/// - Matching is case-insensitive
-pub(crate) fn wildcard_match(pattern: &str, name: &str) -> bool {
-    let p = pattern.to_ascii_lowercase();
-    let n = name.to_ascii_lowercase();
-
-    // HPFS special case: "*.*" matches everything (including files without dots)
-    if p == "*.*" {
-        return true;
-    }
-
-    let p_chars: Vec<char> = p.chars().collect();
-    let n_chars: Vec<char> = n.chars().collect();
-    wildcard_match_recursive(&p_chars, &n_chars)
-}
-
-fn wildcard_match_recursive(pattern: &[char], name: &[char]) -> bool {
-    match (pattern.first(), name.first()) {
-        (None, None) => true,
-        (Some('*'), _) => {
-            // '*' matches zero or more characters
-            wildcard_match_recursive(&pattern[1..], name) ||
-            (!name.is_empty() && wildcard_match_recursive(pattern, &name[1..]))
-        }
-        (Some('?'), Some(_)) => {
-            wildcard_match_recursive(&pattern[1..], &name[1..])
-        }
-        (Some(pc), Some(nc)) if *pc == *nc => {
-            wildcard_match_recursive(&pattern[1..], &name[1..])
-        }
-        _ => false,
-    }
 }
 
 // ── Attribute filtering ──
@@ -635,6 +603,8 @@ pub struct HostDirBackend {
     /// The label without a `.vol_label` file: "OS2", or the host
     /// settings' (ADR-0204, `with_label`).
     default_label: String,
+    /// The program's codepage, which its names are shown in.
+    codepage: OnceLock<Arc<AtomicU32>>,
 }
 
 impl HostDirBackend {
@@ -672,6 +642,7 @@ impl HostDirBackend {
             next_id: AtomicU64::new(1),
             sidecar_lock: Mutex::new(()),
             default_label: "OS2".to_string(),
+            codepage: OnceLock::new(),
         })
     }
 
@@ -729,15 +700,30 @@ impl HostDirBackend {
     }
 
     fn resolve_existing(&self, rel_path: &str) -> VfsResult<PathBuf> {
-        let resolved = self.resolve_ci(rel_path)?
-            .ok_or(Os2Error::FILE_NOT_FOUND)?;
+        let Some(resolved) = self.resolve_ci(rel_path)? else { return Err(self.why_missing(rel_path)?) };
         self.enforce_sandbox(&resolved)?;
         Ok(resolved)
     }
 
+    /// Why nothing is at `rel_path`: a folder on the way is missing, a name
+    /// cannot be one, or the last is not there.
+    fn why_missing(&self, rel_path: &str) -> VfsResult<Os2Error> {
+        let rel = super::vfs::normalize_rel_path(rel_path).ok_or(Os2Error::PATH_NOT_FOUND)?;
+        if names::has_forbidden(&rel) { return Ok(Os2Error::INVALID_NAME); }
+        let folder = rel.rfind('/').map_or("", |at| &rel[..at]);
+        let there = match self.resolve_ci(folder)? { Some(host) => self.need_dir(&host), None => Err(Os2Error::PATH_NOT_FOUND) };
+        Ok(there.err().unwrap_or(Os2Error::FILE_NOT_FOUND))
+    }
+
     /// Resolve a path for creating a new file: parent must exist (case-insensitive),
-    /// filename is preserved as-is.
+    /// filename is preserved as-is, and must be one a name can be.
     fn resolve_for_create(&self, rel_path: &str) -> VfsResult<PathBuf> {
+        self.place_of(rel_path, names::new_name)
+    }
+
+    /// Where the entry `rel_path` is or would be made, `name_new` giving
+    /// the name of one that is not there.
+    fn place_of(&self, rel_path: &str, name_new: impl Fn(&str) -> VfsResult<&str>) -> VfsResult<PathBuf> {
         if rel_path.is_empty() {
             return Err(Os2Error::PATH_NOT_FOUND);
         }
@@ -747,11 +733,6 @@ impl HostDirBackend {
             Some(pos) => (&rel_path[..pos], &rel_path[pos + 1..]),
             None => ("", rel_path),
         };
-
-        // Validate filename length (HPFS: 254 chars max)
-        if filename.len() > 254 {
-            return Err(Os2Error::FILENAME_EXCED_RANGE);
-        }
 
         let parent = if parent_rel.is_empty() {
             self.root.clone()
@@ -764,9 +745,11 @@ impl HostDirBackend {
 
         // An entry that exists in another case is the same file (OS/2's
         // names are case-insensitive): never a second one beside it.
-        let filename = resolve_component_case_insensitive(&self.beneath, &parent, filename, &self.dir_cache)
-            .map_err(|e| Self::map_io_error(&e))?
-            .unwrap_or_else(|| filename.to_string());
+        let filename = match resolve_component_case_insensitive(&self.beneath, &parent, filename, &self.dir_cache)
+            .map_err(|e| Self::map_io_error(&e))? {
+            Some(existing) => existing,
+            None => name_new(filename)?.into(),
+        };
         let full = parent.join(filename);
         self.enforce_sandbox(&full)?;
         Ok(full)
@@ -1368,6 +1351,8 @@ impl VfsBackend for HostDirBackend {
         Ok(file)
     }
 
+    fn show_names_in(&self, codepage: &Arc<AtomicU32>) { let _ = self.codepage.set(Arc::clone(codepage)); }
+
     fn data_file(&self, handle: VfsFileHandle) -> Option<File> {
         self.open_file(handle).ok()?.file.try_clone().ok()
     }
@@ -1401,16 +1386,16 @@ impl VfsBackend for HostDirBackend {
         // folder read beneath the drive's root (vfs_beneath.rs).
         let listed = self.beneath.read_dir(&canon_dir).map_err(|e| Self::map_io_error(&e))?;
         let mut entries = Vec::new();
+        let codepage = self.codepage.get().map_or(super::codepage::CP_UTF8, |cp| cp.load(Ordering::Relaxed));
 
         for (name, meta) in listed {
-            // A name that is not UTF-8 cannot be given to OS/2.
-            let Ok(name) = name.into_string() else { continue };
             // The sidecar folder is never listed.
             if name.eq_ignore_ascii_case(super::file_attrs::SIDECAR_DIR) { continue; }
-            if wildcard_match(file_pattern, &name) {
+            let shown = names::shown(&name, codepage);
+            if wildcard_match(file_pattern, &shown) {
                 let status = self.status_at(&dir_path.join(&name), None, &meta);
                 if attributes_match(status.attributes, attr_filter) {
-                    entries.push(DirEntry { name, status });
+                    entries.push(DirEntry { name: shown.into_owned(), status });
                 }
             }
         }
@@ -1480,7 +1465,11 @@ impl VfsBackend for HostDirBackend {
 
     fn create_dir(&self, path: &str) -> VfsResult<()> {
         let host_path = self.resolve_for_create(path)?;
-        let result = self.beneath.mkdir(&host_path, 0o777).map_err(|e| Self::map_io_error(&e));
+        // "Access denied" for a name that is there already.
+        let result = self.beneath.mkdir(&host_path, 0o777).map_err(|e| match Self::map_io_error(&e) {
+            Os2Error::FILE_EXISTS => Os2Error::ACCESS_DENIED,
+            other => other,
+        });
         if result.is_ok()
             && let Some(parent) = host_path.parent() { self.dir_cache.invalidate(parent); }
         result
@@ -1540,7 +1529,9 @@ impl VfsBackend for HostDirBackend {
             Err(_) => false,
         };
         let new_host = match new_path.rsplit('/').next().filter(|n| same && !n.is_empty() && *n != "." && *n != "..") {
-            Some(name) => old_host.with_file_name(name),
+            // Its stand-in is no other name.
+            Some(name) if old_host.file_name().is_some_and(|raw| names::stands_for(name, raw)) => return Ok(()),
+            Some(name) => old_host.with_file_name(names::new_name(name)?),
             None => self.resolve_for_create(new_path)?,
         };
         self.enforce_sandbox(&new_host)?;
@@ -1750,7 +1741,7 @@ impl VfsBackend for HostDirBackend {
     }
 
     fn to_host_path_for_create(&self, rel_path: &str) -> Option<std::path::PathBuf> {
-        self.resolve_for_create(rel_path).ok()
+        self.place_of(rel_path, |name| Ok(names::without_end(name))).ok()
     }
 }
 
@@ -2008,6 +1999,70 @@ mod tests {
     }
 
     // ── Wildcard matching ──
+
+    /// ADR-0247 decision 4: a name the program's codepage lacks, and one
+    /// that is no UTF-8, are listed under stand-ins that open them; a new
+    /// file of that name is the same file.
+    #[test]
+    fn host_names_a_program_cannot_write_have_stand_ins() {
+        use std::os::unix::ffi::OsStrExt;
+        let (tmp, backend) = create_temp_backend();
+        let raw = std::ffi::OsStr::from_bytes(b"caf\xE9");
+        std::fs::create_dir(tmp.path().join(raw)).unwrap();
+        std::fs::write(tmp.path().join(raw).join("報告.txt"), "text").unwrap();
+        backend.show_names_in(&Arc::new(437.into()));
+        let first = |pattern: &str| {
+            let (h, e) = backend.find_first(pattern, FileAttribute::DIRECTORY).unwrap();
+            backend.find_close(h).unwrap();
+            e.name
+        };
+        let folder = first("caf*");
+        assert_eq!(folder, names::shown(raw, 437));
+        let file = format!("{folder}/{}", first(&format!("{folder}/__*.txt")));
+        assert_eq!(first(&file), file.rsplit('/').next().unwrap(), "a search for the name itself");
+        assert_eq!(backend.query_path_info(&file.to_uppercase(), 1).unwrap().file_size, 4);
+        // "Create if new" opens it, and makes no second file.
+        let flags = OpenFlags { exist_action: ExistAction::Open, new_action: NewAction::Create };
+        let (h, action) = backend.open(&file, OpenMode::ReadWrite, SharingMode::DenyNone, flags, FileAttribute(0)).unwrap();
+        assert_eq!(action, OpenAction::Existed);
+        backend.close(h).unwrap();
+        backend.rename(&file, &file).unwrap();
+        assert!(tmp.path().join(raw).join("報告.txt").exists(), "onto itself changes nothing");
+        backend.rename(&file, &format!("{folder}/plain")).unwrap();
+        backend.delete(&format!("{folder}/plain")).unwrap();
+        backend.delete_dir(&folder).unwrap();
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+
+    /// ADR-0247 decision 4: what a new name may be, and why a name is not
+    /// there; an existing host file is opened whatever its name.
+    #[test]
+    fn new_names_are_checked_and_missing_folders_named() {
+        let (tmp, b) = create_temp_backend();
+        std::fs::write(tmp.path().join("a?b"), "x").unwrap();
+        let make = |path: &str| {
+            let flags = OpenFlags { exist_action: ExistAction::Open, new_action: NewAction::Create };
+            b.open(path, OpenMode::ReadWrite, SharingMode::DenyNone, flags, FileAttribute(0)).map(|(h, action)| { b.close(h).unwrap(); action })
+        };
+        assert_eq!(make("a?b"), Ok(OpenAction::Existed));
+        assert_eq!(make("c*d"), Err(Os2Error::INVALID_NAME));
+        assert_eq!(make("COM1"), Err(Os2Error::ACCESS_DENIED));
+        assert_eq!(b.create_dir("e|f"), Err(Os2Error::INVALID_NAME));
+        assert_eq!(b.create_dir("PRN"), Err(Os2Error::ACCESS_DENIED));
+        assert_eq!(b.rename("a?b", "g<"), Err(Os2Error::INVALID_NAME));
+        assert_eq!(make("dots.. "), Ok(OpenAction::Created));
+        assert!(tmp.path().join("dots").exists());
+        assert_eq!(make("DOTS."), Ok(OpenAction::Existed));
+        assert_eq!(b.create_dir("dots"), Err(Os2Error::ACCESS_DENIED), "there already");
+        for missing in ["none/x", "dots/x", "none/deep/x"] {
+            assert_eq!(b.query_path_info(missing, 1).err(), Some(Os2Error::PATH_NOT_FOUND), "{missing}");
+            assert_eq!(b.delete(missing), Err(Os2Error::PATH_NOT_FOUND), "{missing}");
+            assert_eq!(b.delete_dir(missing), Err(Os2Error::PATH_NOT_FOUND), "{missing}");
+            assert_eq!(b.rename(missing, "y"), Err(Os2Error::PATH_NOT_FOUND), "{missing}");
+        }
+        assert_eq!(b.delete("none"), Err(Os2Error::FILE_NOT_FOUND));
+        assert_eq!(b.delete("*.txt"), Err(Os2Error::INVALID_NAME));
+    }
 
     #[test]
     fn test_wildcard_star_star() {

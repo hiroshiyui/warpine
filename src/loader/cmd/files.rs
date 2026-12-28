@@ -4,7 +4,6 @@
 // OS/2's syntax, all through the VFS so that they stay inside the drives.
 
 use super::*;
-use crate::loader::Loader;
 use crate::loader::vfs::FileAttribute;
 
 /// The most files one COPY, REN or MOVE handles.
@@ -65,7 +64,7 @@ impl CmdShell {
             return join(dest, name);
         }
         let (dir, pattern) = split_dir(dest);
-        if has_wildcard(pattern) { format!("{dir}{}", Loader::apply_edit_name(name, pattern)) } else { dest.to_string() }
+        if has_wildcard(pattern) { format!("{dir}{}", crate::loader::names::edit_name(name, pattern)) } else { dest.to_string() }
     }
 
     /// Whether `dest` names one file (not a directory, no wildcards).
@@ -173,7 +172,7 @@ impl CmdShell {
         }
         for file in files.iter().take(MAX_FILES) {
             let (dir, name) = split_dir(file);
-            let target = format!("{dir}{}", if has_wildcard(new) { Loader::apply_edit_name(name, new) } else { new.to_string() });
+            let target = format!("{dir}{}", if has_wildcard(new) { crate::loader::names::edit_name(name, new) } else { new.to_string() });
             // Only a change of case may name an existing entry: itself.
             if self.exists(&target) && !self.same_entry(file, &target) {
                 self.fail(texts::CMD_DUPLICATE, &[("file", &target)]);
@@ -228,6 +227,7 @@ impl CmdShell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::loader::Loader;
     use crate::loader::vfs_hostdir::HostDirBackend;
 
     /// A mock loader with drive C (and D) in temporary directories holding

@@ -169,40 +169,6 @@ pub fn has_wildcard(s: &str) -> bool {
     s.contains(['*', '?'])
 }
 
-/// OS/2 wildcard match, ignoring case: `*` any run, `?` one character.
-/// (A name without a dot also matches a pattern ending in `.*`.)
-pub fn wildcard_match(pattern: &str, name: &str) -> bool {
-    let p: Vec<char> = pattern.chars().flat_map(char::to_uppercase).collect();
-    let n: Vec<char> = name.chars().flat_map(char::to_uppercase).collect();
-    if glob(&p, &n) {
-        return true;
-    }
-    // "*.*" and "NAME.*" also take names without an extension.
-    !name.contains('.') && p.ends_with(&['.', '*']) && glob(&p[..p.len() - 2], &n)
-}
-
-/// Iterative glob with back-tracking to the last `*`.
-fn glob(p: &[char], n: &[char]) -> bool {
-    let (mut pi, mut ni) = (0, 0);
-    let mut star: Option<(usize, usize)> = None;
-    while ni < n.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == n[ni]) {
-            pi += 1;
-            ni += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star = Some((pi, ni));
-            pi += 1;
-        } else if let Some((sp, sn)) = star {
-            pi = sp + 1;
-            ni = sn + 1;
-            star = Some((sp, sn + 1));
-        } else {
-            return false;
-        }
-    }
-    p[pi..].iter().all(|&c| c == '*')
-}
-
 /// Whether `c` may appear in a file name (HPFS rules, Warpine's reading:
 /// no control characters, no `\ / : * ? " < > |`).
 fn name_char_ok(c: char) -> bool {
@@ -356,7 +322,7 @@ pub fn list_directory(dm: &DriveManager, drive: u8, dir: &[String], pattern: &st
             if e.name != "." && e.name != ".." {
                 out.dirs.push(e.name);
             }
-        } else if wildcard_match(pattern, &e.name) {
+        } else if crate::loader::names::wildcard_match(pattern, &e.name) {
             let typed = type_name.is_none_or(|t| {
                 let path = if r.is_empty() { e.name.clone() } else { format!("{r}/{}", e.name) };
                 backend.get_ea(&path, TYPE_EA).is_ok_and(|ea| type_names(&ea.value).iter().any(|n| n == t))
@@ -1207,6 +1173,7 @@ pub const FDS_ERR_INVALID_DIALOG: u32 = 3;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::loader::names::wildcard_match;
     use crate::loader::vfs_hostdir::HostDirBackend;
 
     fn comps(v: &[&str]) -> Vec<String> {

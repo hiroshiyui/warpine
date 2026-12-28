@@ -77,7 +77,7 @@ A stable call that does not fit the list is marked provisional (the plan's rule 
 - **Not allowed in a new name:** control characters, `* ? < > | "`, and the names of devices, also those Warpine does not have (`PRN`, `AUX`, `COM1` … `COM4`, `LPT1` … `LPT3`). Dots and spaces at the end are dropped. An existing host file with such a name can still be opened.
 - **`DosCopy` to a device** writes to it.
 - **A host name the program cannot write** (Chinese in codepage 437, bytes that are no UTF-8, a name that is not allowed) is shown under a **stand-in name** that opens it: what can be written, `_` for the rest, then `~` and four characters made from the whole name, before the extension.
-  `報告2026.TXT` is seen as `__2026~7K3F.TXT`. It is always the same for the same name, and never hides a real file of that name.
+  `報告2026.TXT` is seen as `__2026~Z17S.TXT`. It is always the same for the same name, and never hides a real file of that name.
   Today such a file shows `?`, cannot be opened, and a new file may appear beside it.
   A program that uses UTF-8 sees the real name. This is no 8.3 alias; names that can be written have none.
 - **Wildcards and `DosEditName`** follow the rules on the latter's page, for `COPY` and `REN` too.

@@ -472,6 +472,79 @@ static void copying(void)
     DosDelete((PSZ)COPY); DosDelete((PSZ)NAME);
 }
 
+static APIRET edit(const char *source, const char *with, char *target, ULONG size)
+{
+    return DosEditName(1, (PSZ)source, (PSZ)with, (PBYTE)target, size);
+}
+
+/* The first name DosFindFirst has for `pattern`, "" for none. */
+static const char *first(const char *pattern)
+{
+    static FILEFINDBUF3 found;
+    HDIR dir = HDIR_CREATE;
+    ULONG one = 1;
+    if (DosFindFirst((PSZ)pattern, &dir, FILE_NORMAL, &found, sizeof found, &one, FIL_STANDARD) != NO_ERROR) return "";
+    DosFindClose(dir);
+    return found.achName;
+}
+
+static void naming(void)
+{
+    char longest[300], target[64];
+    FILESTATUS3 st;
+    HFILE hf;
+
+    memset(longest, 'x', sizeof longest);
+    longest[255] = 0;
+    check("a name of 255 bytes", open_full(longest, 0, FILE_NORMAL, MAKE, RW, NULL, &hf), ERROR_FILENAME_EXCED_RANGE);
+    check("-> nor asked about", DosQueryPathInfo((PSZ)longest, FIL_STANDARD, &st, sizeof st), ERROR_FILENAME_EXCED_RANGE);
+    check("-> nor deleted", DosDelete((PSZ)longest), ERROR_FILENAME_EXCED_RANGE);
+    longest[254] = 0;
+    check("one of 254", open_full(longest, 0, FILE_NORMAL, MAKE, RW, NULL, &hf), NO_ERROR);
+    DosClose(hf);
+    check("-> is there", DosDelete((PSZ)longest), NO_ERROR);
+    memset(longest, 'x', sizeof longest); longest[130] = '\\'; longest[259] = 0;
+    check("a path of 260 bytes", DosDelete((PSZ)longest), ERROR_FILENAME_EXCED_RANGE);
+
+    check("a new name with a wildcard", open_full("RULE*", 0, FILE_NORMAL, MAKE, RW, NULL, &hf), ERROR_INVALID_NAME);
+    check("a folder's", DosCreateDir((PSZ)"RULE|S", NULL), ERROR_INVALID_NAME);
+    check("a device's name", DosCreateDir((PSZ)"COM1", NULL), ERROR_ACCESS_DENIED);
+    put("RULES.. ", "dots");
+    check("dots at the end", holds("RULES", "dots"), 1);
+    check("a name that is there", DosCreateDir((PSZ)"RULES", NULL), ERROR_ACCESS_DENIED);
+
+    check("a question mark for nothing", strcmp(first("RULE???."), "RULES"), 0);
+    check("a dot for a name without one", strcmp(first("RUL*."), "RULES"), 0);
+    check("-> and *.*", strcmp(first("RULES*.*"), "RULES"), 0);
+    DosDelete((PSZ)"RULES");
+
+    check("no folder to delete in", DosDelete((PSZ)"NOFOLDER\\X"), ERROR_PATH_NOT_FOUND);
+    check("-> to ask in", DosQueryPathInfo((PSZ)"NOFOLDER\\X", FIL_STANDARD, &st, sizeof st), ERROR_PATH_NOT_FOUND);
+    check("-> to move from", DosMove((PSZ)"NOFOLDER\\X", (PSZ)"X"), ERROR_PATH_NOT_FOUND);
+    check("-> to remove one from", DosDeleteDir((PSZ)"NOFOLDER\\X"), ERROR_PATH_NOT_FOUND);
+
+    check("a name edited", edit("file.txt", "*E.TMP", target, sizeof target), NO_ERROR);
+    check("-> up to the letter", strcmp(target, "filE.TMP"), 0);
+    edit("a.b.c", "*.*", target, sizeof target);
+    check("-> all the rest", strcmp(target, "a.b.c"), 0);
+    check("a level there is not", DosEditName(2, (PSZ)"a", (PSZ)"b", (PBYTE)target, sizeof target), ERROR_INVALID_PARAMETER);
+    check("a path", edit("A\\B", "*", target, sizeof target), ERROR_INVALID_NAME);
+}
+
+/* `standin`: drive C holds a file whose name no codepage 437 program can
+   write, made by the integration test. */
+static int stand_in(void)
+{
+    char name[CCHMAXPATHCOMP];
+    strcpy(name, first("__2026*.TXT"));
+    printf("file_rules_test: seen as %s\n", name);
+    check("a stand-in opens the file", holds(name, "report"), 1);
+    check("-> and deletes it", DosDelete((PSZ)name), NO_ERROR);
+    check("-> once", DosDelete((PSZ)name), ERROR_FILE_NOT_FOUND);
+    printf("file_rules_test: done %d/%d\n", passed, total);
+    return passed == total ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
     HFILE hf;
@@ -483,10 +556,12 @@ int main(int argc, char **argv)
     args = ppib->pib_pchcmd + strlen(ppib->pib_pchcmd) + 1;
     if (strncmp(args, "child ", 6) == 0) return (int)child(args[6], args + 8);
     DosQueryModuleName(ppib->pib_hmte, sizeof program, program);
+    if (strncmp(args, "standin", 7) == 0) return stand_in();
     sharing();
     opening();
     inheriting();
     copying();
+    naming();
     open_full(NAME, 0, FILE_NORMAL, MAKE, RW, NULL, &hf);
     pointer_and_size(hf);
     locks(hf);
