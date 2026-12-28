@@ -87,3 +87,12 @@ Warpine's choices (unverified): the handler's stack is the faulting thread's own
 
 Tests: `samples/xcpt16_test` (4 checks), `exceptions_in_16_bit_code_reach_flat_handlers`.
 
+## Addendum (2026-12-28): calls left by longjmp end at once
+
+Decision 3 dropped only exception and unwind handlers' frames, and only when a later callback returned above them. A window procedure left by `longjmp` was not ended until its thread was: its dialog stayed, and after 512 of them (`MAX_FRAME_NESTING`) the thread called no procedure any more. api_abuse (ADR-0244) showed it.
+
+- **At every call** the program makes, each call into it whose frame begins at or below the stack pointer is ended, newest first (`Loader::let_go_of_left`). Code that runs in such a call has its stack below that place, so it cannot be running. What it held is let go as for a C++ exception (`let_go`, ADR-0207): a modal dialog is destroyed and its owner enabled, blocks are freed. A kind that an exception may not leave stays, as before.
+- **At every return,** the call that returns is the one made at that place of the stack; those made inside it were left (`let_go_above_return`). Before, a procedure that `longjmp`ed out of an inner call and returned without another call was taken for the inner one, and the program went on in the wrong place.
+- **Only within the thread's stack,** by its TIB's bounds: a program that runs procedures on stacks of its own (coroutines) has not left a call because it runs on another one.
+
+`pm_longjmp_test` shows it at both widths (12 checks; 9 failed before).

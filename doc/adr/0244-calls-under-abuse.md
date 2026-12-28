@@ -96,3 +96,34 @@ By the twelve factors (https://12factor.net/): the test runs the same program in
 **Warpine's choices (unverified):** all of it. OS/2's own DLLs end a program that passes them a bad pointer with an access violation in many places where Warpine returns an error; the references do not say which calls do which.
 
 **Sources:** own design; the idea of right and wrong values mixed is that of syzkaller, https://github.com/google/syzkaller. The Twelve-Factor App, https://12factor.net/.
+
+## Addendum (2026-12-28): round three, as built
+
+`samples/api_abuse` makes every stable call at both widths, but the few listed with a reason (`NOT_MADE` in `src/bin/gen_api/abuse.rs`, `SKIP` in the sample's `hints.inc`: calls that end the program, or wait for a hand on the mouse) and the 34 without a prototype. PM's part fitted into the round, so there is no round 3b.
+
+- **Two programs a width:** one that imports PMWIN has no text screen, so PM's calls have a program of their own (`api_abuse_pm*.exe`).
+- **The sockets' calls** run in a network namespace with the loopback alone: nothing they send leaves the machine. Where a host allows none they are skipped; CI requires it.
+- **Killed by the host** (`SIGKILL`) is a way of its own beside `DosKillProcess`: nothing of Warpine's can clean up then, and what is left is found by the next program or the last one out.
+- **What counts as a failure, beside rule 4:** a program's own memory above 1 GB; in the weekly run, memory that grows by more than 100 MB between the second and the last quarter of a minute of calls.
+- **A failed kernel call changes nothing** is checked in debug builds only where one thread runs, against the tables of handles, memory, files, queues and semaphores (`loader/table_checks.rs`). Its list of exceptions is short: `DosFindFirst` gives a handle with `ERROR_EAS_DIDNT_FIT`, as documented.
+- **Time:** about 70 seconds for all in a push on twelve cores. The weekly run is `ci/run.sh abuse`: ten new seeds of each kind, the long runs, and a pass with a release build.
+
+### What it found
+
+Nineteen fixes, each in a commit of its own with its test. The kinds that are likely to come again:
+
+- **Checked under one lock, used under the next.** Another thread destroys the window in between (windows made under a parent that is gone).
+- **Waiting for a thread under a lock it needs** (the end of a program with a timer just due).
+- **"Cannot look" taken for "is not there".** A process without a free descriptor judged the others dead and let go of what they held.
+- **Memory the program does not have.** A call read or wrote on through reserved and free memory where the program itself would trap.
+- **Arithmetic on coordinates** in the desktop server, where one program's number ends the desktop for all.
+- **A program that leaves by `longjmp`.** Its calls were never ended; after 512 no window procedure was called any more (ADR-0110 addendum).
+- **Closing what another thread waits on:** a socket, or a named pipe's last handle.
+
+### Left open
+
+- **Messages to controls** with wrong parameters are not made: a message is a number to the table (round seven).
+- **Which error a call gives** is not judged (rounds six to nine).
+- Reads of less than 64 KB from memory the program does not have give old bytes or zeros instead of failing.
+
+**Warpine's choices (unverified):** `soclose` ends the calls waiting on the socket with `SOCEBADF`; the close of a pipe's last handle ends `DosConnectNPipe` with `ERROR_BAD_PIPE`; an interrupted `DosCopy` is `ERROR_INTERRUPT`; `WinProcessDlg` refuses another thread's dialog, and the file and font dialogs a parent or owner that is no window, with `PMERR_INVALID_HWND`; an exception's records have 64 KB of the program's memory in reserve.

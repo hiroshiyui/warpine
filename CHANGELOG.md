@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+- **Every stable call is made wrongly, on purpose** (round three of the stable APIs, ADR-0244). A test program makes the 1,029 calls Warpine promises to keep, all but a few that have a reason, with wrong pointers, sizes and handles, from four threads at once, with every table full, and killed at any moment. Afterwards Warpine must be alive, nothing may be left over, and another program running beside it must have noticed nothing. It runs with every change; once a week with new random numbers for longer.
+
+### Fixed
+- **Programs that leave a window procedure or exception handler by `longjmp`** go on working. A dialog left that way stayed on the screen, and after 512 times no window procedure was called any more.
+- **One program can no longer end the desktop** by asking for a pop-up menu far outside it.
+- **A program out of memory still gets its exception handlers called,** so that a C++ program can catch `bad_alloc`.
+- **A program out of file handles** no longer takes the other programs for ended, and no longer removes the shared memory they use.
+- **Wrong lengths:** `DosRead` and `DosWrite` with a length far beyond the buffer fail. They overwrote the program's other memory, or took gigabytes.
+- **Several threads:**
+  - a window is not made under one that another thread has just destroyed;
+  - `WinProcessDlg` refuses a dialog of another thread, whose messages it took;
+  - closing a socket, or the last handle of a named pipe, ends the calls that wait on it.
+- A program whose timer is just due ends; it hung now and then.
+- `WinFillRect` and `WinInvertRect` take any numbers.
+- `DosCopy` keeps the holes of a sparse file, and stops when its program does.
+- `DosExecPgm` refuses folders and devices; `DosProtectOpen` checks where its lock goes before it opens the file; a failed `DosOpenQueue` leaves the program's own queue open.
+- `DosBeep` with a very long duration plays for as long as asked, without taking memory for all of it.
+- What a killed program left in the session's folder is cleared by the last program to end.
+- A crash report of a WE program shows that program's calls and code.
+
 ## [0.8.0] - 2026-12-28
 
 Warpine can be used with fingers and without a keyboard: touch, and a keyboard on the screen. It types Japanese. Programs find a real PDF printer, whose pages are text and not pictures. And from now on it is written down which calls stay as they are in later versions.

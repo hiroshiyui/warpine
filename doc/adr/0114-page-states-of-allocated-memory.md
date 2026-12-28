@@ -123,3 +123,10 @@ The security audit of 2026-11-25 found that a page losing access left a window: 
 - `DosQueryMem` on untracked memory answers Warpine's supervisor-only pages (`paging::supervisor_only`: process tables, paging blocks, the GDT / IDT area, PDPTs) as reserved with no access, flags 0; they were reported committed and writable.
 - Round 2 (review of the fixes): a failed `unmap_arena_blocks` left the blocks' pages unmapped while the holds still named them. The page-table entries are now saved before they are cleared and put back, under the table lock (as `arena_fault` writes them), when `shoot_down_tlbs` times out, so the page tables and the session table agree that the blocks are still held.
 - Tests: `vcpu.rs` `a_failed_tlb_flush_is_reported`, `vmem.rs` `a_shootdown_that_times_out_says_so`, `query_mem_answers_untracked_memory_from_the_page_tables`, `shared_arena.rs` `a_free_that_cannot_shoot_down_keeps_the_page_mapped`.
+
+## Addendum (2026-12-28): calls respect the holes
+
+A call wrote for the program on any page that was not read-only, also where memory was only reserved or free. `DosRead` with a wrong length went through the hole behind the buffer and over the program's other blocks and stacks (ADR-0244).
+
+- **Writing:** every page must be the program's: committed, a guard page, or the lower part of a stack that grows (`absent_page_takes_write`). The call fails before it writes anything.
+- **Reading:** the same for buffers longer than 64 KB. `DosWrite` with a wrong length copied up to 4 GB nobody had. Shorter reads are not looked at: many are made under the `vmem` or `mem_mgr` lock, which the look takes.

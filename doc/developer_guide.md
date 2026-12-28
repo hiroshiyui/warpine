@@ -1379,7 +1379,7 @@ Exception handlers are called with the return address `XCPT_RET_TRAP` (0x010003F
 - `dos_unwind_exception(phandler, pTargetIP, pERepRec)` checks the target (`UNWIND_ALL` → `XCPT_CHAIN_END`; a record not on the chain → `ERROR_INVALID_PARAMETER`, `chain_holds`), adds `EH_UNWINDING` to the given report or allocates one (`XCPT_UNWIND`), allocates the CONTEXTRECORD, and returns `ApiResult::Unwind(Box<seh::Unwind>)`.
 - The VMEXIT arm fills in the caller's state (`unwind.resume`: EIP = `pTargetIP` or the return address, ESP after the return, the caller's other registers, EAX = `NO_ERROR`), writes it to the context record (EIP = the return address), and calls `drive_unwind`.
 - `drive_unwind` asks `unwind_step` for the next handler: it unlinks the record whose handler just returned (if still the head), skips records without a handler, and stops at the target or the chain end. A handler is called at `resume.esp − 20` with `XCPT_RET_TRAP` and the four arguments under `FrameKind::UnwindHandler`; when none is left the records are freed and the registers set from `resume`.
-- **Abandoned frames:** a handler that `longjmp`s out never returns. At every callback return, `drop_abandoned_handler_frames` drops the `ExceptionHandler` / `UnwindHandler` frames on top of the callback stack whose `saved_rsp` lies below the trap's ESP, and frees their records.
+- **Calls left by `longjmp`** (ADR-0110 addendum, `callback_leave.rs`): before every API call `let_go_of_left` ends the calls into the program whose frames begin (`call_cfa`) at or below the stack pointer, and at every return `let_go_above_return` those above the one that returns. Both look only at the stack the TIB names, so coroutines are left alone; what a call held is let go by `let_go`, as for a C++ exception.
 
 ### Low memory and FS (ADR-0110)
 
@@ -2273,7 +2273,7 @@ The hooks (`githooks/`; `git config core.hooksPath githooks`) split them: the pr
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`. The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is: on a busy disk a session waits for it.
 
-The unit tests (4843: 4568 warpine + 55 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 15 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (4872: 4593 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 15 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2494,8 +2494,18 @@ samples/build_sdk.sh gcc && WARPINE_SAMPLES=gcc cargo test --test integration
   - `wap_imports`: the modules an executable in a package imports (ADR-0165);
   - `lx_link`, the whole of `src/bin/lx_link.rs`: `link_in_memory` reads one input (its first byte picks `.o`, `.res`, `.dll` or `.msg`; archives are told by their magic), links it, with `--gc-sections` when the byte's top bit is set, and writes the debug companion when it has DWARF.
 - **Running:** `fuzz/seed.sh` copies the built samples' programs, DLLs, message files, resource scripts, lx-link inputs and resource files (behind each of `res_templates`' five kinds) into `fuzz/corpus/`; `fuzz/run.sh <target> [seconds]` builds with libFuzzer's instrumentation and the address sanitizer and runs. A crash's input lands in `fuzz/artifacts/<target>/`. Corpus and artifacts are ignored by git.
-- **In CI** the entries `fuzz-1`, `fuzz-2` and `fuzz-3` run every third target of `fuzz/fuzz_targets` each for 40 seconds, in parallel (ADR-0106 addendum, 2026-12-09; the list is read from the directory, so a new target is never left out); the `lint` entry runs `cargo deny check` (advisories included) in both workspaces. `.github/workflows/fuzz.yml` runs every target for ten minutes each Monday, and on demand with another length (`ci/matrix.sh fuzz`, seeded from Open Watcom's and GCC's samples; `FUZZ_SECONDS=600 ci/run.sh fuzz` on a workstation), in five jobs of a fifth of the targets each (`FUZZ_SHARD=K/5`: one job outgrew its three hours at 40 targets, 2026-12-14); a share whose fuzzing would pass `FUZZ_BUDGET_MINUTES` (140) fails at once, asking for another shard.
+- **In CI** the entries `fuzz-1`, `fuzz-2` and `fuzz-3` run every third target of `fuzz/fuzz_targets` each for 40 seconds, in parallel (ADR-0106 addendum, 2026-12-09; the list is read from the directory, so a new target is never left out); the `lint` entry runs `cargo deny check` (advisories included) in both workspaces. `.github/workflows/fuzz.yml` (which runs the calls under abuse for longer too) runs every target for ten minutes each Monday, and on demand with another length (`ci/matrix.sh fuzz`, seeded from Open Watcom's and GCC's samples; `FUZZ_SECONDS=600 ci/run.sh fuzz` on a workstation), in five jobs of a fifth of the targets each (`FUZZ_SHARD=K/5`: one job outgrew its three hours at 40 targets, 2026-12-14); a share whose fuzzing would pass `FUZZ_BUDGET_MINUTES` (140) fails at once, asking for another shard.
 - **The loader** with its virtual machine cannot be included by `#[path]`; `loader_image` and `loader_runtime` are the parts that can. Beside them, `lx_loader.rs`'s `damaged_modules_load_or_fail_without_a_panic` runs the rest (ADR-0112 addendum): 3000 damaged copies each of `noinit.dll` and `hello.exe` (xorshift-seeded; three in four changes in the loader and fixup tables, random bytes or edge values) loaded into mock loaders, a fresh one every 100, none allowed to panic; a panicking copy is kept in the temporary directory. Raise `MUTANTS` for a longer local run.
+
+### The calls under abuse
+
+`samples/api_abuse` makes every stable call with wrong arguments (ADR-0244); `tests/integration/abuse.rs` runs it (`cargo test --test integration abuse::`).
+
+- **The table** `calls.inc` is generated from the SDK's headers (`cargo run --bin gen_api -- gen-abuse`, in `ci/gen.sh`). A new stable call is in it by itself. What the call needs beyond its types to succeed is a line in `hints.inc`; a call that must not be made has its reason there (`SKIP`) or in `NOT_MADE` of `src/bin/gen_api/abuse.rs`.
+- **By hand:** `api_abuse MODE SEED STEPS [PART]`, with the mode `single`, `random`, `threads`, `full` or `killed` and the part `BASE`, `CONSOLE`, `SOCKETS` or `PM` (`api_abuse_pm`). Use a scratch drive C, and `unshare -rn` for the sockets. `C:\ABUSE.LOG` names each thread's last call.
+- **A seed that found a bug** may be kept in `tests/abuse_seeds.txt`. The same seed makes the same calls; what several threads do also depends on their timing.
+- **The weekly run** (`ci/run.sh abuse`, `ABUSE_SEEDS` new seeds of each kind) prints its seeds.
+- **What it taught:** no access to guest memory while `vmem` or `mem_mgr` is held (`guest_write*`, `guest_output_ok` and long reads take both); no waiting for a thread under the window manager's lock; "cannot look" is no proof that something is gone.
 
 ### GUI regression tests
 
@@ -2656,7 +2666,7 @@ An NE loader and the 16-bit API were built from Phase 5 on (ADR-0134 to 0138) an
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 4843 unit tests (4568 warpine + 55 gen_api + 56 lx_link + 21 os2rc + 32 somidl + 6 os2msg + 58 wap + 6 gen_arch + 15 gen_compat + 4 guest_text + 3 gen_vulkan + 3 gen_gl + 16 gen_locales), 659 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 4872 unit tests (4593 warpine + 59 gen_api + 56 lx_link + 21 os2rc + 32 somidl + 6 os2msg + 58 wap + 6 gen_arch + 15 gen_compat + 4 guest_text + 3 gen_vulkan + 3 gen_gl + 16 gen_locales), 659 integration tests, compatibility report (`warpine --compat`).
 
 ---
 
