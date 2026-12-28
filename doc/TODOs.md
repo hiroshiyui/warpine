@@ -16,7 +16,7 @@ Every item below serves these goals, in this order:
 
 ADR-0243 says what 1.0 promises, and `targets/api_marks.toml` marks each call. What makes the promise true, in this order:
 
-- [ ] **The calls under abuse** (ADR-0244 to be written): wrong pointers, sizes, handles and orders, several threads, full tables, a sudden end; nothing crashes, hangs or is left over.
+- [ ] **The calls under abuse** (ADR-0244, round three): wrong pointers, sizes, handles and orders, several threads, full tables, a sudden end; nothing crashes, hangs or is left over.
 - [ ] **A missing call or a newer format is told:** an import by name that is not there leaves a bad address today, and many missing ordinals are noticed only when called. A way for a program to ask for Warpine's version.
 - [ ] **Warpine's own calls, once more:** `WrpIoSubmit` and `WrpIoSubmit2`, the three host notification calls, `ulUser`, sizes in structures that may grow. The four time calls (`WrpTime64` and its like) are in no header, so a WE program cannot make them.
 - [ ] **34 stable calls are in no header** (`NO_PROTOTYPE` in `src/bin/gen_api/record.rs`), the four time calls among them: `DosQueryFileMode16`, `DosRawReadNPipe`, `DosRawWriteNPipe`, `DosFlatToSel`, `DosSelToFlat`, five of UCONV, `bsdselect` and 19 of TCPIP32. Each gets a prototype, or is no longer marked stable.
