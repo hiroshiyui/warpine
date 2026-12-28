@@ -17,7 +17,7 @@
 //   addendum), `<Class>_BusSubscribe( hbus, sender )` hears the
 //   interface's signals.
 // - **Skeleton:** `<Class>_BusDispatch( hbus, &msg, &args, object )` takes
-//   what `WrpBusReceive` gave: a call of the interface runs the method on
+//   what `WrpBusGetMessage` gave: a call of the interface runs the method on
 //   the SOM object and is answered (an exception as the error named by
 //   its id with `.` for `::`, its text the id; arguments
 //   of another type as `org.warpine.Error.InvalidArgs`; another member as
@@ -279,10 +279,10 @@ public:");
     fn dispatch(&self, c: &Class, ops: &[&Operation], out: &mut String) -> Res<()> {
         let n = &c.name;
         let ev = if c.oidl { "" } else { ", &ev" };
-        let _ = writeln!(out, "/* Carry out a call or signal of {n}_BUS_INTERFACE that WrpBusReceive gave\n * \
+        let _ = writeln!(out, "/* Carry out a call or signal of {n}_BUS_INTERFACE that WrpBusGetMessage gave\n * \
                                (pMsg, pArgs) on somSelf, answering a call; pArgs is freed. FALSE, and\n * \
                                nothing freed, for a message of another interface. */");
-        let _ = writeln!(out, "static __inline__ BOOL {n}_BusDispatch( HBUS hbus, PWRPBUSMSG pMsg, any *pArgs, {n} *somSelf )\n{{");
+        let _ = writeln!(out, "static __inline__ BOOL {n}_BusDispatch( HBUS hbus, PWRPBUSMESSAGE pMsg, any *pArgs, {n} *somSelf )\n{{");
         let _ = writeln!(out, "    Environment ev;\n    TypeCode    want = NULL;\n    any         res;\n    BOOL        call = pMsg->ulKind == WRPBUS_CALL;\n    BOOL        fits;");
         let _ = writeln!(out, "    if( strcmp( pMsg->szInterface, {n}_BUS_INTERFACE ) != 0 ) return FALSE;\n    SOM_InitEnvironment( &ev );\n    res._type = NULL;\n    res._value = NULL;");
         let _ = writeln!(out, "    if( 0 ) {{");

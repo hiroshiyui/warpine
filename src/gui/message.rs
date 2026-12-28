@@ -19,7 +19,7 @@ pub enum GUIMessage {
     /// and each changed `(SYSCLR_* index, RGB)`, for the desktop server, or
     /// the desktop's background when this process draws it.
     SysColors { options: u32, pairs: Vec<(i32, u32)> },
-    /// `WrpSetSessionLocale` and `WrpSetSessionCountry`: the session's new
+    /// `WrpSetSessionLocale`: the session's new
     /// locale (`Said`'s text), for the desktop server to give the other
     /// programs.
     Locale(String),

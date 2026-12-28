@@ -9209,7 +9209,7 @@ fn gui_pm_xproc_test_calls_on_another_programs_windows() {
     assert_scripted_checks_pass("samples/pm_xproc_test/pm_xproc_test.exe", "pm_xproc_test", 69, "20000 quit\n");
 }
 
-/// pm_xcountry_test (round nine S6): WrpSetSessionCountry changes the
+/// pm_xcountry_test (ADR-0233): WrpSetSessionLocale changes the
 /// session's country. The caller's DosQueryCtryInfo gives it at once, with
 /// its formats; a running program's within a few of its messages, through
 /// the desktop server; and a program started afterwards gets it from the

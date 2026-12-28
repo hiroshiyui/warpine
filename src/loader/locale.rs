@@ -235,27 +235,6 @@ impl Os2Locale {
         Self { began: self.began.clone(), spoken: self.spoken.clone(), ..Self::resolve(self.codepage, all) }
     }
 
-    /// What the session's locale is once its region is `country`
-    /// (`WrpSetSessionCountry`, round nine S6): that region's dates, money
-    /// and numbers, the rest as it was. A country Warpine has no formats
-    /// for changes only the code.
-    pub fn session_in(&self, country: u32) -> Said {
-        let mut said = self.said[CONFIG_SYS].clone();
-        let region = Region::of_country(country);
-        let formats = region.is_some_and(|r| r.territory.is_some());
-        for a in Aspect::ALL.into_iter().filter(|a| a.is_regional()) {
-            said.own[a as usize] = if formats { None } else { said.name(a, self.name(Aspect::Messages).language()) };
-        }
-        said.region = region;
-        said.codepage = None;
-        // Only what `Said::parse` takes: CONFIG.SYS may name others.
-        for name in said.own.iter_mut().chain([&mut said.rest]) {
-            if name.as_ref().is_some_and(|n| !n.is_known()) { *name = None; }
-        }
-        said.list.retain(LocaleName::is_known);
-        said
-    }
-
     /// Environment `env` for a program this one starts apart from itself
     /// (`WinStartApp`, as the Workplace Shell does): `LANG` and `LC_...` are
     /// the user's now, where they are still what this process began with;
@@ -542,15 +521,12 @@ mod tests {
     #[test]
     fn a_changed_country_brings_its_formats_and_keeps_the_rest() {
         let l = locale(&[(NUMBERS_VAR, "de_DE")], "SET LANG=zh_TW\nCOUNTRY=088,X\nCODEPAGE=950\n", &[("LANG", "en_US")]);
-        let with = |l: &Os2Locale, country| l.with_session(l.session_in(country));
-        let de = with(&l, 49);
+        let with = |l: &Os2Locale, said| l.with_session(Said::parse(said).unwrap());
+        let de = with(&l, "LANG=zh_TW;COUNTRY=049");
         assert_eq!((de.country, de.codepage, de.time.date_fmt, de.money.symbols[0]), (49, 950, 1, "€"));
-        assert_eq!(names(&with(&l, 81)), ["zh_TW", "zh_TW", "zh_TW", "ja_JP", "ja_JP", "de_DE"].map(String::from), "the numbers were set alone");
-        let odd = with(&l, 999);
+        assert_eq!(names(&with(&l, "LANG=zh_TW;COUNTRY=JP")), ["zh_TW", "zh_TW", "zh_TW", "ja_JP", "ja_JP", "de_DE"].map(String::from), "the numbers were set alone");
+        let odd = with(&l, "LANG=zh_TW;COUNTRY=999");
         assert_eq!((odd.country, &odd.time, &odd.money), (999, &l.time, &l.money), "an unknown country: only its code, not the host's formats");
-        // After a locale of every aspect, a country changes the region's.
-        let all = l.with_session(Said::parse("COUNTRY=JP;LANG=ja_JP;LC_TIME=sv_SE").unwrap());
-        assert_eq!(names(&with(&all, 33)), ["zh_TW", "zh_TW", "zh_TW", "fr_FR", "fr_FR", "de_DE"].map(|n| n.replace("zh_TW", "ja_JP")));
     }
 
     /// The settings, then the session in CONFIG.SYS's place, then the host.
@@ -570,13 +546,6 @@ mod tests {
         assert_eq!((next.country, next.name(Aspect::Numbers).to_string()), (33, "fr_FR".into()), "as SET LANG= alone in CONFIG.SYS");
         let nothing = both.with_session(Said::default());
         assert_eq!((nothing.name(Aspect::Messages).to_string(), nothing.country), ("en_US".into(), 1), "not CONFIG.SYS's en_GB any more");
-        // A country alone keeps the rest of CONFIG.SYS, as far as it can be told.
-        let l = locale(&[], "SET LANG=ja_JP\nSET LC_COLLATE=xx_YY\nCOUNTRY=081,X\nCODEPAGE=932\n", &[]);
-        assert_eq!(l.session_in(49).to_string(), "COUNTRY=DE;LANG=ja_JP");
-        // So does it of the languages: the desktop server takes no other.
-        let l = locale(&[], "SET LANG=ja_JP\nSET LANGUAGE=ja_JP:xx_YY:en_US\n", &[]).session_in(49);
-        assert_eq!(l.to_string(), "COUNTRY=DE;LANG=ja_JP;LANGUAGE=ja_JP:en_US");
-        assert!(Said::parse(&l.to_string()).is_some());
     }
 
     /// The Workplace Shell's programs take a language chosen while it runs;

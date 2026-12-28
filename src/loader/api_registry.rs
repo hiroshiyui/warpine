@@ -79,11 +79,14 @@ pub fn find(ordinal: u32) -> Option<&'static ApiEntry> {
 /// loads, and gets [`RETIRED_ANSWER`]. `targets/api_marks.toml` says what
 /// replaces each; its ordinal is never given to another call.
 const RETIRED: &[(u32, &str)] = &[
+    (WARPINE_BASE + 12, "WrpQueryPackageInfo"),
+    (WARPINE_BASE + 23, "WrpBusReceive"),
     (WARPINE_BASE + 29, "WrpShowHostNotification"),
     (WARPINE_BASE + 30, "WrpShowHostNotificationIcon"),
     (WARPINE_BASE + 31, "WrpShowHostNotificationEx"),
     (WARPINE_BASE + 33, "WrpIoSubmit"),
     (WARPINE_BASE + 34, "WrpIoWait"),
+    (WARPINE_BASE + 44, "WrpSetSessionCountry"),
     (WARPINE_BASE + 45, "WrpIoSubmit2"),
 ];
 
@@ -1005,8 +1008,6 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_query_runtime_block(a[0])) },
     ApiEntry { ordinal: WARPINE_BASE + 11, module: "WARPINE", name: "WrpLoadIcon",              argc: 2,
                handler: |l,_v,i,a| l.wrp_load_icon(i,a[0],a[1]) },
-    ApiEntry { ordinal: WARPINE_BASE + 12, module: "WARPINE", name: "WrpQueryPackageInfo",      argc: 2,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_query_package_info(a[0],a[1])) },
     ApiEntry { ordinal: WARPINE_BASE + 13, module: "WARPINE", name: "WrpLoadPackageIcon",       argc: 2,
                handler: |l,_v,i,a| l.wrp_load_package_icon(i,a[0],a[1]) },
     ApiEntry { ordinal: WARPINE_BASE + 14, module: "WARPINE", name: "WrpQueryPackageSigner",    argc: 3,
@@ -1027,8 +1028,6 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| l.wrp_bus_api(21, &a) },
     ApiEntry { ordinal: WARPINE_BASE + 22, module: "WARPINE", name: "WrpBusEmit", argc: 5,
                handler: |l,_v,_i,a| l.wrp_bus_api(22, &a) },
-    ApiEntry { ordinal: WARPINE_BASE + 23, module: "WARPINE", name: "WrpBusReceive", argc: 4,
-               handler: |l,_v,_i,a| l.wrp_bus_api(23, &a) },
     ApiEntry { ordinal: WARPINE_BASE + 24, module: "WARPINE", name: "WrpBusReply", argc: 3,
                handler: |l,_v,_i,a| l.wrp_bus_api(24, &a) },
     ApiEntry { ordinal: WARPINE_BASE + 25, module: "WARPINE", name: "WrpBusReplyError", argc: 4,
@@ -1061,8 +1060,6 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |_l,_v,_i,a| ApiResult::CallbackFrames(super::callback_leave::CallbackQuery::Caller { cfa: a[0], peip: super::we_exec::pointer(1, a[1]), pesp: super::we_exec::pointer(2, a[2]) }) },
     ApiEntry { ordinal: WARPINE_BASE + 43, module: "WARPINE", name: "WrpLeaveCallback", argc: 1,
                handler: |_l,_v,_i,a| ApiResult::CallbackFrames(super::callback_leave::CallbackQuery::Leave { cfa: a[0] }) },
-    ApiEntry { ordinal: WARPINE_BASE + 44, module: "WARPINE", name: "WrpSetSessionCountry", argc: 1,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_set_session_country(a[0])) },
     // The Workplace Shell records a file the user picked for a package
     // (ADR-0211 decision 3: the file portal's grant).
     ApiEntry { ordinal: WARPINE_BASE + 46, module: "WARPINE", name: "WrpGrantFile", argc: 3,
@@ -1114,6 +1111,10 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_io_collect(a[0], GuestPtr::narrow(a[1]), a[2], GuestPtr::narrow(a[3]), a[4])) },
     ApiEntry { ordinal: WARPINE_BASE + 64, module: "WARPINE", name: "WrpNotifyHost", argc: 1,
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_notify_host(GuestPtr::narrow(a[0]))) },
+    ApiEntry { ordinal: WARPINE_BASE + 65, module: "WARPINE", name: "WrpQueryPackage", argc: 2,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_query_package(a[0],a[1])) },
+    ApiEntry { ordinal: WARPINE_BASE + 66, module: "WARPINE", name: "WrpBusGetMessage", argc: 4,
+               handler: |l,_v,_i,a| l.wrp_bus_api(66, &a) },
 
     // ── PMDRAG — drag and drop (base PMDRAG_BASE = 21504; pm_drag.rs, ADR-0045)
     ApiEntry { ordinal: PMDRAG_BASE + 32, module: "PMDRAG", name: "DrgAccessDraginfo",          argc: 1,

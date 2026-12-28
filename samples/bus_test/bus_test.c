@@ -83,7 +83,7 @@ static TypeCode point_tc( void )
 static int serve( int packaged, const char *name )
 {
     HBUS      bus;
-    WRPBUSMSG msg;
+    WRPBUSMESSAGE msg = { .cb = sizeof( msg ) };
     any       args, result;
     long      twice;
     char      text[ 128 ];
@@ -92,7 +92,7 @@ static int serve( int packaged, const char *name )
     if( WrpBusOpen( &bus ) != NO_ERROR || WrpBusRequestName( bus, name ) != NO_ERROR
         || ( !packaged && WrpBusRequestName( bus, "org.example.other" ) != NO_ERROR ) ) return 2;
     for( ;; ) {
-        if( WrpBusReceive( bus, &msg, &args, SEM_INDEFINITE_WAIT ) != NO_ERROR ) return 3;
+        if( WrpBusGetMessage( bus, &msg, &args, SEM_INDEFINITE_WAIT ) != NO_ERROR ) return 3;
         if( msg.ulKind != WRPBUS_CALL ) { WrpBusFreeAny( &args ); continue; }
         if( strcmp( msg.szMember, "Twice" ) == 0 && TypeCode_kind( args._type, NULL ) == tk_long ) {
             twice = *( long * )args._value * 2;
@@ -189,7 +189,7 @@ static int settings( void )
     HAB       hab = WinInitialize( 0 );
     HMQ       hmq = WinCreateMsgQueue( hab, 0 );
     HBUS      bus;
-    WRPBUSMSG msg;
+    WRPBUSMESSAGE msg = { .cb = sizeof( msg ) };
     APIRET    rc;
     LONG      colors[] = { SYSCLR_BACKGROUND, 0x00405060L };
 
@@ -199,7 +199,7 @@ static int settings( void )
     check( "WinSetSysColors", WinSetSysColors( HWND_DESKTOP, 0, LCOLF_INDRGB, 0, 2, colors ) );
     /* The desktop server joins the bus at its first change: on a loaded
      * machine that can take a few seconds. */
-    rc = WrpBusReceive( bus, &msg, NULL, 15000 );
+    rc = WrpBusGetMessage( bus, &msg, NULL, 15000 );
     check( "the desktop signals ColorsChanged",
            rc == NO_ERROR && msg.ulKind == WRPBUS_SIGNAL && strcmp( msg.szMember, "ColorsChanged" ) == 0
            && strcmp( msg.szPath, "/org/warpine/Settings" ) == 0 && msg.szPackage[ 0 ] == '\0' );
@@ -289,9 +289,9 @@ static ULONG ms_now( void )
 
 static VOID APIENTRY receiver( ULONG_PTR unused )
 {
-    WRPBUSMSG msg;
+    WRPBUSMESSAGE msg = { .cb = sizeof( msg ) };
     (void)unused;
-    receive_rc = WrpBusReceive( broken_bus, &msg, NULL, SEM_INDEFINITE_WAIT );
+    receive_rc = WrpBusGetMessage( broken_bus, &msg, NULL, SEM_INDEFINITE_WAIT );
     receive_ended = ms_now();
 }
 
@@ -392,7 +392,7 @@ int main( int argc, char *argv[] )
     long         n = 21;
     short        tags[] = { 1, 2, 3 };
     struct point pt;
-    WRPBUSMSG    msg;
+    WRPBUSMESSAGE msg = { .cb = sizeof( msg ) };
     int          i;
     size_t       len;
 
@@ -467,14 +467,14 @@ int main( int argc, char *argv[] )
     rc = WrpBusCall( bus, NAME, PATH, IFACE, "Quit", NULL, &result, 0, NULL, 0 );
     check( "Quit is answered", rc == NO_ERROR && TypeCode_kind( result._type, NULL ) == tk_void );
     if( rc == NO_ERROR ) WrpBusFreeAny( &result );
-    rc = WrpBusReceive( bus, &msg, &result, 5000 );
+    rc = WrpBusGetMessage( bus, &msg, &result, 5000 );
     check( "its Bye signal arrives",
            rc == NO_ERROR && msg.ulKind == WRPBUS_SIGNAL && strcmp( msg.szMember, "Bye" ) == 0
            && strcmp( msg.szInterface, EVENTS ) == 0 && strcmp( *( char ** )result._value, "goodbye" ) == 0 );
     if( rc == NO_ERROR ) WrpBusFreeAny( &result );
     check( "the service ended well",
            DosWaitChild( DCWA_PROCESS, DCWW_WAIT, &child, &pid, child.codeTerminate ) == NO_ERROR && child.codeResult == 0 );
-    check( "nothing more arrives", WrpBusReceive( bus, &msg, NULL, 0 ) == ERROR_TIMEOUT );
+    check( "nothing more arrives", WrpBusGetMessage( bus, &msg, NULL, 0 ) == ERROR_TIMEOUT );
     check( "WrpBusClose closes it", WrpBusClose( bus ) == NO_ERROR && WrpBusClose( bus ) == ERROR_INVALID_HANDLE );
     printf( "bus_test: done %d/%d\n", passed, total );
     return( passed == total ? 0 : 1 );

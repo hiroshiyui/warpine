@@ -33,13 +33,13 @@ static void check( const char *what, int ok )
 static int serve( void )
 {
     HBUS          bus;
-    WRPBUSMSG     msg;
+    WRPBUSMESSAGE msg = { .cb = sizeof( msg ) };
     any           args;
     example_Calc *calc = example_CalcNew();
 
     if( !calc || WrpBusOpen( &bus ) != NO_ERROR || WrpBusRequestName( bus, NAME ) != NO_ERROR ) return 2;
     while( !calc_quit ) {
-        if( WrpBusReceive( bus, &msg, &args, SEM_INDEFINITE_WAIT ) != NO_ERROR ) return 3;
+        if( WrpBusGetMessage( bus, &msg, &args, SEM_INDEFINITE_WAIT ) != NO_ERROR ) return 3;
         if( !example_Calc_BusDispatch( bus, &msg, &args, calc ) ) WrpBusFreeAny( &args );
     }
     example_Calc_BusEmit_Bye( bus, PATH, "goodbye" );
@@ -60,7 +60,7 @@ int main( int argc, char *argv[] )
     example_Point pt, made;
     string        text = NULL;
     any           args, result;
-    WRPBUSMSG     msg;
+    WRPBUSMESSAGE msg = { .cb = sizeof( msg ) };
     example_Calc *listener;
     int           i;
     size_t        len;
@@ -113,7 +113,7 @@ int main( int argc, char *argv[] )
 
     check( "Quit is answered", example_Calc_BusCall_Quit( bus, NAME, PATH, 0 ) == NO_ERROR );
     listener = example_CalcNew();
-    rc = WrpBusReceive( bus, &msg, &args, 5000 );
+    rc = WrpBusGetMessage( bus, &msg, &args, 5000 );
     check( "the Bye signal reaches this program's object",
            rc == NO_ERROR && listener && example_Calc_BusDispatch( bus, &msg, &args, listener )
            && strcmp( calc_heard, "goodbye" ) == 0 );

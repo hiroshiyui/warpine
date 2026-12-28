@@ -2468,6 +2468,8 @@ WARPINE.61 WrpQueryVersion
 WARPINE.62 WrpIoStart
 WARPINE.63 WrpIoCollect
 WARPINE.64 WrpNotifyHost
+WARPINE.65 WrpQueryPackage
+WARPINE.66 WrpBusGetMessage
 mark DOSCALLS.DosAcknowledgeSignalException = stable
 mark DOSCALLS.DosAddMuxWaitSem = stable
 mark DOSCALLS.DosAllocMem = stable

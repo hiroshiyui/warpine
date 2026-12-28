@@ -52,19 +52,19 @@ pub const WRPBUS_HANDLE: u32 = 1;
 /// `WM_WRPBUS`: a call or signal arrived (`mp1` the handle); Warpine's
 /// own message number (unverified).
 pub const WM_WRPBUS: u32 = 0x0FB0;
-/// `WRPBUSMSG.ulKind` of a method call.
+/// `WRPBUSMESSAGE.ulKind` of a method call.
 pub const WRPBUS_CALL: u32 = 1;
-/// `WRPBUSMSG.ulKind` of a signal.
+/// `WRPBUSMESSAGE.ulKind` of a signal.
 pub const WRPBUS_SIGNAL: u32 = 2;
 /// `WrpBusQueryCallerAccess`'s flags: the caller may read the file.
 pub const WRPBUS_ACCESS_READ: u32 = 0x0001;
 /// The caller may change it.
 pub const WRPBUS_ACCESS_WRITE: u32 = 0x0002;
-/// The size of each name field of `WRPBUSMSG`.
+/// The size of each name field of `WRPBUSMESSAGE`.
 pub const WRPBUS_NAME_SIZE: u32 = 256;
-/// `WRPBUSMSG`: kind, call id, then sender, path, interface, member and
+/// `WRPBUSMESSAGE`: its size, kind, call id, then sender, path, interface, member and
 /// the sender's package.
-const WRPBUSMSG_SIZE: u32 = 8 + 5 * WRPBUS_NAME_SIZE;
+const WRPBUSMESSAGE_SIZE: u32 = 3 * size_of::<u32>() as u32 + 5 * WRPBUS_NAME_SIZE;
 /// A call's timeout when the caller gives 0, and the longest it may give.
 const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CALL_TIMEOUT: Duration = crate::bus::proto::MAX_CALL_WAIT;
@@ -688,23 +688,24 @@ impl super::Loader {
         if link.send(&msg) { NO_ERROR } else { ERROR_BROKEN_PIPE }
     }
 
-    /// `WrpBusReceive(HBUS, PWRPBUSMSG pMsg, any *pArgs, ULONG ulTimeout)`
-    /// (WARPINE.23): the next call or signal, waiting `ulTimeout` ms
+    /// `WrpBusGetMessage(HBUS, PWRPBUSMESSAGE pMsg, any *pArgs, ULONG
+    /// ulTimeout)` (WARPINE.66, ADR-0246): the next call or signal, waiting `ulTimeout` ms
     /// (`SEM_INDEFINITE_WAIT`: until one comes; 0: none waits): its kind,
     /// call id (to reply with), sender, path, interface, member and the
     /// sender's package (empty outside packages) in
-    /// `*pMsg`, its arguments in `*pArgs` (NULL: dropped).
-    pub(crate) fn wrp_bus_receive(&self, hbus: u32, p_msg: u32, p_args: u32, timeout: u32) -> u32 {
+    /// `*pMsg` after its size, its arguments in `*pArgs` (NULL: dropped).
+    pub(crate) fn wrp_bus_get_message(&self, hbus: u32, p_msg: u32, p_args: u32, timeout: u32) -> u32 {
         let link = match self.bus_link(hbus) { Ok(l) => l, Err(e) => return e };
-        if p_msg == 0 || !self.output_ok_at(self.bus_at(p_msg), WRPBUSMSG_SIZE as usize)
-            || (p_args != 0 && !self.output_ok_at(self.bus_at(p_args), 2 * self.som_w() as usize)) {
+        let at = self.bus_at(p_msg);
+        let Some(room) = self.sized_room(at, WRPBUSMESSAGE_SIZE, WRPBUSMESSAGE_SIZE) else { return ERROR_INVALID_PARAMETER };
+        if p_args != 0 && !self.output_ok_at(self.bus_at(p_args), 2 * self.som_w() as usize) {
             return ERROR_INVALID_PARAMETER;
         }
         let wait = if timeout == INDEFINITE { Duration::MAX } else { Duration::from_millis(u64::from(timeout)) };
         let Some(d) = link.receive(wait, &|| self.bus_stop()) else {
             return if link.lost() { ERROR_BROKEN_PIPE } else if self.bus_stop() { ERROR_INTERRUPT } else { ERROR_TIMEOUT };
         };
-        let mut msg = Vec::with_capacity(WRPBUSMSG_SIZE as usize);
+        let mut msg = Vec::with_capacity(WRPBUSMESSAGE_SIZE as usize);
         msg.extend((if d.kind == Kind::Call { WRPBUS_CALL } else { WRPBUS_SIGNAL }).to_le_bytes());
         msg.extend(d.serial.to_le_bytes());
         for s in [&d.sender, &d.path, &d.interface, &d.member, &d.package] {
@@ -713,13 +714,13 @@ impl super::Loader {
             field.resize(WRPBUS_NAME_SIZE as usize, 0);
             msg.extend(field);
         }
-        if self.write_bytes_at(self.bus_at(p_msg), &msg).is_none() { return ERROR_INVALID_PARAMETER; }
+        if self.fill_sized(at, room, &msg).is_none() { return ERROR_INVALID_PARAMETER; }
         if p_args != 0 && let Err(e) = self.bus_decode_any(&d.args, p_args) { return e; }
         NO_ERROR
     }
 
     /// `WrpBusReply(HBUS, ULONG ulCall, any *pResult)` (WARPINE.24):
-    /// answer call `ulCall` (from `WRPBUSMSG.ulCall`).
+    /// answer call `ulCall` (from `WRPBUSMESSAGE.ulCall`).
     pub(crate) fn wrp_bus_reply(&self, hbus: u32, call: u32, p_result: u32) -> u32 {
         let link = match self.bus_link(hbus) { Ok(l) => l, Err(e) => return e };
         let args = match self.bus_encode_any(p_result) { Ok(a) => a, Err(e) => return e };
@@ -776,7 +777,7 @@ impl super::Loader {
         NO_ERROR
     }
 
-    /// The dispatch of WARPINE.15–28.
+    /// The dispatch of WARPINE.15–28, 41 and 66.
     pub(crate) fn wrp_bus_api(&self, ordinal: u32, a: &[u32]) -> ApiResult {
         ApiResult::Normal(match ordinal {
             15 => self.wrp_bus_open(a[0]),
@@ -787,13 +788,13 @@ impl super::Loader {
             20 => self.wrp_bus_subscribe(a[0], a[1], a[2], a[3], false),
             21 => self.wrp_bus_call(a),
             22 => self.wrp_bus_emit(a[0], a[1], a[2], a[3], a[4]),
-            23 => self.wrp_bus_receive(a[0], a[1], a[2], a[3]),
             24 => self.wrp_bus_reply(a[0], a[1], a[2]),
             25 => self.wrp_bus_reply_error(a[0], a[1], a[2], a[3]),
             26 => self.wrp_bus_set_window(a[0], a[1]),
             27 => self.wrp_bus_free_any(a[0]),
             28 => self.wrp_bus_query_caller_access(a[0], a[1], a[2], a[3]),
             41 => self.wrp_bus_emit_to(a[0], a[1], a[2], a[3], a[4], a[5]),
+            66 => self.wrp_bus_get_message(a[0], a[1], a[2], a[3]),
             _ => ERROR_INVALID_FUNCTION,
         })
     }

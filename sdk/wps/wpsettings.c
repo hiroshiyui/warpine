@@ -1399,9 +1399,9 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
     }
     case WRP_PAGE_PACKAGE: {
         /* A package's identity and its signer (ADR-0165): read only. */
-        WRPPACKAGEINFO info;
+        WRPPACKAGE info = { .cb = sizeof( info ) };
         char line[320], signer[WRP_FINGERPRINT_SIZE];
-        BOOL known = file_path( obj, line ) && WrpQueryPackageInfo( (PCSZ)line, &info ) == NO_ERROR;
+        BOOL known = file_path( obj, line ) && WrpQueryPackage( (PCSZ)line, &info ) == NO_ERROR;
         APIRET rc = known ? WrpQueryPackageSigner( (PCSZ)line, signer, sizeof( signer ) ) : ERROR_BAD_FORMAT;
         snprintf( line, sizeof( line ), TR( "ID: %s" ), known ? info.szId : "" );
         text_line( page, &y, cx, line, ID_PKG_ID );

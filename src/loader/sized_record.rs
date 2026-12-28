@@ -47,6 +47,25 @@ impl Record {
 }
 
 impl super::Loader {
+    /// How much of the `known` bytes of a structure Warpine fills at `at`,
+    /// its size among them: as many whole words as the structure's size has
+    /// room for. None when it is too short for the first version, `first`
+    /// bytes, or is not the program's to write.
+    pub(crate) fn sized_room(&self, at: GuestPtr, first: u32, known: u32) -> Option<u32> {
+        let cb = self.read_at::<u32>(at)?;
+        let room = cb.min(known) & !(size_of::<u32>() as u32 - 1);
+        (cb >= first && self.output_ok_at(at, room as usize)).then_some(room)
+    }
+
+    /// Fill the `room` bytes of the structure at `at` (from
+    /// [`Self::sized_room`]) with their number and `members`.
+    pub(crate) fn fill_sized(&self, at: GuestPtr, room: u32, members: &[u8]) -> Option<()> {
+        let mut bytes = room.to_le_bytes().to_vec();
+        bytes.extend_from_slice(members);
+        bytes.resize(room as usize, 0);
+        self.write_bytes_at(at, &bytes)
+    }
+
     /// The record at `at`, whose version here has `sizes[0]` bytes in a
     /// 32-bit program and `sizes[1]` in a WE one; the members after its
     /// size are next. None when it is shorter, says more than this Warpine
@@ -68,6 +87,29 @@ mod tests {
     use super::super::Loader;
 
     const AT: u32 = 0x0020_0000;
+
+    /// What Warpine fills stops where the caller's structure ends, or what
+    /// Warpine knows does, and says so.
+    #[test]
+    fn a_structure_is_filled_as_far_as_it_has_room() {
+        let l = Loader::new_mock();
+        let at = GuestPtr::narrow(AT);
+        let filled = |cb: u32| {
+            for k in 0..6 { l.guest_write::<u32>(AT + k * 4, 0x5A5A_5A5A).unwrap(); }
+            l.guest_write::<u32>(AT, cb).unwrap();
+            let room = l.sized_room(at, 8, 16)?;
+            l.fill_sized(at, room, &[1, 0, 0, 0, 2, 0, 0, 0, 3])?;
+            Some((0..5).map(|k| l.guest_read::<u32>(AT + k * 4).unwrap()).collect::<Vec<_>>())
+        };
+        const LEFT: u32 = 0x5A5A_5A5A;
+        assert_eq!(filled(7), None, "less than the first version");
+        assert_eq!(filled(8), Some(vec![8, 1, LEFT, LEFT, LEFT]));
+        assert_eq!(filled(15), Some(vec![12, 1, 2, LEFT, LEFT]), "whole words");
+        assert_eq!(filled(16), Some(vec![16, 1, 2, 3, LEFT]));
+        assert_eq!(filled(400), Some(vec![16, 1, 2, 3, LEFT]), "a later Warpine's");
+        assert_eq!(l.sized_room(GuestPtr::narrow(0), 8, 16), None);
+        assert_eq!(l.sized_room(GuestPtr::narrow(u32::MAX - 10), 8, 16), None);
+    }
 
     #[test]
     fn a_record_is_taken_by_the_size_it_states() {

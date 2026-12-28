@@ -737,7 +737,7 @@ static void package_rights( const char *wap, char *buf, size_t cb, BOOL printed 
 static ULONG find_packages( char paths[][CCHMAXPATH], ULONG max )
 {
     static struct { char id[65]; char version[32]; } known[MAX_PACKAGES];
-    static WRPPACKAGEINFO info;
+    static WRPPACKAGE info = { .cb = sizeof( info ) };
     HDIR         hdir = HDIR_CREATE;
     FILEFINDBUF3 ff;
     ULONG        n = 1, found = 0;
@@ -750,7 +750,7 @@ static ULONG find_packages( char paths[][CCHMAXPATH], ULONG max )
         n = 1;
         if( found == max || found == MAX_PACKAGES ) break;
         /* One that says nothing of itself is listed all the same. */
-        if( WrpQueryPackageInfo( (PCSZ)path, &info ) == NO_ERROR ) {
+        if( WrpQueryPackage( (PCSZ)path, &info ) == NO_ERROR ) {
             for( i = 0; i < found && strcmp( known[i].id, info.szId ) != 0; i++ );
             if( i < found && !newer_version( info.szVersion, known[i].version ) ) continue;
         } else {
@@ -831,10 +831,10 @@ static void methods_now( HAB hab )
     method_count = used_count = next_key = input_bar = 0;
     method( WRP_INPUT_HOST, T( HOST_METHOD ), "", TRUE );
     for( i = 0; i < n; i++ ) {
-        WRPPACKAGEINFO info;
+        WRPPACKAGE info = { .cb = sizeof( info ) };
         char languages[200];
         if( WrpQueryEngineLanguages( (PCSZ)paths[i], (PSZ)languages, sizeof( languages ) ) == NO_ERROR
-            && WrpQueryPackageInfo( (PCSZ)paths[i], &info ) == NO_ERROR )
+            && WrpQueryPackage( (PCSZ)paths[i], &info ) == NO_ERROR )
             method( (const char *)info.szId, (const char *)info.szName, languages, TRUE );
     }
     list[0] = 0;
@@ -1227,9 +1227,9 @@ static void fill_packages( HWND page )
     ULONG i;
     package_count = find_packages( package_paths, MAX_PACKAGES );
     for( i = 0; i < package_count; i++ ) {
-        WRPPACKAGEINFO info;
+        WRPPACKAGE info = { .cb = sizeof( info ) };
         char line[CCHMAXPATH + 2 * TEXT_MAX];
-        if( WrpQueryPackageInfo( (PCSZ)package_paths[i], &info ) == NO_ERROR )
+        if( WrpQueryPackage( (PCSZ)package_paths[i], &info ) == NO_ERROR )
             snprintf( line, sizeof( line ), "%s (%s %s)", info.szName, info.szId, info.szVersion );
         else
             snprintf( line, sizeof( line ), T( NOT_A_PACKAGE ), strrchr( package_paths[i], '\\' ) + 1 );
@@ -1570,9 +1570,9 @@ static void list_facts( HAB hab )
         printf( "config: input engine %s (%s) %s\n", methods[i].id, methods[i].languages, methods[i].installed ? "installed" : "not installed" );
     package_count = find_packages( package_paths, MAX_PACKAGES );
     for( i = 0; i < package_count; i++ ) {
-        WRPPACKAGEINFO info;
+        WRPPACKAGE info = { .cb = sizeof( info ) };
         char *line;
-        if( WrpQueryPackageInfo( (PCSZ)package_paths[i], &info ) ) continue;
+        if( WrpQueryPackage( (PCSZ)package_paths[i], &info ) ) continue;
         printf( "config: package %s\n", info.szId );
         package_rights( package_paths[i], perms, sizeof( perms ), TRUE );
         for( line = strtok( perms, "\r\n" ); line; line = strtok( NULL, "\r\n" ) ) printf( "config:   %s\n", line );

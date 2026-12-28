@@ -31,13 +31,14 @@ static void check( const char *what, int ok )
 static int serve( void )
 {
     HBUS          bus;
-    WRPBUSMSG     msg;
+    WRPBUSMESSAGE msg;
     any           args;
     example_Calc *calc = new example_Calc;
 
+    msg.cb = sizeof( msg );
     if( !calc || WrpBusOpen( &bus ) != NO_ERROR || WrpBusRequestName( bus, NAME ) != NO_ERROR ) return 2;
     while( !calc_quit ) {
-        if( WrpBusReceive( bus, &msg, &args, SEM_INDEFINITE_WAIT ) != NO_ERROR ) return 3;
+        if( WrpBusGetMessage( bus, &msg, &args, SEM_INDEFINITE_WAIT ) != NO_ERROR ) return 3;
         if( !example_Calc_BusDispatch( bus, &msg, &args, calc ) ) WrpBusFreeAny( &args );
     }
     example_Calc_BusEmit_Bye( bus, PATH, ( string )"goodbye" );
@@ -58,13 +59,14 @@ int main( int argc, char *argv[] )
     example_Point pt, made;
     string        text = NULL;
     any           args, result;
-    WRPBUSMSG     msg;
+    WRPBUSMESSAGE msg;
     example_Calc *listener;
     int           i;
     size_t        len;
 
     if( argc > 1 && strcmp( argv[ 1 ], "serve" ) == 0 ) return serve();
 
+    msg.cb = sizeof( msg );
     check( "the bus opens", WrpBusOpen( &bus ) == NO_ERROR );
     check( "it hears example.Calc's signals", example_Calc_BusSubscribe( bus, NAME ) == NO_ERROR );
     len = strlen( argv[ 0 ] );
@@ -112,7 +114,7 @@ int main( int argc, char *argv[] )
 
     check( "Quit is answered", calc.Quit() == NO_ERROR );
     listener = new example_Calc;
-    rc = WrpBusReceive( bus, &msg, &args, 5000 );
+    rc = WrpBusGetMessage( bus, &msg, &args, 5000 );
     check( "the Bye signal reaches this program's object",
            rc == NO_ERROR && listener && example_Calc_BusDispatch( bus, &msg, &args, listener )
            && strcmp( calc_heard, "goodbye" ) == 0 );

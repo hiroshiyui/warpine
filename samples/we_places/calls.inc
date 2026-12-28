@@ -463,7 +463,6 @@
     { "WrpQueryUnwindTables", F(WrpQueryUnwindTables), 2, 1, B_NONE, R_SAME, { DATA(8, 0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpQueryRuntimeBlock", F(WrpQueryRuntimeBlock), 1, 1, B_NONE, R_SAME, { DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpLoadIcon", F(WrpLoadIcon), 2, 1, B_NONE, R_VOLATILE, { STRING("folder", 0), VALUE(0x20) }, 0, { { 0, 0, 0, 0 } } },
-    { "WrpQueryPackageInfo", F(WrpQueryPackageInfo), 2, 1, B_NONE, R_SAME, { STRING("org.warpine.nobody", 0), DATA(1381, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpLoadPackageIcon", F(WrpLoadPackageIcon), 2, 1, B_NONE, R_SAME, { STRING("org.warpine.nobody", 0), VALUE(0x20) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpQueryPackageSigner", F(WrpQueryPackageSigner), 3, 1, B_NONE, R_SAME, { STRING("org.warpine.nobody", 0), DATA(64, 0), VALUE(0x40) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpBusOpen", F(WrpBusOpen), 1, 1, B_NONE, R_SAME, { DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
@@ -473,7 +472,6 @@
     { "WrpBusUnsubscribe", F(WrpBusUnsubscribe), 4, 1, B_NONE, R_SAME, { SETUP(S_HBUS), STRING("", 0), STRING("org.warpine.Places", 0), STRING("Changed", 0) }, 0, { { 0, 0, 0, 0 } } },
     /* WrpBusCall: not made, a call to a name nobody owns waits for its provider; bus_test makes calls. */
     { "WrpBusEmit", F(WrpBusEmit), 5, 1, B_NONE, R_SAME, { SETUP(S_HBUS), STRING("/org/warpine/Places", 0), STRING("org.warpine.Places", 0), STRING("Changed", 0), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
-    { "WrpBusReceive", F(WrpBusReceive), 4, 1, B_NONE, R_SAME, { SETUP(S_HBUS), DATA(1288, 0), DATA(16, 0), VALUE(0x1) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpBusReply", F(WrpBusReply), 3, 1, B_NONE, R_SAME, { SETUP(S_HBUS), VALUE(0), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpBusReplyError", F(WrpBusReplyError), 4, 1, B_NONE, R_SAME, { SETUP(S_HBUS), VALUE(0), STRING("org.warpine.Error", 0), STRING("text", 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpBusFreeAny", F(WrpBusFreeAny), 1, 1, B_NONE, R_SAME, { DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
@@ -500,6 +498,8 @@
     { "WrpIoStart", F(WrpIoStart), 4, 1, B_NONE, R_SAME, { VALUE(0), DATA(40, 0), VALUE(0x1), DATA(4, 0) }, 1, { { 1, 0, 0, 0x28 } } },
     { "WrpIoCollect", F(WrpIoCollect), 5, 1, B_NONE, R_SAME, { VALUE(0), DATA(16, 0), VALUE(0x1), DATA(4, 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpNotifyHost", F(WrpNotifyHost), 1, 1, B_NONE, R_SAME, { DATA(48, 0) }, 1, { { 0, 0, 0, 0x30 } } },
+    { "WrpQueryPackage", F(WrpQueryPackage), 2, 1, B_NONE, R_SAME, { STRING("org.warpine.nobody", 0), DATA(1388, 0) }, 1, { { 1, 0, 0, 0x56C } } },
+    { "WrpBusGetMessage", F(WrpBusGetMessage), 4, 1, B_NONE, R_SAME, { SETUP(S_HBUS), DATA(1292, 0), DATA(16, 0), VALUE(0x1) }, 1, { { 1, 0, 0, 0x50C } } },
     /* DrgAccessDraginfo: not made, a DRAGINFO is memory Warpine gives, at one place. */
     /* DrgAddStrHandle: not made, a handle made anew each time. */
     /* DrgDeleteDraginfoStrHandles: not made, a DRAGINFO is memory Warpine gives, at one place. */

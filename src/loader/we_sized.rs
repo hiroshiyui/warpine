@@ -89,7 +89,7 @@ const FONTMETRICS: u32 = 228;
 const TEXT_BOX: u32 = 5 * POINTL;
 /// A pointer's place in a WE program.
 const PLACE: u32 = 8;
-const WRPPACKAGEINFO: u32 = 1381;
+const WRPPACKAGE: u32 = 1388;
 const WRPVERSION: u32 = 16;
 const SWP: u32 = 36;
 /// `SWCNTRL`: seven words, the title's 64 bytes, the program type.
@@ -436,7 +436,7 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("WARPINE", "WrpLoadIcon", &[r(0, Strz)]),
     ("WARPINE", "WrpLoadPackageIcon", &[r(0, Strz)]),
     ("WARPINE", "WrpLoadModuleIcon", &[r(0, Str)]),
-    ("WARPINE", "WrpQueryPackageInfo", &[r(0, Strz), w(1, Bytes(WRPPACKAGEINFO))]),
+    ("WARPINE", "WrpQueryPackage", &[r(0, Strz), w(1, Own { min: 4, max: WRPPACKAGE })]),
     ("WARPINE", "WrpQueryPackageSigner", &[r(0, Strz), w(1, Room { arg: 2 })]),
     ("WARPINE", "WrpQueryPackageGrants", &[r(0, Strz), w(1, Room { arg: 2 })]),
     ("WARPINE", "WrpClearEngineData", &[r(0, Strz)]),

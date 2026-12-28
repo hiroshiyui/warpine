@@ -737,7 +737,7 @@ pub struct SharedState {
     /// at the start, as OS/2's are until `PROCDUMP ON`.
     pub proc_dump_enabled: AtomicBool,
     /// The country's formats: changed while the program runs when the
-    /// session's country changes (`WrpSetSessionCountry`, round nine S6),
+    /// session's locale changes (`WrpSetSessionLocale`),
     /// so read through [`SharedState::locale`]. A leaf lock.
     locale: Mutex<locale::Os2Locale>,
     /// Active process codepage — updated by DosSetProcessCp; read by DosQueryCp.

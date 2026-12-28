@@ -318,7 +318,7 @@ static void action_checks( HBUS bus )
     _IDL_SEQUENCE_string seq = { 4, 4, pairs };
     unsigned long id = 0, refused = 1, bad_key = 1, got_id = 0, closed_id = 0, reason = 0, t;
     char          key[16] = "", self[CCHMAXPATH], params[CCHMAXPATH + 16], fail[32];
-    WRPBUSMSG     m;
+    WRPBUSMESSAGE m = { .cb = sizeof( m ) };
     any           args;
     PTIB          tib;
     PPIB          pib;
@@ -348,7 +348,7 @@ static void action_checks( HBUS bus )
            org_warpine_Notifications_BusCall_NotifyEx( bus, NOTE_NAME, NOTE_PATH, 0, "Actions", "choose one", seq, &id ) == NO_ERROR
            && id != 0 );
     for( t = 0; t < 100 && !( got_id && closed_id ); t++ ) {
-        if( WrpBusReceive( bus, &m, &args, 100 ) != NO_ERROR ) continue;
+        if( WrpBusGetMessage( bus, &m, &args, 100 ) != NO_ERROR ) continue;
         if( m.ulKind == WRPBUS_SIGNAL && strcmp( m.szInterface, org_warpine_Notifications_BUS_INTERFACE ) == 0 && args._value ) {
             if( strcmp( m.szMember, "ActionInvoked" ) == 0 ) {
                 org_warpine_Notifications_ActionInvoked_BusArgs *a = args._value;
@@ -797,7 +797,7 @@ int main( int argc, char **argv )
         static string        pairs[] = { "open", "Open it" };
         _IDL_SEQUENCE_string seq = { 2, 2, pairs };
         HBUS                 bus;
-        WRPBUSMSG            m;
+        WRPBUSMESSAGE        m = { .cb = sizeof( m ) };
         any                  args;
         unsigned long        id = 0, closed_id = 0, reason = 0, acted = 0, t;
         check( "the bus opens", WrpBusOpen( &bus ) == NO_ERROR );
@@ -805,7 +805,7 @@ int main( int argc, char **argv )
         check( "NotifyEx: an id", org_warpine_Notifications_BusCall_NotifyEx( bus, NOTE_NAME, NOTE_PATH, 0, "Close me", "x", seq, &id )
                                   == NO_ERROR && id != 0 );
         for( t = 0; t < 300 && !closed_id; t++ ) {
-            if( WrpBusReceive( bus, &m, &args, 100 ) != NO_ERROR ) continue;
+            if( WrpBusGetMessage( bus, &m, &args, 100 ) != NO_ERROR ) continue;
             if( m.ulKind == WRPBUS_SIGNAL && strcmp( m.szInterface, org_warpine_Notifications_BUS_INTERFACE ) == 0 && args._value ) {
                 if( strcmp( m.szMember, "ActionInvoked" ) == 0 ) acted++;
                 if( strcmp( m.szMember, "Closed" ) == 0 ) {
@@ -825,7 +825,7 @@ int main( int argc, char **argv )
      * starter (ADR-0171 addendum); 0 when it heard none. */
     if( argc > 1 && strcmp( argv[1], "buslisten" ) == 0 ) {
         HBUS        b;
-        WRPBUSMSG   m;
+        WRPBUSMESSAGE m = { .cb = sizeof( m ) };
         any         a;
         FILESTATUS3 st;
         ULONG       t;
@@ -833,7 +833,7 @@ int main( int argc, char **argv )
         if( WrpBusOpen( &b ) != NO_ERROR || org_warpine_Notifications_BusSubscribe( b, NOTE_NAME ) != NO_ERROR ) return( 2 );
         make_file( LISTEN_READY, "ready" );
         for( t = 0; t < 100; t++ ) {
-            if( WrpBusReceive( b, &m, &a, 100 ) == NO_ERROR ) {
+            if( WrpBusGetMessage( b, &m, &a, 100 ) == NO_ERROR ) {
                 if( m.ulKind == WRPBUS_SIGNAL && strcmp( m.szInterface, org_warpine_Notifications_BUS_INTERFACE ) == 0 ) heard++;
                 WrpBusFreeAny( &a );
             }

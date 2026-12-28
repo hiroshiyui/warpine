@@ -601,7 +601,7 @@ pub enum ClientMsg {
     /// (ADR-0154): `options` as it gave them (`LCOL_RESET` first), then
     /// each changed `(SYSCLR_* index, RGB)`, at most [`SYS_COLORS`].
     SysColors { options: u32, pairs: Vec<(i32, u32)> },
-    /// `WrpSetSessionLocale` and `WrpSetSessionCountry`: the session's new
+    /// `WrpSetSessionLocale`: the session's new
     /// locale for the other programs, as `Said`'s text (ADR-0233; at most
     /// [`MAX_NAME`] bytes, which are `MAX_SAID`).
     Locale { said: String },

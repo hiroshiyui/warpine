@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * pm_xcountry_test — the session's country reaches its running programs
- * (round nine S6, WrpSetSessionCountry, WARPINE.44).
+ * (WrpSetSessionLocale, WARPINE.57, ADR-0233).
  *
  * The program starts itself again as a child (the argument "child" in
  * pib_pchcmd, never in argv), each with a PM message queue. The parent
@@ -10,8 +10,7 @@
  * running, sees it in DosQueryCtryInfo within a few of its messages, with
  * its formats (day-month-year, '.' between the date's parts), and a
  * second child started afterwards gets it too, from the desktop server.
- * Then the parent sets a locale of several aspects at once
- * (WrpSetSessionLocale, WARPINE.57, ADR-0233): France, with Japan's dates;
+ * Then the parent sets a locale of several aspects at once: France, with Japan's dates;
  * a program it starts by WinStartApp has that in its LANG and LC_TIME, not
  * what the parent's own environment says.
  *
@@ -42,7 +41,6 @@
 #define YMD           2
 #define DMY           1           /* COUNTRYINFO's fsDateFmt: day-month-year */
 
-typedef APIRET (APIENTRY *SETCOUNTRY)( ULONG );
 typedef ULONG  (APIENTRY *HOSTLOCALE)( VOID );
 typedef APIRET (APIENTRY *SETLOCALE)( PCSZ );
 
@@ -160,7 +158,6 @@ static void finish( void )
 static void parent_poll( void )
 {
     HMODULE    hmod;
-    SETCOUNTRY set_country = NULL;
     HOSTLOCALE host_locale = NULL;
     SETLOCALE  set_locale = NULL;
     char       fail[CCHMAXPATH];
@@ -169,15 +166,15 @@ static void parent_poll( void )
     switch( step ) {
     case 0:
         if( sh->child_ready != 1 ) break;
-        check( "WrpSetSessionCountry in WARPINE",
+        check( "WrpSetSessionLocale in WARPINE",
                DosLoadModule( fail, sizeof( fail ), "WARPINE", &hmod ) == NO_ERROR
-               && DosQueryProcAddr( hmod, 0, "WrpSetSessionCountry", (PFN *)&set_country ) == NO_ERROR, TRUE );
-        if( !set_country ) { finish(); return; }
+               && DosQueryProcAddr( hmod, 0, "WrpSetSessionLocale", (PFN *)&set_locale ) == NO_ERROR, TRUE );
+        if( !set_locale ) { finish(); return; }
         check( "WrpQueryHostLocale names the country, code page, engine and language alone",
                DosQueryProcAddr( hmod, 0, "WrpQueryHostLocale", (PFN *)&host_locale ) == NO_ERROR && !( host_locale() & ~15UL ), TRUE );
-        check( "a country of 0 is refused", set_country( 0 ), ERROR_INVALID_PARAMETER );
-        check( "a country past 999 is refused", set_country( 1000 ), ERROR_INVALID_PARAMETER );
-        check( "WrpSetSessionCountry(49)", set_country( GERMANY ), NO_ERROR );
+        check( "a country of 0 is refused", set_locale( "COUNTRY=0" ), ERROR_INVALID_PARAMETER );
+        check( "a country past 999 is refused", set_locale( "COUNTRY=1000" ), ERROR_INVALID_PARAMETER );
+        check( "WrpSetSessionLocale, Germany alone", set_locale( "COUNTRY=049" ), NO_ERROR );
         check( "  this program's DosQueryCtryInfo gives 49 at once", country_now( &fmt, &sep ), GERMANY );
         check( "  with day-month-year dates", fmt, DMY );
         check( "  and '.' between their parts", sep, '.' );

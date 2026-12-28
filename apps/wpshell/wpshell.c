@@ -265,7 +265,7 @@ static void report( const REQUEST *r, ULONG answer )
 /* ---- The bus services (ADR-0166, step 4) ---- */
 
 static HBUS                       bus;
-static const WRPBUSMSG           *bus_msg;   /* the call being carried out */
+static const WRPBUSMESSAGE       *bus_msg;   /* the call being carried out */
 static org_warpine_Shell         *shell_service;
 static org_warpine_Notifications *note_service;
 static ULONG                      notes_shown;
@@ -410,7 +410,7 @@ static const struct { const char *key; int yes_only; int cls; } package_keys[] =
  * them (the newest of several); 0 when it is not installed there. */
 static int package_file( const char *pkg, char *file, char *program )
 {
-    static WRPPACKAGEINFO info;
+    static WRPPACKAGE info = { .cb = sizeof( info ) };
     HDIR                  dir = HDIR_CREATE;
     FILEFINDBUF3          ff;
     ULONG                 found = 1;
@@ -421,7 +421,7 @@ static int package_file( const char *pkg, char *file, char *program )
     do {
         int len = snprintf( path, sizeof( path ), APPS_DIR "\\%s", ff.achName );
         if( len < 0 || (size_t)len >= sizeof( path ) || strpbrk( ff.achName, ";,>" ) ) continue;
-        if( WrpQueryPackageInfo( path, &info ) == NO_ERROR && strcmp( info.szId, pkg ) == 0
+        if( WrpQueryPackage( path, &info ) == NO_ERROR && strcmp( info.szId, pkg ) == 0
             && ( !ok || newer_version( info.szVersion, version ) ) ) {
             strcpy( file, path );
             strcpy( version, info.szVersion );
@@ -1176,7 +1176,7 @@ SOM_Scope string SOMLINK wrpshl_ChooseFile( org_warpine_Shell *somSelf, Environm
                                             unsigned long flags )
 {
     FILEDLG     fd;
-    char        pkg[sizeof( ( (WRPBUSMSG *)0 )->szPackage )], caption[200];
+    char        pkg[sizeof( ( (WRPBUSMESSAGE *)0 )->szPackage )], caption[200];
     const char *from = caller_package();
     BOOL        save = ( flags & 1 ) != 0, picked;
     APIRET      rc;
@@ -1808,12 +1808,12 @@ static void bus_lost( void )
 static void serve_bus( void )
 {
     APIRET    rc;
-    WRPBUSMSG m;
+    WRPBUSMESSAGE m = { .cb = sizeof( m ) };
     any       args;
     /* A call may be carried out inside another's (ChooseFile's dialog
      * dispatches messages): the outer one is the call again after it. */
-    const WRPBUSMSG *outer = bus_msg;
-    while( ( rc = WrpBusReceive( bus, &m, &args, 0 ) ) == NO_ERROR ) {
+    const WRPBUSMESSAGE *outer = bus_msg;
+    while( ( rc = WrpBusGetMessage( bus, &m, &args, 0 ) ) == NO_ERROR ) {
         bus_msg = &m;
         if( !org_warpine_Shell_BusDispatch( bus, &m, &args, shell_service )
             && !org_warpine_Notifications_BusDispatch( bus, &m, &args, note_service ) ) {
@@ -2068,7 +2068,7 @@ static ULONG stale_app_objects( void )
 #define MAX_PACKAGES  256
 static ULONG package_objects( ULONG *made )
 {
-    static WRPPACKAGEINFO info[MAX_PACKAGES];
+    static WRPPACKAGE info[MAX_PACKAGES];
     static char           file[MAX_PACKAGES][CCHMAXPATH];
     static char           keys[65536];
     HDIR                  dir = HDIR_CREATE;
@@ -2086,7 +2086,8 @@ static ULONG package_objects( ULONG *made )
              * review 2026-12-06). */
             if( strpbrk( ff.achName, ";,>" ) ) continue;
             /* An input method engine names no program to start. */
-            if( WrpQueryPackageInfo( file[n], &info[n] ) != NO_ERROR || !info[n].szProgram[0] ) continue;
+            info[n].cb = sizeof( info[n] );
+            if( WrpQueryPackage( file[n], &info[n] ) != NO_ERROR || !info[n].szProgram[0] ) continue;
             /* Of two files of one ID the newer version counts (ADR-0232). */
             for( i = 0; i < n && strcmp( info[i].szId, info[n].szId ) != 0; i++ );
             if( i == n ) { n++; continue; }

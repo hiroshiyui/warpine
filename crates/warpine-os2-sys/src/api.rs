@@ -11179,7 +11179,8 @@ unsafe extern "C" {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct _WRPPACKAGEINFO {
+pub struct _WRPPACKAGE {
+    pub cb: ULONG,
     pub szId: [CHAR; 65],
     pub szName: [CHAR; 256],
     pub szVersion: [CHAR; 32],
@@ -11189,23 +11190,24 @@ pub struct _WRPPACKAGEINFO {
     pub szAssocFilter: [CHAR; 256],
 }
 const _: () = {
-    assert!(size_of::<_WRPPACKAGEINFO>() == 1381);
-    assert!(align_of::<_WRPPACKAGEINFO>() == 1);
-    assert!(offset_of!(_WRPPACKAGEINFO, szId) == 0);
-    assert!(offset_of!(_WRPPACKAGEINFO, szName) == 65);
-    assert!(offset_of!(_WRPPACKAGEINFO, szVersion) == 321);
-    assert!(offset_of!(_WRPPACKAGEINFO, szIcon) == 353);
-    assert!(offset_of!(_WRPPACKAGEINFO, szProgram) == 609);
-    assert!(offset_of!(_WRPPACKAGEINFO, szAssocType) == 869);
-    assert!(offset_of!(_WRPPACKAGEINFO, szAssocFilter) == 1125);
+    assert!(size_of::<_WRPPACKAGE>() == 1388);
+    assert!(align_of::<_WRPPACKAGE>() == 4);
+    assert!(offset_of!(_WRPPACKAGE, cb) == 0);
+    assert!(offset_of!(_WRPPACKAGE, szId) == 4);
+    assert!(offset_of!(_WRPPACKAGE, szName) == 69);
+    assert!(offset_of!(_WRPPACKAGE, szVersion) == 325);
+    assert!(offset_of!(_WRPPACKAGE, szIcon) == 357);
+    assert!(offset_of!(_WRPPACKAGE, szProgram) == 613);
+    assert!(offset_of!(_WRPPACKAGE, szAssocType) == 873);
+    assert!(offset_of!(_WRPPACKAGE, szAssocFilter) == 1129);
 };
 
-pub type WRPPACKAGEINFO = _WRPPACKAGEINFO;
+pub type WRPPACKAGE = _WRPPACKAGE;
 
-pub type PWRPPACKAGEINFO = *mut _WRPPACKAGEINFO;
+pub type PWRPPACKAGE = *mut _WRPPACKAGE;
 
 unsafe extern "C" {
-    pub fn WrpQueryPackageInfo(pszPackage: PCSZ, pInfo: PWRPPACKAGEINFO) -> APIRET;
+    pub fn WrpQueryPackage(pszPackage: PCSZ, pPackage: PWRPPACKAGE) -> APIRET;
 }
 
 unsafe extern "C" {
@@ -11222,7 +11224,8 @@ pub type PHBUS = *mut ULONG;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct _WRPBUSMSG {
+pub struct _WRPBUSMESSAGE {
+    pub cb: ULONG,
     pub ulKind: ULONG,
     pub ulCall: ULONG,
     pub szSender: [CHAR; 256],
@@ -11232,20 +11235,21 @@ pub struct _WRPBUSMSG {
     pub szPackage: [CHAR; 256],
 }
 const _: () = {
-    assert!(size_of::<_WRPBUSMSG>() == 1288);
-    assert!(align_of::<_WRPBUSMSG>() == 4);
-    assert!(offset_of!(_WRPBUSMSG, ulKind) == 0);
-    assert!(offset_of!(_WRPBUSMSG, ulCall) == 4);
-    assert!(offset_of!(_WRPBUSMSG, szSender) == 8);
-    assert!(offset_of!(_WRPBUSMSG, szPath) == 264);
-    assert!(offset_of!(_WRPBUSMSG, szInterface) == 520);
-    assert!(offset_of!(_WRPBUSMSG, szMember) == 776);
-    assert!(offset_of!(_WRPBUSMSG, szPackage) == 1032);
+    assert!(size_of::<_WRPBUSMESSAGE>() == 1292);
+    assert!(align_of::<_WRPBUSMESSAGE>() == 4);
+    assert!(offset_of!(_WRPBUSMESSAGE, cb) == 0);
+    assert!(offset_of!(_WRPBUSMESSAGE, ulKind) == 4);
+    assert!(offset_of!(_WRPBUSMESSAGE, ulCall) == 8);
+    assert!(offset_of!(_WRPBUSMESSAGE, szSender) == 12);
+    assert!(offset_of!(_WRPBUSMESSAGE, szPath) == 268);
+    assert!(offset_of!(_WRPBUSMESSAGE, szInterface) == 524);
+    assert!(offset_of!(_WRPBUSMESSAGE, szMember) == 780);
+    assert!(offset_of!(_WRPBUSMESSAGE, szPackage) == 1036);
 };
 
-pub type WRPBUSMSG = _WRPBUSMSG;
+pub type WRPBUSMESSAGE = _WRPBUSMESSAGE;
 
-pub type PWRPBUSMSG = *mut _WRPBUSMSG;
+pub type PWRPBUSMESSAGE = *mut _WRPBUSMESSAGE;
 
 unsafe extern "C" {
     pub fn WrpBusOpen(phbus: PHBUS) -> APIRET;
@@ -11284,7 +11288,7 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
-    pub fn WrpBusReceive(hbus: HBUS, pMsg: PWRPBUSMSG, pArgs: *mut any, ulTimeout: ULONG) -> APIRET;
+    pub fn WrpBusGetMessage(hbus: HBUS, pMsg: PWRPBUSMESSAGE, pArgs: *mut any, ulTimeout: ULONG) -> APIRET;
 }
 
 unsafe extern "C" {
@@ -11512,10 +11516,6 @@ unsafe extern "C" {
 
 unsafe extern "C" {
     pub fn WrpLeaveCallback(ulCfa: ULONG) -> APIRET;
-}
-
-unsafe extern "C" {
-    pub fn WrpSetSessionCountry(ulCountry: ULONG) -> APIRET;
 }
 
 unsafe extern "C" {

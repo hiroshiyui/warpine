@@ -119,7 +119,8 @@ MRESULT EXPENTRY WrpBuiltinWindowProc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM m
  * ASSOCTYPE and ASSOCFILTER: its .TYPE values and "*.EXT" filters joined
  * by commas, in the process codepage, as many whole ones as fit (a value
  * holding ',' or ';' is left out). */
-typedef struct _WRPPACKAGEINFO {
+typedef struct _WRPPACKAGE {
+    ULONG cb;   /* sizeof(WRPPACKAGE); on return the bytes filled */
     CHAR szId[65];
     CHAR szName[256];
     CHAR szVersion[32];
@@ -127,13 +128,14 @@ typedef struct _WRPPACKAGEINFO {
     CHAR szProgram[260];
     CHAR szAssocType[256];
     CHAR szAssocFilter[256];
-} WRPPACKAGEINFO, *PWRPPACKAGEINFO;
+} WRPPACKAGE, *PWRPPACKAGE;
 
 /* Package pszPackage's identity (a .WAP file on a drive). NO_ERROR;
  * ERROR_FILE_NOT_FOUND for a missing file; ERROR_BAD_FORMAT for a file
  * that is no package or has no valid manifest; ERROR_NOT_ENOUGH_MEMORY
- * for a package over 256 MB; ERROR_INVALID_PARAMETER for a NULL pointer. */
-APIRET APIENTRY WrpQueryPackageInfo(PCSZ pszPackage, PWRPPACKAGEINFO pInfo);
+ * for a package over 256 MB; ERROR_INVALID_PARAMETER for a NULL pointer or
+ * a cb too small. */
+APIRET APIENTRY WrpQueryPackage(PCSZ pszPackage, PWRPPACKAGE pPackage);
 
 /* A new pointer holding package pszPackage's icon: the icon library's
  * icon its manifest names (16 pels for cx up to 24, else 32; 0 the system
@@ -171,11 +173,12 @@ APIRET APIENTRY WrpQueryPackageSigner(PCSZ pszPackage, PSZ pszFingerprint, ULONG
  * with an error, its name in pszError). */
 struct any;
 typedef ULONG HBUS, *PHBUS;
-#define WRPBUS_CALL         1   /* WRPBUSMSG.ulKind: a method call */
-#define WRPBUS_SIGNAL       2   /* WRPBUSMSG.ulKind: a signal */
+#define WRPBUS_CALL         1   /* WRPBUSMESSAGE.ulKind: a method call */
+#define WRPBUS_SIGNAL       2   /* WRPBUSMESSAGE.ulKind: a signal */
 #define WRPBUS_NAME_SIZE    256
 #define WM_WRPBUS           0x0FB0  /* a call or signal arrived; mp1 the HBUS */
-typedef struct _WRPBUSMSG {
+typedef struct _WRPBUSMESSAGE {
+    ULONG cb;                           /* sizeof(WRPBUSMESSAGE); on return the bytes filled */
     ULONG ulKind;
     ULONG ulCall;                       /* a call's id, for WrpBusReply */
     CHAR  szSender[WRPBUS_NAME_SIZE];   /* the sender's unique name, ":n" */
@@ -183,7 +186,7 @@ typedef struct _WRPBUSMSG {
     CHAR  szInterface[WRPBUS_NAME_SIZE];
     CHAR  szMember[WRPBUS_NAME_SIZE];
     CHAR  szPackage[WRPBUS_NAME_SIZE];  /* the sender's package ID; "" outside packages */
-} WRPBUSMSG, *PWRPBUSMSG;
+} WRPBUSMESSAGE, *PWRPBUSMESSAGE;
 
 /* Open the process's link to the session's bus (the same handle again
  * when it is open), close it (its names go). */
@@ -210,8 +213,9 @@ APIRET APIENTRY WrpBusEmit(HBUS hbus, PCSZ pszPath, PCSZ pszInterface, PCSZ pszM
 APIRET APIENTRY WrpBusEmitTo(HBUS hbus, PCSZ pszDestination, PCSZ pszPath, PCSZ pszInterface, PCSZ pszMember,
                              struct any *pArgs);
 /* The next call or signal: ulTimeout ms (SEM_INDEFINITE_WAIT: until one
- * comes, 0: none waits; ERROR_TIMEOUT), its arguments in *pArgs. */
-APIRET APIENTRY WrpBusReceive(HBUS hbus, PWRPBUSMSG pMsg, struct any *pArgs, ULONG ulTimeout);
+ * comes, 0: none waits; ERROR_TIMEOUT), its arguments in *pArgs;
+ * ERROR_INVALID_PARAMETER for a cb too small. */
+APIRET APIENTRY WrpBusGetMessage(HBUS hbus, PWRPBUSMESSAGE pMsg, struct any *pArgs, ULONG ulTimeout);
 /* Answer call ulCall with *pResult (NULL: void), or with error pszName
  * (a dotted name such as "org.example.Error.Busy") and a text. */
 APIRET APIENTRY WrpBusReply(HBUS hbus, ULONG ulCall, struct any *pResult);
@@ -457,24 +461,17 @@ HPOINTER APIENTRY WrpLoadModuleIcon(PCSZ pszModule, ULONG idIcon);
 APIRET APIENTRY WrpQueryCallbackCaller(ULONG ulCfa, PULONG pulEip, PULONG pulEsp);
 APIRET APIENTRY WrpLeaveCallback(ULONG ulCfa);
 
-/* The session's country for its running programs (round nine S6, Warpine's
- * own call): this program's DosQueryCtryInfo gives it and its formats at
- * once, every other program's from its next message, and programs started
- * later get it too; the code page is kept. ERROR_INVALID_PARAMETER for 0
- * or past 999, ERROR_ACCESS_DENIED in a package's process.
- * Private (ADR-0243): WrpSetSessionCountry. */
-APIRET APIENTRY WrpSetSessionCountry(ULONG ulCountry);
-
 /* The user's locale by aspect (ADR-0233, Warpine's own calls): a language
  * and a region are two choices, and each category may be a third.
  *
  * WrpSetSessionLocale gives the session what System Setup saved, all at
  * once: COUNTRY=, LANG= and LC_...= as in CONFIG.SYS, ';' between two, at
  * most 256 bytes ("COUNTRY=JP;LANG=zh_TW"; COUNTRY= takes ISO 3166's two
- * letters too). It replaces what was set before. As with
- * WrpSetSessionCountry, running programs get the formats and keep their
- * code page. ERROR_INVALID_PARAMETER when a part of it is unknown, and
- * nothing changes.
+ * letters too). It replaces what was set before. This program has it at
+ * once, every other from its next message, and those started later too;
+ * they keep their code page. ERROR_INVALID_PARAMETER when a part of it is
+ * unknown, and nothing changes; ERROR_ACCESS_DENIED in a package's
+ * process.
  *
  * WrpQueryLocale gives the locale ("zh_TW") of category WRP_LC_* now: a
  * program may load its texts again when it changes. LANG and LC_... in its

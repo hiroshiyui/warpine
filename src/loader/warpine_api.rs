@@ -29,7 +29,7 @@ use super::MutexExt;
 use super::clock::{self, LocalTime};
 use super::guest_ptr::GuestPtr;
 use super::constants::*;
-use crate::settings::locale_names::{list_text, offered_for, Aspect, Region, Said, MAX_SAID};
+use crate::settings::locale_names::{list_text, offered_for, Aspect, Said, MAX_SAID};
 
 /// Warpine's version as `WRPVERSION` has it: major, minor, patch.
 const VERSION: [u32; 3] = [number(env!("CARGO_PKG_VERSION_MAJOR")), number(env!("CARGO_PKG_VERSION_MINOR")), number(env!("CARGO_PKG_VERSION_PATCH"))];
@@ -188,10 +188,11 @@ impl super::Loader {
         }
     }
 
-    /// `WrpQueryPackageInfo(PCSZ pszPackage, PWRPPACKAGEINFO pInfo)`
-    /// (WARPINE.12, ADR-0165 step 5): a package's identity from its
+    /// `WrpQueryPackage(PCSZ pszPackage, PWRPPACKAGE pPackage)`
+    /// (WARPINE.65, ADR-0165 step 5, ADR-0246): a package's identity from its
     /// manifest, for the Workplace Shell (its program objects, icons and
-    /// titles). `pszPackage` is a `.WAP` file on a drive; `pInfo` gets the
+    /// titles). `pszPackage` is a `.WAP` file on a drive; `pPackage` gets, after
+    /// its size, the
     /// fixed-size, NUL-terminated strings of [`PackageInfo`]: the ID, the
     /// name in the process codepage (cut to fit), the version, the icon
     /// library name (empty for an icon file or none) and the program's path
@@ -199,9 +200,11 @@ impl super::Loader {
     /// drive's error) for a missing file, `ERROR_BAD_FORMAT` for one that is
     /// no package or has no valid manifest, `ERROR_NOT_ENOUGH_MEMORY` past
     /// [`MAX_INFO_PACKAGE`], `ERROR_INVALID_PARAMETER` for a NULL or
-    /// unwritable pointer (TODO(unverified): Warpine's own call).
-    pub(crate) fn wrp_query_package_info(&self, psz: u32, p_info: u32) -> u32 {
-        if p_info == 0 { return ERROR_INVALID_PARAMETER; }
+    /// unwritable pointer or a size too small (TODO(unverified): Warpine's
+    /// own call).
+    pub(crate) fn wrp_query_package(&self, psz: u32, p_package: u32) -> u32 {
+        let p_package = GuestPtr::narrow(p_package);
+        let Some(room) = self.sized_room(p_package, WRPPACKAGE_SIZE, WRPPACKAGE_SIZE) else { return ERROR_INVALID_PARAMETER };
         let cp = self.process_codepage();
         let data = match self.read_package(psz) {
             Ok(d) => d,
@@ -213,7 +216,7 @@ impl super::Loader {
         // the shell would run another path (code review 2026-12-06).
         if manifest.program.len() >= PackageInfo::PROGRAM { return super::vfs::Os2Error::FILENAME_EXCED_RANGE.0; }
         let info = PackageInfo::of(&manifest, cp);
-        if self.guest_write_bytes(p_info, &info).is_none() { return ERROR_INVALID_PARAMETER; }
+        if self.fill_sized(p_package, room, &info).is_none() { return ERROR_INVALID_PARAMETER; }
         NO_ERROR
     }
 
@@ -286,27 +289,18 @@ impl super::Loader {
         NO_ERROR
     }
 
-    /// `WrpSetSessionCountry(ULONG ulCountry)` (WARPINE.44, round nine S6):
-    /// System Setup's new country for the session's running programs. This
-    /// program takes its formats at once; through the desktop server every
-    /// other program does as its message arrives, and
-    /// `org.warpine.Settings` signals `CountryChanged`. The code
-    /// page is not changed: a running program's strings are in its own
-    /// (TODO(unverified): Warpine's own call). A country of 0 or above 999
-    /// is `ERROR_INVALID_PARAMETER`; a package's process may not change the
-    /// session's (`ERROR_ACCESS_DENIED`).
-    pub(crate) fn wrp_set_session_country(&self, country: u32) -> u32 {
-        if Region::of_country(country).is_none() { return ERROR_INVALID_PARAMETER; }
-        self.change_session_locale(self.shared.locale().session_in(country))
-    }
-
     /// `WrpSetSessionLocale(PCSZ pszLocale)` (WARPINE.57, ADR-0233
     /// decision 5): what System Setup saved of the locale, for the
     /// session's running programs, all in one: `COUNTRY=`, `LANG=` and
-    /// `LC_...=` as in CONFIG.SYS, `;` between two ([`Said::parse`]). As
-    /// `WrpSetSessionCountry` otherwise, and after Warpine's settings; `org.warpine.Settings` signals
-    /// `LocaleChanged` too. `ERROR_INVALID_PARAMETER` when a part of it is
-    /// unknown, and nothing changes (TODO(unverified): Warpine's own call).
+    /// `LC_...=` as in CONFIG.SYS, `;` between two ([`Said::parse`]); Warpine's
+    /// settings still come before it. This program takes it at once; through
+    /// the desktop server every other program does as its message arrives,
+    /// and `org.warpine.Settings` signals `CountryChanged` and
+    /// `LocaleChanged`. The code page is not changed: a running program's
+    /// strings are in its own. `ERROR_INVALID_PARAMETER` when a part of it is
+    /// unknown, and nothing changes; `ERROR_ACCESS_DENIED` in a package's
+    /// process, which may not change the session's (TODO(unverified):
+    /// Warpine's own call).
     pub(crate) fn wrp_set_session_locale(&self, psz: u32) -> u32 {
         match self.said_at(psz) {
             Some(said) => self.change_session_locale(said),
@@ -394,14 +388,12 @@ impl super::Loader {
     /// pointer, or a `cb` without room for `ulMajor` (TODO(unverified):
     /// Warpine's own call).
     pub(crate) fn wrp_query_version(&self, p: u32) -> u32 {
-        let size = |n: usize| n * size_of::<u32>();
-        let Some(room) = self.guest_read::<u32>(p).filter(|_| p != 0) else { return ERROR_INVALID_PARAMETER };
-        if (room as usize) < size(2) { return ERROR_INVALID_PARAMETER; }
-        let fields = (room as usize / size(1)).min(1 + VERSION.len());
-        let mut answer = (size(fields) as u32).to_le_bytes().to_vec();
-        answer.extend(VERSION.iter().take(fields - 1).flat_map(|v| v.to_le_bytes()));
-        if self.guest_write_bytes(p, &answer).is_none() { return ERROR_INVALID_PARAMETER; }
-        NO_ERROR
+        const FIRST: u32 = 2 * size_of::<u32>() as u32;
+        const ALL: u32 = ((1 + VERSION.len()) * size_of::<u32>()) as u32;
+        let p = GuestPtr::narrow(p);
+        let members: Vec<u8> = VERSION.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let filled = self.sized_room(p, FIRST, ALL).and_then(|room| self.fill_sized(p, room, &members[..room as usize - size_of::<u32>()]));
+        if filled.is_some() { NO_ERROR } else { ERROR_INVALID_PARAMETER }
     }
 
     /// `WrpApplyInputMethods(VOID)` (WARPINE.54, ADR-0215 stage 5): System
@@ -438,7 +430,7 @@ impl super::Loader {
     /// in package file `pszPackage` types, as its manifest names them, `, `
     /// between two; an empty string when it names none. `ERROR_NOT_SUPPORTED`
     /// for a package that is no engine, `ERROR_BUFFER_OVERFLOW` for a buffer
-    /// too small, the rest as `WrpQueryPackageInfo` (TODO(unverified):
+    /// too small, the rest as `WrpQueryPackage` (TODO(unverified):
     /// Warpine's own call).
     pub(crate) fn wrp_query_engine_languages(&self, psz: u32, p_buf: u32, cb: u32) -> u32 {
         if p_buf == 0 { return ERROR_INVALID_PARAMETER; }
@@ -626,7 +618,7 @@ impl super::Loader {
     }
 }
 
-/// The largest package `WrpQueryPackageInfo` reads (Warpine's own bound,
+/// The largest package `WrpQueryPackage` reads (Warpine's own bound,
 /// unverified): a package is read whole to reach its manifest.
 pub const MAX_INFO_PACKAGE: usize = 256 * 1024 * 1024;
 
@@ -634,7 +626,11 @@ pub const MAX_INFO_PACKAGE: usize = 256 * 1024 * 1024;
 /// (Warpine's own bound, unverified): far above any OS/2 icon file.
 pub const MAX_ICON_FILE: u64 = 1024 * 1024;
 
-/// `WRPPACKAGEINFO` (`os2/warpine.h`): NUL-terminated strings of these
+/// `WRPPACKAGE` (`os2/warpine.h`): `cb`, [`PackageInfo`]'s strings, and what
+/// fills the last word.
+const WRPPACKAGE_SIZE: u32 = (size_of::<u32>() + PackageInfo::SIZE).next_multiple_of(size_of::<u32>()) as u32;
+
+/// A `WRPPACKAGE`'s members after its size: NUL-terminated strings of these
 /// sizes, one after another.
 pub struct PackageInfo;
 
@@ -984,11 +980,11 @@ mod tests {
         assert_eq!(l.wrp_query_package_signer(name, 0, 20), ERROR_INVALID_PARAMETER);
     }
 
-    /// WrpQueryPackageInfo (ADR-0165 step 5): a package's identity from
+    /// WrpQueryPackage (ADR-0165 step 5): a package's identity from
     /// its manifest, the name in the process codepage and cut to fit; a
     /// missing file, a file that is no package and bad pointers refused.
     #[test]
-    fn wrp_query_package_info_reads_the_manifest() {
+    fn wrp_query_package_reads_the_manifest() {
         use super::PackageInfo;
         let l = Loader::new_mock();
         let dir = tempfile::TempDir::new().unwrap();
@@ -1005,15 +1001,19 @@ mod tests {
         let files: Vec<(String, Vec<u8>)> = vec![("WAP.TOML".into(), long_manifest.into_bytes()), (long.clone(), b"MZ".to_vec())];
         std::fs::write(dir.path().join("LONG.WAP"), crate::wap::zip::write(&files).unwrap()).unwrap();
         let (name, info) = (0x3000, 0x4000);
+        const CB: u32 = size_of::<u32>() as u32;
+        let sized = |cb: u32| l.guest_write::<u32>(info, cb).unwrap();
         let query = |path: &str| {
             l.guest_write_bytes(name, format!("{path}\0").as_bytes()).unwrap();
-            l.wrp_query_package_info(name, info)
+            sized(WRPPACKAGE_SIZE + 100);
+            l.wrp_query_package(name, info)
         };
         let field = |at: usize, size: usize| {
-            let b = l.guest_read_bytes(info + at as u32, size).unwrap();
+            let b = l.guest_read_bytes(info + CB + at as u32, size).unwrap();
             b[..b.iter().position(|&c| c == 0).unwrap()].to_vec()
         };
         assert_eq!(query("C:\\APP.WAP"), NO_ERROR);
+        assert_eq!(l.guest_read::<u32>(info), Some(WRPPACKAGE_SIZE), "what is filled");
         assert_eq!(field(0, PackageInfo::ID), b"org.example.app");
         let shown = field(PackageInfo::ID, PackageInfo::NAME);
         assert_eq!(shown.len(), PackageInfo::NAME - 1, "cut to fit");
@@ -1031,10 +1031,12 @@ mod tests {
         assert_eq!(query("C:\\NONE.WAP"), ERROR_FILE_NOT_FOUND);
         assert_eq!(query("C:\\JUNK.WAP"), ERROR_BAD_FORMAT);
         assert_eq!(query("C:\\LONG.WAP"), crate::loader::vfs::Os2Error::FILENAME_EXCED_RANGE.0, "refused, not cut");
-        assert_eq!(l.wrp_query_package_info(0, info), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.wrp_query_package(0, info), ERROR_INVALID_PARAMETER);
         l.guest_write_bytes(name, b"C:\\APP.WAP\0").unwrap();
-        assert_eq!(l.wrp_query_package_info(name, 0), ERROR_INVALID_PARAMETER);
-        assert_eq!(l.wrp_query_package_info(name, u32::MAX - 10), ERROR_INVALID_PARAMETER, "outside guest memory");
+        assert_eq!(l.wrp_query_package(name, 0), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.wrp_query_package(name, u32::MAX - 10), ERROR_INVALID_PARAMETER, "outside guest memory");
+        sized(WRPPACKAGE_SIZE - 1);
+        assert_eq!(l.wrp_query_package(name, info), ERROR_INVALID_PARAMETER, "without room for all of it");
     }
 
     /// ASSOCTYPE / ASSOCFILTER lists (ADR-0165 addendum): only whole items
