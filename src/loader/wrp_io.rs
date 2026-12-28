@@ -87,6 +87,9 @@ struct Request {
     stream: Option<Stream>,
     /// What the handle named when submitted.
     kind: Option<super::doscalls::HandleTarget>,
+    /// A protected handle (`DosProtectOpen`), which only the calls with its
+    /// lock may use.
+    kept: bool,
 }
 
 /// Where a request's buffer is.
@@ -280,6 +283,7 @@ impl super::Loader {
         let file = (matches!(op, WRPIO_READ | WRPIO_WRITE)
             && matches!(self.handle_target(handle), Some(super::doscalls::HandleTarget::File)))
             .then(|| self.shared.drive_mgr.lock_or_recover().io_target(handle).ok()).flatten();
+        let kept = matches!(op, WRPIO_READ | WRPIO_WRITE) && self.plain(handle, || NO_ERROR) != NO_ERROR;
         let kind = if file.is_some() { Some(super::doscalls::HandleTarget::File) } else { self.handle_target(handle) };
         let stream = match op {
             WRPIO_RECV | WRPIO_SEND => self.so_fd(handle).map(Stream::Socket),
@@ -291,7 +295,7 @@ impl super::Loader {
             }
             _ => None,
         };
-        Some((Request { op, buffer, len, offset, tag, data, file, stream, kind }, r.cb))
+        Some((Request { op, buffer, len, offset, tag, data, file, stream, kind, kept }, r.cb))
     }
 
     /// Where the buffer at `p` is: below 4 GB; for a WE program also in its
@@ -418,6 +422,7 @@ impl super::Loader {
         // A file resolved at submit stays that file, whatever the number
         // names now (ADR-0193 rule 1).
         // A pipe too, resolved the same way (round four).
+        if req.kept { return Err(ERROR_ACCESS_DENIED); }
         let kind = req.kind;
         match (kind, &req.stream) {
             (Some(super::doscalls::HandleTarget::Console(_)), None) => Err(ERROR_NOT_SUPPORTED),
@@ -460,6 +465,7 @@ impl super::Loader {
     /// A write to a file or pipe handle.
     fn io_write(&self, req: &Request, cancelled: &dyn Fn() -> bool) -> Result<u32, u32> {
         // As io_read: a file resolved at submit stays that file.
+        if req.kept { return Err(ERROR_ACCESS_DENIED); }
         let kind = req.kind;
         match (kind, &req.stream) {
             (Some(super::doscalls::HandleTarget::Console(_)), None) => Err(ERROR_NOT_SUPPORTED),
@@ -753,6 +759,27 @@ mod tests {
             let at = COMPS + i * WRPIORESULT_SIZES[0] as u32;
             (l.guest_read::<u32>(at).unwrap(), l.guest_read::<u32>(at + 4).unwrap(), l.guest_read::<u32>(at + 8).unwrap())
         }).collect()
+    }
+
+    /// A protected handle is not read or written without its lock here
+    /// either.
+    #[test]
+    fn a_protected_handle_is_refused() {
+        let l = Loader::new_mock();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("A.TXT"), b"kept").unwrap();
+        l.shared.drive_mgr.lock_or_recover().mount(2,
+            Box::new(crate::loader::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        l.guest_write_bytes(BUF, b"C:\\A.TXT\0").unwrap();
+        assert_eq!(l.dos_protect_open(BUF, OUT, 0, Default::default(), 1, crate::loader::constants::OPEN_FLAGS_PROTECTED_HANDLE | 0x42, 0, OUT + 4), NO_ERROR);
+        let h = l.guest_read::<u32>(OUT).unwrap();
+        for op in [WRPIO_READ, WRPIO_WRITE] {
+            put_request(&l, 0, [op, h, BUF, 4, 0, 1]);
+            let req = l.read_request(GuestPtr::narrow(REQS)).expect("a request").0;
+            let done = if op == WRPIO_READ { l.io_read(&req, &|| false).map(|_| 0) } else { l.io_write(&req, &|| false) };
+            assert_eq!(done, Err(ERROR_ACCESS_DENIED));
+        }
+        assert_eq!(std::fs::read(dir.path().join("A.TXT")).unwrap(), b"kept");
     }
 
     /// ADR-0193 rule 1 (round three): a request on a file handle is

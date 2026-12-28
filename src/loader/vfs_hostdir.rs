@@ -141,8 +141,16 @@ impl DirCache {
     /// stand-in for.
     fn lookup(&self, root: &RootDir, dir: &Path, component: &str) -> std::io::Result<Option<OsString>> {
         let lower = component.to_ascii_lowercase();
-        let find = |entry: &DirCacheEntry| entry.names.get(&lower)
-            .or_else(|| entry.others.iter().find(|raw| names::stands_for(component, raw))).cloned();
+        // A stand-in of two files names neither: a call would reach the
+        // wrong one.
+        let find = |entry: &DirCacheEntry| -> std::io::Result<Option<OsString>> {
+            if let Some(name) = entry.names.get(&lower) { return Ok(Some(name.clone())); }
+            let mut meant = entry.others.iter().filter(|raw| names::stands_for(component, raw));
+            match (meant.next(), meant.next()) {
+                (Some(_), Some(_)) => Err(std::io::ErrorKind::PermissionDenied.into()),
+                (one, _) => Ok(one.cloned()),
+            }
+        };
         let mut cache = self.entries.lock().unwrap();
 
         // A fresh entry that knows the name answers. A name it does not
@@ -150,7 +158,7 @@ impl DirCache {
         // this backend (a shell redirection, another process).
         if let Some(entry) = cache.get(dir)
             && entry.created.elapsed().as_millis() < DIR_CACHE_TTL_MS
-            && let Some(name) = find(entry) {
+            && let Some(name) = find(entry)? {
                 return Ok(Some(name));
         }
 
@@ -165,7 +173,7 @@ impl DirCache {
         let entry = DirCacheEntry { names, others, created: Instant::now() };
         let result = find(&entry);
         cache.insert(dir.to_path_buf(), entry);
-        Ok(result)
+        result
     }
 
     /// Invalidate cache for a directory (call after creating/deleting/renaming files).
@@ -781,7 +789,8 @@ impl HostDirBackend {
             Err(e) if is(&e, libc::ENOENT) => {
                 // A dangling symbolic link is no new file: creating "through"
                 // it would make the file at its target, wherever that lies.
-                if self.beneath.symlink_metadata(path).is_ok() {
+                // (Anything else has been made since.)
+                if self.beneath.symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
                     return denied("Dangling link", path);
                 }
                 // For new files, the parent (which must exist).
@@ -1102,7 +1111,13 @@ impl HostDirBackend {
         // blocking, waiting for a reader under the drive manager's lock).
         let fifo = found.is_some_and(|t| t.is_fifo());
         let mut flags = if fifo { libc::O_NONBLOCK } else { 0 };
-        if action != OpenAction::Existed { flags |= libc::O_CREAT; }
+        match action {
+            OpenAction::Existed => {}
+            OpenAction::Replaced => flags |= libc::O_CREAT,
+            // Really made here: another program may have made it since the
+            // look, and it is its file then.
+            OpenAction::Created => flags |= libc::O_CREAT | libc::O_EXCL,
+        }
         let file = match self.beneath.open_file(path, access | flags, 0o666) {
             // A file its owner may only write.
             Err(e) if mode == OpenMode::WriteOnly && e.kind() == std::io::ErrorKind::PermissionDenied =>
@@ -1117,8 +1132,33 @@ impl HostDirBackend {
         if file_sharing::claim(&file, mode, sharing) == Err(file_sharing::Refused::Violation) {
             return Err(Os2Error::SHARING_VIOLATION);
         }
-        if action == OpenAction::Replaced { file.set_len(0).map_err(|e| Self::map_io_error(&e))?; }
+        if action == OpenAction::Replaced { Self::empty(&file)?; }
         Ok((file, false))
+    }
+
+    /// Take the content of `file` away, unless another program has locked
+    /// some of it.
+    fn empty(file: &File) -> VfsResult<()> {
+        if !file_sharing::range_is_free(file, 0, u64::MAX, true) { return Err(Os2Error::LOCK_VIOLATION); }
+        file.set_len(0).map_err(|e| Self::map_io_error(&e))
+    }
+
+    /// `path` opened for writing by Warpine's own code (CMD's redirections
+    /// and joining `COPY`), with a writer's marks for as long as the file is
+    /// open, and emptied unless `append`.
+    fn open_to_write(&self, path: &Path, append: bool) -> VfsResult<File> {
+        let flags = libc::O_CREAT | libc::O_NONBLOCK;
+        // The marks need a descriptor that reads.
+        let file = match self.beneath.open_file(path, libc::O_RDWR | flags, 0o666) {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => self.beneath.open_file(path, libc::O_WRONLY | flags, 0o666),
+            other => other,
+        }.map_err(|e| Self::map_io_error(&e))?;
+        if !file.metadata().is_ok_and(|m| m.is_file()) { return Err(Os2Error::ACCESS_DENIED); }
+        if file_sharing::claim(&file, OpenMode::WriteOnly, SharingMode::DenyNone) == Err(file_sharing::Refused::Violation) {
+            return Err(Os2Error::SHARING_VIOLATION);
+        }
+        if !append { Self::empty(&file)?; }
+        Ok(file)
     }
 
     /// A second look at `host`'s file, for the marks others set on it;
@@ -1135,8 +1175,10 @@ impl HostDirBackend {
     }
 }
 
-impl VfsBackend for HostDirBackend {
-    fn open(
+impl HostDirBackend {
+    /// [`VfsBackend::open`] by one look at what is there. `FILE_EXISTS`:
+    /// the file to make has been made by another program since.
+    fn open_as_found(
         &self,
         path: &str,
         mode: OpenMode,
@@ -1207,11 +1249,64 @@ impl VfsBackend for HostDirBackend {
         Ok((VfsFileHandle(handle_id), action))
     }
 
+    /// [`VfsBackend::rename`]; unless `replace`, a target that is there is
+    /// `FILE_EXISTS`.
+    fn rename_as(&self, old_path: &str, new_path: &str, replace: bool) -> VfsResult<()> {
+        let old_host = self.resolve_existing(old_path)?;
+        // An existing target is replaced (the profiles' atomic save;
+        // DosMove refuses it first, `DriveManager::rename_file`); the same
+        // entry under another case is a rename that takes the caller's
+        // spelling of the name (the Reference: DosMove "can be used to
+        // change the case of a file").
+        let same = match self.resolve_existing(new_path) {
+            Ok(existing) => existing == old_host,
+            Err(Os2Error::TOO_MANY_OPEN_FILES) => return Err(Os2Error::TOO_MANY_OPEN_FILES),
+            Err(_) => false,
+        };
+        let new_host = match new_path.rsplit('/').next().filter(|n| same && !n.is_empty() && *n != "." && *n != "..") {
+            // Its stand-in is no other name.
+            Some(name) if old_host.file_name().is_some_and(|raw| names::stands_for(name, raw)) => return Ok(()),
+            Some(name) => old_host.with_file_name(names::new_name(name)?),
+            None => self.resolve_for_create(new_path)?,
+        };
+        self.enforce_sandbox(&new_host)?;
+        let renamed = if replace || same { self.beneath.rename(&old_host, &new_host) } else { self.beneath.rename_new(&old_host, &new_host) };
+        renamed.map_err(|e| Self::map_io_error(&e))?;
+        // EAs and attributes go with it (extended attributes do anyway).
+        self.move_sidecars(&old_host, &new_host);
+        if let Some(p) = old_host.parent() { self.dir_cache.invalidate(p); }
+        if let Some(p) = new_host.parent() { self.dir_cache.invalidate(p); }
+        Ok(())
+    }
+}
+
+/// Looks at a file to make that others make and delete meanwhile.
+const OPEN_TRIES: u32 = 8;
+
+impl VfsBackend for HostDirBackend {
+    fn open(&self, path: &str, mode: OpenMode, sharing: SharingMode, flags: OpenFlags, attributes: FileAttribute)
+        -> VfsResult<(VfsFileHandle, OpenAction)> {
+        for _ in 0..OPEN_TRIES {
+            match self.open_as_found(path, mode, sharing, flags, attributes) {
+                Err(e) if e == Os2Error::FILE_EXISTS => {}
+                done => return done,
+            }
+        }
+        Err(Os2Error::ACCESS_DENIED)
+    }
+
     fn close(&self, handle: VfsFileHandle) -> VfsResult<()> {
         let entry = self.files.lock().unwrap().remove(&handle.0)
             .ok_or(Os2Error::INVALID_HANDLE)?;
         self.sharing.lock().unwrap().remove(&entry.host_path, handle.0);
-        if !entry.stream && !entry.given.load(Ordering::Relaxed) { file_sharing::release(&entry.file); }
+        if entry.stream { return Ok(()); }
+        if entry.given.load(Ordering::Relaxed) {
+            // The file stays open elsewhere, with its marks; the ranges were
+            // this handle's.
+            for held in entry.held().drain(..) { let _ = file_sharing::unlock_range(&entry.file, held.range.offset, held.range.length); }
+        } else {
+            file_sharing::release(&entry.file);
+        }
         Ok(())
     }
 
@@ -1284,7 +1379,11 @@ impl VfsBackend for HostDirBackend {
     fn flush(&self, handle: VfsFileHandle) -> VfsResult<()> {
         let entry = self.open_file(handle)?;
         if entry.stream { return Ok(()); }
-        entry.file.sync_all().map_err(|e| Self::map_io_error(&e))
+        match entry.file.sync_all() {
+            // The host's file system keeps nothing back.
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) => Ok(()),
+            done => done.map_err(|e| Self::map_io_error(&e)),
+        }
     }
 
     fn clone_host_file(&self, handle: VfsFileHandle) -> Option<File> {
@@ -1324,12 +1423,9 @@ impl VfsBackend for HostDirBackend {
     }
 
     fn open_host_file(&self, rel: &str, how: super::vfs::HostOpen) -> VfsResult<File> {
-        let (host, flags) = match how {
-            super::vfs::HostOpen::Read => (self.resolve_existing(rel)?, libc::O_RDONLY),
-            super::vfs::HostOpen::Write { append } => {
-                let host = self.resolve_ci(rel)?.map_or_else(|| self.resolve_for_create(rel), Ok)?;
-                (host, libc::O_WRONLY | libc::O_CREAT | if append { libc::O_APPEND } else { libc::O_TRUNC })
-            }
+        let (host, append) = match how {
+            super::vfs::HostOpen::Read => (self.resolve_existing(rel)?, None),
+            super::vfs::HostOpen::Write { append } => (self.resolve_ci(rel)?.map_or_else(|| self.resolve_for_create(rel), Ok)?, Some(append)),
         };
         self.enforce_sandbox(&host)?;
         let open_path = self.sandboxed_path(&host)?;
@@ -1337,14 +1433,17 @@ impl VfsBackend for HostDirBackend {
         // 2026-12-11): a FIFO or a device there opened blocking held the
         // caller, under the drive manager's lock, for good; its callers
         // (programs, CMD's TYPE, COPY and redirections) want files.
-        let file = self.beneath.open_file(&open_path, flags | libc::O_NONBLOCK, 0o666).map_err(|e| Self::map_io_error(&e))?;
+        let file = match append {
+            None => self.beneath.open_file(&open_path, libc::O_RDONLY | libc::O_NONBLOCK, 0).map_err(|e| Self::map_io_error(&e))?,
+            Some(append) => self.open_to_write(&open_path, append)?,
+        };
         if !file.metadata().is_ok_and(|m| m.file_type().is_file()) {
             return Err(Os2Error::ACCESS_DENIED);
         }
         use std::os::fd::AsRawFd;
         // SAFETY: F_SETFL on the descriptor just opened, owned here.
-        unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags & libc::O_APPEND) };
-        if flags & libc::O_CREAT != 0 && let Some(parent) = host.parent() {
+        unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, if append == Some(true) { libc::O_APPEND } else { 0 }) };
+        if append.is_some() && let Some(parent) = host.parent() {
             self.dir_cache.invalidate(parent);
         }
         Ok(file)
@@ -1515,34 +1614,9 @@ impl VfsBackend for HostDirBackend {
         result
     }
 
-    fn rename(&self, old_path: &str, new_path: &str) -> VfsResult<()> {
-        let old_host = self.resolve_existing(old_path)?;
-        // An existing target is replaced (the profiles' atomic save;
-        // DosMove refuses it first, `DriveManager::rename_file`); the same
-        // entry under another case is a rename that takes the caller's
-        // spelling of the name (the Reference: DosMove "can be used to
-        // change the case of a file").
-        let same = match self.resolve_existing(new_path) {
-            Ok(existing) => existing == old_host,
-            Err(Os2Error::TOO_MANY_OPEN_FILES) => return Err(Os2Error::TOO_MANY_OPEN_FILES),
-            Err(_) => false,
-        };
-        let new_host = match new_path.rsplit('/').next().filter(|n| same && !n.is_empty() && *n != "." && *n != "..") {
-            // Its stand-in is no other name.
-            Some(name) if old_host.file_name().is_some_and(|raw| names::stands_for(name, raw)) => return Ok(()),
-            Some(name) => old_host.with_file_name(names::new_name(name)?),
-            None => self.resolve_for_create(new_path)?,
-        };
-        self.enforce_sandbox(&new_host)?;
-        let result = self.beneath.rename(&old_host, &new_host).map_err(|e| Self::map_io_error(&e));
-        if result.is_ok() {
-            // EAs and attributes go with it (extended attributes do anyway).
-            self.move_sidecars(&old_host, &new_host);
-            if let Some(p) = old_host.parent() { self.dir_cache.invalidate(p); }
-            if let Some(p) = new_host.parent() { self.dir_cache.invalidate(p); }
-        }
-        result
-    }
+    fn rename(&self, old_path: &str, new_path: &str) -> VfsResult<()> { self.rename_as(old_path, new_path, true) }
+
+    fn rename_new(&self, old_path: &str, new_path: &str) -> VfsResult<()> { self.rename_as(old_path, new_path, false) }
 
     fn query_path_info(&self, path: &str, _level: u32) -> VfsResult<FileStatus> {
         let host_path = self.resolve_existing(path)?;
@@ -1728,7 +1802,13 @@ impl VfsBackend for HostDirBackend {
 
     fn allows(&self, path: &str, wanted: PathUse) -> bool {
         let Ok(host) = self.resolve_existing(path) else { return true };
-        if self.sharing.lock().unwrap().holds(&host) { return wanted != PathUse::Remove; }
+        if self.sharing.lock().unwrap().holds(&host) {
+            if wanted == PathUse::Remove { return false; }
+            // Its own handle asks what the others are; several cannot tell
+            // one another from other programs' (unverified).
+            let own: Vec<_> = self.files.lock().unwrap().values().filter(|f| f.host_path == host && !f.stream).cloned().collect();
+            return match own.as_slice() { [one] => file_sharing::allows(&one.file, wanted), _ => true };
+        }
         self.probe(&host).is_none_or(|f| file_sharing::allows(&f, wanted))
     }
 
@@ -2796,6 +2876,109 @@ mod tests {
         assert_eq!(backend.write_at(b, 20, b"x"), Ok(1));
         assert_eq!(backend.set_file_size(b, 6), Err(Os2Error::LOCK_VIOLATION), "cuts what is locked");
         assert_eq!(backend.query_file_info(b, 1).unwrap().file_size, 21);
+    }
+
+    /// Of openers that make one file at once, one has made it.
+    #[test]
+    fn a_file_is_made_once() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let programs: Vec<_> = (0..6).map(|_| HostDirBackend::new(tmp.path().to_path_buf()).unwrap()).collect();
+        for round in 0..200 {
+            let start = std::sync::Barrier::new(programs.len());
+            let made: Vec<_> = std::thread::scope(|s| {
+                let running: Vec<_> = programs.iter().map(|b| s.spawn(|| {
+                    start.wait();
+                    b.open(&format!("lock{round}"), OpenMode::ReadWrite, SharingMode::DenyNone, OpenFlags::from_raw(0x10), FileAttribute::NORMAL).map(|_| ())
+                })).collect();
+                running.into_iter().map(|r| r.join().unwrap()).collect()
+            });
+            assert_eq!(made.iter().filter(|m| m.is_ok()).count(), 1, "{round}: {made:?}");
+            assert!(made.iter().all(|m| matches!(m, Ok(()) | Err(Os2Error::OPEN_FAILED))), "{made:?}");
+        }
+    }
+
+    /// A move onto a file made since the look replaces nothing.
+    #[test]
+    fn a_new_name_replaces_nothing() {
+        let (tmp, b) = create_temp_backend();
+        for name in ["a", "b"] { fs::write(tmp.path().join(name), name).unwrap(); }
+        assert_eq!(b.rename_new("a", "b"), Err(Os2Error::FILE_EXISTS));
+        assert_eq!(b.rename_new("a", "A"), Ok(()));
+        assert_eq!(b.rename_new("a", "c"), Ok(()));
+        assert_eq!(b.rename("c", "b"), Ok(()));
+        assert_eq!(fs::read(tmp.path().join("b")).unwrap(), b"a");
+    }
+
+    /// A file somebody has locked some of, or keeps for itself, is not
+    /// emptied: not by a replacing open, nor by CMD's `>`.
+    #[test]
+    fn a_file_in_use_is_not_emptied() {
+        use super::super::vfs::HostOpen;
+        let (tmp, a) = create_temp_backend();
+        let b = HostDirBackend::new(tmp.path().to_path_buf()).unwrap();
+        fs::write(tmp.path().join("F"), "content").unwrap();
+        let open = |by: &HostDirBackend, sharing, flags| by.open("F", OpenMode::ReadWrite, sharing, OpenFlags::from_raw(flags), FileAttribute::NORMAL).map(|(h, _)| h);
+        let there = || fs::read(tmp.path().join("F")).unwrap() == b"content";
+        let write = |append| b.open_host_file("F", HostOpen::Write { append }).map(|_| ());
+        let h = open(&a, SharingMode::DenyNone, 1).unwrap();
+        a.set_file_locks(h, &[], &[FileLockRange { offset: 100, length: 1 }], false).unwrap();
+        assert_eq!(open(&b, SharingMode::DenyNone, 2), Err(Os2Error::LOCK_VIOLATION));
+        assert_eq!(write(false), Err(Os2Error::LOCK_VIOLATION));
+        assert_eq!(write(true), Ok(()));
+        a.close(h).unwrap();
+        let h = open(&a, SharingMode::DenyWrite, 1).unwrap();
+        assert_eq!([write(false), write(true)], [Err(Os2Error::SHARING_VIOLATION); 2]);
+        assert!(there());
+        a.close(h).unwrap();
+        // While it is written to, it is in use.
+        let out = b.open_host_file("F", HostOpen::Write { append: false }).unwrap();
+        assert!(!a.allows("F", PathUse::Remove));
+        assert_eq!(open(&a, SharingMode::DenyWrite, 1), Err(Os2Error::SHARING_VIOLATION));
+        drop(out);
+        assert!(a.allows("F", PathUse::Remove));
+    }
+
+    /// A child keeps its parent's file, not the ranges the parent had
+    /// locked and lets go of by closing it.
+    #[test]
+    fn a_closed_handles_ranges_are_free_though_a_child_has_the_file() {
+        let (tmp, a) = create_temp_backend();
+        let b = HostDirBackend::new(tmp.path().to_path_buf()).unwrap();
+        fs::write(tmp.path().join("F"), "0123").unwrap();
+        let open = |by: &HostDirBackend, sharing| by.open("F", OpenMode::ReadWrite, sharing, OpenFlags::from_raw(1), FileAttribute::NORMAL).map(|(h, _)| h);
+        let range = FileLockRange { offset: 0, length: 4 };
+        let h = open(&a, SharingMode::DenyNone).unwrap();
+        a.set_file_locks(h, &[], &[range], false).unwrap();
+        let childs = a.clone_host_file(h).unwrap();
+        let other = open(&b, SharingMode::DenyNone).unwrap();
+        assert_eq!(b.set_file_locks(other, &[], &[range], false), Err(Os2Error::LOCK_VIOLATION));
+        a.close(h).unwrap();
+        assert_eq!(b.set_file_locks(other, &[], &[range], false), Ok(()));
+        b.close(other).unwrap();
+        assert_eq!(open(&b, SharingMode::DenyReadWrite), Err(Os2Error::SHARING_VIOLATION), "the child has it open");
+        drop(childs);
+        assert!(open(&b, SharingMode::DenyReadWrite).is_ok());
+    }
+
+    /// Two files shown under one stand-in: it opens neither, rather than
+    /// the wrong one.
+    #[test]
+    fn a_stand_in_of_two_files_names_neither() {
+        let (tmp, b) = create_temp_backend();
+        let mut seen = HashMap::new();
+        let (stand_in, one, two) = (0x4E00u32..0x9FFF).filter_map(char::from_u32).find_map(|c| {
+            let name = c.to_string();
+            let shown = names::shown(std::ffi::OsStr::new(&name), 437).into_owned();
+            seen.insert(shown.clone(), name.clone()).map(|other| (shown, other, name))
+        }).expect("20 bits of 20,000 names meet");
+        fs::write(tmp.path().join(&one), "one").unwrap();
+        assert!(b.query_path_info(&stand_in, 1).is_ok());
+        fs::write(tmp.path().join(&two), "two").unwrap();
+        b.dir_cache.invalidate(tmp.path());
+        assert_eq!(b.delete(&stand_in), Err(Os2Error::ACCESS_DENIED));
+        assert_eq!(b.open(&stand_in, OpenMode::ReadWrite, SharingMode::DenyNone, OpenFlags::from_raw(0x12), FileAttribute::NORMAL).err(), Some(Os2Error::ACCESS_DENIED));
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
+        assert!(b.query_path_info(&one, 1).is_ok(), "its own name does");
     }
 
     /// ADR-0247: a write the disk has no room for leaves the file its size

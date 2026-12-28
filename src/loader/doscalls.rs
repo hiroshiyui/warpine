@@ -276,8 +276,12 @@ impl super::Loader {
         // or the thread's end can stop (ADR-0035 addendum); the drive
         // manager's lock is not held while it waits.
         const FIFO_OPEN_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+        // Read-only comes last: before, it would keep the EAs out, and the
+        // file from being removed again.
+        let readonly_after = new.attributes & FileAttribute::READONLY.0 != 0 && (new.size > 0 || eas.is_some());
+        let at_once = FileAttribute(if readonly_after { new.attributes & !FileAttribute::READONLY.0 } else { new.attributes });
         let (handle, action) = loop {
-            match super::vfs::open_file(&self.shared.drive_mgr, &name, mode, sharing, flags, FileAttribute(new.attributes)) {
+            match super::vfs::open_file(&self.shared.drive_mgr, &name, mode, sharing, flags, at_once) {
                 Ok(r) => break r,
                 Err(e) if e == Os2Error::FILE_NOT_FOUND && sized_unwritable && creates => return ERROR_INVALID_PARAMETER,
                 Err(e) if e == Os2Error::PIPE_NOT_CONNECTED => {
@@ -287,6 +291,7 @@ impl super::Loader {
                 Err(e) => return e.0,
             }
         };
+        let made = self.shared.drive_mgr.lock_or_recover().file_path(handle).ok().filter(|_| action == OpenAction::Created);
         let target = {
             let mut dm = self.shared.drive_mgr.lock_or_recover();
             dm.set_fh_state(handle, fs_open_mode);
@@ -301,9 +306,14 @@ impl super::Loader {
         // No room for the size, or EAs that could not be set: the program
         // gets no handle, and no file.
         if rc != NO_ERROR {
+            // Before its handle closes: then the name may be another's.
+            if let Some(made) = made { self.shared.drive_mgr.lock_or_recover().remove_made(&made, false); }
             self.dos_close(handle);
-            if action == OpenAction::Created { let _ = self.shared.drive_mgr.lock_or_recover().delete_file(&name); }
             return rc;
+        }
+        if readonly_after && action != OpenAction::Existed {
+            let attributes = FileAttribute(new.attributes | FileAttribute::ARCHIVE.0);
+            let _ = self.shared.drive_mgr.lock_or_recover().set_file_info(handle, FIL_STANDARD, &super::vfs::FileStatus { attributes, ..Default::default() });
         }
         self.write_out::<u32>(phf_ptr, handle);
         if pul_action_ptr != 0 {
@@ -1039,8 +1049,8 @@ impl super::Loader {
             dm.resolve_path(&name).ok()
         };
         if peaop2 == 0 { return NO_ERROR; }
-        let rc = self.apply_eas(target, eas, peaop2);
-        if rc != NO_ERROR { let _ = self.shared.drive_mgr.lock_or_recover().delete_dir(&name); }
+        let rc = self.apply_eas(target.clone(), eas, peaop2);
+        if rc != NO_ERROR && let Some(made) = target { self.shared.drive_mgr.lock_or_recover().remove_made(&made, true); }
         rc
     }
 
@@ -2821,6 +2831,9 @@ impl super::Loader {
         if requested == Some(old_hf) {
             return NO_ERROR;
         }
+        // The handle asked for is closed by this: a protected one is not,
+        // without its lock.
+        if let Some(n) = requested && self.plain(n, || NO_ERROR) != NO_ERROR { return ERROR_ACCESS_DENIED; }
         let new_h = match target {
             HandleTarget::Pipe => {
                 // The duplicate shares the pipe end and copies the handle

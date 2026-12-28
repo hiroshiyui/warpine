@@ -986,7 +986,7 @@ impl super::Loader {
             }
         }
         if rc != NO_ERROR && let (Some(file), Some(before)) = (&file, before) {
-            file.take_back(before);
+            file.take_back(before, u64::from(done));
             done = 0;
         }
         self.ext_io_end(rc, done, count_at)

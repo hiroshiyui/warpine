@@ -263,6 +263,35 @@ mod tests {
         assert!(!wildcard_match(&"*a".repeat(100), &format!("{}b", "a".repeat(200))));
     }
 
+    /// Every pattern of up to six signs on every name of up to five answers
+    /// as the plain recursive rule does.
+    #[test]
+    fn the_matcher_answers_as_the_plain_rule() {
+        fn plain(pattern: &[char], name: &[char]) -> bool {
+            match (pattern.split_first(), name.split_first()) {
+                (None, _) => name.is_empty(),
+                (Some(('*', rest)), _) => (0..=name.len()).any(|n| plain(rest, &name[n..])),
+                (Some(('?', rest)), None | Some(('.', _))) => plain(rest, name),
+                (Some((p, rest)), Some((n, left))) => (*p == '?' || p == n) && plain(rest, left),
+                (Some(_), None) => false,
+            }
+        }
+        fn words(signs: &[char], longest: usize) -> Vec<Vec<char>> {
+            let mut all = vec![vec![]];
+            let mut from = 0;
+            for _ in 0..longest {
+                let end = all.len();
+                for i in from..end { for &c in signs { all.push([all[i].as_slice(), &[c]].concat()); } }
+                from = end;
+            }
+            all
+        }
+        let names = words(&['a', 'b', '.'], 5);
+        for pattern in words(&['a', '.', '*', '?'], 6) {
+            for name in &names { assert_eq!(matches(&pattern, name), plain(&pattern, name), "{pattern:?} {name:?}"); }
+        }
+    }
+
     #[test]
     fn a_name_is_edited_as_the_reference_says() {
         for (source, edit, want) in [

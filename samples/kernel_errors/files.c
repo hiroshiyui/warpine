@@ -147,6 +147,7 @@ static void locking(HFILE hf, HFILE second)
 {
     FILELOCK none = { 0, 0 }, whole = { 0, 4 };
     FILELOCKL wide = { 0, 4 };
+    HFILE again;
     LISTIO io;
     LISTIOL iol;
     ULONG n, tries = 0;
@@ -165,6 +166,8 @@ static void locking(HFILE hf, HFILE second)
     E(DosRead, ERROR_LOCK_VIOLATION, "a range another handle has", DosRead(second, buf, 1, &n));
     E(DosWrite, ERROR_LOCK_VIOLATION, "a range another handle has", DosWrite(second, "x", 1, &n));
     E(DosSetFileSize, ERROR_LOCK_VIOLATION, "a range another handle has cut off", DosSetFileSize(second, 2));
+    E(DosOpen, ERROR_LOCK_VIOLATION, "a file another handle has locked, to be replaced", opened(FILE_A, MAKE, RW, &again));
+    E(DosCopy, ERROR_LOCK_VIOLATION, "a file another handle has locked", DosCopy((PSZ)FILE_A, (PSZ)NO_FILE, 0));
     memset(&io, 0, sizeof io);
     io.hFile = second;
     io.CmdFlag = LISTIO_READ;

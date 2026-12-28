@@ -203,8 +203,9 @@ impl<D: Drives> Copy<'_, D> {
             if append {
                 let _ = dst.set_file_size(to.handle, old_size);
             } else {
-                drop(to);
+                // While it is still open, so that it is nobody else's.
                 let _ = dst.delete(plan.rel_dst);
+                drop(to);
             }
             return Err(e);
         }
@@ -216,6 +217,8 @@ impl<D: Drives> Copy<'_, D> {
     fn content(&self, from: &Open, to: &Open, base: u64) -> VfsResult<()> {
         // By the host itself, which keeps holes and shares blocks.
         if let (Some(a), Some(b)) = (from.backend.data_file(from.handle), to.backend.data_file(to.handle)) {
+            // As a read of it would answer.
+            if !super::file_sharing::range_is_free(&a, 0, u64::MAX, false) { return Err(Os2Error::LOCK_VIOLATION); }
             return super::vfs_beneath::copy_data(&a, &b, base, self.stop)
                 .map_err(|e| super::vfs_hostdir::HostDirBackend::map_io_error(&e));
         }
@@ -359,7 +362,7 @@ mod tests {
     /// Not into itself, by its name, by another drive or by a link.
     #[test]
     fn a_folder_is_not_copied_into_itself() {
-        let (mut dm, c, _d) = drives(&[("src/one", "1")]);
+        let (mut dm, c, d) = drives(&[("src/one", "1")]);
         dm.mount(4, Box::new(HostDirBackend::new(c.path().join("src")).unwrap()));
         std::os::unix::fs::symlink("src", c.path().join("link")).unwrap();
         for target in ["C:\\SRC", "C:\\SRC\\SUB", "E:\\SUB", "C:\\LINK\\SUB"] {
@@ -372,6 +375,7 @@ mod tests {
         let rc = copy(&dm, "C:\\SRC", "D:\\SRC", 0);
         let ends = [Os2Error::FILENAME_EXCED_RANGE, Os2Error::FILE_NOT_FOUND, Os2Error::PATH_NOT_FOUND, Os2Error::ACCESS_DENIED];
         assert!(ends.iter().any(|e| e.0 == rc), "{rc}");
+        assert!(std::fs::read_dir(d.path().join("SRC")).unwrap().next().is_some(), "it went some way");
     }
 
     /// A copy that fails leaves no half of a file, and an appended one as
@@ -402,6 +406,9 @@ mod tests {
         dm.close_file(h).unwrap();
         let h = open(&mut dm, "C:\\A", SharingMode::DenyNone);
         assert_eq!(copy(&dm, "C:\\A", "C:\\N", 0), 0, "open, but anybody may read it");
+        dm.set_file_locks(h, &[], &[super::super::vfs::FileLockRange { offset: 0, length: 1 }], false).unwrap();
+        assert_eq!(copy(&dm, "C:\\A", "C:\\M", 0), Os2Error::LOCK_VIOLATION.0, "but for a range");
+        assert!(dm.query_path_info("C:\\M", 1).is_err());
         dm.close_file(h).unwrap();
     }
 

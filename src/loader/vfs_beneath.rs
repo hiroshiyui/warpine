@@ -382,6 +382,20 @@ impl RootDir {
             .map(|_| ())
     }
 
+    /// [`Self::rename`], but `EEXIST` when `new` is there. A host file
+    /// system that cannot say so replaces it.
+    pub fn rename_new(&self, old: &Path, new: &Path) -> io::Result<()> {
+        let (from_dir, from) = self.parent_of(old)?;
+        let (to_dir, to) = self.parent_of(new)?;
+        // SAFETY: renameat2 on valid directory descriptors and
+        // NUL-terminated names.
+        match check(unsafe { libc::renameat2(from_dir.as_raw_fd(), from.as_ptr(), to_dir.as_raw_fd(), to.as_ptr(), libc::RENAME_NOREPLACE) }) {
+            // Also a folder moved into itself, which fails the same again.
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) => self.rename(old, new),
+            done => done.map(|_| ()),
+        }
+    }
+
     /// Every name in directory `host` (opened beneath the root) but `.` and
     /// `..`, as the host spells it: names that are not UTF-8 too (code
     /// review 2026-12-08: they were dropped, so a folder holding one looked

@@ -430,6 +430,9 @@ pub trait VfsBackend: Send + Sync {
     /// Rename or move a file within the same volume.
     fn rename(&self, old_path: &str, new_path: &str) -> VfsResult<()>;
 
+    /// [`Self::rename`], but `FILE_EXISTS` for a target that is there.
+    fn rename_new(&self, old_path: &str, new_path: &str) -> VfsResult<()> { self.rename(old_path, new_path) }
+
     // ── Metadata ──
 
     /// Query file/directory status by path.
@@ -758,7 +761,7 @@ fn split_at_package(rel: &str) -> Option<(String, String)> {
     let normal = normalize_rel_path(rel)?;
     let parts: Vec<&str> = normal.split('/').filter(|p| !p.is_empty()).collect();
     let at = parts.iter().take(parts.len().saturating_sub(1))
-        .position(|p| p.to_ascii_uppercase().ends_with(".WAP"))?;
+        .position(|p| super::names::without_end(p).to_ascii_uppercase().ends_with(".WAP"))?;
     Some((parts[..=at].join("/"), parts[at + 1..].join("/")))
 }
 
@@ -840,9 +843,13 @@ impl IoTarget {
         Some((at, self.backend.query_file_info(self.handle, 1).ok()?.file_size))
     }
     /// Undo the size and the position of a write in pieces, of which one
-    /// did not fit the disk.
-    pub fn take_back(&self, (at, size): (u64, u64)) {
-        let _ = self.backend.set_file_size(self.handle, size);
+    /// did not fit the disk after `done` bytes; the size not when another
+    /// program has changed it meanwhile.
+    pub fn take_back(&self, (at, size): (u64, u64), done: u64) {
+        let end = at.saturating_add(done);
+        if end > size && self.backend.query_file_info(self.handle, 1).is_ok_and(|now| now.file_size == end) {
+            let _ = self.backend.set_file_size(self.handle, size);
+        }
         let _ = self.backend.seek(self.handle, at as i64, SeekMode::Begin);
     }
     pub fn seek(&self, offset: i64, mode: SeekMode) -> VfsResult<u64> { self.backend.seek(self.handle, offset, mode) }
@@ -2342,11 +2349,22 @@ impl DriveManager {
         if rel.is_empty() {
             return Err(Os2Error::ACCESS_DENIED);
         }
-        if self.current_dirs[drive as usize].eq_ignore_ascii_case(&rel) {
+        let current = &self.current_dirs[drive as usize];
+        // By the host's folder too: `SUB.` and a stand-in name it as well.
+        let backend = self.backend(drive)?;
+        if current.eq_ignore_ascii_case(&rel) || backend.to_host_path(&rel).is_some_and(|host| Some(host) == backend.to_host_path(current)) {
             return Err(Os2Error::CURRENT_DIRECTORY);
         }
         self.check_guest_change_at(drive, &rel_path)?;
-        self.backend(drive)?.delete_dir(&rel_path)
+        backend.delete_dir(&rel_path)
+    }
+
+    /// Remove the file or `folder` that a call has just made at a path it
+    /// resolved, as the call fails after all. Its own handle may be open.
+    pub fn remove_made(&self, (drive, rel_path): &(u8, String), folder: bool) {
+        if self.check_guest_change_at(*drive, rel_path).is_err() { return; }
+        let Ok(backend) = self.backend(*drive) else { return };
+        let _ = if folder { backend.delete_dir(rel_path) } else { backend.delete(rel_path) };
     }
 
     /// `ERROR_SHARING_VIOLATION` when the programs that have the file open
@@ -2389,6 +2407,16 @@ impl DriveManager {
             if renamed_rest(&self.current_dirs[drive_old as usize], &old).is_some() {
                 return Err(Os2Error::DIRECTORY_IN_CDS);
             }
+            // The same by the host's folders: `SUB.` and a stand-in name
+            // them as well.
+            let backend = self.backend(drive_old)?;
+            if let Some(from) = backend.to_host_path(&old) {
+                let to = backend.to_host_path(&new).or_else(|| backend.to_host_path_for_create(&new));
+                if to.is_some_and(|to| to != from && to.starts_with(&from)) { return Err(Os2Error::CIRCULARITY_REQUESTED); }
+                if backend.to_host_path(&self.current_dirs[drive_old as usize]).is_some_and(|here| here.starts_with(&from)) {
+                    return Err(Os2Error::DIRECTORY_IN_CDS);
+                }
+            }
         }
         // An existing target is not replaced (TODO(unverified): the Control
         // Program Reference lists ERROR_ACCESS_DENIED without naming the
@@ -2398,7 +2426,8 @@ impl DriveManager {
             return Err(Os2Error::ACCESS_DENIED);
         }
         self.need(drive_old, &rel_old, PathUse::Remove)?;
-        self.backend(drive_old)?.rename(&rel_old, &rel_new)
+        // Made since the look above: it is there.
+        self.backend(drive_old)?.rename_new(&rel_old, &rel_new).map_err(|e| if e == Os2Error::FILE_EXISTS { Os2Error::ACCESS_DENIED } else { e })
     }
 
     /// Copy a file, replacing the target (unit tests).
@@ -3104,11 +3133,62 @@ mod tests {
         let status = FileStatus::default();
         assert_eq!(one.set_path_info(r"C:\DIR\A.TXT", 1, &status), Ok(()), "its own");
         assert_eq!(other.set_path_info(r"C:\DIR\A.TXT", 1, &status), violation);
+        // Not when another has it open besides.
+        let mut third = process();
+        let (theirs, _) = third.open_file(r"C:\DIR\A.TXT", OpenMode::ReadWrite, SharingMode::DenyNone,
+                                          OpenFlags::from_raw(0x01), FileAttribute::NORMAL).unwrap();
+        assert_eq!(one.set_path_info(r"C:\DIR\A.TXT", 1, &status), violation);
+        assert_eq!(one.need(2, "DIR/A.TXT", PathUse::Query), violation, "another writes it");
+        third.close_file(theirs).unwrap();
         one.close_file(hf).unwrap();
         assert_eq!(other.rename_file(r"C:\DIR\A.TXT", r"C:\DIR\B.TXT"), Ok(()));
         assert_eq!(one.rename_file(r"C:\dir", r"C:\NEW"), Ok(()));
         assert_eq!(other.delete_file(r"C:\NEW\B.TXT"), Ok(()));
         assert_eq!(renamed_rest("DIRX/a", "DIR"), None, "a longer name is not inside");
+    }
+
+    /// A folder's name with a dot at its end, or a stand-in, is the folder:
+    /// the current one is not deleted, moved, or moved into itself by it.
+    #[test]
+    fn the_current_directory_is_known_by_every_name() {
+        let c = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(c.path().join("Sub/In")).unwrap();
+        std::fs::create_dir(c.path().join("報告")).unwrap();
+        let mut dm = DriveManager::new();
+        dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(c.path().to_path_buf()).unwrap()));
+        dm.set_current_dir(r"C:\SUB\IN").unwrap();
+        assert_eq!(dm.delete_dir(r"C:\SUB\IN."), Err(Os2Error::CURRENT_DIRECTORY));
+        assert_eq!(dm.rename_file(r"C:\SUB.", r"C:\NEW"), Err(Os2Error::DIRECTORY_IN_CDS));
+        let stand_in = super::super::names::shown(std::ffi::OsStr::new("報告"), 437).into_owned();
+        dm.set_current_dir(&format!("C:\\{stand_in}")).unwrap();
+        for name in ["報告", &stand_in] {
+            assert_eq!(dm.delete_dir(&format!("C:\\{name}")), Err(Os2Error::CURRENT_DIRECTORY), "{name}");
+            assert_eq!(dm.rename_file(&format!("C:\\{name}"), r"C:\NEW"), Err(Os2Error::DIRECTORY_IN_CDS), "{name}");
+        }
+        assert_eq!(dm.rename_file(r"C:\SUB", r"C:\SUB.\X"), Err(Os2Error::CIRCULARITY_REQUESTED));
+        assert_eq!(dm.rename_file(r"C:\SUB.", r"C:\sub"), Ok(()), "another case");
+        assert_eq!(dm.delete_dir(r"C:\SUB\IN."), Ok(()));
+    }
+
+    /// A write in pieces that fails takes back its own bytes only.
+    #[test]
+    fn a_write_taken_back_leaves_what_others_added() {
+        let c = tempfile::tempdir().unwrap();
+        let path = c.path().join("LOG");
+        let mut dm = DriveManager::new();
+        dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(c.path().to_path_buf()).unwrap()));
+        std::fs::write(&path, b"old").unwrap();
+        let (h, _) = dm.open_file(r"C:\LOG", OpenMode::ReadWrite, SharingMode::DenyNone, OpenFlags::from_raw(1), FileAttribute::NORMAL).unwrap();
+        let file = dm.io_target(h).unwrap();
+        for (others, left) in [(&b""[..], &b"old"[..]), (b"theirs", b"oldminetheirs")] {
+            file.seek(0, SeekMode::End).unwrap();
+            let before = file.mark().unwrap();
+            assert_eq!(file.write(b"mine"), Ok(4));
+            std::io::Write::write_all(&mut std::fs::File::options().append(true).open(&path).unwrap(), others).unwrap();
+            file.take_back(before, 4);
+            assert_eq!(std::fs::read(&path).unwrap(), left);
+            assert_eq!(file.seek(0, SeekMode::Current), Ok(3));
+        }
     }
 
     /// DosMove refuses an existing target (a case change of the same name

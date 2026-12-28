@@ -49,6 +49,7 @@ ERROR_PIPE_BUSY = "answers: every instance of the named pipe is in use"
 ERROR_INVALID_NAME = "own: a new name with a sign that no name may have"
 ERROR_INVALID_EA_NAME = "own: an extended attribute with such a name"
 ERROR_EA_LIST_INCONSISTENT = "own: a list of extended attributes whose lengths do not fit"
+ERROR_LOCK_VIOLATION = "own: a file to be replaced, of which another opener has locked some"
 ERROR_INTERRUPT = "own (a_fifo_on_a_drive_waits_in_steps_a_signal_ends): a signal while the open of a host FIFO waits for a reader"
 
 [DosOpenL]
@@ -71,7 +72,7 @@ like = "DosClose"
 [DosDupHandle]
 ERROR_TOO_MANY_OPEN_FILES = "answers: a new handle, when the program has as many as it may"
 ERROR_INVALID_HANDLE = "answers: the handle is not open"
-ERROR_ACCESS_DENIED = "own: a protected handle"
+ERROR_ACCESS_DENIED = "own: a protected handle, to duplicate or to be closed by it"
 ERROR_INVALID_TARGET_HANDLE = "answers: the number asked for is neither an open handle's nor a standard one's"
 
 [DosQueryHType]
@@ -149,7 +150,8 @@ like = "DosListIO"
 
 [DosResetBuffer]
 ERROR_FILE_NOT_FOUND = "unsaid: never"
-ERROR_ACCESS_DENIED = "unsaid: never"
+ERROR_ACCESS_DENIED = "answers (host_errors_have_their_os2_ones): the disk fails"
+ERROR_DISK_FULL = "own (host_errors_have_their_os2_ones): a host that finds only now that the disk is full"
 ERROR_INVALID_HANDLE = "answers: the handle is not open"
 
 [DosSetFilePtr]
@@ -405,6 +407,7 @@ ERROR_DIRECTORY = "answers: a folder onto a file or a device, or into itself"
 ERROR_EAS_NOT_SUPPORTED = "never: every drive that can be written keeps extended attributes"
 ERROR_NEED_EAS_FOUND = "never: every drive that can be written keeps extended attributes"
 ERROR_INVALID_NAME = "own: a sign that no name may have"
+ERROR_LOCK_VIOLATION = "own: another opener has locked some of the source for itself"
 ERROR_WRITE_PROTECT = "own (the_settings_drives_are_mounted_and_a_read_only_one_refuses_changes): a read-only drive, or a package"
 ERROR_INTERRUPT = "own (a_failed_copy_is_taken_back): the program ends meanwhile"
 

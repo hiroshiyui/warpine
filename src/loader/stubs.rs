@@ -1775,6 +1775,20 @@ mod tests {
         assert_eq!(l.guest_read::<u32>(pact), Some(FILE_EXISTED));
         assert_eq!(get("MADE").as_deref(), Some(&b"at open"[..]), "an existing file keeps its EAs");
         assert_eq!(l.dos_close(l.guest_read::<u32>(phf).unwrap()), NO_ERROR);
+        // A read-only file gets them too, and is read-only then.
+        let readonly = put(&l, 0x0030_0200, "C:\\SUB\\KEPT.TXT");
+        let new = super::super::doscalls::NewFile { size: 5, attributes: 1 };
+        assert_eq!(l.dos_open_as(readonly, phf, pact, new, 0x10, OPEN_ACCESS_READWRITE | 0x40, eaop), NO_ERROR);
+        assert_eq!(l.dos_close(l.guest_read::<u32>(phf).unwrap()), NO_ERROR);
+        let made = l.shared.drive_mgr.lock_or_recover().query_path_info("C:\\SUB\\KEPT.TXT", 1).unwrap();
+        assert_eq!((made.file_size, made.attributes.0), (5, 0x21));
+        assert_eq!(l.shared.drive_mgr.lock_or_recover().backend(2).unwrap().get_ea("sub/KEPT.TXT", "MADE").unwrap().value, b"later");
+        std::fs::remove_file(tmp.path().join("sub/KEPT.TXT")).unwrap();
+        // Without room for its size there is no file, read-only or not.
+        let new = super::super::doscalls::NewFile { size: 1 << 60, attributes: 1 };
+        let none = put(&l, 0x0030_0200, "C:\\SUB\\NONE.TXT");
+        assert_eq!(l.dos_open_as(none, phf, pact, new, 0x10, OPEN_ACCESS_READWRITE | 0x40, 0), super::super::vfs::Os2Error::DISK_FULL.0);
+        assert!(!tmp.path().join("sub/NONE.TXT").exists());
         // A list not well formed: nothing opened.
         let other = put(&l, 0x0030_0200, "C:\\SUB\\NONE.TXT");
         l.guest_write::<u8>(fea + 4 + 5, 0).unwrap();

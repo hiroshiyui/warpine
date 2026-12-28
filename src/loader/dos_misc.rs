@@ -385,6 +385,12 @@ mod tests {
         // Only its lock opens it; a handle that is none is the call's to refuse.
         assert_eq!(l.plain(hf, || NO_ERROR), ERROR_ACCESS_DENIED);
         assert_eq!(l.dos_protect(hf, fh_lock(hf) + 1, || NO_ERROR), ERROR_ACCESS_DENIED);
+        // Nor is it closed by a duplicate in its place.
+        assert_eq!(l.dos_open_plain(name, phf, 0, Default::default(), 0x01, 0x40, 0), NO_ERROR);
+        let other = l.guest_read::<u32>(phf).unwrap();
+        l.guest_write::<u32>(phf, hf).unwrap();
+        assert_eq!(l.dos_dup_handle(other, phf), ERROR_ACCESS_DENIED);
+        assert_eq!(l.dos_close(other), NO_ERROR);
         assert_eq!(l.dos_protect(hf, fh_lock(hf), || l.dos_close(hf)), NO_ERROR);
         assert_eq!(l.plain(hf, || 99), 99);
     }

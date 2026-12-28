@@ -778,6 +778,8 @@ impl super::Loader {
     }
 
     fn run_builtin_cmd_main_inner(&self, host_args: &[&str]) -> u32 {
+        // The files its parent has open are its, and its children's.
+        self.take_inherited_files();
         // Synthesise the args vector that CmdShell::run() expects:
         // args[0] = program name (ignored by run()), args[1..] = shell args/flags.
         // OS/2 passes one argument string: the host's arguments (`/C`,
@@ -852,6 +854,24 @@ mod tests {
         let screen = screen_text(&loader);
         assert!(screen.contains("Warpine"), "screen should contain 'Warpine': {:?}", &screen[..80]);
         assert!(screen.contains(&ver_line()), "VER names the release version: {screen:?}");
+    }
+
+    /// The files its parent passed are the shell's under their numbers, and
+    /// so its children's.
+    #[test]
+    fn the_shell_takes_its_parents_files() {
+        let loader = Loader::new_mock();
+        loader.shared.use_sdl_text.store(true, Ordering::Relaxed);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("A.TXT"), b"x").unwrap();
+        loader.shared.drive_mgr.lock_or_recover().mount(2,
+            Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        let from = super::super::vfs::ChildFile { handle: 5, state: 0x42, drive: 2, path: "A.TXT".into(), file: 1 };
+        let file = std::fs::File::open(dir.path().join("A.TXT")).unwrap();
+        loader.shared.inherited_files.lock_or_recover().push((from, Some(file)));
+        loader.run_builtin_cmd_main_inner(&["/C", "VER"]);
+        assert!(loader.shared.drive_mgr.lock_or_recover().is_file(5));
+        assert!(loader.shared.inherited_files.lock_or_recover().is_empty());
     }
 
     #[test]

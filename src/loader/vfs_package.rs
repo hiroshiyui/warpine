@@ -284,6 +284,10 @@ impl VfsBackend for PackageBackend {
         // Nothing can change a package's files: every lock holds at once.
         if self.files.lock_or_recover().contains_key(&handle.0) { Ok(()) } else { Err(Os2Error::INVALID_HANDLE) }
     }
+
+    fn convert_file_lock(&self, handle: VfsFileHandle, range: FileLockRange, shared: bool) -> VfsResult<()> {
+        self.set_file_locks(handle, &[], &[range], shared)
+    }
 }
 
 /// How many bits of a handle name the backend it belongs to: the base
@@ -780,7 +784,8 @@ impl MountedBackend {
         // and `<point>/..` the base, never the mount point's host folder
         // behind the mount (code review 2026-12-06).
         let Some(normal) = super::vfs::normalize_rel_path(path) else { return (0, path.into()) };
-        let parts: Vec<&str> = normal.split('/').filter(|p| !p.is_empty()).collect();
+        // A name's dots and spaces at the end are none of it (`names.rs`).
+        let parts: Vec<&str> = normal.split('/').map(super::names::without_end).filter(|p| !p.is_empty()).collect();
         for (i, (point, _)) in self.mounts.iter().enumerate() {
             // Compared part by part, so a folding that changes a part's
             // length (a ligature, ß) cannot shift the rest.
@@ -880,6 +885,10 @@ impl VfsBackend for MountedBackend {
     fn rename(&self, old: &str, new: &str) -> VfsResult<()> {
         self.both_in_base(old, new)?;
         self.base.rename(old, new)
+    }
+    fn rename_new(&self, old: &str, new: &str) -> VfsResult<()> {
+        self.both_in_base(old, new)?;
+        self.base.rename_new(old, new)
     }
     fn query_path_info(&self, path: &str, level: u32) -> VfsResult<FileStatus> {
         let (w, rel) = self.route(path);
@@ -1105,6 +1114,12 @@ mod tests {
         let (h1, _) = m.open("OWN.TXT", mo, s, f, a).unwrap();
         let (h2, _) = m.open("WARPINE/PACKAGES/org.example.hello/WAP.TOML", mo, s, f, a).unwrap();
         assert_ne!(h1, h2);
+        // Its files take locks, also changed ones: nobody writes them.
+        let range = FileLockRange { offset: 0, length: 10 };
+        m.set_file_locks(h2, &[], &[range], false).unwrap();
+        assert_eq!(m.convert_file_lock(h2, range, true), Ok(()));
+        // A dot at a name's end is none of it.
+        assert_eq!(list(&m, "WARPINE/PACKAGES./org.example.hello./*"), ["BIN", "Docs", "LIB", "WAP.TOML"]);
         let mut buf = [0u8; 3];
         assert_eq!(m.read(h2, &mut buf).unwrap(), 3);
         assert_eq!(&buf, b"[pa");
