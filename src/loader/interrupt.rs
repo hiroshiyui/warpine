@@ -287,6 +287,21 @@ mod tests {
     }
 
     #[test]
+    fn a_wait_on_a_queue_ends_with_a_signal() {
+        let loader = Loader::new_mock();
+        loader.guest_write_bytes(0x3100, b"\\QUEUES\\SIGNAL\0").unwrap();
+        loader.dos_set_signal_exception_focus(SIG_SETFOCUS, 0);
+        assert_eq!(loader.dos_create_queue(0x3000, 0, 0x3100), NO_ERROR);
+        let queue = loader.guest_read::<u32>(0x3000).unwrap();
+        loader.post_signal(XCPT_SIGNAL_BREAK);
+        begin_call(MAIN_TID, true);
+        loader.guest_write::<u32>(0x3010, 0).unwrap();
+        assert_eq!(loader.dos_read_queue(queue, 0, 0x3004, 0x3008, 0, 0, 0, 0), ERROR_INTERRUPT);
+        assert_eq!(loader.dos_peek_queue(queue, 0, 0x3004, 0x3008, 0x3010, 0, 0, 0), ERROR_INTERRUPT);
+        end_call();
+    }
+
+    #[test]
     fn a_termination_interrupts_thread_1_whatever_its_code() {
         let loader = Loader::new_mock();
         begin_call(MAIN_TID, false);

@@ -758,13 +758,13 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
                handler: |l, _v, _i, a| ApiResult::Normal(l.write_queue(value(a[0]), value(a[1]), value(a[2]), a[3], value(a[4]))) },
     // DosReadQueue(hq, pRequest, pcbData, ppbuf, element, fWait, pbPriority, hsem).
     WeNative { module: "QUECALLS", name: "DosReadQueue",
-               handler: |l, _v, _i, a| ApiResult::Normal(l.read_queue(value(a[0]), value(a[4]), value(a[5]), &|e| give_element(l, e, a[1], a[2], a[3], a[6]))) },
+               handler: |l, _v, _i, a| ApiResult::Normal(l.read_queue(value(a[0]), value(a[4]), value(a[5]), value(a[7]), &|e| give_element(l, e, a[1], a[2], a[3], a[6]))) },
     // DosPeekQueue(hq, pRequest, pcbData, ppbuf, pElement, fWait, pbPriority, hsem).
     WeNative { module: "QUECALLS", name: "DosPeekQueue",
                handler: |l, _v, _i, a| {
                    let element = GuestPtr::wide(a[4]);
                    let after = l.read_at::<u32>(element).unwrap_or(0);
-                   ApiResult::Normal(l.peek_queue(value(a[0]), after, value(a[5]), &|e| {
+                   ApiResult::Normal(l.peek_queue(value(a[0]), after, value(a[5]), value(a[7]), &|e| {
                        give_element(l, e, a[1], a[2], a[3], a[6]) && l.write_at::<u32>(element, e.id).is_some()
                    }))
                } },
@@ -853,7 +853,7 @@ mod tests {
         "DosTmrQueryFreq", "DosTmrQueryTime", "DosAsyncTimer", "DosStartTimer", "DosCreatePipe", "DosQueryNPipeSemState", "DosWaitChild",
         "DosWaitThread", "DosQueryCp", "DosSetExtLIBPATH", "DosCreateEventSem", "DosResetEventSem", "DosCreateMutexSem", "DosWaitMuxWaitSem", "DosAddMuxWaitSem",
         "DosEnterMustComplete", "DosExitMustComplete", "DosFreeThreadLocalMemory", "DosDebug",
-        "DosListIO", "DosListIOL", "DosQueryCtryInfo", "DosQueryDBCSEnv", "DosMapCase", "DosQueryCollate", "DosPutMessage",
+        "DosListIO", "DosListIOL", "DosCreateQueue", "DosQueryCtryInfo", "DosQueryDBCSEnv", "DosMapCase", "DosQueryCollate", "DosPutMessage",
         "DosSetSession", "WrpNotifyHost",
     ];
 
@@ -1177,26 +1177,29 @@ mod tests {
         let queue = u64::from(word(hq));
         assert_eq!(call(&l, "DosWriteQueue", &[queue, 9, 4, data, 0]), NO_ERROR);
         const NOWAIT: u64 = 1;
+        put(count, &[0; 4]);
+        assert_eq!(call(&l, "DosCreateEventSem", &[0, count, 0, 0]), NO_ERROR);
+        let posted = u64::from(word(count));
         put(place, &[0xFF; 8]);
         put(element, &0u32.to_le_bytes());
-        assert_eq!(call(&l, "DosPeekQueue", &[queue, request, count, place, element, NOWAIT, priority, 0]), NO_ERROR);
+        assert_eq!(call(&l, "DosPeekQueue", &[queue, request, count, place, element, NOWAIT, priority, posted]), NO_ERROR);
         assert_eq!((wide(place), word(count), word(request + 4)), (data, 4, 9), "the writer's address, whole");
         assert_ne!(word(element), 0);
         put(place, &[0xFF; 8]);
-        assert_eq!(call(&l, "DosReadQueue", &[queue, request, count, place, 0, NOWAIT, priority, 0]), NO_ERROR);
+        assert_eq!(call(&l, "DosReadQueue", &[queue, request, count, place, 0, NOWAIT, priority, posted]), NO_ERROR);
         assert_eq!(wide(place), data);
-        assert_eq!(call(&l, "DosReadQueue", &[queue, request, count, place, 0, NOWAIT, priority, 0]), crate::loader::constants::ERROR_QUE_EMPTY);
+        assert_eq!(call(&l, "DosReadQueue", &[queue, request, count, place, 0, NOWAIT, priority, posted]), crate::loader::constants::ERROR_QUE_EMPTY);
         // A place that is no memory takes no element off.
         assert_eq!(call(&l, "DosWriteQueue", &[queue, 9, 4, data, 0]), NO_ERROR);
-        assert_eq!(call(&l, "DosReadQueue", &[queue, request, count, 0x7000_0000_0000, 0, NOWAIT, priority, 0]), ERROR_INVALID_PARAMETER);
+        assert_eq!(call(&l, "DosReadQueue", &[queue, request, count, 0x7000_0000_0000, 0, NOWAIT, priority, posted]), ERROR_INVALID_PARAMETER);
         assert_eq!(call(&l, "DosQueryQueue", &[queue, count]), NO_ERROR);
         assert_eq!(word(count), 1);
-        assert_eq!(call(&l, "DosReadQueue", &[queue, request, count, place, 0, NOWAIT, priority, 0]), NO_ERROR);
+        assert_eq!(call(&l, "DosReadQueue", &[queue, request, count, place, 0, NOWAIT, priority, posted]), NO_ERROR);
         // The data's word is not an address to a queue: one that looks
         // like the pool's, or the window's, comes back as it was written.
         for cookie in [u64::from(crate::loader::constants::WE_POOL_BASE) + 0x1000, crate::loader::constants::WE_HIGH_BASE + 0x1000, 7] {
             assert_eq!(call(&l, "DosWriteQueue", &[queue, 9, 0, cookie, 0]), NO_ERROR);
-            assert_eq!(call(&l, "DosReadQueue", &[queue, request, count, place, 0, NOWAIT, priority, 0]), NO_ERROR);
+            assert_eq!(call(&l, "DosReadQueue", &[queue, request, count, place, 0, NOWAIT, priority, posted]), NO_ERROR);
             assert_eq!(wide(place), cookie);
         }
 

@@ -614,7 +614,7 @@ static REGISTRY: &[ApiEntry] = &[
     ApiEntry { ordinal: 1024 + 12, module: "QUECALLS", name: "DosQueryQueue",  argc: 2,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_query_queue(a[0],a[1])) },
     ApiEntry { ordinal: 1024 + 13, module: "QUECALLS", name: "DosPeekQueue",   argc: 8,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_peek_queue(a[0],a[1],a[2],a[3],a[4],a[5],a[6])) },
+               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_peek_queue(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7])) },
     ApiEntry { ordinal: 1024 + 14, module: "QUECALLS", name: "DosWriteQueue",  argc: 5,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_write_queue(a[0],a[1],a[2],a[3],a[4])) },
     ApiEntry { ordinal: 1024 + 15, module: "QUECALLS", name: "DosOpenQueue",   argc: 3,

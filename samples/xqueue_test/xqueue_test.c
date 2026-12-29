@@ -40,9 +40,9 @@
 static HQUEUE extra[MAX_PER_PROCESS + 8];
 
 typedef struct {
-    LONG done, queried;
+    LONG done, queried, asked, closed;
     LONG open_rc, owner_pid, dup_rc, give_rc, write_rc, query_rc, count;
-    LONG read_rc, peek_rc, purge_rc, close_rc;
+    LONG read_rc, peek_rc, purge_rc, late_write_rc, late_query_rc, close_rc;
     ULONG data;
 } REPORT;
 
@@ -95,6 +95,12 @@ static int child( void )
     r->read_rc = DosReadQueue( hq, &req, &cb, &pdata, 0, DCWW_NOWAIT, &prio, 0 );
     r->peek_rc = DosPeekQueue( hq, &req, &cb, &pdata, &elem, DCWW_NOWAIT, &prio, 0 );
     r->purge_rc = DosPurgeQueue( hq );
+    /* The parent closes its queue: this one's handle is good for no more
+       than to be closed. */
+    r->asked = 1;
+    for( cb = 0; !r->closed && cb < 500; cb++ ) DosSleep( 20 );
+    r->late_write_rc = DosWriteQueue( hq, 78, 0, NULL, 0 );
+    r->late_query_rc = DosQueryQueue( hq, &cb );
     r->close_rc = DosCloseQueue( hq );
     r->done = 1;
     return 0;
@@ -113,6 +119,7 @@ int main( void )
     ULONG       cb;
     PVOID       pdata;
     BYTE        prio;
+    HEV         hev = 0;
     APIRET      rc;
 
     if( strcmp( arguments(), "child" ) == 0 ) return child();
@@ -120,6 +127,9 @@ int main( void )
     DosAllocSharedMem( (PPVOID)&r, (PSZ)SHNAME, sizeof( REPORT ), PAG_COMMIT | PAG_READ | PAG_WRITE );
     memset( r, 0, sizeof( REPORT ) );
     check( "DosCreateQueue", DosCreateQueue( &hq, QUE_FIFO, (PSZ)QNAME ), NO_ERROR );
+
+    DosCreateEventSem( NULL, &hev, 0, FALSE );
+    check( "DosReadQueue before there is an element", DosReadQueue( hq, &req, &cb, &pdata, 0, DCWW_NOWAIT, &prio, hev ), ERROR_QUE_EMPTY );
 
     DosGetInfoBlocks( &ptib, &ppib );
     DosQueryModuleName( ppib->pib_hmte, sizeof( me ), me );
@@ -130,6 +140,7 @@ int main( void )
     check( "the child started", rc, NO_ERROR );
     kid = res.codeTerminate;
 
+    check( "  its element posts the semaphore given", DosWaitEventSem( hev, 10000 ), NO_ERROR );
     /* The child counts the element before this process takes it. */
     for( cb = 0; !r->queried && cb < 500; cb++ ) DosSleep( 20 );
     rc = DosReadQueue( hq, &req, &cb, &pdata, 0, DCWW_WAIT, &prio, 0 );
@@ -139,6 +150,9 @@ int main( void )
     check( "  its length", cb, 6 );
     check( "  the address it gave", (ULONG)pdata, r->data );
     check( "  the data there", pdata != NULL && strcmp( (char *)pdata, "hello" ) == 0, 1 );
+    for( cb = 0; !r->asked && cb < 500; cb++ ) DosSleep( 20 );
+    check( "DosCloseQueue", DosCloseQueue( hq ), NO_ERROR );
+    r->closed = 1;
     DosWaitChild( DCWA_PROCESS, DCWW_WAIT, &res, &ended, kid );
 
     check( "the child: DosOpenQueue of the parent's queue", r->open_rc, NO_ERROR );
@@ -151,6 +165,8 @@ int main( void )
     check( "  DosReadQueue: not its queue", r->read_rc, ERROR_QUE_PROC_NOT_OWNED );
     check( "  DosPeekQueue: not its queue", r->peek_rc, ERROR_QUE_PROC_NOT_OWNED );
     check( "  DosPurgeQueue: not its queue", r->purge_rc, ERROR_QUE_PROC_NOT_OWNED );
+    check( "  DosWriteQueue once it is closed", r->late_write_rc, ERROR_QUE_INVALID_HANDLE );
+    check( "  DosQueryQueue once it is closed", r->late_query_rc, ERROR_QUE_INVALID_HANDLE );
     check( "  DosCloseQueue", r->close_rc, NO_ERROR );
     check( "  it ran to the end", r->done, 1 );
 
@@ -164,15 +180,13 @@ int main( void )
             if( rc != NO_ERROR ) break;
             n++;
         }
-        check( "named queues one process holds (Warpine's bound)", n + 1, MAX_PER_PROCESS );
+        check( "named queues one process holds (Warpine's bound)", n, MAX_PER_PROCESS );
         check( "  the next: ERROR_QUE_NO_MEMORY", rc, ERROR_QUE_NO_MEMORY );
         while( n > 0 ) DosCloseQueue( extra[--n] );
         rc = DosCreateQueue( &extra[0], QUE_FIFO, (PSZ)"\\QUEUES\\XQUEUE_TEST\\AGAIN" );
         check( "  closed ones make room again", rc, NO_ERROR );
         if( rc == NO_ERROR ) DosCloseQueue( extra[0] );
     }
-    check( "DosCloseQueue", DosCloseQueue( hq ), NO_ERROR );
-
     printf( "xqueue_test: done %d/%d\n", n_passed, n_checks );
     return 0;
 }

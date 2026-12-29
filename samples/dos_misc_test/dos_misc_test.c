@@ -38,6 +38,7 @@ int main(void)
     HFILE   hf;
     FHLOCK  lock;
     HQUEUE  hq;
+    HEV     hev = 0;
     REQUESTDATA req;
     PVOID   data;
     ULONG   len, elem;
@@ -88,24 +89,26 @@ int main(void)
     DosDelete("PROT.TMP");
 
     /* Queues: peeking by element code, reading one element. */
+    DosCreateEventSem(NULL, &hev, 0, FALSE);
     DosCreateQueue(&hq, QUE_FIFO, "\\QUEUES\\DOSMISC");
     DosWriteQueue(hq, 1, 6, "first", 0);
     DosWriteQueue(hq, 2, 7, "second", 0);
     elem = 0;
-    check("DosPeekQueue first", DosPeekQueue(hq, &req, &len, &data, &elem, DCWW_NOWAIT, &prio, 0) == NO_ERROR
+    check("DosPeekQueue first", DosPeekQueue(hq, &req, &len, &data, &elem, DCWW_NOWAIT, &prio, hev) == NO_ERROR
           && strcmp((char *)data, "first") == 0 && req.ulData == 1);
-    check("DosPeekQueue next", DosPeekQueue(hq, &req, &len, &data, &elem, DCWW_NOWAIT, &prio, 0) == NO_ERROR
+    check("DosPeekQueue next", DosPeekQueue(hq, &req, &len, &data, &elem, DCWW_NOWAIT, &prio, hev) == NO_ERROR
           && strcmp((char *)data, "second") == 0);
-    check("DosPeekQueue past the end", DosPeekQueue(hq, &req, &len, &data, &elem, DCWW_NOWAIT, &prio, 0) == ERROR_QUE_EMPTY);
-    check("DosReadQueue an element", DosReadQueue(hq, &req, &len, &data, elem, DCWW_NOWAIT, &prio, 0) == NO_ERROR
+    check("DosPeekQueue past the end", DosPeekQueue(hq, &req, &len, &data, &elem, DCWW_NOWAIT, &prio, hev) == ERROR_QUE_PREV_AT_END);
+    check("DosReadQueue an element", DosReadQueue(hq, &req, &len, &data, elem, DCWW_NOWAIT, &prio, hev) == NO_ERROR
           && strcmp((char *)data, "second") == 0);
     DosQueryQueue(hq, &n);
     check("the other element stays", n == 1);
-    check("DosReadQueue first", DosReadQueue(hq, &req, &len, &data, 0, DCWW_NOWAIT, &prio, 0) == NO_ERROR
+    check("DosReadQueue first", DosReadQueue(hq, &req, &len, &data, 0, DCWW_NOWAIT, &prio, hev) == NO_ERROR
           && strcmp((char *)data, "first") == 0);
-    check("DosReadQueue DCWW_NOWAIT empty", DosReadQueue(hq, &req, &len, &data, 0, DCWW_NOWAIT, &prio, 0) == ERROR_QUE_EMPTY);
-    check("DosReadQueue a gone element", DosReadQueue(hq, &req, &len, &data, elem, DCWW_NOWAIT, &prio, 0) == ERROR_QUE_ELEMENT_NOT_EXIST);
+    check("DosReadQueue DCWW_NOWAIT empty", DosReadQueue(hq, &req, &len, &data, 0, DCWW_NOWAIT, &prio, hev) == ERROR_QUE_EMPTY);
+    check("DosReadQueue a gone element", DosReadQueue(hq, &req, &len, &data, elem, DCWW_NOWAIT, &prio, hev) == ERROR_QUE_ELEMENT_NOT_EXIST);
     DosCloseQueue(hq);
+    DosCloseEventSem(hev);
 
     /* DosQueryProcAddr on the sub-dispatched PM modules. */
     check("DosLoadModule PMWIN", DosLoadModule(NULL, 0, "PMWIN", &hpm) == NO_ERROR);

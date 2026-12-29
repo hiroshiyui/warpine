@@ -283,51 +283,32 @@ impl super::Loader {
     /// an element, left in the queue: the first (`*pElement` 0), or the one
     /// after the element code given; its code goes to `*pElement`.
     #[allow(clippy::too_many_arguments)]
-    pub fn dos_peek_queue(&self, hq: u32, preq: u32, pcb: u32, ppbuf: u32, pelem: u32, wait: u32, pprio: u32) -> u32 {
+    pub fn dos_peek_queue(&self, hq: u32, preq: u32, pcb: u32, ppbuf: u32, pelem: u32, wait: u32, pprio: u32, hev: u32) -> u32 {
         let after = self.guest_read::<u32>(pelem).unwrap_or(0);
         // The writer's address, as DosReadQueue gives it.
-        self.peek_queue(hq, after, wait, &|entry| {
+        self.peek_queue(hq, after, wait, hev, &|entry| {
             self.give_queue_element(entry, preq, pcb, ppbuf, pprio) && self.guest_write::<u32>(pelem, entry.id).is_some()
         })
     }
 
     /// DosPeekQueue's work: the element after the one of code `after` (0:
     /// the first), written out by `give` at the caller's width with its
-    /// code (whether every write went).
-    pub(crate) fn peek_queue(&self, hq: u32, after: u32, wait: u32, give: &dyn Fn(&super::ipc::QueueEntry) -> bool) -> u32 {
-        let Some(q_arc) = self.shared.queue_mgr.lock_or_recover().get(hq) else {
-            // Only the owner peeks at its queue (ADR-0172).
-            return if self.shared.queue_mgr.lock_or_recover().get_remote(hq).is_some() { ERROR_QUE_PROC_NOT_OWNED }
-                   else { ERROR_QUE_INVALID_HANDLE };
-        };
-        let (cond, cond_lock) = {
-            let q = q_arc.lock_or_recover();
-            (std::sync::Arc::clone(&q.cond), std::sync::Arc::clone(&q.cond_lock))
-        };
-        loop {
-            if self.stop_or_restart() { return ERROR_INTERRUPT; }
-            // Closed while this thread waited (ADR-0193 rule 1).
-            if !self.shared.queue_mgr.lock_or_recover().get(hq).is_some_and(|q| std::sync::Arc::ptr_eq(&q, &q_arc)) {
-                return ERROR_QUE_INVALID_HANDLE;
-            }
-            let found = {
-                let q = q_arc.lock_or_recover();
-                let start = match after {
-                    0 => Some(0),
-                    code => q.items.iter().position(|e| e.id == code).map(|p| p + 1),
-                };
-                match start {
-                    None => return ERROR_QUE_ELEMENT_NOT_EXIST,
-                    Some(i) => q.items.get(i).cloned(),
+    /// code (whether every write went). After the last one there is none:
+    /// ERROR_QUE_PREV_AT_END, whether or not the call may wait, which is
+    /// for a queue without elements.
+    pub(crate) fn peek_queue(&self, hq: u32, after: u32, wait: u32, hev: u32, give: &dyn Fn(&super::ipc::QueueEntry) -> bool) -> u32 {
+        let queue = match self.queue_to_read(hq, wait, hev) { Ok(q) => q, Err(rc) => return rc };
+        self.ask_queue(hq, &queue, wait, hev, |q| {
+            let entry = match after {
+                0 => q.items.front()?,
+                code => {
+                    let Some(at) = q.items.iter().position(|e| e.id == code) else { return Some(ERROR_QUE_ELEMENT_NOT_EXIST) };
+                    let Some(next) = q.items.get(at + 1) else { return Some(ERROR_QUE_PREV_AT_END) };
+                    next
                 }
             };
-            if let Some(entry) = found {
-                return if give(&entry) { NO_ERROR } else { ERROR_INVALID_PARAMETER };
-            }
-            if wait != DCWW_WAIT { return ERROR_QUE_EMPTY; }
-            let guard = cond_lock.lock_or_recover();
-            let _ = cond.wait_timeout(guard, std::time::Duration::from_millis(100));
-        }
+            Some(if give(entry) { NO_ERROR } else { ERROR_INVALID_PARAMETER })
+        })
     }
 }
 

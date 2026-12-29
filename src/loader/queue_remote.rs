@@ -54,7 +54,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::constants::*;
-use super::ipc::{QueueEntry, MAX_QUEUE_ITEMS};
+use super::ipc::QueueEntry;
 use super::mutex_ext::MutexExt;
 use super::session_threads::{CannotTell, Identity, Life};
 use super::SharedState;
@@ -389,22 +389,15 @@ impl RemoteQueue {
     }
 }
 
-/// Put `entry` into the local queue `name`'s elements, under the limits a
-/// local write has: `ERROR_QUE_NO_MEMORY` when it is full,
-/// `ERROR_QUE_INVALID_PRIORITY` above 15 in a priority queue.
-pub fn insert_into(shared: &SharedState, name: &str, mut entry: QueueEntry) -> u32 {
-    let Some(q) = ({
+/// Put `entry` into this process's queue `name`, as a write of its own
+/// does. A name it no longer has is a queue it closed: the writer's handle
+/// is invalid.
+pub fn insert_into(shared: &SharedState, name: &str, entry: QueueEntry) -> u32 {
+    let queue = {
         let qm = shared.queue_mgr.lock_or_recover();
         qm.find_by_name(name).and_then(|h| qm.get(h))
-    }) else { return ERROR_QUE_NAME_NOT_EXIST };
-    let mut q = q.lock_or_recover();
-    if q.items.len() >= MAX_QUEUE_ITEMS { return ERROR_QUE_NO_MEMORY; }
-    if q.attr & 0x3 == QUE_PRIORITY && entry.priority > 15 { return ERROR_QUE_INVALID_PRIORITY; }
-    entry.id = q.next_id;
-    q.next_id = q.next_id.wrapping_add(1).max(1);
-    q.insert(entry);
-    q.cond.notify_one();
-    NO_ERROR
+    };
+    queue.map_or(ERROR_QUE_INVALID_HANDLE, |q| super::ipc::add_to_queue(shared, &q, entry))
 }
 
 /// The mount namespace of host process `pid` (`None`: it cannot be told).
@@ -487,7 +480,7 @@ fn serve_writer(shared: Arc<SharedState>, mut s: UnixStream, peer: u32, idle: Du
                 let qm = shared.queue_mgr.lock_or_recover();
                 match qm.find_by_name(&r.name).and_then(|h| qm.get(h)) {
                     Some(q) => (NO_ERROR, q.lock_or_recover().items.len() as u32),
-                    None => (ERROR_QUE_NAME_NOT_EXIST, 0),
+                    None => (ERROR_QUE_INVALID_HANDLE, 0),
                 }
             }
         };
@@ -841,7 +834,7 @@ mod tests {
         let e = q.lock_or_recover().items[0].clone();
         assert_eq!((e.event, e.len, e.addr, e.pid), (5, 9, 0x1234, 42), "REQUESTDATA.pid: the writer's OS/2 id");
         drop(qm);
-        assert_eq!(remote.ask(&Request { name: "\\QUEUES\\NONE".into(), ..write.clone() }, NEVER), Ok((ERROR_QUE_NAME_NOT_EXIST, 0)));
+        assert_eq!(remote.ask(&Request { name: "\\QUEUES\\NONE".into(), ..write.clone() }, NEVER), Ok((ERROR_QUE_INVALID_HANDLE, 0)));
         // A socket whose peer is another process: refused by the writer.
         let impostor = RemoteQueue::new(Named { owner: Identity { pid: 1, start: 0 }, ..named.clone() }, path.clone());
         assert_eq!(impostor.ask(&write, NEVER), Err(ERROR_QUE_INVALID_HANDLE));
@@ -849,6 +842,36 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         let orphan = RemoteQueue::new(named, path);
         assert_eq!(orphan.ask(&write, NEVER), Err(ERROR_QUE_INVALID_HANDLE));
+    }
+
+    /// A writer the session's records do not have, or of another package,
+    /// gets no element in and is told no count.
+    #[test]
+    fn an_owner_refuses_a_writer_it_does_not_serve() {
+        let dir = tempfile::tempdir().unwrap();
+        let l = super::super::Loader::new_mock();
+        l.shared.queue_mgr.lock_or_recover().create_named("\\QUEUES\\T", QUE_FIFO).unwrap();
+        let me = Identity { pid: std::process::id(), start: 1 };
+        let path = socket_path(dir.path(), me.pid);
+        start_listener(&l.shared, path.clone()).unwrap();
+        let remote = RemoteQueue::new(Named { owner: me, ..named(1, "\\QUEUES\\T") }, path);
+        assert_eq!(write_remote(&remote, 1, 0, 0, 0, NEVER), ERROR_ACCESS_DENIED);
+        assert_eq!(query_remote(&remote, NEVER), Err(ERROR_ACCESS_DENIED));
+        assert_eq!(count(&l), 0);
+    }
+
+    /// Its handle in another program only writes, asks and closes; the
+    /// other calls say so before they look at anything else.
+    #[test]
+    fn only_its_program_reads_a_queue() {
+        let l = super::super::Loader::new_mock();
+        let theirs = RemoteQueue::new(named(1, "\\QUEUES\\T"), PathBuf::from("/nowhere"));
+        let hq = l.shared.queue_mgr.lock_or_recover().open_remote(theirs);
+        assert_eq!(l.dos_read_queue(hq, 0, 0x3000, 0x3004, 0, 2, 0, 0), ERROR_QUE_PROC_NOT_OWNED);
+        assert_eq!(l.dos_peek_queue(hq, 0, 0x3000, 0x3004, 0x3008, 2, 0, 0), ERROR_QUE_PROC_NOT_OWNED);
+        assert_eq!(l.dos_purge_queue(hq), ERROR_QUE_PROC_NOT_OWNED);
+        assert_eq!(l.dos_close_queue(hq), NO_ERROR);
+        assert_eq!(l.dos_purge_queue(hq), ERROR_QUE_INVALID_HANDLE);
     }
 
     /// Code review 2026-12-08: idle writers no longer hold an owner's

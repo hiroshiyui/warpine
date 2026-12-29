@@ -25,13 +25,14 @@ static void check(const char *what, ULONG got, ULONG want, ULONG round)
 
 int witness(ULONG ms)
 {
-    HEV event = 0;
+    HEV event = 0, arrival = 0;
     HMTX mutex = 0;
     HQUEUE queue = 0;
     PVOID shared = NULL;
     ULONG round = 0, start = now_ms();
 
     check("DosCreateEventSem", DosCreateEventSem((PCSZ)"\\SEM32\\WITNESS\\EV", &event, 0, FALSE), 0, 0);
+    check("DosCreateEventSem", DosCreateEventSem((PCSZ)"\\SEM32\\WITNESS\\QUE", &arrival, 0, FALSE), 0, 0);
     check("DosCreateMutexSem", DosCreateMutexSem((PCSZ)"\\SEM32\\WITNESS\\MTX", &mutex, 0, FALSE), 0, 0);
     check("DosCreateQueue", DosCreateQueue(&queue, QUE_FIFO, (PCSZ)"\\QUEUES\\WITNESS.QUE"), 0, 0);
     check("DosAllocSharedMem", DosAllocSharedMem(&shared, (PCSZ)"\\SHAREMEM\\WITNESS", PAGE, PAG_COMMIT | PAG_READ | PAG_WRITE), 0, 0);
@@ -66,7 +67,9 @@ int witness(ULONG ms)
         check("DosReleaseMutexSem", DosReleaseMutexSem(mutex), 0, round);
 
         check("DosWriteQueue", DosWriteQueue(queue, value, 4, shared, 0), 0, round);
-        check("DosReadQueue", DosReadQueue(queue, &request, &n, &element, 0, DCWW_NOWAIT, &priority, event), 0, round);
+        check("DosReadQueue", DosReadQueue(queue, &request, &n, &element, 0, DCWW_NOWAIT, &priority, arrival), 0, round);
+        check("DosWaitEventSem of the queue", DosWaitEventSem(arrival, 0), round == 0 ? ERROR_TIMEOUT : 0, round);
+        if (round) check("DosResetEventSem of the queue", DosResetEventSem(arrival, &posted), 0, round);
         check("the element", request.ulData == value && element == shared && n == 4, 1, round);
 
         check("DosAllocMem", DosAllocMem(&block, 16 * PAGE, PAG_COMMIT | PAG_READ | PAG_WRITE), 0, round);
@@ -81,6 +84,7 @@ int witness(ULONG ms)
     check("DosCloseQueue", DosCloseQueue(queue), 0, round);
     check("DosCloseMutexSem", DosCloseMutexSem(mutex), 0, round);
     check("DosCloseEventSem", DosCloseEventSem(event), 0, round);
+    check("DosCloseEventSem", DosCloseEventSem(arrival), 0, round);
     check("DosFreeMem of the shared memory", DosFreeMem(shared), 0, round);
     printf("witness: done, %lu rounds, %d wrong\n", (unsigned long)round, wrong);
     return wrong != 0;

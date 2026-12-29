@@ -4345,7 +4345,7 @@ fn test_queue_between_processes() {
     let (out, code) = run_sample(SAMPLE, 30);
     assert_eq!(code, 0, "xqueue_test exited with {code}\nstdout:\n{out}");
     assert!(!out.contains("FAIL"), "{out}");
-    assert!(out.contains("xqueue_test: done 24/24"), "{out}");
+    assert!(out.contains("xqueue_test: done 28/28"), "{out}");
 }
 
 /// queue_test: DosCreateQueue, DosWriteQueue, DosReadQueue.

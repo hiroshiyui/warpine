@@ -1401,15 +1401,24 @@ pub const ERROR_QUE_DUPLICATE: u32 = 332;
 pub const ERROR_QUE_PROC_NOT_OWNED: u32 = 330;
 pub const ERROR_QUE_ELEMENT_NOT_EXIST: u32 = 333;
 pub const ERROR_QUE_INVALID_NAME: u32 = 335;
-pub const ERROR_QUE_INVALID_PRIORITY: u32 = 336;
 pub const ERROR_QUE_INVALID_HANDLE: u32 = 337;
+/// `DosPeekQueue`: the element given was the last one.
+pub const ERROR_QUE_PREV_AT_END: u32 = 340;
 pub const ERROR_QUE_EMPTY: u32 = 342;
 pub const ERROR_QUE_NAME_NOT_EXIST: u32 = 343;
+/// `DosReadQueue`, `DosPeekQueue`: neither DCWW_WAIT nor DCWW_NOWAIT.
+pub const ERROR_QUE_INVALID_WAIT: u32 = 433;
 /// `DosCreateQueue`'s orders (`<bsedos.h>`): first in first out, last in
 /// first out, by priority (0-15, highest first).
 pub const QUE_FIFO: u32 = 0;
 pub const QUE_LIFO: u32 = 1;
 pub const QUE_PRIORITY: u32 = 2;
+/// The bits that hold the order.
+pub const QUE_ORDER: u32 = 3;
+/// Convert the addresses 16-bit programs write; there are none.
+pub const QUE_CONVERT_ADDRESS: u32 = 4;
+/// The highest priority of an element.
+pub const MAX_QUEUE_PRIORITY: u32 = 15;
 /// The prefix a queue's name has.
 pub const QUEUE_NAME_PREFIX: &str = "\\QUEUES\\";
 pub const ERROR_INVALID_PARAMETER:    u32 = 87;

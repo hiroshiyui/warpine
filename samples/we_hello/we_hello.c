@@ -686,6 +686,7 @@ static int run_high(void)
         PBYTE priority = e ? (PBYTE)(e + 0x23040) : 0;
         char *element = e ? e + 0x23100 : 0, *text = e ? e + 0x23200 : 0, *name = e ? e + 0x23400 : 0;
         PVOID first = NULL;
+        HEV arrived = 0;
         check("a pool past 4 GB gives blocks there, and takes them back", e
               && DosSubSetMem(pool, DOSSUB_INIT, 4096) == NO_ERROR
               && DosSubAllocMem(pool, pblock, 100) == NO_ERROR && (first = *pblock) == (PVOID)(pool + 64)
@@ -696,12 +697,14 @@ static int run_high(void)
               && DosSubSetMem(pool + 2048, DOSSUB_INIT, 1024) == ERROR_DOSSUB_OVERLAP
               && DosSubUnsetMem(pool) == NO_ERROR && DosSubAllocMem(pool, pblock, 8) != NO_ERROR);
         if (e) { memcpy(name, "\\QUEUES\\WEHIGH.QUE", 19); memcpy(element, "element", 8); *pdata = NULL; *pcb = 0; }
+        DosCreateEventSem(NULL, &arrived, 0, FALSE);
         check("a queue's element past 4 GB comes back at its address", e
               && DosCreateQueue(phq, QUE_FIFO, name) == NO_ERROR
               && DosWriteQueue(*phq, 7, 8, element, 0) == NO_ERROR
-              && DosReadQueue(*phq, request, pcb, pdata, 0, DCWW_NOWAIT, priority, NULLHANDLE) == NO_ERROR
+              && DosReadQueue(*phq, request, pcb, pdata, 0, DCWW_NOWAIT, priority, arrived) == NO_ERROR
               && *pdata == (PVOID)element && *pcb == 8 && request->ulData == 7
               && DosCloseQueue(*phq) == NO_ERROR);
+        DosCloseEventSem(arrived);
         if (e) memcpy(text, "lower case", 11);
         check("DosMapCase maps a string past 4 GB where it is", e
               && DosMapCase(10, NULL, text) == NO_ERROR && same(text, "LOWER CASE"));

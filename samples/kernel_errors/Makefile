@@ -6,7 +6,7 @@ include ../../sdk/os2.mk
 
 BUILD ?= .
 CFLAGS_BOTH = -std=gnu11 -Wall -Wextra
-PARTS = kernel_errors files memory modules programs threads sessions semaphores pipes
+PARTS = kernel_errors files memory modules programs threads sessions semaphores pipes queues
 
 ifeq ($(wildcard $(LX_LINK)),)
 all lx we:

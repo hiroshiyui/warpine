@@ -244,7 +244,7 @@ mod tests {
             .map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
         for &name in list.calls.keys().filter(|&&n| n != EVERY_CALL) {
             let known = |module| super::super::api_registry::find_by_module_and_name(module, name).is_some();
-            assert!(["DOSCALLS", "SESMGR"].into_iter().any(known), "{name} is no call");
+            assert!(["DOSCALLS", "SESMGR", "QUECALLS"].into_iter().any(known), "{name} is no call");
         }
         for (name, error, entry) in list.calls.iter().flat_map(|(n, c)| c.errors.iter().map(move |(e, entry)| (n, e, entry))) {
             assert!(super::ERROR_NUMBERS.contains_key(error), "{name}: the SDK has no {error}");

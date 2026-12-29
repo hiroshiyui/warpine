@@ -445,8 +445,8 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   DosCopy copies from and onto a link inside the drive (its target, the link kept); a link out of the drive is neither copied nor changed (DosSetPathInfo), and the volume label is not written through a link (9 checks) *Calls:*
   DosCopy, DosSetPathInfo, DosSetFSInfo, DosOpen
 - **xqueue_test** — A queue between two processes (ADR-0172):
-  the child opens the parent's queue (its owner's pid), cannot create one of the same name, writes an element pointing at shared memory it gave the parent, counts it, and may not read, peek at or purge it;
-  the parent reads the element with the child's pid, the event code and the data at the given address; one process holds 64 named queues, the next is ERROR_QUE_NO_MEMORY, and room comes back once they are closed (ADR-0172 addendum;
+  the child opens the parent's queue (its owner's pid), cannot create one of the same name, writes an element pointing at shared memory it gave the parent, which posts the semaphore of the parent's DosReadQueue, counts it, and may not read, peek at or purge it;
+  the parent reads the element with the child's pid, the event code and the data at the given address, and closes the queue: the child's next write and count are ERROR_QUE_INVALID_HANDLE; one process holds 64 named queues, the next is ERROR_QUE_NO_MEMORY, and room comes back once they are closed (ADR-0172 addendum;
   24 checks) *Calls:*
   DosCreateQueue, DosOpenQueue, DosWriteQueue, DosQueryQueue, DosReadQueue, DosPeekQueue, DosPurgeQueue, DosCloseQueue, DosAllocSharedMem, DosGiveSharedMem, DosExecPgm
 - **queue_test** — Inter-thread message queue: the reader gets the writer's own pointer and process id, and a value passed with a count of 0 unchanged *Calls:* DosCreateQueue, DosWriteQueue, DosReadQueue

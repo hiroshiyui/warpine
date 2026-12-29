@@ -938,7 +938,7 @@ impl OS2Queue {
     /// (LIFO), or after every element of its priority or higher
     /// (`QUE_PRIORITY`: 15 first, equal priorities first in first out).
     pub fn insert(&mut self, entry: QueueEntry) {
-        match self.attr & 0x3 {
+        match self.attr & QUE_ORDER {
             QUE_LIFO => self.items.push_front(entry),
             QUE_PRIORITY => {
                 let at = self.items.iter().position(|e| e.priority < entry.priority).unwrap_or(self.items.len());
@@ -946,6 +946,44 @@ impl OS2Queue {
             }
             _ => self.items.push_back(entry),
         }
+    }
+
+    /// DosWriteQueue's work, for a writer of this process or another: put
+    /// `entry` in (its code is given here, a priority above
+    /// `MAX_QUEUE_PRIORITY` lowered to that) and wake who waits. The
+    /// semaphore to post, once the queue's lock is let go; an error when
+    /// the queue holds as much as it may.
+    pub fn add(&mut self, mut entry: QueueEntry) -> Result<Option<u32>, u32> {
+        // What one queue holds is bounded (security audit 2026-11-25: a
+        // writer looping on a queue nobody reads filled the session); the
+        // data stays the writer's, so only its record counts.
+        if self.items.len() >= MAX_QUEUE_ITEMS { return Err(ERROR_QUE_NO_MEMORY); }
+        entry.priority = entry.priority.min(MAX_QUEUE_PRIORITY);
+        entry.id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        self.insert(entry);
+        // All: a DosPeekQueue that waits leaves the element to the others.
+        self.cond.notify_all();
+        Ok(self.hev)
+    }
+
+    /// Whether a request that does not wait may give semaphore `hev`: the
+    /// first one given is the queue's from then on.
+    pub fn takes_semaphore(&self, hev: u32) -> bool { self.hev.is_none_or(|h| h == hev) }
+}
+
+/// DosWriteQueue's work on a queue of this process, whoever writes: the
+/// element goes in and the semaphore the queue's reader gave is posted,
+/// after the queue's lock (its post takes the semaphores').
+pub fn add_to_queue(shared: &super::SharedState, queue: &Mutex<OS2Queue>, entry: QueueEntry) -> u32 {
+    let added = queue.lock_or_recover().add(entry);
+    match added {
+        Ok(hev) => {
+            // Posted before and not yet reset, or closed: nothing to say.
+            if let Some(hev) = hev { post_any(shared, hev); }
+            NO_ERROR
+        }
+        Err(rc) => rc,
     }
 }
 
@@ -959,6 +997,9 @@ pub struct OS2Queue {
     pub attr: u32,
     /// The next element code.
     pub next_id: u32,
+    /// The event semaphore each new element posts: the one the first
+    /// DosReadQueue or DosPeekQueue that did not wait gave.
+    pub hev: Option<u32>,
     pub cond: Arc<Condvar>,
     pub cond_lock: Arc<Mutex<bool>>,
 }
@@ -984,8 +1025,12 @@ impl QueueManager {
     /// A new queue named `name` (canonical: upper case), its handle;
     /// `ERROR_QUE_INVALID_NAME` for a name without the `\QUEUES\`
     /// prefix, `ERROR_QUE_DUPLICATE` for one in use (Control Program
-    /// Reference; code review 2026-12-03).
+    /// Reference; code review 2026-12-03), `ERROR_INVALID_PARAMETER` for
+    /// flags or an order there are not.
     pub fn create_named(&mut self, name: &str, attr: u32) -> Result<u32, u32> {
+        if attr & !(QUE_ORDER | QUE_CONVERT_ADDRESS) != 0 || attr & QUE_ORDER == QUE_ORDER {
+            return Err(ERROR_INVALID_PARAMETER);
+        }
         let name = name.to_ascii_uppercase();
         if !name.starts_with(QUEUE_NAME_PREFIX) || name.len() == QUEUE_NAME_PREFIX.len() {
             return Err(ERROR_QUE_INVALID_NAME);
@@ -1022,7 +1067,7 @@ impl QueueManager {
     pub fn create(&mut self, name: String, attr: u32) -> u32 {
         let h = self.next_queue_handle();
         self.queues.insert(h, Arc::new(Mutex::new(OS2Queue {
-            name, items: VecDeque::new(), attr, next_id: 1,
+            name, items: VecDeque::new(), attr, next_id: 1, hev: None,
             cond: Arc::new(Condvar::new()), cond_lock: Arc::new(Mutex::new(false)),
         })));
         h
@@ -1082,6 +1127,7 @@ mod tests {
         let mut qm = QueueManager::new();
         assert_eq!(qm.create_named("NOPREFIX", QUE_FIFO), Err(ERROR_QUE_INVALID_NAME));
         assert_eq!(qm.create_named("\\QUEUES\\", QUE_FIFO), Err(ERROR_QUE_INVALID_NAME));
+        for attr in [3, 8, 0x8000_0000] { assert_eq!(qm.create_named("\\QUEUES\\F", attr), Err(ERROR_INVALID_PARAMETER)); }
         let fifo = qm.create_named("\\queues\\a", QUE_FIFO).unwrap();
         assert_eq!(qm.create_named("\\QUEUES\\A", QUE_LIFO), Err(ERROR_QUE_DUPLICATE));
         assert_eq!(qm.find_by_name("\\Queues\\a"), Some(fifo));

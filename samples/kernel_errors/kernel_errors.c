@@ -63,6 +63,7 @@ int main(void)
     sessions();
     semaphores();
     pipes();
+    queues();
     printf("kernel_errors: done, %d shown, %d failed\n", shown, failed);
     return failed ? 1 : 0;
 }

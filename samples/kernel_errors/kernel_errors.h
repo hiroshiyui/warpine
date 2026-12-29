@@ -53,6 +53,7 @@ void threads_and_processes(void);
 void sessions(void);
 void semaphores(void);
 void pipes(void);
+void queues(void);
 /* What another one of this program does for it: `other` with k, p or w. */
 APIRET other_thread_call(char op, const char *arg);
 /* The same of the calls on sessions, S, T, U, R, Q and D. */
