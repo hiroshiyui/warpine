@@ -1,0 +1,146 @@
+# 0249. Windows, messages and controls: their errors, order and promises
+
+- **Status:** Accepted
+- **Date:** 2026-12-30
+
+## Context
+
+ADR-0243 promises that a stable call keeps its behaviour. For the kernel, ADR-0247 settled what that is.
+This record does the same for PMWIN and PMCTLS, against IBM's *Presentation Manager Guide and Reference* ([source](../sources.md)). It describes 220 of Warpine's 221 PMWIN calls, and the messages of every control.
+
+| Warpine today | Call and error | Messages, notifications and styles of the controls |
+|---|---|---|
+| as the page says | 177 | 235 |
+| something else | 71 | 218 |
+| cannot occur here | 21 | – |
+| the page names no case | 21 | – |
+| missing | – | 44 |
+
+About 40 of the 218 differ only by an error that is not set, and as many by a notification that is posted, not sent.
+The code was read as well. Of the behaviour that differs, 28 cases are grave and 166 middling:
+
+- **Memory and crashes.**
+  - `MLM_QUERYFORMATRECT` writes 16 bytes where the page has 8.
+  - Extreme numbers in `MLM_SETFORMATRECT`, `BKM_CALCPAGERECT` or a container record's place end the program.
+  - `CM_QUERYGRIDINFO` can write past the program's array, and an edit in a container can end in memory the program freed.
+  - A 64-bit program's pointer in a message to another program's control loses its upper half there, and the control writes to what is left.
+- **Hangs.**
+  - A thread in `WinWaitEventSem`, `WinRequestMutexSem` or `WinWaitMuxWaitSem` runs no sent message, which is the one thing that sets them apart from the kernel's waits.
+  - A program can keep the mouse from the whole session: with `HWND_THREADCAPTURE`, or by destroying the window that has the capture.
+  - `WM_QUIT` is lost in every dialog's loop, so the program does not end.
+  - A dialog whose template is missing is an empty one that nobody can dismiss.
+- **The wrong thread.** A message to another thread's window runs on the sender's thread, beside the window's own.
+- **Data lost.**
+  - `WinOpenClipbrd` keeps nobody out, data promised for later is never asked for, and `WM_DESTROYCLIPBOARD` comes after the new data is there.
+  - A spin button's arrows forget the number just typed.
+- **Programs that cannot work.**
+  - `WM_BUTTON1CLICK`, `WM_SINGLESELECT`, `WM_OPEN` and their like are never made.
+  - A frame drops the messages it does not know, instead of passing them to its client.
+  - `WinSetFocus` to a window of another frame does not activate it, and what is typed goes to the old one.
+  - A menu bar item without a pull-down does nothing when clicked, and a submenu that was emptied cannot be filled again.
+  - A read-only MLE refuses the program's own text.
+  - `LM_QUERYSELECTION` says that nothing is selected when the first item is.
+
+## Decision
+
+### 1. The list of errors goes on, and messages get one
+
+- **`targets/call_errors.toml`** gets the calls of PMWIN and PMCTLS, with ADR-0247's entries. A PM call's error is the one it leaves for `WinGetLastError`.
+  The sample `pm_errors` shows them at both widths, and a debug build ends at an error the list does not have.
+- **`targets/pm_messages.toml`** has each documented message, notification and style, marked as calls are: stable, or provisional with the reason. A message the book has and Warpine lacks is in it too.
+  A stable one names the test that holds it. The manual's tables are made from it.
+- **Which source wins:** as in ADR-0247, decision 2. Samples, tests and golden pictures that have fixed another answer change.
+
+### 2. Who runs a window's procedure
+
+- **The window's thread, always.** `WinSendMsg` to another thread's window waits until that thread runs it: when it asks for a message, waits for one, waits in one of the three calls above, or itself waits for a sent message to be answered.
+  This is how a send to another program works already.
+- **The sender goes on answering** what is sent to it meanwhile, so two threads that send to each other do not hang.
+- **A thread or program that ends** answers its waiting senders with 0. There is no time limit, as in PM: a thread that never looks makes its sender wait.
+- **The three waits** run sent messages and then wait on, by the time that is left.
+
+### 3. Focus, activation and input
+
+- **`WinFocusChange` is built, and is the only way** the focus and the active frame change: `WinSetFocus`, `WinSetActiveWindow`, `SWP_ACTIVATE`, a click and the Window List go through it.
+  Its messages are sent in the page's order, and `WM_ACTIVATE` names the window itself.
+- **Another program is told, not waited for:** the desktop server says that it lost the focus. A hung program does not hold up the next one.
+- **Capture** belongs to the thread that took it: another cannot take or end it. It ends with its window, queue or thread, at the desktop server too.
+- **The mouse's higher messages** are made as the page says (clicks, chords, motion start and end, selecting, opening, editing), from system values that can be read and set.
+- **`WM_CHAR`** carries the key and its character in one message.
+- **System-modal windows:** `WinSetSysModalWindow` narrows input to a window and what belongs to it, without disabling the others. Message boxes use it too.
+  The desktop server grants it, a package does not get it, and Ctrl+Alt+Esc ends it.
+- **`WinEnablePhysInput`** and **`WinSetKeyboardStateTable`** hold for the calling program only. A program that ends must not leave the desktop dead.
+- **`WM_SEM1` to `WM_SEM4`** are merged and come in their order. A stopped timer sends nothing more.
+
+### 4. Windows
+
+- **Placing a window** sends `WM_ADJUSTWINDOWPOS`, `WM_CALCVALIDRECTS`, `WM_SIZE`, `WM_MOVE`, `WM_SHOW` and `WM_WINDOWPOSCHANGED` before the call returns, at the times their pages give. Owned windows move with their owner.
+- **A frame** passes every message it does not process to its client.
+- **`WinCreateStdWindow`** without `FCF_SHELLPOSITION` makes a frame of no size, as the page says, and without a client class no client. A class nobody registered is an error.
+  Of the 88 programs in this repository that do not ask for a place, 87 set one themselves.
+- **Window words** are bytes of one area, whichever call reads them.
+- **What is hidden or destroyed** is painted over, and `WS_CLIPCHILDREN` keeps a parent's drawing out of its children.
+
+### 5. The clipboard belongs to the session
+
+- **The desktop server** holds who has it open, its owner, its viewer and which formats there are. All of that goes when their program ends.
+- **`WinOpenClipbrd` waits** until it is closed, and runs sent messages meanwhile.
+- **Every format reaches every program:** text of any length, bitmaps, metafiles and a program's own formats, by shared memory instead of protocol messages.
+- **Data promised for later** is asked for with `WM_RENDERFMT`, and with `WM_RENDERALLFMTS` before its owner ends. An owner that does not answer within 10 seconds counts as having nothing.
+- **Packages** keep their rule: the clipboard is there for the active program.
+
+### 6. Dialogs and menus
+
+- **`WM_QUIT`** ends a dialog's loop and is posted again for the program's.
+- **A template that is not there** is `PMERR_RESOURCE_NOT_FOUND`, and no dialog.
+- **A dialog's owner** is searched for as the page says; ADR-0042 is amended.
+- **A menu item** without a submenu is a command, wherever it is. A submenu stays while its item does, also empty; ADR-0155 is amended.
+- **`WinSubstituteStrings`** is built, with `WM_SUBSTITUTESTRING`, and **`WinCreateDlg`** for WE programs.
+
+### 7. Controls
+
+- **Notifications are sent,** not posted: the owner hears `WM_CONTROL` before the call that caused it returns, and none is lost. Its answer counts where the page gives it a meaning.
+- **Each message** answers what its page says, wrong input included. Its error is left for `WinGetLastError`.
+- **Read-only** binds the user, not the program.
+- **Pointers from another program** count only when they lie in shared memory, and arrive whole. Any other is refused, a procedure's address too.
+- **Memory the program owns** (records, columns, texts) is looked up again after each message to it, before it is used.
+
+### 8. What stays provisional
+
+| What | Why |
+|---|---|
+| hooks for all programs (`WinSetHook` without a queue) | code of one program in another breaks what keeps them apart; they hold for the own program |
+| `WinRegisterUserMsg`, `WinRegisterUserDatatype`, `WinSetMsgInterest`, `WinSetClassMsgInterest`, `WinSetMsgMode`, `WinSetSynchroMode` | their pages do not say what follows from them |
+| `WinGetScreenPS`, `WinLockVisRegions`, `WinRealizePalette` | a program does not get to see the pictures of others |
+| list boxes that scroll sideways, a line break as one character in an MLE, overtyping | features of their own, in `doc/TODOs.md` |
+
+A hook that is never called is refused, instead of being accepted without a word. The rest of the 15 missing calls are built, `WinGetSysBitmap` with Warpine's own pictures.
+
+### 9. Four rounds instead of one
+
+| Round | Content |
+|---|---|
+| **7** | what can crash, spoil memory or hang, first; then the two lists with their tests, and messages, focus and input (1 to 3) |
+| **7b** | windows, painting and the clipboard (4, 5) |
+| **7c** | dialogs, menus, the standard dialogs and the simple controls (6, 7) |
+| **7d** | container, notebook, sliders and value set (7), and both lists complete |
+
+By the twelve factors (https://12factor.net/): what programs share is in a service that outlives them (factor VI), here the desktop server; it leaves nothing behind when one dies (factor IX).
+
+## Considered
+
+- **Leaving a send between threads on the sender's thread:** it is faster and cannot hang. But 1.0 would promise that two threads can be in one window procedure at once, which programs written for PM do not expect.
+- **A time limit for sent messages:** the sender would go on with an answer nobody gave.
+- **Keeping the frame's size of 640 × 480:** kinder to a program that forgot to place its window, but on OS/2 that program shows nothing either, and one that relies on the size of 0 gets a flicker.
+- **Posting `WM_CONTROL` as today:** it needs no work, but an owner's veto is lost, and a full queue loses notifications.
+- **The clipboard within each program, as today:** then the lock and the owner would mean nothing.
+- **Marking all messages provisional:** a program is made of messages more than of calls. The promise of ADR-0243 would then cover little of PM.
+
+## Consequences
+
+- **The order of messages changes** in many programs. Warpine's own apps, the Workplace Shell and the golden pictures are checked with each round.
+- **A program with a thread that never reads its messages** makes others wait that send to it, as on OS/2.
+- **The desktop protocol gets a new version** (rounds 7 and 7b). Desktop and programs come from one Warpine, so no old one has to be served.
+- Rounds 8 and 8b use both lists for their calls and messages.
+
+**Warpine's choices (unverified):** that another program is told of a lost focus instead of waited for, the 10 seconds for promised data, the scope of the two input calls, who gets a system-modal window, the pictures of `WinGetSysBitmap`, and every `unsaid` and `own` entry of the lists.

@@ -256,3 +256,4 @@ A changed decision gets a new record that supersedes the old one; the old record
 | [0246](0246-warpines-own-calls-before-1-0.md) | Warpine's own calls before 1.0 | Accepted | 2026-12-28 |
 | [0247](0247-the-kernel-calls-errors-and-limits.md) | The kernel calls: their errors, limits and promises | Accepted | 2026-12-28 |
 | [0248](0248-servo-on-warpine.md) | Porting Servo, and what WE needs for it | Accepted | 2026-12-29 |
+| [0249](0249-windows-messages-and-controls.md) | Windows, messages and controls: their errors, order and promises | Accepted | 2026-12-30 |
