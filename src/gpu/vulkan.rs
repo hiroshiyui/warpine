@@ -289,6 +289,9 @@ impl Client {
         let room = (call.name == "vkGetPipelineCacheData").then(|| r.input(2).first().copied()).flatten();
 
         if call.name == "vkCreatePipelineCache" { self.check_cache(&r); }
+        if call.name == "vkAllocateMemory" && self.is_more_than_there_is(of, &r) {
+            return Some(failed(call, &r, vk::Result::ERROR_OUT_OF_DEVICE_MEMORY));
+        }
 
         let mut kept = Kept::default();
         let done = match call.name {
@@ -341,6 +344,25 @@ impl Client {
         });
         if made { self.note(call, &r, kept); }
         Some(Done { value: result, outputs })
+    }
+
+    /// The kinds of memory `device` has.
+    fn memory_kinds(&self, device: Handle) -> Option<vk::PhysicalDeviceMemoryProperties> {
+        let physical = self.objects.get(&self.objects.get(&device)?.parent)?.raw;
+        let instance = self.functions(device).instance?;
+        // SAFETY: the device's physical device, of that instance.
+        Some(unsafe { instance.get_physical_device_memory_properties(vk::PhysicalDevice::from_raw(physical)) })
+    }
+
+    /// Whether `vkAllocateMemory` asks `device` for more than the heap of
+    /// that type of memory holds. No driver has to refuse it: lavapipe gives
+    /// it, and then the address -1 for where it is mapped.
+    fn is_more_than_there_is(&self, device: Handle, r: &Rebuilt) -> bool {
+        use vk::MemoryAllocateInfo as Info;
+        let size = r.input(1).get(offset_of!(Info, allocation_size) / 8).copied().unwrap_or(0);
+        let kind = r.input_u32(1, offset_of!(Info, memory_type_index)) as usize;
+        self.memory_kinds(device).is_some_and(|kinds| kinds.memory_types_as_slice().get(kind)
+            .and_then(|t| kinds.memory_heaps_as_slice().get(t.heap_index as usize)).is_some_and(|heap| size > heap.size))
     }
 
     /// `vkAllocateMemory`: of memory this process has, where that can be.
@@ -535,11 +557,7 @@ impl Client {
     fn note_memory(&mut self, handle: Handle, r: &Rebuilt, pages: Option<Pages>) {
         use vk::MemoryAllocateInfo as Info;
         let Some(&Object { kind: Kind::DEVICE_MEMORY, raw, parent, .. }) = self.objects.get(&handle) else { return };
-        let physical = self.objects.get(&parent).and_then(|d| self.objects.get(&d.parent)).map_or(0, |p| p.raw);
-        let f = self.functions(handle);
-        let (Some(instance), Some(device)) = (f.instance, f.device) else { return };
-        // SAFETY: the device's physical device, of that instance.
-        let types = unsafe { instance.get_physical_device_memory_properties(vk::PhysicalDevice::from_raw(physical)) };
+        let (Some(types), Some(device)) = (self.memory_kinds(parent), self.functions(handle).device) else { return };
         let mut flags = types.memory_types.map(|t| t.property_flags);
         offered::offer_types(&mut flags);
         let flags = flags.get(r.input_u32(1, offset_of!(Info, memory_type_index)) as usize).copied().unwrap_or_default();

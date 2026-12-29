@@ -19,6 +19,7 @@ use std::os::fd::OwnedFd;
 
 use ash::vk;
 
+use super::memory::mapped;
 use super::sharing::Sharing;
 use crate::desktop::pixmap::{SharedPixmap, MAX_PIXMAP_DIM};
 
@@ -190,7 +191,8 @@ impl Swapchain {
                 .or_else(|| memory_type(&memory, needs.memory_type_bits, host)).ok_or(none)?;
             self.buffer_memory = device.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(needs.size).memory_type_index(kind), None)?;
             device.bind_buffer_memory(self.buffer, self.buffer_memory, 0)?;
-            self.mapped = device.map_memory(self.buffer_memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())?.cast();
+            let at = device.map_memory(self.buffer_memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())?;
+            self.mapped = mapped(at, usize::try_from(needs.size).map_err(|_| none)?).ok_or(vk::Result::ERROR_MEMORY_MAP_FAILED)?.as_ptr().cast();
         }
         Ok(())
     }

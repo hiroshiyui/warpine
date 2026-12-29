@@ -52,6 +52,13 @@ impl Drop for Pages {
     }
 }
 
+/// Where a driver mapped `bytes` of memory, if that much can be there: one
+/// may say that all went well and give `MAP_FAILED`, which is not null.
+pub fn mapped(at: *mut std::ffi::c_void, bytes: usize) -> Option<NonNull<u8>> {
+    let end = at.addr().checked_add(bytes)?;
+    NonNull::new(at.cast()).filter(|_| at != libc::MAP_FAILED && isize::try_from(end).is_ok())
+}
+
 /// An allocation of a program's.
 pub struct DeviceMemory {
     pub size: u64,
@@ -80,7 +87,7 @@ impl DeviceMemory {
         // SAFETY: the caller's word: new memory, mapped by nobody, of a type
         // that can be; all of its bytes are ours to write.
         let host = usize::try_from(size).ok().filter(|_| visible).and_then(|bytes| unsafe {
-            let at = NonNull::new(device.map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()).ok()?.cast::<u8>())?;
+            let at = mapped(device.map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()).ok()?, bytes)?;
             at.write_bytes(0, bytes);
             if !coherent {
                 let all = vk::MappedMemoryRange::default().memory(memory).size(vk::WHOLE_SIZE);
@@ -187,6 +194,17 @@ mod tests {
     /// Memory that is no driver's.
     fn of(bytes: &mut [u8]) -> DeviceMemory {
         DeviceMemory { size: bytes.len() as u64, host: Some(NonNull::from(bytes).cast()), coherent: true, written: Vec::new(), pages: None }
+    }
+
+    /// Found in the core dumps of the tests: lavapipe mapped 1 PiB at -1.
+    #[test]
+    fn memory_is_not_mapped_where_it_cannot_be() {
+        let at = std::ptr::without_provenance_mut;
+        assert_eq!(mapped(at(0x7000_0000), 4096).map(|p| p.as_ptr().addr()), Some(0x7000_0000));
+        assert_eq!(mapped(std::ptr::null_mut(), 4096), None);
+        assert_eq!(mapped(libc::MAP_FAILED, 0), None);
+        assert_eq!(mapped(libc::MAP_FAILED, 1 << 50), None);
+        assert_eq!(mapped(at(0x7000_0000), isize::MAX as usize), None, "past the end of all addresses");
     }
 
     #[test]

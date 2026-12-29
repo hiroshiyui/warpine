@@ -404,13 +404,16 @@ static void check_requirements(void)
     vkFreeMemory(device, block, NULL);
 }
 
-/* (Last: lavapipe allocates nothing any more once it refused this.) */
+/* The device goes on after it. */
 static void check_too_much(void)
 {
     VkMemoryAllocateInfo huge = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, 1ull << 50, 0 };
-    VkDeviceMemory none = VK_NULL_HANDLE;
+    VkMemoryAllocateInfo little = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, 4096, 0 };
+    VkDeviceMemory none = VK_NULL_HANDLE, some = VK_NULL_HANDLE;
 
-    check("more memory than there is", vkAllocateMemory(device, &huge, NULL, &none) < 0 && none == VK_NULL_HANDLE);
+    check("more memory than there is", vkAllocateMemory(device, &huge, NULL, &none) == VK_ERROR_OUT_OF_DEVICE_MEMORY && none == VK_NULL_HANDLE);
+    check("less than that after it", vkAllocateMemory(device, &little, NULL, &some) == VK_SUCCESS && some != VK_NULL_HANDLE);
+    vkFreeMemory(device, some, NULL);
 }
 
 int main(void)
