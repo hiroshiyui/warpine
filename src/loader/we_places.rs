@@ -197,8 +197,8 @@ static HINTS: &[Hint] = &[
     Hint { name: "DosOpenQueue", strings: &[(2, "\\QUEUES\\PLACES.QUE")], volatile: &[0, 1], ..H },
     Hint { name: "DosQueryQueue", values: &[(0, Setup("QUEUE"))], before: "ELEMENT", ..H },
     Hint { name: "DosWriteQueue", values: &[(0, Setup("QUEUE")), (1, Lit(3)), (2, Lit(8))], sizes: &[(3, 8)], ..H },
-    Hint { name: "DosReadQueue", values: &[(0, Setup("QUEUE")), (5, Lit(DCWW_NOWAIT))], sizes: &[(3, 8), (6, 1)], volatile: &[1], before: "ELEMENT", ..H },
-    Hint { name: "DosPeekQueue", values: &[(0, Setup("QUEUE")), (5, Lit(DCWW_NOWAIT))], sizes: &[(3, 8), (6, 1)], pokes: &[(4, 0, Lit(0))],
+    Hint { name: "DosReadQueue", values: &[(0, Setup("QUEUE")), (5, Lit(DCWW_NOWAIT)), (7, Setup("EVENT"))], sizes: &[(3, 8), (6, 1)], volatile: &[1], before: "ELEMENT", ..H },
+    Hint { name: "DosPeekQueue", values: &[(0, Setup("QUEUE")), (5, Lit(DCWW_NOWAIT)), (7, Setup("EVENT"))], sizes: &[(3, 8), (6, 1)], pokes: &[(4, 0, Lit(0))],
            volatile: &[1, 4], before: "ELEMENT", ..H },
     // NLS, messages and conversions.
     Hint { name: "DosQueryCtryInfo", values: &[(0, Lit(44))], ..H },
@@ -206,7 +206,7 @@ static HINTS: &[Hint] = &[
     Hint { name: "DosMapCase", values: &[(0, Lit(5))], strings: &[(2, "abcde")], ..H },
     Hint { name: "DosQueryCollate", values: &[(0, Lit(256))], sizes: &[(2, 256)], ..H },
     Hint { name: "DosPutMessage", values: &[(0, Setup("FILE")), (1, Lit(4))], strings: &[(2, "note")], ..H },
-    Hint { name: "DosQueryMessageCP", values: &[(1, Lit(16))], strings: &[(2, "PLACES.DAT")], sizes: &[(0, 16)], ..H },
+    Hint { name: "DosQueryMessageCP", values: &[(1, Lit(16))], strings: &[(2, "PLACES.MSG")], sizes: &[(0, 16)], ..H },
     Hint { name: "DosInsertMessage", values: &[(3, Lit(10))], strings: &[(2, "plain text")], sizes: &[(0, 8)], ..H },
     // An empty name is the process codepage's object. The conversions'
     // places point on to their buffers, which the sample cannot make:
@@ -259,15 +259,15 @@ static HINTS: &[Hint] = &[
     Hint { name: "DosQuerySysInfo", values: &[(0, Lit(1)), (1, Lit(4))], sizes: &[(2, 16)], ..H },
     // Semaphores and timers.
     Hint { name: "DosCreateEventSem", strings: &[(0, "\\SEM32\\PLACE%c\\EV")], volatile: &[1], ..H },
-    Hint { name: "DosOpenEventSem", strings: &[(0, "\\SEM32\\PLACES\\EV")], volatile: &[1], ..H },
+    Hint { name: "DosOpenEventSem", strings: &[(0, "\\SEM32\\PLACES\\EV")], pokes: &[(1, 0, Lit(0))], volatile: &[1], ..H },
     Hint { name: "DosResetEventSem", values: &[(0, Setup("EVENT"))], before: "POST", ..H },
     Hint { name: "DosQueryEventSem", values: &[(0, Setup("EVENT"))], ..H },
     Hint { name: "DosCreateMutexSem", strings: &[(0, "\\SEM32\\PLACE%c\\MTX")], volatile: &[1], ..H },
-    Hint { name: "DosOpenMutexSem", strings: &[(0, "\\SEM32\\PLACES\\MTX")], volatile: &[1], ..H },
+    Hint { name: "DosOpenMutexSem", strings: &[(0, "\\SEM32\\PLACES\\MTX")], pokes: &[(1, 0, Lit(0))], volatile: &[1], ..H },
     Hint { name: "DosQueryMutexSem", values: &[(0, Setup("MUTEX"))], ..H },
     Hint { name: "DosCreateMuxWaitSem", strings: &[(0, "\\SEM32\\PLACE%c\\MUX")], values: &[(2, Lit(1)), (4, Lit(2))],
            pokes: &[(3, 0, Setup("EVENT2"))], volatile: &[1], ..H },
-    Hint { name: "DosOpenMuxWaitSem", strings: &[(0, "\\SEM32\\PLACES\\MUX")], volatile: &[1], ..H },
+    Hint { name: "DosOpenMuxWaitSem", strings: &[(0, "\\SEM32\\PLACES\\MUX")], pokes: &[(1, 0, Lit(0))], volatile: &[1], ..H },
     Hint { name: "DosWaitMuxWaitSem", values: &[(0, Setup("MUX"))], ..H },
     Hint { name: "DosQueryMuxWaitSem", values: &[(0, Setup("MUX"))], sizes: &[(2, 32)], pokes: &[(1, 0, Lit(4))], ..H },
     Hint { name: "DosProtectSetFilePtr", values: &[(0, Setup("PFILE")), (4, Setup("LOCK"))], ..H },

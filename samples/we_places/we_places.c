@@ -113,14 +113,19 @@ static MRESULT EXPENTRY places_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
 }
 
 /* A file of 64 bytes, left closed. */
-static void make_file(const char *name)
+static void make_file_of(const char *name, const char *data, ULONG cb)
 {
     HFILE h = 0;
     ULONG action = 0, n = 0;
     if (DosOpen((PCSZ)name, &h, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
                 OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL) != NO_ERROR) return;
-    DosWrite(h, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", 64, &n);
+    DosWrite(h, data, cb, &n);
     DosClose(h);
+}
+
+static void make_file(const char *name)
+{
+    make_file_of(name, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", 64);
 }
 
 static void set_up_dos(void)
@@ -139,6 +144,9 @@ static void set_up_dos(void)
     PPIB pib = NULL;
     char name[16];
 
+    /* A message file without messages (ADR-0105): version 1, its index at 32, its size 32. */
+    static const char messages[33] = "WARPMSG\x1A" "\1\0" "\0\0" "APP\0" "\1\0\0\0" "\0\0\0\0" "\40\0\0\0" "\40\0\0\0";
+    make_file_of("PLACES.MSG", messages, 32);
     make_file("PLACES.DAT");
     for (int p = 0; p < PLACES; p++) {
         /* What DosForceDelete, DosDelete, DosMove and DosDeleteDir take,
@@ -185,6 +193,7 @@ static void clean_up_dos(void)
     DosClose((HFILE)setup[S_NPIPE]);
     DosCloseQueue((HQUEUE)setup[S_QUEUE]);
     DosDelete((PCSZ)"PLACES.DAT");
+    DosDelete((PCSZ)"PLACES.MSG");
     for (int p = 0; p < PLACES; p++) {
         /* What the calls made, and what a failed one left. */
         static const char *const made_names[] = { "CP%d.TMP", "MW%d.TMP", "FD%d.TMP", "DL%d.TMP", "MV%d.TMP" };

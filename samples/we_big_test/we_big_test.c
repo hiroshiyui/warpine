@@ -275,10 +275,11 @@ static void buffers_file(void)
     rc = DosListIOL(LISTIO_ORDERED, 1, iol);
     check("DosListIOL reads 2 MB", rc == NO_ERROR && iol->Actual == 2 * MB && iol->RetCode == NO_ERROR && filled(room, 2 * MB, 5 + MB));
     DosSetFilePtr(hf, 0, FILE_BEGIN, &n);
-    fill(data, 2 * MB, 7);
+    /* In lines that need no breaking. */
+    for (n = 0; n < 2 * MB; n++) data[n] = n % 64 == 62 ? '\r' : n % 64 == 63 ? '\n' : (char)('!' + n % 89);
     rc = DosPutMessage(hf, 2 * MB, data);
     DosSetFilePtr(hf, 0, FILE_BEGIN, &n);
-    check("DosPutMessage of 2 MB", rc == NO_ERROR && DosRead(hf, room, 2 * MB, &n) == NO_ERROR && n == 2 * MB && filled(room, 2 * MB, 7));
+    check("DosPutMessage of 2 MB", rc == NO_ERROR && DosRead(hf, room, 2 * MB, &n) == NO_ERROR && n == 2 * MB && memcmp(room, data, 2 * MB) == 0);
     memset(room, 'a', 2 * MB);
     rc = DosMapCase(2 * MB, &(COUNTRYCODE){ 0, 437 }, room);
     for (n = 0; n < 2 * MB && room[n] == 'A'; n++) ;
