@@ -183,14 +183,22 @@ impl super::Loader {
         hm.replace(h, entry);
     }
 
-    /// Remove `h` from the pipe table; false when it was not there.
+    /// Remove `h` from the pipe table; false when it was not there. A
+    /// server's end without another handle lets its client go at once: the
+    /// thread that accepted the client may hold the end a moment longer.
     pub(crate) fn close_pipe_handle(&self, h: u32) -> bool {
+        use super::managers::{PipeHandle, PipeObject};
         let mut hm = self.shared.handle_mgr.lock_or_recover();
-        let closed = hm.close(h);
-        if closed {
-            self.shared.drive_mgr.lock_or_recover().release_pipe_handle(h);
-        }
-        closed
+        let served = match hm.iter().find(|&(n, _)| n == h) {
+            Some((_, PipeHandle { obj: PipeObject::Server(inst), .. })) => Some(inst.clone()),
+            _ => None,
+        };
+        if !hm.close(h) { return false; }
+        self.shared.drive_mgr.lock_or_recover().release_pipe_handle(h);
+        let last = served.filter(|inst| !hm.holds(&PipeObject::Server(inst.clone())));
+        drop(hm);
+        if let Some(inst) = last { inst.close(); }
+        true
     }
 
     /// Where handle `hf` leads, or `None` for a handle that is not open.
@@ -2305,7 +2313,10 @@ impl super::Loader {
             Err(e) => return e,
         };
         let waited = self.wait_shared_sem(sems, hev, msec, || sems.event_released(hev, epoch).map(|p| p.then_some(())));
-        sems.event_left(hev);
+        // A post since the last look released this thread too, unless it
+        // ends and has no use for it.
+        let gave_up = waited.is_err() && !self.killed_or_ending();
+        if sems.event_left(hev, gave_up.then_some(epoch)) { return NO_ERROR; }
         waited.err().unwrap_or(NO_ERROR)
     }
 
@@ -2449,7 +2460,11 @@ impl super::Loader {
         // A semaphore is opened by its name or by its handle, not by both.
         let opened = |r: Result<u32, u32>| match r {
             Ok(found) if name.is_some() && h != 0 => {
-                self.close_sem_handle(kind, found);
+                // Also while a thread waits on it, which a close refuses.
+                match self.shared_handle(found) {
+                    Some(sems) => sems.one_use_less(kind, found),
+                    None => self.shared.sem_mgr.lock_or_recover().one_use_less(kind, found),
+                };
                 ERROR_INVALID_PARAMETER
             }
             r => self.store_sem_handle(kind, r, ph),
@@ -2688,7 +2703,16 @@ impl super::Loader {
         match wait {
             DCWW_WAIT => {}
             DCWW_NOWAIT => {
-                let kind = self.shared.sem_mgr.lock_or_recover().kind_of(hev);
+                let given = queue.lock_or_recover().hev;
+                let (kind, gone) = {
+                    let sems = self.shared.sem_mgr.lock_or_recover();
+                    (sems.kind_of(hev), given.filter(|&h| h != hev && sems.kind_of(h).is_none()))
+                };
+                // One that was closed can be given by nobody any more.
+                if gone.is_some() {
+                    let mut q = queue.lock_or_recover();
+                    if q.hev == gone { q.hev = None; }
+                }
                 if kind != Some(super::ipc::SemKind::Event) || !queue.lock_or_recover().takes_semaphore(hev) {
                     return Err(ERROR_INVALID_PARAMETER);
                 }
@@ -2722,7 +2746,7 @@ impl super::Loader {
                 if !waits && !q.takes_semaphore(hev) { return ERROR_INVALID_PARAMETER; }
                 let answer = look(&mut q);
                 // A refused call changes nothing (ADR-0193 rule 6).
-                if !waits && answer != Some(ERROR_INVALID_PARAMETER) { q.hev = Some(hev); }
+                if !waits && answer.is_none_or(|rc| rc == NO_ERROR) { q.hev = Some(hev); }
                 if let Some(rc) = answer { return rc; }
             }
             if !waits { return ERROR_QUE_EMPTY; }
@@ -4136,6 +4160,17 @@ mod tests {
         assert_eq!(loader.guest_read::<u32>(PH), Some(ev));
         assert_eq!(loader.dos_close_event_sem(ev), NO_ERROR);
         assert_eq!(loader.dos_close_event_sem(ev), ERROR_INVALID_HANDLE, "it was not opened once more");
+        // Nor while a thread waits on it (review of round 6c).
+        loader.guest_write::<u32>(PH, 0).unwrap();
+        assert_eq!(loader.dos_create_event_sem(name, PH, 0, 0), NO_ERROR);
+        let ev = loader.guest_read::<u32>(PH).unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| assert_eq!(loader.dos_wait_event_sem(ev, 10_000), NO_ERROR));
+            wait_for_waiters(&loader, super::SemKind::Event, ev, 1);
+            assert_eq!(loader.dos_open_event_sem(name, PH), ERROR_INVALID_PARAMETER);
+            assert_eq!(loader.dos_post_event_sem(ev), NO_ERROR);
+        });
+        assert_eq!((loader.dos_close_event_sem(ev), loader.dos_close_event_sem(ev)), (NO_ERROR, ERROR_INVALID_HANDLE));
         assert_eq!(loader.dos_create_mutex_sem(1, 0, PH, DCE_POSTONE, 0), ERROR_INVALID_PARAMETER, "an event's flag");
     }
 
@@ -4337,6 +4372,10 @@ mod tests {
         assert_eq!(peek(l.guest_read::<u32>(0x600C).unwrap(), 0, 0), ERROR_QUE_PREV_AT_END);
         assert_eq!(l.dos_close_event_sem(first), NO_ERROR);
         assert_eq!(l.dos_write_queue(hq, 0, 1, 0x4000, 0), NO_ERROR, "with its semaphore gone");
+        // The queue takes another in its place, but not from a call that fails.
+        let gone = |hev| l.dos_read_queue(hq, 0, 0x6000, 0x6004, 0xFFFF, 1, 0x6008, hev);
+        assert_eq!(gone(event()), ERROR_QUE_ELEMENT_NOT_EXIST);
+        assert_eq!((read(1, other), read(1, first), read(1, event())), (NO_ERROR, 87, 87));
     }
 
     /// ADR-0193 rule 1: DosCloseQueue wakes a reader blocked on the queue,

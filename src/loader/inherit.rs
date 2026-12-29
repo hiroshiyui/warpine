@@ -1185,7 +1185,7 @@ impl super::Loader {
                 Passed::File { .. } => continue,
                 Passed::Pipe => PipeObject::Host(Arc::new(std::fs::File::from(fd))),
                 Passed::Client(spec, cur) => {
-                    let Ok(conn) = npipe::Conn::new(std::os::unix::net::UnixStream::from(fd)) else { continue };
+                    let Ok(conn) = npipe::Conn::inherited(std::os::unix::net::UnixStream::from(fd)) else { continue };
                     PipeObject::Client(Arc::new(npipe::client_end(spec.clone(), *cur, conn)))
                 }
             };

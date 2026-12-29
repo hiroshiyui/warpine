@@ -31,6 +31,7 @@
 // `ERROR_MR_UN_ACC_MSGF`; a word longer than a line stays whole, and one of
 // double-byte characters may break between any two of them.
 
+use super::mutex_ext::MutexExt;
 use super::codepage::{cp_decode, cp_encode};
 use super::constants::*;
 use super::guest_ptr::GuestPtr;
@@ -131,6 +132,12 @@ impl MessageLines {
         match data[0] {
             b'\r' | b'\n' => return one(InLine::LineEnd),
             b' ' | b'\t' => return one(InLine::Blank),
+            // An ANSI sequence, which moves nothing but the cursor.
+            0x1B if data.get(1) == Some(&b'[') => {
+                const LONGEST: usize = 32;
+                let end = data.iter().take(LONGEST).skip(2).position(|b| (0x40..=0x7E).contains(b));
+                return (end.map_or(1, |n| n + 3), InLine::Of { columns: 0, alone: false });
+            }
             0..0x20 | 0x7F => return one(InLine::Of { columns: 0, alone: false }),
             0x20..0x80 => return one(InLine::Of { columns: 1, alone: false }),
             _ => {}
@@ -371,11 +378,15 @@ impl super::Loader {
         self.plain(hf, || {
             if cb_msg == 0 { return if self.handle_target(hf).is_some() { NO_ERROR } else { ERROR_INVALID_HANDLE }; }
             if p_msg.is_null() || !self.input_there(p_msg, cb_msg) { return ERROR_INVALID_PARAMETER; }
-            // In pieces of whole characters: the length is the program's.
-            const PIECE: u32 = 1 << 20;
+            // In pieces of whole characters: the length is the program's. A
+            // message pipe takes each of them, line ends added.
+            const PIECE: u32 = 1 << 19;
             let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
             let mut lines = MessageLines::new(cp);
-            let mut done = 0;
+            // A file gets all of it or nothing, as from one DosWrite.
+            let file = if cb_msg > PIECE { self.shared.drive_mgr.lock_or_recover().io_target(hf).ok() } else { None };
+            let before = file.as_ref().and_then(|f| f.mark());
+            let (mut done, mut written) = (0, 0u64);
             while done < cb_msg {
                 let want = (cb_msg - done).min(PIECE);
                 let Some(mut piece) = p_msg.checked_add(u64::from(done)).and_then(|p| self.read_bytes_at(p, want as usize)) else { return ERROR_INVALID_PARAMETER };
@@ -386,10 +397,15 @@ impl super::Loader {
                 lines.add(&piece, &mut out);
                 if last { lines.end_word(&mut out); }
                 match self.write_handle(hf, &out) {
-                    Ok(n) if n as usize == out.len() => {}
+                    Ok(n) if n as usize == out.len() => written += u64::from(n),
                     // A pipe that is not to be waited for took less.
                     Ok(_) => return ERROR_MR_UN_PERFORM,
-                    Err(rc) => return rc,
+                    Err(rc) => {
+                        // What went before is not written a second time.
+                        if written > 0 { super::interrupt::keep_result(); }
+                        if let (Some(file), Some(before)) = (&file, before) { file.take_back(before, written); }
+                        return rc;
+                    }
                 }
             }
             NO_ERROR
@@ -507,7 +523,6 @@ impl super::Loader {
 mod tests {
     use super::*;
     use crate::loader::Loader;
-    use crate::loader::mutex_ext::MutexExt;
 
     fn v(s: &str) -> Vec<u8> { s.as_bytes().to_vec() }
 
@@ -694,7 +709,8 @@ mod tests {
                 out
             };
             let whole = put(&[message]);
-            for at in (0..message.len()).filter(|&at| crate::loader::codepage::whole_characters(&message[..at], cp) == at) {
+            // But for an ANSI sequence, which only a message of pieces' size cuts.
+            for at in (0..message.len()).filter(|&at| !message.contains(&0x1B) && crate::loader::codepage::whole_characters(&message[..at], cp) == at) {
                 assert_eq!(put(&[&message[..at], &message[at..]]), whole, "in two pieces at {at}");
             }
             whole
@@ -712,6 +728,7 @@ mod tests {
         is(437, s(200), s(200));
         // Bytes a screen shows nothing of take no column.
         is(437, format!("{}\u{7} {}", s(70), s(7)), format!("{}\u{7} {}", s(70), s(7)));
+        is(437, format!("{} \u{1b}[1;33m{}\u{1b}[0m", s(70), s(7)), format!("{} \u{1b}[1;33m{}\u{1b}[0m", s(70), s(7)));
         // Double-byte text has no blanks, and breaks between characters.
         let han = "漢".repeat(40);
         let broken = format!("{}\r\n漢", "漢".repeat(39));

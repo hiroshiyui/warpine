@@ -422,8 +422,8 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   DosCreateEventSem, DosRequestMutexSem, DosWaitMuxWaitSem, DosSetNPipeSem, DosQueryNPipeSemState, DosSubSetMem
 - **thread_control_test** — DosSuspendThread / DosResumeThread (counted), CREATE_SUSPENDED, a thread spinning in its own code stopped by DosKillThread and a critical section, signal exceptions sent to itself and to a child process, DosSetSignalExceptionFocus / DosAcknowledgeSignalException; ok/FAIL lines *Calls:*
   DosSuspendThread, DosResumeThread, DosSendSignalException, DosSetSignalExceptionFocus, DosAcknowledgeSignalException
-- **pipe_block_test** — A thread blocked in DosWrite on a full anonymous pipe is ended by DosKillThread (DosWaitThread returns), and one whose reader closes gets ERROR_BROKEN_PIPE; a DosRead whose handle is closed gets ERROR_INVALID_HANDLE (ADR-0035, 11 checks) *Calls:*
-  DosCreatePipe, DosWrite, DosCreateThread, DosKillThread, DosWaitThread, DosClose
+- **pipe_block_test** — A thread blocked in DosWrite on a full anonymous pipe is ended by DosKillThread (DosWaitThread returns), and one whose reader closes gets ERROR_BROKEN_PIPE; a DosRead whose handle is closed gets ERROR_INVALID_HANDLE; DosDisConnectNPipe ends the server's DosWrite to a client that does not read (ADR-0035, 17 checks) *Calls:*
+  DosCreatePipe, DosWrite, DosCreateThread, DosKillThread, DosWaitThread, DosClose, DosCreateNPipe, DosConnectNPipe, DosSetNPHState, DosDisConnectNPipe
 - **pipe_test** — Inter-process pipe data transfer *Calls:* DosCreatePipe, DosWrite, DosRead
 - **npipe_cut_test** — A named-pipe write blocked in the middle of a 512 KB message (ADR-0093) in 15 ok/FAIL checks:
   DosKillThread ends the writer and a signal interrupts thread 1, and either way the reader gets the message whole, with later messages after it *Calls:*

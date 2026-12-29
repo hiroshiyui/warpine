@@ -4311,7 +4311,8 @@ fn test_pipe() {
 /// pipe_block_test: a thread blocked in DosWrite on a full anonymous pipe
 /// is ended by DosKillThread (the write waits in steps a kill can stop,
 /// ADR-0035 addendum), and one whose reader closes gets ERROR_BROKEN_PIPE;
-/// a reader whose handle is closed gets ERROR_INVALID_HANDLE.
+/// a reader whose handle is closed gets ERROR_INVALID_HANDLE; a named
+/// pipe's server that waits to write is ended by DosDisConnectNPipe.
 /// Before, the killed thread stayed in its write and DosWaitThread never
 /// returned: the 30-s limit catches that.
 #[test]
@@ -4321,7 +4322,7 @@ fn test_pipe_block() {
     let (out, code) = run_sample(SAMPLE, 30);
     assert_eq!(code, 0, "pipe_block_test exited with {code}\nstdout:\n{out}");
     assert!(!out.contains("FAIL"), "{out}");
-    assert!(out.contains("pipe_block_test: done 11/11"), "{out}");
+    assert!(out.contains("pipe_block_test: done 17/17"), "{out}");
 }
 
 /// mutex_test: DosCreateMutexSem, recursive locking, inter-thread handoff.

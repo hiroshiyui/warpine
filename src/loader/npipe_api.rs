@@ -386,13 +386,16 @@ impl super::Loader {
     /// disconnected state.
     pub fn dos_disconnect_npipe(&self, h: u32) -> u32 {
         let Some((NpEnd::Server(inst), _)) = self.np_end(h) else { return ERROR_BAD_PIPE };
-        let mut st = inst.st.lock_or_recover();
-        if let Some(conn) = st.conn.take() {
-            conn.disconnect();
-        }
-        st.client_program = None;
-        st.state = NP_STATE_DISCONNECTED;
-        inst.cond.notify_all();
+        // The connection is ended without the instance's lock, which the
+        // pipe's other clients ask for.
+        let conn = {
+            let mut st = inst.st.lock_or_recover();
+            st.client_program = None;
+            st.state = NP_STATE_DISCONNECTED;
+            inst.cond.notify_all();
+            st.conn.take()
+        };
+        if let Some(conn) = conn { conn.disconnect(); }
         NO_ERROR
     }
 
@@ -782,6 +785,11 @@ mod tests {
         hc
     }
 
+    /// Whether the client's end `h` hears that the server closed its own.
+    fn hears_the_close(l: &Loader, h: u32) -> bool {
+        l.np_end(h).unwrap().0.conn().unwrap_or_else(|e| panic!("{e}")).hears_the_close()
+    }
+
     #[test]
     fn create_checks_its_arguments() {
         let (l, _d) = loader();
@@ -1143,6 +1151,7 @@ mod tests {
         assert_eq!(write(&l, hc, b"read"), NO_ERROR);
         assert_eq!(read(&l, hs, 64).0, NO_ERROR);
         assert_eq!(l.dos_close(hs), NO_ERROR);
+        assert!(hears_the_close(&l, hc));
         assert_eq!((ask(hc), write(&l, hc, b"x")), (ERROR_BROKEN_PIPE, ERROR_BROKEN_PIPE));
         for looked_at in [false, true] {
             let name = format!("\\PIPE\\W\\LEFT{looked_at}");
@@ -1151,6 +1160,7 @@ mod tests {
             // Still in the socket, or taken out of it by a look.
             if looked_at { assert_eq!(peek(hs), NO_ERROR); }
             assert_eq!(l.dos_close(hs), NO_ERROR);
+            assert!(hears_the_close(&l, hc));
             assert_eq!((ask(hc), write(&l, hc, b"x")), (ERROR_DISCARDED, ERROR_DISCARDED), "{looked_at}");
         }
 
@@ -1219,6 +1229,44 @@ mod tests {
             assert_eq!(ended.recv_timeout(Duration::from_secs(5)), Ok(ERROR_INVALID_HANDLE), "{what}");
             t.join().unwrap();
         }
+    }
+
+    /// A server that closes its end lets the client go at once, whoever
+    /// else looks at the end (the thread that accepted the client did, now
+    /// and then).
+    #[test]
+    fn a_closed_server_end_lets_its_client_go() {
+        let (l, _d) = loader();
+        let (hs, hc) = message_pair(&l, "\\PIPE\\C\\HELD", NP_ACCESS_DUPLEX);
+        let held = l.np_end(hs);
+        assert_eq!(l.dos_close(hs), NO_ERROR);
+        assert!(hears_the_close(&l, hc));
+        assert_eq!(write(&l, hc, b"x"), ERROR_BROKEN_PIPE);
+        drop(held);
+    }
+
+    /// Review of round 6c: DosDisConnectNPipe hung as long as another thread
+    /// waited to write to the client.
+    #[test]
+    fn a_disconnect_ends_the_servers_write() {
+        let (l, _d) = loader();
+        let l = Arc::new(l);
+        let (hs, hc) = message_pair(&l, "\\PIPE\\C\\GONE", NP_ACCESS_DUPLEX);
+        let (done, ended) = std::sync::mpsc::channel();
+        let l2 = l.clone();
+        let t = std::thread::spawn(move || loop {
+            let rc = l2.dos_write(hs, BUF, 4096, 0);
+            if rc != NO_ERROR { break done.send(rc).unwrap(); }
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let start = Instant::now();
+        assert_eq!(l.dos_disconnect_npipe(hs), NO_ERROR);
+        assert!(start.elapsed() < Duration::from_secs(2), "it waited for the writer");
+        let rc = ended.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!([ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED].contains(&rc), "{rc}");
+        t.join().unwrap();
+        while l.dos_read(hc, BUF2, 4096, PCB) == NO_ERROR && l.guest_read::<u32>(PCB) != Some(0) {}
+        assert_eq!(l.dos_read(hc, BUF2, 4096, PCB), ERROR_PIPE_NOT_CONNECTED);
     }
 
     /// A duplicated handle shares the end; the end closes with its last

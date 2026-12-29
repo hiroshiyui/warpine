@@ -102,6 +102,17 @@ pub fn poll_revents(fd: RawFd, events: i16, ms: i32) -> i16 {
     if n > 0 { p.revents } else { 0 }
 }
 
+/// Let a socket whose buffer is full take a little more: the last frame of
+/// a connection that ends (the host doubles what it is given).
+fn more_room(sock: &UnixStream) {
+    let bytes: libc::c_int = 1 << 20;
+    // SAFETY: setsockopt reads one c_int at `bytes`, which outlives the call.
+    unsafe {
+        libc::setsockopt(sock.as_raw_fd(), libc::SOL_SOCKET, libc::SO_SNDBUF,
+                         (&raw const bytes).cast(), std::mem::size_of::<libc::c_int>() as libc::socklen_t);
+    }
+}
+
 /// Whether `name` is a local pipe name (`\PIPE\` followed by something).
 pub fn is_pipe_name(name: &str) -> bool {
     let n = name.replace('/', "\\");
@@ -418,6 +429,13 @@ impl Rx {
         self.raw.drain(..at);
     }
 
+    /// The server disconnected this end. It says so with a frame; where
+    /// that had no room any more, the connection ends within one, which is
+    /// known once the whole ones are read.
+    fn cut_off(&self) -> bool {
+        self.disconnected || (self.eof && !self.raw.is_empty() && self.msgs.is_empty())
+    }
+
     /// Unread bytes of the front message.
     fn front_left(&self) -> usize {
         self.msgs.front().map_or(0, |m| m.len() - self.front_off)
@@ -521,6 +539,11 @@ pub struct Conn {
     /// A write found the socket full: a pipe semaphore is posted once
     /// there is room again (`npipe_sem.rs`).
     pub write_blocked: std::sync::atomic::AtomicBool,
+    /// [`Self::disconnect`] waits for `tx`: a blocked writer gives up.
+    ending: std::sync::atomic::AtomicBool,
+    /// Another process has the same end (a child inherits a client's), so
+    /// this one's close is not the connection's.
+    shared: std::sync::atomic::AtomicBool,
 }
 
 impl Conn {
@@ -528,7 +551,16 @@ impl Conn {
         sock.set_nonblocking(true)?;
         Ok(Conn { sock, rx: Mutex::new(Rx::default()), tx: Mutex::new(Vec::new()),
                   flushing: std::sync::atomic::AtomicBool::new(false),
-                  write_blocked: std::sync::atomic::AtomicBool::new(false) })
+                  write_blocked: std::sync::atomic::AtomicBool::new(false),
+                  ending: std::sync::atomic::AtomicBool::new(false),
+                  shared: std::sync::atomic::AtomicBool::new(false) })
+    }
+
+    /// The end a child inherited, which its parent may hold as well.
+    pub fn inherited(sock: UnixStream) -> std::io::Result<Self> {
+        let conn = Self::new(sock)?;
+        conn.shared.store(true, Ordering::Relaxed);
+        Ok(conn)
     }
 
     /// Unread bytes on this end and whether the peer closed or the server
@@ -537,6 +569,15 @@ impl Conn {
         let mut rx = self.rx.lock_or_recover();
         self.drain_locked(&mut rx);
         (rx.bytes, rx.eof || rx.disconnected)
+    }
+
+    /// The peer closed its end, or does in a moment (tests): a process that
+    /// another test starts has a copy of every socket until it runs.
+    #[cfg(test)]
+    pub fn hears_the_close(&self) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !self.peer_closed() && Instant::now() < deadline { std::thread::sleep(Duration::from_millis(1)); }
+        self.peer_closed()
     }
 
     /// A connected pair (tests).
@@ -552,6 +593,7 @@ impl Conn {
 
     /// A duplicate of the socket (for a child process; close-on-exec).
     pub fn try_clone_socket(&self) -> std::io::Result<UnixStream> {
+        self.shared.store(true, Ordering::Relaxed);
         self.sock.try_clone()
     }
 
@@ -582,14 +624,14 @@ impl Conn {
     pub fn peer_closed(&self) -> bool {
         let mut rx = self.rx.lock_or_recover();
         self.drain_locked(&mut rx);
-        rx.eof && !rx.disconnected
+        rx.eof && !rx.cut_off()
     }
 
     /// The server disconnected the pipe.
     pub fn disconnected(&self) -> bool {
         let mut rx = self.rx.lock_or_recover();
         self.drain_locked(&mut rx);
-        rx.disconnected
+        rx.cut_off()
     }
 
     /// The peer closed its end without reading all that was sent to it.
@@ -666,21 +708,21 @@ impl Conn {
         PeekOut { data, bytes: rx.bytes, messages: rx.msgs.len(), current: rx.front_left() }
     }
 
-    /// Send `frames` without waiting: all of them, or none when the socket
+    /// Send `frame` without waiting: all of it, or nothing when the socket
     /// is full (`Ok(false)`). What the socket has no room for once it took a
     /// part goes later, in order ([`Self::flush_tail_in_background`]): a
-    /// non-blocking `DosWrite` transfers everything or nothing.
-    fn send_all_or_nothing(self: &Arc<Self>, frames: &[u8]) -> Result<bool, u32> {
+    /// non-blocking `DosWrite` transfers a message whole or not at all.
+    fn send_all_or_nothing(self: &Arc<Self>, frame: &[u8]) -> Result<bool, u32> {
         let mut tail = self.tx.lock_or_recover();
         if !tail.is_empty() {
             let sent = self.send_now(&tail)?;
             tail.drain(..sent);
             if !tail.is_empty() { return Ok(false); }
         }
-        let sent = self.send_now(frames)?;
-        if sent == 0 && !frames.is_empty() { return Ok(false); }
-        if sent < frames.len() {
-            tail.extend_from_slice(&frames[sent..]);
+        let sent = self.send_now(frame)?;
+        if sent == 0 { return Ok(false); }
+        if sent < frame.len() {
+            tail.extend_from_slice(&frame[sent..]);
             drop(tail);
             self.flush_tail_in_background();
         }
@@ -728,6 +770,7 @@ impl Conn {
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
                     self.write_blocked.store(true, Ordering::Relaxed);
+                    if self.ending.load(Ordering::Acquire) { return Err(ERROR_BROKEN_PIPE); }
                     if stop() || interrupt(true) { return Err(ERROR_INTERRUPT); }
                     self.drain();
                     poll_fd(self.raw_fd(), libc::POLLOUT, POLL_MS);
@@ -745,6 +788,11 @@ impl Conn {
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
                     self.write_blocked.store(true, Ordering::Relaxed);
+                    if self.ending.load(Ordering::Acquire) {
+                        // What follows belongs to this frame.
+                        if off > 0 { tail.extend_from_slice(&frame[off..]); }
+                        return Err(ERROR_BROKEN_PIPE);
+                    }
                     if stop() {
                         return Err(ERROR_INTERRUPT);
                     }
@@ -812,7 +860,8 @@ impl Conn {
     }
 
     /// Write `data` as one message (`message`) or as a byte stream; returns
-    /// the bytes written (non-blocking: all, or 0 when full). A blocked write
+    /// the bytes written (non-blocking: a message whole, or 0 when the pipe
+    /// is full; of a byte stream as much as it takes). A blocked write
     /// gives up when `interrupt(fresh)` says so: with nothing written
     /// (`fresh`, `ERROR_INTERRUPT`; the caller makes the call again), else
     /// with what it wrote, a frame cut by the interruption counting as
@@ -826,10 +875,17 @@ impl Conn {
             return Err(ERROR_BROKEN_PIPE);
         }
         if nowait {
-            let mut frames = Vec::with_capacity(data.len() + FRAME_HEADER);
-            if message { push_frame(&mut frames, FRAME_DATA, data); }
-            else { data.chunks(BYTE_CHUNK).for_each(|chunk| push_frame(&mut frames, FRAME_DATA, chunk)); }
-            return Ok(if self.send_all_or_nothing(&frames)? { data.len() } else { 0 });
+            let mut done = 0;
+            for part in data.chunks(if message { MAX_MESSAGE } else { BYTE_CHUNK }).chain((message && data.is_empty()).then_some(data)) {
+                let mut frame = Vec::with_capacity(part.len() + FRAME_HEADER);
+                push_frame(&mut frame, FRAME_DATA, part);
+                match self.send_all_or_nothing(&frame) {
+                    Ok(true) => done += part.len(),
+                    Err(e) if done == 0 => return Err(e),
+                    Ok(false) | Err(_) => break,
+                }
+            }
+            return Ok(done);
         }
         if message {
             return self.send_frame_or_interrupt(FRAME_DATA, data, stop, interrupt).map(|()| data.len());
@@ -857,11 +913,20 @@ impl Conn {
     }
 
     /// End the connection from the server's side: the client loses what it
-    /// has not read.
-    pub fn disconnect(self: &Arc<Self>) {
-        let mut frame = Vec::with_capacity(FRAME_HEADER);
-        push_frame(&mut frame, FRAME_DISCONNECT, &[]);
-        let _ = self.send_all_or_nothing(&frame);
+    /// has not read. A thread that waits for room to write gives up at its
+    /// next look, with `ERROR_BROKEN_PIPE`.
+    ///
+    /// The client hears of it by a frame. When it leaves too much unread for
+    /// that, the connection ends in the middle of one ([`Rx::cut_off`]).
+    pub fn disconnect(&self) {
+        self.ending.store(true, Ordering::Release);
+        let mut rest = self.tx.lock_or_recover();
+        push_frame(&mut rest, FRAME_DISCONNECT, &[]);
+        if let Ok(sent) = self.send_now(&rest) && sent < rest.len() {
+            more_room(&self.sock);
+            let _ = self.send_now(&rest[sent..]);
+        }
+        rest.clear();
         let _ = self.sock.shutdown(std::net::Shutdown::Both);
     }
 }
@@ -876,10 +941,11 @@ fn push_frame(out: &mut Vec<u8>, kind: u8, body: &[u8]) {
 impl Drop for Conn {
     /// The end closes: the other one is told when data was left unread here
     /// (`ERROR_DISCARDED`). What the socket itself still holds the host tells.
+    /// An end that another process has too goes on there, and says nothing.
     fn drop(&mut self) {
         let unread = !self.rx.get_mut().unwrap_or_else(|e| e.into_inner()).msgs.is_empty();
         let clean = self.tx.get_mut().unwrap_or_else(|e| e.into_inner()).is_empty();
-        if unread && clean {
+        if unread && clean && !*self.shared.get_mut() {
             let mut frame = Vec::with_capacity(FRAME_HEADER);
             push_frame(&mut frame, FRAME_UNREAD, &[]);
             let _ = self.send_now(&frame);
@@ -975,6 +1041,17 @@ impl ServerInstance {
             (Some(c), NP_STATE_CONNECTED) if c.peer_closed() => NP_STATE_CLOSING,
             (_, s) => s,
         }
+    }
+
+    /// The last handle is closed: the client is let go, and no other comes.
+    pub(super) fn close(&self) {
+        let conn = {
+            let mut st = self.st.lock_or_recover();
+            st.state = NP_STATE_DISCONNECTED;
+            st.conn.take()
+        };
+        // Closed without the lock, unless a call that ends still has it.
+        drop(conn);
     }
 
     /// Listen for a client, as `DosConnectNPipe` makes a disconnected
@@ -1411,7 +1488,9 @@ mod tests {
         assert!(someone_listens(&path));
         drop(listener);
         assert!(path.exists(), "the socket file stays behind");
-        assert!(!someone_listens(&path));
+        // A process that another test starts has a copy until it runs.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while someone_listens(&path) { assert!(Instant::now() < deadline); }
         assert!(!someone_listens(&dir.path().join("none")));
     }
 
@@ -1481,10 +1560,11 @@ mod tests {
         assert_eq!(r.data.len(), RAW_HEADER * 2 + big.len());
     }
 
-    /// Round 6c: a write that must not wait goes whole or not at all, and
-    /// returns at once either way; a part went, and the rest waited.
+    /// Round 6c: a message that must not wait goes whole or not at all, of
+    /// a byte stream goes what fits, and both return at once; a part went,
+    /// and the rest waited.
     #[test]
-    fn a_write_that_does_not_wait_is_whole_or_nothing() {
+    fn a_write_that_does_not_wait_returns_at_once() {
         let (a, b) = Conn::pair();
         let nowait = |data: &[u8], message| {
             let start = Instant::now();
@@ -1495,7 +1575,9 @@ mod tests {
         // More than a socket holds, as bytes and as a message.
         for message in [false, true] {
             let long: Vec<u8> = (0..MAX_MESSAGE).map(|i| (i % 253) as u8).collect();
-            assert_eq!(nowait(&long, message), long.len(), "message: {message}");
+            let went = nowait(&long, message);
+            assert!(if message { went == long.len() } else { went > 0 && went < long.len() }, "message: {message}, {went}");
+            let long = &long[..went];
             assert_eq!(nowait(b"no room", message), 0, "the first is still on its way");
             assert!(a.write_blocked.load(Ordering::Relaxed), "a pipe semaphore hears of the room");
             let mut got = Vec::new();
@@ -1505,6 +1587,51 @@ mod tests {
             assert_eq!(nowait(b"room", message), 4);
             assert_eq!(b.read(64, message, false, &no_stop).unwrap().data, b"room");
         }
+        assert_eq!(nowait(b"", true), 0);
+        assert!(b.has_unread(), "a message without a byte is one");
+    }
+
+    /// Review of round 6c: a disconnect does not wait for a thread that
+    /// waits to write, which gives up; and the client, whose end is full,
+    /// hears of it all the same.
+    #[test]
+    fn a_disconnect_ends_a_blocked_write() {
+        for (message, nowait) in [(true, false), (false, false), (true, true), (false, true)] {
+            let (server, client) = Conn::pair();
+            let writer = server.clone();
+            let (done, ended) = std::sync::mpsc::channel();
+            let t = std::thread::spawn(move || {
+                let long = vec![7u8; MAX_MESSAGE];
+                let first = writer.write(&long, message, nowait, &no_stop, &|_| false);
+                done.send(if nowait { Err(ERROR_BROKEN_PIPE) } else { first }).unwrap();
+            });
+            std::thread::sleep(Duration::from_millis(150));
+            let start = Instant::now();
+            server.disconnect();
+            assert!(start.elapsed() < Duration::from_secs(1), "it waited");
+            let written = ended.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(written == Err(ERROR_BROKEN_PIPE) || (!message && written.is_ok()), "{written:?}");
+            t.join().unwrap();
+            // At once, or after what had come whole.
+            while client.has_unread() { client.read(MAX_MESSAGE, false, false, &no_stop).unwrap(); }
+            assert!(client.disconnected() && !client.peer_closed(), "message: {message}, nowait: {nowait}");
+        }
+    }
+
+    /// Review of round 6c: an end that a child has too is not closed when
+    /// the parent lets it go with data unread.
+    #[test]
+    fn an_inherited_end_goes_on_without_its_parent() {
+        let (server, parent) = Conn::pair();
+        let child = Conn::inherited(parent.try_clone_socket().unwrap()).unwrap();
+        server.write(b"looked at", false, false, &no_stop, &|_| false).unwrap();
+        assert!(parent.has_unread());
+        drop(parent);
+        assert!(!server.peer_left_data());
+        server.write(b"more", false, false, &no_stop, &|_| false).unwrap();
+        assert_eq!(child.read(64, false, false, &no_stop).unwrap().data, b"more");
+        drop(child);
+        assert!(server.hears_the_close() && !server.peer_left_data());
     }
 
     /// Message pipes keep message boundaries; a short buffer leaves the
@@ -1535,7 +1662,7 @@ mod tests {
         let (a, b) = Conn::pair();
         a.write(b"left", false, false, &no_stop, &|_| false).unwrap();
         drop(a);
-        assert!(b.peer_closed());
+        assert!(b.hears_the_close());
         assert_eq!(b.read(64, false, false, &no_stop).unwrap().data, b"left", "data before the close");
         assert_eq!(b.read(64, false, false, &no_stop).unwrap().data, b"");
         assert_eq!(b.write(b"x", false, false, &no_stop, &|_| false), Err(ERROR_BROKEN_PIPE));

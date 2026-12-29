@@ -600,6 +600,14 @@ impl SemaphoreManager {
         if entry.object.waiters() > 0 {
             return ERROR_SEM_BUSY;
         }
+        self.one_use_less(kind, h)
+    }
+
+    /// [`Self::close`] whoever waits: an open that is taken back.
+    pub fn one_use_less(&mut self, kind: SemKind, h: u32) -> u32 {
+        let Some(entry) = self.sems.get_mut(&h).filter(|e| e.object.kind() == kind) else {
+            return ERROR_INVALID_HANDLE;
+        };
         entry.opens -= 1;
         if entry.opens == 0 {
             self.sems.remove(&h);

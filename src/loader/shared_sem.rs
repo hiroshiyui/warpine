@@ -692,6 +692,11 @@ impl SharedSems {
     /// session deletes the semaphore.
     pub fn close(&self, kind: SemKind, h: u32) -> u32 {
         if self.local_waiters(h) > 0 { return ERROR_SEM_BUSY; }
+        self.one_use_less(kind, h)
+    }
+
+    /// [`Self::close`] whoever waits: an open that is taken back.
+    pub fn one_use_less(&self, kind: SemKind, h: u32) -> u32 {
         self.with_lock_bounded(|l| {
             let Some((i, mut s)) = l.by_handle(h, kind) else { return ERROR_INVALID_HANDLE };
             let Some(at) = s.openers.iter().position(|(p, _)| p.os2pid == self.me.os2pid) else {
@@ -803,16 +808,20 @@ impl SharedSems {
     }
 
     /// The thread waits no longer, released or not. However long the
-    /// segment is locked: a count that stays would swallow posts.
-    pub fn event_left(&self, h: u32) {
+    /// segment is locked: a count that stays would swallow posts. `since`,
+    /// its epoch, for one that gives up: true when a post released it after
+    /// its last look, and would be lost.
+    pub fn event_left(&self, h: u32, since: Option<u32>) -> bool {
         self.with_lock(|l| {
-            let Some((i, mut s)) = l.by_handle(h, SemKind::Event) else { return };
-            if s.attr & (DCE_AUTORESET | DCE_POSTONE) == 0 { return; }
-            let State::Event { post_count: before, .. } = s.state else { return };
+            let Some((i, mut s)) = l.by_handle(h, SemKind::Event) else { return false };
+            if s.attr & (DCE_AUTORESET | DCE_POSTONE) == 0 { return false; }
+            let State::Event { post_count: before, .. } = s.state else { return false };
+            let released = since.is_some_and(|epoch| s.with_event(|e| e.released(epoch)) == Some(true));
             s.thread_waits(self.me.os2pid, true);
-            let State::Event { post_count: after, .. } = s.state else { return };
+            let State::Event { post_count: after, .. } = s.state else { return released };
             if after == before { l.put_quietly(i, &s); } else { l.put(i, &s); }
-        });
+            released
+        })
     }
 
     /// Semaphore `h` of `kind`, opened by this process, with what is gone
@@ -1365,19 +1374,29 @@ mod tests {
         assert_eq!(a.event_released(auto, ea), Ok(false));
         assert_eq!(a.post(auto), NO_ERROR);
         assert_eq!((a.event_released(auto, ea), b.event_released(auto, eb)), (Ok(true), Ok(true)));
-        a.event_left(auto);
-        b.event_left(auto);
+        a.event_left(auto, None);
+        b.event_left(auto, None);
         assert_eq!(a.try_event(auto), Ok(false), "reset at once");
         // One of two; the other goes on waiting, until a second post.
         let (ea, eb) = (a.event_begin(one).unwrap().unwrap(), b.event_begin(one).unwrap().unwrap());
         assert_eq!(b.post(one), NO_ERROR);
         assert_eq!(b.event_released(one, eb), Ok(true));
         assert_eq!(a.event_released(one, ea), Ok(false));
-        b.event_left(one);
+        b.event_left(one, None);
         assert_eq!(b.post(one), NO_ERROR);
         assert_eq!(a.event_released(one, ea), Ok(true));
-        a.event_left(one);
+        a.event_left(one, None);
         assert_eq!(a.post_count(one), Ok(0));
+        // A post after the last look of a wait that gives up is its own.
+        for h in [auto, one] {
+            let ea = a.event_begin(h).unwrap().unwrap();
+            assert_eq!(a.event_released(h, ea), Ok(false));
+            assert_eq!(b.post(h), NO_ERROR);
+            assert!(a.event_left(h, Some(ea)), "the post is not lost");
+            assert_eq!(a.try_event(h), Ok(false), "nor told twice");
+            let ea = a.event_begin(h).unwrap().unwrap();
+            assert!(!a.event_left(h, Some(ea)));
+        }
         // Nobody waits: the post stays for the next wait, which takes it.
         assert_eq!(a.post(one), NO_ERROR);
         assert_eq!(b.event_begin(one), Ok(None));

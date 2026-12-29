@@ -10,6 +10,9 @@
  *      makes its DosWrite return ERROR_BROKEN_PIPE.
  *   3. A reader waits at an empty pipe; closing the handle it reads makes
  *      its DosRead return ERROR_INVALID_HANDLE.
+ *   4. A named pipe's server waits to write to a client that does not read;
+ *      DosDisConnectNPipe returns at once and ends the write, and the
+ *      client's calls are ERROR_PIPE_NOT_CONNECTED.
  *
  * Each check is written to stdout:
  *
@@ -73,9 +76,11 @@ static void APIENTRY reader( ULONG hr )
 
 int main( void )
 {
+    static char left[65536];
     HFILE  hr;
+    HPIPE  server;
     TID    tid;
-    ULONG  actual;
+    ULONG  actual, start, end;
     APIRET rc;
 
     /* 1. Killed while blocked. */
@@ -119,6 +124,31 @@ int main( void )
     check( "it ended once its handle was closed", rc, NO_ERROR );
     check( "... its DosRead returning ERROR_INVALID_HANDLE", last_rc, ERROR_INVALID_HANDLE );
     DosClose( hw );
+
+    /* 4. The client disconnected while the server's write waits. */
+    written = 0;
+    last_rc = NO_ERROR;
+    DosCreateNPipe( "\\PIPE\\BLOCK", &server, NP_ACCESS_DUPLEX, NP_NOWAIT | NP_TYPE_BYTE | 1, BLOCK, BLOCK, 0 );
+    DosConnectNPipe( server );
+    rc = DosOpen( "\\PIPE\\BLOCK", &hr, &actual, 0, FILE_NORMAL, OPEN_ACTION_OPEN_IF_EXISTS,
+                  OPEN_SHARE_DENYNONE | OPEN_ACCESS_READWRITE, NULL );
+    check( "a client opens the server's pipe", rc, NO_ERROR );
+    DosSetNPHState( server, NP_WAIT | NP_READMODE_BYTE );
+    hw = server;
+    DosCreateThread( &tid, writer, 0, 0, 65536 );
+    DosSleep( 500 );
+    rc = DosWaitThread( &tid, DCWW_NOWAIT );
+    check( "the server waits in DosWrite", rc, ERROR_THREAD_NOT_TERMINATED );
+    DosQuerySysInfo( QSV_MS_COUNT, QSV_MS_COUNT, &start, sizeof( start ) );
+    check( "DosDisConnectNPipe", DosDisConnectNPipe( server ), NO_ERROR );
+    DosQuerySysInfo( QSV_MS_COUNT, QSV_MS_COUNT, &end, sizeof( end ) );
+    check( "... without waiting for the client", end - start < 2000, 1 );
+    DosWaitThread( &tid, DCWW_WAIT );
+    check( "the write ended with an error", last_rc != NO_ERROR, 1 );
+    while( DosRead( hr, left, sizeof( left ), &actual ) == NO_ERROR && actual != 0 ) ;
+    check( "the client is told", DosRead( hr, left, 1, &actual ), ERROR_PIPE_NOT_CONNECTED );
+    DosClose( hr );
+    DosClose( server );
 
     printf( "pipe_block_test: done %d/%d\n", n_passed, n_checks );
     return 0;
