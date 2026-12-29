@@ -779,7 +779,8 @@ fn test_som_classes_built_from_static_class_info() {
 
 /// dllinit_test (ADR-0063): goodinit.dll initializes before main;
 /// DosLoadModule of badinit.dll fails with ERROR_INIT_ROUTINE_FAILED; a full
-/// OS/2 path on drive C finds the loaded module; DosQueryProcAddr by name
+/// OS/2 path on drive C loads that very file, another module than the one
+/// of its name beside the program (ADR-0247); DosQueryProcAddr by name
 /// finds a resident-names export; names leading out of drive C are not
 /// found. badstart.exe, which imports badinit.dll, does not start.
 #[test]
@@ -794,10 +795,10 @@ fn test_dll_initialization_and_module_names() {
     let want = concat!(
         "goodinit: initialized\n", "main: GoodValue() = 42\n",
         "DosLoadModule(BADINIT) = 295, handle 0\n",
-        "DosLoadModule(BADINIT) again = 295, handle 0\n", "DosQueryModuleHandle(BADINIT) = 126\n",
-        "DosLoadModule(C:\\LIBS\\GOODINIT.DLL) = 0, the loaded module\n",
+        "DosLoadModule(BADINIT) again = 295, handle 0\n", "DosQueryModuleHandle(BADINIT) = 123\n", "goodinit: initialized\n",
+        "DosLoadModule(C:\\LIBS\\GOODINIT.DLL) = 0, another module\n",
         "DosQueryProcAddr(GoodValue) = 0, value 42\n",
-        "DosLoadModule(outside drive C) = 126\n", "DosLoadModule(..\\GOODINIT) = 126\n",
+        "DosLoadModule(outside drive C) = 3\n", "DosLoadModule(..\\GOODINIT) = 3\n",
     );
     assert_eq!((code, out.replace("\r\n", "\n").as_str()), (0, want));
     // ERROR_INIT_ROUTINE_FAILED (295) as the process's result; the host
@@ -6998,7 +6999,7 @@ fn gui_a_resource_past_its_object_is_refused_at_load() {
     let script = dir.path().join("session.script");
     std::fs::write(&script, "5000 quit\n").unwrap();
     let out = run_gui_script_env(both.join("PM_DLGRES_TEST.EXE").to_str().unwrap(), &script, true, &[]);
-    assert!(out.contains("pm_dlgres_test: DosLoadModule DLGRES: FAIL got 193 want 0"), "{out}");
+    assert!(out.contains("pm_dlgres_test: DosLoadModule DLGRES: FAIL got 11 want 0"), "{out}");
     assert!(out.contains("the program's dialog: its control takes the program's 8 x 8 bitmap: ok"), "the program goes on: {out}");
 }
 

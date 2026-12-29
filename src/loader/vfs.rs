@@ -109,6 +109,16 @@ impl fmt::Debug for Os2Error {
     }
 }
 
+impl std::error::Error for Os2Error {}
+
+impl Os2Error {
+    /// The OS/2 error `e` carries, or the one for the host's.
+    pub fn of_host(e: &std::io::Error) -> Self {
+        e.get_ref().and_then(|inner| inner.downcast_ref::<Os2Error>()).copied()
+            .unwrap_or_else(|| super::vfs_hostdir::HostDirBackend::map_io_error(e))
+    }
+}
+
 impl fmt::Display for Os2Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "OS/2 error {}", self.0)
@@ -2493,6 +2503,14 @@ impl DriveManager {
     /// Whether `os2_path` names a file (not a folder) on a mounted drive.
     pub fn is_file_path(&self, os2_path: &str) -> bool {
         self.query_path_info(os2_path, 1).is_ok_and(|st| !st.attributes.contains(FileAttribute::DIRECTORY))
+    }
+
+    /// `ERROR_SHARING_VIOLATION` when the programs that have the file at
+    /// `os2_path` open do not let it be read. (A file that is not there is
+    /// for the reader to find.)
+    pub fn need_read(&self, os2_path: &str) -> VfsResult<()> {
+        let Ok((drive, rel)) = self.resolve_path(os2_path) else { return Ok(()) };
+        self.need(drive, &rel, PathUse::Read)
     }
 
     /// The whole of file `os2_path`, read through its drive's backend for

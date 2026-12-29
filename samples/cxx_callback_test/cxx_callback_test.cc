@@ -452,7 +452,7 @@ int main(int argc, char **argv)
     }
     check("thrown in a DLL's termination, caught around DosFreeModule", from_term == 8);
     HMODULE again = NULLHANDLE;
-    check("-> the module freed", DosQueryModuleHandle(term_dll, &again) == ERROR_MOD_NOT_FOUND
+    check("-> the module freed", DosQueryModuleHandle(term_dll, &again) == ERROR_INVALID_NAME
                                  && DosFreeModule(hterm) == ERROR_INVALID_HANDLE);
 
     // Thrown in WM_DESTROY: caught around WinDestroyWindow, the rest of

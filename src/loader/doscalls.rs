@@ -2746,28 +2746,27 @@ impl super::Loader {
 
     /// DosGetResource: the resource of module `hmod` (0 = the executable).
     pub fn dos_get_resource(&self, hmod: u32, id_type: u32, id_name: u32, ppb: u32) -> u32 {
-        let res_mgr = self.shared.resource_mgr.lock_or_recover();
-        if let Some((guest_addr, _size)) = res_mgr.find(hmod, id_type as u16, id_name as u16) {
-            if self.guest_write::<u32>(ppb, guest_addr).is_none() { return ERROR_INVALID_PARAMETER; }
-            0
-        } else {
-            6
-        }
+        self.resource_word(hmod, id_type, id_name, ppb, |(address, _)| address)
     }
 
-    pub fn dos_free_resource(&self, _pb: u32) -> u32 {
-        0
+    /// DosFreeResource: a resource stays with its module, so there is
+    /// nothing to free. An address where none begins is refused.
+    pub fn dos_free_resource(&self, pb: u32) -> u32 {
+        if self.shared.resource_mgr.lock_or_recover().begins_at(pb) { NO_ERROR } else { ERROR_ACCESS_DENIED }
     }
 
     /// DosQueryResourceSize: of module `hmod` (0 = the executable).
     pub fn dos_query_resource_size(&self, hmod: u32, id_type: u32, id_name: u32, p_size: u32) -> u32 {
-        let res_mgr = self.shared.resource_mgr.lock_or_recover();
-        if let Some((_guest_addr, size)) = res_mgr.find(hmod, id_type as u16, id_name as u16) {
-            if self.guest_write::<u32>(p_size, size).is_none() { return ERROR_INVALID_PARAMETER; }
-            0
-        } else {
-            6
-        }
+        self.resource_word(hmod, id_type, id_name, p_size, |(_, size)| size)
+    }
+
+    /// The address or the size of a resource to `*out`. Identifiers are
+    /// 16 bits; a resource the module does not have is
+    /// `ERROR_INVALID_HANDLE`, as a module that is not loaded.
+    fn resource_word(&self, hmod: u32, id_type: u32, id_name: u32, out: u32, word: impl Fn((u32, u32)) -> u32) -> u32 {
+        let (Ok(id_type), Ok(id_name)) = (u16::try_from(id_type), u16::try_from(id_name)) else { return ERROR_INVALID_PARAMETER };
+        let Some(found) = self.shared.resource_mgr.lock_or_recover().find(hmod, id_type, id_name) else { return ERROR_INVALID_HANDLE };
+        if self.guest_write::<u32>(out, word(found)).is_some() { NO_ERROR } else { ERROR_INVALID_PARAMETER }
     }
 
     /// DosWaitThread (ordinal 349): wait for thread `*ptid` (0 = the next

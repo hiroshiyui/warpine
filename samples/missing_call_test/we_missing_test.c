@@ -9,7 +9,7 @@
  *
  * None of them may start (ADR-0245). we_missing_test.exe, which needs
  * nothing that is missing, tries to: DosExecPgm and DosLoadModule must
- * fail with ERROR_INVALID_ORDINAL, or ERROR_MOD_NOT_FOUND for the DLL
+ * fail with ERROR_INVALID_ORDINAL, or ERROR_FILE_NOT_FOUND for the DLL
  * without its module, and DosQueryProcAddr must not find what only 32-bit
  * programs have.
  *
@@ -110,13 +110,13 @@ int main( void )
     check( "WinStartApp too", start_app( "we_needs.exe" ), PMERR_INVALID_APPL );
     pvBefore = next_block();
     check( "DosLoadModule refuses the DLL", load( "WE_NEEDS" ), ERROR_INVALID_ORDINAL );
-    check( "and the one without its module", load( "WE_NOWHR" ), ERROR_MOD_NOT_FOUND );
+    check( "and the one without its module", load( "WE_NOWHR" ), ERROR_FILE_NOT_FOUND );
     check( "and the first once more", load( "WE_NEEDS" ), ERROR_INVALID_ORDINAL );
     check( "their memory is given back", next_block() == pvBefore, TRUE );
-    check( "PMGPI.366 is not found", ask( "PMGPI", 366, NULL ), ERROR_PROC_NOT_FOUND );
+    check( "PMGPI.366 is not found", ask( "PMGPI", 366, NULL ), ERROR_INVALID_ORDINAL );
     check( "PMGPI.356 is", ask( "PMGPI", 356, NULL ), NO_ERROR );
-    check( "RexxStart is not, for a WE program", ask( "REXX", 0, "RexxStart" ), ERROR_PROC_NOT_FOUND );
-    check( "DosFlatToSel is not", ask( "DOSCALLS", 425, NULL ), ERROR_PROC_NOT_FOUND );
+    check( "RexxStart is not, for a WE program", ask( "REXX", 0, "RexxStart" ), ERROR_INVALID_NAME );
+    check( "DosFlatToSel is not", ask( "DOSCALLS", 425, NULL ), ERROR_INVALID_ORDINAL );
     check( "DosSleep is", ask( "DOSCALLS", 0, "DosSleep" ), NO_ERROR );
     check( "WrpQueryVersion tells whose they are", WrpQueryVersion( &ver ), NO_ERROR );
     printf( "we_missing_test: done, on Warpine %u.%u.%u\n", ver.ulMajor, ver.ulMinor, ver.ulPatch );

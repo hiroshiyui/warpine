@@ -48,6 +48,7 @@ int main(void)
     DosQueryModuleName(pib->pib_hmte, sizeof program, program);
     files();
     memory();
+    modules();
     printf("kernel_errors: done, %d shown, %d failed\n", shown, failed);
     return failed ? 1 : 0;
 }

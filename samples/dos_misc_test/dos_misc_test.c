@@ -112,12 +112,12 @@ int main(void)
     check("PMWIN by name", DosQueryProcAddr(hpm, 0, "WinGetCurrentTime", &pfn1) == NO_ERROR && pfn1 != NULL);
     check("PMWIN by ordinal", DosQueryProcAddr(hpm, 750, NULL, &pfn2) == NO_ERROR && pfn2 == pfn1);
     check("PMWIN call through the pointer", ((PFNTIME)pfn1)(0) != 0);
-    check("PMWIN unknown name", DosQueryProcAddr(hpm, 0, "WinNoSuchCall", &pfn1) == ERROR_PROC_NOT_FOUND);
-    check("PMWIN unimplemented ordinal", DosQueryProcAddr(hpm, 174, NULL, &pfn1) == ERROR_PROC_NOT_FOUND);
+    check("PMWIN unknown name", DosQueryProcAddr(hpm, 0, "WinNoSuchCall", &pfn1) == ERROR_INVALID_NAME);
+    check("PMWIN unimplemented ordinal", DosQueryProcAddr(hpm, 174, NULL, &pfn1) == ERROR_INVALID_ORDINAL);
     check("DosLoadModule PMGPI", DosLoadModule(NULL, 0, "PMGPI", &hgpi) == NO_ERROR);
     check("PMGPI by name", DosQueryProcAddr(hgpi, 0, "GpiBox", &pfn1) == NO_ERROR
           && DosQueryProcAddr(hgpi, 356, NULL, &pfn2) == NO_ERROR && pfn1 == pfn2);
-    check("PMGPI name of another module", DosQueryProcAddr(hgpi, 0, "WinGetCurrentTime", &pfn1) == ERROR_PROC_NOT_FOUND);
+    check("PMGPI name of another module", DosQueryProcAddr(hgpi, 0, "WinGetCurrentTime", &pfn1) == ERROR_INVALID_NAME);
 
     printf("dos_misc_test: done %d/%d\n", passed, total);
     return total - passed;

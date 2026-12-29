@@ -55,6 +55,8 @@ pub enum Refused {
 /// What a call by name wants to do with a file that may be open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathUse {
+    /// Read it, whatever others do with it.
+    Read,
     /// Read its information: as an open to read that denies writing.
     Query,
     /// Change its information: nobody else may have it open.
@@ -193,6 +195,7 @@ pub fn claim(file: &File, mode: OpenMode, sharing: SharingMode) -> Result<(), Re
 /// that `probe`, an open file of the caller's without marks, was opened from.
 pub fn allows(probe: &File, wanted: PathUse) -> bool {
     match wanted {
+        PathUse::Read => !excluded(probe, OpenMode::ReadOnly, SharingMode::DenyNone),
         PathUse::Query => !excluded(probe, OpenMode::ReadOnly, SharingMode::DenyWrite),
         PathUse::Change | PathUse::Remove => !set_by_others(probe, Mark::Open),
     }

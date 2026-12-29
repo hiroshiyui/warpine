@@ -1380,7 +1380,13 @@ pub const ERROR_NO_MORE_ITEMS: u32 = 259;
 pub const ERROR_MOD_NOT_FOUND: u32 = 126;
 pub const ERROR_PROC_NOT_FOUND: u32 = 127;
 /// "The ordinal is not valid": a program needs a call its module lacks.
+pub const ERROR_BAD_PATHNAME: u32 = 161;
+pub const ERROR_INVALID_SEGMENT_NUMBER: u32 = 180;
 pub const ERROR_INVALID_ORDINAL: u32 = 182;
+pub const ERROR_INVALID_MODULETYPE: u32 = 190;
+pub const ERROR_INVALID_EXE_SIGNATURE: u32 = 191;
+pub const ERROR_EXE_MARKED_INVALID: u32 = 192;
+pub const ERROR_FILENAME_EXCED_RANGE: u32 = 206;
 /// A module that is no executable of the kind asked for: a damaged one,
 /// or a DLL of the other width (a WE DLL in a 32-bit process, an LX DLL in
 /// a WE one, ADR-0198).

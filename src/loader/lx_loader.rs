@@ -17,16 +17,23 @@ use log::{debug, info, warn};
 pub(crate) const MAX_DRIVE_MODULE: usize = 64 * 1024 * 1024;
 
 /// Why a DLL did not load: the OS/2 error `DosLoadModule` returns for it
-/// (`ERROR_MOD_NOT_FOUND`, or `ERROR_BAD_EXE_FORMAT` for a DLL of the
-/// other width, ADR-0198) and what the log says.
+/// (ADR-0247: one for each reason), what the log says, and the module it
+/// was about when that is not the one asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DllLoadError {
     pub rc: u32,
     pub message: String,
+    pub module: Option<String>,
 }
 
-impl From<String> for DllLoadError {
-    fn from(message: String) -> Self { DllLoadError { rc: ERROR_MOD_NOT_FOUND, message } }
+impl DllLoadError {
+    pub(crate) fn new(rc: u32, message: String) -> Self { DllLoadError { rc, message, module: None } }
+
+    /// About module `name`, unless it already says of which.
+    pub(crate) fn of(mut self, name: &str) -> Self {
+        self.module.get_or_insert_with(|| name.to_string());
+        self
+    }
 }
 
 impl std::fmt::Display for DllLoadError {
@@ -56,6 +63,16 @@ pub(crate) enum ModuleFile {
     InPackage { package: String, path: String },
 }
 
+/// The file a load is of ([`super::Loader::find_module_file`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FoundModule {
+    /// The module's name, in capitals.
+    pub module: String,
+    pub file: ModuleFile,
+    /// Asked for by its path: that very file (ADR-0247).
+    pub by_path: bool,
+}
+
 impl ModuleFile {
     /// The host path, for a host file.
     pub(crate) fn host(&self) -> Option<&str> {
@@ -75,12 +92,20 @@ impl ModuleFile {
 
     /// Open the file: a host file directly, a drive's file read whole
     /// through its backend (at most [`MAX_DRIVE_MODULE`] bytes).
+    /// An error of the drive's is an [`Os2Error`](super::vfs::Os2Error)
+    /// inside the host's; so is the sharing violation of a file that a
+    /// program keeps from being read.
     pub(crate) fn open(&self, shared: &super::SharedState) -> io::Result<Box<dyn ModuleReader>> {
         match self {
-            ModuleFile::Host(p) => Ok(Box::new(File::open(p)?)),
+            ModuleFile::Host(p) => {
+                let dm = shared.drive_mgr.lock_or_recover();
+                if let Some(os2) = dm.host_to_os2_path(Path::new(p)) { dm.need_read(&os2).map_err(io::Error::other)?; }
+                drop(dm);
+                Ok(Box::new(File::open(p)?))
+            }
             ModuleFile::Drive(p) | ModuleFile::OnDrive { os2: p, .. } => {
-                let data = crate::loader::vfs::read_whole_file_unlocked(&shared.drive_mgr, p, MAX_DRIVE_MODULE)
-                    .map_err(|e| io::Error::new(io::ErrorKind::NotFound, format!("{p}: {e}")))?;
+                shared.drive_mgr.lock_or_recover().need_read(p).map_err(io::Error::other)?;
+                let data = crate::loader::vfs::read_whole_file_unlocked(&shared.drive_mgr, p, MAX_DRIVE_MODULE).map_err(io::Error::other)?;
                 Ok(Box::new(io::Cursor::new(data)))
             }
             ModuleFile::InPackage { package, path } => {
@@ -361,7 +386,7 @@ impl super::Loader {
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.message))?;
         self.check_imports(&path.file_name().to_ascii_uppercase(), lx_file, &HashSet::new())
             .map_err(|e| io::Error::new(io::ErrorKind::Unsupported, e.message))?;
-        self.apply_fixups(lx_file, &object_bases)?;
+        self.apply_fixups(lx_file, &object_bases).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
         // Objects without the write flag are read-only from now on (ADR-0114).
         let objects: Vec<(u32, u32, u32)> = lx_file.object_table.iter().zip(&object_bases)
             .map(|(o, &b)| (b, o.size.max(o.page_count.saturating_mul(PAGE_SIZE)), o.flags)).collect();
@@ -399,11 +424,12 @@ impl super::Loader {
             }
             match self.find_dll_path(&dep_upper) {
                 Some(dep_path) => {
-                    match self.load_dll_impl(&dep_upper, &dep_path, loading) {
+                    match self.load_dll_impl(&dep_upper, &dep_path, false, loading) {
                         Ok(h) => imports.push(h),
                         Err(e) => {
                             warn!("'{}': dependency '{}' failed: {}", owner, dep_upper, e);
-                            return Err(DllLoadError { rc: e.rc, message: format!("{owner}: its module {dep_upper}: {}", e.message) });
+                            let message = format!("{owner}: its module {dep_upper}: {}", e.message);
+                            return Err(DllLoadError { message, ..e }.of(&dep_upper));
                         }
                     }
                 }
@@ -428,9 +454,8 @@ impl super::Loader {
     /// (`lx_fixup.rs`, with this loader's imports, selectors and memory).
     ///
     /// `object_bases[i]` is the guest flat address of object `i+1` (1-based in LX).
-    fn apply_fixups(&self, lx_file: &LxFile, object_bases: &[u32]) -> io::Result<()> {
+    fn apply_fixups(&self, lx_file: &LxFile, object_bases: &[u32]) -> Result<(), super::lx_fixup::FixupError> {
         super::lx_fixup::apply_fixups(lx_file, object_bases, self)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
 
     /// Load a user DLL into guest memory by file path.
@@ -442,7 +467,31 @@ impl super::Loader {
     ///
     /// Returns the HMODULE handle on success.
     pub(crate) fn load_dll(&self, dll_name: &str, dll_path: &ModuleFile) -> Result<u32, DllLoadError> {
-        self.load_dll_impl(dll_name, dll_path, &mut HashSet::new())
+        self.load_dll_impl(dll_name, dll_path, false, &mut HashSet::new())
+    }
+
+    /// Load the module `name`, as `DosLoadModule` takes it. A plain name of
+    /// a loaded module is that one, wherever its file is, or was.
+    pub(crate) fn load_module(&self, name: &str) -> Result<u32, DllLoadError> {
+        if let Some(ModuleRequest::Plain { module, .. }) = module_request(name) {
+            let mut modules = self.shared.dll_mgr.lock_or_recover();
+            if let Some(there) = modules.find_by_name(&module).map(|d| d.handle) {
+                modules.increment_refcount(there);
+                return Ok(there);
+            }
+        }
+        let found = self.find_module_file(name)?;
+        self.load_dll_impl(&found.module, &found.file, found.by_path, &mut HashSet::new())
+    }
+
+    /// The OS/2 path of module `name`'s file (`DosQueryModuleName`).
+    fn path_of_module(&self, name: &str, file: &ModuleFile) -> String {
+        match file {
+            ModuleFile::Host(host) => self.dll_os2_path(name, host),
+            ModuleFile::Drive(path) | ModuleFile::OnDrive { os2: path, .. } => path.clone(),
+            // Programs only are named through a package (ADR-0170 addendum).
+            ModuleFile::InPackage { .. } => file.to_string(),
+        }
     }
 
     /// Internal recursive implementation — `loading` is the set of module names
@@ -459,18 +508,22 @@ impl super::Loader {
         Ok(())
     }
 
+    /// `by_path`: this very file, whatever module of the name is loaded.
     fn load_dll_impl(
         &self,
         dll_name: &str,
         dll_path: &ModuleFile,
+        by_path: bool,
         loading: &mut HashSet<String>,
     ) -> Result<u32, DllLoadError> {
         let dll_name_upper = dll_name.to_ascii_uppercase();
+        let os2_path = self.path_of_module(&dll_name_upper, dll_path);
 
         // Fast path: already loaded — bump refcount and return existing handle.
         {
             let mut dll_mgr = self.shared.dll_mgr.lock_or_recover();
-            let maybe_handle = dll_mgr.find_by_name(&dll_name_upper).map(|d| d.handle);
+            let there = if by_path { dll_mgr.find_by_file(&os2_path, dll_path.host()) } else { dll_mgr.find_by_name(&dll_name_upper) };
+            let maybe_handle = there.map(|d| d.handle);
             if let Some(h) = maybe_handle {
                 dll_mgr.increment_refcount(h);
                 return Ok(h);
@@ -481,41 +534,47 @@ impl super::Loader {
 
         // 1. Parse the DLL LX file
         let mut file = dll_path.open(&self.shared)
-            .map_err(|e| format!("Cannot open DLL '{}': {}", dll_path, e))?;
+            .map_err(|e| DllLoadError::new(super::vfs::Os2Error::of_host(&e).0, format!("Cannot open DLL '{dll_path}': {e}")))?;
         // A 16-bit DLL is no longer loaded, by a program of any width
         // (ADR-0220).
-        if super::process::new_header_signature(&mut *file) == Some(*b"NE") {
-            return Err(DllLoadError { rc: ERROR_BAD_EXE_FORMAT,
-                message: format!("DLL '{dll_name_upper}' is a 16-bit OS/2 1.x DLL, which Warpine no longer loads") });
+        match super::process::new_header_signature(&mut *file).as_ref() {
+            Some(b"LX" | b"WE") => {}
+            Some(b"NE") => return Err(DllLoadError::new(ERROR_BAD_EXE_FORMAT,
+                format!("DLL '{dll_name_upper}' is a 16-bit OS/2 1.x DLL, which Warpine no longer loads"))),
+            _ => return Err(DllLoadError::new(ERROR_INVALID_EXE_SIGNATURE, format!("'{dll_path}' is no OS/2 module"))),
         }
         // An LX or a WE DLL: held to the process's width below.
         let lx_file = LxFile::parse_any(&mut file)
-            .map_err(|e| format!("Failed to parse DLL '{}': {}", dll_path, e))?;
+            .map_err(|e| DllLoadError::new(ERROR_BAD_FORMAT, format!("Failed to parse DLL '{dll_path}': {e}")))?;
 
         // A module of the process's width only (ADR-0198): a WE process
         // loads WE DLLs, a 32-bit or 16-bit one LX DLLs.
         if lx_file.we.is_some() != self.is_we() {
             let (dll, process) = if lx_file.we.is_some() { ("a WE DLL", "a 32-bit") } else { ("an LX DLL", "a WE") };
-            return Err(DllLoadError { rc: ERROR_BAD_EXE_FORMAT,
-                message: format!("DLL '{dll_name_upper}' is {dll}: {process} process cannot load it") });
+            return Err(DllLoadError::new(ERROR_BAD_EXE_FORMAT,
+                format!("DLL '{dll_name_upper}' is {dll}: {process} process cannot load it")));
         }
         // A WE DLL needing a CPU the host cannot give is refused as the
         // program is (code review 2026-12-14: it loaded, then trapped at
         // its first instruction of a later level).
         if let Some(we) = &lx_file.we && we.cpu_level > self.vm.we_cpu_level() {
-            return Err(DllLoadError { rc: ERROR_BAD_EXE_FORMAT,
-                message: format!("DLL '{dll_name_upper}' needs x86-64-v{}, this computer gives x86-64-v{}", we.cpu_level, self.vm.we_cpu_level()) });
+            return Err(DllLoadError::new(ERROR_BAD_EXE_FORMAT,
+                format!("DLL '{dll_name_upper}' needs x86-64-v{}, this computer gives x86-64-v{}", we.cpu_level, self.vm.we_cpu_level())));
         }
 
         // Every resource inside its object (round eleven K3), before any
         // memory is taken for it.
         if let Err(e) = check_resources(&lx_file) {
-            return Err(DllLoadError { rc: ERROR_BAD_EXE_FORMAT, message: format!("{dll_path}: {e}") });
+            return Err(DllLoadError::new(ERROR_BAD_FORMAT, format!("{dll_path}: {e}")));
         }
 
-        // Verify it is a library
-        if lx_file.header.module_flags & crate::lx::MODULE_LIBRARY == 0 {
-            warn!("DLL load: '{}' does not have LIBRARY flag set", dll_name_upper);
+        // A library, and one the linker was content with (ADR-0247).
+        let flags = lx_file.header.module_flags;
+        if flags & crate::lx::MODULE_LINK_ERRORS != 0 {
+            return Err(DllLoadError::new(ERROR_EXE_MARKED_INVALID, format!("'{dll_path}' was linked with errors")));
+        }
+        if !matches!(flags & crate::lx::MODULE_TYPE, crate::lx::MODULE_LIBRARY | crate::lx::MODULE_PROTECTED_LIBRARY) {
+            return Err(DllLoadError::new(ERROR_INVALID_MODULETYPE, format!("'{dll_path}' is no library")));
         }
 
         // 2. Allocate guest memory for each object, zeroed: its zero-filled
@@ -546,7 +605,7 @@ impl super::Loader {
             };
             let Some(addr) = addr else {
                 self.free_module_objects(object_bases);
-                return Err(format!("Out of guest memory for DLL '{}'", dll_name_upper).into());
+                return Err(DllLoadError::new(ERROR_NOT_ENOUGH_MEMORY, format!("Out of guest memory for DLL '{dll_name_upper}'")));
             };
             // Freed with the module only (ADR-0193 rule 3; marked as made),
             // but the program's to change.
@@ -560,7 +619,7 @@ impl super::Loader {
         //    (code review 2026-12-04: each failed attempt lost them).
         if let Err(e) = self.load_dll_pages(&lx_file, &object_bases, &mut file, dll_path) {
             self.free_module_objects(object_bases);
-            return Err(e.into());
+            return Err(DllLoadError::new(ERROR_BAD_FORMAT, e));
         }
 
         // 3.5. Recursively load imported user-DLL dependencies before applying
@@ -578,7 +637,10 @@ impl super::Loader {
         // 4. Apply fixups using the allocated (rebased) object addresses.
         //    Dependencies are now in `dll_mgr`, so `find_import` can find them.
         let linked = self.check_imports(&format!("{dll_name_upper}.DLL"), &lx_file, loading).and_then(|()| {
-            self.apply_fixups(&lx_file, &object_bases).map_err(|e| format!("DLL fixup error for '{dll_name_upper}': {e}").into())
+            self.apply_fixups(&lx_file, &object_bases).map_err(|e| DllLoadError::new(match e {
+                super::lx_fixup::FixupError::NoObject(_) => ERROR_INVALID_SEGMENT_NUMBER,
+                super::lx_fixup::FixupError::Damaged(_) => ERROR_BAD_FORMAT,
+            }, format!("DLL fixup error for '{dll_name_upper}': {e}")))
         });
         if let Err(e) = linked {
             loading.remove(&dll_name_upper);
@@ -631,12 +693,6 @@ impl super::Loader {
         let object_bases_for_res = object_bases.clone();
 
         // 7. Register in dll_mgr, with its OS/2 path (DosQueryModuleName).
-        let os2_path = match dll_path {
-            ModuleFile::Host(host) => self.dll_os2_path(&dll_name_upper, host),
-            ModuleFile::Drive(path) | ModuleFile::OnDrive { os2: path, .. } => path.clone(),
-            // Programs only are named through a package (ADR-0170 addendum).
-            ModuleFile::InPackage { .. } => dll_path.to_string(),
-        };
         let handle = {
             let mut dll_mgr = self.shared.dll_mgr.lock_or_recover();
             let handle = dll_mgr.alloc_handle();
@@ -685,27 +741,33 @@ impl super::Loader {
     /// it: a plain module name is searched for ([`Self::find_dll_path`]);
     /// an OS/2 path (`C:\DIR\X.DLL`) is resolved through the drives,
     /// inside their directories only, and names the module by its file's
-    /// base name.
-    pub(crate) fn find_module_file(&self, name: &str) -> Option<(String, ModuleFile)> {
-        let module = match module_request(name)? {
+    /// base name. The errors tell why there is none (ADR-0247).
+    pub(crate) fn find_module_file(&self, name: &str) -> Result<FoundModule, DllLoadError> {
+        let refused = |rc: u32| DllLoadError::new(rc, format!("no module {name:?}"));
+        let module = match module_request(name) {
+            None if name.len() > super::lx_image::MAX_MODULE_PATH => return Err(refused(ERROR_FILENAME_EXCED_RANGE)),
+            None => return Err(refused(ERROR_INVALID_NAME)),
             // Named as a static import names it, without `.DLL` (code
             // review of round eleven: `DosLoadModule("mydll.dll")` loaded a
             // second copy of an imported MYDLL).
-            ModuleRequest::Plain { module, .. } => return self.find_dll_path(name).map(|p| (module, p)),
-            ModuleRequest::Path { module } => module,
-        };
-        let file = {
-            let dm = self.shared.drive_mgr.lock_or_recover();
-            match dm.resolve_to_host_path(name) {
-                Some(host) => host.is_file().then(|| Some(ModuleFile::OnDrive {
-                    os2: dm.qualified_name(name).ok()?, host: host.to_string_lossy().into_owned(),
-                })).flatten()?,
-                // A file only the drive serves (a package's).
-                None if dm.is_file_path(name) => ModuleFile::Drive(dm.qualified_name(name).ok()?),
-                None => return None,
+            Some(ModuleRequest::Plain { module, .. }) => {
+                let file = self.find_dll_path(name).ok_or_else(|| refused(ERROR_FILE_NOT_FOUND))?;
+                return Ok(FoundModule { module, file, by_path: false });
             }
+            Some(ModuleRequest::Path { module }) => module,
         };
-        Some((module, file))
+        let dm = self.shared.drive_mgr.lock_or_recover();
+        let answer = |e: super::vfs::Os2Error| refused(if e == super::vfs::Os2Error::INVALID_DRIVE { ERROR_PATH_NOT_FOUND } else { e.0 });
+        if dm.query_path_info(name, 1).map_err(answer)?.attributes.contains(super::vfs::FileAttribute::DIRECTORY) {
+            return Err(refused(ERROR_ACCESS_DENIED));
+        }
+        let os2 = dm.qualified_name(name).map_err(answer)?;
+        let file = match dm.resolve_to_host_path(name) {
+            Some(host) => ModuleFile::OnDrive { os2, host: host.to_string_lossy().into_owned() },
+            // A file only the drive serves (a package's).
+            None => ModuleFile::Drive(os2),
+        };
+        Ok(FoundModule { module, file, by_path: true })
     }
 
     /// Search for a DLL by module name (ADR-0092), in this order:
@@ -796,6 +858,8 @@ fn exe_dir(exe: &str) -> Option<String> {
 mod tests {
     use super::super::Loader;
     use super::super::MutexExt;
+    use super::super::constants::*;
+    use crate::lx::LxFile;
 
     /// The flags resource of `lx-link --utf8` (ADR-0184 step 4): a resource
     /// of its type without Warpine's magic is a program's own and changes
@@ -959,6 +1023,7 @@ mod tests {
     #[test]
     fn fixups_to_entries_and_imports_are_checked() {
         use super::super::constants::{MAGIC_API_BASE, EXIT_TRAP_ADDR, MISSING_BASE};
+        use super::super::lx_fixup::FixupError;
         use crate::lx::header::FixupTarget;
         let l = Loader::new_mock();
         let bases = [0x0001_0000u32, 0x0002_0000];
@@ -972,7 +1037,7 @@ mod tests {
         for bad in [FixupTarget::InternalEntry { entry_ordinal: 6 },
                     FixupTarget::Internal { object_num: 3, target_offset: 0 }] {
             let err = l.apply_fixups(&module_with_fixup(bad.clone()), &bases).expect_err(&format!("{bad:?} refused"));
-            assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+            assert_eq!(matches!(err, FixupError::NoObject(3)), matches!(bad, FixupTarget::Internal { .. }), "{err}");
         }
         // SOM.3000 took the first place: no call has that ordinal.
         for (at, proc_ordinal) in (1..).zip([0, EXIT_TRAP_ADDR - MAGIC_API_BASE as u32, 2048 + 909]) {
@@ -1256,10 +1321,11 @@ mod tests {
         *l.shared.package_dlls.lock_or_recover() = package.dlls;
         let found = l.find_dll_path("noinit.dll").expect("found in the package");
         assert_eq!(found, ModuleFile::Drive(packaged_dll.to_string()));
-        assert_eq!(l.find_module_file(packaged_dll), Some(("NOINIT".to_string(), found.clone())), "by its OS/2 path too");
+        let module = |by_path| Ok(super::FoundModule { module: "NOINIT".into(), file: found.clone(), by_path });
+        assert_eq!(l.find_module_file(packaged_dll), module(true), "by its OS/2 path too");
         // A plain name with `.DLL`, any case, names the module as a static
         // import does (code review of round eleven).
-        assert_eq!(l.find_module_file("noinit.dll"), Some(("NOINIT".to_string(), found.clone())), "a plain name");
+        assert_eq!(l.find_module_file("noinit.dll"), module(false), "a plain name");
 
         let handle = l.load_dll("NOINIT", &found).expect("loads from the package");
         let dlls = l.shared.dll_mgr.lock_or_recover();
@@ -1386,14 +1452,19 @@ mod tests {
         std::fs::write(tmp.path().join("libs/Greeter.DLL"), b"x").unwrap();
         let l = crate::loader::Loader::new_mock();
         l.shared.drive_mgr.lock_or_recover().mount(2, Box::new(HostDirBackend::new(tmp.path().to_path_buf()).unwrap()));
-        let (module, path) = l.find_module_file("C:\\LIBS\\GREETER.DLL").expect("found through drive C");
-        assert_eq!(module, "GREETER");
-        assert!(path.host().is_some_and(|p| p.ends_with("libs/Greeter.DLL")), "{path}");
-        assert_eq!(l.find_module_file("C:\\LIBS\\NONE.DLL"), None);
-        assert_eq!(l.find_module_file("C:\\LIBS"), None, "a directory");
+        let found = l.find_module_file("C:\\LIBS\\GREETER.DLL").expect("found through drive C");
+        assert_eq!((found.module.as_str(), found.by_path), ("GREETER", true));
+        assert!(found.file.host().is_some_and(|p| p.ends_with("libs/Greeter.DLL")), "{found:?}");
+        let why = |name: &str| l.find_module_file(name).expect_err(name).rc;
+        assert_eq!(why("C:\\LIBS\\NONE.DLL"), ERROR_FILE_NOT_FOUND);
+        assert_eq!(why("NONE"), ERROR_FILE_NOT_FOUND);
+        assert_eq!(why("C:\\NONE\\GREETER.DLL"), ERROR_PATH_NOT_FOUND);
+        assert_eq!(why("Q:\\X.DLL"), ERROR_PATH_NOT_FOUND, "no such drive");
+        assert_eq!(why("C:\\LIBS"), ERROR_ACCESS_DENIED, "a directory");
+        assert_eq!(why(""), ERROR_INVALID_NAME);
+        assert_eq!(why(&format!("C:\\{}.DLL", "A".repeat(300))), ERROR_FILENAME_EXCED_RANGE);
         let up = format!("C:\\..\\{}\\evil.dll", outside.path().file_name().unwrap().to_string_lossy());
-        assert_eq!(l.find_module_file(&up), None, "outside the drive");
-        assert_eq!(l.find_module_file("Q:\\X.DLL"), None, "no such drive");
+        assert!(l.find_module_file(&up).is_err(), "outside the drive");
     }
 
     /// Every module with an ordinal base is built in, so no import of one
@@ -1439,8 +1510,8 @@ mod tests {
         let loader = Loader::new_mock();
         *loader.shared.exe_name.lock_or_recover() = "samples/dll_noinit/test.exe".to_string();
 
-        let h = loader.load_dll("NOINIT", &path.into()).expect("load");
-        let h2 = loader.load_dll("NOINIT", &path.into()).expect("second load"); // refcount = 2
+        let load = || loader.begin_load(1, || loader.load_dll("NOINIT", &path.into())).map(|b| b.hmod).map_err(|e| e.error).expect("load");
+        let (h, h2) = (load(), load()); // refcount = 2
         assert_eq!(h, h2);
 
         // First free: refcount drops to 1, DLL still loaded
@@ -1459,31 +1530,86 @@ mod tests {
         }
     }
 
+    /// A library without objects: the LX layout, or WE's with its extension
+    /// (no stack, as `lx-link --we --dll` writes it).
+    fn dll_at(sig: &[u8; 2], cpu_level: u8) -> Vec<u8> {
+        use crate::lx::we::{WeExtension, WE_EXTENSION_FIELD};
+        let ext = WeExtension { cpu_level, image_base: 0x10000, stack_reserve: 0, stack_commit: 0, unwind_object: 0 };
+        let mut data = vec![0u8; 1024];
+        data[0] = b'M'; data[1] = b'Z';
+        data[0x3C] = 0x80;
+        data[0x80..0x82].copy_from_slice(sig);
+        data[0x80 + 0x10..0x80 + 0x14].copy_from_slice(&crate::lx::MODULE_LIBRARY.to_le_bytes());
+        data[0x80 + 0x40..0x80 + 0x44].copy_from_slice(&0xC4u32.to_le_bytes());
+        if sig == b"WE" {
+            let field = 0x80 + WE_EXTENSION_FIELD as usize;
+            data[field..field + 4].copy_from_slice(&0x200u32.to_le_bytes());
+            data[0x80 + 0x200..0x80 + 0x228].copy_from_slice(&ext.to_bytes());
+        }
+        data
+    }
+
+    /// Asked for by its path, a DLL is that file, whatever module of the
+    /// name is loaded; by its name, the loaded one, whose file may be gone
+    /// (Control Program Programming Reference, `DosLoadModule`).
+    #[test]
+    fn a_path_names_a_file_and_a_name_a_loaded_module() {
+        use crate::loader::vfs_hostdir::HostDirBackend;
+        let tmp = tempfile::TempDir::new().unwrap();
+        for d in ["ONE", "TWO"] {
+            std::fs::create_dir(tmp.path().join(d)).unwrap();
+            std::fs::write(tmp.path().join(d).join("SAME.DLL"), dll_at(b"LX", 1)).unwrap();
+        }
+        let l = Loader::new_mock();
+        l.shared.drive_mgr.lock_or_recover().mount(2, Box::new(HostDirBackend::new(tmp.path().to_path_buf()).unwrap()));
+        let load = |name: &str| l.load_module(name).map_err(|e| e.rc);
+        assert_eq!(load("SAME"), Err(ERROR_FILE_NOT_FOUND), "in no folder of the LIBPATH");
+        let one = load("C:\\ONE\\SAME.DLL").expect("loads");
+        assert_eq!(load("c:\\one\\same.dll"), Ok(one), "the same file");
+        let two = load("C:\\TWO\\SAME.DLL").expect("loads");
+        assert_ne!(one, two, "another file of the name");
+        assert_eq!(l.shared.dll_mgr.lock_or_recover().module_path(two), Some("C:\\TWO\\SAME.DLL"));
+        std::fs::remove_file(tmp.path().join("ONE/SAME.DLL")).unwrap();
+        assert_eq!(load("SAME"), Ok(one), "the loaded one, its file gone");
+    }
+
+    /// Objects that find no memory, and a fixup to an object the module
+    /// does not have: errors of their own, and nothing stays loaded.
+    #[test]
+    fn a_dll_that_cannot_be_placed_says_why() {
+        let Ok(good) = std::fs::read("samples/dll_noinit/noinit.dll") else { return };
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("BAD.DLL");
+        let l = Loader::new_mock();
+        let load = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            l.load_dll("BAD", &path.to_str().unwrap().into()).map_err(|e| e.rc)
+        };
+        let lx = u32::from_le_bytes(good[0x3C..0x40].try_into().unwrap()) as usize;
+        let field = |at: usize| u32::from_le_bytes(good[lx + at..lx + at + 4].try_into().unwrap()) as usize;
+        let mut large = good.clone();
+        let objects = lx + field(0x40);
+        large[objects..objects + 4].copy_from_slice(&0x7000_0000u32.to_le_bytes());
+        assert_eq!(load(&large), Err(ERROR_NOT_ENOUGH_MEMORY));
+        // The first record of the fixups that names an object, by its flags'
+        // low bits (0), the object's number after the source's offset.
+        let records = lx + field(0x6C);
+        let record = LxFile::parse(&mut std::io::Cursor::new(&good)).unwrap().fixup_records_by_page[0].first().cloned();
+        if let Some(crate::lx::header::LxFixupRecord { target: crate::lx::header::FixupTarget::Internal { .. }, .. }) = record {
+            let mut lost = good.clone();
+            lost[records + 4] = 9;
+            assert_eq!(load(&lost), Err(ERROR_INVALID_SEGMENT_NUMBER));
+        }
+        assert!(l.shared.dll_mgr.lock_or_recover().find_by_name("BAD").is_none());
+        assert!(load(&good).is_ok());
+    }
+
     /// A DLL of the process's width only (ADR-0198): a WE DLL loads into a
     /// WE process and is refused by a 32-bit one, an LX DLL the other way
     /// round, each with ERROR_BAD_EXE_FORMAT (DosLoadModule's code).
     #[test]
     fn a_dll_of_the_other_width_is_refused() {
-        use crate::lx::we::{WeExtension, WE_EXTENSION_FIELD};
         use super::ModuleFile;
-        use super::super::constants::{ERROR_BAD_EXE_FORMAT, ERROR_MOD_NOT_FOUND};
-        // A library without objects: the LX layout, or WE's with its
-        // extension (no stack, as `lx-link --we --dll` writes it).
-        let dll_at = |sig: &[u8; 2], cpu_level: u8| {
-            let ext = WeExtension { cpu_level, image_base: 0x10000, stack_reserve: 0, stack_commit: 0, unwind_object: 0 };
-            let mut data = vec![0u8; 1024];
-            data[0] = b'M'; data[1] = b'Z';
-            data[0x3C] = 0x80;
-            data[0x80..0x82].copy_from_slice(sig);
-            data[0x80 + 0x10..0x80 + 0x14].copy_from_slice(&0x8000u32.to_le_bytes()); // a library
-            data[0x80 + 0x40..0x80 + 0x44].copy_from_slice(&0xC4u32.to_le_bytes());
-            if sig == b"WE" {
-                let field = 0x80 + WE_EXTENSION_FIELD as usize;
-                data[field..field + 4].copy_from_slice(&0x200u32.to_le_bytes());
-                data[0x80 + 0x200..0x80 + 0x228].copy_from_slice(&ext.to_bytes());
-            }
-            data
-        };
         let dll = |sig: &[u8; 2]| dll_at(sig, 1);
         let dir = tempfile::TempDir::new().unwrap();
         let we_path = dir.path().join("WEDLL.DLL");
@@ -1518,9 +1644,8 @@ mod tests {
             assert_eq!(e.rc, ERROR_BAD_EXE_FORMAT, "{e}");
             assert!(e.to_string().contains("16-bit"), "{e}");
         }
-        // Other failures stay ERROR_MOD_NOT_FOUND.
         let gone: ModuleFile = dir.path().join("GONE.DLL").to_str().unwrap().into();
-        assert_eq!(we_process.load_dll("GONE", &gone).expect_err("no file").rc, ERROR_MOD_NOT_FOUND);
+        assert_eq!(we_process.load_dll("GONE", &gone).expect_err("no file").rc, ERROR_FILE_NOT_FOUND);
     }
 
     /// noinit.dll has eip_object == 0 so initterm_addr must be None.

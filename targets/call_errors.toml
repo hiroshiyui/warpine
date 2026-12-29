@@ -549,3 +549,77 @@ ERROR_DOSSUB_BADSIZE = "own: more than the pool's size less 64"
 
 [DosSubUnsetMem]
 ERROR_DOSSUB_CORRUPTED = "answers: no pool is there"
+
+# Modules, and the resources in them.
+
+[DosLoadModule]
+ERROR_FILE_NOT_FOUND = "answers: the module, or one it imports, is in none of the folders where it is looked for"
+ERROR_PATH_NOT_FOUND = "answers: a folder on the path, or the drive, is not there"
+ERROR_TOO_MANY_OPEN_FILES = "answers (host_errors_have_their_os2_ones): the host lets Warpine open no more files"
+ERROR_ACCESS_DENIED = "answers: a folder, or a file the host keeps from the program"
+ERROR_NOT_ENOUGH_MEMORY = "answers (a_dll_that_cannot_be_placed_says_why): no memory for its objects"
+ERROR_BAD_FORMAT = "answers: a damaged module"
+ERROR_SHARING_VIOLATION = "answers: a program has the file open and lets nobody read it"
+ERROR_LOCK_VIOLATION = "never: a module is read whatever parts of it are locked"
+ERROR_INTERRUPT = "answers (a_load_ends_only_its_own_initializations): the thread is ended while it waits for another one's load"
+ERROR_INVALID_NAME = "answers: no name, or one that no file may have"
+ERROR_PROC_NOT_FOUND = "answers (a_missing_import_stops_or_fails): for a WE program, an entry the module imports by name is not there"
+ERROR_INVALID_SEGMENT_NUMBER = "answers (a_dll_that_cannot_be_placed_says_why): it refers to an object it does not have"
+ERROR_INVALID_ORDINAL = "answers (a_missing_import_stops_or_fails): for a WE program, an entry the module imports by its ordinal is not there"
+ERROR_INVALID_MODULETYPE = "answers: a program, not a library"
+ERROR_INVALID_EXE_SIGNATURE = "answers: a file that is no OS/2 module"
+ERROR_EXE_MARKED_INVALID = "answers: the linker found errors in it"
+ERROR_ITERATED_DATA_EXCEEDS_64K = "never: a condition of 16-bit modules"
+ERROR_INVALID_MINALLOCSIZE = "never: a condition of 16-bit modules"
+ERROR_DYNLINK_FROM_INVALID_RING = "never: every program runs at ring 3"
+ERROR_INVALID_SEGDPL = "never: a condition of 16-bit modules"
+ERROR_AUTODATASEG_EXCEEDS_64K = "never: a condition of 16-bit modules"
+ERROR_RELOCSRC_CHAIN_EXCEEDS_SEGLIMIT = "never: a condition of 16-bit modules"
+ERROR_FILENAME_EXCED_RANGE = "answers: a name longer than a path may be"
+ERROR_INIT_ROUTINE_FAILED = "answers (a_failed_initialization_gives_back_what_the_load_loaded): its `_DLL_InitTerm`, or that of a module it imports, failed"
+ERROR_BAD_EXE_FORMAT = "own: a module of the other width, a 16-bit one, or one for a later processor"
+ERROR_MOD_NOT_FOUND = "own (a_missing_import_stops_or_fails): modules that import each other"
+
+[DosFreeModule]
+ERROR_INVALID_HANDLE = "answers: no such module"
+ERROR_INVALID_ACCESS = "answers: a module the program did not load itself, or has freed as often as it loaded it"
+ERROR_INTERRUPT = "never: the call does not wait"
+
+[DosQueryModuleHandle]
+ERROR_INVALID_NAME = "answers: no module of the name is loaded"
+
+[DosQueryModuleName]
+ERROR_INVALID_HANDLE = "answers: no such module"
+ERROR_BAD_LENGTH = "answers: the name does not fit"
+
+[DosQueryProcAddr]
+ERROR_INVALID_HANDLE = "answers: no such module"
+ERROR_INVALID_NAME = "answers: the ordinal is 0, and the module has no entry of the name"
+ERROR_INVALID_ORDINAL = "answers: the module has no entry of the ordinal"
+ERROR_ENTRY_IS_CALLGATE = "never: no module has call gates"
+
+[DosQueryProcType]
+like = "DosQueryProcAddr"
+
+[DosQueryModFromEIP]
+ERROR_INVALID_ADDRESS = "answers: the address is in no module"
+ERROR_BUFFER_OVERFLOW = "own: the module's name does not fit"
+
+[DosGetResource]
+ERROR_INVALID_HANDLE = "answers: no such module, or the module has no such resource"
+ERROR_INVALID_PARAMETER = "answers: a type or a name over 65535"
+
+[DosQueryResourceSize]
+like = "DosGetResource"
+
+[DosFreeResource]
+ERROR_ACCESS_DENIED = "answers: no resource begins there"
+
+[DosSetExtLIBPATH]
+ERROR_NOT_ENOUGH_MEMORY = "answers: over 1024 bytes with the paths it names"
+ERROR_INVALID_PARAMETER = "answers: neither `BEGIN_LIBPATH` nor `END_LIBPATH`, or over 1024 bytes"
+ERROR_BAD_PATHNAME = "answers: a sign that no path has"
+
+[DosQueryExtLIBPATH]
+ERROR_INVALID_PARAMETER = "answers: neither `BEGIN_LIBPATH` nor `END_LIBPATH`"
+ERROR_INSUFFICIENT_BUFFER = "never: the call is not told how much fits"

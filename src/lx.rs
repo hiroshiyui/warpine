@@ -40,6 +40,12 @@ const MAX_LX_ORDINAL: u32 = 0xFFFF;
 
 /// The module flag of a library, a DLL.
 pub const MODULE_LIBRARY: u32 = 0x0000_8000;
+/// The kind of module, in the header's flags: 0 is a program.
+pub const MODULE_TYPE: u32 = 0x0003_8000;
+/// A library in protected memory.
+pub const MODULE_PROTECTED_LIBRARY: u32 = 0x0001_8000;
+/// The linker found errors: the module is not to be loaded.
+pub const MODULE_LINK_ERRORS: u32 = 0x0000_2000;
 
 #[derive(Debug)]
 pub struct LxFile {

@@ -167,8 +167,8 @@ int main( void )
         check( "WARPINE is there", DosLoadModule( fail, sizeof( fail ), "WARPINE", &warpine ) == NO_ERROR );
         check( "  and WrpIoStart in it", DosQueryProcAddr( warpine, 62, NULL, &found ) == NO_ERROR
                && DosQueryProcAddr( warpine, 0, "WrpIoStart", &found ) == NO_ERROR );
-        check( "  but not WrpIoSubmit", DosQueryProcAddr( warpine, 33, NULL, &found ) == ERROR_PROC_NOT_FOUND
-               && DosQueryProcAddr( warpine, 0, "WrpIoSubmit", &found ) == ERROR_PROC_NOT_FOUND );
+        check( "  but not WrpIoSubmit", DosQueryProcAddr( warpine, 33, NULL, &found ) == ERROR_INVALID_ORDINAL
+               && DosQueryProcAddr( warpine, 0, "WrpIoSubmit", &found ) == ERROR_INVALID_NAME );
         DosFreeModule( warpine );
     }
 

@@ -408,8 +408,6 @@ impl super::Loader {
     /// load that fails leaves nothing loaded (`module_load.rs`, ADR-0219).
     pub(crate) fn dos_load_module(&self, psz_fail_name: u32, cb_fail_name: u32, psz_mod_name: u32, phmod: u32) -> super::ApiResult {
         use super::ApiResult;
-        use super::managers::LoadedDll;
-        use std::collections::HashMap;
         let name = self.read_guest_string(psz_mod_name);
         debug!("  DosLoadModule('{}')", name);
         // Both outputs are checked before a module is loaded or counted
@@ -420,45 +418,15 @@ impl super::Loader {
             return ApiResult::Normal(ERROR_INVALID_PARAMETER);
         }
 
-        // Builtin modules (UCONV, MDM, VIOCALLS, …) have no real DLL file on the
-        // host.  Register a synthetic handle so DosQueryProcAddr can resolve their
-        // ordinals to warpine thunk stubs at runtime.
-        let name_upper = name.to_ascii_uppercase();
-        let stem = name_upper.strip_suffix(".DLL").unwrap_or(&name_upper);
-        if super::constants::module_base(stem).is_some() {
-            let mut dll_mgr = self.shared.dll_mgr.lock_or_recover();
-            // Reuse an existing registration (e.g. from a previous DosLoadModule call).
-            if let Some(existing) = dll_mgr.find_by_name(stem) {
-                let h = existing.handle;
-                drop(dll_mgr);
-                if phmod != 0 { self.write_out::<u32>(phmod, h); }
-                return ApiResult::Normal(NO_ERROR);
-            }
-            let h = dll_mgr.alloc_handle();
-            dll_mgr.register(LoadedDll {
-                name: stem.to_string(),
-                handle: h,
-                object_bases: vec![],
-                object_sizes: Vec::new(),
-                exports_by_ordinal: HashMap::new(),
-                exports_by_name: HashMap::new(),
-                ref_count: 1,
-                initterm_addr: None,
-                is_builtin: true,
-                imports: Vec::new(),
-            });
-            drop(dll_mgr);
-            debug!("  DosLoadModule: registered builtin '{}' as hmod={:#x}", stem, h);
+        if let Some(h) = self.builtin_module(&name) {
+            self.shared.dll_mgr.lock_or_recover().count_load(h);
             if phmod != 0 { self.write_out::<u32>(phmod, h); }
             return ApiResult::Normal(NO_ERROR);
         }
 
         // `load_dll` handles the "already loaded → increment refcount" case internally.
         let vcpu_id = super::interrupt::current_vcpu().unwrap_or(0);
-        let result = self.begin_load(vcpu_id, || match self.find_module_file(&name) {
-            Some((module, path)) => self.load_dll(&module, &path),
-            None => Err(format!("'{}' not found on host", name).into()),
-        });
+        let result = self.begin_load(vcpu_id, || self.load_module(&name));
 
         match result {
             Ok(super::module_load::Begun { hmod: h, inits }) => {
@@ -474,21 +442,48 @@ impl super::Loader {
             }
             Err(super::module_load::Refused { error: e, gone }) => {
                 log::warn!("DosLoadModule('{}') failed: {}", name, e.message);
-                if psz_fail_name != 0 && cb_fail_name > 0 {
-                    let bytes = name.as_bytes();
-                    let copy_len = bytes.len().min(cb_fail_name as usize - 1);
-                    let mut out = bytes[..copy_len].to_vec();
-                    out.push(0);
-                    self.write_out_bytes(psz_fail_name, &out);
-                }
+                self.report_failing_name(psz_fail_name, cb_fail_name, e.module.as_deref().unwrap_or(&name));
                 if phmod != 0 { self.write_out::<u32>(phmod, 0); }
-                // ERROR_BAD_EXE_FORMAT for a DLL of the other width (ADR-0198).
                 self.end_refused(vcpu_id, gone, e.rc)
             }
         }
     }
 
-    /// DosFreeModule (ordinal 322): decrement a DLL's reference count.
+    /// The handle of the built-in module `name` names (UCONV, VIOCALLS,
+    /// ...), by its name or as the file `DosQueryModuleName` says it is
+    /// when no file is there. It is always loaded, as OS/2's system DLLs
+    /// are, and gets its handle on first use (ADR-0086); it has no file,
+    /// and `DosQueryProcAddr` gives its calls' thunks.
+    fn builtin_module(&self, name: &str) -> Option<u32> {
+        let mut upper = name.to_ascii_uppercase();
+        if let Some(file) = upper.strip_prefix(super::modpath::SYSTEM_DLL_DIR)
+            && !self.shared.drive_mgr.lock_or_recover().is_file_path(name) {
+            upper = file.to_string();
+        }
+        let stem = upper.strip_suffix(".DLL").unwrap_or(&upper);
+        super::constants::module_base(stem)?;
+        let mut modules = self.shared.dll_mgr.lock_or_recover();
+        if let Some(there) = modules.find_by_name(stem) { return Some(there.handle); }
+        let handle = modules.alloc_handle();
+        debug!("  built-in module '{stem}' is hmod={handle:#x}");
+        Some(modules.register(super::managers::LoadedDll {
+            name: stem.to_string(),
+            handle,
+            object_bases: vec![],
+            object_sizes: Vec::new(),
+            exports_by_ordinal: Default::default(),
+            exports_by_name: Default::default(),
+            // Its own use, which no `DosFreeModule` takes.
+            ref_count: 1,
+            initterm_addr: None,
+            is_builtin: true,
+            imports: Vec::new(),
+        }))
+    }
+
+    /// DosFreeModule (ordinal 322): give back one of the program's own
+    /// loads of a module (ADR-0247); one it only imports is
+    /// `ERROR_INVALID_ACCESS`.
     ///
     /// At its last use it is unloaded, with the modules it imports that
     /// nothing else uses: their `_DLL_InitTerm(hmod, 1)` are called, then
@@ -496,10 +491,13 @@ impl super::Loader {
     pub(crate) fn dos_free_module(&self, hmod: u32) -> super::ApiResult {
         debug!("  DosFreeModule(hmod={})", hmod);
         // A handle of no loaded module (never one, or already freed).
-        if self.shared.dll_mgr.lock_or_recover().find_by_handle(hmod).is_none() {
-            return super::ApiResult::Normal(super::constants::ERROR_INVALID_HANDLE);
-        }
-        self.give_back(super::interrupt::current_vcpu().unwrap_or(0), hmod, NO_ERROR)
+        let mut modules = self.shared.dll_mgr.lock_or_recover();
+        let known = hmod == super::EXE_MODULE_HANDLE || modules.find_by_handle(hmod).is_some();
+        let Some(gone) = modules.free_load(hmod) else {
+            return super::ApiResult::Normal(if known { ERROR_INVALID_ACCESS } else { ERROR_INVALID_HANDLE });
+        };
+        drop(modules);
+        self.end_refused(super::interrupt::current_vcpu().unwrap_or(0), gone, NO_ERROR)
     }
 
     /// DosQueryModuleHandle (ordinal 319): query module handle.
@@ -507,27 +505,20 @@ impl super::Loader {
         let name = self.read_guest_string(psz_mod_name);
         debug!("  DosQueryModuleHandle('{}')", name);
         if phmod != 0 && !self.guest_output_ok(phmod, 4) { return ERROR_INVALID_PARAMETER; }
-        // A built-in module is always loaded, as OS/2's system DLLs are: it
-        // gets its handle on first use (ADR-0086).
-        let upper = name.to_ascii_uppercase();
-        let stem = upper.strip_suffix(".DLL").unwrap_or(&upper);
-        if super::constants::module_base(stem).is_some() {
-            return match self.dos_load_module(0, 0, psz_mod_name, phmod) {
-                super::ApiResult::Normal(rc) => rc,
-                _ => ERROR_MOD_NOT_FOUND,
+        let handle = self.builtin_module(&name).or_else(|| {
+            use super::lx_image::{module_request, ModuleRequest};
+            let by_path = match module_request(&name)? {
+                ModuleRequest::Plain { module, .. } => return self.shared.dll_mgr.lock_or_recover().find_by_name(&module).map(|d| d.handle),
+                ModuleRequest::Path { .. } => self.shared.drive_mgr.lock_or_recover().qualified_name(&name).ok()?,
             };
-        }
-        let dll_mgr = self.shared.dll_mgr.lock_or_recover();
-        if let Some(dll) = dll_mgr.find_by_name(&name) {
-            if phmod != 0 { self.write_out::<u32>(phmod, dll.handle); }
-            NO_ERROR
-        } else {
-            if phmod != 0 { self.write_out::<u32>(phmod, 0); }
-            ERROR_MOD_NOT_FOUND
-        }
+            self.shared.dll_mgr.lock_or_recover().find_by_file(&by_path, None).map(|d| d.handle)
+        });
+        if phmod != 0 { self.write_out::<u32>(phmod, handle.unwrap_or(0)); }
+        if handle.is_some() { NO_ERROR } else { ERROR_INVALID_NAME }
     }
 
-    /// DosQueryProcAddr (ordinal 321): resolve a function address from a loaded DLL.
+    /// DosQueryProcAddr (ordinal 321): resolve a function address from a
+    /// loaded DLL: by its ordinal, or for 0 by its name.
     pub fn dos_query_proc_addr(&self, hmod: u32, ordinal: u32, psz_name: u32, p_pfn: u32) -> u32 {
         let name = if psz_name != 0 { self.read_guest_string(psz_name) } else { String::new() };
         debug!("  DosQueryProcAddr(hmod={:#x}, ord={}, name='{}')", hmod, ordinal, name);
@@ -535,20 +526,17 @@ impl super::Loader {
 
         let (maybe_name, maybe_addr) = {
             let dll_mgr = self.shared.dll_mgr.lock_or_recover();
-            let maybe_dll = dll_mgr.find_by_handle(hmod);
-            if let Some(dll) = maybe_dll {
-                if dll.is_builtin {
-                    // Builtin: resolve to warpine thunk stub address below.
-                    (Some(dll.name.clone()), None)
-                } else if !name.is_empty() {
-                    (None, dll.export_by_name(&name))
-                } else if ordinal != 0 {
-                    (None, dll.exports_by_ordinal.get(&ordinal).copied())
-                } else {
-                    (None, None)
-                }
+            let Some(dll) = dll_mgr.find_by_handle(hmod) else {
+                if p_pfn != 0 { self.write_out::<u32>(p_pfn, 0); }
+                return ERROR_INVALID_HANDLE;
+            };
+            if dll.is_builtin {
+                // Builtin: resolve to warpine thunk stub address below.
+                (Some(dll.name.clone()), None)
+            } else if ordinal != 0 {
+                (None, dll.exports_by_ordinal.get(&ordinal).copied())
             } else {
-                (None, None)
+                (None, dll.export_by_name(&name).filter(|_| !name.is_empty()))
             }
         };
 
@@ -574,7 +562,7 @@ impl super::Loader {
             NO_ERROR
         } else {
             if p_pfn != 0 { self.write_out::<u32>(p_pfn, 0); }
-            ERROR_PROC_NOT_FOUND
+            if ordinal != 0 { ERROR_INVALID_ORDINAL } else { ERROR_INVALID_NAME }
         }
     }
 
@@ -1398,7 +1386,7 @@ impl super::Loader {
     /// the current settings; NULL or an empty string removes it. At most
     /// 1024 bytes: a longer value is `ERROR_INVALID_PARAMETER`, and one that
     /// grows past that by the expansion `ERROR_NOT_ENOUGH_MEMORY`
-    /// (unverified).
+    /// (unverified). A character no path has is `ERROR_BAD_PATHNAME`.
     pub fn dos_set_ext_libpath(&self, psz_path: u32, flags: u32) -> u32 {
         use super::inherit::MAX_EXT_LIBPATH;
         let path = if psz_path != 0 { self.read_guest_string(psz_path) } else { String::new() };
@@ -1406,9 +1394,11 @@ impl super::Loader {
         let target = match flags {
             BEGIN_LIBPATH => &self.shared.begin_libpath,
             END_LIBPATH => &self.shared.end_libpath,
-            _ => return ERROR_INVALID_FUNCTION,
+            _ => return ERROR_INVALID_PARAMETER,
         };
         if path.len() > MAX_EXT_LIBPATH { return ERROR_INVALID_PARAMETER; }
+        // No directory has such a name.
+        if path.chars().any(|c| c.is_control() || "\"<>|*?".contains(c)) { return ERROR_BAD_PATHNAME; }
         let begin = self.shared.begin_libpath.lock_or_recover().clone();
         let end = self.shared.end_libpath.lock_or_recover().clone();
         let expanded = expand_ext_libpath(&path, &begin, &end);
@@ -1426,11 +1416,11 @@ impl super::Loader {
     /// string.
     pub(crate) fn dos_query_ext_libpath(&self, psz_path: super::guest_ptr::GuestPtr, flags: u32) -> u32 {
         debug!("  DosQueryExtLIBPATH(flags={})", flags);
-        if psz_path.is_null() { return ERROR_INVALID_FUNCTION; }
+        if psz_path.is_null() { return ERROR_INVALID_PARAMETER; }
         let stored = match flags {
             BEGIN_LIBPATH => self.shared.begin_libpath.lock_or_recover().clone(),
             END_LIBPATH   => self.shared.end_libpath.lock_or_recover().clone(),
-            _             => return ERROR_INVALID_FUNCTION,
+            _             => return ERROR_INVALID_PARAMETER,
         };
         // In the codepage it was set in, NUL-terminated.
         let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
@@ -2413,7 +2403,16 @@ mod tests {
             initterm_addr,
             is_builtin: false,
         });
+        dll_mgr.count_load(h);
         h
+    }
+
+    /// The program loads module `h` once more.
+    fn load_again(loader: &Loader, h: u32) {
+        use super::super::mutex_ext::MutexExt;
+        let mut modules = loader.shared.dll_mgr.lock_or_recover();
+        modules.increment_refcount(h);
+        modules.count_load(h);
     }
 
     /// DosLoadModule on a builtin module name must return NO_ERROR and a valid handle.
@@ -2500,7 +2499,7 @@ mod tests {
     #[test]
     fn test_dos_query_proc_addr_builtin_name() {
         use super::super::mutex_ext::MutexExt;
-        use super::super::constants::{NO_ERROR, ERROR_PROC_NOT_FOUND, MAGIC_API_BASE, WARPINE_BASE, PMSHAPI_BASE};
+        use super::super::constants::{NO_ERROR, MAGIC_API_BASE, WARPINE_BASE, PMSHAPI_BASE};
         let loader = Loader::new_mock();
         let name_addr = loader.shared.mem_mgr.lock_or_recover().alloc(32).unwrap();
         let hmod_addr = loader.shared.mem_mgr.lock_or_recover().alloc(4).unwrap();
@@ -2519,7 +2518,7 @@ mod tests {
                    (NO_ERROR, MAGIC_API_BASE as u32 + WARPINE_BASE + 4));
         assert_eq!(by_name(b"PMSHAPI\0", b"WinStartApp\0"),
                    (NO_ERROR, MAGIC_API_BASE as u32 + PMSHAPI_BASE + 119));
-        assert_eq!(by_name(b"WARPINE\0", b"WrpNoSuchCall\0"), (ERROR_PROC_NOT_FOUND, 0));
+        assert_eq!(by_name(b"WARPINE\0", b"WrpNoSuchCall\0"), (ERROR_INVALID_NAME, 0));
     }
 
     /// A handle of no loaded module, or one already freed:
@@ -2542,7 +2541,7 @@ mod tests {
         let loader = Loader::new_mock();
         let h = register_fake_dll(&loader, "TESTDLL", vec![0x1000], None);
         // Bump refcount to 2 first
-        loader.shared.dll_mgr.lock_or_recover().increment_refcount(h);
+        load_again(&loader, h);
 
         let result = loader.dos_free_module(h);
         assert!(matches!(result, ApiResult::Normal(c) if c == NO_ERROR));
@@ -2580,7 +2579,7 @@ mod tests {
         let loader = Loader::new_mock();
         let base = loader.shared.mem_mgr.lock_or_recover().alloc(64).unwrap();
         let h = register_fake_dll(&loader, "RESDLL", vec![base], None);
-        loader.shared.dll_mgr.lock_or_recover().increment_refcount(h);
+        load_again(&loader, h);
         {
             let mut res = loader.shared.resource_mgr.lock_or_recover();
             res.add(EXE_RESOURCE_MODULE, 5, 1, 0x7000, 11);

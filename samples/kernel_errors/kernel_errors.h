@@ -23,5 +23,6 @@ APIRET other_program(char op, const char *name);
 
 void files(void);
 void memory(void);
+void modules(void);
 
 #endif

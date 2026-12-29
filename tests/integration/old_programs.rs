@@ -43,7 +43,8 @@ const V0_7_0: &[Old] = &[
     old("cxx_test_we", "the global's destructor ran at exit"),
     old("we_callin_test", "done 29/29"),
     old("we_cnr_test", "done 28/28"),
-    old("we_dll_test", "we_dll_test: done"),
+    // Its excused check makes it end with 1.
+    Old { code: 1, ..old("we_dll_test", "we_dll_test: failed") },
     old("we_places", "0 failed"),
     Old { args: &["pm"], lines: ENDED, ..old("we_places", "0 failed") },
     old("we_pm_controls", "done 27/27"),
@@ -66,6 +67,8 @@ const EXCUSED: &[(&str, &str)] = &[
     ("c_sdk_test", "FAIL DosQuerySysState, DosDebug and DosFSCtl as declared"),
     // It fails as before, with the error the reference has for it (ADR-0247).
     ("c_sdk_test", "FAIL a size of 4 GB is in no block of a 32-bit program"),
+    // DosQueryProcAddr says as documented what it did not find (ADR-0247).
+    ("we_dll_test", "an entry point it does not have"),
     // It asks for a print queue and expects none: there is the PDF printer's now.
     ("we_pm_test", "SplQmOpen reads a 64-bit DEVOPENSTRUC: no queue: FAIL"),
 ];

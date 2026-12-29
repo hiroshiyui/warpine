@@ -99,10 +99,12 @@ impl Loader {
         let begun = {
             let _one = self.shared.module_loads.lock_or_recover();
             let hmod = load()?;
-            Begun { hmod, inits: self.shared.dll_mgr.lock_or_recover().begin_inits(vcpu, hmod) }
+            let mut modules = self.shared.dll_mgr.lock_or_recover();
+            modules.count_load(hmod);
+            Begun { hmod, inits: modules.begin_inits(vcpu, hmod) }
         };
         let hmod = begun.hmod;
-        let refused = |rc, message: &str, gone| Err(Refused { error: DllLoadError { rc, message: message.into() }, gone });
+        let refused = |rc, message: &str, gone| Err(Refused { error: DllLoadError::new(rc, message.into()), gone });
         if !self.wait_for_inits(vcpu, hmod, || self.stop_or_restart()) {
             // The call is made again, or the thread ends: no place for a
             // call into the program.
@@ -120,7 +122,7 @@ impl Loader {
     /// Give back a load none of whose calls was made: the modules that go.
     pub(crate) fn abandon_load(&self, begun: &Begun) -> Vec<Unloaded> {
         self.finish_inits(begun.hmod, begun.inits.len() as u32, 0);
-        self.shared.dll_mgr.lock_or_recover().release(begun.hmod)
+        self.shared.dll_mgr.lock_or_recover().release_load(begun.hmod)
     }
 
     /// The end of a refused load's API, which returns `rc`: after the
@@ -200,17 +202,11 @@ impl Loader {
     /// One use of `hmod` less at a chain's end, which then returns `rc`:
     /// after the terminations of what that unloads.
     pub(crate) fn give_back_end(&self, tid: u32, hmod: u32, rc: u32) -> ChainEnd {
-        let gone = self.shared.dll_mgr.lock_or_recover().release(hmod);
+        let gone = self.shared.dll_mgr.lock_or_recover().release_load(hmod);
         match self.unload(tid, gone, rc) {
             Some(chain) => ChainEnd::Next(Box::new(chain)),
             None => ChainEnd::Return(rc),
         }
-    }
-
-    /// As [`Self::give_back_end`], as an API's result.
-    pub(crate) fn give_back(&self, tid: u32, hmod: u32, rc: u32) -> ApiResult {
-        let gone = self.shared.dll_mgr.lock_or_recover().release(hmod);
-        self.end_refused(tid, gone, rc)
     }
 
     /// Unload `gone`: the chain of their `_DLL_InitTerm(hmod, 1)` calls,
@@ -275,7 +271,7 @@ impl Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::loader::constants::ERROR_INVALID_HANDLE;
+    use crate::loader::constants::{ERROR_INVALID_ACCESS, ERROR_INVALID_HANDLE};
     use crate::loader::module_table::LoadedDll;
 
     const PHMOD: u32 = 0x3000;
@@ -303,7 +299,11 @@ mod tests {
 
     /// The chain of `DosLoadModule` for `hmod`, whose calls return `results`.
     fn loaded(l: &Loader, hmod: u32, results: &[u32]) -> CallChain {
-        let inits = l.shared.dll_mgr.lock_or_recover().begin_inits(1, hmod);
+        let inits = {
+            let mut m = l.shared.dll_mgr.lock_or_recover();
+            m.count_load(hmod);
+            m.begin_inits(1, hmod)
+        };
         let ApiResult::CallChain(mut c) = l.init_chain(1, &inits, vec![], ChainThen::LoadModule { hmod, phmod: GuestPtr::narrow(PHMOD) })
             else { panic!() };
         for &r in results {
@@ -356,6 +356,7 @@ mod tests {
         let (top, top_at) = module(&l, "TOP", true, &[dep]);
         assert_eq!(l.finish_chain(&loaded(&l, top, &[1])), ChainEnd::Return(NO_ERROR));
         assert!(matches!(l.dos_free_module(dep), ApiResult::Normal(NO_ERROR)));
+        assert!(matches!(l.dos_free_module(dep), ApiResult::Normal(ERROR_INVALID_ACCESS)), "TOP's use is not the program's");
         assert!(is_loaded(&l, "DEP"), "TOP uses it");
         let ApiResult::CallChain(c) = l.dos_free_module(top) else { panic!("terminations") };
         assert_eq!(calls(&c), [(top_at, top, 1), (dep_at, dep, 1)]);
@@ -375,7 +376,8 @@ mod tests {
         l.shared.dll_mgr.lock_or_recover().increment_refcount(h);
         l.module_load_left(h, &loaded(&l, h, &[]));
         assert!(l.shared.dll_mgr.lock_or_recover().uses_failed(h));
-        assert!(matches!(l.give_back(2, h, 5), ApiResult::Normal(5)));
+        let gone = l.shared.dll_mgr.lock_or_recover().release_load(h);
+        assert!(matches!(l.end_refused(2, gone, 5), ApiResult::Normal(5)));
         assert!(!is_loaded(&l, "THROWS"));
         assert!(l.shared.mem_mgr.lock_or_recover().block_size(at).is_some(), "the unwinder may run there");
         // Its initializations done (SOMLoadModule's entry function threw).

@@ -68,12 +68,34 @@ pub fn imports(lx: &LxFile) -> Vec<&FixupTarget> {
         }).collect()
 }
 
+/// Why a module's fixups cannot be applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FixupError {
+    /// One names an object the module does not have.
+    NoObject(u16),
+    /// Another record the module cannot have.
+    Damaged(String),
+}
+
+impl From<String> for FixupError {
+    fn from(message: String) -> Self { FixupError::Damaged(message) }
+}
+
+impl std::fmt::Display for FixupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FixupError::NoObject(n) => write!(f, "a fixup names object {n}, which the module does not have"),
+            FixupError::Damaged(message) => f.write_str(message),
+        }
+    }
+}
+
 /// Apply the fixups of `lx`, whose object `i` (from 0) lies at `bases[i]`.
 /// A record naming an object, entry or import the module cannot have, or
 /// a source outside its object, fails the load with a message.
-pub fn apply_fixups(lx: &LxFile, bases: &[u32], host: &impl FixupHost) -> Result<(), String> {
+pub fn apply_fixups(lx: &LxFile, bases: &[u32], host: &impl FixupHost) -> Result<(), FixupError> {
     for (obj_idx, obj) in lx.object_table.iter().enumerate() {
-        let Some(&base) = bases.get(obj_idx) else { return Err(format!("object {} has no address", obj_idx + 1)) };
+        let Some(&base) = bases.get(obj_idx) else { return Err(format!("object {} has no address", obj_idx + 1).into()) };
         let obj_page_start = (obj.page_map_index as usize).saturating_sub(1);
         for p in 0..obj.page_count as usize {
             let Some(records) = lx.fixup_records_by_page.get(obj_page_start.saturating_add(p)) else { break };
@@ -94,7 +116,7 @@ pub fn apply_fixups(lx: &LxFile, bases: &[u32], host: &impl FixupHost) -> Result
                 let target_addr = match target {
                     FixupTarget::Internal { object_num, target_offset } => {
                         let Some(&object_base) = (*object_num as usize).checked_sub(1).and_then(|i| bases.get(i)) else {
-                            return Err(format!("a fixup names object {object_num}, which the module does not have"));
+                            return Err(FixupError::NoObject(*object_num));
                         };
                         object_base.wrapping_add(*target_offset)
                     }
@@ -123,7 +145,7 @@ pub fn apply_fixups(lx: &LxFile, bases: &[u32], host: &impl FixupHost) -> Result
                     let width = lx.we.and_then(|_| we::source_width(src_type)).unwrap_or_else(|| fixup_source_width(src_type));
                     if source < i64::from(base) || source as u64 + width > object_end.max(page_end)
                         || source as u64 + width > ADDRESS_SPACE_END {
-                        return Err(format!("a fixup at offset {off} of page {} lies outside object {}", p + 1, obj_idx + 1));
+                        return Err(format!("a fixup at offset {off} of page {} lies outside object {}", p + 1, obj_idx + 1).into());
                     }
                     let at = source as u32;
                     let bytes: Vec<u8> = match src_type {
@@ -153,7 +175,7 @@ pub fn apply_fixups(lx: &LxFile, bases: &[u32], host: &impl FixupHost) -> Result
                     };
                     debug_assert_eq!(bytes.len() as u64, width);
                     if !host.write(at, &bytes) {
-                        return Err(format!("a fixup at 0x{at:08X} cannot be written"));
+                        return Err(format!("a fixup at 0x{at:08X} cannot be written").into());
                     }
                 }
             }

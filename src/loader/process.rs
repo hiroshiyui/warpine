@@ -589,11 +589,12 @@ impl super::Loader {
         }
     }
 
-    /// `DosExecPgm`'s failing object name: `name` in the caller's buffer,
-    /// cut to it.
-    fn report_failing_name(&self, p_objname: u32, cb_objname: u32, name: &str) {
+    /// The failing object's name of `DosExecPgm` and `DosLoadModule`:
+    /// `name` in the caller's buffer, cut to it.
+    pub(super) fn report_failing_name(&self, p_objname: u32, cb_objname: u32, name: &str) {
         if p_objname == 0 || cb_objname == 0 { return; }
-        let bytes = name.as_bytes();
+        let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
+        let bytes = super::codepage::cp_encode(name, cp);
         let n = bytes.len().min(cb_objname as usize - 1);
         self.write_out_bytes(p_objname, &bytes[..n]);
         self.write_out::<u8>(p_objname.wrapping_add(n as u32), 0);

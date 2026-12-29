@@ -94,16 +94,16 @@ int main( int argc, char **argv )
     const char *pszMode = argc > 1 ? argv[1] : "";
     TID         tid = 0;
 
-    check( "DOSCALLS.114 is not found", ask( "DOSCALLS", 114, NULL ), ERROR_PROC_NOT_FOUND );
-    check( "nor by its name", ask( "DOSCALLS", 0, "DosSuppressPopUps" ), ERROR_PROC_NOT_FOUND );
+    check( "DOSCALLS.114 is not found", ask( "DOSCALLS", 114, NULL ), ERROR_INVALID_ORDINAL );
+    check( "nor by its name", ask( "DOSCALLS", 0, "DosSuppressPopUps" ), ERROR_INVALID_NAME );
     check( "DOSCALLS.229 is", ask( "DOSCALLS", 229, NULL ), NO_ERROR );
-    check( "PMGPI.366 is not", ask( "PMGPI", 366, NULL ), ERROR_PROC_NOT_FOUND );
+    check( "PMGPI.366 is not", ask( "PMGPI", 366, NULL ), ERROR_INVALID_ORDINAL );
     check( "PMGPI.356 is", ask( "PMGPI", 356, NULL ), NO_ERROR );
-    check( "VIOCALLS.4 is not", ask( "VIOCALLS", 4, NULL ), ERROR_PROC_NOT_FOUND );
+    check( "VIOCALLS.4 is not", ask( "VIOCALLS", 4, NULL ), ERROR_INVALID_ORDINAL );
     check( "VioWrtTTY is", ask( "VIOCALLS", 0, "VioWrtTTY" ), NO_ERROR );
-    check( "KBDCALLS.6 is not", ask( "KBDCALLS", 6, NULL ), ERROR_PROC_NOT_FOUND );
+    check( "KBDCALLS.6 is not", ask( "KBDCALLS", 6, NULL ), ERROR_INVALID_ORDINAL );
     check( "KbdFlushBuffer is", ask( "KBDCALLS", 0, "KbdFlushBuffer" ), NO_ERROR );
-    check( "MOUCALLS.5 is not", ask( "MOUCALLS", 5, NULL ), ERROR_PROC_NOT_FOUND );
+    check( "MOUCALLS.5 is not", ask( "MOUCALLS", 5, NULL ), ERROR_INVALID_ORDINAL );
     check( "MouOpen is", ask( "MOUCALLS", 17, NULL ), NO_ERROR );
 
     DosExitList( EXLST_ADD, at_exit );

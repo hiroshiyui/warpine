@@ -72,6 +72,11 @@ impl ResourceManager {
         self.resources.get(&(hmod, type_id, name_id)).copied()
     }
 
+    /// Whether a resource of any module begins at `address`.
+    pub fn begins_at(&self, address: u32) -> bool {
+        self.resources.values().chain(self.built.values().flat_map(|b| b.resources.values())).any(|&(at, _)| at == address)
+    }
+
     /// The resources of `hmod` as its file has them.
     pub(super) fn own_resources(&self, hmod: u32) -> Vec<((u16, u16), (u32, u32))> {
         self.resources.iter().filter(|((m, _, _), _)| *m == hmod).map(|(&(_, t, n), &at)| ((t, n), at)).collect()
@@ -180,6 +185,10 @@ const FIRST_MODULE_HANDLE: u32 = 0x1000;
 pub struct DllManager {
     dlls: Vec<LoadedDll>,
     next_handle: u32,
+    /// How often the program loaded each module (`DosLoadModule`,
+    /// `WinLoadLibrary`, SOM) and has not freed it: those uses alone are
+    /// the program's to give back (ADR-0247).
+    loads: HashMap<u32, u32>,
     /// OS/2 path of each loaded (non-built-in) module, by handle.
     paths: HashMap<u32, String>,
     /// The host file each loaded (non-built-in) module came from, by
@@ -216,7 +225,7 @@ impl Default for DllManager {
 
 impl DllManager {
     pub fn new() -> Self {
-        DllManager { dlls: Vec::new(), next_handle: FIRST_MODULE_HANDLE, paths: HashMap::new(), host_files: HashMap::new(), pending_init: Vec::new(), claims: Vec::new(), failed: HashSet::new(), kept: HashSet::new(), waiting: HashMap::new(), pending_free: HashMap::new(),
+        DllManager { dlls: Vec::new(), next_handle: FIRST_MODULE_HANDLE, loads: HashMap::new(), paths: HashMap::new(), host_files: HashMap::new(), pending_init: Vec::new(), claims: Vec::new(), failed: HashSet::new(), kept: HashSet::new(), waiting: HashMap::new(), pending_free: HashMap::new(),
                      exe_objects: Vec::new(), exe_name: String::new(), unwind_tables: HashMap::new() }
     }
 
@@ -357,7 +366,7 @@ impl DllManager {
         if self.finish_inits(root, inits, ready) { return None; }
         let all = self.with_imports(root);
         self.kept.extend(all.into_iter().filter(|&h| self.dlls.iter().any(|d| d.handle == h)));
-        Some(self.release(root))
+        Some(self.release_load(root))
     }
 
     /// Whether module `handle` or one it imports, directly or not, failed
@@ -425,6 +434,36 @@ impl DllManager {
         self.paths.get(&handle).map(String::as_str)
     }
 
+    /// The loaded DLL that is the file at OS/2 path `os2` or host path
+    /// `host`: what a load by path finds (ADR-0247).
+    pub fn find_by_file(&self, os2: &str, host: Option<&str>) -> Option<&LoadedDll> {
+        self.dlls.iter().find(|d| !d.is_builtin && !self.uses_failed(d.handle)
+            && (self.paths.get(&d.handle).is_some_and(|p| p.eq_ignore_ascii_case(os2))
+                || host.is_some_and(|host| self.host_files.get(&d.handle).is_some_and(|f| f == std::path::Path::new(host)))))
+    }
+
+    /// The program loaded module `handle` once more.
+    pub fn count_load(&mut self, handle: u32) {
+        let loads = self.loads.entry(handle).or_insert(0);
+        *loads = loads.saturating_add(1);
+    }
+
+    /// A load of the program's that is over or failed: its use of `handle`
+    /// is given back ([`Self::release`]).
+    pub fn release_load(&mut self, handle: u32) -> Vec<Unloaded> {
+        if let Some(loads) = self.loads.get_mut(&handle) {
+            *loads -= 1;
+            if *loads == 0 { self.loads.remove(&handle); }
+        }
+        self.release(handle)
+    }
+
+    /// `DosFreeModule`: a load of the program's given back; None when it
+    /// has none of module `handle`. A built-in module stays, as OS/2's own do.
+    pub fn free_load(&mut self, handle: u32) -> Option<Vec<Unloaded>> {
+        self.loads.contains_key(&handle).then(|| self.release_load(handle))
+    }
+
     /// Find a loaded DLL by HMODULE handle.
     pub fn find_by_handle(&self, handle: u32) -> Option<&LoadedDll> {
         self.dlls.iter().find(|d| d.handle == handle)
@@ -468,6 +507,7 @@ impl DllManager {
             if *count > 0 { continue; }
             let dll = self.dlls.remove(at);
             self.paths.remove(&h);
+            self.loads.remove(&h);
             self.host_files.remove(&h);
             self.unwind_tables.remove(&h);
             // An initialisation still waiting for it would run code in

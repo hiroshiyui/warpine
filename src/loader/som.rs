@@ -2531,11 +2531,7 @@ impl Loader {
     /// before anything of it ran. Or an OS/2 error.
     fn som_module_steps(&self, vcpu: u32, file: &str, func: Option<&str>, class: &str, class_ptr: u32,
                         (major, minor): (u32, u32)) -> Result<(u32, SomModuleCalls), (u32, Vec<super::module_table::Unloaded>)> {
-        let Some((module, path)) = self.find_module_file(file) else {
-            log::warn!("SOM: no class file {file} for class {class}");
-            return Err((super::constants::ERROR_MOD_NOT_FOUND, Vec::new()));
-        };
-        let begun = self.begin_load(vcpu, || self.load_dll(&module, &path)).map_err(|e| {
+        let begun = self.begin_load(vcpu, || self.load_module(file)).map_err(|e| {
             log::warn!("SOM: loading {file} for class {class} failed: {}", e.error);
             let failed = e.error.rc == super::constants::ERROR_INIT_ROUTINE_FAILED;
             (if failed { e.error.rc } else { super::constants::ERROR_MOD_NOT_FOUND }, e.gone)

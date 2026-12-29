@@ -111,7 +111,8 @@ impl Missing {
     /// The error of a module that needs it.
     fn code(&self) -> u32 {
         match (self.why, &self.entry) {
-            (Why::NoModule | Why::Circle, _) => ERROR_MOD_NOT_FOUND,
+            (Why::NoModule, _) => ERROR_FILE_NOT_FOUND,
+            (Why::Circle, _) => ERROR_MOD_NOT_FOUND,
             (_, Entry::Ordinal(_)) => ERROR_INVALID_ORDINAL,
             (_, Entry::Name(_)) => ERROR_PROC_NOT_FOUND,
         }
@@ -260,7 +261,7 @@ impl Loader {
             if missing.len() == MAX_MISSING { break; }
         }
         let Some(first) = missing.first() else { return Ok(()) };
-        if self.is_we() { return Err(DllLoadError { rc: first.code(), message: refusal(owner, &missing) }); }
+        if self.is_we() { return Err(DllLoadError::new(first.code(), refusal(owner, &missing)).of(&first.module)); }
         log::warn!("{}", refusal(owner, &missing));
         // With the reasons known here, before the fixups ask for them.
         let mut imports = self.shared.missing_imports.lock_or_recover();

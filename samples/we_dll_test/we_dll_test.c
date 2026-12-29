@@ -88,7 +88,7 @@ int main(void)
     check("its _DLL_InitTerm ran once", DosQueryProcAddr(h, 0, "WeDynInits", &inits) == NO_ERROR
           && ((NO_ARG)(void (*)(void))inits)() == 1);
     PFN none = (PFN)1;
-    check("an entry point it does not have", DosQueryProcAddr(h, 0, "WeDynMissing", &none) == ERROR_PROC_NOT_FOUND);
+    check("an entry point it does not have", DosQueryProcAddr(h, 0, "WeDynMissing", &none) == ERROR_INVALID_NAME);
     check("DosFreeModule", DosFreeModule(h) == NO_ERROR);
 
     /* PMWIN's module calls (round seven W4): the same DLL through

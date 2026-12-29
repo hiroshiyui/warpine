@@ -839,13 +839,13 @@ mod tests {
     /// The calls that answer a pointer that is no memory with
     /// `ERROR_INVALID_PARAMETER` whatever their other arguments.
     const ONLY_REFUSALS: &[&str] = &[
-        "DosQuerySysInfo", "DosWrite", "DosOpen", "DosProtectOpen", "DosOpenL", "DosProtectOpenL", "DosSetFilePtrL", "DosProtectSetFilePtrL",
+        "DosQuerySysInfo", "DosWrite", "DosQueryExtLIBPATH", "DosOpen", "DosProtectOpen", "DosOpenL", "DosProtectOpenL", "DosSetFilePtrL", "DosProtectSetFilePtrL",
         "DosCreateDir", "DosSetPathInfo", "DosSetFileMode", "DosEditName", "DosProtectWrite", "DosSetFileLocksL",
         "DosProtectSetFileLocksL", "DosDevConfig", "DosAllocSharedMem", "DosGetNamedSharedMem", "DosGetSharedMem", "DosGiveSharedMem", "DosQueryMemState",
         "DosAllocThreadLocalMemory", "DosDelete", "DosForceDelete", "DosDeleteDir", "DosSetCurrentDir", "DosMove", "DosCopy", "DosSearchPath", "DosQueryCurrentDisk", "DosQueryVerify", "DosDupHandle",
         "DosSetFilePtr", "DosProtectSetFilePtr", "DosSetRelMaxFH", "DosSetFileLocks", "DosProtectSetFileLocks", "DosGetInfoSeg", "DosErrClass", "DosGetDateTime", "DosSetDateTime",
         "DosTmrQueryFreq", "DosTmrQueryTime", "DosAsyncTimer", "DosStartTimer", "DosCreatePipe", "DosQueryNPipeSemState", "DosWaitChild",
-        "DosWaitThread", "DosQueryCp", "DosCreateEventSem", "DosResetEventSem", "DosWaitMuxWaitSem", "DosAddMuxWaitSem",
+        "DosWaitThread", "DosQueryCp", "DosSetExtLIBPATH", "DosCreateEventSem", "DosResetEventSem", "DosWaitMuxWaitSem", "DosAddMuxWaitSem",
         "DosSetSignalExceptionFocus", "DosEnterMustComplete", "DosExitMustComplete", "DosFreeThreadLocalMemory", "DosDebug",
         "DosListIO", "DosListIOL", "DosQueryCtryInfo", "DosQueryDBCSEnv", "DosMapCase", "DosQueryCollate", "DosPutMessage",
         "WrpNotifyHost",

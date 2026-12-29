@@ -96,11 +96,17 @@ impl super::Loader {
             exe.or_else(|| dlls.find_object(address))
         };
         let Some((hmod, obj, off, name)) = found else { return ERROR_INVALID_ADDRESS };
-        if name.len() as u32 >= cb { return ERROR_BUFFER_OVERFLOW; }
-        let writes = [self.guest_write::<u32>(phmod, hmod), self.guest_write::<u32>(pobj, obj),
-                      self.guest_write::<u32>(poff, off), self.guest_write_bytes(pbuf, name.as_bytes()),
-                      self.guest_write::<u8>(pbuf.wrapping_add(name.len() as u32), 0)];
-        if writes.iter().all(Option::is_some) { NO_ERROR } else { ERROR_INVALID_PARAMETER }
+        let mut name = super::codepage::cp_encode(&name, self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed));
+        name.push(0);
+        if name.len() as u64 > u64::from(cb) { return ERROR_BUFFER_OVERFLOW; }
+        // All places before the first is written (ADR-0193).
+        let places = [(phmod, 4), (pobj, 4), (poff, 4), (pbuf, name.len())];
+        if !places.iter().all(|&(at, n)| self.guest_output_ok(at, n)) { return ERROR_INVALID_PARAMETER; }
+        self.write_out::<u32>(phmod, hmod);
+        self.write_out::<u32>(pobj, obj);
+        self.write_out::<u32>(poff, off);
+        self.write_out_bytes(pbuf, &name);
+        NO_ERROR
     }
 
     /// DosErrClass(ULONG code, PULONG pClass, PULONG pAction, PULONG pLocus).
@@ -334,7 +340,7 @@ mod tests {
         let hmod = l.guest_read::<u32>(buf.wrapping_add(16)).unwrap();
         assert_eq!(l.dos_query_proc_addr(hmod, 234, 0, buf + 20), NO_ERROR, "DosExit");
         assert_ne!(l.guest_read::<u32>(buf.wrapping_add(20)), Some(0));
-        assert_eq!(l.dos_query_proc_addr(hmod, 991, 0, buf + 20), ERROR_PROC_NOT_FOUND, "DOS16FSRAMSEMREQUEST2 is not implemented");
+        assert_eq!(l.dos_query_proc_addr(hmod, 991, 0, buf + 20), ERROR_INVALID_ORDINAL, "DOS16FSRAMSEMREQUEST2 is not implemented");
     }
 
     /// DosListIO checks its mode and bound before any entry; an entry with

@@ -49,7 +49,7 @@ use super::vfs::FileAttribute;
 use log::debug;
 
 /// Directory of the system DLLs that built-in modules report.
-const SYSTEM_DLL_DIR: &str = "C:\\OS2\\DLL\\";
+pub(super) const SYSTEM_DLL_DIR: &str = "C:\\OS2\\DLL\\";
 /// Most path elements `DosSearchPath` tries.
 const MAX_PATH_ELEMENTS: usize = 256;
 /// Files `DosSearchPath` matches: any but directories.

@@ -132,7 +132,7 @@ int main(void)
 
     /* ENDLIBPATH, searched after LIBPATH. */
     load("K3END", path, sizeof path);
-    check_str("K3END not on LIBPATH", path, "error 126");
+    check_str("K3END not on LIBPATH", path, "error 2");
     {
         ULONG maxwait = 0;
         check("DosQuerySysInfo(QSV_MAX_WAIT)", DosQuerySysInfo(QSV_MAX_WAIT, QSV_MAX_WAIT, &maxwait, sizeof(maxwait)), NO_ERROR);
@@ -151,7 +151,7 @@ int main(void)
     check_str("DosQueryExtLIBPATH BEGIN", ext, "C:\\BEGIN");
 
     load("K3NONE", path, sizeof path);
-    check_str("a missing module", path, "error 126");
+    check_str("a missing module", path, "error 2");
 
     /* %BeginLIBPATH% stands for the current value. */
     DosSetExtLIBPATH((PCSZ)"C:\\LIBA;%BeginLIBPATH%", BEGIN_LIBPATH);
