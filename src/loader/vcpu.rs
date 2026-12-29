@@ -1549,7 +1549,10 @@ impl super::Loader {
                         let we_result = if self.is_we() {
                             let before = self.watch_call(ordinal);
                             let end = self.we_api_call(&mut *vcpu, vcpu_id, ordinal);
-                            // As after a 32-bit program's (`handle_api_call_ex`).
+                            // As after a 32-bit program's (`handle_api_call_ex`):
+                            // what changed of its windows is the desktop
+                            // server's before the program goes on (ADR-0108).
+                            self.report_activation();
                             let rc = matches!(end, super::we_exec::WeCallEnd::Continue).then(|| vcpu.get_regs().ok().map(|r| r.rax as u32)).flatten();
                             self.check_call(ordinal, before, rc);
                             interrupt::end_call();
