@@ -143,7 +143,7 @@ int main( void )
     const char *args = command_args();
     PTIB        ptib;
     PPIB        ppib;
-    HEV         ready, go, anon, other, done;
+    HEV         ready, go, anon, other = 0, done;
     HMUX        list;
     SEMRECORD   rec;
     ULONG       user;

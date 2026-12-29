@@ -90,7 +90,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   | `DosRaiseException` in a 32-bit program without a handler | an error, and the program went on | the program ends |
   | `DosUnwindException` to a handler that is not set | 87 | 1 |
   | One semaphore too many for the program or the session | 100 | 290 |
-  | Opening a semaphore by a name and a handle | the name counted | 87 |
+  | Opening a semaphore by its name into a handle that is not 0 (set it to 0 first) | the name counted | 87 |
   | `DosReadQueue`, `DosPeekQueue` with `DCWW_NOWAIT` and no event semaphore | done | 87 |
   | `DosPeekQueue` after the last element | 342 | 340 |
   | `DosWriteQueue` with a priority over 15 | an error | 0; it counts as 15 |

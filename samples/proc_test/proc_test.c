@@ -254,7 +254,7 @@ static int child_main(const char *mode, PPIB ppib)
 {
     EXCEPTIONREGISTRATIONRECORD rec;
     ULONG times, i;
-    HEV ready;
+    HEV ready = 0;
     if (strncmp(mode, "exit ", 5) == 0) {
         DosExit(EXIT_PROCESS, strtoul(mode + 5, NULL, 10));
     }
