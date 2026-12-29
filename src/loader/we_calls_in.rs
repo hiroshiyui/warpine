@@ -130,7 +130,7 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
          CALLIN, "WinSendDlgItemMsg: MPARAMs of 64 bits in, the MRESULT whole back"),
     made("dispatched message", ("pm_message.rs", "qmsg_mparams([mp1, mp2])"), "the 64-bit QMSG's hwnd, msg and MPARAMs",
          PM, "the posted message through WinGetMsg / WinDispatchMsg"),
-    made("message sent to another thread's window", ("pm_message.rs", "CallStep::send_whole"), "as a sent message",
+    made("message sent to another thread's window", ("pm_send.rs", "CallStep::send_whole"), "as a sent message",
          CONTROLS, "WinSendMsg to another thread's window: MPARAMs past 32 bits, whole"),
     made("message another program sent", ("pm_remote.rs", "fn run_sent"), "MPARAMs whole (desktop protocol 30), the MRESULT whole back",
          "we_xproc_test/we_xproc_test.c", "WinSendMsg to another WE program: both parameters whole"),

@@ -9239,6 +9239,16 @@ fn gui_pm_ends_test_nothing_waits_for_what_has_ended() {
     assert_scripted_checks_pass("samples/pm_ends_test/pm_ends_test.exe", "pm_ends_test", 34, &format!("{moves}20000 quit\n"));
 }
 
+/// pm_send_test (ADR-0249): a window's procedure runs on its own thread,
+/// whoever sends; threads that send to each other both go on; the three
+/// PM semaphore waits run sent messages and wait on; a thread that ends
+/// answers its waiting senders; WinDefWindowProc's message to the owner
+/// goes there with a send hook set.
+#[test]
+fn gui_pm_send_test_runs_messages_on_the_windows_thread() {
+    assert_scripted_checks_pass("samples/pm_send_test/pm_send_test.exe", "pm_send_test", 55, "30000 quit\n");
+}
+
 /// pm_xproc_test: calls on another program's windows through the desktop
 /// server (ADR-0052 phase B). The parent takes activation back from the
 /// child's frame B, then queries B (WinIsWindow, WinQueryWindowProcess,

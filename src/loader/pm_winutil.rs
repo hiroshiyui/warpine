@@ -340,11 +340,12 @@ impl super::Loader {
             }
             980 => {
                 // WinWaitMuxWaitSem(HMUX hmux, ULONG ulTimeout, PULONG pulUser) -> APIRET:
-                // as DosWaitMuxWaitSem (no sent messages to process meanwhile, as
-                // WinWaitEventSem).
+                // as DosWaitMuxWaitSem, running sent messages (pm_send.rs).
                 // The user word's place: written after the wait, by the
                 // handler's own length (ADR-0213, `through_low`).
-                ApiResult::Normal(self.through_low(ptr(2), 4, true, |user| self.dos_wait_mux_wait_sem(vcpu_id, read_stack(4), read_stack(8), user)))
+                let hmux = read_stack(4);
+                self.win_wait_sem(vcpu_id, 980, read_stack(8), self.sem_waker(hmux),
+                    |ms| self.through_low(ptr(2), 4, true, |user| self.dos_wait_mux_wait_sem(vcpu_id, hmux, ms, user)))
             }
             998 => {
                 // WinCheckInput(HAB hab) -> BOOL: input waits in the system queue.

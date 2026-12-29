@@ -595,6 +595,12 @@ impl SharedSems {
         r
     }
 
+    /// Every waiter looks again, one about to sleep too.
+    pub fn wake_waiters(&self) {
+        self.generation_word().fetch_add(1, Ordering::SeqCst);
+        self.notify();
+    }
+
     /// Wake every waiter, in every process, to look again.
     pub fn notify(&self) {
         // SAFETY: a futex wake on the generation word of the shared mapping

@@ -226,6 +226,9 @@ pub(crate) enum OwnerThen {
     Return(u32),
     /// Go on with a modal dialog loop (`FrameKind::DlgRunLoop`).
     DlgLoop { dlg_proc: u32, hwnd_dlg: u32, hmq: u32 },
+    /// Go on with the call chain thread `tid` parked (`pm_send.rs`): a sent
+    /// message is answered once its window's owner has drawn.
+    Parked { tid: u32 },
 }
 
 /// A running owner-draw chain of the thread of queue `hmq`.
@@ -715,7 +718,11 @@ impl Loader {
         let block: &[u32] = if matches!(call.kind, OwnerCallKind::NotebookPending { .. }) { &[0, 0, 0] } else { &[] };
         self.owner_call_finish(call, hps, 0, block);
         self.shared.window_mgr.lock_or_recover().owner_chain_ended(chain);
-        if let OwnerThen::DlgLoop { hwnd_dlg, .. } = chain.then { self.dialog_left(hwnd_dlg, false); }
+        match chain.then {
+            OwnerThen::DlgLoop { hwnd_dlg, .. } => self.dialog_left(hwnd_dlg, false),
+            OwnerThen::Parked { tid } => if let Some(c) = self.unpark_chain(tid) { self.let_go_chain(&c); },
+            OwnerThen::Return(_) => {}
+        }
     }
 
     /// Owner call `call` returned `result`, with `block` (the structure

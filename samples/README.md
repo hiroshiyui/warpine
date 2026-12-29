@@ -716,6 +716,12 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   dialogs without a template (`DID_ERROR`, the owner enabled), and `WM_QUIT` ending a message box and `WinGetDlgMsg` and there again for the program's loop, with its parameter;
   ok/FAIL line per check *Calls:*
   WinSetCapture, WinQueryCapture, WinLockWindowUpdate, WinDlgBox, WinLoadDlg, WinCreateDlg, WinGetDlgMsg, WinMessageBox, WinPostQueueMsg
+- **pm_send_test** — Messages between the threads of a program (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
+  a window's procedure and a list box's handling run on the window's thread, two threads that send to each other both go on,
+  `WinWaitEventSem`, `WinRequestMutexSem` and `WinWaitMuxWaitSem` run sent messages and wait on by the time that is left (private and shared semaphores),
+  a thread that ends or a sender that is killed leaves nobody waiting, and the default procedure's `WM_CHAR` reaches the owner with a send hook set;
+  ok/FAIL line per check *Calls:*
+  WinSendMsg, WinSendDlgItemMsg, WinBroadcastMsg, WinInSendMsg, WinSetFocus, WinWaitEventSem, WinRequestMutexSem, WinWaitMuxWaitSem, WinSetHook, DosKillThread
 - **pm_xproc_test** — Calls on another program's windows (ADR-0053, ADR-0054, ADR-0055):
   the program starts itself again as a child, whose frame B ("Program B", client class `XProcTest`, `QWL_USER` = 'WARK') publishes its handles and process id in named shared memory.
   The parent takes activation back from B, then queries B (`WinIsWindow`, `WinQueryWindowProcess`, text and its length, position, client rectangle, visibility, enabled state, class name, `QWL_USER`, `QWS_ID`, `QW_PARENT`),

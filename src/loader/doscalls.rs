@@ -2227,6 +2227,23 @@ impl super::Loader {
         }
     }
 
+    /// What wakes the threads waiting for semaphore `h` to look at their
+    /// stop conditions again (`pm_send.rs`): called with the window
+    /// manager's lock held, so it takes only the semaphores' own.
+    pub(super) fn sem_waker(&self, h: u32) -> impl Fn() + Send + Sync + 'static {
+        let (event, mutex, signal) = {
+            let sm = self.shared.sem_mgr.lock_or_recover();
+            (sm.get_event(h), sm.get_mutex(h), sm.signal.clone())
+        };
+        let shared = self.shared.shared_sems.get().cloned();
+        move || {
+            if let Some(e) = &event { let _g = e.0.lock_or_recover(); e.1.notify_all(); }
+            if let Some(m) = &mutex { let _g = m.0.lock_or_recover(); m.1.notify_all(); }
+            signal.bump();
+            if let Some(s) = &shared { s.wake_waiters(); }
+        }
+    }
+
     /// DosCreateEventSem (ordinal 324).
     pub fn dos_create_event_sem(&self, psz_name_ptr: u32, phev_ptr: u32, fl_attr: u32, f_state: u32) -> u32 {
         let name = self.sem_name(psz_name_ptr);

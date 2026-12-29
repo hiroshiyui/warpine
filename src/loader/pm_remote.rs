@@ -80,7 +80,7 @@ use std::time::Duration;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_hook::{CallChain, CallStep, ChainEnd, ChainThen, CHAIN_BLOCK_BYTES};
-use super::pm_minmax::{minmax_swp, WinRect, SWP_STRUCT_SIZE};
+use super::pm_minmax::{WinRect, SWP_STRUCT_SIZE};
 use super::pm_drag::{DM_DRAGLEAVE, DM_DRAGOVER, DM_DROPHELP, DOR_NEVERDROP};
 use super::pm_error::window_word_in_range;
 use super::pm_types::{handle_in_slot, WindowManager};
@@ -119,8 +119,10 @@ pub(super) const ORD_SEND_MSG: u32 = super::pm_hook::ORD_WIN_SEND_MSG;
 /// `WinWaitMsg`.
 pub(super) const ORD_WAIT_MSG: u32 = 897;
 
-/// Most messages from other programs waiting in one queue.
-pub const MAX_SENT_MESSAGES: usize = 64;
+/// Most messages from other programs waiting in one queue: as many as a
+/// session has threads to send them (`cgroup.rs`), so a sender that waits
+/// is not refused; what is broadcast finds the same bound.
+pub const MAX_SENT_MESSAGES: usize = 8192;
 /// How long a sender waits at a time before it looks again (its queue's
 /// condition variable or the link wakes it sooner).
 const SEND_WAIT_SLICE: Duration = Duration::from_millis(100);
@@ -136,7 +138,7 @@ const REMOTE_CALLS: [(u32, u64); 18] = [
 ];
 
 /// What another program asks a window's thread to do (module comment).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SentKind {
     /// Run the window procedure for a sent message.
     Message { msg: u32, mp1: u64, mp2: u64 },
@@ -155,6 +157,8 @@ pub enum SentKind {
     /// window, the pointer at desktop point `(x, y)`; `op` a drop's
     /// `usOperation` (`DO_DEFAULT`: the `DRAGINFO`'s).
     LazyDrag { stage: u8, pdinfo: u32, x: i32, y: i32, op: u16 },
+    /// What another thread of this program sent (`pm_send.rs`).
+    Own { send: u64 },
 }
 
 /// Another program's message parameters for window `hwnd` of this one
@@ -207,6 +211,8 @@ pub(crate) enum SentFinish {
     HostDrop { stage: u8, pdinfo: u32, x: i32, y: i32 },
     /// Step `stage` of a lazy drag with `DRAGINFO` `pdinfo` at `(x, y)`.
     LazyDrag { stage: u8, pdinfo: u32, x: i32, y: i32 },
+    /// The result of `send`, another thread's of this program.
+    Own { send: u64 },
 }
 
 /// The answer of a window that takes no part in a drag to its message
@@ -228,6 +234,11 @@ pub(crate) enum AfterSent {
     ModalLoop { dlg_proc: u32, hwnd_dlg: u32, hmq: u32 },
     /// Go on with the thread's drag (`DrgDrag`).
     Drag,
+    /// Go on with the call chain that waits for the answer to a send of
+    /// its own (`pm_send.rs`).
+    Chain,
+    /// Go on waiting for a semaphore in PMWIN call `ordinal`.
+    SemWait(u32),
 }
 
 /// Calls this program's threads make on other programs' windows and wait
@@ -309,10 +320,16 @@ impl WindowManager {
     pub fn queue_sent(&self, hmq: u32, s: SentMessage) -> bool {
         let Some(mq) = self.get_mq(hmq) else { return false };
         let mut q = mq.lock_or_recover();
-        if q.sent.len() >= MAX_SENT_MESSAGES { return false; }
+        // This program's own are as many as its threads, each waiting.
+        if q.sent.len() >= MAX_SENT_MESSAGES && !matches!(s.kind, SentKind::Own { .. }) { return false; }
         q.sent.push_back(s);
         let (cond, lock) = (Arc::clone(&q.cond), Arc::clone(&q.lock));
+        let sem = q.sem_wake.clone();
         drop(q);
+        if let Some(w) = sem {
+            w.sent.store(true, std::sync::atomic::Ordering::Release);
+            (w.wake)();
+        }
         let _g = lock.lock_or_recover();
         cond.notify_all();
         true
@@ -625,6 +642,7 @@ impl Loader {
     /// `WM_MINMAXFRAME` —, then answering and going on as `after` says.
     pub(super) fn run_sent(&self, tid: u32, s: SentMessage, after: AfterSent) -> ApiResult {
         let (steps, finish) = match s.kind {
+            SentKind::Own { send } => return self.run_own_sent(tid, send, after),
             SentKind::Message { msg, mp1, mp2 } => {
                 // A frame not subclassed: its frame control, or the
                 // client it passes the message to (round nine P2).
@@ -656,11 +674,7 @@ impl Loader {
                 };
                 // WM_MINMAXFRAME(PSWP, 0): the SWP below the caller's stack.
                 let steps = if proc_addr == 0 { Vec::new() } else {
-                    vec![CallStep::Guest {
-                        proc_addr, args: vec![client, WM_MINMAXFRAME, 0, 0],
-                        block: minmax_swp(s.hwnd, op, target).to_vec(), block_arg: 2,
-                        stop_on_true: false, window: client, wide: None, raised: 0, qmsg: None, whole: Vec::new(),
-                    }]
+                    vec![super::pm_send::minmax_step(proc_addr, client, s.hwnd, op, target)]
                 };
                 (steps, SentFinish::MinMax { op, target })
             }
@@ -707,6 +721,13 @@ impl Loader {
     pub(super) fn sent_done(&self, id: Option<u64>, hwnd: u32, after: AfterSent, finish: SentFinish, calls: u32,
                             chain: &CallChain) -> ChainEnd {
         let complete = chain.results.len() == calls as usize;
+        if let SentFinish::Own { send } = finish {
+            use super::pm_send::OwnAnswer;
+            self.answer_own(send, if complete && calls > 0 {
+                OwnAnswer { taken: true, wide: chain.last_wide, value: chain.last, error: 0 }
+            } else { OwnAnswer::gone() });
+            return self.after_sent(chain.tid, after);
+        }
         let reply = match finish {
             // Past 32 bits, a WE procedure's result goes whole (round
             // nine W2).
@@ -735,22 +756,34 @@ impl Loader {
                 }
                 WinReply::Value(1)
             }
+            SentFinish::Own { .. } => WinReply::Failed, // answered above
         };
         self.answer_sent(id, finish, reply);
+        self.after_sent(chain.tid, after)
+    }
+
+    /// How thread `tid` goes on after a message sent to it.
+    pub(super) fn after_sent(&self, tid: u32, after: AfterSent) -> ChainEnd {
         match after {
             AfterSent::Rerun(ordinal) => ChainEnd::Rerun(ordinal),
             AfterSent::Resume(ordinal) => {
-                self.shared.window_mgr.lock_or_recover().remote_sends.mark_resume(chain.tid);
+                self.shared.window_mgr.lock_or_recover().remote_sends.mark_resume(tid);
                 ChainEnd::Rerun(ordinal)
             }
             AfterSent::ModalLoop { dlg_proc, hwnd_dlg, hmq } => ChainEnd::ModalLoop { dlg_proc, hwnd_dlg, hmq, msg: None },
             AfterSent::Drag => self.drag_after_sent(),
+            AfterSent::Chain => self.unpark_chain(tid).map_or(ChainEnd::Return(0), ChainEnd::Next),
+            AfterSent::SemWait(ordinal) => {
+                self.resume_sem_wait(tid);
+                ChainEnd::Rerun(ordinal)
+            }
         }
     }
 
     /// Answer message `id`, run as `finish` says; one of this program's own
     /// (`None`) has nobody waiting.
     fn answer_sent(&self, id: Option<u64>, finish: SentFinish, reply: WinReply) {
+        if let SentFinish::Own { send } = finish { return self.answer_own(send, super::pm_send::OwnAnswer::gone()); }
         match (id, self.shared.desktop_link.get()) {
             (Some(id), Some(link)) => {
                 // What the window changed in another program's DRAGTRANSFER
@@ -769,7 +802,7 @@ impl Loader {
     /// that it takes no drop.
     pub(super) fn sent_left(&self, id: Option<u64>, hwnd: u32, finish: SentFinish) {
         let reply = match finish {
-            SentFinish::Reply | SentFinish::Refused | SentFinish::MinMax { .. } => WinReply::Failed,
+            SentFinish::Reply | SentFinish::Refused | SentFinish::MinMax { .. } | SentFinish::Own { .. } => WinReply::Failed,
             SentFinish::Drag { msg, .. } => {
                 if msg == DM_DRAGOVER { self.container_drag_reply(hwnd, DOR_NEVERDROP); }
                 no_drop(msg)
@@ -811,9 +844,8 @@ impl Loader {
         let answer = if chain.results.is_empty() { super::pm_input::HT_NORMAL } else { chain.last as i32 };
         self.shared.window_mgr.lock_or_recover().hit_test_answered(hwnd, answer);
         match after {
-            AfterSent::Rerun(ordinal) | AfterSent::Resume(ordinal) => ChainEnd::Rerun(ordinal),
-            AfterSent::ModalLoop { dlg_proc, hwnd_dlg, hmq } => ChainEnd::ModalLoop { dlg_proc, hwnd_dlg, hmq, msg: None },
-            AfterSent::Drag => self.drag_after_sent(),
+            AfterSent::Resume(ordinal) => ChainEnd::Rerun(ordinal),
+            after => self.after_sent(chain.tid, after),
         }
     }
 
@@ -830,6 +862,7 @@ impl Loader {
                 (Some(id), _) => if let Some(link) = self.shared.desktop_link.get() { link.answer(id, WinReply::Failed); },
                 // The DRAGINFO it named may go.
                 (None, SentKind::Drag { msg: super::pm_drag::DM_DRAGLEAVE, pdinfo, .. }) => self.late_leave_done(pdinfo),
+                (None, SentKind::Own { send }) => self.answer_own(send, super::pm_send::OwnAnswer::gone()),
                 (None, SentKind::HostDrop { drop, x, y, stage, pdinfo }) => {
                     self.shared.window_mgr.lock_or_recover().drag.host_drops.remove(&drop);
                     self.host_drop_step_done(s.hwnd, stage, pdinfo, (x, y), 0, false);
@@ -1356,6 +1389,8 @@ mod tests {
 
     /// A loader in desktop slot 1 with a queue for thread `TID` and a frame
     /// of a class with procedure `PROC`: `(hmq, frame)`.
+    use super::super::pm_minmax::minmax_swp;
+
     fn setup() -> (Loader, u32, u32) {
         let loader = Loader::new_mock();
         let (hmq, frame) = {

@@ -101,6 +101,9 @@ pub struct PM_MsgQueue {
     /// thread to run when it next reads or waits for messages
     /// (`pm_remote.rs`).
     pub sent: VecDeque<super::pm_remote::SentMessage>,
+    /// Its thread waits for a semaphore, to be woken by a sent message
+    /// (`pm_send.rs`).
+    pub sem_wake: Option<Arc<super::pm_send::SentWake>>,
     /// What `WinQueryQueueStatus` saw in the queue at its last call
     /// (`pm_input.rs`).
     pub status_seen: std::collections::HashSet<super::pm_input::StatusKey>,
@@ -1053,6 +1056,8 @@ pub struct WindowManager {
     /// Messages this program's threads send to other programs' windows,
     /// in progress (`pm_remote.rs`).
     pub remote_sends: super::pm_remote::RemoteSends,
+    /// The sends between this program's threads (`pm_send.rs`).
+    pub own_sends: super::pm_send::OwnSends,
     /// Open window enumerations (`pm_enum.rs`).
     pub enums: super::pm_enum::EnumTable,
     /// The link to the session's desktop server, for what the window
@@ -1312,6 +1317,7 @@ impl WindowManager {
             activation_sent: Default::default(),
             activation_claimed: false,
             remote_sends: Default::default(),
+            own_sends: Default::default(),
             enums: Default::default(),
             session_link: None,
             window_list: Vec::new(),
@@ -1517,7 +1523,7 @@ impl WindowManager {
             last_msg_time: 0,
             last_msg_pos: (0, 0),
             last_no_record: false,
-            sent: VecDeque::new(),
+            sem_wake: None, sent: VecDeque::new(),
             status_seen: Default::default(),
             reads: 0,
             reading: false,
@@ -1566,6 +1572,7 @@ impl WindowManager {
         // Nobody else would unlock what it locked.
         if self.update_locked != 0 && self.update_locker == vcpu { self.unlock_updates(); }
         self.message_input.forget_thread(vcpu);
+        self.own_sends.forget_thread(vcpu);
     }
 
     /// WinDestroyMsgQueue: destroy queue `hmq` of thread `tid`, dropping the
@@ -3481,7 +3488,7 @@ mod tests {
             keep_minimized: _, next_hwnd: _, next_hps: _, next_hmq: _, next_haccel: _, drag_pointer: _, cursor_rate_ms: _,
             first_scroll_rate_ms: _, scroll_rate_ms: _, sys_values: _, alt_alone: _, cursor_blink_off: _,
             bitmaps: _, bitmap_pels: _, bitmap_host_px: _, regions: _, palettes: _, next_hbm: _, next_hdc: _, input: _,
-            input_seq: _, session_work_area: _, handle_slot: _, activation_claimed: _, remote_sends: _,
+            input_seq: _, session_work_area: _, handle_slot: _, activation_claimed: _, remote_sends: _, own_sends: _,
             session_link: _, input_tag: _, input_tag_used: _, input_ack: _, handling: _, vio_screen: _, vio_cell: _, vio_screen_cell_h: _,
             session_scale: _, system_modal_dialog: _, sys_colors: _, key_state: _, pending_guest_frees: _, destroyed: _, owner_drawing: _,
             hooks: _, atoms: _, start_options: _, start_given: _, playback: _,

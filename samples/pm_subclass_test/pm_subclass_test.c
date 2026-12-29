@@ -680,8 +680,7 @@ static void run_checks( void )
 
     /* Another thread's WinSetWindowText / WinQueryWindowText reach the
        field's subclass as sends across threads (WinInSendMsg TRUE there).
-       Warpine runs the procedure on the calling thread; this thread only
-       waits for the other to end (round thirteen P2). */
+       They run on this thread, when it looks for messages (ADR-0249). */
     {
         QMSG q;
         n_field_set = n_field_query = n_field_across = 0;

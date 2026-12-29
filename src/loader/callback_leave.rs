@@ -84,7 +84,7 @@ fn leave_of_chain(then: &ChainThen) -> Leave {
         // A result given back, a call made again, a panel shown or a key
         // typed after the answer: nothing was begun.
         ChainThen::Return(_) | ChainThen::ReturnRaised(_) | ChainThen::ReturnWide(_) | ChainThen::ReturnLast
-        | ChainThen::ReturnStopped | ChainThen::Again { .. } | ChainThen::SendAgain | ChainThen::Message { .. }
+        | ChainThen::ReturnStopped | ChainThen::Again { .. } | ChainThen::SendHooked { .. } | ChainThen::MinMaxAsked { .. } | ChainThen::Message { .. }
         | ChainThen::DialogMnemonic { .. } | ChainThen::MleOverflow { .. } | ChainThen::SomStoreLast { .. }
         | ChainThen::SomFindClassNamed { .. } | ChainThen::SomFindInFile { .. }
         | ChainThen::SomIrRepository { .. } | ChainThen::HelpSubitemNotFound { .. } | ChainThen::HelpKeys { .. }
@@ -104,7 +104,7 @@ fn leave_of_chain(then: &ChainThen) -> Leave {
         | ChainThen::HitTest { .. }
         // The sender is answered, as failed or as a window that takes no
         // drop; the thread's own call to another program is given up.
-        | ChainThen::AnswerSent { .. }
+        | ChainThen::AnswerSent { .. } | ChainThen::OwnSentHooked { .. }
         // The drag is over; the window under it hears so later.
         | ChainThen::Drag => Leave::Finish,
         ChainThen::Rexx { .. } => Leave::Refused(REXX),
@@ -136,7 +136,7 @@ pub(crate) fn leave_of(kind: &FrameKind) -> Leave {
         | FrameKind::ExceptionHandler { .. } | FrameKind::UnwindHandler { .. } => Leave::Finish,
         // Left inside a modal loop: the dialog ends too.
         FrameKind::CallChain { chain, .. } => match leave_of_chain(&chain.then) {
-            Leave::Nothing if chain.modal.is_some() => Leave::Finish,
+            Leave::Nothing if chain.modal.is_some() || chain.answers.is_some() => Leave::Finish,
             other => other,
         },
     }
@@ -231,16 +231,27 @@ impl Loader {
             // The dialog's procedure, or a window's the loop dispatched to.
             FrameKind::DlgRunLoop { hwnd_dlg, .. } => self.dialog_left(hwnd_dlg, false),
             FrameKind::OwnerDraw { chain, call, hps, .. } => self.owner_call_left(&chain, &call, hps),
-            FrameKind::CallChain { chain, .. } => {
-                // The thread is no longer in its hooks or its send; a WE
-                // call's copies are freed (round nine W3).
-                self.end_chain_state(&chain);
-                self.we_release_kept(&chain.we_kept, false);
-                self.chain_left(&chain);
-                if let Some(modal) = chain.modal { self.dialog_left(modal.hwnd_dlg, false); }
-            }
+            FrameKind::CallChain { chain, .. } => self.let_go_chain(&chain),
             FrameKind::PmCallback | FrameKind::WmCreate { .. } | FrameKind::MinMaxFrame { .. } => {}
         }
+    }
+
+    /// What chain `chain` of a call the program left holds, let go.
+    pub(super) fn let_go_chain(&self, chain: &pm_hook::CallChain) {
+        // The thread is no longer in its hooks or its send; a WE
+        // call's copies are freed (round nine W3).
+        self.end_chain_state(chain);
+        self.we_release_kept(&chain.we_kept, false);
+        // The send it waited for goes on without it.
+        if let Some(pm_hook::CallStep::Await { send, .. }) = chain.steps.front() { self.forget_own_send(*send); }
+        self.chain_left(chain);
+        // What another thread sent, a built-in window's handling of which
+        // made the calls: answered as not taken.
+        if let Some(a) = chain.answers {
+            self.answer_own(a.send, super::pm_send::OwnAnswer::gone());
+            self.after_left(chain.tid, a.after);
+        }
+        if let Some(modal) = chain.modal { self.dialog_left(modal.hwnd_dlg, false); }
     }
 
     /// What the thread `tid` was in when it ran a sent message or a
@@ -251,6 +262,8 @@ impl Loader {
             AfterSent::ModalLoop { hwnd_dlg, .. } => self.dialog_left(hwnd_dlg, false),
             AfterSent::Resume(_) => self.own_send_left(tid),
             AfterSent::Drag => self.drag_left(tid, 0),
+            AfterSent::Chain => if let Some(c) = self.unpark_chain(tid) { self.let_go_chain(&c); },
+            AfterSent::SemWait(_) => self.sem_wait_left(tid),
         }
     }
 
@@ -262,7 +275,7 @@ impl Loader {
         let free = |block: u32| if block != 0 { self.shared.mem_mgr.lock_or_recover().free(block); };
         match chain.then {
             ChainThen::Return(_) | ChainThen::ReturnRaised(_) | ChainThen::ReturnWide(_) | ChainThen::ReturnLast
-            | ChainThen::ReturnStopped | ChainThen::Again { .. } | ChainThen::SendAgain | ChainThen::Message { .. }
+            | ChainThen::ReturnStopped | ChainThen::Again { .. } | ChainThen::SendHooked { .. } | ChainThen::MinMaxAsked { .. } | ChainThen::Message { .. }
             | ChainThen::DialogMnemonic { .. } | ChainThen::MleOverflow { .. } | ChainThen::SomStoreLast { .. }
             | ChainThen::SomFindClassNamed { .. } | ChainThen::SomFindInFile { .. }
             | ChainThen::SomIrRepository { .. } | ChainThen::HelpSubitemNotFound { .. } | ChainThen::HelpKeys { .. }
@@ -363,6 +376,10 @@ impl Loader {
             }
             // The program that sent the message gets no result, and a drag
             // no window that takes its drop.
+            ChainThen::OwnSentHooked { send, after } => {
+                self.answer_own(send, super::pm_send::OwnAnswer::gone());
+                self.after_left(tid, after);
+            }
             ChainThen::AnswerSent { id, hwnd, after, finish, .. } => {
                 self.sent_left(id, hwnd, finish);
                 self.after_left(tid, after);
@@ -515,7 +532,7 @@ pub(super) mod tests {
                      ChainThen::MessageInput { ordinal: 1, buf: 0, modal: None }, ChainThen::MultMinMax] {
             assert_eq!(leave_of(&chain_frame(0, then).kind), Leave::Finish, "{then:?}");
         }
-        assert_eq!(leave_of(&chain_frame(0, ChainThen::SendAgain).kind), Leave::Nothing);
+        assert_eq!(leave_of(&chain_frame(0, ChainThen::SendHooked { hwnd: 1, msg: 2, mp1: 0, mp2: 0 }).kind), Leave::Nothing);
         assert_eq!(leave_of(&FrameKind::PmCallback), Leave::Nothing);
         // A call inside a refused one is not left either.
         let l = Loader::new_mock();

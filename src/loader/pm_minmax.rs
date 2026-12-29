@@ -30,7 +30,7 @@ use super::pm_types::{OS2Message, WindowManager};
 use super::ApiResult;
 
 /// Position and size of a window, in desktop coordinates (bottom-left origin).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WinRect {
     pub x: i32,
     pub y: i32,
@@ -666,6 +666,13 @@ impl super::Loader {
         let client = wm.frame_msg_target(frame);
         let wnd_proc = wm.get_window(client).map_or(0, |w| w.pfn_wp);
         if wnd_proc != 0 {
+            // Another thread's client is asked there (pm_send.rs).
+            if super::interrupt::current_vcpu().is_some_and(|tid| wm.elsewhere(tid, client).is_some()) {
+                drop(wm);
+                let step = super::pm_send::minmax_step(wnd_proc, client, frame, op, target);
+                return self.start_chain(super::pm_hook::CallChain::new(super::interrupt::current_vcpu().unwrap_or(0), vec![step], false,
+                    super::pm_hook::ChainThen::MinMaxAsked { frame, op, target, ret }));
+            }
             return ApiResult::MinMaxFrame { wnd_proc, client, frame, op, target, ret };
         }
         wm.finish_minmax(frame, op, target);

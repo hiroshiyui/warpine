@@ -1081,21 +1081,14 @@ impl Loader {
     /// WinSendDlgItemMsg: a message to a dialog's item.
     pub(super) fn win_send_dlg_item_msg(&self, vcpu_id: u32, hwnd_dlg: u32, id_item: u32, msg: u32, mp1: u32,
                              mp2: u32) -> ApiResult {
-        let (child_hwnd, pfn_wp) = {
+        let item = {
             let Some(wm) = self.checked_hwnd(vcpu_id, hwnd_dlg, false) else { return ApiResult::Normal(0) };
-            if let Some(ch) = wm.find_child_by_id(hwnd_dlg, id_item) {
-                (ch, wm.get_window(ch).map(|w| w.pfn_wp).unwrap_or(0))
-            } else { (0, 0) }
+            wm.find_child_by_id(hwnd_dlg, id_item)
         };
-        // No such item: as WinSendMsg(WinWindowFromID(...)) to NULLHANDLE.
-        if child_hwnd == 0 { return self.pm_fail(vcpu_id, PMERR_INVALID_HWND); }
+        // As WinSendMsg(WinWindowFromID(...)), to NULLHANDLE without the item.
+        let Some(item) = item else { return self.pm_fail(vcpu_id, PMERR_INVALID_HWND) };
         // A WE program's message parameters whole (ADR-0188 addendum 2).
-        let (mp1, mp2) = (super::we_exec::mparam(3, mp1), super::we_exec::mparam(4, mp2));
-        if pfn_wp != 0 {
-            return ApiResult::Callback { wnd_proc: pfn_wp, hwnd: child_hwnd, msg, mp1, mp2 };
-        }
-        self.with_builtin_message(child_hwnd, msg, mp1, mp2, |mp1, mp2| self.dispatch_builtin_control(child_hwnd, msg, mp1, mp2))
-            .unwrap_or_else(|| self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE))
+        self.win_send_msg(vcpu_id, item, msg, super::we_exec::mparam(3, mp1), super::we_exec::mparam(4, mp2))
     }
 }
 

@@ -205,7 +205,7 @@ const WM_SEM4: u32 = 0x0028;
 pub enum StatusKey {
     Message { flag: u32, hwnd: u32, msg: u32, mp1: u32, mp2: u32 },
     Input { flag: u32, seq: u64 },
-    Sent { hwnd: u32, id: Option<u64> },
+    Sent { hwnd: u32, id: Option<u64>, kind: super::pm_remote::SentKind },
 }
 
 impl StatusKey {
@@ -566,7 +566,7 @@ impl WindowManager {
         now.extend(q.messages.iter().map(|m| StatusKey::Message {
             flag: status_flag(m.msg), hwnd: m.hwnd, msg: m.msg, mp1: m.mp1, mp2: m.mp2,
         }));
-        now.extend(q.sent.iter().map(|s| StatusKey::Sent { hwnd: s.hwnd, id: s.id }));
+        now.extend(q.sent.iter().map(|s| StatusKey::Sent { hwnd: s.hwnd, id: s.id, kind: s.kind }));
         let current = now.iter().fold(0, |acc, k| acc | k.flag());
         let added = now.iter().filter(|k| !q.status_seen.contains(k)).fold(0, |acc, k| acc | k.flag());
         q.status_seen = now.into_iter().collect();

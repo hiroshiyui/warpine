@@ -319,6 +319,9 @@ impl super::Loader {
             if !wait { done(); return None; }
             // Block on the queue's condvar instead of spinning.
             let guard = wait_lock.lock_or_recover();
+            // One sent since the look above took this lock to wake the
+            // thread: seen here, or it wakes the wait.
+            if !mq_arc.lock_or_recover().sent.is_empty() { continue; }
             drop(cond.wait_timeout(guard, std::time::Duration::from_millis(100)).unwrap_or_else(std::sync::PoisonError::into_inner));
         }
     }

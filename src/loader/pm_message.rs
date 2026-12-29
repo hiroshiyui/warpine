@@ -9,22 +9,14 @@
 //!
 //! # Sent messages and threads
 //!
-//! Warpine runs a window procedure on the thread that sends the message,
-//! whichever thread's queue the window belongs to; PM would switch to the
-//! receiving thread and run the procedure there while the sender waits.
-//! The receiving thread therefore never processes sent messages while it
-//! waits, and `WinWaitEventSem` / `WinRequestMutexSem` — which differ from
-//! their `Dos` counterparts only in doing so — wait like them.
-//! `WinInSendMsg` answers TRUE while the calling thread runs a window
-//! procedure for a message sent to a window of another thread's queue
-//! (where PM would answer on the receiving thread).
-//!
-//! Between programs it is PM's way (`pm_remote.rs`, ADR-0054): a message
-//! sent to another program's window runs on that window's thread when it
-//! reads or waits for messages, and `WinInSendMsg` is TRUE there. Those
-//! waits (`WinGetMsg`, `WinPeekMsg`, `WinWaitMsg`, modal loops, a send to
-//! another program) run them; `WinWaitEventSem` / `WinRequestMutexSem` do
-//! not.
+//! A window procedure runs on the thread its window belongs to. A message
+//! sent to another thread's window waits in that thread's queue until it
+//! reads or waits for messages, or waits in `WinWaitEventSem` /
+//! `WinRequestMutexSem` / `WinWaitMuxWaitSem` — which differ from their
+//! `Dos` counterparts in this —, and the sender waits for the answer,
+//! running what is sent to it meanwhile. `WinInSendMsg` answers TRUE on the
+//! receiving thread while it runs. Within the program that is
+//! `pm_send.rs`, between programs `pm_remote.rs` (ADR-0054).
 
 use log::debug;
 
@@ -95,38 +87,51 @@ impl WindowManager {
 }
 
 impl Loader {
-    /// `WinSendMsg(hwnd, msg, mp1, mp2)` (920): the send hooks of the
-    /// window's queue first (the call is then made again), then the
-    /// window procedure — on this thread, under a chain that `WinInSendMsg`
-    /// sees when the window belongs to another thread's queue — or the
-    /// built-in handling.
+    /// `WinSendMsg(hwnd, msg, mp1, mp2)` (920): to a window of this thread
+    /// the send hooks of its queue, then its procedure or the built-in
+    /// handling; to another thread's window, that thread does the same
+    /// while this one waits (`pm_send.rs`).
     /// A WE program's message parameters are whole (ADR-0188 addendum 2):
     /// its window procedure gets them as they are; Warpine's built-in
     /// handling the low halves, or a pointer above 4 GB lowered
-    /// (`builtin_mparam`); to another thread's window they go whole too,
-    /// carried by the send across threads (ADR-0188 addendum 5), and to the
-    /// send hooks, a WE program's own code given a 64-bit `SMHSTRUCT`
-    /// (round nine W3).
+    /// (`builtin_mparam`); the send hooks, a WE program's own code, get a
+    /// 64-bit `SMHSTRUCT` (round nine W3).
     pub(crate) fn win_send_msg(&self, tid: u32, hwnd: u32, msg: u32, mp1: u64, mp2: u64) -> ApiResult {
-        // Taken first: the note must not outlive this call.
-        let hooks_done = self.shared.window_mgr.lock_or_recover().hooks.take_send_hooks_done(tid);
-        // check only: the send runs as a call chain or a cross-thread send,
+        // check only: a call chain or the window's thread runs the message,
         // neither under the lock; each looks the window up again.
         if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
-        let (pfn_wp, target, caller, to) = {
+        let (target, elsewhere) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            (wm.own_queue(hwnd), wm.elsewhere(tid, hwnd).is_some())
+        };
+        if elsewhere { return self.send_across(tid, CallStep::Message { hwnd, msg, mp1, mp2 }); }
+        if target != 0 {
+            let steps = self.send_hook_steps(tid, target, (hwnd, msg), (mp1, mp2), false);
+            if !steps.is_empty() {
+                return self.start_chain(CallChain::new(tid, steps, true, ChainThen::SendHooked { hwnd, msg, mp1, mp2 }));
+            }
+        }
+        self.send_here(tid, (hwnd, msg), (mp1, mp2))
+    }
+
+    /// A chain that has the message of `step` run by its window's thread,
+    /// its result the call's.
+    fn send_across(&self, tid: u32, step: CallStep) -> ApiResult {
+        self.start_chain(CallChain::new(tid, vec![step], false, ChainThen::ReturnLast))
+    }
+
+    /// Message `msg` to window `hwnd` of thread `tid`, its send hooks done:
+    /// its procedure, or the built-in handling.
+    pub(super) fn send_here(&self, tid: u32, (hwnd, msg): (u32, u32), (mp1, mp2): (u64, u64)) -> ApiResult {
+        let (pfn_wp, to, elsewhere) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             // A frame not subclassed: its frame control, or the client
             // it passes the message to (round nine P2).
             let (pfn_wp, to) = wm.message_route(hwnd, msg, mp1 as u32);
-            (pfn_wp, wm.own_queue(hwnd), wm.thread_queue(tid).unwrap_or(0), to)
+            (pfn_wp, to, to != hwnd && wm.elsewhere(tid, to).is_some())
         };
-        let inter_thread = target != 0 && target != caller;
-        if !hooks_done && target != 0 {
-            let steps = self.send_hook_steps(tid, target, (hwnd, msg), (mp1, mp2), inter_thread);
-            if !steps.is_empty() {
-                return self.start_chain(CallChain::new(tid, steps, true, ChainThen::SendAgain));
-            }
-        }
+        // A client that another thread made.
+        if elsewhere { return self.send_across(tid, CallStep::Message { hwnd: to, msg, mp1, mp2 }); }
         if pfn_wp == 0 {
             // No guest window procedure: the built-in control handler
             // (LM_INSERTITEM, LM_QUERYITEMCOUNT, ...).
@@ -137,13 +142,6 @@ impl Loader {
                 return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
             };
             return r;
-        }
-        if inter_thread {
-            // The step carries the parameters whole.
-            let mut chain = CallChain::new(tid, vec![CallStep::send_whole(pfn_wp, to, msg, mp1, mp2)],
-                                           false, ChainThen::ReturnLast);
-            chain.inter_thread_send = true;
-            return self.start_chain(chain);
         }
         ApiResult::Callback { wnd_proc: pfn_wp, hwnd: to, msg, mp1, mp2 }
     }
@@ -231,9 +229,13 @@ impl Loader {
             }
             return ApiResult::Normal(1);
         }
-        let caller = self.shared.window_mgr.lock_or_recover().thread_queue(tid).unwrap_or(0);
         let mut steps = Vec::new();
         for h in targets {
+            // Another thread's window: run there, its hooks too.
+            if self.shared.window_mgr.lock_or_recover().elsewhere(tid, h).is_some() {
+                steps.push(CallStep::Message { hwnd: h, msg, mp1, mp2 });
+                continue;
+            }
             let (pfn_wp, target) = {
                 let wm = self.shared.window_mgr.lock_or_recover();
                 // A frame's own procedure: Warpine's frame control unless
@@ -241,10 +243,9 @@ impl Loader {
                 (wm.destroy_proc(h), wm.own_queue(h))
             };
             if target != 0 {
-                let inter_thread = target != caller;
                 // A WE program's hooks get the parameters whole (round
                 // nine W3).
-                steps.extend(self.send_hook_steps(tid, target, (h, msg), (mp1, mp2), inter_thread));
+                steps.extend(self.send_hook_steps(tid, target, (h, msg), (mp1, mp2), false));
             }
             // Whole too when the window keeps one as a value (ADR-0214).
             let whole = far || (pfn_wp == 0 && self.value_mparams(h, msg, mp1, mp2) != 0);
@@ -387,6 +388,10 @@ impl Loader {
         // A palette's choice posted to any window (ADR-0208):
         // Warpine's to apply, before the window's procedure.
         if let Some(r) = self.palette_apply_message(hwnd, msg, mp1, mp2) { return r; }
+        // A message for another thread's window is that thread's to run.
+        if self.shared.window_mgr.lock_or_recover().elsewhere(vcpu_id, to).is_some() {
+            return self.send_across(vcpu_id, CallStep::Message { hwnd: to, msg, mp1: wide1, mp2: wide2 });
+        }
         if pfn_wp != 0 {
             debug!("  [VCPU {}] Callback: msg={} to pfn_wp 0x{:08X}", vcpu_id, msg, pfn_wp);
             return ApiResult::Callback { wnd_proc: pfn_wp, hwnd: to, msg, mp1: wide1, mp2: wide2 };
@@ -504,13 +509,7 @@ mod tests {
         let other_q = loader.shared.window_mgr.lock_or_recover().create_mq(437);
         loader.shared.window_mgr.lock_or_recover().tid_to_hmq.insert(OTHER, other_q);
         let c = chain(loader.win_send_msg(OTHER, client, WM_USER, WIDE, 0));
-        assert!(c.inter_thread_send, "a send across threads");
-        let CallStep::Guest { args, wide, .. } = &c.steps[0] else { panic!("a guest call") };
-        assert_eq!((args[2], *wide), (0x9ABC_DEF0, Some([WIDE, 0])), "the low half, and whole");
-        // 32-bit values carry nothing more.
-        let c = chain(loader.win_send_msg(OTHER, client, WM_USER, 1, 2));
-        let CallStep::Guest { wide, .. } = &c.steps[0] else { panic!("a guest call") };
-        assert_eq!(*wide, None);
+        assert_eq!(c.steps[0], CallStep::Message { hwnd: client, msg: WM_USER, mp1: WIDE, mp2: 0 }, "whole across threads");
     }
 
     /// ADR-0188 addendum 5: a broadcast within the program carries a WE
@@ -606,6 +605,7 @@ mod tests {
         let windows: Vec<u32> = c.steps.iter().map(|s| match s {
             CallStep::Guest { proc_addr, args, .. } => { assert_eq!(*proc_addr, PROC); args[0] }
             CallStep::Builtin { hwnd, .. } | CallStep::BuiltinWhole { hwnd, .. } => *hwnd,
+            other => panic!("{other:?}"),
         }).collect();
         assert_eq!(windows, vec![frame, client]);
         assert_eq!(c.then, ChainThen::Return(1));
@@ -652,22 +652,31 @@ mod tests {
         assert!(matches!(&c.steps[0], CallStep::Guest { proc_addr: SUBCLASS, args, .. } if args[0] == frame));
     }
 
+    /// The send hooks of the window's queue, then the message to its
+    /// window with the arguments the call had, whichever call it was: made
+    /// again as WinSendMsg, WinDefWindowProc's message to the owner went
+    /// to the window itself (ADR-0249).
     #[test]
-    fn send_runs_the_send_hooks_then_the_call_again() {
+    fn send_runs_the_send_hooks_then_the_message() {
         let (loader, _, _, client) = setup();
         assert!(matches!(loader.win_set_hook(TID, HMQ_CURRENT, HK_SENDMSG, 0x7000), ApiResult::Normal(1)));
         let c = chain(loader.win_send_msg(TID, client, WM_USER, 1, 2));
-        assert_eq!(c.then, ChainThen::SendAgain);
+        assert_eq!(c.then, ChainThen::SendHooked { hwnd: client, msg: WM_USER, mp1: 1, mp2: 2 });
         let CallStep::Guest { proc_addr, args, block, block_arg, .. } = &c.steps[0] else { panic!() };
         assert_eq!((*proc_addr, args.as_slice(), *block_arg), (0x7000, &[MOCK_HAB, 0, 0][..], 1));
         assert_eq!(block, &vec![2, 1, WM_USER, client, PM_MODEL_2X], "SMHSTRUCT");
         assert!(loader.shared.window_mgr.lock_or_recover().hooks.in_hook(TID));
-        assert_eq!(loader.finish_chain(&c), ChainEnd::Rerun(super::super::pm_hook::ORD_WIN_SEND_MSG));
-        // The call made again goes to the window procedure, without hooks.
-        assert!(matches!(loader.win_send_msg(TID, client, WM_USER, 1, 2),
-                         ApiResult::Callback { wnd_proc: PROC, msg: WM_USER, .. }));
-        assert!(matches!(loader.win_send_msg(TID, client, WM_USER, 1, 2), ApiResult::CallChain(_)),
-                "the next send calls the hooks again");
+        let ChainEnd::Next(next) = loader.finish_chain(&c) else { panic!("the message follows") };
+        assert_eq!(next.steps.iter().cloned().collect::<Vec<_>>(), vec![CallStep::send(PROC, client, WM_USER, 1, 2)]);
+        assert_eq!(next.then, ChainThen::ReturnLast);
+        assert!(!loader.shared.window_mgr.lock_or_recover().hooks.in_hook(TID));
+        // A built-in window's result is the call's.
+        let button = loader.shared.window_mgr.lock_or_recover().create_window("WC_BUTTON".into(), client, 0);
+        let hmq = loader.shared.window_mgr.lock_or_recover().thread_queue(TID).unwrap();
+        loader.shared.window_mgr.lock_or_recover().get_window_mut(button).unwrap().hmq = hmq;
+        let c = chain(loader.win_send_msg(TID, button, BM_QUERYCHECK, 0, 0));
+        let ChainEnd::Next(next) = loader.finish_chain(&c) else { panic!() };
+        assert_eq!((next.steps.len(), next.then), (0, ChainThen::ReturnWide(0)));
     }
 
     /// Round five P1: a focus change Warpine makes itself (a click, a
@@ -720,7 +729,6 @@ mod tests {
         loader.shared.window_mgr.lock_or_recover().set_focus(0);
         queued(&loader);
         let c = chain(loader.set_focus_sending(OTHER, client));
-        assert!(c.inter_thread_send, "a send across threads");
         let sends: Vec<(u32, u32)> = c.steps.iter().filter_map(|s| match s {
             CallStep::Guest { args, .. } => Some((args[0], args[1])),
             _ => None,
@@ -728,26 +736,6 @@ mod tests {
         assert!(sends.contains(&(client, WM_SETFOCUS)), "{sends:?}");
         assert!(!queued(&loader).contains(&WM_SETFOCUS), "nothing posted");
         assert_eq!(loader.finish_chain(&c), ChainEnd::Return(1));
-    }
-
-    #[test]
-    fn a_send_to_another_threads_window_is_an_inter_thread_send() {
-        let (loader, _, _, client) = setup();
-        const OTHER: u32 = 5;
-        loader.shared.window_mgr.lock_or_recover().hooks.set(0, HK_SENDMSG, 0x7000);
-        // The other thread has a queue of its own.
-        let other_q = loader.shared.window_mgr.lock_or_recover().create_mq(437);
-        loader.shared.window_mgr.lock_or_recover().tid_to_hmq.insert(OTHER, other_q);
-        let c = chain(loader.win_send_msg(OTHER, client, WM_USER, 0, 0));
-        let CallStep::Guest { args, .. } = &c.steps[0] else { panic!() };
-        assert_eq!(args[2], 1, "fInterTask");
-        loader.finish_chain(&c);
-        let c = chain(loader.win_send_msg(OTHER, client, WM_USER, 0, 0));
-        assert!(c.inter_thread_send && c.then == ChainThen::ReturnLast);
-        assert!(matches!(loader.win_in_send_msg(OTHER), ApiResult::Normal(1)));
-        assert!(matches!(loader.win_in_send_msg(TID), ApiResult::Normal(0)));
-        assert_eq!(loader.finish_chain(&c), ChainEnd::Return(0));
-        assert!(matches!(loader.win_in_send_msg(OTHER), ApiResult::Normal(0)));
     }
 
     #[test]

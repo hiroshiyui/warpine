@@ -1391,6 +1391,12 @@ impl super::Loader {
                                         // lowered, not cut to its low half
                                         // (round nine W1).
                                         let wide = if self.is_we() { regs.rax } else { u64::from(result) };
+                                        // Back from a signal taken while the
+                                        // chain waited: no call returned.
+                                        if std::mem::take(&mut chain.interrupted) {
+                                            continue_call_chain(&mut *vcpu, self, callback_stack, chain, frame.saved_rip, frame.saved_rsp);
+                                            continue;
+                                        }
                                         // A 64-bit QMSG the hook may have
                                         // changed, back in the 32-bit one
                                         // (round nine W3).
@@ -2406,17 +2412,17 @@ pub(crate) fn frame_fits(loader: &super::Loader, top: u64, bytes: u32) -> Option
     loader.guest_slice_mut(sp, bytes as usize).map(|_| sp)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn setup_dlg_dispatch(
+/// The modal loop `modal` (`WinDlgBox`, `WinProcessDlg`, a message box):
+/// takes messages and handles those for built-in windows until one is for
+/// the program's procedure, or for the other parts, or the loop ends.
+fn modal_loop_steps(
     vcpu: &mut dyn super::vm_backend::VcpuBackend,
     loader: &super::Loader,
     callback_stack: &mut Vec<CallbackFrame>,
-    dlg_proc: u32,
-    hwnd_dlg: u32,
-    hmq: u32,
+    super::pm_hook::ModalRef { dlg_proc, hwnd_dlg, hmq }: super::pm_hook::ModalRef,
     saved_rip: u64,
     saved_rsp: u64,
-) -> bool {
+) -> GoOn {
     use super::mutex_ext::MutexExt;
 
     // End the modal loop: return to the WinDlgBox / WinProcessDlg caller with
@@ -2424,7 +2430,7 @@ fn setup_dlg_dispatch(
     // the dialog off the screen and enabling its owner again.
     let finish = |vcpu: &mut dyn super::vm_backend::VcpuBackend, callback_stack: &mut Vec<CallbackFrame>| {
         finish_dlg_loop(vcpu, loader, callback_stack, hwnd_dlg, saved_rip, saved_rsp);
-        false
+        GoOn::LoopEnded
     };
 
     let mq_arc = loader.shared.window_mgr.lock_or_recover().get_mq(hmq);
@@ -2453,7 +2459,7 @@ fn setup_dlg_dispatch(
         // between messages (ADR-0093): see `leave_dlg_loop_for_signal`.
         if owner.is_some_and(|v| loader.signal_waits_for(v)) {
             leave_dlg_loop_for_signal(vcpu, loader, callback_stack, dlg_proc, hwnd_dlg, hmq, saved_rip, saved_rsp);
-            return true;
+            return GoOn::Guest;
         }
 
         // A message another program sent runs first, then the loop goes on
@@ -2461,8 +2467,7 @@ fn setup_dlg_dispatch(
         if let Some(sent) = loader.take_sent(hmq)
             && let ApiResult::CallChain(chain) = loader.run_sent(owner.unwrap_or(0), sent,
                 super::pm_remote::AfterSent::ModalLoop { dlg_proc, hwnd_dlg, hmq }) {
-            continue_call_chain(vcpu, loader, callback_stack, chain, saved_rip, saved_rsp);
-            return true;
+            return GoOn::Chain(chain);
         }
 
         // The next message in PM's order, as WinGetMsg takes it.
@@ -2472,8 +2477,7 @@ fn setup_dlg_dispatch(
             && let Some(ask) = loader.shared.window_mgr.lock_or_recover().take_hit_ask(hmq)
             && let ApiResult::CallChain(chain) = loader.hit_test_chain(owner.unwrap_or(0), ask,
                 super::pm_remote::AfterSent::ModalLoop { dlg_proc, hwnd_dlg, hmq }) {
-            continue_call_chain(vcpu, loader, callback_stack, chain, saved_rip, saved_rsp);
-            return true;
+            return GoOn::Chain(chain);
         }
         // Input became messages sent to a window (im32.rs).
         if msg_opt.is_none() && loader.shared.window_mgr.lock_or_recover().has_sent(hmq) { continue; }
@@ -2481,15 +2485,13 @@ fn setup_dlg_dispatch(
         // does (round nine P1); the loop goes on after it.
         if msg_opt.is_none()
             && let Some(ApiResult::CallChain(chain)) = loader.modal_playback_chain(owner.unwrap_or(0), dlg_proc, hwnd_dlg, hmq) {
-            continue_call_chain(vcpu, loader, callback_stack, chain, saved_rip, saved_rsp);
-            return true;
+            return GoOn::Chain(chain);
         }
 
         // Then the message-input hooks' simulated input (pm_msginput.rs).
         if msg_opt.is_none()
             && let Some(ApiResult::CallChain(chain)) = loader.modal_message_input_chain(owner.unwrap_or(0), dlg_proc, hwnd_dlg, hmq) {
-            continue_call_chain(vcpu, loader, callback_stack, chain, saved_rip, saved_rsp);
-            return true;
+            return GoOn::Chain(chain);
         }
 
         if let Some(msg) = msg_opt {
@@ -2510,9 +2512,9 @@ fn setup_dlg_dispatch(
                 match loader.message_interest(&msg) {
                     SMI_NOINTEREST => continue,
                     SMI_AUTODISPATCH => {
-                        if dispatch_dlg_message(vcpu, loader, callback_stack, dlg_proc, hwnd_dlg, hmq, &msg,
-                                                saved_rip, saved_rsp) {
-                            return true;
+                        if let Some(next) = dispatch_dlg_message(vcpu, loader, callback_stack, dlg_proc, hwnd_dlg, hmq, &msg,
+                                                                 saved_rip, saved_rsp) {
+                            return next;
                         }
                         continue;
                     }
@@ -2529,18 +2531,19 @@ fn setup_dlg_dispatch(
             loader.translate_queued_accelerator(&mut msg);
             let pqmsg = (saved_rsp - 4) as u32 - super::pm_hook::CHAIN_BLOCK_BYTES;
             if let Some(chain) = loader.modal_filter_chain(dlg_proc, hwnd_dlg, hmq, &msg, pqmsg) {
-                continue_call_chain(vcpu, loader, callback_stack, chain, saved_rip, saved_rsp);
-                return true;
+                return GoOn::Chain(chain);
             }
-            if dispatch_dlg_message(vcpu, loader, callback_stack, dlg_proc, hwnd_dlg, hmq, &msg,
-                                    saved_rip, saved_rsp) {
-                return true;
+            if let Some(next) = dispatch_dlg_message(vcpu, loader, callback_stack, dlg_proc, hwnd_dlg, hmq, &msg,
+                                                     saved_rip, saved_rsp) {
+                return next;
             }
             continue;
         }
 
         // No message; block on the condvar for up to 100 ms.
         let guard = wait_lock.lock_or_recover();
+        // One sent since the look above (as in WinGetMsg).
+        if !mq_arc.lock_or_recover().sent.is_empty() { continue; }
         let _ = cond.wait_timeout(guard, std::time::Duration::from_millis(100)).unwrap();
     }
 }
@@ -2580,9 +2583,9 @@ fn leave_dlg_loop_for_signal(
 /// Dispatch `msg`, taken by the modal loop of dialog `hwnd_dlg`, to its
 /// window's procedure (the dialog procedure for the dialog, the owner's
 /// window procedure for a repaint behind the dialog) under a
-/// `FrameKind::DlgRunLoop` frame, or to the built-in controls. TRUE when a
-/// guest call was set up (the caller `continue`s the VMEXIT loop), FALSE
-/// when the message was handled on the host and the loop takes the next.
+/// `FrameKind::DlgRunLoop` frame, or to the built-in controls: what the
+/// thread goes on with, or `None` when the message was handled on the host
+/// and the loop takes the next.
 #[allow(clippy::too_many_arguments)]
 fn dispatch_dlg_message(
     vcpu: &mut dyn super::vm_backend::VcpuBackend,
@@ -2594,7 +2597,7 @@ fn dispatch_dlg_message(
     msg: &super::pm_types::OS2Message,
     saved_rip: u64,
     saved_rsp: u64,
-) -> bool {
+) -> Option<GoOn> {
     use super::mutex_ext::MutexExt;
     // A frame not subclassed: its frame control, or the client it passes
     // the message to (round nine P2).
@@ -2622,18 +2625,17 @@ fn dispatch_dlg_message(
             // Its calls into the program are made; then the loop goes on.
             if let ApiResult::CallChain(mut chain) = result {
                 chain.modal = Some(super::pm_hook::ModalRef { dlg_proc, hwnd_dlg, hmq });
-                continue_call_chain(vcpu, loader, callback_stack, chain, saved_rip, saved_rsp);
-                return true;
+                return Some(GoOn::Chain(chain));
             }
         }
-        return modal_owner_calls(vcpu, loader, callback_stack, (dlg_proc, hwnd_dlg, hmq), saved_rip, saved_rsp);
+        return modal_owner_calls(loader, (dlg_proc, hwnd_dlg, hmq));
     }
 
     // At the nesting limit the procedure cannot be called; skipping it
     // would leave the dialog undismissable, its loop dispatching for ever.
     if !frames_allow_a_call(callback_stack) {
         end_dlg_loop_too_deep(vcpu, loader, callback_stack, hwnd_dlg, saved_rip, saved_rsp);
-        return true;
+        return Some(GoOn::Guest);
     }
 
     // Push the DlgRunLoop frame so the loop continues after the callback.
@@ -2656,25 +2658,19 @@ fn dispatch_dlg_message(
     set_up_callback(vcpu, loader, &mut regs, callback_stack, top, wnd_proc, &[u64::from(msg.hwnd), u64::from(msg.msg), mp1, mp2]);
     skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
     vcpu.set_regs(&regs).unwrap();
-    true
+    Some(GoOn::Guest)
 }
 
 /// Owner drawing a built-in control queued while modal loop `modal`
 /// (`(dlg_proc, hwnd_dlg, hmq)`) had its message runs now; the loop goes on
-/// when it is done (`pm_owner.rs`). TRUE when it began.
+/// when it is done (`pm_owner.rs`). `None`: there is none.
 fn modal_owner_calls(
-    vcpu: &mut dyn super::vm_backend::VcpuBackend,
     loader: &super::Loader,
-    callback_stack: &mut Vec<CallbackFrame>,
     (dlg_proc, hwnd_dlg, hmq): (u32, u32, u32),
-    saved_rip: u64,
-    saved_rsp: u64,
-) -> bool {
+) -> Option<GoOn> {
     use super::mutex_ext::MutexExt;
     let then = super::pm_owner::OwnerThen::DlgLoop { dlg_proc, hwnd_dlg, hmq };
-    let Some(chain) = loader.shared.window_mgr.lock_or_recover().owner_chain(hmq, then) else { return false };
-    continue_owner_draw(vcpu, loader, callback_stack, chain, saved_rip, saved_rsp);
-    true
+    loader.shared.window_mgr.lock_or_recover().owner_chain(hmq, then).map(GoOn::Owner)
 }
 
 /// End the modal loop of dialog `hwnd_dlg` with `DID_ERROR` (a message
@@ -2779,33 +2775,32 @@ fn continue_destroy(
 /// procedure are finished at once. When none is left the chain ends with
 /// its `then`: the API result back to `saved_rip` / `saved_rsp`, or the
 /// modal dialog loop again.
-fn continue_owner_draw(
+fn owner_draw_steps(
     vcpu: &mut dyn super::vm_backend::VcpuBackend,
     loader: &super::Loader,
     callback_stack: &mut Vec<CallbackFrame>,
     chain: Box<super::pm_owner::OwnerChain>,
     saved_rip: u64,
     saved_rsp: u64,
-) {
+) -> GoOn {
     use super::pm_owner::{OwnerCallKind, OwnerSetup, OwnerThen, MAX_OWNER_BLOCK_BYTES, OWNER_BLOCK_BYTES};
     loop {
         let next = loader.shared.window_mgr.lock_or_recover().next_call_of(&chain);
         let Some(call) = next else {
             loader.shared.window_mgr.lock_or_recover().owner_chain_ended(&chain);
-            match chain.then {
+            return match chain.then {
                 OwnerThen::Return(result) => {
                     let mut regs = vcpu.get_regs().unwrap();
                     regs.rip = saved_rip;
                     regs.rsp = saved_rsp;
                     regs.rax = result as u64;
                     vcpu.set_regs(&regs).unwrap();
+                    GoOn::Guest
                 }
-                OwnerThen::DlgLoop { dlg_proc, hwnd_dlg, hmq } => {
-                    setup_dlg_dispatch(vcpu, loader, callback_stack, dlg_proc, hwnd_dlg, hmq,
-                                       saved_rip, saved_rsp);
-                }
-            }
-            return;
+                OwnerThen::DlgLoop { dlg_proc, hwnd_dlg, hmq } => GoOn::Modal(super::pm_hook::ModalRef { dlg_proc, hwnd_dlg, hmq }),
+                // (Parked just before the drawing: it is there.)
+                OwnerThen::Parked { tid } => loader.unpark_chain(tid).map_or(GoOn::Guest, GoOn::Chain),
+            };
         };
         match loader.owner_call_setup(&call) {
             OwnerSetup::Skip => loader.owner_call_finish(&call, 0, 0, &[]),
@@ -2851,19 +2846,12 @@ fn continue_owner_draw(
                 set_up_callback(vcpu, loader, &mut regs, callback_stack, u64::from(block_at), wnd_proc, &[u64::from(owner), u64::from(msg), mp1, u64::from(mp2)]);
                 skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
                 vcpu.set_regs(&regs).unwrap();
-                return;
+                return GoOn::Guest;
             }
         }
     }
 }
 
-/// Go on with a chain of guest calls (`pm_hook.rs`): make its next call
-/// under a `FrameKind::CallChain` frame — a structure the call passes just
-/// below the API caller's stack (`saved_rsp`), the return address and the
-/// arguments below it —, handle messages for built-in windows on the spot,
-/// and once no call is left finish the chain: return its result to
-/// `saved_rip` / `saved_rsp`, or run the PMWIN API again (its arguments are
-/// still on the stack above the return address at `saved_rsp - 4`).
 impl super::Loader {
     /// A WE hook returned from the 64-bit `QMSG` at `at64` made for the
     /// 32-bit one at `at32` (round nine W3): its fields back in that one,
@@ -2880,21 +2868,151 @@ impl super::Loader {
     }
 }
 
+/// What a program's thread goes on with once the host has done one part of
+/// a call: with the next part, all at the same `saved_rip` / `saved_rsp`.
+/// Returned rather than called, so that a thread to which another sends
+/// thousands of messages for built-in windows, none of which enters the
+/// program, uses no more of the host's stack than for one (ADR-0249).
+enum GoOn {
+    /// The registers are set: the program runs.
+    Guest,
+    /// A modal loop ended, the registers set to return to its caller.
+    LoopEnded,
+    Chain(Box<super::pm_hook::CallChain>),
+    Owner(Box<super::pm_owner::OwnerChain>),
+    Modal(super::pm_hook::ModalRef),
+}
+
+/// Go on with `next` until the program runs. FALSE when a modal loop ended.
+fn go_on(
+    vcpu: &mut dyn super::vm_backend::VcpuBackend,
+    loader: &super::Loader,
+    callback_stack: &mut Vec<CallbackFrame>,
+    mut next: GoOn,
+    saved_rip: u64,
+    saved_rsp: u64,
+) -> bool {
+    loop {
+        next = match next {
+            GoOn::Guest => return true,
+            GoOn::LoopEnded => return false,
+            GoOn::Chain(chain) => call_chain_steps(vcpu, loader, callback_stack, chain, saved_rip, saved_rsp),
+            GoOn::Owner(chain) => owner_draw_steps(vcpu, loader, callback_stack, chain, saved_rip, saved_rsp),
+            GoOn::Modal(modal) => modal_loop_steps(vcpu, loader, callback_stack, modal, saved_rip, saved_rsp),
+        };
+    }
+}
+
+/// [`call_chain_steps`], and what follows until the program runs.
 fn continue_call_chain(
+    vcpu: &mut dyn super::vm_backend::VcpuBackend,
+    loader: &super::Loader,
+    callback_stack: &mut Vec<CallbackFrame>,
+    chain: Box<super::pm_hook::CallChain>,
+    saved_rip: u64,
+    saved_rsp: u64,
+) {
+    go_on(vcpu, loader, callback_stack, GoOn::Chain(chain), saved_rip, saved_rsp);
+}
+
+/// [`owner_draw_steps`], and what follows until the program runs.
+fn continue_owner_draw(
+    vcpu: &mut dyn super::vm_backend::VcpuBackend,
+    loader: &super::Loader,
+    callback_stack: &mut Vec<CallbackFrame>,
+    chain: Box<super::pm_owner::OwnerChain>,
+    saved_rip: u64,
+    saved_rsp: u64,
+) {
+    go_on(vcpu, loader, callback_stack, GoOn::Owner(chain), saved_rip, saved_rsp);
+}
+
+/// [`modal_loop_steps`], and what follows until the program runs. TRUE when
+/// a guest call was set up, FALSE when the loop ended.
+#[allow(clippy::too_many_arguments)]
+fn setup_dlg_dispatch(
+    vcpu: &mut dyn super::vm_backend::VcpuBackend,
+    loader: &super::Loader,
+    callback_stack: &mut Vec<CallbackFrame>,
+    dlg_proc: u32,
+    hwnd_dlg: u32,
+    hmq: u32,
+    saved_rip: u64,
+    saved_rsp: u64,
+) -> bool {
+    let modal = super::pm_hook::ModalRef { dlg_proc, hwnd_dlg, hmq };
+    go_on(vcpu, loader, callback_stack, GoOn::Modal(modal), saved_rip, saved_rsp)
+}
+
+/// Go on with a chain of guest calls (`pm_hook.rs`): make its next call
+/// under a `FrameKind::CallChain` frame — a structure the call passes just
+/// below the API caller's stack (`saved_rsp`), the return address and the
+/// arguments below it —, handle messages for built-in windows on the spot,
+/// and once no call is left finish the chain: return its result to
+/// `saved_rip` / `saved_rsp`, or run the PMWIN API again (its arguments are
+/// still on the stack above the return address at `saved_rsp - 4`).
+fn call_chain_steps(
     vcpu: &mut dyn super::vm_backend::VcpuBackend,
     loader: &super::Loader,
     callback_stack: &mut Vec<CallbackFrame>,
     mut chain: Box<super::pm_hook::CallChain>,
     saved_rip: u64,
     saved_rsp: u64,
-) {
+) -> GoOn {
     use super::pm_hook::{qmsg_words_64, CallStep, ChainEnd, CHAIN_BLOCK_BYTES, MAX_CHAIN_ARGS, QMSG_WORDS};
     // A SOM call's chain goes on as the call: what it makes here is the
     // call's, until its result is back in the program's registers.
     let stand_ins = chain.stand_ins.clone();
     let _keeper = stand_ins.as_ref().map(super::we_alias::CallStandIns::enter);
     while let Some(step) = chain.steps.pop_front() {
+        // A window's procedure runs on the thread the window belongs to
+        // (pm_send.rs).
+        let step = match loader.step_elsewhere(chain.tid, step) {
+            Ok(wait) => wait,
+            Err(step) => step,
+        };
         match step {
+            CallStep::Await { send, window, stops } => {
+                use super::pm_send::Awaited;
+                match loader.await_own(chain.tid, send) {
+                    Awaited::Answer(a) => {
+                        if a.error != 0 { loader.shared.pm_errors.set_id(chain.tid, a.error); }
+                        if a.taken {
+                            chain.calling = window;
+                            chain.returned_wide(a.wide, a.value, stops);
+                        } else if chain.skips_recorded { chain.results.push(0); }
+                    }
+                    Awaited::Run(sent) => {
+                        let tid = chain.tid;
+                        chain.steps.push_front(CallStep::Await { send, window, stops });
+                        loader.park_chain(chain);
+                        return match loader.run_sent(tid, sent, super::pm_remote::AfterSent::Chain) {
+                            ApiResult::CallChain(inner) => GoOn::Chain(inner),
+                            // Never: a sent message is a chain.
+                            _ => loader.unpark_chain(tid).map_or(GoOn::Guest, GoOn::Chain),
+                        };
+                    }
+                    // As a modal loop leaves for one (`leave_dlg_loop_for_signal`).
+                    Awaited::Signal => {
+                        chain.steps.push_front(CallStep::Await { send, window, stops });
+                        chain.interrupted = true;
+                        let _ = push_frame(callback_stack, CallbackFrame {
+                            call_cfa: 0,
+                            saved_rip,
+                            saved_rsp,
+                            kind: FrameKind::CallChain { chain, stops: false },
+                        });
+                        let mut regs = vcpu.get_regs().unwrap();
+                        let top = return_slot(loader, saved_rsp);
+                        set_up_guest_call(vcpu, loader, &mut regs, top, CALLBACK_RET_TRAP, &[0u32; 4], CALLBACK_RET_TRAP);
+                        vcpu.set_regs(&regs).unwrap();
+                        return GoOn::Guest;
+                    }
+                    Awaited::Stop => chain.steps.clear(),
+                }
+            }
+            // Its window has no thread of its own to run it.
+            CallStep::Message { hwnd, msg, .. } => debug!("call chain: message {msg:#x} for {hwnd:#x} belongs to no other thread"),
             CallStep::Builtin { hwnd, msg, mp1, mp2 } => {
                 if !loader.shared.window_mgr.lock_or_recover().is_window(hwnd) {
                     continue; // destroyed by an earlier call (ADR-0191)
@@ -2984,8 +3102,20 @@ fn continue_call_chain(
                 let mut regs = vcpu.get_regs().unwrap();
                 set_up_callback(vcpu, loader, &mut regs, callback_stack, u64::from(block_at), proc_addr, &args);
                 vcpu.set_regs(&regs).unwrap();
-                return;
+                return GoOn::Guest;
             }
+        }
+    }
+    // What a sent message had the window's owner draw, before the answer.
+    if chain.owner_calls {
+        let tid = chain.tid;
+        let drawing = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            wm.thread_queue(tid).and_then(|h| wm.owner_chain(h, super::pm_owner::OwnerThen::Parked { tid }))
+        };
+        if let Some(owner) = drawing {
+            loader.park_chain(chain);
+            return GoOn::Owner(owner);
         }
     }
     let mut regs = vcpu.get_regs().unwrap();
@@ -2993,15 +3123,7 @@ fn continue_call_chain(
         ChainEnd::Return(v) => {
             regs.rip = saved_rip;
             regs.rsp = saved_rsp;
-            // A WE caller gets the last procedure's whole MRESULT.
-            regs.rax = match chain.then {
-                super::pm_hook::ChainThen::ReturnLast if loader.is_we() && chain.last == v => chain.last_wide,
-                super::pm_hook::ChainThen::ReturnRaised(_) if loader.is_we() => loader.we_raise(v),
-                // A dispatched method's result may be a pointer.
-                super::pm_hook::ChainThen::SomReturnScratch { .. } if loader.is_we() => loader.we_raise(v),
-                super::pm_hook::ChainThen::ReturnWide(w) if loader.is_we() => w,
-                _ => v as u64,
-            };
+            regs.rax = loader.whole_result(&chain, v);
             // A WE program's start (ADR-0198): its DLLs initialized, the
             // entry point gets the registers it started with.
             if let (super::pm_hook::ChainThen::StartProcess, Some(a)) = (&chain.then, chain.we_args) {
@@ -3040,27 +3162,24 @@ fn continue_call_chain(
             }
             regs.rip = MAGIC_API_BASE + super::pm_hook::ORD_DOS_EXIT as u64;
         }
-        ChainEnd::Next(next) => {
-            // One more round of calls (a container sort's next comparison).
-            continue_call_chain(vcpu, loader, callback_stack, next, saved_rip, saved_rsp);
-            return;
-        }
+        // One more round of calls (a container sort's next comparison).
+        ChainEnd::Next(next) => return GoOn::Chain(next),
         ChainEnd::ModalLoop { dlg_proc, hwnd_dlg, hmq, msg } => {
             // The message-filter hooks of a modal loop returned: dispatch
             // what they let through, then on with the loop.
             if let Some(msg) = msg
-                && dispatch_dlg_message(vcpu, loader, callback_stack, dlg_proc, hwnd_dlg, hmq, &msg,
-                                        saved_rip, saved_rsp)
+                && let Some(next) = dispatch_dlg_message(vcpu, loader, callback_stack, dlg_proc, hwnd_dlg, hmq, &msg,
+                                                         saved_rip, saved_rsp)
             {
-                return;
+                return next;
             }
             // What the calls made a control ask of its owner.
-            if modal_owner_calls(vcpu, loader, callback_stack, (dlg_proc, hwnd_dlg, hmq), saved_rip, saved_rsp) { return; }
-            setup_dlg_dispatch(vcpu, loader, callback_stack, dlg_proc, hwnd_dlg, hmq, saved_rip, saved_rsp);
-            return;
+            return modal_owner_calls(loader, (dlg_proc, hwnd_dlg, hmq))
+                .unwrap_or(GoOn::Modal(super::pm_hook::ModalRef { dlg_proc, hwnd_dlg, hmq }));
         }
     }
     vcpu.set_regs(&regs).unwrap();
+    GoOn::Guest
 }
 
 #[cfg(test)]
@@ -3793,8 +3912,7 @@ pub(super) mod tests {
 
     /// A call chain makes its calls just below the caller's stack, the
     /// structure a call passes above its arguments; a TRUE result of a
-    /// stopping call skips the rest, and WinSendMsg after its send hooks is
-    /// made again from the API thunk with the caller's return address on
+    /// stopping call skips the rest, and a call to be made again is, from the API thunk with the caller's return address on
     /// top of the stack.
     #[test]
     fn call_chain_calls_hooks_below_the_callers_stack_then_reruns_or_returns() {
@@ -3808,7 +3926,7 @@ pub(super) mod tests {
             CallStep::hook(0x7100, vec![4], true),
             CallStep::hook(0x7200, vec![5], true),
         ];
-        let chain = Box::new(CallChain::new(0, steps, true, ChainThen::SendAgain));
+        let chain = Box::new(CallChain::new(0, steps, true, ChainThen::Again { ordinal: ORD_WIN_SEND_MSG }));
         continue_call_chain(&mut vcpu, &loader, &mut stack, chain, 0x4000, saved_rsp);
         let block = saved_rsp as u32 - 4 - CHAIN_BLOCK_BYTES;
         let regs = vcpu.get_regs().unwrap();
@@ -3827,14 +3945,60 @@ pub(super) mod tests {
         assert!(stack.is_empty(), "the third hook is not called");
         let regs = vcpu.get_regs().unwrap();
         assert_eq!((regs.rip, regs.rsp), (MAGIC_API_BASE + (PMWIN_BASE + ORD_WIN_SEND_MSG) as u64, saved_rsp - 4));
-        let mut wm = loader.shared.window_mgr.lock_or_recover();
-        assert!(!wm.hooks.in_hook(0) && wm.hooks.take_send_hooks_done(0));
-        drop(wm);
+        assert!(!loader.shared.window_mgr.lock_or_recover().hooks.in_hook(0));
         // A chain that returns a value.
         let chain = Box::new(CallChain::new(0, vec![], false, ChainThen::Return(1)));
         continue_call_chain(&mut vcpu, &loader, &mut stack, chain, 0x4000, saved_rsp);
         let regs = vcpu.get_regs().unwrap();
         assert_eq!((regs.rip, regs.rsp, regs.rax), (0x4000, saved_rsp, 1));
+    }
+
+    /// ADR-0249: a thread waiting for an answer, or in a modal loop, that is
+    /// sent thousands of messages for its built-in windows runs them in a
+    /// loop: each one took more of the host's stack.
+    #[test]
+    fn a_flood_of_sent_messages_uses_no_more_stack() {
+        use super::super::pm_hook::CallStep;
+        const FLOOD: usize = 20_000;
+        const SENDER: u32 = 5;
+        let loader = super::super::Loader::new_mock();
+        let (hmq, list, far, dlg) = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            wm.tid_to_hmq.insert(0, hmq);
+            let other = wm.create_mq(437);
+            wm.tid_to_hmq.insert(SENDER, other);
+            let list = wm.create_window("WC_LISTBOX".into(), HWND_DESKTOP, hmq);
+            (hmq, list, wm.create_window("WC_LISTBOX".into(), HWND_DESKTOP, other), wm.create_window("WC_FRAME".into(), HWND_DESKTOP, hmq))
+        };
+        let flood = || for _ in 0..FLOOD {
+            let step = CallStep::Message { hwnd: list, msg: LM_QUERYITEMCOUNT, mp1: 0, mp2: 0 };
+            assert!(matches!(loader.step_elsewhere(SENDER, step), Ok(CallStep::Await { .. })));
+        };
+        let left = || loader.shared.window_mgr.lock_or_recover().get_mq(hmq).unwrap().lock_or_recover().sent.len();
+        // While this thread waits for the other's answer.
+        flood();
+        let ApiResult::CallChain(chain) = loader.win_send_msg(0, far, LM_QUERYITEMCOUNT, 0, 0) else { panic!("a send to the other thread") };
+        let (mut vcpu, mut stack) = (MockVcpu::new(), Vec::new());
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while left() > 0 { std::thread::sleep(std::time::Duration::from_millis(1)); }
+                let ApiResult::CallChain(run) = loader.win_wait_msg(SENDER, 0, 0) else { panic!("its message") };
+                loader.finish_chain(&run);
+            });
+            continue_call_chain(&mut vcpu, &loader, &mut stack, chain, 0x4000, 0x8_0000);
+        });
+        assert_eq!((left(), stack.len(), vcpu.get_regs().unwrap().rip), (0, 0, 0x4000));
+        // In a dialog's modal loop, which ends as the last one ran.
+        flood();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while left() > 0 { std::thread::sleep(std::time::Duration::from_millis(1)); }
+                loader.dismiss_dialog(dlg, 7);
+            });
+            assert!(!setup_dlg_dispatch(&mut vcpu, &loader, &mut stack, 0, dlg, hmq, 0x4000, 0x8_0000));
+        });
+        assert_eq!((stack.len(), vcpu.get_regs().unwrap().rax), (0, 7));
     }
 
     /// The modal loop calls the message-filter hooks with each message in

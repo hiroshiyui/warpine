@@ -166,13 +166,15 @@ impl super::Loader {
             }
             978 => {
                 // WinWaitEventSem(HEV hev, ULONG ulTimeout) -> APIRET: as
-                // DosWaitEventSem (pm_message.rs: no sent messages to process).
-                ApiResult::Normal(self.dos_wait_event_sem(read_stack(4), read_stack(8)))
+                // DosWaitEventSem, running sent messages (pm_send.rs).
+                let hev = read_stack(4);
+                self.win_wait_sem(vcpu_id, 978, read_stack(8), self.sem_waker(hev), |ms| self.dos_wait_event_sem(hev, ms))
             }
             979 => {
                 // WinRequestMutexSem(HMTX hmtx, ULONG ulTimeout) -> APIRET:
-                // as DosRequestMutexSem.
-                ApiResult::Normal(self.dos_request_mutex_sem(vcpu_id, read_stack(4), read_stack(8)))
+                // as DosRequestMutexSem, running sent messages.
+                let hmtx = read_stack(4);
+                self.win_wait_sem(vcpu_id, 979, read_stack(8), self.sem_waker(hmtx), |ms| self.dos_request_mutex_sem(vcpu_id, hmtx, ms))
             }
             861 => {
                 // WinSetMsgInterest(HWND hwnd, ULONG ulMsgClass, LONG lControl) -> BOOL

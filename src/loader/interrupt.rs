@@ -66,6 +66,20 @@ thread_local! {
     static CALL: Cell<CallState> = const { Cell::new(CallState { tid: 0, signals: false, restart: false }) };
 }
 
+thread_local! {
+    /// Set when a message is sent to the calling thread, which waits in a
+    /// call that ends for one (`pm_send.rs`'s semaphore waits).
+    static SENT: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run `wait`, which `sent` interrupts too once it is set.
+pub(crate) fn ended_by<R>(sent: &std::sync::Arc<std::sync::atomic::AtomicBool>, wait: impl FnOnce() -> R) -> R {
+    SENT.with(|s| *s.borrow_mut() = Some(sent.clone()));
+    let r = wait();
+    SENT.with(|s| *s.borrow_mut() = None);
+    r
+}
+
 /// Thread `tid` enters an API call; `signals`: a signal may interrupt it.
 pub(crate) fn begin_call(tid: u32, signals: bool) {
     CALL.with(|c| c.set(CallState { tid, signals, restart: false }));
@@ -104,7 +118,8 @@ pub(crate) fn call_interrupted(shared: &super::SharedState) -> bool {
         return false;
     }
     let threads = &shared.threads;
-    if threads.table.lock_or_recover().is_killed(call.tid) {
+    if threads.table.lock_or_recover().is_killed(call.tid)
+        || SENT.with(|s| s.borrow().as_ref().is_some_and(|s| s.load(Ordering::Acquire))) {
         return true;
     }
     if call.tid != MAIN_TID

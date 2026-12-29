@@ -74,6 +74,7 @@ mod pm_helpview;
 mod pm_mle;
 mod pm_query;
 mod pm_remote;
+mod pm_send;
 mod pm_enum;
 pub mod pm_keystate;
 pub mod pm_syscolor;

@@ -89,7 +89,7 @@
 //! return a value, or run the API again (`WinSendMsg` after its send hooks,
 //! `WinGetMsg` after a hook swallowed the message).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
 use super::constants::*;
 use super::mutex_ext::MutexExt;
@@ -212,8 +212,6 @@ pub struct HookTable {
     hooks: HashMap<u32, Vec<(i32, u32)>>,
     /// Threads running hook procedures now, with their nesting depth.
     hook_depth: HashMap<u32, u32>,
-    /// Threads whose next `WinSendMsg` has had its send hooks called.
-    send_hooks_done: HashSet<u32>,
     /// Threads running window procedures for messages that other threads'
     /// windows were sent (`WinInSendMsg`), with their nesting depth.
     in_send: HashMap<u32, u32>,
@@ -302,21 +300,9 @@ impl HookTable {
     pub fn enter_send(&mut self, tid: u32) { Self::enter(&mut self.in_send, tid) }
     pub fn leave_send(&mut self, tid: u32) { Self::leave(&mut self.in_send, tid) }
 
-    /// Note that the send hooks of thread `tid`'s `WinSendMsg` ran.
-    pub fn mark_send_hooks_done(&mut self, tid: u32) {
-        self.send_hooks_done.insert(tid);
-    }
-
-    /// Whether the send hooks of thread `tid`'s `WinSendMsg` ran (the call
-    /// is being made again); clears the note.
-    pub fn take_send_hooks_done(&mut self, tid: u32) -> bool {
-        self.send_hooks_done.remove(&tid)
-    }
-
     /// Forget the per-thread state of thread `tid` (ended).
     pub fn forget_thread(&mut self, tid: u32) {
         self.hook_depth.remove(&tid);
-        self.send_hooks_done.remove(&tid);
         self.in_send.remove(&tid);
     }
 }
@@ -364,6 +350,13 @@ pub(crate) enum CallStep {
     /// handling runs under `with_builtin_mparams`, as a send's does, and
     /// reads the memory where it is (round thirty-four).
     BuiltinWhole { hwnd: u32, msg: u32, mp1: u64, mp2: u64 },
+    /// A message as `WinSendMsg` sends it, for a window that belongs to
+    /// another thread, which runs its hooks and its procedure
+    /// (`pm_send.rs`).
+    Message { hwnd: u32, msg: u32, mp1: u64, mp2: u64 },
+    /// Wait for the answer to `send`, a step handed to the thread window
+    /// `window` belongs to; `stops`: it was a `stop_on_true` one.
+    Await { send: u64, window: u32, stops: bool },
 }
 
 impl CallStep {
@@ -502,9 +495,15 @@ pub(crate) enum ChainThen {
     WindowParams { block: u32, ask: ParamsAsk },
     /// Return TRUE when a `stop_on_true` call returned TRUE.
     ReturnStopped,
-    /// `WinSendMsg` after its send hooks: make the call again, without the
-    /// hooks this time.
-    SendAgain,
+    /// A `WinSendMsg` after its send hooks: the message now goes to its
+    /// window, and what it answers is the call's result (`pm_send.rs`).
+    SendHooked { hwnd: u32, msg: u32, mp1: u64, mp2: u64 },
+    /// The send hooks of `send`, another thread's of this program, ran: the
+    /// message now goes to its window, then as [`Self::AnswerSent`].
+    OwnSentHooked { send: u64, after: super::pm_remote::AfterSent },
+    /// The client of `frame` was asked `WM_MINMAXFRAME`: make the change
+    /// (`op`, to `target`) unless it said TRUE, and return `ret`.
+    MinMaxAsked { frame: u32, op: u32, target: super::pm_minmax::WinRect, ret: u32 },
     /// `WinGetMsg` / `WinPeekMsg` (`ordinal`) after the input hooks, the
     /// message in the `QMSG` at `pqmsg`.
     Message { ordinal: u32, pqmsg: u32, remove: bool, peek: bool },
@@ -744,6 +743,14 @@ pub(crate) struct CallChain {
     /// How many of its first calls are a load's `_DLL_InitTerm(hmod, 0)`s:
     /// one that returns FALSE ends the chain's calls (`module_load.rs`).
     pub inits: u32,
+    /// The chain is a built-in window's handling of a message another thread
+    /// of this program sent: its end is the answer (`pm_send.rs`).
+    pub answers: Option<super::pm_send::Answers>,
+    /// The owner drawing its handling queued is done before the chain ends.
+    pub owner_calls: bool,
+    /// The chain left its wait for thread 1 to take a signal: the return
+    /// that follows is no call's.
+    pub interrupted: bool,
     /// The chain is a built-in window's answer to a message a dialog's
     /// modal loop dispatched: the loop goes on after it (round fifty-one).
     pub modal: Option<ModalRef>,
@@ -787,7 +794,7 @@ pub(crate) const ORD_WIN_SEND_MSG: u32 = 920;
 
 impl CallChain {
     pub fn new(tid: u32, steps: Vec<CallStep>, hooks: bool, then: ChainThen) -> Self {
-        CallChain { tid, steps: steps.into(), last: 0, last_wide: 0, results: Vec::new(), stopped: false, calling: 0, answered: 0, hooks, inter_thread_send: false, then, we_args: None, skips_recorded: false, we_kept: Vec::new(), qmsg_back: None, qmsg_whole: None, stand_ins: None, inits: 0, modal: None }
+        CallChain { tid, steps: steps.into(), last: 0, last_wide: 0, results: Vec::new(), stopped: false, calling: 0, answered: 0, hooks, inter_thread_send: false, then, we_args: None, skips_recorded: false, we_kept: Vec::new(), qmsg_back: None, qmsg_whole: None, stand_ins: None, inits: 0, modal: None, answers: None, owner_calls: false, interrupted: false }
     }
 
     /// The chain with a result for every step, skipped ones too
@@ -845,14 +852,42 @@ impl Loader {
         // addendum, rule 5; debug builds).
         self.check_window_invariants("a call chain's end", 0);
         if let ChainEnd::Next(next) = &mut end && next.stand_ins.is_none() { next.stand_ins = chain.stand_ins.clone(); }
+        // A chain that follows an API's goes on as its call: made again, it
+        // needs the arguments.
+        if let ChainEnd::Next(next) = &mut end && next.we_args.is_none() { next.we_args = chain.we_args; }
+        // Another thread's sent message: answered with the chain's result,
+        // then on with what the thread was doing.
+        if let Some(a) = chain.answers {
+            let answer = |wide: u64, value: u32| super::pm_send::OwnAnswer { taken: true, wide, value, error: a.error };
+            match &mut end {
+                ChainEnd::Next(next) => {
+                    next.answers = chain.answers;
+                    next.owner_calls = true;
+                    if !next.inter_thread_send {
+                        next.inter_thread_send = true;
+                        self.shared.window_mgr.lock_or_recover().hooks.enter_send(chain.tid);
+                    }
+                }
+                ChainEnd::Return(v) => {
+                    self.answer_own(a.send, answer(self.whole_result(chain, *v), *v));
+                    end = self.after_sent(chain.tid, a.after);
+                }
+                // A call made again has no caller here (as in a modal loop).
+                ChainEnd::Rerun(_) => {
+                    self.end_track_of(chain.tid);
+                    self.answer_own(a.send, answer(0, 0));
+                    end = self.after_sent(chain.tid, a.after);
+                }
+                ChainEnd::ModalLoop { .. } | ChainEnd::Exit(_) => self.answer_own(a.send, answer(0, 0)),
+            }
+        }
         // A modal loop's: on with the loop, whatever the chain answers (a
         // posted message's result goes nowhere).
         if let Some(ModalRef { dlg_proc, hwnd_dlg, hmq }) = chain.modal {
             // The call to be made again has no caller here: a frame's
             // tracking it would have gone on with ends.
             if matches!(end, ChainEnd::Rerun(_)) {
-                let track = self.shared.window_mgr.lock_or_recover().tracks.get(&chain.tid).copied();
-                if let Some(s) = track { self.finish_track(chain.tid, &s); }
+                self.end_track_of(chain.tid);
             }
             match &mut end {
                 ChainEnd::Next(next) => next.modal = chain.modal,
@@ -871,6 +906,26 @@ impl Loader {
         end
     }
 
+    /// A frame's tracking on thread `tid`, if there is one, ends.
+    fn end_track_of(&self, tid: u32) {
+        let track = self.shared.window_mgr.lock_or_recover().tracks.get(&tid).copied();
+        if let Some(s) = track { self.finish_track(tid, &s); }
+    }
+
+    /// What the end `Return(v)` of `chain` gives the caller: a WE one the
+    /// result whole.
+    pub(crate) fn whole_result(&self, chain: &CallChain, v: u32) -> u64 {
+        match chain.then {
+            // The last procedure's whole MRESULT.
+            ChainThen::ReturnLast if self.is_we() && chain.last == v => chain.last_wide,
+            ChainThen::ReturnRaised(_) if self.is_we() => self.we_raise(v),
+            // A dispatched method's result may be a pointer.
+            ChainThen::SomReturnScratch { .. } if self.is_we() => self.we_raise(v),
+            ChainThen::ReturnWide(w) if self.is_we() => w,
+            _ => u64::from(v),
+        }
+    }
+
     /// Undo what [`Self::start_chain`] noted for `chain`: its end, or the
     /// program leaving it by an exception (ADR-0207).
     pub(crate) fn end_chain_state(&self, chain: &CallChain) {
@@ -881,9 +936,6 @@ impl Loader {
 
     fn finish_chain_inner(&self, chain: &CallChain) -> ChainEnd {
         self.end_chain_state(chain);
-        if chain.then == ChainThen::SendAgain {
-            self.shared.window_mgr.lock_or_recover().hooks.mark_send_hooks_done(chain.tid);
-        }
         // A window the chain acts on, gone while its calls ran: nothing to
         // do, a defined end (ADR-0191 rule 3, round three).
         if let Some(hwnd) = chain.then.acting_window()
@@ -924,7 +976,14 @@ impl Loader {
             ChainThen::ReturnLast => ChainEnd::Return(chain.last),
             ChainThen::WindowParams { block, ask } => ChainEnd::Return(self.window_params_done(block, ask, chain.last)),
             ChainThen::ReturnStopped => ChainEnd::Return(chain.stopped as u32),
-            ChainThen::SendAgain => ChainEnd::Rerun(ORD_WIN_SEND_MSG),
+            ChainThen::SendHooked { hwnd, msg, mp1, mp2 } => self.send_hooked(chain.tid, hwnd, msg, (mp1, mp2)),
+            ChainThen::OwnSentHooked { send, after } =>
+                super::helpmgr::chain_end(self.own_sent_message(chain.tid, send, after)),
+            ChainThen::MinMaxAsked { frame, op, target, ret } => {
+                let mut wm = self.shared.window_mgr.lock_or_recover();
+                if chain.last == 0 && wm.is_window(frame) { wm.finish_minmax(frame, op, target); }
+                ChainEnd::Return(ret)
+            }
             ChainThen::Message { ordinal, pqmsg, remove, peek } => {
                 if chain.stopped {
                     // Swallowed: take the next message — except a peek
@@ -1479,9 +1538,6 @@ mod tests {
         assert!(t.in_send(3) && !t.in_send(4));
         t.leave_send(3);
         assert!(!t.in_send(3));
-        t.mark_send_hooks_done(5);
-        assert!(t.take_send_hooks_done(5));
-        assert!(!t.take_send_hooks_done(5), "taken once");
         t.enter_send(9);
         t.forget_thread(9);
         assert!(!t.in_send(9));

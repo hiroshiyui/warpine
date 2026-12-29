@@ -501,11 +501,9 @@ impl Loader {
     /// `WinSetFocus` on thread `tid`: the focus moves to `hwnd`, and
     /// `WM_SETFOCUS` is sent (the loser first) to the windows with a
     /// procedure of their own before the call returns TRUE, as PM sends
-    /// it: another thread's window too, as a send across threads
-    /// (`WinInSendMsg` TRUE meanwhile, as for `WinSendMsg`; round four: it
-    /// was posted).
+    /// it, another thread's window on that thread (`pm_send.rs`).
     pub(crate) fn set_focus_sending(&self, tid: u32, hwnd: u32) -> ApiResult {
-        let (old, notes, own) = {
+        let (old, notes) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             // The window looked for under the lock the focus changes under
             // (ADR-0191 rule 2): one gone since the caller's check is not
@@ -514,26 +512,23 @@ impl Loader {
                 drop(wm);
                 return self.pm_fail(tid, PMERR_INVALID_HWND);
             }
-            let (old, notes) = wm.change_focus(hwnd);
-            (old, notes, wm.thread_queue(tid))
+            wm.change_focus(hwnd)
         };
         if old != hwnd {
             self.repaint_control(old);
             self.repaint_control(hwnd);
         }
-        self.send_focus_notes(tid, notes, own, 1)
+        self.send_focus_notes(tid, notes, 1)
     }
 
-    /// Send `notes` (`WM_SETFOCUS`, the loser first) to their windows, a
-    /// send to another thread's window as a cross-thread send, then return
-    /// `ret`; a window without a queue (being made or gone) is posted to.
-    fn send_focus_notes(&self, tid: u32, notes: Vec<super::pm_types::FocusNote>, own: Option<u32>, ret: u32) -> ApiResult {
+    /// Send `notes` (`WM_SETFOCUS`, the loser first) to their windows,
+    /// another thread's on that thread, then return `ret`; a window without
+    /// a queue (being made or gone) is posted to.
+    fn send_focus_notes(&self, tid: u32, notes: Vec<super::pm_types::FocusNote>, ret: u32) -> ApiResult {
         let mut steps = Vec::new();
-        let mut across = false;
         for n in notes {
             let queue = self.shared.window_mgr.lock_or_recover().find_hmq_for_hwnd(n.hwnd);
             if n.pfn != 0 && queue.is_some() {
-                across |= queue != own;
                 steps.push(super::pm_hook::CallStep::send(n.pfn, n.hwnd, WM_SETFOCUS, n.other, n.gained as u32));
             } else {
                 // No queue to send to (a window being made or gone): posted.
@@ -541,9 +536,7 @@ impl Loader {
             }
         }
         if steps.is_empty() { return ApiResult::Normal(ret); }
-        let mut chain = super::pm_hook::CallChain::new(tid, steps, false, super::pm_hook::ChainThen::Return(ret));
-        chain.inter_thread_send = across;
-        self.start_chain(chain)
+        self.start_chain(super::pm_hook::CallChain::new(tid, steps, false, super::pm_hook::ChainThen::Return(ret)))
     }
 
     /// The `WM_SETFOCUS` notes thread `tid`'s API call deferred (a focus
@@ -553,13 +546,10 @@ impl Loader {
     /// of its own, a thread's end) posts them, as before.
     pub(crate) fn send_deferred_focus(&self, tid: u32, result: ApiResult) -> ApiResult {
         if super::pm_types::DEFERRED_FOCUS.load(std::sync::atomic::Ordering::Relaxed) == 0 { return result; }
-        let (notes, own) = {
-            let mut wm = self.shared.window_mgr.lock_or_recover();
-            (wm.take_deferred_focus(tid), wm.thread_queue(tid))
-        };
+        let notes = self.shared.window_mgr.lock_or_recover().take_deferred_focus(tid);
         if notes.is_empty() { return result; }
         match result {
-            ApiResult::Normal(v) => self.send_focus_notes(tid, notes, own, v),
+            ApiResult::Normal(v) => self.send_focus_notes(tid, notes, v),
             other => {
                 let wm = self.shared.window_mgr.lock_or_recover();
                 for n in notes { wm.post_msg(n.hwnd, WM_SETFOCUS, n.other, n.gained as u32); }
