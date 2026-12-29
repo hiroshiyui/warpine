@@ -8,6 +8,8 @@
  *      ends it there: DosWaitThread returns.
  *   2. A second writer blocks the same way; closing the pipe's read end
  *      makes its DosWrite return ERROR_BROKEN_PIPE.
+ *   3. A reader waits at an empty pipe; closing the handle it reads makes
+ *      its DosRead return ERROR_INVALID_HANDLE.
  *
  * Each check is written to stdout:
  *
@@ -60,10 +62,20 @@ static void APIENTRY writer( ULONG arg )
     returned = 1;
 }
 
+/* Read once: blocks, for nobody writes. */
+static void APIENTRY reader( ULONG hr )
+{
+    char  c;
+    ULONG actual;
+
+    last_rc = DosRead( (HFILE)hr, &c, 1, &actual );
+}
+
 int main( void )
 {
     HFILE  hr;
     TID    tid;
+    ULONG  actual;
     APIRET rc;
 
     /* 1. Killed while blocked. */
@@ -90,6 +102,22 @@ int main( void )
     rc = DosWaitThread( &tid, DCWW_WAIT );
     check( "it ended once the reader closed", rc, NO_ERROR );
     check( "... its DosWrite returning ERROR_BROKEN_PIPE", last_rc, ERROR_BROKEN_PIPE );
+    DosClose( hw );
+
+    /* 3. The handle it reads closed while it waits. */
+    last_rc = NO_ERROR;
+    DosCreatePipe( &hr, &hw, BLOCK );
+    DosCreateThread( &tid, reader, hr, 0, 65536 );
+    DosSleep( 500 );
+    rc = DosWaitThread( &tid, DCWW_NOWAIT );
+    check( "a reader waits at an empty pipe", rc, ERROR_THREAD_NOT_TERMINATED );
+    DosClose( hr );
+    /* Were it to wait on, a byte would end it. */
+    DosSleep( 1000 );
+    DosWrite( hw, "x", 1, &actual );
+    rc = DosWaitThread( &tid, DCWW_WAIT );
+    check( "it ended once its handle was closed", rc, NO_ERROR );
+    check( "... its DosRead returning ERROR_INVALID_HANDLE", last_rc, ERROR_INVALID_HANDLE );
     DosClose( hw );
 
     printf( "pipe_block_test: done %d/%d\n", n_passed, n_checks );

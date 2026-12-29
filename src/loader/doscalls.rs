@@ -461,8 +461,9 @@ impl super::Loader {
             // Wait for data (or the writer's end) in steps, so that a
             // signal or the end of the process can interrupt the read; an
             // interrupted read has taken nothing and is made again.
-            if len > 0 && !self.wait_host_readable(&file) {
-                return ERROR_INTERRUPT;
+            let obj = super::managers::PipeObject::Host(file.clone());
+            if len > 0 && !self.wait_host_readable(&file, &|| self.pipe_closed(&obj)) {
+                return if self.pipe_closed(&obj) { ERROR_INVALID_HANDLE } else { ERROR_INTERRUPT };
             }
             // The buffer is checked first: the length is the program's, and
             // a read into a buffer it may not write must not take the data
@@ -785,8 +786,10 @@ impl super::Loader {
                 let file = self.shared.handle_mgr.lock_or_recover().host_file(fd).ok_or(ERROR_INVALID_HANDLE)?;
                 if self.pipe_access(fd) == Some(OPEN_ACCESS_READONLY) { return Err(ERROR_ACCESS_DENIED); }
                 use std::os::fd::AsRawFd;
-                match self.write_fd_steps(file.as_raw_fd(), data, true) {
+                let obj = super::managers::PipeObject::Host(file.clone());
+                match self.write_fd_steps_until(file.as_raw_fd(), data, true, &|| self.pipe_closed(&obj)) {
                     Ok(n) => Ok(n as u32),
+                    Err(None) if self.pipe_closed(&obj) => Err(ERROR_INVALID_HANDLE),
                     Err(None) => Err(ERROR_INTERRUPT),
                     Err(Some(libc::EPIPE)) => Err(ERROR_BROKEN_PIPE),
                     Err(Some(_)) => Err(ERROR_ACCESS_DENIED),
@@ -1687,9 +1690,11 @@ impl super::Loader {
 
     /// Wait until host file `file` (a pipe) has data or its writer is gone;
     /// false when the wait gave up (the process ends, or `interrupt_restart`).
-    pub(crate) fn wait_host_readable(&self, file: &std::fs::File) -> bool {
+    /// It gives up too once `closed` says that another thread closed the
+    /// handle.
+    pub(crate) fn wait_host_readable(&self, file: &std::fs::File, closed: &dyn Fn() -> bool) -> bool {
         use std::os::fd::AsRawFd;
-        self.wait_fd_readable(file.as_raw_fd())
+        self.wait_fd_readable_until(file.as_raw_fd(), closed)
     }
 
     /// A read of a FIFO or a device on a drive (ADR-0035 addendum): wait for
@@ -1699,7 +1704,7 @@ impl super::Loader {
     /// a failed read.
     fn read_stream(&self, file: &std::fs::File, buf: &mut [u8]) -> Result<usize, Option<u32>> {
         loop {
-            if !self.wait_host_readable(file) { return Err(None); }
+            if !self.wait_host_readable(file, &|| false) { return Err(None); }
             match (&*file).read(buf) {
                 Ok(n) => return Ok(n),
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => continue,
@@ -1710,6 +1715,10 @@ impl super::Loader {
 
     /// [`Self::wait_host_readable`] for descriptor `fd` (standard input).
     pub(crate) fn wait_fd_readable(&self, fd: std::os::fd::RawFd) -> bool {
+        self.wait_fd_readable_until(fd, &|| false)
+    }
+
+    fn wait_fd_readable_until(&self, fd: std::os::fd::RawFd, closed: &dyn Fn() -> bool) -> bool {
         const READ_POLL_MS: i32 = 100;
         loop {
             let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
@@ -1720,7 +1729,7 @@ impl super::Loader {
                 // Ready, closed, or an error the read itself reports.
                 return true;
             }
-            if self.stop_or_restart() {
+            if closed() || self.stop_or_restart() {
                 return false;
             }
         }
@@ -1745,6 +1754,13 @@ impl super::Loader {
     /// terminals and files, a plain write.
     pub(crate) fn write_fd_steps(&self, fd: std::os::fd::RawFd, data: &[u8], short: bool)
         -> Result<usize, Option<i32>> {
+        self.write_fd_steps_until(fd, data, short, &|| false)
+    }
+
+    /// [`Self::write_fd_steps`], which stops too, as for a signal, once
+    /// `closed` says that another thread closed the handle.
+    fn write_fd_steps_until(&self, fd: std::os::fd::RawFd, data: &[u8], short: bool, closed: &dyn Fn() -> bool)
+        -> Result<usize, Option<i32>> {
         const WRITE_POLL_MS: i32 = 100;
         let mut done = 0;
         let mut nowait = nowait_suits(fd);
@@ -1755,8 +1771,8 @@ impl super::Loader {
             let eintr = n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted;
             if n == 0 || eintr {
                 if done == 0 {
-                    if self.stop_or_restart() { return Err(None); }
-                } else if self.killed_or_ending() || (short && self.interrupted()) {
+                    if closed() || self.stop_or_restart() { return Err(None); }
+                } else if closed() || self.killed_or_ending() || (short && self.interrupted()) {
                     return Ok(done);
                 }
                 continue;

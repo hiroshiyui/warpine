@@ -487,9 +487,14 @@ impl HandleManager {
         self.handles.contains_key(&h)
     }
 
-    /// Whether a handle still names pipe instance `inst`.
-    pub fn serves(&self, inst: &Arc<super::npipe::ServerInstance>) -> bool {
-        self.handles.values().any(|e| matches!(&e.obj, PipeObject::Server(i) if Arc::ptr_eq(i, inst)))
+    /// Whether a handle still names pipe end `obj`.
+    pub fn holds(&self, obj: &PipeObject) -> bool {
+        self.handles.values().any(|e| match (&e.obj, obj) {
+            (PipeObject::Host(a), PipeObject::Host(b)) => Arc::ptr_eq(a, b),
+            (PipeObject::Server(a), PipeObject::Server(b)) => Arc::ptr_eq(a, b),
+            (PipeObject::Client(a), PipeObject::Client(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        })
     }
 
     /// Put `entry` at handle number `h` (what `DosDupHandle` does).

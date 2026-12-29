@@ -266,6 +266,27 @@ mod tests {
     }
 
     #[test]
+    fn a_wait_on_a_pipe_ends_with_a_signal() {
+        let loader = Loader::new_mock();
+        let dir = tempfile::tempdir().unwrap();
+        *loader.shared.npipes.lock().unwrap() = super::super::npipe::NamedPipes::new(super::super::npipe::PipeDir::at(dir.path().join("p")));
+        const NAME: u32 = 0x3100;
+        loader.guest_write_bytes(NAME, b"\\PIPE\\SIGNAL\0").unwrap();
+        loader.dos_set_signal_exception_focus(SIG_SETFOCUS, 0);
+        assert_eq!(loader.dos_create_npipe(NAME, 0x3000, NP_ACCESS_DUPLEX, NP_TYPE_MESSAGE | NP_READMODE_MESSAGE | 1, 512, 512, 0), NO_ERROR);
+        let server = loader.guest_read::<u32>(0x3000).unwrap();
+        loader.post_signal(XCPT_SIGNAL_BREAK);
+        begin_call(MAIN_TID, true);
+        // Nobody listens yet, so both of these wait.
+        assert_eq!(loader.dos_wait_npipe(NAME, 30_000), ERROR_INTERRUPT);
+        assert_eq!(loader.dos_call_npipe(NAME, 0x3200, 1, 0x3300, 16, 0x3010, 30_000), ERROR_INTERRUPT);
+        assert_eq!(loader.dos_connect_npipe(server), ERROR_INTERRUPT);
+        // It listens now: the question goes out, and no answer comes.
+        assert_eq!(loader.dos_call_npipe(NAME, 0x3200, 1, 0x3300, 16, 0x3010, 30_000), ERROR_INTERRUPT);
+        end_call();
+    }
+
+    #[test]
     fn a_termination_interrupts_thread_1_whatever_its_code() {
         let loader = Loader::new_mock();
         begin_call(MAIN_TID, false);

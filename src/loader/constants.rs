@@ -1543,6 +1543,8 @@ pub const ERROR_BAD_ENVIRONMENT: u32 = 10;
 pub const ERROR_BAD_FORMAT: u32 = 11;
 pub const ERROR_INTERRUPT: u32 = 95;
 pub const ERROR_BROKEN_PIPE: u32 = 109;
+/// The other end closed without reading all that was sent to it.
+pub const ERROR_DISCARDED: u32 = 157;
 pub const ERROR_SEM_TIMEOUT: u32 = 121;
 pub const ERROR_ALREADY_EXISTS: u32 = 183;
 pub const ERROR_BAD_PIPE: u32 = 230;

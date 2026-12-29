@@ -18,8 +18,8 @@
 # debug build ends the program when a listed call answers an error that its
 # table does not have (`table_checks.rs`), and `gen_compat render` makes the
 # manual's list from it. The calls on files, memory, modules, programs,
-# threads,
-# sessions, semaphores and timers are here; those of pipes, queues and languages follow.
+# threads, sessions, semaphores, timers and pipes are here; those of queues
+# and languages follow.
 
 [every call]
 ERROR_INVALID_PARAMETER = "own: a pointer the program has no memory at"
@@ -124,7 +124,7 @@ ERROR_WRITE_FAULT = "answers (a_full_disk_takes_nothing): the host's device fail
 ERROR_LOCK_VIOLATION = "answers: part of the range is locked, by another handle or shared"
 ERROR_BROKEN_PIPE = "answers: nobody has the pipe's reading end any more"
 ERROR_DISK_FULL = "answers (a_full_disk_takes_nothing): the disk has no room for all of it; the file keeps its size"
-ERROR_DISCARDED = "never: a pipe closed with data unread is `ERROR_BROKEN_PIPE`"
+ERROR_DISCARDED = "answers: the other end of a named pipe closed without reading all that was written to it"
 ERROR_INVALID_PARAMETER = "answers: a buffer or a count that is no memory"
 ERROR_PIPE_NOT_CONNECTED = "own: a named pipe's server end without a client"
 ERROR_INTERRUPT = "own (a_fifo_on_a_drive_waits_in_steps_a_signal_ends): a signal while the write waits"
@@ -984,3 +984,91 @@ like = "DosStartTimer"
 
 [DosStopTimer]
 ERROR_TS_HANDLE = "answers: no such timer, or one that is over"
+
+# Pipes.
+
+[DosCreatePipe]
+ERROR_NOT_ENOUGH_MEMORY = "answers (host_errors_have_their_os2_ones): the host has no memory for it"
+
+[DosCreateNPipe]
+ERROR_PATH_NOT_FOUND = "answers: a name that does not begin with `\\PIPE\\`, or is too long"
+ERROR_NOT_ENOUGH_MEMORY = "answers (host_errors_have_their_os2_ones): the host has no memory for it"
+ERROR_OUT_OF_STRUCTURES = "never: there is no table of pipes that fills up"
+ERROR_INVALID_PARAMETER = "answers: a reserved bit, no instance, or messages read from a pipe of bytes"
+ERROR_PIPE_BUSY = "answers: the pipe has as many instances as the first one allows, or another process serves the name"
+ERROR_ACCESS_DENIED = "own (warpine_pipes_close_to_packages): a package's program and one of Warpine's own pipes"
+
+[DosConnectNPipe]
+ERROR_INTERRUPT = "answers (a_wait_on_a_pipe_ends_with_a_signal): a signal arrives"
+ERROR_BROKEN_PIPE = "answers: the client closed its end, and the server has not disconnected it"
+ERROR_BAD_PIPE = "answers: no such handle, the client's end, or a pipe that another thread closed meanwhile"
+ERROR_PIPE_NOT_CONNECTED = "answers: no client yet and the end does not wait, or another thread disconnected it"
+
+[DosDisConnectNPipe]
+ERROR_BROKEN_PIPE = "never: a thread's `DosWrite` that the call wakes answers it"
+ERROR_BAD_PIPE = "answers: no such handle, or the client's end"
+
+[DosPeekNPipe]
+ERROR_ACCESS_DENIED = "answers: the client's end of an inbound pipe"
+ERROR_BAD_PIPE = "answers: no such handle"
+ERROR_PIPE_BUSY = "never: a look at a pipe has nobody to wait for"
+ERROR_PIPE_NOT_CONNECTED = "answers: the server disconnected the client; a server's end without a client succeeds and tells its state"
+
+[DosQueryNPHState]
+ERROR_INVALID_PARAMETER = "answers: no memory for the answer"
+ERROR_BAD_PIPE = "answers: no such handle"
+ERROR_PIPE_NOT_CONNECTED = "answers: the server disconnected the client"
+
+[DosSetNPHState]
+ERROR_INVALID_PARAMETER = "answers: a reserved bit, or messages read from a pipe of bytes"
+ERROR_BAD_PIPE = "answers: no such handle"
+ERROR_PIPE_BUSY = "answers: an end that is not to wait any more, and a thread waits on it"
+ERROR_PIPE_NOT_CONNECTED = "answers: the server disconnected the client"
+
+[DosQueryNPipeInfo]
+ERROR_BUFFER_OVERFLOW = "answers: no room for all of it; what fits is there"
+ERROR_INVALID_LEVEL = "answers: a level other than 1 and 2"
+ERROR_BAD_PIPE = "answers: no such handle"
+
+[DosTransactNPipe]
+ERROR_ACCESS_DENIED = "answers: the client's end of a one-way pipe, or one opened one way"
+ERROR_BAD_FORMAT = "answers: a pipe of bytes, an end that reads bytes, or the server's end of a one-way pipe"
+ERROR_BROKEN_PIPE = "answers: the other end is closed"
+ERROR_DISCARDED = "answers: the other end closed without reading all that was written to it"
+ERROR_BAD_PIPE = "answers: no such handle"
+ERROR_PIPE_BUSY = "answers: something is in the pipe that was not read yet"
+ERROR_PIPE_NOT_CONNECTED = "answers: the server's end without a client, a client the server disconnected, or the other end goes instead of answering"
+ERROR_MORE_DATA = "answers: the answer is longer than the buffer; `DosRead` gives the rest"
+ERROR_INVALID_HANDLE = "own (closing_a_pipe_ends_the_calls_that_wait_on_it): another thread closes the pipe meanwhile"
+ERROR_INTERRUPT = "own (a_wait_on_a_pipe_ends_with_a_signal): a signal arrives before the answer"
+
+[DosCallNPipe]
+ERROR_FILE_NOT_FOUND = "answers: nobody serves the name, or it is no pipe's"
+ERROR_PATH_NOT_FOUND = "never: the page has it for the PowerPC only"
+ERROR_ACCESS_DENIED = "answers: a one-way pipe, or a package's program and one of Warpine's own pipes"
+ERROR_BAD_FORMAT = "answers: a pipe of bytes"
+ERROR_INTERRUPT = "answers: every instance has its client for so long, or a signal arrives"
+ERROR_BAD_PIPE = "unsaid: a wrong name is `ERROR_FILE_NOT_FOUND`, as the remarks also say"
+ERROR_PIPE_BUSY = "answers: there is an instance, and its server does not listen for so long"
+ERROR_PIPE_NOT_CONNECTED = "answers: the server goes instead of answering"
+ERROR_MORE_DATA = "answers: the answer is longer than the buffer; the rest is lost"
+
+[DosWaitNPipe]
+ERROR_FILE_NOT_FOUND = "answers: nobody serves the name"
+ERROR_INTERRUPT = "answers (a_wait_on_a_pipe_ends_with_a_signal): a signal arrives"
+ERROR_SEM_TIMEOUT = "answers: no instance listens in time"
+ERROR_BAD_PIPE = "answers: a name that does not begin with `\\PIPE\\`"
+ERROR_PIPE_BUSY = "unsaid: a pipe in use is what the call waits for"
+ERROR_ACCESS_DENIED = "own (warpine_pipes_close_to_packages): a package's program and one of Warpine's own pipes"
+
+[DosSetNPipeSem]
+ERROR_INVALID_FUNCTION = "never: there are no pipes of other computers"
+ERROR_INVALID_HANDLE = "answers: no such handle"
+ERROR_INVALID_PARAMETER = "answers: a key over 65535"
+ERROR_SEM_NOT_FOUND = "answers: neither an event nor a muxwait semaphore"
+ERROR_BAD_PIPE = "answers: a handle that is no named pipe"
+ERROR_PIPE_NOT_CONNECTED = "answers: the server disconnected the client; a server's end takes one before its client comes"
+
+[DosQueryNPipeSemState]
+ERROR_INVALID_PARAMETER = "answers: neither an event nor a muxwait semaphore"
+ERROR_BUFFER_OVERFLOW = "answers: no room for all the records; none is there"

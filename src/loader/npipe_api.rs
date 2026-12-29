@@ -19,7 +19,7 @@ use super::constants::*;
 use super::guest_ptr::GuestPtr;
 use super::managers::{PipeHandle, PipeObject};
 use super::mutex_ext::MutexExt;
-use super::npipe::{self, BlockedGuard, ClientEnd, EndMode, PipeSpec, ReadOut, ServerInstance};
+use super::npipe::{self, BlockedGuard, ClientEnd, EndMode, NoEnd, PipeSpec, ReadOut, ServerInstance};
 
 /// A named-pipe end behind a handle.
 #[derive(Clone)]
@@ -67,6 +67,19 @@ impl NpEnd {
             NpEnd::Server(i) => &i.blocked,
             NpEnd::Client(c) => &c.blocked,
         }
+    }
+
+    /// The end as a handle holds it.
+    fn object(&self) -> PipeObject {
+        match self {
+            NpEnd::Server(i) => PipeObject::Server(i.clone()),
+            NpEnd::Client(c) => PipeObject::Client(c.clone()),
+        }
+    }
+
+    /// Whether this is a client the server has disconnected.
+    pub(super) fn cut_off(&self) -> bool {
+        matches!(self, NpEnd::Client(c) if c.conn.disconnected())
     }
 
     /// The connection to read and write, or the error of an end without
@@ -156,6 +169,13 @@ impl super::Loader {
         }
     }
 
+    /// Whether pipe end `obj` has lost its last handle: a call of another
+    /// thread that waits on it ends with `ERROR_INVALID_HANDLE`, as the
+    /// next one would (unverified, ADR-0247).
+    pub(super) fn pipe_closed(&self, obj: &PipeObject) -> bool {
+        !self.shared.handle_mgr.lock_or_recover().holds(obj)
+    }
+
     /// Whether a blocked named-pipe call should give up.
     fn np_stop(&self) -> bool {
         self.shutting_down()
@@ -179,9 +199,7 @@ impl super::Loader {
             return ERROR_ACCESS_DENIED;
         }
         let conn = match end.conn() { Ok(c) => c, Err(e) => return e };
-        if let NpEnd::Client(_) = end && conn.disconnected() {
-            return ERROR_PIPE_NOT_CONNECTED;
-        }
+        if end.cut_off() { return ERROR_PIPE_NOT_CONNECTED; }
         let mode = end.mode();
         let message = mode.read_message && end.spec().message_type();
         let _blocked = BlockedGuard::new(end.blocked());
@@ -189,14 +207,16 @@ impl super::Loader {
         // The buffer first: a read into one the program may not write must
         // not take the data (code review 2026-12-04, as for anonymous pipes).
         if len > 0 && !self.room_ok_at(buf, len) { return ERROR_INVALID_PARAMETER; }
-        match conn.read(len as usize, message, mode.nowait, &|| self.stop_or_restart()) {
-            Ok(ReadOut { data, more }) => {
+        let obj = end.object();
+        match conn.read(len as usize, message, mode.nowait, &|| self.pipe_closed(&obj) || self.stop_or_restart()) {
+            Ok(ReadOut { data, more, .. }) => {
                 if !data.is_empty() && self.write_bytes_at(buf, &data).is_none() {
                     return ERROR_INVALID_PARAMETER;
                 }
                 self.write_out_at::<u32>(actual, data.len() as u32);
                 if more { ERROR_MORE_DATA } else { NO_ERROR }
             }
+            Err(ERROR_INTERRUPT) if self.pipe_closed(&obj) => ERROR_INVALID_HANDLE,
             Err(e) => {
                 self.write_out_at::<u32>(actual, 0);
                 e
@@ -205,7 +225,7 @@ impl super::Loader {
     }
 
     /// `DosWrite` on a named-pipe end: one message per call on a message
-    /// pipe; a non-blocking end that is full writes nothing (unverified).
+    /// pipe; a non-blocking end that is full writes nothing.
     pub(crate) fn np_write(&self, end: &NpEnd, fh_state: u32, data: &[u8]) -> Result<u32, u32> {
         if !end.may_write(fh_state & 0x7) {
             return Err(ERROR_ACCESS_DENIED);
@@ -213,8 +233,13 @@ impl super::Loader {
         let conn = end.conn()?;
         let mode = end.mode();
         let _blocked = BlockedGuard::new(end.blocked());
-        conn.write(data, end.spec().message_type(), mode.nowait, &|| self.np_stop(), &|fresh| self.np_interrupt(fresh))
-            .map(|n| n as u32)
+        let obj = end.object();
+        let interrupt = |fresh| self.pipe_closed(&obj) || self.np_interrupt(fresh);
+        match conn.write(data, end.spec().message_type(), mode.nowait, &|| self.np_stop(), &interrupt) {
+            Err(ERROR_INTERRUPT) if self.pipe_closed(&obj) => Err(ERROR_INVALID_HANDLE),
+            Err(ERROR_BROKEN_PIPE) if conn.peer_left_data() => Err(ERROR_DISCARDED),
+            done => done.map(|n| n as u32),
+        }
     }
 
     /// DosCreateNPipe (ordinal 243): create an instance of a named pipe
@@ -321,6 +346,7 @@ impl super::Loader {
             return ERROR_PIPE_NOT_CONNECTED;
         }
         let _blocked = BlockedGuard::new(&inst.blocked);
+        let served = PipeObject::Server(inst.clone());
         loop {
             match st.state {
                 NP_STATE_CONNECTED => return NO_ERROR,
@@ -333,7 +359,7 @@ impl super::Loader {
             }
             drop(inst.cond.wait_timeout(st, std::time::Duration::from_millis(100)));
             // The handle table comes before an instance's lock.
-            if !self.shared.handle_mgr.lock_or_recover().serves(&inst) { return ERROR_BAD_PIPE; }
+            if self.pipe_closed(&served) { return ERROR_BAD_PIPE; }
             st = inst.st.lock_or_recover();
         }
     }
@@ -371,7 +397,10 @@ impl super::Loader {
     }
 
     /// DosPeekNPipe (ordinal 244): look at the data and state without
-    /// taking anything; never blocks.
+    /// taking anything; never blocks. The client of an inbound pipe is
+    /// refused, and one the server disconnected is told so; a server's end
+    /// without a client succeeds and tells its state (unverified: the page
+    /// has both the states and `ERROR_PIPE_NOT_CONNECTED`).
     pub fn dos_peek_npipe(&self, h: u32, buf: u32, cb: u32, pcb_actual: u32, p_avail: u32, p_state: u32) -> u32 {
         let at = GuestPtr::narrow;
         self.dos_peek_npipe_at(h, at(buf), cb, at(pcb_actual), at(p_avail), at(p_state))
@@ -382,6 +411,8 @@ impl super::Loader {
         // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
         if ![actual, avail, p_state].iter().all(|&p| self.place_ok_at(p, 4)) { return ERROR_INVALID_PARAMETER; }
         let Some((end, _)) = self.np_end(h) else { return ERROR_BAD_PIPE };
+        if matches!(end, NpEnd::Client(_)) && end.spec().access() == NP_ACCESS_INBOUND { return ERROR_ACCESS_DENIED; }
+        if end.cut_off() { return ERROR_PIPE_NOT_CONNECTED; }
         let state = end.state();
         let (data, bytes, current) = match end.conn() {
             Ok(conn) => {
@@ -391,7 +422,7 @@ impl super::Loader {
                 let headers = if message { p.messages * NP_MESSAGE_HEADER } else { 0 };
                 (p.data, p.bytes + headers, if message { p.current } else { 0 })
             }
-            // Not connected: no data, the state says why (unverified).
+            // Not connected: no data, the state says why.
             Err(_) => (Vec::new(), 0, 0),
         };
         if !data.is_empty() && self.write_bytes_at(buf, &data).is_none() {
@@ -420,20 +451,20 @@ impl super::Loader {
             return ERROR_ACCESS_DENIED;
         }
         let conn = match end.conn() { Ok(c) => c, Err(e) => return e };
-        if let NpEnd::Client(_) = end && conn.disconnected() {
-            return ERROR_PIPE_NOT_CONNECTED;
-        }
+        if end.cut_off() { return ERROR_PIPE_NOT_CONNECTED; }
         let _blocked = BlockedGuard::new(end.blocked());
         let len = cb.min(NP_MAX_READ) as usize;
         if len > 0 && self.guest_slice_mut(buf, len).is_none() { return ERROR_INVALID_PARAMETER; }
-        match conn.read_raw(len, end.mode().nowait, &|| self.stop_or_restart()) {
-            Ok(ReadOut { data, more }) => {
+        let obj = end.object();
+        match conn.read_raw(len, end.mode().nowait, &|| self.pipe_closed(&obj) || self.stop_or_restart()) {
+            Ok(ReadOut { data, more, .. }) => {
                 if self.guest_write_bytes(buf, &data).is_none() {
                     return ERROR_INVALID_PARAMETER;
                 }
                 if pcb_actual != 0 { self.write_out::<u32>(pcb_actual, data.len() as u32); }
                 if more { ERROR_MORE_DATA } else { NO_ERROR }
             }
+            Err(ERROR_INTERRUPT) if self.pipe_closed(&obj) => ERROR_INVALID_HANDLE,
             Err(e) => {
                 if pcb_actual != 0 { self.write_out::<u32>(pcb_actual, 0); }
                 e
@@ -475,13 +506,16 @@ impl super::Loader {
     }
 
     /// Write a message and read the reply on a duplex message pipe in
-    /// message-read mode (DosTransactNPipe / DosCallNPipe).
+    /// message-read mode (DosTransactNPipe / DosCallNPipe). `closed` tells
+    /// that another thread closed the end meanwhile.
     #[allow(clippy::too_many_arguments)]
     fn np_transact(&self, end: &NpEnd, fh_state: u32, out: GuestPtr, cb_out: u32,
-                   inb: GuestPtr, cb_in: u32, pcb_read: GuestPtr) -> u32 {
+                   inb: GuestPtr, cb_in: u32, pcb_read: GuestPtr, closed: &dyn Fn() -> bool) -> u32 {
         // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
         if !self.place_ok_at(pcb_read, 4) { return ERROR_INVALID_PARAMETER; }
         let spec = end.spec();
+        // The client of a one-way pipe has an error of its own.
+        if matches!(end, NpEnd::Client(_)) && spec.access() != NP_ACCESS_DUPLEX { return ERROR_ACCESS_DENIED; }
         if spec.access() != NP_ACCESS_DUPLEX || !spec.message_type() || !end.mode().read_message {
             return ERROR_BAD_FORMAT;
         }
@@ -489,6 +523,7 @@ impl super::Loader {
             return ERROR_ACCESS_DENIED;
         }
         let conn = match end.conn() { Ok(c) => c, Err(e) => return e };
+        if end.cut_off() { return ERROR_PIPE_NOT_CONNECTED; }
         if conn.has_unread() {
             // "fails if the pipe still has unread data" (error unverified).
             return ERROR_PIPE_BUSY;
@@ -501,20 +536,26 @@ impl super::Loader {
         if reply_len > 0 && !self.room_ok_at(inb, reply_len) { return ERROR_INVALID_PARAMETER; }
         let _blocked = BlockedGuard::new(end.blocked());
         // Non-blocking mode has no effect on a transaction.
-        if let Err(e) = conn.write(&msg, true, false, &|| self.np_stop(), &|fresh| self.np_interrupt(fresh)) {
-            return e;
+        match conn.write(&msg, true, false, &|| self.np_stop(), &|fresh| closed() || self.np_interrupt(fresh)) {
+            Err(ERROR_BROKEN_PIPE) if conn.peer_left_data() => return ERROR_DISCARDED,
+            Err(ERROR_INTERRUPT) if closed() => return ERROR_INVALID_HANDLE,
+            Err(e) => return e,
+            Ok(_) => {}
         }
         // The message is out, so the transaction cannot be made again: an
         // interrupted wait for the reply fails with ERROR_INTERRUPT
         // (unverified; ADR-0093).
-        match conn.read(reply_len as usize, true, false, &|| self.np_stop() || self.interrupted()) {
-            Ok(ReadOut { data, more }) => {
+        match conn.read(reply_len as usize, true, false, &|| closed() || self.np_stop() || self.interrupted()) {
+            // The other end went instead of answering.
+            Ok(ReadOut { end: true, .. }) => ERROR_PIPE_NOT_CONNECTED,
+            Ok(ReadOut { data, more, .. }) => {
                 if !data.is_empty() && self.write_bytes_at(inb, &data).is_none() {
                     return ERROR_INVALID_PARAMETER;
                 }
                 self.write_out_at::<u32>(pcb_read, data.len() as u32);
                 if more { ERROR_MORE_DATA } else { NO_ERROR }
             }
+            Err(ERROR_INTERRUPT) if closed() => ERROR_INVALID_HANDLE,
             Err(e) => e,
         }
     }
@@ -528,13 +569,13 @@ impl super::Loader {
     /// [`Self::dos_transact_npipe`] with its pointers at the program's width.
     pub(crate) fn dos_transact_npipe_at(&self, h: u32, out: GuestPtr, cb_out: u32, inb: GuestPtr, cb_in: u32, pcb_read: GuestPtr) -> u32 {
         let Some((end, fh_state)) = self.np_end(h) else { return ERROR_BAD_PIPE };
-        self.np_transact(&end, fh_state, out, cb_out, inb, cb_in, pcb_read)
+        let obj = end.object();
+        self.np_transact(&end, fh_state, out, cb_out, inb, cb_in, pcb_read, &|| self.pipe_closed(&obj))
     }
 
     /// DosCallNPipe (ordinal 240): open, transact and close in one call,
-    /// waiting up to `msec` for a free instance; still none:
-    /// `ERROR_PIPE_BUSY` (unverified — the reference also names
-    /// ERROR_INTERRUPT for the timeout).
+    /// waiting up to `msec` for a free instance. Then none: `ERROR_INTERRUPT`,
+    /// or `ERROR_PIPE_BUSY` when one is there whose server does not listen.
     #[allow(clippy::too_many_arguments)]
     pub fn dos_call_npipe(&self, psz_name: u32, inb: u32, cb_in: u32, out: u32, cb_out: u32,
                           pcb_actual: u32, msec: u32) -> u32 {
@@ -558,19 +599,22 @@ impl super::Loader {
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(msec as u64);
         let end = loop {
-            match npipe::open_client(&path, &name, &self.os2_exe_path()) {
+            match npipe::try_open_client(&path, &name, &self.os2_exe_path()) {
                 Ok(c) => break c,
-                Err(ERROR_PIPE_BUSY) if std::time::Instant::now() < deadline => {
-                    if self.np_stop() { return ERROR_INTERRUPT; }
+                Err(NoEnd::NotFound) => return ERROR_FILE_NOT_FOUND,
+                Err(why) if std::time::Instant::now() >= deadline => {
+                    return if why == NoEnd::NotListening { ERROR_PIPE_BUSY } else { ERROR_INTERRUPT };
+                }
+                Err(_) => {
+                    if self.np_stop() || self.interrupted() { return ERROR_INTERRUPT; }
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
-                Err(e) => return e,
             }
         };
         *end.mode.lock_or_recover() = EndMode { nowait: false, read_message: true };
         let end = NpEnd::Client(Arc::new(end));
         // The pipe's input buffer is the caller's output (pInbuf is written).
-        self.np_transact(&end, OPEN_ACCESS_READWRITE, inb, cb_in, out, cb_out, pcb_actual)
+        self.np_transact(&end, OPEN_ACCESS_READWRITE, inb, cb_in, out, cb_out, pcb_actual, &|| false)
     }
 
     /// DosWaitNPipe (ordinal 253): wait until an instance of the pipe
@@ -598,9 +642,7 @@ impl super::Loader {
         if p_state == 0 {
             return ERROR_INVALID_PARAMETER;
         }
-        if let NpEnd::Client(c) = &end && c.conn.disconnected() {
-            return ERROR_PIPE_NOT_CONNECTED;
-        }
+        if end.cut_off() { return ERROR_PIPE_NOT_CONNECTED; }
         if self.guest_write::<u32>(p_state, end.nph_state()).is_none() {
             return ERROR_INVALID_PARAMETER;
         }
@@ -617,9 +659,7 @@ impl super::Loader {
             || (read_bits == 1 && !end.spec().message_type()) {
             return ERROR_INVALID_PARAMETER;
         }
-        if let NpEnd::Client(c) = &end && c.conn.disconnected() {
-            return ERROR_PIPE_NOT_CONNECTED;
-        }
+        if end.cut_off() { return ERROR_PIPE_NOT_CONNECTED; }
         let new = EndMode { nowait: state & NP_NOWAIT != 0, read_message: read_bits == 1 };
         if new.nowait && !end.mode().nowait && end.blocked().load(Ordering::SeqCst) > 0 {
             return ERROR_PIPE_BUSY;
@@ -1036,7 +1076,7 @@ mod tests {
         assert_eq!(write(&l, hs, b"x"), ERROR_ACCESS_DENIED, "inbound: server only reads");
         assert_eq!(read(&l, hc, 4).0, ERROR_ACCESS_DENIED, "inbound: client only writes");
         assert_eq!(l.dos_set_nph_state(hs, NP_READMODE_MESSAGE), ERROR_INVALID_PARAMETER, "byte pipe");
-        assert_eq!(l.dos_transact_npipe(hc, BUF, 1, BUF2, 1, PCB), ERROR_BAD_FORMAT);
+        assert_eq!(l.dos_transact_npipe(hc, BUF, 1, BUF2, 1, PCB), ERROR_ACCESS_DENIED, "a one-way pipe's client");
     }
 
     /// DosWaitNPipe times out until an instance listens; DosCallNPipe does
@@ -1069,6 +1109,116 @@ mod tests {
         assert_eq!(l.dos_call_npipe(name, BUF, 2, BUF2, 3, PCB, 1000), ERROR_MORE_DATA, "reply too long");
         assert_eq!(l.guest_read_bytes(BUF2, 3).unwrap(), b"re:");
         server.join().unwrap();
+    }
+
+    /// A message pipe `name` with both its ends, the client's in
+    /// message-read mode; the server's does not wait. The client is
+    /// connected as soon as its DosOpen returns.
+    fn message_pair(l: &Loader, name: &str, access: u32) -> (u32, u32) {
+        let hs = create(l, name, access, NP_NOWAIT | NP_TYPE_MESSAGE | NP_READMODE_MESSAGE | 1).unwrap();
+        assert_eq!(l.dos_connect_npipe(hs), ERROR_PIPE_NOT_CONNECTED);
+        let hc = open(l, name, OPEN_ACCESS_READWRITE).unwrap();
+        assert_eq!(l.dos_connect_npipe(hs), NO_ERROR, "connected with the client's open");
+        assert_eq!(l.dos_set_nph_state(hc, NP_READMODE_MESSAGE), NO_ERROR);
+        (hs, hc)
+    }
+
+    /// Round 6c: each way a pipe call cannot go on has the error its page
+    /// gives it.
+    #[test]
+    fn a_pipe_says_why_a_call_cannot_go_on() {
+        let (l, _d) = loader();
+        let l = Arc::new(l);
+        let ask = |h| l.dos_transact_npipe(h, BUF, 1, BUF2, 64, PCB);
+        let peek = |h| l.dos_peek_npipe(h, BUF2, 64, PCB, PAVAIL, PSTATE);
+
+        // One-way pipes, from the client's side and the server's.
+        for (name, access, looks) in [("\\PIPE\\W\\IN", NP_ACCESS_INBOUND, ERROR_ACCESS_DENIED), ("\\PIPE\\W\\OUT", NP_ACCESS_OUTBOUND, NO_ERROR)] {
+            let (hs, hc) = message_pair(&l, name, access);
+            assert_eq!((ask(hc), ask(hs), peek(hc), peek(hs)), (ERROR_ACCESS_DENIED, ERROR_BAD_FORMAT, looks, NO_ERROR), "{name}");
+        }
+
+        // The other end closed, with everything read and without.
+        let (hs, hc) = message_pair(&l, "\\PIPE\\W\\GONE", NP_ACCESS_DUPLEX);
+        assert_eq!(write(&l, hc, b"read"), NO_ERROR);
+        assert_eq!(read(&l, hs, 64).0, NO_ERROR);
+        assert_eq!(l.dos_close(hs), NO_ERROR);
+        assert_eq!((ask(hc), write(&l, hc, b"x")), (ERROR_BROKEN_PIPE, ERROR_BROKEN_PIPE));
+        for looked_at in [false, true] {
+            let name = format!("\\PIPE\\W\\LEFT{looked_at}");
+            let (hs, hc) = message_pair(&l, &name, NP_ACCESS_DUPLEX);
+            assert_eq!(write(&l, hc, b"never read"), NO_ERROR);
+            // Still in the socket, or taken out of it by a look.
+            if looked_at { assert_eq!(peek(hs), NO_ERROR); }
+            assert_eq!(l.dos_close(hs), NO_ERROR);
+            assert_eq!((ask(hc), write(&l, hc, b"x")), (ERROR_DISCARDED, ERROR_DISCARDED), "{looked_at}");
+        }
+
+        // The server disconnects the client.
+        let (hs, hc) = message_pair(&l, "\\PIPE\\W\\CUT", NP_ACCESS_DUPLEX);
+        assert_eq!(l.dos_disconnect_npipe(hs), NO_ERROR);
+        assert_eq!((ask(hc), ask(hs), peek(hc), peek(hs)), (ERROR_PIPE_NOT_CONNECTED, ERROR_PIPE_NOT_CONNECTED, ERROR_PIPE_NOT_CONNECTED, NO_ERROR));
+
+        // It closes or disconnects instead of answering.
+        for closes in [true, false] {
+            let (hs, hc) = message_pair(&l, &format!("\\PIPE\\W\\MUTE{closes}"), NP_ACCESS_DUPLEX);
+            let l2 = l.clone();
+            let server = std::thread::spawn(move || {
+                let conn = l2.np_end(hs).unwrap().0.conn().unwrap();
+                assert_eq!(conn.read(64, true, false, &|| false).unwrap().data.len(), 1);
+                drop(conn);
+                if closes { l2.dos_close(hs) } else { l2.dos_disconnect_npipe(hs) }
+            });
+            assert_eq!(ask(hc), ERROR_PIPE_NOT_CONNECTED, "closes: {closes}");
+            assert_eq!(server.join().unwrap(), NO_ERROR);
+        }
+
+        // DosCallNPipe finds nobody to talk to in time: every instance has
+        // its client, or the server does not listen.
+        let (hs, _hc) = message_pair(&l, "\\PIPE\\W\\CALL", NP_ACCESS_DUPLEX);
+        let name = put(&l, 0x3200, "\\PIPE\\W\\CALL");
+        let call = || l.dos_call_npipe(name, BUF, 1, BUF2, 64, PCB, 30);
+        assert_eq!(call(), ERROR_INTERRUPT);
+        assert_eq!(l.dos_disconnect_npipe(hs), NO_ERROR);
+        assert_eq!(call(), ERROR_PIPE_BUSY);
+    }
+
+    /// Round 6c: a thread that waits on a pipe goes on when another one
+    /// closes the last handle of its end, not before.
+    #[test]
+    fn closing_a_pipe_ends_the_calls_that_wait_on_it() {
+        let (l, _d) = loader();
+        let l = Arc::new(l);
+        type Call = fn(&Loader, u32) -> u32;
+        let reads: Call = |l, h| l.dos_read(h, BUF2, 64, PCB);
+        let fills: Call = |l, h| loop {
+            let rc = l.dos_write(h, BUF, 4096, 0);
+            if rc != NO_ERROR { return rc; }
+        };
+        let asks: Call = |l, h| l.dos_transact_npipe(h, BUF, 1, BUF2, 64, PCB);
+        let (_s1, reader) = message_pair(&l, "\\PIPE\\C\\READ", NP_ACCESS_DUPLEX);
+        let (_s2, writer) = message_pair(&l, "\\PIPE\\C\\WRITE", NP_ACCESS_DUPLEX);
+        let (_s3, asker) = message_pair(&l, "\\PIPE\\C\\ASK", NP_ACCESS_DUPLEX);
+        let anonymous = || {
+            assert_eq!(l.dos_create_pipe(PH, PAVAIL, 0), NO_ERROR);
+            (l.guest_read::<u32>(PH).unwrap(), l.guest_read::<u32>(PAVAIL).unwrap())
+        };
+        let ((empty, _w), (_r, full)) = (anonymous(), anonymous());
+        for (what, h, call) in [("a read", reader, reads), ("a write", writer, fills), ("a question", asker, asks),
+                                ("an anonymous read", empty, reads), ("an anonymous write", full, fills)] {
+            l.guest_write::<u32>(PSTATE, u32::MAX).unwrap();
+            assert_eq!(l.dos_dup_handle(h, PSTATE), NO_ERROR);
+            let twin = l.guest_read::<u32>(PSTATE).unwrap();
+            let (done, ended) = std::sync::mpsc::channel();
+            let l2 = l.clone();
+            let t = std::thread::spawn(move || done.send(call(&l2, h)).unwrap());
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(l.dos_close(twin), NO_ERROR);
+            assert!(ended.recv_timeout(Duration::from_millis(250)).is_err(), "{what} waits while a handle is left");
+            assert_eq!(l.dos_close(h), NO_ERROR);
+            assert_eq!(ended.recv_timeout(Duration::from_secs(5)), Ok(ERROR_INVALID_HANDLE), "{what}");
+            t.join().unwrap();
+        }
     }
 
     /// A duplicated handle shares the end; the end closes with its last

@@ -62,6 +62,7 @@ int main(void)
     threads_and_processes();
     sessions();
     semaphores();
+    pipes();
     printf("kernel_errors: done, %d shown, %d failed\n", shown, failed);
     return failed ? 1 : 0;
 }

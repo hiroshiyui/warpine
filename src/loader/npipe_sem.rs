@@ -21,14 +21,14 @@
 //! - the semaphore is also posted when the other end closes (or the server
 //!   disconnects), since `NPSS_CLOSE` reports it; and once on attaching
 //!   when data is already waiting;
-//! - only event semaphores are accepted (the reference also names muxwait
-//!   semaphores, without saying what posting one means):
-//!   `ERROR_SEM_NOT_FOUND` otherwise; a semaphore created without
+//! - a muxwait semaphore, which the reference allows without saying what
+//!   posting one means, has every event semaphore in its list posted; any
+//!   other handle is `ERROR_SEM_NOT_FOUND`; a semaphore created without
 //!   `DC_SEM_SHARED` is accepted too; `hsem` 0 detaches;
 //! - a key above 0xFFFF (`usKey` is a USHORT) is `ERROR_INVALID_PARAMETER`;
 //! - attaching to a server end that has no client yet works (it is posted
-//!   once a client connects and writes), so `ERROR_PIPE_NOT_CONNECTED` is
-//!   never returned;
+//!   once a client connects and writes); `ERROR_PIPE_NOT_CONNECTED` is for
+//!   a client the server has disconnected;
 //! - an end that is not connected reports nothing; a closed one only
 //!   `NPSS_CLOSE` (after `NPSS_RDATA` while unread data is left); an open
 //!   one `NPSS_RDATA` when data waits and `NPSS_WSPACE` when it may write,
@@ -58,6 +58,7 @@ use std::time::Duration;
 use log::debug;
 
 use super::constants::*;
+use super::ipc::SemKind;
 use super::mutex_ext::MutexExt;
 use super::npipe::{self, ClientEnd, Conn, ServerInstance};
 use super::npipe_api::NpEnd;
@@ -207,6 +208,28 @@ fn worth_a_post(old: Seen, new: Seen) -> bool {
     new.unread > old.unread || (new.closed && !old.closed)
 }
 
+/// The semaphores in the list of muxwait semaphore `hsem`; `None` for a
+/// handle that is none.
+fn mux_list(shared: &SharedState, hsem: u32) -> Option<Vec<u32>> {
+    let query = if super::shared_sem::is_shared(hsem) { shared.shared_sems.get()?.query_mux(hsem) }
+                else { shared.sem_mgr.lock_or_recover().query_mux(hsem) };
+    query.ok().map(|(records, _)| records.iter().map(|r| r.hsem).collect())
+}
+
+/// Whether a pipe may have semaphore `hsem`: an event or a muxwait one.
+fn may_be_attached(shared: &SharedState, hsem: u32) -> bool {
+    let kind = shared.sem_mgr.lock_or_recover().kind_of(hsem);
+    matches!(kind, Some(SemKind::Event | SemKind::MuxWait))
+}
+
+/// Post semaphore `hsem` for a pipe: the event, or each event in the list.
+fn post_attached(shared: &SharedState, hsem: u32) -> u32 {
+    let Some(list) = mux_list(shared, hsem) else { return super::ipc::post_any(shared, hsem) };
+    // A mutex in it is nothing to post, and one posted before stays so.
+    for h in list { super::ipc::post_any(shared, h); }
+    NO_ERROR
+}
+
 /// The watcher of one attachment (see the module notes).
 fn watch(shared: Weak<SharedState>, end: WeakEnd, hsem: u32, stop: Arc<AtomicBool>) {
     let mut seen = Seen::default();
@@ -248,7 +271,7 @@ fn watch(shared: Weak<SharedState>, end: WeakEnd, hsem: u32, stop: Arc<AtomicBoo
         drop(conn);
         if post {
             let Some(state) = shared.upgrade() else { return };
-            let rc = super::ipc::post_any(&state, hsem);
+            let rc = post_attached(&state, hsem);
             debug!("  pipe semaphore {hsem} posted -> {rc}");
             if rc == ERROR_INVALID_HANDLE {
                 // The semaphore was closed: the attachment ends.
@@ -264,8 +287,8 @@ fn watch(shared: Weak<SharedState>, end: WeakEnd, hsem: u32, stop: Arc<AtomicBoo
 }
 
 impl super::Loader {
-    /// DosSetNPipeSem (ordinal 251): attach event semaphore `hsem` to pipe
-    /// end `hpipe` with `key` (0 detaches).
+    /// DosSetNPipeSem (ordinal 251): attach event or muxwait semaphore
+    /// `hsem` to pipe end `hpipe` with `key` (0 detaches).
     pub fn dos_set_npipe_sem(&self, hpipe: u32, hsem: u32, key: u32) -> u32 {
         debug!("  DosSetNPipeSem(hpipe={hpipe}, hsem={hsem}, key={key})");
         let Some((end, _)) = self.np_end(hpipe) else {
@@ -279,9 +302,8 @@ impl super::Loader {
             table.detach(&weak);
             return NO_ERROR;
         }
-        if !self.shared.sem_mgr.lock_or_recover().is_event(hsem) {
-            return ERROR_SEM_NOT_FOUND;
-        }
+        if !may_be_attached(&self.shared, hsem) { return ERROR_SEM_NOT_FOUND; }
+        if end.cut_off() { return ERROR_PIPE_NOT_CONNECTED; }
         let stop = Arc::new(AtomicBool::new(false));
         {
             let mut table = self.shared.pipe_sems.lock_or_recover();
@@ -317,9 +339,7 @@ impl super::Loader {
     /// DosQueryNPipeSemState (ordinal 249): the state of every pipe end
     /// semaphore `hsem` is attached to.
     pub fn dos_query_npipe_sem_state(&self, hsem: u32, pnpss: u32, cb_buf: u32) -> u32 {
-        if !self.shared.sem_mgr.lock_or_recover().is_event(hsem) {
-            return ERROR_INVALID_PARAMETER;
-        }
+        if !may_be_attached(&self.shared, hsem) { return ERROR_INVALID_PARAMETER; }
         let records = self.npipe_sem_records(hsem);
         let bytes: Vec<u8> = records.iter().flat_map(|r| r.bytes()).collect();
         if (cb_buf as usize) < bytes.len() {
@@ -471,6 +491,41 @@ mod tests {
         assert!(l.close_pipe_handle(hs));
         assert_eq!(query(&l, hev), vec![PipeSemState { status: NPSS_EOI, flag: 0, key: 0, avail: 0 }]);
         assert!(l.shared.pipe_sems.lock_or_recover().is_empty());
+    }
+
+    /// Round 6c: a muxwait semaphore on a pipe has the events in its list
+    /// posted; one that is closed ends the attachment, and a client that
+    /// the server disconnected takes none.
+    #[test]
+    fn a_muxwait_semaphore_is_posted_through_its_list() {
+        let (l, _dir) = mock();
+        let (hs, hc) = pipe_pair(&l, "\\PIPE\\SEM\\MUX");
+        for private in [true, false] {
+            let hev = if private {
+                assert_eq!(l.dos_create_event_sem(0, PH, 0, 0), NO_ERROR);
+                l.guest_read::<u32>(PH).unwrap()
+            } else { event(&l) };
+            l.guest_write::<u32>(PBUF, hev).unwrap();
+            l.guest_write::<u32>(PBUF + 4, 7).unwrap();
+            assert_eq!(l.dos_create_mux_wait_sem(0, PH, 1, PBUF, DCMW_WAIT_ANY), NO_ERROR);
+            let list = l.guest_read::<u32>(PH).unwrap();
+            assert_eq!(l.dos_set_npipe_sem(hs, list, 9), NO_ERROR);
+            write(&l, hc, b"data");
+            assert_eq!(l.dos_wait_event_sem(hev, 10_000), NO_ERROR, "private: {private}");
+            assert_eq!(l.dos_query_npipe_sem_state(list, PSTATE, 64), NO_ERROR);
+            assert_eq!(l.guest_read::<u16>(PSTATE + 2), Some(9));
+            assert_eq!(query(&l, hev).len(), 1, "the list is attached, not the event");
+            assert_eq!(l.dos_close_mux_wait_sem(list), NO_ERROR);
+            write(&l, hc, b"more");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !l.shared.pipe_sems.lock_or_recover().is_empty() {
+                assert!(Instant::now() < deadline, "the watcher stayed");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        assert_eq!(l.dos_disconnect_npipe(hs), NO_ERROR);
+        assert_eq!(l.dos_set_npipe_sem(hc, event(&l), 1), ERROR_PIPE_NOT_CONNECTED);
+        assert_eq!(l.dos_set_npipe_sem(hc, 0, 1), NO_ERROR, "there is nothing to detach");
     }
 
     #[test]
