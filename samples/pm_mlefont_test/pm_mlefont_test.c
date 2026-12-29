@@ -127,9 +127,9 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
             overflow_pels = LONGFROMMP( mp2 );
             /* The first time, room for one more row, and the key again. */
             if( overflows == 1 ) {
-                RECTL rcl;
-                rcl.xLeft = 0; rcl.yBottom = 0; rcl.xRight = 300; rcl.yTop = LIMIT_H + 16;
-                WinSendMsg( mle, MLM_SETFORMATRECT, MPFROMP( &rcl ), MPFROMLONG( MLFFMTRECT_LIMITVERT ) );
+                POINTL size;
+                size.x = 300; size.y = LIMIT_H + 16;
+                WinSendMsg( mle, MLM_SETFORMATRECT, MPFROMP( &size ), MPFROMLONG( MLFFMTRECT_LIMITVERT ) );
                 return( (MRESULT)TRUE );
             }
         }
@@ -181,7 +181,7 @@ int main( void )
     HMQ   hmq = WinCreateMsgQueue( hab, 0 );
     ULONG fl = FCF_TITLEBAR | FCF_SYSMENU | FCF_BORDER;
     HWND  frame, client;
-    RECTL rcl;
+    POINTL size;
     QMSG  qmsg;
 
     WinRegisterClass( hab, "MleFont", ClientWndProc, CS_SIZEREDRAW, 0 );
@@ -191,13 +191,13 @@ int main( void )
                            ID_MLE, NULL, NULL );
     font_checks();
 
-    rcl.xLeft = 0; rcl.yBottom = 0; rcl.xRight = 300; rcl.yTop = 8;
+    size.x = 300; size.y = 8;
     check( "a rectangle the text passes is refused",
-           (LONG)WinSendMsg( mle, MLM_SETFORMATRECT, MPFROMP( &rcl ), MPFROMLONG( MLFFMTRECT_LIMITVERT ) ) == FALSE );
-    check( "  its height replaced by the overflow", rcl.yTop == 16 - 8 );
-    rcl.xLeft = 0; rcl.yBottom = 0; rcl.xRight = 300; rcl.yTop = LIMIT_H;
+           (LONG)WinSendMsg( mle, MLM_SETFORMATRECT, MPFROMP( &size ), MPFROMLONG( MLFFMTRECT_LIMITVERT ) ) == FALSE );
+    check( "  its height replaced by the overflow", size.x == 0 && size.y == 16 - 8 );
+    size.x = 300; size.y = LIMIT_H;
     check( "MLM_SETFORMATRECT with MLFFMTRECT_LIMITVERT",
-           (LONG)WinSendMsg( mle, MLM_SETFORMATRECT, MPFROMP( &rcl ), MPFROMLONG( MLFFMTRECT_LIMITVERT ) ) == TRUE );
+           (LONG)WinSendMsg( mle, MLM_SETFORMATRECT, MPFROMP( &size ), MPFROMLONG( MLFFMTRECT_LIMITVERT ) ) == TRUE );
     SEND( MLM_SETSEL, 1, 1 );
 
     WinStartTimer( hab, client, ID_TIMER, 1000 );

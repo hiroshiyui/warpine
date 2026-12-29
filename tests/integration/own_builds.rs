@@ -1259,7 +1259,7 @@ fn we_programs_pass_whole_mparams_to_each_other(compiler: &str) {
     let script = dir.path().join("session.script");
     std::fs::write(&script, "20000 quit\n").unwrap();
     let out = run_gui_script_env(exe.to_str().unwrap(), &script, true, &[("WARPINE_CRASH_DIALOG", "off")]);
-    assert!(!out.contains("FAIL") && out.contains("we_xproc_test: done 7/7"), "{compiler}:\n{out}");
+    assert!(!out.contains("FAIL") && out.contains("we_xproc_test: done 11/11"), "{compiler}:\n{out}");
 }
 
 tests! {

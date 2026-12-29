@@ -9241,7 +9241,7 @@ fn gui_pm_twoproc_test_matches_golden() {
 /// a stuck run.
 #[test]
 fn gui_pm_xproc_test_calls_on_another_programs_windows() {
-    assert_scripted_checks_pass("samples/pm_xproc_test/pm_xproc_test.exe", "pm_xproc_test", 69, "20000 quit\n");
+    assert_scripted_checks_pass("samples/pm_xproc_test/pm_xproc_test.exe", "pm_xproc_test", 75, "20000 quit\n");
 }
 
 /// pm_xcountry_test (ADR-0233): WrpSetSessionLocale changes the

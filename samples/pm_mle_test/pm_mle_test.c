@@ -144,7 +144,7 @@ static void transfer_checks( void )
     char   buf[64], sel[16];
     IPT    ipt;
     ULONG  cb, fl = 0;
-    RECTL  rcl;
+    POINTL fmt[2];
 
     WinSetWindowText( mle, "" );
     memset( buf, 0, sizeof( buf ) );
@@ -180,13 +180,16 @@ static void transfer_checks( void )
     check( "MLM_QUERYTABSTOP", SEND( MLM_QUERYTABSTOP, 0, 0 ), 40 );
     check( "MLM_DISABLEREFRESH", SEND( MLM_DISABLEREFRESH, 0, 0 ), TRUE );
     check( "MLM_ENABLEREFRESH", SEND( MLM_ENABLEREFRESH, 0, 0 ), TRUE );
-    rcl.xLeft = rcl.yBottom = 0;
-    rcl.xRight = 120;
-    rcl.yTop = 50;
-    check( "MLM_SETFORMATRECT", (LONG)WinSendMsg( mle, MLM_SETFORMATRECT, MPFROMP( &rcl ), MPFROMLONG( MLFFMTRECT_LIMITHORZ ) ), TRUE );
-    memset( &rcl, 0, sizeof( rcl ) );
-    check( "MLM_QUERYFORMATRECT", (LONG)WinSendMsg( mle, MLM_QUERYFORMATRECT, MPFROMP( &rcl ), MPFROMP( &fl ) ), TRUE );
-    check( "  its width", rcl.xRight, 120 );
+    /* A POINTL each: the width and the height. */
+    fmt[0].x = 120;
+    fmt[0].y = 50;
+    fmt[1].x = fmt[1].y = 77;
+    check( "MLM_SETFORMATRECT", (LONG)WinSendMsg( mle, MLM_SETFORMATRECT, MPFROMP( &fmt[0] ), MPFROMLONG( MLFFMTRECT_LIMITHORZ ) ), TRUE );
+    memset( &fmt[0], 0, sizeof( fmt[0] ) );
+    check( "MLM_QUERYFORMATRECT", (LONG)WinSendMsg( mle, MLM_QUERYFORMATRECT, MPFROMP( &fmt[0] ), MPFROMP( &fl ) ), TRUE );
+    check( "  its width", fmt[0].x, 120 );
+    check( "  its height", fmt[0].y, 50 );
+    check( "  nothing written after it", fmt[1].x == 77 && fmt[1].y == 77, TRUE );
     check( "  its flags", fl, MLFFMTRECT_LIMITHORZ );
     /* With word wrap the format rectangle's width breaks the lines. */
     SEND( MLM_SETWRAP, TRUE, 0 );

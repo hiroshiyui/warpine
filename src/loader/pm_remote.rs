@@ -195,6 +195,9 @@ impl SentMessage {
 pub(crate) enum SentFinish {
     /// The window procedure's result.
     Reply,
+    /// 0, whatever the send hooks returned: the message was not taken
+    /// (pm_foreign.rs).
+    Refused,
     /// Change frame `hwnd`'s state unless the client said TRUE.
     MinMax { op: u32, target: WinRect },
     /// The reply to drag message `msg` about `DRAGINFO` `pdinfo`; a window
@@ -625,8 +628,13 @@ impl Loader {
                 } else {
                     Vec::new()
                 };
-                steps.push(CallStep::send_whole(proc_addr, to, msg, mp1, mp2));
-                (steps, SentFinish::Reply)
+                // A built-in window follows only pointers that mean
+                // something here (pm_foreign.rs).
+                let step = if proc_addr == 0 { self.foreign_step(to, msg, mp1, mp2) }
+                           else { Some(CallStep::send_whole(proc_addr, to, msg, mp1, mp2)) };
+                let finish = if step.is_some() { SentFinish::Reply } else { SentFinish::Refused };
+                steps.extend(step);
+                (steps, finish)
             }
             SentKind::MinMax { op, target } => {
                 let (client, proc_addr) = {
@@ -691,7 +699,7 @@ impl Loader {
             // Past 32 bits, a WE procedure's result goes whole (round
             // nine W2).
             SentFinish::Reply if complete && calls > 0 => send_reply(chain.last, chain.last_wide),
-            SentFinish::Reply => WinReply::Failed,
+            SentFinish::Reply | SentFinish::Refused => WinReply::Failed,
             SentFinish::Drag { msg, .. } if complete && calls > 0 => {
                 if msg == DM_DRAGOVER { self.container_drag_reply(hwnd, chain.last); }
                 WinReply::Value(chain.last)
@@ -749,7 +757,7 @@ impl Loader {
     /// that it takes no drop.
     pub(super) fn sent_left(&self, id: Option<u64>, hwnd: u32, finish: SentFinish) {
         let reply = match finish {
-            SentFinish::Reply | SentFinish::MinMax { .. } => WinReply::Failed,
+            SentFinish::Reply | SentFinish::Refused | SentFinish::MinMax { .. } => WinReply::Failed,
             SentFinish::Drag { msg, .. } => {
                 if msg == DM_DRAGOVER { self.container_drag_reply(hwnd, DOR_NEVERDROP); }
                 no_drop(msg)

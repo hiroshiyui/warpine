@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// What another program's message may ask of a window Warpine handles itself
+// (ADR-0249, decision 7).
+//
+// A pointer in a message names memory of the program that sent it. The PM
+// Reference (WinSendMsg): "the receiving process may not have read/write
+// access to the memory referenced by the pointer. If the receiving process
+// is expected to update that memory, this must be done using shared memory."
+// A window procedure of the program's own gets such a value as it is. A
+// built-in control would follow it, into whatever this program has at that
+// address, so it takes only pointers into the shared arena, which lies at
+// the same address in every program. A message whose structure holds more
+// pointers, or that names a procedure, is not taken at all.
+
+use super::constants::*;
+use super::mutex_ext::MutexExt;
+use super::pm_container as cnr;
+use super::pm_hook::CallStep;
+use super::pm_notebook as book;
+use super::pm_paint_style::WM_ERASEBACKGROUND;
+use super::shared_arena::in_arena;
+use super::we_exec::is_wide;
+
+/// What the parameters of a message to a built-in window are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Params {
+    /// Numbers and handles, but for those of the mask (bit 0: mp1, bit 1:
+    /// mp2), which point to memory without further pointers.
+    Pointers(u8),
+    /// A procedure, or a structure with pointers of its own.
+    Refused,
+}
+
+const MP1: u8 = 0b01;
+const MP2: u8 = 0b10;
+
+/// The parameters of `msg` to a window of `class` (`mp2`, for the one whose
+/// first depends on it), by the PM Reference's message pages. The controls'
+/// numbers overlap from 0x353 on.
+fn params(class: &str, msg: u32, mp2: u64) -> Params {
+    use Params::{Pointers, Refused};
+    if class == book::CLASS_NOTEBOOK {
+        return match msg {
+            WM_SETWINDOWPARAMS | WM_QUERYWINDOWPARAMS | book::BKM_QUERYTABTEXT | book::BKM_QUERYSTATUSLINETEXT
+            | book::BKM_QUERYPAGEINFO | book::BKM_SETPAGEINFO => Refused,
+            book::BKM_CALCPAGERECT => Pointers(MP1),
+            book::BKM_SETTABTEXT | book::BKM_SETSTATUSLINETEXT | WM_ERASEBACKGROUND => Pointers(MP2),
+            _ => Pointers(0),
+        };
+    }
+    match msg {
+        WM_SETWINDOWPARAMS | WM_QUERYWINDOWPARAMS | MLM_SEARCH => Refused,
+        cnr::CM_FILTER | cnr::CM_SORTRECORD | cnr::CM_SETCNRINFO | cnr::CM_INSERTRECORD | cnr::CM_INSERTRECORDARRAY
+        | cnr::CM_INSERTDETAILFIELDINFO | cnr::CM_SEARCHSTRING | cnr::CM_OPENEDIT | cnr::CM_QUERYGRIDINFO
+        | cnr::CM_SETGRIDINFO => Refused,
+        CSM_SETBITMAPDATA => Refused,
+        WM_FORMATFRAME | MLM_EXPORT | SPBM_QUERYLIMITS | CSM_QUERYRANGE | CSM_QUERYINCREMENT
+        | cnr::CM_QUERYRECORDRECT => Pointers(MP1 | MP2),
+        WM_CALCFRAMERECT | WM_MINMAXFRAME | MLM_SETFORMATRECT | MLM_QUERYFORMATRECT | MLM_SETIMPORTEXPORT | MLM_IMPORT
+        | MLM_INSERT | MLM_QUERYSELTEXT | MLM_QUERYFONT | MLM_SETFONT | SPBM_QUERYVALUE | SPBM_SETARRAY | CSM_QUERYVALUE
+        | CSM_QUERYRADIUS | cnr::CM_ERASERECORD | cnr::CM_FREERECORD | cnr::CM_FREEDETAILFIELDINFO
+        | cnr::CM_INVALIDATERECORD | cnr::CM_REMOVERECORD | cnr::CM_REMOVEDETAILFIELDINFO | cnr::CM_QUERYCNRINFO
+        | cnr::CM_QUERYVIEWPORTRECT | cnr::CM_MOVETREE => Pointers(MP1),
+        WM_QUERYTRACKINFO | WM_ERASEBACKGROUND | LM_INSERTITEM | LM_SETITEMTEXT | LM_QUERYITEMTEXT | LM_SEARCHSTRING
+        | MM_QUERYITEM | MM_SETITEM | MM_QUERYITEMTEXT | MM_SETITEMTEXT | MM_QUERYITEMRECT | MLM_QUERYIMPORTEXPORT
+        | cnr::CM_QUERYRECORDFROMRECT | SLM_QUERYSCALETEXT
+        | SLM_SETSCALETEXT | VM_QUERYITEM | VM_SETITEM => Pointers(MP2),
+        MM_INSERTITEM => Pointers(MP1 | MP2),
+        // A panel's name, not its number.
+        HM_DISPLAY_HELP if mp2 == u64::from(HM_PANELNAME) => Pointers(MP1),
+        _ => Pointers(0),
+    }
+}
+
+impl super::Loader {
+    /// Message `msg` another program sent to built-in window `hwnd`, as the
+    /// step that handles it; None when it is not taken (module comment),
+    /// which answers it with 0.
+    pub(super) fn foreign_step(&self, hwnd: u32, msg: u32, mp1: u64, mp2: u64) -> Option<CallStep> {
+        let class = self.shared.window_mgr.lock_or_recover().get_window(hwnd).map(|w| w.class_name.clone()).unwrap_or_default();
+        let Params::Pointers(pointers) = params(&class, msg, mp2) else {
+            tracing::warn!("message {msg:#x} of another program to window {hwnd}: its pointers mean nothing here");
+            return None;
+        };
+        let values = self.value_mparams(hwnd, msg, mp1, mp2);
+        for (bit, v) in [(MP1, mp1), (MP2, mp2)] {
+            let shared = || u32::try_from(v).is_ok_and(in_arena);
+            let taken = if pointers & bit != 0 { v == 0 || shared() } else { !is_wide(v) || values & bit != 0 };
+            if !taken {
+                tracing::warn!("message {msg:#x} of another program to window {hwnd}: parameter {v:#x} is not in shared memory");
+                return None;
+            }
+        }
+        Some(if is_wide(mp1) || is_wide(mp2) { CallStep::BuiltinWhole { hwnd, msg, mp1, mp2 } }
+             else { CallStep::Builtin { hwnd, msg, mp1: mp1 as u32, mp2: mp2 as u32 } })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::loader::Loader;
+
+    #[test]
+    fn another_programs_pointers_count_only_in_shared_memory() {
+        let l = Loader::new_mock();
+        let list = l.shared.window_mgr.lock_or_recover().create_window(crate::loader::pm_controls::CLASS_LISTBOX.into(), 0, 0);
+        let shared = u64::from(SHARED_ARENA_BASE) + 0x1000;
+        let step = |msg, mp1, mp2| l.foreign_step(list, msg, mp1, mp2);
+        assert_eq!(step(LM_QUERYITEMTEXT, 1, shared),
+                   Some(CallStep::Builtin { hwnd: list, msg: LM_QUERYITEMTEXT, mp1: 1, mp2: shared as u32 }));
+        assert!(step(LM_SEARCHSTRING, 1, 0).is_some(), "NULL is the control's to refuse");
+        // Private memory, at both widths; the pool's low half would be an
+        // address of this program.
+        for private in [0x20_0000, 0x1_0000_0000 + shared, WE_EXT_BASE + 0x1000] {
+            assert_eq!(step(LM_QUERYITEMTEXT, 1, private), None, "{private:#x}");
+            assert_eq!(step(MLM_EXPORT, private, shared), None, "{private:#x}");
+        }
+        // Numbers are numbers, wide only where the control keeps them.
+        assert!(step(LM_SELECTITEM, 0x20_0000, 1).is_some());
+        assert_eq!(step(LM_SELECTITEM, 0x1_0000_0001, 1), None);
+        let whole = 0x1234_5678_9ABCu64;
+        assert_eq!(step(LM_SETITEMHANDLE, 0, whole), Some(CallStep::BuiltinWhole { hwnd: list, msg: LM_SETITEMHANDLE, mp1: 0, mp2: whole }));
+        // Procedures, and pointers in structures.
+        for msg in [cnr::CM_SORTRECORD, cnr::CM_FILTER, cnr::CM_QUERYGRIDINFO, WM_SETWINDOWPARAMS] {
+            assert_eq!(step(msg, shared, shared), None, "{msg:#x}");
+        }
+        // A notebook's numbers are others: BKM_INSERTPAGE is CM_QUERYGRIDINFO.
+        let nb = l.shared.window_mgr.lock_or_recover().create_window(book::CLASS_NOTEBOOK.into(), 0, 0);
+        assert!(l.foreign_step(nb, book::BKM_INSERTPAGE, 0, 1).is_some());
+        assert_eq!(l.foreign_step(nb, book::BKM_QUERYTABTEXT, 1, shared), None);
+        assert!(step(HM_DISPLAY_HELP, 0x20_0000, 0).is_some());
+        assert_eq!(step(HM_DISPLAY_HELP, 0x20_0000, u64::from(HM_PANELNAME)), None);
+    }
+}

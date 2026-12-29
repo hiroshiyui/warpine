@@ -242,6 +242,10 @@ pub const RC_ATTR: u32 = 4;
 pub const RC_NEXT: u32 = 16;
 pub const RC_PTLX: u32 = 8;
 pub const RC_PTLY: u32 = 12;
+/// How far from the workspace's origin a record's icon is shown, in pels:
+/// `ptlIcon` is the program's, which may write any number there, and the
+/// icon view adds to it (Warpine's own bound; no work area is so large).
+const MAX_ICON_AT: i32 = 1 << 24;
 pub const RC_PSZICON: u32 = 20;
 pub const RC_HPTRICON: u32 = 24;
 pub const RC_HPTRMINIICON: u32 = 28;
@@ -1138,8 +1142,9 @@ pub type Rect = (i32, i32, i32, i32);
 /// The rectangle around `a` and `b`.
 pub fn union(a: Rect, b: Rect) -> Rect {
     let (l, bt) = (a.0.min(b.0), a.1.min(b.1));
-    let (r, t) = ((a.0 + a.2).max(b.0 + b.2), (a.1 + a.3).max(b.1 + b.3));
-    (l, bt, r - l, t - bt)
+    // Saturating: a scrolled work area's origin may be anywhere.
+    let (r, t) = (a.0.saturating_add(a.2).max(b.0.saturating_add(b.2)), a.1.saturating_add(a.3).max(b.1.saturating_add(b.3)));
+    (l, bt, r.saturating_sub(l), t.saturating_sub(bt))
 }
 /// Shown items: `(index, rectangle)`.
 pub type Placed = Vec<(usize, Rect)>;
@@ -1693,7 +1698,7 @@ impl Loader {
             let mut xspan: Option<(i32, i32)> = None;
             let icons: Vec<((i32, i32), Vec<String>)> = rows.iter().map(|&(r, _)| {
                 let rd = |o: u32| self.guest_read::<u32>(r.wrapping_add(o)).unwrap_or(0) as i32;
-                let ptl = (rd(RC_PTLX), rd(RC_PTLY));
+                let ptl = (rd(RC_PTLX).clamp(-MAX_ICON_AT, MAX_ICON_AT), rd(RC_PTLY).clamp(-MAX_ICON_AT, MAX_ICON_AT));
                 let text = self.record_text(hwnd, r, View::Icon, mini);
                 let lines: Vec<String> = text.split('\n').map(|l| l.trim_end_matches('\r').to_string()).take(64).collect();
                 let lo = ptl.1.saturating_sub(icon_text_h(lines.len(), text_line_h(font)));
@@ -2312,6 +2317,10 @@ impl Loader {
             CM_REMOVEDETAILFIELDINFO => {
                 let fis = if lo == 0 { self.with_cnr(hwnd, |s, _| s.fields.clone()) } else { self.read_ptr_array(mp1, lo) };
                 let Some(fis) = fis else { return Some(minus1) };
+                // A heading or a cell of a column that goes: its edit ends
+                // first, discarded, as a record's (CM_REMOVERECORD).
+                let editing = self.with_cnr(hwnd, |s, _| s.edit.as_ref().map(|e| e.fi)).flatten();
+                if editing.is_some_and(|f| f != 0 && fis.contains(&f)) { self.cnr_close_edit(hwnd, false); }
                 let removed = self.with_cnr(hwnd, |s, _| {
                     if fis.iter().any(|f| !s.fields.contains(f)) { return false; }
                     s.fields.retain(|f| !fis.contains(f));
@@ -2447,7 +2456,7 @@ impl Loader {
                 let (rec, extent) = (rd(QRR_RECORD), rd(QRR_EXTENT));
                 let Some(snap) = self.snapshot(hwnd) else { return Some(ok(false)) };
                 let Some((x, y, w, h)) = self.record_rect(hwnd, &snap, rec, extent) else { return Some(ok(false)) };
-                ok(self.write_rectl_at(self.alias_ptr(mp1), super::pm_rect::Rectl { x_left: x, y_bottom: y, x_right: x + w, y_top: y + h }))
+                ok(self.write_rectl_at(self.alias_ptr(mp1), super::pm_rect::Rectl { x_left: x, y_bottom: y, x_right: x.saturating_add(w), y_top: y.saturating_add(h) }))
             }
             // mp1 = search after (CMA_FIRST = from the start), mp2 = PQUERYRECFROMRECT.
             CM_QUERYRECORDFROMRECT => self.cnr_record_from_rect(hwnd, mp1, mp2).map_or(minus1, ApiResult::Normal),
@@ -2528,7 +2537,7 @@ impl Loader {
                 } else if hi != 0 {
                     return Some(ok(false));
                 }
-                ok(self.write_rectl_at(self.alias_ptr(mp1), super::pm_rect::Rectl { x_left: x, y_bottom: y, x_right: x + w, y_top: y + h }))
+                ok(self.write_rectl_at(self.alias_ptr(mp1), super::pm_rect::Rectl { x_left: x, y_bottom: y, x_right: x.saturating_add(w), y_top: y.saturating_add(h) }))
             }
             _ => return None,
         })
@@ -2737,7 +2746,12 @@ impl Loader {
     /// points to (at most `cbText` bytes with the NUL); then `CN_ENDEDIT`.
     pub(crate) fn container_realloc_done(&self, hwnd: u32, result: u32, block: [u32; 7]) {
         let text = self.with_cnr(hwnd, |c, _| c.edit_text.take()).flatten();
-        let (ppsz, cb) = (block[4], block[5]);
+        let (rec, fi, ppsz, cb) = (block[2], block[3], block[4], block[5]);
+        // The owner may have removed and freed what was edited meanwhile:
+        // then nothing is written through it.
+        let there = self.with_cnr(hwnd, |c, _| (rec == 0 || c.is_inserted(rec)) && (fi == 0 || c.fields.contains(&fi)))
+            .unwrap_or(false);
+        let result = if there { result } else { 0 };
         if result != 0 && let Some(mut bytes) = text {
             // At the end of a chain: the word is kept by the container (the
             // title's), not for ever (code review of round thirty-six).
@@ -2926,6 +2940,9 @@ impl Loader {
         let count = u32::try_from(i64::from(g.rows) * i64::from(g.cols)).unwrap_or(u32::MAX);
         // The GRIDINFO and its squares where the program has them.
         let gi = self.alias_ptr(gi);
+        // Room for so many squares, says the program: the window may have
+        // grown since it asked.
+        let room = self.read_at::<u32>(gi.checked_add(u64::from(GI_SQUARES)).unwrap_or(gi)).unwrap_or(0);
         let w16 = |o: u32, v: i32| self.write_at::<u16>(gi.checked_add(u64::from(o))?, v.clamp(0, i32::from(i16::MAX)) as u16);
         if w16(GI_CX, g.square.0).and(w16(GI_CY, g.square.1)).and(w16(GI_ROWS, g.rows)).and(w16(GI_COLS, g.cols))
             .and(self.put_u32_at(gi, u64::from(GI_SQUARES), count)).is_none() {
@@ -2934,7 +2951,7 @@ impl Loader {
         let Some(squares) = self.ptr_at(gi, u64::from(wide_offset(GI_PGRID, cnr::GRIDINFO, self.is_we()))) else { return false };
         if squares.is_null() { return true; }
         let unavail = self.with_cnr(hwnd, |s, _| s.unavail.clone()).unwrap_or_default();
-        (1..=(count as usize).min(MAX_GRID_SQUARES) as u32).all(|n| {
+        (1..=(count.min(room) as usize).min(MAX_GRID_SQUARES) as u32).all(|n| {
             let at = u64::from(n - 1) * u64::from(GRIDSQUARE_SIZE);
             let (l, b, r, t) = grid_square_rect(n, g.square, g.cols, g.height);
             let state = if unavail.contains(&n) { CMA_UNAVAIL } else { CMA_AVAIL };
@@ -3161,8 +3178,9 @@ impl Loader {
             let (_, ib, _, ih) = union(a, b);
             let (_, ry, _, rh) = snap.frame().rows;
             let pos = i64::from(snap.icon_scroll().0);
-            if ib < ry { self.cnr_scroll_icons(hwnd, &snap, pos + i64::from(ry - ib)); }
-            else if ib + ih > ry + rh { self.cnr_scroll_icons(hwnd, &snap, pos - i64::from(ib + ih - ry - rh)); }
+            let (ib, ih, ry, rh) = (i64::from(ib), i64::from(ih), i64::from(ry), i64::from(rh));
+            if ib < ry { self.cnr_scroll_icons(hwnd, &snap, pos + (ry - ib)); }
+            else if ib + ih > ry + rh { self.cnr_scroll_icons(hwnd, &snap, pos - (ib + ih - ry - rh)); }
             return;
         }
         let (f, placed) = self.placements(hwnd, &snap, font);
@@ -4848,6 +4866,33 @@ mod tests {
         assert!(blits.iter().all(|&(_, _, w, h)| (w, h) == (32, 32)));
     }
 
+    /// `ptlIcon` is the program's to write, any number at any time.
+    #[test]
+    fn a_record_anywhere_neither_ends_the_program_nor_the_view() {
+        let f = fixture(0);
+        let r = f.named(&["a", "b", "c"], 0);
+        let at = [i32::MIN, i32::MIN + 1, -1, 0, i32::MAX - 1, i32::MAX];
+        for x in at {
+            for y in at {
+                f.place(r[0], x, y);
+                f.place(r[1], y, x);
+                for (a, b) in [(CMA_FIRST, 0u32), (CMA_LAST, 0)] { f.send(CM_QUERYRECORD, 0, a | b << 16); }
+                for (k, v) in [(20, 0), (24, r[0]), (28, u32::MAX), (32, 0)] { f.wr(BUF + 0x3C0 + k - 20, v); }
+                f.wr(BUF + 0x3C0, 16);
+                f.wr(BUF + 0x3C4, r[0]);
+                f.wr(BUF + 0x3C8, 0);
+                f.wr(BUF + 0x3CC, CMA_ICON | CMA_TEXT);
+                f.send(CM_QUERYRECORDRECT, BUF + 0x3E0, BUF + 0x3C0);
+                f.send(CM_SETRECORDEMPHASIS, r[0], 1 | CRA_CURSORED << 16);
+                f.send(CM_SCROLLWINDOW, CMA_VERTICAL, i32::MAX as u32);
+                f.send(CM_SCROLLWINDOW, CMA_HORIZONTAL, i32::MIN as u32);
+                f.send(WM_BUTTON1DOWN, Fx::at(20, 20), 0);
+                f.loader.repaint_control(f.cnr);
+            }
+        }
+        f.notes();
+    }
+
     #[test]
     fn cm_arrange_and_autoposition_write_ptlicon() {
         let f = fixture(0);
@@ -5025,6 +5070,17 @@ mod tests {
         assert_eq!(f.loader.guest_read_bytes(BUF + 0xA00, 8).unwrap(), b"renamed\0");
         assert_eq!(f.notes(), vec![(CN_ENDEDIT, [CNREDITDATA_SIZE, f.cnr, r[0], 0, r[0] + RC_PSZTEXT, 8, id])]);
         assert_eq!(f.send(CM_CLOSEEDIT, 0, 0), 0, "nothing open");
+        // A record removed and freed before the owner's TRUE: nothing is
+        // written where it was, nor with a FIELDINFO that is no column.
+        let mut lost = notes[0].1;
+        for (k, at) in [(2, BUF + 0xB00), (3, BUF + 0xB00)] {
+            let was = std::mem::replace(&mut lost[k], at);
+            f.loader.guest_write_bytes(BUF + 0xA00, b"kept...\0").unwrap();
+            f.loader.container_realloc_done(f.cnr, 1, lost);
+            assert_eq!(f.loader.guest_read_bytes(BUF + 0xA00, 8).unwrap(), b"kept...\0");
+            lost[k] = was;
+        }
+        f.notes();
         // FALSE from the owner: the text stays.
         f.send(CM_OPENEDIT, { f.wr(BUF + 0x480, 28); f.wr(BUF + 0x488, r[1]); f.wr(BUF + 0x48C, 0); BUF + 0x480 }, 0);
         f.notes();
@@ -5688,6 +5744,12 @@ mod tests {
         f.set_view(CV_DETAIL);
         assert_eq!(open(&f, fis[0], CID_LEFTCOLTITLEWND), 0, "no headings shown");
         assert_eq!(open(&f, 0, CID_CNRTITLEWND), 0, "no title shown");
+        f.set_view(CV_DETAIL | CA_DETAILSVIEWTITLES);
+        // A column removed and freed ends the edit of its heading.
+        assert_eq!(open(&f, fis[0], CID_LEFTCOLTITLEWND), 1);
+        f.wr(BUF + 0x700, fis[0]);
+        assert_ne!(f.send(CM_REMOVEDETAILFIELDINFO, BUF + 0x700, 1 | u32::from(CMA_FREE) << 16), u32::MAX);
+        assert_eq!(f.send(CM_CLOSEEDIT, 0, 0), 0, "the edit ended with its column");
         let g = fixture(CCS_READONLY);
         g.set_view(CV_TEXT | CA_CONTAINERTITLE);
         assert_eq!(open(&g, 0, CID_CNRTITLEWND), 0, "CCS_READONLY");
@@ -5905,6 +5967,13 @@ mod tests {
         assert_eq!((sq(1)[2], sq(1)[4]), (0, 100), "square 1 at the left");
         assert_eq!((sq(2)[2], sq(2)[5]), (100, sq(1)[5]), "square 2 beside it");
         assert_eq!((sq(3)[2], sq(3)[5]), (0, sq(1)[3]), "square 3 under square 1");
+        // No more squares than the program has room for.
+        let marked = squares + 24;
+        f.wr(marked, 0xEEEE_EEEE);
+        f.wr(gi + 12, 1);
+        assert_eq!(f.send(CM_QUERYGRIDINFO, gi, 0), 1);
+        assert_eq!((f.rd(gi + 12), f.rd(marked)), (count, 0xEEEE_EEEE));
+        assert_eq!(f.send(CM_QUERYGRIDINFO, gi, 0), 1, "asked again with room for all");
         // Square 2 marked unavailable: CMA_USER skips it.
         f.wr(squares + 24 + 4, CMA_UNAVAIL);
         assert_eq!(f.send(CM_SETGRIDINFO, gi, 1), 1);

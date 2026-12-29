@@ -47,6 +47,7 @@
  */
 #define INCL_WIN
 #define INCL_WINHOOKS
+#define INCL_WINSTDCNR
 #define INCL_DOS
 #define INCL_DOSERRORS
 #include <os2.h>
@@ -63,6 +64,7 @@
 #define WM_XECHO    ( WM_USER + 4 )   /* to A: returns mp1 * 2 */
 #define WM_XBPOST   ( WM_USER + 5 )   /* broadcast, posted */
 #define WM_XBSEND   ( WM_USER + 6 )   /* broadcast, sent */
+#define LIST_ITEM   "In program B"
 #define USER_WORD   0x5741524BUL  /* 'WARK' */
 
 #define LEFT_X      40
@@ -95,6 +97,8 @@ typedef struct {
     LONG  b_bcast_send;         /* WM_XBSEND's mp1 at B */
     LONG  veto_maximize;        /* B's client refuses SWP_MAXIMIZE */
     LONG  b_minmax;             /* WM_MINMAXFRAME calls at B */
+    ULONG child_list;           /* B's list box, one item */
+    char  text[32];             /* a buffer both programs have */
 } SHARED;
 
 static HAB     hab;
@@ -294,6 +298,36 @@ static void send_checks( void )
     check( "  it is still a window", WinIsWindow( hab, b ), TRUE );
 }
 
+static SHORT EXPENTRY never_called( PVOID a, PVOID b, PVOID c )
+{
+    (void)a; (void)b; (void)c;
+    return 0;
+}
+
+/* Messages with pointers to a control of the child's: its memory is not
+ * this program's, so only what lies in shared memory is followed. */
+static void pointer_checks( void )
+{
+    HWND  list = sh->child_list;
+    static char mine[32];
+    ULONG i, touched = 0;
+
+    memset( mine, 'a', sizeof( mine ) - 1 );
+    check( "LM_QUERYITEMTEXT into shared memory",
+           LONGFROMMR( WinSendMsg( list, LM_QUERYITEMTEXT, MPFROM2SHORT( 0, sizeof( sh->text ) ), MPFROMP( sh->text ) ) ),
+           (LONG)strlen( LIST_ITEM ) );
+    check_str( "  the other program's item", sh->text, LIST_ITEM );
+    check( "LM_QUERYITEMTEXT into this program's own memory",
+           LONGFROMMR( WinSendMsg( list, LM_QUERYITEMTEXT, MPFROM2SHORT( 0, sizeof( mine ) ), MPFROMP( mine ) ) ), 0 );
+    for( i = 0; i < sizeof( mine ) - 1; i++ ) if( mine[i] != 'a' ) touched++;
+    check( "  nothing written here", touched, 0 );
+    WinSendMsg( list, LM_SETITEMTEXT, MPFROMSHORT( 0 ), MPFROMP( mine ) );
+    WinSendMsg( list, LM_QUERYITEMTEXT, MPFROM2SHORT( 0, sizeof( sh->text ) ), MPFROMP( sh->text ) );
+    check_str( "LM_SETITEMTEXT from it changes nothing", sh->text, LIST_ITEM );
+    check( "CM_SORTRECORD with this program's procedure",
+           LONGFROMMR( WinSendMsg( list, CM_SORTRECORD, MPFROMP( never_called ), 0 ) ), 0 );
+}
+
 /* The calls that change the child's windows. */
 static void change_calls( void )
 {
@@ -389,6 +423,7 @@ static void parent_poll( void )
         query_checks();
         enum_checks();
         send_checks();
+        pointer_checks();
         a_deactivated = 0;
         sh->b_activated = 0;
         change_calls();
@@ -514,6 +549,8 @@ int main( void )
     if( is_child ) {
         WinSetWindowULong( client, QWL_USER, USER_WORD );
         WinSetHook( hab, HMQ_CURRENT, HK_SENDMSG, (PFN)SendHook, NULLHANDLE );
+        sh->child_list = WinCreateWindow( client, WC_LISTBOX, "", 0, 0, 0, 100, 60, client, HWND_TOP, 1, NULL, NULL );
+        WinSendMsg( sh->child_list, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( LIST_ITEM ) );
         sh->child_frame = frame;
         sh->child_client = client;
         sh->child_pid = own_pid();

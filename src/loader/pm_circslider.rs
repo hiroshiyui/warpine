@@ -176,8 +176,9 @@ impl Geometry {
         if inside(self.plus) {
             return Some(Hit::Button { up: true });
         }
-        let (dx, dy) = (x - self.center.0, y - self.center.1);
-        let r = self.radius + TICK_ROOM;
+        // In i64: a window may be a million pels wide.
+        let (dx, dy) = (i64::from(x) - i64::from(self.center.0), i64::from(y) - i64::from(self.center.1));
+        let r = i64::from(self.radius) + i64::from(TICK_ROOM);
         (dx * dx + dy * dy <= r * r).then_some(Hit::Dial)
     }
 }
@@ -545,6 +546,13 @@ mod tests {
 
     fn state(low: i16, high: i16, value: i16) -> CircState {
         CircState { low, high, value, ..CircState::default() }
+    }
+
+    #[test]
+    fn a_dial_as_large_as_a_window_may_be_is_hit() {
+        let g = Geometry::new(0, 1_000_000, 1_000_000);
+        for at in [(0, 0), (i32::from(i16::MAX), i32::from(i16::MIN)), (-1, 0)] { assert_eq!(g.hit(at), None, "{at:?}"); }
+        assert!(g.hit(g.center).is_some());
     }
 
     /// Round thirty-four: the SHORTs a query writes and the CSBITMAPDATA

@@ -335,7 +335,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   `MLM_QUERYFONT`'s system font as IBM Plex Sans at 10 points; an RGB colour answered in `MLE_INDEX` mode as the `CLR_*` index of the same colour, else `CLR_DEFAULT`;
   rows as high as a larger font's line plus the system font's leading, a smaller font keeping the system rows;
   `MLN_PIXVERTOVERFLOW` / `MLN_PIXHORZOVERFLOW` for typing, Shift+Del and Shift+Ins (`MLN_OVERFLOW` for messages), a key retried once after the owner's TRUE (refused without another notification should it overflow again) and the notification posted when the owner has no procedure;
-  `MLM_SETFORMATRECT`'s refused rectangle keeping its left and bottom, its right and top moved to the overflow; the caret's pel left out of a line's width.
+  the caret's pel left out of a line's width.
 - **The MLE's transfers and formats** (`pm_mle.rs`, 2026-12-07, Warpine's own reading of the PM Reference):
   `MLM_EXPORT`'s and the `MLM_QUERYFORMAT*` counts in bytes of the window's codepage (positions stay in characters); line ends kept as imported (CR LF or LF), soft breaks marked only in `MLFIE_WINFMT`;
   `MLM_IMPORT` keeping the selection on its text and returning the byte count it was given; `MLM_QUERYSELTEXT` writing a NUL; the default tab interval (64 pels); `MLM_DISABLEREFRESH` as `WinEnableWindowUpdate(FALSE)` on the MLE, not counted;

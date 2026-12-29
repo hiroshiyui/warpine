@@ -940,13 +940,14 @@ impl Loader {
                 let lay = self.notebook_layout(hwnd, &s, style, cx, cy);
                 let (px, py, pcx, pcy) = lay.page;
                 let (dl, db, dr, dt) = (px, py, cx - px - pcx, cy - py - pcy);
-                let out = if mp2 != 0 {
-                    super::pm_rect::Rectl { x_left: r.x_left + dl, y_bottom: r.y_bottom + db,
-                                            x_right: r.x_right - dr, y_top: r.y_top - dt }
-                } else {
-                    super::pm_rect::Rectl { x_left: r.x_left - dl, y_bottom: r.y_bottom - db,
-                                            x_right: r.x_right + dr, y_top: r.y_top + dt }
+                // Any numbers may be in the program's rectangle: one that
+                // has no answer is refused.
+                let moved = |v: i32, by: i32| if mp2 != 0 { v.checked_add(by) } else { v.checked_sub(by) };
+                let (Some(x_left), Some(y_bottom), Some(x_right), Some(y_top)) =
+                    (moved(r.x_left, dl), moved(r.y_bottom, db), moved(r.x_right, -dr), moved(r.y_top, -dt)) else {
+                    return Some(ok(false));
                 };
+                let out = super::pm_rect::Rectl { x_left, y_bottom, x_right, y_top };
                 ok(self.write_rectl_at(super::we_exec::message_pointer(1, mp1), out))
             }
             // mp1 = colour, mp2 = BKA_* attribute (index or RGB form).
@@ -1792,6 +1793,22 @@ mod tests {
             let st = fx.state();
             assert_eq!((st.page(page).unwrap().tab_text.as_str(), st.page(page).unwrap().status.as_str()), ("Second", "Second"));
         }
+    }
+
+    #[test]
+    fn a_page_rectangle_out_of_range_is_refused() {
+        let fx = fixture(0);
+        let rect = |v: [i32; 4]| for (i, v) in v.into_iter().enumerate() { fx.loader.guest_write::<i32>(BUF + 4 * i as u32, v).unwrap(); };
+        for corner in [i32::MIN, i32::MAX] {
+            for to_page in [0, 1] {
+                let r = [corner; 4];
+                rect(r);
+                assert_eq!(fx.send(BKM_CALCPAGERECT, BUF, to_page), 0, "{corner} {to_page}");
+                assert_eq!((0..4).map(|i| fx.loader.guest_read::<i32>(BUF + 4 * i).unwrap()).collect::<Vec<_>>(), r, "left as it was");
+            }
+        }
+        rect([0, 0, 300, 200]);
+        assert_eq!(fx.send(BKM_CALCPAGERECT, BUF, 1), 1);
     }
 
     /// ADR-0214: a page's data is the program's value, pointer-sized in a

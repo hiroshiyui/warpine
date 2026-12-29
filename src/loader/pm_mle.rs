@@ -58,8 +58,8 @@
 //! * `MLM_SETTABSTOP` / `MLM_QUERYTABSTOP`: the tab interval in pels.
 //! * `MLM_DISABLEREFRESH` / `MLM_ENABLEREFRESH`: drawing stops (the MLE
 //!   stays as it is on the screen) and starts again with a repaint.
-//! * `MLM_SETFORMATRECT` / `MLM_QUERYFORMATRECT`: mp1 a `RECTL` whose width
-//!   and height are the format rectangle, mp2 the `MLFFMTRECT_*` flags:
+//! * `MLM_SETFORMATRECT` / `MLM_QUERYFORMATRECT`: mp1 a `POINTL`, the width
+//!   and height of the format rectangle, mp2 the `MLFFMTRECT_*` flags:
 //!   with `MLFFMTRECT_LIMITHORZ` word wrap breaks lines at its width;
 //!   with `MLFFMTRECT_LIMITVERT` typing that would take the text below its
 //!   height is refused and the owner sent `MLN_PIXVERTOVERFLOW` (mp2 the
@@ -465,6 +465,21 @@ pub fn replace_all(chars: &[char], pat: &[char], with: &[char], start: usize, st
     Some((out, n))
 }
 
+/// The format rectangle of MLE `w` that follows its window: the window's
+/// size less the margins.
+fn window_format_size(w: &super::pm_types::OS2Window) -> (i32, i32) {
+    let [(_, _, cx, cy), ..] = mle_layout(w.style, w.cx, w.cy);
+    (cx, cy)
+}
+
+/// A `POINTL` as it lies in the program's memory.
+fn pointl(x: i32, y: i32) -> [u8; 8] {
+    let mut p = [0; 8];
+    p[..4].copy_from_slice(&x.to_le_bytes());
+    p[4..].copy_from_slice(&y.to_le_bytes());
+    p
+}
+
 impl super::Loader {
     /// An `MLM_*` text message for MLE `hwnd`; `None` for other messages.
     pub(super) fn mle_message(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> Option<u32> {
@@ -815,25 +830,26 @@ impl super::Loader {
         len
     }
 
-    /// `MLM_SETFORMATRECT`: the size of the `RECTL` at `prcl` and `flags`.
-    fn mle_set_format_rect(&self, hwnd: u32, prcl: GuestPtr, flags: u32) -> u32 {
+    /// `MLM_SETFORMATRECT`: the width and height of the `POINTL` at `size`
+    /// and `flags`. The window's size, less the margins, stands for a NULL
+    /// `size` and for a negative width or height (the PM Reference).
+    fn mle_set_format_rect(&self, hwnd: u32, size: GuestPtr, flags: u32) -> u32 {
         if flags & MLFFMTRECT_MATCHWINDOW != 0 {
             self.with_mle(hwnd, |w| { w.mle.format_rect = None; 1 });
         } else {
-            let Some(r) = self.read_bytes_at(prcl, 16) else { return 0 };
-            let at = |i: usize| i32::from_le_bytes(r[i..i + 4].try_into().expect("4 bytes"));
-            let (cx, cy) = ((at(8) - at(0)).max(0), (at(12) - at(4)).max(0));
+            let given = if size.is_null() { Some((-1, -1)) } else { self.i32_at(size, 0).zip(self.i32_at(size, 4)) };
+            let Some((cx, cy)) = given else { return 0 };
+            let Some(window) = self.with_mle_value(hwnd, |w| Some(window_format_size(w))) else { return 0 };
+            let (cx, cy) = (if cx < 0 { window.0 } else { cx }, if cy < 0 { window.1 } else { cy });
             let limits = flags & (MLFFMTRECT_LIMITHORZ | MLFFMTRECT_LIMITVERT);
             // A rectangle with limits the text already passes is refused:
-            // FALSE, the rectangle's size replaced with the overflow (the
+            // FALSE, the width and height replaced with the overflow (the
             // PM Reference).
             let (hover, vover) = self.format_rect_overflow(hwnd, (cx, cy, limits));
             if hover > 0 || vover > 0 {
-                let (left, bottom) = (at(0), at(4));
-                let mut out = r.clone();
-                out[8..12].copy_from_slice(&left.saturating_add(hover).to_le_bytes());
-                out[12..16].copy_from_slice(&bottom.saturating_add(vover).to_le_bytes());
-                let _ = self.write_bytes_at(prcl, &out); // best effort: the message fails (FALSE) either way
+                if !size.is_null() {
+                    let _ = self.write_bytes_at(size, &pointl(hover, vover)); // best effort: the message fails (FALSE) either way
+                }
                 return 0;
             }
             self.with_mle(hwnd, |w| { w.mle.format_rect = Some((cx, cy, limits)); 1 });
@@ -842,8 +858,6 @@ impl super::Loader {
         1
     }
 
-    /// `MLM_QUERYFORMATRECT`: the format rectangle at `prcl` (the text
-    /// area's size when none was set) and its flags at `pfl`.
     /// By how many pels MLE `hwnd`'s text, as it stands, passes a format
     /// rectangle `(cx, cy, limits)`: `(across, down)`, 0 where it fits or
     /// that way is not limited (across only without word wrap).
@@ -865,15 +879,15 @@ impl super::Loader {
         (across, down)
     }
 
-    fn mle_query_format_rect(&self, hwnd: u32, prcl: GuestPtr, pfl: GuestPtr) -> u32 {
+    /// `MLM_QUERYFORMATRECT`: the format rectangle's width and height in the
+    /// `POINTL` at `size` (the text area's when none was set) and its flags
+    /// at `pfl`.
+    fn mle_query_format_rect(&self, hwnd: u32, size: GuestPtr, pfl: GuestPtr) -> u32 {
         let Some((cx, cy, flags)) = self.with_mle_value(hwnd, |w| Some(w.mle.format_rect.unwrap_or_else(|| {
-            let [(_, _, cx, cy), ..] = mle_layout(w.style, w.cx, w.cy);
+            let (cx, cy) = window_format_size(w);
             (cx, cy, MLFFMTRECT_MATCHWINDOW)
         }))) else { return 0 };
-        let mut rect = [0u8; 16];
-        rect[8..12].copy_from_slice(&cx.to_le_bytes());
-        rect[12..16].copy_from_slice(&cy.to_le_bytes());
-        let ok = (prcl.is_null() || self.write_bytes_at(prcl, &rect).is_some())
+        let ok = (size.is_null() || self.write_bytes_at(size, &pointl(cx, cy)).is_some())
             && (pfl.is_null() || self.write_at::<u32>(pfl, flags).is_some());
         ok as u32
     }
@@ -1347,8 +1361,10 @@ mod tests {
         assert_eq!(send(MLM_QUERYSELTEXT, far + 0x600, 0), 3);
         assert_eq!(get(far + 0x600, 5), b"dog\0\xEE");
         // The format rectangle and the font, written there.
+        put(far + 0x700, &[0xEE; 12]);
         assert_eq!(send(MLM_QUERYFORMATRECT, far + 0x700, far + 0x720), 1);
-        assert_ne!(get(far + 0x708, 4), [0; 4], "a width");
+        assert_ne!(get(far + 0x700, 4), [0xEE; 4], "a width");
+        assert_eq!(get(far + 0x708, 4), [0xEE; 4], "a POINTL, and nothing after it");
         assert_eq!(get(far + 0x720, 4), MLFFMTRECT_MATCHWINDOW.to_le_bytes());
         put(far + 0x800, &[0xEE; 64]);
         send(MLM_QUERYFONT, far + 0x800, 0);

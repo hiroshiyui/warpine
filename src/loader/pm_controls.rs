@@ -2448,12 +2448,27 @@ mod tests {
         // height replaced by the overflow, the old rectangle kept.
         fx.with(mle, |win| { win.text = "x\ny".into(); win.mle.format_rect = None; });
         let rcl = fx.loader.shared.mem_mgr.lock_or_recover().alloc(16).unwrap();
-        let rect: Vec<u8> = [0i32, 0, 100, 20].iter().flat_map(|v| v.to_le_bytes()).collect();
-        fx.loader.guest_write_bytes(rcl, &rect).unwrap();
+        // A POINTL; what lies after it is the program's.
+        let put = |cx: i32, cy: i32| {
+            let size: Vec<u8> = [cx, cy, 77, i32::MIN].iter().flat_map(|v| v.to_le_bytes()).collect();
+            fx.loader.guest_write_bytes(rcl, &size).unwrap();
+        };
+        let back = || -> Vec<i32> {
+            fx.loader.guest_read_bytes(rcl, 16).unwrap().chunks(4).map(|b| i32::from_le_bytes(b.try_into().unwrap())).collect()
+        };
+        put(100, 20);
         assert_eq!(fx.send(mle, MLM_SETFORMATRECT, rcl, MLFFMTRECT_LIMITVERT), 0);
-        let back = fx.loader.guest_read_bytes(rcl, 16).unwrap();
-        assert_eq!(i32::from_le_bytes(back[12..16].try_into().unwrap()), 2 * CONTROL_LINE_H - 20);
+        assert_eq!(back(), [0, 2 * CONTROL_LINE_H - 20, 77, i32::MIN]);
         assert_eq!(fx.with(mle, |win| win.mle.format_rect), None, "not applied");
+        // Extreme numbers: the window's size for a negative one.
+        put(i32::MIN, i32::MAX);
+        assert_eq!(fx.send(mle, MLM_SETFORMATRECT, rcl, 0), 1);
+        put(1, 2);
+        assert_eq!(fx.send(mle, MLM_QUERYFORMATRECT, rcl, 0), 1);
+        let set = back();
+        assert!(set[0] > 0 && set[1..] == [i32::MAX, 77, i32::MIN], "{set:?}");
+        assert_eq!(fx.send(mle, MLM_SETFORMATRECT, 0, 0), 1, "NULL: the window's size");
+        assert_eq!(fx.with(mle, |win| win.mle.format_rect.map(|r| r.0)), Some(set[0]));
     }
 
     /// The MLN_OVERFLOW notifications MLE `mle`'s owner has waiting, as

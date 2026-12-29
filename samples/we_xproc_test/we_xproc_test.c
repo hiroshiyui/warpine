@@ -17,6 +17,7 @@
 #define INCL_WIN
 #define INCL_DOS
 #include <os2.h>
+#include <stdio.h>
 #include <string.h>
 
 #define SHARED_NAME "\\SHAREMEM\\WARPINE_WE_XPROC"
@@ -29,6 +30,7 @@
 #define POLL_MS     100
 #define MAX_POLLS   100
 
+#define LIST_ITEM "In the child"
 #define WIDE1 ((MPARAM)(ULONG_PTR)0x0000000123456789ULL)
 #define WIDE2 ((MPARAM)(ULONG_PTR)0xFEDCBA9800000042ULL)
 /* The child's answer to WM_WIDE: past 32 bits. */
@@ -39,6 +41,8 @@ typedef struct {
     volatile ULONG ready;
     volatile ULONG posted;   /* 1: whole, 2: not */
     volatile ULONG bcast;    /* the same */
+    volatile ULONG list;     /* the child's list box, one item */
+    char text[32];           /* a buffer both programs have */
 } SHARED;
 
 static SHARED *sh;
@@ -90,6 +94,23 @@ static APIRET start_child(void)
 
 static int whole(MPARAM a, MPARAM b) { return a == WIDE1 && b == WIDE2; }
 
+/* The child's list box follows a pointer into shared memory only, and keeps
+ * an item's handle whole. */
+static void list_checks(HWND list)
+{
+    char *far_text;
+    check("LM_QUERYITEMTEXT into shared memory",
+          WinSendMsg(list, LM_QUERYITEMTEXT, MPFROM2SHORT(0, sizeof sh->text), MPFROMP(sh->text)) == (MRESULT)strlen(LIST_ITEM)
+              && strcmp(sh->text, LIST_ITEM) == 0);
+    if (DosAllocMem((PPVOID)&far_text, sizeof sh->text, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY) != NO_ERROR) far_text = NULL;
+    if (far_text) strcpy(far_text, "mine");
+    check("... into memory past 4 GB of this program's own: refused, nothing written",
+          far_text && WinSendMsg(list, LM_QUERYITEMTEXT, MPFROM2SHORT(0, sizeof sh->text), MPFROMP(far_text)) == 0
+              && strcmp(far_text, "mine") == 0);
+    check("LM_SETITEMHANDLE with a value past 32 bits", WinSendMsg(list, LM_SETITEMHANDLE, 0, WIDE1) == (MRESULT)TRUE);
+    check("... LM_QUERYITEMHANDLE gives it back whole", WinSendMsg(list, LM_QUERYITEMHANDLE, 0, 0) == (MRESULT)WIDE1);
+}
+
 /* The parent's checks, once the child is ready. */
 static void parent_step(HWND hwnd)
 {
@@ -101,6 +122,7 @@ static void parent_step(HWND hwnd)
               WinSendMsg(child, WM_ASK, WIDE1, WIDE2) == (MRESULT)1);
         check("WinSendMsg's MRESULT past 32 bits comes back whole",
               WinSendMsg(child, WM_WIDE, 0, 0) == WIDE_RESULT);
+        list_checks((HWND)sh->list);
         check("WinPostMsg to another WE program", WinPostMsg(child, WM_NOTE, WIDE1, WIDE2));
         check("WinBroadcastMsg(HWND_DESKTOP) with wide parameters",
               WinBroadcastMsg(HWND_DESKTOP, WM_BCAST, WIDE1, WIDE2, BMSG_POST | BMSG_DESCENDANTS));
@@ -183,6 +205,8 @@ int main(void)
                                is_child ? "WE program B" : "WE program A", 0, NULLHANDLE, 0, &client);
     WinSetWindowPos(frame, HWND_TOP, is_child ? 340 : 20, 100, 300, 160, SWP_MOVE | SWP_SIZE | SWP_SHOW);
     if (is_child) {
+        sh->list = WinCreateWindow(client, WC_LISTBOX, "", 0, 0, 0, 100, 60, client, HWND_TOP, 1, NULL, NULL);
+        WinSendMsg(sh->list, LM_INSERTITEM, MPFROMSHORT(LIT_END), MPFROMP(LIST_ITEM));
         sh->child_client = (ULONG)client;
         sh->ready = 1;
     } else {
@@ -192,11 +216,7 @@ int main(void)
     while (WinGetMsg(hab, &qmsg, NULLHANDLE, 0, 0))
         WinDispatchMsg(hab, &qmsg);
     if (!is_child) {
-        strcpy(line, "we_xproc_test: done ");
-        line[20] = (char)('0' + passed);
-        line[21] = '/';
-        line[22] = (char)('0' + checks);
-        strcpy(line + 23, "\r\n");
+        sprintf(line, "we_xproc_test: done %d/%d\r\n", passed, checks);
         out(line);
     }
     WinDestroyWindow(frame);
