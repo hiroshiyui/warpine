@@ -340,3 +340,5 @@ the segment calls' prototypes, `DM_*`, `GPIT_*` and the segment errors, ADR-0201
 - Package signatures (ADR-0226):
   [RFC 9580](https://www.rfc-editor.org/rfc/rfc9580.html) (OpenPGP); GnuPG's [`gpg(1)`](https://www.gnupg.org/documentation/manuals/gnupg/Invoking-GPG.html) and its `doc/DETAILS` (the `--with-colons` records);
   as a design to learn from, Debian's [`apt-secure(8)`](https://manpages.debian.org/unstable/apt/apt-secure.8.en.html) and [`sources.list(5)`](https://manpages.debian.org/unstable/apt/sources.list.5.en.html).
+- Servo and thread-local storage (ADR-0248), as designs only: the ADR lists Servo's and `mozjs`'s source files and policies;
+  the [System V psABI for AMD64](https://gitlab.com/x86-psABIs/x86-64-ABI), Ulrich Drepper's [ELF Handling For Thread-Local Storage](https://www.akkadia.org/drepper/tls.pdf) and [Rust's target tier policy](https://doc.rust-lang.org/rustc/target-tier-policy.html).

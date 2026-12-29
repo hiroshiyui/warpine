@@ -465,6 +465,10 @@ What is left, none of it blocking a program known today:
   - [ ] `FILEDLG.ulUser` and `FONTDLG.ulUser` pass through a converted copy (`we_structs.rs`), so widening them needs a member the conversion keeps whole.
     `DRAGITEM.ulItemID`, `REQUESTDATA.ulData` and `SEMRECORD.ulUser` stay 32 bits by decision (shared between programs of both widths, or returned through a `PULONG`).
   - [ ] A drag's polygon image (`DRG_POLYGON`) names its points in `DRAGIMAGE.hImage`, an `LHANDLE` of 32 bits, so a WE program must have them below 4 GB.
+- [ ] **Thread-local storage and Servo** (ADR-0248)
+  - [ ] Before 1.0, with the WE contract (round 9 of the stable APIs): FS belongs to the compiler's thread-local storage, and the TIB is found by `DosGetInfoBlocks` alone.
+    A bit in the WE header tells the new programs; those already built keep the old rule.
+  - [ ] After 1.0, each stage on the maintainer's word: images past 16 MB, thread-local storage and a GOT; a POSIX library and libc++ with threads; Rust's `std`; SpiderMonkey; Servo in a PM window; then its input, packages, JIT and processes.
 - [ ] **SOM:** the metrics calls (`somSaveMetrics`, `somWriteMetrics`) no public header declares, so neither the SDK nor WE programs have them.
 - [ ] **Built for both widths when they are built:**
   any further hook kind (PM's *Hooks* item; `we_calls_in.rs`'s test fails until it is decided there), and the messages with pointers not built yet (the help manager's `HM_CREATE_HELP_TABLE` and its like, `LM_INSERTMULTITEMS`).
