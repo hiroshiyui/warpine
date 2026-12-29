@@ -1139,7 +1139,7 @@ mod tests {
         // the program in it, and the file's identity.
         let (program, script) = shell.find_program("C:\\APPS\\X.WAP\\BIN\\TOOL.EXE").expect("found inside the package");
         assert!(!script);
-        assert!(matches!(&program, crate::loader::process::ProgramFile::InPackage { program, .. } if program == "BIN/TOOL.EXE"),
+        assert!(matches!(&program, crate::loader::program_file::ProgramFile::InPackage { program, .. } if program == "BIN/TOOL.EXE"),
                 "{program:?}");
         assert!(shell.find_program("C:\\APPS\\X.WAP\\BIN\\NONE.EXE").is_none());
     }
@@ -1597,7 +1597,7 @@ mod tests {
         let shell = CmdShell::new(Arc::clone(&loader.shared), parse_env(&["PATH=C:\\NONE;C:\\BIN"]));
         let found = |name: &str| shell.find_program(name)
             .map(|(p, script)| match p {
-                crate::loader::process::ProgramFile::Host(p) => (p.strip_prefix(drive.path()).unwrap().display().to_string(), script),
+                crate::loader::program_file::ProgramFile::Host(p) => (p.strip_prefix(drive.path()).unwrap().display().to_string(), script),
                 other => panic!("a host file expected: {other:?}"),
             });
         assert_eq!(found("tool"), Some(("BIN/TOOL.EXE".into(), false)), "along PATH, .EXE first");

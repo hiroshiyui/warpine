@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // OS/2 process management API implementations.
-// DosExecPgm, DosWaitChild, DosKillProcess, DosQueryAppType.
+// DosExecPgm, DosWaitChild. (What a program's file is: program_file.rs.)
 
 use std::process::Command;
 use std::io::Read;
@@ -11,20 +11,10 @@ use log::{debug, warn};
 use super::child_start::{NewChild, NotStarted};
 use super::constants::*;
 use super::mutex_ext::MutexExt;
+use super::program_file::{ProgramFile, Program};
 use super::doscalls::HandleTarget;
 use super::session_threads::Life;
 use super::threads::DCWW_NOWAIT;
-
-/// The program `warpine` runs as its built-in shell (main.rs): what an
-/// asynchronous `DosExecPgm` of CMD.EXE starts.
-const BUILTIN_SHELL_ARG: &str = "CMD.EXE";
-
-/// Whether `prog_name` names Warpine's built-in shell, CMD.EXE (or
-/// OS2SHELL.EXE), in any folder.
-fn is_builtin_shell(prog_name: &str) -> bool {
-    let base = prog_name.rsplit(['\\', '/']).next().unwrap_or(prog_name);
-    base.eq_ignore_ascii_case("CMD.EXE") || base.eq_ignore_ascii_case("OS2SHELL.EXE")
-}
 
 /// The longest pause of a `DCWA_PROCESSTREE` wait: a descendant is found
 /// while its parent still runs, so one that starts a program and ends
@@ -84,6 +74,15 @@ impl ProcessTree {
     }
 }
 
+/// The error of a child the host did not start.
+pub(super) fn start_error(e: &std::io::Error) -> u32 {
+    // The environment is the one thing that can be too large for it.
+    if e.kind() == std::io::ErrorKind::ArgumentListTooLong { return ERROR_BAD_ENVIRONMENT; }
+    // No more processes, or no memory for one.
+    if e.kind() == std::io::ErrorKind::WouldBlock { return ERROR_NOT_ENOUGH_MEMORY; }
+    super::vfs::Os2Error::of_host(e).0
+}
+
 /// What a child process gets for one of its standard handles.
 enum ChildStdio {
     /// The parent's console: the child's output is relayed into it.
@@ -92,57 +91,6 @@ enum ChildStdio {
     Host(std::process::Stdio),
     /// The parent closed the handle.
     Closed,
-}
-
-/// Why a 16-bit program is refused (ADR-0220; Warpine's own words).
-pub const NO_16_BIT_PROGRAMS: &str =
-    "it is a 16-bit OS/2 1.x program, and Warpine no longer runs those (the real OS/2 does, in a virtual machine)";
-
-/// The signature of `file`'s new header: at the MZ header's `e_lfanew`, or
-/// at the file's start without an MZ stub. The file is left at its start,
-/// where the parsers read from.
-pub(crate) fn new_header_signature(file: &mut (impl Read + std::io::Seek + ?Sized)) -> Option<[u8; 2]> {
-    let found = signature_in(file);
-    file.rewind().ok()?;
-    found
-}
-
-/// [`new_header_signature`], leaving the file where it read last.
-fn signature_in(file: &mut (impl Read + std::io::Seek + ?Sized)) -> Option<[u8; 2]> {
-    /// `e_lfanew`'s place in the MZ header.
-    const E_LFANEW: u64 = 0x3C;
-    let mut sig_at = |at: u64| {
-        let mut sig = [0u8; 2];
-        file.seek(std::io::SeekFrom::Start(at)).ok()?;
-        file.read_exact(&mut sig).ok().map(|()| sig)
-    };
-    let first = sig_at(0)?;
-    if &first != b"MZ" { return Some(first); }
-    let (low, high) = (sig_at(E_LFANEW)?, sig_at(E_LFANEW + 2)?);
-    sig_at(u64::from(u32::from_le_bytes([low[0], low[1], high[0], high[1]])))
-}
-
-/// Whether program file `file` is a 16-bit (NE) one.
-pub(super) fn is_16_bit(shared: &super::SharedState, file: &ProgramFile) -> bool {
-    file.module().open(shared).ok().and_then(|mut f| new_header_signature(&mut *f)) == Some(*b"NE")
-}
-
-/// Whether program file `file` is a file that starts like an OS/2
-/// executable (an MZ stub, or a bare LX or WE header) and is no 16-bit program
-/// (ADR-0220), or a package
-/// (ADR-0165: a `.WAP` file, a ZIP file's signature), which a child
-/// `warpine` runs as its program.
-pub(super) fn is_executable(shared: &super::SharedState, file: &ProgramFile) -> bool {
-    let package = match file {
-        ProgramFile::Host(p) => {
-            if !p.is_file() { return false; }
-            p.extension().is_some_and(|e| e.eq_ignore_ascii_case("wap"))
-        }
-        ProgramFile::Packaged { .. } | ProgramFile::InPackage { .. } => false,
-    };
-    let mut sig = [0u8; 2];
-    file.module().open(shared).and_then(|mut f| f.read_exact(&mut sig)).is_ok()
-        && (matches!(&sig, b"MZ" | b"LX" | b"WE") && !is_16_bit(shared, file) || package && &sig == b"PK")
 }
 
 impl super::Loader {
@@ -264,12 +212,17 @@ impl super::Loader {
         let prog_name = self.read_guest_string(p_name);
         debug!("  DosExecPgm(prog='{}', execFlag={})", prog_name, exec_flag);
 
-        let program = match self.program_to_run(&prog_name) {
-            Ok(program) => program,
-            Err(code) => {
-                self.report_failing_name(p_objname, cb_objname, &prog_name);
-                return code;
-            }
+        let failed = |code: u32| {
+            self.report_failing_name(p_objname, cb_objname, &prog_name);
+            code
+        };
+        if !matches!(exec_flag, EXEC_SYNC | EXEC_ASYNC | EXEC_ASYNCRESULT | EXEC_BACKGROUND) {
+            warn!("  DosExecPgm: unsupported execFlag={exec_flag}");
+            return ERROR_INVALID_FUNCTION;
+        }
+        let program = match self.program_to_run(&prog_name) { Ok(program) => program, Err(code) => return failed(code) };
+        let env = if p_env == 0 { self.own_environment() } else {
+            match self.whole_env_block(p_env) { Some(env) => env, None => return ERROR_BAD_ENVIRONMENT }
         };
 
         let mut new = match NewChild::admit(&self.shared) {
@@ -288,11 +241,14 @@ impl super::Loader {
         // and lose their quoting (code review 2026-12-08: a second, unused
         // copy of them went there).
         program.command_arg(&mut new.cmd);
-        let env = if p_env != 0 { self.read_env_block(p_env) } else { self.own_environment() };
         self.set_child_startup(&mut new.cmd, p_arg, &env);
 
-        match exec_flag {
-            EXEC_SYNC => match self.run_and_wait(new) {
+        let not_started = |e: std::io::Error| {
+            warn!("  DosExecPgm: spawn failed: {}", e);
+            failed(start_error(&e))
+        };
+        if exec_flag == EXEC_SYNC {
+            return match self.run_and_wait(new) {
                 Ok(Some(exit_code)) => {
                     if p_res != 0 {
                         // How it ended, as DosWaitChild reports it (code
@@ -303,78 +259,36 @@ impl super::Loader {
                     NO_ERROR
                 }
                 Ok(None) => ERROR_FILE_NOT_FOUND,
-                Err(e) => {
-                    warn!("  DosExecPgm: spawn failed: {}", e);
-                    self.report_failing_name(p_objname, cb_objname, &prog_name);
-                    ERROR_FILE_NOT_FOUND
+                Err(e) => not_started(e),
+            };
+        }
+        match self.run_beside(new, exec_flag) {
+            Ok(()) => {
+                // "The PID is stored in the codeTerminate field"
+                // (CP Reference, EXEC_ASYNC / EXEC_ASYNCRESULT).
+                if p_res != 0 {
+                    self.write_out::<u32>(p_res, pid);
+                    self.write_out::<u32>(p_res.wrapping_add(4), 0);
                 }
-            },
-            EXEC_ASYNC | EXEC_ASYNCRESULT | EXEC_BACKGROUND => match self.run_beside(new, exec_flag) {
-                Ok(()) => {
-                    // "The PID is stored in the codeTerminate field"
-                    // (CP Reference, EXEC_ASYNC / EXEC_ASYNCRESULT).
-                    if p_res != 0 {
-                        self.write_out::<u32>(p_res, pid);
-                        self.write_out::<u32>(p_res.wrapping_add(4), 0);
-                    }
-                    NO_ERROR
-                }
-                Err(e) => {
-                    warn!("  DosExecPgm: spawn failed: {}", e);
-                    self.report_failing_name(p_objname, cb_objname, &prog_name);
-                    ERROR_FILE_NOT_FOUND
-                }
-            },
-            _ => {
-                warn!("  DosExecPgm: unsupported execFlag={}", exec_flag);
-                ERROR_INVALID_FUNCTION
+                NO_ERROR
             }
+            Err(e) => not_started(e),
         }
     }
 
-    /// The program `DosExecPgm` is asked to run, or its error.
+    /// The program `DosExecPgm` is asked to run, or its error: looked at
+    /// here, before a child is made, which would end at once (ADR-0220,
+    /// 0244, 0247).
     fn program_to_run(&self, prog_name: &str) -> Result<ProgramFile, u32> {
-        // CMD.EXE / OS2SHELL.EXE are Warpine's built-in shell: a child
-        // process as any other (`warpine CMD.EXE`: main.rs), with its own
-        // process id for DosWaitChild and DosKillProcess (code review
-        // 2026-12-08). Run synchronously from a program in a window it gets
-        // the window's keys (`key_relay.rs`, ADR-0014 addendum), so it no
-        // longer runs in this process.
-        if is_builtin_shell(prog_name) { return Ok(ProgramFile::Host(std::path::PathBuf::from(BUILTIN_SHELL_ARG))); }
-        let Some(program) = self.resolve_program(prog_name) else {
-            warn!("  DosExecPgm: cannot resolve '{}' via VFS", prog_name);
-            return Err(ERROR_FILE_NOT_FOUND);
-        };
-        // A 16-bit program is no longer run (ADR-0220): refused here,
-        // before a child is made.
-        if is_16_bit(&self.shared, &program) {
-            warn!("  DosExecPgm: '{prog_name}': {NO_16_BIT_PROGRAMS}");
-            return Err(ERROR_BAD_EXE_FORMAT);
-        }
-        // Nor is what cannot be a program: a folder, a text (ADR-0244: the
-        // call said NO_ERROR, and the child ended at once).
-        if !is_executable(&self.shared, &program) {
-            warn!("  DosExecPgm: '{prog_name}' is no program");
-            return Err(ERROR_BAD_EXE_FORMAT);
-        }
-        // Nor a WE program that needs calls WE programs do not have
-        // (ADR-0245). A DLL it lacks is found out by its own process.
-        if let Some((code, why)) = self.refused_for_calls(&program) {
+        // No extension is added to the name.
+        let file = self.find_program(prog_name, "")?;
+        let program = Program::read(&self.shared, &file)?;
+        program.may_start().inspect_err(|rc| warn!("  DosExecPgm: '{prog_name}' is no program to start here: error {rc}"))?;
+        if let Some((code, why)) = self.refused_for_calls(&file, &program) {
             warn!("  DosExecPgm: {why}");
             return Err(code);
         }
-        Ok(program)
-    }
-
-    /// The error of WE program `program` that needs calls Warpine does not
-    /// have, and its message.
-    pub(super) fn refused_for_calls(&self, program: &ProgramFile) -> Option<(u32, String)> {
-        let module = program.module();
-        let mut file = module.open(&self.shared).ok()?;
-        if new_header_signature(&mut *file) != Some(*b"WE") { return None; }
-        file.rewind().ok()?;
-        let lx = crate::lx::LxFile::parse_any(&mut file).ok()?;
-        super::missing::refused_program(&module.file_name().to_ascii_uppercase(), &lx)
+        Ok(file)
     }
 
     /// `EXEC_SYNC`: run `new` to its end; its exit code, or `None` when
@@ -456,43 +370,6 @@ impl super::Loader {
             }
         }
         Ok(())
-    }
-
-    /// The file of program `prog_name` (DosExecPgm, WinStartApp,
-    /// DosQueryAppType): resolved via the DriveManager VFS (C:\ → host
-    /// path, case-insensitive lookup, per-drive current directory, etc.).
-    /// The program's own OS/2 name (what a shell starts to run a copy of
-    /// itself, as 4OS2 does for a pipe) is its host executable. A package's
-    /// process finds the programs in its package's folder there (ADR-0165).
-    pub(crate) fn resolve_program(&self, prog_name: &str) -> Option<ProgramFile> {
-        if let Some(found) = self.packaged_program(prog_name) { return Some(found); }
-        if let Some(found) = self.program_in_package(prog_name) { return Some(found); }
-        let own = (!prog_name.is_empty() && prog_name.eq_ignore_ascii_case(&self.os2_exe_path()))
-            .then(|| std::fs::canonicalize(&*self.shared.exe_name.lock_or_recover()).ok())
-            .flatten();
-        own.or_else(|| self.shared.drive_mgr.lock_or_recover().resolve_to_host_path(prog_name)).map(ProgramFile::Host)
-    }
-
-    /// `prog_name` as a program in this process's package: a file in the
-    /// package's folder.
-    fn packaged_program(&self, prog_name: &str) -> Option<ProgramFile> {
-        let folder = self.shared.package_folder.lock_or_recover().clone()?;
-        let dm = self.shared.drive_mgr.lock_or_recover();
-        let os2 = dm.qualified_name(prog_name).ok()?;
-        let rel = os2.get(..folder.len()).filter(|f| f.eq_ignore_ascii_case(&folder))
-            .and_then(|_| os2[folder.len()..].strip_prefix('\\')).filter(|r| !r.is_empty())?;
-        if !dm.is_file_path(&os2) { return None; }
-        let package = std::fs::canonicalize(&*self.shared.exe_name.lock_or_recover()).ok()?;
-        Some(ProgramFile::Packaged { package, program: rel.replace('\\', "/"), os2 })
-    }
-
-    /// `prog_name` as a program inside a package, named from outside it
-    /// (ADR-0170 addendum): a folder of its OS/2 path is a `.WAP` file, and
-    /// the rest of the path names a file in that package
-    /// (`C:\WARPINE\APPS\X.WAP\BIN\TOOL.EXE`). The package runs it
-    /// under its own manifest, as it runs its main program.
-    fn program_in_package(&self, prog_name: &str) -> Option<ProgramFile> {
-        program_in_package_at(&self.shared, prog_name)
     }
 
     /// DosWaitChild (ordinal 280): wait for a child process.
@@ -600,62 +477,6 @@ impl super::Loader {
         self.write_out::<u8>(p_objname.wrapping_add(n as u32), 0);
     }
 
-    /// DosQueryAppType (ordinal 323): query application type.
-    ///
-    /// Resolves the path through the DriveManager VFS (same as DosExecPgm /
-    /// DosFindFirst), then inspects the MZ/LX/NE signature to determine the
-    /// OS/2 application-type flags.
-    pub fn dos_query_app_type(&self, psz_name: u32, p_flags: u32) -> u32 {
-        // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
-        if p_flags != 0 && !self.guest_output_ok(p_flags, 4) { return ERROR_INVALID_PARAMETER; }
-        let name = self.read_guest_string(psz_name);
-        debug!("  DosQueryAppType('{}')", name);
-
-        // As DosExecPgm finds it: the program's own name is its file.
-        let Some(path) = self.resolve_program(&name) else { return ERROR_FILE_NOT_FOUND };
-        // A program in a package is read through its drive.
-        let Ok(mut f) = path.module().open(&self.shared) else { return ERROR_FILE_NOT_FOUND };
-
-        // Detect executable type from MZ stub + secondary signature.
-        // FAPPTYP_* flags (OS/2 Toolkit header values):
-        //   0x0001 NOTWINDOWCOMPAT  — text-mode OS/2 32-bit app
-        //   0x0002 WINDOWCOMPAT     — PM-capable OS/2 app
-        //   0x0003 WINDOWAPI        — PM app
-        //   0x0010 DLL              — dynamic link library
-        //   0x0020 DOS              — real-mode DOS app
-        let app_type = {
-            use std::io::SeekFrom;
-            let mut mz = [0u8; 64];
-            if f.read_exact(&mut mz).is_ok() && mz[0] == b'M' && mz[1] == b'Z' {
-                // Read e_lfanew (offset 0x3C) to find secondary header
-                let e_lfanew = u32::from_le_bytes([mz[60], mz[61], mz[62], mz[63]]);
-                let mut sig = [0u8; 2];
-                if f.seek(SeekFrom::Start(e_lfanew as u64)).is_ok()
-                    && f.read_exact(&mut sig).is_ok()
-                {
-                    match &sig {
-                        // A WE program (ADR-0180 addendum): a text-mode one,
-                        // marked as Warpine's 64-bit format.
-                        b"WE" => FAPPTYP_NOTWINDOWCOMPAT | WRP_FAPPTYP_WE,
-                        b"LX" => 1, // FAPPTYP_NOTWINDOWCOMPAT — OS/2 32-bit LX
-                        b"NE" => 1, // OS/2 16-bit NE
-                        b"PE" => 0, // PE — not an OS/2 app
-                        _    => 1, // Unknown secondary — assume OS/2
-                    }
-                } else {
-                    1 // MZ only, no secondary header — treat as OS/2
-                }
-            } else {
-                0 // not an MZ executable
-            }
-        };
-
-        if p_flags != 0 {
-            self.write_out::<u32>(p_flags, app_type);
-        }
-        NO_ERROR
-    }
-
     /// Start the OS/2 program at `os2_path` (a drive path) as a process of
     /// this session that is no program's child (ADR-0162 addendum: the
     /// Workplace Shell started on demand), as [`start_session_process`]
@@ -753,7 +574,6 @@ mod tests {
     /// sets is not given its starter's open files.
     #[test]
     fn a_confined_program_takes_no_files() {
-        use super::ProgramFile;
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("Prog.exe");
         assert!(ProgramFile::Host(program.clone()).takes_files());
@@ -773,7 +593,19 @@ mod tests {
         assert!(child_echo_off(true, false, false), "a pipe or file does not");
         assert!(child_echo_off(true, true, true), "nor a console of a quiet process");
     }
-    use super::{split_package_name, ChildStdio, ProgramFile};
+    use super::ChildStdio;
+
+    /// ADR-0247: a program the host does not start was always
+    /// `ERROR_FILE_NOT_FOUND`.
+    #[test]
+    fn a_program_the_host_does_not_start_has_a_reason() {
+        use super::super::constants::*;
+        for (errno, error) in [(libc::E2BIG, ERROR_BAD_ENVIRONMENT), (libc::EAGAIN, ERROR_NOT_ENOUGH_MEMORY), (libc::ENOMEM, ERROR_NOT_ENOUGH_MEMORY),
+                               (libc::EMFILE, super::super::vfs::Os2Error::TOO_MANY_OPEN_FILES.0), (libc::EACCES, ERROR_ACCESS_DENIED), (libc::ENOENT, ERROR_FILE_NOT_FOUND)] {
+            assert_eq!(super::start_error(&std::io::Error::from_raw_os_error(errno)), error, "errno {errno}");
+        }
+    }
+    use super::super::program_file::ProgramFile;
     use super::super::managers::ProcessManager;
     use super::super::Loader;
     use super::super::mutex_ext::MutexExt;
@@ -790,182 +622,6 @@ mod tests {
         assert_eq!(l.dos_wait_child(0, 1, 0x3000, 0x3010, 4242), ERROR_INVALID_PROCID);
     }
 
-    /// DosQueryAppType resolves paths through the DriveManager VFS and
-    /// classifies MZ+LX executables as FAPPTYP_NOTWINDOWCOMPAT (1).
-    #[test]
-    fn test_dos_query_app_type_lx_exe() {
-        let path = "samples/hello/hello.exe";
-        if !std::path::Path::new(path).exists() { return; }
-
-        let loader = Loader::new_mock();
-        // Mount C: → samples/hello/ so "C:\hello.exe" resolves correctly
-        {
-            let mut dm = loader.shared.drive_mgr.lock_or_recover();
-            dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new("samples/hello".into()).unwrap()));
-        }
-        // Write "C:\hello.exe" into guest memory at address 0x3000
-        let name = b"C:\\hello.exe\0";
-        loader.guest_write_bytes(0x3000, name).unwrap();
-        let p_flags = 0x3100u32;
-        loader.guest_write::<u32>(p_flags, 0xDEAD).unwrap();
-
-        let rc = loader.dos_query_app_type(0x3000, p_flags);
-        assert_eq!(rc, 0, "DosQueryAppType should return NO_ERROR");
-        let flags = loader.guest_read::<u32>(p_flags).unwrap();
-        assert_eq!(flags, 1, "LX exe should be FAPPTYP_NOTWINDOWCOMPAT (1)");
-    }
-
-    /// A name through a package's file (ADR-0170 addendum) splits at its
-    /// first folder ending in `.WAP`, any case; without the rest, or
-    /// without such a folder, it is no such name.
-    #[test]
-    fn names_through_a_package_split_at_the_wap() {
-        assert_eq!(split_package_name("C:\\APPS\\X.WAP\\BIN\\T.EXE"), Some(("C:\\APPS\\X.WAP", "BIN\\T.EXE")));
-        assert_eq!(split_package_name("C:\\APPS\\x.wap\\T.EXE"), Some(("C:\\APPS\\x.wap", "T.EXE")));
-        assert_eq!(split_package_name("C:\\A.WAP\\B.WAP\\T.EXE"), Some(("C:\\A.WAP", "B.WAP\\T.EXE")), "the first one");
-        assert_eq!(split_package_name("C:\\APPS\\X.WAP"), None, "the package itself");
-        assert_eq!(split_package_name("C:\\APPS\\X.WAP\\"), None);
-        assert_eq!(split_package_name("C:\\APPS\\XWAP\\T.EXE"), None);
-        assert_eq!(split_package_name("C:\\.WAP\\T.EXE"), Some(("C:\\.WAP", "T.EXE")));
-        assert_eq!(split_package_name(".WAP\\T.EXE"), Some((".WAP", "T.EXE")));
-    }
-
-    /// A program inside a package's file, named from outside it
-    /// (ADR-0170 addendum): `DosExecPgm`, `WinStartApp` and
-    /// `DosQueryAppType` find it and read it from inside the package; a
-    /// file it does not hold, a path out of it, a folder, or the same name
-    /// through a file that is no package find nothing.
-    #[test]
-    fn a_program_inside_a_package_is_named_through_its_file() {
-        // An MZ stub whose e_lfanew (0x3C) points at an LX header.
-        let mut tool = vec![0u8; 0x42];
-        tool[..2].copy_from_slice(b"MZ");
-        tool[0x3C] = 0x40;
-        tool[0x40..].copy_from_slice(b"LX");
-        let files: Vec<(String, Vec<u8>)> = [("WAP.TOML", &b"[package]\n"[..]), ("BIN/Tool.EXE", &tool[..]), ("BIN/NOTE.TXT", b"note")]
-            .iter().map(|(n, d)| (n.to_string(), d.to_vec())).collect();
-        let c = tempfile::TempDir::new().unwrap();
-        std::fs::create_dir_all(c.path().join("APPS")).unwrap();
-        std::fs::write(c.path().join("APPS/X.WAP"), crate::wap::zip::write(&files).unwrap()).unwrap();
-        std::fs::write(c.path().join("APPS/JUNK.WAP"), b"not a package").unwrap();
-        let loader = Loader::new_mock();
-        loader.shared.drive_mgr.lock_or_recover()
-            .mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(c.path().to_path_buf()).unwrap()));
-        let wap = c.path().join("APPS/X.WAP").canonicalize().unwrap();
-        let found = loader.resolve_program("c:\\apps\\x.wap\\bin\\tool.exe");
-        use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::metadata(&wap).unwrap();
-        let identity = (meta.dev(), meta.ino());
-        assert_eq!(found, Some(ProgramFile::InPackage { package: wap.clone(), program: "BIN/Tool.EXE".into(), identity }),
-                   "spelled as the package spells it, with the file's identity");
-        let mut bytes = Vec::new();
-        found.unwrap().module().open(&loader.shared).unwrap().read_to_end(&mut bytes).unwrap();
-        assert_eq!(bytes, tool, "read from inside the package");
-        loader.shared.drive_mgr.lock_or_recover().set_current_dir("C:\\APPS").unwrap();
-        assert!(loader.resolve_program("X.WAP\\BIN\\TOOL.EXE").is_some(), "relative to the current directory");
-        for none in ["C:\\APPS\\X.WAP\\BIN\\NONE.EXE", "C:\\APPS\\X.WAP\\BIN", "C:\\APPS\\X.WAP\\..\\X.WAP",
-                     "C:\\APPS\\JUNK.WAP\\BIN\\TOOL.EXE", "C:\\APPS\\NONE.WAP\\BIN\\TOOL.EXE"] {
-            assert!(!matches!(loader.resolve_program(none), Some(ProgramFile::InPackage { .. })), "{none}");
-        }
-        // Its type, read from inside the package; a file there that is no
-        // program is not one.
-        loader.guest_write_bytes(0x3000, b"C:\\APPS\\X.WAP\\BIN\\TOOL.EXE\0").unwrap();
-        loader.guest_write::<u32>(0x3100, 0xDEAD).unwrap();
-        assert_eq!(loader.dos_query_app_type(0x3000, 0x3100), 0);
-        assert_eq!(loader.guest_read::<u32>(0x3100).unwrap(), 1);
-        loader.guest_write_bytes(0x3000, b"C:\\APPS\\X.WAP\\BIN\\NOTE.TXT\0").unwrap();
-        assert_eq!(loader.dos_query_app_type(0x3000, 0x3100), 0);
-        assert_eq!(loader.guest_read::<u32>(0x3100).unwrap(), 0);
-        // The child runs the package with the program named.
-        let mut cmd = std::process::Command::new("true");
-        ProgramFile::InPackage { package: wap.clone(), program: "BIN/Tool.EXE".into(), identity }.command_arg(&mut cmd);
-        assert_eq!(cmd.get_args().collect::<Vec<_>>(), [std::ffi::OsStr::new("--"), wap.as_os_str()], "no option of Warpine's");
-        let value = super::super::inherit::package_identity_value(identity);
-        assert!(cmd.get_envs().any(|(k, v)| k == super::super::inherit::PACKAGE_IDENTITY_ENV && v == Some(std::ffi::OsStr::new(&value))),
-                "the child is told which file it may run");
-        assert_eq!(super::super::inherit::parse_package_identity(&value), Some(identity));
-        assert_eq!(super::super::inherit::parse_package_identity("12"), None);
-        assert!(cmd.get_envs().any(|(k, v)| k == super::super::inherit::PACKAGE_PROGRAM_ENV && v == Some(std::ffi::OsStr::new("BIN/Tool.EXE"))));
-    }
-
-    #[test]
-    fn test_dos_query_app_type_missing_file() {
-        let loader = Loader::new_mock();
-        {
-            let mut dm = loader.shared.drive_mgr.lock_or_recover();
-            dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new("samples/hello".into()).unwrap()));
-        }
-        let name = b"C:\\nonexistent_xyz.exe\0";
-        loader.guest_write_bytes(0x3000, name).unwrap();
-        let rc = loader.dos_query_app_type(0x3000, 0);
-        assert_eq!(rc, 2, "missing file should return ERROR_FILE_NOT_FOUND (2)");
-    }
-
-    /// ADR-0220: a 16-bit program is refused by its header alone, before a
-    /// child is made, with its name as the failing object; DosQueryAppType
-    /// still tells what it is.
-    #[test]
-    fn a_16_bit_program_is_not_started() {
-        use super::new_header_signature;
-        use super::super::constants::*;
-        let loader = Loader::new_mock();
-        let dir = tempfile::tempdir().unwrap();
-        let c = super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap();
-        loader.shared.drive_mgr.lock_or_recover().mount(2, Box::new(c));
-        let mut ne = vec![0u8; 0x90];
-        ne[..2].copy_from_slice(b"MZ");
-        ne[0x3C] = 0x80;
-        ne[0x80..0x82].copy_from_slice(b"NE");
-        std::fs::write(dir.path().join("OLD.EXE"), &ne).unwrap();
-        let (p_name, p_obj, p_type) = (0x3000u32, 0x3100u32, 0x3200u32);
-        loader.guest_write_bytes(p_name, b"C:\\OLD.EXE\0").unwrap();
-        let started = loader.dos_exec_pgm(p_obj, 32, 0, 0, 0, 0, p_name);
-        assert_eq!(started, ERROR_BAD_EXE_FORMAT);
-        assert_eq!(loader.read_guest_string(p_obj), "C:\\OLD.EXE");
-        assert_eq!(loader.dos_query_app_type(p_name, p_type), NO_ERROR);
-        assert_eq!(loader.guest_read::<u32>(p_type), Some(FAPPTYP_NOTWINDOWCOMPAT));
-        // Its signature is found without a stub too, and never past the end.
-        let sig = |b: &[u8]| new_header_signature(&mut std::io::Cursor::new(b));
-        assert_eq!(sig(b"NE\0\0"), Some(*b"NE"));
-        assert_eq!(sig(&ne[..0x81]), None);
-        assert_eq!(sig(b"MZ"), None);
-        assert_eq!(sig(b""), None);
-        // The file is back at its start (LIBCN0.DLL did not load).
-        let mut file = std::io::Cursor::new(b"LX\0\0");
-        assert_eq!((new_header_signature(&mut file), file.position()), (Some(*b"LX"), 0));
-    }
-
-    /// A program may have no MZ stub, at both widths.
-    #[test]
-    fn a_program_without_a_stub_is_one() {
-        let loader = super::super::Loader::new_mock();
-        let folder = tempfile::tempdir().unwrap();
-        for (head, is_one) in [(b"LX", true), (b"WE", true), (b"NE", false), (b"PK", false)] {
-            let path = folder.path().join("a.exe");
-            std::fs::write(&path, [head.as_slice(), &[0; 200]].concat()).unwrap();
-            assert_eq!(super::is_executable(&loader.shared, &ProgramFile::Host(path)), is_one, "{head:?}");
-        }
-    }
-
-    /// ADR-0244: what cannot be a program is refused before a child is made
-    /// (the call said NO_ERROR for a folder, and the child ended at once).
-    #[test]
-    fn a_folder_or_a_text_is_not_started() {
-        use super::super::constants::*;
-        let loader = Loader::new_mock();
-        let dir = tempfile::tempdir().unwrap();
-        let c = super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap();
-        loader.shared.drive_mgr.lock_or_recover().mount(2, Box::new(c));
-        std::fs::create_dir(dir.path().join("FOLDER")).unwrap();
-        std::fs::write(dir.path().join("TEXT.EXE"), b"no program").unwrap();
-        let (p_name, p_obj) = (0x3000u32, 0x3100u32);
-        for name in ["C:\\FOLDER", "C:\\TEXT.EXE"] {
-            loader.guest_write_bytes(p_name, format!("{name}\0").as_bytes()).unwrap();
-            assert_eq!(loader.dos_exec_pgm(p_obj, 32, EXEC_ASYNC, 0, 0, 0, p_name), ERROR_BAD_EXE_FORMAT, "{name}");
-            assert_eq!(loader.read_guest_string(p_obj), name);
-        }
-    }
-
     /// A program the host does not start is named as the failing object,
     /// waited for or not. The host refuses an environment variable of 128 KB
     /// or more, which an environment of nearly 64 KB becomes when each byte
@@ -979,7 +635,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let c = super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap();
         loader.shared.drive_mgr.lock_or_recover().mount(2, Box::new(c));
-        std::fs::write(dir.path().join("APP.EXE"), b"LX\0\0").unwrap();
+        std::fs::write(dir.path().join("APP.EXE"), [b"LX".as_slice(), &[0; 200]].concat()).unwrap();
         let (p_name, p_obj, p_env) = (0x3000u32, 0x3100u32, 0x1_0000u32);
         loader.guest_write_bytes(p_name, b"C:\\APP.EXE\0").unwrap();
         let mut env = b"A=".to_vec();
@@ -988,7 +644,7 @@ mod tests {
         loader.guest_write_bytes(p_env, &env).unwrap();
         for flag in [EXEC_SYNC, EXEC_ASYNC, EXEC_ASYNCRESULT, EXEC_BACKGROUND] {
             loader.guest_write_bytes(p_obj, &[0xFF; 32]).unwrap();
-            assert_eq!(loader.dos_exec_pgm(p_obj, 32, flag, 0, p_env, 0, p_name), ERROR_FILE_NOT_FOUND, "execFlag {flag}");
+            assert_eq!(loader.dos_exec_pgm(p_obj, 32, flag, 0, p_env, 0, p_name), ERROR_BAD_ENVIRONMENT, "execFlag {flag}");
             assert_eq!(loader.read_guest_string(p_obj), "C:\\APP.EXE", "execFlag {flag}");
         }
     }
@@ -1118,17 +774,6 @@ mod tests {
                    "only an ended discarded child was left");
     }
 
-    /// CMD.EXE and OS2SHELL.EXE in any folder and case are the built-in
-    /// shell.
-    #[test]
-    fn the_builtin_shell_is_found_by_its_name() {
-        assert!(super::is_builtin_shell("CMD.EXE"));
-        assert!(super::is_builtin_shell("C:\\OS2\\cmd.exe"));
-        assert!(super::is_builtin_shell("c:/os2/Os2Shell.Exe"));
-        assert!(!super::is_builtin_shell("C:\\CMD.EXE\\X.EXE"));
-        assert!(!super::is_builtin_shell("XCMD.EXE"));
-    }
-
     /// The child of DosExecPgm gets the argument block's strings, the
     /// given environment (or the parent's own).
     #[test]
@@ -1181,117 +826,5 @@ mod tests {
         // A closed standard handle gives the child nothing.
         loader.shared.drive_mgr.lock_or_recover().mark_std_closed(0);
         assert!(matches!(loader.child_stdio(0), ChildStdio::Closed));
-    }
-}
-
-/// A qualified OS/2 name split at its first folder ending in `.WAP`: the
-/// package's name and the path after it (not empty); None without one.
-pub(crate) fn split_package_name(os2: &str) -> Option<(&str, &str)> {
-    let ext = super::vfs_package::PACKAGE_EXTENSION;
-    os2.match_indices('\\').map(|(i, _)| i).find(|&i| {
-        i >= ext.len() && os2.get(i - ext.len()..i).is_some_and(|e| e.eq_ignore_ascii_case(ext))
-    }).map(|i| (&os2[..i], &os2[i + 1..])).filter(|(_, rest)| !rest.is_empty())
-}
-
-/// A program inside a `.WAP` file, named from outside the package by its
-/// path through the `.WAP` (ADR-0170 addendum): the package's host file
-/// (checked beneath its drive's root) and the program's path in it. Used
-/// by `DosExecPgm` and CMD.EXE alike.
-pub(crate) fn program_in_package_at(shared: &super::SharedState, prog_name: &str) -> Option<ProgramFile> {
-    let os2 = shared.drive_mgr.lock_or_recover().qualified_name(prog_name).ok()?;
-    let (wap, program) = split_package_name(&os2)?;
-    let (host, opened) = {
-        let dm = shared.drive_mgr.lock_or_recover();
-        (dm.resolve_to_host_path(wap)?, dm.open_host_file(wap, super::vfs::HostOpen::Read).ok()?)
-    };
-    if !host.is_file() { return None; }
-    let package = std::fs::canonicalize(host).ok()?;
-    // The path the child is given must name the file opened beneath the
-    // drive's root (the same device and inode): a link swapped in after
-    // the check leads nowhere (ADR-0009 addendum 2026-12-10).
-    use std::os::unix::fs::MetadataExt;
-    let (a, b) = (opened.metadata().ok()?, std::fs::metadata(&package).ok()?);
-    if (a.dev(), a.ino()) != (b.dev(), b.ino()) {
-        log::warn!("SECURITY: {wap}: its host path does not name the file checked; not started");
-        return None;
-    }
-    let program = super::vfs_package::program_in_package(&package, program)?;
-    // The child opens the path again: it runs it only if it is this
-    // file (ADR-0009 addendum 2026-12-13).
-    Some(ProgramFile::InPackage { package, program, identity: (a.dev(), a.ino()) })
-}
-
-/// A program's file, as `resolve_program` finds it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ProgramFile {
-    /// A host file.
-    Host(std::path::PathBuf),
-    /// A program of this process's package (ADR-0165): the package's host
-    /// file, the program's path in it (`/` between parts) and its OS/2 path.
-    Packaged { package: std::path::PathBuf, program: String, os2: String },
-    /// A program inside a package named from outside it (ADR-0170
-    /// addendum: the `.WAP`'s OS/2 path, then the program's path in it):
-    /// the package's host file and the program's path in it.
-    /// `identity`: the package file's `(device, inode)` as checked beneath
-    /// the drive's root, which the child holds the file it opens to.
-    InPackage { package: std::path::PathBuf, program: String, identity: (u64, u64) },
-}
-
-impl ProgramFile {
-    /// The file as the loader reads it.
-    pub(crate) fn module(&self) -> super::lx_loader::ModuleFile {
-        match self {
-            ProgramFile::Host(p) => super::lx_loader::ModuleFile::Host(p.to_string_lossy().into_owned()),
-            ProgramFile::Packaged { os2, .. } => super::lx_loader::ModuleFile::Drive(os2.clone()),
-            ProgramFile::InPackage { package, program, .. } => super::lx_loader::ModuleFile::InPackage {
-                package: package.to_string_lossy().into_owned(), path: program.clone() },
-        }
-    }
-
-    /// Whether the program gets the files its starter has open: not when
-    /// its manifest or its permissions file says what it may reach (another
-    /// package's, `PROG.PERMISSIONS`), as an open file is more than that
-    /// (ADR-0247; Warpine's own rule). What it gets as standard input and
-    /// output it has all the same.
-    pub(crate) fn takes_files(&self) -> bool {
-        match self {
-            ProgramFile::Packaged { .. } => true,
-            ProgramFile::InPackage { .. } => false,
-            ProgramFile::Host(p) => !crate::is_package(p) && crate::permissions_file(p).is_none(),
-        }
-    }
-
-    /// Name the program on a child's command line: its host file, or the
-    /// package's with the program named in the child's environment (it
-    /// mounts the package and runs that program).
-    pub(crate) fn command_arg(&self, cmd: &mut Command) {
-        // Never an option of Warpine's, whatever a guest names (ADR-0225).
-        cmd.arg(crate::settings::start::END_OF_OPTIONS);
-        match self {
-            ProgramFile::Host(p) => { cmd.arg(p); }
-            ProgramFile::Packaged { package, program, .. } => {
-                cmd.arg(package);
-                cmd.env(super::inherit::PACKAGE_PROGRAM_ENV, program);
-            }
-            ProgramFile::InPackage { package, .. } => {
-                cmd.arg(package);
-                self.package_env(cmd);
-            }
-        }
-    }
-
-    /// The environment a program of a package is started with (its path
-    /// in the package; for one named from outside it, the package file's
-    /// identity), after `inherit::admit_child`, which takes them from every
-    /// child's environment.
-    fn package_env(&self, cmd: &mut Command) {
-        match self {
-            ProgramFile::Host(_) => {}
-            ProgramFile::Packaged { program, .. } => { cmd.env(super::inherit::PACKAGE_PROGRAM_ENV, program); }
-            ProgramFile::InPackage { program, identity, .. } => {
-                cmd.env(super::inherit::PACKAGE_PROGRAM_ENV, program);
-                cmd.env(super::inherit::PACKAGE_IDENTITY_ENV, super::inherit::package_identity_value(*identity));
-            }
-        }
     }
 }

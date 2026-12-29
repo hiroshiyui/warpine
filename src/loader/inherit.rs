@@ -1186,17 +1186,28 @@ impl super::Loader {
         match self.guest_read::<u32>(PIB_BASE + PIB_ENV_OFFSET) { None | Some(0) => Vec::new(), Some(env) => self.read_env_block(env) }
     }
 
-    /// Read an environment block from guest memory (bounded).
-    pub(crate) fn read_env_block(&self, ptr: u32) -> Vec<Vec<u8>> {
+    /// Read an environment block from guest memory (bounded): what there
+    /// is of it.
+    pub(crate) fn read_env_block(&self, ptr: u32) -> Vec<Vec<u8>> { split_env(&self.env_block_bytes(ptr).0) }
+
+    /// As [`Self::read_env_block`], or `None` when the memory or
+    /// [`MAX_ENV_BLOCK`] ends before the block does.
+    pub(crate) fn whole_env_block(&self, ptr: u32) -> Option<Vec<Vec<u8>>> {
+        let (block, whole) = self.env_block_bytes(ptr);
+        whole.then(|| split_env(&block))
+    }
+
+    /// An environment block's strings, and whether its end was found.
+    fn env_block_bytes(&self, ptr: u32) -> (Vec<u8>, bool) {
         let mut block = Vec::new();
         let mut prev = 1u8;
         for off in 0..MAX_ENV_BLOCK as u32 {
             let Some(b) = ptr.checked_add(off).and_then(|a| self.guest_read::<u8>(a)) else { break };
-            if b == 0 && (prev == 0 || off == 0) { break; }
+            if b == 0 && (prev == 0 || off == 0) { return (block, true); }
             block.push(b);
             prev = b;
         }
-        split_env(&block)
+        (block, false)
     }
 
     /// The two strings of a DosExecPgm argument block (bounded), as bytes.

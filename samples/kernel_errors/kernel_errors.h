@@ -17,12 +17,37 @@ void shows(const char *call, const char *error, ULONG want, ULONG got, const cha
 void needs(const char *what, ULONG got);
 
 /* This program started as another one for `op` on the file `name`: what
- * that one's call answered (`other_program`). */
+ * that one's call answered (`other_program`), or OTHER_NOT_STARTED and why
+ * it was not started. */
+#define OTHER_NOT_STARTED 10000
 ULONG other(char op, const char *name);
+/* Programs of this one, each started by the one before, until one is not:
+ * OTHER_NOT_STARTED and why. */
+ULONG nested(void);
 APIRET other_program(char op, const char *name);
+
+/* Writes to `file` the first `bytes` of a module of `signature` and
+ * `flags`, with nothing in it: MODULE_SIZE, or MODULE_SHORT, which ends
+ * in its header. */
+void module_file(const char *file, const char *signature, ULONG flags, ULONG bytes);
+#define MODULE_SIZE  1024
+#define NEW_HEADER   0x80
+#define MODULE_SHORT (NEW_HEADER + 0x20)
+#define LIBRARY      0x00008000UL
+#define PROGRAM      0UL
+#define LINK_ERRORS  0x00002000UL
+/* A module's signature: this program's width, and the other. */
+#ifdef __x86_64__
+#define OURS   "WE"
+#define OTHERS "LX"
+#else
+#define OURS   "LX"
+#define OTHERS "WE"
+#endif
 
 void files(void);
 void memory(void);
 void modules(void);
+void programs(void);
 
 #endif

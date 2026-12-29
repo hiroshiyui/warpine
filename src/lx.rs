@@ -44,6 +44,9 @@ pub const MODULE_LIBRARY: u32 = 0x0000_8000;
 pub const MODULE_TYPE: u32 = 0x0003_8000;
 /// A library in protected memory.
 pub const MODULE_PROTECTED_LIBRARY: u32 = 0x0001_8000;
+/// Drivers, of a device and of the DOS sessions' virtual ones.
+pub const MODULE_PHYSICAL_DRIVER: u32 = 0x0002_0000;
+pub const MODULE_VIRTUAL_DRIVER: u32 = 0x0002_8000;
 /// The linker found errors: the module is not to be loaded.
 pub const MODULE_LINK_ERRORS: u32 = 0x0000_2000;
 

@@ -13,8 +13,7 @@
 #define LONGEST   1024
 
 /* The header at NEW_HEADER, and the fields of it that are written. */
-#define SIZE       1024
-#define NEW_HEADER 0x80
+#define SIZE       MODULE_SIZE
 #define E_LFANEW   0x3C
 #define FLAGS      0x10
 #define OBJECTS    0x40
@@ -22,29 +21,14 @@
 #define EXT_AT     0x200
 #define EXT_SIZE   0x28
 
-#define LIBRARY     0x00008000UL
-#define PROGRAM     0UL
-#define LINK_ERRORS 0x00002000UL
-
-#ifdef __x86_64__
-#define OURS   "WE"
-#define OTHERS "LX"
-#else
-#define OURS   "LX"
-#define OTHERS "WE"
-#endif
-
 static BYTE image[SIZE];
 static char full[CCHMAXPATH];            /* FILE_D with its drive and folder */
 static char long_text[LONGEST + 2];
 
 static void word(ULONG at, ULONG value) { memcpy(image + at, &value, sizeof value); }
 
-/* Writes a module of `signature` and `flags` to FILE_D, its first `bytes`,
- * and loads it. */
-static APIRET load_made(const char *signature, ULONG flags, ULONG bytes, PHMODULE hmod)
+void module_file(const char *file, const char *signature, ULONG flags, ULONG bytes)
 {
-    char fail[CCHMAXPATH];
     HFILE hf;
     ULONG n;
 
@@ -60,10 +44,17 @@ static APIRET load_made(const char *signature, ULONG flags, ULONG bytes, PHMODUL
         word(NEW_HEADER + EXT_AT + 4, 0x00010001UL);     /* version 1, x86-64-v1 */
         word(NEW_HEADER + EXT_AT + 8, 0x00010000UL);     /* the image's address */
     }
-    needs("DosOpen", DosOpen((PSZ)FILE_D, &hf, &n, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+    needs("DosOpen", DosOpen((PSZ)file, &hf, &n, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
                              OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYREADWRITE, NULL));
     needs("DosWrite", DosWrite(hf, image, bytes, &n));
     DosClose(hf);
+}
+
+/* Such a file as FILE_D, loaded. */
+static APIRET load_made(const char *signature, ULONG flags, ULONG bytes, PHMODULE hmod)
+{
+    char fail[CCHMAXPATH];
+    module_file(FILE_D, signature, flags, bytes);
     return DosLoadModule((PSZ)fail, sizeof fail, (PSZ)full, hmod);
 }
 
@@ -98,7 +89,7 @@ static void loading(void)
     E(DosLoadModule, ERROR_FILENAME_EXCED_RANGE, "a name longer than a path", load(long_text));
 
     E(DosLoadModule, ERROR_INVALID_EXE_SIGNATURE, "a file that is no module", load_made("??", LIBRARY, SIZE, &hmod));
-    E(DosLoadModule, ERROR_BAD_FORMAT, "a module cut short", load_made(OURS, LIBRARY, NEW_HEADER + 0x20, &hmod));
+    E(DosLoadModule, ERROR_BAD_FORMAT, "a module cut short", load_made(OURS, LIBRARY, MODULE_SHORT, &hmod));
     E(DosLoadModule, ERROR_BAD_EXE_FORMAT, "a module of the other width", load_made(OTHERS, LIBRARY, SIZE, &hmod));
     E(DosLoadModule, ERROR_BAD_EXE_FORMAT, "a 16-bit module", load_made("NE", LIBRARY, SIZE, &hmod));
     E(DosLoadModule, ERROR_INVALID_MODULETYPE, "a program", load_made(OURS, PROGRAM, SIZE, &hmod));

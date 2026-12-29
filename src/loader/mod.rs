@@ -189,6 +189,7 @@ mod sized_record;
 pub mod wrp_io;
 pub mod we_xcpt;
 pub(crate) mod process;
+pub(crate) mod program_file;
 pub mod locale;
 pub mod locale_formats;
 pub mod codepage;

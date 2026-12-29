@@ -425,6 +425,11 @@ impl SharingTable {
         Ok(())
     }
 
+    /// Whether this process's own handles on `path` let it be read by name.
+    fn lets_read(&self, path: &Path) -> bool {
+        self.entries.get(path).is_none_or(|e| e.iter().all(|&(_, m, s)| file_sharing::compatible((m, s), (OpenMode::ReadOnly, SharingMode::DenyNone))))
+    }
+
     /// Whether this process has `path`, or a file below it, open.
     fn holds(&self, path: &Path) -> bool {
         self.entries.contains_key(path) || self.entries.keys().any(|p| p.starts_with(path))
@@ -1804,6 +1809,7 @@ impl VfsBackend for HostDirBackend {
         let Ok(host) = self.resolve_existing(path) else { return true };
         if self.sharing.lock().unwrap().holds(&host) {
             if wanted == PathUse::Remove { return false; }
+            if wanted == PathUse::Read && !self.sharing.lock().unwrap().lets_read(&host) { return false; }
             // Its own handle asks what the others are; several cannot tell
             // one another from other programs' (unverified).
             let own: Vec<_> = self.files.lock().unwrap().values().filter(|f| f.host_path == host && !f.stream).cloned().collect();
@@ -2936,6 +2942,20 @@ mod tests {
         assert_eq!(open(&a, SharingMode::DenyWrite, 1), Err(Os2Error::SHARING_VIOLATION));
         drop(out);
         assert!(a.allows("F", PathUse::Remove));
+    }
+
+    /// A program that keeps a file from everybody's reading keeps it from
+    /// itself too, as another open of its own would find.
+    #[test]
+    fn a_programs_own_handle_may_keep_a_file_from_being_read() {
+        let (tmp, b) = create_temp_backend();
+        fs::write(tmp.path().join("F"), "0123").unwrap();
+        for (sharing, readable) in [(SharingMode::DenyReadWrite, false), (SharingMode::DenyRead, false), (SharingMode::DenyWrite, true), (SharingMode::DenyNone, true)] {
+            let h = b.open("F", OpenMode::ReadWrite, sharing, OpenFlags::from_raw(1), FileAttribute::NORMAL).unwrap().0;
+            assert_eq!(b.allows("F", PathUse::Read), readable, "{sharing:?}");
+            b.close(h).unwrap();
+            assert!(b.allows("F", PathUse::Read));
+        }
     }
 
     /// A child keeps its parent's file, not the ranges the parent had

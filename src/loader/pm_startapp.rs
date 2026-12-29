@@ -415,9 +415,9 @@ impl super::Loader {
         let AppLaunch { notify, exe, params, start_dir, start, extra_env } = app;
         let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
         let exe_name = super::codepage::cp_decode(&exe, cp);
-        let prog_path = self.resolve_program(&exe_name)
-            .filter(|p| super::process::is_executable(&self.shared, p)).ok_or(PMERR_INVALID_APPL)?;
-        if let Some((_, why)) = self.refused_for_calls(&prog_path) {
+        let prog_path = self.find_program(&exe_name, "").map_err(|_| PMERR_INVALID_APPL)?;
+        let program = super::program_file::Program::read(&self.shared, &prog_path).ok().filter(|p| p.may_start().is_ok()).ok_or(PMERR_INVALID_APPL)?;
+        if let Some((_, why)) = self.refused_for_calls(&prog_path, &program) {
             log::warn!("WinStartApp: {why}");
             return Err(PMERR_INVALID_APPL);
         }
@@ -553,36 +553,6 @@ mod tests {
         let base = vec![v("PATH=C:\\OS2"), v("Mode=old")];
         let merged = merge_env(base, vec![v("MODE=new"), v("EXTRA=1")]);
         assert_eq!(merged, vec![v("PATH=C:\\OS2"), v("MODE=new"), v("EXTRA=1")]);
-    }
-
-    #[test]
-    fn executables_are_recognised_by_their_signature() {
-        use super::super::process::{is_executable, ProgramFile::Host};
-        let l = super::super::Loader::new_mock();
-        let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().join("a.exe");
-        std::fs::write(&exe, b"MZ\x90\0").unwrap();
-        assert!(is_executable(&l.shared, &Host(exe)));
-        let txt = dir.path().join("a.txt");
-        std::fs::write(&txt, b"hello").unwrap();
-        assert!(!is_executable(&l.shared, &Host(txt)));
-        assert!(!is_executable(&l.shared, &Host(dir.path().join("missing"))));
-        // A 16-bit program (ADR-0220), told by its new header.
-        let mut ne = vec![0u8; 0x90];
-        ne[..2].copy_from_slice(b"MZ");
-        ne[0x3C] = 0x80;
-        ne[0x80..0x82].copy_from_slice(b"NE");
-        let old = dir.path().join("old.exe");
-        std::fs::write(&old, &ne).unwrap();
-        assert!(!is_executable(&l.shared, &Host(old)), "a 16-bit program");
-        assert!(!is_executable(&l.shared, &Host(dir.path().to_path_buf())), "a folder");
-        // A package (ADR-0165), by its extension and signature.
-        let wap = dir.path().join("App.Wap");
-        std::fs::write(&wap, b"PK\x03\x04").unwrap();
-        assert!(is_executable(&l.shared, &Host(wap)));
-        let zip = dir.path().join("a.zip");
-        std::fs::write(&zip, b"PK\x03\x04").unwrap();
-        assert!(!is_executable(&l.shared, &Host(zip)), "another ZIP file");
     }
 
     #[test]

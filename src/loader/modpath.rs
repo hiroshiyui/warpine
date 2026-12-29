@@ -452,7 +452,7 @@ mod tests {
         assert_eq!(l.dll_os2_path("NEAR", &beside.to_string_lossy()), "C:\\WARPINE\\APPS\\TEXTEDIT\\NEAR.DLL");
         // Its own name starts it again.
         assert_eq!(l.resolve_program("C:\\WARPINE\\APPS\\TEXTEDIT\\TEXTEDIT.EXE").map(|p| match p {
-                       crate::loader::process::ProgramFile::Host(p) => p.canonicalize().unwrap(),
+                       crate::loader::program_file::ProgramFile::Host(p) => p.canonicalize().unwrap(),
                        other => panic!("{other:?}"),
                    }),
                    Some(exe.canonicalize().unwrap()));

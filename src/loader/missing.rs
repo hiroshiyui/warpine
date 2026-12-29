@@ -346,6 +346,7 @@ mod tests {
         };
         let (code, text) = refused_program("MANY.EXE", &lx).expect("refused");
         assert_eq!((code, text.lines().count()), (ERROR_INVALID_ORDINAL, MAX_LINES + 3));
+        assert_eq!(missing("DOSCALLS", Entry::Name("DosNoSuch".into()), Why::NoCall).code(), ERROR_PROC_NOT_FOUND, "one needed by its name");
         assert!(text.contains(&format!("\n  and {} more\n", MAX_MISSING - MAX_LINES)), "{text}");
         let l = Loader::new_mock();
         l.check_imports("MANY.EXE", &lx, &HashSet::new()).expect("a 32-bit program goes on");

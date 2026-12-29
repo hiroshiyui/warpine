@@ -537,7 +537,7 @@ impl super::Loader {
             .map_err(|e| DllLoadError::new(super::vfs::Os2Error::of_host(&e).0, format!("Cannot open DLL '{dll_path}': {e}")))?;
         // A 16-bit DLL is no longer loaded, by a program of any width
         // (ADR-0220).
-        match super::process::new_header_signature(&mut *file).as_ref() {
+        match super::program_file::new_header_signature(&mut *file).as_ref() {
             Some(b"LX" | b"WE") => {}
             Some(b"NE") => return Err(DllLoadError::new(ERROR_BAD_EXE_FORMAT,
                 format!("DLL '{dll_name_upper}' is a 16-bit OS/2 1.x DLL, which Warpine no longer loads"))),
@@ -1338,7 +1338,7 @@ mod tests {
 
         // Programs in the package start as its programs (DosExecPgm,
         // WinStartApp): the package's file with the program's path in it.
-        use crate::loader::process::ProgramFile;
+        use crate::loader::program_file::ProgramFile;
         let wap = c.path().join("app.wap");
         std::fs::write(&wap, b"PK").unwrap();
         *l.shared.exe_name.lock_or_recover() = wap.to_string_lossy().into_owned();

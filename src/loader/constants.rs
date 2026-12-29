@@ -1539,6 +1539,7 @@ pub const NEW_HANDLE_REQUEST: u32 = 0xFFFF_FFFF;
 
 // ── Pipes, handle states and shared memory (`<bsedos.h>`, `<bsememf.h>`,
 //    `<bseerr.h>`) ─────────────────────────────────────────────────────────────
+pub const ERROR_BAD_ENVIRONMENT: u32 = 10;
 pub const ERROR_BAD_FORMAT: u32 = 11;
 pub const ERROR_INTERRUPT: u32 = 95;
 pub const ERROR_BROKEN_PIPE: u32 = 109;
@@ -2617,8 +2618,19 @@ pub const WRP_FLAGS_ID: u16 = 1;
 pub const WRP_FLAGS_MAGIC: [u8; 4] = *b"WRPF";
 /// The program opted in to codepage 1208 (UTF-8) as its process codepage.
 pub const WRP_FLAG_UTF8: u32 = 0x0001;
-/// `DosQueryAppType`'s `FAPPTYP_NOTWINDOWCOMPAT`: a text-mode program.
+/// `DosQueryAppType`'s flags (`<bsedos.h>`): the screen a program wants
+/// (none said, a whole text screen, a window for its text, PM), and what
+/// the file is.
+pub const FAPPTYP_NOTSPEC: u32 = 0x0000;
 pub const FAPPTYP_NOTWINDOWCOMPAT: u32 = 0x0001;
+pub const FAPPTYP_WINDOWCOMPAT: u32 = 0x0002;
+pub const FAPPTYP_BOUND: u32 = 0x0008;
+pub const FAPPTYP_DLL: u32 = 0x0010;
+pub const FAPPTYP_DOS: u32 = 0x0020;
+pub const FAPPTYP_PHYSDRV: u32 = 0x0040;
+pub const FAPPTYP_VIRTDRV: u32 = 0x0080;
+pub const FAPPTYP_PROTDLL: u32 = 0x0100;
+pub const FAPPTYP_32BIT: u32 = 0x4000;
 pub const SEARCH_PATH: u32 = 0;
 pub const SEARCH_CUR_DIRECTORY: u32 = 1;
 pub const SEARCH_ENVIRONMENT: u32 = 2;

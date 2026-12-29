@@ -18,7 +18,7 @@ const RC_PROGRAM_KILLED: u32 = 255;
 
 use crate::loader::child_start::{NewChild, NotStarted};
 use crate::loader::inherit::ChildLimit;
-use crate::loader::process::ProgramFile;
+use crate::loader::program_file::ProgramFile;
 
 impl CmdShell {
     // ── External execution ────────────────────────────────────────────────────
@@ -62,7 +62,7 @@ impl CmdShell {
     ///
     /// A program inside a `.WAP`, named by its path through the package
     /// (`C:\WARPINE\APPS\X.WAP\BIN\TOOL.EXE`), is found as `DosExecPgm`
-    /// finds it (`process::program_in_package_at`, its file's identity
+    /// finds it (`program_file::program_in_package_at`, its file's identity
     /// checked; round six).
     pub(super) fn find_program_with_name(&self, name: &str) -> Option<(ProgramFile, bool, String)> {
         let has_dir = name.contains(['\\', '/', ':']);
@@ -95,7 +95,7 @@ impl CmdShell {
         // A program inside a package, named through its `.WAP` (looked up
         // with the drive manager's lock let go: it takes it itself).
         let found = on_drive.or_else(|| paths.iter().filter(|p| !script(p)).find_map(|os2_path| {
-            crate::loader::process::program_in_package_at(&self.shared, os2_path).map(|p| (p, os2_path.clone()))
+            crate::loader::program_file::program_in_package_at(&self.shared, os2_path).map(|p| (p, os2_path.clone()))
         }));
         found
             .map(|(p, os2_path)| {

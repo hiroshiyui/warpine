@@ -32,8 +32,10 @@ ULONG other(char op, const char *name)
     n += sprintf(args + n, "child %c %s", op, name) + 1;
     args[n] = 0;
     rc = DosExecPgm(fail, sizeof fail, EXEC_SYNC, (PSZ)args, NULL, &result, (PSZ)program);
-    return rc != NO_ERROR ? 10000 + rc : result.codeResult;
+    return rc != NO_ERROR ? OTHER_NOT_STARTED + rc : result.codeResult;
 }
+
+ULONG nested(void) { return other('n', ""); }
 
 int main(void)
 {
@@ -44,11 +46,12 @@ int main(void)
     DosGetInfoBlocks(&tib, &pib);
     /* The arguments follow the program's name and its NUL. */
     args = pib->pib_pchcmd + strlen(pib->pib_pchcmd) + 1;
-    if (strncmp(args, "child ", 6) == 0) return (int)other_program(args[6], args + 8);
     DosQueryModuleName(pib->pib_hmte, sizeof program, program);
+    if (strncmp(args, "child ", 6) == 0) return (int)(args[6] == 'n' ? nested() : other_program(args[6], args + 8));
     files();
     memory();
     modules();
+    programs();
     printf("kernel_errors: done, %d shown, %d failed\n", shown, failed);
     return failed ? 1 : 0;
 }

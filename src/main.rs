@@ -123,13 +123,13 @@ fn format_of(head: &[u8]) -> Result<ExeFormat, String> {
     // An LX file without an MZ stub (bitwiseworks' LIBCN0.DLL and others).
     if head.starts_with(b"LX") { return Ok(ExeFormat::LX); }
     if head.starts_with(b"WE") { return Ok(ExeFormat::WE); }
-    if head.starts_with(b"NE") { return Err(loader::process::NO_16_BIT_PROGRAMS.into()); }
+    if head.starts_with(b"NE") { return Err(loader::program_file::NO_16_BIT_PROGRAMS.into()); }
     if head.len() < 64 || &head[0..2] != b"MZ" {
         return Err("Not a DOS/OS2 executable (missing MZ header)".into());
     }
     let e_lfanew = u32::from_le_bytes([head[60], head[61], head[62], head[63]]) as usize;
     match head.get(e_lfanew..e_lfanew + 2) {
-        Some(b"NE") => Err(loader::process::NO_16_BIT_PROGRAMS.into()),
+        Some(b"NE") => Err(loader::program_file::NO_16_BIT_PROGRAMS.into()),
         Some(b"LX") | Some(b"LE") => Ok(ExeFormat::LX),
         // Warpine's 64-bit format (ADR-0179).
         Some(b"WE") => Ok(ExeFormat::WE),
@@ -1346,7 +1346,7 @@ mod tests {
         };
         // A 16-bit program is told apart from a file that is no program
         // (ADR-0220).
-        let no_16_bit = Err(crate::loader::process::NO_16_BIT_PROGRAMS.to_string());
+        let no_16_bit = Err(crate::loader::program_file::NO_16_BIT_PROGRAMS.to_string());
         assert_eq!(format_of(&exe(b"NE", 0x80)), no_16_bit);
         assert_eq!(format_of(b"NE\0\0"), no_16_bit, "without an MZ stub");
         assert!(format_of(&exe(b"LX", 0x80)) == Ok(ExeFormat::LX));
