@@ -530,6 +530,8 @@ static void make_wrong(THREAD *t, const CALL *c, ARGS *a, int i, int w)
         a->value[i] = w < pointer_count ? pointers[w] : a->value[i] + (w == pointer_count ? 4 : PAGE);
         /* These would be freed, and something else be given their place. */
         for (int k = 0; k < 2; k++) if ((ULONG)a->value[i] - (ULONG)kept_blocks[k] < 2 * PAGE) a->value[i] = 0;
+        /* The program's own code is its to change: it would no longer run. */
+        if (a->value[i] == (ULONG_PTR)(void *)nothing && strstr(c->name, "SetMem")) a->value[i] = 0;
         return;
     }
     if (a->thing[i] && c->arg[i].kind != K_HANDLE_OUT) {

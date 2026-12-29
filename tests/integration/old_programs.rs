@@ -35,8 +35,8 @@ const V0_7_0: &[Old] = &[
     old("c_socket_test", "done 24/24"),
     old("cxx_test", "the global's destructor ran at exit"),
     old("we_dll_lx", "we_dll_lx: done"),
-    // Its excused check makes it end with 1.
-    Old { args: &["alpha", "\"beta gamma\""], code: 1, ..old("c_sdk_test", "done 118/119") },
+    // Its excused checks make it end with 1.
+    Old { args: &["alpha", "\"beta gamma\""], code: 1, ..old("c_sdk_test", "done 117/119") },
     Old { env: IN_JAPAN, ..old("c_locale_test", "done 27/27") },
     // WE.
     Old { env: IN_JAPAN, ..old("c_locale_test_we", "done 27/27") },
@@ -64,6 +64,8 @@ const KEPT: &str = "tests/old_programs";
 const EXCUSED: &[(&str, &str)] = &[
     // DosFSCtl, provisional, no longer says it did what it does not know (ADR-0247).
     ("c_sdk_test", "FAIL DosQuerySysState, DosDebug and DosFSCtl as declared"),
+    // It fails as before, with the error the reference has for it (ADR-0247).
+    ("c_sdk_test", "FAIL a size of 4 GB is in no block of a 32-bit program"),
     // It asks for a print queue and expects none: there is the PDF printer's now.
     ("we_pm_test", "SplQmOpen reads a 64-bit DEVOPENSTRUC: no queue: FAIL"),
 ];

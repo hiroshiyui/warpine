@@ -26,13 +26,16 @@
 //! The pool's bookkeeping lives on the host (`SubAllocTable`), never in
 //! guest memory: the 64 control bytes stay reserved but unused, and a guest
 //! cannot corrupt the allocator. Pool counts and free-list sizes are
-//! bounded. Warpine commits all memory, so `DOSSUB_SPARSE_OBJ` is only
-//! recorded (and checked when growing); every call is serialised, so
-//! `DOSSUB_SERIALIZE` changes nothing.
+//! bounded. A pool with `DOSSUB_SPARSE_OBJ` commits the pages of each block
+//! it gives out that are not yet (ADR-0247); none is decommitted when the
+//! block is freed. Every call is serialised, so `DOSSUB_SERIALIZE` is only
+//! recorded (and checked when growing).
 //!
 //! Warpine's choices where the documents say nothing:
-//! - unknown flag bits, and a `DOSSUB_GROW` whose `DOSSUB_SPARSE_OBJ`
-//!   differs from the pool's, are `ERROR_DOSSUB_BADFLAG`;
+//! - unknown flag bits, and a `DOSSUB_GROW` whose `DOSSUB_SPARSE_OBJ` or
+//!   `DOSSUB_SERIALIZE` differs from the pool's, are `ERROR_DOSSUB_BADFLAG`;
+//! - a sparse pool whose pages cannot be committed has no block to give:
+//!   `ERROR_DOSSUB_NOMEM`;
 //! - a pool smaller than 72 bytes, outside guest memory, at address 0, or
 //!   — without `DOSSUB_INIT` — not set up before is
 //!   `ERROR_INVALID_PARAMETER`; growing an unknown pool likewise;
@@ -166,8 +169,12 @@ impl super::Loader {
         if !self.guest_output_ok(pp_block, 4) {
             return ERROR_INVALID_PARAMETER;
         }
-        match self.with_pools(base, |t, _, _| t.alloc(base, size)) {
-            Ok(block) => {
+        match self.with_pools(base, |t, _, _| t.alloc(base, size).map(|block| (block, t.is_sparse(base)))) {
+            Ok((block, sparse)) => {
+                if sparse && !self.commit_missing(block, size) {
+                    self.dos_sub_free_mem(base, block, size);
+                    return ERROR_DOSSUB_NOMEM;
+                }
                 self.write_out::<u32>(pp_block, block);
                 NO_ERROR
             }
@@ -241,6 +248,14 @@ impl super::Loader {
         match table.alloc(AREA_POOL_AT, size) {
             Ok(block) => {
                 let address = base + u64::from(block - AREA_POOL_AT);
+                let committed = !table.is_sparse(AREA_POOL_AT) || self.ext_offset(address).is_some_and(|off| {
+                    super::vmem::commit_missing(off, size, |at, n| self.ext_query_mem_32(at, n),
+                                                |at, n| self.ext_set_mem(at, u64::from(n), PAG_COMMIT | PAG_DEFAULT))
+                });
+                if !committed {
+                    table.free(AREA_POOL_AT, block, size);
+                    return ERROR_DOSSUB_NOMEM;
+                }
                 if self.write_at::<u64>(pp_block, address).is_none() {
                     // The place went meanwhile: the block is not taken.
                     table.free(AREA_POOL_AT, block, size);
@@ -309,6 +324,29 @@ mod tests {
         assert_eq!(t.set(0, BASE, DOSSUB_INIT | DOSSUB_SERIALIZE, 79, MEM), NO_ERROR);
         assert_eq!(t.free_bytes(BASE), Some(8));
         assert_eq!(t.set(0, BASE + 64, DOSSUB_INIT, 4096, MEM), ERROR_DOSSUB_OVERLAP);
+    }
+
+    /// ADR-0247: a sparse pool commits the pages of the blocks it gives
+    /// out, and no others; one whose pages cannot be had gives none.
+    #[test]
+    fn a_sparse_pool_commits_what_it_gives_out() {
+        const PLACE: u32 = 0x9000;
+        let l = crate::loader::Loader::new_mock();
+        assert_eq!(l.dos_alloc_mem(PLACE, 0x8000, PAG_READ | PAG_WRITE), NO_ERROR);
+        let p = l.guest_read::<u32>(PLACE).unwrap();
+        let committed = |l: &crate::loader::Loader| l.shared.vmem.lock_or_recover().committed_pages(p).unwrap();
+        assert_eq!(l.dos_sub_set_mem(p, DOSSUB_INIT | DOSSUB_SPARSE_OBJ, 0x9000), NO_ERROR);
+        assert_eq!(committed(&l), 0);
+        assert_eq!(l.dos_sub_alloc_mem(p, PLACE, 100), NO_ERROR);
+        assert_eq!(l.dos_sub_alloc_mem(p, PLACE, 100), NO_ERROR, "in a page committed already");
+        assert_eq!(committed(&l), 1);
+        assert_eq!(l.dos_sub_alloc_mem(p, PLACE, 0x2000), NO_ERROR);
+        assert_eq!(committed(&l), 3);
+        // The pool is longer than its memory.
+        assert_eq!(l.dos_sub_alloc_mem(p, PLACE, 0x6000), ERROR_DOSSUB_NOMEM);
+        let free = l.shared.suballoc.lock_or_recover().free_bytes(p);
+        assert_eq!(free, Some(0x9000 - DOSSUB_CONTROL_SIZE - 2 * 104 - 0x2000), "the block given back");
+        assert_eq!(l.dos_sub_set_mem(p, DOSSUB_GROW | DOSSUB_SPARSE_OBJ | DOSSUB_SERIALIZE, 0xA000), ERROR_DOSSUB_BADFLAG);
     }
 
     #[test]

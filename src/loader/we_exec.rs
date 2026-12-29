@@ -1895,12 +1895,12 @@ mod tests {
         assert_eq!(set(big + 6 * GB, 0x1000, rw | PAG_COMMIT), NO_ERROR);
         assert_eq!(query(big + 0x1000, u64::MAX), (NO_ERROR, 6 * GB - 0x1000, rw), "the reserved run between");
         assert_eq!(query(big + 6 * GB, 0x10), (NO_ERROR, 0x1000, rw | PAG_COMMIT));
-        assert_eq!(set(big, 7 * GB, PAG_READ), ERROR_INVALID_ADDRESS, "past the block");
+        assert_eq!(set(big, 7 * GB, PAG_READ), ERROR_CROSSES_OBJECT_BOUNDARY, "past the block");
         // Blocks elsewhere, as the 32-bit calls take them.
         assert_eq!(query(low, 0x10000), (NO_ERROR, 0x2000, rw | PAG_COMMIT | PAG_BASE));
         assert_eq!(set(low, 0x1000, PAG_READ), NO_ERROR);
         assert_eq!(query(low, 0x10000).1, 0x1000, "its first page alone read-only now");
-        assert_eq!(set(low, 5 * GB, PAG_READ), ERROR_INVALID_ADDRESS, "no block below 4 GB is that long");
+        assert_eq!(set(low, 5 * GB, PAG_READ), ERROR_CROSSES_OBJECT_BOUNDARY, "no block below 4 GB is that long");
         assert_eq!(query(window, 0x1000), (NO_ERROR, 0x1000, rw | PAG_COMMIT | PAG_BASE));
         assert_eq!(set(window, 0x1000, PAG_READ), NO_ERROR);
         // Addresses and places that are no memory.

@@ -598,6 +598,9 @@ pub struct SharedState {
     /// The session's shared arena, once attached (`shared_arena.rs`);
     /// without it shared memory stays within this process.
     pub arena: std::sync::OnceLock<shared_arena::Arena>,
+    /// What `DosSetMem` made of pages in it for this process (ADR-0247);
+    /// changed under the session table's lock.
+    pub arena_access: Arc<Mutex<shared_arena::Protections>>,
     /// The session's shared semaphores, once attached (`shared_sem.rs`).
     pub shared_sems: std::sync::OnceLock<Arc<shared_sem::SharedSems>>,
     /// The link to the session's desktop server, once connected (ADR-0052):
@@ -927,6 +930,7 @@ impl Loader {
             program_translations: Default::default(),
             shmem_mgr: Mutex::new(shmem_mgr),
             arena: std::sync::OnceLock::new(),
+            arena_access: Default::default(),
             shared_sems: std::sync::OnceLock::new(),
             desktop_link: std::sync::OnceLock::new(),
             far16_tile_declined: std::sync::atomic::AtomicBool::new(false),
@@ -1099,6 +1103,7 @@ impl Loader {
             program_translations: Default::default(),
             shmem_mgr:    Mutex::new(SharedMemManager::new()),
             arena: std::sync::OnceLock::new(),
+            arena_access: Default::default(),
             shared_sems: std::sync::OnceLock::new(),
             desktop_link: std::sync::OnceLock::new(),
             far16_tile_declined: std::sync::atomic::AtomicBool::new(false),

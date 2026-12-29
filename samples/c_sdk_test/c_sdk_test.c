@@ -975,7 +975,7 @@ static void test_wide_memory(void)
     cb = ~0ULL;
     check(WrpQueryMem((char *)p + 0x1000, &cb, &flags) == NO_ERROR && cb == 0x1000 && flags == (PAG_COMMIT | PAG_READ),
           "... and the changed page");
-    check(WrpSetMem(p, &big, PAG_READ) == ERROR_INVALID_ADDRESS && DosFreeMem(p) == NO_ERROR,
+    check(WrpSetMem(p, &big, PAG_READ) == ERROR_CROSSES_OBJECT_BOUNDARY && DosFreeMem(p) == NO_ERROR,
           "a size of 4 GB is in no block of a 32-bit program; DosFreeMem frees the block");
     p = NULL;
     check(WrpAllocMem(&p, &big, PAG_READ | PAG_WRITE) == ERROR_NOT_ENOUGH_MEMORY && p == NULL && big == 0x100000000ULL

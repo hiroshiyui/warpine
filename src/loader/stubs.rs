@@ -169,7 +169,10 @@ impl super::Loader {
         debug!("  DosAllocSharedMem(name={:?}, cb={}, flag=0x{:X})", name, cb, flag);
         const VALID: u32 = PAG_READ | PAG_WRITE | PAG_EXECUTE | PAG_GUARD | PAG_COMMIT
             | OBJ_TILE | OBJ_GETTABLE | OBJ_GIVEABLE | OBJ_ANY;
-        if ppb == 0 || cb == 0 || flag & !VALID != 0 || flag & (PAG_READ | PAG_WRITE | PAG_EXECUTE) == 0 {
+        // A named block is had by its name, an unnamed one is given or got.
+        let asked_for = flag & (OBJ_GIVEABLE | OBJ_GETTABLE) != 0;
+        if ppb == 0 || cb == 0 || flag & !VALID != 0 || flag & (PAG_READ | PAG_WRITE | PAG_EXECUTE) == 0
+            || flag & PAG_GUARD != 0 && flag & PAG_COMMIT == 0 || name.is_some() == asked_for {
             return ERROR_INVALID_PARAMETER;
         }
         let name = match name {
@@ -186,17 +189,13 @@ impl super::Loader {
             && self.shared.shmem_mgr.lock_or_recover().find_by_name(upper).is_some() {
             return ERROR_ALREADY_EXISTS;
         }
-        let Some(addr) = self.alloc_zeroed(cb) else {
-            return ERROR_NOT_ENOUGH_MEMORY;
-        };
-        if self.guest_write::<u32>(ppb, addr).is_none() {
-            self.shared.mem_mgr.lock_or_recover().free(addr);
-            return ERROR_INVALID_PARAMETER;
-        }
-        self.shared.shmem_mgr.lock_or_recover().register(super::managers::SharedBlock {
-            addr, size: cb, flags: flag, name,
-        });
-        NO_ERROR
+        self.alloc_mem_with(cb, flag & (PAG_READ | PAG_WRITE | PAG_EXECUTE | PAG_GUARD | PAG_COMMIT), |addr| {
+            let placed = self.guest_write::<u32>(ppb, addr).is_some();
+            if placed {
+                self.shared.shmem_mgr.lock_or_recover().register(super::managers::SharedBlock { addr, size: cb, flags: flag, name });
+            }
+            placed
+        })
     }
 
     /// DosGetNamedSharedMem (ordinal 301): get existing shared memory by name.
@@ -1984,6 +1983,9 @@ mod tests {
         const PPB: u32 = 0x3000;
         let rw = PAG_COMMIT | PAG_READ | PAG_WRITE;
         let name = put(&l, 0x3100, "\\SHAREMEM\\Unit");
+        // A named block is had by its name; an unnamed one is given or got.
+        for flag in [OBJ_GIVEABLE, OBJ_GETTABLE] { assert_eq!(l.dos_alloc_shared_mem(PPB, name, 4096, rw | flag), ERROR_INVALID_PARAMETER); }
+        assert_eq!(l.dos_alloc_shared_mem(PPB, 0, 4096, rw), ERROR_INVALID_PARAMETER);
         assert_eq!(l.dos_alloc_shared_mem(PPB, name, 4096, rw), NO_ERROR);
         let addr = l.guest_read::<u32>(PPB).unwrap();
         let upper = put(&l, 0x3200, "\\sharemem\\UNIT");
@@ -1996,6 +1998,7 @@ mod tests {
         assert_eq!(l.dos_alloc_shared_mem(PPB, 0, 4096, rw | 0x8000_0000), ERROR_INVALID_PARAMETER);
         assert_eq!(l.dos_alloc_shared_mem(0, 0, 4096, rw), ERROR_INVALID_PARAMETER);
         assert_eq!(l.dos_alloc_shared_mem(PPB, 0, 0, rw), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.dos_set_mem(addr, 1, PAG_DECOMMIT), ERROR_ACCESS_DENIED, "shared memory stays committed");
         assert_eq!(l.dos_free_mem(addr), NO_ERROR);
         assert_eq!(l.dos_get_named_shared_mem(PPB, name, PAG_READ), ERROR_FILE_NOT_FOUND);
         assert_eq!(l.dos_alloc_shared_mem(PPB, name, 4096, rw), NO_ERROR, "name free again");

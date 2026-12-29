@@ -113,6 +113,30 @@ pub fn read_only_pages(objects: &[(u32, u32, u32)]) -> Vec<u32> {
     out
 }
 
+/// Commit those of the `cb` bytes at `at` that `query` (an address and a
+/// length: the run in one state, and its flags) tells as reserved, with
+/// `commit`. False when some are free or cannot be committed.
+pub(crate) fn commit_missing(mut at: u64, cb: u32, query: impl Fn(u64, u32) -> (u32, u32), commit: impl Fn(u64, u32) -> u32) -> bool {
+    let end = at + u64::from(cb);
+    // Another thread may commit a page of a run first (two blocks share
+    // one): looked at again, once for each page there may be.
+    let mut again = cb / PAGE_SIZE + 2;
+    while at < end {
+        let (run, flags) = query(at, (end - at) as u32);
+        if flags & PAG_FREE != 0 || run == 0 { return false; }
+        let next = ((at & !u64::from(PAGE_SIZE - 1)) + u64::from(run)).min(end);
+        if flags & PAG_COMMIT == 0 {
+            match commit(at, (next - at) as u32) {
+                NO_ERROR => {}
+                ERROR_ACCESS_DENIED if again > 0 => { again -= 1; continue; }
+                _ => return false,
+            }
+        }
+        at = next;
+    }
+    true
+}
+
 /// TLB shootdowns (ADR-0114 addendum): when pages lose access, the call
 /// that took it away returns only once no vCPU can still reach them
 /// through a stale TLB entry. Each vCPU says whether it is in guest code
@@ -423,7 +447,12 @@ impl super::Loader {
     /// and the whole tiles they held data tiles again (`set_code_tiles`).
     pub(crate) fn free_module_objects(&self, bases: impl IntoIterator<Item = u32>) {
         for base in bases {
-            self.shared.vmem.lock_or_recover().forget_executable(base);
+            {
+                let mut vmem = self.shared.vmem.lock_or_recover();
+                vmem.forget_executable(base);
+                // What `DosSetMem` made of it (`track_object`).
+                vmem.free(base);
+            }
             let size = self.shared.mem_mgr.lock_or_recover().block_size(base);
             if let Some(size) = size {
                 let changes: Vec<Change> = (0..size / PAGE_SIZE).map(|i| (base + i * PAGE_SIZE, PageAccess::ReadWrite)).collect();
@@ -478,10 +507,16 @@ impl super::Loader {
     }
 
     /// DosSetMem (ordinal 305): commit, decommit, or change the access of
-    /// `cb` bytes at `pb`. Memory `DosAllocMem` did not allocate (shared
-    /// memory, the program's objects) is left as it is.
+    /// `cb` bytes at `pb`, in one memory object: a block of the program's,
+    /// a shared one (`arena_set_mem`) or an object of a module.
     pub fn dos_set_mem(&self, pb: u32, cb: u32, flag: u32) -> u32 {
         debug!("  DosSetMem(pb=0x{pb:08X}, cb=0x{cb:X}, flag=0x{flag:X})");
+        if let Some(rc) = self.arena_set_mem(pb, cb, flag) { return rc; }
+        // Shared memory without a session's arena: never decommitted.
+        if flag & PAG_DECOMMIT != 0 && self.shared.shmem_mgr.lock_or_recover().containing(pb).is_some() {
+            return ERROR_ACCESS_DENIED;
+        }
+        self.track_object(pb);
         // Newly committed pages are cleared under the same lock as the
         // change: once it is let go, another thread may free the block and
         // be given the address again (ADR-0193 rule 1). Guest writes take
@@ -494,7 +529,7 @@ impl super::Loader {
             return ERROR_INVALID_ADDRESS;
         }
         let outcome = match vmem.set(pb, cb, flag) {
-            None => return NO_ERROR,
+            None => return ERROR_INVALID_ADDRESS,
             Some(Err(e)) => return e,
             Some(Ok(o)) => o,
         };
@@ -513,21 +548,60 @@ impl super::Loader {
         NO_ERROR
     }
 
+    /// Track the pages of the memory object at `pb` that `DosAllocMem` did
+    /// not allocate (an object of the program's or a DLL's), as they are
+    /// now, so that `DosSetMem` can change them. Nothing for free memory
+    /// and Warpine's own.
+    fn track_object(&self, pb: u32) {
+        if self.shared.vmem.lock_or_recover().contains(pb) { return; }
+        let of_program = || {
+            let dlls = self.shared.dll_mgr.lock_or_recover();
+            dlls.exe_objects.iter().copied().find(|&(base, size)| pb >= base && pb - base < size.next_multiple_of(PAGE_SIZE))
+        };
+        let block = {
+            let memory = self.shared.mem_mgr.lock_or_recover();
+            memory.block_at(pb).filter(|_| !memory.in_warpine_block(pb))
+        };
+        let of_block = block.is_some();
+        let Some((object, size)) = block.or_else(of_program) else { return };
+        let stop = u64::from(object) + u64::from(size);
+        // Not the program's stack, which lies in one of its objects.
+        let base = self.shared.vmem.lock_or_recover().end_before(pb).and_then(|end| u32::try_from(end).ok()).unwrap_or(0).max(object);
+        let mut runs = Vec::new();
+        let mut at = base;
+        while u64::from(at) < stop {
+            let (bytes, flags) = self.query_untracked(at, (stop - u64::from(at)) as u32);
+            runs.push((bytes, flags));
+            let Some(next) = at.checked_add(bytes) else { break };
+            at = next;
+        }
+        let mut vmem = self.shared.vmem.lock_or_recover();
+        // Freed by another thread meanwhile: nothing to track.
+        if of_block && self.shared.mem_mgr.lock_or_recover().block_size(object) != Some(size) { return; }
+        vmem.adopt(base, &runs);
+    }
+
+    /// Commit the pages of the `cb` bytes at `pb` that are not (a sparse
+    /// suballocation pool's, `DOSSUB_SPARSE_OBJ`). False when some cannot be.
+    pub(crate) fn commit_missing(&self, pb: u32, cb: u32) -> bool {
+        commit_missing(u64::from(pb), cb, |at, n| self.query_mem_low(at as u32, n), |at, n| self.dos_set_mem(at as u32, n, PAG_COMMIT | PAG_DEFAULT))
+    }
+
     /// DosQueryMem (ordinal 306): the size of the run of pages at `pb`
     /// (at most `*pcb` bytes) with the same state, into `*pcb`, and their
     /// flags into `*pflag`.
     pub fn dos_query_mem(&self, pb: u32, pcb: u32, pflag: u32) -> u32 {
         debug!("  DosQueryMem(pb=0x{pb:08X})");
         let Some(cb) = self.guest_read::<u32>(pcb) else { return ERROR_INVALID_PARAMETER };
-        if cb == 0 {
+        if cb == 0 || !self.guest_output_ok(pcb, 4) || !self.guest_output_ok(pflag, 4) {
             return ERROR_INVALID_PARAMETER;
         }
+        // Past the memory a program can have.
+        if self.shared.guest_mem.region_end(pb).is_none() { return ERROR_INVALID_ADDRESS; }
         let (size, flags) = self.query_mem_low(pb, cb);
         debug!("  -> {size:#x} bytes, flags {flags:#x}");
-        if self.guest_write::<u32>(pcb, size).is_none()
-            || self.guest_write::<u32>(pflag, flags).is_none() {
-            return ERROR_INVALID_PARAMETER;
-        }
+        self.write_out::<u32>(pcb, size);
+        self.write_out::<u32>(pflag, flags);
         NO_ERROR
     }
 
@@ -560,8 +634,7 @@ impl super::Loader {
     }
 
     /// `WrpSetMem(pb, pcb, flag)` of a 32-bit program (WARPINE.49):
-    /// `DosSetMem` on `*pcb` bytes. A size past 4 GB is in no block
-    /// below it: `ERROR_INVALID_ADDRESS`.
+    /// `DosSetMem` on `*pcb` bytes.
     pub fn wrp_set_mem(&self, pb: u32, pcb: u32, flag: u32) -> u32 {
         let Some(cb) = self.guest_read::<u64>(pcb) else { return ERROR_INVALID_PARAMETER };
         self.set_mem_low(pb, cb, flag)
@@ -571,6 +644,8 @@ impl super::Loader {
     pub(crate) fn set_mem_low(&self, pb: u32, cb: u64, flag: u32) -> u32 {
         match u32::try_from(cb) {
             Ok(cb) => self.dos_set_mem(pb, cb, flag),
+            // No block below 4 GB is that long.
+            Err(_) if self.query_mem_low(pb, 1).1 & PAG_FREE == 0 => ERROR_CROSSES_OBJECT_BOUNDARY,
             Err(_) => ERROR_INVALID_ADDRESS,
         }
     }
@@ -580,6 +655,7 @@ impl super::Loader {
     pub fn wrp_query_mem(&self, pb: u32, pcb: u32, pflag: u32) -> u32 {
         let Some(cb) = self.guest_read::<u64>(pcb).filter(|&cb| cb != 0) else { return ERROR_INVALID_PARAMETER };
         if !self.guest_output_ok(pcb, 8) || !self.guest_output_ok(pflag, 4) { return ERROR_INVALID_PARAMETER; }
+        if self.shared.guest_mem.region_end(pb).is_none() { return ERROR_INVALID_ADDRESS; }
         // Below 4 GB no run is longer than a ULONG tells.
         let (size, flags) = self.query_mem_low(pb, u32::try_from(cb).unwrap_or(u32::MAX));
         if self.guest_write::<u64>(pcb, u64::from(size)).is_none() || self.guest_write::<u32>(pflag, flags).is_none() {
@@ -753,6 +829,41 @@ mod tests {
         assert!(loader.shared.shoot_down_tlbs());
     }
 
+    /// ADR-0247: an object of the program's or of a DLL can be changed as
+    /// its own memory is, but for the stack in it; free memory cannot, and
+    /// what is past a program's memory is told by an error.
+    #[test]
+    fn a_programs_objects_are_memory_to_change() {
+        let l = crate::loader::Loader::new_mock();
+        l.shared.process_tables_ready.store(true, Ordering::Release);
+        let block = l.shared.mem_mgr.lock_or_recover().alloc_kept(2 * PAGE_SIZE).unwrap();
+        l.shared.mem_mgr.lock_or_recover().let_program_change(block);
+        l.protect_objects(&[(block, 2 * PAGE_SIZE, 0x0001 | LX_OBJECT_EXEC)]);
+        let code = PAG_COMMIT | PAG_READ | PAG_EXECUTE;
+        assert_eq!(l.query_mem_low(block, 9 * PAGE_SIZE), (2 * PAGE_SIZE, code | PAG_BASE));
+        assert_eq!(l.dos_set_mem(block + PAGE_SIZE, 4, PAG_READ | PAG_WRITE | PAG_EXECUTE), NO_ERROR);
+        assert_eq!(l.query_mem_low(block, 9 * PAGE_SIZE), (PAGE_SIZE, code | PAG_BASE));
+        assert_eq!(l.query_mem_low(block + PAGE_SIZE, 9 * PAGE_SIZE), (PAGE_SIZE, code | PAG_WRITE));
+        assert_eq!(l.dos_set_mem(block + PAGE_SIZE, 2 * PAGE_SIZE, PAG_READ), ERROR_CROSSES_OBJECT_BOUNDARY);
+        l.free_module_objects([block]);
+        assert!(!l.shared.vmem.lock_or_recover().contains(block), "forgotten with its module");
+        // The program's own objects, one with the stack in it.
+        const OBJECT: u32 = 0x0002_0000;
+        l.shared.dll_mgr.lock_or_recover().exe_objects = vec![(OBJECT, 8 * PAGE_SIZE - 5)];
+        l.protect_objects(&[(OBJECT, 8 * PAGE_SIZE, LX_OBJECT_EXEC | LX_OBJECT_WRITE)]);
+        let stack = OBJECT + 2 * PAGE_SIZE;
+        l.sparse_thread_stack(stack, 4 * PAGE_SIZE);
+        assert_eq!(l.dos_set_mem(OBJECT, PAGE_SIZE, PAG_READ), NO_ERROR);
+        assert_eq!(l.dos_set_mem(OBJECT, 3 * PAGE_SIZE, PAG_READ), ERROR_CROSSES_OBJECT_BOUNDARY, "into the stack");
+        assert_eq!(l.dos_set_mem(OBJECT + 7 * PAGE_SIZE, 8, PAG_READ), NO_ERROR, "behind the stack");
+        assert_eq!(l.query_mem_low(OBJECT + 6 * PAGE_SIZE, PAGE_SIZE).1 & (PAG_COMMIT | PAG_WRITE), PAG_COMMIT | PAG_WRITE);
+        assert_eq!(l.dos_set_mem(OBJECT + 8 * PAGE_SIZE, PAGE_SIZE, PAG_READ), ERROR_INVALID_ADDRESS, "free memory");
+        l.guest_write::<u32>(0x9000, PAGE_SIZE).unwrap();
+        assert_eq!(l.dos_query_mem(GUEST_MEM_SIZE, 0x9000, 0x9004), ERROR_INVALID_ADDRESS);
+        assert_eq!(l.dos_query_mem(OBJECT, 0x9000, u32::MAX), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.guest_read::<u32>(0x9000), Some(PAGE_SIZE), "nothing written");
+    }
+
     /// Thread 1's stack is the `STACKSIZE` bytes below the entry ESP, in
     /// its object; whole pages above a page shared with data are sparse.
     #[test]
@@ -835,7 +946,7 @@ mod tests {
         map.allocate(BASE, 2 * PAGE_SIZE, RW);
         assert_eq!(map.set(BASE + 3 * PAGE_SIZE, 1, RW), None, "outside every allocation");
         assert_eq!(map.set(BASE, PAGE_SIZE, PAG_COMMIT | PAG_READ), Some(Err(ERROR_ACCESS_DENIED)), "committed already");
-        assert_eq!(map.set(BASE, 3 * PAGE_SIZE, PAG_READ), Some(Err(ERROR_INVALID_ADDRESS)), "past the allocation");
+        assert_eq!(map.set(BASE, 3 * PAGE_SIZE, PAG_READ), Some(Err(ERROR_CROSSES_OBJECT_BOUNDARY)), "past the allocation");
         assert_eq!(map.set(BASE, 0, PAG_READ), Some(Err(ERROR_INVALID_PARAMETER)), "no bytes");
         assert_eq!(map.set(BASE, 1, PAG_COMMIT | PAG_DECOMMIT), Some(Err(ERROR_INVALID_PARAMETER)));
         assert_eq!(map.set(BASE, 1, PAG_DECOMMIT | PAG_READ), Some(Err(ERROR_INVALID_PARAMETER)));
@@ -1176,7 +1287,7 @@ mod tests {
         assert_eq!(map.fault(page + 0x1000, true, false).map(|f| f.0), Some(FaultKind::Guard));
         assert_eq!(map.fault(page + 0x1000, true, false).map(|f| f.0), Some(FaultKind::Retry));
         assert_eq!(map.fault(base, false, false).map(|f| f.0), Some(FaultKind::Violation), "reserved");
-        assert_eq!(map.set(base + 5 * GB - 0x1000, 0x2000, PAG_COMMIT | PAG_READ).unwrap(), Err(ERROR_INVALID_ADDRESS), "past its end");
+        assert_eq!(map.set(base + 5 * GB - 0x1000, 0x2000, PAG_COMMIT | PAG_READ).unwrap(), Err(ERROR_CROSSES_OBJECT_BOUNDARY), "past its end");
         assert_eq!(map.query(base, 0x1000).map(|q| q.1 & PAG_BASE), Some(PAG_BASE));
         let freed = map.free(base).unwrap();
         assert_eq!(freed, vec![(page, PageAccess::None), (page + 0x1000, PageAccess::None)], "the committed pages go");
@@ -1209,7 +1320,7 @@ mod tests {
         l.guest_write::<u64>(pcb, 1 << 32).unwrap();
         assert_eq!(l.wrp_alloc_mem(ppb, pcb, rw), ERROR_NOT_ENOUGH_MEMORY);
         assert_eq!(l.guest_read::<u64>(pcb), Some(1 << 32), "the size left as it was");
-        assert_eq!(l.wrp_set_mem(pb, pcb, PAG_READ), ERROR_INVALID_ADDRESS);
+        assert_eq!(l.wrp_set_mem(pb, pcb, PAG_READ), ERROR_CROSSES_OBJECT_BOUNDARY);
         // The area's flag is a WE program's; sizes of 0; places that are no memory.
         l.guest_write::<u64>(pcb, 0x1000).unwrap();
         assert_eq!(l.wrp_alloc_mem(ppb, pcb, rw | WRP_OBJ_AREA), ERROR_INVALID_PARAMETER);

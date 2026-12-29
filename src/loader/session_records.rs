@@ -461,7 +461,9 @@ pub const MAX_HOLDERS: usize = 64;
 /// Longest block name, in bytes (UTF-8 of the upper-case name).
 pub const MAX_NAME_BYTES: usize = 255;
 /// First line of a table.
-pub const ARENA_HEADER: &str = "warpine-shmem 2";
+pub const ARENA_HEADER: &str = "warpine-shmem 3";
+/// Most runs of committed pages in one block.
+pub const MAX_COMMIT_RUNS: usize = 256;
 /// The name prefix of named shared memory.
 pub const SHAREMEM_PREFIX: &str = "\\SHAREMEM\\";
 
@@ -491,6 +493,9 @@ pub struct ArenaBlock {
     /// The holders that may only read it (they got or were given it
     /// without `PAG_WRITE`): sorted, each one a holder.
     pub read_only: Vec<u32>,
+    /// The committed pages (ADR-0247): runs of a first page, counted from
+    /// the block's start, and a number of pages, in order and apart.
+    pub committed: Vec<(u32, u32)>,
 }
 
 /// Which arena a table belongs to: its memfd's device and inode.
@@ -546,6 +551,7 @@ impl ArenaBlock {
             h => Some(unhex_name(h)?),
         };
         let holders_text = parts.next()?;
+        let committed_text = parts.next()?;
         if parts.next().is_some() { return None; }
         let mut holders = Vec::new();
         let mut read_only = Vec::new();
@@ -566,7 +572,46 @@ impl ArenaBlock {
             || end > bounds.arena_size || flags & !bounds.flags != 0 {
             return None;
         }
-        Some(ArenaBlock { offset, size, flags, name, holders, read_only })
+        let committed = Self::decode_runs(committed_text, size / ARENA_PAGE)?;
+        Some(ArenaBlock { offset, size, flags, name, holders, read_only, committed })
+    }
+
+    /// `first:count,…` (hexadecimal; `-`: none) within `pages`.
+    fn decode_runs(text: &str, pages: u32) -> Option<Vec<(u32, u32)>> {
+        let mut runs = Vec::new();
+        if text == "-" { return Some(runs); }
+        let mut free_from = 0;
+        for run in text.split(',') {
+            let (first, count) = run.split_once(':')?;
+            let (first, count) = (hex_u32(first)?, hex_u32(count)?);
+            let end = first.checked_add(count)?;
+            // Apart: runs that touch are one.
+            if count == 0 || end > pages || first < free_from || runs.len() >= MAX_COMMIT_RUNS { return None; }
+            runs.push((first, count));
+            free_from = end + 1;
+        }
+        Some(runs)
+    }
+
+    /// How many of the `count` pages from page `first` on are committed.
+    pub fn committed_in(&self, first: u32, count: u32) -> u32 {
+        let end = first.saturating_add(count);
+        self.committed.iter().map(|&(a, n)| (a + n).min(end).saturating_sub(a.max(first))).sum()
+    }
+
+    /// Commit the `count` pages from page `first` on, which are in the
+    /// block. False, and nothing changed: more runs than a block may have.
+    pub fn commit(&mut self, first: u32, count: u32) -> bool {
+        let (mut start, mut end) = (first, first + count);
+        let mut runs: Vec<(u32, u32)> = Vec::with_capacity(self.committed.len() + 1);
+        for &(a, n) in &self.committed {
+            if a + n < start || a > end { runs.push((a, n)); } else { (start, end) = (start.min(a), end.max(a + n)); }
+        }
+        if runs.len() >= MAX_COMMIT_RUNS { return false; }
+        runs.push((start, end - start));
+        runs.sort_unstable();
+        self.committed = runs;
+        true
     }
 
     /// Its line, appended to `out`.
@@ -574,7 +619,9 @@ impl ArenaBlock {
         let name = self.name.as_deref().map_or_else(|| "-".to_string(), hex_name);
         let holders: Vec<String> = self.holders.iter()
             .map(|p| if self.read_only.contains(p) { format!("{p}r") } else { p.to_string() }).collect();
-        let _ = std::fmt::Write::write_fmt(out, format_args!("{:x} {:x} {:x} {} {}\n", self.offset, self.size, self.flags, name, holders.join(",")));
+        let runs: Vec<String> = self.committed.iter().map(|(a, n)| format!("{a:x}:{n:x}")).collect();
+        let runs = if runs.is_empty() { "-".to_string() } else { runs.join(",") };
+        let _ = std::fmt::Write::write_fmt(out, format_args!("{:x} {:x} {:x} {} {} {runs}\n", self.offset, self.size, self.flags, name, holders.join(",")));
     }
 }
 
@@ -587,7 +634,7 @@ impl ArenaTable {
         let mut lines = text.lines();
         let Some(header) = lines.next() else { return table };
         let mut head = header.split(' ');
-        if head.next() != Some("warpine-shmem") || head.next() != Some("2") { return table; }
+        if head.next() != Some("warpine-shmem") || head.next() != Some("3") { return table; }
         table.arena = match (head.next().and_then(dec_u64), head.next().and_then(dec_u64), head.next()) {
             (Some(dev), Some(ino), None) => Some((dev, ino)),
             _ => None,

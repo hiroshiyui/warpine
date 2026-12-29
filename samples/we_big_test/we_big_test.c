@@ -405,9 +405,9 @@ int main(int argc, char **argv)
     check("... a reserved run of nearly 2 GB after it", query(big + 4 * GB + PAGE, ~0ULL, &flags) == 2 * GB - PAGE && flags == RW);
 
     /* What cannot be given. */
-    check("a size past the block's end: no such block, committing or not",
-          set(big, 7 * GB, PAG_DECOMMIT) == ERROR_INVALID_ADDRESS && set(big, 7 * GB, PAG_COMMIT | RW) == ERROR_INVALID_ADDRESS
-          && set(big, ~0ULL, PAG_COMMIT | RW) == ERROR_INVALID_ADDRESS);
+    check("a size past the block's end: refused, committing or not",
+          set(big, 7 * GB, PAG_DECOMMIT) == ERROR_CROSSES_OBJECT_BOUNDARY && set(big, 7 * GB, PAG_COMMIT | RW) == ERROR_CROSSES_OBJECT_BOUNDARY
+          && set(big, ~0ULL, PAG_COMMIT | RW) == ERROR_CROSSES_OBJECT_BOUNDARY);
     check("a size of 0", set(big, 0, PAG_COMMIT | RW) == ERROR_INVALID_PARAMETER && query(big, 0, &flags) == 0);
     {
         /* The size's place and the block's are both written: one place

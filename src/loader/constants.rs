@@ -2625,6 +2625,7 @@ pub const DOSSUB_INIT: u32 = 1;
 pub const DOSSUB_GROW: u32 = 2;
 pub const DOSSUB_SPARSE_OBJ: u32 = 4;
 pub const DOSSUB_SERIALIZE: u32 = 8;
+pub const ERROR_CROSSES_OBJECT_BOUNDARY: u32 = 32798;
 pub const ERROR_DOSSUB_SHRINK: u32 = 310;
 pub const ERROR_DOSSUB_NOMEM: u32 = 311;
 pub const ERROR_DOSSUB_OVERLAP: u32 = 312;

@@ -299,6 +299,9 @@ impl<A: Address> MemoryManager<A> {
         self.block_holding(addr).is_some()
     }
 
+    /// The block `addr` lies in: its address and size.
+    pub fn block_at(&self, addr: A) -> Option<(A, A)> { self.block_holding(addr) }
+
     /// Whether `addr` lies in memory this allocator has and nobody holds.
     pub fn is_free(&self, addr: A) -> bool {
         (addr >= self.next_free && addr < self.limit + self.reserve)
@@ -696,6 +699,11 @@ impl SharedMemManager {
     /// The block allocated at `addr`.
     pub fn block(&self, addr: u32) -> Option<&SharedBlock> {
         self.blocks.get(&addr)
+    }
+
+    /// The block `addr` lies in.
+    pub fn containing(&self, addr: u32) -> Option<&SharedBlock> {
+        self.blocks.values().find(|b| addr >= b.addr && addr - b.addr < b.size.next_multiple_of(super::constants::PAGE_SIZE))
     }
 
     /// Forget the block at `addr` (`DosFreeMem`); its name is free again.

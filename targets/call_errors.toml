@@ -17,8 +17,8 @@
 # `cargo test` holds the sample's lines and this list against each other, a
 # debug build ends the program when a listed call answers an error that its
 # table does not have (`table_checks.rs`), and `gen_compat render` makes the
-# manual's list from it. The files' calls are here; those of programs,
-# threads and memory, then of semaphores, pipes, queues and languages follow.
+# manual's list from it. The calls on files, memory, modules, programs and
+# threads are here; those of semaphores, pipes, queues and languages follow.
 
 [every call]
 ERROR_INVALID_PARAMETER = "own: a pointer the program has no memory at"
@@ -464,3 +464,88 @@ ERROR_INVALID_CATEGORY = "never: no device has a function"
 ERROR_BAD_DRIVER_LEVEL = "never: no device has a function"
 ERROR_UNCERTAIN_MEDIA = "never: no device has a function"
 ERROR_MONITORS_NOT_SUPPORTED = "never: no device has a function"
+
+# Memory.
+
+[DosAllocMem]
+ERROR_NOT_ENOUGH_MEMORY = "answers: no free stretch of the program's memory is that large"
+ERROR_INVALID_PARAMETER = "answers: no bytes, a flag it does not have, no access, or a guard on memory that is not committed"
+ERROR_INTERRUPT = "never: the call does not wait"
+
+[DosAllocSharedMem]
+ERROR_NOT_ENOUGH_MEMORY = "answers: no free stretch of the shared memory is that large"
+ERROR_INVALID_PARAMETER = "answers: no bytes, a flag it does not have, no access, a name together with `OBJ_GIVEABLE` or `OBJ_GETTABLE`, or none of the three"
+ERROR_INTERRUPT = "never: the call does not wait"
+ERROR_INVALID_NAME = "answers: a name that does not begin with `\\SHAREMEM\\`"
+ERROR_ALREADY_EXISTS = "answers: a block has that name"
+
+[DosGetNamedSharedMem]
+ERROR_FILE_NOT_FOUND = "answers: no block has that name"
+ERROR_NOT_ENOUGH_MEMORY = "answers (a_block_has_so_many_holders): 64 processes have the block"
+ERROR_GEN_FAILURE = "unsaid: Warpine has no such failure"
+ERROR_INVALID_PARAMETER = "answers: no access, or a flag it does not have"
+ERROR_INTERRUPT = "never: the call does not wait"
+ERROR_INVALID_NAME = "answers: a name that does not begin with `\\SHAREMEM\\`"
+ERROR_LOCKED = "never: no device locks pages"
+
+[DosGetSharedMem]
+ERROR_ACCESS_DENIED = "answers: a block without `OBJ_GETTABLE`, or to write one that is only read"
+ERROR_NOT_ENOUGH_MEMORY = "answers (a_block_has_so_many_holders): 64 processes have the block"
+ERROR_GEN_FAILURE = "unsaid: Warpine has no such failure"
+ERROR_INVALID_PARAMETER = "answers: no access, or a flag it does not have"
+ERROR_INTERRUPT = "never: the call does not wait"
+ERROR_LOCKED = "never: no device locks pages"
+ERROR_INVALID_ADDRESS = "answers: no block begins there"
+
+[DosGiveSharedMem]
+ERROR_ACCESS_DENIED = "answers: a block without `OBJ_GIVEABLE`, or more access than the block or the giver has"
+ERROR_NOT_ENOUGH_MEMORY = "answers (a_block_has_so_many_holders): 64 processes have the block"
+ERROR_INVALID_PARAMETER = "answers: no access, or a flag it does not have"
+ERROR_INTERRUPT = "never: the call does not wait"
+ERROR_LOCKED = "never: no device locks pages"
+ERROR_INVALID_PROCID = "answers: no such process"
+ERROR_INVALID_ADDRESS = "answers: no block of the caller's begins there"
+
+[DosFreeMem]
+ERROR_ACCESS_DENIED = "unsaid: memory that is Warpine's is `ERROR_INVALID_ADDRESS`"
+ERROR_INTERRUPT = "never: the call does not wait"
+ERROR_INVALID_ADDRESS = "answers: no block of the program's begins there"
+
+[DosSetMem]
+ERROR_ACCESS_DENIED = "answers: pages to commit that are committed, others that are not; shared memory to decommit, or to write without that right"
+ERROR_NOT_ENOUGH_MEMORY = "answers (a_commit_past_the_first_frames_adds_regions): no memory left for pages past 4 GB"
+ERROR_INVALID_PARAMETER = "answers: no bytes, flags that do not go together, or no access"
+ERROR_INTERRUPT = "never: the call does not wait"
+ERROR_LOCKED = "never: no device locks pages"
+ERROR_INVALID_ADDRESS = "answers: no memory of the program's is there"
+ERROR_CROSSES_OBJECT_BOUNDARY = "answers: the range runs past the end of its memory object"
+
+[DosQueryMem]
+ERROR_INVALID_PARAMETER = "answers: no bytes"
+ERROR_INTERRUPT = "never: the call does not wait"
+ERROR_INVALID_ADDRESS = "answers: past the memory a program can have"
+
+[DosQueryMemState]
+ERROR_INVALID_PARAMETER = "answers: no bytes"
+ERROR_INVALID_ADDRESS = "answers: past the memory a program can have"
+
+[DosSubSetMem]
+ERROR_INVALID_PARAMETER = "answers: under 72 bytes, not in memory the program has, or no pool there to join or make larger"
+ERROR_DOSSUB_SHRINK = "answers: a pool to be made larger, and a smaller size"
+ERROR_DOSSUB_BADFLAG = "own: a flag it does not have, or `DOSSUB_SPARSE_OBJ` or `DOSSUB_SERIALIZE` other than the pool's when it is made larger"
+ERROR_DOSSUB_OVERLAP = "own: another pool is there"
+
+[DosSubAllocMem]
+ERROR_INVALID_PARAMETER = "answers: no bytes"
+ERROR_DOSSUB_NOMEM = "answers: no free block is that large, or a sparse pool's pages cannot be committed"
+ERROR_DOSSUB_CORRUPTED = "answers: no pool is there"
+ERROR_DOSSUB_BADSIZE = "own: more than the pool's size less 64"
+
+[DosSubFreeMem]
+ERROR_INVALID_PARAMETER = "answers: no bytes, or not in the pool"
+ERROR_DOSSUB_OVERLAP = "answers: a part of it is free"
+ERROR_DOSSUB_CORRUPTED = "answers: no pool is there"
+ERROR_DOSSUB_BADSIZE = "own: more than the pool's size less 64"
+
+[DosSubUnsetMem]
+ERROR_DOSSUB_CORRUPTED = "answers: no pool is there"

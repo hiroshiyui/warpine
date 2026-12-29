@@ -22,5 +22,6 @@ ULONG other(char op, const char *name);
 APIRET other_program(char op, const char *name);
 
 void files(void);
+void memory(void);
 
 #endif

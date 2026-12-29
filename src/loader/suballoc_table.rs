@@ -21,6 +21,8 @@ pub const MAX_SUBALLOC_POOLS: usize = 1024;
 /// Most separate free ranges in one pool (a guest cannot make the host
 /// bookkeeping grow without bound by fragmenting a large pool).
 pub const MAX_FREE_RANGES: usize = 65536;
+/// The flags a pool keeps, which a request to make it larger repeats.
+const KIND_FLAGS: u32 = DOSSUB_SPARSE_OBJ | DOSSUB_SERIALIZE;
 pub const VALID_FLAGS: u32 = DOSSUB_INIT | DOSSUB_GROW | DOSSUB_SPARSE_OBJ | DOSSUB_SERIALIZE;
 /// Most shared pools in a session.
 pub const MAX_SHARED_POOLS: usize = 256;
@@ -38,7 +40,8 @@ pub const MAX_SHARED_TABLE_BYTES: usize = 32
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Pool {
     size: u32,
-    sparse: bool,
+    /// Its `DOSSUB_SPARSE_OBJ` and `DOSSUB_SERIALIZE` ([`KIND_FLAGS`]).
+    kind: u32,
     /// `DosSubSetMem` calls not yet matched by `DosSubUnsetMem`, by OS/2
     /// process id (a private table uses the caller's).
     attaches: BTreeMap<u32, u32>,
@@ -92,9 +95,9 @@ impl SubAllocTable {
             return ERROR_DOSSUB_BADFLAG;
         }
         let size = size & !(DOSSUB_GRANULE - 1);
-        let sparse = flags & DOSSUB_SPARSE_OBJ != 0;
+        let kind = flags & KIND_FLAGS;
         if flags & DOSSUB_GROW != 0 {
-            return self.grow(base, size, sparse, mem_size);
+            return self.grow(base, size, kind, mem_size);
         }
         if flags & DOSSUB_INIT == 0 {
             // Attach to a pool set up before.
@@ -123,15 +126,15 @@ impl SubAllocTable {
         }
         let usable = base.wrapping_add(DOSSUB_CONTROL_SIZE);
         self.pools.insert(base, Pool {
-            size, sparse, attaches: BTreeMap::from([(me, 1)]),
+            size, kind, attaches: BTreeMap::from([(me, 1)]),
             free: BTreeMap::from([(usable, end - usable)]),
         });
         NO_ERROR
     }
 
-    fn grow(&mut self, base: u32, size: u32, sparse: bool, mem_size: u32) -> u32 {
+    fn grow(&mut self, base: u32, size: u32, kind: u32, mem_size: u32) -> u32 {
         let Some(pool) = self.pools.get(&base) else { return ERROR_INVALID_PARAMETER };
-        if pool.sparse != sparse {
+        if pool.kind != kind {
             return ERROR_DOSSUB_BADFLAG;
         }
         if size < pool.size {
@@ -150,6 +153,11 @@ impl SubAllocTable {
             insert_free(&mut pool.free, old_end, end - old_end);
         }
         NO_ERROR
+    }
+
+    /// Whether the pool at `base` commits its pages as it gives them out.
+    pub fn is_sparse(&self, base: u32) -> bool {
+        self.pools.get(&base).is_some_and(|p| p.kind & DOSSUB_SPARSE_OBJ != 0)
     }
 
     /// `DosSubAllocMem`: the address of a new block.
@@ -221,14 +229,14 @@ impl SubAllocTable {
     }
 
     /// The shared table as text: a header line, then a line per pool:
-    /// `base size sparse pid:count,… start:len,…` (decimal).
+    /// `base size kind pid:count,… start:len,…` (decimal).
     pub fn encode(&self) -> String {
         let mut s = format!("{SHARED_HEADER}\n");
         for (b, p) in &self.pools {
             let attaches: Vec<String> = p.attaches.iter().map(|(pid, n)| format!("{pid}:{n}")).collect();
             let free: Vec<String> = p.free.iter().map(|(s, l)| format!("{s}:{l}")).collect();
             let free = if free.is_empty() { "-".to_string() } else { free.join(",") };
-            s.push_str(&format!("{b} {} {} {} {free}\n", p.size, u8::from(p.sparse), attaches.join(",")));
+            s.push_str(&format!("{b} {} {} {} {free}\n", p.size, p.kind, attaches.join(",")));
         }
         s
     }
@@ -249,7 +257,7 @@ impl SubAllocTable {
         let mut last_end = lo;
         for line in lines {
             let f: Vec<&str> = line.split(' ').collect();
-            let [b, size, sparse, attaches, free] = f[..] else { return None };
+            let [b, size, kind, attaches, free] = f[..] else { return None };
             let (base, size): (u32, u32) = (b.parse().ok()?, size.parse().ok()?);
             let end = base.checked_add(size)?;
             if t.pools.len() >= MAX_SHARED_POOLS || base < last_end || end > hi || size < DOSSUB_MIN_POOL
@@ -257,7 +265,7 @@ impl SubAllocTable {
                 return None;
             }
             last_end = end;
-            let sparse = match sparse { "0" => false, "1" => true, _ => return None };
+            let kind = kind.parse::<u32>().ok().filter(|k| k & !KIND_FLAGS == 0)?;
             let mut att = BTreeMap::new();
             for a in attaches.split(',') {
                 let (pid, n) = pair(a)?;
@@ -279,7 +287,7 @@ impl SubAllocTable {
                     next = e;
                 }
             }
-            t.pools.insert(base, Pool { size, sparse, attaches: att, free: free_map });
+            t.pools.insert(base, Pool { size, kind, attaches: att, free: free_map });
         }
         Some(t)
     }

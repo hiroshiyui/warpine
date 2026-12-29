@@ -38,7 +38,7 @@
 //! calls through guest addresses (`GuestMemory::arena_allows`); a holder
 //! may hold a block read-only. Both views change under the table's lock.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 
 use log::{debug, warn};
@@ -48,14 +48,14 @@ use super::mutex_ext::MutexExt;
 use super::guest_mem::{ArenaGuard, HeldBlock};
 use super::paging::{process_pte, process_pte_at, PageAccess};
 use super::session_threads::SHARED_MEM_TABLE;
-pub use super::session_records::{ArenaBlock, ArenaBounds, ArenaId, ArenaTable, MAX_HOLDERS, MAX_NAME_BYTES, MAX_SHARED_BLOCKS,
+pub use super::session_records::{ArenaBlock, ArenaBounds, ArenaId, ArenaTable, MAX_COMMIT_RUNS, MAX_HOLDERS, MAX_NAME_BYTES, MAX_SHARED_BLOCKS,
                                  SHAREMEM_PREFIX};
 use super::session_records::{dec_u64, valid_shmem_name, ARENA_PAGE as PAGE};
 
 /// The descriptor of the session's arena a child inherits.
 pub const ARENA_FD_ENV: &str = "WARPINE_ARENA_FD";
 /// Largest table file: a header and `MAX_SHARED_BLOCKS` full lines.
-pub(crate) const MAX_TABLE_BYTES: usize = 64 + MAX_SHARED_BLOCKS * (3 * 9 + 2 * MAX_NAME_BYTES + 2 + MAX_HOLDERS * 11 + 1);
+pub(crate) const MAX_TABLE_BYTES: usize = 64 + MAX_SHARED_BLOCKS * (3 * 9 + 2 * MAX_NAME_BYTES + 2 + MAX_HOLDERS * 11 + 1 + MAX_COMMIT_RUNS * 10);
 /// The allocation flags a block keeps.
 const BLOCK_FLAGS: u32 = PAG_READ | PAG_WRITE | PAG_EXECUTE | PAG_GUARD | PAG_COMMIT
     | OBJ_TILE | OBJ_GETTABLE | OBJ_GIVEABLE | OBJ_ANY;
@@ -107,6 +107,55 @@ impl ArenaBlock {
     }
 }
 
+/// What this process made of shared pages with `DosSetMem` (ADR-0247): an
+/// arena page to its access bits and guard, instead of the block's. The
+/// pages committed are the block's, for every holder; the access is each
+/// process's own, as its page tables are.
+pub type Protections = BTreeMap<u32, u32>;
+
+/// The pages of `block` for its holder `pid`, as runs of arena pages
+/// (first, end) in one state: `PAG_COMMIT`, the access and the guard, or 0
+/// for pages not committed.
+fn page_states(block: &ArenaBlock, pid: u32, own: &Protections) -> Vec<(u32, u32, u32)> {
+    let (first, end) = (block.offset / PAGE, block.end() / PAGE);
+    let usual = PAG_COMMIT | access_bits(block.access_of(pid)) | block.flags & PAG_GUARD;
+    let mut runs: Vec<(u32, u32, u32)> = Vec::new();
+    let mut add = |a: u32, b: u32, state: u32| {
+        if a >= b { return; }
+        match runs.last_mut() {
+            Some(last) if last.1 == a && last.2 == state => last.1 = b,
+            _ => runs.push((a, b, state)),
+        }
+    };
+    let mut at = first;
+    for &(run, count) in &block.committed {
+        let (a, b) = (first + run, first + run + count);
+        add(at, a, 0);
+        at = a;
+        for (&page, &state) in own.range(a..b) {
+            add(at, page, usual);
+            add(page, page + 1, PAG_COMMIT | state);
+            at = page + 1;
+        }
+        add(at, b, usual);
+        at = b;
+    }
+    add(at, end, 0);
+    runs
+}
+
+/// `PAG_READ`, `PAG_WRITE` and `PAG_EXECUTE` of `access`.
+fn access_bits(access: PageAccess) -> u32 {
+    let bit = |on: bool, bit: u32| if on { bit } else { 0 };
+    bit(access.present(), PAG_READ) | bit(access.writable(), PAG_WRITE) | bit(access.executable(), PAG_EXECUTE)
+}
+
+/// What a page in `state` lets the program do.
+fn access_in(state: u32) -> PageAccess {
+    if state & PAG_COMMIT == 0 || state & PAG_GUARD != 0 { return PageAccess::None; }
+    PageAccess::of(state & PAG_READ != 0, state & PAG_WRITE != 0, state & PAG_EXECUTE != 0)
+}
+
 /// What a get or give asks: the holder to add.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HoldError {
@@ -114,6 +163,16 @@ pub enum HoldError {
     NoBlock,
     /// The block has `MAX_HOLDERS` already.
     Full,
+}
+
+impl HoldError {
+    /// What the calls that add a holder answer.
+    fn answer(self) -> u32 {
+        match self {
+            Self::NoBlock => ERROR_INVALID_ADDRESS,
+            Self::Full => ERROR_NOT_ENOUGH_MEMORY,
+        }
+    }
 }
 
 impl ArenaTable {
@@ -155,8 +214,9 @@ impl ArenaTable {
             at = b.end().checked_next_multiple_of(align)?;
         }
         if index == self.blocks.len() && SHARED_ARENA_SIZE.saturating_sub(at) < size { return None; }
+        let committed = if flags & PAG_COMMIT != 0 { vec![(0, size / PAGE)] } else { Vec::new() };
         self.blocks.insert(index, ArenaBlock {
-            offset: at, size, flags: flags & BLOCK_FLAGS, name, holders: vec![holder], read_only: Vec::new(),
+            offset: at, size, flags: flags & BLOCK_FLAGS, name, holders: vec![holder], read_only: Vec::new(), committed,
         });
         Some(at)
     }
@@ -392,13 +452,20 @@ impl super::SharedState {
             let me = self.process_id();
             // A vCPU that may still reach them keeps them this process's:
             // the table is not written, and the call fails.
-            if !self.unmap_arena_blocks(&lost_blocks(&before, &table, me)) {
+            let lost = lost_blocks(&before, &table, me);
+            if !self.unmap_arena_blocks(&lost) {
                 return Err(std::io::Error::other("a vCPU did not leave guest code for a TLB shootdown"));
             }
             if table != before || !freed.is_empty() || bytes.is_empty() {
                 t.write(SHARED_MEM_TABLE, &table.encode())?;
             }
-            self.guest_mem.set_arena_holds(held_blocks(&table, me));
+            {
+                let mut own = self.arena_access.lock_or_recover();
+                for &(offset, size) in &lost {
+                    own.retain(|&page, _| !(offset / PAGE..(offset + size) / PAGE).contains(&page));
+                }
+                self.guest_mem.set_arena_holds(held_blocks(&table, me, &own));
+            }
             if !freed.is_empty() {
                 super::suballoc::forget_shared_pools(&t, &freed)?;
             }
@@ -482,9 +549,10 @@ impl super::SharedState {
         let table = self.thread_slots.lock_or_recover().session().map(|s| s.dir_path().join(SHARED_MEM_TABLE));
         if let Some(table) = table {
             let me = self.process_id();
+            let own = self.arena_access.clone();
             self.guest_mem.guard_arena(ArenaGuard::new(
                 Vec::new(),
-                Box::new(move || held_in_table_file(&table, id, me)),
+                Box::new(move || held_in_table_file(&table, id, me, &own.lock_or_recover())),
             ));
         }
         // Make sure the table is this arena's (or say why not).
@@ -513,12 +581,15 @@ fn lost_blocks(before: &ArenaTable, after: &ArenaTable, pid: u32) -> Vec<(u32, u
         .collect()
 }
 
-/// The blocks `pid` holds in `table`, as guest addresses with their write
-/// access (`GuestMemory::arena_allows`).
-fn held_blocks(table: &ArenaTable, pid: u32) -> Vec<HeldBlock> {
+/// The committed pages of the blocks `pid` holds in `table`, as guest
+/// addresses with their write access (`GuestMemory::arena_allows`). A
+/// guard does not stop a call, as it does not for the program's own memory.
+fn held_blocks(table: &ArenaTable, pid: u32, own: &Protections) -> Vec<HeldBlock> {
     table.blocks.iter()
         .filter(|b| b.held_by(pid))
-        .map(|b| (b.addr(), b.addr() + b.size, b.access_of(pid).writable()))
+        .flat_map(|b| page_states(b, pid, own))
+        .filter(|&(_, _, state)| state & PAG_COMMIT != 0)
+        .map(|(a, b, state)| (SHARED_ARENA_BASE + a * PAGE, SHARED_ARENA_BASE + b * PAGE, state & PAG_WRITE != 0))
         .collect()
 }
 
@@ -526,7 +597,7 @@ fn held_blocks(table: &ArenaTable, pid: u32) -> Vec<HeldBlock> {
 /// session's lock (the file is replaced by rename, so the read sees one
 /// version), for arena `id`: none when the table is another arena's.
 /// `None` when the file cannot be read.
-fn held_in_table_file(path: &std::path::Path, id: ArenaId, pid: u32) -> Option<Vec<HeldBlock>> {
+fn held_in_table_file(path: &std::path::Path, id: ArenaId, pid: u32, own: &Protections) -> Option<Vec<HeldBlock>> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
     let f = std::fs::OpenOptions::new().read(true)
@@ -535,7 +606,7 @@ fn held_in_table_file(path: &std::path::Path, id: ArenaId, pid: u32) -> Option<V
     let mut bytes = Vec::new();
     f.take(MAX_TABLE_BYTES as u64).read_to_end(&mut bytes).ok()?;
     let table = ArenaTable::parse(&bytes);
-    Some(if table.arena == Some(id) { held_blocks(&table, pid) } else { Vec::new() })
+    Some(if table.arena == Some(id) { held_blocks(&table, pid, own) } else { Vec::new() })
 }
 
 /// Whether guest address `addr` lies in the arena.
@@ -598,8 +669,10 @@ impl super::Loader {
     pub(crate) fn arena_get_named_at(&self, name: &str, flag: u32) -> Option<Result<u32, u32>> {
         let me = self.shared.process_id();
         let r = self.shared.with_arena_table(|t, _, _| {
+            // (Write access to a read-only block is not had, without an
+            // error: the page lists none for it.)
             let offset = t.by_name(name).map(|b| b.offset).ok_or(ERROR_FILE_NOT_FOUND)?;
-            t.hold_as(offset, me, flag & PAG_WRITE != 0).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+            t.hold_as(offset, me, flag & PAG_WRITE != 0).map_err(HoldError::answer)?;
             Ok(offset)
         }).ok()?;
         Some(r.map(|offset| SHARED_ARENA_BASE + offset))
@@ -612,8 +685,10 @@ impl super::Loader {
         let offset = pb.wrapping_sub(SHARED_ARENA_BASE);
         let r = self.shared.with_arena_table(|t, _, _| {
             let block = t.at(offset).ok_or(ERROR_INVALID_ADDRESS)?;
-            if block.flags & OBJ_GETTABLE == 0 { return Err(ERROR_ACCESS_DENIED); }
-            t.hold_as(offset, me, flag & PAG_WRITE != 0).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)
+            if block.flags & OBJ_GETTABLE == 0 || flag & PAG_WRITE != 0 && block.flags & PAG_WRITE == 0 {
+                return Err(ERROR_ACCESS_DENIED);
+            }
+            t.hold_as(offset, me, flag & PAG_WRITE != 0).map_err(HoldError::answer)
         }).ok()?;
         Some(r.err().unwrap_or(NO_ERROR))
     }
@@ -637,7 +712,7 @@ impl super::Loader {
             }
             if pid == me { return Ok(()); }
             if pid == 0 || !live.contains(&pid) { return Err(ERROR_INVALID_PROCID); }
-            t.hold_as(offset, pid, perm & PAG_WRITE != 0).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)
+            t.hold_as(offset, pid, perm & PAG_WRITE != 0).map_err(HoldError::answer)
         }).ok()?;
         Some(r.err().unwrap_or(NO_ERROR))
     }
@@ -657,51 +732,100 @@ impl super::Loader {
         // them under it: written after it, they could outlive the block's
         // release by another thread (security audit 2026-11-25, H1).
         self.shared.with_arena_table(|t, _, _| {
-            let Some((base, size, access)) = t.containing(offset)
-                .map(|b| (b.offset, b.size, b.access_of(me)))
-                .filter(|&(_, _, a)| a != PageAccess::None) else {
-                return FaultKind::Violation;
+            let Some(block) = t.containing(offset).filter(|b| b.held_by(me)) else { return FaultKind::Violation };
+            let mut own = self.shared.arena_access.lock_or_recover();
+            let runs = page_states(block, me, &own);
+            let page = offset / PAGE;
+            let state = runs.iter().find(|r| (r.0..r.1).contains(&page)).map_or(0, |r| r.2);
+            let map = |page: u32, access: PageAccess| {
+                let a = SHARED_ARENA_BASE + page * PAGE;
+                if let Some(at) = process_pte_at(a) { self.system_write::<u64>(at, process_pte(a, access)); }
             };
-            let present = self.system_read::<u64>(pte).is_some_and(|e| e & 1 != 0);
-            let allows = (!write || access.writable()) && (!fetch || access.executable());
-            if present && allows {
+            if state & PAG_COMMIT != 0 && state & PAG_GUARD != 0 {
+                own.insert(page, state & FPERM);
+                map(page, access_in(state & !PAG_GUARD));
+                return FaultKind::Guard;
+            }
+            let access = access_in(state);
+            if !access.present() || write && !access.writable() || fetch && !access.executable() {
+                return FaultKind::Violation;
+            }
+            if self.system_read::<u64>(pte).is_some_and(|e| e == process_pte(addr & !(PAGE - 1), access)) {
                 // Mapped meanwhile by another thread, or a stale TLB entry.
                 return FaultKind::Retry;
             }
-            if !allows {
-                return FaultKind::Violation;
-            }
-            for page in (base..base + size).step_by(PAGE as usize) {
-                let a = SHARED_ARENA_BASE + page;
-                if let Some(at) = process_pte_at(a) {
-                    self.system_write::<u64>(at, process_pte(a, access));
-                }
+            for (a, b, state) in runs {
+                let access = access_in(state);
+                if access.present() { (a..b).for_each(|page| map(page, access)); }
             }
             FaultKind::Retry
         }).ok()
     }
 
-    /// `DosQueryMem` in the arena (ADR-0049 addendum): a block this
-    /// process holds is committed shared memory with the access it holds it
-    /// with, to the block's end (`PAG_BASE` on its first page); any other
-    /// page is free to it (unverified). None: not in the arena, or no
-    /// session table.
+    /// `DosSetMem` in the arena (ADR-0247): pages are committed for every
+    /// holder, and their access is this process's own, no more than it
+    /// holds the block with. Shared pages are never decommitted. None: not
+    /// in the arena, or no session table.
+    pub(crate) fn arena_set_mem(&self, pb: u32, cb: u32, flag: u32) -> Option<u32> {
+        if !in_arena(pb) || self.shared.arena.get().is_none() { return None; }
+        let me = self.shared.process_id();
+        let offset = pb - SHARED_ARENA_BASE;
+        let before = self.shared.arena_access.lock_or_recover().clone();
+        let done = self.shared.with_arena_table(|t, _, _| -> Result<bool, u32> {
+            let block = t.blocks.iter_mut().find(|b| b.held_by(me) && (b.offset..b.end()).contains(&offset)).ok_or(ERROR_INVALID_ADDRESS)?;
+            let held = access_bits(block.access_of(me));
+            let to = super::page_map::set_request(flag, held)?;
+            let end = offset.checked_add(cb).filter(|&end| cb != 0 && end <= block.end())
+                .ok_or(if cb == 0 { ERROR_INVALID_PARAMETER } else { ERROR_CROSSES_OBJECT_BOUNDARY })?;
+            // Never decommitted, and not more than it is held with.
+            let Some(state) = to.filter(|s| s & PAG_WRITE & !held == 0) else { return Err(ERROR_ACCESS_DENIED) };
+            let (first, end) = (offset / PAGE, end.div_ceil(PAGE));
+            let (run, count) = (first - block.offset / PAGE, end - first);
+            let there = block.committed_in(run, count);
+            if there != if flag & PAG_COMMIT != 0 { 0 } else { count } { return Err(ERROR_ACCESS_DENIED); }
+            if flag & PAG_COMMIT != 0 && !block.commit(run, count) { return Err(ERROR_NOT_ENOUGH_MEMORY); }
+            let mut own = self.shared.arena_access.lock_or_recover();
+            own.extend((first..end).map(|page| (page, state & (FPERM | PAG_GUARD))));
+            let mut lost = false;
+            for page in first..end {
+                let a = SHARED_ARENA_BASE + page * PAGE;
+                let Some(at) = process_pte_at(a) else { continue };
+                let (was, now) = (self.system_read::<u64>(at), process_pte(a, access_in(state)));
+                lost |= was.is_some_and(|w| w & 1 != 0 && w != now);
+                self.system_write::<u64>(at, now);
+            }
+            Ok(lost)
+        });
+        Some(match done {
+            Ok(Ok(lost)) => { if lost { self.flush_tlbs(); } NO_ERROR }
+            Ok(Err(e)) => e,
+            Err(_) => {
+                *self.shared.arena_access.lock_or_recover() = before;
+                ERROR_NOT_ENOUGH_MEMORY
+            }
+        })
+    }
+
+    /// `DosQueryMem` in the arena (ADR-0049 addendum): the pages of a block
+    /// this process holds from `pb` on that are in one state: committed or
+    /// not, `PAG_SHARED`, with the access it has, at most to the block's end
+    /// (`PAG_BASE` on its first page); any other page is free to it
+    /// (unverified). None: not in the arena, or no session table.
     pub(crate) fn arena_query(&self, pb: u32, cb: u32) -> Option<(u32, u32)> {
         if !in_arena(pb) || self.shared.arena.get().is_none() { return None; }
         let me = self.shared.process_id();
-        let page = (pb - SHARED_ARENA_BASE) & !(PAGE - 1);
-        let held = self.shared.with_arena_table(|t, _, _| {
-            t.containing(page).map(|b| (b.offset, b.end(), b.flags, b.access_of(me)))
+        let page = (pb - SHARED_ARENA_BASE) / PAGE;
+        let limit = cb.div_ceil(PAGE).max(1);
+        let run = self.shared.with_arena_table(|t, _, _| {
+            let block = t.containing(page * PAGE).filter(|b| b.held_by(me))?;
+            let own = self.shared.arena_access.lock_or_recover();
+            let (_, end, state) = page_states(block, me, &own).into_iter().find(|r| (r.0..r.1).contains(&page))?;
+            // Pages not committed tell the access they would get.
+            let state = if state & PAG_COMMIT != 0 { state } else { access_bits(block.access_of(me)) };
+            let first = if page * PAGE == block.offset { PAG_BASE } else { 0 };
+            Some(((end - page).min(limit) * PAGE, PAG_SHARED | state | first))
         }).ok()?;
-        let limit = cb.div_ceil(PAGE).max(1).saturating_mul(PAGE);
-        Some(match held {
-            Some((base, end, flags, access)) if access != PageAccess::None => {
-                let write = if access.writable() { PAG_WRITE } else { 0 };
-                let first = if page == base { PAG_BASE } else { 0 };
-                ((end - page).min(limit), PAG_COMMIT | PAG_SHARED | PAG_READ | write | (flags & PAG_EXECUTE) | first)
-            }
-            _ => (PAGE, PAG_FREE),
-        })
+        Some(run.unwrap_or((PAGE, PAG_FREE)))
     }
 
     /// `DosFreeMem` of an arena block: the caller lets it go; it is gone
@@ -779,7 +903,7 @@ mod tests {
         t.hold_as(o, 6, false).unwrap();
         assert_eq!(t.at(o).unwrap().access_of(6), PageAccess::Read);
         let text = String::from_utf8(t.encode()).unwrap();
-        assert!(text.ends_with(" - 5,6r\n"), "{text}");
+        assert!(text.ends_with(" - 5,6r -\n"), "{text}");
         assert_eq!(ArenaTable::parse(text.as_bytes()), t, "read-only holders round-trip");
         t.hold_as(o, 6, true).unwrap();
         assert_eq!(t.at(o).unwrap().access_of(6), PageAccess::ReadWrite, "asking again for more");
@@ -792,7 +916,7 @@ mod tests {
         assert_eq!(t.at(r).unwrap().access_of(5), PageAccess::Read, "a read-only block");
         assert_eq!(t.containing(r + 0xFFF).map(|b| b.offset), Some(r));
         assert_eq!(t.containing(r + 0x1000).map(|b| b.offset), None);
-        assert!(ArenaTable::parse(b"warpine-shmem 2 1 2\n0 1000 3 - 5,x6r\n").blocks().is_empty(), "bad holder");
+        assert!(ArenaTable::parse(b"warpine-shmem 3 1 2\n0 1000 3 - 5,x6r -\n").blocks().is_empty(), "bad holder");
     }
 
     /// The blocks a process stops holding are the ones whose pages leave
@@ -835,29 +959,33 @@ mod tests {
         let bytes = t.encode();
         assert_eq!(ArenaTable::parse(&bytes), t);
         let text = String::from_utf8(bytes).unwrap();
-        assert!(text.starts_with("warpine-shmem 2 7 42\n"));
+        assert!(text.starts_with("warpine-shmem 3 7 42\n"));
         let n = hex_name("\\SHAREMEM\\X");
-        let junk = format!("warpine-shmem 2 7 42\n\
-            0 1000 3 - 1\n\
-            800 1000 3 - 1\n\
-            1000 1000 3 {n} 1\n\
-            2000 1000 3 {n} 2\n\
-            3000 1000 3 - 0\n\
-            4000 1000 3 - x\n\
-            5000 0 3 - 1\n\
-            6000 1000 3 - 1 extra\n\
-            7000 1000 80000000 - 1\n\
-            {:x} 1000 3 - 1\n\
-            8000 1000 3 41 1\n\
-            9000 1000 3 - 99999999\n\
-            a00 1000 3 - 1\n", SHARED_ARENA_SIZE);
+        let junk = format!("warpine-shmem 3 7 42\n\
+            0 1000 3 - 1 0:1\n\
+            800 1000 3 - 1 0:1\n\
+            1000 1000 3 {n} 1 0:1\n\
+            2000 1000 3 {n} 2 0:1\n\
+            3000 1000 3 - 0 0:1\n\
+            4000 1000 3 - x 0:1\n\
+            5000 0 3 - 1 0:1\n\
+            6000 1000 3 - 1 0:1 extra\n\
+            7000 1000 80000000 - 1 0:1\n\
+            {:x} 1000 3 - 1 0:1\n\
+            8000 1000 3 41 1 0:1\n\
+            9000 1000 3 - 99999999 0:1\n\
+            a00 1000 3 - 1 0:1\n\
+            a000 1000 3 - 1\n\
+            b000 1000 3 - 1 0:2\n\
+            c000 3000 3 - 1 0:1,1:1\n\
+            d000 1000 3 - 1 0:0\n", SHARED_ARENA_SIZE);
         let t = ArenaTable::parse(junk.as_bytes());
         let offsets: Vec<u32> = t.blocks().iter().map(|b| b.offset).collect();
-        assert_eq!(offsets, [0, 0x1000], "overlaps, duplicate names, bad holders, flags, ranges and names dropped");
+        assert_eq!(offsets, [0, 0x1000], "overlaps, duplicate names, bad holders, flags, ranges, names and committed pages dropped");
         assert_eq!(ArenaTable::parse(b"other 1\n0 1000 3 - 1\n"), ArenaTable::default());
         assert_eq!(ArenaTable::parse(b"\xff\xfe"), ArenaTable::default());
-        assert_eq!(ArenaTable::parse(b"warpine-shmem 2\n").arena, None);
-        assert!(ArenaTable::parse(b"warpine-shmem 1 7 42\n0 1000 3 - 1\n").blocks().is_empty(), "an older table");
+        assert_eq!(ArenaTable::parse(b"warpine-shmem 3\n").arena, None);
+        assert!(ArenaTable::parse(b"warpine-shmem 2 7 42\n0 1000 3 - 1\n").blocks().is_empty(), "an older table");
     }
 
     #[test]
@@ -987,18 +1115,18 @@ mod tests {
         let id = l.shared.arena.get().unwrap().id();
         let path = d.path().join("s").join(SHARED_MEM_TABLE);
         let p = path.clone();
-        l.shared.guest_mem.guard_arena(ArenaGuard::new(Vec::new(), Box::new(move || held_in_table_file(&p, id, me))));
+        l.shared.guest_mem.guard_arena(ArenaGuard::new(Vec::new(), Box::new(move || held_in_table_file(&p, id, me, &Default::default()))));
         let gm = &l.shared.guest_mem;
         assert!(!gm.arena_allows(SHARED_ARENA_BASE, 4, false), "nothing held yet");
         assert!(gm.arena_allows(SHARED_ARENA_BASE - 4, 4, true), "below the arena");
-        assert_eq!(l.arena_alloc(DYNAMIC_ALLOC_BASE, None, 0x2000, PAG_READ | PAG_WRITE), Some(NO_ERROR));
+        assert_eq!(l.arena_alloc(DYNAMIC_ALLOC_BASE, None, 0x2000, PAG_COMMIT | PAG_READ | PAG_WRITE), Some(NO_ERROR));
         let a = l.guest_read::<u32>(DYNAMIC_ALLOC_BASE).unwrap();
         assert!(gm.arena_allows(a, 0x2000, true), "its own block, whole");
         assert!(!gm.arena_allows(a + 0x1FFE, 4, false), "not past its end");
         // Another process's block, then given read-only (written by hand,
         // as that process would): found on the next look.
         let mut t = ArenaTable::parse(&std::fs::read(&path).unwrap());
-        let other = t.alloc(1, PAG_READ | PAG_WRITE, None, 0x7777).unwrap();
+        let other = t.alloc(1, PAG_COMMIT | PAG_READ | PAG_WRITE, None, 0x7777).unwrap();
         std::fs::write(&path, t.encode()).unwrap();
         let b = SHARED_ARENA_BASE + other;
         assert!(!gm.arena_allows(b, 4, false), "another process's block");
@@ -1009,6 +1137,87 @@ mod tests {
         assert_eq!(l.arena_free(a), Some(NO_ERROR));
         assert!(!gm.arena_allows(a, 4, false), "let go");
         l.shared.leave_thread_session();
+    }
+
+    /// ADR-0247: shared pages are committed for every holder and never
+    /// decommitted; their access is each process's own, at most what it
+    /// holds the block with; a guard is met once.
+    #[test]
+    fn shared_pages_are_committed_for_all_and_protected_for_one() {
+        use super::super::vmem::FaultKind::{Guard, Retry, Violation};
+        const RW: u32 = PAG_READ | PAG_WRITE;
+        let d = tempfile::tempdir().unwrap();
+        let l = loader_in_session(d.path());
+        l.shared.process_tables_ready.store(true, std::sync::atomic::Ordering::Release);
+        l.shared.guest_mem.guard_arena(ArenaGuard::new(Vec::new(), Box::new(|| None)));
+        assert_eq!(l.arena_alloc(PLACE, None, 4 * PAGE, RW | OBJ_GETTABLE), Some(NO_ERROR));
+        let a = l.guest_read::<u32>(PLACE).unwrap();
+        let page = |n: u32| a + n * PAGE;
+        assert_eq!(l.arena_query(a, 9 * PAGE), Some((4 * PAGE, PAG_SHARED | PAG_BASE | RW)), "reserved, with the access it will get");
+        assert_eq!(l.arena_fault(page(1), false, false), Some(Violation));
+        assert!(l.guest_write::<u32>(page(1), 1).is_none(), "nor a call's write");
+        assert_eq!(l.dos_set_mem(page(1), 2 * PAGE, PAG_COMMIT | PAG_DEFAULT), NO_ERROR);
+        assert!(l.guest_write::<u32>(page(1), 1).is_some() && l.guest_write::<u32>(page(3), 1).is_none());
+        assert_eq!((l.arena_fault(page(1), true, false), l.arena_fault(page(3), true, false)), (Some(Retry), Some(Violation)));
+        assert_eq!(l.arena_query(page(1), 9 * PAGE), Some((2 * PAGE, PAG_SHARED | PAG_COMMIT | RW)));
+        // Another process that gets it finds them committed.
+        l.shared.with_arena_table(|t, _, _| {
+            let mut b = t.at(a - SHARED_ARENA_BASE).unwrap().clone();
+            b.holders.push(0x7777);
+            assert_eq!(page_states(&b, 0x7777, &Default::default()).iter().map(|r| r.2 & PAG_COMMIT).collect::<Vec<_>>(), [0, PAG_COMMIT, 0]);
+        }).unwrap();
+        for (at, cb, flag, rc) in [(1, 1, PAG_COMMIT | RW, ERROR_ACCESS_DENIED), (1, 1, PAG_DECOMMIT, ERROR_ACCESS_DENIED), (0, 1, PAG_READ, ERROR_ACCESS_DENIED),
+                                   (3, 2, PAG_COMMIT | RW, ERROR_CROSSES_OBJECT_BOUNDARY), (3, 0, PAG_COMMIT | RW, ERROR_INVALID_PARAMETER),
+                                   (4, 1, PAG_COMMIT | RW, ERROR_INVALID_ADDRESS), (1, 1, 0, ERROR_INVALID_PARAMETER)] {
+            assert_eq!(l.dos_set_mem(page(at), cb * PAGE, flag), rc, "page {at}, {cb} pages, {flag:#x}");
+        }
+        // Read-only, for the program and for calls.
+        assert_eq!(l.dos_set_mem(page(1), PAGE, PAG_READ), NO_ERROR);
+        assert_eq!(l.arena_fault(page(1), true, false), Some(Violation));
+        assert!(l.guest_write::<u32>(page(1), 2).is_none() && l.guest_read::<u32>(page(1)) == Some(1));
+        assert_eq!(l.arena_query(page(1), 9 * PAGE), Some((PAGE, PAG_SHARED | PAG_COMMIT | PAG_READ)));
+        // A guard goes when it is met.
+        assert_eq!(l.dos_set_mem(page(2), PAGE, RW | PAG_GUARD), NO_ERROR);
+        assert_eq!(l.arena_query(page(2), PAGE), Some((PAGE, PAG_SHARED | PAG_COMMIT | RW | PAG_GUARD)));
+        assert_eq!([l.arena_fault(page(2), true, false), l.arena_fault(page(2), true, false)], [Some(Guard), Some(Retry)]);
+        // A new block at the same place starts anew.
+        assert_eq!(l.arena_free(a), Some(NO_ERROR));
+        assert_eq!(l.arena_alloc(PLACE, None, 4 * PAGE, RW | PAG_COMMIT), Some(NO_ERROR));
+        assert_eq!(l.arena_query(a, 9 * PAGE), Some((4 * PAGE, PAG_SHARED | PAG_COMMIT | PAG_BASE | RW)));
+        // Held for reading alone, it is not made writable.
+        l.shared.with_arena_table(|t, _, _| t.blocks[0].read_only = t.blocks[0].holders.clone()).unwrap();
+        assert_eq!(l.dos_set_mem(a, PAGE, RW), ERROR_ACCESS_DENIED);
+        l.shared.leave_thread_session();
+    }
+
+    /// A block has at most `MAX_HOLDERS` holders: the calls that would add
+    /// one answer so.
+    #[test]
+    fn a_block_has_so_many_holders() {
+        let mut t = ArenaTable::default();
+        let o = t.alloc(1, PAG_READ, None, 1).unwrap();
+        for pid in 2..=MAX_HOLDERS as u32 { t.hold(o, pid).unwrap(); }
+        assert_eq!(t.hold_as(o, 0x7777, false).map_err(HoldError::answer), Err(ERROR_NOT_ENOUGH_MEMORY));
+        assert_eq!(t.hold_as(o, 5, true).map_err(HoldError::answer), Ok(()), "one that has it");
+        assert_eq!(t.hold(o + PAGE, 1).map_err(HoldError::answer), Err(ERROR_INVALID_ADDRESS));
+    }
+
+    /// Runs of committed pages: joined where they touch, bounded.
+    #[test]
+    fn committed_pages_are_runs() {
+        let mut t = ArenaTable::default();
+        t.alloc(2000 * PAGE, PAG_READ, None, 1).unwrap();
+        let b = &mut t.blocks[0];
+        assert!(b.commit(4, 2) && b.commit(8, 1) && b.commit(0, 1));
+        assert_eq!(b.committed, [(0, 1), (4, 2), (8, 1)]);
+        assert_eq!([b.committed_in(0, 9), b.committed_in(5, 3), b.committed_in(1, 3)], [4, 1, 0]);
+        assert!(b.commit(6, 2));
+        assert_eq!(b.committed, [(0, 1), (4, 5)]);
+        for i in 0..MAX_COMMIT_RUNS as u32 - 2 { assert!(b.commit(20 + 2 * i, 1)); }
+        let full = b.committed.clone();
+        assert!(!b.commit(1900, 1), "too many runs");
+        assert_eq!(b.committed, full);
+        assert!(b.commit(1, 3), "one that joins two");
     }
 
     /// A fault never maps a block let go meanwhile (security audit
@@ -1032,7 +1241,7 @@ mod tests {
             });
             let _stop = Stop(&done);
             for i in 0..300 {
-                assert_eq!(l.arena_alloc(PLACE, None, 0x1000, PAG_READ | PAG_WRITE), Some(NO_ERROR));
+                assert_eq!(l.arena_alloc(PLACE, None, 0x1000, PAG_COMMIT | PAG_READ | PAG_WRITE), Some(NO_ERROR));
                 assert_eq!(l.guest_read::<u32>(PLACE), Some(SHARED_ARENA_BASE), "the lowest block");
                 std::thread::yield_now();
                 assert_eq!(l.arena_free(SHARED_ARENA_BASE), Some(NO_ERROR));
@@ -1054,7 +1263,7 @@ mod tests {
         let l = loader_in_session(d.path());
         l.shared.process_tables_ready.store(true, Ordering::Release);
         let pte = process_pte_at(SHARED_ARENA_BASE).unwrap();
-        assert_eq!(l.arena_alloc(PLACE, None, 0x1000, PAG_READ | PAG_WRITE), Some(NO_ERROR));
+        assert_eq!(l.arena_alloc(PLACE, None, 0x1000, PAG_COMMIT | PAG_READ | PAG_WRITE), Some(NO_ERROR));
         assert_eq!(l.guest_read::<u32>(PLACE), Some(SHARED_ARENA_BASE));
         assert!(matches!(l.arena_fault(SHARED_ARENA_BASE, true, false), Some(super::super::vmem::FaultKind::Retry)), "mapped by a fault");
         let mapped = l.system_read::<u64>(pte).unwrap();

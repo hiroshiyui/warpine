@@ -2844,7 +2844,7 @@ fn a_package_shares_memory_with_its_own_programs() {
             eprintln!("skipping the namespaces' run: no namespaces here");
             continue;
         }
-        assert!(!text.contains("FAIL") && text.contains("shmem_test: done 47/47"), "namespaces {namespaces}:\n{text}\n{err}");
+        assert!(!text.contains("FAIL") && text.contains("shmem_test: done 51/51"), "namespaces {namespaces}:\n{text}\n{err}");
         assert!(!err.contains("cannot be used") && !err.contains("thread accounting"), "namespaces {namespaces}:\n{err}");
         assert_eq!(out.status.code(), Some(0), "namespaces {namespaces}:\n{text}\n{err}");
         if namespaces == "on" {
@@ -3703,7 +3703,7 @@ fn test_shared_memory_between_processes() {
     assert!(checks.iter().filter(|l| l.contains(": child: ")).count() >= 28, "the child's checks:\n{out}");
     let failed: Vec<&&str> = checks.iter().filter(|l| !l.ends_with(": ok")).collect();
     assert!(failed.is_empty(), "failed checks: {failed:#?}");
-    assert!(out.contains("shmem_test: done 47/47"), "{out}");
+    assert!(out.contains("shmem_test: done 51/51"), "{out}");
     assert_eq!(code, 0, "{out}");
 }
 

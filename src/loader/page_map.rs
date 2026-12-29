@@ -437,6 +437,30 @@ impl<A: Address> PageMap<A> {
         if count == 0 { Vec::new() } else { vec![(base, count, access_of(state))] }
     }
 
+    /// Track the memory from `base` on that no allocation of the map holds:
+    /// each run of pages (bytes, state) of `runs`, up to the next one. Its
+    /// first page's access is what `PAG_DEFAULT` stands for.
+    pub fn adopt(&mut self, base: A, runs: &[(A, u32)]) {
+        let pages_in = |bytes: A| (bytes.wide() / u64::from(PAGE_SIZE)) as usize;
+        let room = self.next_base(base).map_or(usize::MAX, |next| index_of(base, next));
+        let count = runs.iter().map(|r| pages_in(r.0)).sum::<usize>().min(room);
+        if count == 0 || self.contains(base) { return; }
+        let mut pages = Runs::new(count, 0);
+        let mut at = 0;
+        for &(bytes, state) in runs {
+            let end = (at + pages_in(bytes)).min(count);
+            pages.set(at..end, if committed(state) { state & STATE_BITS } else { 0 });
+            at = end;
+        }
+        let default = runs.first().map_or(0, |r| r.1 & FPERM);
+        self.regions.insert(base, Region { pages, default, stack: false, exhausted: false });
+    }
+
+    /// Where the tracked allocation before `addr` ends, if one lies there.
+    pub fn end_before(&self, addr: A) -> Option<u64> {
+        self.regions.range(..addr).next_back().map(|(&base, r)| r.end(base))
+    }
+
     /// Forget the allocation at `base`: its pages are not present any
     /// more, as free memory is not (phase 4). None: no allocation starts
     /// there.
@@ -545,38 +569,37 @@ fn grow_stack<A: Address>(base: A, region: &mut Region, i: usize) -> (FaultKind,
     (kind, changes)
 }
 
-/// `DosSetMem` on the pages of one region (see [`PageMap::set`]).
-fn set_pages<A: Address>(base: A, region: &mut Region, addr: A, cb: A, flag: u32) -> Result<SetSpans<A>, u32> {
-    if cb == A::ZERO || flag & !SET_FLAGS != 0 || flag & PAG_COMMIT != 0 && flag & PAG_DECOMMIT != 0 {
+/// What `DosSetMem`'s `flag` asks pages to become: the state they get
+/// (`usual`: the access `PAG_DEFAULT` stands for), None to decommit them.
+pub fn set_request(flag: u32, usual: u32) -> Result<Option<u32>, u32> {
+    if flag & !SET_FLAGS != 0 || flag & PAG_COMMIT != 0 && flag & PAG_DECOMMIT != 0 {
         return Err(ERROR_INVALID_PARAMETER);
     }
+    if flag & PAG_DECOMMIT != 0 {
+        return if flag == PAG_DECOMMIT { Ok(None) } else { Err(ERROR_INVALID_PARAMETER) };
+    }
+    match if flag & PAG_DEFAULT != 0 { usual } else { flag & FPERM } {
+        0 => Err(ERROR_INVALID_PARAMETER),
+        access => Ok(Some(PAG_COMMIT | access | flag & PAG_GUARD)),
+    }
+}
+
+/// `DosSetMem` on the pages of one region (see [`PageMap::set`]).
+fn set_pages<A: Address>(base: A, region: &mut Region, addr: A, cb: A, flag: u32) -> Result<SetSpans<A>, u32> {
+    if cb == A::ZERO { return Err(ERROR_INVALID_PARAMETER); }
+    let request = set_request(flag, region.default)?;
     let first = index_of(base, addr);
     let last = addr.checked_add(cb - A::from_u32(1)).map(|end| index_of(base, end));
     let Some(last) = last.filter(|&l| addr.wide().saturating_add(cb.wide()) <= region.end(base) && l < region.pages.len()) else {
-        return Err(ERROR_INVALID_ADDRESS);
+        return Err(ERROR_CROSSES_OBJECT_BOUNDARY);
     };
     let pages = first..last + 1;
-    let access = if flag & PAG_DEFAULT != 0 { region.default } else { flag & FPERM };
-    let guard = flag & PAG_GUARD;
-    let new_state = if flag & PAG_DECOMMIT != 0 {
-        if flag & !PAG_DECOMMIT != 0 {
-            return Err(ERROR_INVALID_PARAMETER);
-        }
-        if region.pages.within(pages.clone()).any(|(_, _, s)| !committed(s)) {
-            return Err(ERROR_ACCESS_DENIED);
-        }
-        0
-    } else {
-        if access == 0 {
-            return Err(ERROR_INVALID_PARAMETER);
-        }
-        // Committing committed pages, or changing uncommitted ones, is refused.
-        let must_be_committed = flag & PAG_COMMIT == 0;
-        if region.pages.within(pages.clone()).any(|(_, _, s)| committed(s) != must_be_committed) {
-            return Err(ERROR_ACCESS_DENIED);
-        }
-        PAG_COMMIT | access | guard
-    };
+    // Committing committed pages, changing or decommitting others, is refused.
+    let must_be_committed = flag & PAG_COMMIT == 0;
+    if region.pages.within(pages.clone()).any(|(_, _, s)| committed(s) != must_be_committed) {
+        return Err(ERROR_ACCESS_DENIED);
+    }
+    let new_state = request.unwrap_or(0);
     let mut out = SetSpans { changes: Vec::new(), committed: Vec::new(), decommitted: Vec::new(), downgrade: false };
     for (a, b, state) in region.pages.within(pages.clone()) {
         let (start, n) = (page_of(base, a), b - a);
@@ -706,7 +729,7 @@ mod tests {
         assert_eq!((out.committed_count() as u64, map.committed_total() as u64), (5 * GB / page, 5 * GB / page));
         assert_eq!(map.query(BASE + GB, u64::MAX), Some((5 * GB, PAG_COMMIT | rw)));
         assert_eq!(map.set_spans(BASE + GB, 5 * GB, PAG_DECOMMIT).unwrap().unwrap().decommitted_count() as u64, 5 * GB / page);
-        assert_eq!(map.set_spans(BASE, SIZE + 1, PAG_COMMIT | rw), Some(Err(ERROR_INVALID_ADDRESS)), "a byte past the block");
-        assert_eq!(map.set_spans(BASE + SIZE - page, u64::MAX, PAG_COMMIT | rw), Some(Err(ERROR_INVALID_ADDRESS)), "a length that wraps");
+        assert_eq!(map.set_spans(BASE, SIZE + 1, PAG_COMMIT | rw), Some(Err(ERROR_CROSSES_OBJECT_BOUNDARY)), "a byte past the block");
+        assert_eq!(map.set_spans(BASE + SIZE - page, u64::MAX, PAG_COMMIT | rw), Some(Err(ERROR_CROSSES_OBJECT_BOUNDARY)), "a length that wraps");
     }
 }

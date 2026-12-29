@@ -815,7 +815,8 @@ impl super::Loader {
     }
 
     /// `DosSetMem` on `cb` bytes at offset `off` with `flag`: memory no
-    /// block holds is `ERROR_INVALID_ADDRESS`; a commit past the frames
+    /// block holds is `ERROR_INVALID_ADDRESS`, a range that leaves its block
+    /// `ERROR_CROSSES_OBJECT_BOUNDARY`; a commit past the frames
     /// `ERROR_NOT_ENOUGH_MEMORY`. Committed pages get frames when touched;
     /// decommitted ones lose theirs, given back after the flush.
     pub(crate) fn ext_set_mem(&self, off: u64, cb: u64, flag: u32) -> u32 {
@@ -1157,7 +1158,7 @@ mod tests {
         assert_eq!(l.ext_set_mem(big, 9 * GB + PAGE, PAG_COMMIT | RW), ERROR_NOT_ENOUGH_MEMORY, "a page past the limit");
         assert_eq!(regions(), before, "a refused commit adds nothing");
         // (The limit would hold these 5 GB: the block ends before them.)
-        assert_eq!(l.ext_set_mem(big + 5 * GB, 5 * GB, PAG_COMMIT | RW), ERROR_INVALID_ADDRESS);
+        assert_eq!(l.ext_set_mem(big + 5 * GB, 5 * GB, PAG_COMMIT | RW), ERROR_CROSSES_OBJECT_BOUNDARY);
         assert_eq!(regions(), before, "nor does one past its block");
         assert_eq!(l.ext_set_mem(big, PAGE, PAG_COMMIT | RW), NO_ERROR);
         assert_eq!(regions(), before + 1);
@@ -1642,14 +1643,14 @@ mod tests {
         assert_eq!(l.ext_set_mem(off, 2 * PAGE, PAG_COMMIT | RW), ERROR_ACCESS_DENIED, "one of the two is committed");
         assert_eq!(l.ext_set_mem(off + PAGE, 6 * GB - PAGE, PAG_COMMIT | RW), ERROR_NOT_ENOUGH_MEMORY, "more pages than frames");
         assert_eq!(l.ext_set_mem(off + PAGE, 5 * GB, PAG_READ), ERROR_ACCESS_DENIED, "5 GB of reserved pages: no access to change");
-        assert_eq!(l.ext_set_mem(off, 6 * GB + 2 * PAGE, PAG_READ), ERROR_INVALID_ADDRESS, "past the block's end");
-        assert_eq!(l.ext_set_mem(off, u64::MAX, PAG_READ), ERROR_INVALID_ADDRESS, "a length that wraps");
+        assert_eq!(l.ext_set_mem(off, 6 * GB + 2 * PAGE, PAG_READ), ERROR_CROSSES_OBJECT_BOUNDARY, "past the block's end");
+        assert_eq!(l.ext_set_mem(off, u64::MAX, PAG_READ), ERROR_CROSSES_OBJECT_BOUNDARY, "a length that wraps");
         // ... and a commit of such a range is no block's first, not a
         // lack of memory (the review of round thirty-three).
         for cb in [6 * GB + 2 * PAGE, 7 * GB, u64::MAX, 0] {
             assert_eq!(l.ext_set_mem(off, cb, PAG_COMMIT | RW), l.ext_set_mem(off, cb, PAG_READ), "{cb:#x}: as without the commit");
         }
-        assert_eq!(l.ext_set_mem(off, 7 * GB, PAG_COMMIT | RW), ERROR_INVALID_ADDRESS);
+        assert_eq!(l.ext_set_mem(off, 7 * GB, PAG_COMMIT | RW), ERROR_CROSSES_OBJECT_BOUNDARY);
         // A free stretch ends where the next block starts: freed between
         // two blocks, it is told up to the second, not to the area's end.
         let (mut b, mut c) = (0u64, 0u64);

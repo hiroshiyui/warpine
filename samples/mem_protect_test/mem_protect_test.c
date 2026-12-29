@@ -214,7 +214,7 @@ int main(void)
     /* Errors. */
     check("committing a committed page: ERROR_ACCESS_DENIED", DosSetMem(p + PAGE, PAGE, PAG_COMMIT | RW) == ERROR_ACCESS_DENIED);
     check("decommitting a reserved page: ERROR_ACCESS_DENIED", DosSetMem(p, PAGE, PAG_DECOMMIT) == ERROR_ACCESS_DENIED);
-    check("past the allocation: ERROR_INVALID_ADDRESS", DosSetMem(p + 2 * PAGE, 2 * PAGE, PAG_COMMIT | RW) == ERROR_INVALID_ADDRESS);
+    check("past the allocation: ERROR_CROSSES_OBJECT_BOUNDARY", DosSetMem(p + 2 * PAGE, 2 * PAGE, PAG_COMMIT | RW) == 32798);
     check("COMMIT and DECOMMIT together: ERROR_INVALID_PARAMETER", DosSetMem(p, PAGE, PAG_COMMIT | PAG_DECOMMIT) == ERROR_INVALID_PARAMETER);
     check("DosAllocMem without access: ERROR_INVALID_PARAMETER", DosAllocMem(&q, PAGE, PAG_COMMIT) == ERROR_INVALID_PARAMETER);
     check("DosAllocMem of 0 bytes: ERROR_INVALID_PARAMETER", DosAllocMem(&q, 0, PAG_COMMIT | RW) == ERROR_INVALID_PARAMETER);

@@ -27,7 +27,7 @@ mod constants {
     pub const FPERM: u32 = PAG_EXECUTE | PAG_READ | PAG_WRITE;
     pub const ERROR_ACCESS_DENIED: u32 = 5;
     pub const ERROR_INVALID_PARAMETER: u32 = 87;
-    pub const ERROR_INVALID_ADDRESS: u32 = 487;
+    pub const ERROR_CROSSES_OBJECT_BOUNDARY: u32 = 32798;
 }
 
 #[path = "../../src/loader/page_map.rs"]
@@ -42,6 +42,8 @@ use page_map::*;
 const SLOTS: u64 = 8;
 /// The most units a block has.
 const MAX_UNITS: usize = 16;
+/// In an allocation's flag byte: a block that is adopted.
+const ADOPT: u32 = 0x80;
 /// Calls made for one input.
 const MAX_CALLS: usize = 200;
 const PAGE: u64 = PAGE_SIZE as u64;
@@ -107,15 +109,12 @@ fn new_state(block: &Block, range: Option<std::ops::Range<usize>>, cb: u64, flag
     if cb == 0 || flag & !known != 0 || flag & PAG_COMMIT != 0 && flag & PAG_DECOMMIT != 0 {
         return Err(ERROR_INVALID_PARAMETER);
     }
-    let range = range.ok_or(ERROR_INVALID_ADDRESS)?;
-    let are = |committed: bool| block.states[range.clone()].iter().all(|s| (s & PAG_COMMIT != 0) == committed);
-    if flag & PAG_DECOMMIT != 0 {
-        if flag != PAG_DECOMMIT { return Err(ERROR_INVALID_PARAMETER); }
-        return if are(true) { Ok(0) } else { Err(ERROR_ACCESS_DENIED) };
-    }
+    let decommits = flag & PAG_DECOMMIT != 0;
     let access = if flag & PAG_DEFAULT != 0 { block.default } else { flag & FPERM };
-    if access == 0 { return Err(ERROR_INVALID_PARAMETER); }
-    if !are(flag & PAG_COMMIT == 0) { return Err(ERROR_ACCESS_DENIED); }
+    if if decommits { flag != PAG_DECOMMIT } else { access == 0 } { return Err(ERROR_INVALID_PARAMETER); }
+    let range = range.ok_or(ERROR_CROSSES_OBJECT_BOUNDARY)?;
+    if block.states[range].iter().any(|s| (s & PAG_COMMIT != 0) != (flag & PAG_COMMIT == 0)) { return Err(ERROR_ACCESS_DENIED); }
+    if decommits { return Ok(0); }
     Ok(PAG_COMMIT | access | flag & PAG_GUARD)
 }
 
@@ -159,6 +158,18 @@ fn run<A: Address>(layout: &Layout, mut input: Input) {
                 // An access, always: DosAllocMem refuses none before this.
                 let perm = if bits & FPERM == 0 { PAG_READ } else { bits & FPERM };
                 let flag = perm | bits & (PAG_GUARD | PAG_COMMIT);
+                // Memory the map did not allocate, tracked as it is: some
+                // committed units, then others or none.
+                if bits & ADOPT != 0 {
+                    let first = usize::from(shape >> 2) % units + 1;
+                    let states: Vec<u32> = (0..units).map(|i| if i < first { PAG_COMMIT | perm } else { flag & !PAG_GUARD }).collect();
+                    let bytes = |units: usize| at(units as u64 * unit * PAGE).unwrap();
+                    let runs = [(bytes(first), PAG_COMMIT | perm), (bytes(units - first), flag & !PAG_GUARD)];
+                    map.adopt(at(base).unwrap(), &runs[..if first == units { 1 } else { 2 }]);
+                    let states = states.into_iter().map(|s| if s & PAG_COMMIT != 0 { s } else { 0 }).collect();
+                    model.insert(base, Block { unit, default: perm, states });
+                    continue;
+                }
                 // A page not committed has no access of its own.
                 let state = if flag & PAG_COMMIT != 0 { flag } else { flag & PAG_GUARD };
                 let block = Block { unit, default: perm, states: vec![state; units] };

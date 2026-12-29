@@ -43,6 +43,7 @@
 #define NAMED      "\\SHAREMEM\\SHMTEST"
 #define CHILD_NAME "\\SHAREMEM\\SHMCHILD"
 #define POOL_NAME  "\\SHAREMEM\\SHMPOOL"
+#define GROWN      "\\SHAREMEM\\SHMGROWN"
 #define POOL_SIZE  8192UL
 #define MAGIC      0x51A2ED00UL
 #define ACCESS     (PAG_READ | PAG_WRITE)
@@ -196,6 +197,17 @@ static int child_main( const char *args )
         check( "DosSubUnsetMem(again)", DosSubUnsetMem( pool ), ERROR_DOSSUB_CORRUPTED );
         DosFreeMem( pool );
     }
+    {
+        /* Pages are committed for every process that has the block (ADR-0247). */
+        PVOID grown;
+        check( "DosGetNamedSharedMem(partly committed)", DosGetNamedSharedMem( &grown, (PSZ)GROWN, ACCESS ), NO_ERROR );
+        check_str( "the page the parent committed", (char *)grown + 4096, "grown" );
+        check( "the other one is not", faults( read_at, grown ), 1 );
+        check( "DosSetMem commits it", DosSetMem( grown, 4096, PAG_COMMIT | PAG_DEFAULT ), NO_ERROR );
+        strcpy( (char *)grown, "late" );
+        check( "its access is this process's own", DosSetMem( (char *)grown + 4096, 4096, PAG_READ ), NO_ERROR );
+        DosFreeMem( grown );
+    }
     strcpy( sh->reply, "child was here" );
     DosFreeMem( gettable );
     DosFreeMem( named );
@@ -226,7 +238,7 @@ static APIRET start_child( PVOID given, PVOID gettable, PID *pid )
 int main( void )
 {
     const char *args = command_args();
-    PVOID       named, given, gettable, again, other, pool, block;
+    PVOID       named, given, gettable, again, other, pool, block, grown;
     SHARED     *sh;
     PID         pid, ended;
     RESULTCODES res;
@@ -265,6 +277,10 @@ int main( void )
     check( "DosSubSetMem(a pool past its block)",
            DosSubSetMem( (PBYTE)pool + 4096, DOSSUB_INIT, POOL_SIZE ), ERROR_INVALID_PARAMETER );
 
+    check( "DosAllocSharedMem(reserved only)", DosAllocSharedMem( &grown, (PSZ)GROWN, 2 * 4096, ACCESS ), NO_ERROR );
+    check( "DosSetMem commits its second page", DosSetMem( (PBYTE)grown + 4096, 4096, PAG_COMMIT | PAG_DEFAULT ), NO_ERROR );
+    strcpy( (char *)grown + 4096, "grown" );
+
     check( "DosExecPgm(child)", start_child( given, gettable, &pid ), NO_ERROR );
     check( "DosGiveSharedMem(to the child)", DosGiveSharedMem( given, pid, ACCESS ), NO_ERROR );
     check( "DosGiveSharedMem(unknown process)", DosGiveSharedMem( given, 0x7777, PAG_READ ), ERROR_INVALID_PROCID );
@@ -275,6 +291,9 @@ int main( void )
     check( "-> the child's checks passed", res.codeResult, 0 );
     check_str( "the child's answer", sh->reply, "child was here" );
     check( "the child saw the named block at the same address", sh->child_named, (ULONG)named );
+    check_str( "the page the child committed", (char *)grown, "late" );
+    check( "the page the child made read-only is this process's to write", faults( write_at, (PBYTE)grown + 4096 ), 0 );
+    DosFreeMem( grown );
     check( "a named block the child left is gone with it",
            DosGetNamedSharedMem( &other, (PSZ)CHILD_NAME, PAG_READ ), ERROR_FILE_NOT_FOUND );
     check( "a block the child gave outlives it", sh->kept != 0 && strcmp( (char *)sh->kept, "kept" ) == 0, 1 );

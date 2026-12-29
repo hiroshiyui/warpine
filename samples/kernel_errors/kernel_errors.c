@@ -47,6 +47,7 @@ int main(void)
     if (strncmp(args, "child ", 6) == 0) return (int)other_program(args[6], args + 8);
     DosQueryModuleName(pib->pib_hmte, sizeof program, program);
     files();
+    memory();
     printf("kernel_errors: done, %d shown, %d failed\n", shown, failed);
     return failed ? 1 : 0;
 }
