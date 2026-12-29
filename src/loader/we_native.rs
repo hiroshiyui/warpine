@@ -772,24 +772,25 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
     // pcc, pBuf), DosMapCase(cb, pcc, pch), DosQueryCollate(cb, pcc, pch,
     // pcch). A table is at most what its kind holds.
     WeNative { module: "NLS", name: "DosQueryCtryInfo",
-               handler: |l, _v, _i, a| through(l, &[(a[1], read(COUNTRYCODE_BYTES)), (a[2], written(value(a[0]).min(COUNTRYINFO_BYTES))), (a[3], PLACE)],
-                                              |p| l.dos_query_ctry_info(value(a[0]), p[0], p[1], p[2])) },
+               handler: |l, _v, _i, a| ApiResult::Normal(l.zeroed_after(GuestPtr::wide(a[2]), value(a[0]), COUNTRYINFO_BYTES, || {
+                   let cb = value(a[0]).min(COUNTRYINFO_BYTES);
+                   low(l, &[(a[1], read(COUNTRYCODE_BYTES)), (a[2], written(cb)), (a[3], PLACE)], |p| l.dos_query_ctry_info(cb, p[0], p[1], p[2]))
+               })) },
     WeNative { module: "NLS", name: "DosQueryDBCSEnv",
                handler: |l, _v, _i, a| through(l, &[(a[1], read(COUNTRYCODE_BYTES)), (a[2], written(value(a[0]).min(NLS_TABLE_BYTES)))],
                                               |p| l.dos_query_dbcs_env(value(a[0]), p[0], p[1])) },
     WeNative { module: "NLS", name: "DosMapCase",
-               handler: |l, _v, _i, a| through(l, &[(a[1], read(COUNTRYCODE_BYTES))], |p| {
-                   // A buffer it cannot write is refused whole (ADR-0193 rule 6).
-                   if l.map_case_at(GuestPtr::wide(a[2]), value(a[0]), l.nls_codepage(p[0])) { NO_ERROR } else { ERROR_INVALID_PARAMETER }
-               }) },
+               handler: |l, _v, _i, a| through(l, &[(a[1], read(COUNTRYCODE_BYTES))], |p| l.dos_map_case(value(a[0]), p[0], GuestPtr::wide(a[2]))) },
     WeNative { module: "NLS", name: "DosQueryCollate",
-               handler: |l, _v, _i, a| through(l, &[(a[1], read(COUNTRYCODE_BYTES)), (a[2], written(value(a[0]).min(NLS_TABLE_BYTES))), (a[3], PLACE)],
-                                              |p| l.dos_query_collate(value(a[0]), p[0], p[1], p[2])) },
+               handler: |l, _v, _i, a| ApiResult::Normal(l.zeroed_after(GuestPtr::wide(a[2]), value(a[0]), NLS_TABLE_BYTES, || {
+                   let cb = value(a[0]).min(NLS_TABLE_BYTES);
+                   low(l, &[(a[1], read(COUNTRYCODE_BYTES)), (a[2], written(cb)), (a[3], PLACE)], |p| l.dos_query_collate(cb, p[0], p[1], p[2]))
+               })) },
     // MSG: DosPutMessage(hf, cbMsg, pBuf); DosQueryMessageCP(pb, cb, pszFile,
     // pcbBuf); DosInsertMessage(pTable, cTable, pszMsg, cbMsg, pBuf, cbBuf,
     // pcbMsg), its table's 8-byte entries read where they are.
     WeNative { module: "MSG", name: "DosPutMessage",
-               handler: |l, _v, _i, a| ApiResult::Normal(l.dos_put_message_at(value(a[0]), value(a[1]), GuestPtr::wide(a[2]))) },
+               handler: |l, _v, _i, a| ApiResult::Normal(l.dos_put_message(value(a[0]), value(a[1]), GuestPtr::wide(a[2]))) },
     WeNative { module: "MSG", name: "DosQueryMessageCP",
                handler: |l, _v, _i, a| through(l, &[(a[0], written(value(a[1]).min(MESSAGE_CP_BYTES))), (a[2], Span::Str), (a[3], PLACE)],
                                               |p| l.dos_query_message_cp(p[0], value(a[1]), p[1], p[2])) },
@@ -858,11 +859,7 @@ mod tests {
     ];
 
     /// Arguments that are an address to ask about (`DosQueryMemState`'s).
-    /// And those the handler takes as none given when it cannot read
-    /// them, for 32-bit programs too: the NLS calls' `COUNTRYCODE` (the
-    /// process codepage then, `nls_codepage`).
-    const ASKED_ABOUT: &[(&str, usize)] = &[("DosQueryMemState", 0), ("DosQueryCtryInfo", 1), ("DosQueryDBCSEnv", 1), ("DosMapCase", 1),
-                                            ("DosQueryCollate", 1)];
+    const ASKED_ABOUT: &[(&str, usize)] = &[("DosQueryMemState", 0)];
 
     /// Calls that never read what their pointer names, and answer alike
     /// whatever it is (`DosFreeResource`: resources stay with their module).

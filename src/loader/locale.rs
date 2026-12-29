@@ -29,6 +29,9 @@ pub const LOCALE_VARS: [&str; 8] = [COUNTRY_VAR, CODEPAGE_VAR, LANGUAGE_VAR, TIM
 
 /// `COUNTRYINFO`'s size (Open Watcom's and the Toolkit's).
 pub const COUNTRYINFO_SIZE: usize = 44;
+/// The bytes `DosQueryCtryInfo`'s page calls sufficient: all but its last
+/// reserved word.
+pub const COUNTRYINFO_ENOUGH: usize = 40;
 
 /// `WrpQueryHostLocale`'s answers (`warpine.h`): what the host gives, by a
 /// setting, a variable or an option (ADR-0225), all variables here.
@@ -246,6 +249,15 @@ impl Os2Locale {
         env.retain(|s| !["LANG", "LANGUAGE", "LC_ALL"].into_iter().chain(Aspect::ALL.map(Aspect::category)).any(|v| is_variable(s, v)));
         env.extend(self.environment());
         env
+    }
+
+    /// This locale with the formats of `country`, OS/2's code, for its
+    /// reader; its own for 0 and for its own country. `None` for one
+    /// without formats.
+    pub fn in_country(self, country: u32) -> Option<Self> {
+        if country == 0 || country == self.country { return Some(self); }
+        let name = Region::of_country(country)?.locale(self.name(Aspect::Messages).language())?;
+        Some(Self { country, time: TimeFormat::of(&name), money: MoneyFormat::of(&name), numbers: NumberFormat::of(&name), ..self })
     }
 
     /// `COUNTRYINFO` with its reserved fields, as it is in code page `cp`.

@@ -399,7 +399,8 @@ own_texts! {
     CMD_HELP_PROGRAM = "Run OS/2 executable";
 
     // DosGetMessage's own messages
-    MSG_NO_FILE = "SYS0318: The message file {file} was not found.";
+    MSG_NO_FILE = "SYS0002: The message file {file} was not found.";
+    MSG_UNREADABLE = "SYS0318: The message file {file} cannot be read.";
     MSG_BAD_FILE = "SYS0319: The message file {file} is not in Warpine's format.";
     MSG_NO_MESSAGE = "SYS0317: Message {number} was not found in {file}.";
 }

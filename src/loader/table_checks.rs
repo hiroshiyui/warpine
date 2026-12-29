@@ -186,7 +186,7 @@ impl super::Loader {
 
 /// Whether `ordinal` is a call on the kernel's tables.
 fn is_kernel_call(ordinal: u32) -> bool {
-    matches!(module_for_ordinal(ordinal), "DOSCALLS" | "QUECALLS" | "SESMGR")
+    matches!(module_for_ordinal(ordinal), "DOSCALLS" | "QUECALLS" | "SESMGR" | "NLS" | "MSG")
 }
 
 #[cfg(test)]
@@ -244,7 +244,7 @@ mod tests {
             .map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
         for &name in list.calls.keys().filter(|&&n| n != EVERY_CALL) {
             let known = |module| super::super::api_registry::find_by_module_and_name(module, name).is_some();
-            assert!(["DOSCALLS", "SESMGR", "QUECALLS"].into_iter().any(known), "{name} is no call");
+            assert!(["DOSCALLS", "SESMGR", "QUECALLS", "NLS", "MSG"].into_iter().any(known), "{name} is no call");
         }
         for (name, error, entry) in list.calls.iter().flat_map(|(n, c)| c.errors.iter().map(move |(e, entry)| (n, e, entry))) {
             assert!(super::ERROR_NUMBERS.contains_key(error), "{name}: the SDK has no {error}");

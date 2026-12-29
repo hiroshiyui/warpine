@@ -640,13 +640,7 @@ static REGISTRY: &[ApiEntry] = &[
     ApiEntry { ordinal: NLS_BASE + 6, module: "NLS", name: "DosQueryDBCSEnv",  argc: 3,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_query_dbcs_env(a[0],a[1],a[2])) },
     ApiEntry { ordinal: NLS_BASE + 7, module: "NLS", name: "DosMapCase",       argc: 3,
-               handler: |l,_v,_i,a| {
-                   // a[0]=cb, a[1]=pcc, a[2]=pch
-                   let cp = l.nls_codepage(a[1]);
-                   // A buffer it cannot write is refused whole (ADR-0193 rule 6).
-                   let ok = l.map_case_guest_buf(a[2], a[0], cp);
-                   ApiResult::Normal(if ok { 0 } else { super::constants::ERROR_INVALID_PARAMETER })
-               } },
+               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_map_case(a[0],a[1],GuestPtr::narrow(a[2]))) },
     ApiEntry { ordinal: NLS_BASE + 8, module: "NLS", name: "DosQueryCollate",  argc: 4,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_query_collate(a[0],a[1],a[2],a[3])) },
 
@@ -657,7 +651,7 @@ static REGISTRY: &[ApiEntry] = &[
     ApiEntry { ordinal: MSG_BASE + 4, module: "MSG", name: "DosInsertMessage",  argc: 7,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_insert_message(a[0],a[1],a[2],a[3],a[4],a[5],a[6])) },
     ApiEntry { ordinal: MSG_BASE + 5, module: "MSG", name: "DosPutMessage",     argc: 3,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_put_message(a[0],a[1],a[2])) },
+               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_put_message(a[0],a[1],GuestPtr::narrow(a[2]))) },
     ApiEntry { ordinal: MSG_BASE + 6, module: "MSG", name: "DosGetMessage",     argc: 8,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_get_message(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7])) },
     ApiEntry { ordinal: MSG_BASE + 8, module: "MSG", name: "DosQueryMessageCP", argc: 4,

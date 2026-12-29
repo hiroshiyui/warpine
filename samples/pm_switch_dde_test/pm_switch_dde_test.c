@@ -38,7 +38,8 @@
  *   - DosPutMessage writes one of the check lines
  *   - DosGetMessage fills the buffer (argument order of MSG.6)
  *   - DosQueryMessageCP (DOS32IQUERYMESSAGECP, MSG.8) for a file that
- *     exists (C:\SWDDE.MSG, created empty) and one that does not
+ *     is no message file (C:\SWDDE.MSG, created empty) and one that is
+ *     not there
  *
  * Each check is written to stdout:
  *
@@ -508,16 +509,16 @@ static void msg_checks( void )
     DosGetMessage( table, 0, buf, sizeof( buf ), 1, "OSO001.MSG", &cb );
     check( "DosGetMessage fills the buffer", cb > 0 && cb <= sizeof( buf ) && buf[0] != 0, TRUE );
 
-    /* A file that exists (its contents are not read). */
+    /* A file that is there. */
     if( DosOpen( MSG_FILE, &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_OPEN_IF_EXISTS,
                  OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL ) == NO_ERROR )
         DosClose( hf );
     cb = 0;
     r = DOS32IQUERYMESSAGECP( buf, sizeof( buf ), MSG_FILE, &cb );
-    check( "DosQueryMessageCP of an existing file", r, NO_ERROR );
-    check( "-> at least one codepage", cb >= 2 * sizeof( USHORT ) && *(PUSHORT)buf >= 1, TRUE );
+    check( "DosQueryMessageCP of a file of another kind", r, ERROR_MR_INV_MSGF_FORMAT );
+    check( "-> tells no size", cb, 0 );
     r = DOS32IQUERYMESSAGECP( buf, sizeof( buf ), "C:\\NO\\SUCH.MSG", &cb );
-    check( "DosQueryMessageCP of a missing file fails", r != NO_ERROR, TRUE );
+    check( "DosQueryMessageCP of a missing file", r, ERROR_FILE_NOT_FOUND );
 }
 
 int main( void )

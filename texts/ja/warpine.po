@@ -578,8 +578,10 @@ msgid "Run OS/2 executable"
 msgstr "OS/2 の実行ファイルを実行"
 
 # DosGetMessage's own messages
-msgid "SYS0318: The message file {file} was not found."
-msgstr "SYS0318: メッセージファイル {file} が見つかりません。"
+msgid "SYS0002: The message file {file} was not found."
+msgstr "SYS0002: メッセージファイル {file} が見つかりません。"
+msgid "SYS0318: The message file {file} cannot be read."
+msgstr "SYS0318: メッセージファイル {file} を読み取れません。"
 msgid "SYS0319: The message file {file} is not in Warpine's format."
 msgstr "SYS0319: メッセージファイル {file} は Warpine の形式ではありません。"
 msgid "SYS0317: Message {number} was not found in {file}."

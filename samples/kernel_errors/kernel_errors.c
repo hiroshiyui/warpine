@@ -64,6 +64,7 @@ int main(void)
     semaphores();
     pipes();
     queues();
+    languages();
     printf("kernel_errors: done, %d shown, %d failed\n", shown, failed);
     return failed ? 1 : 0;
 }

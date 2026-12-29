@@ -89,8 +89,8 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   13 checks *Calls:* `som_bus_cxx.exe` runs the same checks in C++ through `somidl -s xbus` (`calc_bus.xh`:
   member functions, the proxy class `example_Calc_BusProxy`)
 - **c_msg_test** — `DosGetMessage` with Warpine's message files (ADR-0105), built by GCC or clang:
-  `app.txt` compiled by `os2msg` and bound into the program by `lx-link`, `dsk.txt` read from `C:\MSGS` along CONFIG.SYS's `DPATH`; ids, insertions, two-line and prompt messages, a missing number and file, a foreign file, a short buffer, too many strings, a file by its path; 12 checks *Calls:*
-  DosGetMessage
+  `app.txt` compiled by `os2msg` and bound into the program by `lx-link`, `dsk.txt` read from `C:\MSGS` along CONFIG.SYS's `DPATH`; ids, insertions, two-line and prompt messages, a missing number and file, a foreign file, a short buffer, too many strings, a file by its path; the lines `DosPutMessage` makes; 14 checks *Calls:*
+  DosGetMessage, DosPutMessage
 - **we_cnr_test** — A container in a WE PM program (ADR-0188), GCC or clang:
   records and field infos allocated (`cb` `sizeof(RECORDCORE)` / `sizeof(FIELDINFO)`, chained), inserted with a `RECORDINSERT` / `FIELDINFOINSERT`, queried; `CNRINFO` set and queried, its title above 4 GB back whole;
   a record's text and a `SEARCHSTRING` above 4 GB; `CM_QUERYRECORDRECT`;

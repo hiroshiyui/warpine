@@ -18,8 +18,8 @@
 # debug build ends the program when a listed call answers an error that its
 # table does not have (`table_checks.rs`), and `gen_compat render` makes the
 # manual's list from it. The calls on files, memory, modules, programs,
-# threads, sessions, semaphores, timers, pipes and queues are here; those of
-# languages follow.
+# threads, sessions, semaphores, timers, pipes, queues, languages and
+# messages are here.
 
 [every call]
 ERROR_INVALID_PARAMETER = "own: a pointer the program has no memory at"
@@ -1117,3 +1117,64 @@ ERROR_QUE_INVALID_HANDLE = "answers: no such handle"
 
 [DosCloseQueue]
 ERROR_QUE_INVALID_HANDLE = "answers: no such handle"
+
+# Languages and code pages.
+
+[DosQueryCtryInfo]
+ERROR_NLS_OPEN_FAILED = "never: the tables are built in"
+ERROR_NLS_NO_CTRY_CODE = "answers: a country Warpine has no formats of"
+ERROR_NLS_TYPE_NOT_FOUND = "never: every kind of table is there"
+ERROR_CODE_PAGE_NOT_FOUND = "answers: a code page Warpine does not have"
+ERROR_NLS_TABLE_TRUNCATED = "answers: an area under 40 bytes, which gets what fits"
+
+[DosQueryDBCSEnv]
+ERROR_NLS_OPEN_FAILED = "never: the tables are built in"
+ERROR_NLS_NO_CTRY_CODE = "answers: a country Warpine has no formats of"
+ERROR_NLS_TYPE_NOT_FOUND = "never: every kind of table is there"
+ERROR_CODE_PAGE_NOT_FOUND = "answers: a code page Warpine does not have"
+ERROR_NLS_TABLE_TRUNCATED = "answers: an area too small, which gets what fits"
+
+[DosMapCase]
+ERROR_NLS_OPEN_FAILED = "never: the tables are built in"
+ERROR_NLS_NO_CTRY_CODE = "answers: a country Warpine has no formats of"
+ERROR_NLS_TYPE_NOT_FOUND = "never: every kind of table is there"
+ERROR_CODE_PAGE_NOT_FOUND = "answers: a code page Warpine does not have"
+
+[DosQueryCollate]
+ERROR_NLS_OPEN_FAILED = "never: the tables are built in"
+ERROR_NLS_NO_CTRY_CODE = "answers: a country Warpine has no formats of"
+ERROR_NLS_TYPE_NOT_FOUND = "never: every kind of table is there"
+ERROR_CODE_PAGE_NOT_FOUND = "answers: a code page Warpine does not have"
+ERROR_NLS_TABLE_TRUNCATED = "answers: an area under 256 bytes, which gets what fits"
+
+# Messages.
+
+[DosGetMessage]
+ERROR_FILE_NOT_FOUND = "answers: the file is not where it is looked for"
+ERROR_FILENAME_EXCED_RANGE = "answers: a name over 259 bytes"
+ERROR_MR_UN_ACC_MSGF = "answers: the file is there and cannot be read, as a folder cannot"
+ERROR_MR_INV_MSGF_FORMAT = "answers: the file is not in Warpine's format of message files"
+ERROR_CODE_PAGE_MISMATCHED = "unsaid: the text comes as it is in the file, whatever the program's code page"
+ERROR_INVALID_PARAMETER = "answers: no area for the message or its length"
+ERROR_MR_MSG_TOO_LONG = "answers: an area too small, which gets what fits"
+ERROR_MR_MID_NOT_FOUND = "answers: the file has no such message"
+ERROR_MR_INV_IVCOUNT = "answers: more than nine strings to put in"
+ERROR_MR_UN_PERFORM = "unsaid: nothing else keeps the call from its work"
+
+[DosQueryMessageCP]
+ERROR_FILE_NOT_FOUND = "answers: the file is not where it is looked for"
+ERROR_FILENAME_EXCED_RANGE = "answers: a name over 259 bytes"
+ERROR_MR_UN_ACC_MSGF = "answers: the file is there and cannot be read, as a folder cannot"
+ERROR_MR_INV_MSGF_FORMAT = "answers: the file is not in Warpine's format of message files"
+ERROR_MR_UN_PERFORM = "unsaid: nothing else keeps the call from its work"
+ERROR_BUFFER_OVERFLOW = "own: no room for the list"
+
+[DosInsertMessage]
+ERROR_INVALID_PARAMETER = "answers: no area for the message or its length"
+ERROR_MR_MSG_TOO_LONG = "answers: an area too small, which gets what fits; a message over 64 KB"
+ERROR_MR_INV_IVCOUNT = "answers: more than nine strings to put in"
+
+[DosPutMessage]
+like = "DosWrite"
+ERROR_INVALID_HANDLE = "answers: no such handle, for an empty message too"
+ERROR_MR_UN_PERFORM = "answers: a pipe that is not to be waited for has no room"

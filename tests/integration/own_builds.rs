@@ -3430,7 +3430,7 @@ fn dos_get_message_reads_bound_and_drive_message_files(compiler: &str) {
         .output().expect("run warpine");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-    assert!(text.contains("c_msg_test: done 12/12"), "{compiler}:\n{text}");
+    assert!(text.contains("c_msg_test: done 14/14"), "{compiler}:\n{text}");
     assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
 }
 

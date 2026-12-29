@@ -322,48 +322,40 @@ impl super::Loader {
         NO_ERROR
     }
 
-    /// DosQueryCtryInfo (NLS ordinal 5): get country/locale information.
-    /// The codepage field is the one asked for in `COUNTRYCODE`, else the
-    /// process codepage (`nls_codepage`), and `*pcbActual` the bytes
-    /// written. Code review 2026-12-04: it reported the host locale's
-    /// codepage whatever `DosSetProcessCp` or the caller chose, and 44
-    /// bytes when the buffer was shorter.
+    /// DosQueryCtryInfo (NLS ordinal 5): the formats of the country asked
+    /// for, else of the user's region, with the currency in the code page
+    /// asked for (`nls_request`); `*pcbActual` is the bytes written. What
+    /// does not fit is left out and said, but for the last reserved word,
+    /// as 40 bytes are to suffice; what is left of the area is zeroed.
     pub fn dos_query_ctry_info(&self, cb: u32, p_ctry_code: u32, p_ctry_info: u32, pcb_actual: u32) -> u32 {
         debug!("  DosQueryCtryInfo(cb={}, pcc=0x{:08X}, p_ctry_info=0x{:08X}, pcb_actual=0x{:08X})", cb, p_ctry_code, p_ctry_info, pcb_actual);
-        let locale = &self.shared.locale();
-        let write_size = cb.min(super::locale::COUNTRYINFO_SIZE as u32);
-        // Both outputs are checked first, and the structure written once
-        // (ADR-0193 rule 6).
-        let info_len = if p_ctry_info != 0 { write_size as usize } else { 0 };
-        if (info_len > 0 && !self.guest_output_ok(p_ctry_info, info_len)) || (pcb_actual != 0 && !self.guest_output_ok(pcb_actual, 4)) {
-            return ERROR_INVALID_PARAMETER;
-        }
-        if info_len > 0 {
-            let info = locale.country_info(self.nls_codepage(p_ctry_code));
-            self.write_out_bytes(p_ctry_info, &info[..info_len]);
-        }
-        if pcb_actual != 0 {
-            self.write_out::<u32>(pcb_actual, if p_ctry_info != 0 { write_size } else { 0 });
-        }
-        NO_ERROR
+        const MOST: u32 = super::locale::COUNTRYINFO_SIZE as u32;
+        self.zeroed_after(GuestPtr::narrow(p_ctry_info), cb, MOST, || {
+            let len = cb.min(MOST) as usize;
+            // Both outputs are checked first, and the structure written once
+            // (ADR-0193 rule 6).
+            if (len > 0 && (p_ctry_info == 0 || !self.guest_output_ok(p_ctry_info, len))) || (pcb_actual != 0 && !self.guest_output_ok(pcb_actual, 4)) {
+                return ERROR_INVALID_PARAMETER;
+            }
+            let (locale, cp) = match self.nls_request(p_ctry_code) { Ok(r) => r, Err(rc) => return rc };
+            if len > 0 { self.write_out_bytes(p_ctry_info, &locale.country_info(cp)[..len]); }
+            if pcb_actual != 0 { self.write_out::<u32>(pcb_actual, len as u32); }
+            if len < super::locale::COUNTRYINFO_ENOUGH { ERROR_NLS_TABLE_TRUNCATED } else { NO_ERROR }
+        })
     }
 
-    /// DosMapCase (ordinal 305): in-place uppercase of a guest byte string.
-    ///
-    /// Uses the codepage `COUNTRYCODE` names, else the process codepage
-    /// (`nls_codepage`; code review 2026-12-04: the caller's codepage was
-    /// ignored), for non-ASCII bytes so that accented
+    /// DosMapCase (NLS ordinal 7): in-place uppercase of a guest byte string
+    /// in the codepage asked for (`nls_request`), so that accented
     /// characters in CP850/CP852/CP866 (and Windows SBCS codepages) are uppercased
     /// correctly.  For DBCS codepages (CP932/936/949/950) adjacent lead+trail pairs
     /// are decoded, uppercased as a Unicode scalar, and re-encoded as a pair.
     /// Multi-char Unicode results (e.g. ß→SS) are left unchanged, matching OS/2's
-    /// fixed-width NLS behaviour.
-    pub fn dos_map_case(&self, cb: u32, p_ctry_code: u32, p_str: u32) -> u32 {
-        debug!("  DosMapCase(cb={}, pStr=0x{:08X})", cb, p_str);
-        if p_str != 0 {
-            let cp = self.nls_codepage(p_ctry_code);
-            if !self.map_case_guest_buf(p_str, cb, cp) { return ERROR_INVALID_PARAMETER; }
-        }
+    /// fixed-width NLS behaviour. A buffer it cannot write is refused whole
+    /// (ADR-0193 rule 6).
+    pub(crate) fn dos_map_case(&self, cb: u32, p_ctry_code: u32, p: GuestPtr) -> u32 {
+        debug!("  DosMapCase(cb={cb}, pcc=0x{p_ctry_code:08X})");
+        let (_, cp) = match self.nls_request(p_ctry_code) { Ok(r) => r, Err(rc) => return rc };
+        if cb > 0 && p.is_null() || !self.map_case_at(p, cb, cp) { return ERROR_INVALID_PARAMETER; }
         NO_ERROR
     }
 
@@ -572,19 +564,6 @@ impl super::Loader {
             if p_pfn != 0 { self.write_out::<u32>(p_pfn, 0); }
             if ordinal != 0 { ERROR_INVALID_ORDINAL } else { ERROR_INVALID_NAME }
         }
-    }
-
-    /// DosPutMessage (MSG ordinal 3): write a message to a file handle.
-    pub fn dos_put_message(&self, hf: u32, cb_msg: u32, p_msg: u32) -> u32 {
-        debug!("  DosPutMessage(hf={}, cb={})", hf, cb_msg);
-        self.dos_put_message_at(hf, cb_msg, GuestPtr::narrow(p_msg))
-    }
-
-    /// [`Self::dos_put_message`] with its message at the program's width.
-    pub(crate) fn dos_put_message_at(&self, hf: u32, cb_msg: u32, p_msg: GuestPtr) -> u32 {
-        if p_msg.is_null() || cb_msg == 0 { return NO_ERROR; }
-        // Route through DosWrite so the window and the streams both work
-        self.dos_write_at(hf, p_msg, cb_msg, GuestPtr::narrow(0))
     }
 
     // ── Step 5: File Metadata APIs ──
@@ -1519,7 +1498,7 @@ mod tests {
         assert!(matches!(rc, super::super::ApiResult::Normal(ERROR_INVALID_PARAMETER)), "{rc:?}");
         assert!(loader.shared.dll_mgr.lock_or_recover().find_by_name("PMWIN").is_none(), "no module counted");
         // DosMapCase: the buffer is all or nothing.
-        assert_eq!(loader.dos_map_case(4, 0, unwritable), ERROR_INVALID_PARAMETER);
+        assert_eq!(loader.dos_map_case(4, 0, super::super::guest_ptr::GuestPtr::narrow(unwritable)), ERROR_INVALID_PARAMETER);
         // DosQueryFSInfo and DosDevConfig: queries that cannot answer fail.
         let drive = tempfile::tempdir().unwrap();
         let backend = super::super::vfs_hostdir::HostDirBackend::new(drive.path().to_path_buf()).unwrap();
@@ -2622,7 +2601,7 @@ mod tests {
         loader.shared.active_codepage.store(cp, Ordering::Relaxed);
         let buf = loader.shared.mem_mgr.lock_or_recover().alloc(data.len() as u32 + 4).unwrap();
         loader.guest_write_bytes(buf, data).unwrap();
-        loader.dos_map_case(data.len() as u32, 0, buf);
+        assert_eq!(loader.dos_map_case(data.len() as u32, 0, super::GuestPtr::narrow(buf)), super::super::constants::NO_ERROR);
         (0..data.len()).map(|i| loader.guest_read::<u8>(buf + i as u32).unwrap()).collect()
     }
 
@@ -2690,7 +2669,7 @@ mod tests {
         loader.guest_write::<u32>(pcc, 0).unwrap();
         loader.guest_write::<u32>(pcc.wrapping_add(4), 866).unwrap();
         loader.guest_write_bytes(text, &[0xA0]).unwrap();
-        loader.dos_map_case(1, pcc, text);
+        assert_eq!(loader.dos_map_case(1, pcc, super::GuestPtr::narrow(text)), NO_ERROR);
         assert_eq!(loader.guest_read::<u8>(text), Some(0x80));
         assert_eq!(loader.dos_query_ctry_info(44, pcc, info, pcb), NO_ERROR);
         assert_eq!(loader.guest_read::<u32>(info.wrapping_add(4)), Some(866), "the codepage asked for");
@@ -2698,16 +2677,43 @@ mod tests {
         assert_eq!(loader.dos_query_ctry_info(44, 0, info, pcb), NO_ERROR);
         assert_eq!(loader.guest_read::<u32>(info.wrapping_add(4)), Some(437), "the process codepage");
         loader.guest_write::<u32>(info.wrapping_add(8), 0xDEAD_BEEF).unwrap();
-        assert_eq!(loader.dos_query_ctry_info(8, 0, info, pcb), NO_ERROR);
+        assert_eq!(loader.dos_query_ctry_info(8, 0, info, pcb), super::super::constants::ERROR_NLS_TABLE_TRUNCATED);
         assert_eq!(loader.guest_read::<u32>(pcb), Some(8), "only the bytes written");
         assert_eq!(loader.guest_read::<u32>(info.wrapping_add(8)), Some(0xDEAD_BEEF), "nothing past cb");
     }
 
-    // Null pointer → NO_ERROR, no crash.
     #[test]
-    fn test_dos_map_case_null_ptr() {
-        use super::super::constants::NO_ERROR;
+    fn a_string_that_is_nowhere_is_not_mapped() {
+        use super::super::constants::{ERROR_INVALID_PARAMETER, NO_ERROR};
         let loader = Loader::new_mock();
-        assert_eq!(loader.dos_map_case(4, 0, 0), NO_ERROR);
+        assert_eq!(loader.dos_map_case(4, 0, super::GuestPtr::narrow(0)), ERROR_INVALID_PARAMETER);
+        assert_eq!(loader.dos_map_case(0, 0, super::GuestPtr::narrow(0)), NO_ERROR, "nothing to map");
+    }
+
+    /// ADR-0247: the country asked for, not only the user's, and 40 bytes
+    /// are enough; the area past the answer is zeroed.
+    #[test]
+    fn a_country_asked_for_gives_its_formats() {
+        use super::super::constants::*;
+        let loader = Loader::new_mock();
+        let buf = loader.alloc_zeroed(256).unwrap();
+        let (pcc, info, pcb) = (buf, buf + 16, buf + 200);
+        let ask = |country: u32, codepage: u32, cb| {
+            loader.guest_write::<u32>(pcc, country).unwrap();
+            loader.guest_write::<u32>(pcc.wrapping_add(4), codepage).unwrap();
+            loader.guest_write_bytes(info, &[0xEE; 100]).unwrap();
+            let rc = loader.dos_query_ctry_info(cb, pcc, info, pcb);
+            (rc, loader.guest_read_bytes(info, 100).unwrap())
+        };
+        let (rc, germany) = ask(49, 850, 100);
+        assert_eq!((rc, &germany[..12], &germany[12..16]), (NO_ERROR, &[49, 0, 0, 0, 0x52, 3, 0, 0, 1, 0, 0, 0][..], &b"EUR\0"[..]));
+        assert_eq!((&germany[17..18], &germany[44..]), (&b"."[..], &[0u8; 56][..]), "nothing stays of what was there");
+        assert_eq!((ask(0, 0, 44).1[0], loader.guest_read::<u32>(pcb)), (1, Some(44)), "the user's own");
+        let (rc, short) = ask(49, 850, 40);
+        assert_eq!((rc, &short[..40], short[40]), (NO_ERROR, &germany[..40], 0xEE));
+        assert_eq!(ask(49, 850, 39).0, ERROR_NLS_TABLE_TRUNCATED);
+        assert_eq!((ask(999, 0, 44).0, ask(0, 999, 44).0), (ERROR_NLS_NO_CTRY_CODE, ERROR_CODE_PAGE_NOT_FOUND));
+        assert_eq!((ask(999, 0, 100).1[0], loader.guest_read::<u32>(pcb)), (0xEE, Some(39)), "a refusal writes nothing");
+        assert_eq!(loader.dos_query_ctry_info(44, u32::MAX - 5, info, pcb), ERROR_INVALID_PARAMETER);
     }
 }

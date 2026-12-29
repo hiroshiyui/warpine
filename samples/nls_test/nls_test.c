@@ -12,6 +12,7 @@
  *  7. DosQueryDBCSEnv — SBCS and CP932 vectors, a short buffer
  *  8. DosQueryCollate — 256 sort weights, letters without case
  *  9. DosQueryCtryInfo — the currency in the code page asked for (ADR-0233)
+ * 10. DosQueryCtryInfo — the formats of the country asked for
  */
 
 #define INCL_DOS
@@ -213,6 +214,16 @@ int main(void) {
             check("the currency has a sign or a code", ci.szCurrency[0] != 0, &passed, &failed);
         }
     }
+
+    /* ── Test 10: another country's formats ── */
+    print("\r\nTest 10: another country\r\n");
+    cc.country = 49;
+    cc.codepage = 850;
+    memset(&ci, 0, sizeof(ci));
+    rc = DosQueryCtryInfo(sizeof(ci), &cc, &ci, &infoLen);
+    check("Germany's formats", rc == 0 && ci.country == 49 && ci.codepage == 850, &passed, &failed);
+    check("day.month.year", ci.fsDateFmt == 1 && ci.szDateSeparator[0] == '.', &passed, &failed);
+    check("a decimal comma", ci.szDecimal[0] == ',', &passed, &failed);
 
     /* ── Summary ── */
     print("\r\n=== Results ===\r\n");

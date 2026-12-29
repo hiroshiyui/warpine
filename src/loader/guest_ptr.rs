@@ -214,6 +214,16 @@ impl super::Loader {
         }
     }
 
+    /// Whether `len` bytes at `p` are memory the program has, for an input
+    /// a call takes in pieces: looked at whole before the first of them.
+    pub(crate) fn input_there(&self, p: GuestPtr, len: u32) -> bool {
+        match (self.ext_of(p), self.low_of(p)) {
+            (Some(off), _) => self.ext_reachable(off, len, false),
+            (None, Some(low)) => low.checked_add(len).is_some() && self.guest_pages_there(low, len as usize),
+            (None, None) => false,
+        }
+    }
+
     /// Whether an output the call may leave out (NULL) can be written.
     pub(crate) fn place_ok_at(&self, p: GuestPtr, len: usize) -> bool {
         p.is_null() || self.output_ok_at(p, len)

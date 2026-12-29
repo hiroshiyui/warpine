@@ -1462,6 +1462,10 @@ pub const ERROR_CPLIST_TOO_SMALL:     u32 = 473;
 pub const ERROR_NESTING_NOT_ALLOWED:  u32 = 215;
 /// An NLS table did not fit the caller's buffer (`<bseerr.h>`).
 pub const ERROR_NLS_TABLE_TRUNCATED:  u32 = 399;
+/// An NLS call's `COUNTRYCODE` names no country Warpine has formats of.
+pub const ERROR_NLS_NO_CTRY_CODE:     u32 = 398;
+/// An NLS call's `COUNTRYCODE` names no code page Warpine has.
+pub const ERROR_CODE_PAGE_NOT_FOUND:  u32 = 476;
 
 // ── VIO error codes ───────────────────────────────────────────────────────────
 pub const ERROR_VIO_ROW: u32 = 358; // Row parameter out of range

@@ -266,9 +266,9 @@ impl VfsFiles<'_> {
     /// current directory and `dpath`'s), `inserts` put in, or the text
     /// DosGetMessage gives when there is none.
     pub fn message(&self, number: u32, file: &[u8], inserts: &[Vec<u8>], dpath: &[u8]) -> Vec<u8> {
-        let bytes = super::msgcalls::message_file_on_drives(&self.shared.drive_mgr, &self.os2(file), &self.os2(dpath), true);
+        let bytes = super::msgcalls::message_file_on_drives(&self.shared.drive_mgr, &self.os2(file), &self.os2(dpath));
         let inserts: Vec<Vec<u8>> = inserts.iter().take(super::msgcalls::MAX_INSERTIONS as usize).cloned().collect();
-        super::msgcalls::compose_message(bytes.as_deref(), file, number, &inserts, &|| None, self.codepage).1
+        super::msgcalls::compose_message(bytes.as_deref().map_err(|&why| why), file, number, &inserts, &|| None, self.codepage).1
     }
 
     // ── INI files (SysIni) ──

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // MSG.DLL message helpers, after the IBM Control Program Programming
-// Reference: `DosGetMessage` (MSG.6), `DosInsertMessage` (MSG.4) and
-// `DosQueryMessageCP` (MSG.8). `DosPutMessage` (MSG.5) is in `stubs.rs`.
+// Reference: `DosGetMessage` (MSG.6), `DosInsertMessage` (MSG.4),
+// `DosPutMessage` (MSG.5) and `DosQueryMessageCP` (MSG.8).
 //
 // `DosGetMessage` reads Warpine's own message files (`msgfile.rs`,
 // ADR-0105), from the program's bound message segment or from a file.
@@ -19,19 +19,21 @@
 // `DosQueryMessageCP` (anything after them is ignored).
 //
 // `DosInsertMessage` replaces `%1` … `%9` in a message by the strings of
-// the insertion table. `DosQueryMessageCP` reports, for a file that
-// exists, the process codepage as its one codepage.
+// the insertion table. `DosQueryMessageCP` reports the one codepage of a
+// message file. `DosPutMessage` moves a word that would go past column 78
+// to a new line.
 //
 // Unverified (the Reference is silent): a `%n` without a table string, and
 // `%0` / `%%`, are left as they are; a message too long for the buffer is
-// cut to it with `ERROR_MR_MSG_TOO_LONG`; the `DosQueryMessageCP` buffer
-// holds the number of codepages, the codepages, then the language family
-// and dialect (0, 0), all USHORTs, `ERROR_BUFFER_OVERFLOW` when it does
-// not fit; a missing file is `ERROR_MR_UN_ACC_MSGF`.
+// cut to it with `ERROR_MR_MSG_TOO_LONG`; a list that does not fit
+// `DosQueryMessageCP`'s buffer is `ERROR_BUFFER_OVERFLOW`; a missing file
+// is `ERROR_FILE_NOT_FOUND`, one that is there and cannot be read
+// `ERROR_MR_UN_ACC_MSGF`; a word longer than a line stays whole, and one of
+// double-byte characters may break between any two of them.
 
 use super::codepage::{cp_decode, cp_encode};
 use super::constants::*;
-use super::mutex_ext::MutexExt;
+use super::guest_ptr::GuestPtr;
 use super::translations::text_with;
 use crate::texts;
 
@@ -45,6 +47,8 @@ pub const ERROR_MR_UN_ACC_MSGF: u32 = 318;
 pub const ERROR_MR_INV_MSGF_FORMAT: u32 = 319;
 /// `ERROR_MR_INV_IVCOUNT` (`<bseerr.h>`).
 pub const ERROR_MR_INV_IVCOUNT: u32 = 320;
+/// `ERROR_MR_UN_PERFORM` (`<bseerr.h>`).
+pub const ERROR_MR_UN_PERFORM: u32 = 321;
 
 /// Most insertion strings (`%1` … `%9`).
 pub const MAX_INSERTIONS: u32 = 9;
@@ -52,8 +56,10 @@ pub const MAX_INSERTIONS: u32 = 9;
 const MAX_INSERTION: usize = 4096;
 /// Longest message taken.
 pub const MAX_MESSAGE: usize = 64 * 1024;
-/// Longest message-file name.
-const MAX_MSG_FILE_NAME: usize = 260;
+/// Longest message-file name, as `DosOpen`'s.
+const MAX_MSG_FILE_NAME: usize = 259;
+/// The column no word of `DosPutMessage`'s goes past.
+const LAST_COLUMN: usize = 78;
 /// Language family and dialect reported by `DosQueryMessageCP`.
 const LANGUAGE_UNKNOWN: u16 = 0;
 
@@ -100,11 +106,125 @@ pub fn message_cp_list(codepages: &[u16]) -> Vec<u8> {
     words.iter().flat_map(|w| w.to_le_bytes()).collect()
 }
 
+/// The lines `DosPutMessage` makes of a message, from column 1 on, taken
+/// in pieces of whole characters.
+struct MessageLines {
+    cp: u32,
+    /// Where the next character goes.
+    column: usize,
+    /// The word being read, and the columns it takes.
+    word: Vec<u8>,
+    columns: usize,
+    /// It is longer than a line, and goes out as it comes.
+    long: bool,
+}
+
+/// What a character is to a line.
+enum InLine { Blank, LineEnd, Of { columns: usize, alone: bool } }
+
+impl MessageLines {
+    fn new(cp: u32) -> Self { Self { cp, column: 1, word: Vec::new(), columns: 0, long: false } }
+
+    /// The bytes of the character `data` begins with, and what it is.
+    fn character(&self, data: &[u8]) -> (usize, InLine) {
+        let one = |of| (1, of);
+        match data[0] {
+            b'\r' | b'\n' => return one(InLine::LineEnd),
+            b' ' | b'\t' => return one(InLine::Blank),
+            0..0x20 | 0x7F => return one(InLine::Of { columns: 0, alone: false }),
+            0x20..0x80 => return one(InLine::Of { columns: 1, alone: false }),
+            _ => {}
+        }
+        if self.cp == super::codepage::CP_UTF8 {
+            let bytes = match data[0] { 0xC2..=0xDF => 2, 0xE0..=0xEF => 3, 0xF0..=0xF4 => 4, _ => 1 };
+            let c = data.get(..bytes).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.chars().next());
+            return c.map_or(one(InLine::Of { columns: 1, alone: false }), |c| (bytes, Self::wide(c)));
+        }
+        if super::locale::is_dbcs_lead_byte(data[0], self.cp) && data.len() > 1 { return (2, InLine::Of { columns: 2, alone: true }) }
+        one(InLine::Of { columns: 1, alone: false })
+    }
+
+    /// A character past ASCII: the East Asian ones take two columns and
+    /// are words of their own, as the double-byte code pages have them.
+    fn wide(c: char) -> InLine {
+        let wide = matches!(c, '\u{1100}'..='\u{115F}' | '\u{2E80}'..='\u{A4CF}' | '\u{AC00}'..='\u{D7A3}' | '\u{F900}'..='\u{FAFF}'
+                               | '\u{FE30}'..='\u{FE6F}' | '\u{FF00}'..='\u{FF60}' | '\u{FFE0}'..='\u{FFE6}' | '\u{20000}'..='\u{3FFFD}');
+        InLine::Of { columns: if wide { 2 } else { 1 }, alone: wide }
+    }
+
+    /// Put the word read so far, on a new line if it does not fit.
+    fn place(&mut self, out: &mut Vec<u8>) {
+        if self.column > 1 && self.column - 1 + self.columns > LAST_COLUMN {
+            out.extend_from_slice(b"\r\n");
+            self.column = 1;
+        }
+        self.put(out);
+    }
+
+    /// Put what was read of the word where the line is.
+    fn put(&mut self, out: &mut Vec<u8>) {
+        out.append(&mut self.word);
+        self.column += std::mem::take(&mut self.columns);
+    }
+
+    /// The end of a word.
+    fn end_word(&mut self, out: &mut Vec<u8>) {
+        if !self.word.is_empty() { self.place(out); }
+        self.long = false;
+    }
+
+    /// `data`, the next of the message, in its lines. Its last word waits
+    /// for what follows, or for [`Self::end_word`].
+    fn add(&mut self, data: &[u8], out: &mut Vec<u8>) {
+        const TAB: usize = 8;
+        /// Bytes of a word kept back: enough for a line of any code page.
+        const MOST_KEPT: usize = 4 * LAST_COLUMN;
+        let mut at = 0;
+        while at < data.len() {
+            let (bytes, what) = self.character(&data[at..]);
+            let character = &data[at..at + bytes];
+            at += bytes;
+            if !matches!(what, InLine::Of { alone: false, .. }) { self.end_word(out); }
+            match what {
+                InLine::LineEnd => {
+                    out.extend_from_slice(character);
+                    self.column = 1;
+                }
+                InLine::Blank => {
+                    out.extend_from_slice(character);
+                    self.column = if character == b"\t" { (self.column - 1) / TAB * TAB + TAB + 1 } else { self.column + 1 };
+                }
+                InLine::Of { columns, alone } => {
+                    self.word.extend_from_slice(character);
+                    self.columns += columns;
+                    if self.long {
+                        self.put(out);
+                    } else if self.columns > LAST_COLUMN || self.word.len() > MOST_KEPT {
+                        self.place(out);
+                        self.long = true;
+                    }
+                    if alone { self.end_word(out); }
+                }
+            }
+        }
+    }
+}
+
+/// Why there is no message file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoFile {
+    /// It is not where it was looked for.
+    Missing,
+    /// It is there, and cannot be read: a folder, somebody's who shares it
+    /// with nobody, or larger than any message file.
+    Unreadable,
+}
+
 /// Where `DosGetMessage` found a message, or why it did not.
 #[derive(Debug, PartialEq, Eq)]
 enum Lookup {
     Found { prefix: Vec<u8>, text: Vec<u8> },
-    NoFile,
+    NoFile(NoFile),
     BadFile,
     NoMessage,
 }
@@ -115,7 +235,8 @@ fn failure_text(lookup: &Lookup, file: &[u8], number: u32, cp: u32) -> Option<(u
     let say = |text| format!("{}\r\n", text_with(text, cp, &[("file", &cp_decode(file, cp)), ("number", &format_args!("{number:04}"))]));
     let (rc, text) = match lookup {
         Lookup::Found { .. } => return None,
-        Lookup::NoFile => (ERROR_MR_UN_ACC_MSGF, say(texts::MSG_NO_FILE)),
+        Lookup::NoFile(NoFile::Missing) => (ERROR_FILE_NOT_FOUND, say(texts::MSG_NO_FILE)),
+        Lookup::NoFile(NoFile::Unreadable) => (ERROR_MR_UN_ACC_MSGF, say(texts::MSG_UNREADABLE)),
         Lookup::BadFile => (ERROR_MR_INV_MSGF_FORMAT, say(texts::MSG_BAD_FILE)),
         Lookup::NoMessage => (ERROR_MR_MID_NOT_FOUND, say(texts::MSG_NO_MESSAGE)),
     };
@@ -135,35 +256,43 @@ fn lookup_in(file: Result<super::msgfile::MsgFile, super::msgfile::FormatError>,
 }
 
 /// A message file's bytes from the drives: `name` as it is when it names
-/// a drive or directory, else in the current directory, then in each of
-/// `dpath`'s directories (with `root_first`, in `C:\` before them all, as
-/// REXXUTIL's SysGetMessage looks).
-pub(crate) fn message_file_on_drives(drives: &super::mutex_ext::Ordered<super::vfs::DriveManager>, name: &str, dpath: &str,
-                                     root_first: bool) -> Option<Vec<u8>> {
-    if name.is_empty() || name.chars().any(char::is_control) { return None; }
+/// a drive or directory, else in the root directory of the system's drive,
+/// in the current directory, then in each of `dpath`'s directories
+/// (Control Program Reference).
+pub(crate) fn message_file_on_drives(drives: &super::mutex_ext::Ordered<super::vfs::DriveManager>, name: &str, dpath: &str) -> Result<Vec<u8>, NoFile> {
+    if name.is_empty() || name.chars().any(char::is_control) { return Err(NoFile::Missing); }
     let plain = !name.contains(['\\', '/', ':']);
     let mut candidates = Vec::new();
-    if plain && root_first { candidates.push(format!("C:\\{name}")); }
+    if plain { candidates.push(format!("C:\\{name}")); }
     candidates.push(name.to_string());
     if plain {
         candidates.extend(dpath.split(';').map(str::trim).filter(|d| !d.is_empty())
             .map(|d| format!("{}\\{name}", d.trim_end_matches(['\\', '/']))));
     }
-    // Through the drive: a host folder, or a package's (ADR-0165).
-    candidates.into_iter().find_map(|c| crate::loader::vfs::read_whole_file_unlocked(drives, &c, super::msgfile::MAX_FILE).ok())
+    let mut why = NoFile::Missing;
+    for c in candidates {
+        // Through the drive: a host folder, or a package's (ADR-0165).
+        match crate::loader::vfs::read_whole_file_unlocked(drives, &c, super::msgfile::MAX_FILE) {
+            Ok(bytes) => return Ok(bytes),
+            // Not there, or on a drive that is not.
+            Err(e) if [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_INVALID_DRIVE, ERROR_INVALID_NAME, ERROR_FILENAME_EXCED_RANGE].contains(&e.0) => {}
+            Err(_) => why = NoFile::Unreadable,
+        }
+    }
+    Err(why)
 }
 
-/// Message `number` of message file `bytes` (`None`: not found) named
+/// Message `number` of message file `bytes` (or why there is none) named
 /// `file`, as DosGetMessage gives it: its id prefix and text with `table`
 /// put in for `%1` … `%9`, or the text saying why there is none; with
 /// `NO_ERROR` or the error. `translated` may have the text of a message
 /// the file has in the user's language (ADR-0236); `cp`: the code page Warpine's
 /// own are written in.
-pub(crate) fn compose_message(bytes: Option<&[u8]>, file: &[u8], number: u32, table: &[Vec<u8>],
+pub(crate) fn compose_message(bytes: Result<&[u8], NoFile>, file: &[u8], number: u32, table: &[Vec<u8>],
                               translated: &dyn Fn() -> Option<Vec<u8>>, cp: u32) -> (u32, Vec<u8>) {
     let lookup = match bytes {
-        Some(bytes) => lookup_in(super::msgfile::parse(bytes), number),
-        None => Lookup::NoFile,
+        Ok(bytes) => lookup_in(super::msgfile::parse(bytes), number),
+        Err(why) => Lookup::NoFile(why),
     };
     log::debug!("  message {number} of {:?}: {lookup:?}", String::from_utf8_lossy(file));
     match failure_text(&lookup, file, number, cp) {
@@ -184,7 +313,7 @@ impl super::Loader {
     ///
     /// The message comes from the segment's file of that name, else from
     /// the file: a name with a drive or directory as it is; a plain name
-    /// in the current directory, then along `DPATH`. Its text is that of
+    /// in the root directory, the current one, then along `DPATH`. Its text is that of
     /// the file of the same name in the program's `LANG` folder, for the
     /// first of the user's languages that has it (ADR-0236). Errors and warnings
     /// get their id (`ABC0001: `); `%1` … `%9` take the table's strings.
@@ -195,7 +324,7 @@ impl super::Loader {
                            msg_num: u32, psz_file: u32, pcb_msg: u32) -> u32 {
         if c_table > MAX_INSERTIONS { return ERROR_MR_INV_IVCOUNT; }
         if pcb_msg == 0 || (cb_buf != 0 && p_buf == 0) { return ERROR_INVALID_PARAMETER; }
-        let Some(file) = self.guest_cstr(psz_file, MAX_MSG_FILE_NAME) else { return ERROR_INVALID_PARAMETER };
+        let file = match self.message_file_name(psz_file) { Ok(f) => f, Err(rc) => return rc };
         let mut table = Vec::new();
         for n in 0..c_table {
             let Some(s) = p_table.checked_add(4 * n).and_then(|p| self.guest_read::<u32>(p))
@@ -204,11 +333,8 @@ impl super::Loader {
             table.push(s);
         }
         let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
-        let bytes = self.bound_message_file(segment, &file).or_else(|| {
-            let dpath = self.environment_value("DPATH").unwrap_or_default();
-            message_file_on_drives(&self.shared.drive_mgr, &super::codepage::cp_decode(&file, cp), &dpath, false)
-        });
-        let (mut rc, mut out) = compose_message(bytes.as_deref(), &file, msg_num, &table, &|| {
+        let bytes = self.bound_message_file(segment, &file).map_or_else(|| self.message_file(&file, cp), Ok);
+        let (mut rc, mut out) = compose_message(bytes.as_deref().map_err(|&why| why), &file, msg_num, &table, &|| {
             self.shared.program_translations.get()?.message(&super::codepage::cp_decode(&file, cp), msg_num, cp)
         }, cp);
         if out.len() > cb_buf as usize {
@@ -218,6 +344,56 @@ impl super::Loader {
         if !out.is_empty() && self.guest_write_bytes(p_buf, &out).is_none() { return ERROR_INVALID_PARAMETER; }
         if self.guest_write::<u32>(pcb_msg, out.len() as u32).is_none() { return ERROR_INVALID_PARAMETER; }
         rc
+    }
+
+    /// The name of the message file at `psz`: `ERROR_FILENAME_EXCED_RANGE`
+    /// for one longer than any file's.
+    fn message_file_name(&self, psz: u32) -> Result<Vec<u8>, u32> {
+        const LOOKED_AT: usize = 64 * 1024;
+        match self.guest_cstr(psz, LOOKED_AT) {
+            Some(name) if name.len() <= MAX_MSG_FILE_NAME => Ok(name),
+            Some(_) => Err(ERROR_FILENAME_EXCED_RANGE),
+            None => Err(ERROR_INVALID_PARAMETER),
+        }
+    }
+
+    /// The bytes of message file `file`, a name in code page `cp`, from the
+    /// drives ([`message_file_on_drives`]).
+    fn message_file(&self, file: &[u8], cp: u32) -> Result<Vec<u8>, NoFile> {
+        let dpath = self.environment_value("DPATH").unwrap_or_default();
+        message_file_on_drives(&self.shared.drive_mgr, &cp_decode(file, cp), &dpath)
+    }
+
+    /// DosPutMessage (MSG ordinal 5): write a message to a file or device,
+    /// in lines that end between its words ([`MessageLines`]).
+    pub(crate) fn dos_put_message(&self, hf: u32, cb_msg: u32, p_msg: GuestPtr) -> u32 {
+        log::debug!("  DosPutMessage(hf={hf}, cb={cb_msg})");
+        self.plain(hf, || {
+            if cb_msg == 0 { return if self.handle_target(hf).is_some() { NO_ERROR } else { ERROR_INVALID_HANDLE }; }
+            if p_msg.is_null() || !self.input_there(p_msg, cb_msg) { return ERROR_INVALID_PARAMETER; }
+            // In pieces of whole characters: the length is the program's.
+            const PIECE: u32 = 1 << 20;
+            let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
+            let mut lines = MessageLines::new(cp);
+            let mut done = 0;
+            while done < cb_msg {
+                let want = (cb_msg - done).min(PIECE);
+                let Some(mut piece) = p_msg.checked_add(u64::from(done)).and_then(|p| self.read_bytes_at(p, want as usize)) else { return ERROR_INVALID_PARAMETER };
+                let last = done + want == cb_msg;
+                if !last { piece.truncate(super::codepage::whole_characters(&piece, cp)); }
+                done += piece.len() as u32;
+                let mut out = Vec::with_capacity(piece.len());
+                lines.add(&piece, &mut out);
+                if last { lines.end_word(&mut out); }
+                match self.write_handle(hf, &out) {
+                    Ok(n) if n as usize == out.len() => {}
+                    // A pipe that is not to be waited for took less.
+                    Ok(_) => return ERROR_MR_UN_PERFORM,
+                    Err(rc) => return rc,
+                }
+            }
+            NO_ERROR
+        })
     }
 
     /// The file named like `file` in the program's bound message segment
@@ -288,6 +464,8 @@ impl super::Loader {
             table.push(s);
         }
         let mut out = insert_strings(&msg, &table);
+        // Both outputs are looked at before either is written (ADR-0193 rule 6).
+        if !self.guest_output_ok(pcb_msg, 4) { return ERROR_INVALID_PARAMETER; }
         let rc = if out.len() > cb_buf as usize {
             out.truncate(cb_buf as usize);
             ERROR_MR_MSG_TOO_LONG
@@ -303,19 +481,24 @@ impl super::Loader {
         rc
     }
 
-    /// DosQueryMessageCP(pb, cb, pszFilename, pcbBuf).
+    /// DosQueryMessageCP(pb, cb, pszFilename, pcbBuf): the code page of a
+    /// message file's texts, the process's where it names none, and no
+    /// language. The file is looked for as `DosGetMessage` does.
     pub fn dos_query_message_cp(&self, pb: u32, cb: u32, psz_file: u32, pcb_buf: u32) -> u32 {
-        let Some(name) = self.guest_cstr(psz_file, MAX_MSG_FILE_NAME) else { return ERROR_INVALID_PARAMETER };
+        let file = match self.message_file_name(psz_file) { Ok(f) => f, Err(rc) => return rc };
         let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
-        let name = super::codepage::cp_decode(&name, cp);
-        let exists = self.shared.drive_mgr.lock_or_recover().is_file_path(&name);
-        if !exists { return ERROR_MR_UN_ACC_MSGF; }
-        let list = message_cp_list(&[u16::try_from(cp).unwrap_or(0)]);
+        let codepage = match self.message_file(&file, cp).map(|bytes| super::msgfile::parse(&bytes)) {
+            Ok(Ok(f)) if f.codepage != 0 => f.codepage,
+            Ok(Ok(_)) => u16::try_from(cp).unwrap_or(0),
+            Ok(Err(_)) => return ERROR_MR_INV_MSGF_FORMAT,
+            Err(NoFile::Missing) => return ERROR_FILE_NOT_FOUND,
+            Err(NoFile::Unreadable) => return ERROR_MR_UN_ACC_MSGF,
+        };
+        let list = message_cp_list(&[codepage]);
         if list.len() > cb as usize { return ERROR_BUFFER_OVERFLOW; }
-        if pb == 0 || self.guest_write_bytes(pb, &list).is_none() { return ERROR_INVALID_PARAMETER; }
-        if pcb_buf == 0 || self.guest_write::<u32>(pcb_buf, list.len() as u32).is_none() {
-            return ERROR_INVALID_PARAMETER;
-        }
+        if pb == 0 || pcb_buf == 0 || !self.guest_output_ok(pb, list.len()) || !self.guest_output_ok(pcb_buf, 4) { return ERROR_INVALID_PARAMETER; }
+        self.write_out_bytes(pb, &list);
+        self.write_out::<u32>(pcb_buf, list.len() as u32);
         NO_ERROR
     }
 }
@@ -324,6 +507,7 @@ impl super::Loader {
 mod tests {
     use super::*;
     use crate::loader::Loader;
+    use crate::loader::mutex_ext::MutexExt;
 
     fn v(s: &str) -> Vec<u8> { s.as_bytes().to_vec() }
 
@@ -437,7 +621,7 @@ mod tests {
         assert!(String::from_utf8_lossy(&text).contains("0003"));
         assert_eq!(get(&l, 0, 128, 9, b"APP.MSG").0, ERROR_MR_MID_NOT_FOUND);
         let (rc, text) = get(&l, 0, 128, 1, b"OTHER.MSG");
-        assert_eq!(rc, ERROR_MR_UN_ACC_MSGF);
+        assert_eq!(rc, ERROR_FILE_NOT_FOUND);
         assert!(String::from_utf8_lossy(&text).contains("OTHER.MSG"));
     }
 
@@ -484,18 +668,58 @@ mod tests {
         let l = with_segment();
         // Another compiler's segment: not Warpine's magic.
         l.guest_write_bytes(SEG, b"\xFFMSGSEG").unwrap();
-        assert_eq!(get(&l, 1, 64, 1, b"APP.MSG").0, ERROR_MR_UN_ACC_MSGF);
+        assert_eq!(get(&l, 1, 64, 1, b"APP.MSG").0, ERROR_FILE_NOT_FOUND);
         // Warpine's magic with entries pointing outside guest memory.
         let l = with_segment();
         l.guest_write::<u32>(SEG + 16, 0xFFFF_FF00).unwrap();
-        assert_eq!(get(&l, 1, 64, 1, b"APP.MSG").0, ERROR_MR_UN_ACC_MSGF);
+        assert_eq!(get(&l, 1, 64, 1, b"APP.MSG").0, ERROR_FILE_NOT_FOUND);
         let l = with_segment();
         l.guest_write::<u32>(SEG + 20, u32::MAX).unwrap();
-        assert_eq!(get(&l, 1, 64, 1, b"APP.MSG").0, ERROR_MR_UN_ACC_MSGF, "a size past 16 MB is not read");
+        assert_eq!(get(&l, 1, 64, 1, b"APP.MSG").0, ERROR_FILE_NOT_FOUND, "a size past 16 MB is not read");
         // A segment at the very end of guest memory.
         let end = l.shared.guest_mem.size() as u32 - 4;
         l.guest_write_bytes(NAME, b"APP.MSG\0").unwrap();
-        assert_eq!(l.dos_get_message(end, TABLE, 1, BUF, 64, 1, NAME, PCB), ERROR_MR_UN_ACC_MSGF);
+        assert_eq!(l.dos_get_message(end, TABLE, 1, BUF, 64, 1, NAME, PCB), ERROR_FILE_NOT_FOUND);
+    }
+
+    /// ADR-0247: a word that would go past column 78 begins a new line, in
+    /// whatever pieces the message comes.
+    #[test]
+    fn a_message_is_put_in_lines_of_whole_words() {
+        let lines = |cp: u32, message: &[u8]| {
+            let put = |pieces: &[&[u8]]| {
+                let (mut l, mut out) = (MessageLines::new(cp), Vec::new());
+                for p in pieces { l.add(p, &mut out); }
+                l.end_word(&mut out);
+                out
+            };
+            let whole = put(&[message]);
+            for at in (0..message.len()).filter(|&at| crate::loader::codepage::whole_characters(&message[..at], cp) == at) {
+                assert_eq!(put(&[&message[..at], &message[at..]]), whole, "in two pieces at {at}");
+            }
+            whole
+        };
+        let s = |n: usize| "x".repeat(n);
+        let is = |cp, message: String, want: String| assert_eq!(String::from_utf8(lines(cp, message.as_bytes())).unwrap(), want);
+        is(437, "Short, and\r\ntwo lines.\r\n".into(), "Short, and\r\ntwo lines.\r\n".into());
+        is(437, format!("{} {}", s(70), s(7)), format!("{} {}", s(70), s(7)));
+        is(437, format!("{} {}", s(70), s(8)), format!("{} \r\n{}", s(70), s(8)));
+        is(437, format!("{}\r\n{} b", s(70), s(76)), format!("{}\r\n{} b", s(70), s(76)));
+        is(437, format!("{} y\tz", s(68)), format!("{} y\tz", s(68)));
+        is(437, format!("{}\tz", s(73)), format!("{}\t\r\nz", s(73)));
+        // Longer than a line: whole, on a line of its own.
+        is(437, format!("a {} b", s(100)), format!("a \r\n{} \r\nb", s(100)));
+        is(437, s(200), s(200));
+        // Bytes a screen shows nothing of take no column.
+        is(437, format!("{}\u{7} {}", s(70), s(7)), format!("{}\u{7} {}", s(70), s(7)));
+        // Double-byte text has no blanks, and breaks between characters.
+        let han = "漢".repeat(40);
+        let broken = format!("{}\r\n漢", "漢".repeat(39));
+        assert_eq!(lines(932, &cp_encode(&han, 932)), cp_encode(&broken, 932));
+        is(1208, han.clone(), broken.clone());
+        is(1208, format!("a{han}"), format!("a{}\r\n漢漢", "漢".repeat(38)));
+        is(1208, format!("{} don\u{2019}t", s(73)), format!("{} \r\ndon\u{2019}t", s(73)));
+        assert_eq!(lines(1208, &[0xE6, 0x61, 0xFF]), [0xE6, 0x61, 0xFF], "what is no UTF-8 stays");
     }
 
     /// REXXUTIL's SysGetMessage (round seven K7): a plain name looked for
@@ -513,14 +737,15 @@ mod tests {
         let l = Loader::new_mock();
         l.shared.drive_mgr.lock_or_recover()
             .mount(2, Box::new(crate::loader::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
-        let found = |name: &str, root_first| message_file_on_drives(&l.shared.drive_mgr, name, "C:\\MSG", root_first);
-        let compose = |bytes: Option<Vec<u8>>, number| compose_message(bytes.as_deref(), b"X.MSG", number, &[b"here".to_vec()], &|| None, 437);
-        assert_eq!(compose(found("APP.MSG", true), 1), (NO_ERROR, v("In the root, here.\r\n")));
-        assert_eq!(compose(found("DEEP.MSG", true), 2), (NO_ERROR, v("Only here.\r\n")), "along DPATH");
-        assert!(found("C:\\MSG\\DEEP.MSG", false).is_some(), "a path as it is");
-        assert!(found("NONE.MSG", true).is_none());
-        assert_eq!(compose(None, 3).0, ERROR_MR_UN_ACC_MSGF);
-        assert!(String::from_utf8_lossy(&compose(None, 3).1).contains("X.MSG"));
+        let found = |name: &str| message_file_on_drives(&l.shared.drive_mgr, name, "C:\\MSG");
+        let compose = |bytes: Result<Vec<u8>, NoFile>, number| compose_message(bytes.as_deref().map_err(|&why| why), b"X.MSG", number, &[b"here".to_vec()], &|| None, 437);
+        assert_eq!(compose(found("APP.MSG"), 1), (NO_ERROR, v("In the root, here.\r\n")));
+        assert_eq!(compose(found("DEEP.MSG"), 2), (NO_ERROR, v("Only here.\r\n")), "along DPATH");
+        assert!(found("C:\\MSG\\DEEP.MSG").is_ok(), "a path as it is");
+        assert_eq!((found("NONE.MSG"), found("Z:\\NONE.MSG"), found("C:\\NO\\X.MSG")), (Err(NoFile::Missing), Err(NoFile::Missing), Err(NoFile::Missing)));
+        assert_eq!(found("C:\\MSG"), Err(NoFile::Unreadable), "a folder");
+        assert_eq!((compose(Err(NoFile::Missing), 3).0, compose(Err(NoFile::Unreadable), 3).0), (ERROR_FILE_NOT_FOUND, ERROR_MR_UN_ACC_MSGF));
+        assert!(String::from_utf8_lossy(&compose(Err(NoFile::Missing), 3).1).contains("X.MSG"));
     }
 
     #[test]
@@ -528,15 +753,32 @@ mod tests {
         let (rc, t) = failure_text(&Lookup::NoMessage, b"X.MSG", 7, 437).unwrap();
         assert_eq!((rc, String::from_utf8(t).unwrap()), (ERROR_MR_MID_NOT_FOUND, "SYS0317: Message 0007 was not found in X.MSG.\r\n".into()));
         assert_eq!(failure_text(&Lookup::BadFile, b"X.MSG", 7, 437).unwrap().0, ERROR_MR_INV_MSGF_FORMAT);
-        assert_eq!(failure_text(&Lookup::NoFile, b"X.MSG", 7, 437).unwrap().0, ERROR_MR_UN_ACC_MSGF);
+        assert_eq!(failure_text(&Lookup::NoFile(NoFile::Unreadable), b"X.MSG", 7, 437).unwrap(), (ERROR_MR_UN_ACC_MSGF, v("SYS0318: The message file X.MSG cannot be read.\r\n")));
         assert!(failure_text(&Lookup::Found { prefix: vec![], text: vec![] }, b"X.MSG", 7, 437).is_none());
     }
 
     #[test]
-    fn dos_query_message_cp_needs_the_file() {
+    fn dos_query_message_cp_reads_the_file() {
+        use crate::loader::msgfile::{compile, write};
+        let dir = tempfile::tempdir().unwrap();
+        for (name, cp) in [("A.MSG", 850), ("B.MSG", 0)] { std::fs::write(dir.path().join(name), write(&compile(b"APP\nAPP0001I: x\n", cp).unwrap()).unwrap()).unwrap(); }
+        std::fs::write(dir.path().join("C.MSG"), b"no messages").unwrap();
+        std::fs::create_dir(dir.path().join("D.MSG")).unwrap();
         let l = Loader::new_mock();
-        l.guest_write_bytes(MSG, b"Z:\\NO\\SUCH.MSG\0").unwrap();
-        assert_eq!(l.dos_query_message_cp(BUF, 64, MSG, PCB), ERROR_MR_UN_ACC_MSGF);
+        l.shared.drive_mgr.lock_or_recover()
+            .mount(2, Box::new(crate::loader::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        let ask = |name: &str, cb| {
+            l.guest_write_bytes(NAME, name.as_bytes()).unwrap();
+            l.guest_write_bytes(NAME + name.len() as u32, b"\0").unwrap();
+            l.dos_query_message_cp(BUF, cb, NAME, PCB)
+        };
+        assert_eq!((ask("A.MSG", 64), l.guest_read::<u32>(PCB)), (NO_ERROR, Some(8)));
+        assert_eq!(l.guest_read_bytes(BUF, 8).unwrap(), message_cp_list(&[850]));
+        assert_eq!((ask("B.MSG", 64), l.guest_read_bytes(BUF, 8).unwrap()), (NO_ERROR, message_cp_list(&[437])), "the program's");
+        assert_eq!((ask("C.MSG", 64), ask("D.MSG", 64)), (ERROR_MR_INV_MSGF_FORMAT, ERROR_MR_UN_ACC_MSGF));
+        assert_eq!((ask("E.MSG", 64), ask("Z:\\NO\\SUCH.MSG", 64)), (ERROR_FILE_NOT_FOUND, ERROR_FILE_NOT_FOUND));
+        assert_eq!((ask(&"n".repeat(260), 64), ask("A.MSG", 7)), (ERROR_FILENAME_EXCED_RANGE, ERROR_BUFFER_OVERFLOW));
         assert_eq!(l.dos_query_message_cp(BUF, 64, 0, PCB), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.dos_query_message_cp(BUF, 64, NAME, 0), ERROR_INVALID_PARAMETER);
     }
 }

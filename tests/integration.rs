@@ -4792,7 +4792,7 @@ fn rexxutil_icons_pipes_messages_and_saves_through_cmd() {
     for want in [big_set.as_str(), big_read.as_str()] {
         assert!(text.contains(want), "missing {want:?} in:\n{text}");
     }
-    for want in ["icon: 1 0", "ea: F9FF 1", "pipe: 2", "message: Hello from REXX.", "default: SYS0318", "save: 1 0"] {
+    for want in ["icon: 1 0", "ea: F9FF 1", "pipe: 2", "message: Hello from REXX.", "default: SYS0002", "save: 1 0"] {
         assert!(text.contains(want), "missing {want:?} in:\n{text}");
     }
 }

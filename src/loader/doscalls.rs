@@ -2983,20 +2983,48 @@ impl super::Loader {
         flat
     }
 
-    /// The codepage an NLS call works on: `COUNTRYCODE.codepage` (offset 4)
-    /// when `pcc` is given and the field is not 0, else the process codepage
-    /// ("If codepage is set to 0, ... the current process code page of the
-    /// caller", CP Reference). `COUNTRYCODE.country` is not used: Warpine
-    /// has one set of country data, from the host locale.
-    pub fn nls_codepage(&self, pcc: u32) -> u32 {
-        let given = if pcc != 0 { pcc.checked_add(4).and_then(|p| self.guest_read::<u32>(p)).unwrap_or(0) } else { 0 };
-        if given != 0 { given } else { self.shared.active_codepage.load(Ordering::Relaxed) }
+    /// The locale and the code page the `COUNTRYCODE` at `pcc` asks an NLS
+    /// call for: the user's for no structure or a country of 0, the
+    /// process's for a code page of 0 (Control Program Reference). A
+    /// country without formats and a code page Warpine does not have are
+    /// errors; the two need not go together, as a region and a language do
+    /// not (ADR-0233).
+    pub(crate) fn nls_request(&self, pcc: u32) -> Result<(super::locale::Os2Locale, u32), u32> {
+        let (country, codepage) = if pcc == 0 { (0, 0) } else {
+            let word = |at: u32| pcc.checked_add(at).and_then(|p| self.guest_read::<u32>(p)).ok_or(ERROR_INVALID_PARAMETER);
+            (word(0)?, word(4)?)
+        };
+        let locale = self.shared.locale().in_country(country).ok_or(ERROR_NLS_NO_CTRY_CODE)?;
+        match codepage {
+            0 => Ok((locale, self.shared.active_codepage.load(Ordering::Relaxed))),
+            // UTF-8 whether or not the program may have it as its own.
+            cp if super::stubs::is_pm_codepage(cp) || cp == super::codepage::CP_UTF8 => Ok((locale, cp)),
+            _ => Err(ERROR_CODE_PAGE_NOT_FOUND),
+        }
+    }
+
+    /// `call`, whose answer fills at most the first `most` bytes of the
+    /// caller's `cb` at `p`, with the rest of them zeroed once it succeeded
+    /// ("the memory that is unaltered by the available data is zeroed
+    /// out"). An area it cannot write whole is refused first.
+    pub(crate) fn zeroed_after(&self, p: GuestPtr, cb: u32, most: u32, call: impl FnOnce() -> u32) -> u32 {
+        if cb <= most { return call(); }
+        if !self.output_ok_at(p, cb as usize) { return ERROR_INVALID_PARAMETER; }
+        let rc = call();
+        const PIECE: u32 = 1 << 16;
+        let mut at = most;
+        while rc == NO_ERROR && at < cb {
+            let n = (cb - at).min(PIECE);
+            if p.checked_add(u64::from(at)).and_then(|p| self.write_bytes_at(p, &vec![0; n as usize])).is_none() { return ERROR_INVALID_PARAMETER; }
+            at += n;
+        }
+        rc
     }
 
     /// DosQueryDBCSEnv (NLS ordinal 6): the DBCS environmental vector.
     ///
     /// The vector is a series of `(first, last)` byte pairs representing the
-    /// lead-byte ranges of the codepage (`nls_codepage`), terminated by
+    /// lead-byte ranges of the codepage (`nls_request`), terminated by
     /// `(0x00, 0x00)`; for SBCS codepages only the terminator.
     ///
     /// A buffer that is too small gets "as much information as possible ...
@@ -3007,7 +3035,7 @@ impl super::Loader {
         if pbuf == 0 {
             return ERROR_INVALID_PARAMETER;
         }
-        self.dbcs_env_for(cb, self.nls_codepage(pcc), pbuf)
+        match self.nls_request(pcc) { Ok((_, cp)) => self.dbcs_env_for(cb, cp, pbuf), Err(rc) => rc }
     }
 
     /// The DBCS environmental vector of `codepage` into the caller's
@@ -3023,21 +3051,20 @@ impl super::Loader {
     }
 
     /// DosQueryCollate (NLS ordinal 8): the collating sequence table of the
-    /// codepage (`nls_codepage`) — one sort weight for each byte 0x00..0xFF,
+    /// codepage (`nls_request`) — one sort weight for each byte 0x00..0xFF,
     /// 256 bytes ("A length value of 256 bytes is sufficient"). `*pcch` gets
     /// the number of bytes returned. The weights are Warpine's own
-    /// (`codepage::collate_table`); a short buffer is handled as in
+    /// (`codepage::collate_table`); an area past them is zeroed, a short one handled as in
     /// [`dos_query_dbcs_env`](Self::dos_query_dbcs_env).
     pub fn dos_query_collate(&self, cb: u32, pcc: u32, pch: u32, pcch: u32) -> u32 {
-        if pch == 0 {
-            return ERROR_INVALID_PARAMETER;
-        }
-        let table = super::codepage::collate_table(self.nls_codepage(pcc));
-        let rc = self.write_nls_table(cb, pch, &table);
-        if pcch != 0 && self.guest_write::<u32>(pcch, cb.min(table.len() as u32)).is_none() {
-            return ERROR_INVALID_PARAMETER;
-        }
-        rc
+        if pch == 0 || (pcch != 0 && !self.guest_output_ok(pcch, 4)) { return ERROR_INVALID_PARAMETER; }
+        const WEIGHTS: u32 = 256;
+        self.zeroed_after(GuestPtr::narrow(pch), cb, WEIGHTS, || {
+            let table = match self.nls_request(pcc) { Ok((_, cp)) => super::codepage::collate_table(cp), Err(rc) => return rc };
+            let rc = self.write_nls_table(cb, pch, &table);
+            if rc != ERROR_INVALID_PARAMETER && pcch != 0 { self.write_out::<u32>(pcch, cb.min(WEIGHTS)); }
+            rc
+        })
     }
 
     /// Write `data` into a caller's `cb`-byte NLS buffer: all of it, or as
@@ -4460,15 +4487,19 @@ mod tests {
         let (pcc, buf) = (0x4000u32, 0x5000u32);
         loader.guest_write::<u32>(pcc, 0).unwrap();
         loader.guest_write::<u32>(pcc.wrapping_add(4), 936).unwrap();
-        assert_eq!(loader.nls_codepage(pcc), 936);
+        let codepage = |pcc| loader.nls_request(pcc).map(|(_, cp)| cp);
+        assert_eq!(codepage(pcc), Ok(936));
         assert_eq!(loader.dos_query_dbcs_env(4, pcc, buf), NO_ERROR);
         assert_eq!(loader.guest_read::<u8>(buf), Some(0x81));
         // codepage 0 → the process codepage; no COUNTRYCODE likewise.
         loader.guest_write::<u32>(pcc.wrapping_add(4), 0).unwrap();
-        assert_eq!(loader.nls_codepage(pcc), 437);
-        assert_eq!(loader.nls_codepage(0), 437);
-        // A COUNTRYCODE pointer at the top of the address space does not wrap.
-        assert_eq!(loader.nls_codepage(u32::MAX - 1), 437);
+        assert_eq!(codepage(pcc), Ok(437));
+        assert_eq!(codepage(0), Ok(437));
+        // One at the top of the address space does not wrap, nor count as none.
+        assert_eq!(codepage(u32::MAX - 1), Err(ERROR_INVALID_PARAMETER));
+        // UTF-8 can be asked about without being the program's.
+        loader.guest_write::<u32>(pcc.wrapping_add(4), 1208).unwrap();
+        assert_eq!(codepage(pcc), Ok(1208));
     }
 
     #[test]
