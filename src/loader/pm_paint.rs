@@ -436,11 +436,7 @@ impl Loader {
         let Some(mut wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
         // fIncludeChildren is a BOOL: another bit is PMERR_INVALID_FLAG
         // (PM Reference, WinInvalidateRect errors).
-        if include > 1 {
-            drop(wm);
-            self.pm_error(tid, PMERR_INVALID_FLAG);
-            return ApiResult::Normal(0);
-        }
+        if !self.pm_check_flags(tid, include, 1) { return ApiResult::Normal(0); }
         let Some(rect) = rect else { return ApiResult::Normal(0) };
         if hwnd == HWND_DESKTOP || hwnd == HWND_OBJECT {
             if hwnd == HWND_DESKTOP {
@@ -458,6 +454,7 @@ impl Loader {
     pub(super) fn win_validate_rect(&self, tid: u32, hwnd: u32, prcl: GuestPtr, include: u32) -> ApiResult {
         let rect = if prcl.is_null() { Some(None) } else { self.read_rectl_at(prcl).map(Some) };
         let Some(mut wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
+        if !self.pm_check_flags(tid, include, 1) { return ApiResult::Normal(0); }
         let Some(rect) = rect else { return ApiResult::Normal(0) };
         if hwnd == HWND_DESKTOP {
             for frame in wm.z_order.clone() {

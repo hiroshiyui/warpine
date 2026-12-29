@@ -34,6 +34,8 @@ pub const PMERR_INV_HPAL: u32 = 0x2111;
 /// `PMERR_PALETTE_SELECTED` (`pmerr.h`): a palette still selected in a
 /// presentation space cannot be deleted.
 pub const PMERR_PALETTE_SELECTED: u32 = 0x210F;
+/// `PMERR_NO_PALETTE_SELECTED` (`<pmerr.h>`).
+const PMERR_NO_PALETTE_SELECTED: u32 = 0x2110;
 /// `PMERR_INV_COLOR_FORMAT` (`pmerr.h`).
 pub const PMERR_INV_COLOR_FORMAT: u32 = 0x2055;
 /// First palette handle; handles count up from it.
@@ -238,11 +240,13 @@ impl super::Loader {
         // The window first, as the call names it (round four: it was not
         // checked at all).
         let Some(wm) = self.checked_hwnd(tid, hwnd, false) else { return PAL_ERROR };
-        let has_ps = wm.ps_map.contains_key(&hps);
+        let wrong = match wm.ps_map.get(&hps) {
+            None => Some(super::constants::PMERR_INV_HDC),
+            Some(ps) if ps.area.is_some() => Some(super::constants::PMERR_INV_IN_AREA),
+            Some(ps) => (ps.palette == 0).then_some(PMERR_NO_PALETTE_SELECTED),
+        };
         drop(wm);
-        if !has_ps {
-            return self.pm_fail_value(tid, PMERR_INV_HPS, PAL_ERROR);
-        }
+        if let Some(error) = wrong { return self.pm_fail_value(tid, error, PAL_ERROR); }
         if !pcclr.is_null() && self.write_at::<u32>(pcclr, 0).is_none() {
             return self.pm_fail_value(tid, super::constants::PMERR_INVALID_PARAMETERS, PAL_ERROR);
         }
@@ -292,6 +296,7 @@ mod tests {
         assert_eq!(gpi(&l, 667, &[hpal, 0x0000_00F0]), 2, "nearest to near-blue");
         assert_eq!(gpi(&l, 666, &[hpal, 5]), 1);
         assert_eq!(gpi(&l, 597, &[hpal, 0, 0, 0, 0, OUT]), 5);
+        assert_eq!(l.win_realize_palette(0, crate::loader::constants::HWND_DESKTOP, hps, GuestPtr::narrow(OUT)), 0);
         // Deleted only once deselected.
         assert_eq!(gpi(&l, 577, &[hpal]), 0);
         assert_eq!(l.shared.pm_errors.take(0) & 0xFFFF, PMERR_PALETTE_SELECTED);
@@ -302,8 +307,10 @@ mod tests {
         assert_eq!(l.shared.pm_errors.take(0) & 0xFFFF, PMERR_INV_HPAL);
         assert_eq!(gpi(&l, 578, &[hps, hpal]), PAL_ERROR, "a deleted palette");
         assert_eq!(gpi(&l, 579, &[0xDEAD]), PAL_ERROR);
-        assert_eq!(l.win_realize_palette(0, crate::loader::constants::HWND_DESKTOP, hps, GuestPtr::narrow(OUT)), 0);
+        assert_eq!(l.win_realize_palette(0, crate::loader::constants::HWND_DESKTOP, hps, GuestPtr::narrow(OUT)), PAL_ERROR);
+        assert_eq!(l.shared.pm_errors.take(0) & 0xFFFF, PMERR_NO_PALETTE_SELECTED);
         assert_eq!(l.win_realize_palette(0, crate::loader::constants::HWND_DESKTOP, 0xDEAD, GuestPtr::narrow(OUT)), PAL_ERROR);
+        assert_eq!(l.shared.pm_errors.take(0) & 0xFFFF, super::super::constants::PMERR_INV_HDC);
         assert_eq!(l.win_realize_palette(0, 0xDEAD_0001, hps, GuestPtr::narrow(OUT)), PAL_ERROR, "a window that is gone");
     }
 

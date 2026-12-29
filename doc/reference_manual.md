@@ -1233,7 +1233,7 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 | VIOCALLS | 50 | stable |  |
 | KBDCALLS | 18 | stable |  |
 | MOUCALLS | 27 | stable |  |
-| PMWIN | 221 | stable |  |
+| PMWIN | 221 | stable | **provisional**, the types it registers are not used: `WinRegisterUserMsg`, `WinRegisterUserDatatype`; **provisional**, no message is held back for it: `WinSetMsgInterest`, `WinSetClassMsgInterest`; **provisional**, what it draws lasts until the next picture: `WinGetScreenPS`; **provisional**, every screen has 16 million colours: `WinRealizePalette` |
 | PMGPI | 190 | stable | **provisional**, a stub: `GpiLoadFonts`, `GpiLoadPublicFonts`, `GpiUnloadPublicFonts` |
 | PMSHAPI | 29 | stable |  |
 | PMCTLS | 6 | stable |  |
@@ -1257,7 +1257,7 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 | VULKAN | 217 | provisional |  |
 | WARPINE | 56 | provisional | **stable**, time: `WrpTime64`, `WrpGetDateTime64`, `WrpLocalTime64`, `WrpMakeTime64`; **stable**, memory: `WrpAllocMem`, `WrpSetMem`, `WrpQueryMem`; **stable**, the user's locale: `WrpQueryLocale`, `WrpQueryLanguages`; **stable**, which Warpine a program runs on: `WrpQueryVersion`; **stable**, asynchronous I/O: `WrpIoOpenQueue`, `WrpIoStart`, `WrpIoCollect`, `WrpIoCloseQueue`; **stable**, a notification on the host's desktop: `WrpNotifyHost`; **stable**, what a window takes of the input method: `WrpSetWindowInputType`; **stable**, for language runtimes only: `WrpRegisterUnwindTables`, `WrpDeregisterUnwindTables`, `WrpQueryUnwindTables`, `WrpQueryRuntimeBlock`, `WrpQueryCallbackCaller`, `WrpLeaveCallback`; **private**, the Workplace Shell's: `WrpSetTaskbarWindow`, `WrpSetTaskbarButtonRect`, `WrpQueryPipeClient`, `WrpGrantFile`; **private**, System Setup's: `WrpSetSessionLocale`, `WrpQueryLocaleInfo`, `WrpQueryHostLocale`, `WrpApplyInputMethods`, `WrpClearEngineData`, `WrpQueryEngineLanguages`, `WrpQueryPackageGrants`; **private**, programs get its address from PM: `WrpBuiltinWindowProc`; **retired**, WrpQueryPackage: `WrpQueryPackageInfo`; **retired**, WrpBusGetMessage: `WrpBusReceive`; **retired**, WrpSetSessionLocale: `WrpSetSessionCountry`; **retired**, WrpNotifyHost: `WrpShowHostNotification`, `WrpShowHostNotificationIcon`, `WrpShowHostNotificationEx`; **retired**, WrpIoStart: `WrpIoSubmit`, `WrpIoSubmit2`; **retired**, WrpIoCollect: `WrpIoWait` |
 
-In all 2,460 calls: 1,037 stable, 1,411 provisional, 12 private. Retired: 9.
+In all 2,460 calls: 1,031 stable, 1,417 provisional, 12 private. Retired: 9.
 
 Headers:
 
@@ -3515,6 +3515,83 @@ For the time calls a null pointer, or a time whose year is outside 1–9999, is 
 Ordinals 7–10 serve the SDK's run-time libraries, which import them directly (`os2/warpine.h`); sample: `cxx_test` with `cxxdll.dll`.
 
 ### PMWIN (221 APIs)
+
+**Errors** (ADR-0249): what `WinGetLastError` gives after a call that failed, without `PMERR_`, from [`targets/call_errors.toml`](../targets/call_errors.toml).
+The sample `pm_errors` shows them at both widths; those *in italics* are not on the call's page in the *Presentation Manager Programming Reference*.
+
+<!-- pm-errors:begin (gen_compat render) -->
+
+| Calls | Errors |
+|---|---|
+| `WinAddAtom`, `WinFindAtom` | `ATOM_NAME_NOT_FOUND`, `INVALID_ATOM_NAME`, `INVALID_HATOMTBL`, `INVALID_INTEGER_ATOM` |
+| `WinAlarm` | `INVALID_HWND`, `INVALID_PARM` |
+| `WinBeginEnumWindows`, `WinCalcFrameRect`, `WinCreateMenu`, `WinDestroyWindow`, `WinDismissDlg`, `WinEnableWindow`, `WinEnableWindowUpdate`, `WinEnumDlgItem`, `WinFlashWindow`, `WinGetKeyState`, `WinGetPS`, `WinGetPhysKeyState`, `WinIsChild`, `WinIsWindow`, `WinIsWindowEnabled`, `WinIsWindowShowing`, `WinIsWindowVisible`, `WinMapWindowPoints`, `WinMultWindowFromIDs`, `WinOpenWindowDC`, `WinPostMsg`, `WinProcessDlg`, `WinQueryAccelTable`, `WinQueryActiveWindow`, `WinQueryAnchorBlock`, `WinQueryCapture`, `WinQueryDlgItemShort`, `WinQueryFocus`, `WinQueryPointer`, `WinQueryPointerPos`, `WinQueryUpdateRect`, `WinQueryWindowDC`, `WinQueryWindowPos`, `WinQueryWindowProcess`, `WinQueryWindowTextLength`, `WinRemovePresParam`, `WinSetActiveWindow`, `WinSetCapture`, `WinSetClipbrdOwner`, `WinSetClipbrdViewer`, `WinSetDlgItemShort`, `WinSetDlgItemText`, `WinSetFocus`, `WinSetOwner`, `WinSetParent`, `WinSetPointerPos`, `WinSetPresParam`, `WinSetWindowText`, `WinShowPointer`, `WinShowTrackRect`, `WinShowWindow`, `WinStartTimer`, `WinStopTimer`, `WinSubclassWindow`, `WinUpdateWindow`, `WinWindowFromID`, `WinWindowFromPoint` | `INVALID_HWND` |
+| `WinBeginPaint` | `INVALID_HWND`, `INV_HPS` |
+| `WinBroadcastMsg` | *`INVALID_FLAG`*, *`INVALID_HWND`* |
+| `WinCallMsgFilter`, `WinQueryMsgPos`, `WinQueryMsgTime`, `WinWaitMsg` | *`NO_MSG_QUEUE`* |
+| `WinCheckInput`, `WinCloseClipbrd`, `WinCopyRect`, `WinCreateAtomTable`, `WinDefFileDlgProc`, `WinDefFontDlgProc`, `WinDeleteLibrary`, `WinDeleteProcedure`, `WinEmptyClipbrd`, `WinEnumClipbrdFmts`, `WinEqualRect`, `WinFreeErrorInfo`, `WinFreeFileDlgList`, `WinGetCurrentTime`, `WinGetErrorInfo`, `WinGetLastError`, `WinInSendMsg`, `WinInflateRect`, `WinInitialize`, `WinIntersectRect`, `WinIsRectEmpty`, `WinIsThreadActive`, `WinLoadLibrary`, `WinLoadProcedure`, `WinMakePoints`, `WinMakeRect`, `WinOffsetRect`, `WinOpenClipbrd`, `WinPtInRect`, `WinQueryClipbrdData`, `WinQueryClipbrdFmtInfo`, `WinQueryClipbrdOwner`, `WinQueryClipbrdViewer`, `WinQueryQueueStatus`, `WinQuerySystemAtomTable`, `WinQueryVersion`, `WinRegisterCircularSlider`, `WinRequestMutexSem`, `WinSetRect`, `WinSetRectEmpty`, `WinSubtractRect`, `WinTerminate`, `WinUnionRect`, `WinWaitEventSem`, `WinWaitMuxWaitSem` | none |
+| `WinCompareStrings`, `WinNextChar`, `WinPrevChar`, `WinUpper` | `INVALID_STRING_PARM` |
+| `WinCopyAccelTable`, `WinDestroyAccelTable` | `INVALID_HACCEL` |
+| `WinCpTranslateChar` | `INVALID_DST_CODEPAGE`, `INVALID_SRC_CODEPAGE` |
+| `WinCpTranslateString` | `INVALID_DST_CODEPAGE`, `INVALID_SRC_CODEPAGE`, `INVALID_STRING_PARM`, `PARAMETER_OUT_OF_RANGE` |
+| `WinCreateAccelTable` | *`HEAP_OUT_OF_MEMORY`* |
+| `WinCreateCursor` | `INVALID_FLAG`, `INVALID_HWND`, *`NO_MSG_QUEUE`* |
+| `WinCreateDlg`, `WinMapDlgPoints`, `WinQueryDlgItemText`, `WinQueryWindowRect`, `WinQueryWindowText` | `INVALID_HWND`, *`INVALID_PARAMETERS`* |
+| `WinCreateFrameControls`, `WinInvalidateRect`, `WinMessageBox`, `WinMessageBox2`, `WinSetMultWindowPos`, `WinSetWindowPos`, `WinValidateRect` | `INVALID_FLAG`, `INVALID_HWND` |
+| `WinCreateMsgQueue` | `MSG_QUEUE_ALREADY_EXISTS` |
+| `WinCreatePointer`, `WinCreatePointerIndirect` | `INVALID_HWND`, *`INVALID_PARAMETERS`*, *`INV_HBITMAP`* |
+| `WinCreateStdWindow` | `ATOM_NAME_NOT_FOUND`, `INVALID_ATOM_NAME`, `INVALID_FLAG`, `INVALID_HWND`, `INVALID_INTEGER_ATOM`, *`INVALID_PARAMETERS`* |
+| `WinCreateWindow` | `INVALID_FLAG`, `INVALID_HWND`, `INVALID_PARAMETERS`, `NO_MSG_QUEUE` |
+| `WinDdeInitiate`, `WinDdeRespond` | *`HEAP_OUT_OF_MEMORY`*, *`INVALID_HWND`*, *`INVALID_PARM`*, *`INVALID_STRING_PARM`* |
+| `WinDdePostMsg` | *`INVALID_FLAG`*, *`INVALID_HWND`*, *`INVALID_PARM`* |
+| `WinDefDlgProc`, `WinDefWindowProc` | `INVALID_HWND`, those of what the message asks for |
+| `WinDeleteAtom`, `WinQueryAtomLength`, `WinQueryAtomUsage` | `INVALID_ATOM`, `INVALID_HATOMTBL` |
+| `WinDestroyAtomTable` | `INVALID_HATOMTBL` |
+| `WinDestroyCursor`, `WinQueryCursorInfo`, `WinShowCursor`, `WinTrackRect` | `INVALID_HWND`, *`NO_MSG_QUEUE`* |
+| `WinDestroyMsgQueue`, `WinPostQueueMsg`, `WinQueryCp` | `INVALID_HMQ` |
+| `WinDestroyPointer`, `WinQueryPointerInfo` | `INVALID_HPTR` |
+| `WinDispatchMsg` | the window's own |
+| `WinDlgBox` | `INVALID_HWND`, *`INVALID_PARAMETERS`*, `RESOURCE_NOT_FOUND` |
+| `WinDrawBitmap`, `WinDrawText` | `INVALID_FLAG`, *`INV_HPS`* |
+| `WinDrawBorder` | `INVALID_FLAG`, `INV_DRAW_BORDER_OPTION`, *`INV_HPS`* |
+| `WinDrawPointer` | `INVALID_FLAG`, `INVALID_HPTR`, *`INV_HPS`* |
+| `WinEndEnumWindows`, `WinGetNextWindow` | `INVALID_HENUM` |
+| `WinEndPaint`, `WinFillRect`, `WinInvertRect`, `WinReleasePS` | *`INV_HPS`* |
+| `WinExcludeUpdateRegion` | `INVALID_HWND`, *`INV_HPS`* |
+| `WinFileDlg`, `WinFontDlg` | *`INVALID_HWND`*, *`INVALID_PARAMETERS`* |
+| `WinGetClipPS`, `WinQueryPresParam` | *`INVALID_FLAG`*, `INVALID_HWND` |
+| `WinGetDlgMsg`, `WinGetMsg` | `INVALID_HWND`, *`INVALID_PARAMETERS`*, *`NO_MSG_QUEUE`* |
+| `WinGetMaxPosition`, `WinGetMinPosition`, `WinLoadMenu`, `WinLockWindowUpdate`, `WinPopupMenu`, `WinQueryDlgItemTextLength` | *`INVALID_HWND`* |
+| `WinInvalidateRegion`, `WinScrollWindow`, `WinValidateRegion` | `HRGN_BUSY`, `INVALID_FLAG`, `INVALID_HWND`, *`INV_HRGN`* |
+| `WinLoadAccelTable` | *`HEAP_OUT_OF_MEMORY`*, `RESOURCE_NOT_FOUND` |
+| `WinLoadDlg`, `WinLoadPointer` | `INVALID_HWND`, `RESOURCE_NOT_FOUND` |
+| `WinLoadMessage` | *`RESOURCE_NOT_FOUND`* |
+| `WinLoadString` | `RESOURCE_NOT_FOUND` |
+| `WinPeekMsg` | `INVALID_FLAG`, `INVALID_HWND`, *`INVALID_PARAMETERS`*, *`NO_MSG_QUEUE`* |
+| `WinQueryAtomName` | `INVALID_ATOM`, `INVALID_HATOMTBL`, `INVALID_STRING_PARM` |
+| `WinQueryClassInfo` | `ATOM_NAME_NOT_FOUND`, `INVALID_ATOM_NAME`, `INVALID_INTEGER_ATOM` |
+| `WinQueryClassName` | `INVALID_HWND`, `INVALID_STRING_PARM` |
+| `WinQueryCpList` | *`INVALID_PARAMETERS`* |
+| `WinQueryDesktopWindow` | `INV_HDC` |
+| `WinQuerySysColor`, `WinQuerySysValue`, `WinQueryWindow`, `WinQueryWindowPtr`, `WinQueryWindowULong`, `WinQueryWindowUShort`, `WinSetSysValue`, `WinSetWindowPtr`, `WinSetWindowULong` | `INVALID_HWND`, `PARAMETER_OUT_OF_RANGE` |
+| `WinQuerySysPointer` | *`HEAP_OUT_OF_MEMORY`*, `INVALID_HWND`, `PARAMETER_OUT_OF_RANGE` |
+| `WinQueryUpdateRegion` | `HRGN_BUSY`, `INVALID_HWND`, *`INV_HRGN`* |
+| `WinRegisterClass` | `INVALID_ATOM_NAME`, `INVALID_FLAG` |
+| `WinReleaseHook`, `WinSetHook` | `INVALID_HMQ`, `PARAMETER_OUT_OF_RANGE` |
+| `WinSendDlgItemMsg` | `INVALID_HWND`, the item's own |
+| `WinSendMsg` | `INVALID_HWND`, the window's own |
+| `WinSetAccelTable` | `INVALID_HACCEL`, `INVALID_HWND` |
+| `WinSetClipbrdData` | `INVALID_FLAG`, `INVALID_INTEGER_ATOM`, *`INV_HMF`* |
+| `WinSetCp` | `INVALID_HMQ`, `RESOURCE_NOT_FOUND` |
+| `WinSetErrorInfo` | the one it is given |
+| `WinSetPointer` | `INVALID_HPTR`, `INVALID_HWND` |
+| `WinSetSysColors` | `INVALID_FLAG`, `INVALID_HWND`, `PARAMETER_OUT_OF_RANGE` |
+| `WinSetWindowBits`, `WinSetWindowUShort` | *`INVALID_HWND`*, *`PARAMETER_OUT_OF_RANGE`* |
+| `WinTranslateAccel` | `INVALID_HACCEL`, `INVALID_HWND`, *`INVALID_PARAMETERS`* |
+| `WinUpperChar` | `INV_CODEPAGE` |
+| every call | *`INSUFFICIENT_MEMORY`*, *`PARAMETER_OUT_OF_RANGE`* |
+
+<!-- pm-errors:end -->
 
 **Tracking (ADR-0089, `pm_track.rs`):** WinTrackRect (890), WinShowTrackRect (882).
 `WinTrackRect` tracks the `TRACKINFO` rectangle on the calling thread until the user accepts (TRUE) or cancels (FALSE), and leaves the rectangle in `rclTrack`:

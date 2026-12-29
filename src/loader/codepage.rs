@@ -348,6 +348,9 @@ pub fn cp_decode(bytes: &[u8], cp: u32) -> String {
     }
 }
 
+/// Whether Warpine has the characters of code page `cp`.
+pub fn is_known(cp: u32) -> bool { matches!(cp, 437 | 850 | 852 | CP1004 | CP_UTF8) || cp_to_encoding(cp).is_some() }
+
 /// Encode a Rust `&str` (UTF-8) to a byte vector in the given OS/2 codepage.
 ///
 /// Codepoints that have no representation in the target codepage are replaced
@@ -400,7 +403,10 @@ pub const SUBSTITUTE_BYTE: u8 = b'?';
 /// lacks replaced by [`SUBSTITUTE_BYTE`]; with the number replaced. Unlike
 /// [`cp_encode`] never writes HTML character references (code review
 /// 2026-12-03).
-pub fn cp_encode_counted(s: &str, cp: u32) -> (Vec<u8>, usize) {
+pub fn cp_encode_counted(s: &str, cp: u32) -> (Vec<u8>, usize) { cp_encode_with(s, cp, SUBSTITUTE_BYTE) }
+
+/// [`cp_encode_counted`] with `substitute` for what the codepage lacks.
+pub fn cp_encode_with(s: &str, cp: u32, substitute: u8) -> (Vec<u8>, usize) {
     let whole = cp_encode(s, cp);
     if cp_decode(&whole, cp) == s { return (whole, 0); }
     let (mut out, mut subs) = (Vec::with_capacity(s.len()), 0);
@@ -410,7 +416,7 @@ pub fn cp_encode_counted(s: &str, cp: u32) -> (Vec<u8>, usize) {
         if cp_decode(&bytes, cp).chars().eq(std::iter::once(c)) {
             out.extend_from_slice(&bytes);
         } else {
-            out.push(SUBSTITUTE_BYTE);
+            out.push(substitute);
             subs += 1;
         }
     }

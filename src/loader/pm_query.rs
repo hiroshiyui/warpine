@@ -470,8 +470,8 @@ impl super::Loader {
         let info = match atom {
             Some(atom) => self.builtin_class_info(atom),
             None => {
+                if self.cstr_at(psz, super::pm_atom::MAX_ATOM_NAME).is_none_or(|n| n.is_empty()) { return self.pm_fail(tid, PMERR_INVALID_ATOM_NAME); }
                 let name = self.string_at(psz);
-                if name.is_empty() { return self.pm_fail(tid, PMERR_INVALID_ATOM_NAME); }
                 match class_atom_of_name(&name) {
                     Some(atom) => self.builtin_class_info(atom),
                     None => match self.shared.window_mgr.lock_or_recover().get_class(&name) {

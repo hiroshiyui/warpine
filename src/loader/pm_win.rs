@@ -45,6 +45,11 @@ impl super::Loader {
     /// as `_System` stack slots (the first argument at offset 4): from a
     /// 32-bit caller's stack, or a WE caller's arguments (ADR-0188).
     pub(crate) fn pmwin_with(&self, vcpu_id: u32, ordinal: u32, read_stack: &dyn Fn(u64) -> u32) -> ApiResult {
+        let name = || super::descriptors::pm_dispatched("PMWIN")?.iter().find(|&&(_, o)| o == ordinal).map(|&(name, _)| name);
+        self.pm_checked(vcpu_id, name, || self.pmwin_call(vcpu_id, ordinal, read_stack))
+    }
+
+    fn pmwin_call(&self, vcpu_id: u32, ordinal: u32, read_stack: &dyn Fn(u64) -> u32) -> ApiResult {
         // The five arguments after `hab` of the rectangle calls; ones a call
         // does not take are read without failing (and ignored).
         let rect_args = || -> [u32; 5] { std::array::from_fn(|i| read_stack(8 + 4 * i as u64)) };
@@ -210,6 +215,8 @@ impl super::Loader {
                 // (ADR-0188 addendum 2).
                 // (ADR-0188 addendum 2), one into the reservation area whole
                 // for the handlers that take it there (ADR-0213 stage 5b).
+                // check only: a message may come for a window that ends meanwhile.
+                if !self.pm_check_hwnd(vcpu_id, read_stack(4), false) { return ApiResult::Normal(0); }
                 self.with_builtin_mparams(super::we_exec::mparam(2, read_stack(12)), super::we_exec::mparam(3, read_stack(16)),
                                           |mp1, mp2| self.def_window_proc(vcpu_id, read_stack(4), read_stack(8), mp1, mp2))
                     .unwrap_or_else(|| self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE))
@@ -280,6 +287,8 @@ impl super::Loader {
                 // ulWindow, PMB2INFO): the box of an MB2INFO (pm_msgbox.rs).
                 let hwnd_owner = read_stack(8);
                 let (text_ptr, title_ptr, id, info) = (ptr(2), ptr(3), read_stack(20), ptr(5));
+                // check only: the parent only says that the box is on the desktop.
+                if !self.pm_check_hwnd(vcpu_id, read_stack(4), true) { return ApiResult::Normal(MBID_ERROR); }
                 self.win_message_box2(vcpu_id, hwnd_owner, text_ptr, title_ptr, id, info)
             }
             883 => {
@@ -304,7 +313,8 @@ impl super::Loader {
             }
             772 => {
                 // WinIsWindow(HAB hab, HWND hwnd)
-                ApiResult::Normal(self.shared.window_mgr.lock_or_recover().is_window(read_stack(8)) as u32)
+                let is_window = self.shared.window_mgr.lock_or_recover().is_window(read_stack(8));
+                ApiResult::Normal(self.pm_check(vcpu_id, is_window, PMERR_INVALID_HWND) as u32)
             }
             884 => {
                 // WinStartTimer(HAB hab, HWND hwnd, ULONG idTimer, ULONG dtTimeout)
@@ -316,7 +326,7 @@ impl super::Loader {
             }
             701 => {
                 // WinAlarm(HWND hwndDesktop, ULONG rgfType)
-                ApiResult::Normal(self.win_alarm(vcpu_id, read_stack(8)) as u32)
+                ApiResult::Normal(self.win_alarm(vcpu_id, read_stack(4), read_stack(8)) as u32)
             }
             707 => {
                 // WinCloseClipbrd(HAB hab): a change since it was opened is posted
@@ -357,6 +367,8 @@ impl super::Loader {
             }
             910 => {
                 // WinDefDlgProc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
+                // check only: as WinDefWindowProc.
+                if !self.pm_check_hwnd(vcpu_id, read_stack(4), false) { return ApiResult::Normal(0); }
                 self.with_builtin_mparams(super::we_exec::mparam(2, read_stack(12)), super::we_exec::mparam(3, read_stack(16)),
                                           |mp1, mp2| self.def_dlg_proc(read_stack(4), read_stack(8), mp1, mp2))
                     .unwrap_or_else(|| self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE))
@@ -425,7 +437,12 @@ impl super::Loader {
             }
             776 => {
                 // WinLoadAccelTable(HAB hab, HMODULE hmod, ULONG idAccelTable)
-                ApiResult::Normal(self.load_accel_table(read_stack(8), read_stack(12)).unwrap_or(0))
+                let table = self.load_accel_table(read_stack(8), read_stack(12));
+                match table {
+                    None => self.pm_fail(vcpu_id, PMERR_RESOURCE_NOT_FOUND),
+                    Some(0) => self.pm_fail(vcpu_id, PMERR_HEAP_OUT_OF_MEMORY),
+                    Some(haccel) => ApiResult::Normal(haccel),
+                }
             }
             924 => {
                 // WinLoadDlg(hwndParent, hwndOwner, pfnDlgProc, hmod, idDlg, pCreateParams)
@@ -463,13 +480,14 @@ impl super::Loader {
                 // WinSetActiveWindow(HWND hwndDesktop, HWND hwnd) -> BOOL
                 // VDR-E2: set focused_hwnd and raise to top of Z-order;
                 // post WM_ACTIVATE to both the old and new active windows (VDR-D4).
-                let _hwnd_desktop = read_stack(4);
+                if !self.check_desktop_arg(vcpu_id, read_stack(4)) { return ApiResult::Normal(0); }
                 let hwnd = read_stack(8);
                 let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0) };
                 ApiResult::Normal(wm.set_active_window(hwnd) as u32)
             }
             860 => {
                 // WinSetFocus(HWND hwndDesktop, HWND hwndNewFocus) -> BOOL
+                if !self.check_desktop_arg(vcpu_id, read_stack(4)) { return ApiResult::Normal(0); }
                 self.win_set_focus(vcpu_id, read_stack(8))
             }
             817 => {
@@ -478,6 +496,7 @@ impl super::Loader {
                 // window has taken the focus explicitly; a minimized
                 // frame, whose client is hidden, has it itself (round
                 // seven P2).
+                if !self.check_desktop_arg(vcpu_id, read_stack(4)) { return ApiResult::Normal(0); }
                 let wm = self.shared.window_mgr.lock_or_recover();
                 let target = wm.key_target();
                 let minimized = wm.get_window(target).is_some_and(|w| w.style & WS_MINIMIZED != 0);
@@ -486,7 +505,7 @@ impl super::Loader {
             799 => {
                 // WinQueryActiveWindow(HWND hwndDesktop) -> HWND: this
                 // program's active frame, or another program's (ADR-0052).
-                let _hwnd_desktop = read_stack(4);
+                if !self.check_desktop_arg(vcpu_id, read_stack(4)) { return ApiResult::Normal(0); }
                 ApiResult::Normal(self.shared.window_mgr.lock_or_recover().active_window())
             }
             937 => {
@@ -501,6 +520,7 @@ impl super::Loader {
             }
             804 => {
                 // WinQueryCapture(HWND hwndDesktop) -> HWND
+                if !self.check_desktop_arg(vcpu_id, read_stack(4)) { return ApiResult::Normal(0); }
                 self.win_query_capture()
             }
             806 => {
@@ -524,8 +544,9 @@ impl super::Loader {
             }
             829 => {
                 // WinQuerySysValue(HWND hwndDesktop, LONG iSysValue)
-                let _hwnd = read_stack(4);
+                if !self.check_desktop_arg(vcpu_id, read_stack(4)) { return ApiResult::Normal(0); }
                 let sys_val = read_stack(8) as i32;
+                if !super::pm_sysvalue::is_sys_value(sys_val) { return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE); }
                 let v = self.pointer_sys_value(sys_val).unwrap_or_else(|| self.query_sys_value(sys_val));
                 ApiResult::Normal(v as u32)
             }
@@ -586,6 +607,7 @@ impl super::Loader {
             }
             852 => {
                 // WinSetCapture(HWND hwndDesktop, HWND hwnd)
+                if !self.check_desktop_arg(vcpu_id, read_stack(4)) { return ApiResult::Normal(0); }
                 self.win_set_capture(vcpu_id, read_stack(8))
             }
             854 => {
@@ -1187,25 +1209,14 @@ pub(super) mod tests {
         // Calls that answer a missing handle without an error, as the PM
         // Reference has them do, with the reason.
         const EXEMPT: &[(&str, &str)] = &[
-            ("WinIsWindow", "its answer is whether the window exists: FALSE is no failure"),
-            // Their first HWND is HWND_DESKTOP, the one desktop (PM
-            // Reference), which Warpine does not check: their answers
-            // (none active, no capture, a system value) are no failure.
-            ("WinAlarm", "the desktop, unchecked"), ("WinGetScreenPS", "the desktop, unchecked"),
-            ("WinQueryActiveWindow", "the desktop, unchecked"), ("WinQueryCapture", "the desktop, unchecked"),
-            ("WinQueryFocus", "the desktop, unchecked"), ("WinQueryQueueStatus", "the desktop, unchecked"),
-            ("WinQuerySysValue", "the desktop, unchecked"), ("WinSetCapture", "the desktop, unchecked"),
-            ("WinSetFocus", "the desktop, unchecked"),
+            ("WinQueryQueueStatus", "its HWND is the desktop, unchecked: its page has no errors"),
         ];
         // Calls that check another argument before the handle, recording
         // that argument's error, with the reason.
         const OTHER_FIRST: &[(&str, &str)] = &[
-            ("WinCreatePointer", "its HWND is the desktop, unchecked; the bitmap (0 here) fails"),
-            ("WinCreatePointerIndirect", "its HWND is the desktop, unchecked; the POINTERINFO's bitmap (0 here) fails"),
             ("WinGetMsg", "the calling thread has no message queue (PMERR_NO_MSG_QUEUE), whatever the filter"),
             ("WinPeekMsg", "the calling thread has no message queue (PMERR_NO_MSG_QUEUE), whatever the filter"),
             ("WinTrackRect", "tracking needs the calling thread's message queue, which it has not"),
-            ("WinMessageBox2", "its MB2INFO (zeroed here) is checked before the parent and owner"),
         ];
         use crate::loader::{PMERR_INVALID_HWND, PMERR_INVALID_HMQ, PMERR_INVALID_HPTR, PMERR_INVALID_HACCEL, PMERR_INV_HPS, PMERR_INVALID_HENUM};
         // Each handle type's own error (round four: any PMERR_* passed).

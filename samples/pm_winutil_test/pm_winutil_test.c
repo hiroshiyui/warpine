@@ -103,7 +103,7 @@ static void string_checks( void )
     check( "WinCpTranslateChar", WinCpTranslateChar( hab, 850, 0x82, 1252 ), 0xE9 );
     check( "WinCpTranslateString", WinCpTranslateString( hab, 850, "\x82t\x82", 1252, sizeof out, out ), TRUE );
     check( "WinCpTranslateString text", strcmp( out, "\xE9t\xE9" ), 0 );
-    check( "WinCpTranslateString cut", WinCpTranslateString( hab, 850, "abcdef", 850, 3, out ) && strcmp( out, "ab" ) == 0, TRUE );
+    check( "WinCpTranslateString cut", !WinCpTranslateString( hab, 850, "abcdef", 850, 3, out ) && strcmp( out, "ab" ) == 0, TRUE );
     t1 = WinGetCurrentTime( hab );
     DosSleep( 60 );
     t2 = WinGetCurrentTime( hab );

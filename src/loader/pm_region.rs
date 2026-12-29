@@ -725,7 +725,7 @@ impl Loader {
     pub(super) fn win_invalidate_region(&self, tid: u32, hwnd: u32, hrgn: u32, include: u32) -> ApiResult {
         // check only: window_region takes the lock for the region first;
         // invalidate_area does nothing for a window gone.
-        if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
+        if !self.pm_check_hwnd(tid, hwnd, false) || !self.pm_check_flags(tid, include, 1) { return ApiResult::Normal(0); }
         let Ok(region) = self.window_region(tid, hrgn) else { return ApiResult::Normal(0) };
         if region.as_ref().is_some_and(|r| r.is_empty()) { return ApiResult::Normal(1); }
         self.shared.window_mgr.lock_or_recover().invalidate_area(hwnd, region.as_deref(), include != 0);
@@ -737,7 +737,7 @@ impl Loader {
     pub(super) fn win_validate_region(&self, tid: u32, hwnd: u32, hrgn: u32, include: u32) -> ApiResult {
         // check only: window_region takes the lock for the region first;
         // validate_area does nothing for a window gone.
-        if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
+        if !self.pm_check_hwnd(tid, hwnd, false) || !self.pm_check_flags(tid, include, 1) { return ApiResult::Normal(0); }
         let Ok(region) = self.window_region(tid, hrgn) else { return ApiResult::Normal(0) };
         self.shared.window_mgr.lock_or_recover().validate_area(hwnd, region.as_deref(), include != 0);
         ApiResult::Normal(1)

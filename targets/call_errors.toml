@@ -19,7 +19,7 @@
 # table does not have (`table_checks.rs`), and `gen_compat render` makes the
 # manual's list from it. The calls on files, memory, modules, programs,
 # threads, sessions, semaphores, timers, pipes, queues, languages and
-# messages are here.
+# messages are here; PM's follow, with their own rules.
 
 [every call]
 ERROR_INVALID_PARAMETER = "own: a pointer the program has no memory at"
@@ -1210,3 +1210,486 @@ ERROR_MR_INV_IVCOUNT = "answers: more than nine strings to put in"
 like = "DosWrite"
 ERROR_INVALID_HANDLE = "answers: no such handle, for an empty message too"
 ERROR_MR_UN_PERFORM = "answers: a pipe that is not to be waited for has no room"
+
+# PM's calls (ADR-0249): the errors WinGetLastError gives after them, as the
+# Presentation Manager Programming Reference lists them. The sample
+# `pm_errors` shows them. A table may be for several calls, each of which
+# has all its lines. `any = "whose"`: what the call leaves may also be the
+# error of something it runs.
+[every PM call]
+PMERR_PARAMETER_OUT_OF_RANGE = "own: a pointer the program has no memory at"
+PMERR_INSUFFICIENT_MEMORY = "own (window_creation_stops_at_max_windows): more windows, regions or presentation spaces than a program may have"
+
+# Calls whose pages list no error, and that leave none.
+[WinCheckInput, WinCreateAtomTable, WinInSendMsg, WinInitialize, WinIsThreadActive, WinTerminate]
+[WinCloseClipbrd, WinEmptyClipbrd, WinEnumClipbrdFmts, WinOpenClipbrd, WinQueryClipbrdData, WinQueryClipbrdFmtInfo]
+[WinQueryClipbrdOwner, WinQueryClipbrdViewer, WinQueryQueueStatus, WinQuerySystemAtomTable, WinQueryVersion, WinGetCurrentTime]
+[WinCopyRect, WinEqualRect, WinInflateRect, WinIntersectRect, WinIsRectEmpty, WinMakePoints, WinMakeRect, WinOffsetRect]
+[WinPtInRect, WinSetRect, WinSetRectEmpty, WinSubtractRect, WinUnionRect]
+[WinDeleteLibrary, WinDeleteProcedure, WinLoadLibrary, WinLoadProcedure, WinFreeErrorInfo, WinGetErrorInfo, WinGetLastError]
+[WinRequestMutexSem, WinWaitEventSem, WinWaitMuxWaitSem]
+
+# Windows.
+[WinCreateWindow]
+PMERR_INVALID_HWND = "answers: no such parent or owner"
+PMERR_INVALID_FLAG = "answers: a style bit PM does not define; the low 16 are the class's"
+PMERR_NO_MSG_QUEUE = "answers: the thread has no message queue"
+PMERR_INVALID_PARAMETERS = "answers: a place, a size or an id past 16 bits; -1 is taken as the id 0xFFFF"
+PMERR_INVALID_PARM = "unsaid: control data that makes no sense gives the control its defaults"
+
+[WinCreateStdWindow]
+PMERR_INVALID_HWND = "answers: no such parent"
+PMERR_INVALID_FLAG = "answers: a style or a frame creation flag PM does not define"
+PMERR_INVALID_INTEGER_ATOM = "answers: an atom that is no class of PM's"
+PMERR_INVALID_ATOM_NAME = "answers: a class name over 255 bytes, or one that cannot be read"
+PMERR_ATOM_NAME_NOT_FOUND = "answers: a class nobody registered"
+PMERR_INVALID_PARAMETERS = "own: no memory at the frame's flags or for the client's handle"
+
+[WinRegisterClass]
+PMERR_INVALID_FLAG = "answers: a class style PM does not define"
+PMERR_INVALID_ATOM_NAME = "answers: no name, an empty one or one over 255 bytes"
+PMERR_INVALID_INTEGER_ATOM = "unsaid: an atom as the name is an invalid name"
+PMERR_ATOM_NAME_NOT_FOUND = "unsaid: a name need not be there before"
+PMERR_INVALID_HATOMTBL = "never: the call takes no atom table"
+
+[WinCreateFrameControls]
+PMERR_INVALID_HWND = "answers: no such window"
+PMERR_INVALID_FLAG = "answers: a frame creation flag PM does not define"
+
+[WinDestroyWindow]
+PMERR_INVALID_HWND = "answers: no such window, or another thread's"
+
+[WinQueryClassInfo]
+PMERR_INVALID_INTEGER_ATOM = "answers: an atom that is no class of PM's"
+PMERR_INVALID_ATOM_NAME = "answers: no name, or one over 255 bytes"
+PMERR_ATOM_NAME_NOT_FOUND = "answers: a class nobody registered"
+
+[WinQueryClassName]
+PMERR_INVALID_HWND = "answers: no such window"
+PMERR_INVALID_STRING_PARM = "answers: no memory for the name"
+
+[WinQueryDesktopWindow]
+PMERR_INV_HDC = "answers: a device context that is not the screen's"
+
+[WinQueryWindow]
+PMERR_INVALID_HWND = "answers: no such window"
+PMERR_PARAMETER_OUT_OF_RANGE = "answers: a relation PM does not define"
+
+[WinQueryWindowPtr, WinQueryWindowULong, WinQueryWindowUShort, WinSetWindowPtr, WinSetWindowULong]
+PMERR_INVALID_HWND = "answers: no such window"
+PMERR_PARAMETER_OUT_OF_RANGE = "answers: past the window's words"
+
+[WinSetWindowUShort, WinSetWindowBits]
+PMERR_INVALID_HWND = "own: no such window"
+PMERR_PARAMETER_OUT_OF_RANGE = "own: past the window's words"
+
+[WinQueryWindowPos]
+PMERR_INVALID_HWND = "answers: no such window"
+PMERR_INVALID_FLAG = "never: the call takes no flags"
+
+[WinQueryWindowRect, WinQueryWindowText]
+PMERR_INVALID_HWND = "answers: no such window"
+PMERR_INVALID_PARAMETERS = "own: no memory for the answer"
+
+[WinSetWindowPos, WinSetMultWindowPos]
+PMERR_INVALID_HWND = "answers: no such window"
+PMERR_INVALID_FLAG = "answers: a flag PM does not define, or two of minimize, maximize and restore"
+
+[WinSetParent]
+PMERR_INVALID_HWND = "answers: no such window or parent; a parent that is below the window"
+PMERR_INVALID_FLAG = "unsaid: the call takes no flags"
+
+[WinEnableWindowUpdate]
+PMERR_INVALID_HWND = "answers: no such window"
+PMERR_INVALID_FLAG = "unsaid: the call takes no flags"
+
+[WinBeginEnumWindows, WinCalcFrameRect, WinEnableWindow, WinFlashWindow, WinIsChild, WinIsWindow, WinIsWindowEnabled, WinIsWindowShowing]
+PMERR_INVALID_HWND = "answers: no such window"
+
+[WinIsWindowVisible, WinQueryAnchorBlock, WinQueryUpdateRect, WinQueryWindowDC]
+PMERR_INVALID_HWND = "answers: no such window"
+
+[WinQueryWindowProcess, WinQueryWindowTextLength, WinSetOwner, WinSetWindowText, WinShowWindow, WinSubclassWindow]
+PMERR_INVALID_HWND = "answers: no such window"
+
+[WinUpdateWindow, WinWindowFromID, WinWindowFromPoint, WinMapWindowPoints, WinOpenWindowDC]
+PMERR_INVALID_HWND = "answers: no such window"
+
+[WinShowCursor, WinDestroyCursor]
+PMERR_INVALID_HWND = "answers: no such window"
+PMERR_NO_MSG_QUEUE = "own: the thread has no message queue"
+
+[WinQueryActiveWindow, WinSetActiveWindow, WinQueryFocus, WinSetFocus, WinQueryCapture, WinSetCapture]
+PMERR_INVALID_HWND = "answers: no such window"
+
+[WinGetMaxPosition, WinGetMinPosition, WinLockWindowUpdate]
+PMERR_INVALID_HWND = "own: no such window"
+
+[WinBroadcastMsg]
+PMERR_INVALID_HWND = "own: no such window"
+PMERR_INVALID_FLAG = "own: a flag no one named"
+
+[WinGetNextWindow, WinEndEnumWindows]
+PMERR_INVALID_HENUM = "answers: no such enumeration"
+
+[WinMultWindowFromIDs]
+PMERR_INVALID_HWND = "answers: no such window"
+
+[WinTrackRect]
+PMERR_INVALID_HWND = "answers: no such window"
+PMERR_NO_MSG_QUEUE = "own: the thread has no message queue"
+
+[WinShowTrackRect]
+PMERR_INVALID_HWND = "answers: no such window, or nothing is tracked in it"
+
+# Messages, input and hooks.
+[WinCreateMsgQueue]
+PMERR_MSG_QUEUE_ALREADY_EXISTS = "answers: the thread has a queue"
+PMERR_HEAP_MAX_SIZE_REACHED = "never: queues are in no heap of 64 KB"
+PMERR_HEAP_OUT_OF_MEMORY = "never: queues are in no heap"
+PMERR_QUEUE_TOO_LARGE = "never: every queue holds 4096 messages, whatever size is asked for"
+PMERR_RESOURCE_NOT_FOUND = "never: the call loads no resource"
+PMERR_NOT_IN_A_PM_SESSION = "never: any program may have a queue"
+
+[WinDestroyMsgQueue]
+PMERR_INVALID_HMQ = "answers: no such queue, or another thread's"
+
+[WinQueryCp, WinPostQueueMsg]
+PMERR_INVALID_HMQ = "answers: no such queue"
+
+[WinSetCp]
+PMERR_INVALID_HMQ = "answers: no such queue"
+PMERR_RESOURCE_NOT_FOUND = "answers: a code page Warpine lacks"
+
+[WinQueryCpList]
+PMERR_PARAMETER_OUT_OF_RANGE = "unsaid: a list too short gets what fits"
+PMERR_INVALID_PARAMETERS = "own: no memory for the list"
+
+[WinGetMsg]
+PMERR_INVALID_HWND = "answers: no such window to filter by"
+PMERR_NO_MSG_QUEUE = "own: the thread has no message queue"
+PMERR_INVALID_PARAMETERS = "own: no memory for the message"
+
+[WinPeekMsg]
+PMERR_INVALID_HWND = "answers: no such window to filter by"
+PMERR_INVALID_FLAG = "answers: a flag other than PM_REMOVE"
+PMERR_NO_MSG_QUEUE = "own: the thread has no message queue"
+PMERR_INVALID_PARAMETERS = "own: no memory for the message"
+
+[WinWaitMsg, WinCallMsgFilter]
+PMERR_NO_MSG_QUEUE = "own: the thread has no message queue"
+
+[WinGetDlgMsg]
+PMERR_INVALID_HWND = "answers: no such dialog"
+PMERR_NO_MSG_QUEUE = "own: the thread has no message queue"
+PMERR_INVALID_PARAMETERS = "own: no memory for the message"
+
+[WinQueryMsgPos, WinQueryMsgTime]
+PMERR_NO_MSG_QUEUE = "own: the thread has no message queue"
+
+[WinPostMsg, WinStartTimer, WinStopTimer]
+PMERR_INVALID_HWND = "answers: no such window"
+
+[WinSendMsg]
+PMERR_INVALID_HWND = "answers: no such window, or it goes before it answered"
+PMERR_WINDOW_NOT_LOCKED = "never: no call locks a window"
+any = "the window's own"
+
+[WinSendDlgItemMsg]
+PMERR_INVALID_HWND = "answers: no such dialog, or no such item"
+any = "the item's own"
+
+[WinDefWindowProc, WinDefDlgProc]
+PMERR_INVALID_HWND = "answers: no such window"
+any = "those of what the message asks for"
+
+[WinDispatchMsg]
+any = "the window's own"
+
+[WinSetHook]
+PMERR_INVALID_HMQ = "answers: no such queue"
+PMERR_PARAMETER_OUT_OF_RANGE = "answers: a hook PM does not define, no procedure, or more than 64 of a kind"
+
+[WinReleaseHook]
+PMERR_INVALID_HMQ = "answers: no such queue"
+PMERR_PARAMETER_OUT_OF_RANGE = "answers: the hook is not set"
+
+[WinGetKeyState, WinGetPhysKeyState, WinQueryPointerPos, WinSetPointerPos]
+PMERR_INVALID_HWND = "answers: no such window as the desktop"
+
+[WinQueryAccelTable]
+PMERR_INVALID_HWND = "answers: no such window"
+
+[WinCopyAccelTable, WinDestroyAccelTable]
+PMERR_INVALID_HACCEL = "answers: no such accelerator table"
+
+[WinCreateAccelTable]
+PMERR_HEAP_OUT_OF_MEMORY = "own (tables_are_bounded_and_handles_wrap_past_those_in_use): more tables than a program may have"
+
+[WinLoadAccelTable]
+PMERR_RESOURCE_NOT_FOUND = "answers: the module has no such table"
+PMERR_HEAP_OUT_OF_MEMORY = "own (tables_are_bounded_and_handles_wrap_past_those_in_use): more tables than a program may have"
+
+[WinSetAccelTable]
+PMERR_INVALID_HWND = "answers: no such window"
+PMERR_INVALID_HACCEL = "answers: no such accelerator table"
+
+[WinTranslateAccel]
+PMERR_INVALID_HWND = "answers: no such window"
+PMERR_INVALID_HACCEL = "answers: no such accelerator table"
+PMERR_INVALID_PARAMETERS = "own: no message, or none the program can write"
+
+[WinQuerySysValue]
+PMERR_INVALID_HWND = "answers: no such window as the desktop"
+PMERR_PARAMETER_OUT_OF_RANGE = "answers: a value PM does not define"
+
+[WinSetSysValue]
+PMERR_INVALID_HWND = "answers: not the desktop"
+PMERR_PARAMETER_OUT_OF_RANGE = "answers: a value that cannot be set, or not to that"
+
+[WinQuerySysColor]
+PMERR_INVALID_HWND = "answers: no such window as the desktop"
+PMERR_PARAMETER_OUT_OF_RANGE = "answers: a colour PM does not define, or a reserved parameter that is not 0"
+
+[WinSetSysColors]
+PMERR_INVALID_HWND = "answers: no such window as the desktop"
+PMERR_INVALID_FLAG = "answers: an option PM does not define"
+PMERR_PARAMETER_OUT_OF_RANGE = "answers: a format or a colour PM does not define"
+
+[WinAlarm]
+PMERR_INVALID_HWND = "answers: no such window as the desktop"
+PMERR_INVALID_PARM = "answers: a sound PM does not define"
+
+[WinDdeInitiate, WinDdeRespond]
+PMERR_INVALID_HWND = "own: no such window"
+PMERR_INVALID_STRING_PARM = "own: a name that cannot be read"
+PMERR_INVALID_PARM = "own: a context that cannot be read"
+PMERR_HEAP_OUT_OF_MEMORY = "own (a_full_program_has_no_room_for_a_ddeinit): no memory for the DDEINIT"
+
+[WinDdePostMsg]
+PMERR_INVALID_HWND = "own: no such window"
+PMERR_INVALID_FLAG = "own: a flag no one named"
+PMERR_INVALID_PARM = "own: a DDESTRUCT that is not in the program's shared memory"
+
+[WinSetErrorInfo]
+any = "the one it is given"
+
+# Drawing.
+[WinBeginPaint]
+PMERR_INVALID_HWND = "answers: no such window"
+PMERR_INV_HPS = "answers: no such presentation space"
+
+[WinGetPS]
+PMERR_INVALID_HWND = "answers: no such window"
+
+[WinGetClipPS]
+PMERR_INVALID_HWND = "answers: no such window"
+PMERR_INVALID_FLAG = "own: a flag PM does not define"
+
+[WinEndPaint, WinReleasePS, WinFillRect, WinInvertRect]
+PMERR_INV_HPS = "own: no such presentation space"
+
+[WinInvalidateRect, WinValidateRect]
+PMERR_INVALID_HWND = "answers: no such window"
+PMERR_INVALID_FLAG = "answers: a BOOL that is neither TRUE nor FALSE"
+
+[WinInvalidateRegion, WinValidateRegion]
+PMERR_INVALID_HWND = "answers: no such window"
+PMERR_INVALID_FLAG = "answers: a BOOL that is neither TRUE nor FALSE"
+PMERR_HRGN_BUSY = "answers: the region clips a presentation space"
+PMERR_INV_HRGN = "own: no such region"
+
+[WinQueryUpdateRegion]
+PMERR_INVALID_HWND = "answers: no such window"
+PMERR_HRGN_BUSY = "answers: the region clips a presentation space"
+PMERR_INV_HRGN = "own: no such region"
+
+[WinExcludeUpdateRegion]
+PMERR_INVALID_HWND = "answers: no such window"
+PMERR_INV_HPS = "own: no such presentation space"
+
+[WinScrollWindow]
+PMERR_INVALID_HWND = "answers: no such window"
+PMERR_INVALID_FLAG = "answers: a flag PM does not define"
+PMERR_HRGN_BUSY = "answers: the region clips a presentation space"
+PMERR_INV_HRGN = "own: no such region"
+
+[WinDrawBitmap]
+PMERR_INVALID_FLAG = "answers: a flag PM does not define"
+PMERR_HBITMAP_BUSY = "never: a thread waits while another draws"
+PMERR_INV_HPS = "own: no such presentation space"
+
+[WinDrawBorder]
+PMERR_INVALID_FLAG = "answers: a flag PM does not define"
+PMERR_INV_DRAW_BORDER_OPTION = "answers: options that exclude each other"
+PMERR_INV_HPS = "own: no such presentation space"
+
+[WinDrawPointer]
+PMERR_INVALID_HPTR = "answers: no such pointer"
+PMERR_INVALID_FLAG = "answers: a flag PM does not define"
+PMERR_INV_HPS = "own: no such presentation space"
+
+[WinDrawText]
+PMERR_INVALID_FLAG = "answers: a flag PM does not define"
+PMERR_INV_HPS = "own: no such presentation space"
+
+[WinCreateCursor]
+PMERR_INVALID_HWND = "answers: no such window"
+PMERR_INVALID_FLAG = "answers: a flag PM does not define"
+PMERR_NO_MSG_QUEUE = "own: the thread has no message queue"
+
+[WinQueryCursorInfo]
+PMERR_INVALID_HWND = "answers: no such window as the desktop"
+PMERR_NO_MSG_QUEUE = "own: the thread has no message queue"
+
+[WinQueryPresParam]
+PMERR_INVALID_HWND = "answers: no such window"
+PMERR_INVALID_FLAG = "own: a flag PM does not define"
+
+[WinRemovePresParam, WinSetPresParam]
+PMERR_INVALID_HWND = "answers: no such window"
+
+# Pointers.
+[WinCreatePointer, WinCreatePointerIndirect]
+PMERR_INVALID_HWND = "answers: no such window as the desktop"
+PMERR_HBITMAP_BUSY = "never: a thread waits while another draws"
+PMERR_INV_HBITMAP = "own: no such bitmap"
+PMERR_INVALID_PARAMETERS = "own: a bitmap whose size makes no pointer, or no memory at the POINTERINFO"
+
+[WinDestroyPointer]
+PMERR_INVALID_HPTR = "answers: no such pointer, or another thread's"
+
+[WinQueryPointerInfo]
+PMERR_INVALID_HPTR = "answers: no such pointer"
+
+[WinLoadPointer]
+PMERR_INVALID_HWND = "answers: no such window as the desktop"
+PMERR_RESOURCE_NOT_FOUND = "answers: the module has no such pointer"
+
+[WinQueryPointer, WinShowPointer]
+PMERR_INVALID_HWND = "answers: no such window as the desktop"
+
+[WinQuerySysPointer]
+PMERR_INVALID_HWND = "answers: no such window as the desktop"
+PMERR_PARAMETER_OUT_OF_RANGE = "answers: a pointer PM does not define"
+PMERR_HEAP_OUT_OF_MEMORY = "own (created_pointers_are_bounded_and_handles_wrap_past_those_in_use): more pointers than a program may have"
+
+[WinSetPointer]
+PMERR_INVALID_HWND = "answers: no such window as the desktop"
+PMERR_INVALID_HPTR = "answers: no such pointer"
+PMERR_INV_CURSOR_BITMAP = "unsaid: a pointer has its picture as long as it lives"
+
+# Atoms, strings and the clipboard.
+[WinAddAtom, WinFindAtom]
+PMERR_INVALID_HATOMTBL = "answers: no such atom table"
+PMERR_INVALID_ATOM_NAME = "answers: no name, or one over 255 bytes"
+PMERR_INVALID_INTEGER_ATOM = "answers: a number past 0xBFFF, or 0"
+PMERR_ATOM_NAME_NOT_FOUND = "answers: the name, or the atom that stands for one, is not there"
+
+[WinDeleteAtom, WinQueryAtomLength, WinQueryAtomUsage]
+PMERR_INVALID_HATOMTBL = "answers: no such atom table"
+PMERR_INVALID_ATOM = "answers: the table has no such atom"
+
+[WinQueryAtomName]
+PMERR_INVALID_HATOMTBL = "answers: no such atom table"
+PMERR_INVALID_ATOM = "answers: the table has no such atom"
+PMERR_INVALID_STRING_PARM = "answers: no memory for the name"
+
+[WinDestroyAtomTable]
+PMERR_INVALID_HATOMTBL = "answers: no such atom table, or the system's"
+
+[WinCompareStrings]
+PMERR_INVALID_STRING_PARM = "answers: a string that cannot be read"
+
+[WinNextChar, WinPrevChar]
+PMERR_INVALID_STRING_PARM = "answers: a string that cannot be read"
+PMERR_INV_CODEPAGE = "unsaid: the queue's code page is taken for one Warpine lacks"
+
+[WinUpper]
+PMERR_INVALID_STRING_PARM = "answers: a string that cannot be read, or written"
+
+[WinUpperChar]
+PMERR_INV_CODEPAGE = "answers: a code page Warpine lacks"
+PMERR_INVALID_STRING_PARM = "unsaid: the call takes no string"
+
+[WinCpTranslateChar]
+PMERR_INVALID_SRC_CODEPAGE = "answers: a code page Warpine lacks"
+PMERR_INVALID_DST_CODEPAGE = "answers: a code page Warpine lacks"
+PMERR_INVALID_STRING_PARM = "never: the call takes no string"
+
+[WinCpTranslateString]
+PMERR_INVALID_SRC_CODEPAGE = "answers: a code page Warpine lacks"
+PMERR_INVALID_DST_CODEPAGE = "answers: a code page Warpine lacks"
+PMERR_INVALID_STRING_PARM = "answers: a string that cannot be read, or no memory for the new one"
+PMERR_PARAMETER_OUT_OF_RANGE = "answers: too little room; what fits is there"
+
+[WinSetClipbrdData]
+PMERR_INVALID_FLAG = "answers: no memory model, both, or not the one the format wants"
+PMERR_INVALID_INTEGER_ATOM = "answers: a format that is no atom"
+PMERR_INV_HMF = "own: CF_METAFILE with a handle that is no metafile"
+
+[WinSetClipbrdOwner, WinSetClipbrdViewer]
+PMERR_INVALID_HWND = "answers: no such window"
+
+# Dialogs and menus.
+[WinLoadDlg]
+PMERR_INVALID_HWND = "answers: no such parent or owner"
+PMERR_RESOURCE_NOT_FOUND = "answers: the module has no such template"
+PMERR_INVALID_INTEGER_ATOM = "unsaid: an item of a class nobody knows is made, and draws nothing"
+PMERR_INVALID_ATOM_NAME = "unsaid: an item of a class nobody knows is made, and draws nothing"
+PMERR_ATOM_NAME_NOT_FOUND = "unsaid: an item of a class nobody knows is made, and draws nothing"
+
+[WinDlgBox]
+PMERR_INVALID_HWND = "answers: no such parent or owner"
+PMERR_RESOURCE_NOT_FOUND = "answers: the module has no such template"
+PMERR_INVALID_INTEGER_ATOM = "unsaid: an item of a class nobody knows is made, and draws nothing"
+PMERR_INVALID_ATOM_NAME = "unsaid: an item of a class nobody knows is made, and draws nothing"
+PMERR_ATOM_NAME_NOT_FOUND = "unsaid: an item of a class nobody knows is made, and draws nothing"
+PMERR_INVALID_PARAMETERS = "own: no dialog procedure"
+
+[WinCreateDlg]
+PMERR_INVALID_HWND = "answers: no such parent or owner"
+PMERR_INVALID_PARAMETERS = "own: no template, or one that makes no dialog"
+PMERR_INVALID_INTEGER_ATOM = "unsaid: an item of a class nobody knows is made, and draws nothing"
+PMERR_INVALID_ATOM_NAME = "unsaid: an item of a class nobody knows is made, and draws nothing"
+PMERR_ATOM_NAME_NOT_FOUND = "unsaid: an item of a class nobody knows is made, and draws nothing"
+
+[WinCreateMenu, WinDismissDlg, WinEnumDlgItem]
+PMERR_INVALID_HWND = "answers: no such window"
+
+[WinProcessDlg]
+PMERR_INVALID_HWND = "answers: no such dialog, or another thread's"
+
+[WinMapDlgPoints]
+PMERR_INVALID_HWND = "answers: no such dialog"
+PMERR_INVALID_PARAMETERS = "own: no memory at the points, or more than 65536"
+
+[WinQueryDlgItemShort, WinSetDlgItemShort, WinSetDlgItemText]
+PMERR_INVALID_HWND = "answers: no such dialog, or no such item"
+
+[WinQueryDlgItemText]
+PMERR_INVALID_HWND = "answers: no such dialog, or no such item"
+PMERR_INVALID_PARAMETERS = "own: no memory for the text"
+
+[WinQueryDlgItemTextLength]
+PMERR_INVALID_HWND = "own: no such dialog, or no such item"
+
+[WinMessageBox, WinMessageBox2]
+PMERR_INVALID_HWND = "answers: no such parent or owner"
+PMERR_INVALID_FLAG = "answers: a style PM does not define, or two of one group"
+
+[WinLoadString]
+PMERR_RESOURCE_NOT_FOUND = "answers: the module has no such string"
+
+[WinLoadMessage]
+PMERR_RESOURCE_NOT_FOUND = "own: the module has no such string"
+
+[WinLoadMenu, WinPopupMenu]
+PMERR_INVALID_HWND = "own: no such window"
+
+# The standard dialogs (PMCTLS).
+[WinFileDlg, WinFontDlg]
+PMERR_INVALID_HWND = "own: no such parent or owner"
+PMERR_INVALID_PARAMETERS = "own: no structure for the dialog"
+
+[WinDefFileDlgProc, WinDefFontDlgProc, WinFreeFileDlgList, WinRegisterCircularSlider]

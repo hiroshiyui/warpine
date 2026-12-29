@@ -312,11 +312,19 @@ impl super::Loader {
                 MAX_STRUCTS
             };
             if n > max { free(&copies); return Err(Refusal::Arguments); }
+            // What the call gives has nowhere to go: the handler is told so
+            // before it acts. A message was taken from the queue and lost.
+            // Help's structure is read, and only its result written.
+            let len = (s.layout.size64 as usize).saturating_mul(n as usize);
+            if s.back && !std::ptr::eq(s.layout, &HELPINIT) && !self.output_ok_at(at, len) {
+                args[s.arg] = super::guest_ptr::NO_MEMORY;
+                continue;
+            }
             // Read once, whole: the pointers and counts the copies are
             // made by are the ones the handler's structure holds (code
             // review: read twice, another thread could raise a count
             // past its copy between the reads).
-            let image = (s.layout.size64 as usize).checked_mul(n as usize).and_then(|len| self.read_bytes_at(at, len));
+            let image = self.read_bytes_at(at, len);
             let read = |_: u32, len: usize| image.as_deref().and_then(|b| b.get(..len)).map(<[u8]>::to_vec);
             let placed = match self.we_struct_pointees(s, image.as_deref().unwrap_or(&[]), &mut copies, &mut taken) {
                 Ok(placed) => placed,
@@ -688,6 +696,11 @@ mod tests {
         assert!(matches!(result, Ok(ApiResult::Normal(1))));
         assert_eq!(seen, 0x222, "the message, narrowed from the area");
         assert_eq!(l.read_at::<u32>(GuestPtr::wide(far + 4)), Some(0x777), "and written back there");
+        // Memory the program does not have is none to the handler, which
+        // took the message and lost it.
+        let gone = [(k, at + 0x10_0000)];
+        let result = l.we_struct_call(&mut |a| { assert_eq!(a[k], crate::loader::guest_ptr::NO_MEMORY); ApiResult::Normal(0) }, structs, args, &gone);
+        assert!(matches!(result, Ok(ApiResult::Normal(0))));
     }
 
     /// The review of round twenty-seven: a length from the program's

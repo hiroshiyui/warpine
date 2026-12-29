@@ -47,6 +47,13 @@ impl Errors {
     }
 }
 
+/// What [`PmErrorStore::lend`] took from a thread.
+#[must_use]
+pub struct Lent {
+    last: Option<u32>,
+    sets: Option<u64>,
+}
+
 impl PmErrorStore {
     /// Record `PMERR_*` `code` as thread `tid`'s last error. Every code
     /// is recorded with `SEVERITY_ERROR`. A later success does not clear it.
@@ -66,9 +73,37 @@ impl PmErrorStore {
         self.errors.lock_or_recover().sets.get(&tid).copied().unwrap_or(0)
     }
 
+    /// Thread `tid`'s last error (0 = none), left there.
+    pub fn last(&self, tid: u32) -> u32 {
+        self.errors.lock_or_recover().last.get(&tid).copied().unwrap_or(0)
+    }
+
     /// Thread `tid`'s last error (0 = none), reset to 0 (`WinGetLastError`).
     pub fn take(&self, tid: u32) -> u32 {
         self.errors.lock_or_recover().last.remove(&tid).unwrap_or(0)
+    }
+
+    /// Thread `tid`'s errors taken away for a while, for work that is not
+    /// its own call's: [`Self::give_back`] ends that.
+    pub fn lend(&self, tid: u32) -> Lent {
+        let mut e = self.errors.lock_or_recover();
+        Lent { last: e.last.remove(&tid), sets: e.sets.get(&tid).copied() }
+    }
+
+    /// The last error thread `tid` has now (0 = none), and what
+    /// [`Self::lend`] took put back in its place: as if the thread had
+    /// recorded nothing meanwhile.
+    pub fn give_back(&self, tid: u32, lent: Lent) -> u32 {
+        let mut e = self.errors.lock_or_recover();
+        let meanwhile = match lent.last {
+            Some(id) => e.last.insert(tid, id),
+            None => e.last.remove(&tid),
+        };
+        match lent.sets {
+            Some(n) => { e.sets.insert(tid, n); }
+            None => { e.sets.remove(&tid); }
+        }
+        meanwhile.unwrap_or(0)
     }
 
     /// Thread `tid` ended: nothing of its errors is a later thread's.
@@ -754,7 +789,9 @@ mod tests {
         }
         assert_eq!(last_error(&loader, 0), 0);
         assert_eq!(call(&loader, 0, ORD_WIN_ALARM, &[HWND_DESKTOP, WA_ERROR + 1]), 0);
-        assert_eq!(last_error(&loader, 0), err(PMERR_INVALID_FLAG));
+        assert_eq!(last_error(&loader, 0), err(PMERR_INVALID_PARM));
+        assert_eq!(call(&loader, 0, ORD_WIN_ALARM, &[0xDEAD, WA_NOTE]), 0);
+        assert_eq!(last_error(&loader, 0), err(PMERR_INVALID_HWND));
         call(&loader, 0, ORD_WIN_SET_SYS_VALUE, &[HWND_DESKTOP, SV_ALARM as u32, 0]);
         assert_eq!(call(&loader, 0, ORD_WIN_ALARM, &[HWND_DESKTOP, WA_NOTE]), 1, "SV_ALARM off: silent, still TRUE");
     }

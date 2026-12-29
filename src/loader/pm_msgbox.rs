@@ -556,6 +556,10 @@ impl Loader {
         if !self.pm_check_hwnd(vcpu_id, hwnd_parent, true) || !self.pm_check_hwnd(vcpu_id, hwnd_owner, true) {
             return ApiResult::Normal(MBID_ERROR);
         }
+        if !super::pm_flags::is_message_box_style(style) {
+            self.pm_error(vcpu_id, PMERR_INVALID_FLAG);
+            return ApiResult::Normal(MBID_ERROR);
+        }
 
         let cp      = self.thread_codepage(vcpu_id);
         let text    = self.string_cp_at(psz_text_ptr, cp);

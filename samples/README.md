@@ -506,6 +506,8 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
 - **kernel_errors** — Each error of the kernel's calls provoked (ADR-0247), a line each: `ok   CALL ERROR: when`; built by GCC at both widths (`kernel_errors.exe`, `kernel_errors_we.exe`).
   Its test holds the lines against `targets/call_errors.toml` *Calls:*
   those on files, folders, extended attributes and drives, memory, modules, programs, threads and sessions
+- **pm_errors** — The same for PM's window calls (ADR-0249), the errors `WinGetLastError` gives: wrong handles, flags, names and memory, a region that clips a space, a thread without a queue; built by GCC at both widths (`pm_errors.exe`, `pm_errors_we.exe`) *Calls:*
+  every stable call of PMWIN that has an error, WinFileDlg, WinFontDlg
 - **process_control_test** — Priorities of threads, a child and its child; programs ended by one that is not their parent, by a fault and by thread 1's end, and the code each leaves; the tree of a program that waits for its child; the same of a command interpreter; a dump asked for.
   With `package FILE.WAP PROGRAM`: the same for a program in a package (21 checks). GCC, both widths (47 checks) *Calls:*
   DosSetPriority, DosGetInfoBlocks, DosExecPgm, DosWaitChild, DosKillProcess, DosKillThread, DosVerifyPidTid, DosDumpProcess

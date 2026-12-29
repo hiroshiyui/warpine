@@ -1065,6 +1065,11 @@ impl Loader {
         // set_dlg_item_text looks the item up again under its lock.
         if !self.pm_check_hwnd(vcpu_id, hwnd_dlg, false) { return ApiResult::Normal(0); }
         let text = self.window_text_at(psz_text, self.window_codepage(hwnd_dlg));
+        self.set_item_text(vcpu_id, hwnd_dlg, id_item, text)
+    }
+
+    /// The text of item `id_item` of `hwnd_dlg`, set for a call.
+    pub(super) fn set_item_text(&self, vcpu_id: u32, hwnd_dlg: u32, id_item: u32, text: String) -> ApiResult {
         // An item with a procedure of the program's sets it itself
         // (ADR-0209: WinSetWindowText on the item).
         let item = self.shared.window_mgr.lock_or_recover().find_child_by_id(hwnd_dlg, id_item);

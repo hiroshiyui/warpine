@@ -294,6 +294,12 @@ impl super::Loader {
         Ok(at)
     }
 
+    /// The block of [`Self::alloc_ddeinit`] at `at`, given to nobody, freed.
+    fn free_ddeinit(&self, at: u32) {
+        self.shared.shmem_mgr.lock_or_recover().remove(at);
+        self.shared.mem_mgr.lock_or_recover().free(at);
+    }
+
     /// Steps that send `msg` to `hwnd` (after its queue's send hooks).
     pub(super) fn dde_send_steps(&self, tid: u32, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> Vec<CallStep> {
         let (pfn, to, hmq) = {
@@ -337,12 +343,19 @@ impl super::Loader {
             let topic = self.dde_name(psz_topic)?;
             let context = self.dde_context(pctx)?;
             let targets = self.shared.window_mgr.lock_or_recover().dde_targets();
-            let mut steps = Vec::new();
-            for h in targets {
-                let init = self.alloc_ddeinit(&app, &topic, context.as_ref())?;
-                steps.extend(self.dde_send_steps(tid, h, WM_DDE_INITIATE, client, init));
+            // A block for each before the first is sent: a call that
+            // fails has sent nothing and keeps no block.
+            let mut inits = Vec::new();
+            for _ in &targets {
+                match self.alloc_ddeinit(&app, &topic, context.as_ref()) {
+                    Ok(init) => inits.push(init),
+                    Err(code) => {
+                        for init in inits { self.free_ddeinit(init); }
+                        return Err(code);
+                    }
+                }
             }
-            Ok(steps)
+            Ok(targets.iter().zip(inits).flat_map(|(&h, init)| self.dde_send_steps(tid, h, WM_DDE_INITIATE, client, init)).collect::<Vec<_>>())
         })();
         match r {
             Ok(steps) if steps.is_empty() => ApiResult::Normal(1),
@@ -551,6 +564,31 @@ mod tests {
         bad = wide;
         bad[9] = 1;
         assert_eq!(ddeinit_fields(&bad), None, "a name past 4 GB is none Warpine wrote");
+    }
+
+    /// Out of memory with the first block made: nothing is sent and that
+    /// block is given back.
+    #[test]
+    fn a_full_program_has_no_room_for_a_ddeinit() {
+        let (l, hmq, client) = setup();
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let frame = wm.create_window("App".into(), HWND_DESKTOP, hmq);
+            let second = wm.create_window("App".into(), frame, hmq);
+            wm.frame_to_client.insert(frame, second);
+            assert_eq!(wm.dde_targets().len(), 2);
+        }
+        l.guest_write_bytes(APP, b"Srv\0").unwrap();
+        l.guest_write_bytes(TOPIC, b"Sys\0").unwrap();
+        let page = l.shared.mem_mgr.lock_or_recover().alloc(0x1000).unwrap();
+        while l.shared.mem_mgr.lock_or_recover().alloc(0x10_0000).is_some() {}
+        while l.shared.mem_mgr.lock_or_recover().alloc(0x1000).is_some() {}
+        l.shared.mem_mgr.lock_or_recover().free(page);
+        for _ in 0..2 {
+            assert!(matches!(l.win_dde_initiate(TID, client, GuestPtr::narrow(APP), GuestPtr::narrow(TOPIC), GuestPtr::narrow(0)), ApiResult::Normal(0)));
+            assert_eq!(l.shared.pm_errors.take(TID) & 0xFFFF, PMERR_HEAP_OUT_OF_MEMORY);
+        }
+        assert!(l.shared.mem_mgr.lock_or_recover().alloc(0x1000).is_some(), "the block of the first window is free again");
     }
 
     #[test]

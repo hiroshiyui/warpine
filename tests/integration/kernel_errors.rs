@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The errors of the kernel's calls (ADR-0247): `samples/kernel_errors`
-//! provokes them at both widths, and what it shows is what
-//! `targets/call_errors.toml` says. A debug build also ends the program at
+//! The errors of the kernel's calls (ADR-0247) and of PM's (ADR-0249):
+//! `samples/kernel_errors` and `samples/pm_errors` provoke them at both
+//! widths, and what they show is what `targets/call_errors.toml` says. A debug build also ends the program at
 //! an answer the list does not have. `samples/process_control_test` shows
 //! that the calls on priorities and on other programs do what they say,
 //! `samples/session_test` that those on sessions do.
@@ -11,7 +11,11 @@ use std::collections::BTreeSet;
 
 #[path = "../../src/loader/call_errors.rs"]
 mod call_errors;
-use call_errors::{CallErrors, EVERY_CALL};
+use call_errors::{is_for_all, CallErrors};
+
+/// The calls of PM's a WE program does not have yet
+/// (`targets/missing_calls.toml`).
+const NOT_FOR_WE: [&str; 1] = ["WinCreateDlg"];
 
 /// The folder with `sample`'s program for `width` (`lx`, `we`).
 fn built(sample: &str, width: &str) -> PathBuf {
@@ -27,11 +31,12 @@ fn built(sample: &str, width: &str) -> PathBuf {
     folder
 }
 
-/// What the sample's lines and the list say otherwise.
-fn differences(list: &CallErrors, shown: &BTreeSet<(&str, &str)>) -> Vec<String> {
+/// What the sample's lines and the list, of PM's calls when `pm` or else of
+/// the kernel's, say otherwise. The calls `without` are not looked for.
+fn differences(list: &CallErrors, shown: &BTreeSet<(&str, &str)>, pm: bool, without: &[&str]) -> Vec<String> {
     let mut wrong: Vec<String> = shown.iter().filter(|(call, error)| list.entry(call, error).is_none_or(|e| !e.fate.is_given()))
         .map(|(call, error)| format!("{call} {error} is shown, and the list does not have it")).collect();
-    for (&name, call) in list.calls.iter().filter(|(n, _)| **n != EVERY_CALL) {
+    for (&name, call) in list.calls.iter().filter(|(n, c)| c.pm == pm && !is_for_all(n) && !without.contains(n)) {
         // What one of the calls that are like each other shows holds for all.
         let alike: Vec<&str> = list.calls.iter().filter(|(n, c)| **n == name || c.like == Some(name)).map(|(n, _)| *n).collect();
         for (error, _) in call.errors.iter().filter(|(_, e)| e.fate.is_given() && e.test.is_none()) {
@@ -108,23 +113,28 @@ fn sessions_do_as_they_are_told(width: &str, program: &str) {
     assert!(!out.contains("FAIL") && out.contains("session_test: done 59, 0 failed"), "{out}");
 }
 
-fn errors_are_as_listed(width: &str, program: &str) {
+/// `samples/kernel_errors` or, when `pm`, `samples/pm_errors`.
+fn errors_are_as_listed(sample: &str, width: &str, pm: bool) {
     if !can_build() { return; }
-    let program = built("kernel_errors", width).join(program);
+    let program = built(sample, width).join(format!("{sample}{}.exe", if width == "we" { "_we" } else { "" }));
     let (out, code) = run_sample(program.to_str().expect("a path in UTF-8"), 120);
     let lines = || out.lines().filter_map(|l| l.strip_prefix("ok   "));
     assert!(code == 0 && !out.lines().any(|l| l.starts_with("FAIL")) && out.contains("done, "), "exit code {code}:\n{out}");
     let shown: BTreeSet<(&str, &str)> = lines().map(|l| l.split_once(": ").and_then(|(what, _)| what.split_once(' ')).expect("CALL ERROR: when")).collect();
     let text = std::fs::read_to_string(call_errors::LIST).expect(call_errors::LIST);
-    let wrong = differences(&CallErrors::parse(&text).expect("the list"), &shown);
+    let wrong = differences(&CallErrors::parse(&text).expect("the list"), &shown, pm, if width == "we" { &NOT_FOR_WE } else { &[] });
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 tests! {
     /// A 32-bit program's calls.
-    a_32_bit_program_gets_the_listed_errors: errors_are_as_listed("lx", "kernel_errors.exe");
+    a_32_bit_program_gets_the_listed_errors: errors_are_as_listed("kernel_errors", "lx", false);
     /// A WE program's calls.
-    a_we_program_gets_the_listed_errors: errors_are_as_listed("we", "kernel_errors_we.exe");
+    a_we_program_gets_the_listed_errors: errors_are_as_listed("kernel_errors", "we", false);
+    /// A 32-bit program's window calls.
+    gui_a_32_bit_programs_window_calls_give_the_listed_errors: errors_are_as_listed("pm_errors", "lx", true);
+    /// A WE program's window calls.
+    gui_a_we_programs_window_calls_give_the_listed_errors: errors_are_as_listed("pm_errors", "we", true);
     /// A 32-bit program and its children.
     a_32_bit_program_controls_others: programs_are_controlled("lx", "process_control_test.exe");
     /// A WE program and its children.
@@ -143,8 +153,13 @@ tests! {
 #[test]
 fn a_difference_from_the_list_is_named() {
     let list = CallErrors::parse("[A]\nERROR_X = \"answers: x\"\nERROR_Y = \"never: y\"\nERROR_Z = \"own (t): z\"\n[B]\nlike = \"A\"\n").unwrap();
-    assert_eq!(differences(&list, &[("B", "ERROR_X")].into()), Vec::<String>::new());
-    assert_eq!(differences(&list, &[("A", "ERROR_X"), ("A", "ERROR_Y")].into()),
+    let kernel = |list: &CallErrors, shown| differences(list, &shown, false, &[]);
+    assert_eq!(kernel(&list, [("B", "ERROR_X")].into()), Vec::<String>::new());
+    assert_eq!(kernel(&list, [("A", "ERROR_X"), ("A", "ERROR_Y")].into()),
                ["A ERROR_Y is shown, and the list does not have it", "B shows none of its errors"]);
-    assert_eq!(differences(&list, &[("B", "ERROR_Z")].into()), ["A ERROR_X is in the list without a test, and not shown"]);
+    assert_eq!(kernel(&list, [("B", "ERROR_Z")].into()), ["A ERROR_X is in the list without a test, and not shown"]);
+    // PM's calls are another sample's.
+    let list = CallErrors::parse("[A]\nERROR_X = \"answers: x\"\n[every PM call]\nPMERR_E = \"own: e\"\n[W, V]\nPMERR_X = \"answers: x\"\n").unwrap();
+    assert_eq!(differences(&list, &[("W", "PMERR_X")].into(), true, &[]), ["V PMERR_X is in the list without a test, and not shown"]);
+    assert_eq!(differences(&list, &[("W", "PMERR_X"), ("W", "PMERR_E")].into(), true, &["V"]), Vec::<String>::new());
 }

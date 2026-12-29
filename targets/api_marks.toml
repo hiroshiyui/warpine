@@ -57,6 +57,13 @@ mark = "stable"
 
 [PMWIN]
 mark = "stable"
+# What the pages leave open (ADR-0249 decision 8).
+WinRegisterUserMsg = "provisional: the types it registers are not used"
+WinRegisterUserDatatype = "provisional: the types it registers are not used"
+WinSetMsgInterest = "provisional: no message is held back for it"
+WinSetClassMsgInterest = "provisional: no message is held back for it"
+WinGetScreenPS = "provisional: what it draws lasts until the next picture"
+WinRealizePalette = "provisional: every screen has 16 million colours"
 
 [PMGPI]
 mark = "stable"

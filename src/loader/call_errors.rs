@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What becomes of each error on the pages of the kernel's calls
-//! (ADR-0247): `targets/call_errors.toml` read. Debug builds hold the calls'
+//! What becomes of each error on the pages of the kernel's calls (ADR-0247)
+//! and of PM's (ADR-0249): `targets/call_errors.toml` read. Debug builds hold the calls'
 //! answers to it (`table_checks.rs`), `gen_compat` makes the manual's list
-//! from it and the integration test compares it with what the sample
-//! `kernel_errors` shows: each includes this file.
+//! from it and the integration test compares it with what the samples
+//! `kernel_errors` and `pm_errors` show: each includes this file.
 #![allow(dead_code, reason = "each of the three programs that include it uses its part")]
 
 use std::collections::BTreeMap;
@@ -12,8 +12,14 @@ use std::collections::BTreeMap;
 pub const LIST: &str = "targets/call_errors.toml";
 /// The table whose errors are every call's.
 pub const EVERY_CALL: &str = "every call";
+/// The table whose errors are every PM call's. The calls after it are PM's:
+/// their errors are those `WinGetLastError` gives.
+pub const EVERY_PM_CALL: &str = "every PM call";
 /// The key that names the call whose errors a call has too.
 const LIKE: &str = "like";
+
+/// The key that says whose errors a call may leave besides its own.
+const ANY: &str = "any";
 
 /// What becomes of an error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +55,10 @@ pub struct Entry<'a> {
 pub struct Call<'a> {
     /// The call whose errors are this one's too.
     pub like: Option<&'a str>,
+    /// Whose errors, any of them, it may leave too: a window's it calls.
+    pub any: Option<&'a str>,
+    /// Whether it is a call of PM's.
+    pub pm: bool,
     pub errors: BTreeMap<&'a str, Entry<'a>>,
 }
 
@@ -60,22 +70,30 @@ impl<'a> CallErrors<'a> {
     /// The list `text` holds. An error names its line.
     pub fn parse(text: &'a str) -> Result<Self, String> {
         let mut calls: BTreeMap<&str, Call> = BTreeMap::new();
-        let mut current = None;
+        // The calls the table is for.
+        let mut current: Vec<&str> = Vec::new();
         for (n, line) in text.lines().enumerate() {
             let line = line.trim();
             let bad = |what: &str| format!("{LIST}:{}: {what}: {line}", n + 1);
             if line.is_empty() || line.starts_with('#') { continue; }
             if let Some(name) = line.strip_prefix('[') {
                 let name = name.strip_suffix(']').ok_or_else(|| bad("no closing bracket"))?;
-                if calls.insert(name, Call::default()).is_some() { return Err(bad("a call twice")); }
-                current = Some(name);
+                let pm = name == EVERY_PM_CALL || calls.contains_key(EVERY_PM_CALL);
+                current = name.split(", ").collect();
+                for &name in &current {
+                    if calls.insert(name, Call { pm, ..Call::default() }).is_some() { return Err(bad("a call twice")); }
+                }
                 continue;
             }
-            let call = current.and_then(|c| calls.get_mut(c)).ok_or_else(|| bad("before the first call"))?;
+            if current.is_empty() { return Err(bad("before the first call")); }
             let (name, value) = line.split_once(" = ").ok_or_else(|| bad("not ERROR = \"fate: text\""))?;
             let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).ok_or_else(|| bad("a value not in quotes"))?;
-            if name == LIKE {
-                if call.like.replace(value).is_some() { return Err(bad("like twice")); }
+            if name == LIKE || name == ANY {
+                for call in &current {
+                    let Some(call) = calls.get_mut(call) else { continue };
+                    let of = if name == LIKE { &mut call.like } else { &mut call.any };
+                    if of.replace(value).is_some() { return Err(bad("twice")); }
+                }
                 continue;
             }
             let (fate, text) = value.split_once(": ").filter(|(_, t)| !t.trim().is_empty()).ok_or_else(|| bad("no text"))?;
@@ -85,11 +103,14 @@ impl<'a> CallErrors<'a> {
             };
             let fate = Fate::ALL.iter().find(|(_, w)| *w == word).ok_or_else(|| bad("no such fate"))?.0;
             if test.is_some() && !fate.is_given() { return Err(bad("a test of what does not happen")); }
-            if call.errors.insert(name, Entry { fate, test, text }).is_some() { return Err(bad("an error twice")); }
+            for call in &current {
+                let twice = calls.get_mut(call).and_then(|c| c.errors.insert(name, Entry { fate, test, text })).is_some();
+                if twice { return Err(bad("an error twice")); }
+            }
         }
         for (name, call) in &calls {
             let Some(like) = call.like else { continue };
-            if calls.get(like).is_none_or(|c| c.like.is_some()) || like == EVERY_CALL {
+            if calls.get(like).is_none_or(|c| c.like.is_some()) || is_for_all(like) {
                 return Err(format!("{LIST}: [{name}] is like {like}, which has no table of its own"));
             }
         }
@@ -101,15 +122,21 @@ impl<'a> CallErrors<'a> {
     pub fn entry(&self, call: &str, error: &str) -> Option<Entry<'a>> {
         let own = self.calls.get(call)?;
         let like = own.like.and_then(|l| self.calls.get(l));
-        [Some(own), like, self.calls.get(EVERY_CALL)].into_iter().flatten().find_map(|c| c.errors.get(error)).copied()
+        let every = self.calls.get(if own.pm { EVERY_PM_CALL } else { EVERY_CALL });
+        [Some(own), like, every].into_iter().flatten().find_map(|c| c.errors.get(error)).copied()
     }
 }
 
-/// The names and numbers of the errors in the SDK's header `errors.h`.
+/// Whether the table `name` is one for all calls, instead of a call's.
+pub fn is_for_all(name: &str) -> bool { name == EVERY_CALL || name == EVERY_PM_CALL }
+
+/// The names and numbers of the errors (`ERROR_*`, `PMERR_*`) in a header of
+/// the SDK.
 pub fn numbers(header: &str) -> BTreeMap<&str, u32> {
     header.lines().filter_map(|line| {
         let mut words = line.strip_prefix("#define ")?.split_whitespace();
-        let name = words.next().filter(|n| n.starts_with("ERROR_"))?;
-        Some((name, words.next()?.parse().ok()?))
+        let name = words.next().filter(|n| n.starts_with("ERROR_") || n.starts_with("PMERR_"))?;
+        let number = words.next()?;
+        Some((name, number.strip_prefix("0x").map_or_else(|| number.parse(), |hex| u32::from_str_radix(hex, 16)).ok()?))
     }).collect()
 }

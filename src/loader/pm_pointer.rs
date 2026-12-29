@@ -1442,7 +1442,7 @@ pub(crate) mod tests {
         let wait = PointerManager::system_handle(SPTR_WAIT);
         call(&l, 1, ORD_WIN_SET_POINTER, &[HWND_DESKTOP, wait]);
         let _ = pointer_messages(&rx);
-        assert_eq!(call(&l, 1, ORD_WIN_DEF_WINDOW_PROC, &[0, WM_MOUSEMOVE, 0, 0]), 0);
+        assert_eq!(call(&l, 1, ORD_WIN_DEF_WINDOW_PROC, &[HWND_DESKTOP, WM_MOUSEMOVE, 0, 0]), 0);
         assert_eq!(call(&l, 1, ORD_WIN_QUERY_POINTER, &[HWND_DESKTOP]), PointerManager::system_handle(SPTR_ARROW));
         assert_eq!(pointer_messages(&rx), vec![Some(PointerShape::System(SystemPointer::Arrow))]);
     }

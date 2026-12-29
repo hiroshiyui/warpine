@@ -976,11 +976,11 @@ static REGISTRY: &[ApiEntry] = &[
 
     // ── PMCTLS — standard dialogs (base PMCTLS_BASE = 19456; pm_filedlg.rs, pm_fontdlg.rs)
     ApiEntry { ordinal: PMCTLS_BASE + 2, module: "PMCTLS", name: "WinFontDlg",         argc: 3,
-               handler: |l,_v,i,a| l.win_font_dlg(i,a[0],a[1],a[2]) },
+               handler: |l,_v,i,a| l.pm_checked(i, || Some("WinFontDlg"), || l.win_font_dlg(i,a[0],a[1],a[2])) },
     ApiEntry { ordinal: PMCTLS_BASE + 3, module: "PMCTLS", name: "WinDefFontDlgProc",  argc: 4,
                handler: |l,_v,_i,a| l.font_dlg_message(a[0],a[1],a[2],a[3]) },
     ApiEntry { ordinal: PMCTLS_BASE + 4, module: "PMCTLS", name: "WinFileDlg",         argc: 3,
-               handler: |l,_v,i,a| l.win_file_dlg(i,a[0],a[1],a[2]) },
+               handler: |l,_v,i,a| l.pm_checked(i, || Some("WinFileDlg"), || l.win_file_dlg(i,a[0],a[1],a[2])) },
     ApiEntry { ordinal: PMCTLS_BASE + 5, module: "PMCTLS", name: "WinDefFileDlgProc",  argc: 4,
                handler: |l,_v,_i,a| l.file_dlg_message(a[0],a[1],a[2],a[3]) },
     ApiEntry { ordinal: PMCTLS_BASE + 6, module: "PMCTLS", name: "WinFreeFileDlgList", argc: 1,

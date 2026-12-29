@@ -491,6 +491,7 @@ impl Loader {
             read16(FRAMECDATA_HMOD_RESOURCES), read16(FRAMECDATA_ID_RESOURCES),
         ) else { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE) };
         if cb < FRAMECDATA_SIZE { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE); }
+        if !self.pm_check_flags(tid, fl, super::pm_flags::FRAME_FLAGS) { return ApiResult::Normal(0); }
         let title = (!psz_title.is_null()).then(|| self.string_cp_at(psz_title, self.thread_codepage(tid)));
         debug!("  [VCPU {}] WinCreateFrameControls frame={} fcf=0x{:08X} hmod={} id={}", tid, frame, fl, hmod, id);
         let (hmod, id) = (hmod as u32, id as u32);
@@ -958,6 +959,7 @@ impl Loader {
         // check only: set_window_pos takes the lock in steps, sending
         // messages between them, and looks each window up each time.
         if !swps.iter().all(|s| self.pm_check_hwnd(tid, s.hwnd, false)) { return ApiResult::Normal(0); }
+        if !swps.iter().all(|s| super::pm_flags::is_place(s.fl)) { return self.pm_fail(tid, PMERR_INVALID_FLAG); }
         // Shown windows: the user's kept choices again (ADR-0208).
         for s in swps.iter().filter(|s| s.fl & SWP_SHOW != 0) { self.apply_user_presparams_on_show(s.hwnd, true); }
         // A state change asks the frame's client first, as WinSetWindowPos
@@ -998,6 +1000,7 @@ impl Loader {
         // check only: set_window_pos takes the lock in steps, sending
         // messages between them, and looks the window up each time.
         if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
+        if !super::pm_flags::is_place(fl) { return self.pm_fail(vcpu_id, PMERR_INVALID_FLAG); }
         // The user's kept backgrounds at a first show (ADR-0208).
         if fl & SWP_SHOW != 0 { self.apply_user_presparams_on_show(hwnd, true); }
         // pm_frame.rs; a state change asks the client first.

@@ -63,6 +63,14 @@ const ICON_SIDE: i32 = 32;
 /// Mouse buttons reported (`SV_CMOUSEBUTTONS`): SDL's left, right, middle.
 const MOUSE_BUTTONS: i32 = 3;
 
+/// The last index `<pmwin.h>` names.
+const LAST_SYS_VALUE: i32 = SV_LOCKSTARTINPUT;
+const SV_LOCKSTARTINPUT: i32 = 98;
+
+/// Whether `index` is one of the system values `<pmwin.h>` names, or one of
+/// the numbers it leaves free between them.
+pub(super) fn is_sys_value(index: i32) -> bool { (0..=LAST_SYS_VALUE).contains(&index) }
+
 /// WinQuerySysValue: the system value `index` (`SV_*`), describing the
 /// desktop and the chrome Warpine draws; 0 for values it does not keep.
 pub(super) fn sys_value(index: i32) -> i32 {

@@ -2,7 +2,8 @@
 //! The consistency checks of the kernel's tables (ADR-0193 rule 8): in debug
 //! builds each table's invariants after a DOSCALLS call, and the tables
 //! against each other, also at the process's end; and that a call that
-//! failed changed none of them (ADR-0244 rule 4).
+//! failed changed none of them (ADR-0244 rule 4). An error a call gives,
+//! PM's too, is one of its list (ADR-0247, 0249).
 
 use super::api_trace::module_for_ordinal;
 use super::call_errors::CallErrors;
@@ -14,13 +15,16 @@ static CALL_ERRORS: std::sync::LazyLock<Result<CallErrors<'static>, String>> =
     std::sync::LazyLock::new(|| CallErrors::parse(include_str!("../../targets/call_errors.toml")));
 static ERROR_NUMBERS: std::sync::LazyLock<std::collections::BTreeMap<&str, u32>> =
     std::sync::LazyLock::new(|| super::call_errors::numbers(include_str!("../../sdk/include/os2/errors.h")));
+static PM_ERROR_NUMBERS: std::sync::LazyLock<std::collections::BTreeMap<&str, u32>> =
+    std::sync::LazyLock::new(|| super::call_errors::numbers(include_str!("../../sdk/include/os2/pmctl.h")));
 
 /// What is wrong with the call `name` answering `rc`: nothing for a call
 /// the list has no table of.
 fn unlisted_answer(name: &str, rc: u32) -> Option<String> {
     let list = match &*CALL_ERRORS { Ok(list) => list, Err(e) => return Some(e.clone()) };
-    if rc == NO_ERROR || !list.calls.contains_key(name) { return None; }
-    let mut errors = ERROR_NUMBERS.iter().filter(|&(_, &n)| n == rc).map(|(e, _)| *e).peekable();
+    let table = list.calls.get(name).filter(|t| rc != NO_ERROR && t.any.is_none())?;
+    let numbers = if table.pm { &*PM_ERROR_NUMBERS } else { &*ERROR_NUMBERS };
+    let mut errors = numbers.iter().filter(|&(_, &n)| n == rc).map(|(e, _)| *e).peekable();
     let error = *errors.peek().unwrap_or(&"no error of the SDK");
     if errors.any(|e| list.entry(name, e).is_some_and(|e| e.fate.is_given())) { return None; }
     Some(format!("{name} answered {rc} ({error}), which {} does not have for it", super::call_errors::LIST))
@@ -146,6 +150,21 @@ impl super::Loader {
         assert!(now == before, "{name} failed with error {rc} and changed what the program holds: {before:?}, now {now:?}");
     }
 
+    /// PM's call `name` made by `call` on thread `tid`: in debug builds the
+    /// error it leaves for `WinGetLastError`, if any, is one of its
+    /// list (ADR-0249). Another panics, naming the call. What a window
+    /// procedure it calls leaves is not looked at: that runs later.
+    pub(crate) fn pm_checked(&self, tid: u32, name: impl FnOnce() -> Option<&'static str>, call: impl FnOnce() -> super::ApiResult) -> super::ApiResult {
+        if !cfg!(debug_assertions) { return call(); }
+        let before = self.shared.pm_errors.sets(tid);
+        let result = call();
+        if self.shared.pm_errors.sets(tid) != before {
+            let error = self.shared.pm_errors.last(tid) & 0xFFFF;
+            if let Some(wrong) = name().and_then(|name| unlisted_answer(name, error)) { panic!("{wrong}"); }
+        }
+        result
+    }
+
     /// The kernel's tables' invariants (ADR-0193 rule 8), checked after
     /// each DOSCALLS call in debug builds: a call that leaves one broken
     /// panics there, naming itself. Each manager's lock is taken alone.
@@ -201,6 +220,15 @@ mod tests {
                           [B]\nlike = \"A\"\nERROR_Y = \"own (a_test): there\"\n";
 
     #[test]
+    fn a_table_is_for_all_the_calls_it_names() {
+        let list = CallErrors::parse("[every PM call]\nPMERR_E = \"own: any\"\n[A, B]\nPMERR_X = \"answers: then\"\n[C, D]\nany = \"its window's\"\n").unwrap();
+        for call in ["A", "B"] { assert!(list.entry(call, "PMERR_X").is_some() && list.entry(call, "PMERR_E").is_some(), "{call}"); }
+        assert!(list.calls["C"].any.is_some() && list.calls["D"].any.is_some() && list.calls["A"].any.is_none());
+        assert!(CallErrors::parse("[A, A]\n").is_err() && CallErrors::parse("[A]\nany = \"x\"\nany = \"y\"\n").is_err());
+        assert_eq!(numbers("#define PMERR_E 0x10\n#define ERROR_F 12\n#define OTHER 3\n"), BTreeMap::from([("ERROR_F", 12), ("PMERR_E", 16)]));
+    }
+
+    #[test]
     fn a_call_like_another_has_its_errors_and_its_own() {
         let list = CallErrors::parse(LIST_OF_ERRORS).unwrap();
         let fate = |call, error| list.entry(call, error).map(|e| e.fate);
@@ -238,29 +266,36 @@ mod tests {
     /// is named, for a call it has.
     #[test]
     fn a_calls_answers_are_those_of_the_list() {
-        use super::super::{api_marks::Mark, call_errors::EVERY_CALL};
+        use super::super::{api_marks::Mark, call_errors::is_for_all, descriptors::pm_dispatched};
         let list = super::CALL_ERRORS.as_ref().expect("targets/call_errors.toml");
         let sources: Vec<String> = std::fs::read_dir("src/loader").unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "rs"))
             .map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
-        for &name in list.calls.keys().filter(|&&n| n != EVERY_CALL) {
-            let known = |module| super::super::api_registry::find_by_module_and_name(module, name).is_some();
-            assert!(["DOSCALLS", "SESMGR", "QUECALLS", "NLS", "MSG"].into_iter().any(known), "{name} is no call");
+        let registered = |module, name| super::super::api_registry::find_by_module_and_name(module, name).is_some();
+        let pmwin = pm_dispatched("PMWIN").expect("the PMWIN table");
+        for (&name, call) in list.calls.iter().filter(|(n, _)| !is_for_all(n)) {
+            let known = if call.pm { registered("PMCTLS", name) || pmwin.iter().any(|(n, _)| *n == name) }
+                        else { ["DOSCALLS", "SESMGR", "QUECALLS", "NLS", "MSG"].into_iter().any(|m| registered(m, name)) };
+            assert!(known, "{name} is no call");
         }
-        for (name, error, entry) in list.calls.iter().flat_map(|(n, c)| c.errors.iter().map(move |(e, entry)| (n, e, entry))) {
-            assert!(super::ERROR_NUMBERS.contains_key(error), "{name}: the SDK has no {error}");
+        for (name, call, error, entry) in list.calls.iter().flat_map(|(n, c)| c.errors.iter().map(move |(e, entry)| (n, c, e, entry))) {
+            let numbers = if call.pm { &*super::PM_ERROR_NUMBERS } else { &*super::ERROR_NUMBERS };
+            assert!(numbers.contains_key(error), "{name}: the SDK has no {error}");
             let Some(test) = entry.test else { continue };
             assert!(sources.iter().any(|s| s.contains(&format!("    #[test]\n    fn {test}()"))), "{name} {error}: no test {test}");
         }
-        // Every call of the kernel a program may count on has its table.
+        // Every call of the kernel and of PM's windows a program may count on has its table.
         let marks = super::super::api_marks::parse(super::super::api_marks::MARKS).unwrap();
         let without: Vec<&str> = super::super::api_registry::all().iter()
-            .filter(|e| super::is_kernel_call(e.ordinal) && marks.iter().find(|t| t.name == e.module).and_then(|t| t.of(e.name)).is_some_and(|(m, _)| m == Mark::Stable))
-            .map(|e| e.name).filter(|n| !list.calls.contains_key(n)).collect();
+            .filter(|e| super::is_kernel_call(e.ordinal) || e.module == "PMCTLS").map(|e| (e.module, e.name)).chain(pmwin.iter().map(|(n, _)| ("PMWIN", *n)))
+            .filter(|(module, name)| marks.iter().find(|t| t.name == *module).and_then(|t| t.of(name)).is_some_and(|(m, _)| m == Mark::Stable))
+            .map(|(_, n)| n).filter(|n| !list.calls.contains_key(n)).collect();
         assert_eq!(without, [""; 0], "stable, and not in {}", super::super::call_errors::LIST);
         let wrong = super::unlisted_answer;
         for (name, rc) in [("DosOpen", 0), ("DosOpen", 2), ("DosOpenL", 2), ("DosClose", 87), ("DosShutdown", 9999)] { assert_eq!(wrong(name, rc), None); }
         assert!(wrong("DosClose", 2).unwrap().contains("DosClose answered 2 (ERROR_FILE_NOT_FOUND)"), "never given");
         assert!(wrong("DosDupHandle", 9999).unwrap().contains("no error of the SDK"));
+        for (name, error) in [("WinShowWindow", 0x1001), ("WinDispatchMsg", 0x1F04), ("WinIsRectEmpty", 0x1003)] { assert_eq!(wrong(name, error), None); }
+        assert!(wrong("WinShowWindow", 0x101B).unwrap().contains("WinShowWindow answered 4123 (PMERR_INVALID_HPTR)"));
     }
 
     /// Round eight K2: the kernel's tables are held to each other. A mutex

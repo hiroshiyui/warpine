@@ -153,17 +153,19 @@ impl Loader {
 
     /// `WinSetDlgItemShort(hwndDlg, idItem, usValue, fSigned)`.
     pub(super) fn win_set_dlg_item_short(&self, tid: u32, hwnd_dlg: u32, id: u32, value: u16, signed: bool) -> ApiResult {
-        // check only: set_dlg_item_text looks the item up again under its lock.
+        // check only: set_item_text looks the item up again under its lock.
         if !self.pm_check_hwnd(tid, hwnd_dlg, false) { return ApiResult::Normal(0); }
-        self.set_dlg_item_text(hwnd_dlg, id, short_text(value, signed));
-        ApiResult::Normal(1)
+        self.set_item_text(tid, hwnd_dlg, id, short_text(value, signed))
     }
 
     /// `WinQueryDlgItemShort(hwndDlg, idItem, psResult, fSigned)`.
     pub(super) fn win_query_dlg_item_short(&self, tid: u32, hwnd_dlg: u32, id: u32, presult: GuestPtr, signed: bool) -> ApiResult {
         let text = {
             let Some(wm) = self.checked_hwnd(tid, hwnd_dlg, false) else { return ApiResult::Normal(0) };
-            let Some(child) = wm.find_child_by_id(hwnd_dlg, id) else { return ApiResult::Normal(0) };
+            let Some(child) = wm.find_child_by_id(hwnd_dlg, id) else {
+                drop(wm);
+                return self.pm_fail(tid, PMERR_INVALID_HWND);
+            };
             wm.get_window(wm.text_window(child)).map(|w| w.text.clone()).unwrap_or_default()
         };
         match parse_short(&text, signed) {
@@ -197,12 +199,11 @@ impl WindowManager {
 impl Loader {
     /// WinAlarm: play alarm `kind`'s sound from the assets pack (ADR-0141)
     /// without waiting for it, when `SV_ALARM` is on and audio is there
-    /// (silent otherwise, as headless). An unknown kind is refused with
-    /// PMERR_INVALID_FLAG (TODO(unverified): the PM Reference gives no
-    /// error for it).
-    pub(super) fn win_alarm(&self, vcpu_id: u32, kind: u32) -> bool {
+    /// (silent otherwise, as headless).
+    pub(super) fn win_alarm(&self, vcpu_id: u32, hwnd_desktop: u32, kind: u32) -> bool {
+        if !self.check_desktop_arg(vcpu_id, hwnd_desktop) { return false; }
         let Some((spec, pcm)) = crate::gui::assets::alarm(kind) else {
-            self.pm_error(vcpu_id, PMERR_INVALID_FLAG);
+            self.pm_error(vcpu_id, PMERR_INVALID_PARM);
             return false;
         };
         if self.query_sys_value(SV_ALARM) != 0 {
@@ -227,6 +228,9 @@ impl Loader {
 
     /// WinSetClipbrdData: data in one format, for every program.
     pub(super) fn win_set_clipbrd_data(&self, vcpu_id: u32, data: u32, fmt: u32, flags: u32) -> ApiResult {
+        // The formats are atoms of the system table, PM's own integer ones.
+        if fmt == 0 || fmt > super::pm_atom::LAST_STRING_ATOM { return self.pm_fail(vcpu_id, PMERR_INVALID_INTEGER_ATOM); }
+        if !super::pm_flags::is_clipboard_format_info(fmt, flags) { return self.pm_fail(vcpu_id, PMERR_INVALID_FLAG); }
         // A metafile is the session's too, in its stored form
         // (pm_metafile.rs, ADR-0212 step 4); a handle that is none
         // is refused.

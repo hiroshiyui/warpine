@@ -22,6 +22,9 @@ pub(super) fn bound_window_geometry(x: i32, y: i32, cx: i32, cy: i32) -> (i32, i
     (pos(x), pos(y), size(cx), size(cy))
 }
 
+/// What the name of a class PM does not have begins with.
+const UNKNOWN_CLASS: &str = "WC_ATOM_";
+
 /// Resolve a WinCreateWindow `pszClass` argument.
 ///
 /// OS/2 PM encodes built-in class atoms as `MAKEINTATOM(n) = 0xFFFF0000 | n`.
@@ -47,8 +50,8 @@ pub(super) fn resolve_class_atom(ptr: u32, string: String) -> String {
         WC_CIRCULARSLIDER_ATOM => "WC_CIRCULARSLIDER".to_string(),
         WC_VALUESET_ATOM   => "WC_VALUESET".to_string(),
         n if (n & 0xFFFF_0000) == 0xFFFF_0000
-                           => format!("WC_ATOM_0x{:04X}", n & 0xFFFF),
-        n if n < 0x10000   => format!("WC_ATOM_{}", n),
+                           => format!("{UNKNOWN_CLASS}0x{:04X}", n & 0xFFFF),
+        n if n < 0x10000   => format!("{UNKNOWN_CLASS}{n}"),
         _                  => string,
     }
 }
@@ -173,6 +176,9 @@ impl super::Loader {
                           cb_window_data: u32) -> ApiResult {
         let name = self.string_at(psz_class_name_ptr);
         debug!("  [VCPU {}] WinRegisterClass: name='{}', pfn_wp=0x{:08X}", vcpu_id, name, pfn_wp);
+        // A class name is an atom's (NULL and unreadable ones read as "").
+        if name.is_empty() || name.len() > super::pm_atom::MAX_ATOM_NAME { return self.pm_fail(vcpu_id, PMERR_INVALID_ATOM_NAME); }
+        if !self.pm_check_flags(vcpu_id, style, super::pm_flags::CLASS_STYLES) { return ApiResult::Normal(0); }
         let mut wm = self.shared.window_mgr.lock_or_recover();
         wm.register_class(name.clone(), pfn_wp, style);
         wm.set_class_window_data(&name, cb_window_data);
@@ -193,7 +199,12 @@ impl super::Loader {
         if !args.phwnd_client_ptr.is_null() && !self.output_ok_at(args.phwnd_client_ptr, 4) {
             return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
         }
-        let mut frame = self.read_std_frame(vcpu_id, &args);
+        if !self.pm_check_flags(vcpu_id, args.style, super::pm_flags::WINDOW_STYLES) { return ApiResult::Normal(0); }
+        let flags = if args.pfc_flags_ptr.is_null() { Some(0) } else { self.read_at::<u32>(args.pfc_flags_ptr) };
+        let Some(flags) = flags else { return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS) };
+        if !self.pm_check_flags(vcpu_id, flags, super::pm_flags::FRAME_FLAGS) { return ApiResult::Normal(0); }
+        if let Err(e) = self.check_client_class(args.psz_class_name_ptr) { return self.pm_fail(vcpu_id, e); }
+        let mut frame = self.read_std_frame(vcpu_id, &args, flags);
         debug!("  [VCPU {}] WinCreateStdWindow: class='{}', title='{}', parent=0x{:08X}, style=0x{:08X}, fcf=0x{:08X}",
                vcpu_id, frame.class_name, frame.title, args.parent, args.style, frame.flags);
         let Some(made) = self.make_std_window(vcpu_id, &args, &mut frame) else { return ApiResult::Normal(0) };
@@ -211,17 +222,27 @@ impl super::Loader {
         ApiResult::Normal(made.frame)
     }
 
+    /// Whether WinCreateStdWindow can make a client of the class at `class`:
+    /// one the program registered, or one of PM's by its atom. NULL, and an
+    /// empty name, is no class.
+    fn check_client_class(&self, class: GuestPtr) -> Result<(), u32> {
+        if class.is_null() { return Ok(()); }
+        if let Some(atom) = self.low_of(class).filter(|a| a >> 16 == u32::from(u16::MAX)) {
+            return if resolve_class_atom(atom, String::new()).starts_with(UNKNOWN_CLASS) { Err(PMERR_INVALID_INTEGER_ATOM) } else { Ok(()) };
+        }
+        let name = self.cstr_at(class, super::pm_atom::MAX_ATOM_NAME).ok_or(PMERR_INVALID_ATOM_NAME)?;
+        let known = name.is_empty() || self.shared.window_mgr.lock_or_recover().get_class(&self.string_at(class)).is_some();
+        if known { Ok(()) } else { Err(PMERR_ATOM_NAME_NOT_FOUND) }
+    }
+
     /// Read WinCreateStdWindow's strings and flags, and load the resources
     /// its `FCF_*` flags ask for: all have the id `idResources`, and a
     /// missing one simply leaves the frame without it.
-    fn read_std_frame(&self, vcpu_id: u32, args: &StdWindowArgs) -> StdFrame {
+    fn read_std_frame(&self, vcpu_id: u32, args: &StdWindowArgs, flags: u32) -> StdFrame {
         let codepage = self.thread_codepage(vcpu_id);
         let class_name = self.string_at(args.psz_class_name_ptr);
         let title = if args.psz_title_ptr.is_null() { "Warpine Window".to_string() }
                     else { self.string_cp_at(args.psz_title_ptr, codepage) };
-        // VDR-C1: read the flCreateFlags (FCF_* bits) from the PULONG argument.
-        let flags = if args.pfc_flags_ptr.is_null() { 0 }
-                    else { self.read_at::<u32>(args.pfc_flags_ptr).unwrap_or(0) };
         let asks = |flag: u32| flags & flag != 0;
         let (hmod, id) = (args.hmod, args.id_resources);
         let menu_items = if asks(FCF_MENU) { self.load_menu_resource(hmod, id, vcpu_id) } else { None };
@@ -338,7 +359,6 @@ impl super::Loader {
         // (ADR-0213 stage 5a): an atom is a value below 4 GB.
         let (psz_class, class_wide) = self.split_pointer(class_ptr);
         let (psz_name, text_wide) = self.split_pointer(name_ptr);
-        let (x, y, cx, cy) = bound_window_geometry(x, y, cx, cy);
         // The control data and the presentation parameters where
         // the program has them (round twenty-nine): a built-in
         // class reads them there, a program's class gets them
@@ -357,6 +377,16 @@ impl super::Loader {
             self.pm_error(vcpu_id, PMERR_NO_MSG_QUEUE);
             return ApiResult::Normal(0);
         }
+        if !self.pm_check_flags(vcpu_id, fl_style, super::pm_flags::WINDOW_STYLES) { return ApiResult::Normal(0); }
+        // "A 4-byte value outside the range -32 768 to +32 767 cannot be
+        // converted to a SHORT". An id of -1, which programs give what needs
+        // none, is the USHORT 0xFFFF (Warpine's reading).
+        let is_short = |v: i32| i16::try_from(v).is_ok();
+        let id = if id == u32::MAX { u32::from(u16::MAX) } else { id };
+        if ![x, y, cx, cy].into_iter().all(is_short) || id > u32::from(u16::MAX) {
+            return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
+        }
+        let (x, y, cx, cy) = bound_window_geometry(x, y, cx, cy);
 
         let (class_name, menu_items) = self.new_window_class(class_ptr, ctl_ptr);
         let text = if !name_ptr.is_null() { self.window_text_at(name_ptr, self.thread_codepage(vcpu_id)) } else { String::new() };
@@ -489,6 +519,7 @@ mod tests {
             let mut wm = loader.shared.window_mgr.lock_or_recover();
             let hmq = wm.create_mq(TEST_CODEPAGE);
             wm.tid_to_hmq.insert(0, hmq);
+            wm.register_class("MenuTest".into(), 0x1234, 0);
         }
         // One-item wrc MENUTEMPLATE ("File", id 100) registered as RT_MENU id 7.
         let base: u32 = 0x5000;

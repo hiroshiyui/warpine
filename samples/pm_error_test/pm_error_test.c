@@ -42,6 +42,7 @@
  */
 #define INCL_WIN
 #define INCL_GPIERRORS
+#define INCL_SHLERRORS
 #define INCL_DOSPROCESS
 #define INCL_DOSSEMAPHORES
 #define INCL_DOSERRORS
@@ -305,7 +306,7 @@ int main( void )
     check( "WinAlarm(WA_WARNING)", WinAlarm( HWND_DESKTOP, WA_WARNING ), TRUE );
     check( "WinAlarm(WA_NOTE)", WinAlarm( HWND_DESKTOP, WA_NOTE ), TRUE );
     check( "WinAlarm(WA_ERROR)", WinAlarm( HWND_DESKTOP, WA_ERROR ), TRUE );
-    check_fails( hab, "WinAlarm(3)", WinAlarm( HWND_DESKTOP, 3 ), PMERR_INVALID_FLAG );
+    check_fails( hab, "WinAlarm(3)", WinAlarm( HWND_DESKTOP, 3 ), PMERR_INVALID_PARM );
     check_fails( hab, "WinSetSysValue(SV_SWAPBUTTON, 2)",
                  WinSetSysValue( HWND_DESKTOP, SV_SWAPBUTTON, 2 ), PMERR_PARAMETER_OUT_OF_RANGE );
     check_fails( hab, "WinSetSysValue(SV_CXICON, 16)",

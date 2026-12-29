@@ -299,12 +299,11 @@ impl Loader {
         self.shared.window_mgr.lock_or_recover().hooks.enter_send(tid);
         super::interrupt::begin_call(tid_of_vcpu(tid), false);
         super::we_exec::drop_whole_result();
-        let before = self.shared.pm_errors.take(tid);
+        let own = self.shared.pm_errors.lend(tid);
         let result = self.send_here(tid, (hwnd, msg), (mp1, mp2));
         let result = self.send_deferred_focus(tid, result);
         super::interrupt::end_call();
-        let error = self.shared.pm_errors.take(tid);
-        if before != 0 { self.shared.pm_errors.set_id(tid, before); }
+        let error = self.shared.pm_errors.give_back(tid, own);
         self.shared.window_mgr.lock_or_recover().hooks.leave_send(tid);
         let mut chain = self.result_chain(tid, result);
         chain.answers = Some(Answers { send, after, error });
@@ -526,6 +525,7 @@ mod tests {
     fn a_built_in_windows_result_and_error_are_the_senders() {
         let (l, _, list) = setup();
         l.pm_error(HERE, PMERR_INVALID_FLAG);
+        let recorded = l.shared.pm_errors.sets(HERE);
         let mut c = chain(l.win_send_msg(THERE, list, LM_QUERYITEMCOUNT, 0, 0));
         let send = hand_over(&l, &mut c);
         let run = chain(l.win_wait_msg(HERE, 0, 0));
@@ -533,6 +533,7 @@ mod tests {
         assert_eq!(l.finish_chain(&run), ChainEnd::Rerun(ORD_WAIT_MSG));
         assert_eq!(answer(&l, send), OwnAnswer { taken: true, wide: 0, value: 0, error: 0 });
         assert_eq!(l.shared.pm_errors.take(HERE) & 0xFFFF, PMERR_INVALID_FLAG, "its own error kept");
+        assert_eq!(l.shared.pm_errors.sets(HERE), recorded, "kept, not recorded again");
         let mut c = chain(l.win_send_msg(THERE, list, WM_USER, 0x1_0000_0000_0000, 0));
         let send = hand_over(&l, &mut c);
         let run = chain(l.win_wait_msg(HERE, 0, 0));

@@ -125,6 +125,12 @@ fn int_atom(n: u32) -> AtomResult<u32> {
     if (1..=MAX_INTEGER_ATOM).contains(&n) { Ok(n) } else { Err(PMERR_INVALID_INTEGER_ATOM) }
 }
 
+/// The integer atom `atom` of a call that takes an atom, not a name: 0 is
+/// none, "the specified atom does not exist in the atom table".
+fn held_int_atom(atom: u32) -> AtomResult<u32> {
+    int_atom(atom).map_err(|_| PMERR_INVALID_ATOM)
+}
+
 /// Check a string name's length.
 fn str_name(name: &[u8]) -> AtomResult<&[u8]> {
     if name.is_empty() || name.len() > MAX_ATOM_NAME { Err(PMERR_INVALID_ATOM_NAME) } else { Ok(name) }
@@ -170,7 +176,7 @@ impl AtomTable {
     /// `WinDeleteAtom`: one use less; the atom goes at zero.
     pub fn delete(&mut self, atom: u32) -> AtomResult<()> {
         if atom <= MAX_INTEGER_ATOM {
-            return int_atom(atom).map(|_| ());
+            return held_int_atom(atom).map(|_| ());
         }
         let a = self.atoms.get_mut(&atom).ok_or(PMERR_INVALID_ATOM)?;
         // A count that reached the maximum stays (the atom is locked).
@@ -189,7 +195,7 @@ impl AtomTable {
     /// The name of `atom` (`"#n"` for an integer atom).
     pub fn name(&self, atom: u32) -> AtomResult<Vec<u8>> {
         if atom <= MAX_INTEGER_ATOM {
-            return int_atom(atom).map(|n| format!("#{n}").into_bytes());
+            return held_int_atom(atom).map(|n| format!("#{n}").into_bytes());
         }
         self.atoms.get(&atom).map(|a| a.name.clone()).ok_or(PMERR_INVALID_ATOM)
     }
@@ -197,7 +203,7 @@ impl AtomTable {
     /// The usage count of `atom`.
     pub fn usage(&self, atom: u32) -> AtomResult<u32> {
         if atom <= MAX_INTEGER_ATOM {
-            return int_atom(atom).map(|_| MAX_USAGE);
+            return held_int_atom(atom).map(|_| MAX_USAGE);
         }
         self.atoms.get(&atom).map(|a| a.usage).ok_or(PMERR_INVALID_ATOM)
     }
@@ -303,13 +309,26 @@ impl super::Loader {
     }
 
     /// The atom name a program passes at `psz`.
-    fn atom_name(&self, psz: GuestPtr) -> AtomResult<AtomName> {
+    ///
+    /// It may name an atom by its number: "the high order word of the string
+    /// is minus one", or a `!` with the atom in the next four bytes. A string
+    /// atom is then looked up in table `h`.
+    fn atom_name(&self, tid: u32, h: u32, psz: GuestPtr) -> AtomResult<AtomName> {
         // An integer atom is a value below 4 GB at either width.
-        if let Some(v) = self.low_of(psz).filter(|v| v >> 16 == INT_ATOM_MARK) {
-            return Ok(AtomName::Int(v & 0xFFFF));
-        }
-        self.cstr_at(psz, MAX_ATOM_NAME).map(|b| AtomName::from_bytes(&b))
-            .ok_or(PMERR_INVALID_ATOM_NAME)
+        let marked = self.low_of(psz).filter(|v| v >> 16 == INT_ATOM_MARK).map(|v| v & 0xFFFF);
+        let name = match marked {
+            Some(_) => Vec::new(),
+            None => self.cstr_at(psz, MAX_ATOM_NAME).ok_or(PMERR_INVALID_ATOM_NAME)?,
+        };
+        let numbered = || psz.checked_add(1).and_then(|p| self.read_at::<u32>(p)).ok_or(PMERR_INVALID_ATOM_NAME);
+        let atom = match marked {
+            Some(atom) => atom,
+            None if name.first() == Some(&b'!') => numbered()?,
+            None => return Ok(AtomName::from_bytes(&name)),
+        };
+        if atom <= MAX_INTEGER_ATOM { return Ok(AtomName::Int(atom)); }
+        self.atom_name_bytes(tid, h, atom).map(AtomName::Str)
+            .map_err(|e| if e == PMERR_INVALID_ATOM { PMERR_ATOM_NAME_NOT_FOUND } else { e })
     }
 
     /// A value, or 0 with the error recorded for `WinGetLastError`.
@@ -386,7 +405,7 @@ impl super::Loader {
     /// `WinAddAtom(hAtomTbl, pszAtomName)` → ATOM (0 on error).
     pub(super) fn win_add_atom(&self, tid: u32, h: u32, psz: GuestPtr) -> ApiResult {
         let r = (|| {
-            let name = self.atom_name(psz)?;
+            let name = self.atom_name(tid, h, psz)?;
             if let Some(link) = self.session_atoms(h) {
                 return self.session_atom_value(link, WinCall::AtomAdd { name: self.atom_text(tid, &name) });
             }
@@ -398,7 +417,7 @@ impl super::Loader {
     /// `WinFindAtom(hAtomTbl, pszAtomName)` → ATOM (0 when not there).
     pub(super) fn win_find_atom(&self, tid: u32, h: u32, psz: GuestPtr) -> ApiResult {
         let r = (|| {
-            let name = self.atom_name(psz)?;
+            let name = self.atom_name(tid, h, psz)?;
             if let Some(link) = self.session_atoms(h) {
                 return self.session_atom_value(link, WinCall::AtomFind { name: self.atom_text(tid, &name) });
             }
@@ -503,7 +522,7 @@ mod tests {
         assert!(t.is_empty());
         assert_eq!(t.add(&AtomName::Int(0)), Err(PMERR_INVALID_INTEGER_ATOM));
         assert_eq!(t.add(&AtomName::Int(MAX_INTEGER_ATOM + 1)), Err(PMERR_INVALID_INTEGER_ATOM));
-        assert_eq!(t.name(0), Err(PMERR_INVALID_INTEGER_ATOM));
+        assert_eq!((t.name(0), t.usage(0), t.delete(0)), (Err(PMERR_INVALID_ATOM), Err(PMERR_INVALID_ATOM), Err(PMERR_INVALID_ATOM)));
     }
 
     #[test]

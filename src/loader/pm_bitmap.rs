@@ -569,6 +569,7 @@ impl super::Loader {
         if !self.shared.window_mgr.lock_or_recover().ps_map.contains_key(&hps) {
             return self.pm_fail(vcpu_id, PMERR_INV_HPS);
         }
+        if !self.pm_check_flags(vcpu_id, fl, super::pm_flags::BITMAP_FLAGS) { return ApiResult::Normal(0); }
         let rect = |p: GuestPtr| -> Option<(i64, i64, i64, i64)> {
             let v = |i: u64| self.i32_at(p, 4 * i).map(|v| v as i64);
             Some((v(0)?, v(1)?, v(2)?, v(3)?))

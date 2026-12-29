@@ -585,7 +585,7 @@ impl Loader {
     fn win_font_dlg_at(&self, tid: u32, hwnd_p: u32, hwnd_o: u32, pfntd: u32, program: Option<u32>) -> ApiResult {
         let Some(fd) = self.guest_read_bytes(pfntd, FONTDLG_SIZE).filter(|_| pfntd != 0)
             .as_deref().and_then(parse_fontdlg) else {
-            return ApiResult::Normal(0);
+            return self.pm_fail(tid, PMERR_INVALID_PARAMETERS);
         };
         // The dialog writes its outcome there, now or when it ends:
         // checked first (ADR-0193 rule 6), then written with `write_out`.

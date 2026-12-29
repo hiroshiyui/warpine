@@ -147,6 +147,7 @@ impl Loader {
         // command written there; the window itself is not used.
         if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
         if pqmsg == 0 { return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS); }
+        if self.shared.window_mgr.lock_or_recover().accel_table(haccel).is_none() { return self.pm_fail(vcpu_id, PMERR_INVALID_HACCEL); }
         if self.guest_read::<u32>(pqmsg.wrapping_add(4)) != Some(WM_CHAR) { return ApiResult::Normal(0); }
         let mp1 = self.guest_read::<u32>(pqmsg.wrapping_add(8)).unwrap_or(0);
         let mp2 = self.guest_read::<u32>(pqmsg.wrapping_add(12)).unwrap_or(0);

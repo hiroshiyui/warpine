@@ -67,6 +67,16 @@ fn drawn_pointer(img: &crate::gui::pointer::PointerImage, mini: Option<&crate::g
     (w, h, reduced, Some(larger))
 }
 const DTYP_USER: i32 = 16384;
+const PMERR_MSGID_TOO_SMALL: u32 = 0x104F;
+const PMERR_DATATYPE_TOO_SMALL: u32 = 0x1048;
+const PMERR_DATATYPE_NOT_UNIQUE: u32 = 0x1046;
+const PMERR_ARRAY_TOO_SMALL: u32 = 0x103E;
+const PMERR_INV_CODEPAGE: u32 = 0x2052;
+const PMERR_INVALID_SRC_CODEPAGE: u32 = 0x101D;
+const PMERR_INVALID_DST_CODEPAGE: u32 = 0x101E;
+/// What `WinCpTranslateChar` and `WinCpTranslateString` give for a character
+/// the code page lacks.
+const PM_SUBSTITUTE_BYTE: u8 = 0xFF;
 use super::pm_records::{encode_window_pos, parse_window_pos};
 
 impl super::Loader {
@@ -80,24 +90,28 @@ impl super::Loader {
                 // WinUpper(HAB hab, ULONG idcp, ULONG idcc, PSZ psz) -> ULONG: the string in
                 // upper case, in place; its length.
                 let (cp, psz) = (self.helper_cp(vcpu_id, read_stack(8)), ptr(3));
-                let mut text = self.helper_bytes_at(psz);
+                let Some(mut text) = self.string_arg(vcpu_id, psz) else { return Some(ApiResult::Normal(0)) };
                 // A string it cannot write is left whole: 0 converted.
                 if !text.is_empty() {
-                    if !self.output_ok_at(psz, text.len()) { return Some(ApiResult::Normal(0)); }
+                    let writable = self.output_ok_at(psz, text.len());
                     super::stubs::map_case_bytes(&mut text, cp);
-                    if self.write_bytes_at(psz, &text).is_none() { return Some(ApiResult::Normal(0)); }
+                    if !writable || self.write_bytes_at(psz, &text).is_none() {
+                        return Some(self.pm_fail(vcpu_id, PMERR_INVALID_STRING_PARM));
+                    }
                 }
                 ApiResult::Normal(text.len() as u32)
             }
             894 => {
                 // WinUpperChar(HAB hab, ULONG idcp, ULONG idcc, ULONG c) -> ULONG
-                let cp = self.helper_cp(vcpu_id, read_stack(8));
-                ApiResult::Normal(upper_char(read_stack(16), cp))
+                let idcp = read_stack(8);
+                if idcp != 0 && !super::codepage::is_known(idcp) { return Some(self.pm_fail(vcpu_id, PMERR_INV_CODEPAGE)); }
+                ApiResult::Normal(upper_char(read_stack(16), self.helper_cp(vcpu_id, idcp)))
             }
             791 => {
                 // WinNextChar(HAB hab, ULONG idcp, ULONG idcc, PSZ psz) -> PSZ: the next
                 // character (a DBCS pair counts as one); the null stays.
                 let (cp, psz) = (self.helper_cp(vcpu_id, read_stack(8)), ptr(3));
+                self.string_ok(vcpu_id, psz);
                 self.pointer_result(self.next_char(psz, cp))
             }
             795 => {
@@ -105,6 +119,7 @@ impl super::Loader {
                 let cp = self.helper_cp(vcpu_id, read_stack(8));
                 // Both in one string: compared as the program's addresses.
                 let (start, at) = (ptr(3), ptr(4));
+                if !self.string_ok(vcpu_id, start) || !self.string_ok(vcpu_id, at) { return Some(self.pointer_result(start)); }
                 let (first, end) = (self.mparam_of(start), self.mparam_of(at));
                 if end <= first { return Some(self.pointer_result(start)); }
                 let (mut prev, mut p) = (start, start);
@@ -121,10 +136,11 @@ impl super::Loader {
                 // ULONG reserved) -> WCS_EQ / WCS_LT / WCS_GT by the codepage's collating
                 // sequence (DosQueryCollate's).
                 let cp = self.helper_cp(vcpu_id, read_stack(8));
-                let (a, b) = (ptr(3), ptr(4));
-                if a.is_null() || b.is_null() { return Some(ApiResult::Normal(WCS_ERROR)); }
-                let key = |p: GuestPtr| super::codepage::collate_key(&self.helper_bytes_at(p), cp);
-                ApiResult::Normal(match key(a).cmp(&key(b)) {
+                let (Some(a), Some(b)) = (self.string_arg(vcpu_id, ptr(3)), self.string_arg(vcpu_id, ptr(4))) else {
+                    return Some(ApiResult::Normal(WCS_ERROR));
+                };
+                let key = |text: &[u8]| super::codepage::collate_key(text, cp);
+                ApiResult::Normal(match key(&a).cmp(&key(&b)) {
                     std::cmp::Ordering::Equal => WCS_EQ,
                     std::cmp::Ordering::Less => WCS_LT,
                     std::cmp::Ordering::Greater => WCS_GT,
@@ -133,20 +149,29 @@ impl super::Loader {
             711 => {
                 // WinCpTranslateChar(HAB hab, ULONG cpSrc, UCHAR chSrc, ULONG cpDst) -> UCHAR
                 let (src, ch, dst) = (read_stack(8), read_stack(12) as u8, read_stack(16));
+                if !self.codepages_ok(vcpu_id, src, dst) { return Some(ApiResult::Normal(0)); }
                 let text = super::codepage::cp_decode(&[ch], src);
-                ApiResult::Normal(super::codepage::cp_encode(&text, dst).first().copied().unwrap_or(0) as u32)
+                let (out, _) = super::codepage::cp_encode_with(&text, dst, PM_SUBSTITUTE_BYTE);
+                ApiResult::Normal(out.first().copied().unwrap_or(0) as u32)
             }
             712 => {
                 // WinCpTranslateString(HAB hab, ULONG cpSrc, PSZ pszSrc, ULONG cpDst,
                 // ULONG cchDestMax, PSZ pchDest) -> BOOL: at most cchDestMax bytes, the null
-                // included.
+                // included. "An error is raised if this is not large enough": what
+                // fits is written all the same (Warpine's choice).
                 let (src, psz, dst, max, out) = (read_stack(8), ptr(2), read_stack(16), read_stack(20), ptr(5));
-                if psz.is_null() || out.is_null() || max == 0 { return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS)); }
-                let text = super::codepage::cp_decode(&self.helper_bytes_at(psz), src);
-                let mut bytes = super::codepage::cp_encode(&text, dst);
-                bytes.truncate(max as usize - 1);
+                if !self.codepages_ok(vcpu_id, src, dst) { return Some(ApiResult::Normal(0)); }
+                let Some(text) = self.string_arg(vcpu_id, psz) else { return Some(ApiResult::Normal(0)) };
+                if max == 0 { return Some(self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE)); }
+                let text = super::codepage::cp_decode(&text, src);
+                let (mut bytes, _) = super::codepage::cp_encode_with(&text, dst, PM_SUBSTITUTE_BYTE);
+                let fits = bytes.len() < max as usize;
+                if !fits { bytes.truncate(super::codepage::whole_characters(&bytes[..max as usize - 1], dst)); }
                 bytes.push(0);
-                ApiResult::Normal(self.write_bytes_at(out, &bytes).is_some() as u32)
+                if out.is_null() || self.write_bytes_at(out, &bytes).is_none() {
+                    return Some(self.pm_fail(vcpu_id, PMERR_INVALID_STRING_PARM));
+                }
+                ApiResult::Normal(self.pm_check(vcpu_id, fits, PMERR_PARAMETER_OUT_OF_RANGE) as u32)
             }
             750 => {
                 // WinGetCurrentTime(HAB hab) -> ULONG: milliseconds, on the clock of the
@@ -248,6 +273,7 @@ impl super::Loader {
             759 => {
                 // WinGetScreenPS(HWND hwndDesktop) -> HPS: a presentation space for the
                 // whole screen, freed by WinReleasePS.
+                if !self.check_desktop_arg(vcpu_id, read_stack(4)) { return Some(ApiResult::Normal(0)); }
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 let hps = wm.create_ps(HWND_DESKTOP);
                 if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.origin = PsOrigin::Cached; }
@@ -362,6 +388,7 @@ impl super::Loader {
                 // WinCreatePointer(HWND hwndDesktop, HBITMAP hbmPointer, BOOL fPointer,
                 // LONG xHotspot, LONG yHotspot) -> HPOINTER: from a two-tone bitmap twice
                 // the pointer's height (AND mask above, XOR mask below).
+                if !self.check_desktop_arg(vcpu_id, read_stack(4)) { return Some(ApiResult::Normal(0)); }
                 let info = [read_stack(12), read_stack(16), read_stack(20), read_stack(8), 0, 0, 0];
                 self.create_pointer_from(vcpu_id, info)
             }
@@ -369,6 +396,7 @@ impl super::Loader {
                 // WinCreatePointerIndirect(HWND hwndDesktop, PPOINTERINFO pptri) -> HPOINTER:
                 // the masks, a colour bitmap when hbmColor is given, and the mini icon's
                 // masks and colours when hbmMiniPointer is (DP_MINI draws it).
+                if !self.check_desktop_arg(vcpu_id, read_stack(4)) { return Some(ApiResult::Normal(0)); }
                 let p = ptr(1);
                 let mut info = [0u32; 7];
                 for (k, v) in info.iter_mut().enumerate() {
@@ -411,6 +439,7 @@ impl super::Loader {
                     (mgr.shape(hptr), mgr.mini(hptr))
                 };
                 let Some(shape) = shape else { return Some(self.pm_fail(vcpu_id, PMERR_INVALID_HPTR)) };
+                if !self.pm_check_flags(vcpu_id, fs, DP_HALFTONED | DP_INVERTED | DP_MINI) { return Some(ApiResult::Normal(0)); }
                 let image = match shape {
                     crate::gui::pointer::PointerShape::Image(img) => Some(img),
                     crate::gui::pointer::PointerShape::System(_) => hptr
@@ -494,7 +523,7 @@ impl super::Loader {
                 // WinRegisterUserMsg(HAB hab, ULONG msgid, LONG datatype1, LONG dir1,
                 // LONG datatype2, LONG dir2, LONG datatyper) -> BOOL: recorded.
                 let msg = read_stack(8);
-                if msg == 0 { return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS)); }
+                if msg < WM_USER { return Some(self.pm_fail(vcpu_id, PMERR_MSGID_TOO_SMALL)); }
                 let types = [read_stack(12), read_stack(16), read_stack(20), read_stack(24), read_stack(28)];
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 if wm.user_msgs.len() >= MAX_USER_TYPES && !wm.user_msgs.contains_key(&msg) {
@@ -508,14 +537,20 @@ impl super::Loader {
                 // WinRegisterUserDatatype(HAB hab, LONG datatype, LONG count, PLONG types)
                 // -> BOOL: recorded.
                 let (dt, n, p) = (read_stack(8) as i32, read_stack(12) as i32, ptr(3));
-                if dt < DTYP_USER || n <= 0 || n > MAX_USER_TYPE_FIELDS || p.is_null() {
+                if dt < DTYP_USER { return Some(self.pm_fail(vcpu_id, PMERR_DATATYPE_TOO_SMALL)); }
+                if n <= 0 { return Some(self.pm_fail(vcpu_id, PMERR_ARRAY_TOO_SMALL)); }
+                if n > MAX_USER_TYPE_FIELDS || p.is_null() {
                     return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS));
                 }
                 let Some(fields) = (0..n as u64).map(|k| self.i32_at(p, k * 4)).collect::<Option<Vec<i32>>>() else {
                     return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS));
                 };
                 let mut wm = self.shared.window_mgr.lock_or_recover();
-                if wm.user_datatypes.len() >= MAX_USER_TYPES && !wm.user_datatypes.contains_key(&dt) {
+                if wm.user_datatypes.contains_key(&dt) {
+                    drop(wm);
+                    return Some(self.pm_fail(vcpu_id, PMERR_DATATYPE_NOT_UNIQUE));
+                }
+                if wm.user_datatypes.len() >= MAX_USER_TYPES {
                     drop(wm);
                     return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS));
                 }
@@ -791,7 +826,20 @@ impl super::Loader {
     /// The codepage of a string helper: `idcp`, or the thread's queue's
     /// when 0.
     fn helper_cp(&self, vcpu_id: u32, idcp: u32) -> u32 {
-        if idcp == 0 { self.thread_codepage(vcpu_id) } else { idcp }
+        if super::codepage::is_known(idcp) { idcp } else { self.thread_codepage(vcpu_id) }
+    }
+    /// Whether a string can be read at `p`; else `PMERR_INVALID_STRING_PARM`.
+    fn string_ok(&self, vcpu_id: u32, p: GuestPtr) -> bool {
+        self.pm_check(vcpu_id, !p.is_null() && self.read_bytes_at(p, 1).is_some(), PMERR_INVALID_STRING_PARM)
+    }
+    /// The string at `p`, when one can be read there (`string_ok`).
+    fn string_arg(&self, vcpu_id: u32, p: GuestPtr) -> Option<Vec<u8>> {
+        self.string_ok(vcpu_id, p).then(|| self.helper_bytes_at(p))
+    }
+    /// Whether Warpine knows both code pages of a translation.
+    fn codepages_ok(&self, vcpu_id: u32, src: u32, dst: u32) -> bool {
+        self.pm_check(vcpu_id, super::codepage::is_known(src), PMERR_INVALID_SRC_CODEPAGE)
+            && self.pm_check(vcpu_id, super::codepage::is_known(dst), PMERR_INVALID_DST_CODEPAGE)
     }
 
     /// The bytes of the string at `p` (without its null), at most
