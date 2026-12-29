@@ -8,7 +8,7 @@ use log::debug;
 use super::constants::*;
 use super::guest_ptr::GuestPtr;
 use super::mutex_ext::MutexExt;
-use super::pm_startapp::{SAF_BACKGROUND, SAF_MAXIMIZED, SAF_MINIMIZED, StartOptions};
+use super::pm_startapp::{SAF_BACKGROUND, SAF_MAXIMIZED, SAF_MINIMIZED, START_INVISIBLE, StartOptions};
 use super::pm_structs::CreateStruct;
 use super::pm_types::{MenuItem, WindowManager};
 use super::ApiResult;
@@ -255,7 +255,10 @@ impl super::Loader {
         wm.layout_frame(h_frame);
         // VDR-B1/E1: register in Z-order stack (top-most) and set focus.
         wm.z_push_top(h_frame);
-        let background = start.as_ref().is_some_and(|s| s.options & SAF_BACKGROUND != 0);
+        let asked = start.as_ref().map_or(0, |s| s.options);
+        let hidden = asked & START_INVISIBLE != 0;
+        if hidden && let Some(w) = wm.get_window_mut(h_frame) { w.visible = false; }
+        let background = hidden || asked & SAF_BACKGROUND != 0;
         if !background { wm.focused_hwnd = h_frame; }
         // FCF_TASKLIST: a switch-list entry with the frame's title
         // (WinStartApp's, if it gave one), removed with the frame

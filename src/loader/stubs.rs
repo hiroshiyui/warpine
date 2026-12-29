@@ -1159,23 +1159,6 @@ impl super::Loader {
         self.open_sem(super::ipc::SemKind::Mutex, psz_name, phmtx)
     }
 
-    // ── Step 9: Session Management Stubs ──
-
-    pub fn dos_start_session(&self, _p_start_data: u32, _p_id_session: u32, _p_pid: u32) -> u32 {
-        warn!("  DosStartSession - not implemented");
-        ERROR_INVALID_FUNCTION
-    }
-
-    pub fn dos_set_session(&self, _id_session: u32, _p_status: u32) -> u32 {
-        warn!("  DosSetSession - not implemented");
-        ERROR_INVALID_FUNCTION
-    }
-
-    pub fn dos_stop_session(&self, _scope: u32, _id_session: u32) -> u32 {
-        warn!("  DosStopSession - not implemented");
-        ERROR_INVALID_FUNCTION
-    }
-
     // ── System Information (needed by 4OS2 init, also used by Subsystem 2) ──
 
     /// DosQuerySysInfo (ordinal 348): query system information.

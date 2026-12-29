@@ -306,6 +306,15 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             _ => "?",
         },
 
+        // ── SESMGR ────────────────────────────────────────────────
+        o if (SESMGR_BASE..NLS_BASE).contains(&o) => match o - SESMGR_BASE {
+            37 => "DosStartSession",
+            38 => "DosSelectSession",
+            39 => "DosSetSession",
+            40 => "DosStopSession",
+            _ => "?",
+        },
+
         // ── MSG ───────────────────────────────────────────────────
         o if (MSG_BASE..MDM_BASE).contains(&o) => match o - MSG_BASE {
             4 => "DosInsertMessage",
@@ -1323,6 +1332,15 @@ pub fn arg_names_for_ordinal(ordinal: u32) -> &'static [&'static str] {
             6 => &["cb", "pcc", "pBuf"],
             7 => &["cb", "pcc", "pch"],
             8 => &["cb", "pcc", "pch", "pcch"],
+            _ => &[],
+        },
+
+        // ── SESMGR ────────────────────────────────────────────────────────
+        o if (SESMGR_BASE..NLS_BASE).contains(&o) => match o - SESMGR_BASE {
+            37 => &["psd", "pidSession", "ppid"],
+            38 => &["idSession"],
+            39 => &["idSession", "psd"],
+            40 => &["scope", "idSession"],
             _ => &[],
         },
 

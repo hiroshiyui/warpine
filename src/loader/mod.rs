@@ -237,6 +237,7 @@ mod npipe_api;
 mod npipe_sem;
 pub mod inherit;
 mod child_start;
+pub mod sessions;
 pub mod config_sys;
 pub mod config_sys_parse;
 pub mod session_records;
@@ -736,6 +737,8 @@ pub struct SharedState {
     /// Children `DosKillProcess` was used on; whether this process is
     /// being ended from outside (`signals.rs`).
     pub kills: Mutex<signals::KillTable>,
+    /// The sessions this process started (`sessions.rs`). A leaf lock.
+    pub(crate) sessions: Mutex<sessions::SessionTable>,
     /// The process's clock: the host's plus the offset `DosSetDateTime`
     /// set or the parent passed on (`clock.rs`, ADR-0039).
     pub clock: clock::SessionClock,
@@ -925,7 +928,7 @@ impl Loader {
             named_pipes.close_warpine_pipes();
             profiles.confine(None);
         }
-        window_mgr.switch_list.own_process = startup.process_id();
+        (window_mgr.switch_list.own_process, window_mgr.switch_list.own_session) = (startup.process_id(), startup.process_id());
 
         let shared = Arc::new(SharedState {
             mem_mgr: Mutex::new(mem_mgr),
@@ -1000,6 +1003,7 @@ impl Loader {
             suballoc: Default::default(),
             suballoc_area: Default::default(),
             kills: Default::default(),
+            sessions: Default::default(),
             clock: clock::SessionClock::from_env(),
             infoseg_refresher: AtomicBool::new(false),
             drag_channel: Default::default(),
@@ -1165,6 +1169,7 @@ impl Loader {
             suballoc:     Default::default(),
             suballoc_area: Default::default(),
             kills:        Default::default(),
+            sessions:     Default::default(),
             clock:        Default::default(),
             infoseg_refresher: AtomicBool::new(false),
             drag_channel: Default::default(),

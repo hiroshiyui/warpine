@@ -52,6 +52,7 @@ int main(void)
     if (strncmp(args, "child ", 6) == 0) {
         if (args[6] == 'n') return (int)nested();
         if (strchr("kpw", args[6]) != NULL) return (int)other_thread_call(args[6], args + 8);
+        if (strchr("STURQD", args[6]) != NULL) return (int)other_session_call(args[6], args + 8);
         return (int)other_program(args[6], args + 8);
     }
     files();
@@ -59,6 +60,7 @@ int main(void)
     modules();
     programs();
     threads_and_processes();
+    sessions();
     printf("kernel_errors: done, %d shown, %d failed\n", shown, failed);
     return failed ? 1 : 0;
 }

@@ -1661,6 +1661,7 @@ impl SdlRenderer {
             let mut wm = shared.window_mgr.lock_or_recover();
             let frame = wm.create_vio_frame(title, cols, rows);
             wm.add_vio_switch(shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed));
+            if let Some(start) = wm.start_options.take() { wm.start_vio_frame(&start); }
             frame
         };
         self.vio = Some(super::vio_window::VioWindow::new(frame));
@@ -2124,7 +2125,7 @@ impl SdlRenderer {
             }
             _ if (SC_WINDOWLIST_FIRST..SC_WINDOWLIST_FIRST + MAX_WINDOW_LIST_ITEMS as u32).contains(&id) => {
                 if let Some(&hwnd) = self.vio_window_list.get((id - SC_WINDOWLIST_FIRST) as usize) {
-                    crate::loader::pm_switch::host_switch_to(shared, hwnd);
+                    crate::loader::pm_switch::user_switch_to(shared, hwnd);
                 }
                 if let Some(vio) = self.vio.as_mut() { vio.update(shared); }
                 return true;

@@ -3,7 +3,7 @@
 //! other processes write: a named queue's request on the owner's socket, a
 //! thread directory's record, a `/proc/<pid>/stat` line, a shared
 //! semaphore's slot (round four), the shared-memory table, the queue table
-//! the tree table (round seven K2) and the service manager's record. What parses must
+//! the tree table (round seven K2), the table of related sessions and the service manager's record. What parses must
 //! encode back to bytes that parse to the same record, within its bounds.
 #![no_main]
 
@@ -64,4 +64,9 @@ fuzz_target!(|data: &[u8]| {
     let tree = parse_tree_table(data);
     assert_eq!(parse_tree_table(&format_tree_table(&tree)), tree, "tree table round trip");
     assert!(tree.len() <= MAX_TREE_LINES);
+    // The table of related sessions (`sessions.rs`).
+    let related = parse_session_table(data);
+    let text = format_session_table(&related);
+    assert_eq!(parse_session_table(&text), related, "session table round trip");
+    assert!(related.len() <= MAX_SESSION_LINES && text.len() <= MAX_SESSION_LINES * MAX_SESSION_LINE);
 });

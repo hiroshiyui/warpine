@@ -319,7 +319,7 @@ pub(crate) fn live_children(shared: &super::SharedState) -> usize {
         let _ = shared.child_exit_code(child.host, child.status);
         shared.kills.lock_or_recover().reaped(child.pid);
     }
-    execs + shared.window_mgr.lock_or_recover().apps.len()
+    execs + shared.window_mgr.lock_or_recover().apps.len() + shared.sessions.lock_or_recover().running()
 }
 
 /// A child allowed to start: its slot in the session's thread accounting
@@ -361,6 +361,8 @@ pub(crate) fn admit_child(shared: &super::SharedState, cmd: &mut std::process::C
     })?;
     cmd.env(PID_ENV, pid.to_string());
     cmd.env(PPID_ENV, shared.process_id().to_string());
+    // It joins this process's session, unless its starter begins one for it.
+    cmd.env(super::sessions::SESSION_ID_ENV, shared.session_id().to_string());
     crate::settings::pass_to_child(cmd);
     // Set again by `ProgramFile::command` for a program of a package.
     cmd.env_remove(PACKAGE_PROGRAM_ENV);
@@ -527,7 +529,9 @@ impl super::SharedState {
         // before claiming one (found with the desktop's Shut down, ADR-0190:
         // a program started beside another named itself 42 there).
         let id = self.process_id();
-        self.window_mgr.lock_or_recover().switch_list.own_process = id;
+        let session = self.session_id();
+        let mut wm = self.window_mgr.lock_or_recover();
+        (wm.switch_list.own_process, wm.switch_list.own_session) = (id, session);
     }
 
     /// The parent's OS/2 id (`pib_ulppid`).
@@ -1096,6 +1100,13 @@ impl super::Loader {
         }
         if files { self.add_child_files(&mut out); }
         out
+    }
+
+    /// The handles of a new session's program: its standard ones are its own.
+    pub(crate) fn session_handles(&self, files: bool) -> ChildHandles {
+        let mut handles = self.child_handles(files);
+        handles.list.retain(|h| h.handle > 2);
+        handles
     }
 
     /// Add the files a child inherits: one descriptor for all duplicates of

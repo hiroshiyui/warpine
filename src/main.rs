@@ -440,6 +440,7 @@ fn run_command_shell(args: &[&str]) {
         join_thread_session(&loader);
         start_session_services(&loader, None);
         confine(&loader, None);
+        loader.shell_listens(true);
         loader.run_builtin_cmd_main(args);
     } else {
         let host_args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
@@ -447,6 +448,7 @@ fn run_command_shell(args: &[&str]) {
         join_thread_session(&loader);
         start_session_services(&loader, None);
         confine(&loader, None);
+        loader.shell_listens(false);
         let shared = loader.get_shared();
         *shared.exe_name.lock_or_recover() = "CMD.EXE".to_string();
         let responder: Arc<dyn desktop::client::Responder> = loader.clone();
@@ -848,10 +850,17 @@ fn run_vio_session(shared: Arc<loader::SharedState>, title: &str,
             gui::SdlRenderer::new(&sdl, &shared.audio)
         }
     };
+    use loader::pm_startapp::{StartOptions, START_KEEP_WINDOW};
+    let stays = StartOptions::inherited().is_some_and(|s| s.options & START_KEEP_WINDOW != 0);
     renderer.attach_vio_window(&shared, &title);
     renderer.hear_the_session(&shared);
     start();
     gui::run_pm_loop(&mut renderer, shared.clone(), &gui_rx);
+    if stays {
+        shared.window_mgr.lock_or_recover().vio_program_ended(shared.active_codepage.load(Ordering::Relaxed));
+        loader::pm_switch::report_host_change(&shared);
+        gui::renderer::keep_window(&mut renderer, &shared, &gui_rx);
+    }
 
     shared.exit_requested.store(true, Ordering::Relaxed);
     shared.kbd_cond.notify_all();

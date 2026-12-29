@@ -3886,10 +3886,7 @@ fn ported_libcn_tools_load() {
     for tool in &tools {
         let (stdout, stderr, code, crashed) = run(tool, &[], &[]);
         let name = tool.file_name().unwrap().to_string_lossy();
-        // LIBCX0.DLL's 13 TCPIP32 imports resolve too (ADR-0182); one call it
-        // needs is not there yet (ADR-0245, round 6), and is told.
-        let told = concat!("LIBCX0.DLL needs calls that Warpine ", env!("CARGO_PKG_VERSION"), " does not have:\n  SESMGR.37 DosStartSession\nA newer");
-        let stderr = stderr.replace(told, "");
+        // LIBCX0.DLL's 13 TCPIP32 imports (ADR-0182) and its DosStartSession resolve too.
         for refused in ["Failed to load executable", "' failed:", "needs calls that", "needs what its modules", "needs modules that"] {
             assert!(!stderr.contains(refused), "{name}: {refused}\n{stderr}");
         }
@@ -4485,7 +4482,7 @@ const WE_AREA_GAPS: &str = "tests/we_area_gaps.txt";
 /// (its calls.inc, which `loader::we_places` writes; a call that becomes
 /// native joins it, and these counts with it).
 const WE_PLACES_DOS_CALLS: usize = 201;
-const WE_PLACES_PM_CALLS: usize = 274;
+const WE_PLACES_PM_CALLS: usize = 275;
 
 /// The resources of a classic OS/2 .res file, by (type, name): memory
 /// flags and data.

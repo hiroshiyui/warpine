@@ -61,6 +61,7 @@ impl NewChild {
     /// program opens a window whatever this process's own standard output
     /// is, and it gets no input of this process's.
     pub fn begin_session(&mut self) {
+        self.is_its_own_session();
         // It is not detached, whoever starts it, and has a host process
         // group of its own: so its own screen group and signal focus, apart
         // from its starter's (ADR-0093 addenda); the terminal's Ctrl+C is
@@ -76,6 +77,9 @@ impl NewChild {
         self.cmd.stdin(Stdio::null());
     }
 
+    /// Its session is not this process's, but has its own number.
+    pub fn is_its_own_session(&mut self) { self.cmd.env(super::sessions::SESSION_ID_ENV, self.pid.to_string()); }
+
     /// Spawn it. The command stays, with this process's copies of the
     /// streams given to it, until the `NewChild` is dropped.
     pub fn spawn(&mut self) -> std::io::Result<Child> {
@@ -85,11 +89,11 @@ impl NewChild {
     }
 
     /// Spawn it so that it ends however this process does
-    /// (`pm_startapp::spawn_following`).
-    pub fn spawn_following(&mut self) -> std::io::Result<Child> {
+    /// (`pm_startapp::spawn_following`), by host signal `end`.
+    pub fn spawn_following(&mut self, end: i32) -> std::io::Result<Child> {
         // The thread that forks it takes the command itself.
         let cmd = std::mem::replace(&mut self.cmd, Command::new(""));
-        let spawned = super::pm_startapp::spawn_following(cmd);
+        let spawned = super::pm_startapp::spawn_following(cmd, end);
         self.settle(&spawned);
         spawned
     }

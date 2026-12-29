@@ -127,6 +127,8 @@ own_texts! {
     // The menu of a text window, and what it says about its keys
     VIO_HELP = "H~elp...";
     VIO_FONT_SIZE = "~Font Size...";
+    /// The title of one that stays after its program (`DosStartSession`).
+    VIO_ENDED = "Ended: {title}";
     VIO_SCROLL = "Scro~ll";
     VIO_MARK = "M~ark";
     VIO_COPY = "C~opy";

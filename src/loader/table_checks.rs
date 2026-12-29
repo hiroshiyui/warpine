@@ -36,6 +36,7 @@ pub(crate) struct Holdings { memory: usize, semaphores: usize, queues: usize, pi
 const FAILS_AFTER_A_CHANGE: &[(&str, Option<u32>, &str)] = &[
     ("DosClose", None, "a file is closed even when its last write failed"),
     ("DosLoadModule", None, "a DLL whose initialization failed ran, and what it made is its own"),
+    ("DosStartSession", Some(super::constants::ERROR_SMG_START_IN_BACKGROUND), "a warning: the session runs, in the background"),
     ("DosFindFirst", Some(super::constants::ERROR_EAS_DIDNT_FIT), "it gives the first entry and the search's handle all the same"),
 ];
 
@@ -108,6 +109,8 @@ impl super::Loader {
     pub(crate) fn watch_call(&self, ordinal: u32) -> Option<Holdings> {
         if !cfg!(debug_assertions) || !is_kernel_call(ordinal) { return None; }
         if self.shared.threads.table.try_lock().ok()?.running_count() != 1 { return None; }
+        // The end of a session it started frees memory, or adds an element to a queue.
+        if self.shared.sessions.lock_or_recover().running() != 0 { return None; }
         Some(self.holdings())
     }
 
@@ -181,7 +184,7 @@ impl super::Loader {
 
 /// Whether `ordinal` is a call on the kernel's tables.
 fn is_kernel_call(ordinal: u32) -> bool {
-    matches!(module_for_ordinal(ordinal), "DOSCALLS" | "QUECALLS")
+    matches!(module_for_ordinal(ordinal), "DOSCALLS" | "QUECALLS" | "SESMGR")
 }
 
 #[cfg(test)]
@@ -226,7 +229,8 @@ mod tests {
         let sources: Vec<String> = std::fs::read_dir("src/loader").unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "rs"))
             .map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
         for &name in list.calls.keys().filter(|&&n| n != EVERY_CALL) {
-            assert!(super::super::api_registry::find_by_module_and_name("DOSCALLS", name).is_some(), "{name} is no call");
+            let known = |module| super::super::api_registry::find_by_module_and_name(module, name).is_some();
+            assert!(["DOSCALLS", "SESMGR"].into_iter().any(known), "{name} is no call");
         }
         for (name, error, entry) in list.calls.iter().flat_map(|(n, c)| c.errors.iter().map(move |(e, entry)| (n, e, entry))) {
             assert!(super::ERROR_NUMBERS.contains_key(error), "{name}: the SDK has no {error}");

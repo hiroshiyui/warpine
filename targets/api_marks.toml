@@ -34,6 +34,9 @@ DosSelToFlat = "provisional: the reference does not describe it"
 [QUECALLS]
 mark = "stable"
 
+[SESMGR]
+mark = "stable"
+
 [NLS]
 mark = "stable"
 

@@ -474,6 +474,9 @@ pub(crate) fn request_termination(shared: &SharedState, rc: u32, tc: u32) {
     wake_thread_1(shared);
 }
 
+/// Whether the process was asked to end from outside ([`end_session`]).
+pub(crate) fn ended_from_outside(shared: &SharedState) -> bool { shared.kills.lock_or_recover().ending }
+
 /// End the process `grace` from now if it has not ended by then.
 pub(crate) fn exit_after(shared: &Arc<SharedState>, grace: Duration) {
     let watched = Arc::clone(shared);
@@ -827,7 +830,7 @@ impl super::Loader {
     pub(crate) fn listen_for_signals(&self) {
         let shared = Arc::clone(&self.shared);
         let vm = Arc::clone(&self.vm);
-        super::host_signal::listen(move |request| {
+        super::host_signal::listen(true, move |request| {
             let loader = super::Loader { vm: Arc::clone(&vm), shared: Arc::clone(&shared) };
             match request {
                 HostRequest::Signal(XCPT_SIGNAL_KILLPROC) => end_session(&shared),
@@ -842,6 +845,31 @@ impl super::Loader {
                 // that Warpine calls: the default, to ignore one.
                 HostRequest::Priority => super::host_signal::take_priority_changes().for_each(|by| loader.change_priorities(by)),
                 HostRequest::Flag(flag) => { let _ = super::host_signal::take_flag_arg(flag); }
+            }
+        });
+    }
+
+    /// The same for the built-in `CMD.EXE`, which has no thread in guest
+    /// code: asked to end, it stops at its next command in a window
+    /// ([`asked_to_end`]), and at once on its standard streams, where it may
+    /// wait for input for good.
+    pub(crate) fn shell_listens(&self, on_streams: bool) {
+        let shared = Arc::clone(&self.shared);
+        let vm = Arc::clone(&self.vm);
+        super::host_signal::listen(false, move |request| {
+            match request {
+                HostRequest::Signal(XCPT_SIGNAL_KILLPROC) => {}
+                HostRequest::KillTree => super::Loader { vm: Arc::clone(&vm), shared: Arc::clone(&shared) }.kill_children(),
+                HostRequest::Priority => { super::host_signal::take_priority_changes().for_each(drop); return; }
+                HostRequest::Flag(flag) => { let _ = super::host_signal::take_flag_arg(flag); return; }
+                HostRequest::Signal(_) | HostRequest::Terminal(_) => { super::host_signal::interrupt(); return; }
+            }
+            end_session(&shared);
+            if on_streams {
+                shared.threads.ends_with(TC_KILLPROCESS);
+                shared.leave_thread_session();
+                super::exit_report::report(super::exit_report::End { code: SIGNAL_EXIT_CODE, ..shared.end() });
+                std::process::exit(SIGNAL_EXIT_CODE as i32);
             }
         });
     }

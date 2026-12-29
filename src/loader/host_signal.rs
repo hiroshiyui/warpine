@@ -325,6 +325,12 @@ impl ProcessHandle {
         host_signal_for(os2_signal).is_some_and(|sig| self.takes(sig) && self.send(sig))
     }
 
+    /// Ask the process and its descendants to end (`DosStopSession`), once
+    /// it takes that. False when it has ended.
+    pub fn end_tree(&self) -> bool {
+        request_signal(HostRequest::KillTree).is_some_and(|sig| self.takes(sig) && self.send(sig))
+    }
+
     /// Send host signal `sig` to the process. False once it has ended.
     pub fn send(&self, sig: i32) -> bool {
         // SAFETY: plain values; the pidfd is open; no `siginfo` (null).
@@ -440,6 +446,9 @@ pub fn note_interrupts() {
     }
 }
 
+/// Another process sent the shell `XCPT_SIGNAL_INTR` or `XCPT_SIGNAL_BREAK`: as when Ctrl+C is typed.
+pub fn interrupt() { INTERRUPTED.store(true, Ordering::SeqCst); }
+
 /// Whether Ctrl+C was typed since the last call ([`note_interrupts`]).
 pub fn take_interrupt() -> bool { INTERRUPTED.swap(false, Ordering::SeqCst) }
 
@@ -527,7 +536,8 @@ fn request_host_signals() -> Vec<i32> {
 
 /// Start listening for requests from other processes and the host (once
 /// per process): `deliver(request)` runs on a listener thread for each.
-pub fn listen(deliver: impl Fn(HostRequest) + Send + 'static) {
+/// Without `typed` ones, Ctrl+C at a terminal does what it did.
+pub fn listen(typed: bool, deliver: impl Fn(HostRequest) + Send + 'static) {
     static ONCE: Once = Once::new();
     let mut deliver = Some(deliver);
     ONCE.call_once(|| {
@@ -554,7 +564,7 @@ pub fn listen(deliver: impl Fn(HostRequest) + Send + 'static) {
             }
         });
         if spawned.is_err() { return; }
-        for sig in request_host_signals() {
+        for sig in request_host_signals().into_iter().filter(|sig| typed || ![libc::SIGINT, libc::SIGQUIT].contains(sig)) {
             if !install(sig, on_request) {
                 log::warn!("cannot install the handler of signal {}", sig);
             }

@@ -82,9 +82,9 @@ pub use super::session_records::MAX_TREE_LINES;
 const MAX_TREE_BYTES: usize = MAX_TREE_LINES * 48;
 /// The session-wide tables, removed with the last process: one that is not
 /// here would keep the session's directory for good.
-const TABLES: [&str; 6] =
+const TABLES: [&str; 7] =
     [SHARED_MEM_TABLE, SUBALLOC_TABLE, super::pmshapi::USER_PROFILE_TABLE, TREE_TABLE, super::queue_remote::QUEUE_TABLE,
-     super::signals::SIGNAL_FOCUS_TABLE];
+     super::signals::SIGNAL_FOCUS_TABLE, super::sessions::SESSION_TABLE];
 /// Tables a package's process may not change, kept in a directory beside
 /// the session's (its name and [`GUARDED_SUFFIX`]) that packages are not
 /// granted, as they are the session's directory: the user profile

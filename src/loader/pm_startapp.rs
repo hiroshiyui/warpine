@@ -69,6 +69,10 @@ pub const SAF_STARTCHILDAPP: u32 = 0x0002;
 pub const SAF_MAXIMIZED: u32 = 0x0004;
 pub const SAF_MINIMIZED: u32 = 0x0008;
 pub const SAF_BACKGROUND: u32 = 0x0010;
+/// Warpine's own beside them, of `DosStartSession` (`sessions.rs`): the
+/// window is made hidden, or stays when the program has ended.
+pub const START_INVISIBLE: u32 = 0x0100;
+pub const START_KEEP_WINDOW: u32 = 0x0200;
 /// The start options a program started by `WinStartApp` gets (Warpine's
 /// own variable): `options;fl,x,y,cx,cy;title` (title escaped).
 pub const START_ENV: &str = "WARPINE_STARTAPP";
@@ -118,7 +122,7 @@ pub struct StartOptions {
 /// `swpInitial` with its place and size bounded as `WinSetWindowPos`
 /// bounds them (`bound_window_geometry`): the first frame takes them
 /// directly, and `x + cx` must not overflow (code review 2026-12-08).
-fn bounded_swp(fl: u32, x: i64, y: i64, cx: i64, cy: i64) -> (u32, i32, i32, i32, i32) {
+pub(super) fn bounded_swp(fl: u32, x: i64, y: i64, cx: i64, cy: i64) -> (u32, i32, i32, i32, i32) {
     let v = |n: i64| n.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
     let (x, y, cx, cy) = super::pm_create::bound_window_geometry(v(x), v(y), v(cx), v(cy));
     (fl, x, y, cx, cy)
@@ -248,14 +252,14 @@ impl AppTable {
 
 /// Spawn a `SAF_STARTCHILDAPP` application, or an input method engine
 /// (`input::launcher`), so that it ends however this
-/// process does (round eight R7): killed, or ended by a fault, as well as
-/// at the normal end, where [`end_child_apps`] ends it. The child asks the
-/// kernel for `SIGKILL` when its parent goes (`PR_SET_PDEATHSIG`), and as
+/// process does (round eight R7), by host signal `end`: killed, or ended
+/// by a fault, as well as at the normal end, where [`end_child_apps`] ends
+/// it. The child asks the kernel for the signal when its parent goes (`PR_SET_PDEATHSIG`), and as
 /// that follows the thread that forked it, not the process, every child
 /// application is forked by one thread that lives as long as the process;
 /// a child whose parent had already gone before it asked ends at once. Its
 /// own child applications follow it the same way.
-pub(crate) fn spawn_following(mut cmd: Command) -> std::io::Result<std::process::Child> {
+pub(crate) fn spawn_following(mut cmd: Command, end: i32) -> std::io::Result<std::process::Child> {
     use std::os::unix::process::CommandExt;
     use std::sync::mpsc;
     type Request = (Command, mpsc::Sender<std::io::Result<std::process::Child>>);
@@ -265,7 +269,7 @@ pub(crate) fn spawn_following(mut cmd: Command) -> std::io::Result<std::process:
     // only async-signal-safe calls (prctl, getppid, _exit) on plain values.
     unsafe {
         cmd.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0) != 0 {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, end as libc::c_ulong, 0, 0, 0) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
             // The parent went before the request was made: end now.
@@ -344,7 +348,7 @@ impl super::Loader {
     /// the program it names reads it from its own (`pszStartupDir`; code
     /// review 2026-12-16); as given when it cannot be, or would grow past
     /// the record's bound.
-    fn qualified_icon(&self, icon: Vec<u8>) -> Vec<u8> {
+    pub(super) fn qualified_icon(&self, icon: Vec<u8>) -> Vec<u8> {
         let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
         let name = super::codepage::cp_decode(&icon, cp);
         let Ok(full) = self.shared.drive_mgr.lock_or_recover().qualified_name(&name) else { return icon };
@@ -443,7 +447,7 @@ impl super::Loader {
         new.begin_session();
         debug!("WinStartApp: {} {:?}", prog_path.module(), String::from_utf8_lossy(&params));
         let child_app = start.options & SAF_STARTCHILDAPP != 0;
-        let spawned = if child_app { new.spawn_following() } else { new.spawn() };
+        let spawned = if child_app { new.spawn_following(libc::SIGKILL) } else { new.spawn() };
         let child = spawned.map_err(|e| {
             warn!("WinStartApp: cannot start {}: {e}", prog_path.module());
             PMERR_CANNOT_START

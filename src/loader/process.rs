@@ -10,6 +10,7 @@ use log::{debug, warn};
 
 use super::child_start::{NewChild, NotStarted};
 use super::constants::*;
+use super::guest_ptr::GuestPtr;
 use super::mutex_ext::MutexExt;
 use super::program_file::{ProgramFile, Program};
 use super::doscalls::HandleTarget;
@@ -280,7 +281,7 @@ impl super::Loader {
     /// The program `DosExecPgm` is asked to run, or its error: looked at
     /// here, before a child is made, which would end at once (ADR-0220,
     /// 0244, 0247).
-    fn program_to_run(&self, prog_name: &str) -> Result<ProgramFile, u32> {
+    pub(super) fn program_to_run(&self, prog_name: &str) -> Result<ProgramFile, u32> {
         // No extension is added to the name.
         let file = self.find_program(prog_name, "")?;
         let program = Program::read(&self.shared, &file)?;
@@ -470,12 +471,17 @@ impl super::Loader {
     /// The failing object's name of `DosExecPgm` and `DosLoadModule`:
     /// `name` in the caller's buffer, cut to it.
     pub(super) fn report_failing_name(&self, p_objname: u32, cb_objname: u32, name: &str) {
-        if p_objname == 0 || cb_objname == 0 { return; }
+        self.report_failing_name_at(GuestPtr::narrow(p_objname), cb_objname, name);
+    }
+
+    /// The same for a pointer of either width.
+    pub(super) fn report_failing_name_at(&self, p_objname: GuestPtr, cb_objname: u32, name: &str) {
+        if p_objname.is_null() || cb_objname == 0 { return; }
         let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
-        let bytes = super::codepage::cp_encode(name, cp);
-        let n = bytes.len().min(cb_objname as usize - 1);
-        self.write_out_bytes(p_objname, &bytes[..n]);
-        self.write_out::<u8>(p_objname.wrapping_add(n as u32), 0);
+        let mut bytes = super::codepage::cp_encode(name, cp);
+        bytes.truncate(cb_objname as usize - 1);
+        bytes.push(0);
+        if self.write_bytes_at(p_objname, &bytes).is_none() { warn!("  the failing object's name went nowhere: its buffer was taken away"); }
     }
 
     /// Start the OS/2 program at `os2_path` (a drive path) as a process of
@@ -540,6 +546,7 @@ pub(crate) fn start_session_process(shared: &Arc<super::SharedState>, os2_path: 
                                     startup: impl FnOnce(&mut Command)) -> Option<Arc<std::sync::atomic::AtomicBool>> {
     let prog_path = shared.drive_mgr.lock_or_recover().resolve_to_host_path(os2_path).filter(|p| p.is_file())?;
     let mut new = NewChild::admit(shared).ok()?;
+    new.is_its_own_session();
     ProgramFile::Host(prog_path).command_arg(&mut new.cmd);
     startup(&mut new.cmd);
     new.cmd.env(super::inherit::ARG0_ENV, super::inherit::escape(os2_path.as_bytes()));

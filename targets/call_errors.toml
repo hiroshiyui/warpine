@@ -17,8 +17,8 @@
 # `cargo test` holds the sample's lines and this list against each other, a
 # debug build ends the program when a listed call answers an error that its
 # table does not have (`table_checks.rs`), and `gen_compat render` makes the
-# manual's list from it. The calls on files, memory, modules, programs and
-# threads are here; those of semaphores, pipes, queues and languages follow.
+# manual's list from it. The calls on files, memory, modules, programs,
+# threads and sessions are here; those of semaphores, pipes, queues and languages follow.
 
 [every call]
 ERROR_INVALID_PARAMETER = "own: a pointer the program has no memory at"
@@ -650,6 +650,53 @@ ERROR_BAD_EXE_FORMAT = "own: a 16-bit program"
 ERROR_FILENAME_EXCED_RANGE = "own: a name longer than a path"
 ERROR_INVALID_MINALLOCSIZE = "never: only the header of a DOS program has such a size"
 ERROR_DYNLINK_FROM_INVALID_RING = "never: a program does not choose the ring of what it calls"
+
+[DosStartSession]
+like = "DosExecPgm"
+ERROR_INVALID_PARAMETER = "answers: a title of more than 60 bytes, a name and arguments of more than 1024 together, or a reserved member that is not 0"
+ERROR_INVALID_FUNCTION = "never: how it is to start is said by members with errors of their own"
+ERROR_NO_PROC_SLOTS = "answers (sessions_count_as_programs_that_were_started): 16 programs run that this one started, or the session has as many threads as `THREADS=` allows"
+ERROR_INTERRUPT = "never: the call does not wait"
+ERROR_QUE_PROC_NOT_OWNED = "own: the termination queue is another program's"
+ERROR_QUE_NAME_NOT_EXIST = "own: no such termination queue"
+ERROR_SMG_INVALID_SESSION_ID = "never: the call makes the number"
+ERROR_SMG_INVALID_CALL = "answers: a detached program is in no session"
+ERROR_SMG_INVALID_START_MODE = "own: `FgBg` is neither"
+ERROR_SMG_INVALID_RELATED_OPT = "own: `Related` is neither"
+ERROR_SMG_START_IN_BACKGROUND = "answers (only_the_session_in_front_or_its_forebear_changes_the_front): it runs, but in the background, as neither the program's session nor one of its children is in front"
+ERROR_SMG_PROCESS_NOT_PARENT = "answers: another program of this session has started related ones"
+ERROR_SMG_INVALID_DATA_LENGTH = "own: `Length` is none of the five there are"
+ERROR_SMG_RETRY_SUB_ALLOC = "never: nothing is allotted that comes free by waiting"
+ERROR_SMG_INVALID_TRACE_OPTION = "own: tracing, which is for a debugger"
+ERROR_SMG_INVALID_PROGRAM_TYPE = "own: a session of DOS, or no such type"
+ERROR_SMG_INVALID_PGM_CONTROL = "own: a bit of `PgmControl` that means nothing"
+ERROR_SMG_INVALID_INHERIT_OPT = "own: `InheritOpt` is neither"
+
+[DosSelectSession]
+ERROR_SMG_NO_TARGET_WINDOW = "answers: the session has no window in the Window List, or the program is not in front"
+ERROR_SMG_INVALID_SESSION_ID = "answers: no such session, or it has ended"
+ERROR_SMG_INVALID_CALL = "answers: a detached program is in no session"
+ERROR_SMG_BAD_RESERVE = "never: the 32-bit call has no reserved argument"
+ERROR_SMG_PROCESS_NOT_PARENT = "answers: another program started it"
+ERROR_SMG_RETRY_SUB_ALLOC = "never: nothing is allotted that comes free by waiting"
+
+[DosSetSession]
+ERROR_INVALID_PARAMETER = "answers: no memory at the `STATUSDATA`"
+ERROR_SMG_INVALID_SESSION_ID = "answers: no such session, or it has ended"
+ERROR_SMG_INVALID_CALL = "answers: a detached program is in no session"
+ERROR_SMG_INVALID_BOND_OPTION = "answers: `BondInd` is more than 2"
+ERROR_SMG_INVALID_SELECT_OPT = "answers: `SelectInd` is more than 2"
+ERROR_SMG_PROCESS_NOT_PARENT = "answers: another program started it"
+ERROR_SMG_INVALID_DATA_LENGTH = "answers: `Length` is none of 2, 4 and 6"
+ERROR_SMG_RETRY_SUB_ALLOC = "never: nothing is allotted that comes free by waiting"
+
+[DosStopSession]
+ERROR_SMG_INVALID_SESSION_ID = "answers: no such session, or it has ended"
+ERROR_SMG_INVALID_CALL = "answers: a detached program is in no session"
+ERROR_SMG_INVALID_STOP_OPTION = "answers: neither one session nor all"
+ERROR_SMG_BAD_RESERVE = "never: the 32-bit call has no reserved argument"
+ERROR_SMG_PROCESS_NOT_PARENT = "answers: another program started it"
+ERROR_SMG_RETRY_SUB_ALLOC = "never: nothing is allotted that comes free by waiting"
 
 [DosQueryAppType]
 ERROR_FILE_NOT_FOUND = "answers: the program is neither in the current folder nor along `PATH`, or not in the folder named"

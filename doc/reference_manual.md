@@ -765,7 +765,7 @@ Backslashes are translated to forward slashes. Paths cannot escape the volume ro
 - **Extended attributes** via Linux xattrs (`user.os2.ea.*`) with `.os2ea/` sidecar fallback:
   a sidecar holds at most 64 KB of a file's EAs (past it `ERROR_DISK_FULL`), a value longer than 65,535 bytes is `ERROR_EA_LIST_INCONSISTENT`, and a sidecar that cannot be read fails the change; a drive's root keeps no sidecar.
   Sidecars and `.vol_label` (at most 255 bytes) are regular files reached beneath the drive's root, never through a link, and a file's status, times and EAs are read and changed through a descriptor opened beneath the root (ADR-0009 amendment)
-- **Sharing modes and range locks** are locks of the host's kernel, and hold for every program on the computer ([DOSCALLS](#doscalls-179-apis-171-implemented-8-stub))
+- **Sharing modes and range locks** are locks of the host's kernel, and hold for every program on the computer ([DOSCALLS](#doscalls-179-apis-172-implemented-7-stub))
 - **OS/2 wildcard matching** (`*`, `?`) in `DosFindFirst`/`DosFindNext`: `*.*` matches all files (HPFS), `?` nothing at a dot or at the end, and a name without a dot has one at its end
 - **Sandbox isolation** — path traversal beyond the volume root is blocked
 
@@ -1179,7 +1179,7 @@ $ warpine --compat
 Warpine OS/2 API Compatibility Report
 ======================================
 
-DOSCALLS  (171 implemented, 8 stub), stable
+DOSCALLS  (172 implemented, 7 stub), stable
           [   8]  DosGetInfoSeg
           [  75]  DosQueryFileMode16
           [  84]  DosSetFileMode
@@ -1226,6 +1226,7 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 |---|---:|---|---|
 | DOSCALLS | 179 | stable | **provisional**, a stub: `DOS16REQUESTVDD`, `DosFSCtl`, `DosDebug`, `DosShutdown`, `DosDevIOCtl`, `DosQuerySysState`; **provisional**, the reference does not describe it: `DosQueryFileMode16`, `DosRawReadNPipe`, `DosRawWriteNPipe`, `DosFlatToSel`, `DosSelToFlat` |
 | QUECALLS | 8 | stable |  |
+| SESMGR | 4 | stable |  |
 | NLS | 4 | stable |  |
 | MSG | 4 | stable |  |
 | UCONV | 9 | stable |  |
@@ -1256,7 +1257,7 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 | VULKAN | 217 | provisional |  |
 | WARPINE | 56 | provisional | **stable**, time: `WrpTime64`, `WrpGetDateTime64`, `WrpLocalTime64`, `WrpMakeTime64`; **stable**, memory: `WrpAllocMem`, `WrpSetMem`, `WrpQueryMem`; **stable**, the user's locale: `WrpQueryLocale`, `WrpQueryLanguages`; **stable**, which Warpine a program runs on: `WrpQueryVersion`; **stable**, asynchronous I/O: `WrpIoOpenQueue`, `WrpIoStart`, `WrpIoCollect`, `WrpIoCloseQueue`; **stable**, a notification on the host's desktop: `WrpNotifyHost`; **stable**, what a window takes of the input method: `WrpSetWindowInputType`; **stable**, for language runtimes only: `WrpRegisterUnwindTables`, `WrpDeregisterUnwindTables`, `WrpQueryUnwindTables`, `WrpQueryRuntimeBlock`, `WrpQueryCallbackCaller`, `WrpLeaveCallback`; **private**, the Workplace Shell's: `WrpSetTaskbarWindow`, `WrpSetTaskbarButtonRect`, `WrpQueryPipeClient`, `WrpGrantFile`; **private**, System Setup's: `WrpSetSessionLocale`, `WrpQueryLocaleInfo`, `WrpQueryHostLocale`, `WrpApplyInputMethods`, `WrpClearEngineData`, `WrpQueryEngineLanguages`, `WrpQueryPackageGrants`; **private**, programs get its address from PM: `WrpBuiltinWindowProc`; **retired**, WrpQueryPackage: `WrpQueryPackageInfo`; **retired**, WrpBusGetMessage: `WrpBusReceive`; **retired**, WrpSetSessionLocale: `WrpSetSessionCountry`; **retired**, WrpNotifyHost: `WrpShowHostNotification`, `WrpShowHostNotificationIcon`, `WrpShowHostNotificationEx`; **retired**, WrpIoStart: `WrpIoSubmit`, `WrpIoSubmit2`; **retired**, WrpIoCollect: `WrpIoWait` |
 
-In all 2,456 calls: 1,033 stable, 1,411 provisional, 12 private. Retired: 9.
+In all 2,460 calls: 1,037 stable, 1,411 provisional, 12 private. Retired: 9.
 
 Headers:
 
@@ -1300,7 +1301,7 @@ Each public call of OS/2 up to Warp 4 that is missing, or is a stub, has an answ
 | Module | Before 1.0 | Later | Never |
 |---|---:|---:|---:|
 | DIVE |  | 19 |  |
-| DOSCALLS | 2 | 9 | 32 |
+| DOSCALLS | 1 | 9 | 32 |
 | HELPMGR |  | 15 |  |
 | KBDCALLS |  |  | 2 |
 | LIBUNI |  |  | 9 |
@@ -1315,11 +1316,10 @@ Each public call of OS/2 up to Warp 4 that is missing, or is a stub, has an answ
 | PMWIN | 15 | 10 | 12 |
 | PMWP |  | 6 | 9 |
 | REXXAPI |  | 7 | 5 |
-| SESMGR | 4 |  |  |
 | SOM |  | 9 | 2 |
 | TCP32DLL |  | 1 | 6 |
 | VIOCALLS |  | 4 | 3 |
-| **All** | 69 | 259 | 124 |
+| **All** | 64 | 259 | 124 |
 
 <!-- missing-calls:end -->
 
@@ -1430,6 +1430,7 @@ The other kernel calls are not in the list yet.
 | `DosResumeThread` | `INVALID_THREADID`, `NOT_FROZEN` |
 | `DosScanEnv` | `ENVVAR_NOT_FOUND` |
 | `DosSearchPath` | `BUFFER_OVERFLOW`, `ENVVAR_NOT_FOUND`, `FILE_NOT_FOUND`, `INVALID_PARAMETER` |
+| `DosSelectSession` | `SMG_INVALID_CALL`, `SMG_INVALID_SESSION_ID`, `SMG_NO_TARGET_WINDOW`, `SMG_PROCESS_NOT_PARENT` |
 | `DosSendSignalException` | `INVALID_PROCID`, `INVALID_SIGNAL_NUMBER` |
 | `DosSetCurrentDir` | `ACCESS_DENIED`, `FILENAME_EXCED_RANGE`, *`INVALID_NAME`*, `INVALID_PARAMETER`, `PATH_NOT_FOUND` |
 | `DosSetDateTime` | *`ACCESS_DENIED`*, `TS_DATETIME` |
@@ -1446,9 +1447,12 @@ The other kernel calls are not in the list yet.
 | `DosSetPathInfo` | *`ACCESS_DENIED`*, *`DISK_FULL`*, `EA_LIST_INCONSISTENT`, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, `INSUFFICIENT_BUFFER`, `INVALID_EA_NAME`, `INVALID_LEVEL`, *`INVALID_NAME`*, `INVALID_PARAMETER`, `PATH_NOT_FOUND`, `SHARING_VIOLATION`, *`WRITE_PROTECT`* |
 | `DosSetPriority` | `INVALID_PCLASS`, `INVALID_PDELTA`, `INVALID_PROCID`, `INVALID_SCOPE`, `INVALID_THREADID`, `NOT_DESCENDANT` |
 | `DosSetRelMaxFH` | none |
+| `DosSetSession` | `INVALID_PARAMETER`, `SMG_INVALID_BOND_OPTION`, `SMG_INVALID_CALL`, `SMG_INVALID_DATA_LENGTH`, `SMG_INVALID_SELECT_OPT`, `SMG_INVALID_SESSION_ID`, `SMG_PROCESS_NOT_PARENT` |
 | `DosSetSignalExceptionFocus` | `ALREADY_RESET`, `INVALID_FUNCTION`, `INVALID_PROCID`, `NESTING_TOO_DEEP` |
 | `DosSetVerify` | `INVALID_VERIFY_SWITCH` |
 | `DosSleep` | `TS_WAKEUP` |
+| `DosStartSession` | as `DosExecPgm`, and `INVALID_PARAMETER`, `NO_PROC_SLOTS`, *`QUE_NAME_NOT_EXIST`*, *`QUE_PROC_NOT_OWNED`*, `SMG_INVALID_CALL`, *`SMG_INVALID_DATA_LENGTH`*, *`SMG_INVALID_INHERIT_OPT`*, *`SMG_INVALID_PGM_CONTROL`*, *`SMG_INVALID_PROGRAM_TYPE`*, *`SMG_INVALID_RELATED_OPT`*, *`SMG_INVALID_START_MODE`*, *`SMG_INVALID_TRACE_OPTION`*, `SMG_PROCESS_NOT_PARENT`, `SMG_START_IN_BACKGROUND` |
+| `DosStopSession` | `SMG_INVALID_CALL`, `SMG_INVALID_SESSION_ID`, `SMG_INVALID_STOP_OPTION`, `SMG_PROCESS_NOT_PARENT` |
 | `DosSubAllocMem` | *`DOSSUB_BADSIZE`*, `DOSSUB_CORRUPTED`, `DOSSUB_NOMEM`, `INVALID_PARAMETER` |
 | `DosSubFreeMem` | *`DOSSUB_BADSIZE`*, `DOSSUB_CORRUPTED`, `DOSSUB_OVERLAP`, `INVALID_PARAMETER` |
 | `DosSubSetMem` | *`DOSSUB_BADFLAG`*, *`DOSSUB_OVERLAP`*, `DOSSUB_SHRINK`, `INVALID_PARAMETER` |
@@ -1466,7 +1470,7 @@ The other kernel calls are not in the list yet.
 
 <!-- call-errors:end -->
 
-### DOSCALLS (179 APIs: 171 implemented, 8 stub)
+### DOSCALLS (179 APIs: 172 implemented, 7 stub)
 
 **Smaller calls (ADR-0086):**
 DosErrClass (211), DosQueryModFromEIP (360), DosTmrQueryFreq (362), DosTmrQueryTime (363), DosCancelLockRequest (429), DosVerifyPidTid (460), DosQueryProcType (586), and the protected-handle calls DosProtectSetFilePtr (621),
@@ -4525,7 +4529,7 @@ GpiLoadFonts (400), GpiLoadPublicFonts (622), GpiUnloadPublicFonts (623)
 
 ### Summary
 
-Counts are taken from the static registry (`api_registry.rs`, 1872 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 511 ordinals;
+Counts are taken from the static registry (`api_registry.rs`, 1876 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 511 ordinals;
 `--compat` prints the same counts, and unit tests check this table against them and the PM ones against the dispatch arms).
 A stub accepts the call and does nothing; most return success.
 The counts of *What Stays the Same* are of the calls programs can link (`targets/os2api.def`), so four modules differ there:
@@ -4533,8 +4537,9 @@ VIOCALLS and KBDCALLS by the refused register calls, WARPINE by the thunk progra
 
 | Module | Dispatch | Implemented | Stub | Total |
 |--------|----------|------------:|-----:|------:|
-| DOSCALLS | registry | 171 | 8 | 179 |
+| DOSCALLS | registry | 172 | 7 | 179 |
 | QUECALLS | registry | 8 | 0 | 8 |
+| SESMGR (sessions) | registry | 4 | 0 | 4 |
 | NLS | registry | 4 | 0 | 4 |
 | MSG | registry | 4 | 0 | 4 |
 | MDM (MMPM/2) | registry | 6 | 0 | 6 |
@@ -4564,7 +4569,7 @@ VIOCALLS and KBDCALLS by the refused register calls, WARPINE by the thunk progra
 | EGL (WE programs' EGL 1.5) | registry | 44 | 0 | 44 |
 | GLESV2 (WE programs' OpenGL ES) | registry | 358 | 0 | 358 |
 | LIBUNI (locales, characters, strings) | registry | 69 | 0 | 69 |
-| **Total** | | **2351** | **32** | **2383** |
+| **Total** | | **2356** | **31** | **2387** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 

@@ -211,7 +211,7 @@ impl Launcher {
         let mut cmd = super::engine::command(&self.exe, &self.session, file);
         cmd.stdin(OwnedFd::from(theirs.try_clone()?)).stdout(OwnedFd::from(theirs));
         if self.engine_output { cmd.stderr(Stdio::inherit()); }
-        let child = crate::loader::pm_startapp::spawn_following(cmd)?;
+        let child = crate::loader::pm_startapp::spawn_following(cmd, libc::SIGKILL)?;
         // A service that is gone is noticed by its reader.
         let _ = service.send(&LaunchMsg::Engine.encode(), Some(ours.as_fd()));
         Ok(child)

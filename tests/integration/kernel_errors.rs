@@ -3,7 +3,8 @@
 //! provokes them at both widths, and what it shows is what
 //! `targets/call_errors.toml` says. A debug build also ends the program at
 //! an answer the list does not have. `samples/process_control_test` shows
-//! that the calls on priorities and on other programs do what they say.
+//! that the calls on priorities and on other programs do what they say,
+//! `samples/session_test` that those on sessions do.
 
 use super::*;
 use std::collections::BTreeSet;
@@ -51,7 +52,19 @@ fn programs_are_controlled(width: &str, program: &str) {
     if !can_build() { return; }
     let program = built("process_control_test", width).join(program);
     let (out, code) = run_sample_args(program.to_str().expect("a path in UTF-8"), &[], 120, &[("WARPINE_CRASH_DIALOG", "off")]);
-    assert!(code == 0 && !out.contains("FAIL") && out.contains("process_control_test: done 27, 0 failed"), "exit code {code}:\n{out}");
+    assert!(code == 0 && !out.contains("FAIL") && out.contains("process_control_test: done 31, 0 failed"), "exit code {code}:\n{out}");
+}
+
+/// `samples/session_test`: programs in windows of their own, on one desktop.
+fn sessions_do_as_they_are_told(width: &str, program: &str) {
+    if !can_build() { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    // Nothing is typed: the script only ends a stuck run.
+    let script = dir.path().join("session.script");
+    std::fs::write(&script, "100000 quit\n").expect("write the script");
+    let program = built("session_test", width).join(program);
+    let out = run_gui_script_env(program.to_str().expect("a path in UTF-8"), &script, true, &[("WARPINE_CRASH_DIALOG", "off")]);
+    assert!(!out.contains("FAIL") && out.contains("session_test: done 59, 0 failed"), "{out}");
 }
 
 fn errors_are_as_listed(width: &str, program: &str) {
@@ -75,6 +88,10 @@ tests! {
     a_32_bit_program_controls_others: programs_are_controlled("lx", "process_control_test.exe");
     /// A WE program and its children.
     a_we_program_controls_others: programs_are_controlled("we", "process_control_test_we.exe");
+    /// A 32-bit program's sessions.
+    a_32_bit_program_has_sessions: sessions_do_as_they_are_told("lx", "session_test.exe");
+    /// A WE program's sessions.
+    a_we_program_has_sessions: sessions_do_as_they_are_told("we", "session_test_we.exe");
 }
 
 /// The comparison names what is on one side only.

@@ -60,6 +60,9 @@ pub const PMERR_INVALID_WINDOW: u32 = 0x1206;
 pub const SWL_VISIBLE: u32 = 4;
 /// `SWL_JUMPABLE` (`<pmwin.h>`).
 pub const SWL_JUMPABLE: u32 = 2;
+/// `SWL_INVISIBLE` and `SWL_NOTJUMPABLE` (`<pmwin.h>`).
+const SWL_INVISIBLE: u32 = 1;
+const SWL_NOTJUMPABLE: u32 = 1;
 /// `MAXNAMEL`, `SWCNTRL`'s size and its codec are `pm_structs.rs`'s
 /// (fuzzed as `pm_structs`).
 pub use super::pm_structs::{MAXNAMEL, SWCNTRL_SIZE, SwControl};
@@ -96,6 +99,8 @@ pub struct SwitchList {
     next: u32,
     /// This process's id (`idProcess` 0 means it).
     pub own_process: u32,
+    /// And its session's (`idSession` 0 means it).
+    pub own_session: u32,
     /// What the window manager has for the session's switch list (frames'
     /// entries added and forgotten), sent once its lock is let go
     /// ([`send_switch_notes`]): the desktop link is never used under it
@@ -112,7 +117,7 @@ pub struct SwitchList {
 
 impl Default for SwitchList {
     fn default() -> Self {
-        SwitchList { entries: BTreeMap::new(), next: FIRST_SWITCH_HANDLE, own_process: PROCESS_ID, notes: Vec::new(),
+        SwitchList { entries: BTreeMap::new(), next: FIRST_SWITCH_HANDLE, own_process: PROCESS_ID, own_session: PROCESS_ID, notes: Vec::new(),
                      auto_frames: std::collections::HashSet::new(), retitles: Vec::new() }
     }
 }
@@ -145,6 +150,7 @@ impl SwitchList {
             return Err(PMERR_NO_SPACE);
         }
         if ctl.process == 0 { ctl.process = self.own_process; }
+        if ctl.session == 0 { ctl.session = self.own_session; }
         ctl.title.truncate(MAXNAMEL);
         let h = self.next;
         self.next += 1;
@@ -165,6 +171,7 @@ impl SwitchList {
     pub fn change(&mut self, h: u32, mut ctl: SwControl) -> SwitchResult<()> {
         let e = self.entries.get_mut(&h).ok_or(PMERR_INVALID_SWITCH_HANDLE)?;
         if ctl.process == 0 { ctl.process = self.own_process; }
+        if ctl.session == 0 { ctl.session = self.own_session; }
         ctl.title.truncate(MAXNAMEL);
         e.ctl = ctl;
         Ok(())
@@ -236,20 +243,34 @@ pub fn switch_block<'a>(entries: impl Iterator<Item = (u32, &'a SwControl)>, cb:
 /// list — the session's, or this process's with titles decoded from
 /// `codepage` — as `(window, title)`.
 pub fn window_list_entries(shared: &super::SharedState, codepage: u32) -> Vec<(u32, String)> {
-    let entries: Vec<(u32, u32, String)> = match shared.desktop_link.get() {
+    let entries: Vec<(u32, u32, u32, String)> = match shared.desktop_link.get() {
         Some(link) => match link.call(SERVER_ADDRESS, WinCall::SwitchList) {
-            Some(WinReply::Switches(es)) => es.into_iter().map(|e| (e.hwnd, e.visibility, e.title)).collect(),
+            Some(WinReply::Switches(es)) => es.into_iter().map(|e| (e.hwnd, e.visibility, e.session, e.title)).collect(),
             _ => Vec::new(),
         },
         None => shared.window_mgr.lock_or_recover().switch_list.list()
-            .map(|(_, c)| (c.hwnd, c.visibility, super::codepage::cp_decode(&c.title, codepage))).collect(),
+            .map(|(_, c)| (c.hwnd, c.visibility, c.session, super::codepage::cp_decode(&c.title, codepage))).collect(),
     };
-    entries.into_iter().filter(|e| e.1 & SWL_VISIBLE != 0).take(MAX_WINDOW_LIST_ITEMS)
-        .map(|(h, _, t)| (h, t)).collect()
+    let left_out = shared.sessions_not_listed();
+    entries.into_iter().filter(|e| e.1 & SWL_VISIBLE != 0 && !left_out.contains(&e.2)).take(MAX_WINDOW_LIST_ITEMS)
+        .map(|(h, _, _, t)| (h, t)).collect()
 }
 
-/// Bring window `hwnd` forward from the GUI thread (an item of the VIO
-/// window's window list): a frame of this process is shown and activated
+/// The user chose window `hwnd` in a VIO window's window list: it comes
+/// forward, or the window of the session bonded to its own
+/// (`sessions.rs`). Returns whether one did.
+pub fn user_switch_to(shared: &super::SharedState, hwnd: u32) -> bool {
+    let session = match shared.desktop_link.get() {
+        Some(link) => match link.call(SERVER_ADDRESS, WinCall::SwitchList) {
+            Some(WinReply::Switches(es)) => es.into_iter().find(|e| e.hwnd == hwnd).map(|e| e.session),
+            _ => None,
+        },
+        None => shared.window_mgr.lock_or_recover().switch_list.list().find(|(_, c)| c.hwnd == hwnd).map(|(_, c)| c.session),
+    };
+    shared.window_for_user(session.unwrap_or(0), hwnd).is_some_and(|hwnd| host_switch_to(shared, hwnd))
+}
+
+/// Bring window `hwnd` forward from outside the program's threads: a frame of this process is shown and activated
 /// and the change reported to the desktop server; another program's frame
 /// is shown and activated through the server. Returns whether it worked.
 pub fn host_switch_to(shared: &super::SharedState, hwnd: u32) -> bool {
@@ -283,7 +304,11 @@ pub fn window_list_to_taskbar(shared: &super::SharedState) -> bool {
 /// Show and activate `hwnd`, another program's frame, through the desktop
 /// server; false without one or when the program does not answer.
 pub fn switch_to_other_program(shared: &super::SharedState, hwnd: u32) -> bool {
-    let Some(link) = shared.desktop_link.get() else { return false };
+    shared.desktop_link.get().is_some_and(|link| show_and_activate(link, hwnd))
+}
+
+/// Show and activate frame `hwnd` of another program over `link`.
+pub(super) fn show_and_activate(link: &crate::desktop::client::DesktopLink, hwnd: u32) -> bool {
     matches!(link.call(hwnd, WinCall::Show { show: true }), Some(WinReply::Value(_)))
         && matches!(link.call(hwnd, WinCall::Activate), Some(WinReply::Value(_)))
 }
@@ -347,7 +372,7 @@ impl WindowManager {
             Some(_) => {
                 let entry = SwitchEntry {
                     hwnd: frame, visibility: SWL_VISIBLE, jump: SWL_JUMPABLE, prog_type,
-                    process: self.switch_list.own_process, title: text, ..Default::default()
+                    process: self.switch_list.own_process, session: self.switch_list.own_session, title: text, ..Default::default()
                 };
                 self.switch_list.notes.push(WinCall::SwitchAdd { entry, auto: true });
                 self.switch_list.auto_frames.insert(frame);
@@ -394,11 +419,12 @@ impl super::Loader {
     }
 
     /// The session's entry for `ctl` (title decoded from the thread's
-    /// codepage; `idProcess` 0 is this process).
+    /// codepage; `idProcess` and `idSession` 0 are this process's).
     fn to_entry(&self, tid: u32, handle: u32, ctl: &SwControl) -> SwitchEntry {
         let process = if ctl.process == 0 { self.shared.process_id() } else { ctl.process };
+        let session = if ctl.session == 0 { self.shared.session_id() } else { ctl.session };
         SwitchEntry {
-            handle, hwnd: ctl.hwnd, hwnd_icon: ctl.hwnd_icon, hprog: ctl.hprog, process, session: ctl.session,
+            handle, hwnd: ctl.hwnd, hwnd_icon: ctl.hwnd_icon, hprog: ctl.hprog, process, session,
             visibility: ctl.visibility, jump: ctl.jump, prog_type: ctl.prog_type,
             title: super::codepage::cp_decode(&ctl.title, self.thread_codepage(tid)),
         }
@@ -427,12 +453,19 @@ impl super::Loader {
 
     /// The switch list as `(handle, SWCNTRL)`s: the session's, or this
     /// process's.
+    ///
+    /// The entries of a session the user may not choose (`DosSetSession`)
+    /// are invisible, so that no list shows them.
     pub(super) fn switch_entries(&self, tid: u32) -> SwitchResult<Vec<(u32, SwControl)>> {
-        match self.session() {
-            Some(link) => self.session_switches(tid, link),
-            None => Ok(self.shared.window_mgr.lock_or_recover().switch_list.list()
-                .map(|(h, c)| (h, c.clone())).collect()),
+        let mut entries = match self.session() {
+            Some(link) => self.session_switches(tid, link)?,
+            None => self.shared.window_mgr.lock_or_recover().switch_list.list().map(|(h, c)| (h, c.clone())).collect(),
+        };
+        let left_out = self.shared.sessions_not_listed();
+        for (_, c) in entries.iter_mut().filter(|(_, c)| left_out.contains(&c.session)) {
+            (c.visibility, c.jump) = (SWL_INVISIBLE, SWL_NOTJUMPABLE);
         }
+        Ok(entries)
     }
 
     /// Entry `h`.
@@ -567,14 +600,17 @@ impl super::Loader {
         }
     }
 
-    /// The task-list title of session `sid` (0: the caller's, its own
-    /// switch entry's; else the entry whose `idSession` it is).
+    /// The task-list title of session `sid` (0: the caller's; its own
+    /// switch entry's when it has one).
     fn session_title(&self, tid: u32, sid: u32) -> SwitchResult<Vec<u8>> {
-        let own = self.shared.window_mgr.lock_or_recover().switch_list.own_process;
-        let entries = self.switch_entries(tid)?;
-        entries.into_iter()
-            .find(|(_, c)| if sid == 0 { c.process == own } else { c.session == sid })
-            .map(|(_, c)| c.title).ok_or(PMERR_INVALID_SESSION_ID)
+        let (process, session) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            (wm.switch_list.own_process, wm.switch_list.own_session)
+        };
+        let mut entries = self.switch_entries(tid)?;
+        let at = entries.iter().position(|(_, c)| sid == 0 && c.process == process)
+            .or_else(|| entries.iter().position(|(_, c)| c.session == if sid == 0 { session } else { sid }));
+        at.map(|at| entries.swap_remove(at).1.title).ok_or(PMERR_INVALID_SESSION_ID)
     }
 
     /// `WinQuerySessionTitle(hab, sid, pszTitle, cbTitle)` /
@@ -616,10 +652,13 @@ impl super::Loader {
     }
 
     /// `WinSwitchToProgram(hsw)` → 0 or the error. Another program's frame
-    /// is shown and activated through the desktop server.
+    /// is shown and activated through the desktop server. The window of a
+    /// session that is bonded to the entry's comes instead, and one the user
+    /// may not choose does not come (`DosSetSession`).
     pub fn win_switch_to_program(&self, tid: u32, h: u32) -> u32 {
         let r = (|| {
-            let hwnd = self.switch_query(tid, h)?.hwnd;
+            let entry = self.switch_query(tid, h)?;
+            let hwnd = self.shared.window_for_user(entry.session, entry.hwnd).ok_or(PMERR_INVALID_WINDOW)?;
             if self.shared.window_mgr.lock_or_recover().is_foreign(hwnd) {
                 return if self.switch_to_other_program(hwnd) { Ok(()) } else { Err(PMERR_INVALID_WINDOW) };
             }

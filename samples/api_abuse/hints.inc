@@ -65,6 +65,9 @@ H(DosQueryQueue, B(B_ELEMENT))
 H(DosWriteQueue, V(1, 3), V(2, 8), Z(3, 8))
 H(DosReadQueue, V(5, DCWW_NOWAIT), KEEP(5), Z(6, 1), B(B_ELEMENT))
 H(DosPeekQueue, V(5, DCWW_NOWAIT), KEEP(5), Z(6, 1), W(4, 0, 0), B(B_ELEMENT))
+/* SESMGR: a program that there is not, as any other would run */
+H(DosStartSession, W(0, 0, sizeof(STARTDATA)), P(0, offsetof(STARTDATA, PgmName), "NOSUCH.EXE"))
+H(DosSetSession, W(1, 0, 6))
 /* NLS */
 H(DosQueryCtryInfo, V(0, 44))
 H(DosQueryDBCSEnv, V(0, 12), Z(2, 12))

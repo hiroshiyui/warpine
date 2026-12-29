@@ -28,11 +28,13 @@
 use super::constants::{
     default_frame_pos, desktop_size, frame_border_width, chrome_title_height, FCF_MAXBUTTON,
     FCF_MINBUTTON, FCF_SIZEBORDER, FCF_SYSMENU, FCF_TITLEBAR, HWND_DESKTOP, QWS_CXRESTORE,
-    QWS_CYRESTORE, QWS_XRESTORE, QWS_YRESTORE, SWP_MAXIMIZE, SWP_RESTORE, WS_MAXIMIZED,
+    QWS_CYRESTORE, QWS_XRESTORE, QWS_YRESTORE, SWP_MAXIMIZE, SWP_MINIMIZE, SWP_RESTORE, WS_MAXIMIZED,
     WS_MINIMIZED,
 };
 use super::pm_minmax::WinRect;
+use super::pm_startapp::{StartOptions, SAF_BACKGROUND, SAF_MAXIMIZED, SAF_MINIMIZED, START_INVISIBLE};
 use super::pm_types::WindowManager;
+use crate::texts::fill;
 
 /// Width and height in pels of one text cell at the default font size.
 pub const VIO_CELL_W: i32 = 8;
@@ -160,6 +162,24 @@ impl WindowManager {
         self.vio_frame = frame;
         self.vio_screen = (cols, rows);
         frame
+    }
+
+    /// The new VIO frame as its starter asked (`DosStartSession`): its
+    /// place and size, its state, whether it shows and is active. Its icon
+    /// stays a text window's.
+    pub fn start_vio_frame(&mut self, start: &StartOptions) {
+        let frame = self.vio_frame;
+        if let Some((_, x, y, cx, cy)) = start.swp && let Some(now) = self.get_window(frame).map(|w| (w.cx, w.cy)) {
+            // No size: only its place.
+            let (cx, cy) = if cx > 0 && cy > 0 { clamp_vio_size(cx, cy, self.vio_screen.0, self.vio_screen.1, self.vio_cell) } else { now };
+            self.set_vio_rect(WinRect { x, y, cx, cy });
+        }
+        if start.options & SAF_MAXIMIZED != 0 { self.vio_minmax(SWP_MAXIMIZE); }
+        else if start.options & SAF_MINIMIZED != 0 { self.vio_minmax(SWP_MINIMIZE); }
+        let hidden = start.options & START_INVISIBLE != 0;
+        if hidden && let Some(w) = self.get_window_mut(frame) { w.visible = false; }
+        if hidden || start.options & SAF_BACKGROUND != 0 { self.focused_hwnd = 0; }
+        self.mark_all_dirty();
     }
 
     /// Fit the VIO frame to a `cols × rows` screen after a mode change,
@@ -308,6 +328,17 @@ impl WindowManager {
         self.add_frame_switch_of(frame, bytes, text, super::pm_startapp::PROG_WINDOWABLEVIO);
     }
 
+    /// The program in the VIO frame has ended and its window stays
+    /// (`START_KEEP_WINDOW`): the title says so.
+    pub fn vio_program_ended(&mut self, codepage: u32) {
+        let frame = self.vio_frame;
+        let Some(w) = self.get_window_mut(frame) else { return };
+        w.text = fill(crate::texts::VIO_ENDED.shown(), &[("title", &w.text)]);
+        let text = w.text.clone();
+        self.switch_list.retitle_frame(frame, super::codepage::cp_encode(&text, codepage), text);
+        self.mark_all_dirty();
+    }
+
     /// Whether `hwnd` is the VIO frame or its client.
     pub fn is_vio_window(&self, hwnd: u32) -> bool {
         self.vio_frame != 0
@@ -318,7 +349,6 @@ impl WindowManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::loader::constants::SWP_MINIMIZE;
 
     const C: CellSize = VIO_DEFAULT_CELL;
 
@@ -355,6 +385,38 @@ mod tests {
         let mut wm = WindowManager::new();
         let frame = wm.create_vio_frame("t", 80, 25);
         assert!(wm.has_minmax_buttons(frame));
+    }
+
+    /// `DosStartSession`'s PgmControl, for a text program's window.
+    #[test]
+    fn a_text_window_starts_as_its_starter_asked() {
+        use super::super::pm_startapp::{StartOptions, SAF_BACKGROUND, SAF_MAXIMIZED, SAF_MINIMIZED, START_INVISIBLE};
+        let started = |options, swp| {
+            let mut wm = WindowManager::new();
+            let frame = wm.create_vio_frame("t", 80, 25);
+            wm.start_vio_frame(&StartOptions { options, swp, ..Default::default() });
+            let w = wm.get_window(frame).unwrap();
+            ((w.x, w.y, w.cx, w.cy), w.visible, w.style & (WS_MAXIMIZED | WS_MINIMIZED), wm.focused_hwnd == frame)
+        };
+        let full = vio_frame_size(80, 25, C);
+        let (place, visible, state, front) = started(0, Some((3, 40, 50, 400, 300)));
+        assert_eq!((place, visible, state, front), ((40, 50, 400, 300), true, 0, true));
+        assert_eq!(started(0, Some((3, 40, 50, 0, 0))).0, (40, 50, full.0, full.1), "no size: its own");
+        assert_eq!(started(SAF_MAXIMIZED | SAF_MINIMIZED, None).2, WS_MAXIMIZED);
+        assert_eq!(started(SAF_MINIMIZED, None).2, WS_MINIMIZED);
+        let hidden = started(START_INVISIBLE, None);
+        assert_eq!((hidden.1, hidden.3), (false, false));
+        let behind = started(SAF_BACKGROUND, None);
+        assert_eq!((behind.1, behind.3), (true, false));
+    }
+
+    #[test]
+    fn a_window_that_stays_says_that_its_program_has_ended() {
+        let mut wm = WindowManager::new();
+        let frame = wm.create_vio_frame("CMD.EXE", 80, 25);
+        wm.vio_program_ended(850);
+        let title = &wm.get_window(frame).unwrap().text;
+        assert!(title.contains("CMD.EXE") && title != "CMD.EXE", "{title}");
     }
 
     #[test]

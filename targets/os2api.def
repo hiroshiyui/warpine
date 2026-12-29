@@ -710,6 +710,12 @@ VIOCALLS.65   VioSetDeviceCellSize
 VIOCALLS.66   VioShowPS
 VIOCALLS.75   VioCheckCharType
 
+# SESMGR
+SESMGR.37     DosStartSession
+SESMGR.38     DosSelectSession
+SESMGR.39     DosSetSession
+SESMGR.40     DosStopSession
+
 # ── NLS (ordinal relative to module, linker uses NLS.N) ──────────────────────
 NLS.5         DosQueryCtryInfo
 NLS.6         DosQueryDBCSEnv

@@ -478,12 +478,12 @@ fn cmd_check(entries: &[OrdEntry], trace_path: &Path) -> bool {
     // Modules covered by ordinal_to_name in api_trace.rs:
     //   DOSCALLS, QUECALLS, NLS, MSG, MDM, UCONV
     // Modules NOT covered (use sub-dispatchers):
-    //   PMWIN, PMGPI, KBDCALLS, VIOCALLS, SESMGR
+    //   PMWIN, PMGPI, KBDCALLS, VIOCALLS
 
     // All modules now covered by ordinal_to_name in api_trace.rs.
     // Excludes PMWIN, PMGPI, SESMGR which return "?" and use sub-dispatchers.
     let trace_covered_modules = [
-        "DOSCALLS", "QUECALLS", "KBDCALLS", "VIOCALLS", "NLS", "MSG", "MDM", "UCONV",
+        "DOSCALLS", "QUECALLS", "KBDCALLS", "VIOCALLS", "SESMGR", "NLS", "MSG", "MDM", "UCONV",
         "SO32DLL", "TCP32DLL", "MOUCALLS", "PMSHAPI", "HELPMGR", "PMSPL", "PMCTLS", "WARPINE", "PMDRAG", "SOM", "REXX", "REXXAPI", "PMWP", "TCPIP64", "TCPIP32", "OS2IM",
     ];
     let def_in_trace: Vec<&OrdEntry> = entries

@@ -2516,6 +2516,22 @@ pub const ERROR_NOT_DESCENDANT: u32 = 305;
 pub const ERROR_INVALID_PDELTA: u32 = 304;
 pub const ERROR_INVALID_PCLASS: u32 = 307;
 pub const ERROR_INVALID_SCOPE: u32 = 308;
+/// Error codes of the session calls (`sessions.rs`).
+pub const ERROR_SMG_NO_TARGET_WINDOW: u32 = 224;
+pub const ERROR_SMG_INVALID_SESSION_ID: u32 = 369;
+pub const ERROR_SMG_INVALID_CALL: u32 = 418;
+pub const ERROR_SMG_INVALID_START_MODE: u32 = 453;
+pub const ERROR_SMG_INVALID_RELATED_OPT: u32 = 454;
+pub const ERROR_SMG_INVALID_BOND_OPTION: u32 = 455;
+pub const ERROR_SMG_INVALID_SELECT_OPT: u32 = 456;
+pub const ERROR_SMG_START_IN_BACKGROUND: u32 = 457;
+pub const ERROR_SMG_INVALID_STOP_OPTION: u32 = 458;
+pub const ERROR_SMG_PROCESS_NOT_PARENT: u32 = 460;
+pub const ERROR_SMG_INVALID_DATA_LENGTH: u32 = 461;
+pub const ERROR_SMG_INVALID_TRACE_OPTION: u32 = 478;
+pub const ERROR_SMG_INVALID_PROGRAM_TYPE: u32 = 491;
+pub const ERROR_SMG_INVALID_PGM_CONTROL: u32 = 492;
+pub const ERROR_SMG_INVALID_INHERIT_OPT: u32 = 493;
 /// `DosSleep` woken early.
 pub const ERROR_TS_WAKEUP: u32 = 322;
 /// `DosBeep` with a frequency outside its range.

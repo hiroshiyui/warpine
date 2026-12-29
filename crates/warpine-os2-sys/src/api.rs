@@ -1148,6 +1148,150 @@ unsafe extern "C" {
     pub fn DosKillProcess(action: ULONG, pid: PID) -> APIRET;
 }
 
+#[cfg(target_arch = "x86")]
+#[repr(C, packed(4))]
+#[derive(Clone, Copy)]
+pub struct _STARTDATA {
+    pub Length: USHORT,
+    pub Related: USHORT,
+    pub FgBg: USHORT,
+    pub TraceOpt: USHORT,
+    pub PgmTitle: PSZ,
+    pub PgmName: PSZ,
+    pub PgmInputs: PBYTE,
+    pub TermQ: PBYTE,
+    pub Environment: PBYTE,
+    pub InheritOpt: USHORT,
+    pub SessionType: USHORT,
+    pub IconFile: PSZ,
+    pub PgmHandle: ULONG,
+    pub PgmControl: USHORT,
+    pub InitXPos: USHORT,
+    pub InitYPos: USHORT,
+    pub InitXSize: USHORT,
+    pub InitYSize: USHORT,
+    pub Reserved: USHORT,
+    pub ObjectBuffer: PSZ,
+    pub ObjectBuffLen: ULONG,
+}
+#[cfg(target_arch = "x86")]
+const _: () = {
+    assert!(size_of::<_STARTDATA>() == 60);
+    assert!(align_of::<_STARTDATA>() == 4);
+    assert!(offset_of!(_STARTDATA, Length) == 0);
+    assert!(offset_of!(_STARTDATA, Related) == 2);
+    assert!(offset_of!(_STARTDATA, FgBg) == 4);
+    assert!(offset_of!(_STARTDATA, TraceOpt) == 6);
+    assert!(offset_of!(_STARTDATA, PgmTitle) == 8);
+    assert!(offset_of!(_STARTDATA, PgmName) == 12);
+    assert!(offset_of!(_STARTDATA, PgmInputs) == 16);
+    assert!(offset_of!(_STARTDATA, TermQ) == 20);
+    assert!(offset_of!(_STARTDATA, Environment) == 24);
+    assert!(offset_of!(_STARTDATA, InheritOpt) == 28);
+    assert!(offset_of!(_STARTDATA, SessionType) == 30);
+    assert!(offset_of!(_STARTDATA, IconFile) == 32);
+    assert!(offset_of!(_STARTDATA, PgmHandle) == 36);
+    assert!(offset_of!(_STARTDATA, PgmControl) == 40);
+    assert!(offset_of!(_STARTDATA, InitXPos) == 42);
+    assert!(offset_of!(_STARTDATA, InitYPos) == 44);
+    assert!(offset_of!(_STARTDATA, InitXSize) == 46);
+    assert!(offset_of!(_STARTDATA, InitYSize) == 48);
+    assert!(offset_of!(_STARTDATA, Reserved) == 50);
+    assert!(offset_of!(_STARTDATA, ObjectBuffer) == 52);
+    assert!(offset_of!(_STARTDATA, ObjectBuffLen) == 56);
+};
+#[cfg(target_arch = "x86_64")]
+#[repr(C, packed(4))]
+#[derive(Clone, Copy)]
+pub struct _STARTDATA {
+    pub Length: USHORT,
+    pub Related: USHORT,
+    pub FgBg: USHORT,
+    pub TraceOpt: USHORT,
+    pub PgmTitle: PSZ,
+    pub PgmName: PSZ,
+    pub PgmInputs: PBYTE,
+    pub TermQ: PBYTE,
+    pub Environment: PBYTE,
+    pub InheritOpt: USHORT,
+    pub SessionType: USHORT,
+    pub IconFile: PSZ,
+    pub PgmHandle: ULONG,
+    pub PgmControl: USHORT,
+    pub InitXPos: USHORT,
+    pub InitYPos: USHORT,
+    pub InitXSize: USHORT,
+    pub InitYSize: USHORT,
+    pub Reserved: USHORT,
+    pub ObjectBuffer: PSZ,
+    pub ObjectBuffLen: ULONG,
+}
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(size_of::<_STARTDATA>() == 88);
+    assert!(align_of::<_STARTDATA>() == 4);
+    assert!(offset_of!(_STARTDATA, Length) == 0);
+    assert!(offset_of!(_STARTDATA, Related) == 2);
+    assert!(offset_of!(_STARTDATA, FgBg) == 4);
+    assert!(offset_of!(_STARTDATA, TraceOpt) == 6);
+    assert!(offset_of!(_STARTDATA, PgmTitle) == 8);
+    assert!(offset_of!(_STARTDATA, PgmName) == 16);
+    assert!(offset_of!(_STARTDATA, PgmInputs) == 24);
+    assert!(offset_of!(_STARTDATA, TermQ) == 32);
+    assert!(offset_of!(_STARTDATA, Environment) == 40);
+    assert!(offset_of!(_STARTDATA, InheritOpt) == 48);
+    assert!(offset_of!(_STARTDATA, SessionType) == 50);
+    assert!(offset_of!(_STARTDATA, IconFile) == 52);
+    assert!(offset_of!(_STARTDATA, PgmHandle) == 60);
+    assert!(offset_of!(_STARTDATA, PgmControl) == 64);
+    assert!(offset_of!(_STARTDATA, InitXPos) == 66);
+    assert!(offset_of!(_STARTDATA, InitYPos) == 68);
+    assert!(offset_of!(_STARTDATA, InitXSize) == 70);
+    assert!(offset_of!(_STARTDATA, InitYSize) == 72);
+    assert!(offset_of!(_STARTDATA, Reserved) == 74);
+    assert!(offset_of!(_STARTDATA, ObjectBuffer) == 76);
+    assert!(offset_of!(_STARTDATA, ObjectBuffLen) == 84);
+};
+
+pub type STARTDATA = _STARTDATA;
+
+pub type PSTARTDATA = *mut _STARTDATA;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct _STATUSDATA {
+    pub Length: USHORT,
+    pub SelectInd: USHORT,
+    pub BondInd: USHORT,
+}
+const _: () = {
+    assert!(size_of::<_STATUSDATA>() == 6);
+    assert!(align_of::<_STATUSDATA>() == 2);
+    assert!(offset_of!(_STATUSDATA, Length) == 0);
+    assert!(offset_of!(_STATUSDATA, SelectInd) == 2);
+    assert!(offset_of!(_STATUSDATA, BondInd) == 4);
+};
+
+pub type STATUSDATA = _STATUSDATA;
+
+pub type PSTATUSDATA = *mut _STATUSDATA;
+
+unsafe extern "C" {
+    pub fn DosStartSession(psd: PSTARTDATA, pidSession: PULONG, ppid: PPID) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn DosSelectSession(idSession: ULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn DosSetSession(idSession: ULONG, psd: PSTATUSDATA) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn DosStopSession(scope: ULONG, idSession: ULONG) -> APIRET;
+}
+
 unsafe extern "C" {
     pub fn DosQuerySysState(EntityList: ULONG, EntityLevel: ULONG, pid: PID, tid: TID, pDataBuf: PVOID, cbBuf: ULONG) -> APIRET;
 }
@@ -12749,6 +12893,34 @@ pub const PRTYD_MAXIMUM: ULONG = 31;
 pub const EXLST_ADD: ULONG = 1;
 pub const EXLST_REMOVE: ULONG = 2;
 pub const EXLST_EXIT: ULONG = 3;
+pub const SSF_RELATED_INDEPENDENT: ULONG = 0;
+pub const SSF_RELATED_CHILD: ULONG = 1;
+pub const SSF_FGBG_FORE: ULONG = 0;
+pub const SSF_FGBG_BACK: ULONG = 1;
+pub const SSF_TRACEOPT_NONE: ULONG = 0;
+pub const SSF_TRACEOPT_TRACE: ULONG = 1;
+pub const SSF_TRACEOPT_TRACEALL: ULONG = 2;
+pub const SSF_INHERTOPT_SHELL: ULONG = 0;
+pub const SSF_INHERTOPT_PARENT: ULONG = 1;
+pub const SSF_TYPE_DEFAULT: ULONG = 0;
+pub const SSF_TYPE_FULLSCREEN: ULONG = 1;
+pub const SSF_TYPE_WINDOWABLEVIO: ULONG = 2;
+pub const SSF_TYPE_PM: ULONG = 3;
+pub const SSF_TYPE_VDM: ULONG = 4;
+pub const SSF_TYPE_WINDOWEDVDM: ULONG = 7;
+pub const SSF_CONTROL_VISIBLE: ULONG = 0x0;
+pub const SSF_CONTROL_INVISIBLE: ULONG = 0x1;
+pub const SSF_CONTROL_MAXIMIZE: ULONG = 0x2;
+pub const SSF_CONTROL_MINIMIZE: ULONG = 0x4;
+pub const SSF_CONTROL_NOAUTOCLOSE: ULONG = 0x8;
+pub const SSF_CONTROL_SETPOS: ULONG = 0x8000;
+pub const SET_SESSION_UNCHANGED: ULONG = 0;
+pub const SET_SESSION_SELECTABLE: ULONG = 1;
+pub const SET_SESSION_NON_SELECTABLE: ULONG = 2;
+pub const SET_SESSION_BOND: ULONG = 1;
+pub const SET_SESSION_NO_BOND: ULONG = 2;
+pub const STOP_SESSION_SPECIFIED: ULONG = 0;
+pub const STOP_SESSION_ALL: ULONG = 1;
 pub const PT_16BIT: ULONG = 0;
 pub const PT_32BIT: ULONG = 1;
 pub const RT_POINTER: ULONG = 1;
@@ -13091,6 +13263,8 @@ pub const ERROR_VIO_INVALID_HANDLE: ULONG = 436;
 pub const ERROR_VIO_INVALID_LENGTH: ULONG = 438;
 pub const ERROR_KBD_INVALID_HANDLE: ULONG = 439;
 pub const ERROR_KBD_INVALID_CODEPAGE: ULONG = 448;
+pub const ERROR_SMG_INVALID_START_MODE: ULONG = 453;
+pub const ERROR_SMG_INVALID_RELATED_OPT: ULONG = 454;
 pub const ERROR_SMG_INVALID_BOND_OPTION: ULONG = 455;
 pub const ERROR_SMG_INVALID_SELECT_OPT: ULONG = 456;
 pub const ERROR_SMG_START_IN_BACKGROUND: ULONG = 457;
@@ -13105,10 +13279,14 @@ pub const ERROR_INVALID_CODE_PAGE: ULONG = 472;
 pub const ERROR_CPLIST_TOO_SMALL: ULONG = 473;
 pub const ERROR_CP_NOT_MOVED: ULONG = 474;
 pub const ERROR_CODE_PAGE_NOT_FOUND: ULONG = 476;
+pub const ERROR_SMG_INVALID_TRACE_OPTION: ULONG = 478;
 pub const ERROR_VIO_TRANSPARENT_POPUP: ULONG = 483;
 pub const ERROR_CRITSEC_OVERFLOW: ULONG = 484;
 pub const ERROR_CRITSEC_UNDERFLOW: ULONG = 485;
 pub const ERROR_INVALID_ADDRESS: ULONG = 487;
+pub const ERROR_SMG_INVALID_PROGRAM_TYPE: ULONG = 491;
+pub const ERROR_SMG_INVALID_PGM_CONTROL: ULONG = 492;
+pub const ERROR_SMG_INVALID_INHERIT_OPT: ULONG = 493;
 pub const ERROR_VIO_EXTENDED_SG: ULONG = 494;
 pub const ERROR_VIO_ASSOCIATED_DC: ULONG = 499;
 pub const ERROR_DOSSUB_CORRUPTED: ULONG = 532;

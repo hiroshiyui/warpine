@@ -24,7 +24,7 @@
 
 use tracing::debug;
 
-use super::constants::{NLS_BASE, MSG_BASE, MDM_BASE, UCONV_BASE, SO32DLL_BASE, TCP32DLL_BASE,
+use super::constants::{SESMGR_BASE, NLS_BASE, MSG_BASE, MDM_BASE, UCONV_BASE, SO32DLL_BASE, TCP32DLL_BASE,
                        PMSHAPI_BASE, HELPMGR_BASE, PMSPL_BASE, PMCTLS_BASE, WARPINE_BASE, PMDRAG_BASE, SOM_BASE,
                        REXX_BASE, REXXAPI_BASE, PMWP_BASE, TCPIP64_BASE, TCPIP32_BASE, OS2IM_BASE, VULKAN_BASE, OPENGL_BASE, EGL_BASE, GLESV2_BASE, LIBUNI_BASE,
                        module_base};
@@ -621,6 +621,16 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_open_queue(a[0],a[1],a[2])) },
     ApiEntry { ordinal: 1024 + 16, module: "QUECALLS", name: "DosCreateQueue", argc: 3,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_create_queue(a[0],a[1],a[2])) },
+
+    // ── SESMGR — sessions (base SESMGR_BASE = 6144, `sessions.rs`) ───────
+    ApiEntry { ordinal: SESMGR_BASE + 37, module: "SESMGR", name: "DosStartSession", argc: 3,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_start_session(GuestPtr::narrow(a[0]),GuestPtr::narrow(a[1]),GuestPtr::narrow(a[2]))) },
+    ApiEntry { ordinal: SESMGR_BASE + 38, module: "SESMGR", name: "DosSelectSession", argc: 1,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_select_session(a[0])) },
+    ApiEntry { ordinal: SESMGR_BASE + 39, module: "SESMGR", name: "DosSetSession", argc: 2,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_set_session(a[0],GuestPtr::narrow(a[1]))) },
+    ApiEntry { ordinal: SESMGR_BASE + 40, module: "SESMGR", name: "DosStopSession", argc: 2,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_stop_session(a[0],a[1])) },
 
     // ── NLS — National Language Support (base NLS_BASE = 7168) ───────────
     // The 32-bit NLS calls, at the ordinals of the toolkit's <bseord.h>
@@ -2993,7 +3003,6 @@ const STUB_ORDINALS: &[u32] = &[
     317,  // DosDebug (an error)
     415,  // DosShutdown (an error)
     212,  // DosError: no pop-ups to switch
-    236,  // DosSetPriority
     284,  // DosDevIOCtl: no device has a function (an error)
     368,  // DosQuerySysState (an error)
     // SOM entries no source describes (metrics).
@@ -3310,7 +3319,7 @@ mod tests {
             assert!(!super::STUB_ORDINALS.contains(&ord), "ordinal {ord} is implemented");
         }
         let report = super::compat_report();
-        assert!(report.contains("DOSCALLS  (171 implemented, 8 stub), stable"), "{report}");
+        assert!(report.contains("DOSCALLS  (172 implemented, 7 stub), stable"), "{report}");
         // The program list is built (WPProgram objects), all six calls of it.
         assert!(report.contains("PMSHAPI  (29 implemented, 0 stub), stable"), "{report}");
     }

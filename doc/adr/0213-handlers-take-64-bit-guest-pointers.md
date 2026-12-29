@@ -1329,3 +1329,7 @@ Every pointer of theirs is taken where it lies, by `we_sized.rs`'s lengths, and 
 
 `REACH_COUNTS`: `Values` 343 (341), `Whole` 726 (722): `DosOpenL`, `DosSetFilePtrL`, `DosSetFileSizeL` and their `DosProtect` forms.
 A `LONGLONG` by value is one register, which the generated table's 32-bit rows cannot take: `WIDE_VALUE_CALLS` in the generator names these calls, and each must be a native entry.
+
+## Addendum 2026-12-29: sessions (ADR-0247)
+
+`REACH_COUNTS`: `Values` 345 (343), `Whole` 728 (726): `DosSelectSession`, `DosStopSession`; `DosStartSession`, `DosSetSession`.

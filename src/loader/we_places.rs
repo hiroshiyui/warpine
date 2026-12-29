@@ -245,6 +245,7 @@ static HINTS: &[Hint] = &[
     Hint { name: "DosExecPgm", strings: &[(3, "NOSUCH"), (4, ""), (6, "NOSUCH.EXE")], sizes: &[(0, 64)], ..H },
     Hint { name: "DosQueryCp", values: &[(0, Lit(12))], sizes: &[(1, 64)], ..H },
     Hint { name: "DosAllocMem", values: &[(1, Lit(4096)), (2, Lit(COMMITTED))], volatile: &[0], ..H },
+    Hint { name: "DosStartSession", skip: Some("it starts a program: samples/session_test does"), ..H },
     Hint { name: "DosFreeMem", skip: Some("its pointer is a block's address: it would free the place's own memory"), ..H },
     Hint { name: "DosSetMem", values: &[(1, Lit(4096)), (2, Lit(READ_WRITE))], sizes: &[(0, 4096)], ..H },
     Hint { name: "DosQueryMem", sizes: &[(0, 4096)], pokes: &[(1, 0, Lit(4096))], ..H },

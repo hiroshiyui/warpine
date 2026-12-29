@@ -84,3 +84,15 @@ pub fn run_pm_loop(
         renderer.wait_for_work(&shared);
     }
 }
+
+/// Keep the window of a text program that has ended (`START_KEEP_WINDOW`)
+/// until the user closes it or the process is asked to end.
+pub fn keep_window(renderer: &mut dyn PmRenderer, shared: &Arc<SharedState>, rx: &GUIReceiver) {
+    let wake = rx.wake_handle();
+    while !crate::loader::signals::ended_from_outside(shared) {
+        wake.rearm();
+        while let Ok(msg) = rx.try_recv() { renderer.handle_message(msg, shared); }
+        if !renderer.poll_events(shared) { return; }
+        renderer.wait_for_work(shared);
+    }
+}

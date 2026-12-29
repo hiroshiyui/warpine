@@ -535,6 +535,75 @@ APIRET APIENTRY DosExecPgm(PCHAR pObjname, LONG cbObjname, ULONG execFlag, PCSZ 
                            PCSZ pEnv, PRESULTCODES pRes, PCSZ pName);
 APIRET APIENTRY DosWaitChild(ULONG action, ULONG option, PRESULTCODES pres, PPID ppid, PID pid);
 APIRET APIENTRY DosKillProcess(ULONG action, PID pid);
+
+/* ── Sessions (INCL_DOSSESMGR) ──────────────────────────────────────── */
+#define SSF_RELATED_INDEPENDENT    0
+#define SSF_RELATED_CHILD          1
+#define SSF_FGBG_FORE              0
+#define SSF_FGBG_BACK              1
+#define SSF_TRACEOPT_NONE          0
+#define SSF_TRACEOPT_TRACE         1
+#define SSF_TRACEOPT_TRACEALL      2
+#define SSF_INHERTOPT_SHELL        0
+#define SSF_INHERTOPT_PARENT       1
+#define SSF_TYPE_DEFAULT           0
+#define SSF_TYPE_FULLSCREEN        1
+#define SSF_TYPE_WINDOWABLEVIO     2
+#define SSF_TYPE_PM                3
+#define SSF_TYPE_VDM               4
+#define SSF_TYPE_WINDOWEDVDM       7
+#define SSF_CONTROL_VISIBLE        0x0000
+#define SSF_CONTROL_INVISIBLE      0x0001
+#define SSF_CONTROL_MAXIMIZE       0x0002
+#define SSF_CONTROL_MINIMIZE       0x0004
+#define SSF_CONTROL_NOAUTOCLOSE    0x0008
+#define SSF_CONTROL_SETPOS         0x8000
+#define SET_SESSION_UNCHANGED      0
+#define SET_SESSION_SELECTABLE     1
+#define SET_SESSION_NON_SELECTABLE 2
+#define SET_SESSION_BOND           1
+#define SET_SESSION_NO_BOND        2
+#define STOP_SESSION_SPECIFIED     0
+#define STOP_SESSION_ALL           1
+
+/* `Length` says how much of it there is: to the end of TermQ, InheritOpt,
+ * SessionType, InitYSize or the whole; what is not there counts as 0. */
+#pragma pack(push, 4)
+typedef struct _STARTDATA {
+    USHORT Length;
+    USHORT Related;
+    USHORT FgBg;
+    USHORT TraceOpt;
+    PSZ    PgmTitle;
+    PSZ    PgmName;
+    PBYTE  PgmInputs;
+    PBYTE  TermQ;
+    PBYTE  Environment;
+    USHORT InheritOpt;
+    USHORT SessionType;
+    PSZ    IconFile;
+    ULONG  PgmHandle;
+    USHORT PgmControl;
+    USHORT InitXPos;
+    USHORT InitYPos;
+    USHORT InitXSize;
+    USHORT InitYSize;
+    USHORT Reserved;
+    PSZ    ObjectBuffer;
+    ULONG  ObjectBuffLen;
+} STARTDATA, *PSTARTDATA;
+#pragma pack(pop)
+typedef struct _STATUSDATA {
+    USHORT Length;
+    USHORT SelectInd;
+    USHORT BondInd;
+} STATUSDATA, *PSTATUSDATA;
+
+APIRET APIENTRY DosStartSession(PSTARTDATA psd, PULONG pidSession, PPID ppid);
+APIRET APIENTRY DosSelectSession(ULONG idSession);
+APIRET APIENTRY DosSetSession(ULONG idSession, PSTATUSDATA psd);
+APIRET APIENTRY DosStopSession(ULONG scope, ULONG idSession);
+
 /* The system's state (processes, threads, modules, semaphores) as one
  * record, and debugging another process through its control buffer. */
 APIRET APIENTRY DosQuerySysState(ULONG EntityList, ULONG EntityLevel, PID pid, TID tid, PVOID pDataBuf, ULONG cbBuf);

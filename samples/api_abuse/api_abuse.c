@@ -62,7 +62,7 @@ static const CALL calls[] = {
 #define CALLS ((int)(sizeof calls / sizeof calls[0]))
 
 static const char *const module_names[M_COUNT] = {
-    "DOSCALLS", "QUECALLS", "NLS", "MSG", "UCONV", "LIBUNI", "WARPINE", "KBDCALLS", "VIOCALLS", "MOUCALLS",
+    "DOSCALLS", "QUECALLS", "NLS", "MSG", "UCONV", "LIBUNI", "SESMGR", "WARPINE", "KBDCALLS", "VIOCALLS", "MOUCALLS",
     "SO32DLL", "TCP32DLL", "TCPIP32", "TCPIP64", "PMWIN", "PMGPI", "PMSHAPI", "PMSPL", "PMCTLS", "PMDRAG", "HELPMGR" };
 static unsigned char wanted[M_COUNT];
 static char **named;                    /* the calls asked for by name */

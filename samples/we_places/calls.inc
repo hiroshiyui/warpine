@@ -388,6 +388,8 @@
     { "VioGetDeviceCellSize", F(_os2p_VioGetDeviceCellSize), 3, 0, B_NONE, R_SAME, { VALUE(0), DATA(2, 0), DATA(2, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "VioGetOrg", F(_os2p_VioGetOrg), 3, 0, B_NONE, R_SAME, { VALUE(0), DATA(2, 0), DATA(2, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "VioCheckCharType", F(_os2p_VioCheckCharType), 4, 0, B_NONE, R_SAME, { VALUE(0), VALUE(0), VALUE(0), DATA(2, 0) }, 0, { { 0, 0, 0, 0 } } },
+    /* DosStartSession: not made, it starts a program: samples/session_test does. */
+    { "DosSetSession", F(DosSetSession), 2, 1, B_NONE, R_SAME, { VALUE(0), DATA(6, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "DosQueryCtryInfo", F(DosQueryCtryInfo), 4, 0, B_NONE, R_SAME, { VALUE(0x2C), DATA(8, 0), DATA(44, 0), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "DosQueryDBCSEnv", F(DosQueryDBCSEnv), 3, 0, B_NONE, R_SAME, { VALUE(0xC), DATA(8, 0), DATA(12, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "DosMapCase", F(DosMapCase), 3, 0, B_NONE, R_SAME, { VALUE(0x5), DATA(8, 0), STRING("abcde", 0) }, 0, { { 0, 0, 0, 0 } } },

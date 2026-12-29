@@ -449,6 +449,50 @@ pub fn format_tree_table(lines: &[TreeLine]) -> Vec<u8> {
         .collect::<String>().into_bytes()
 }
 
+/// Most lines of the table of related sessions.
+pub const MAX_SESSION_LINES: usize = 1024;
+/// The longest of them.
+pub const MAX_SESSION_LINE: usize = 90;
+
+/// One line of the table of related sessions (`sessions.rs`): a session
+/// that `DosStartSession` started as a child of another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionLine {
+    /// The process that started it, and that process's session.
+    pub parent: Identity,
+    pub parent_session: u32,
+    /// Its first process, and its own number.
+    pub child: Identity,
+    pub session: u32,
+    /// Whether the user may choose it.
+    pub selectable: bool,
+    /// Whether the user gets it for choosing its parent.
+    pub bond: bool,
+}
+
+/// The lines of a table of related sessions (malformed ones skipped, at most
+/// `MAX_SESSION_LINES`; other processes write the file).
+pub fn parse_session_table(bytes: &[u8]) -> Vec<SessionLine> {
+    let text = String::from_utf8_lossy(bytes);
+    text.lines().filter_map(|l| {
+        let f: Vec<u64> = l.split(' ').map(|n| n.parse().ok()).collect::<Option<_>>()?;
+        let [pp, ps, parent_session, cp, cs, session, selectable @ 0..=1, bond @ 0..=1] = f[..] else { return None };
+        let small = |n: u64| u32::try_from(n).ok();
+        Some(SessionLine {
+            parent: Identity { pid: small(pp)?, start: ps }, parent_session: small(parent_session)?,
+            child: Identity { pid: small(cp)?, start: cs }, session: small(session)?,
+            selectable: selectable == 1, bond: bond == 1,
+        })
+    }).take(MAX_SESSION_LINES).collect()
+}
+
+/// The table holding `lines`.
+pub fn format_session_table(lines: &[SessionLine]) -> Vec<u8> {
+    lines.iter().map(|l| format!("{} {} {} {} {} {} {} {}\n", l.parent.pid, l.parent.start, l.parent_session, l.child.pid, l.child.start,
+                                 l.session, u8::from(l.selectable), u8::from(l.bond)))
+        .collect::<String>().into_bytes()
+}
+
 // ── The session's shared-memory table (`shared_arena.rs`, ADR-0049) ──────
 // Round seven K2: its codec here, so the fuzz target reaches it.
 
@@ -726,6 +770,18 @@ mod tests {
 
     /// The slots' copies of Warpine's constants are the same values, and
     /// their attribute check is `ipc::check_mux_attr`'s (round four).
+    #[test]
+    fn a_session_table_is_read_back_and_a_wrong_line_left_out() {
+        let line = SessionLine { parent: Identity { pid: 4, start: u64::MAX }, parent_session: 4, child: Identity { pid: 9, start: 2 }, session: 300,
+                                 selectable: false, bond: true };
+        let text = format_session_table(&[line, line]);
+        assert_eq!(parse_session_table(&text), [line, line]);
+        assert_eq!(parse_session_table(b"1 2 3 4 5 6 1 1\n1 2 3 4 5 6 2 1\n1 2 3 4 5 6 1\n1 2 3 4 5 6 1 1 1\nx\n4294967296 2 3 4 5 6 1 1\n").len(), 1);
+        let most = SessionLine { parent: Identity { pid: u32::MAX, start: u64::MAX }, parent_session: u32::MAX, child: Identity { pid: u32::MAX, start: u64::MAX },
+                                 session: u32::MAX, ..line };
+        assert!(format_session_table(&[most]).len() <= MAX_SESSION_LINE);
+    }
+
     #[test]
     fn the_slot_constants_are_warpines() {
         use super::super::constants as c;

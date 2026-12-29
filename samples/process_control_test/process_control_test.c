@@ -64,6 +64,30 @@ static RESULTCODES waited(PID child)
     return result;
 }
 
+/* CMD.EXE reading from a pipe that nobody writes to, asked to end: how it
+ * ended, or 99 when that took it long. */
+static ULONG shell_ended(void)
+{
+    HFILE in = 0, own = (HFILE)-1, from, to;
+    CHAR fail[40];
+    RESULTCODES result;
+    ULONG before, after;
+
+    is("a pipe", DosCreatePipe(&from, &to, 256), NO_ERROR);
+    DosDupHandle(in, &own);
+    DosDupHandle(from, &in);
+    is("CMD.EXE", DosExecPgm(fail, sizeof fail, EXEC_ASYNCRESULT, (PSZ)"CMD.EXE\0", NULL, &result, (PSZ)"CMD.EXE"), NO_ERROR);
+    DosDupHandle(own, &in);
+    DosClose(own);
+    DosClose(from);
+    DosQuerySysInfo(QSV_MS_COUNT, QSV_MS_COUNT, &before, sizeof before);
+    DosKillProcess(DKP_PROCESS, result.codeTerminate);
+    result = waited(result.codeTerminate);
+    DosQuerySysInfo(QSV_MS_COUNT, QSV_MS_COUNT, &after, sizeof after);
+    DosClose(to);
+    return after - before < 4000 ? result.codeTerminate : 99;
+}
+
 static volatile ULONG *volatile nowhere = (volatile ULONG *)16;
 static volatile ULONG seen;
 static void APIENTRY look(ULONG_PTR unused) { (void)unused; seen = own_priority(); }
@@ -128,6 +152,8 @@ static void ends(void)
     pid = start("w", EXEC_ASYNCRESULT, &result);
     is("a child is ended", DosKillProcess(DKP_PROCESS, pid), NO_ERROR);
     is("-> and says so", waited(pid).codeTerminate, TC_KILLPROCESS);
+
+    is("the command interpreter, waiting for a command, is ended", shell_ended(), TC_KILLPROCESS);
 
     start("s", EXEC_SYNC, &result);
     pid = result.codeResult;

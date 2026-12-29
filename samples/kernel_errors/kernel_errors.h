@@ -50,8 +50,11 @@ void memory(void);
 void modules(void);
 void programs(void);
 void threads_and_processes(void);
+void sessions(void);
 /* What another one of this program does for it: `other` with k, p or w. */
 APIRET other_thread_call(char op, const char *arg);
+/* The same of the calls on sessions, S, T, U, R, Q and D. */
+APIRET other_session_call(char op, const char *arg);
 /* This program's path. */
 PSZ this_program(void);
 
