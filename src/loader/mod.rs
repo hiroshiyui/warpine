@@ -188,6 +188,7 @@ pub mod vio_utf8;
 mod sized_record;
 pub mod wrp_io;
 pub mod we_xcpt;
+pub(crate) mod priority;
 pub(crate) mod process;
 pub(crate) mod program_file;
 pub mod locale;
@@ -693,6 +694,8 @@ pub struct SharedState {
     /// A package's program: the package's folder (`C:\WARPINE\PACKAGES\<ID>`),
     /// whose programs start as programs of the package (ADR-0165).
     pub package_folder: Mutex<Option<String>>,
+    /// `DosError`'s switches ([`crash_box::FERR_ENABLEHARDERR`] …).
+    pub error_windows: std::sync::atomic::AtomicU32,
     /// A package's process asked the Shell to record it for the next
     /// session (ADR-0199 addendum): once a process.
     pub session_recorded: std::sync::atomic::AtomicBool,
@@ -980,6 +983,7 @@ impl Loader {
             exe_drive_path: Mutex::new(None),
             package_dlls: Mutex::default(),
             package_folder: Mutex::default(),
+            error_windows: crash_box::FERR_ENABLEHARDERR.into(),
             session_recorded: Default::default(),
             guest_mem,
             threads: Default::default(),
@@ -1144,6 +1148,7 @@ impl Loader {
             exe_drive_path: Mutex::new(None),
             package_dlls: Mutex::default(),
             package_folder: Mutex::default(),
+            error_windows: crash_box::FERR_ENABLEHARDERR.into(),
             session_recorded: Default::default(),
             guest_mem,
             threads:      Default::default(),

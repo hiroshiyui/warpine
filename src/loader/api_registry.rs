@@ -249,7 +249,7 @@ static REGISTRY: &[ApiEntry] = &[
     ApiEntry { ordinal: 235, module: "DOSCALLS", name: "DosKillProcess",   argc: 2,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_kill_process(a[0],a[1])) },
     ApiEntry { ordinal: 236, module: "DOSCALLS", name: "DosSetPriority",   argc: 4,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_set_priority(a[0],a[1],a[2],a[3])) },
+               handler: |l,_v,id,a| ApiResult::Normal(l.dos_set_priority(id,a[0],a[1],a[2],a[3])) },
     // DosResumeThread / DosSuspendThread: suspend counts (`threads.rs`); a
     // thread spinning in guest code is kicked out of it at once.
     ApiEntry { ordinal: 237, module: "DOSCALLS", name: "DosResumeThread",  argc: 1,

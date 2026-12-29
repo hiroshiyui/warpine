@@ -996,6 +996,15 @@ impl SessionTables<'_> {
     /// The host process of live session process `os2pid` (its `p-`
     /// record; a reservation is no process yet), or `None`.
     pub fn host_of(&self, os2pid: u32) -> std::io::Result<Option<Identity>> {
+        Ok(self.record_of(os2pid)?.map(|rec| rec.who))
+    }
+
+    /// How many threads live session process `os2pid` has, or `None`.
+    pub fn threads_of(&self, os2pid: u32) -> std::io::Result<Option<u32>> {
+        Ok(self.record_of(os2pid)?.map(|rec| rec.threads))
+    }
+
+    fn record_of(&self, os2pid: u32) -> std::io::Result<Option<Record>> {
         for (i, entry) in std::fs::read_dir(self.l.path(""))?.enumerate() {
             if i >= MAX_ENTRIES { break; }
             let file = entry?.file_name();
@@ -1003,7 +1012,7 @@ impl SessionTables<'_> {
             let Some(name) = file.to_str() else { continue };
             if let Some(Some(rec)) = self.l.read(name)?
                 && rec.who.pid == owner && rec.os2pid == os2pid && self.session.is_alive(rec.who) {
-                return Ok(Some(rec.who));
+                return Ok(Some(rec));
             }
         }
         Ok(None)

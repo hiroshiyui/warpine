@@ -407,7 +407,7 @@ impl super::Loader {
         let Some(head) = self.exception_chain_addr(vcpu_id) else { return ApiResult::Normal(ERROR_INVALID_PARAMETER) };
         if target != XCPT_CHAIN_END && !self.chain_holds(head, target) {
             warn!("  DosUnwindException: 0x{target:08X} is not on the chain");
-            return ApiResult::Normal(ERROR_INVALID_PARAMETER);
+            return ApiResult::Normal(ERROR_INVALID_FUNCTION);
         }
         let mut allocs = Vec::new();
         let report = if p_report != 0 {
@@ -437,7 +437,7 @@ impl super::Loader {
     }
 
     /// Whether record `rec` is on the chain whose head is at `head`.
-    fn chain_holds(&self, head: u32, rec: u32) -> bool {
+    pub(crate) fn chain_holds(&self, head: u32, rec: u32) -> bool {
         let mut cur = self.guest_read::<u32>(head).unwrap_or(XCPT_CHAIN_END);
         for _ in 0..MAX_CHAIN_WALK {
             if cur == rec { return true; }
@@ -841,7 +841,8 @@ mod tests {
         assert_eq!(loader.guest_read::<u32>(report.wrapping_add(ERR_FLAGS)), Some(EH_NONCONTINUABLE | EH_UNWINDING));
         assert_eq!(loader.guest_read::<u32>(report.wrapping_add(ERR_NUM)), Some(0xE000_0001), "its code stays");
         let stray = loader.shared.mem_mgr.lock_or_recover().alloc(16).unwrap();
-        assert!(matches!(loader.dos_unwind_exception(0, stray, 0, 0), ApiResult::Normal(ERROR_INVALID_PARAMETER)));
+        assert!(matches!(loader.dos_unwind_exception(0, stray, 0, 0), ApiResult::Normal(ERROR_INVALID_FUNCTION)));
+        assert_eq!([stray, XCPT_CHAIN_END].map(|rec| loader.dos_unset_exception_handler(0, rec)), [ERROR_INVALID_PARAMETER; 2]);
         assert_eq!(head(&loader), rec3, "nothing unwound");
     }
 

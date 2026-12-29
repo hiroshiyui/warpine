@@ -41,6 +41,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::time::Duration;
 
 use super::constants::{XCPT_SIGNAL_BREAK, XCPT_SIGNAL_INTR, XCPT_SIGNAL_KILLPROC};
+use super::priority::Change;
 
 /// Offsets from `SIGRTMIN` of Warpine's signals (glibc reserves the ones
 /// below its `SIGRTMIN`).
@@ -70,10 +71,13 @@ pub enum HostRequest {
     /// `DosFlagProcess`: process flag 0 … 2 was raised; its argument is
     /// [`take_flag_arg`]'s.
     Flag(u32),
+    /// `DosSetPriority` from another process: the changes are
+    /// [`take_priority_changes`]'s.
+    Priority,
 }
 
 /// Every request, in the order the listener hands them on.
-const REQUESTS: [HostRequest; 9] = [
+const REQUESTS: [HostRequest; 10] = [
     HostRequest::Signal(XCPT_SIGNAL_INTR),
     HostRequest::Signal(XCPT_SIGNAL_KILLPROC),
     HostRequest::Signal(XCPT_SIGNAL_BREAK),
@@ -83,6 +87,7 @@ const REQUESTS: [HostRequest; 9] = [
     HostRequest::Flag(0),
     HostRequest::Flag(1),
     HostRequest::Flag(2),
+    HostRequest::Priority,
 ];
 
 /// Bit of `request` in the pending set (signal numbers are 1 … 4).
@@ -92,6 +97,7 @@ const fn request_bit(request: HostRequest) -> u32 {
         HostRequest::Terminal(s) => 1 << (8 + (s & 0xF)),
         HostRequest::KillTree => 1 << 16,
         HostRequest::Flag(f) => 1 << (20 + (f & 0x3)),
+        HostRequest::Priority => 1 << 24,
     }
 }
 
@@ -107,13 +113,14 @@ pub fn request_signal(request: HostRequest) -> Option<i32> {
         HostRequest::Signal(XCPT_SIGNAL_BREAK) => BREAK_OFFSET,
         HostRequest::Signal(XCPT_SIGNAL_KILLPROC) => KILLPROC_OFFSET,
         HostRequest::KillTree => KILL_TREE_OFFSET,
-        // A flag has a signal of its own, with a value ([`flag_signal`]).
-        HostRequest::Signal(_) | HostRequest::Terminal(_) | HostRequest::Flag(_) => return None,
+        // These have a signal of their own, with a value ([`flag_signal`]).
+        HostRequest::Signal(_) | HostRequest::Terminal(_) | HostRequest::Flag(_) | HostRequest::Priority => return None,
     };
     Some(libc::SIGRTMIN() + offset)
 }
 
-/// The real-time signal that carries a process flag, with its value.
+/// The real-time signal that carries a process flag, or a change of
+/// priority, with its value.
 pub fn flag_signal() -> i32 {
     libc::SIGRTMIN() + FLAG_OFFSET
 }
@@ -125,6 +132,12 @@ fn flag_value(flag: u32, arg: u16) -> usize {
 fn flag_of_value(v: usize) -> Option<(u32, u16)> {
     let flag = u32::try_from(v >> 16).ok().filter(|&f| f < PROCESS_FLAGS)?;
     Some((flag, (v & 0xFFFF) as u16))
+}
+
+/// A change of priority as a signal's value: past the flags.
+fn priority_value(change: Change) -> usize { ((PROCESS_FLAGS as usize) << 16) | usize::from(change.to_word()) }
+fn priority_of_value(v: usize) -> Option<u16> {
+    (v >> 16 == PROCESS_FLAGS as usize).then_some((v & 0xFFFF) as u16).filter(|&w| Change::of_word(w).is_some())
 }
 
 /// The host signal that carries OS/2 signal exception `os2_signal` to
@@ -230,19 +243,7 @@ pub fn send_to_process(host_pid: u32, os2_signal: u32) -> bool {
 /// one, so a reused pid is never signalled. False when it is not there.
 pub fn send_to_identity(pid: u32, start: u64, os2_signal: u32) -> bool {
     let Some(sig) = host_signal_for(os2_signal) else { return false };
-    let Some(handle) = ProcessHandle::open(pid) else { return false };
-    // The pidfd holds the process it was opened on; the start time says
-    // it is the recorded one.
-    if super::session_threads::proc_start_time(pid) != Some(start) { return false; }
-    handle.send(sig)
-}
-
-/// Raise process flag `flag` with `arg` in the host process `pid` started
-/// at `start` (a session record), as [`send_to_identity`] sends a signal.
-pub fn flag_identity(pid: u32, start: u64, flag: u32, arg: u16) -> bool {
-    let Some(handle) = ProcessHandle::open(pid) else { return false };
-    if super::session_threads::proc_start_time(pid) != Some(start) { return false; }
-    handle.flag(flag, arg)
+    ProcessHandle::of_identity(pid, start).is_some_and(|handle| handle.takes(sig) && handle.send(sig))
 }
 
 /// A queued signal's `siginfo_t` as the kernel reads it on x86-64 Linux:
@@ -264,7 +265,23 @@ const _: () = assert!(std::mem::size_of::<QueuedInfo>() == std::mem::size_of::<l
 /// A child process held by a pidfd (Linux 5.3+): what is sent through it
 /// reaches exactly that process, never one that reused its pid.
 #[derive(Debug)]
-pub struct ProcessHandle(OwnedFd);
+pub struct ProcessHandle { fd: OwnedFd, pid: u32 }
+
+/// How long a Warpine process that has just started is given to take the
+/// requests of others: before that, a signal would end it.
+const START_GRACE: Duration = Duration::from_secs(10);
+/// The time between two looks at whether it does.
+const START_STEP: Duration = Duration::from_millis(5);
+
+/// Whether a process whose `/proc/PID/status` is `status` takes `sig`: it
+/// has a handler, or it blocks the signal to wait for it, as the package
+/// starter's relay does (one that blocks `SIGHUP` too blocks every signal,
+/// which starting a thread does for a moment).
+fn takes_signal(status: &str, sig: i32) -> bool {
+    let in_mask = |mask: &str, sig: i32| status.lines().find_map(|l| l.strip_prefix(mask))
+        .and_then(|bits| u64::from_str_radix(bits.trim(), 16).ok()).is_some_and(|bits| bits >> (sig - 1) & 1 != 0);
+    in_mask("SigCgt:", sig) || in_mask("SigBlk:", sig) && !in_mask("SigBlk:", libc::SIGHUP)
+}
 
 impl ProcessHandle {
     /// Take a pidfd of process `host_pid`. The caller must know the process
@@ -277,14 +294,42 @@ impl ProcessHandle {
         let fd = i32::try_from(fd).ok().filter(|&fd| fd >= 0)?;
         // SAFETY: `fd` was just returned by the kernel and is owned by no
         // one else.
-        Some(ProcessHandle(unsafe { OwnedFd::from_raw_fd(fd) }))
+        Some(ProcessHandle { fd: unsafe { OwnedFd::from_raw_fd(fd) }, pid: host_pid })
+    }
+
+    /// Host process `pid` started at `start` (a session record), if it is
+    /// that one still.
+    pub fn of_identity(pid: u32, start: u64) -> Option<Self> {
+        // The pidfd holds the process it was opened on; the start time says
+        // it is the recorded one.
+        let handle = Self::open(pid)?;
+        (super::session_threads::proc_start_time(pid) == Some(start)).then_some(handle)
+    }
+
+    /// Wait until the process takes `sig`, when it is a Warpine process,
+    /// which soon does; another program is as it is.
+    /// False: it ended, or does not get there.
+    fn takes(&self, sig: i32) -> bool {
+        let of = |what: &str| format!("/proc/{}/{what}", self.pid);
+        let same_program = || std::fs::read_link(of("exe")).ok().zip(std::env::current_exe().ok()).is_some_and(|(its, own)| its == own);
+        let since = std::time::Instant::now();
+        while same_program() && !std::fs::read_to_string(of("status")).is_ok_and(|status| takes_signal(&status, sig)) {
+            if since.elapsed() > START_GRACE || self.wait_exit(START_STEP) { return false; }
+        }
+        true
+    }
+
+    /// Send OS/2 signal exception `os2_signal` to the process, once it
+    /// takes them. False when it has ended, and for no such signal.
+    pub fn send_exception(&self, os2_signal: u32) -> bool {
+        host_signal_for(os2_signal).is_some_and(|sig| self.takes(sig) && self.send(sig))
     }
 
     /// Send host signal `sig` to the process. False once it has ended.
     pub fn send(&self, sig: i32) -> bool {
         // SAFETY: plain values; the pidfd is open; no `siginfo` (null).
         unsafe {
-            libc::syscall(libc::SYS_pidfd_send_signal, self.0.as_raw_fd(), sig,
+            libc::syscall(libc::SYS_pidfd_send_signal, self.fd.as_raw_fd(), sig,
                           std::ptr::null::<libc::siginfo_t>(), 0) == 0
         }
     }
@@ -293,13 +338,28 @@ impl ProcessHandle {
     /// flag signal queued with its value. False once it has ended.
     pub fn flag(&self, flag: u32, arg: u16) -> bool {
         if flag >= PROCESS_FLAGS { return false; }
-        self.queue(flag_signal(), flag_value(flag, arg))
+        self.takes(flag_signal()) && self.queue(flag_signal(), flag_value(flag, arg))
+    }
+
+    /// Ask the process to change its threads' priority (`priority.rs`).
+    /// False once it has ended.
+    pub fn ask_priority(&self, change: Change) -> bool {
+        self.takes(flag_signal()) && self.queue(flag_signal(), priority_value(change))
+    }
+
+    /// Pass on host signal `sig` with its `value`, as the package starter
+    /// does with what its relay received (ADR-0200). One that is no wish to
+    /// end the process waits until it takes them. False once it has ended.
+    pub fn pass_on(&self, sig: i32, value: usize) -> bool {
+        let ends = [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM].into_iter()
+            .chain([HostRequest::Signal(XCPT_SIGNAL_KILLPROC), HostRequest::KillTree].into_iter().filter_map(request_signal))
+            .any(|s| s == sig);
+        (ends || self.takes(sig)) && self.queue(sig, value)
     }
 
     /// Queue host signal `sig` with `value` to the process (as
-    /// `sigqueue(3)` does): how the package starter passes on what its
-    /// relay received (ADR-0200). False once it has ended.
-    pub fn queue(&self, sig: i32, value: usize) -> bool {
+    /// `sigqueue(3)` does). False once it has ended.
+    fn queue(&self, sig: i32, value: usize) -> bool {
         let info = QueuedInfo {
             signo: sig, errno: 0, code: libc::SI_QUEUE, _pad: 0,
             // SAFETY: plain calls without arguments.
@@ -310,7 +370,7 @@ impl ProcessHandle {
         // siginfo_t-sized record living for the call, which the kernel
         // only reads.
         unsafe {
-            libc::syscall(libc::SYS_pidfd_send_signal, self.0.as_raw_fd(), sig,
+            libc::syscall(libc::SYS_pidfd_send_signal, self.fd.as_raw_fd(), sig,
                           (&info as *const QueuedInfo).cast::<libc::siginfo_t>(), 0) == 0
         }
     }
@@ -324,7 +384,7 @@ impl ProcessHandle {
         info.mask = u64::from(libc::PIDFD_INFO_EXIT);
         // SAFETY: the pidfd is open; `info` is a whole `pidfd_info`, whose
         // size the request's number holds, valid for the call.
-        let rc = unsafe { libc::ioctl(self.0.as_raw_fd(), libc::PIDFD_GET_INFO, &mut info) };
+        let rc = unsafe { libc::ioctl(self.fd.as_raw_fd(), libc::PIDFD_GET_INFO, &mut info) };
         (rc == 0 && info.mask & u64::from(libc::PIDFD_INFO_EXIT) != 0)
             .then(|| std::os::unix::process::ExitStatusExt::from_raw(info.exit_code))
     }
@@ -332,7 +392,7 @@ impl ProcessHandle {
     /// Wait up to `timeout` for the process to end; true when it has.
     pub fn wait_exit(&self, timeout: Duration) -> bool {
         let ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
-        let mut p = libc::pollfd { fd: self.0.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        let mut p = libc::pollfd { fd: self.fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
         let deadline = std::time::Instant::now() + timeout;
         loop {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -391,12 +451,32 @@ pub fn interrupt_waits() -> bool { INTERRUPTED.load(Ordering::SeqCst) }
 static FLAG_ARGS: [AtomicU32; PROCESS_FLAGS as usize] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
 const FLAG_RAISED: u32 = 1 << 16;
 
+/// Changes of priority that came and were not taken yet, the oldest in the
+/// highest bits (no change is 0): four, and a fifth before the listener
+/// has run is lost.
+static PRIORITY_CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `queue` with `change` at its end, when there is room.
+fn queued(queue: u64, change: u16) -> Option<u64> { (queue >> 48 == 0).then_some(queue << 16 | u64::from(change)) }
+
+/// The changes of priority that came, oldest first.
+pub fn take_priority_changes() -> impl Iterator<Item = Change> {
+    let queue = PRIORITY_CHANGES.swap(0, Ordering::SeqCst);
+    [48, 32, 16, 0].into_iter().filter_map(move |shift| Change::of_word((queue >> shift) as u16))
+}
+
 /// Handler of the flag signal (`SA_SIGINFO`): async-signal-safe only.
 extern "C" fn on_flag(_sig: libc::c_int, info: *mut libc::siginfo_t, _ctx: *mut libc::c_void) {
     if info.is_null() { return; }
     // SAFETY: the kernel passes a valid siginfo_t for an SA_SIGINFO
     // handler; reading its value is plain memory.
     let value = unsafe { (*info).si_value().sival_ptr } as usize;
+    if let Some(change) = priority_of_value(value) {
+        let _ = PRIORITY_CHANGES.try_update(Ordering::SeqCst, Ordering::SeqCst, |queue| queued(queue, change));
+        RECEIVED.fetch_or(request_bit(HostRequest::Priority), Ordering::SeqCst);
+        wake_listener(WAKE_FD.load(Ordering::SeqCst));
+        return;
+    }
     let Some((flag, arg)) = flag_of_value(value) else { return };
     FLAG_ARGS[flag as usize].store(FLAG_RAISED | u32::from(arg), Ordering::SeqCst);
     RECEIVED.fetch_or(request_bit(HostRequest::Flag(flag)), Ordering::SeqCst);
@@ -517,9 +597,9 @@ mod tests {
             assert!(*a >= libc::SIGRTMIN() && *a <= libc::SIGRTMAX());
             assert!(sigs[i + 1..].iter().all(|b| b != a), "{sigs:?}");
         }
-        // A flag comes on its own signal, with a value: no request of its own.
+        // A flag or a priority comes with a value: no request of its own.
         assert_eq!(request_for(flag_signal()), None);
-        for r in REQUESTS.into_iter().filter(|r| !matches!(r, HostRequest::Terminal(_) | HostRequest::Flag(_))) {
+        for r in REQUESTS.into_iter().filter(|r| !matches!(r, HostRequest::Terminal(_) | HostRequest::Flag(_) | HostRequest::Priority)) {
             assert_eq!(request_for(request_signal(r).unwrap()), Some(r));
         }
         assert_eq!(request_for(kick), None);
@@ -571,6 +651,38 @@ mod tests {
         assert_eq!(got, Some(1234));
         assert_eq!(take_flag_arg(1), None, "taken once");
         assert!(!me.flag(PROCESS_FLAGS, 1), "no such flag");
+    }
+
+    #[test]
+    fn changes_of_priority_come_in_order() {
+        let change = |delta: i32| Change::of_word(0x8000 | 0x100 | (delta + 31) as u16).unwrap();
+        for c in [change(5), change(-31)] {
+            assert_eq!(priority_of_value(priority_value(c)), Some(c.to_word()));
+            assert_eq!(flag_of_value(priority_value(c)), None, "no flag");
+        }
+        assert_eq!([priority_of_value(flag_value(2, 0x8100)), priority_of_value(3 << 16)], [None; 2]);
+        let mut queue = 0;
+        for i in 1..=4 { queue = queued(queue, change(i).to_word()).unwrap(); }
+        assert_eq!(queued(queue, change(5).to_word()), None, "full");
+        PRIORITY_CHANGES.store(queue, Ordering::SeqCst);
+        assert_eq!(take_priority_changes().collect::<Vec<_>>(), [change(1), change(2), change(3), change(4)]);
+        assert_eq!(take_priority_changes().count(), 0);
+    }
+
+    /// A Warpine process is asked once it can answer; until then the signal
+    /// would end it.
+    #[test]
+    fn a_handler_is_read_from_the_process_status() {
+        let status = |blocked: u64| format!("Name:\twarpine\nSigBlk:\t{blocked:016x}\nSigCgt:\t0000000800000002\nThreads:\t3\n");
+        assert!(takes_signal(&status(0), 2) && takes_signal(&status(0), 36));
+        assert!(!takes_signal(&status(0), 1) && !takes_signal(&status(0), 64) && !takes_signal("Name:\tx\n", 2));
+        assert!(takes_signal(&status(1 << 39), 40), "a relay waits for it");
+        assert!(!takes_signal(&status(u64::MAX), 40), "all blocked, for a moment");
+        let mut other = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let handle = ProcessHandle::open(other.id()).expect("pidfd_open (Linux 5.3+)");
+        assert!(handle.takes(flag_signal()), "another program is not waited for");
+        other.kill().unwrap();
+        other.wait().unwrap();
     }
 
     #[test]

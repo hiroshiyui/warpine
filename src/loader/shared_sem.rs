@@ -800,6 +800,20 @@ impl SharedSems {
         });
     }
 
+    /// The mutexes this process's threads own are thread `tid`'s.
+    pub fn pass_mutexes_to(&self, tid: u32) {
+        let me = self.me;
+        self.with_lock(|l| {
+            for i in l.used() {
+                let Some(mut s) = l.slot(i) else { continue };
+                let State::Mutex { owner: Some(o), .. } = &mut s.state else { continue };
+                if o.proc.os2pid != me.os2pid || o.tid == tid { continue; }
+                o.tid = tid;
+                l.put(i, &s);
+            }
+        });
+    }
+
     /// This process ends: it closes every shared semaphore it has open,
     /// and the mutexes it owns are owner-died.
     pub fn leave(&self) {

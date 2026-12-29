@@ -662,3 +662,140 @@ ERROR_OPEN_FAILED = "answers: a folder, or a file the host keeps from the progra
 ERROR_INVALID_EXE_SIGNATURE = "answers: a file that is no program"
 ERROR_EXE_MARKED_INVALID = "answers: the linker found errors in it"
 ERROR_FILENAME_EXCED_RANGE = "own: a name longer than a path"
+
+# Threads, processes and their ends.
+
+[DosCreateThread]
+ERROR_NOT_ENOUGH_MEMORY = "answers: no room for the stack"
+ERROR_INTERRUPT = "never: the call does not wait"
+ERROR_PROTECTION_VIOLATION = "answers: the program has no memory at the place for the thread's id"
+ERROR_MAX_THRDS_REACHED = "answers (dos_create_thread_fails_at_the_limit): the session has as many threads as `THREADS=` allows, or the process or the host has no more"
+
+[DosWaitThread]
+ERROR_INTERRUPT = "answers (a_call_that_a_signal_ends_says_so): a signal arrives"
+ERROR_THREAD_NOT_TERMINATED = "answers: the thread runs, and the call is not to wait"
+ERROR_INVALID_THREADID = "answers: no such thread, itself, thread 1, or one that was waited for"
+
+[DosKillThread]
+ERROR_BUSY = "never: a thread in a 16-bit call ends when the call does"
+ERROR_INVALID_THREADID = "answers: no such thread, or itself"
+
+[DosSuspendThread]
+ERROR_INVALID_THREADID = "answers: no such thread, or itself"
+
+[DosResumeThread]
+ERROR_NOT_FROZEN = "answers: the thread is not suspended"
+ERROR_INVALID_THREADID = "answers: no such thread"
+
+[DosSetPriority]
+ERROR_INVALID_SCOPE = "answers: no such scope"
+ERROR_INVALID_PCLASS = "answers: no such class"
+ERROR_INVALID_PDELTA = "answers: a change of more than 31 levels"
+ERROR_INVALID_THREADID = "answers: no such thread in the program"
+ERROR_INVALID_PROCID = "answers: no such process, or one that a package's program does not reach"
+ERROR_NOT_DESCENDANT = "answers: the tree of a process that is neither the program nor a child of it"
+
+[DosEnterCritSec]
+ERROR_CRITSEC_OVERFLOW = "answers (crit_section_overflow_keeps_the_count): 65535 sections in one another"
+ERROR_INVALID_THREADID = "unsaid: a handler of exceptions may enter a section, as the C library does when it is called there"
+
+[DosExitCritSec]
+ERROR_CRITSEC_UNDERFLOW = "answers: the thread is in no section"
+ERROR_INVALID_THREADID = "unsaid: a handler of exceptions may leave a section"
+
+[DosEnterMustComplete]
+ERROR_NESTING_TOO_DEEP = "answers: 65535 sections in one another"
+
+[DosExitMustComplete]
+ERROR_ALREADY_RESET = "answers: the thread is in no section"
+
+[DosExitList]
+ERROR_INVALID_FUNCTION = "answers: no such thing to do, or `EXLST_EXIT` while the program does not end"
+ERROR_NOT_ENOUGH_MEMORY = "answers (the_list_is_bounded): more than 256 routines"
+ERROR_INVALID_DATA = "answers: a routine that is not on the list or at address 0, or an order for a routine that is not added"
+
+[DosSleep]
+ERROR_TS_WAKEUP = "answers (a_call_that_a_signal_ends_says_so): a signal arrives"
+
+[DosWaitChild]
+ERROR_INVALID_DATA = "answers: no such way to wait"
+ERROR_WAIT_NO_CHILDREN = "answers: any child is waited for, and there is none"
+ERROR_CHILD_NOT_COMPLETE = "answers: the child runs, and the call is not to wait"
+ERROR_NO_CHILD_PROCESS = "unsaid: without a child it is `ERROR_WAIT_NO_CHILDREN`"
+ERROR_INVALID_PROCID = "answers: the process is no child, or was waited for"
+ERROR_INTERRUPT = "own (a_call_that_a_signal_ends_says_so): a signal arrives"
+
+[DosKillProcess]
+ERROR_INVALID_DATA = "answers: neither `DKP_PROCESS` nor `DKP_PROCESSTREE`"
+ERROR_ZOMBIE_PROCESS = "answers: a child that has ended and was not waited for"
+ERROR_INVALID_PROCID = "answers: no such process, or one that a package's program does not reach"
+ERROR_NOT_DESCENDANT = "answers: the tree of a process that is neither the program nor a child of it"
+
+[DosVerifyPidTid]
+ERROR_INVALID_PROCID = "answers: no such process"
+ERROR_INVALID_THREADID = "answers: no such thread in the process"
+
+# Signals and exceptions.
+
+[DosSendSignalException]
+ERROR_INVALID_FUNCTION = "unsaid: a signal other than the two is `ERROR_INVALID_SIGNAL_NUMBER`"
+ERROR_SIGNAL_REFUSED = "unsaid: a program without the signal focus ends by the signal"
+ERROR_NO_SIGNAL_SENT = "unsaid: a process that has just ended is `ERROR_INVALID_PROCID`"
+ERROR_INVALID_SIGNAL_NUMBER = "answers: neither `XCPT_SIGNAL_INTR` nor `XCPT_SIGNAL_BREAK`"
+ERROR_INVALID_PROCID = "answers: no such process, or one that a package's program does not reach"
+
+[DosAcknowledgeSignalException]
+ERROR_INVALID_SIGNAL_NUMBER = "answers: no such signal"
+
+[DosSetSignalExceptionFocus]
+ERROR_INVALID_FUNCTION = "answers: neither `SIG_SETFOCUS` nor `SIG_UNSETFOCUS`"
+ERROR_ALREADY_RESET = "answers: given back more often than taken"
+ERROR_INVALID_PROCID = "answers (pm_programs_cannot_take_the_focus): a Presentation Manager program"
+ERROR_NESTING_TOO_DEEP = "answers (focus_counts_and_its_limits): taken 65535 times"
+
+[DosUnsetExceptionHandler]
+ERROR_INVALID_PARAMETER = "answers: the handler is not set"
+
+[DosUnwindException]
+ERROR_INVALID_FUNCTION = "answers: the handler is not set"
+
+# The system's values, and the program's own.
+
+[DosQuerySysInfo]
+ERROR_INVALID_PARAMETER = "answers: no such value, or the last one before the first"
+ERROR_BUFFER_OVERFLOW = "answers: the values do not fit"
+
+[DosDevConfig]
+ERROR_INVALID_PARAMETER = "answers: no such device"
+
+[DosError]
+ERROR_INVALID_PARAMETER = "answers: a reserved bit"
+
+[DosErrClass]
+ERROR_INVALID_PARAMETER = "own: no memory for one of the answers"
+
+[DosBeep]
+ERROR_INVALID_FREQUENCY = "answers: outside 37 to 32767 hertz"
+
+[DosScanEnv]
+ERROR_ENVVAR_NOT_FOUND = "answers: no such variable"
+
+[DosSetDateTime]
+ERROR_TS_DATETIME = "answers: a date or a time that there is not"
+ERROR_ACCESS_DENIED = "own (a_confined_process_does_not_set_the_clock): a package's program"
+
+[DosAllocThreadLocalMemory]
+ERROR_INVALID_PARAMETER = "answers: no word, or more than 8"
+ERROR_NOT_ENOUGH_MEMORY = "answers: not so many of the 32 words are free"
+
+[DosFreeThreadLocalMemory]
+ERROR_INVALID_PARAMETER = "answers: not what `DosAllocThreadLocalMemory` gave"
+
+[DosTmrQueryFreq]
+ERROR_INVALID_PARAMETER = "answers: no memory for the answer"
+ERROR_TMR_NO_DEVICE = "never: the host's clock is always there"
+ERROR_DEVICE_IN_USE = "never: any number of programs can read it"
+
+[DosTmrQueryTime]
+like = "DosTmrQueryFreq"
+ERROR_TMR_INVALID_TIME = "never: the host's clock can always be read"

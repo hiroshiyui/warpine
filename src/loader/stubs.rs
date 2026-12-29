@@ -60,14 +60,17 @@ const DEVICE_DIR: &str = "\\DEV\\";
 /// (Warpine's own, unverified).
 const ATTACHED_DEVICES: [&str; 4] = ["CON", "KBD$", "SCREEN$", "NUL"];
 
+/// The host's time of a `DosSetDateTime`. The session's clock is every
+/// program's: a package's process (and what it started, `confined`) may
+/// not move it (code review 2026-12-06; unverified error).
+fn time_to_set(lt: &clock::LocalTime, hundredths: u8, confined: bool) -> Result<i64, u32> {
+    if hundredths >= 100 || !(clock::MIN_SET_YEAR..=clock::MAX_SET_YEAR).contains(&lt.year) { return Err(ERROR_TS_DATETIME); }
+    let secs = clock::local_to_unix(lt).ok_or(ERROR_TS_DATETIME)?;
+    if confined { Err(ERROR_ACCESS_DENIED) } else { Ok(secs) }
+}
+
 impl super::Loader {
     // ── Step 1: Critical Init Stubs ──
-
-    /// DosError (ordinal 212): enable/disable hard error popups.
-    pub fn dos_error(&self, flag: u32) -> u32 {
-        debug!("  DosError({})", flag);
-        NO_ERROR
-    }
 
     /// DosSetMaxFH (ordinal 209): set maximum file handles.
     pub fn dos_set_max_fh(&self, count: u32) -> u32 {
@@ -80,7 +83,10 @@ impl super::Loader {
 
     /// DosBeep (ordinal 286): play a tone through the audio service.
     pub fn dos_beep(&self, freq: u32, dur: u32) -> u32 {
+        /// The frequencies there are, in hertz (Control Program Reference).
+        const FREQUENCIES: std::ops::RangeInclusive<u32> = 0x25..=0x7FFF;
         debug!("  DosBeep(freq={}, dur={})", freq, dur);
+        if !FREQUENCIES.contains(&freq) { return ERROR_INVALID_FREQUENCY; }
         super::mmpm::beep_tone(&self.shared.audio, freq, dur, &|| self.interrupted() || self.shutting_down());
         NO_ERROR
     }
@@ -110,13 +116,15 @@ impl super::Loader {
     /// DosUnsetExceptionHandler (ordinal 355): pop a handler record from the
     /// per-thread exception chain at TIB+0x00 (tib_pexchain).
     ///
-    /// Sets `TIB[0x00] = preg_rec->prev_structure`.
+    /// Sets `TIB[0x00] = preg_rec->prev_structure`. A record that is not on
+    /// the chain is refused and leaves the chain as it is.
     pub fn dos_unset_exception_handler(&self, vcpu_id: u32, preg_rec: u32) -> u32 {
         debug!("  DosUnsetExceptionHandler(pRegRec=0x{:08X})", preg_rec);
         if preg_rec == 0 {
             return ERROR_INVALID_PARAMETER;
         }
         let Some(head) = self.exception_chain_addr(vcpu_id) else { return ERROR_INVALID_PARAMETER };
+        if preg_rec == XCPT_CHAIN_END || !self.chain_holds(head, preg_rec) { return ERROR_INVALID_PARAMETER; }
         let Some(prev) = self.guest_read::<u32>(preg_rec.wrapping_add(XERREC_PREV)) else {
             return ERROR_INVALID_PARAMETER;
         };
@@ -1125,19 +1133,17 @@ impl super::Loader {
     /// DosDevConfig (ordinal 231): get device configuration.
     pub fn dos_dev_config(&self, p_info: u32, item: u32) -> u32 {
         debug!("  DosDevConfig(item={})", item);
-        if p_info != 0 {
-            let val: u8 = match item {
-                0 => 0, // number of printers
-                1 => 0, // number of RS232 ports
-                2 => 0, // number of diskette drives
-                3 => 1, // math coprocessor present
-                4 => 0, // PC submodel type
-                5 => 0, // PC model type
-                6 => 1, // number of disk drives
-                _ => 0,
-            };
-            if self.guest_write::<u8>(p_info, val).is_none() { return ERROR_INVALID_PARAMETER; }
-        }
+        let val: u8 = match item {
+            0 => 0, // number of printers
+            1 => 0, // number of RS232 ports
+            2 => 0, // number of diskette drives
+            3 => 1, // math coprocessor present
+            4 => 0, // PC submodel type
+            5 => 0, // PC model type
+            6 => 1, // the primary display is no monochrome one
+            _ => return ERROR_INVALID_PARAMETER,
+        };
+        if p_info == 0 || self.guest_write::<u8>(p_info, val).is_none() { return ERROR_INVALID_PARAMETER; }
         NO_ERROR
     }
 
@@ -1177,7 +1183,7 @@ impl super::Loader {
     pub(crate) fn dos_query_sys_info(&self, i_start: u32, i_last: u32, p_buf: super::guest_ptr::GuestPtr, cb_buf: u32) -> u32 {
         debug!("  DosQuerySysInfo(iStart={}, iLast={})", i_start, i_last);
         if i_start == 0 || i_last < i_start {
-            return ERROR_INVALID_LEVEL;
+            return ERROR_INVALID_PARAMETER;
         }
         // Past the last index (code review 2026-12-04: 0xFFFFFFFF looped
         // four billion times).
@@ -1290,14 +1296,7 @@ impl super::Loader {
             return ERROR_INVALID_PARAMETER;
         };
         debug!("  DosSetDateTime({lt:?})");
-        if hundredths >= 100 || !(clock::MIN_SET_YEAR..=clock::MAX_SET_YEAR).contains(&lt.year) {
-            return ERROR_TS_DATETIME;
-        }
-        let Some(secs) = clock::local_to_unix(&lt) else { return ERROR_TS_DATETIME };
-        // The session's clock is every program's: a package's process (and
-        // what it started) may not move it (code review 2026-12-06;
-        // unverified error).
-        if super::inherit::guest_read_only() { return ERROR_ACCESS_DENIED; }
+        let secs = match time_to_set(&lt, hundredths, super::inherit::guest_read_only()) { Ok(secs) => secs, Err(e) => return e };
         self.shared.clock.set_now_ms(secs.saturating_mul(1000) + i64::from(hundredths) * 10);
         NO_ERROR
     }
@@ -1312,11 +1311,17 @@ impl super::Loader {
     /// next leaves the guest: at once if it runs guest code (its vCPU is
     /// kicked), after the call if it is blocked in one. A suspended thread
     /// ends when it is resumed. The calling thread itself and threads that
-    /// do not run give `ERROR_INVALID_THREADID`.
+    /// do not run give `ERROR_INVALID_THREADID`. With thread 1 the process
+    /// ends, as by its `DosExit` (exit code 0, unverified).
     pub fn dos_kill_thread(&self, vcpu_id: u32, tid: u32) -> u32 {
         debug!("  DosKillThread(tid={})", tid);
         let caller = super::threads::tid_of_vcpu(vcpu_id);
         let mut table = self.shared.threads.table.lock_or_recover();
+        if tid == super::threads::MAIN_TID && caller != tid && table.is_running(tid) {
+            drop(table);
+            super::signals::request_termination(&self.shared, 0, TC_EXIT);
+            return NO_ERROR;
+        }
         if table.kill(caller, tid) {
             table.kick(tid);
             drop(table);
@@ -1366,17 +1371,6 @@ impl super::Loader {
             Some(_) => ERROR_INVALID_PARAMETER,
             None => ERROR_ENVVAR_NOT_FOUND,
         }
-    }
-
-    /// DosSetPriority (ordinal 236): set thread/process priority.
-    ///
-    /// OS/2 signature: DosSetPriority(ULONG scope, ULONG prtyClass, LONG delta, ULONG target)
-    ///
-    /// Priority scheduling is not implemented; this is a no-op stub that
-    /// satisfies apps which call it during initialisation.
-    pub fn dos_set_priority(&self, scope: u32, prty_class: u32, delta: u32, target: u32) -> u32 {
-        debug!("  DosSetPriority(scope={}, class={}, delta={}, target={})", scope, prty_class, delta as i32, target);
-        NO_ERROR
     }
 
     /// DosSetExtLIBPATH (ordinal 873): the path searched before
@@ -1516,6 +1510,7 @@ pub(super) fn map_case_bytes(buf: &mut [u8], cp: u32) {
 #[cfg(test)]
 mod tests {
     use super::super::Loader;
+    use super::{clock, time_to_set};
     use super::super::mutex_ext::MutexExt;
 
     use super::super::constants::*;
@@ -2207,10 +2202,22 @@ mod tests {
     }
 
     #[test]
-    fn test_dos_set_priority_is_noop() {
+    fn a_confined_process_does_not_set_the_clock() {
+        let lt = clock::LocalTime { year: 2026, month: 12, day: 29, ..Default::default() };
+        assert!(time_to_set(&lt, 0, false).is_ok());
+        assert_eq!(time_to_set(&lt, 0, true), Err(ERROR_ACCESS_DENIED));
+        assert_eq!(time_to_set(&clock::LocalTime { month: 13, ..lt }, 0, true), Err(ERROR_TS_DATETIME));
+    }
+
+    /// Thread 1 killed by another thread: the process ends, by thread 1.
+    #[test]
+    fn killing_thread_1_ends_the_process() {
         let loader = Loader::new_mock();
-        assert_eq!(loader.dos_set_priority(1, 2, 0, 0),
-                   super::super::constants::NO_ERROR);
+        loader.shared.threads.table.lock_or_recover().start(2, super::super::threads::ThreadMemory { stack: 0x1000, tib: 0x2000, paging: 0 });
+        assert_eq!(loader.dos_kill_thread(super::super::threads::MAIN_VCPU_ID, super::super::threads::MAIN_TID), ERROR_INVALID_THREADID, "itself");
+        assert!(!loader.shared.threads.signals.lock_or_recover().termination_pending());
+        assert_eq!(loader.dos_kill_thread(2, super::super::threads::MAIN_TID), NO_ERROR);
+        assert_eq!(loader.shared.threads.signals.lock_or_recover().take_termination(), Some((0, TC_EXIT)));
     }
 
     #[test]

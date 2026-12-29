@@ -762,7 +762,7 @@ impl super::Loader {
         }
         let exit_code = self.run_builtin_cmd_main_inner(host_args);
         self.shared.leave_thread_session();
-        super::exit_report::report(exit_code);
+        super::exit_report::report(super::exit_report::End { code: exit_code, ..self.shared.end() });
         std::process::exit(exit_code as i32);
     }
 

@@ -35,6 +35,8 @@ ULONG other(char op, const char *name)
     return rc != NO_ERROR ? OTHER_NOT_STARTED + rc : result.codeResult;
 }
 
+PSZ this_program(void) { return program; }
+
 ULONG nested(void) { return other('n', ""); }
 
 int main(void)
@@ -47,11 +49,16 @@ int main(void)
     /* The arguments follow the program's name and its NUL. */
     args = pib->pib_pchcmd + strlen(pib->pib_pchcmd) + 1;
     DosQueryModuleName(pib->pib_hmte, sizeof program, program);
-    if (strncmp(args, "child ", 6) == 0) return (int)(args[6] == 'n' ? nested() : other_program(args[6], args + 8));
+    if (strncmp(args, "child ", 6) == 0) {
+        if (args[6] == 'n') return (int)nested();
+        if (strchr("kpw", args[6]) != NULL) return (int)other_thread_call(args[6], args + 8);
+        return (int)other_program(args[6], args + 8);
+    }
     files();
     memory();
     modules();
     programs();
+    threads_and_processes();
     printf("kernel_errors: done, %d shown, %d failed\n", shown, failed);
     return failed ? 1 : 0;
 }

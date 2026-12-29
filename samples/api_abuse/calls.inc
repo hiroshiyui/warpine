@@ -618,6 +618,7 @@ H(UconvObject)
     { "DosSetMaxFH", F(DosSetMaxFH), M_DOSCALLS, R_CODE, T_NONE, 1, { { K_VALUE, T_NONE, 0, "cFH" }, } },
     { "DosSetVerify", F(DosSetVerify), M_DOSCALLS, R_CODE, T_NONE, 1, { { K_FLAGS, T_NONE, 0, "fVerify" }, } },
     { "DosErrClass", F(DosErrClass), M_DOSCALLS, R_CODE, T_NONE, 4, { { K_VALUE, T_NONE, 0, "code" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pClass" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pAction" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pLocus" }, } },
+    { "DosError", F(DosError), M_DOSCALLS, R_CODE, T_NONE, 1, { { K_VALUE, T_NONE, 0, "error" }, } },
     { "DosSetFileInfo", F(DosSetFileInfo), M_DOSCALLS, R_CODE, T_NONE, 4, { { K_HANDLE, T_HFILE, 0, "hf" }, { K_VALUE, T_NONE, 0, "ulInfoLevel" }, { K_DATA, T_NONE, 0, "pInfoBuf" }, { K_SIZE, T_NONE, 0, "cbInfoBuf" }, } },
     { "DosSetPathInfo", F(DosSetPathInfo), M_DOSCALLS, R_CODE, T_NONE, 5, { { K_TEXT, T_NONE, 0, "pszPathName" }, { K_VALUE, T_NONE, 0, "ulInfoLevel" }, { K_DATA, T_NONE, 0, "pInfoBuf" }, { K_SIZE, T_NONE, 0, "cbInfoBuf" }, { K_FLAGS, T_NONE, 0, "flOptions" }, } },
     { "DosSetDefaultDisk", F(DosSetDefaultDisk), M_DOSCALLS, R_CODE, T_NONE, 1, { { K_VALUE, T_NONE, 0, "disknum" }, } },
@@ -636,6 +637,7 @@ H(UconvObject)
     { "DosExitCritSec", F(DosExitCritSec), M_DOSCALLS, R_CODE, T_NONE, 0, { { 0, 0, 0, 0 } } },
     /* DosExit: not made: it ends the program or the thread. */
     { "DosKillProcess", F(DosKillProcess), M_DOSCALLS, R_CODE, T_NONE, 2, { { K_VALUE, T_NONE, 0, "action" }, { K_HANDLE, T_PID, 0, "pid" }, } },
+    { "DosSetPriority", F(DosSetPriority), M_DOSCALLS, R_CODE, T_NONE, 4, { { K_VALUE, T_NONE, 0, "scope" }, { K_VALUE, T_NONE, 0, "ulClass" }, { K_VALUE, T_NONE, 0, "delta" }, { K_VALUE, T_NONE, 0, "PorTid" }, } },
     { "DosResumeThread", F(DosResumeThread), M_DOSCALLS, R_CODE, T_NONE, 1, { { K_HANDLE, T_TID, 0, "tid" }, } },
     { "DosSuspendThread", F(DosSuspendThread), M_DOSCALLS, R_CODE, T_NONE, 1, { { K_HANDLE, T_TID, 0, "tid" }, } },
     { "DosCreatePipe", F(DosCreatePipe), M_DOSCALLS, R_CODE, T_NONE, 3, { { K_HANDLE_OUT, T_HFILE, sizeof(*(PHFILE)0), "phfRead" }, { K_HANDLE_OUT, T_HFILE, sizeof(*(PHFILE)0), "phfWrite" }, { K_SIZE, T_NONE, 0, "cb" }, } },

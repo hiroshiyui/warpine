@@ -1749,7 +1749,7 @@ impl super::Loader {
         let Ok(mut regs) = vcpu.get_regs() else { return WeCallEnd::End(ThreadEnd::Process) };
         let Some(ret) = self.we_lower_phys(regs.rsp).and_then(|at| self.guest_read_phys::<u64>(at)) else {
             warn!("[VCPU {vcpu_id}] WE call {ordinal}: the return address cannot be read");
-            self.end_process(TC_TRAP);
+            self.end_by_trap();
             return WeCallEnd::End(ThreadEnd::Process);
         };
         // A return address the CPU would refuse (not canonical) cannot be
@@ -1761,7 +1761,7 @@ impl super::Loader {
                 description: format!("a WE call returned to a non-canonical address {ret:#x}"),
             });
             self.dump_crash_report(&report);
-            self.end_process(TC_TRAP);
+            self.end_by_trap();
             return WeCallEnd::End(ThreadEnd::Process);
         }
         regs.rax = rax;
@@ -1816,7 +1816,7 @@ impl super::Loader {
                  | ApiResult::DlgRunLoop { .. } | ApiResult::DestroyWindows { .. }) => WeCallEnd::Result(r),
             _ => {
                 warn!("[VCPU {vcpu_id}] WE call {ordinal} asked for a 32-bit-only call (a DLL's, an exception handler's)");
-                self.end_process(TC_TRAP);
+                self.end_by_trap();
                 WeCallEnd::End(ThreadEnd::Process)
             }
         }

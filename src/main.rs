@@ -861,7 +861,7 @@ fn run_vio_session(shared: Arc<loader::SharedState>, title: &str,
     loader::pm_startapp::end_child_apps(&shared);
     shared.leave_thread_session();
     let code = shared.exit_code.load(Ordering::Relaxed);
-    loader::exit_report::report(code as u32);
+    loader::exit_report::report(shared.end());
     std::process::exit(code);
 }
 
@@ -1246,7 +1246,7 @@ fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: l
         loader::pm_startapp::end_child_apps(&shared);
         shared.leave_thread_session();
         let code = shared.exit_code.load(std::sync::atomic::Ordering::Relaxed);
-        loader::exit_report::report(code as u32);
+        loader::exit_report::report(shared.end());
         std::process::exit(code);
     } else {
         // A text program: in a window, or on its standard streams

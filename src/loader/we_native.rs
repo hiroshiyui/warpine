@@ -846,7 +846,7 @@ mod tests {
         "DosSetFilePtr", "DosProtectSetFilePtr", "DosSetRelMaxFH", "DosSetFileLocks", "DosProtectSetFileLocks", "DosGetInfoSeg", "DosErrClass", "DosGetDateTime", "DosSetDateTime",
         "DosTmrQueryFreq", "DosTmrQueryTime", "DosAsyncTimer", "DosStartTimer", "DosCreatePipe", "DosQueryNPipeSemState", "DosWaitChild",
         "DosWaitThread", "DosQueryCp", "DosSetExtLIBPATH", "DosCreateEventSem", "DosResetEventSem", "DosWaitMuxWaitSem", "DosAddMuxWaitSem",
-        "DosSetSignalExceptionFocus", "DosEnterMustComplete", "DosExitMustComplete", "DosFreeThreadLocalMemory", "DosDebug",
+        "DosEnterMustComplete", "DosExitMustComplete", "DosFreeThreadLocalMemory", "DosDebug",
         "DosListIO", "DosListIOL", "DosQueryCtryInfo", "DosQueryDBCSEnv", "DosMapCase", "DosQueryCollate", "DosPutMessage",
         "WrpNotifyHost",
     ];

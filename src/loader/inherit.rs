@@ -31,6 +31,8 @@
 //   (`session_threads.rs`), so they are unique within the session.
 // - `WARPINE_KBD_LAYOUT` — the keyboard layout `KEYB` chose (`US`, `FR189`
 //   …), so programs started afterwards translate with it (ADR-0139).
+// - `WARPINE_PRIORITY` — the class and level of the thread that starts it
+//   (`priority.rs`).
 // - `WARPINE_CLOCK_OFFSET` — the parent's clock offset (`clock.rs`), so a
 //   `DosSetDateTime` before the start reaches the child (ADR-0039).
 //
@@ -393,6 +395,8 @@ pub(crate) fn admit_child(shared: &super::SharedState, cmd: &mut std::process::C
     // The child's clock starts where this process's is (`clock.rs`); it also
     // overrides a `WARPINE_CLOCK` start date the child would otherwise reread.
     cmd.env(super::clock::CLOCK_OFFSET_ENV, shared.clock.offset_ms().to_string());
+    // The priority of the thread that starts it (`priority.rs`).
+    cmd.env(super::priority::PRIORITY_ENV, shared.priority_for_child().word().to_string());
     // The session's shared arena (`shared_arena.rs`).
     match shared.arena.get() {
         Some(arena) => arena.pass_to(cmd),
@@ -470,10 +474,15 @@ impl super::SharedState {
     /// before it could let them go leaves nothing behind (ADR-0049 and
     /// ADR-0050 addenda).
     pub(crate) fn child_exit_code(&self, host: u32, status: std::process::ExitStatus) -> Option<u32> {
+        self.child_end(host, status).map(|end| end.code)
+    }
+
+    /// [`child_exit_code`](Self::child_exit_code) with how the child ended.
+    pub(crate) fn child_end(&self, host: u32, status: std::process::ExitStatus) -> Option<super::exit_report::End> {
         let read = self.exit_reports.lock_or_recover().remove(&host);
-        let code = super::exit_report::full_code(read, status);
+        let end = super::exit_report::end_of(read, status);
         self.sweep_after_child();
-        code
+        end
     }
 
     /// Drop the holders and openers of the session's shared blocks and
@@ -485,6 +494,12 @@ impl super::SharedState {
         if let Some(sems) = self.shared_sems.get() {
             sems.with_lock(|l| l.sweep());
         }
+    }
+
+    /// How this process ends, for its parent.
+    pub fn end(&self) -> super::exit_report::End {
+        use std::sync::atomic::Ordering;
+        super::exit_report::End { code: self.exit_code.load(Ordering::Relaxed) as u32, tc: self.threads.termination.load(Ordering::Acquire) }
     }
 
     /// This process's OS/2 id (`pib_ulpid`).

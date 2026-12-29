@@ -610,7 +610,7 @@ static void say(const char *s) {{ ULONG n = 0, w; while (s[n]) n++; DosWrite(1, 
 }
 
 /// A WE program's faults end it as OS/2 ends a 32-bit program's: its exit
-/// list runs with `TC_TRAP` after a fault on thread 1, on another thread
+/// list runs with `TC_EXCEPTION` after a fault on thread 1, on another thread
 /// (thread 1 runs it), and after its stack ran out; a routine that faults
 /// itself ends, and the next one runs.
 #[test]
@@ -620,8 +620,8 @@ fn we_faults_run_the_exit_list() {
     let common = "ULONG DosExitList(ULONG op, void (*fn)(ULONG)); \
         ULONG DosCreateThread(ULONG *tid, void (*fn)(unsigned long), unsigned long param, ULONG flags, ULONG cb); \
         ULONG DosSleep(ULONG ms); \
-        static void r1(ULONG tc) { say(tc == 2 ? \"r1 trap\\n\" : \"r1 other\\n\"); *(volatile int *)16 = 1; say(\"FAIL r1\\n\"); DosExitList(3, 0); } \
-        static void r2(ULONG tc) { say(tc == 2 ? \"r2 trap\\n\" : \"r2 other\\n\"); DosExitList(3, 0); } \
+        static void r1(ULONG tc) { say(tc == 4 ? \"r1 trap\\n\" : \"r1 other\\n\"); *(volatile int *)16 = 1; say(\"FAIL r1\\n\"); DosExitList(3, 0); } \
+        static void r2(ULONG tc) { say(tc == 4 ? \"r2 trap\\n\" : \"r2 other\\n\"); DosExitList(3, 0); } \
         static void worker(unsigned long p) { (void)p; *(volatile int *)16 = 1; } \
         static int deep(int n) { volatile char big[4096]; big[0] = (char)n; return deep(n + 1) + big[0]; }";
     let cases = [

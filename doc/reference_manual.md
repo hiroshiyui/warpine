@@ -1224,7 +1224,7 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 
 | Module | Calls | Mark | But for |
 |---|---:|---|---|
-| DOSCALLS | 179 | stable | **provisional**, a stub: `DOS16REQUESTVDD`, `DosFSCtl`, `DosDebug`, `DosShutdown`, `DosError`, `DosSetPriority`, `DosDevIOCtl`, `DosQuerySysState`; **provisional**, the reference does not describe it: `DosQueryFileMode16`, `DosRawReadNPipe`, `DosRawWriteNPipe`, `DosFlatToSel`, `DosSelToFlat` |
+| DOSCALLS | 179 | stable | **provisional**, a stub: `DOS16REQUESTVDD`, `DosFSCtl`, `DosDebug`, `DosShutdown`, `DosDevIOCtl`, `DosQuerySysState`; **provisional**, the reference does not describe it: `DosQueryFileMode16`, `DosRawReadNPipe`, `DosRawWriteNPipe`, `DosFlatToSel`, `DosSelToFlat` |
 | QUECALLS | 8 | stable |  |
 | NLS | 4 | stable |  |
 | MSG | 4 | stable |  |
@@ -1256,7 +1256,7 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 | VULKAN | 217 | provisional |  |
 | WARPINE | 56 | provisional | **stable**, time: `WrpTime64`, `WrpGetDateTime64`, `WrpLocalTime64`, `WrpMakeTime64`; **stable**, memory: `WrpAllocMem`, `WrpSetMem`, `WrpQueryMem`; **stable**, the user's locale: `WrpQueryLocale`, `WrpQueryLanguages`; **stable**, which Warpine a program runs on: `WrpQueryVersion`; **stable**, asynchronous I/O: `WrpIoOpenQueue`, `WrpIoStart`, `WrpIoCollect`, `WrpIoCloseQueue`; **stable**, a notification on the host's desktop: `WrpNotifyHost`; **stable**, what a window takes of the input method: `WrpSetWindowInputType`; **stable**, for language runtimes only: `WrpRegisterUnwindTables`, `WrpDeregisterUnwindTables`, `WrpQueryUnwindTables`, `WrpQueryRuntimeBlock`, `WrpQueryCallbackCaller`, `WrpLeaveCallback`; **private**, the Workplace Shell's: `WrpSetTaskbarWindow`, `WrpSetTaskbarButtonRect`, `WrpQueryPipeClient`, `WrpGrantFile`; **private**, System Setup's: `WrpSetSessionLocale`, `WrpQueryLocaleInfo`, `WrpQueryHostLocale`, `WrpApplyInputMethods`, `WrpClearEngineData`, `WrpQueryEngineLanguages`, `WrpQueryPackageGrants`; **private**, programs get its address from PM: `WrpBuiltinWindowProc`; **retired**, WrpQueryPackage: `WrpQueryPackageInfo`; **retired**, WrpBusGetMessage: `WrpBusReceive`; **retired**, WrpSetSessionLocale: `WrpSetSessionCountry`; **retired**, WrpNotifyHost: `WrpShowHostNotification`, `WrpShowHostNotificationIcon`, `WrpShowHostNotificationEx`; **retired**, WrpIoStart: `WrpIoSubmit`, `WrpIoSubmit2`; **retired**, WrpIoCollect: `WrpIoWait` |
 
-In all 2,456 calls: 1,031 stable, 1,413 provisional, 12 private. Retired: 9.
+In all 2,456 calls: 1,033 stable, 1,411 provisional, 12 private. Retired: 9.
 
 Headers:
 
@@ -1363,19 +1363,31 @@ The other kernel calls are not in the list yet.
 
 | Calls | Errors |
 |---|---|
+| `DosAcknowledgeSignalException` | `INVALID_SIGNAL_NUMBER` |
 | `DosAllocMem` | `INVALID_PARAMETER`, `NOT_ENOUGH_MEMORY` |
 | `DosAllocSharedMem` | `ALREADY_EXISTS`, `INVALID_NAME`, `INVALID_PARAMETER`, `NOT_ENOUGH_MEMORY` |
+| `DosAllocThreadLocalMemory` | `INVALID_PARAMETER`, `NOT_ENOUGH_MEMORY` |
+| `DosBeep` | `INVALID_FREQUENCY` |
 | `DosCancelLockRequest`, `DosCancelLockRequestL` | *`ACCESS_DENIED`*, `CANCEL_VIOLATION`, `INVALID_HANDLE`, `INVALID_PARAMETER` |
 | `DosClose`, `DosProtectClose` | `ACCESS_DENIED`, `INVALID_HANDLE` |
 | `DosCopy` | `ACCESS_DENIED`, `DIRECTORY`, `DISK_FULL`, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, *`INTERRUPT`*, *`INVALID_NAME`*, `INVALID_PARAMETER`, *`LOCK_VIOLATION`*, `PATH_NOT_FOUND`, `SHARING_VIOLATION`, *`WRITE_PROTECT`* |
 | `DosCreateDir` | `ACCESS_DENIED`, *`DISK_FULL`*, `EA_LIST_INCONSISTENT`, `FILENAME_EXCED_RANGE`, `INVALID_EA_NAME`, *`INVALID_NAME`*, `INVALID_PARAMETER`, `PATH_NOT_FOUND`, *`WRITE_PROTECT`* |
+| `DosCreateThread` | `MAX_THRDS_REACHED`, `NOT_ENOUGH_MEMORY`, `PROTECTION_VIOLATION` |
 | `DosDelete` | `ACCESS_DENIED`, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, *`INVALID_NAME`*, `INVALID_PARAMETER`, `PATH_NOT_FOUND`, `SHARING_VIOLATION`, *`WRITE_PROTECT`* |
 | `DosDeleteDir` | `ACCESS_DENIED`, `CURRENT_DIRECTORY`, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, *`INVALID_NAME`*, `INVALID_PARAMETER`, `PATH_NOT_FOUND`, *`WRITE_PROTECT`* |
+| `DosDevConfig` | `INVALID_PARAMETER` |
 | `DosDevIOCtl` | `INVALID_FUNCTION`, `INVALID_HANDLE` |
 | `DosDupHandle` | *`ACCESS_DENIED`*, `INVALID_HANDLE`, `INVALID_TARGET_HANDLE`, `TOO_MANY_OPEN_FILES` |
 | `DosEditName` | *`BUFFER_OVERFLOW`*, `INVALID_NAME`, `INVALID_PARAMETER` |
+| `DosEnterCritSec` | `CRITSEC_OVERFLOW` |
+| `DosEnterMustComplete` | `NESTING_TOO_DEEP` |
 | `DosEnumAttribute`, `DosProtectEnumAttribute` | `ACCESS_DENIED`, `BUFFER_OVERFLOW`, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, `INVALID_HANDLE`, `INVALID_LEVEL`, *`INVALID_NAME`*, `INVALID_PARAMETER`, `PATH_NOT_FOUND`, *`SHARING_VIOLATION`* |
+| `DosErrClass` | *`INVALID_PARAMETER`* |
+| `DosError` | `INVALID_PARAMETER` |
 | `DosExecPgm` | `ACCESS_DENIED`, `BAD_ENVIRONMENT`, *`BAD_EXE_FORMAT`*, `BAD_FORMAT`, `EXE_MARKED_INVALID`, *`FILENAME_EXCED_RANGE`*, `FILE_NOT_FOUND`, `INVALID_EXE_SIGNATURE`, `INVALID_FUNCTION`, `INVALID_MODULETYPE`, `INVALID_ORDINAL`, `NOT_ENOUGH_MEMORY`, `NO_PROC_SLOTS`, `PATH_NOT_FOUND`, `PROC_NOT_FOUND`, `SHARING_VIOLATION`, `TOO_MANY_OPEN_FILES` |
+| `DosExitCritSec` | `CRITSEC_UNDERFLOW` |
+| `DosExitList` | `INVALID_DATA`, `INVALID_FUNCTION`, `NOT_ENOUGH_MEMORY` |
+| `DosExitMustComplete` | `ALREADY_RESET` |
 | `DosFSCtl` | `BUFFER_OVERFLOW`, *`FILENAME_EXCED_RANGE`*, `INVALID_FSD_NAME`, `INVALID_FUNCTION`, `INVALID_HANDLE`, `INVALID_LEVEL`, `INVALID_PARAMETER`, *`PATH_NOT_FOUND`* |
 | `DosFindClose` | `INVALID_HANDLE` |
 | `DosFindFirst` | *`ACCESS_DENIED`*, `BUFFER_OVERFLOW`, `EAS_DIDNT_FIT`, `EA_LIST_INCONSISTENT`, `FILENAME_EXCED_RANGE`, `INVALID_EA_NAME`, `INVALID_HANDLE`, *`INVALID_LEVEL`*, `INVALID_PARAMETER`, `NO_MORE_FILES`, `NO_MORE_SEARCH_HANDLES`, `PATH_NOT_FOUND` |
@@ -1384,10 +1396,13 @@ The other kernel calls are not in the list yet.
 | `DosFreeMem` | `INVALID_ADDRESS` |
 | `DosFreeModule` | `INVALID_ACCESS`, `INVALID_HANDLE` |
 | `DosFreeResource` | `ACCESS_DENIED` |
+| `DosFreeThreadLocalMemory` | `INVALID_PARAMETER` |
 | `DosGetNamedSharedMem` | `FILE_NOT_FOUND`, `INVALID_NAME`, `INVALID_PARAMETER`, `NOT_ENOUGH_MEMORY` |
 | `DosGetResource`, `DosQueryResourceSize` | `INVALID_HANDLE`, `INVALID_PARAMETER` |
 | `DosGetSharedMem` | `ACCESS_DENIED`, `INVALID_ADDRESS`, `INVALID_PARAMETER`, `NOT_ENOUGH_MEMORY` |
 | `DosGiveSharedMem` | `ACCESS_DENIED`, `INVALID_ADDRESS`, `INVALID_PARAMETER`, `INVALID_PROCID`, `NOT_ENOUGH_MEMORY` |
+| `DosKillProcess` | `INVALID_DATA`, `INVALID_PROCID`, `NOT_DESCENDANT`, `ZOMBIE_PROCESS` |
+| `DosKillThread` | `INVALID_THREADID` |
 | `DosListIO`, `DosListIOL` | `ACCESS_DENIED`, *`DISK_FULL`*, *`INVALID_FUNCTION`*, `INVALID_HANDLE`, `INVALID_PARAMETER`, `LOCK_VIOLATION`, *`NEGATIVE_SEEK`*, *`SEEK_ON_DEVICE`*, `WRITE_FAULT` |
 | `DosLoadModule` | `ACCESS_DENIED`, *`BAD_EXE_FORMAT`*, `BAD_FORMAT`, `EXE_MARKED_INVALID`, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, `INIT_ROUTINE_FAILED`, `INTERRUPT`, `INVALID_EXE_SIGNATURE`, `INVALID_MODULETYPE`, `INVALID_NAME`, `INVALID_ORDINAL`, `INVALID_SEGMENT_NUMBER`, *`MOD_NOT_FOUND`*, `NOT_ENOUGH_MEMORY`, `PATH_NOT_FOUND`, `PROC_NOT_FOUND`, `SHARING_VIOLATION`, `TOO_MANY_OPEN_FILES` |
 | `DosMove` | `ACCESS_DENIED`, `CIRCULARITY_REQUESTED`, `DIRECTORY_IN_CDS`, *`DISK_FULL`*, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, *`INVALID_NAME`*, `INVALID_PARAMETER`, `NOT_SAME_DEVICE`, `PATH_NOT_FOUND`, `SHARING_VIOLATION`, *`WRITE_PROTECT`* |
@@ -1408,11 +1423,16 @@ The other kernel calls are not in the list yet.
 | `DosQueryModuleName` | `BAD_LENGTH`, `INVALID_HANDLE` |
 | `DosQueryPathInfo` | *`ACCESS_DENIED`*, `BUFFER_OVERFLOW`, `EA_LIST_INCONSISTENT`, `FILENAME_EXCED_RANGE`, *`FILE_NOT_FOUND`*, `INVALID_EA_NAME`, `INVALID_LEVEL`, *`INVALID_NAME`*, `PATH_NOT_FOUND`, `SHARING_VIOLATION` |
 | `DosQueryProcAddr`, `DosQueryProcType` | `INVALID_HANDLE`, `INVALID_NAME`, `INVALID_ORDINAL` |
+| `DosQuerySysInfo` | `BUFFER_OVERFLOW`, `INVALID_PARAMETER` |
 | `DosQueryVerify` | none |
 | `DosRead`, `DosProtectRead` | `ACCESS_DENIED`, *`INTERRUPT`*, `INVALID_HANDLE`, `LOCK_VIOLATION`, `MORE_DATA`, `NO_DATA`, *`PIPE_NOT_CONNECTED`* |
 | `DosResetBuffer` | `ACCESS_DENIED`, *`DISK_FULL`*, `INVALID_HANDLE` |
+| `DosResumeThread` | `INVALID_THREADID`, `NOT_FROZEN` |
+| `DosScanEnv` | `ENVVAR_NOT_FOUND` |
 | `DosSearchPath` | `BUFFER_OVERFLOW`, `ENVVAR_NOT_FOUND`, `FILE_NOT_FOUND`, `INVALID_PARAMETER` |
+| `DosSendSignalException` | `INVALID_PROCID`, `INVALID_SIGNAL_NUMBER` |
 | `DosSetCurrentDir` | `ACCESS_DENIED`, `FILENAME_EXCED_RANGE`, *`INVALID_NAME`*, `INVALID_PARAMETER`, `PATH_NOT_FOUND` |
+| `DosSetDateTime` | *`ACCESS_DENIED`*, `TS_DATETIME` |
 | `DosSetDefaultDisk` | `INVALID_DRIVE` |
 | `DosSetExtLIBPATH` | `BAD_PATHNAME`, `INVALID_PARAMETER`, `NOT_ENOUGH_MEMORY` |
 | `DosSetFHState`, `DosProtectSetFHState` | *`ACCESS_DENIED`*, `INVALID_HANDLE`, `INVALID_PARAMETER` |
@@ -1424,12 +1444,23 @@ The other kernel calls are not in the list yet.
 | `DosSetMaxFH` | `INVALID_PARAMETER` |
 | `DosSetMem` | `ACCESS_DENIED`, `CROSSES_OBJECT_BOUNDARY`, `INVALID_ADDRESS`, `INVALID_PARAMETER`, `NOT_ENOUGH_MEMORY` |
 | `DosSetPathInfo` | *`ACCESS_DENIED`*, *`DISK_FULL`*, `EA_LIST_INCONSISTENT`, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, `INSUFFICIENT_BUFFER`, `INVALID_EA_NAME`, `INVALID_LEVEL`, *`INVALID_NAME`*, `INVALID_PARAMETER`, `PATH_NOT_FOUND`, `SHARING_VIOLATION`, *`WRITE_PROTECT`* |
+| `DosSetPriority` | `INVALID_PCLASS`, `INVALID_PDELTA`, `INVALID_PROCID`, `INVALID_SCOPE`, `INVALID_THREADID`, `NOT_DESCENDANT` |
 | `DosSetRelMaxFH` | none |
+| `DosSetSignalExceptionFocus` | `ALREADY_RESET`, `INVALID_FUNCTION`, `INVALID_PROCID`, `NESTING_TOO_DEEP` |
 | `DosSetVerify` | `INVALID_VERIFY_SWITCH` |
+| `DosSleep` | `TS_WAKEUP` |
 | `DosSubAllocMem` | *`DOSSUB_BADSIZE`*, `DOSSUB_CORRUPTED`, `DOSSUB_NOMEM`, `INVALID_PARAMETER` |
 | `DosSubFreeMem` | *`DOSSUB_BADSIZE`*, `DOSSUB_CORRUPTED`, `DOSSUB_OVERLAP`, `INVALID_PARAMETER` |
 | `DosSubSetMem` | *`DOSSUB_BADFLAG`*, *`DOSSUB_OVERLAP`*, `DOSSUB_SHRINK`, `INVALID_PARAMETER` |
 | `DosSubUnsetMem` | `DOSSUB_CORRUPTED` |
+| `DosSuspendThread` | `INVALID_THREADID` |
+| `DosTmrQueryFreq` | `INVALID_PARAMETER` |
+| `DosTmrQueryTime` | as `DosTmrQueryFreq`, and none |
+| `DosUnsetExceptionHandler` | `INVALID_PARAMETER` |
+| `DosUnwindException` | `INVALID_FUNCTION` |
+| `DosVerifyPidTid` | `INVALID_PROCID`, `INVALID_THREADID` |
+| `DosWaitChild` | `CHILD_NOT_COMPLETE`, *`INTERRUPT`*, `INVALID_DATA`, `INVALID_PROCID`, `WAIT_NO_CHILDREN` |
+| `DosWaitThread` | `INTERRUPT`, `INVALID_THREADID`, `THREAD_NOT_TERMINATED` |
 | `DosWrite`, `DosProtectWrite` | `ACCESS_DENIED`, `BROKEN_PIPE`, `DISK_FULL`, *`INTERRUPT`*, `INVALID_HANDLE`, `INVALID_PARAMETER`, `LOCK_VIOLATION`, *`PIPE_NOT_CONNECTED`*, `WRITE_FAULT` |
 | every call | *`INVALID_PARAMETER`*, *`NOT_ENOUGH_MEMORY`*, *`TOO_MANY_OPEN_FILES`* |
 

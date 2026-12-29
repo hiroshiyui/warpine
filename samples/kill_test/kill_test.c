@@ -12,7 +12,7 @@
  *             DKP_PROCESS: the routine runs with TC_KILLPROCESS, the
  *             parent's DosWaitChild reports TC_KILLPROCESS
  *   handler   a handler continues XCPT_SIGNAL_KILLPROC: its DosSleep fails
- *             with ERROR_INTERRUPT and it ends by itself (code 9)
+ *             with ERROR_TS_WAKEUP and it ends by itself (code 9)
  *   ignore    a handler continues XCPT_SIGNAL_KILLPROC and the child sleeps
  *             on: it is ended after the grace period (TC_KILLPROCESS)
  *   tree      starts "grand" and waits for it; killed with DKP_PROCESSTREE,
@@ -432,7 +432,7 @@ static void interrupted_waits( void )
     start = now_ms();
     rc = DosSleep( 20000 );
     elapsed = now_ms() - start;
-    check( "DosSleep interrupted by a signal", rc, ERROR_INTERRUPT );
+    check( "DosSleep interrupted by a signal", rc, ERROR_TS_WAKEUP );
     check( "-> the handler got XCPT_SIGNAL_BREAK", got_signal, XCPT_SIGNAL_BREAK );
     check( "-> well before its time", elapsed < 10000, 1 );
     DosWaitThread( &tid, DCWW_WAIT );
@@ -501,8 +501,8 @@ static void kill_children( void )
     check( "-> codeTerminate TC_EXIT", res.codeTerminate, TC_EXIT );
     file_name( name, "handler", "OUT" );
     read_file( name, buf, sizeof( buf ) );
-    check( "-> its DosSleep failed with ERROR_INTERRUPT after XCPT_SIGNAL_KILLPROC",
-           strcmp( buf, "sleep=95;sig=3;" ), 0 );
+    check( "-> its DosSleep failed with ERROR_TS_WAKEUP after XCPT_SIGNAL_KILLPROC",
+           strcmp( buf, "sleep=322;sig=3;" ), 0 );
 
     start = now_ms();
     check( "ignoring child started and waited for", kill_child( "ignore", DKP_PROCESS, &res, &kill_rc ), 0 );

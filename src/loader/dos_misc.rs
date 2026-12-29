@@ -112,9 +112,10 @@ impl super::Loader {
     /// DosErrClass(ULONG code, PULONG pClass, PULONG pAction, PULONG pLocus).
     pub fn dos_err_class(&self, code: u32, pclass: u32, paction: u32, plocus: u32) -> u32 {
         let (class, action, locus) = error_class(code);
-        let ok = [self.guest_write::<u32>(pclass, class), self.guest_write::<u32>(paction, action),
-                  self.guest_write::<u32>(plocus, locus)];
-        if ok.iter().all(Option::is_some) { NO_ERROR } else { ERROR_INVALID_PARAMETER }
+        let places = [pclass, paction, plocus];
+        if !places.iter().all(|&at| self.guest_output_ok(at, 4)) { return ERROR_INVALID_PARAMETER; }
+        for (at, value) in places.into_iter().zip([class, action, locus]) { self.write_out::<u32>(at, value); }
+        NO_ERROR
     }
 
     /// DosQueryProcType(HMODULE hmod, ULONG ordinal, PCSZ pszName, PULONG pulProcType):
@@ -129,10 +130,19 @@ impl super::Loader {
     }
 
     /// DosVerifyPidTid(PID pid, TID tid): whether thread `tid` of process
-    /// `pid` runs; only this process's threads can be checked.
+    /// `pid` runs. Of another process of the session only the number of its
+    /// threads is known: one numbered up to that is taken to run
+    /// (Warpine's, unverified).
     pub fn dos_verify_pid_tid(&self, pid: u32, tid: u32) -> u32 {
-        let own = self.guest_read::<u32>(PIB_BASE).unwrap_or(0);
-        if pid != own { return ERROR_INVALID_PROCID; }
+        if pid != self.shared.process_id() {
+            let threads = self.shared.thread_slots.lock_or_recover().session()
+                .and_then(|s| s.tables().ok()?.threads_of(pid).ok()?);
+            return match threads {
+                None => ERROR_INVALID_PROCID,
+                Some(n) if (1..=n).contains(&tid) => NO_ERROR,
+                Some(_) => ERROR_INVALID_THREADID,
+            };
+        }
         if self.shared.threads.table.lock_or_recover().is_running(tid) { NO_ERROR } else { ERROR_INVALID_THREADID }
     }
 

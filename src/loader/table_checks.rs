@@ -234,7 +234,7 @@ mod tests {
             assert!(sources.iter().any(|s| s.contains(&format!("    #[test]\n    fn {test}()"))), "{name} {error}: no test {test}");
         }
         let wrong = super::unlisted_answer;
-        for (name, rc) in [("DosOpen", 0), ("DosOpen", 2), ("DosOpenL", 2), ("DosClose", 87), ("DosBeep", 9999)] { assert_eq!(wrong(name, rc), None); }
+        for (name, rc) in [("DosOpen", 0), ("DosOpen", 2), ("DosOpenL", 2), ("DosClose", 87), ("DosShutdown", 9999)] { assert_eq!(wrong(name, rc), None); }
         assert!(wrong("DosClose", 2).unwrap().contains("DosClose answered 2 (ERROR_FILE_NOT_FOUND)"), "never given");
         assert!(wrong("DosDupHandle", 9999).unwrap().contains("no error of the SDK"));
     }

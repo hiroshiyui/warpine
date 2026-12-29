@@ -714,18 +714,20 @@ impl<'a> Start<'a> {
         match namespace::run_inside(&plan, (std::ffi::OsStr::new(self.file.path), &absolute), links, setup, started) {
             Ok(status) => {
                 use std::os::unix::process::ExitStatusExt;
-                let code = match host.get() {
-                    Some(host) => shared.child_exit_code(host, status),
-                    None => status.code().map(|c| c as u32),
+                let end = match host.get() {
+                    Some(host) => shared.child_end(host, status),
+                    None => loader::exit_report::end_of(None, status),
                 };
                 if let (Some(g), Some(pid)) = (&session.guarded, host.get()) {
                     loader::session_threads::remove_package_record(g, pid);
                 }
                 if let Some(starter) = &starter { starter.finish(); }
                 shared.leave_thread_session();
-                let code = code.unwrap_or_else(|| 128 + status.signal().unwrap_or(0) as u32);
-                loader::exit_report::report(code);
-                std::process::exit(code as i32);
+                let end = end.unwrap_or_else(|| loader::exit_report::End {
+                    code: 128 + status.signal().unwrap_or(0) as u32, tc: loader::constants::TC_EXCEPTION,
+                });
+                loader::exit_report::report(end);
+                std::process::exit(end.code as i32);
             }
             Err(e) => {
                 // This process runs the package itself: its thread 1, given

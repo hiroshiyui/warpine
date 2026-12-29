@@ -593,6 +593,18 @@ impl SemaphoreManager {
         n
     }
 
+    /// Every mutex a thread of this process owns is thread `vcpu`'s
+    /// (`tid`), which runs the exit list.
+    pub fn pass_mutexes_to(&self, vcpu: u32, tid: u32) {
+        if let Some(s) = &self.shared { s.pass_mutexes_to(tid); }
+        for e in self.sems.values() {
+            if let SemObject::Mutex(a) = &e.object {
+                let mut m = a.0.lock_or_recover();
+                if m.died_tid.is_none() && m.owner_vcpu.is_some() { m.owner_vcpu = Some(vcpu); }
+            }
+        }
+    }
+
     /// Wake every thread blocked on a semaphore of this process, so that it
     /// looks at its stop conditions again (a thread or the process ending:
     /// set the flag first, then call this). Each semaphore's lock is held

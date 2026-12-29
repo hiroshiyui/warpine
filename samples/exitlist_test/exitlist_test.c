@@ -26,7 +26,8 @@
  *
  * Checked by the routines: they run on thread 1, lowest order first, the
  * last added first among equal orders; each gets TC_EXIT (TC_TRAP after
- * HLT); a routine may add (order
+ * HLT); the mutex semaphores of the ending thread are thread 1's; a routine
+ * may add (order
  * 0x30, runs last) and remove (a routine not yet run) others; semaphores
  * still work; the last routine prints the sequence it saw. Each routine
  * ends with DosExitList(EXLST_EXIT, 0).
@@ -62,6 +63,8 @@ static int n_passed = 0;
 static char seq[16];
 static int  n_seq = 0;
 static HEV  hev;
+/* Requested by the thread that ends the process, whichever it is. */
+static HMTX held;
 #if defined( THREAD_EXIT ) || defined( NO_MAIN )
 /* Posted by thread 1 once it has written its results: thread 2 ends the
    process (or itself) only then, however the threads are scheduled. */
@@ -159,6 +162,7 @@ static VOID APIENTRY routine_b( ULONG tc )
            DosExitList( EXLST_ADD | ORDER( 0x30 ), (PFNEXITLIST)routine_last ), NO_ERROR );
     check( "B: remove a routine not yet run",
            DosExitList( EXLST_REMOVE, (PFNEXITLIST)routine_never ), NO_ERROR );
+    check( "B: has the ending thread's semaphores", DosReleaseMutexSem( held ), NO_ERROR );
     check( "B: semaphores still work", DosPostEventSem( hev ), NO_ERROR );
     DosExitList( EXLST_EXIT, 0 );
 }
@@ -224,6 +228,11 @@ static void register_routines( void )
     check( "add and remove L", DosExitList( EXLST_ADD | ORDER( 0x05 ), (PFNEXITLIST)routine_last ), NO_ERROR );
     check( "-> removed", DosExitList( EXLST_REMOVE, (PFNEXITLIST)routine_last ), NO_ERROR );
     check( "DosCreateEventSem", DosCreateEventSem( NULL, &hev, 0, FALSE ), NO_ERROR );
+#if defined( THREAD_EXIT )
+    check( "DosCreateMutexSem", DosCreateMutexSem( NULL, &held, 0, FALSE ), NO_ERROR );
+#else
+    check( "DosCreateMutexSem, owned", DosCreateMutexSem( NULL, &held, 0, TRUE ), NO_ERROR );
+#endif
 }
 
 #if defined( THREAD_EXIT ) || defined( MAIN_LAST ) || defined( NO_MAIN )
@@ -231,6 +240,7 @@ static VOID APIENTRY second_thread( ULONG arg )
 {
     (void)arg;
 #if defined( THREAD_EXIT )
+    DosRequestMutexSem( held, SEM_INDEFINITE_WAIT );
     DosWaitEventSem( go, SEM_INDEFINITE_WAIT );
     write_stdout( "exitlist_test: thread 2 ends the process\r\n" );
     DosExit( EXIT_PROCESS, 4 );

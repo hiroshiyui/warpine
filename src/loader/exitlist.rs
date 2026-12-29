@@ -243,6 +243,13 @@ impl super::Loader {
         }
     }
 
+    /// [`end_process`](Self::end_process) for a program that cannot go on.
+    pub(crate) fn end_by_trap(&self) {
+        const TRAP_EXIT_CODE: u32 = 1;
+        self.shared.threads.ends_with(TC_TRAP);
+        self.end_process(TRAP_EXIT_CODE);
+    }
+
     /// Claim exit-list processing for thread `vcpu_id` (the process ends
     /// with `rc`, routines get `tc`). The caller decides whether thread 1
     /// still runs.
@@ -250,6 +257,7 @@ impl super::Loader {
         let run = ExitRun { vcpu_id, host: std::thread::current().id(), tc, rc, initial_esp };
         let claimed = self.shared.threads.exit_list.lock_or_recover().start(run);
         if claimed {
+            self.shared.threads.ends_with(tc);
             self.shared.threads.exit_list_active.store(true, Ordering::Release);
             debug!("  [VCPU {}] exit-list processing (tc={}, rc={})", vcpu_id, tc, rc);
             // Wake the threads blocked in the system so that they stop
@@ -273,7 +281,12 @@ impl super::Loader {
             return ExitListStart::NotStarted;
         }
         // The other threads stop, also those spinning in guest code.
-        self.shared.threads.table.lock_or_recover().kick_all_but(super::threads::tid_of_vcpu(vcpu_id));
+        let tid = super::threads::tid_of_vcpu(vcpu_id);
+        self.shared.threads.table.lock_or_recover().kick_all_but(tid);
+        // The process's semaphores are the thread's that runs the exit list
+        // (the reference, DosExitList's remarks): a routine asks for one
+        // that a thread now gone held, and does not wait for ever.
+        self.shared.sem_mgr.lock_or_recover().pass_mutexes_to(vcpu_id, tid);
         // Window procedures, dialog loops … the thread was in are gone.
         callback_stack.clear();
         if self.next_exit_routine(vcpu) { ExitListStart::Running } else { ExitListStart::Finished }

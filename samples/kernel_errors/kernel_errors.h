@@ -49,5 +49,10 @@ void files(void);
 void memory(void);
 void modules(void);
 void programs(void);
+void threads_and_processes(void);
+/* What another one of this program does for it: `other` with k, p or w. */
+APIRET other_thread_call(char op, const char *arg);
+/* This program's path. */
+PSZ this_program(void);
 
 #endif

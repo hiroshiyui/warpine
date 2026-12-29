@@ -989,7 +989,7 @@ fn run(conn: &Conn, mut child: std::process::Child, handle: crate::loader::host_
                 match conn.recv() {
                     Ok(Some((packet, _))) => if let Some((sig, value)) = request::signal(&packet)
                         && passed.contains(&sig) {
-                        handle.queue(sig, value as usize);
+                        handle.pass_on(sig, value as usize);
                     },
                     // The relay went: so does the package (its program
                     // inside follows its anchor).
@@ -1004,8 +1004,8 @@ fn run(conn: &Conn, mut child: std::process::Child, handle: crate::loader::host_
     let raw = status.as_ref().map(|s| s.into_raw()).unwrap_or(libc::SIGKILL);
     log::info!("[package starter] {} ended: wait status {raw:#x}", child.id());
     let mut body = raw.to_le_bytes().to_vec();
-    if let Some(code) = status.ok().and_then(|s| crate::loader::exit_report::full_code(Some(report), s)) {
-        body.extend_from_slice(&code.to_le_bytes());
+    if let Some(end) = status.ok().and_then(|s| crate::loader::exit_report::end_of(Some(report), s)) {
+        body.extend_from_slice(&end.to_bytes());
     }
     let _ = conn.send(&request::packet(request::EXITED, &body), None);
     conn.shutdown();
@@ -1066,7 +1066,7 @@ pub fn hand_over(file: &str, args: &[&str]) {
     }
     let _ = conn.set_recv_timeout(None);
     // The end, waited for on a thread; signals passed on here.
-    let status = Arc::new(Mutex::new(None::<(i32, Option<u32>)>));
+    let status = Arc::new(Mutex::new(None::<(i32, Option<crate::loader::exit_report::End>)>));
     let done = Arc::new(AtomicBool::new(false));
     {
         let (status, done) = (Arc::clone(&status), Arc::clone(&done));
@@ -1075,7 +1075,7 @@ pub fn hand_over(file: &str, args: &[&str]) {
             if let Ok(reader) = reader {
                 while let Ok(Some((p, _))) = reader.recv() {
                     if let Some((request::EXITED, raw)) = request::answer(&p) {
-                        *status.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((raw as i32, request::exit_code(&p)));
+                        *status.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((raw as i32, request::end(&p).map(crate::loader::exit_report::End::from_bytes)));
                         break;
                     }
                 }
@@ -1098,9 +1098,9 @@ pub fn hand_over(file: &str, args: &[&str]) {
             let _ = conn.send(&request::packet(request::SIGNAL, &body), None);
         }
     }
-    let (raw, code) = status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).unwrap_or((libc::SIGKILL, None));
+    let (raw, end) = status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).unwrap_or((libc::SIGKILL, None));
     // The whole code for this process's Warpine parent, then the same end.
-    if let Some(code) = code { crate::loader::exit_report::report(code); }
+    if let Some(end) = end { crate::loader::exit_report::report(end); }
     end_as(raw, &mask);
 }
 

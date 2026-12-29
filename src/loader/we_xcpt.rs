@@ -17,8 +17,7 @@
 // - `XCPT_CONTINUE_EXECUTION` resumes with the context as the handler left
 //   it (its RIP and RSP canonical; segments and privileged flags Warpine's);
 //   any other answer asks the next handler; past the last, the program ends
-//   after its exit list (`TC_TRAP`, `TC_EXCEPTION` for a raised exception,
-//   `TC_KILLPROCESS` for a signal). The x87, SSE and AVX state is kept
+//   after its exit list (`TC_EXCEPTION`, `TC_KILLPROCESS` for a signal). The x87, SSE and AVX state is kept
 //   across the handler.
 // - Signals reach thread 1's handlers as `XCPT_SIGNAL` (part 9); a continue
 //   acknowledges the signal.
@@ -145,8 +144,8 @@ pub struct Dispatch {
     /// (`continues_by_default`; ADR-0180 addendum part 13).
     continues: bool,
     /// The termination code exit-list routines get when no handler takes
-    /// it: `TC_TRAP` for the CPU's exceptions, `TC_EXCEPTION` for a raised
-    /// one, `TC_KILLPROCESS` for a signal (as for 32-bit programs).
+    /// it: `TC_EXCEPTION`, or `TC_KILLPROCESS` for a signal (as for 32-bit
+    /// programs; `TC_TRAP` is a 16-bit program's, by the reference).
     tc: u32,
 }
 
@@ -212,6 +211,7 @@ impl super::Loader {
     /// DosUnsetExceptionHandler for a WE thread: the head becomes `rec`'s
     /// previous record, as for 32-bit programs.
     pub(crate) fn we_unset_exception_handler(&self, vcpu_id: u32, rec: u64) -> u32 {
+        if chain_end(rec) || !self.we_chain_holds(vcpu_id, rec) { return ERROR_INVALID_PARAMETER; }
         let (Some((prev, _)), Some(head_at)) = (self.we_record(rec), self.we_chain_head_at(vcpu_id)) else { return ERROR_INVALID_PARAMETER };
         if self.guest_write::<u64>(head_at, prev).is_none() { return ERROR_INVALID_PARAMETER; }
         NO_ERROR
@@ -358,7 +358,7 @@ impl super::Loader {
     /// ask the next handler, or go on with an unwind.
     pub(crate) fn we_handler_returned(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32) -> Returned {
         let Some(mut d) = self.shared.we_xcpt.lock_or_recover().get_mut(&vcpu_id).and_then(Vec::pop) else {
-            return Returned::Unhandled { tc: TC_TRAP };
+            return Returned::Unhandled { tc: TC_EXCEPTION };
         };
         let unhandled = Returned::Unhandled { tc: d.tc };
         let answer = vcpu.get_regs().map_or(XCPT_CONTINUE_SEARCH, |r| r.rax as u32);
@@ -455,7 +455,7 @@ impl super::Loader {
     /// the chain; then the thread goes on at `target_ip` (0: returns from
     /// the call). `Some(rc)`: the call returns `rc` now.
     pub(crate) fn we_unwind_exception(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, target: u64, target_ip: u64, p_report: u64) -> Option<u32> {
-        if !self.we_chain_holds(vcpu_id, target) { return Some(ERROR_INVALID_PARAMETER); }
+        if !self.we_chain_holds(vcpu_id, target) { return Some(ERROR_INVALID_FUNCTION); }
         let Some(mut ctx) = self.we_caller_context(vcpu, u64::from(NO_ERROR)) else { return Some(ERROR_INVALID_PARAMETER) };
         if target_ip != 0 {
             if !super::we_exec::is_canonical(target_ip) { return Some(ERROR_INVALID_PARAMETER); }
@@ -525,7 +525,7 @@ impl super::Loader {
             }
         };
         let flags = if num == XCPT_ACCESS_VIOLATION || num == XCPT_FATAL_EXCEPTION { EH_NONCONTINUABLE } else { 0 };
-        if !self.we_dispatch(vcpu, vcpu_id, ctx, num, flags, rip, &params, Kind::Exception, TC_TRAP) { return false; }
+        if !self.we_dispatch(vcpu, vcpu_id, ctx, num, flags, rip, &params, Kind::Exception, TC_EXCEPTION) { return false; }
         if let Some(d) = self.shared.we_xcpt.lock_or_recover().get_mut(&vcpu_id).and_then(|s| s.last_mut()) {
             d.fp_controls = FP_VECTORS.contains(&vector);
             d.continues = matches!(fault, WeFault::Guard { .. });
@@ -539,7 +539,7 @@ impl super::Loader {
         let (Ok(regs), Ok(upper), Ok(sregs)) = (vcpu.get_regs(), vcpu.get_upper_regs(), vcpu.get_sregs()) else { return false };
         let mut ctx = Ctx::of(&regs, &upper, &sregs);
         ctx.rip = rip + len;
-        self.we_dispatch(vcpu, vcpu_id, ctx, XCPT_BREAKPOINT, 0, rip, &[], Kind::Exception, TC_TRAP)
+        self.we_dispatch(vcpu, vcpu_id, ctx, XCPT_BREAKPOINT, 0, rip, &[], Kind::Exception, TC_EXCEPTION)
     }
 
     /// Signal exception `signal` to thread 1's handlers (a WE program),
@@ -662,7 +662,7 @@ mod tests {
         let mut regs = r;
         regs.rax = u64::from(XCPT_CONTINUE_EXECUTION);
         vcpu.set_regs(&regs).unwrap();
-        assert_eq!(l.we_handler_returned(&mut vcpu, 0), Returned::Unhandled { tc: TC_TRAP });
+        assert_eq!(l.we_handler_returned(&mut vcpu, 0), Returned::Unhandled { tc: TC_EXCEPTION });
     }
 
     /// A handler searching on passes to the next record; past the last
@@ -682,7 +682,7 @@ mod tests {
         assert_eq!(vcpu.get_regs().unwrap().rip, 0x0001_6000, "the head first");
         assert_eq!(l.we_handler_returned(&mut vcpu, 0), Returned::Running);
         assert_eq!(vcpu.get_regs().unwrap().rip, 0x0001_5000, "then the next");
-        assert_eq!(l.we_handler_returned(&mut vcpu, 0), Returned::Unhandled { tc: TC_TRAP });
+        assert_eq!(l.we_handler_returned(&mut vcpu, 0), Returned::Unhandled { tc: TC_EXCEPTION });
     }
 
     /// A guard page goes to the handlers as `XCPT_GUARD_PAGE_VIOLATION`
@@ -713,7 +713,7 @@ mod tests {
         assert!(l.we_fault_to_handlers(&mut vcpu, 0, frame, WeFault::StackExhausted));
         let r = vcpu.get_regs().unwrap();
         assert_eq!(l.guest_read::<u32>(r.rdi as u32 + report::NUM), Some(XCPT_UNABLE_TO_GROW_STACK));
-        assert_eq!(l.we_handler_returned(&mut vcpu, 0), Returned::Unhandled { tc: TC_TRAP });
+        assert_eq!(l.we_handler_returned(&mut vcpu, 0), Returned::Unhandled { tc: TC_EXCEPTION });
     }
 
     /// A #GP with error code 0 at ring 3 from an instruction only ring 0

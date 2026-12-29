@@ -145,6 +145,19 @@ impl ThreadTable {
         self.memory.insert(tid, memory);
     }
 
+    /// Each running thread and its information block.
+    pub fn information_blocks(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.running.iter().filter_map(|&tid| match self.memory.get(&tid) {
+            Some(m) => Some((tid, m.tib)),
+            None => (tid == MAIN_TID).then_some((tid, super::constants::TIB_BASE)),
+        })
+    }
+
+    /// The running thread whose information block is at `tib`.
+    pub fn tid_of_tib(&self, tib: u32) -> Option<u32> {
+        self.information_blocks().find(|&(_, at)| at == tib).map(|(tid, _)| tid)
+    }
+
     /// An idle vCPU, or the id to create a new one with.
     pub fn take_vcpu(&mut self) -> Result<Box<dyn VcpuBackend>, u64> {
         self.idle_vcpus.pop().ok_or_else(|| {
@@ -404,12 +417,22 @@ pub struct Threads {
     /// Thread 1's must-complete nesting: while it is not 0, signals and
     /// asynchronous process termination wait (a quick look).
     pub must_complete: std::sync::atomic::AtomicU32,
+    /// What `DosSetPriority` set. Lock order: `table` before it.
+    pub priorities: Mutex<super::priority::Priorities>,
+    /// How the process ends (`TC_*`), for its parent (`exit_report.rs`):
+    /// `TC_EXIT` until something else ends it.
+    pub termination: std::sync::atomic::AtomicU32,
 }
 
 /// Deepest must-complete nesting (Warpine's bound).
 pub const MAX_MUST_COMPLETE: u32 = 0xFFFF;
 
 impl Threads {
+    /// The process ends for reason `tc`; the first reason counts.
+    pub fn ends_with(&self, tc: u32) {
+        let _ = self.termination.compare_exchange(super::constants::TC_EXIT, tc, Ordering::AcqRel, Ordering::Acquire);
+    }
+
     /// `DosEnterMustComplete` (`enter`) / `DosExitMustComplete` on thread
     /// `tid`: its nesting afterwards, or the error (`ERROR_ALREADY_RESET`
     /// outside a section, `ERROR_NESTING_TOO_DEEP` beyond

@@ -115,7 +115,7 @@ impl super::Loader {
         self.guest_write::<u32>(TIB_BASE + 0x30, PIB_BASE).expect("setup_guest: TIB->PIB OOB");
         // TIB2 fields
         self.guest_write::<u32>(tib2_addr, 1).expect("setup_guest: TIB2.tid OOB"); // tib2_ultid = thread 1
-        self.guest_write::<u32>(tib2_addr.wrapping_add(0x04), 0).expect("setup_guest: TIB2.pri OOB"); // tib2_ulpri = normal
+        self.guest_write::<u32>(tib2_addr + TIB2_PRI_OFFSET, self.start_priority().word()).expect("setup_guest: TIB2.pri OOB");
         self.write_pib_process_ids();
         self.guest_write::<u32>(PIB_BASE + PIB_PCHCMD_OFFSET, cmdline_addr).expect("setup_guest: PIB pchcmd OOB");
         self.guest_write::<u32>(PIB_BASE + PIB_PCHENV_OFFSET, env_addr).expect("setup_guest: PIB pchenv OOB");
@@ -244,7 +244,7 @@ impl super::Loader {
         self.shared.leave_thread_session();
         let code = self.shared.exit_code.load(Ordering::Relaxed);
         // The whole code for the parent (exit_report.rs).
-        super::exit_report::report(code as u32);
+        super::exit_report::report(self.shared.end());
         std::process::exit(code);
     }
 
@@ -276,7 +276,7 @@ impl super::Loader {
         self.shared.leave_thread_session();
         let code = self.shared.exit_code.load(Ordering::Relaxed);
         // The whole code for the parent (exit_report.rs).
-        super::exit_report::report(code as u32);
+        super::exit_report::report(self.shared.end());
         std::process::exit(code);
     }
 
@@ -410,6 +410,7 @@ impl super::Loader {
     fn end_thread(&self, mut vcpu: Box<dyn VcpuBackend>, vcpu_id: u32, mut end: ThreadEnd, initial_esp: u32) {
         let tid = tid_of_vcpu(vcpu_id);
         self.shared.threads.forget_must_complete(tid);
+        self.shared.threads.priorities.lock_or_recover().thread_ended(tid);
         // Thread 1 ending as the last thread ends the process: its exit list
         // runs first, on this thread (decided under the table lock, so that
         // a thread ending at the same time cannot also be the last).
@@ -529,6 +530,7 @@ impl super::Loader {
             ExitListStart::Finished => Some(ThreadEnd::Process),
             ExitListStart::NotStarted => {
                 if !self.stopped_by_exit_list(vcpu_id) {
+                    self.shared.threads.ends_with(tc);
                     self.shared.exit_code.store(EXCEPTION_EXIT_CODE as i32, Ordering::Relaxed);
                     self.shared.exit_requested.store(true, Ordering::Relaxed);
                 }
@@ -578,6 +580,7 @@ impl super::Loader {
             }
         }
         if !self.stopped_by_exit_list(vcpu_id) {
+            self.shared.threads.ends_with(tc);
             self.request_process_exit(FAULT_EXIT_CODE);
         }
         Some(ThreadEnd::Process)
@@ -876,7 +879,7 @@ impl super::Loader {
                         let report = self.collect_we_crash_report(&*vcpu, vcpu_id, frame);
                         self.dump_crash_report(&report);
                         match self.end_by_fault(&mut *vcpu, vcpu_id, initial_esp, restart_sregs.as_ref(),
-                                                callback_stack, TC_TRAP) {
+                                                callback_stack, TC_EXCEPTION) {
                             Some(end) => return end,
                             None => continue,
                         }
@@ -1911,12 +1914,11 @@ impl super::Loader {
                             &*vcpu, vcpu_id, CrashContext::UnexpectedBreakpoint,
                         );
                         self.dump_crash_report(&report);
-                        // Not handled: a trap, as any exception of a WE
-                        // program, with its exit list and a failing exit
-                        // code.
+                        // Not handled, as any exception of a WE program:
+                        // with its exit list and a failing exit code.
                         if self.is_we() {
                             match self.end_by_fault(&mut *vcpu, vcpu_id, initial_esp, restart_sregs.as_ref(),
-                                                    callback_stack, TC_TRAP) {
+                                                    callback_stack, TC_EXCEPTION) {
                                 Some(end) => return end,
                                 None => continue,
                             }
@@ -4139,10 +4141,17 @@ pub(super) mod tests {
         assert_eq!(table.next_tid(), Some(FIRST_CREATED_TID + 1));
     }
 
+    /// A stack is whole pages; one the program has no room for is refused.
     #[test]
-    fn dos_create_thread_rejects_a_stack_too_small_for_its_frame() {
+    fn a_stack_is_rounded_up_to_pages() {
         let loader = super::super::Loader::new_mock();
-        assert_eq!(loader.dos_create_thread(MAIN_VCPU_ID, 0x7_0000, 0x1_0000, 0, STACK_COMMITTED, 4), ERROR_INVALID_PARAMETER);
+        let create = |cb| loader.dos_create_thread(MAIN_VCPU_ID, 0x7_0000, 0x1_0000, 0, CREATE_SUSPENDED, cb);
+        assert_eq!(create(1), NO_ERROR);
+        let tid = loader.guest_read::<u32>(0x7_0000).unwrap();
+        let tib = loader.shared.threads.table.lock_or_recover().information_blocks().find(|&(t, _)| t == tid).unwrap().1;
+        let limits = [TIB_PSTACK_OFFSET, TIB_PSTACKLIMIT_OFFSET].map(|at| loader.guest_read::<u32>(tib + at).unwrap());
+        assert_eq!((limits[1] - limits[0], limits[1] % PAGE_SIZE), (PAGE_SIZE, 0));
+        assert_eq!([create(u32::MAX), create(0x7FFF_F000)], [ERROR_NOT_ENOUGH_MEMORY; 2]);
     }
 
     const DCWW_WAIT_OPT: u32 = super::super::threads::DCWW_WAIT;

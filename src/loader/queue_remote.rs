@@ -437,6 +437,20 @@ pub fn owner_serves(owner: &str, own_ns: Option<crate::bus::broker::Namespace>,
     }
 }
 
+/// Whether this process may signal, end or change host process `peer`:
+/// any from outside packages; from a package, one that is known to be the
+/// package's too, by its record (in `guarded`) or by its mount namespace.
+/// The host's kernel holds a package to it as well (ADR-0169).
+pub fn may_touch(guarded: &std::path::Path, peer: u32) -> bool {
+    let mine = own_package();
+    if mine == NO_PACKAGE { return true; }
+    match super::session_threads::package_of(guarded, peer, &super::session_threads::proc_life) {
+        Ok(Some(theirs)) => may_reach(&mine, &theirs),
+        Ok(None) => mine != UNKNOWN_PACKAGE && mount_namespace(peer).is_some_and(|n| mount_namespace(std::process::id()) == Some(n)),
+        Err(super::session_threads::CannotTell) => false,
+    }
+}
+
 /// Answer one writer, host process `peer`, on `s` until it goes or stays
 /// idle for `idle`: its records go into this process's queues with its
 /// OS/2 id as `REQUESTDATA.pid`. A writer `owner_serves` refuses gets

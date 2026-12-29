@@ -480,6 +480,8 @@ APIRET APIENTRY DosFreeThreadLocalMemory(ULONG *p);
 #define PRTYC_REGULAR           2
 #define PRTYC_TIMECRITICAL      3
 #define PRTYC_FOREGROUNDSERVER  4
+#define PRTYD_MINIMUM         (-31)
+#define PRTYD_MAXIMUM           31
 
 #define EXLST_ADD     1
 #define EXLST_REMOVE  2

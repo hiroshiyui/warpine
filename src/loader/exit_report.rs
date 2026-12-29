@@ -8,8 +8,9 @@
 //! (`admit_child`) makes a pipe, passes its write end to the child
 //! (`WARPINE_EXIT_FD=<fd>:<the parent's host pid>`), and keeps the read
 //! end, by the child's host pid. The child adopts the write end at its
-//! start ([`adopt_from_env`]) and writes its exit code there, four bytes,
-//! just before it ends ([`report`]). Reaping the child, the parent reads
+//! start ([`adopt_from_env`]) and writes its exit code there and how it
+//! ended (`RESULTCODES.codeTerminate`), four bytes each, just before it
+//! ends ([`report`]). Reaping the child, the parent reads
 //! it ([`super::SharedState::child_exit_code`]).
 //!
 //! The report is used only when its low 8 bits agree with the host exit
@@ -25,10 +26,33 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::process::ExitStatus;
 use std::sync::{Mutex, OnceLock};
 
+use super::constants::{TC_EXCEPTION, TC_EXIT};
+
 /// The child's end, and its parent.
 pub const EXIT_FD_ENV: &str = "WARPINE_EXIT_FD";
-/// Bytes of a report: the exit code, little-endian.
-const REPORT_LEN: usize = 4;
+/// Bytes of a report: the exit code and the termination code,
+/// little-endian.
+const REPORT_LEN: usize = 8;
+
+/// How a process ended: its exit code, and its termination code (`TC_*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct End { pub code: u32, pub tc: u32 }
+
+impl End {
+    pub fn to_bytes(self) -> [u8; REPORT_LEN] {
+        let mut b = [0; REPORT_LEN];
+        b[..4].copy_from_slice(&self.code.to_le_bytes());
+        b[4..].copy_from_slice(&self.tc.to_le_bytes());
+        b
+    }
+
+    /// The end `bytes` tell; a termination code there is not is `TC_EXIT`.
+    pub fn from_bytes(bytes: [u8; REPORT_LEN]) -> Self {
+        let [a, b, c, d, e, f, g, h] = bytes;
+        let tc = u32::from_le_bytes([e, f, g, h]);
+        End { code: u32::from_le_bytes([a, b, c, d]), tc: if tc <= TC_EXCEPTION { tc } else { TC_EXIT } }
+    }
+}
 
 /// This process's write end, when its parent gave one.
 static REPORT: OnceLock<Mutex<Option<File>>> = OnceLock::new();
@@ -131,20 +155,20 @@ pub fn adopt_from_env() {
     let _ = REPORT.set(Mutex::new(adopted));
 }
 
-/// Tell the parent this process's exit code (nothing without a pipe).
-pub fn report(code: u32) {
+/// Tell the parent how this process ends (nothing without a pipe).
+pub fn report(end: End) {
     let Some(slot) = REPORT.get() else { return };
     let taken = slot.lock().ok().and_then(|mut g| g.take());
     if let Some(mut f) = taken {
-        let _ = f.write_all(&code.to_le_bytes());
+        let _ = f.write_all(&end.to_bytes());
     }
 }
 
-/// The exit code of a child that ended with `status`, from its report on
+/// How a child that ended with `status` did, from its report on
 /// `read` (the child has ended, so the read does not block: data, or the
 /// end of the pipe). `None` when `status` gives no code (killed by a host
 /// signal).
-pub fn full_code(read: Option<File>, status: ExitStatus) -> Option<u32> {
+pub fn end_of(read: Option<File>, status: ExitStatus) -> Option<End> {
     let host = status.code()?;
     let mut buf = [0u8; REPORT_LEN];
     let reported = read.and_then(|mut f| {
@@ -155,17 +179,18 @@ pub fn full_code(read: Option<File>, status: ExitStatus) -> Option<u32> {
                 Ok(n) => got += n,
             }
         }
-        (got == REPORT_LEN).then(|| u32::from_le_bytes(buf))
+        (got == REPORT_LEN).then(|| End::from_bytes(buf))
     });
     Some(match reported {
-        Some(full) if full & 0xFF == host as u32 & 0xFF => full,
-        _ => host as u32,
+        Some(end) if end.code & 0xFF == host as u32 & 0xFF => end,
+        _ => End { code: host as u32, tc: TC_EXIT },
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::constants::TC_KILLPROCESS;
     use std::os::unix::process::ExitStatusExt;
 
     #[test]
@@ -176,29 +201,23 @@ mod tests {
         }
     }
 
-    /// A pipe's report gives the whole code when it agrees with the host
-    /// status; the host status otherwise.
+    /// A pipe's report gives the whole code and the reason when the code
+    /// agrees with the host status; the host status otherwise.
     #[test]
-    fn a_report_gives_the_whole_code() {
+    fn a_report_gives_the_whole_code_and_why() {
         let ended = |code: i32| ExitStatus::from_raw(code << 8);
-        let p = ExitPipe::new().unwrap();
-        let mut w = File::from(p.write.try_clone().unwrap());
-        w.write_all(&0x1234_5678u32.to_le_bytes()).unwrap();
-        drop(w);
-        assert_eq!(full_code(Some(p.into_read()), ended(0x78)), Some(0x1234_5678));
-        // Disagreeing with the status: the status wins.
-        let p = ExitPipe::new().unwrap();
-        File::from(p.write.try_clone().unwrap()).write_all(&300u32.to_le_bytes()).unwrap();
-        assert_eq!(full_code(Some(p.into_read()), ended(3)), Some(3));
-        // Nothing written, or a short report: the status.
-        let p = ExitPipe::new().unwrap();
-        assert_eq!(full_code(Some(p.into_read()), ended(9)), Some(9));
-        let p = ExitPipe::new().unwrap();
-        File::from(p.write.try_clone().unwrap()).write_all(&[1, 2]).unwrap();
-        assert_eq!(full_code(Some(p.into_read()), ended(1)), Some(1));
-        assert_eq!(full_code(None, ended(5)), Some(5));
-        // Killed by a host signal: no code.
-        assert_eq!(full_code(None, ExitStatus::from_raw(libc::SIGKILL)), None);
+        let end = |code, tc| Some(End { code, tc });
+        let reported = |bytes: &[u8], status| {
+            let p = ExitPipe::new().unwrap();
+            File::from(p.write.try_clone().unwrap()).write_all(bytes).unwrap();
+            end_of(Some(p.into_read()), status)
+        };
+        let killed = End { code: 0x1234_5678, tc: TC_KILLPROCESS };
+        assert_eq!(reported(&killed.to_bytes(), ended(0x78)), Some(killed));
+        assert_eq!(reported(&End { code: 0, tc: 99 }.to_bytes(), ended(0)), end(0, TC_EXIT), "no such reason");
+        assert_eq!(reported(&End { code: 300, tc: TC_KILLPROCESS }.to_bytes(), ended(3)), end(3, TC_EXIT), "the status wins");
+        assert_eq!([reported(&[], ended(9)), reported(&[1, 2], ended(1)), end_of(None, ended(5))], [end(9, 0), end(1, 0), end(5, 0)]);
+        assert_eq!(end_of(None, ExitStatus::from_raw(libc::SIGKILL)), None, "killed by a host signal: no code");
     }
 
     #[test]

@@ -1777,10 +1777,12 @@ impl super::Loader {
         Ok(done)
     }
 
+    /// DosSleep (ordinal 229): `ERROR_TS_WAKEUP` when a signal, or the
+    /// thread's own end, wakes it before its time.
     pub fn dos_sleep(&self, msec: u32) -> u32 {
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(msec as u64);
         while std::time::Instant::now() < deadline {
-            if self.interrupted() { return ERROR_INTERRUPT; }
+            if self.interrupted() { return ERROR_TS_WAKEUP; }
             if self.shutting_down() { return 0; }
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             thread::sleep(remaining.min(std::time::Duration::from_millis(100)));
@@ -1826,18 +1828,19 @@ impl super::Loader {
     /// TID's place is the program's, wherever it has it.
     pub(crate) fn create_thread(&self, vcpu_id: u32, ptid: GuestPtr, pfn: u32, param: u64, flags: u32, cb_stack: u32) -> u32 {
         // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
-        if !ptid.is_null() && !self.output_ok_at(ptid, 4) { return ERROR_INVALID_PARAMETER; }
+        if !ptid.is_null() && !self.output_ok_at(ptid, 4) { return ERROR_PROTECTION_VIOLATION; }
         use super::threads::ThreadMemory;
-        let stack_size = if cb_stack == 0 { DEFAULT_THREAD_STACK } else { cb_stack };
+        // "The size is rounded up to the nearest page boundary."
+        let Some(stack_size) = (if cb_stack == 0 { DEFAULT_THREAD_STACK } else { cb_stack }).checked_next_multiple_of(PAGE_SIZE) else {
+            return ERROR_NOT_ENOUGH_MEMORY;
+        };
         // A WE program's thread runs in long mode (ADR-0180 addendum).
         let we = self.is_we();
         // Return address + parameter, below the top of the stack; a WE
         // thread's: the 8-byte return address below a 16-byte aligned top.
         const INITIAL_FRAME: u32 = 12;
-        const INITIAL_FRAME_WE: u32 = 24;
         // EFLAGS bit 1 is reserved and always set.
         const INITIAL_RFLAGS: u64 = 2;
-        if stack_size < if we { INITIAL_FRAME_WE } else { INITIAL_FRAME } { return ERROR_INVALID_PARAMETER; }
         let (stack_base, tib_addr) = {
             let mut mem_mgr = self.shared.mem_mgr.lock_or_recover();
             let Some(stack_base) = mem_mgr.alloc(stack_size) else { return ERROR_NOT_ENOUGH_MEMORY };
@@ -1893,8 +1896,7 @@ impl super::Loader {
             && self.guest_write::<u32>(tib_addr.wrapping_add(TIB_ORDINAL_OFFSET), tid).is_some()
             && self.guest_write::<u32>(tib_addr.wrapping_add(TIB_SELF_OFFSET), tib_addr).is_some()
             && self.guest_write::<u32>(tib_addr.wrapping_add(TIB_PIB_OFFSET), PIB_BASE).is_some()
-            && self.guest_write::<u32>(tib2_addr.wrapping_add(TIB2_TID_OFFSET), tid).is_some()
-            && self.guest_write::<u32>(tib2_addr.wrapping_add(TIB2_PRI_OFFSET), 0).is_some();
+            && self.guest_write::<u32>(tib2_addr.wrapping_add(TIB2_TID_OFFSET), tid).is_some();
         // A WE thread: RSP 8 below a 16-byte boundary at entry, as after a
         // call (the psABI), the exit trap its return address, the
         // parameter in RDI; its 64-bit TIB beside the 32-bit one.
@@ -1958,6 +1960,9 @@ impl super::Loader {
         {
             let mut table = self.shared.threads.table.lock_or_recover();
             table.start(tid, ThreadMemory { stack: stack_base, tib: tib_addr, paging });
+            // Under the table's lock, as every change of a priority is shown.
+            let priority = self.shared.threads.priorities.lock_or_recover().thread_made(super::threads::tid_of_vcpu(vcpu_id), tid);
+            self.write_out::<u32>(tib2_addr + TIB2_PRI_OFFSET, priority.word());
             if flags & CREATE_SUSPENDED != 0 {
                 table.suspend(super::threads::tid_of_vcpu(vcpu_id), tid);
             }

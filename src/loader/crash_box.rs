@@ -85,12 +85,28 @@ pub fn crash_details(r: &CrashReport) -> String {
     out
 }
 
+/// `DosError`: windows for hard errors, of which Warpine has none.
+pub const FERR_ENABLEHARDERR: u32 = 1;
+/// `DosError`: no window when an exception ends the program.
+pub const FERR_DISABLEEXCEPTION: u32 = 2;
+
 /// Whether the environment asks for no box (`WARPINE_CRASH_DIALOG=off`).
 fn turned_off(value: Option<std::ffi::OsString>) -> bool {
     value.is_some_and(|v| v.eq_ignore_ascii_case("off") || v == "0")
 }
 
 impl super::Loader {
+    /// DosError (ordinal 212): which errors of this process the user is
+    /// told of. The switch for exceptions decides whether the crash box
+    /// appears, beside the user's own `WARPINE_CRASH_DIALOG`; the crash
+    /// report is written in any case.
+    pub fn dos_error(&self, flags: u32) -> u32 {
+        log::debug!("  DosError({:#x})", flags);
+        if flags & !(FERR_ENABLEHARDERR | FERR_DISABLEEXCEPTION) != 0 { return ERROR_INVALID_PARAMETER; }
+        self.shared.error_windows.store(flags, std::sync::atomic::Ordering::Release);
+        NO_ERROR
+    }
+
     /// An exception every handler of the chain passed on (ADR-0151
     /// addendum): its crash report, with the registers of its context
     /// record, written as a CPU exception's is, and the crash box shown.
@@ -114,11 +130,17 @@ impl super::Loader {
         self.show_crash_box(&report, &path);
     }
 
+    /// Whether the user (`WARPINE_CRASH_DIALOG` is `setting`) and the
+    /// program (`DosError`) let the crash box appear.
+    fn may_show_crash_box(&self, setting: Option<std::ffi::OsString>) -> bool {
+        !turned_off(setting) && self.shared.error_windows.load(std::sync::atomic::Ordering::Acquire) & FERR_DISABLEEXCEPTION == 0
+    }
+
     /// Show the crash box for `report` (written to `dump_path`), when the
     /// process has a PM desktop and the box is not turned off; returns when
-    /// the user closed it.
+    /// the user closed it. Not when the program turned it off (`DosError`).
     pub(crate) fn show_crash_box(&self, report: &CrashReport, dump_path: &str) {
-        if turned_off(std::env::var_os(CRASH_DIALOG_ENV)) { return; }
+        if !self.may_show_crash_box(std::env::var_os(CRASH_DIALOG_ENV)) { return; }
         if self.shared.window_mgr.lock_or_recover().gui_tx.is_none() { return; }
         let hmq = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
@@ -210,6 +232,22 @@ mod tests {
         assert!(turned_off(Some("0".into())));
         assert!(!turned_off(Some("on".into())));
         assert!(!turned_off(None));
+    }
+
+    /// The program's own switch (`DosError`) holds beside the user's: the
+    /// report is written, and no box waits on a desktop that is there.
+    #[test]
+    fn a_program_turns_its_box_off() {
+        let loader = super::super::Loader::new_mock();
+        let kept = || loader.shared.error_windows.load(std::sync::atomic::Ordering::Acquire);
+        assert_eq!(kept(), FERR_ENABLEHARDERR, "both kinds shown at first");
+        assert_eq!(loader.dos_error(4), ERROR_INVALID_PARAMETER);
+        assert_eq!(kept(), FERR_ENABLEHARDERR, "a refused call changes nothing");
+        assert_eq!(loader.dos_error(FERR_DISABLEEXCEPTION), NO_ERROR);
+        assert_eq!(kept(), FERR_DISABLEEXCEPTION);
+        assert!(!loader.may_show_crash_box(None));
+        assert_eq!(loader.dos_error(FERR_ENABLEHARDERR), NO_ERROR);
+        assert!(loader.may_show_crash_box(None) && !loader.may_show_crash_box(Some("off".into())));
     }
 
     /// Without a PM desktop nothing is shown and nothing waits.

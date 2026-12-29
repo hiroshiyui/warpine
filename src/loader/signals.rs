@@ -195,6 +195,8 @@ pub fn group_key(detached: bool, group: i32, package: String) -> Option<FocusKey
 pub const MAX_SIGNAL_FOCUS: u32 = 65535;
 /// Exit code of a process ended by a signal exception.
 pub const SIGNAL_EXIT_CODE: u32 = 1;
+/// The exit code of a process that gave none.
+pub const NO_RESULT_CODE: u32 = u32::MAX;
 /// How long a process asked to end from outside has to do so (its
 /// handlers and exit list run meanwhile).
 pub const KILL_GRACE: Duration = Duration::from_secs(5);
@@ -446,6 +448,7 @@ pub(crate) fn post_signal(shared: &SharedState, signal: u32) {
     if !main_runs {
         // No thread 1 to run handlers or the exit list.
         if ends {
+            if signal == XCPT_SIGNAL_KILLPROC { shared.threads.ends_with(TC_KILLPROCESS); }
             request_exit(shared, SIGNAL_EXIT_CODE);
         }
         return;
@@ -463,6 +466,7 @@ pub(crate) fn request_termination(shared: &SharedState, rc: u32, tc: u32) {
     }
     let main_runs = shared.threads.table.lock_or_recover().is_running(MAIN_TID);
     if !main_runs {
+        shared.threads.ends_with(tc);
         request_exit(shared, rc);
         return;
     }
@@ -481,11 +485,13 @@ pub(crate) fn exit_after(shared: &Arc<SharedState>, grace: Duration) {
         }
         if !watched.exit_requested.load(Ordering::Relaxed) {
             warn!("the process did not end within {:?} of being asked to; ending it", grace);
+            watched.threads.ends_with(TC_KILLPROCESS);
             request_exit(&watched, SIGNAL_EXIT_CODE);
         }
     });
     if spawned.is_err() {
         // No watcher: do not wait for the process at all.
+        shared.threads.ends_with(TC_KILLPROCESS);
         request_exit(shared, SIGNAL_EXIT_CODE);
     }
 }
@@ -499,6 +505,7 @@ pub(crate) fn exit_after(shared: &Arc<SharedState>, grace: Duration) {
 pub(crate) fn end_session(shared: &Arc<SharedState>) {
     let first = shared.kills.lock_or_recover().begin_ending();
     if !first {
+        shared.threads.ends_with(TC_KILLPROCESS);
         request_exit(shared, SIGNAL_EXIT_CODE);
         return;
     }
@@ -528,12 +535,14 @@ pub(crate) fn watch_killed_child(shared: &SharedState, handle: &ProcessHandle, p
 impl super::Loader {
     /// DosSetSignalExceptionFocus (ordinal 378). A Presentation Manager
     /// program cannot take the signal focus: it gets `ERROR_INVALID_PROCID`
-    /// (Control Program Reference) and the focus count stays unchanged.
+    /// (Control Program Reference) and the focus count stays unchanged. A
+    /// flag other than its two values is `ERROR_INVALID_FUNCTION`.
     pub fn dos_set_signal_exception_focus(&self, flag: u32, pul_times: u32) -> u32 {
         if self.shared.pm_app.load(Ordering::Relaxed) {
             debug!("  DosSetSignalExceptionFocus({}) from a PM program -> ERROR_INVALID_PROCID", flag);
             return ERROR_INVALID_PROCID;
         }
+        if flag > SIG_SETFOCUS { return ERROR_INVALID_FUNCTION; }
         let mut signals = self.shared.threads.signals.lock_or_recover();
         let mut next = *signals;
         let setting = flag != SIG_UNSETFOCUS;
@@ -653,28 +662,51 @@ impl super::Loader {
         };
         match child {
             Some(Ok(handle)) => {
-                let sent = super::host_signal::host_signal_for(signal).is_some_and(|sig| handle.send(sig));
-                if sent { NO_ERROR } else { ERROR_INVALID_PROCID }
+                if handle.send_exception(signal) { NO_ERROR } else { ERROR_INVALID_PROCID }
             }
             Some(Err(true)) => NO_ERROR,
             Some(Err(false)) => ERROR_INVALID_PROCID,
             // Another process of the session: the parent or any other
             // (ADR-0090), found by its session record.
             None => {
-                let who = self.shared.thread_slots.lock_or_recover().session()
-                    .and_then(|s| s.tables().ok().and_then(|t| t.host_of(pid).ok().flatten()));
-                match who {
-                    Some(w) if super::host_signal::send_to_identity(w.pid, w.start, signal) => NO_ERROR,
-                    _ => ERROR_INVALID_PROCID,
-                }
+                if self.other_process(pid).is_some_and(|p| p.send_exception(signal)) { NO_ERROR } else { ERROR_INVALID_PROCID }
             }
         }
     }
 
+    /// Live process `pid` of the session, not a child of this one, by its
+    /// session record: any for a program outside packages, for a package's
+    /// only its own package's (`queue_remote::may_touch`).
+    fn other_process(&self, pid: u32) -> Option<ProcessHandle> {
+        let (who, guarded) = {
+            let slots = self.shared.thread_slots.lock_or_recover();
+            let session = slots.session()?;
+            let who = session.tables().ok()?.host_of(pid).ok()??;
+            (who, super::session_threads::guarded_of_session(session.dir_path()))
+        };
+        if !super::queue_remote::may_touch(&guarded, who.pid) {
+            debug!("  process {pid} is no process of this one's package");
+            return None;
+        }
+        ProcessHandle::of_identity(who.pid, who.start)
+    }
+
+    /// Live process `pid`: a child, or another that
+    /// [`other_process`](Self::other_process) finds.
+    pub(crate) fn handle_of_process(&self, pid: u32) -> Option<ProcessHandle> {
+        let child = self.shared.process_mgr.lock_or_recover().children.get_mut(&pid).map(|child| match child.try_wait() {
+            // Taken while the child is known not to be reaped.
+            Ok(None) => ProcessHandle::open(child.id()),
+            _ => None,
+        });
+        child.unwrap_or_else(|| self.other_process(pid))
+    }
+
     /// DosKillProcess (ordinal 235): `XCPT_SIGNAL_KILLPROC` to process
-    /// `pid` (`DKP_PROCESS`), or to it and its descendants
-    /// (`DKP_PROCESSTREE`). Returns at once; the process ends in its own
-    /// time (within `KILL_GRACE`).
+    /// `pid` (`DKP_PROCESS`: any of the session, from a package any of the
+    /// package), or to it and its descendants (`DKP_PROCESSTREE`: itself or
+    /// a child, else `ERROR_NOT_DESCENDANT`). Returns at once; the process
+    /// ends in its own time (within `KILL_GRACE`).
     pub fn dos_kill_process(&self, action: u32, pid: u32) -> u32 {
         debug!("  DosKillProcess(action={}, pid={})", action, pid);
         if action != DKP_PROCESS && action != DKP_PROCESSTREE {
@@ -687,7 +719,12 @@ impl super::Loader {
             self.post_signal(XCPT_SIGNAL_KILLPROC);
             return NO_ERROR;
         }
-        self.kill_child(pid, action)
+        if self.shared.process_mgr.lock_or_recover().children.contains_key(&pid) { return self.kill_child(pid, action); }
+        let Some(other) = self.other_process(pid) else { return ERROR_INVALID_PROCID };
+        if action == DKP_PROCESSTREE { return ERROR_NOT_DESCENDANT; }
+        // It ends itself after the grace period (`end_session`).
+        let sent = super::host_signal::host_signal_for(XCPT_SIGNAL_KILLPROC).is_some_and(|sig| other.send(sig));
+        if sent { NO_ERROR } else { ERROR_INVALID_PROCID }
     }
 
     /// `DosKillProcess(DKP_PROCESSTREE)` for every running child.
@@ -742,11 +779,16 @@ impl super::Loader {
         NO_ERROR
     }
 
-    /// `codeTerminate` for child `pid` that ended with exit code `code`
-    /// (`DosWaitChild`): `TC_KILLPROCESS` for a child `DosKillProcess` ended.
-    pub(crate) fn child_termination_code(&self, pid: u32, code: u32) -> u32 {
-        let killed = self.shared.kills.lock_or_recover().reaped(pid);
-        if killed && code == SIGNAL_EXIT_CODE { TC_KILLPROCESS } else { TC_EXIT }
+    /// The two codes of `RESULTCODES` for child `pid`, whose host process
+    /// `host` ended with `status`: as the child reported them; for one that
+    /// could not, the exit code -1 (the reference: "If no process furnishes
+    /// a result code") and what ended it.
+    pub(crate) fn child_result(&self, pid: u32, host: u32, status: std::process::ExitStatus) -> super::exit_report::End {
+        use std::os::unix::process::ExitStatusExt;
+        use super::exit_report::End;
+        let killed = self.shared.kills.lock_or_recover().reaped(pid) || status.signal() == Some(libc::SIGKILL);
+        self.shared.child_end(host, status)
+            .unwrap_or(End { code: NO_RESULT_CODE, tc: if killed { TC_KILLPROCESS } else { TC_EXCEPTION } })
     }
 
     /// A signal exception for this process arrived.
@@ -776,19 +818,7 @@ impl super::Loader {
     /// its record. `ERROR_INVALID_PROCID` when it is not there (or the
     /// host has no pidfds, which carry the flag's value).
     pub(crate) fn flag_process(&self, pid: u32, flag: u32, arg: u16) -> u32 {
-        let child = {
-            let mut procs = self.shared.process_mgr.lock_or_recover();
-            procs.children.get_mut(&pid).map(|child| match child.try_wait() {
-                Ok(None) => ProcessHandle::open(child.id()),
-                _ => None,
-            })
-        };
-        let sent = match child {
-            Some(handle) => handle.is_some_and(|h| h.flag(flag, arg)),
-            None => self.shared.thread_slots.lock_or_recover().session()
-                .and_then(|s| s.tables().ok().and_then(|t| t.host_of(pid).ok().flatten()))
-                .is_some_and(|w| super::host_signal::flag_identity(w.pid, w.start, flag, arg)),
-        };
+        let sent = self.handle_of_process(pid).is_some_and(|p| p.flag(flag, arg));
         if sent { NO_ERROR } else { ERROR_INVALID_PROCID }
     }
 
@@ -810,6 +840,7 @@ impl super::Loader {
                 }
                 // No program has a handler for OS/2 1.x's process flags
                 // that Warpine calls: the default, to ignore one.
+                HostRequest::Priority => super::host_signal::take_priority_changes().for_each(|by| loader.change_priorities(by)),
                 HostRequest::Flag(flag) => { let _ = super::host_signal::take_flag_arg(flag); }
             }
         });
@@ -937,10 +968,16 @@ mod tests {
 
     /// A mock loader that is process `who` of the session at `dir`.
     fn in_session(dir: &std::path::Path, who: super::super::session_threads::Identity) -> Loader {
+        with_process_id(dir, who, who.pid)
+    }
+
+    /// [`in_session`] with the OS/2 process id `os2pid`: one a call names
+    /// is at most `MAX_PROCESS_ID`, which a host pid may be past.
+    fn with_process_id(dir: &std::path::Path, who: super::super::session_threads::Identity, os2pid: u32) -> Loader {
         use super::super::session_threads::{ThreadSession, ThreadSlots, SessionDir};
         let l = Loader::new_mock();
         let mut s = ThreadSession::new(SessionDir::at(dir.join("s")), 64, who, Arc::new(super::super::session_threads::proc_life))
-            .with_os2pid(who.pid);
+            .with_os2pid(os2pid);
         s.join(None).unwrap();
         *l.shared.thread_slots.lock_or_recover() = ThreadSlots::Session(Box::new(s));
         l
@@ -1110,6 +1147,38 @@ mod tests {
         child.wait().unwrap();
         TEST_BACKGROUND.with(|b| b.set(None));
         in_group(None);
+    }
+
+    /// ADR-0247: any program of the session is ended, a tree only when its
+    /// root is a child; here a `sleep` stands for the other program, which
+    /// the host signal ends.
+    #[test]
+    fn any_program_of_the_session_is_ended() {
+        use std::os::unix::process::ExitStatusExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (a_id, b_id, mut child) = two_processes();
+        const B: u32 = 3;
+        let (a, _b) = (with_process_id(dir.path(), a_id, 2), with_process_id(dir.path(), b_id, B));
+        assert_eq!(a.dos_kill_process(DKP_PROCESSTREE, B), ERROR_NOT_DESCENDANT);
+        assert_eq!(a.dos_set_priority(0, 1, 3, 0, B), ERROR_NOT_DESCENDANT);
+        assert!(child.try_wait().unwrap().is_none(), "nothing sent");
+        assert_eq!([a.dos_verify_pid_tid(B, 1), a.dos_verify_pid_tid(B, 99)], [NO_ERROR, ERROR_INVALID_THREADID]);
+        assert_eq!(a.dos_kill_process(DKP_PROCESS, B), NO_ERROR);
+        assert_eq!(child.wait().unwrap().signal(), super::super::host_signal::host_signal_for(XCPT_SIGNAL_KILLPROC));
+        assert_eq!(a.dos_kill_process(DKP_PROCESS, B), ERROR_INVALID_PROCID, "gone");
+        assert_eq!(a.dos_verify_pid_tid(B, 1), ERROR_INVALID_PROCID);
+    }
+
+    /// `RESULTCODES` of a child that could not report its end.
+    #[test]
+    fn a_child_the_host_ended_has_no_result_code() {
+        use std::os::unix::process::ExitStatusExt;
+        use super::super::exit_report::End;
+        let l = Loader::new_mock();
+        let result = |raw| l.child_result(7, 7, std::process::ExitStatus::from_raw(raw));
+        assert_eq!(result(libc::SIGKILL), End { code: NO_RESULT_CODE, tc: TC_KILLPROCESS });
+        assert_eq!(result(libc::SIGSEGV), End { code: NO_RESULT_CODE, tc: TC_EXCEPTION });
+        assert_eq!(result(5 << 8), End { code: 5, tc: TC_EXIT });
     }
 
     /// Ctrl+C typed to a process (its console, a VIO window) goes on to the

@@ -225,6 +225,26 @@ mod tests {
         end_call();
     }
 
+    /// Each call has its own error for it (ADR-0247).
+    #[test]
+    fn a_call_that_a_signal_ends_says_so() {
+        let loader = Loader::new_mock();
+        loader.shared.threads.table.lock_or_recover().start(2, ThreadMemory { stack: 0x1000, tib: 0x2000, paging: 0 });
+        let child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = loader.shared.process_mgr.lock_or_recover().add_child(child);
+        loader.dos_set_signal_exception_focus(SIG_SETFOCUS, 0);
+        loader.post_signal(XCPT_SIGNAL_BREAK);
+        begin_call(MAIN_TID, true);
+        assert_eq!(loader.dos_sleep(30_000), ERROR_TS_WAKEUP);
+        loader.guest_write::<u32>(0x3000, 2).unwrap();
+        assert_eq!(loader.dos_wait_thread(MAIN_VCPU_FOR_TEST, 0x3000, 0), ERROR_INTERRUPT);
+        assert_eq!(loader.dos_wait_child(0, 0, 0x3000, 0x3010, pid), ERROR_INTERRUPT);
+        end_call();
+        let mut child = loader.shared.process_mgr.lock_or_recover().children.remove(&pid).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
     #[test]
     fn a_termination_interrupts_thread_1_whatever_its_code() {
         let loader = Loader::new_mock();

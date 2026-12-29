@@ -2512,6 +2512,16 @@ pub const DKP_PROCESS: u32 = 1;
 /// Error codes of `DosKillProcess`.
 pub const ERROR_ZOMBIE_PROCESS: u32 = 217;
 pub const ERROR_NOT_DESCENDANT: u32 = 305;
+/// Error codes of `DosSetPriority`.
+pub const ERROR_INVALID_PDELTA: u32 = 304;
+pub const ERROR_INVALID_PCLASS: u32 = 307;
+pub const ERROR_INVALID_SCOPE: u32 = 308;
+/// `DosSleep` woken early.
+pub const ERROR_TS_WAKEUP: u32 = 322;
+/// `DosBeep` with a frequency outside its range.
+pub const ERROR_INVALID_FREQUENCY: u32 = 395;
+/// `DosCreateThread` with no place for the thread's id.
+pub const ERROR_PROTECTION_VIOLATION: u32 = 115;
 
 // ── Semaphores (`<bsedos.h>` INCL_DOSSEMAPHORES, `<bseerr.h>`) ───────────────
 

@@ -2,7 +2,8 @@
 //! The errors of the kernel's calls (ADR-0247): `samples/kernel_errors`
 //! provokes them at both widths, and what it shows is what
 //! `targets/call_errors.toml` says. A debug build also ends the program at
-//! an answer the list does not have.
+//! an answer the list does not have. `samples/process_control_test` shows
+//! that the calls on priorities and on other programs do what they say.
 
 use super::*;
 use std::collections::BTreeSet;
@@ -11,14 +12,14 @@ use std::collections::BTreeSet;
 mod call_errors;
 use call_errors::{CallErrors, EVERY_CALL};
 
-/// The folder with the program for `width` (`lx`, `we`).
-fn built(width: &str) -> PathBuf {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("kernel_errors-{width}"));
+/// The folder with `sample`'s program for `width` (`lx`, `we`).
+fn built(sample: &str, width: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{sample}-{width}"));
     std::fs::create_dir_all(&folder).expect("the program's folder");
     // Another `cargo test` may build it too.
     let lock = std::fs::File::create(folder.join("lock")).expect("the build's lock");
     lock.lock().expect("lock the build");
-    let out = Command::new("make").args(["-s", "-C", "samples/kernel_errors", width]).arg(format!("BUILD={}", folder.display()))
+    let out = Command::new("make").args(["-s", "-C", &format!("samples/{sample}"), width]).arg(format!("BUILD={}", folder.display()))
         .args([shared_sdk::build("gcc"), shared_sdk::READY.to_string(), format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))])
         .output().expect("run make");
     assert!(out.status.success(), "make:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -40,10 +41,22 @@ fn differences(list: &CallErrors, shown: &BTreeSet<(&str, &str)>) -> Vec<String>
     wrong
 }
 
+/// Whether the samples can be built and run here.
+fn can_build() -> bool {
+    kvm_available() && compiler_available("gcc") && Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success())
+}
+
+/// `samples/process_control_test`: priorities, and programs ended by others.
+fn programs_are_controlled(width: &str, program: &str) {
+    if !can_build() { return; }
+    let program = built("process_control_test", width).join(program);
+    let (out, code) = run_sample_args(program.to_str().expect("a path in UTF-8"), &[], 120, &[("WARPINE_CRASH_DIALOG", "off")]);
+    assert!(code == 0 && !out.contains("FAIL") && out.contains("process_control_test: done 27, 0 failed"), "exit code {code}:\n{out}");
+}
+
 fn errors_are_as_listed(width: &str, program: &str) {
-    let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
-    if !kvm_available() || !has_make || !compiler_available("gcc") { return; }
-    let program = built(width).join(program);
+    if !can_build() { return; }
+    let program = built("kernel_errors", width).join(program);
     let (out, code) = run_sample(program.to_str().expect("a path in UTF-8"), 120);
     let lines = || out.lines().filter_map(|l| l.strip_prefix("ok   "));
     assert!(code == 0 && !out.lines().any(|l| l.starts_with("FAIL")) && out.contains("done, "), "exit code {code}:\n{out}");
@@ -58,6 +71,10 @@ tests! {
     a_32_bit_program_gets_the_listed_errors: errors_are_as_listed("lx", "kernel_errors.exe");
     /// A WE program's calls.
     a_we_program_gets_the_listed_errors: errors_are_as_listed("we", "kernel_errors_we.exe");
+    /// A 32-bit program and its children.
+    a_32_bit_program_controls_others: programs_are_controlled("lx", "process_control_test.exe");
+    /// A WE program and its children.
+    a_we_program_controls_others: programs_are_controlled("we", "process_control_test_we.exe");
 }
 
 /// The comparison names what is on one side only.

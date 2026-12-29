@@ -249,12 +249,13 @@ impl super::Loader {
         };
         if exec_flag == EXEC_SYNC {
             return match self.run_and_wait(new) {
-                Ok(Some(exit_code)) => {
+                Ok(Some((host, status))) => {
+                    // How it ended, as DosWaitChild reports it (code
+                    // review 2026-12-04: always 0).
+                    let end = self.child_result(pid, host, status);
                     if p_res != 0 {
-                        // How it ended, as DosWaitChild reports it (code
-                        // review 2026-12-04: always 0).
-                        self.write_out::<u32>(p_res, self.child_termination_code(pid, exit_code));
-                        self.write_out::<u32>(p_res.wrapping_add(4), exit_code);
+                        self.write_out::<u32>(p_res, end.tc);
+                        self.write_out::<u32>(p_res.wrapping_add(4), end.code);
                     }
                     NO_ERROR
                 }
@@ -300,7 +301,7 @@ impl super::Loader {
     /// not clutter the window. The child runs on these streams
     /// (`text_screen::streams_for`). Standard handles the parent redirected
     /// go to the same file or pipe instead.
-    fn run_and_wait(&self, mut new: NewChild) -> std::io::Result<Option<u32>> {
+    fn run_and_wait(&self, mut new: NewChild) -> std::io::Result<Option<(u32, std::process::ExitStatus)>> {
         // The handles the child inherits; kept open until it has started.
         let child_handles = self.child_handles(new.takes_files);
         child_handles.apply(&mut new.cmd);
@@ -318,7 +319,7 @@ impl super::Loader {
         // The window's keys are this process's again.
         drop(relay);
         match status {
-            Ok(status) => Ok(Some(self.shared.child_exit_code(host, status).unwrap_or(1))),
+            Ok(status) => Ok(Some((host, status))),
             Err(e) => {
                 warn!("  DosExecPgm: wait failed: {}", e);
                 Ok(None)
@@ -433,7 +434,7 @@ impl super::Loader {
                         Some((pid, host, status))
                     }
                     Ok(None) => None,
-                    Err(_) => return ERROR_INVALID_HANDLE,
+                    Err(_) => return ERROR_INVALID_PROCID,
                 }
             } else {
                 // Ended children whose result is discarded are forgotten
@@ -449,10 +450,10 @@ impl super::Loader {
                 // own at the closed pipe's EOF. Joining it here could
                 // deadlock with the renderer over console_mgr.
                 drop(self.shared.process_mgr.lock_or_recover().take_relay_thread(pid));
-                let code = self.shared.child_exit_code(host, status).unwrap_or(1);
+                let end = self.child_result(pid, host, status);
                 if p_res != 0 {
-                    self.write_out::<u32>(p_res, self.child_termination_code(pid, code));
-                    self.write_out::<u32>(p_res.wrapping_add(4), code);
+                    self.write_out::<u32>(p_res, end.tc);
+                    self.write_out::<u32>(p_res.wrapping_add(4), end.code);
                 }
                 self.write_out::<u32>(p_pid, pid);
                 return NO_ERROR;
