@@ -93,7 +93,7 @@ fn packages_are_controlled(width: &str, program: &str) {
         assert!(std::env::var_os("WARPINE_REQUIRE_NAMESPACES").is_none(), "no namespaces here, and they are required:\n{err}");
         return;
     }
-    assert!(out.status.success() && !text.contains("FAIL") && text.lines().filter(|l| l.starts_with("ok   ")).count() == 18, "{text}\n{err}");
+    assert!(out.status.success() && !text.contains("FAIL") && text.lines().filter(|l| l.starts_with("ok   ")).count() == 21, "{text}\n{err}");
 }
 
 /// `samples/session_test`: programs in windows of their own, on one desktop.

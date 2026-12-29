@@ -185,6 +185,12 @@ static int package(const char *file, const char *itself)
     is("a package's priority", DosSetPriority(PRTYS_PROCESS, PRTYC_FOREGROUNDSERVER, 3, pid), NO_ERROR);
     is("-> its program has it", waited(pid).codeResult, PRIORITY(PRTYC_FOREGROUNDSERVER, 3));
 
+    /* It has run for a while. */
+    pid = start("c", EXEC_ASYNCRESULT, &result);
+    DosSleep(STEP * 75);
+    is("a running package's priority", DosSetPriority(PRTYS_PROCESS, PRTYC_TIMECRITICAL, 2, pid), NO_ERROR);
+    is("-> its program has it", waited(pid).codeResult, PRIORITY(PRTYC_TIMECRITICAL, 2));
+
     pid = start("w", EXEC_ASYNCRESULT, &result);
     for (int i = 0; i < STEPS && DosVerifyPidTid(pid, 1); i++) DosSleep(STEP);
     DosSleep(STEP * 25);

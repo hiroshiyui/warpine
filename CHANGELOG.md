@@ -123,6 +123,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - closing a socket, or the last handle of a named pipe, ends the calls that wait on it, reads and writes too.
 - A write to a named pipe that must not wait no longer sends a part of a message and then waits for room.
 - `DosDisConnectNPipe` no longer waits for a client that does not read while another thread writes to it.
+- A program that asks a running package for something (`DosSetPriority`, a signal exception, a process flag) is heard; most times it waited ten seconds and was refused.
 - A program whose timer is just due ends; it hung now and then.
 - `WinFillRect` and `WinInvertRect` take any numbers.
 - `DosCopy` keeps the holes of a sparse file, and stops when its program does.

@@ -507,7 +507,7 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   Its test holds the lines against `targets/call_errors.toml` *Calls:*
   those on files, folders, extended attributes and drives, memory, modules, programs, threads and sessions
 - **process_control_test** — Priorities of threads, a child and its child; programs ended by one that is not their parent, by a fault and by thread 1's end, and the code each leaves; the tree of a program that waits for its child; the same of a command interpreter; a dump asked for.
-  With `package FILE.WAP PROGRAM`: the same for a program in a package (18 checks). GCC, both widths (46 checks) *Calls:*
+  With `package FILE.WAP PROGRAM`: the same for a program in a package (21 checks). GCC, both widths (47 checks) *Calls:*
   DosSetPriority, DosGetInfoBlocks, DosExecPgm, DosWaitChild, DosKillProcess, DosKillThread, DosVerifyPidTid, DosDumpProcess
 - **session_test** — Sessions on one desktop:
   independent and related, in front, behind, hidden, minimized, at a place, with title, files and environment; a text window that stays; selected, bonded, not selectable, stopped; the ends told by a queue.

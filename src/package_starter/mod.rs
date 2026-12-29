@@ -1038,14 +1038,18 @@ pub fn hand_over(file: &str, args: &[&str]) {
         Ok(a) => a,
         Err(e) => { log::warn!("[package starter] {file}: {e}; run without namespaces"); return; }
     };
+    let passed = crate::loader::host_signal::passed_on_signals();
+    let mask = sigset(&passed);
+    let mut signals = match Signals::of(&mask) {
+        Ok(signals) => signals,
+        Err(e) => { log::warn!("[package starter] no signals to pass on: {e}; run without namespaces"); return; }
+    };
     match send_request(&conn, &absolute, args) {
         Ok(()) => {}
         Err(e) => { log::warn!("[package starter] the request did not go: {e}"); return; }
     }
     // Signals blocked before the answer, so none is lost between: this
     // thread is the process's only one here.
-    let passed = crate::loader::host_signal::passed_on_signals();
-    let mask = sigset(&passed);
     // SAFETY: pthread_sigmask on a valid set; the old mask is not needed.
     unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &mask, std::ptr::null_mut()); }
     let unblock = || {
@@ -1087,16 +1091,8 @@ pub fn hand_over(file: &str, args: &[&str]) {
             done.store(true, Ordering::SeqCst);
         });
     }
-    let timeout = libc::timespec { tv_sec: 0, tv_nsec: 100_000_000 };
     while !done.load(Ordering::SeqCst) {
-        // SAFETY: siginfo_t is plain old data; sigtimedwait fills it.
-        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        // SAFETY: a valid set, siginfo and timeout, all living for the call.
-        let sig = unsafe { libc::sigtimedwait(&mask, &mut info, &timeout) };
-        if sig > 0 {
-            // SAFETY: si_value is valid for queued signals, and zero for
-            // others (the structure was zeroed).
-            let value = unsafe { info.si_value().sival_ptr } as usize as i64;
+        if let Some((sig, value)) = signals.next(Duration::from_millis(100)) {
             let mut body = sig.to_le_bytes().to_vec();
             body.extend_from_slice(&value.to_le_bytes());
             let _ = conn.send(&request::packet(request::SIGNAL, &body), None);
@@ -1106,6 +1102,38 @@ pub fn hand_over(file: &str, args: &[&str]) {
     // The whole code for this process's Warpine parent, then the same end.
     if let Some(end) = end { crate::loader::exit_report::report(end); }
     end_as(raw, &mask);
+}
+
+/// Blocked signals, read from a descriptor. They stay blocked while this is
+/// waited for, by which others see that the relay takes them
+/// (`host_signal`'s `takes_signal`); `sigtimedwait` unblocks them as it
+/// waits, and who asked a running package for something then gave up.
+struct Signals(std::fs::File);
+
+impl Signals {
+    fn of(mask: &libc::sigset_t) -> std::io::Result<Self> {
+        // SAFETY: a valid set; a new descriptor or -1 comes back.
+        let fd = unsafe { libc::signalfd(-1, mask, libc::SFD_CLOEXEC | libc::SFD_NONBLOCK) };
+        if fd < 0 { return Err(std::io::Error::last_os_error()); }
+        // SAFETY: the kernel just returned `fd`, and nothing else owns it.
+        Ok(Signals(unsafe { OwnedFd::from_raw_fd(fd) }.into()))
+    }
+
+    /// The next signal with its value (0 for one without), waited for up
+    /// to `timeout`.
+    fn next(&mut self, timeout: Duration) -> Option<(i32, i64)> {
+        use std::io::Read;
+        use std::mem::{offset_of, size_of};
+        type Info = libc::signalfd_siginfo;
+        let mut p = libc::pollfd { fd: self.0.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: `p` is one valid pollfd for the duration of the call.
+        unsafe { libc::poll(&mut p, 1, i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX)); }
+        let mut info = [0u8; size_of::<Info>()];
+        self.0.read_exact(&mut info).ok()?;
+        let sig = info[offset_of!(Info, ssi_signo)..].first_chunk().map(|b| i32::from_ne_bytes(*b))?;
+        let value = info[offset_of!(Info, ssi_ptr)..].first_chunk().map(|b| i64::from_ne_bytes(*b))?;
+        Some((sig, value))
+    }
 }
 
 /// End this process as a process with wait status `raw` ended.
@@ -1176,6 +1204,34 @@ fn send_request(conn: &Conn, file: &Path, args: &[&str]) -> std::io::Result<()> 
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    /// Who asks a package that runs reads from the relay's status that it
+    /// takes signals: all the time it waits, and each comes with its value.
+    #[test]
+    fn the_relay_is_seen_to_take_signals_while_it_waits() {
+        let sig = crate::loader::host_signal::flag_signal();
+        let (tell, told) = std::sync::mpsc::channel();
+        let relay = std::thread::spawn(move || {
+            let mask = sigset(&[sig]);
+            let mut signals = Signals::of(&mask).unwrap();
+            // SAFETY: a valid set, this thread's own mask.
+            unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &mask, std::ptr::null_mut()); }
+            // SAFETY: plain calls without arguments.
+            tell.send(unsafe { (libc::gettid(), libc::pthread_self()) }).unwrap();
+            assert_eq!(signals.next(Duration::from_millis(1)), None);
+            signals.next(Duration::from_secs(30))
+        });
+        let (tid, thread) = told.recv().unwrap();
+        for _ in 0..50 {
+            let status = std::fs::read_to_string(format!("/proc/self/task/{tid}/status")).unwrap();
+            let blocked = status.lines().find_map(|l| l.strip_prefix("SigBlk:")).unwrap().trim();
+            assert_ne!(u64::from_str_radix(blocked, 16).unwrap() >> (sig - 1) & 1, 0, "{status}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // SAFETY: the thread is not joined yet; the value is a number.
+        assert_eq!(unsafe { libc::pthread_sigqueue(thread, sig, libc::sigval { sival_ptr: 0x3_0403 as *mut _ }) }, 0);
+        assert_eq!(relay.join().unwrap(), Some((sig, 0x3_0403)));
+    }
 
     /// Round nine K2: a requester under a package run without namespaces
     /// is known by the package records of its ancestors.
