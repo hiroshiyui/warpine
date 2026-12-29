@@ -187,3 +187,8 @@ A program started on its own, outside any Warpine process tree, now gets the seg
 over `segments.sock` in the login thread directory's services directory, from the process holding `segments.lock` (`segment_share.rs`).
 It is checked as an inherited descriptor is (`from_fd`). The design, its limits and its tests are in ADR-0163's addendum of the same day.
 Inherited descriptors still come first.
+
+## Addendum (2026-12-29): reserved pages
+
+The table's format is 3: each block has the runs of its committed pages, at most 256, so that `DosAllocSharedMem` without `PAG_COMMIT` reserves and `DosSetMem` commits for every holder (ADR-0247).
+A table of another format is read as empty, as before.

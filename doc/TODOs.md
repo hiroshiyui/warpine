@@ -27,17 +27,20 @@ ADR-0243 says what 1.0 promises, and `targets/api_marks.toml` marks each call. W
 - [ ] **The record's gaps:** the bodies of inline functions (the VIO, KBD and MOU wrappers), and the C++ headers.
 - [ ] **`h_errno` for WE programs:** TCPIP64 has no `tcp_h_errno`, so a WE program cannot ask why a name was not found but by `getaddrinfo`.
 - [ ] **Each stable call's parameters, limits and errors** against the public references, with tests:
-  the rest of the kernel (`targets/call_errors.toml`, ADR-0247: the files' calls are done); windows and controls; drawing, profiles, printing, drag and drop, help; console, sockets, the C library.
+  the rest of the kernel (`targets/call_errors.toml`, ADR-0247): semaphores, pipes, queues, languages and messages; windows and controls; drawing, profiles, printing, drag and drop, help; console, sockets, the C library.
   A stub among them that reports success for nothing done should fail instead.
   - [ ] **Found by the calls under abuse** (ADR-0244 addendum):
     - messages to controls with wrong parameters are not made yet (`WinSendMsg` to list boxes, entry fields, containers …);
     - reads of less than 64 KB from memory the program does not have give old bytes or zeros instead of failing, but in `DosWrite`;
     - a `DosRead` of a pipe goes on waiting when another thread closes its handle (round 6c);
     - `WinFillRect` and `WinInvertRect` with an empty rectangle draw a row of pels;
-    - how often a process holds a shared block that it got several times (once, ADR-0049);
-    - `DosDumpProcess` is declared, but not available to WE programs;
-    - a WE program's crash report has no R8 to R15 and no history of calls.
-  - [ ] Stubs a program may count on: `DosSetPriority`, `DosDevIOCtl` (no device has any function), `DosError`, `DosQuerySysState`.
+    - how often a process holds a shared block that it got several times (once, ADR-0049).
+  - [ ] Stubs a program may count on: `DosDevIOCtl` (no device has any function), `DosQuerySysState`.
+  - [ ] **Sessions:** the icon of a text program's window (`IconFile`), tracing (`TraceOpt`, with `DosDebug`).
+  - [ ] **The table of related sessions** is believed whoever wrote it: a package's process that got out of its guest could keep another program out of the Window List.
+    The desktop server knows whose window it is, and could hold it.
+  - [ ] **Ctrl+C at a terminal** ends a packaged text program without its handlers: its anchor ends by it.
+  - [ ] **What a killed process leaves running:** a tree's kill or change of priority does not reach what an already ended child had started.
 - [ ] **Files and upgrades:** each format's version, and the data of older releases.
 
 ## Security

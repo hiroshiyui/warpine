@@ -12,6 +12,13 @@ A source used for a new feature is added here, and named in its ADR.
   [parameters](https://www.os2.kr/komh/os2books/os2tk45/cp1/1185_L2H_DosQueryFSAttachPara.html), its return codes and remarks (the pages before and after it), and EDM/2's [page](https://www.edm2.com/index.php/DosQueryFSAttach) — the three levels, and lists that count from 1.
 - The Toolkit 4.5 *Control Program Programming Reference* ([pages](https://github.com/komh/komh.github.io/tree/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/cp1)) and its [addendum](https://github.com/komh/komh.github.io/tree/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/addendum),
   read whole for each kernel call's errors, limits and remarks (ADR-0247, `targets/call_errors.toml`).
+  Sessions:
+  [`DosStartSession`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/cp1/1790_L2_DosStartSession.html),
+  [`DosSelectSession`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/cp1/1526_L2_DosSelectSession.html),
+  [`DosSetSession`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/cp1/1744_L2_DosSetSession.html),
+  [`DosStopSession`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/cp1/1812_L2_DosStopSession.html), and in the [Guide](https://github.com/komh/komh.github.io/tree/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/cp2) `STARTDATA` (pages 531 to 552) and `STATUSDATA` (553 to 556).
+  Priorities:
+  the Guide's third part ([pages](https://github.com/komh/komh.github.io/tree/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/cp3) 090 and 108), and [`DosGetInfoBlocks`'s example](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/cp1/626_L2H_DosGetInfoBlocksExam.html).
 - [OS/2 manuals on bitsavers](https://bitsavers.org/pdf/ibm/pc/os2/) — the OS/2 2.0 Technical Library, the Warp 3 *PM Programming Reference*, the *Debugging Handbook* and the 1.x *Programmer's Reference*:
   the chart's dates ([`doc/compat/SOURCES.md`](compat/SOURCES.md), [ADR-0033](adr/0033-generated-compatibility-chart.md)).
 - [IBM OS/2 Warp 4 Toolkit Documents 1](https://archive.org/details/ToolkitDocs1) (Internet Archive,

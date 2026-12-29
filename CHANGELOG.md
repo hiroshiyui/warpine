@@ -26,7 +26,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - **`DosCopy` copies folders,** appends (`DCPY_APPEND`), and leaves nothing half done when it fails.
   - **Every file on the host can be reached:** one whose name the program's codepage cannot write is shown under a stand-in name, `報告2026.TXT` as `__2026~Z17S.TXT`.
   - **Large files for WE programs:** `DosOpenL`, `DosSetFilePtrL`, `DosSetFileSizeL` and their `DosProtect` forms.
-- **A list of the errors each call on files gives** (reference manual, *What the kernel's calls answer*), which a test program shows one by one.
+- **Sessions** (round 6b of the stable APIs, ADR-0247): `DosStartSession`, `DosSelectSession`, `DosSetSession` and `DosStopSession`.
+  A program starts others in windows of their own, behind or in front, hidden, at a place, with its files or without. It brings them forward, ends them, and hears through a queue when they have ended.
+- **Programs, threads, memory and modules as OS/2 has them** (round 6b, ADR-0247):
+  - **`DosExecPgm` searches `PATH`,** and says why it starts nothing: no such file, a library, a damaged program, one the linker found errors in.
+  - **`DosSetPriority` keeps the priorities** of threads and programs and shows them. The host runs the threads as before.
+  - **`DosKillProcess` ends any program of the session,** not only a child.
+  - **`DosError` can turn off the box** that a program's fault shows.
+  - **`DosLoadModule` with a path loads that very file,** says why it fails, and names the module that is missing.
+  - **Shared memory can be reserved** first and committed page by page, for all programs that have it. So can a `DOSSUB_SPARSE_OBJ` pool.
+- **`DosDumpProcess` for WE programs,** and crash reports of theirs with all sixteen registers and the last calls.
+- **A list of the errors each call on files, memory, modules, programs, threads and sessions gives** (reference manual, *What the kernel's calls answer*), which a test program shows one by one.
 - **The setting `calls.missing`** (`--missing-calls`, `WARPINE_MISSING_CALLS`): with `fail` a missing call answers with an error and the 32-bit program goes on, as before.
 
 ### Changed
@@ -61,11 +71,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   | `DosFindFirst`, `DosFindNext` with no search's handle | a new search, or 18 | 6 |
   | `DosEnumAttribute` of a file that is not there | 0, no attributes | 2 |
   | `DosFSCtl`, `DosShutdown`, `DosDebug`, `DOS16REQUESTVDD` | 0, or 87 | 1; `DosFSCtl` answers `FSCTL_MAX_EASIZE` |
+  | `DosSetMem` of memory that is nobody's; past the end of a block | 0 | 487; 32798 |
+  | `DosAllocSharedMem` without `PAG_COMMIT` | committed memory | reserved memory |
+  | `DosLoadModule` that fails | 126 or 193 | the reason: 2, 3, 5, 11, 32, 127, 190, 191, 192 … |
+  | `DosLoadModule` with a path, another module of the name being loaded | that other one | the file itself |
+  | `DosFreeModule` of a module the program did not load | 0, and it was gone | 12 |
+  | `DosQueryAppType` | 1 for every OS/2 program | the type in its header |
+  | `DosExecPgm` of a library or a damaged program | 0 | 190, 11, 191, 192 |
+  | `DosKillProcess` of a program that is no child | 303 | 0, and it ends |
+  | `codeTerminate` of a child that ended by a fault | `TC_EXIT` | `TC_EXCEPTION` |
+  | The exit list of a WE program after a fault | `TC_TRAP` | `TC_EXCEPTION` |
 - **Five calls that no public source describes** are provisional: `DosQueryFileMode16`, `DosRawReadNPipe`, `DosRawWriteNPipe`, `DosFlatToSel` and `DosSelToFlat`.
 - **The SDK's `MUST_HAVE_*`** have the values of the public headers. Programs built with the old ones find nothing when they search for folders only: build them again.
 
 ### Fixed
 - **Programs that leave a window procedure or exception handler by `longjmp`** go on working. A dialog left that way stayed on the screen, and after 512 times no window procedure was called any more.
+- **Windows of WE programs** are in the Window List as soon as they are shown. They were missing until the user touched them.
+- **`CMD.EXE` ends when another program asks it to,** also while it waits for a command.
+- **A program that another one ends:**
+  - its parent hears that it was killed (`TC_KILLPROCESS`), not of a normal end;
+  - one in a package runs its exit list, and gets the signals, flags and priorities sent to it;
+  - one ended right after its start does not just vanish;
+  - with its tree, the program it waits for ends too, also CMD.EXE's.
 - **One program can no longer end the desktop** by asking for a pop-up menu far outside it.
 - **A program out of memory still gets its exception handlers called,** so that a C++ program can catch `bad_alloc`.
 - **A program out of file handles** no longer takes the other programs for ended, and no longer removes the shared memory they use.

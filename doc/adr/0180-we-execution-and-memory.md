@@ -528,3 +528,7 @@ Part 15 converted `PROGDETAILS` / `PROGTITLE` into a 32-bit copy of their fixed 
 **Warpine's choice (unverified):** a WE program's `Length` is its 96-byte fixed part.
 
 Tests: `pmshapi.rs`'s `program_list_images_are_at_the_programs_width`; `gui_pm_profile_test_runs_as_a_we_program` runs `pm_profile_test` built as a WE program (`make we`, `we.mk`; 110 checks, the program list's queries among them).
+
+## Addendum (2026-12-29): a fault is `TC_EXCEPTION`
+
+A CPU exception that nobody takes ends a WE program with `TC_EXCEPTION`, as it does a 32-bit one (ADR-0247), not with `TC_TRAP`.

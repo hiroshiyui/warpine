@@ -299,7 +299,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   at least 120 pels; the room around a text item (9 pels before the label, 12 between label and key text, 4 and 14 after); an owner-drawn item's width from `WM_MEASUREITEM`'s `rclItem.xRight`, the widest of a pull-down's kept; the owner draws at the pull-down's width.
 - **`GpiQueryCharBox` before `GpiSetCharBox`** (2026-12-09): the current font's `lEmInc` × `lEmHeight` (Warpine's maximum character width and line height).
 - **`DosQueryMemState` / `DosDumpProcess`** (2026-12-09):
-  committed pages `PAG_PRESENT | PAG_SWAPPABLE`, others `PAG_NPOUT`, the run of like pages as the size; process dumps off until `DDP_ENABLEPROCDUMP`, only the own process, the drive unused, a dump being Warpine's crash report.
+  committed pages `PAG_PRESENT | PAG_SWAPPABLE`, others `PAG_NPOUT`, the run of like pages as the size; process dumps off until `DDP_ENABLEPROCDUMP`, only the own process, the drive unused, a dump being Warpine's crash report, with the code of the caller.
 - **Drop help** (`pm_drag.rs` `post_drop_help`, `builtin_drop_help`, 2026-12-08, Warpine's own):
   the PM Reference says `DM_DROPHELP` is posted to the target when F1 is pressed and the drag is cancelled; Warpine first sends the target `DM_DRAGLEAVE`, as Esc does, and posts `DM_DROPHELP` once the drag has ended;
   the target is the window under the pointer whether or not it accepted the drop; in the same program the `DRAGINFO` is freed by the second of the source and the target to free it;
@@ -417,6 +417,24 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
     read-only and archived entries are always found (the page contradicts itself); an EA's name has the signs a file's may have (else 254); a new EA keeps the case it is given in; `oError` counts from the list's start; one EA has at most 65,535 bytes, a file's 65,536.
   - Paths: a NULL path is 87, an empty one the current folder; `DosQueryPathInfo` level 5 does not look whether the folders are there.
   - `DosFSCtl`: the order of its checks, and a file system found by the name that `DosQueryFSAttach` gives.
+- **Memory and modules** (ADR-0247), beside each `own` and `unsaid` entry of `targets/call_errors.toml`:
+  a shared block's committed pages are every holder's, their access each program's own; a shared block is not decommitted (5); an unnamed block that can be neither given nor got, and a named one that could, are 87;
+  a module with a path is compared by its file, so that a second module of one name is loaded; modules that import each other are 126; `DosFreeModule` of one only imported is 12.
+- **Finding and starting programs** (ADR-0247):
+  the current folder before `PATH`, folders of the name passed over, for `DosExecPgm`, `DosQueryAppType`, `WinStartApp` and `DosStartSession` alike; a name with a sign that no file may have is 2; a 16-bit program is 193;
+  `DosQueryAppType` adds `.EXE`, `DosExecPgm` does not; a file that the program's own handle keeps from reading is not read by name either.
+- **Threads and the ends of programs** (ADR-0247):
+  - the priority does not reach the host; the order of `DosSetPriority`'s checks (class, delta, scope, process, thread); more than four changes for a program before it looks are lost;
+  - `DosKillProcess` ends any program of the session, a package's program only its package's, a confined one's only its children; what an ended child had started is not reached with a tree;
+    a program just started is given 10 seconds to take signals;
+  - `DosVerifyPidTid` knows of another program only how many threads it has, not their numbers; a NULL place for `DosCreateThread`'s id is accepted; critical sections are allowed in signal and exception handlers; a child that gave no result has -1.
+- **Sessions** (ADR-0247), beside the entries of the list:
+  - a session's number is the process id of its first program; a relation ends with the process that made it, not with its session;
+  - a program without a window yet, or without a desktop, counts as in front, as does everybody while no window is active; a started program that may not be in front is behind all;
+  - the order of the checks of `STARTDATA` (length, options, strings); a NULL structure or place is 87; an empty string counts as none; name and parameters have at most 1,024 bytes together;
+  - `SSF_CONTROL_NOAUTOCLOSE` keeps only a text window, with "Ended:" in its title; an icon of a text program is not shown; every type of text session is a window;
+  - a session that is not selectable is not in the Window List, and is told as hidden by `WinQuerySwitchList`; a selected one without a window yet comes forward when it has one;
+  - `DosStopSession` returns before the end, and a program that goes on is ended after 5 seconds; `ERROR_SMG_RETRY_SUB_ALLOC` and `ERROR_SMG_BAD_RESERVE` are never given.
 - **List I/O** (`DosListIO` / `DosListIOL`):
   the first entry's error as the result; an entry with neither or both of `LISTIO_READ` / `LISTIO_WRITE` failing alone with `ERROR_INVALID_PARAMETER`; at most 4096 entries; unordered lists run in order.
 - **Large files**: a negative size, lock offset or range `ERROR_INVALID_PARAMETER`; `cbFile` / `cbFileAlloc` of 0xFFFFFFFF at the 32-bit levels for a file of 4 GB or more.
@@ -803,7 +821,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **WE floating-point exception handlers** (ADR-0180, part 10, Warpine's own): a continue after #MF / #XM keeps the handler's FCW, FSW and MXCSR over the state saved at the exception.
 - **WE programs' signals and unhandled exceptions** (ADR-0180, part 9, Warpine's own):
   `XCPT_SIGNAL` to a WE program's handlers with the signal as its one 8-byte parameter; the exit list's termination code for an exception nobody took:
-  `TC_TRAP` for the CPU's, `TC_EXCEPTION` for a raised one, `TC_KILLPROCESS` for a signal; WE's `jmp_buf` of 10 words, the chain head in the ninth.
+  `TC_EXCEPTION` for the CPU's and a raised one, `TC_KILLPROCESS` for a signal; WE's `jmp_buf` of 10 words, the chain head in the ninth.
 - **WE's types and exceptions** (ADR-0109, Warpine's own):
   the `_PTR` types' names in an OS/2-style API; pointer-sized `MPARAM` / `MRESULT`; `.eh_frame` tables for C++, beside OS/2's chain of exception registration records (kept:
   ADR-0109's second addendum).
@@ -1099,7 +1117,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **One refusal rule for WE calls** (ADR-0213, Warpine's own):
   a pointer past 4 GB that is no memory is `NO_MEMORY` (0xF8000000) to a native call's handler, which fails it as one below 4 GB; the copying's limits answer `ERROR_INVALID_PARAMETER`;
   a string with no NUL it could reach is its first 4096 readable bytes; a refused call giving a pointer answers NULL;
-  `DosFreeMem` / `DosSetMem` of an address past 4 GB that is no block answer `ERROR_INVALID_ADDRESS` (the 32-bit `DosSetMem` leaves an untracked address alone); a stack slot that cannot be read refuses the call;
+  `DosFreeMem` / `DosSetMem` of an address past 4 GB that is no block answer `ERROR_INVALID_ADDRESS`; a stack slot that cannot be read refuses the call;
   a zero-length buffer that is no memory is the handler's to judge.
 - **Stage 3b's last calls** (ADR-0213, Warpine's own):
   a sub-allocation pool in the reservation area kept by its 64-bit base, its memory a block's of the program's (`ERROR_INVALID_PARAMETER` otherwise), `ERROR_DOSSUB_OVERLAP` for another area pool's memory, ending with its memory's `DosFreeMem`, never shared;
@@ -1546,7 +1564,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **C99's last math functions and `<fenv.h>`** (ADR-0100 addendum (3), 2026-12-11):
   `remquo`'s quotient 0 where glibc gives −8 (a negative multiple of 8); `lgamma` within 4 ulps but next to its negative zeros (122 ulps at x ≈ −2.75); `nan()` ignores its string; `feraiseexcept` sets flags without trapping; `<fenv.h>`'s encodings the x87's (as glibc's x86 headers).
 - **Control Program soundness rules** (ADR-0193 and its 2026-12-12 addendum, Warpine's own):
-  `ERROR_INVALID_ADDRESS` for `DosFreeMem` and `DosSetMem` given a Warpine block (`DosSetMem` only where its pages are tracked), `ERROR_INVALID_PARAMETER` for `DosSubSetMem`;
+  `ERROR_INVALID_ADDRESS` for `DosFreeMem` and `DosSetMem` given a Warpine block, `ERROR_INVALID_PARAMETER` for `DosSubSetMem`;
   a module's objects and segments and threads' stacks left the program's to change but not to free; a second `DosFreeMem` of a block being freed refused; round-robin shared semaphore slots;
   `ERROR_INVALID_PARAMETER` for an unwritable output pointer where the Reference lists no more specific code.
 - **Workplace objects' serials** (ADR-0191, Warpine's own): one serial per live object of the process, never reused before it wraps at 2^32; kept for pop-up menus and the Trash Bin's confirmation.

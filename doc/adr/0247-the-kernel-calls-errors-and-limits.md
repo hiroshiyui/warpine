@@ -149,7 +149,7 @@ By the twelve factors (https://12factor.net/): processes share nothing of their 
 - **Some programs will hear an error where they heard none.** That is the point of doing it before 1.0; the changelog lists each changed answer.
 - **A child keeps its parent's files open,** as on OS/2: a file the parent closed stays in use until the child ends.
 - Samples and tests that have fixed today's answers change with the calls. The abuse test (ADR-0244) runs over all of it.
-- The desktop protocol gets a new version for the sessions (round 6b).
+- The desktop protocol stays as it is: the Window List already carries session numbers (addendum, round 6b).
 - Rounds 7 to 9 have a list to fill instead of a method to invent.
 
 **Warpine's choices (unverified):** the stand-in names, the reserved device names, what a post without a waiter does, the scope of `DosKillProcess`, that priorities do not reach the host, and every `unsaid` and `own` entry of the list.
@@ -171,3 +171,29 @@ Built: decisions 1 to 4 for the calls on files, 8, and the six large-file calls 
 Left for 6b: `DosStartSession`'s `InheritOpt`. For 6c: `DosResetBuffer` on a named pipe, which the page has wait for the reader; closing a pipe under a waiting read; the rest of the list, after which a test asks for every described call.
 
 **Warpine's choices (unverified):** `doc/unverified.md`, *Files and names*.
+
+## Addendum 2026-12-29: programs, threads, sessions, memory and modules (round 6b)
+
+Built: decisions 5 and 6, and `DosStartSession`'s `InheritOpt`. The list has 127 calls.
+
+- **Sessions** are in `loader/sessions.rs`. A session is what the Window List shows, and its number the one there.
+  Its relation to its parent is held by the parent process:
+  what other processes must know of it (who descends from whom, whom the user may choose) is a table in the login session's directory, and a dead process's lines are passed over (factor IX).
+  The host ends a related session with the process that made it, also after a `SIGKILL`.
+- **Memory:** the table of shared blocks has format 3, which names the committed pages of each block (ADR-0049).
+- **Programs:** where they are found and what their headers say is one module, `loader/program_file.rs`, for the four ways to start or ask about one.
+- **Signals to a program that was just started** ended it, as it had no handlers yet. The sender waits until it has, up to 10 seconds.
+- **A WE program's fault** ends it with `TC_EXCEPTION`, as a 32-bit one's; ADR-0180 had `TC_TRAP`, which the reference gives to 16-bit programs.
+- **Found on the way:**
+  - a WE program's window changes reached the desktop only when the user touched the window (ADR-0108);
+  - `CMD.EXE` waiting for a command did not end when it was asked to;
+  - a WE program's crash report lacked half of its registers and all its calls.
+  - a program without an exit list that was ended told its parent of a normal end;
+  - a tree's end did not reach a child started with `EXEC_SYNC`;
+  - a package's program got no priority, flag or signal, and ended without its exit list (ADR-0200).
+- **`ERROR_SMG_START_IN_BACKGROUND`** is a warning: the session runs.
+
+Left for 6c: what decision 7 names, and the list complete.
+Left out: tracing a session, which is for `DosDebug`; the icon of a text program's window.
+
+**Warpine's choices (unverified):** `doc/unverified.md`, *Memory and modules*, *Finding and starting programs*, *Threads and the ends of programs* and *Sessions*.

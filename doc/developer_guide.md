@@ -335,13 +335,14 @@ The primary OS/2 API module. Implemented functions:
 | **Threading** | DosCreateThread, DosSleep, DosWaitThread, DosGetInfoBlocks, DosEnterCritSec, DosExitCritSec |
 | **Timers** | DosAsyncTimer, DosStartTimer, DosStopTimer |
 | **Modules** | DosLoadModule, DosFreeModule, DosQueryModuleHandle, DosQueryProcAddr, DosQueryModuleName, DosSearchPath |
-| **Process** | DosExecPgm, DosWaitChild, DosKillProcess, DosQueryAppType, DosExit, DosExitList |
+| **Process** | DosExecPgm, DosWaitChild, DosKillProcess, DosQueryAppType, DosExit, DosExitList, DosSetPriority (`priority.rs`) |
+| **Sessions** (SESMGR) | DosStartSession, DosSelectSession, DosSetSession, DosStopSession (`sessions.rs`) |
 | **Semaphores** | DosCreateEventSem, DosCloseEventSem, DosPostEventSem, DosWaitEventSem, DosOpenEventSem, DosResetEventSem, DosQueryEventSem, DosCreateMutexSem, DosCloseMutexSem, DosRequestMutexSem, DosReleaseMutexSem, DosOpenMutexSem, DosQueryMutexSem, DosCreateMuxWaitSem, DosOpenMuxWaitSem, DosCloseMuxWaitSem, DosWaitMuxWaitSem, DosAddMuxWaitSem, DosDeleteMuxWaitSem, DosQueryMuxWaitSem |
 | **Queues** | DosCreateQueue, DosOpenQueue, DosWriteQueue, DosReadQueue, DosCloseQueue, DosPurgeQueue, DosQueryQueue |
 | **Pipes** | DosCreatePipe, DosCreateNPipe, DosConnectNPipe, DosDisConnectNPipe, DosPeekNPipe, DosTransactNPipe, DosCallNPipe, DosWaitNPipe, DosQueryNPHState, DosSetNPHState, DosQueryNPipeInfo, DosSetNPipeSem, DosQueryNPipeSemState, DosOpen of `\PIPE\…` |
 | **System** | DosQuerySysInfo, DosGetDateTime, DosSetDateTime, DosQueryCp, DosQueryCtryInfo, DosQueryDBCSEnv, DosMapCase, DosQueryCollate, DosDevConfig, DosDevIOCtl |
 | **Audio** | DosBeep (real sine-wave tones via MMPM/2 beep_tone) |
-| **Stubs** | DosDebug, DosShutdown, DOS16REQUESTVDD, DosFSCtl (`STUB_ORDINALS` in `api_registry.rs`); DosStartSession and the other session calls return `ERROR_INVALID_FUNCTION` |
+| **Stubs** | DosDebug, DosShutdown, DOS16REQUESTVDD, DosFSCtl (`STUB_ORDINALS` in `api_registry.rs`) |
 
 All blocking operations (DosSleep, DosWaitEventSem, DosRequestMutexSem, DosWaitMuxWaitSem, DosReadQueue, DosWaitThread) check `Loader::shutting_down()` in 100 ms intervals to ensure clean shutdown:
 true once `exit_requested` is set, and on every thread but the exit-list thread while an exit list runs.
@@ -697,13 +698,36 @@ Choices where the PM Reference is silent are listed in the module comment ("Unve
 
 ### Starting applications (WinStartApp, src/loader/pm_startapp.rs)
 
-`WinStartApp` reads the `PROGDETAILS` fields up to `pszEnvironment` (`PD_READ` bytes), accepts the categories `PROG_DEFAULT` / `PROG_FULLSCREEN` / `PROG_WINDOWABLEVIO` / `PROG_PM`, resolves `pszExecutable` with `Loader::resolve_program` (shared with `DosExecPgm`:
-the program's own OS/2 name is its host executable, else the VFS) and checks the file starts with `MZ` / `LX` and is no 16-bit program (`process::is_16_bit`, ADR-0220).
+`WinStartApp` reads the `PROGDETAILS` fields up to `pszEnvironment` (`PD_READ` bytes), accepts the categories `PROG_DEFAULT` / `PROG_FULLSCREEN` / `PROG_WINDOWABLEVIO` / `PROG_PM`, finds `pszExecutable` with `Loader::program_to_run` (`program_file.rs`, shared with `DosExecPgm` and `DosStartSession`:
+the program's own OS/2 name is its host executable, else the current folder and `PATH` through the VFS), which reads the file's header and gives the reason when it cannot run.
 It then runs Warpine on the program like `DosExecPgm`, but as a session of its own:
 no `child_handles` (no handle is inherited; host descriptors stay close-on-exec), no GUI script (`WARPINE_GUI_SCRIPT` removed), standard input empty, output where the parent's goes, `WARPINE_OS2ARG0` = the executable, `WARPINE_OS2ARGS` = the parameters (`app_parameters`:
 `SAF_INSTALLEDCMDLINE` → `pszParameters`, else `pszParams`, else `pszParameters`), `WARPINE_OS2ENV` = the parent's environment merged with `pszEnvironment` (`merge_env`), `WARPINE_PIPE_DIR`, `WARPINE_VIO=window` (`text_screen::window_for`), and `WARPINE_OS2CWD` = the parent's current drive and directories with `pszStartupDir` as the current one (ADR-0077).
 The host `Child` goes into `AppTable` (`WindowManager::apps`, HAPPs from `FIRST_HAPP`, at most `MAX_APPS`); a watcher thread polls it every `APP_POLL` under the window-manager lock and, once it ended, forgets it and posts `WM_APPTERMINATENOTIFY(happ, rc)` to `hwndNotify` if that is still a window (a killed program's code is `KILLED_RC`).
 `WinTerminateApp` kills the host process; the watcher still posts the notification.
+
+### Sessions (SESMGR, src/loader/sessions.rs)
+
+- **Number:** `WARPINE_SESSION_ID`, the process id of the session's first program (`NewChild::begin_session`); the Window List's entries carry it.
+- **Start:** `read_start_data` checks `STARTDATA` at the program's width (`Layout`); the child gets `StartOptions` as `WinStartApp`'s does, with `START_INVISIBLE` and `START_KEEP_WINDOW` beside the `SAF_*` bits.
+- **Related sessions:** `spawn_following` has the host end the child with its parent. A thread for each (`watch_child_session`) waits for the end and writes to the termination queue, into a block set aside at the start.
+- **What other processes need** is the table `sessions` in the login session's directory: a line for each related session (`SessionLine`: parent, its session, child, its session, selectable, bond).
+  A process writes its own lines; `with_session_table` passes over those of dead ones.
+- **The front:** `holds_front` compares the active window's program with the caller's `family`. `window_for_user` gives the window for a choice in the Window List (`bonded`).
+- **Text windows:** `vio_frame.rs` `start_vio_frame` takes the options, `vio_program_ended` keeps the window for `SSF_CONTROL_NOAUTOCLOSE`.
+
+### Priorities (src/loader/priority.rs)
+
+`Priorities` holds each thread's word (class and level), those set by themselves apart from the process's. `show_priorities` writes them to the information blocks.
+Another process is asked with a queued host signal that carries the change, and asks its children in turn.
+A child starts with its starter's word; what changes until it is among the children waits in `Priorities::starting`, and `NewChild`'s end sends it.
+
+### Asking another process (src/loader/host_signal.rs)
+
+- **`ProcessHandle`** holds a process by pidfd. One found by a session record is a Warpine process, which Landlock would not let `/proc/PID/exe` tell.
+- **`takes`** waits until it has its handlers (`START_GRACE`), or a request would end it. What may wait goes through `InTurn` where a thread must go on hearing. The wish to end a process never waits.
+- **A package's anchor** passes on all it is asked (`pass_requests_on`): parents, the starter and a killed session's signal reach it, not the program inside.
+- **`ProcessManager::foreground`** holds the children that a call waits for from their start (`EXEC_SYNC`, CMD.EXE's command line), for the kill and the priority of a tree.
 
 ### Atom tables (PMWIN, src/loader/pm_atom.rs)
 
@@ -2905,12 +2929,14 @@ Sample `xcpt_thread_test`.
   `keyboard_byte_signal` maps the byte 0x03 read from standard input to INTR and 0x1C to BREAK.
   The listener posts INTR / BREAK (`post_signal`); KILLPROC goes to `end_session`; a kill-tree request first does `DosKillProcess(DKP_PROCESSTREE)` on every child (`kill_children`), then `end_session`.
 - **`DosKillProcess(action, pid)`** (235, `signals.rs`):
-  `ERROR_INVALID_DATA` for an action other than `DKP_PROCESSTREE` 0 / `DKP_PROCESS` 1; the own `PROCESS_ID` posts KILLPROC (and kills the children first for a tree); a child not in `ProcessManager::children` is `ERROR_INVALID_PROCID`, one that has ended but was not waited for `ERROR_ZOMBIE_PROCESS`.
+  `ERROR_INVALID_DATA` for an action other than `DKP_PROCESSTREE` 0 / `DKP_PROCESS` 1; the own `PROCESS_ID` posts KILLPROC (and kills the children first for a tree); a child that has ended but was not waited for is `ERROR_ZOMBIE_PROCESS`.
+  Another program of the session is found by its session record (`other_process`, `queue_remote::may_touch` for packages), for a tree `ERROR_NOT_DESCENDANT`.
+  `ProcessHandle` waits until a process just started takes the signal (`takes_signal`, `START_GRACE`).
   A running child gets the request through a pidfd (`host_signal::ProcessHandle`:
   `pidfd_open` while the child is known to be unreaped, `pidfd_send_signal`), so neither it nor the later `SIGKILL` can reach a process that reused the pid; the call returns at once.
   `KillTable` (`SharedState::kills`) records the killed child; an `os2-kill-watch` thread (one per child) polls the pidfd and sends `SIGKILL` if the child is still there after `KILL_GRACE + KILL_GRACE_PARENT_MARGIN` (5 + 2 s).
-  `DosWaitChild` reports `codeTerminate = TC_KILLPROCESS` for a killed child whose exit code is `SIGNAL_EXIT_CODE` (`child_termination_code`; a host process ended by a signal reads as code 1), `TC_EXIT` otherwise.
-  Without pidfd (Linux before 5.3) the child is killed at once. `ERROR_NOT_DESCENDANT` is never returned (grandchildren are not known).
+  A child reports its termination code with its exit code (`exit_report.rs`); for one that reported none, `child_result` takes it from the host status.
+  Without pidfd (Linux before 5.3) the child is killed at once.
 - **Ending from outside** (`end_session`): a closed desktop / VIO window, Ctrl+Esc, `SIGTERM`, KILLPROC from a parent.
   `KillTable::begin_ending` — the first request posts KILLPROC (no focus needed; `SignalAction::Dispatch`, default action → exit list with `TC_KILLPROCESS`, exit code 1) and starts `exit_after(KILL_GRACE)` (an `os2-kill-grace` thread that calls `request_exit(1)` if the process has not ended by then); a second request ends at once.
   `run_pm_loop` calls it when `poll_events` returns false and goes on until `exit_requested`. The built-in `CMD.EXE` has no guest thread 1 to signal:
@@ -3546,7 +3572,7 @@ Every OS/2 process is a host process with its own guest memory, so shared blocks
   Without the variable a process makes a new arena; with a bad one it shares nothing.
 - **Table** — `shmem` in the session directory, read and written through `ThreadSession::tables` (`SessionTables`:
   under the directory's `flock`, opened `O_NOFOLLOW`, bounded, written aside and renamed). `ArenaTable` (pure) parses it strictly:
-  a header `warpine-shmem 1 <dev> <ino>` naming the arena, then one line per block, `<offset> <size> <flags> <name|-> <pid,…>` (hex, hex, hex, hex-encoded upper-case name, decimal OS/2 ids).
+  a header `warpine-shmem 3 <dev> <ino>` naming the arena, then one line per block, `<offset> <size> <flags> <name|-> <pid,…> <runs|->` (hex, hex, hex, hex-encoded upper-case name, decimal OS/2 ids, runs of committed pages).
   Malformed lines, blocks outside the arena or overlapping, duplicate names, more than `MAX_SHARED_BLOCKS` (1024) blocks or `MAX_HOLDERS` (64) holders are dropped.
   Allocation is first-fit in pages.
 - **Liveness** — `SessionTables::live_processes` gives the OS/2 ids of live `p-` records (each process writes its own id) and of reservations whose parent lives (the child's id, written by `reserve`).
@@ -3555,7 +3581,7 @@ Every OS/2 process is a host process with its own guest memory, so shared blocks
 - **Access** (ADR-0049) — the arena's 32 MB go through eight process tables (`paging::SHARED_TABLES`), not present at first.
   `vmem::page_fault_kind` sends a fault in the arena to `Loader::arena_fault`, which finds the block in the table (`ArenaTable::containing`) and writes all its pages with `ArenaBlock::access_of(me)` (`Read` for a holder in `read_only` or a block without `PAG_WRITE`), or answers `Violation`.
   `with_arena_table` returns the blocks the process held before `f` and no longer holds after it (`lost_blocks`), and `unmap_arena_blocks` clears their entries and flushes the TLBs; it saves the entries first and, when the shootdown times out, puts them back under the table lock and fails, so the page tables agree with the table that still names the blocks held (ADR-0114).
-  Holders are written `pid` or `pidr` (read-only), header `warpine-shmem 2`. `arena_query` answers `DosQueryMem` in the arena from the table.
+  Holders are written `pid` or `pidr` (read-only). `arena_query` answers `DosQueryMem` in the arena from the table.
   `SharedState::child_exit_code`, which every reaping path calls, ends with `sweep_after_child`: the table and the semaphore segment are swept at once.
   The watcher of a child `DosKillProcess` ended (`signals::watch_killed_child`) sweeps them too as soon as the child's pidfd shows it gone, so a parent that never waits leaves no blocks behind (`a_killed_child_is_swept_without_being_waited_for`).
   Host accesses through guest addresses are checked too:
@@ -4544,7 +4570,7 @@ The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named
 The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is:
 on a busy disk a session waits for it.
 
-The unit tests (4932: 4649 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 19 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (4968: 4685 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 19 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -5051,7 +5077,7 @@ Ordinal-based and name-based export maps. `DllManager` in `SharedState`. `jpos2d
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 4932 unit tests, 685 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 4968 unit tests, 691 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

@@ -505,7 +505,14 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   DosSetFileLocks, DosCancelLockRequest, DosQueryFHState, DosSetFHState, DosDupHandle, DosListIO, DosProtectOpen, DosProtectRead, DosProtectClose, DosResetBuffer, DosDevIOCtl, DosCreatePipe
 - **kernel_errors** — Each error of the kernel's calls provoked (ADR-0247), a line each: `ok   CALL ERROR: when`; built by GCC at both widths (`kernel_errors.exe`, `kernel_errors_we.exe`).
   Its test holds the lines against `targets/call_errors.toml` *Calls:*
-  the calls on files, folders, extended attributes and drives
+  those on files, folders, extended attributes and drives, memory, modules, programs, threads and sessions
+- **process_control_test** — Priorities of threads, a child and its child; programs ended by one that is not their parent, by a fault and by thread 1's end, and the code each leaves; the tree of a program that waits for its child; the same of a command interpreter; a dump asked for.
+  With `package FILE.WAP PROGRAM`: the same for a program in a package (18 checks). GCC, both widths (46 checks) *Calls:*
+  DosSetPriority, DosGetInfoBlocks, DosExecPgm, DosWaitChild, DosKillProcess, DosKillThread, DosVerifyPidTid, DosDumpProcess
+- **session_test** — Sessions on one desktop:
+  independent and related, in front, behind, hidden, minimized, at a place, with title, files and environment; a text window that stays; selected, bonded, not selectable, stopped; the ends told by a queue.
+  A PM program built by GCC, both widths (59 checks) *Calls:*
+  DosStartSession, DosSelectSession, DosSetSession, DosStopSession, DosReadQueue, WinQuerySwitchList
 - **ea_test** — Extended attributes by handle and by path (47 checks; `DosFindFirst` at `FIL_QUERYEASFROMLIST` and `ERROR_EAS_DIDNT_FIT` too):
   DosSetFileInfo level 2 sets and deletes them, level 2 sizes, level 3 queries by handle and by path that never write past the FEA2LIST's cbList (ERROR_BUFFER_OVERFLOW, ERROR_EA_LIST_INCONSISTENT with oError), DosEnumAttribute by handle and by path, DosOpen's EAOP2 on a new file, DosFindFirst's cbList, a moved file's EAs *Calls:*
   DosSetFileInfo, DosQueryFileInfo, DosQueryPathInfo, DosEnumAttribute, DosOpen, DosClose, DosDelete

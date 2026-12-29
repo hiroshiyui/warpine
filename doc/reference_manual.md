@@ -1564,7 +1564,11 @@ off at the start, as OS/2's are until `PROCDUMP ON`) and, while they are on, wri
 otherwise `ERROR_INVALID_PARAMETER` (unverified:
 only its own process, the drive not used).
 
+`DosSetMem` works on the program's own objects and those of its DLLs too. Memory that is nobody's is `ERROR_INVALID_ADDRESS`, a range past the end of its object `ERROR_CROSSES_OBJECT_BOUNDARY`.
+
 Shared memory:
+Without `PAG_COMMIT` a block's pages are reserved. `DosSetMem` commits them for every program that has the block, and they are never decommitted; their access is each program's own, and at most what it got the block with.
+A named block is neither given nor got, an unnamed one is `OBJ_GIVEABLE` or `OBJ_GETTABLE` (else `ERROR_INVALID_PARAMETER`).
 `DosAllocSharedMem` names must start with `\SHAREMEM\` (`ERROR_INVALID_NAME`), are case-insensitive and unique (`ERROR_ALREADY_EXISTS`; free again after `DosFreeMem`); the flags need `PAG_READ`, `PAG_WRITE` or `PAG_EXECUTE` (`ERROR_INVALID_PARAMETER`, also for unknown bits).
 `DosGiveSharedMem` needs the base address of a block allocated with `OBJ_GIVEABLE` (`ERROR_INVALID_ADDRESS` for any other address, `ERROR_ACCESS_DENIED` for a block that is not giveable or an access it was not allocated with) and an access bit (`PAG_GUARD` allowed, other bits `ERROR_INVALID_PARAMETER`); an unknown process is `ERROR_INVALID_PROCID`.
 Shared blocks are shared by all processes of a session (ADR-0049), which is the user's login:
@@ -1599,7 +1603,7 @@ the area's address; new threads' words starting zero; the first fitting run hand
 
 Suballocation:
 `DosSubSetMem` with `DOSSUB_INIT` makes a pool of at least 72 bytes (the size is rounded down to a multiple of 8; 64 bytes are control information), `DOSSUB_GROW` makes it larger (`ERROR_DOSSUB_SHRINK` for a smaller size;
-`DOSSUB_SPARSE_OBJ` must match the pool's, else `ERROR_DOSSUB_BADFLAG`), without `DOSSUB_INIT` it attaches to a pool set up before; `DOSSUB_SERIALIZE` is accepted (every call is serialised anyway).
+`DOSSUB_SPARSE_OBJ` must match the pool's, else `ERROR_DOSSUB_BADFLAG`; with it the pages of a block are committed as it is given out), without `DOSSUB_INIT` it attaches to a pool set up before; `DOSSUB_SERIALIZE` is accepted (every call is serialised anyway).
 `DosSubAllocMem` rounds the size up to 8 bytes and hands out free space first fit (`ERROR_DOSSUB_NOMEM` when nothing is large enough); `DosSubFreeMem` returns a block (`ERROR_DOSSUB_OVERLAP` when it overlaps free space); `DosSubUnsetMem` ends the pool; a pool whose memory `DosFreeMem` frees without it ends then too, so the memory can hold a new pool.
 The pool's bookkeeping is kept by Warpine, not in the pool's memory. Warpine's own choices (unverified):
 unknown flags `ERROR_DOSSUB_BADFLAG`; a pool under 72 bytes, outside memory, at 0 or not set up before (attach, grow) `ERROR_INVALID_PARAMETER`; a pool overlapping another `ERROR_DOSSUB_OVERLAP`;
@@ -1612,7 +1616,13 @@ It must lie in one shared block the caller holds (else `ERROR_INVALID_PARAMETER`
 At most 256 shared pools per session, 1024 free ranges per shared pool and 256 attached processes (`ERROR_NOT_ENOUGH_MEMORY`). Sample `shmem_test`.
 
 **Threading:**
-DosCreateThread (311), DosWaitThread (349), DosGetInfoBlocks (312), DosSleep (229), DosKillThread (111), DosSuspendThread (238), DosResumeThread (237), DosEnterCritSec (232), DosExitCritSec (233)
+DosCreateThread (311), DosWaitThread (349), DosGetInfoBlocks (312), DosSleep (229), DosKillThread (111), DosSuspendThread (238), DosResumeThread (237), DosEnterCritSec (232), DosExitCritSec (233), DosSetPriority (236)
+
+**Priorities** (`DosSetPriority`) are kept for each thread and shown in its information block (`tib2_ulpri`), but the host runs the threads as before:
+it would let an ordinary user lower one, and never raise it again.
+A program starts at the regular class, level 0, or with the priority of the thread that started it; a thread with that of its maker. A delta counts from the level, or from 0 when a class is given.
+`PRTYS_PROCESS` reaches the programs that `DosKillProcess` does, `PRTYS_PROCESSTREE` the caller or a child with all its descendants (`ERROR_NOT_DESCENDANT` for another).
+Both pass over threads whose priority was set by itself.
 
 `DOS32TIB` (DOSCALLS 419;
 the Toolkit's `bseord.h`,
@@ -1662,7 +1672,7 @@ each ends with `DosExitList(EXLST_EXIT, 0)`, and routines may add or remove othe
 The process then ends with the exit code it was ending with.
 As the *Control Program Guide* says, the list does not run once thread 1 has ended (the last thread being another one).
 The list also runs (thread 1 running it) when the process is asked to end from outside:
-its window closed, Ctrl+Esc, the host's `SIGTERM` or the parent's `DosKillProcess` (`TC_KILLPROCESS`, through `XCPT_SIGNAL_KILLPROC`), the end of piped keyboard input (`TC_EXIT`), a triple fault or a VM exit Warpine cannot handle (`TC_TRAP`; on thread 1 after its starting segment state is put back) and a KVM error on another thread (`TC_HARDERROR`).
+its window closed, Ctrl+Esc, the host's `SIGTERM` or another program's `DosKillProcess` (`TC_KILLPROCESS`, through `XCPT_SIGNAL_KILLPROC`), the end of piped keyboard input (`TC_EXIT`), a triple fault or a VM exit Warpine cannot handle (`TC_TRAP`; on thread 1 after its starting segment state is put back) and a KVM error on another thread (`TC_HARDERROR`).
 Not run: a KVM error on thread 1, `HLT`, a process that does not end within 5 seconds of being asked to. Errors:
 `ERROR_INVALID_DATA` for a non-zero high word, an order with `EXLST_REMOVE` / `EXLST_EXIT`, a NULL routine or removing one that is not on the list; `ERROR_INVALID_FUNCTION` for an unknown action or `EXLST_EXIT` outside exit-list processing; `ERROR_NOT_ENOUGH_MEMORY` past 256 routines.
 Warpine's own choices (unverified):
@@ -1702,7 +1712,11 @@ A private list can hold shared semaphores too. Limits (Control Program Guide):
 136 processes having one shared semaphore open (`ERROR_TOO_MANY_OPENS`, unverified).
 
 **Process:**
-DosExit (234), DosExecPgm (283), DosWaitChild (280), DosKillProcess (235), DosQueryAppType (323)
+DosExit (234), DosExecPgm (283), DosWaitChild (280), DosKillProcess (235), DosQueryAppType (323), DosVerifyPidTid (460), DosDumpProcess (113)
+
+**Where a program is found.** `DosExecPgm`, `DosStartSession`, `WinStartApp` and `DosQueryAppType` look for a plain name in the current folder, then along `PATH`; a name with a folder is that file.
+The header is read before a process is made: a library, a file that is no program, a damaged one, one with link errors and one that may not be read have their own errors.
+`DosQueryAppType` gives the type in the header (`FAPPTYP_*`, with the bits for a library, a driver, a DOS program and 32 bits), and adds `.EXE` to a name without an extension.
 
 `DosExecPgm` starts the child as a separate Warpine process.
 The child gets the argument block's two strings as its command line (`pib_pchcmd`; the program's full name sits right before it, after the environment), the environment given in `pEnv` or, for NULL, the parent's own, and every inheritable handle at the same number:
@@ -1729,7 +1743,7 @@ Every process of the login session has its own id (ADR-0163):
 a program started on its own is 42 (parent id 0) unless another running program of the session has 42, else the session's next free id; each child gets the next id of a counter every Warpine program of the session shares (100, 101, …, after 65535 from 100 again), skipping the ids in use.
 The parent chooses it and passes it on, so the id the child reports (`pib_ulpid`, `DosQueryMutexSem`, `WinQueryWindowProcess`) is the one the parent holds for `DosWaitChild`, `DosKillProcess` and `DosSendSignalException`, and the child's `pib_ulppid` is its parent's id.
 An whole exit code (`DosExit`'s ULONG) reaches the parent's `RESULTCODES.codeResult` (`EXEC_SYNC`, `DosWaitChild`), `WM_APPTERMINATENOTIFY` and CMD's ERRORLEVEL:
-the child reports it on a pipe its parent gave it, since a host exit status carries only 8 bits (ADR-0090); a child that reports nothing (killed) gives the host status.
+the child reports it on a pipe its parent gave it, since a host exit status carries only 8 bits (ADR-0090); one that reports nothing (killed) has -1.
 
 The program's entry point is called with the stack OS/2 sets up for an executable:
 return address, module handle, a reserved 0, the environment and the command line (`[esp+12]`, `[esp+16]`), which the C runtime's start-up code turns into `argc` / `argv` and the environment.
@@ -1737,9 +1751,17 @@ Programs built with an Open Watcom snapshot of roughly March to August 2026 read
 they get an empty `argv` and no environment, and Warpine logs a warning; rebuild them with a newer Open Watcom (`vendor/setup_watcom.sh --refresh`).
 Files, pipes and other handles share one handle space: a new handle is the lowest free number from 3, and closed numbers are used again.
 
-`DosKillProcess(ulAction, pid)` sends `XCPT_SIGNAL_KILLPROC` to a child (`DKP_PROCESS`) or to it and its descendants (`DKP_PROCESSTREE`; each child passes it on to its own children) and returns at once; the child's handlers see the signal and, unless one continues, its exit-list routines run with `TC_KILLPROCESS` and it ends with exit code 1.
-`DosWaitChild` then reports `codeTerminate = TC_KILLPROCESS`. The own process id signals the process itself. Errors:
-`ERROR_INVALID_DATA` (another action), `ERROR_ZOMBIE_PROCESS` (the child has ended and was not waited for yet), `ERROR_INVALID_PROCID` (not a child; grandchildren cannot be named, so `ERROR_NOT_DESCENDANT` is not returned).
+`DosKillProcess(ulAction, pid)` asks a program to end and returns at once:
+- **`DKP_PROCESS`:** any program of the login's session. One in a package reaches only its package's programs, a confined one only its own children.
+- **\1, those it waits for among them (`ERROR_NOT_DESCENDANT` for another). What an ended child had started is not reached (unverified).
+- The program gets `XCPT_SIGNAL_KILLPROC`. Unless a handler continues it, its exit list runs with `TC_KILLPROCESS`, it ends with exit code 1, and `DosWaitChild` reports `TC_KILLPROCESS`.
+- One that has just been started is asked once it takes signals, for which the caller waits up to 10 seconds (unverified). The own id signals the process itself.
+  A child that has ended and was not waited for is `ERROR_ZOMBIE_PROCESS`, a program that is not there or not reached `ERROR_INVALID_PROCID`.
+
+`DosVerifyPidTid` knows the same programs as `DosKillProcess` does.
+
+A child's end is reported with its reason: `codeTerminate` is `TC_EXCEPTION` after a fault, `TC_KILLPROCESS` after a kill.
+
 Warpine's own choices (unverified):
 a process asked to end — by `DosKillProcess`, by the host's `SIGTERM`, by closing its window — has 5 seconds to do so, also when a handler continues the signal; then it ends without its exit list (and a parent's `DosKillProcess` ends the child's host process 2 seconds later if it is still there).
 
@@ -1784,6 +1806,10 @@ remote (`\\server\PIPE\`) pipes.
 
 **Modules:**
 DosLoadModule (318), DosFreeModule (322), DosQueryModuleHandle (319), DosQueryModuleName (320), DosQueryProcAddr (321), DosSearchPath (228)
+
+`DosLoadModule` gives the documented error for each reason, and the name of the module that failed.
+A full path loads that very file, so that two modules of one name can be loaded; a plain name finds a loaded module first.
+`DosFreeModule` gives back only what `DosLoadModule` loaded, as often as it did (`ERROR_INVALID_ACCESS`); a module the program's imports use stays.
 
 Built-in modules (DOSCALLS, PMWIN, UCONV, WARPINE …) load without a file; `DosQueryProcAddr` finds their entry points by ordinal or by name, but only calls Warpine implements (`ERROR_PROC_NOT_FOUND` for the others, so a program probing for an optional call falls back).
 PMWIN and PMGPI names come from a table `build.rs` reads from their dispatchers; they match in any case (unverified, ADR-0087).
@@ -1925,7 +1951,7 @@ as for 32-bit programs a guard page is `XCPT_GUARD_PAGE_VIOLATION`, which goes o
 and an access violation or a fatal exception is flagged `EH_NONCONTINUABLE`), a WE program's own `INT 3` (`XCPT_BREAKPOINT`, resumed after the instruction) and `DosRaiseException` reach them;
 `DosUnwindException` calls the handlers above its target with `EH_UNWINDING`, then goes on at `pTargetIP` or returns.
 At most 8 handler calls nest.
-Signals reach them as `XCPT_SIGNAL` (the signal its one parameter) on thread 1, a continue acknowledging the signal; a signal nobody takes ends the program after its exit list (`TC_KILLPROCESS`), a raised exception nobody takes too (`TC_EXCEPTION`), a CPU exception as a trap (`TC_TRAP`).
+Signals reach them as `XCPT_SIGNAL` (the signal its one parameter) on thread 1, a continue acknowledging the signal; a signal nobody takes ends the program after its exit list (`TC_KILLPROCESS`), an exception nobody takes too, raised or the CPU's (`TC_EXCEPTION`, as for 32-bit programs).
 `longjmp` unwinds the handlers registered since `setjmp` (WE's `jmp_buf` holds the chain head). Sample `we_xcpt_test`.
 
 **The screen group's signal focus** (ADR-0093).
@@ -1968,10 +1994,34 @@ Not available: the focus shared by a session's processes. Samples `thread_contro
 **Miscellaneous:**
 DosError (212), DosSetMaxFH (209), DosBeep (286), DosQueryHType (224), DosSetFileLocks (428), DosResetBuffer (254), DosQuerySysState (368)
 
-**Stubs:** `DosError` and `DosSetPriority` say they succeeded and change nothing (threads run at the host's priority); `DosDevIOCtl` and `DosQuerySysState` are always `ERROR_INVALID_FUNCTION`, for any device and any question.
+`DosError(FERR_DISABLEEXCEPTION)` turns off the box that a program's fault shows; the report is written all the same. Hard errors have no box, so `FERR_ENABLEHARDERR` is only kept.
+
+**Stubs:** `DosDevIOCtl` and `DosQuerySysState` are always `ERROR_INVALID_FUNCTION`, for any device and any question.
 
 DosDebug (317), DosShutdown (415) and DOS16REQUESTVDD (267) are `ERROR_INVALID_FUNCTION` too.
 **`DosFSCtl`** (285) finds the file system by a handle, a path or its name, and answers `FSCTL_MAX_EASIZE` (65,535 bytes for one extended attribute, 65,536 for a file's); any other function is `ERROR_INVALID_FUNCTION`.
+
+### SESMGR — sessions (4 APIs)
+
+DosStartSession (37), DosSelectSession (38), DosSetSession (39), DosStopSession (40)
+
+A session is what the Window List shows: a program with its windows, and the programs it runs with `DosExecPgm`. Its number is the one in the Window List (`idSession`).
+
+- **`DosStartSession`** starts a program in a session of its own, with `STARTDATA` of 24, 30, 32, 50 or 60 bytes (WE: 40, 50, 52, 74 or 88).
+  - `Related`: an *independent* session is let go. A *related* one is its starter's child: it ends with the process that started it (unverified: not with that process's session), and only that process selects, sets and stops it.
+  - `FgBg`: a session starts in front only while the caller, or a session it started, is in front. Otherwise it starts behind the others, and the answer is `ERROR_SMG_START_IN_BACKGROUND` although it runs.
+    With no active window, or without a window or a desktop of its own, a program counts as in front (unverified).
+  - `PgmName` NULL starts `CMD.EXE`. `Environment` replaces the caller's; NULL passes it on.
+  - `InheritOpt` 1 gives the program the caller's open files, drive and folders.
+  - `SessionType`: every text program gets a window (ADR-0221).
+  - `PgmControl`: invisible, maximized, minimized, a place and size (`SSF_CONTROL_SETPOS`), and `SSF_CONTROL_NOAUTOCLOSE`: a text window stays after its program's end, with "Ended:" in its title.
+  - `IconFile` is a PM program's icon; a text window has none.
+  - `TermQ` names a queue of the caller's. When a related session ends, it gets an element of 4 bytes, the session and the program's result, with request code 0. The reader frees it with `DosFreeMem`.
+- **`DosSelectSession`** brings a related session, or the caller's own (0), to the front.
+- **`DosSetSession`** says whether the user may choose a related session, and whether choosing the caller's brings the related one to the front (its bond). Only one session has the bond.
+- **`DosStopSession`** asks a related session, or all, to end with what it started, and returns at once. A program that goes on all the same is ended after 5 seconds (unverified).
+
+The programs count against `THREADS=` (`ERROR_NO_PROC_SLOTS`). Sample `session_test`.
 
 ### QUECALLS (8 APIs)
 
@@ -4876,7 +4926,7 @@ A 32-bit program that calls it gets an error. Samples: `samples/we_vulkan_*`; `w
 
 - **32-bit and 16-bit code in a WE process:** a 32-bit DLL is refused (`ERROR_BAD_EXE_FORMAT`, 193); there are no thunks between the widths.
 - **SO32DLL and TCP32DLL:** their records hold 32-bit pointers. TCPIP64 serves instead (under *Implemented APIs*).
-- **Calls outside the table:** what the SDK's headers do not declare, the three whose handlers work on a 32-bit CPU state (`DosDumpProcess`, `DosFlatToSel`, `DosSelToFlat`), and REXX and multimedia (MDM), which have no WE calls.
+- **Calls outside the table:** what the SDK's headers do not declare, the two about selectors (`DosFlatToSel`, `DosSelToFlat`), and REXX and multimedia (MDM), which have no WE calls.
 - **The seven hook kinds Warpine calls for no program** (under *PM*), and REXX's handlers (REXX has no WE calls): refused. Every other kind of call Warpine makes into a program is made for a WE one (*Calls into the program*).
 - **Code above 4 GB:** the program's image and its stacks lie below it, and so must every address Warpine calls.
 - **Shared memory above 4 GB**, and sizes of 4 GB or more in the `Dos` calls and in a sub-allocator pool: one object that large is `WrpAllocMem`'s (*Memory*).

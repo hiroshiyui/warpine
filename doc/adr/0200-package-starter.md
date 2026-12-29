@@ -258,3 +258,9 @@ A program that took over its Warpine process can send anything over what it hold
 Left open: asking on the desktop when a package starts an unsigned one the user has not allowed (`doc/TODOs.md`).
 
 **Warpine's choices (unverified):** all of it.
+
+## Addendum (2026-12-29): the anchor passes requests on
+
+The starter's signals reach the package's anchor, which only waited for the program inside: one to end it killed both, any other was lost.
+The anchor now listens as a program does and passes each on (`host_signal::pass_requests_on`), so the program runs its handlers and its exit list. `SIGKILL` and the relay's end still end both at once.
+Test: `a_32_bit_program_controls_a_package`, and its WE twin.
