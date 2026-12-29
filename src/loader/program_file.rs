@@ -189,7 +189,9 @@ impl super::Loader {
             Some(file) => dm.need_read(name).map(|()| file).map_err(|e| e.0),
             None => match dm.query_path_info(name, 1) {
                 Ok(there) if there.attributes.contains(super::vfs::FileAttribute::DIRECTORY) => Err(ERROR_ACCESS_DENIED),
-                Ok(_) => Err(ERROR_FILE_NOT_FOUND),
+                // A name no file may have is no program's: neither call
+                // has an error for it (Control Program Reference).
+                Ok(_) | Err(super::vfs::Os2Error::INVALID_NAME) => Err(ERROR_FILE_NOT_FOUND),
                 Err(e) => Err(e.0),
             },
         }
@@ -486,6 +488,7 @@ mod tests {
         assert_eq!(asked(&l, "Q:\\PROG.EXE").0, Err(ERROR_INVALID_DRIVE));
         assert_eq!(asked(&l, "C:\\ONE"), (Err(ERROR_FILE_NOT_FOUND), ERROR_ACCESS_DENIED), "a folder, and ONE.EXE");
         assert_eq!(asked(&l, ""), not_there);
+        for impossible in ["PR*G.EXE", "C:\\TWO\\PR?G.EXE", "PROG|.EXE"] { assert_eq!(asked(&l, impossible), not_there, "{impossible}"); }
     }
 
     /// DosQueryAppType resolves paths through the DriveManager VFS and

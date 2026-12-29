@@ -50,6 +50,7 @@ static void starting(void)
     E(DosExecPgm, ERROR_INVALID_FUNCTION, "no such way to start one", run(NO_FLAG, NULL, NO_FILE));
     E(DosExecPgm, ERROR_FILE_NOT_FOUND, "neither here nor along the path", start(NO_FILE));
     E(DosExecPgm, ERROR_FILE_NOT_FOUND, "no such file", start("C:\\" NO_FILE));
+    E(DosExecPgm, ERROR_FILE_NOT_FOUND, "a name that no file may have", start("ERR*NONE.EXE"));
     E(DosExecPgm, ERROR_PATH_NOT_FOUND, "no such folder", start("C:\\" FOLDER "\\" NO_FILE));
     E(DosExecPgm, ERROR_PATH_NOT_FOUND, "no such drive", start("Q:\\" NO_FILE));
     E(DosExecPgm, ERROR_FILENAME_EXCED_RANGE, "a name longer than a path", start(too_long));
@@ -79,6 +80,7 @@ static void starting(void)
 static void looking(void)
 {
     E(DosQueryAppType, ERROR_FILE_NOT_FOUND, "neither here nor along the path", type("ERRNONE"));
+    E(DosQueryAppType, ERROR_FILE_NOT_FOUND, "a name that no file may have", type("ERR*NONE.EXE"));
     E(DosQueryAppType, ERROR_PATH_NOT_FOUND, "no such folder", type("C:\\" FOLDER "\\" NO_FILE));
     E(DosQueryAppType, ERROR_INVALID_DRIVE, "no such drive", type("Q:\\" NO_FILE));
     E(DosQueryAppType, ERROR_FILENAME_EXCED_RANGE, "a name longer than a path", type(too_long));
