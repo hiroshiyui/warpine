@@ -796,7 +796,7 @@ static ULONG APIENTRY caught(PEXCEPTIONREPORTRECORD r, PEXCEPTIONREGISTRATIONREC
     if ((r->ExceptionNum & 0xFFFF0000UL) != XCPT_FATAL_EXCEPTION) return XCPT_CONTINUE_SEARCH;
     t = of_tid(own_tid());
     if (!t || !t->guarded) {
-        say("FAIL exception 0x%08lX outside a call, after %s, argument %d, way %d\n", (unsigned long)r->ExceptionNum,
+        say("FAIL exception 0x%08lX at %p outside a call, after %s, argument %d, way %d\n", (unsigned long)r->ExceptionNum, r->ExceptionAddress,
                t && t->making ? t->making : "?", t ? t->which_arg : 0, t ? t->which_way : 0);
         return XCPT_CONTINUE_SEARCH;
     }
@@ -881,7 +881,12 @@ static void random_calls(THREAD *t, ULONG steps)
         const CALL *c;
         ULONG n;
         do c = &calls[any(t, CALLS)]; while (!is_wanted(c) || skipped(c));
+        /* What it needs may be made beside a window whose procedure an
+         * earlier call spoiled, and which could not be ended for it. */
+        if (setjmp(t->back)) { t->raised++; continue; }
+        t->guarded = 1;
         right(t, c, &a);
+        t->guarded = 0;
         n = any(t, 5);              /* none wrong, or one, or two */
         begin(t, c, -1, 0);
         for (n = n < 2 ? 0 : n < 4 ? 1 : 2; n && c->argc; n--) {
