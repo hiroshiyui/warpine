@@ -197,3 +197,25 @@ Left for 6c: what decision 7 names, and the list complete.
 Left out: tracing a session, which is for `DosDebug`; the icon of a text program's window.
 
 **Warpine's choices (unverified):** `doc/unverified.md`, *Memory and modules*, *Finding and starting programs*, *Threads and the ends of programs* and *Sessions*.
+
+## Addendum 2026-12-29: semaphores, pipes, queues, languages and messages (round 6c)
+
+Built: decision 7. The list has every stable call of the kernel, and a test holds it against the marks: a new call cannot be left out.
+
+- **Events that reset themselves:** who waits is counted, in the session's segment too (its version is 7). A pass that nobody took, because its thread left or died, goes back to the count.
+- **Queues:** the reader's semaphore is posted by the owner's process, whoever writes.
+- **Pipes:** an end that closes with data unread says so to the other one, by a frame or by the host's own error. A waiting call looks whether its end still has a handle.
+- **Languages:** a country and a codepage are looked up apart (ADR-0233).
+- **Messages:** ADR-0105's addendum.
+- **Exceptions:** a raise that nobody handles has the default action, at both widths.
+- **Found on the way:**
+  - `DosOpen` of a pipe returned a moment before the server's end was connected;
+  - a write that must not wait sent a part of a message and then waited;
+  - `DosRaiseException` of a WE program read a report at a page that is not there as zeros;
+  - `DosDisConnectNPipe` hung while another thread waited to write.
+
+Left out, in `doc/TODOs.md`:
+- **`DosResetBuffer` on a named pipe,** which should wait for the reader. A frame that reports what was read would lie unread in the socket of a writer that closes, and the host then reports data lost. It needs a counter that both ends share.
+- **A queue made again under its name** is reached through another process's old handle.
+
+**Warpine's choices (unverified):** `doc/unverified.md`, *Semaphores*, *Reading a queue*, *Named pipes*, *REXX streams, PARSE, WPS handles, NLS, codepages* and *The SDK and its tools*.

@@ -27,14 +27,16 @@ ADR-0243 says what 1.0 promises, and `targets/api_marks.toml` marks each call. W
 - [ ] **The record's gaps:** the bodies of inline functions (the VIO, KBD and MOU wrappers), and the C++ headers.
 - [ ] **`h_errno` for WE programs:** TCPIP64 has no `tcp_h_errno`, so a WE program cannot ask why a name was not found but by `getaddrinfo`.
 - [ ] **Each stable call's parameters, limits and errors** against the public references, with tests:
-  the rest of the kernel (`targets/call_errors.toml`, ADR-0247): semaphores, pipes, queues, languages and messages; windows and controls; drawing, profiles, printing, drag and drop, help; console, sockets, the C library.
+  the kernel's are done (`targets/call_errors.toml`, ADR-0247); left are windows and controls; drawing, profiles, printing, drag and drop, help; console, sockets, the C library.
   A stub among them that reports success for nothing done should fail instead.
   - [ ] **Found by the calls under abuse** (ADR-0244 addendum):
     - messages to controls with wrong parameters are not made yet (`WinSendMsg` to list boxes, entry fields, containers …);
     - reads of less than 64 KB from memory the program does not have give old bytes or zeros instead of failing, but in `DosWrite`;
-    - a `DosRead` of a pipe goes on waiting when another thread closes its handle (round 6c);
     - `WinFillRect` and `WinInvertRect` with an empty rectangle draw a row of pels;
     - how often a process holds a shared block that it got several times (once, ADR-0049).
+  - [ ] **Two answers that differ from the reference:**
+    - `DosResetBuffer` on a named pipe returns at once; it should wait until the other end has read everything. That needs a counter both ends share: a frame that reports it would lie unread in the writer's socket, and a clean close would then look like `ERROR_DISCARDED`.
+    - another process's queue handle goes by the queue's name: a new queue of the same name is reached through an old handle, instead of `ERROR_QUE_INVALID_HANDLE`.
   - [ ] Stubs a program may count on: `DosDevIOCtl` (no device has any function), `DosQuerySysState`.
   - [ ] **Sessions:** the icon of a text program's window (`IconFile`), tracing (`TraceOpt`, with `DosDebug`).
   - [ ] **The table of related sessions** is believed whoever wrote it: a package's process that got out of its guest could keep another program out of the Window List.
@@ -414,7 +416,6 @@ Preparing Warpine for any language and region (I18N), programs that use several 
 In this order, rounds seventy-two to seventy-three d; the test case throughout is messages in Taiwanese Mandarin with Japan's dates and yen.
 
 - [ ] **What the locale leaves open** (ADR-0233, built in round seventy-two)
-  - [ ] `DosQueryCtryInfo` ignores a `COUNTRYCODE.country` that is not 0 and always answers for the user's region; IBM's answers for the country asked.
   - [ ] `DosQueryCollate` has one table for all languages; LIBUNI's `UniStrcoll` sorts by the user's.
   - [ ] A running program keeps its language, and so does what it starts by `DosExecPgm`: a command window opened before a change gives its programs the old `LANG`. The desktop server keeps the shapes of Han characters it started with.
   - [ ] A territory where two languages have formats of their own (Switzerland, Belgium, Canada) is told apart by the language alone; System Setup lists each territory once.

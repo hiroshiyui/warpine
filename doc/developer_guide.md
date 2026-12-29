@@ -762,8 +762,8 @@ The library's `DosGetMessage` (object `msgseg32`) passes the program's message s
 
 `dos_get_message` takes MSG.6's segment argument (`a[0]`):
 1. `bound_message_file` reads the segment's header and entries with bounded guest reads and finds the file by its upper-case name. A segment without Warpine's magic (another compiler's) is ignored.
-2. Otherwise, `message_file_on_drive` tries the name as given, then each `DPATH` directory (`environment_value` walks `pib_pchenv`, bounded to 64 KB), through the drive manager; files over 16 MB are not read.
-3. `lookup_in` gives the text with its id prefix for `E` / `W`; `failure_text` gives the `SYS0317` / `SYS0318` / `SYS0319` text and error otherwise.
+2. Otherwise, `message_file_on_drives` tries the name as given when it has a folder, else the root of drive C, the current directory, then each `DPATH` directory (`environment_value` walks `pib_pchenv`, bounded to 64 KB), through the drive manager; files over 16 MB are not read.
+3. `lookup_in` gives the text with its id prefix for `E` / `W`; `failure_text` gives the `SYS0002` / `SYS0317` / `SYS0318` / `SYS0319` text and error otherwise.
 
 ## Threading Model
 
@@ -857,7 +857,8 @@ The `Loader` handlers in `doscalls.rs` (`open_sem` for the three `DosOpen*Sem`) 
 
 - **Event semaphores** — `EventSemaphore::post_count` (`Arc<(Mutex<_>, Condvar)>`):
   `post` counts (`ERROR_ALREADY_POSTED` from the second post, `ERROR_TOO_MANY_POSTS` at `MAX_EVENT_POSTS`), `SemaphoreManager::post_event` (also used by `dostimer.rs` and the pipe semaphores) posts and wakes waiters, `reset` returns the count (`ERROR_ALREADY_RESET` at 0), `DosQueryEventSem` reads it.
-  `flags` keeps `DCE_POSTONE` / `DCE_AUTORESET`; `consume` runs when a wait is released (one post off, or all).
+  `flags` keeps `DCE_POSTONE` / `DCE_AUTORESET`. Threads that wait are counted (`waiters`):
+  a post of the first gives one of them a pass (`passes`), one of the second starts a new `epoch`, which releases all who came before it (`released`). A post that finds nobody stays in the count.
   Waits go through `Loader::wait_sem` (condvar, 100 ms process-end polls, `ERROR_TIMEOUT`), which counts the thread in the semaphore's `waiters` (`Waiters` trait) while it blocks.
 - **Mutex semaphores** — `owner_vcpu` (Warpine vCPU id; `tid_of_vcpu` for `DosQueryMutexSem`) + `request_count` + `died_tid`; `available_to` / `acquire` (true when the last owner had died:
   `ERROR_SEM_OWNER_DIED`) / `release` / `owned_by`. Created owned, the creating thread owns it.
@@ -865,7 +866,7 @@ The `Loader` handlers in `doscalls.rs` (`open_sem` for the three `DosOpen*Sem`) 
   each mutex the thread owned keeps the dead thread id in `died_tid` (so a new thread on the same vCPU does not own it) and its waiters are woken.
 - **MuxWait semaphores** — `MuxWaitSemaphore { records, kind, wait_all }` behind a `Mutex` so that `DosAddMuxWaitSem` / `DosDeleteMuxWaitSem` change it; `check_records` enforces 64 records, one kind (`ERROR_WRONG_TYPE`; no muxwait in a list) and no duplicates; `check_mux_attr` wants exactly one of `DCMW_WAIT_ANY` / `DCMW_WAIT_ALL`.
   `try_mux` (under `sem_mgr`, locking the members) decides one look:
-  events by `posted()` (then `consume`), mutexes by `available_to` and then taken (all of them for wait-all).
+  events by `posted()` or a new epoch since the wait first saw them, mutexes by `available_to` and then taken (all of them for wait-all).
   `query_mux` feeds `DosQueryMuxWaitSem` (`ERROR_PARAM_TOO_SMALL` + count).
 - **Muxwait wake-ups** — a waiter cannot block on several condvars, so `SemaphoreManager::signal` (`SemSignal`:
   a generation counter + condvar, a leaf lock) is bumped by every change a list may wait for:
@@ -894,9 +895,9 @@ The `Loader` handlers in `doscalls.rs` (`open_sem` for the three `DosOpen*Sem`) 
   `add_named` lets a process outside packages record a name only packages' processes hold, and `choose_holder` picks the holder a writer opens (its package's, then one outside packages, then a package's); `Serving` counts places per writer and per other mount namespace (`MAX_CONNECTIONS_PER_NAMESPACE`), ADR-0172 addendum 2026-12-10.
   Package records (`session_threads.rs` `write_package_record` / `package_of`, `pkg-<host pid>` in the guarded directory, written by the anchor in `package_run.rs`'s `run_in_namespaces` or before `confine_process`) feed `owner_serves`' `writer_package` (part 2).
 - **Shared semaphores across processes** (`shared_sem.rs`, ADR-0050) — named and `DC_SEM_SHARED` events, mutexes and muxwait lists live in a host-only sealed memfd (`SharedSems`, attached by `join_thread_session` → `attach_shared_sems`, passed to children by `admit_child` in `WARPINE_SEM_FD`):
-  a header (magic, version 3, the generation word at offset 8, a used-slot bitmap from offset 4096) and 65536 4-KB slots (the memfd is sparse;
+  a header (magic, version 7, the generation word at offset 8, a used-slot bitmap from offset 4096) and 65536 4-KB slots (the memfd is sparse;
   scans visit only the slots the bitmap marks, `Locked::used`, and create / open sweep only the slot they find, `sweep_one`, the whole segment only when it is full) (`Slot::decode` / `encode`, every field checked;
-  kind, generation, flags, name, post count, owner + count + died record or a muxwait list — its kind and up to 64 records of shared handles at the slot's last 512 bytes —, up to 136 openers with OS/2 id, host pid, start time and count).
+  kind, generation, flags, name, post count, epoch, passes and who waits (a process and how many of its threads, forgotten with the process), owner + count + died record or a muxwait list — its kind and up to 64 records of shared handles at the slot's last 512 bytes —, up to 136 openers with OS/2 id, host pid, start time and count).
   A shared muxwait list (`SharedSems::create_mux`, `add_mux_record`, `delete_mux_record`, `query_mux`, `try_mux`) checks its records with `ipc::check_mux_records` (shared with the private lists) against the semaphores this process has open;
   `try_mux` finds its members by handle whoever has them open, sweeps them, and takes them under the one lock; `private_record_error` in `doscalls.rs` turns away private handles first.
   Handles are `SHARED_SEM_BIT | gen << 16 | slot` (`shared_sem::is_shared`).
@@ -912,7 +913,8 @@ The `Loader` handlers in `doscalls.rs` (`open_sem` for the three `DosOpen*Sem`) 
 
 OS/2 queues (`DosCreateQueue` / `DosReadQueue`) are named, prioritized message queues.
 Each `OS2Queue` has a `VecDeque<QueueEntry>` and a condvar for blocking reads.
-`DosWriteQueue` pushes an entry (a copy, at most `MAX_QUEUE_ELEMENT`; a queue holds at most `MAX_QUEUE_ITEMS` 65,536 elements and `MAX_QUEUE_BYTES` 256 MB, past which `ERROR_QUE_NO_MEMORY`) and signals the condvar; `DosReadQueue` dequeues (FIFO or LIFO depending on queue attributes) or blocks if empty.
+`DosWriteQueue` pushes an entry, the writer's address and count (`ipc::add_to_queue`; at most `MAX_QUEUE_ITEMS`, 65,536, past which `ERROR_QUE_NO_MEMORY`), signals the condvar and posts the reader's semaphore.
+`DosReadQueue` and `DosPeekQueue` share `Loader::ask_queue`: the checks, the semaphore, and the wait.
 
 ---
 
@@ -2745,12 +2747,12 @@ The ordinals are those of the toolkit's `<bseord.h>` (`ORD_DOS32QUERYCTRYINFO` �
 | Ordinal | Function | Notes |
 |---|---|---|
 | 1–4 | `DOS16CASEMAP` / `DOS16GETCOLLATE` / `DOS16GETCTRYINFO` / `DOS16GETDBCSEV` | 16-bit; not implemented |
-| 5 | `DosQueryCtryInfo(cb, pcc, pci, pcbActual)` | COUNTRYINFO of the user's region and aspects, at most `min(cb, 44)` bytes |
+| 5 | `DosQueryCtryInfo(cb, pcc, pci, pcbActual)` | COUNTRYINFO of the country asked for, or of the user's region and aspects, at most `min(cb, 44)` bytes |
 | 6 | `DosQueryDBCSEnv(cb, pcc, pBuf)` | Lead-byte ranges of the codepage, `(0,0)`-terminated |
 | 7 | `DosMapCase(cb, pcc, pch)` | Full case mapping: SBCS (CP437/850/852/866/1250–1258) and DBCS (CP932/936/949/950) |
 | 8 | `DosQueryCollate(cb, pcc, pch, pcch)` | 256 sort weights (`codepage::collate_table`) |
 
-- `Loader::nls_codepage(pcc)` gives the codepage for 6–8: `COUNTRYCODE.codepage` when it is not 0, else the process codepage. The country is not used.
+- `Loader::nls_request(pcc)` gives the locale and the codepage that 5–8 are asked for: the user's and the process's where `COUNTRYCODE` has 0 (`Os2Locale::in_country` for a country); else `ERROR_NLS_NO_CTRY_CODE` or `ERROR_CODE_PAGE_NOT_FOUND`.
 - A short buffer gets as much of the table as fits, in order ("as much information as possible is provided in the available space", CP Reference), and `ERROR_NLS_TABLE_TRUNCATED`.
   The reference does not say when that code is returned; Warpine's choice.
 - IBM's collating tables (COUNTRY.SYS) are not published. Warpine weighs each byte as its uppercase form (`cp_map_case_upper`): letters sort without regard to case, everything else in byte order, DBCS lead bytes as themselves.
@@ -3004,6 +3006,8 @@ Waits look at it where they already poll the process end (at least every 100 ms;
     `flush_tail_in_background` starts one `os2-npipe-tail` thread per connection, which sends the tail while draining what the peer sends.
     Every write sends the tail before its own frame, so frames stay whole and in order.
   - **Byte streams:** a write stops after the cut chunk.
+  - **`NP_NOWAIT`:** `send_all_or_nothing` sends a message, or a chunk of bytes, whole or not; what the socket has no room for once it took a part becomes the tail.
+  - **`DosDisConnectNPipe`** (`Conn::disconnect`): a blocked writer sees `ending` and gives the send lock back. When not even the disconnect's frame fits, the connection ends within a frame, which the client takes for a disconnect (`Rx::cut_off`).
   - **`DosTransactNPipe` / `DosCallNPipe`:** once the message is out, the wait for the reply stops with `ERROR_INTERRUPT`.
 - The modal dialog loop (ADR-0093). `setup_dlg_dispatch` checks `Loader::signal_waits_for(owner)` between messages; a held signal does not count.
   If a signal waits, `leave_dlg_loop_for_signal` pushes a `DlgRunLoop` frame and sets the guest at `CALLBACK_RET_TRAP` on the message-call stack.
@@ -3428,8 +3432,8 @@ The pipe table (`HandleManager`) holds `PipeHandle { obj, fh_state }`:
 ### Named pipes and handles passed to child processes
 
 `npipe.rs` is the model and the host transport, `npipe_api.rs` the DOSCALLS on top.
-A named-pipe connection is a host `AF_UNIX` stream socket pair carrying frames `[kind u8][len u32 LE][payload]` (data, or the server's disconnect); each end (`Conn`) drains its non-blocking socket into a local message queue (`Rx`), which gives message reads with `ERROR_MORE_DATA` remainders, byte reads across messages and `DosPeekNPipe`.
-Blocking calls poll the socket in 100 ms steps and give up with `ERROR_INTERRUPT` when the process ends; a blocked writer drains its own end meanwhile, so two ends writing to each other cannot both stay blocked.
+A named-pipe connection is a host `AF_UNIX` stream socket pair carrying frames `[kind u8][len u32 LE][payload]` (data, the server's disconnect, or that an end closed with data unread, for `ERROR_DISCARDED`); each end (`Conn`) drains its non-blocking socket into a local message queue (`Rx`), which gives message reads with `ERROR_MORE_DATA` remainders, byte reads across messages and `DosPeekNPipe`.
+Blocking calls poll the socket in 100 ms steps and give up with `ERROR_INTERRUPT` when the process ends, with `ERROR_INVALID_HANDLE` when the end's last handle is gone (`Loader::pipe_closed`); a blocked writer drains its own end meanwhile, so two ends writing to each other cannot both stay blocked.
 The queue stops draining at 4 MiB; frames over 1 MiB end the connection. A pipe name lives in the session's pipe directory (`PipeDir`:
 `$WARPINE_PIPE_DIR`, else `$XDG_RUNTIME_DIR/warpine-pipes-<uid>-<pid>` (or the temporary directory) chosen by the first Warpine process, passed to children in `WARPINE_PIPE_DIR`, created mode 0700 when first needed and checked to be a private directory of this user); the server process binds `np-<the first 64 bits of the SHA-256 of the upper-case name, in hex>` there (FNV-1a until 2026-12-08:
 names were easy to collide, so a program could plant a socket where another pipe's would go), reached through `/proc/self/fd/<dir fd>/…` so the path never exceeds the socket path limit.
@@ -3445,9 +3449,9 @@ a directory is removed only when it is a private directory of this user, its loc
 Names and records are parsed strictly, files opened without following links.
 
 `npipe_sem.rs` adds the pipe semaphores (`DosSetNPipeSem` / `DosQueryNPipeSemState`).
-`SharedState::pipe_sems` (`PipeSemTable`) lists the attachments — the end held weakly (`WeakEnd`), the event semaphore, the key and a stop flag; one per end, a new one replaces the old.
+`SharedState::pipe_sems` (`PipeSemTable`) lists the attachments — the end held weakly (`WeakEnd`), the event or muxwait semaphore, the key and a stop flag; one per end, a new one replaces the old.
 The other end may be in another process, so the writer cannot post:
-each attachment has a watcher thread that polls the end's socket (`npipe::poll_revents`, 50 ms) and posts the semaphore through `SemaphoreManager::post_event` when the unread data grows, when the end becomes closed (peer's close or the server's disconnect), and when the socket has room again after a write found it full (`Conn::write_blocked`, set in `send_frame`).
+each attachment has a watcher thread that polls the end's socket (`npipe::poll_revents`, 50 ms) and posts the semaphore, or every event of its list, through `SemaphoreManager::post_event` when the unread data grows, when the end becomes closed (peer's close or the server's disconnect), and when the socket has room again after a write found it full (`Conn::write_blocked`, set in `send_frame`).
 It drains the socket into the end's queue as a reader would (`Conn::watch_state`) and sleeps a step instead of spinning when the socket stays readable with nothing new.
 A watcher ends when its end is gone (all handles closed), its attachment is replaced or removed, the semaphore is closed (`post_event` → `ERROR_INVALID_HANDLE`), or the process ends (`PipeSemTable::stop_all` beside `NamedPipes::close_all`).
 The query builds the `PIPESEMSTATE` records from each end's state at that moment. `pipe_sems` is taken alone:
@@ -4570,7 +4574,7 @@ The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named
 The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is:
 on a busy disk a session waits for it.
 
-The unit tests (4968: 4685 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 19 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (4991: 4708 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 19 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -5077,7 +5081,7 @@ Ordinal-based and name-based export maps. `DllManager` in `SharedState`. `jpos2d
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 4968 unit tests, 691 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 4991 unit tests, 691 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

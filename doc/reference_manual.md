@@ -283,7 +283,7 @@ warpine --language zh_TW --country JP prog.exe     # Taiwanese Mandarin, code pa
 
 What a program sees:
 
-- **`DosQueryCtryInfo`:** the country code is the region's, and each format comes from its own aspect. The currency is written in the code page asked for; where that has no such sign, its ISO 4217 code stands in (`JPY`).
+- **`DosQueryCtryInfo`** (country 0): the country code is the region's, and each format comes from its own aspect. The currency is written in the code page asked for; where that has no such sign, its ISO 4217 code stands in (`JPY`).
 - **Its environment:** `LANG`, and each `LC_…` that differs from it.
   `WinStartApp` gives a program the locale of that moment, unless its starter's own `LANG` or `LC_…` were changed.
   A child of `DosExecPgm` inherits its parent's environment, as OS/2 has it, so a command window opened before a change keeps giving the old one.
@@ -1747,16 +1747,16 @@ Event semaphores count posts:
 A muxwait list holds at most 64 semaphores (`ERROR_TOO_MANY_SEMAPHORES`), all event or all mutex semaphores (`ERROR_WRONG_TYPE`, also for a muxwait semaphore), each once (`ERROR_DUPLICATE_HANDLE`); its flags need exactly one of `DCMW_WAIT_ANY` / `DCMW_WAIT_ALL` (else `ERROR_INVALID_PARAMETER`).
 `DosWaitMuxWaitSem` returns the user value of the first ready record (waiting for any) or of the last record (waiting for all) and takes the mutexes it waited for; on an empty list it returns `ERROR_EMPTY_MUXWAIT`, as `DosDeleteMuxWaitSem` does.
 `DosQueryMuxWaitSem` writes the `SEMRECORD`s and the creation flags (`DC_SEM_SHARED` added for a named semaphore); with too little room it returns `ERROR_PARAM_TOO_SMALL` and the number of records needed.
-Named semaphores start with `\SEM32\` (`ERROR_INVALID_NAME`), are unique across kinds (`ERROR_DUPLICATE_NAME`), case-insensitive, and open by name (`ERROR_SEM_NOT_FOUND`) or handle; each open adds a use and the last close deletes the semaphore.
+Named semaphores start with `\SEM32\` (`ERROR_INVALID_NAME`), are unique across kinds (`ERROR_DUPLICATE_NAME`), case-insensitive, and open by name (`ERROR_SEM_NOT_FOUND`) or by handle, not by both (`ERROR_INVALID_PARAMETER`); each open adds a use and the last close deletes the semaphore.
 Unverified choices:
 deleting a semaphore that is not in the list is `ERROR_INVALID_HANDLE`; a full list reports `ERROR_TOO_MANY_SEMAPHORES` before a duplicate; a waiter on a list whose semaphore was closed gets `ERROR_INVALID_HANDLE`.
 Closing a semaphore another thread is blocked on (`DosWaitEventSem`, `DosRequestMutexSem`, `DosWaitMuxWaitSem`) returns `ERROR_SEM_BUSY` (an owned mutex nobody waits for closes).
 A mutex whose owner thread ends without releasing it is left in the owner-died state:
-`DosQueryMutexSem` reports the dead owner's process and thread (count 0) with `ERROR_SEM_OWNER_DIED`, and the next `DosRequestMutexSem` — also one already blocked — or `DosWaitMuxWaitSem` taking it gets the mutex with `ERROR_SEM_OWNER_DIED`, after which it is an ordinary mutex again (the reference describes the owner-died state for a process end;
+`DosQueryMutexSem` reports the dead owner's process, thread and request count with `ERROR_SEM_OWNER_DIED`, `DosQueryMuxWaitSem` returns that error with the records, and the next `DosRequestMutexSem` — also one already blocked — or `DosWaitMuxWaitSem` taking it gets the mutex with `ERROR_SEM_OWNER_DIED`, after which it is an ordinary mutex again (the reference describes the owner-died state for a process end;
 the hand-over to the next requester is Warpine's reading, unverified).
-`DosCreateEventSem` accepts `DC_SEM_SHARED`, `DCE_POSTONE` and `DCE_AUTORESET` (other bits:
-`ERROR_INVALID_PARAMETER`); the two `DCE_*` flags come from the toolkit headers without a public description, and Warpine reads them as (unverified):
-a wait released by a `DCE_AUTORESET` semaphore resets it, with `DCE_POSTONE` it takes one post, so one post releases one waiter (in muxwait lists too).
+`DosCreateEventSem` accepts `DC_SEM_SHARED`, `DCE_POSTONE` and `DCE_AUTORESET` (other bits: `ERROR_INVALID_PARAMETER`).
+A post of a `DCE_AUTORESET` semaphore releases every thread that waits, one of a `DCE_POSTONE` semaphore only one of them, and both are reset at once; so in muxwait lists and between processes.
+A post nobody waits for stays until the next wait takes it (unverified).
 `DosWaitMuxWaitSem` sleeps until a semaphore of the process changes (no polling). **Across processes** (ADR-0050):
 named and `DC_SEM_SHARED` event, mutex and muxwait semaphores are shared by all processes of a session, the user's login as for shared memory (programs started on their own too).
 Their handles (with the high bit set) are the same in every process, so `DosOpenEventSem` / `DosOpenMutexSem` / `DosOpenMuxWaitSem` work by name or by a handle another process passed on; a post or release in one process wakes waiters in the others.
@@ -1766,7 +1766,7 @@ Each process's opens count, and the semaphore is deleted when the last process c
 A shared muxwait list holds shared events or mutexes only (a private semaphore of the process:
 `ERROR_WRONG_TYPE`, unverified); every process that opened it waits on it and changes it with `DosAddMuxWaitSem` / `DosDeleteMuxWaitSem`, also on members it never opened itself (unverified), and `DosQueryMuxWaitSem` reports `DC_SEM_SHARED`.
 A private list can hold shared semaphores too. Limits (Control Program Guide):
-65536 shared semaphores per session and 65536 private semaphores per process (`ERROR_TOO_MANY_SEMAPHORES`), 65535 opens of one semaphore by a process (`ERROR_TOO_MANY_OPENS`), 65535 nested requests of a mutex by its owner (`ERROR_TOO_MANY_SEM_REQUESTS`, from `DosRequestMutexSem` and `DosWaitMuxWaitSem`; a list waiting for all takes none of its mutexes then); Warpine's own:
+65536 shared semaphores per session and 65536 private semaphores per process (`ERROR_TOO_MANY_HANDLES`), 65535 opens of one semaphore by a process (`ERROR_TOO_MANY_OPENS`), 65535 nested requests of a mutex by its owner (`ERROR_TOO_MANY_SEM_REQUESTS`, from `DosRequestMutexSem` and `DosWaitMuxWaitSem`; a list waiting for all takes none of its mutexes then); Warpine's own:
 136 processes having one shared semaphore open (`ERROR_TOO_MANY_OPENS`, unverified).
 
 **Process:**
@@ -1811,7 +1811,7 @@ Files, pipes and other handles share one handle space: a new handle is the lowes
 
 `DosKillProcess(ulAction, pid)` asks a program to end and returns at once:
 - **`DKP_PROCESS`:** any program of the login's session. One in a package reaches only its package's programs, a confined one only its own children.
-- **\1, those it waits for among them (`ERROR_NOT_DESCENDANT` for another). What an ended child had started is not reached (unverified).
+- **`DKP_PROCESSTREE`:** the caller or a child, with all their descendants, those it waits for among them (`ERROR_NOT_DESCENDANT` for another). What an ended child had started is not reached (unverified).
 - The program gets `XCPT_SIGNAL_KILLPROC`. Unless a handler continues it, its exit list runs with `TC_KILLPROCESS`, it ends with exit code 1, and `DosWaitChild` reports `TC_KILLPROCESS`.
 - One that has just been started is asked once it takes signals, for which the caller waits up to 10 seconds (unverified). The own id signals the process itself.
   A child that has ended and was not waited for is `ERROR_ZOMBIE_PROCESS`, a program that is not there or not reached `ERROR_INVALID_PROCID`.
@@ -1829,31 +1829,35 @@ DosCreatePipe (239), DosCreateNPipe (243), DosConnectNPipe (241), DosDisConnectN
 `DosCreatePipe` handles are close-on-exec host pipes; `DosRead` / `DosWrite` on them block without holding up other threads.
 Named pipes (`\PIPE\` names, case-insensitive) are byte (`NP_TYPE_BYTE`) or message (`NP_TYPE_MESSAGE`) pipes, inbound / outbound / duplex, with 1–254 or unlimited (`NP_UNLIMITED_INSTANCES`) instances; the first instance fixes type, instance count and the default `DosWaitNPipe` timeout (0 = 50 ms).
 Instance states: `DosCreateNPipe` and `DosDisConnectNPipe` leave it disconnected, `DosConnectNPipe` listening (blocking: until a client opens it; non-blocking:
-`ERROR_PIPE_NOT_CONNECTED`, listening), a client's `DosOpen` connects it, a `DosClose` of the server end's last handle ends another thread's waiting `DosConnectNPipe` with `ERROR_BAD_PIPE`, and the client's close makes it closing (`DosConnectNPipe` then `ERROR_BROKEN_PIPE`, reads return 0 bytes, writes `ERROR_BROKEN_PIPE`).
+`ERROR_PIPE_NOT_CONNECTED`, listening), a client's `DosOpen` connects it, a `DosClose` of the server end's last handle ends another thread's waiting `DosConnectNPipe` with `ERROR_BAD_PIPE`, and the client's close makes it closing (`DosConnectNPipe` then `ERROR_BROKEN_PIPE`, reads return 0 bytes, writes `ERROR_BROKEN_PIPE`, or `ERROR_DISCARDED` when the client left something unread).
+When the last handle of an end is closed, other threads' calls that wait on it end with `ERROR_INVALID_HANDLE` (unverified).
 A client end starts blocking in byte-read mode.
 A message pipe keeps each `DosWrite` as one message; read in message mode, a message that does not fit returns its first part with `ERROR_MORE_DATA` and the rest on the next read; read in byte mode, messages run together.
 A non-blocking read with nothing there is `ERROR_NO_DATA`.
 `DosPeekNPipe` never blocks and returns the data (the current message in message-read mode), `AVAILDATA` (`cbpipe` = bytes in the pipe including 2 per message, `cbmessage` = what is left of the current message) and the state.
-`DosDisConnectNPipe` drops what the client has not read; the client's reads then fail with `ERROR_PIPE_NOT_CONNECTED`, its writes with `ERROR_BROKEN_PIPE`.
+A server's end without a client gives no data, its state and `NO_ERROR` (the reference lists `ERROR_PIPE_NOT_CONNECTED`; unverified); a client the server disconnected gets that error, the client of an inbound pipe `ERROR_ACCESS_DENIED`.
+`DosDisConnectNPipe` drops what the client has not read, but what was on its way to a client that left the pipe full (unverified), and ends another thread's write; the client's reads then fail with `ERROR_PIPE_NOT_CONNECTED`, its writes with `ERROR_BROKEN_PIPE`.
 `DosSetNPHState` takes `NP_NOWAIT` and the read mode (message read mode on a byte pipe, other bits:
 `ERROR_INVALID_PARAMETER`; going non-blocking while a thread is blocked on the end: `ERROR_PIPE_BUSY`).
 `DosQueryNPHState` reports blocking mode, end, type, read mode and instance count.
 `DosQueryNPipeInfo` level 1 writes `PIPEINFO` (buffer sizes, instance limit and count, name; what does not fit is cut with `ERROR_BUFFER_OVERFLOW`), level 2 a client id of 0, others `ERROR_INVALID_LEVEL`.
-`DosTransactNPipe` (and `DosCallNPipe`, which opens, transacts and closes) needs a duplex message pipe in message-read mode (`ERROR_BAD_FORMAT`) and ignores the non-blocking mode.
+`DosTransactNPipe` (and `DosCallNPipe`, which opens, transacts and closes) needs a duplex pipe (`ERROR_ACCESS_DENIED` for the client of a one-way one) of messages in message-read mode (`ERROR_BAD_FORMAT`) and ignores the non-blocking mode.
+A server that goes instead of answering is `ERROR_PIPE_NOT_CONNECTED`.
 `DosWaitNPipe` waits until an instance listens (`ERROR_SEM_TIMEOUT`; 0 = the pipe's default timeout, `NP_INDEFINITE_WAIT` = forever).
 A name nobody serves is `ERROR_FILE_NOT_FOUND` (`DosOpen`, `DosWaitNPipe`, `DosCallNPipe`), an instance limit reached or no listening instance `ERROR_PIPE_BUSY`, a call on a handle that is no named pipe `ERROR_BAD_PIPE`.
 Named pipes reach across the processes of one Warpine session:
 by default every Warpine program of the user's login (ADR-0163), or, with `WARPINE_SESSION=private`, one program and the children it starts; other host programs and other users do not see them.
 Warpine's own choices (unverified):
-reads and writes on a server that is not connected are `ERROR_PIPE_NOT_CONNECTED`; a full non-blocking pipe writes nothing (0 bytes, `NO_ERROR`); `DosTransactNPipe` with unread data is `ERROR_PIPE_BUSY`;
-`DosCallNPipe` returns `ERROR_PIPE_BUSY` when no instance listened within its timeout; `DosPeekNPipe` on an instance that is not connected returns no data and `NO_ERROR`; a message is at most 1 MiB;
+reads and writes on a server that is not connected are `ERROR_PIPE_NOT_CONNECTED`; a non-blocking write puts a message whole or, when the pipe is full, not at all (0 bytes, `NO_ERROR`), and of bytes as many as fit;
+`DosCallNPipe` ends its timeout with `ERROR_INTERRUPT` when every instance has its client, with `ERROR_PIPE_BUSY` when there is one whose server does not listen; a message is at most 1 MiB;
+`DosResetBuffer` on a pipe returns at once (the reference has it wait until the other end has read everything);
 the client's `PIPEINFO` instance count is the one when it connected.
-`DosSetNPipeSem` attaches an event semaphore with a key (a USHORT; larger:
+`DosSetNPipeSem` attaches an event semaphore, or a muxwait semaphore of events, with a key (a USHORT; larger:
 `ERROR_INVALID_PARAMETER`) to one pipe end, replacing the one there; it is posted when data arrives for that end, when the other end closes (or the server disconnects) and when a write that found the pipe full has room again.
 `DosQueryNPipeSemState` writes a 6-byte `PIPESEMSTATE` per state of every end the semaphore is attached to — `NPSS_RDATA` with the bytes to read, `NPSS_WSPACE` with the room to write, `NPSS_CLOSE` — and an `NPSS_EOI` record last; `ERROR_BUFFER_OVERFLOW` (nothing written) when they do not fit.
 Warpine's own choices (unverified):
-only event semaphores (`ERROR_SEM_NOT_FOUND` otherwise; the reference also names muxwait semaphores), shared or not; `hsem` 0 detaches;
-a server end without a client may get a semaphore (`ERROR_PIPE_NOT_CONNECTED` is never returned) and reports nothing until connected; the room reported is the pipe's buffer size for that direction; `fFlag` (`NPSS_WAIT`) is always 0;
+shared semaphores or not; every event of a muxwait list is posted; `hsem` 0 detaches;
+a server end without a client may get a semaphore and reports nothing until connected; the room reported is the pipe's buffer size for that direction; `fFlag` (`NPSS_WAIT`) is always 0;
 a semaphore attached while data waits is posted at once; the query does not reset it.
 `DosRawReadNPipe` (246) / `DosRawWriteNPipe` (247) have public prototypes only (Toolkit 4.5 `bsedos.h`); Warpine's own format (unverified, ADR-0087):
 on a message pipe each message is a record, a little-endian USHORT length and its bytes.
@@ -1984,13 +1988,14 @@ DosRaiseException (356), DosUnwindException (357), DosSetSignalExceptionFocus (3
 `DosUnwindException(phandler, pTargetIP, pERepRec)` (ADR-0110):
 - **The handlers:** those above `phandler` are called with `EH_UNWINDING`, newest first, and each leaves the chain when it returns.
   `END_OF_CHAIN` or `UNWIND_ALL` (0) unwinds the whole chain.
-  A `phandler` that is not on the chain is refused with `ERROR_INVALID_PARAMETER`, and nothing is unwound.
+  A `phandler` that is not on the chain is refused with `ERROR_INVALID_FUNCTION`, a `pERepRec` where the program has no memory with `ERROR_INVALID_PARAMETER`; nothing is unwound then.
 - **The records they get:** `pERepRec` with `EH_UNWINDING` added to its flags, or a report of `XCPT_UNWIND` when it is NULL. The context record holds the caller's state.
 - **A C++ exception** (the SDK's runtime) unwinds the handlers registered in the frames it leaves.
   A record off the stack goes with an older one of such a frame; alone it stays, so a frame that registers one takes it off itself (a destructor does).
 - **Afterwards** the thread goes on at `pTargetIP` with the registers and stack of the call's return, or returns when `pTargetIP` is NULL.
 
 `DosRaiseException` sets the report's `ExceptionAddress` to the address its call returns to.
+An exception that no handler takes ends the program (`TC_EXCEPTION`), also when none is set; a guard page's goes on.
 
 **Traps:**
 - The low 64 KB of the address space are not present, so a NULL pointer, or one just past it, raises `XCPT_ACCESS_VIOLATION`, as on OS/2. Its `ExceptionInfo[0]` is `XCPT_READ_ACCESS` or `XCPT_WRITE_ACCESS`, and `[1]` the address.
@@ -2102,16 +2107,23 @@ Each element is the writer's address and count, given to the reader as they are 
 Each element has an element code.
 `DosPeekQueue` returns the first element (`*pElement` 0), or the one after the code given, without removing it, and returns its code.
 `DosReadQueue` takes the first element, or the one a code names (`ERROR_QUE_ELEMENT_NOT_EXIST` when it is gone).
-With `DCWW_WAIT` both wait for an element; with `DCWW_NOWAIT` they return `ERROR_QUE_EMPTY` at once.
+With `DCWW_WAIT` both wait for an element; with `DCWW_NOWAIT` they return `ERROR_QUE_EMPTY` at once (another value: `ERROR_QUE_INVALID_WAIT`).
+- **The event semaphore** (`hevSem`): `DCWW_NOWAIT` needs one, and always the same for a queue until it is closed (else `ERROR_INVALID_PARAMETER`). Each element that is written posts it. With `DCWW_WAIT` it is not looked at.
+- `DosPeekQueue` after the last element is `ERROR_QUE_PREV_AT_END`, also with `DCWW_WAIT` (unverified).
+- A queue its owner closed is `ERROR_QUE_INVALID_HANDLE` for everybody, also for a read that waits.
+  Another process's handle goes by the queue's name: a new queue of the same name is reached through an old handle.
+- A priority over 15 counts as 15.
 
 ### NLS (4 APIs)
 
 DosQueryCtryInfo (NLS 5), DosQueryDBCSEnv (NLS 6), DosMapCase (NLS 7), DosQueryCollate (NLS 8) — the 32-bit NLS calls at the ordinals of `<bseord.h>` and Open Watcom's `os2386.lib`.
 
-- The `COUNTRYCODE` codepage selects the codepage when it is not 0, else the process codepage is used; the country is not used:
-  the data is always the user's region's (*Locale*).
-  `DosQueryCtryInfo` reports that codepage in `COUNTRYINFO.codepage`, and `*pcbActual` is the number of bytes it wrote (at most `cb`, at most 44).
-- A buffer that is too small gets as much of the table as fits, in order, and the call returns `ERROR_NLS_TABLE_TRUNCATED` (399). The reference lists that code without saying when it is returned, so this is Warpine's choice.
+- **`COUNTRYCODE`:** a country gives that country's formats, 0 the user's own (*Locale*); a codepage selects the codepage, 0 the process's.
+  A country Warpine has no formats of is `ERROR_NLS_NO_CTRY_CODE` (398), a codepage it does not have `ERROR_CODE_PAGE_NOT_FOUND` (476).
+  Any country goes with any codepage, UTF-8 (1208) and 1004 too (unverified).
+- `DosQueryCtryInfo` reports the codepage in `COUNTRYINFO.codepage`; `*pcbActual` is the number of bytes it wrote (at most `cb`, at most 44).
+- A buffer that is too small (for `DosQueryCtryInfo` under 40 bytes) gets as much of the table as fits, in order, and the call returns `ERROR_NLS_TABLE_TRUNCATED` (399); what is left of a larger one is filled with zeros.
+  The reference lists the code without saying when it is returned, so this is Warpine's choice.
 - `DosQueryCollate` returns 256 sort weights. IBM's tables (COUNTRY.SYS) are not published: Warpine weighs each byte as its uppercase form, so letters sort without regard to case.
 - The 16-bit `DOS16*` calls (NLS 1–4) are not implemented.
 
@@ -2220,16 +2232,18 @@ a raw ICMPv6 socket sends and receives the message without an IPv6 header and th
 DosInsertMessage (4), DosPutMessage (5), DosGetMessage (6), DosQueryMessageCP (8) — the 32-bit ordinals of Open Watcom's `os2386.lib` (MSG.6 is `DOS32TRUEGETMESSAGE`, MSG.8 `DOS32IQUERYMESSAGECP`; the library's `DosGetMessage` passes its message segment as an extra first argument, which Warpine skips).
 
 `DosInsertMessage` replaces `%1` … `%9` by the insertion strings (at most 9, else `ERROR_MR_INV_IVCOUNT`) and returns `ERROR_MR_MSG_TOO_LONG` with what fits when the buffer is too small; other `%` sequences stay as they are.
-`DosQueryMessageCP` reports the process codepage for a file that exists (`ERROR_MR_UN_ACC_MSGF` for a missing one).
+`DosQueryMessageCP` reads the file, with the errors of `DosGetMessage`, and reports the process codepage; without room for the list it is `ERROR_BUFFER_OVERFLOW`.
+`DosPutMessage` writes a message to a handle and breaks its lines between words at column 78.
+A word longer than a line stays whole, and Chinese and Japanese text breaks between characters (both unverified).
 
 `DosGetMessage` reads message files in Warpine's own format (ADR-0105), which the SDK's `os2msg` compiles from text; IBM `MKMSGF` files are not read.
 - **Where it looks,** after the message's translation, if there is one ([*Programs in the user's languages*](#programs-in-the-users-languages)):
   1. the program's bound messages (`.msg` files given to `lx-link`), by file name;
   2. the file as named, if the name has a drive or directory;
-  3. otherwise the current directory, then each `DPATH` directory.
+  3. otherwise the root directory of drive C, the current directory, then each `DPATH` directory.
 - **The text:** errors and warnings start with their id (`ABC0001: `), and `%1` … `%9` take the insertion strings (at most 9, else `ERROR_MR_INV_IVCOUNT`).
 - **Errors:** a message cut to the buffer returns `ERROR_MR_MSG_TOO_LONG`.
-  With no file (`ERROR_MR_UN_ACC_MSGF`), a file in another format (`ERROR_MR_INV_MSGF_FORMAT`) or no such message (`ERROR_MR_MID_NOT_FOUND`), the buffer gets a text saying so.
+  With no file (`ERROR_FILE_NOT_FOUND`), one that cannot be read (`ERROR_MR_UN_ACC_MSGF`), one in another format (`ERROR_MR_INV_MSGF_FORMAT`) or no such message (`ERROR_MR_MID_NOT_FOUND`), the buffer gets a text saying so.
 
 The source `os2msg` reads:
 
@@ -4746,6 +4760,7 @@ Only the 1062 calls of Warpine's table of WE calls (generated from the SDK heade
 Any other returns `ERROR_INVALID_FUNCTION` (1); one of a PM module answers 0 with `PMERR_INVALID_PARAMETERS`.
 
 `DosGetInfoBlocks` gives the 64-bit TIB and PIB (`os2/dos.h` under `__x86_64__`: pointers 8 bytes, the other members as in a 32-bit program).
+It is the way to find them: a program should not count on FS pointing at its TIB, which is to change before 1.0 (ADR-0248).
 
 | Modules | Calls | How their pointers are taken |
 |---|---|---|

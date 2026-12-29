@@ -35,8 +35,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - **`DosError` can turn off the box** that a program's fault shows.
   - **`DosLoadModule` with a path loads that very file,** says why it fails, and names the module that is missing.
   - **Shared memory can be reserved** first and committed page by page, for all programs that have it. So can a `DOSSUB_SPARSE_OBJ` pool.
+- **Semaphores, pipes, queues, languages and messages as OS/2 has them** (round 6c, ADR-0247):
+  - **An event can release every thread that waits** (`DCE_AUTORESET`), or one of them (`DCE_POSTONE`), and is reset at once, between programs too.
+  - **A queue posts the reader's semaphore** at each element, so a program can wait for a queue and other things together.
+  - **A pipe takes a muxwait semaphore,** and a call on a pipe says why it cannot go on: the server went, the client left something unread, another thread closed it.
+  - **A program can ask for another country's formats,** not only the user's.
+  - **`DosPutMessage` breaks lines** between words.
 - **`DosDumpProcess` for WE programs,** and crash reports of theirs with all sixteen registers and the last calls.
-- **A list of the errors each call on files, memory, modules, programs, threads and sessions gives** (reference manual, *What the kernel's calls answer*), which a test program shows one by one.
+- **A list of the errors each of the kernel's calls gives** (reference manual, *What the kernel's calls answer*), which a test program shows one by one.
 - **The setting `calls.missing`** (`--missing-calls`, `WARPINE_MISSING_CALLS`): with `fail` a missing call answers with an error and the 32-bit program goes on, as before.
 
 ### Changed
@@ -81,6 +87,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   | `DosKillProcess` of a program that is no child | 303 | 0, and it ends |
   | `codeTerminate` of a child that ended by a fault | `TC_EXIT` | `TC_EXCEPTION` |
   | The exit list of a WE program after a fault | `TC_TRAP` | `TC_EXCEPTION` |
+  | `DosRaiseException` in a 32-bit program without a handler | an error, and the program went on | the program ends |
+  | `DosUnwindException` to a handler that is not set | 87 | 1 |
+  | One semaphore too many for the program or the session | 100 | 290 |
+  | Opening a semaphore by a name and a handle | the name counted | 87 |
+  | `DosReadQueue`, `DosPeekQueue` with `DCWW_NOWAIT` and no event semaphore | done | 87 |
+  | `DosPeekQueue` after the last element | 342 | 340 |
+  | `DosWriteQueue` with a priority over 15 | an error | 0; it counts as 15 |
+  | `DosTransactNPipe`, `DosCallNPipe` on the client's end of a one-way pipe | 11 | 5 |
+  | A server that goes instead of answering | 0, and no data | 233 |
+  | `DosWrite` to a pipe whose other end closed with data unread | 109 | 157 |
+  | `DosCallNPipe`: every instance in use for too long | 231 | 95 |
+  | The NLS calls: a country or codepage Warpine does not have | taken | 398, 476 |
+  | `DosQueryCtryInfo` with an area under 40 bytes | 0 | 399 |
+  | `DosGetMessage`, `DosQueryMessageCP`: the file is not there | 318 | 2 |
 - **Five calls that no public source describes** are provisional: `DosQueryFileMode16`, `DosRawReadNPipe`, `DosRawWriteNPipe`, `DosFlatToSel` and `DosSelToFlat`.
 - **The SDK's `MUST_HAVE_*`** have the values of the public headers. Programs built with the old ones find nothing when they search for folders only: build them again.
 
@@ -100,7 +120,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **Several threads:**
   - a window is not made under one that another thread has just destroyed;
   - `WinProcessDlg` refuses a dialog of another thread, whose messages it took;
-  - closing a socket, or the last handle of a named pipe, ends the calls that wait on it.
+  - closing a socket, or the last handle of a named pipe, ends the calls that wait on it, reads and writes too.
+- A write to a named pipe that must not wait no longer sends a part of a message and then waits for room.
+- `DosDisConnectNPipe` no longer waits for a client that does not read while another thread writes to it.
 - A program whose timer is just due ends; it hung now and then.
 - `WinFillRect` and `WinInvertRect` take any numbers.
 - `DosCopy` keeps the holes of a sparse file, and stops when its program does.

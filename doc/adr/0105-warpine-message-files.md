@@ -63,3 +63,9 @@ The user chose Warpine's own format and tools.
   - `os2msg.rs`: arguments and a compile;
   - `lx_link.rs`: the bound segment object;
   - `tests/integration.rs`: `dos_get_message_reads_bound_and_drive_message_files`.
+
+## Addendum 2026-12-29: where a file is looked for, and how lines break (ADR-0247, round 6c)
+
+- **The search order** is the Control Program Reference's: the root directory of the system's drive, the current directory, then `DPATH`. Bound messages still come first.
+- **A missing file** is `ERROR_FILE_NOT_FOUND` with the text `SYS0002`; `ERROR_MR_UN_ACC_MSGF` and `SYS0318` are for one that is there and cannot be read.
+- **`DosPutMessage`** breaks lines at column 78, between words. **`DosQueryMessageCP`** reads the file.

@@ -386,6 +386,15 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **Queue limits**:
   a queue holds at most 65,536 elements, and `DosWriteQueue` answers `ERROR_QUE_NO_MEMORY` past that (OS/2 bounds a queue by the memory of its element records).
   The reader gets the writer's own address and count, as on OS/2 (a queue belongs to its process, so the address is the reader's too).
+- **Reading a queue:**
+  `hevSem` that is no event semaphore is `ERROR_INVALID_PARAMETER`; the first one given stays the queue's until it is closed, then another may take its place; `ERROR_QUE_PREV_AT_END` also from a peek that may wait;
+  another process's handle goes by the queue's name, so it reaches a new queue of that name, where the reference has `ERROR_QUE_INVALID_HANDLE`.
+- **Named pipes** (what the reference leaves open or says twice):
+  - a call that waits on an end whose last handle another thread closes is `ERROR_INVALID_HANDLE` (`DosConnectNPipe`: `ERROR_BAD_PIPE`, as its page says);
+  - `DosPeekNPipe` on a server's end without a client succeeds and tells the state, and `DosSetNPipeSem` takes such an end;
+  - `DosCallNPipe`'s timeout is `ERROR_INTERRUPT` with every instance in use, `ERROR_PIPE_BUSY` with none that listens;
+  - a pipe's muxwait semaphore: every event of its list is posted;
+  - a client that left its pipe full can still read what had reached it when the server disconnects it.
 - **Exit lists**:
   - the 5 s grace even when a handler continues;
   - a routine that returns, calls `DosExit` or faults counting as `EXLST_EXIT`;
@@ -403,7 +412,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - Pointer and size:
     a method other than 0, 1 and 2 is 1, for pipes too; a 32-bit pointer that would pass 4 GB, with a place for it, is 131 and stays; the size of a pipe or a device cannot be set (5); growth past the free space is 112, before anything is written.
   - Locks: a cancelled wait is 95; the same range may be locked twice by one handle; a read-only handle's exclusive lock is shared at the host.
-  - Handles: a plain call on a protected handle is 5, also `DosDupHandle` onto one and `WrpIoStart`; `DosQueryFileInfo` does not ask for the sharing mode its page wants; `DosResetBuffer` on a pipe does nothing.
+  - Handles: a plain call on a protected handle is 5, also `DosDupHandle` onto one and `WrpIoStart`; `DosQueryFileInfo` does not ask for the sharing mode its page wants; `DosResetBuffer` on a pipe does nothing, where the reference has it wait for the reader.
   - Children:
     protected handles, console duplicates and files of a package's own view are not passed; a package started from outside, and a program with a permissions file, get no files; 1024 handles and 100 KB of their names at most; a child can use the ranges its parent locked until the parent closes the file; when the parent is killed they stay locked until the child ends.
   - Copying:
@@ -448,8 +457,8 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **Semaphores**:
   - 136 processes holding one shared semaphore open (the Control Program Guide gives no such limit; its 64K shared, 64K private per process and 65535 opens are followed);
   - the owner-died hand-over when a single thread ends;
-  - a count of 0 in `DosQueryMutexSem`;
-  - `DCE_POSTONE` / `DCE_AUTORESET`;
+  - a post of a `DCE_POSTONE` / `DCE_AUTORESET` event that nobody waits for stays until the next wait;
+  - `ERROR_SEM_OWNER_DIED` told by the request, the wait and the queries, not by an open or a new list with such a mutex;
   - closing an owned mutex without waiters;
   - `ERROR_TIMEOUT` when the process ends;
   - pid / tid 0 for an unowned mutex;
@@ -506,7 +515,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   16-bit code still ends as an unexpected breakpoint.
 - **Exceptions and traps** (ADR-0110):
   - `DosUnwindException`:
-    a record leaves the chain after its handler returns; handlers' results are ignored and nested unwinds not marked; `EH_EXIT_UNWIND` is never set; a target not on the chain is refused with `ERROR_INVALID_PARAMETER`, without unwinding; the report and context records are allocated per call;
+    a record leaves the chain after its handler returns; handlers' results are ignored and nested unwinds not marked; `EH_EXIT_UNWIND` is never set; a report at a place without memory `ERROR_INVALID_PARAMETER`; the report and context records are allocated per call;
   - `DosRaiseException` sets `ExceptionAddress` to its return address;
   - the low 64 KB are not present for 32-bit threads, and a page fault's `ExceptionInfo` is the access type and the address;
   - FS shows the TIB through a window page after the system area, with a 4 KB limit; an unpaged thread keeps a direct FS base;
@@ -670,7 +679,8 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **REXX streams, PARSE, WPS handles, NLS, codepages**:
   names that failed to open are remembered for `STREAM` state, at most 64 (older ones forgotten together); a SEEK past 9223372036854775807 is Error 26; PARSE relative positions clamp to the string's ends at any magnitude;
   abstract handles are `0x00020001`–`0x0002FFFF` and file handles `0x00030001`–`0x0003FFFF`, wrapping within their range with up to 4096 probes; `cp_encode` substitutes one `?` per unmappable character for every codepage;
-  `DosQueryCtryInfo` returns `NO_ERROR` for a short buffer with `*pcbActual` the bytes written (the 16-bit `DosGetCtryInfo` still returns `ERROR_NLS_TABLE_TRUNCATED`).
+  `DosQueryCtryInfo` returns `ERROR_NLS_TABLE_TRUNCATED` for a buffer under 40 bytes, with `*pcbActual` the bytes written;
+  the NLS calls take any country with any codepage, UTF-8 (1208) and 1004 among them.
 - **Deep CMD.EXE and REXX input**:
   more than 64 IF / FOR commands nested in one line fail with "Too many IF and FOR commands inside one another."
   (Warpine's wording and limit); a REXX expression tree taller than 1000 (about 1000 terms of one operator) is error 11 (IBM's interpreter's limit is unknown).
@@ -1473,7 +1483,8 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - `dataAlignment` 4, `classInfo` and the protected data 0.
 
 - **The SDK and its tools** (ADR-0101–0104):
-  - `DosGetMessage` (ADR-0105): Warpine's own message format and bound segment (IBM `MKMSGF` files not read), the search order (bound, current directory, `DPATH`), ids for `E` / `W` only, the fall-back texts, no codepage conversion;
+  - `DosGetMessage` (ADR-0105): Warpine's own message format and bound segment (IBM `MKMSGF` files not read), bound messages first, ids for `E` / `W` only, the fall-back texts, no codepage conversion (so never `ERROR_CODE_PAGE_MISMATCHED`);
+    `DosPutMessage` leaves a word longer than a line whole and breaks Chinese and Japanese between characters; `DosQueryMessageCP` without room `ERROR_BUFFER_OVERFLOW`;
   - layouts taken from Open Watcom's headers where IBM's references give no sizes;
   - `lx-link`'s export ordinals;
   - one C++ runtime per module, and C++ exceptions apart from OS/2's exception dispatch; across modules (ADR-0107):
