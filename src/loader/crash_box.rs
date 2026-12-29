@@ -116,16 +116,15 @@ impl super::Loader {
     }
 
     /// An exception every handler of the chain passed on (ADR-0151
-    /// addendum): its crash report, with the registers of its context
-    /// record, written as a CPU exception's is, and the crash box shown.
+    /// addendum): its crash report, with the registers of its context `ctx`,
+    /// written as a CPU exception's is, and the crash box shown.
     /// A signal (`XCPT_SIGNAL`) ends the program as asked, not on an
     /// error: no report. Called before the exception's records are freed.
     pub(crate) fn report_passed_on(&self, vcpu: &dyn super::vm_backend::VcpuBackend, vcpu_id: u32,
-                                   exc_report: u32, ctx_record: u32) {
+                                   exc_report: u32, ctx: &super::FaultContext) {
         let Some(exception) = self.guest_read::<u32>(exc_report.wrapping_add(ERR_NUM)) else { return };
         if exception == XCPT_SIGNAL { return; }
         let address = self.guest_read::<u32>(exc_report.wrapping_add(ERR_ADDR)).unwrap_or(0);
-        let ctx = self.read_context_record(ctx_record);
         let mut report = self.collect_crash_report(vcpu, vcpu_id, CrashContext::PassedOn { exception, address });
         let r = &mut report.regs;
         (r.rax, r.rbx, r.rcx, r.rdx) = (ctx.eax.into(), ctx.ebx.into(), ctx.ecx.into(), ctx.edx.into());

@@ -344,6 +344,7 @@ static void informing(HFILE hf, HFILE reader, HFILE writer)
     E(DosQueryPathInfo, ERROR_EA_LIST_INCONSISTENT, "a list cut short", DosQueryPathInfo((PSZ)FILE_A, FIL_QUERYEASFROMLIST, broken_ea(), sizeof eaop));
     needs("a file's information", DosQueryPathInfo((PSZ)FILE_A, FIL_STANDARD, &st, sizeof st));
     E(DosSetPathInfo, ERROR_FILE_NOT_FOUND, "a file that is not there", DosSetPathInfo((PSZ)NO_FILE, FIL_STANDARD, &st, sizeof st, 0));
+    E(DosSetFileMode, ERROR_FILE_NOT_FOUND, "a file that is not there", DosSetFileMode((PSZ)NO_FILE, FILE_NORMAL, 0));
     E(DosSetPathInfo, ERROR_PATH_NOT_FOUND, "a folder that is not there", DosSetPathInfo((PSZ)NOWHERE, FIL_STANDARD, &st, sizeof st, 0));
     E(DosSetPathInfo, ERROR_INVALID_PARAMETER, "a reserved option", DosSetPathInfo((PSZ)FILE_A, FIL_STANDARD, &st, sizeof st, 1));
     E(DosSetPathInfo, ERROR_INVALID_LEVEL, "no such level", DosSetPathInfo((PSZ)FILE_A, NO_LEVEL, &st, sizeof st, 0));

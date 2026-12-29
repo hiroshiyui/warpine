@@ -514,6 +514,19 @@ impl super::Loader {
         self.shared.threads.ended.notify_all();
     }
 
+    /// The state a 32-bit program's call returns to with `NO_ERROR`: what
+    /// the handlers of an exception it raises or unwinds see.
+    fn caller_context(&self, vcpu: &dyn VcpuBackend) -> FaultContext {
+        let (regs, sregs) = (vcpu.get_regs().unwrap(), vcpu.get_sregs().unwrap());
+        FaultContext {
+            eax: NO_ERROR, ebx: regs.rbx as u32, ecx: regs.rcx as u32, edx: regs.rdx as u32,
+            esi: regs.rsi as u32, edi: regs.rdi as u32, ebp: regs.rbp as u32,
+            esp: regs.rsp.wrapping_add(4) as u32, eip: self.guest_read::<u32>(regs.rsp as u32).unwrap_or(0), eflags: regs.rflags as u32,
+            cs: sregs.cs.selector, ds: sregs.ds.selector, es: sregs.es.selector,
+            fs: sregs.fs.selector, gs: sregs.gs.selector, ss: sregs.ss.selector,
+        }
+    }
+
     /// An unhandled exception ends the process with exit code 1 — after its
     /// exit list (`TC_EXCEPTION`); in an exit-list routine it ends just
     /// that routine. `None`: the vCPU now runs a routine.
@@ -1447,7 +1460,7 @@ impl super::Loader {
                                                     continue;
                                                 }
                                                 warn!("  [VCPU {}] SEH: unhandled exception (chain exhausted)", vcpu_id);
-                                                self.report_passed_on(&*vcpu, vcpu_id, exc_report, ctx_record);
+                                                self.report_passed_on(&*vcpu, vcpu_id, exc_report, &self.read_context_record(ctx_record));
                                                 self.free_exception_records(guest_allocs);
                                                 let tc = self.termination_code(exc_report);
                                                 match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, callback_stack, tc) {
@@ -1846,24 +1859,28 @@ impl super::Loader {
                                 // DosUnwindException: the caller's state, which
                                 // the handlers see and the thread goes on with
                                 // (at pTargetIP, or the return address).
-                                let regs = vcpu.get_regs().unwrap();
-                                let sregs = vcpu.get_sregs().unwrap();
-                                let return_addr = self.guest_read::<u32>(regs.rsp as u32)
-                                    .unwrap_or(0);
-                                let caller = FaultContext {
-                                    eax: NO_ERROR, ebx: regs.rbx as u32, ecx: regs.rcx as u32, edx: regs.rdx as u32,
-                                    esi: regs.rsi as u32, edi: regs.rdi as u32, ebp: regs.rbp as u32,
-                                    esp: (regs.rsp + 4) as u32, eip: return_addr, eflags: regs.rflags as u32,
-                                    cs: sregs.cs.selector, ds: sregs.ds.selector, es: sregs.es.selector,
-                                    fs: sregs.fs.selector, gs: sregs.gs.selector, ss: sregs.ss.selector,
-                                };
+                                let caller = self.caller_context(&*vcpu);
                                 self.write_context_record(unwind.ctx, &caller);
                                 if unwind.own_report {
-                                    self.write_out::<u32>(unwind.report.wrapping_add(ERR_ADDR), return_addr);
+                                    self.write_out::<u32>(unwind.report.wrapping_add(ERR_ADDR), caller.eip);
                                 }
-                                let target_ip = unwind.target_ip;
-                                unwind.resume = FaultContext { eip: if target_ip != 0 { target_ip } else { return_addr }, ..caller };
+                                if unwind.target_ip != 0 { unwind.resume = FaultContext { eip: unwind.target_ip, ..caller }; } else { unwind.resume = caller; }
                                 drive_unwind(&mut *vcpu, self, vcpu_id, callback_stack, unwind);
+                            }
+                            ApiResult::Unhandled(exc_report) => {
+                                let caller = self.caller_context(&*vcpu);
+                                if self.continues_by_default(exc_report) {
+                                    let mut regs = vcpu.get_regs().unwrap();
+                                    resume_at(&mut regs, &caller);
+                                    vcpu.set_regs(&regs).unwrap();
+                                    continue;
+                                }
+                                self.report_passed_on(&*vcpu, vcpu_id, exc_report, &caller);
+                                let tc = self.termination_code(exc_report);
+                                match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, callback_stack, tc) {
+                                    Some(end) => return end,
+                                    None => continue,
+                                }
                             }
                         }
                     }

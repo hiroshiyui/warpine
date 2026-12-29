@@ -36,6 +36,13 @@ static void put_file(const char *name, const void *data, ULONG cb)
     DosClose(hf);
 }
 
+static void code_pages(void)
+{
+    ULONG page;
+    E(DosQueryCp, ERROR_CPLIST_TOO_SMALL, "3 bytes", DosQueryCp(3, &page, &got));
+    E(DosSetProcessCp, ERROR_INVALID_CODE_PAGE, "no such code page", DosSetProcessCp(CODEPAGE_NONE));
+}
+
 static void tables(void)
 {
     COUNTRYCODE country = { COUNTRY_NONE, 0 }, codepage = { 0, CODEPAGE_NONE }, japanese = { 81, 932 };
@@ -121,6 +128,7 @@ static void messages(void)
 
 void languages(void)
 {
+    code_pages();
     tables();
     message_files();
     messages();

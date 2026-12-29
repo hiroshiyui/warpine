@@ -117,6 +117,20 @@ static volatile ULONG seen;
 static void APIENTRY look(ULONG_PTR unused) { (void)unused; seen = own_priority(); }
 static void APIENTRY end_thread_1(ULONG_PTR unused) { (void)unused; DosSleep(100); DosKillThread(1); }
 
+/* An exception where no handler is set. */
+static int raises(void)
+{
+    EXCEPTIONREPORTRECORD report;
+    PTIB tib;
+    PPIB pib;
+    DosGetInfoBlocks(&tib, &pib);
+    tib->tib_pexchain = (PVOID)END_OF_CHAIN;
+    memset(&report, 0, sizeof report);
+    report.ExceptionNum = 0xE0001234;
+    DosRaiseException(&report);
+    return IN_VAIN;
+}
+
 static int child(const char *part)
 {
     RESULTCODES result;
@@ -133,6 +147,7 @@ static int child(const char *part)
     case 's': return (int)start("w", EXEC_ASYNC, &result);
     case '1': DosCreateThread(&tid, end_thread_1, 0, CREATE_READY, STACK); DosSleep(STEP * STEPS); return IN_VAIN;
     case 't': *nowhere = 1; return IN_VAIN;
+    case 'x': return raises();
     /* One that says that it runs, longer than anybody waits for its end, and a starter that waits for it. */
     case 'h': DosCreateEventSem((PSZ)HERE, &here, 0, FALSE); DosSleep(STEP * STEPS * 4); return IN_VAIN;
     case 'i': start("h", EXEC_SYNC, &result); return IN_VAIN;
@@ -265,6 +280,8 @@ static void ends(void)
     is("-> with code 0", result.codeResult, 0);
     start("t", EXEC_SYNC, &result);
     is("a program that faults says so", result.codeTerminate, TC_EXCEPTION);
+    start("x", EXEC_SYNC, &result);
+    is("one that raises what nobody handles too", result.codeTerminate, TC_EXCEPTION);
     DosError(FERR_ENABLEHARDERR | FERR_DISABLEEXCEPTION);
 }
 

@@ -320,7 +320,8 @@ impl super::Loader {
     /// first handler of the calling thread's chain, with its
     /// `ExceptionAddress` set to the call's return address (ADR-0110).
     /// `vcpu.rs` sets the context so that `XCPT_CONTINUE_EXECUTION` returns
-    /// `NO_ERROR` to the caller.
+    /// `NO_ERROR` to the caller. Without a handler the exception's default
+    /// action follows, as when all of them pass it on.
     pub(crate) fn dos_raise_exception(&self, vcpu: &dyn super::vm_backend::VcpuBackend, vcpu_id: u32, p_exc_rec: u32) -> ApiResult {
         debug!("  DosRaiseException(pExcRec=0x{:08X})", p_exc_rec);
         if p_exc_rec == 0 {
@@ -342,18 +343,13 @@ impl super::Loader {
         let chain_head = self.exception_chain_addr(vcpu_id)
             .and_then(|head| self.guest_read::<u32>(head))
             .unwrap_or(XCPT_CHAIN_END);
-        if chain_head == XCPT_CHAIN_END {
-            warn!("  DosRaiseException: no handlers registered, xcpt=0x{:08X}", xcpt_code);
-            return ApiResult::Normal(ERROR_NESTING_NOT_ALLOWED); // no handlers
-        }
-        if !self.plausible_registration(chain_head) {
-            warn!("SEH: chain_head=0x{:08X} is not a readable record; no handlers", chain_head);
-            return ApiResult::Normal(ERROR_NESTING_NOT_ALLOWED);
-        }
-
-        let handler_fn = self.guest_read::<u32>(chain_head.wrapping_add(XERREC_HANDLER)).unwrap_or(0);
+        // No handler, or a head that is no record: as at the chain's end.
+        let handler_fn = if chain_head != XCPT_CHAIN_END && self.plausible_registration(chain_head) {
+            self.guest_read::<u32>(chain_head.wrapping_add(XERREC_HANDLER)).unwrap_or(0)
+        } else { 0 };
         if handler_fn == 0 {
-            return ApiResult::Normal(ERROR_INVALID_PARAMETER);
+            warn!("  DosRaiseException: no handler at 0x{chain_head:08X}, xcpt=0x{xcpt_code:08X}");
+            return ApiResult::Unhandled(p_exc_rec);
         }
 
         let next_handler = self.guest_read::<u32>(chain_head.wrapping_add(XERREC_PREV))
@@ -712,6 +708,25 @@ mod tests {
     fn test_unset_handler_null_returns_error() {
         let loader = Loader::new_mock();
         assert_ne!(loader.dos_unset_exception_handler(0, 0), NO_ERROR);
+    }
+
+    /// An exception raised where no handler is set has its default action,
+    /// as at the chain's end; it was an error code, which no caller expects.
+    #[test]
+    fn raising_without_a_handler_is_not_an_answer() {
+        use super::super::vm_backend::{mock::MockVcpu, VcpuBackend};
+        let l = Loader::new_mock();
+        init_tib_chain(&l);
+        let at = l.alloc_zeroed(256).unwrap();
+        let (stack, report) = (at, at + 64);
+        l.guest_write::<u32>(stack, 0x0001_2345).unwrap();
+        let mut vcpu = MockVcpu::new();
+        let mut regs = vcpu.get_regs().unwrap();
+        regs.rsp = u64::from(stack);
+        vcpu.set_regs(&regs).unwrap();
+        assert!(matches!(l.dos_raise_exception(&vcpu, 0, report), ApiResult::Unhandled(r) if r == report));
+        assert_eq!(l.guest_read::<u32>(report.wrapping_add(ERR_ADDR)), Some(0x0001_2345));
+        assert!(matches!(l.dos_raise_exception(&vcpu, 0, 0), ApiResult::Normal(ERROR_INVALID_PARAMETER)));
     }
 
     // ── try_hw_exception_dispatch ────────────────────────────────────────────

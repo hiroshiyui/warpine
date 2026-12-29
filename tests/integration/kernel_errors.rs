@@ -55,7 +55,7 @@ fn programs_are_controlled(width: &str, program: &str) {
     let state = tempfile::tempdir().expect("tempdir");
     let (out, code) = run_sample_args(program.to_str().expect("a path in UTF-8"), &[], 120,
                                       &[("WARPINE_CRASH_DIALOG", "off"), ("XDG_STATE_HOME", state.path().to_str().expect("a path in UTF-8"))]);
-    assert!(code == 0 && !out.contains("FAIL") && out.contains("process_control_test: done 46, 0 failed"), "exit code {code}:\n{out}");
+    assert!(code == 0 && !out.contains("FAIL") && out.contains("process_control_test: done 47, 0 failed"), "exit code {code}:\n{out}");
     let reports: Vec<String> = std::fs::read_dir(state.path().join("warpine")).expect("the reports").filter_map(Result::ok)
         .filter(|e| e.file_name().to_string_lossy().starts_with("warpine-crash-"))
         .map(|e| std::fs::read_to_string(e.path()).expect("a report")).collect();

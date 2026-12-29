@@ -238,7 +238,7 @@ mod tests {
     /// is named, for a call it has.
     #[test]
     fn a_calls_answers_are_those_of_the_list() {
-        use super::super::call_errors::EVERY_CALL;
+        use super::super::{api_marks::Mark, call_errors::EVERY_CALL};
         let list = super::CALL_ERRORS.as_ref().expect("targets/call_errors.toml");
         let sources: Vec<String> = std::fs::read_dir("src/loader").unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "rs"))
             .map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
@@ -251,6 +251,12 @@ mod tests {
             let Some(test) = entry.test else { continue };
             assert!(sources.iter().any(|s| s.contains(&format!("    #[test]\n    fn {test}()"))), "{name} {error}: no test {test}");
         }
+        // Every call of the kernel a program may count on has its table.
+        let marks = super::super::api_marks::parse(super::super::api_marks::MARKS).unwrap();
+        let without: Vec<&str> = super::super::api_registry::all().iter()
+            .filter(|e| super::is_kernel_call(e.ordinal) && marks.iter().find(|t| t.name == e.module).and_then(|t| t.of(e.name)).is_some_and(|(m, _)| m == Mark::Stable))
+            .map(|e| e.name).filter(|n| !list.calls.contains_key(n)).collect();
+        assert_eq!(without, [""; 0], "stable, and not in {}", super::super::call_errors::LIST);
         let wrong = super::unlisted_answer;
         for (name, rc) in [("DosOpen", 0), ("DosOpen", 2), ("DosOpenL", 2), ("DosClose", 87), ("DosShutdown", 9999)] { assert_eq!(wrong(name, rc), None); }
         assert!(wrong("DosClose", 2).unwrap().contains("DosClose answered 2 (ERROR_FILE_NOT_FOUND)"), "never given");

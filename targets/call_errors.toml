@@ -270,6 +270,9 @@ ERROR_ACCESS_DENIED = "own (a_hidden_folder_reads_only_what_is_left_to_the_guest
 ERROR_WRITE_PROTECT = "own (the_settings_drives_are_mounted_and_a_read_only_one_refuses_changes): a read-only drive, or a package"
 ERROR_DISK_FULL = "own (drive_helper_files_are_written_beneath_the_root): the extended attributes do not fit"
 
+[DosSetFileMode]
+like = "DosSetPathInfo"
+
 [DosEnumAttribute]
 ERROR_FILE_NOT_FOUND = "answers: the file is not there"
 ERROR_PATH_NOT_FOUND = "answers: a folder on the path, or the drive, is not there"
@@ -783,6 +786,15 @@ ERROR_NOT_DESCENDANT = "answers: the tree of a process that is neither the progr
 ERROR_INVALID_PROCID = "answers: no such process, or one that a package's program does not reach"
 ERROR_INVALID_THREADID = "answers: no such thread in the process"
 
+# It never returns.
+[DosExit]
+
+[DosDumpProcess]
+ERROR_INVALID_PARAMETER = "answers: no such function, another program, or dumps are off"
+
+[DosSysCtl]
+ERROR_INVALID_FUNCTION = "own: another function than whether the program is debugged"
+
 # Signals and exceptions.
 
 [DosSendSignalException]
@@ -804,7 +816,14 @@ ERROR_NESTING_TOO_DEEP = "answers (focus_counts_and_its_limits): taken 65535 tim
 [DosUnsetExceptionHandler]
 ERROR_INVALID_PARAMETER = "answers: the handler is not set"
 
+[DosSetExceptionHandler]
+ERROR_INVALID_PARAMETER = "own: a record the program has no memory at"
+
+[DosRaiseException]
+ERROR_INVALID_PARAMETER = "own: a report the program has no memory at"
+
 [DosUnwindException]
+ERROR_INVALID_PARAMETER = "own: a report the program has no memory at"
 ERROR_INVALID_FUNCTION = "answers: the handler is not set"
 
 # The system's values, and the program's own.
@@ -827,6 +846,12 @@ ERROR_INVALID_FREQUENCY = "answers: outside 37 to 32767 hertz"
 
 [DosScanEnv]
 ERROR_ENVVAR_NOT_FOUND = "answers: no such variable"
+
+[DosGetDateTime]
+
+[DosGetInfoBlocks]
+
+[DosGetInfoSeg]
 
 [DosSetDateTime]
 ERROR_TS_DATETIME = "answers: a date or a time that there is not"
@@ -1119,6 +1144,13 @@ ERROR_QUE_INVALID_HANDLE = "answers: no such handle"
 ERROR_QUE_INVALID_HANDLE = "answers: no such handle"
 
 # Languages and code pages.
+
+[DosQueryCp]
+ERROR_CPLIST_TOO_SMALL = "answers: under 4 bytes for the list"
+ERROR_CP_NOT_MOVED = "unsaid: nothing else keeps the call from its work"
+
+[DosSetProcessCp]
+ERROR_INVALID_CODE_PAGE = "answers: a code page a program cannot have"
 
 [DosQueryCtryInfo]
 ERROR_NLS_OPEN_FAILED = "never: the tables are built in"

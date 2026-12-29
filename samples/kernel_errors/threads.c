@@ -94,6 +94,7 @@ static void handlers(void)
     memset(&record, 0, sizeof record);
     E(DosUnsetExceptionHandler, ERROR_INVALID_PARAMETER, "a handler that is not set", DosUnsetExceptionHandler(&record));
     E(DosUnwindException, ERROR_INVALID_FUNCTION, "a handler that is not set", DosUnwindException(&record, NULL, NULL));
+    E(DosUnwindException, ERROR_INVALID_PARAMETER, "no memory for the report", DosUnwindException(END_OF_CHAIN, NULL, (PEXCEPTIONREPORTRECORD)no_page));
     E(DosAcknowledgeSignalException, ERROR_INVALID_SIGNAL_NUMBER, "no such signal", DosAcknowledgeSignalException(NONE));
     E(DosSetSignalExceptionFocus, ERROR_INVALID_FUNCTION, "neither set nor unset", DosSetSignalExceptionFocus(NONE, &times));
     E(DosSetSignalExceptionFocus, ERROR_ALREADY_RESET, "unset once more than set", DosSetSignalExceptionFocus(SIG_UNSETFOCUS, &times));
@@ -116,6 +117,10 @@ static void values(void)
     E(DosQuerySysInfo, ERROR_INVALID_PARAMETER, "no such value", DosQuerySysInfo(0, 1, words, sizeof words));
     E(DosQuerySysInfo, ERROR_INVALID_PARAMETER, "from the last to the first", DosQuerySysInfo(2, 1, words, sizeof words));
     E(DosQuerySysInfo, ERROR_BUFFER_OVERFLOW, "room for one of two", DosQuerySysInfo(1, 2, words, sizeof words[0]));
+    E(DosDumpProcess, ERROR_INVALID_PARAMETER, "dumps are off", DosDumpProcess(DDP_PERFORMPROCDUMP, 0, 0));
+    E(DosSysCtl, ERROR_INVALID_FUNCTION, "no such function", DosSysCtl(NONE, NULL));
+    E(DosSetExceptionHandler, ERROR_INVALID_PARAMETER, "no memory for the record", DosSetExceptionHandler((PEXCEPTIONREGISTRATIONRECORD)no_page));
+    E(DosRaiseException, ERROR_INVALID_PARAMETER, "no memory for the report", DosRaiseException((PEXCEPTIONREPORTRECORD)no_page));
     E(DosDevConfig, ERROR_INVALID_PARAMETER, "no such device", DosDevConfig(words, NONE));
     E(DosError, ERROR_INVALID_PARAMETER, "a reserved bit", DosError(NONE & ~3));
     E(DosErrClass, ERROR_INVALID_PARAMETER, "no memory for one of the answers", DosErrClass(ERROR_FILE_NOT_FOUND, &class, &action, no_page));

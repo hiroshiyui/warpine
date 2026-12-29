@@ -432,7 +432,9 @@ impl super::Loader {
     /// returns `rc` now (a report that cannot be read).
     pub(crate) fn we_raise_exception(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, p_report: u64) -> Option<Option<u32>> {
         // The report where the program has it (ADR-0213 stage 3b): it is
-        // read once, and the handlers get Warpine's copy on the stack.
+        // read once, and the handlers get Warpine's copy on the stack. A
+        // page that is not there would be read as zeros.
+        if !self.input_there(GuestPtr::wide(p_report), report::SIZE) { return Some(Some(ERROR_INVALID_PARAMETER)); }
         let Some(b) = self.read_bytes_at(GuestPtr::wide(p_report), report::SIZE as usize) else {
             return Some(Some(ERROR_INVALID_PARAMETER));
         };
@@ -456,6 +458,7 @@ impl super::Loader {
     /// the call). `Some(rc)`: the call returns `rc` now.
     pub(crate) fn we_unwind_exception(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, target: u64, target_ip: u64, p_report: u64) -> Option<u32> {
         if !self.we_chain_holds(vcpu_id, target) { return Some(ERROR_INVALID_FUNCTION); }
+        if p_report != 0 && !self.input_there(GuestPtr::wide(p_report), report::SIZE) { return Some(ERROR_INVALID_PARAMETER); }
         let Some(mut ctx) = self.we_caller_context(vcpu, u64::from(NO_ERROR)) else { return Some(ERROR_INVALID_PARAMETER) };
         if target_ip != 0 {
             if !super::we_exec::is_canonical(target_ip) { return Some(ERROR_INVALID_PARAMETER); }

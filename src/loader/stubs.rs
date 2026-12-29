@@ -287,25 +287,23 @@ impl super::Loader {
     // ── Step 3: Codepage and Country Info ──
 
     /// DosQueryCp (ordinal 291): get active codepage.
-    /// NOTE: ordinal 291 is shared; see dispatch comment.
     pub fn dos_query_cp(&self, cb: u32, p_cp_list: u32, pcb: u32) -> u32 {
         let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
         debug!("  DosQueryCp(cp={})", cp);
         // An answer that cannot be written fails the call (ADR-0193 rule 6).
+        if pcb != 0 && !self.guest_output_ok(pcb, 4) { return ERROR_INVALID_PARAMETER; }
         // A list with no room for one code page (CP Reference:
         // ERROR_CPLIST_TOO_SMALL); its size is still told.
         if cb < 4 {
             // The bytes it returned, none (the CP Reference's pcb: the
             // length of the list returned; pre-release review of v0.0.37).
-            if pcb != 0 && self.guest_write::<u32>(pcb, 0).is_none() { return ERROR_INVALID_PARAMETER; }
+            if pcb != 0 { self.write_out::<u32>(pcb, 0); }
             return ERROR_CPLIST_TOO_SMALL;
         }
         if p_cp_list == 0 || self.guest_write::<u32>(p_cp_list, cp).is_none() {
             return ERROR_INVALID_PARAMETER;
         }
-        if pcb != 0 && self.guest_write::<u32>(pcb, 4).is_none() {
-            return ERROR_INVALID_PARAMETER;
-        }
+        if pcb != 0 { self.write_out::<u32>(pcb, 4); }
         NO_ERROR
     }
 

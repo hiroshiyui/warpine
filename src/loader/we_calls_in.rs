@@ -370,7 +370,7 @@ pub(crate) fn owner_row(kind: &OwnerCallKind) -> &'static str {
 /// does not: a match without a wildcard, as [`owner_row`]'s.
 pub(crate) fn result_row(result: &ApiResult) -> Option<&'static str> {
     match result {
-        ApiResult::Normal(_) | ApiResult::ExitThread(_) | ApiResult::ExitProcess(_) | ApiResult::CallbackFrames(_) => None,
+        ApiResult::Normal(_) | ApiResult::ExitThread(_) | ApiResult::ExitProcess(_) | ApiResult::Unhandled(_) | ApiResult::CallbackFrames(_) => None,
         ApiResult::ExitListNext => Some("exit-list routine"),
         ApiResult::Callback { .. } => Some("sent message"),
         ApiResult::WmCreateCallback { .. } => Some("WM_CREATE"),

@@ -515,6 +515,10 @@ pub(crate) enum ApiResult {
     /// (`vcpu.rs` makes the calls, `seh.rs` the steps), then go on where
     /// it says.
     Unwind(Box<seh::Unwind>),
+    /// `DosRaiseException` on a thread without a handler, with the report
+    /// at the address: the default action, as when every handler passed the
+    /// exception on.
+    Unhandled(u32),
     /// `WrpQueryCallbackCaller` / `WrpLeaveCallback` (ADR-0207): answered
     /// from the thread's calls into the program, which `vcpu.rs` holds.
     CallbackFrames(callback_leave::CallbackQuery),
