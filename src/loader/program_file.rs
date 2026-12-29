@@ -158,7 +158,8 @@ impl super::Loader {
     /// The program `name` names, as `DosExecPgm` and `DosQueryAppType` look
     /// for it: one with a drive or a folder is that file; a plain name is
     /// looked for in the current directory, then in the directories of the
-    /// process's `PATH`. `extension` is what a name without one gets.
+    /// process's `PATH`, passing over folders of that name. `extension` is
+    /// what a name without one gets.
     pub(super) fn find_program(&self, name: &str, extension: &str) -> Result<ProgramFile, u32> {
         if name.is_empty() { return Err(ERROR_FILE_NOT_FOUND); }
         let file = name.rsplit(['\\', '/', ':']).next().unwrap_or(name);
@@ -170,15 +171,30 @@ impl super::Loader {
         // the window's keys (`key_relay.rs`, ADR-0014 addendum), so it no
         // longer runs in this process.
         if is_builtin_shell(&name) { return Ok(ProgramFile::Host(BUILTIN_SHELL_ARG.into())); }
-        let missing = match self.program_at(&name) {
-            Err(rc @ (ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)) => rc,
+        if name.contains(['\\', '/', ':']) { return self.program_at(&name); }
+        // No program there, but perhaps in the next directory.
+        let missing = |name: &str, rc: u32| match rc {
+            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => true,
+            ERROR_ACCESS_DENIED => self.is_folder(name),
+            _ => false,
+        };
+        let here = match self.program_at(&name) {
+            Err(rc) if missing(&name, rc) => rc,
             found => return found,
         };
-        if name.contains(['\\', '/', ':']) { return Err(missing); }
         let path = super::modpath::split_path(&self.env_value("PATH").unwrap_or_default());
-        path.iter().map(|dir| self.program_at(&super::modpath::join_path(dir, &name)))
-            .find(|found| !matches!(found, Err(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)))
-            .unwrap_or(Err(missing))
+        for dir in path {
+            let name = super::modpath::join_path(&dir, &name);
+            match self.program_at(&name) {
+                Err(rc) if missing(&name, rc) => {}
+                found => return found,
+            }
+        }
+        Err(here)
+    }
+
+    fn is_folder(&self, name: &str) -> bool {
+        self.shared.drive_mgr.lock_or_recover().query_path_info(name, 1).is_ok_and(|there| there.attributes.contains(super::vfs::FileAttribute::DIRECTORY))
     }
 
     /// The program that is the file `name`, or why there is none to read.
@@ -421,6 +437,21 @@ mod tests {
         assert!(rc == NO_ERROR || flags == 0xDEAD, "{name}: a failed call writes nothing");
         let start = l.find_program(name, "").and_then(|file| Program::read(&l.shared, &file)).and_then(|p| p.may_start());
         (if rc == NO_ERROR { Ok(flags) } else { Err(rc) }, start.err().unwrap_or(NO_ERROR))
+    }
+
+    /// The review of round 6b: a folder of the program's name in the current
+    /// directory kept the `PATH` from being searched.
+    #[test]
+    fn a_folder_of_the_name_is_passed_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let l = on(dir.path());
+        for folder in ["TOOL.EXE", "FIRST/TOOL.EXE", "BIN", "ONLY.EXE"] { std::fs::create_dir_all(dir.path().join(folder)).unwrap(); }
+        std::fs::write(dir.path().join("BIN/TOOL.EXE"), module(b"LX", 0)).unwrap();
+        l.guest_write_bytes(0x3200, b"PATH=C:\\FIRST;C:\\BIN\0\0").unwrap();
+        l.guest_write::<u32>(PIB_BASE + PIB_ENV_OFFSET, 0x3200).unwrap();
+        assert!(matches!(l.find_program("TOOL.EXE", ""), Ok(ProgramFile::Host(p)) if p.ends_with("BIN/TOOL.EXE")), "the one in PATH");
+        assert_eq!(l.find_program("ONLY.EXE", "").err(), Some(ERROR_ACCESS_DENIED), "a folder and nothing else");
+        assert_eq!(l.find_program("C:\\TOOL.EXE", "").err(), Some(ERROR_ACCESS_DENIED), "named with its place");
     }
 
     /// ADR-0247: what a file is, and why it is not started, by its header.

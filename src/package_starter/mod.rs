@@ -985,11 +985,15 @@ fn run(conn: &Conn, mut child: std::process::Child, handle: crate::loader::host_
         std::thread::Builder::new().name("starter-relay".into()).spawn(move || {
             let Ok(conn) = conn else { return };
             let passed = crate::loader::host_signal::passed_on_signals();
+            let later = crate::loader::host_signal::InTurn::default();
             loop {
                 match conn.recv() {
                     Ok(Some((packet, _))) => if let Some((sig, value)) = request::signal(&packet)
                         && passed.contains(&sig) {
-                        handle.pass_on(sig, value as usize);
+                        let to = Arc::clone(&handle);
+                        // The end does not wait for what a starting program is to take first.
+                        if crate::loader::host_signal::ends_a_process(sig) { to.pass_on(sig, value as usize); }
+                        else { later.run(move || { to.pass_on(sig, value as usize); }); }
                     },
                     // The relay went: so does the package (its program
                     // inside follows its anchor).

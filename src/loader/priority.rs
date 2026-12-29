@@ -22,10 +22,12 @@
 //! changes its own threads; it asks its children in turn.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use log::debug;
 
 use super::constants::*;
+use super::host_signal::ProcessHandle;
 use super::mutex_ext::MutexExt;
 use super::threads::{tid_of_vcpu, MAIN_TID};
 
@@ -103,6 +105,9 @@ pub struct Priorities {
     default: Priority,
     /// Of those set by themselves, and of those that they made.
     own: HashMap<u32, Priority>,
+    /// The children being started, with the changes of the tree since: they
+    /// have the priority from before, and are not yet among the children.
+    starting: HashMap<u32, Vec<Change>>,
 }
 
 impl Priorities {
@@ -121,7 +126,15 @@ impl Priorities {
 
     fn change_thread(&mut self, tid: u32, by: Change) { self.own.insert(tid, self.of(tid).changed(by)); }
 
-    fn change_all(&mut self, by: Change) { self.default = self.default.changed(by); }
+    /// The children being started that will hear of it.
+    fn change_all(&mut self, by: Change) -> Vec<u32> {
+        self.default = self.default.changed(by);
+        if !by.tree { return Vec::new(); }
+        self.starting.iter_mut().map(|(&pid, missed)| { missed.push(by); pid }).collect()
+    }
+
+    /// Child `pid` is among the children now, or is none: what it missed.
+    pub fn child_started(&mut self, pid: u32) -> Vec<Change> { self.starting.remove(&pid).unwrap_or_default() }
 }
 
 impl super::Loader {
@@ -139,7 +152,7 @@ impl super::Loader {
             return NO_ERROR;
         }
         if target == 0 || target == self.shared.process_id() {
-            self.change_priorities(by);
+            self.change_priorities(by).iter().for_each(|child| { child.ask_priority(by); });
             return NO_ERROR;
         }
         debug_assert!(matches!(scope, PRTYS_PROCESS | PRTYS_PROCESSTREE));
@@ -153,16 +166,19 @@ impl super::Loader {
         }
     }
 
-    /// Change this process's default priority, and with `tree` its
-    /// children's: its own call, or another process's.
-    pub(crate) fn change_priorities(&self, by: Change) {
-        self.shared.threads.priorities.lock_or_recover().change_all(by);
+    /// Change this process's default priority: its own call, or another
+    /// process's. With `tree` the children to ask for the same, each of
+    /// which may take a while to answer.
+    pub(crate) fn change_priorities(&self, by: Change) -> Vec<Arc<ProcessHandle>> {
+        let starting = self.shared.threads.priorities.lock_or_recover().change_all(by);
         self.show_priorities();
-        if !by.tree { return; }
-        let children: Vec<u32> = self.shared.process_mgr.lock_or_recover().children.keys().copied().collect();
-        for pid in children {
-            if let Some(child) = self.handle_of_process(pid) { child.ask_priority(by); }
-        }
+        if !by.tree { return Vec::new(); }
+        let (children, waited_for) = {
+            let processes = self.shared.process_mgr.lock_or_recover();
+            (processes.children.keys().copied().filter(|pid| !starting.contains(pid)).collect::<Vec<u32>>(),
+             processes.foreground().iter().filter(|(pid, _)| !starting.contains(pid)).map(|(_, p)| Arc::clone(p)).collect::<Vec<_>>())
+        };
+        children.into_iter().filter_map(|pid| self.handle_of_process(pid).map(Arc::new)).chain(waited_for).collect()
     }
 
     /// Write each running thread's priority into its information block.
@@ -187,10 +203,12 @@ impl super::Loader {
 }
 
 impl super::SharedState {
-    /// The priority a child started by the calling thread gets.
-    pub(crate) fn priority_for_child(&self) -> Priority {
+    /// The priority that child `pid`, started by the calling thread, gets.
+    pub(crate) fn child_starts(&self, pid: u32) -> Priority {
         let tid = self.threads.table.lock_or_recover().tid_of_tib(super::guest_mem::thread_tib()).unwrap_or(MAIN_TID);
-        self.threads.priorities.lock_or_recover().of(tid)
+        let mut priorities = self.threads.priorities.lock_or_recover();
+        priorities.starting.insert(pid, Vec::new());
+        priorities.of(tid)
     }
 }
 
@@ -209,6 +227,20 @@ mod tests {
     }
 
     fn shown(l: &Loader, tib: u32) -> u32 { l.guest_read(tib + TIB2_FROM_TIB + TIB2_PRI_OFFSET).unwrap() }
+
+    /// A change of the tree while a child is started: it has the priority
+    /// from before, and hears of the change once, whoever tells it.
+    #[test]
+    fn a_child_being_started_misses_no_change() {
+        let l = Loader::new_mock();
+        assert_eq!(l.shared.child_starts(7), Priority::default());
+        let by = |tree| Change::new(0, 5, tree).unwrap();
+        assert_eq!(l.shared.threads.priorities.lock_or_recover().change_all(by(true)), [7]);
+        assert!(l.change_priorities(by(false)).is_empty());
+        assert_eq!(l.shared.threads.priorities.lock_or_recover().child_started(7), [by(true)]);
+        assert!(l.shared.threads.priorities.lock_or_recover().change_all(by(true)).is_empty(), "it is among the children now");
+        assert!(l.shared.threads.priorities.lock_or_recover().child_started(7).is_empty());
+    }
 
     /// Each argument that is wrong has its error, and changes nothing.
     #[test]

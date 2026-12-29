@@ -135,6 +135,8 @@ impl super::Loader {
         if matches!(module, "PMDRAG" | "HELPMGR" | "PMWP" | "PMCTLS" | "PMSHAPI") { self.check_window_invariants(module, ordinal); }
         if !is_kernel_call(ordinal) { return; }
         self.check_kernel_invariants(ordinal);
+        // A call cut short by the program's end: nobody gets its answer.
+        if self.shutting_down() { return; }
         let Some(rc) = rc.filter(|&rc| rc != NO_ERROR) else { return };
         let name = super::api_registry::find(ordinal).map_or("?", |e| e.name);
         if let Some(wrong) = unlisted_answer(name, rc) { panic!("{wrong}"); }
@@ -207,6 +209,18 @@ mod tests {
         assert_eq!([fate("B", "ERROR_X"), fate("B", "ERROR_Y"), fate("C", "ERROR_E")], [Some(Fate::Answers), Some(Fate::Own), None]);
         assert_eq!(list.entry("B", "ERROR_Y").unwrap().test, Some("a_test"));
         assert_eq!(numbers("#define NO_ERROR 0\n#define ERROR_X   5\nx\n"), BTreeMap::from([("ERROR_X", 5)]));
+    }
+
+    /// The review of round 6b: a wait that the program's end cut short
+    /// ended it as if Warpine had an error.
+    #[test]
+    fn an_ending_program_gets_no_answer_to_judge() {
+        let loader = Loader::new_mock();
+        let wait = super::super::api_registry::find_by_module_and_name("DOSCALLS", "DosWaitChild").unwrap();
+        let judged = || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| loader.check_call(wait, None, Some(1)))).is_ok();
+        assert!(!judged(), "no answer of the call");
+        loader.shared.exit_requested.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(judged());
     }
 
     #[test]

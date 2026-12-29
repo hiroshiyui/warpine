@@ -687,7 +687,7 @@ impl super::Loader {
                         ExitListStart::Finished => return ThreadEnd::Process,
                         ExitListStart::NotStarted => {}
                     }
-                    self.end_process(SIGNAL_EXIT_CODE);
+                    self.end_process_by(SIGNAL_EXIT_CODE, TC_KILLPROCESS);
                     return ThreadEnd::Process;
                 }
                 SignalAction::Terminate { rc, tc } => {
@@ -699,7 +699,7 @@ impl super::Loader {
                         ExitListStart::Finished => return ThreadEnd::Process,
                         ExitListStart::NotStarted => {}
                     }
-                    self.end_process(rc);
+                    self.end_process_by(rc, tc);
                     return ThreadEnd::Process;
                 }
             }
@@ -4480,5 +4480,6 @@ pub(super) mod tests {
         loader.run_vcpu(vcpu, MAIN_VCPU_ID, 0);
         assert!(loader.shared.exit_requested.load(Ordering::Relaxed));
         assert_eq!(loader.shared.exit_code.load(Ordering::Relaxed), SIGNAL_EXIT_CODE as i32);
+        assert_eq!(loader.shared.end().tc, TC_KILLPROCESS, "its parent hears why (the review of round 6b)");
     }
 }

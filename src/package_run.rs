@@ -706,6 +706,8 @@ impl<'a> Start<'a> {
             if let Some(pid) = pid {
                 if let Some(link) = &anchor { register_namespace(link, pid); }
                 self.record_package(session, pid);
+                // Who asks this process something means the program inside.
+                if let Some(inside) = loader::host_signal::ProcessHandle::open(pid) { loader::host_signal::pass_requests_on(inside); }
             }
         };
         let portal = self.serve_portal();
@@ -724,7 +726,8 @@ impl<'a> Start<'a> {
                 if let Some(starter) = &starter { starter.finish(); }
                 shared.leave_thread_session();
                 let end = end.unwrap_or_else(|| loader::exit_report::End {
-                    code: 128 + status.signal().unwrap_or(0) as u32, tc: loader::constants::TC_EXCEPTION,
+                    code: 128 + status.signal().unwrap_or(0) as u32,
+                    tc: if loader::host_signal::ended_by_others(status) { loader::constants::TC_KILLPROCESS } else { loader::constants::TC_EXCEPTION },
                 });
                 loader::exit_report::report(end);
                 std::process::exit(end.code as i32);

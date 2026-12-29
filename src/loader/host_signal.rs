@@ -265,11 +265,16 @@ const _: () = assert!(std::mem::size_of::<QueuedInfo>() == std::mem::size_of::<l
 /// A child process held by a pidfd (Linux 5.3+): what is sent through it
 /// reaches exactly that process, never one that reused its pid.
 #[derive(Debug)]
-pub struct ProcessHandle { fd: OwnedFd, pid: u32 }
+pub struct ProcessHandle {
+    fd: OwnedFd,
+    pid: u32,
+    /// It is known to be a Warpine process: a session record named it.
+    recorded: bool,
+}
 
 /// How long a Warpine process that has just started is given to take the
 /// requests of others: before that, a signal would end it.
-const START_GRACE: Duration = Duration::from_secs(10);
+const START_GRACE: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(10) };
 /// The time between two looks at whether it does.
 const START_STEP: Duration = Duration::from_millis(5);
 
@@ -294,15 +299,18 @@ impl ProcessHandle {
         let fd = i32::try_from(fd).ok().filter(|&fd| fd >= 0)?;
         // SAFETY: `fd` was just returned by the kernel and is owned by no
         // one else.
-        Some(ProcessHandle { fd: unsafe { OwnedFd::from_raw_fd(fd) }, pid: host_pid })
+        Some(ProcessHandle { fd: unsafe { OwnedFd::from_raw_fd(fd) }, pid: host_pid, recorded: false })
     }
+
+    /// The host's id of it.
+    pub fn host(&self) -> u32 { self.pid }
 
     /// Host process `pid` started at `start` (a session record), if it is
     /// that one still.
     pub fn of_identity(pid: u32, start: u64) -> Option<Self> {
         // The pidfd holds the process it was opened on; the start time says
         // it is the recorded one.
-        let handle = Self::open(pid)?;
+        let handle = Self { recorded: true, ..Self::open(pid)? };
         (super::session_threads::proc_start_time(pid) == Some(start)).then_some(handle)
     }
 
@@ -311,9 +319,10 @@ impl ProcessHandle {
     /// False: it ended, or does not get there.
     fn takes(&self, sig: i32) -> bool {
         let of = |what: &str| format!("/proc/{}/{what}", self.pid);
+        // Of a process that is no descendant Landlock hides the program (ADR-0169).
         let same_program = || std::fs::read_link(of("exe")).ok().zip(std::env::current_exe().ok()).is_some_and(|(its, own)| its == own);
         let since = std::time::Instant::now();
-        while same_program() && !std::fs::read_to_string(of("status")).is_ok_and(|status| takes_signal(&status, sig)) {
+        while (self.recorded || same_program()) && !std::fs::read_to_string(of("status")).is_ok_and(|status| takes_signal(&status, sig)) {
             if since.elapsed() > START_GRACE || self.wait_exit(START_STEP) { return false; }
         }
         true
@@ -326,9 +335,10 @@ impl ProcessHandle {
     }
 
     /// Ask the process and its descendants to end (`DosStopSession`), once
-    /// it takes that. False when it has ended.
+    /// it takes that; one that does not get there ends by the signal.
+    /// False when it has ended.
     pub fn end_tree(&self) -> bool {
-        request_signal(HostRequest::KillTree).is_some_and(|sig| self.takes(sig) && self.send(sig))
+        request_signal(HostRequest::KillTree).is_some_and(|sig| { self.takes(sig); self.send(sig) })
     }
 
     /// Send host signal `sig` to the process. False once it has ended.
@@ -357,10 +367,7 @@ impl ProcessHandle {
     /// does with what its relay received (ADR-0200). One that is no wish to
     /// end the process waits until it takes them. False once it has ended.
     pub fn pass_on(&self, sig: i32, value: usize) -> bool {
-        let ends = [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM].into_iter()
-            .chain([HostRequest::Signal(XCPT_SIGNAL_KILLPROC), HostRequest::KillTree].into_iter().filter_map(request_signal))
-            .any(|s| s == sig);
-        (ends || self.takes(sig)) && self.queue(sig, value)
+        (ends_a_process(sig) || self.takes(sig)) && self.queue(sig, value)
     }
 
     /// Queue host signal `sig` with `value` to the process (as
@@ -412,6 +419,57 @@ impl ProcessHandle {
             }
         }
     }
+}
+
+/// Whether host signal `sig` is a wish to end a process.
+pub fn ends_a_process(sig: i32) -> bool {
+    [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM].contains(&sig)
+        || [HostRequest::Signal(XCPT_SIGNAL_KILLPROC), HostRequest::KillTree].into_iter().any(|r| request_signal(r) == Some(sig))
+}
+
+/// Whether a process with wait status `status` ended because another asked
+/// it to or killed it, before it could end by itself.
+pub fn ended_by_others(status: std::process::ExitStatus) -> bool {
+    std::os::unix::process::ExitStatusExt::signal(&status).is_some_and(|sig| sig == libc::SIGKILL || ends_a_process(sig))
+}
+
+/// What may take up to [`START_GRACE`], done one after another on a thread
+/// of its own, so that the thread that hears of requests goes on hearing.
+#[derive(Default)]
+pub struct InTurn(std::sync::OnceLock<Option<std::sync::mpsc::Sender<Task>>>);
+type Task = Box<dyn FnOnce() + Send>;
+
+impl InTurn {
+    pub fn run(&self, what: impl FnOnce() + Send + 'static) {
+        let queue = self.0.get_or_init(|| {
+            let (queue, turn) = std::sync::mpsc::channel::<Task>();
+            std::thread::Builder::new().name("os2-pass-on".into()).spawn(move || turn.into_iter().for_each(|what| what()))
+                .inspect_err(|e| log::warn!("requests to other processes are lost: {e}")).ok().map(|_| queue)
+        });
+        if let Some(queue) = queue { let _ = queue.send(Box::new(what)); }
+    }
+}
+
+/// Pass every request to this process on to the one `handle` holds: this
+/// one is the anchor of a package, whose program is that process, with the
+/// same OS/2 process id (ADR-0169). Ctrl+C at a terminal does what it did.
+pub fn pass_requests_on(handle: ProcessHandle) {
+    let handle = std::sync::Arc::new(handle);
+    let later = InTurn::default();
+    listen(false, move |request| {
+        let to = std::sync::Arc::clone(&handle);
+        match request {
+            // At once, whether it takes it or ends by it.
+            HostRequest::Signal(XCPT_SIGNAL_KILLPROC) | HostRequest::KillTree => { request_signal(request).map(|sig| to.send(sig)); }
+            HostRequest::Signal(signal) => later.run(move || { to.send_exception(signal); }),
+            HostRequest::Terminal(_) => {}
+            HostRequest::Priority => {
+                let changes: Vec<Change> = take_priority_changes().collect();
+                later.run(move || for by in changes { to.ask_priority(by); });
+            }
+            HostRequest::Flag(flag) => if let Some(arg) = take_flag_arg(flag) { later.run(move || { to.flag(flag, arg); }) },
+        }
+    });
 }
 
 /// Requests received but not yet read by the listener (`request_bit`).
@@ -693,6 +751,35 @@ mod tests {
         assert!(handle.takes(flag_signal()), "another program is not waited for");
         other.kill().unwrap();
         other.wait().unwrap();
+    }
+
+    /// The review of round 6b: a program that is no descendant's was not
+    /// known as Warpine's, and ended by what it could not take yet.
+    #[test]
+    fn a_recorded_process_is_waited_for_and_then_asked_to_end_all_the_same() {
+        let mut other = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let start = super::super::session_threads::proc_start_time(other.id()).unwrap();
+        let handle = ProcessHandle::of_identity(other.id(), start).expect("pidfd_open (Linux 5.3+)");
+        assert!(!handle.send_exception(XCPT_SIGNAL_INTR) && !handle.flag(0, 1), "it takes neither");
+        assert!(other.try_wait().unwrap().is_none(), "nor does it end by them");
+        assert!(handle.end_tree(), "what is to end does");
+        assert!(ended_by_others(other.wait().unwrap()));
+        assert!(!handle.end_tree(), "it has ended");
+        let crashed = std::process::Command::new("sh").args(["-c", "kill -SEGV $$"]).status().unwrap();
+        assert!(!ended_by_others(crashed));
+    }
+
+    /// Who hands something over goes on, and all is done in its order.
+    #[test]
+    fn what_takes_long_is_done_in_turn() {
+        let (hold, held) = std::sync::mpsc::channel::<()>();
+        let (done, seen) = std::sync::mpsc::channel();
+        let later = InTurn::default();
+        later.run(move || { let _ = held.recv(); });
+        for n in 0..3 { let done = done.clone(); later.run(move || { let _ = done.send(n); }); }
+        assert!(seen.try_recv().is_err(), "the first one still waits");
+        hold.send(()).unwrap();
+        assert_eq!(seen.iter().take(3).collect::<Vec<_>>(), [0, 1, 2]);
     }
 
     #[test]

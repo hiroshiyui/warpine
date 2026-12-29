@@ -311,6 +311,8 @@ impl super::Loader {
         if let Some(r) = relay.as_mut() { r.spawned(); }
         drop(child_handles);
         let mut child = spawned?;
+        self.shared.process_mgr.lock_or_recover().runs(new.pid, &child);
+        drop(new);
         // The child's output is relayed on this thread until it closes it,
         // then the child is waited for: no host thread the host could
         // refuse (security review 2026-12-08).

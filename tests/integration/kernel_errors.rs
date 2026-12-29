@@ -55,7 +55,7 @@ fn programs_are_controlled(width: &str, program: &str) {
     let state = tempfile::tempdir().expect("tempdir");
     let (out, code) = run_sample_args(program.to_str().expect("a path in UTF-8"), &[], 120,
                                       &[("WARPINE_CRASH_DIALOG", "off"), ("XDG_STATE_HOME", state.path().to_str().expect("a path in UTF-8"))]);
-    assert!(code == 0 && !out.contains("FAIL") && out.contains("process_control_test: done 36, 0 failed"), "exit code {code}:\n{out}");
+    assert!(code == 0 && !out.contains("FAIL") && out.contains("process_control_test: done 46, 0 failed"), "exit code {code}:\n{out}");
     let reports: Vec<String> = std::fs::read_dir(state.path().join("warpine")).expect("the reports").filter_map(Result::ok)
         .filter(|e| e.file_name().to_string_lossy().starts_with("warpine-crash-"))
         .map(|e| std::fs::read_to_string(e.path()).expect("a report")).collect();
@@ -66,6 +66,34 @@ fn programs_are_controlled(width: &str, program: &str) {
         assert!(report.contains("DOSCALLS.DosQueryModuleName(hmod="), "{report}");
         assert!(!report.contains("0x00000000: ?? ??") && !report.contains("???????? ???????? ???????? ????????"), "{report}");
     }
+}
+
+/// The same program in a package, which a program outside asks and ends:
+/// the process that runs it is not the one that was started (ADR-0169).
+fn packages_are_controlled(width: &str, program: &str) {
+    if !can_build() { return; }
+    let program = built("process_control_test", width).join(program);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (pkg, drive_c) = (dir.path().join("pkg"), dir.path().join("warpine/drive_c"));
+    for d in [&pkg, &drive_c] { std::fs::create_dir_all(d).expect("a folder"); }
+    for d in [&pkg, &drive_c] { std::fs::copy(&program, d.join("CONTROL.EXE")).expect("copy the program"); }
+    std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.control\"\nname = \"Control\"\nversion = \"1\"\nprogram = \"CONTROL.EXE\"\n")
+        .expect("write the manifest");
+    let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(drive_c.join("CONTROL.WAP")).output().expect("wap build");
+    assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+    let path = dir.path().to_str().expect("a path in UTF-8");
+    let mut run = Command::new("timeout");
+    run.arg("120").arg(warpine()).arg(&program).args(["package", "C:\\CONTROL.WAP", "C:\\CONTROL.EXE"]).envs(PINNED_ENV.iter().copied())
+        .envs([("WARPINE_NAMESPACES", "on"), ("WARPINE_HEADLESS", "1"), ("WARPINE_CRASH_DIALOG", "off"), ("RUST_LOG", "warn"),
+               ("XDG_DATA_HOME", path), ("XDG_STATE_HOME", path), ("XDG_RUNTIME_DIR", path), ("SDL_VIDEODRIVER", "dummy"), ("SDL_AUDIODRIVER", "dummy")])
+        .stdin(Stdio::null());
+    let out = run.output().expect("run warpine");
+    let (text, err) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if err.contains("no namespaces here") {
+        assert!(std::env::var_os("WARPINE_REQUIRE_NAMESPACES").is_none(), "no namespaces here, and they are required:\n{err}");
+        return;
+    }
+    assert!(out.status.success() && !text.contains("FAIL") && text.lines().filter(|l| l.starts_with("ok   ")).count() == 18, "{text}\n{err}");
 }
 
 /// `samples/session_test`: programs in windows of their own, on one desktop.
@@ -101,6 +129,10 @@ tests! {
     a_32_bit_program_controls_others: programs_are_controlled("lx", "process_control_test.exe");
     /// A WE program and its children.
     a_we_program_controls_others: programs_are_controlled("we", "process_control_test_we.exe");
+    /// A package of a 32-bit program, asked and ended by it.
+    a_32_bit_program_controls_a_package: packages_are_controlled("lx", "process_control_test.exe");
+    /// And of a WE program.
+    a_we_program_controls_a_package: packages_are_controlled("we", "process_control_test_we.exe");
     /// A 32-bit program's sessions.
     a_32_bit_program_has_sessions: sessions_do_as_they_are_told("lx", "session_test.exe");
     /// A WE program's sessions.

@@ -9,6 +9,7 @@
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
+use super::host_signal::ProcessHandle;
 use super::inherit::{self, Admission, ChildLimit};
 use super::mutex_ext::MutexExt;
 use super::SharedState;
@@ -33,6 +34,8 @@ pub(crate) struct NewChild {
     pub takes_files: bool,
     /// Until it is spawned.
     admission: Option<Admission>,
+    /// Once it is spawned.
+    program: Option<ProcessHandle>,
 }
 
 impl NewChild {
@@ -54,7 +57,7 @@ impl NewChild {
             Some(dir) => { cmd.env(super::npipe::PIPE_DIR_ENV, dir); }
             None => { cmd.env_remove(super::npipe::PIPE_DIR_ENV); }
         }
-        Ok(NewChild { cmd, shared: Arc::clone(shared), pid: admission.pid, takes_files: false, admission: Some(admission) })
+        Ok(NewChild { cmd, shared: Arc::clone(shared), pid: admission.pid, takes_files: false, admission: Some(admission), program: None })
     }
 
     /// Make it a session of its own (`START`, `WinStartApp`): a text
@@ -77,11 +80,16 @@ impl NewChild {
         self.cmd.stdin(Stdio::null());
     }
 
-    /// Its session is not this process's, but has its own number.
-    pub fn is_its_own_session(&mut self) { self.cmd.env(super::sessions::SESSION_ID_ENV, self.pid.to_string()); }
+    /// Its session is not this process's, but has its own number. It is no
+    /// child whose priority changes with this process's.
+    pub fn is_its_own_session(&mut self) {
+        self.cmd.env(super::sessions::SESSION_ID_ENV, self.pid.to_string());
+        self.shared.threads.priorities.lock_or_recover().child_started(self.pid);
+    }
 
     /// Spawn it. The command stays, with this process's copies of the
-    /// streams given to it, until the `NewChild` is dropped.
+    /// streams given to it, until the `NewChild` is dropped: by then the
+    /// child is where its starter keeps its children.
     pub fn spawn(&mut self) -> std::io::Result<Child> {
         let spawned = self.cmd.spawn();
         self.settle(&spawned);
@@ -100,6 +108,7 @@ impl NewChild {
 
     /// What was reserved for it is its own now, or given back.
     fn settle(&mut self, spawned: &std::io::Result<Child>) {
+        self.program = spawned.as_ref().ok().and_then(|child| ProcessHandle::open(child.id()));
         if let Some(admission) = self.admission.take() {
             inherit::child_started(&self.shared, admission, spawned.as_ref().ok().map(Child::id));
         }
@@ -107,8 +116,13 @@ impl NewChild {
 }
 
 impl Drop for NewChild {
-    /// One that was never spawned gives back what was reserved for it.
+    /// One that was never spawned gives back what was reserved for it; one
+    /// that was hears of the changes of priority it missed.
     fn drop(&mut self) {
+        let missed = self.shared.threads.priorities.lock_or_recover().child_started(self.pid);
+        if let Some(program) = self.program.take().filter(|_| !missed.is_empty()) {
+            super::host_signal::InTurn::default().run(move || for by in missed { program.ask_priority(by); });
+        }
         if let Some(admission) = self.admission.take() { inherit::child_started(&self.shared, admission, None); }
     }
 }

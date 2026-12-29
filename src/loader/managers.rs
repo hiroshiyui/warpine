@@ -536,6 +536,9 @@ pub struct ReapedChild {
 pub struct ProcessManager {
     pub current_disk: u8,     // 1=A, 2=B, 3=C (default)
     pub children: HashMap<u32, std::process::Child>,
+    /// The children with their ids that a call waits for from their start:
+    /// `EXEC_SYNC`'s, and those of the built-in CMD.EXE's command line.
+    foreground: Vec<(u32, std::sync::Arc<super::host_signal::ProcessHandle>)>,
     /// Background relay threads that forward child stdout to the parent VioManager.
     /// Keyed by the same PID used in `children`.  Must be joined after the child
     /// exits so no output is lost and the thread is properly reaped.
@@ -555,10 +558,30 @@ impl ProcessManager {
         ProcessManager {
             current_disk: 3, // C:
             children: HashMap::new(),
+            foreground: Vec::new(),
             relay_threads: HashMap::new(),
             discarded: std::collections::HashSet::new(),
             next_pid: super::constants::FIRST_CHILD_PROCESS_ID,
         }
+    }
+
+    /// `child`, with the id `pid`, runs and is waited for.
+    pub fn runs(&mut self, pid: u32, child: &std::process::Child) {
+        self.foreground.retain(|(_, p)| !p.wait_exit(std::time::Duration::ZERO));
+        self.foreground.extend(super::host_signal::ProcessHandle::open(child.id()).map(|p| (pid, std::sync::Arc::new(p))));
+    }
+
+    /// The children waited for now.
+    pub fn foreground(&self) -> &[(u32, std::sync::Arc<super::host_signal::ProcessHandle>)] { &self.foreground }
+
+    /// Those too, which are asked to end now.
+    pub fn end_foreground(&mut self) -> Vec<(u32, std::sync::Arc<super::host_signal::ProcessHandle>)> { std::mem::take(&mut self.foreground) }
+
+    /// Whether child `host`, waited for, was not asked to end yet; it is now.
+    pub fn ends(&mut self, host: u32) -> bool {
+        let before = self.foreground.len();
+        self.foreground.retain(|(_, p)| p.host() != host);
+        self.foreground.len() < before
     }
 
     /// Track a child process under a new id of this process's own

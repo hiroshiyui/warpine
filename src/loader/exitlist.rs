@@ -243,11 +243,19 @@ impl super::Loader {
         }
     }
 
+    /// [`end_process`](Self::end_process) for the reason `tc`, which its
+    /// parent hears.
+    pub(crate) fn end_process_by(&self, rc: u32, tc: u32) {
+        if !self.shared.threads.exit_list_active.load(Ordering::Acquire) {
+            self.shared.threads.ends_with(tc);
+            self.request_process_exit(rc);
+        }
+    }
+
     /// [`end_process`](Self::end_process) for a program that cannot go on.
     pub(crate) fn end_by_trap(&self) {
         const TRAP_EXIT_CODE: u32 = 1;
-        self.shared.threads.ends_with(TC_TRAP);
-        self.end_process(TRAP_EXIT_CODE);
+        self.end_process_by(TRAP_EXIT_CODE, TC_TRAP);
     }
 
     /// Claim exit-list processing for thread `vcpu_id` (the process ends

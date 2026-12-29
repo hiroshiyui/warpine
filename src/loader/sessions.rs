@@ -38,6 +38,7 @@ use super::mutex_ext::MutexExt;
 use super::pm_startapp::{bounded_swp, StartOptions, SAF_BACKGROUND, SAF_MAXIMIZED, SAF_MINIMIZED, START_ENV, START_INVISIBLE, START_KEEP_WINDOW};
 use super::pm_switch::SWL_VISIBLE;
 use super::pm_types::handle_slot;
+use super::signals::{KILL_GRACE, KILL_GRACE_PARENT_MARGIN};
 use super::session_records::{format_session_table, parse_session_table, Identity, SessionLine, MAX_SESSION_LINE, MAX_SESSION_LINES};
 use super::SharedState;
 use crate::desktop::client::DesktopLink;
@@ -596,9 +597,23 @@ impl super::Loader {
         self.shared.publish_sessions();
         for process in stopped {
             // One that has ended meanwhile is as asked.
-            match process { Some(p) => { p.end_tree(); } None => warn!("  DosStopSession: this host gives no handle of a process") }
+            match process { Some(p) => stop_program(p), None => warn!("  DosStopSession: this host gives no handle of a process") }
         }
         NO_ERROR
+    }
+}
+
+/// Ask `program` and what it started to end, on a thread of its own, as one
+/// that has just started takes a while to hear it; end it if it does not.
+fn stop_program(program: Arc<ProcessHandle>) {
+    let asked = Arc::clone(&program);
+    let spawned = std::thread::Builder::new().name("os2-session-stop".into()).spawn(move || {
+        asked.end_tree();
+        if !asked.wait_exit(KILL_GRACE + KILL_GRACE_PARENT_MARGIN) { asked.send(libc::SIGKILL); }
+    });
+    if let Err(e) = spawned {
+        warn!("  DosStopSession: no thread to wait for the program: {e}");
+        program.end_tree();
     }
 }
 

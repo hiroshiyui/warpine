@@ -67,7 +67,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::constants::*;
-use super::host_signal::{HostRequest, ProcessHandle};
+use super::host_signal::{HostRequest, InTurn, ProcessHandle};
 use super::mutex_ext::MutexExt;
 use super::threads::MAIN_TID;
 use super::vm_backend::VcpuBackend;
@@ -448,7 +448,7 @@ pub(crate) fn post_signal(shared: &SharedState, signal: u32) {
     if !main_runs {
         // No thread 1 to run handlers or the exit list.
         if ends {
-            if signal == XCPT_SIGNAL_KILLPROC { shared.threads.ends_with(TC_KILLPROCESS); }
+            shared.threads.ends_with(TC_KILLPROCESS);
             request_exit(shared, SIGNAL_EXIT_CODE);
         }
         return;
@@ -730,9 +730,14 @@ impl super::Loader {
         if sent { NO_ERROR } else { ERROR_INVALID_PROCID }
     }
 
-    /// `DosKillProcess(DKP_PROCESSTREE)` for every running child.
+    /// `DosKillProcess(DKP_PROCESSTREE)` for every running child, those
+    /// that a call waits for from their start among them.
     pub(crate) fn kill_children(&self) {
-        let pids: Vec<u32> = self.shared.process_mgr.lock_or_recover().children.keys().copied().collect();
+        let (pids, waited_for) = {
+            let mut processes = self.shared.process_mgr.lock_or_recover();
+            (processes.children.keys().copied().collect::<Vec<u32>>(), processes.end_foreground())
+        };
+        if let Some(sig) = super::host_signal::request_signal(HostRequest::KillTree) { for (_, child) in waited_for { child.send(sig); } }
         for pid in pids {
             self.kill_child(pid, DKP_PROCESSTREE);
         }
@@ -787,9 +792,8 @@ impl super::Loader {
     /// could not, the exit code -1 (the reference: "If no process furnishes
     /// a result code") and what ended it.
     pub(crate) fn child_result(&self, pid: u32, host: u32, status: std::process::ExitStatus) -> super::exit_report::End {
-        use std::os::unix::process::ExitStatusExt;
         use super::exit_report::End;
-        let killed = self.shared.kills.lock_or_recover().reaped(pid) || status.signal() == Some(libc::SIGKILL);
+        let killed = self.shared.kills.lock_or_recover().reaped(pid) || super::host_signal::ended_by_others(status);
         self.shared.child_end(host, status)
             .unwrap_or(End { code: NO_RESULT_CODE, tc: if killed { TC_KILLPROCESS } else { TC_EXCEPTION } })
     }
@@ -830,6 +834,7 @@ impl super::Loader {
     pub(crate) fn listen_for_signals(&self) {
         let shared = Arc::clone(&self.shared);
         let vm = Arc::clone(&self.vm);
+        let later = InTurn::default();
         super::host_signal::listen(true, move |request| {
             let loader = super::Loader { vm: Arc::clone(&vm), shared: Arc::clone(&shared) };
             match request {
@@ -843,29 +848,43 @@ impl super::Loader {
                 }
                 // No program has a handler for OS/2 1.x's process flags
                 // that Warpine calls: the default, to ignore one.
-                HostRequest::Priority => super::host_signal::take_priority_changes().for_each(|by| loader.change_priorities(by)),
+                HostRequest::Priority => loader.take_priority_changes(&later),
                 HostRequest::Flag(flag) => { let _ = super::host_signal::take_flag_arg(flag); }
             }
         });
     }
 
+    /// Change the priorities as others asked, and have the children asked in turn.
+    fn take_priority_changes(&self, later: &InTurn) {
+        for by in super::host_signal::take_priority_changes() {
+            let children = self.change_priorities(by);
+            if !children.is_empty() { later.run(move || children.iter().for_each(|child| { child.ask_priority(by); })); }
+        }
+    }
+
     /// The same for the built-in `CMD.EXE`, which has no thread in guest
     /// code: asked to end, it stops at its next command in a window
     /// ([`asked_to_end`]), and at once on its standard streams, where it may
-    /// wait for input for good.
+    /// wait for input for good: the program it runs is asked too then.
     pub(crate) fn shell_listens(&self, on_streams: bool) {
         let shared = Arc::clone(&self.shared);
         let vm = Arc::clone(&self.vm);
+        let later = InTurn::default();
         super::host_signal::listen(false, move |request| {
+            let loader = super::Loader { vm: Arc::clone(&vm), shared: Arc::clone(&shared) };
             match request {
                 HostRequest::Signal(XCPT_SIGNAL_KILLPROC) => {}
-                HostRequest::KillTree => super::Loader { vm: Arc::clone(&vm), shared: Arc::clone(&shared) }.kill_children(),
-                HostRequest::Priority => { super::host_signal::take_priority_changes().for_each(drop); return; }
+                HostRequest::KillTree => loader.kill_children(),
+                HostRequest::Priority => { loader.take_priority_changes(&later); return; }
                 HostRequest::Flag(flag) => { let _ = super::host_signal::take_flag_arg(flag); return; }
                 HostRequest::Signal(_) | HostRequest::Terminal(_) => { super::host_signal::interrupt(); return; }
             }
             end_session(&shared);
             if on_streams {
+                let runs = shared.process_mgr.lock_or_recover().end_foreground();
+                if let Some(sig) = super::host_signal::request_signal(HostRequest::Signal(XCPT_SIGNAL_KILLPROC)) {
+                    for (_, program) in runs { program.send(sig); }
+                }
                 shared.threads.ends_with(TC_KILLPROCESS);
                 shared.leave_thread_session();
                 super::exit_report::report(super::exit_report::End { code: SIGNAL_EXIT_CODE, ..shared.end() });
@@ -1021,13 +1040,19 @@ mod tests {
         FocusKey { group, package: package.into() }
     }
 
+    /// How the second of [`two_processes`] ends when interrupted.
+    const INTERRUPTED: i32 = 9;
+
     /// This process's identity, and a second live process's (a `sleep`
     /// child, to be killed by the caller).
     fn two_processes() -> (super::super::session_threads::Identity, super::super::session_threads::Identity, std::process::Child) {
         use super::super::session_threads::{Identity, proc_start_time};
         let pid = std::process::id();
         let a_id = Identity { pid, start: proc_start_time(pid).unwrap() };
-        let child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        // One that takes `XCPT_SIGNAL_INTR`, as a program that runs does.
+        let taken = super::super::host_signal::host_signal_for(XCPT_SIGNAL_INTR).unwrap();
+        let child = std::process::Command::new("sh")
+            .args(["-c", &format!("trap 'exit {INTERRUPTED}' {taken}; while :; do sleep 0.02; done")]).spawn().unwrap();
         let cpid = child.id();
         let b_id = (0..100).find_map(|_| proc_start_time(cpid).or_else(|| {
             std::thread::sleep(std::time::Duration::from_millis(10)); None
@@ -1211,11 +1236,10 @@ mod tests {
 
     /// Ctrl+C typed to a process (its console, a VIO window) goes on to the
     /// screen group's signal focus when another process holds it: here a
-    /// `sleep` holding it, which the host signal for `XCPT_SIGNAL_INTR`
-    /// ends (it has no handler for it); this process takes none.
+    /// shell, which ends by the host signal for `XCPT_SIGNAL_INTR`; this
+    /// process takes none.
     #[test]
     fn typed_ctrl_c_goes_on_to_the_focus() {
-        use std::os::unix::process::ExitStatusExt;
         let dir = tempfile::tempdir().unwrap();
         let (a_id, b_id, mut child) = two_processes();
         in_group(Some(key(80, "-")));
@@ -1223,7 +1247,7 @@ mod tests {
         assert_eq!(b.dos_set_signal_exception_focus(SIG_SETFOCUS, 0), NO_ERROR);
         assert!(a.keyboard_signal(0x03), "Ctrl+C");
         let status = child.wait().unwrap();
-        assert_eq!(status.signal(), super::super::host_signal::host_signal_for(XCPT_SIGNAL_INTR), "sent on to the focus");
+        assert_eq!(status.code(), Some(INTERRUPTED), "sent on to the focus");
         assert!(!a.shared.threads.signal_pending.load(Ordering::Acquire), "not taken here");
         // The holder gone: typed Ctrl+C is this process's again.
         assert!(a.keyboard_signal(0x03));

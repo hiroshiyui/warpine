@@ -1004,7 +1004,10 @@ impl SessionTables<'_> {
         Ok(self.record_of(os2pid)?.map(|rec| rec.threads))
     }
 
+    /// The record of `os2pid`'s program: a package's anchor has the same
+    /// id, and no thread of the program's.
     fn record_of(&self, os2pid: u32) -> std::io::Result<Option<Record>> {
+        let mut anchor = None;
         for (i, entry) in std::fs::read_dir(self.l.path(""))?.enumerate() {
             if i >= MAX_ENTRIES { break; }
             let file = entry?.file_name();
@@ -1012,10 +1015,11 @@ impl SessionTables<'_> {
             let Some(name) = file.to_str() else { continue };
             if let Some(Some(rec)) = self.l.read(name)?
                 && rec.who.pid == owner && rec.os2pid == os2pid && self.session.is_alive(rec.who) {
-                return Ok(Some(rec));
+                if rec.threads > 0 { return Ok(Some(rec)); }
+                anchor = Some(rec);
             }
         }
-        Ok(None)
+        Ok(anchor)
     }
 
     /// The OS/2 id of live session process `host_pid` (its `p-` record),

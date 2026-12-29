@@ -410,6 +410,8 @@ impl CmdShell {
 
         let spawned = new.spawn();
         if let Some(r) = relay.as_mut() { r.spawned(); }
+        // What the shell's tree is asked is asked of it too.
+        if let Ok(child) = &spawned { self.shared.process_mgr.lock_or_recover().runs(new.pid, child); }
         // The write ends are the program's alone now, so the next command
         // sees the pipe end when it does.
         drop((new, pipe_write));
@@ -500,7 +502,9 @@ impl CmdShell {
             let stop = crate::loader::interrupt::call_interrupted(&self.shared)
                 || self.ending();
             if stop && asked.is_none() {
-                if let Ok(pid) = i32::try_from(child.id()) {
+                // Asked twice, it would end without its exit list.
+                if self.shared.process_mgr.lock_or_recover().ends(child.id())
+                    && let Ok(pid) = i32::try_from(child.id()) {
                     // SAFETY: kill(2) on the pid of a child this shell
                     // started and has not yet reaped; no memory involved.
                     unsafe { libc::kill(pid, libc::SIGTERM) };

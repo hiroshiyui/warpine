@@ -132,9 +132,11 @@ impl super::Loader {
     /// DosVerifyPidTid(PID pid, TID tid): whether thread `tid` of process
     /// `pid` runs. Of another process of the session only the number of its
     /// threads is known: one numbered up to that is taken to run
-    /// (Warpine's, unverified).
+    /// (Warpine's, unverified). A package's program hears only of its own
+    /// package's.
     pub fn dos_verify_pid_tid(&self, pid: u32, tid: u32) -> u32 {
         if pid != self.shared.process_id() {
+            if self.handle_of_process(pid).is_none() { return ERROR_INVALID_PROCID; }
             let threads = self.shared.thread_slots.lock_or_recover().session()
                 .and_then(|s| s.tables().ok()?.threads_of(pid).ok()?);
             return match threads {

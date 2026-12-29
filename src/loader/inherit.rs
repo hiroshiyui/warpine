@@ -398,7 +398,7 @@ pub(crate) fn admit_child(shared: &super::SharedState, cmd: &mut std::process::C
     // overrides a `WARPINE_CLOCK` start date the child would otherwise reread.
     cmd.env(super::clock::CLOCK_OFFSET_ENV, shared.clock.offset_ms().to_string());
     // The priority of the thread that starts it (`priority.rs`).
-    cmd.env(super::priority::PRIORITY_ENV, shared.priority_for_child().word().to_string());
+    cmd.env(super::priority::PRIORITY_ENV, shared.child_starts(pid).word().to_string());
     // The session's shared arena (`shared_arena.rs`).
     match shared.arena.get() {
         Some(arena) => arena.pass_to(cmd),

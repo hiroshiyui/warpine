@@ -779,7 +779,7 @@ ERROR_INVALID_PROCID = "answers: no such process, or one that a package's progra
 ERROR_NOT_DESCENDANT = "answers: the tree of a process that is neither the program nor a child of it"
 
 [DosVerifyPidTid]
-ERROR_INVALID_PROCID = "answers: no such process"
+ERROR_INVALID_PROCID = "answers: no such process, or one that a package's program does not reach"
 ERROR_INVALID_THREADID = "answers: no such thread in the process"
 
 # Signals and exceptions.
