@@ -298,7 +298,6 @@ answer = "later: direct video; needs its own plan"
 answer = "never: without a public description, or for screens with palettes"
 
 [WE]
-DOSCALLS.DosDumpProcess = "before 1.0: a WE program can be dumped as a 32-bit one (round 6b)"
 PMWIN.WinCreateDlg = "before 1.0: the last PM calls of 32-bit programs only (round 7)"
 PMWIN.WinSetErrorInfo = "before 1.0: the last PM calls of 32-bit programs only (round 7)"
 UCONV.UniQueryUconvObject = "before 1.0: the rest of the module (round 9)"

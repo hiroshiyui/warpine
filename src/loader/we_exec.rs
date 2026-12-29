@@ -580,7 +580,7 @@ const PARTLY: &[(&str, &str, &str)] = &[];
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages brought down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 345), (Reach::Whole, 728)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 346), (Reach::Whole, 728)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and the
 /// tables that say which of its pointers are taken where they are.
@@ -1736,6 +1736,34 @@ impl super::Loader {
             (WeRefused::PmFailure, Refusal::Arguments) => self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS),
             (WeRefused::PmFailure, Refusal::NoMemory) => self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY),
         }
+    }
+
+    /// What a crash report says of the WE call about to be made, read
+    /// before it changes anything, and the stack it was made on:
+    /// [`we_record_call`](Self::we_record_call) puts it into the ring.
+    pub(crate) fn we_note_call(&self, vcpu: &dyn VcpuBackend, ordinal: u32) -> Option<(String, u64)> {
+        let (regs, upper) = (vcpu.get_regs().ok()?, vcpu.get_upper_regs().ok()?);
+        let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
+        let arg = |i: usize| registers.get(i).copied().or_else(|| self.we_stack_arg(regs.rsp, i - REGISTER_ARGS)).unwrap_or(0);
+        let text = super::api_trace::format_call_of(super::api_trace::ordinal_to_name(ordinal), ordinal, &arg,
+                                                    &|ptr| self.string_at(GuestPtr::wide(ptr)));
+        Some((text, regs.rsp))
+    }
+
+    /// The call `noted` before it was made, into the ring of the last
+    /// calls (`api_ring.rs`), with its result when the registers `after`
+    /// it say that it has returned.
+    pub(crate) fn we_record_call(&self, after: Option<&super::vm_backend::GuestRegs>, ordinal: u32, noted: Option<(String, u64)>) {
+        let Some((call_str, rsp)) = noted else { return };
+        let returned = after.filter(|r| r.rsp == rsp.wrapping_add(RETURN_ADDRESS_BYTES));
+        self.shared.api_ring.lock_or_recover().push(super::ApiCallRecord {
+            ordinal,
+            module: super::api_trace::module_for_ordinal(ordinal),
+            name: super::api_trace::ordinal_to_name(ordinal),
+            call_str,
+            ret_val: returned.map_or(0, |r| r.rax),
+            seq: 0, // overwritten by ApiRingBuffer::push()
+        });
     }
 
     /// A WE call's return with RAX `rax`, past its 8-byte return address. A
@@ -2989,10 +3017,13 @@ mod tests {
         for (i, _) in source.match_indices("handler: |l,v,") {
             let before = &source[..i];
             let name = before.rsplit_once("name: \"").and_then(|(_, n)| n.split_once('"')).map(|(n, _)| n).expect("its name");
+            // It shows the vCPU's registers, and takes its arguments
+            // from the boundary.
+            if name == "DosDumpProcess" { continue; }
             assert!(!WE_CALLS.iter().any(|c| c.name == name), "{name} reads the vCPU");
             found += 1;
         }
-        assert!(found >= 7, "the handlers that read the vCPU are found ({found})");
+        assert!(found >= 6, "the handlers that read the vCPU are found ({found})");
     }
 
     /// Round nine follow-ups: the C++ unwinder's calls go on to the vCPU

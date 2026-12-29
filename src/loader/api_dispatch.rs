@@ -146,7 +146,7 @@ impl super::Loader {
             module: api_mod,
             name: api_name,
             call_str,
-            ret_val,
+            ret_val: u64::from(ret_val),
             seq: 0, // overwritten by ApiRingBuffer::push()
         });
 

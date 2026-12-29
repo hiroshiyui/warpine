@@ -112,6 +112,17 @@ static int child(const char *part)
     }
 }
 
+/* DosDumpProcess: a report of the program while it goes on (where, and
+ * what it holds, the integration test looks at). */
+static void dumps(void)
+{
+    is("no dump while they are off", DosDumpProcess(DDP_PERFORMPROCDUMP, 0, 0), ERROR_INVALID_PARAMETER);
+    is("dumps on", DosDumpProcess(DDP_ENABLEPROCDUMP, 0, 0), NO_ERROR);
+    is("a dump", DosDumpProcess(DDP_PERFORMPROCDUMP, 0, 0), NO_ERROR);
+    is("no other flag", DosDumpProcess(77, 0, 0), ERROR_INVALID_PARAMETER);
+    is("dumps off", DosDumpProcess(DDP_DISABLEPROCDUMP, 0, 0), NO_ERROR);
+}
+
 static void priorities(void)
 {
     RESULTCODES result;
@@ -177,6 +188,7 @@ int main(int argc, char **argv)
     DosGetInfoBlocks(&tib, &pib);
     DosQueryModuleName(pib->pib_hmte, sizeof program, program);
     if (argc == 3 && strcmp(argv[1], "child") == 0) return child(argv[2]);
+    dumps();
     ends();
     priorities();
     printf("process_control_test: done %d, %d failed\n", passed, failed);

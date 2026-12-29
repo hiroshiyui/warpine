@@ -10,6 +10,7 @@
 use super::{GuestRegs, GuestSregs, Loader, ApiCallRecord};
 use super::mutex_ext::MutexExt;
 use super::vm_backend::VcpuBackend;
+use super::guest_ptr::GuestPtr;
 use super::constants::{ERROR_INVALID_PARAMETER, NO_ERROR};
 use std::fmt::Write as FmtWrite;
 use std::io::Write as IoWrite;
@@ -54,6 +55,8 @@ pub struct CrashReport {
     pub vcpu_id:     u32,
     pub context:     CrashContext,
     pub regs:        GuestRegs,
+    /// R8 to R15, which only a WE program has.
+    pub upper:       [u64; 8],
     /// A WE program: its registers and stack at their 64-bit width.
     pub wide:        bool,
     pub sregs:       GuestSregs,
@@ -64,7 +67,7 @@ pub struct CrashReport {
     /// address); `None` where the guest could not read them (shown `??`).
     pub code_bytes:  Vec<Option<u8>>,
     /// Flat guest address `code_bytes` were read from.
-    pub code_addr:   u32,
+    pub code_addr:   u64,
     pub exe_name:    String,
     pub timestamp:   std::time::SystemTime,
     /// Snapshot of the API call ring buffer at crash time (oldest first).
@@ -90,34 +93,32 @@ impl Loader {
     ) -> CrashReport {
         let regs  = vcpu.get_regs().unwrap_or_default();
         let sregs = vcpu.get_sregs().unwrap_or_default();
+        let wide = self.is_we();
+
+        // Effective ESP: for a 16-bit SS (D/B=0) the CPU addresses SS.base+SP.
+        let stack_at = if wide {
+            regs.rsp
+        } else if sregs.ss.db == 0 {
+            u64::from(sregs.ss.base as u32 + regs.rsp as u16 as u32)
+        } else {
+            u64::from(regs.rsp as u32)
+        };
 
         // Choose the flat address to disassemble:
         // - GuestException: use fault_eip (adjusted for 16-bit CS if needed)
         // - everything else: use current RIP
-        let flat_code_addr: u32 = match &context {
+        let code_addr = match &context {
             CrashContext::GuestException { fault_eip, .. } => {
-                if sregs.cs.db == 0 {
-                    sregs.cs.base as u32 + *fault_eip
-                } else {
-                    *fault_eip
-                }
+                u64::from(if sregs.cs.db == 0 && !wide { sregs.cs.base as u32 + *fault_eip } else { *fault_eip })
             }
-            CrashContext::PassedOn { address, .. } => *address,
+            CrashContext::PassedOn { address, .. } => u64::from(*address),
             // The caller's code: the thunk says nothing.
-            CrashContext::MissingCall { .. } => self.guest_read::<u32>(regs.rsp as u32).unwrap_or(regs.rip as u32),
-            _ => regs.rip as u32,
+            CrashContext::MissingCall { .. } | CrashContext::Requested => {
+                let caller = if wide { self.read_at::<u64>(GuestPtr::wide(stack_at)) } else { self.guest_read::<u32>(stack_at as u32).map(u64::from) };
+                caller.unwrap_or(regs.rip)
+            }
+            _ => regs.rip,
         };
-
-        let code_bytes = self.crash_code_bytes(flat_code_addr);
-
-        // Effective ESP: for a 16-bit SS (D/B=0) the CPU addresses SS.base+SP.
-        let flat_esp: u32 = if sregs.ss.db == 0 {
-            sregs.ss.base as u32 + regs.rsp as u16 as u32
-        } else {
-            regs.rsp as u32
-        };
-
-        let stack_words = self.crash_stack_words(flat_esp);
 
         let exe_name    = self.shared.exe_name.lock_or_recover().clone();
         let api_history = self.shared.api_ring.lock_or_recover().snapshot();
@@ -127,11 +128,12 @@ impl Loader {
             vcpu_id,
             context,
             regs,
-            wide: false,
+            upper: vcpu.get_upper_regs().unwrap_or_default(),
+            wide,
             sregs,
-            stack_words,
-            code_bytes,
-            code_addr: flat_code_addr,
+            stack_words: self.crash_stack_words(stack_at),
+            code_bytes: self.crash_code_bytes(code_addr),
+            code_addr,
             exe_name,
             timestamp: std::time::SystemTime::now(),
             api_history,
@@ -150,11 +152,9 @@ impl Loader {
         });
         let mut report = self.collect_crash_report(vcpu, vcpu_id, context);
         let Some([_vector, _error, rip, _cs, rflags, rsp, _ss]) = frame else { return report };
-        report.wide = true;
         (report.regs.rip, report.regs.rsp, report.regs.rflags) = (rip, rsp, rflags);
-        report.stack_words = (0..CRASH_STACK_WORDS).map(|i| {
-            self.read_at::<u32>(super::guest_ptr::GuestPtr::wide(rsp.checked_add(u64::from(i) * 4)?))
-        }).collect();
+        report.stack_words = self.crash_stack_words(rsp);
+        (report.code_addr, report.code_bytes) = (rip, self.crash_code_bytes(rip));
         report
     }
 
@@ -163,14 +163,24 @@ impl Loader {
     /// guest would read it: `None` in Warpine's protected memory. Code
     /// review 2026-12-04: `system_read` here printed descriptor and page
     /// tables to stderr and the report file for a guest jumping there.
-    pub(crate) fn crash_code_bytes(&self, addr: u32) -> Vec<Option<u8>> {
-        (0..CRASH_CODE_BYTES).map(|i| self.guest_read::<u8>(addr.wrapping_add(i))).collect()
+    pub(crate) fn crash_code_bytes(&self, addr: u64) -> Vec<Option<u8>> {
+        (0..CRASH_CODE_BYTES).map(|i| self.crash_read(addr, i)).collect()
     }
 
-    /// The stack words a report shows from `esp`, a guest-chosen address
+    /// The stack words a report shows from `at`, a guest-chosen address
     /// read as the guest would (see [`Self::crash_code_bytes`]).
-    pub(crate) fn crash_stack_words(&self, esp: u32) -> Vec<Option<u32>> {
-        (0..CRASH_STACK_WORDS).map(|i| self.guest_read::<u32>(esp.wrapping_add(i * 4))).collect()
+    pub(crate) fn crash_stack_words(&self, at: u64) -> Vec<Option<u32>> {
+        (0..CRASH_STACK_WORDS).map(|i| self.crash_read(at, i * 4)).collect()
+    }
+
+    /// The value `offset` bytes past `at`, at the program's width: a 32-bit
+    /// program's addresses go round at 4 GB.
+    fn crash_read<T: super::guest_ptr::GuestValue>(&self, at: u64, offset: u32) -> Option<T> {
+        if self.is_we() {
+            self.read_at(GuestPtr::wide(at.checked_add(u64::from(offset))?))
+        } else {
+            self.guest_read((at as u32).wrapping_add(offset))
+        }
     }
 
     /// Format `report`, print it to stderr, and write it to
@@ -333,6 +343,10 @@ fn format_crash_report(r: &CrashReport) -> String {
                     [("RSI", regs.rsi), ("RDI", regs.rdi)], [("RBP", regs.rbp), ("RSP", regs.rsp)]] {
             let _ = writeln!(out, "  {}=0x{:016X}  {}=0x{:016X}", row[0].0, row[0].1, row[1].0, row[1].1);
         }
+        for (i, pair) in r.upper.chunks(2).enumerate() {
+            let n = 8 + 2 * i;
+            let _ = writeln!(out, "  {:<3}=0x{:016X}  {:<3}=0x{:016X}", format!("R{n}"), pair[0], format!("R{}", n + 1), pair[1]);
+        }
     } else {
         let _ = writeln!(out, "  EIP=0x{:08X}  EFLAGS=0x{:08X}", regs.rip, regs.rflags);
         let _ = writeln!(out, "  EAX=0x{:08X}  EBX=0x{:08X}  ECX=0x{:08X}  EDX=0x{:08X}",
@@ -398,9 +412,9 @@ fn format_crash_report(r: &CrashReport) -> String {
 
 /// A hex dump of `bytes` from `base_addr`; an unreadable byte (`None`)
 /// shows as `??` and `.`.
-fn hex_dump(out: &mut String, base_addr: u32, bytes: &[Option<u8>]) {
+fn hex_dump(out: &mut String, base_addr: u64, bytes: &[Option<u8>]) {
     for (row, chunk) in bytes.chunks(16).enumerate() {
-        let addr = base_addr.wrapping_add(row as u32 * 16);
+        let addr = base_addr.wrapping_add(row as u64 * 16);
         let _ = write!(out, "  0x{:08X}: ", addr);
         for b in chunk {
             match b {
@@ -553,6 +567,7 @@ mod tests {
                 rbp: 0x001FFFE0,
                 rflags: 0x00000246,
             },
+            upper: std::array::from_fn(|i| 0x0123_4567_89AB_CD00 + i as u64 + 8),
             wide: false,
             sregs: GuestSregs::default(),
             stack_words: vec![Some(0xDEADBEEFu32); 32],
@@ -571,6 +586,7 @@ mod tests {
     #[test]
     fn a_we_programs_report_is_of_the_program() {
         let l = Loader::new_mock();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
         let vcpu = crate::loader::vm_backend::mock::MockVcpu::new();
         l.guest_write::<u32>(0x5000, 0xFEED_F00D).unwrap();
         let r = l.collect_we_crash_report(&vcpu, 3, Some([14, 0x14, 0, 0x0B, 0x1_0046, 0x5000, 0x13]));
@@ -579,9 +595,23 @@ mod tests {
         assert!(text.contains("RIP=0x0000000000000000  RFLAGS=0x00010046") && text.contains("RSP=0x0000000000005000"), "{text}");
         assert!(text.contains("ESP flat 0x00005000") && text.contains("0x00005000: FEEDF00D"), "{text}");
         // A frame that cannot be read, and a stack at the end of memory.
-        assert!(!l.collect_we_crash_report(&vcpu, 3, None).wide);
+        assert!(l.collect_we_crash_report(&vcpu, 3, None).wide);
         let end = l.collect_we_crash_report(&vcpu, 3, Some([14, 4, 0x1000, 0x0B, 2, u64::MAX - 4, 0x13]));
         assert_eq!(end.stack_words, vec![None; CRASH_STACK_WORDS as usize]);
+    }
+
+    /// A WE program's report has all sixteen registers, whole; a 32-bit
+    /// program's the eight it has.
+    #[test]
+    fn a_we_programs_report_has_its_upper_registers() {
+        let mut report = make_report(CrashContext::Requested);
+        assert!(!format_crash_report(&report).contains("R15"));
+        report.wide = true;
+        report.code_addr = 0x200_1234_5678;
+        let text = format_crash_report(&report);
+        assert!(text.contains("  R8 =0x0123456789ABCD08  R9 =0x0123456789ABCD09"), "{text}");
+        assert!(text.contains("  R14=0x0123456789ABCD0E  R15=0x0123456789ABCD0F"), "{text}");
+        assert!(text.contains("0x20012345678: 00 01 02"), "{text}");
     }
 
     /// The report says whether paging is on and whether CR3 is the
@@ -697,17 +727,17 @@ mod tests {
         use crate::loader::constants::SYSTEM_AREA_BASE;
         let loader = Loader::new_mock();
         loader.system_write::<u32>(SYSTEM_AREA_BASE, 0x1234_5678).unwrap();
-        let code = loader.crash_code_bytes(SYSTEM_AREA_BASE);
+        let code = loader.crash_code_bytes(SYSTEM_AREA_BASE.into());
         assert!(code.iter().all(Option::is_none), "{code:?}");
-        let stack = loader.crash_stack_words(SYSTEM_AREA_BASE);
+        let stack = loader.crash_stack_words(SYSTEM_AREA_BASE.into());
         assert!(stack.iter().all(Option::is_none), "{stack:?}");
         // A program address reads as it is.
         let program = crate::loader::constants::EXE_AREA_START;
         loader.guest_write::<u32>(program, 0xCAFE_F00D).unwrap();
-        assert_eq!(loader.crash_stack_words(program)[0], Some(0xCAFE_F00D));
-        assert_eq!(loader.crash_code_bytes(program)[0], Some(0x0D));
+        assert_eq!(loader.crash_stack_words(program.into())[0], Some(0xCAFE_F00D));
+        assert_eq!(loader.crash_code_bytes(program.into())[0], Some(0x0D));
         // The stack reads on where protected memory ends (the TIB is the guest's).
-        let words = loader.crash_stack_words(crate::loader::constants::TIB_BASE - 8);
+        let words = loader.crash_stack_words(u64::from(crate::loader::constants::TIB_BASE - 8));
         assert!(words[0].is_none() && words[1].is_none() && words[2].is_some(), "{words:?}");
 
         let mut report = make_report(CrashContext::TripleFault);

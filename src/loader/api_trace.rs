@@ -1615,16 +1615,23 @@ pub fn format_call(
     args: &[u32; 10],
     read_guest_str: &dyn Fn(u32) -> String,
 ) -> String {
+    // `args` are the stack words from ESP+4 up; a Pascal call pushed its
+    // first argument first, so it lies highest.
+    let n = arg_names_for_ordinal(ordinal).len();
+    let pascal = pascal_order(ordinal);
+    format_call_of(name, ordinal, &|i| u64::from(args[if pascal { n - 1 - i } else { i }]),
+                   &|ptr| read_guest_str(ptr as u32))
+}
+
+/// [`format_call`] with the call's arguments from `arg`, in the order of
+/// its declaration, at their full width: a WE program's are in registers.
+pub fn format_call_of(name: &str, ordinal: u32, arg: &dyn Fn(usize) -> u64, read_guest_str: &dyn Fn(u64) -> String) -> String {
     let arg_names = arg_names_for_ordinal(ordinal);
     if arg_names.is_empty() {
         return format!("{}(…)", name);
     }
-    // `args` are the stack words from ESP+4 up; a Pascal call pushed its
-    // first argument first, so it lies highest.
-    let n = arg_names.len();
-    let pascal = pascal_order(ordinal);
     let parts: Vec<String> = arg_names.iter().enumerate().map(|(i, &aname)| {
-        let val = args[if pascal { n - 1 - i } else { i }];
+        let val = arg(i);
         if aname.starts_with("psz") && val != 0 {
             format!("{}={:?}", aname, read_guest_str(val))
         } else if aname.starts_with('h') && !aname.starts_with("hw") {
@@ -1730,6 +1737,15 @@ mod tests {
         let s = format_call("DosOpen", 273, &args, &|_| panic!("should not call"));
         // pszFileName=0x0 (null → not dereferenced)
         assert!(s.contains("pszFileName=0x0"), "got: {}", s);
+    }
+
+    /// A WE program's arguments are whole, in the order of the declaration.
+    #[test]
+    fn a_we_programs_call_is_shown_at_its_width() {
+        let args = [0x200_0000_1000u64, 1];
+        assert_eq!(format_call_of("MouGetPtrPos", MOUCALLS_BASE + 19, &|i| args[i], &|_| String::new()),
+                   "MouGetPtrPos(pPos=0x20000001000, hmou=1)");
+        assert_eq!(format_call_of("DosDelete", 259, &|_| 0x200_0000_1000, &|p| format!("{p:x}")), "DosDelete(pszPathName=\"20000001000\")");
     }
 
     #[test]

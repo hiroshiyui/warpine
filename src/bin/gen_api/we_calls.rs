@@ -32,7 +32,7 @@ use std::collections::HashMap;
 /// Registry handlers that read the vCPU's registers or stack themselves,
 /// so they cannot serve a WE caller (`api_registry.rs`'s `|l,v,…|`
 /// handlers; a test in `we_exec.rs` keeps this list complete).
-pub const VCPU_HANDLERS: &[&str] = &["DosDumpProcess", "DosGetInfoBlocks", "DosRaiseException",
+pub const VCPU_HANDLERS: &[&str] = &["DosGetInfoBlocks", "DosRaiseException",
                                      "DosFlatToSel", "DosSelToFlat", "TypeCodeNew", "WrpSOMClass_somInitMIClass"];
 
 /// The calls whose pointer-to-pointer parameters are pointers they write

@@ -26,8 +26,9 @@ pub struct ApiCallRecord {
     pub name:     &'static str,
     /// Strace-style formatted call string produced by `api_trace::format_call`.
     pub call_str: String,
-    /// Return value placed in EAX (0 for `ApiResult::Callback`).
-    pub ret_val:  u32,
+    /// Return value placed in EAX, or RAX of a WE program (0 for a call
+    /// that has not returned: `ApiResult::Callback`).
+    pub ret_val:  u64,
     /// Monotonically increasing call sequence number (wraps at u64::MAX).
     pub seq:      u64,
 }
@@ -87,7 +88,7 @@ impl ApiRingBuffer {
 mod tests {
     use super::*;
 
-    fn make_record(ordinal: u32, name: &'static str, ret: u32) -> ApiCallRecord {
+    fn make_record(ordinal: u32, name: &'static str, ret: u64) -> ApiCallRecord {
         ApiCallRecord {
             ordinal,
             module: "DOSCALLS",

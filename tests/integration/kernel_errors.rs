@@ -47,12 +47,25 @@ fn can_build() -> bool {
     kvm_available() && compiler_available("gcc") && Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success())
 }
 
-/// `samples/process_control_test`: priorities, and programs ended by others.
+/// `samples/process_control_test`: priorities, programs ended by others, and
+/// the reports of the dump it asks for and of its child that crashes.
 fn programs_are_controlled(width: &str, program: &str) {
     if !can_build() { return; }
     let program = built("process_control_test", width).join(program);
-    let (out, code) = run_sample_args(program.to_str().expect("a path in UTF-8"), &[], 120, &[("WARPINE_CRASH_DIALOG", "off")]);
-    assert!(code == 0 && !out.contains("FAIL") && out.contains("process_control_test: done 31, 0 failed"), "exit code {code}:\n{out}");
+    let state = tempfile::tempdir().expect("tempdir");
+    let (out, code) = run_sample_args(program.to_str().expect("a path in UTF-8"), &[], 120,
+                                      &[("WARPINE_CRASH_DIALOG", "off"), ("XDG_STATE_HOME", state.path().to_str().expect("a path in UTF-8"))]);
+    assert!(code == 0 && !out.contains("FAIL") && out.contains("process_control_test: done 36, 0 failed"), "exit code {code}:\n{out}");
+    let reports: Vec<String> = std::fs::read_dir(state.path().join("warpine")).expect("the reports").filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().starts_with("warpine-crash-"))
+        .map(|e| std::fs::read_to_string(e.path()).expect("a report")).collect();
+    for what in ["Process dump the program asked for", "CPU Exception #14"] {
+        let report = reports.iter().find(|r| r.contains(what)).unwrap_or_else(|| panic!("no report of {what}: {reports:#?}"));
+        assert_eq!(report.contains("  R14=0x"), width == "we", "{report}");
+        // The program's name, as a call of its start wrote it.
+        assert!(report.contains("DOSCALLS.DosQueryModuleName(hmod="), "{report}");
+        assert!(!report.contains("0x00000000: ?? ??") && !report.contains("???????? ???????? ???????? ????????"), "{report}");
+    }
 }
 
 /// `samples/session_test`: programs in windows of their own, on one desktop.

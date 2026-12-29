@@ -78,6 +78,14 @@ pub fn crash_details(r: &CrashReport) -> String {
         out.push_str(&format!("Exception {vector}: {}\nCS:EIP {fault_cs:04X}:{fault_eip:08X}  error code {error_code:08X}\nEFLAGS {fault_eflags:08X}\n",
                               super::crash_dump::exception_name(*vector)));
     }
+    if r.wide {
+        let named = [("RIP", regs.rip), ("RSP", regs.rsp), ("RAX", regs.rax), ("RBX", regs.rbx), ("RCX", regs.rcx),
+                     ("RDX", regs.rdx), ("RSI", regs.rsi), ("RDI", regs.rdi), ("RBP", regs.rbp), ("CR2", r.sregs.cr2)];
+        for pair in named.chunks(2) {
+            out.push_str(&format!("{} {:016X}  {} {:016X}\n", pair[0].0, pair[0].1, pair[1].0, pair[1].1));
+        }
+        return out;
+    }
     out.push_str(&format!(
         "EAX {:08X}  EBX {:08X}  ECX {:08X}  EDX {:08X}\nESI {:08X}  EDI {:08X}  EBP {:08X}  ESP {:08X}\nCR2 {:08X}",
         regs.rax as u32, regs.rbx as u32, regs.rcx as u32, regs.rdx as u32,
@@ -125,7 +133,7 @@ impl super::Loader {
         (r.rip, r.rflags) = (ctx.eip.into(), ctx.eflags.into());
         // The context record's ESP is the guest's: read as it would
         // (code review 2026-12-04).
-        report.stack_words = self.crash_stack_words(ctx.esp);
+        report.stack_words = self.crash_stack_words(u64::from(ctx.esp));
         let path = self.dump_crash_report(&report);
         self.show_crash_box(&report, &path);
     }
@@ -255,6 +263,7 @@ mod tests {
     fn without_a_desktop_there_is_no_box() {
         let loader = super::super::Loader::new_mock();
         let report = CrashReport {
+            upper: [0; 8],
             vcpu_id: 1, context: CrashContext::TripleFault, regs: Default::default(), wide: false, sregs: Default::default(),
             stack_words: vec![], code_bytes: vec![], code_addr: 0, exe_name: "A.EXE".into(),
             timestamp: std::time::SystemTime::now(), api_history: vec![], paging: super::super::paging::PagingStatus::Own,
@@ -262,5 +271,10 @@ mod tests {
         loader.show_crash_box(&report, "/tmp/x.txt");
         assert!(loader.shared.window_mgr.lock_or_recover().thread_queue(CRASH_BOX_TID).is_none());
         assert!(crash_details(&report).contains("EAX 00000000"));
+        // A WE program's registers, whole.
+        let mut wide = CrashReport { wide: true, ..report };
+        wide.regs.rsp = 0x200_0000_1000;
+        let details = crash_details(&wide);
+        assert!(details.contains("RSP 0000020000001000") && !details.contains("EAX"), "{details}");
     }
 }

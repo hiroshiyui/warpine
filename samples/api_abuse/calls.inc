@@ -612,9 +612,7 @@ H(UconvObject)
     { "DosSetFileMode", F(DosSetFileMode), M_DOSCALLS, R_CODE, T_NONE, 3, { { K_TEXT, T_NONE, 0, "pszFileName" }, { K_FLAGS, T_NONE, 0, "usAttr" }, { K_VALUE, T_NONE, 0, "ulReserved" }, } },
     { "DosForceDelete", F(DosForceDelete), M_DOSCALLS, R_CODE, T_NONE, 1, { { K_TEXT, T_NONE, 0, "pszFile" }, } },
     { "DosKillThread", F(DosKillThread), M_DOSCALLS, R_CODE, T_NONE, 1, { { K_HANDLE, T_TID, 0, "tid" }, } },
-#ifndef __x86_64__
     { "DosDumpProcess", F(DosDumpProcess), M_DOSCALLS, R_CODE, T_NONE, 3, { { K_FLAGS, T_NONE, 0, "Flag" }, { K_VALUE, T_NONE, 0, "Drive" }, { K_HANDLE, T_PID, 0, "Pid" }, } },
-#endif
     { "DosSetMaxFH", F(DosSetMaxFH), M_DOSCALLS, R_CODE, T_NONE, 1, { { K_VALUE, T_NONE, 0, "cFH" }, } },
     { "DosSetVerify", F(DosSetVerify), M_DOSCALLS, R_CODE, T_NONE, 1, { { K_FLAGS, T_NONE, 0, "fVerify" }, } },
     { "DosErrClass", F(DosErrClass), M_DOSCALLS, R_CODE, T_NONE, 4, { { K_VALUE, T_NONE, 0, "code" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pClass" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pAction" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pLocus" }, } },
