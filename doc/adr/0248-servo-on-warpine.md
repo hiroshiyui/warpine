@@ -106,12 +106,33 @@ A browser runs code from strangers.
 **Twelve factors:**
 the engine, its patches and its toolchain are declared and pinned ([dependencies](https://12factor.net/dependencies)); fetching and building it is a stage apart from running it ([build, release, run](https://12factor.net/build-release-run)).
 
+## Addendum 2026-12-29: what decision 2 lacked
+
+Found by holding the decision against the code. It corrects decision 2, and moves a part of stage 0.
+
+- **A version instead of a bit.** v0.8.0 does not look at the reserved byte of the WE extension (`src/lx/we.rs`), so it would load a module with a new bit and read FS wrongly.
+  The extension gets version 2, which every earlier Warpine refuses with "a later version (needs a newer Warpine)". From version 2 on, unknown bits are refused as well.
+- **There are more readers of FS than the handler chain's.** The SDK's C++ unwinder reads the stack's limits at `%fs:8` and `%fs:16` (`sdk/libcxx/unwind.c`). Chain and limits both come from the TIB then.
+- **A fixed area at FS is written down,** or the same change comes back in 1.x:
+
+  | At | What |
+  |---|---|
+  | `%fs:0` | its own address (the psABI) |
+  | `%fs:8` | the TIB's address |
+  | `%fs:0x28` | the stack protector's value, where GCC and clang look for it |
+  | the other words below `%fs:0x40` | reserved, 0 |
+
+- **Thread-local storage is built before 1.0,** in the same round: TLS sections in `lx-link`, the loader and each thread's start, for programs and DLLs. A promise that nobody has used is no basis for 1.0.
+  Programs past 16 MB and GOT relocations stay after 1.0. The round is one of its own (9b of the plan).
+
+The words after `%fs:0`, their size included, are Warpine's own (unverified).
+
 ## Alternatives not taken
 
 - **The host's browser in a window:** quick, but no program of the platform's, and not there where the host has none (the reason of ADR-0215).
 - **A small browser in C:** less to port, but most pages need more than it shows, and it would prove little of threads, `std` and graphics.
 - **Its own target family for Rust:** cleaner, and right for a platform that is no Unix; but every crate would have to learn it.
-- **All of stage 0 before 1.0:** only the meaning of FS is a promise. The rest would hold up 1.0 for nothing.
+- **All of stage 0 before 1.0:** the meaning of FS is a promise, and thread-local storage proves it (addendum). The rest would hold up 1.0 for nothing.
 - **Stages 0 to 2 without naming Servo:** the same work, without anything to say when it is enough.
 
 ## Consequences
