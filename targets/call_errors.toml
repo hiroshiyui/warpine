@@ -18,7 +18,8 @@
 # debug build ends the program when a listed call answers an error that its
 # table does not have (`table_checks.rs`), and `gen_compat render` makes the
 # manual's list from it. The calls on files, memory, modules, programs,
-# threads and sessions are here; those of semaphores, pipes, queues and languages follow.
+# threads,
+# sessions, semaphores and timers are here; those of pipes, queues and languages follow.
 
 [every call]
 ERROR_INVALID_PARAMETER = "own: a pointer the program has no memory at"
@@ -846,3 +847,140 @@ ERROR_DEVICE_IN_USE = "never: any number of programs can read it"
 [DosTmrQueryTime]
 like = "DosTmrQueryFreq"
 ERROR_TMR_INVALID_TIME = "never: the host's clock can always be read"
+
+# Semaphores, and the timers that post one.
+
+[DosCreateEventSem]
+ERROR_NOT_ENOUGH_MEMORY = "never: a semaphore takes no memory of the program"
+ERROR_INVALID_PARAMETER = "answers: a flag it does not have, or no memory for the handle"
+ERROR_INVALID_NAME = "answers: a name that does not begin with `\\SEM32\\`, or is too long"
+ERROR_DUPLICATE_NAME = "answers: a semaphore of any kind has the name"
+ERROR_TOO_MANY_HANDLES = "answers (private_semaphores_are_limited_to_64k): the process has 65536 private semaphores, or the session 65536 shared ones"
+ERROR_SEM_BUSY = "own (a_call_waits_for_the_segment_lock_a_bounded_time): another process kept the shared semaphores to itself for too long"
+
+[DosOpenEventSem]
+ERROR_INVALID_HANDLE = "answers: no name, and no such semaphore"
+ERROR_NOT_ENOUGH_MEMORY = "never: an opening takes no memory of the program"
+ERROR_INVALID_PARAMETER = "answers: a name, and a handle that is not 0"
+ERROR_INVALID_NAME = "own: a name that does not begin with `\\SEM32\\`, or is too long"
+ERROR_SEM_NOT_FOUND = "answers: no such semaphore has the name"
+ERROR_TOO_MANY_OPENS = "answers (a_semaphore_takes_max_openers_processes): the process opened it 65535 times, or 136 processes have it open"
+ERROR_SEM_BUSY = "own (a_call_waits_for_the_segment_lock_a_bounded_time): as for `DosCreateEventSem`"
+
+[DosCloseEventSem]
+ERROR_INVALID_HANDLE = "answers: no such semaphore"
+ERROR_SEM_BUSY = "answers: a thread of the process waits for it"
+
+[DosResetEventSem]
+ERROR_INVALID_HANDLE = "answers: no such semaphore"
+ERROR_ALREADY_RESET = "answers: not posted since it was reset"
+ERROR_SEM_BUSY = "own (a_call_waits_for_the_segment_lock_a_bounded_time): as for `DosCreateEventSem`"
+
+[DosPostEventSem]
+ERROR_INVALID_HANDLE = "answers: no such semaphore"
+ERROR_TOO_MANY_POSTS = "answers (test_event_post_count_limit): posted 65535 times since it was reset"
+ERROR_ALREADY_POSTED = "answers: posted before, and this post counts too"
+ERROR_SEM_BUSY = "own (a_call_waits_for_the_segment_lock_a_bounded_time): as for `DosCreateEventSem`"
+
+[DosWaitEventSem]
+ERROR_INVALID_HANDLE = "answers: no such semaphore"
+ERROR_NOT_ENOUGH_MEMORY = "never: a wait takes no memory of the program"
+ERROR_INTERRUPT = "answers (a_wait_for_a_semaphore_ends_with_a_signal): a signal arrives"
+ERROR_TIMEOUT = "answers: not posted in time"
+ERROR_SEM_BUSY = "own (a_call_waits_for_the_segment_lock_a_bounded_time): as for `DosCreateEventSem`"
+
+[DosQueryEventSem]
+ERROR_INVALID_HANDLE = "answers: no such semaphore"
+ERROR_INVALID_PARAMETER = "answers: no memory for the answer"
+ERROR_SEM_BUSY = "own (a_call_waits_for_the_segment_lock_a_bounded_time): as for `DosCreateEventSem`"
+
+[DosCreateMutexSem]
+like = "DosCreateEventSem"
+
+[DosOpenMutexSem]
+like = "DosOpenEventSem"
+ERROR_SEM_OWNER_DIED = "unsaid: it is opened, and `DosRequestMutexSem` says so"
+
+[DosCloseMutexSem]
+like = "DosCloseEventSem"
+
+[DosRequestMutexSem]
+ERROR_INVALID_HANDLE = "answers: no such semaphore"
+ERROR_INTERRUPT = "answers (a_wait_for_a_semaphore_ends_with_a_signal): a signal arrives"
+ERROR_TOO_MANY_SEM_REQUESTS = "answers (mutex_requests_stop_at_the_limit): the thread requested it 65535 times"
+ERROR_SEM_OWNER_DIED = "answers: its owner ended without releasing it, and the thread owns it now"
+ERROR_TIMEOUT = "answers (mutexes_pass_between_processes_and_die_with_their_owner): another thread kept it for so long"
+ERROR_SEM_BUSY = "own (a_call_waits_for_the_segment_lock_a_bounded_time): as for `DosCreateEventSem`"
+
+[DosReleaseMutexSem]
+ERROR_INVALID_HANDLE = "answers: no such semaphore"
+ERROR_NOT_OWNER = "answers: the thread does not own it"
+ERROR_SEM_BUSY = "own (a_call_waits_for_the_segment_lock_a_bounded_time): as for `DosCreateEventSem`"
+
+[DosQueryMutexSem]
+ERROR_INVALID_HANDLE = "answers: no such semaphore"
+ERROR_INVALID_PARAMETER = "answers: no memory for one of the answers"
+ERROR_SEM_OWNER_DIED = "answers: its owner ended without releasing it; the answers are the owner's"
+ERROR_SEM_BUSY = "own (a_call_waits_for_the_segment_lock_a_bounded_time): as for `DosCreateEventSem`"
+
+[DosCreateMuxWaitSem]
+like = "DosCreateEventSem"
+ERROR_INVALID_HANDLE = "answers: a record without such a semaphore"
+ERROR_INVALID_PARAMETER = "answers: neither or both of `DCMW_WAIT_ANY` and `DCMW_WAIT_ALL`, or another flag"
+ERROR_TOO_MANY_SEMAPHORES = "answers: more than 64 records"
+ERROR_SEM_OWNER_DIED = "unsaid: the list is made, and `DosQueryMuxWaitSem` and `DosWaitMuxWaitSem` say so"
+ERROR_DUPLICATE_HANDLE = "answers: a semaphore twice"
+ERROR_WRONG_TYPE = "answers: events and mutexes together, a muxwait semaphore, or a private semaphore in a shared list"
+
+[DosOpenMuxWaitSem]
+like = "DosOpenEventSem"
+ERROR_SEM_OWNER_DIED = "unsaid: as for `DosCreateMuxWaitSem`"
+
+[DosCloseMuxWaitSem]
+like = "DosCloseEventSem"
+
+[DosWaitMuxWaitSem]
+ERROR_INVALID_HANDLE = "answers: no such semaphore, or one of the list was closed"
+ERROR_NOT_ENOUGH_MEMORY = "never: a wait takes no memory of the program"
+ERROR_INVALID_PARAMETER = "answers: no memory for the answer"
+ERROR_INTERRUPT = "answers (a_wait_for_a_semaphore_ends_with_a_signal): a signal arrives"
+ERROR_TOO_MANY_SEM_REQUESTS = "answers (mutex_requests_stop_at_the_limit): the thread requested a mutex of the list 65535 times"
+ERROR_SEM_OWNER_DIED = "answers: a mutex it took lost its owner"
+ERROR_EMPTY_MUXWAIT = "answers: the list has no records"
+ERROR_MUTEX_OWNED = "unsaid: a mutex another thread owns is waited for"
+ERROR_WRONG_TYPE = "never: a list has semaphores of one kind only"
+ERROR_TIMEOUT = "answers: none, or not all, in time"
+ERROR_SEM_BUSY = "own (a_call_waits_for_the_segment_lock_a_bounded_time): as for `DosCreateEventSem`"
+
+[DosAddMuxWaitSem]
+ERROR_INVALID_HANDLE = "answers: no such list, or a record without such a semaphore"
+ERROR_NOT_ENOUGH_MEMORY = "never: a record takes no memory of the program"
+ERROR_INVALID_PARAMETER = "answers: no memory with a record"
+ERROR_TOO_MANY_SEMAPHORES = "answers: the list has 64 records"
+ERROR_SEM_OWNER_DIED = "unsaid: as for `DosCreateMuxWaitSem`"
+ERROR_DUPLICATE_HANDLE = "answers: the list has it"
+ERROR_WRONG_TYPE = "answers: not of the kind the list has"
+ERROR_SEM_BUSY = "own (a_call_waits_for_the_segment_lock_a_bounded_time): as for `DosCreateEventSem`"
+
+[DosDeleteMuxWaitSem]
+ERROR_INVALID_HANDLE = "answers: no such list, or the list does not have it"
+ERROR_EMPTY_MUXWAIT = "answers: the list has no records"
+ERROR_SEM_BUSY = "own (a_call_waits_for_the_segment_lock_a_bounded_time): as for `DosCreateEventSem`"
+
+[DosQueryMuxWaitSem]
+ERROR_INVALID_HANDLE = "answers: no such semaphore"
+ERROR_NOT_ENOUGH_MEMORY = "never: the answer takes no other memory of the program"
+ERROR_INVALID_PARAMETER = "answers: no memory for one of the answers"
+ERROR_SEM_OWNER_DIED = "answers: a mutex of the list lost its owner; the records are given"
+ERROR_PARAM_TOO_SMALL = "answers: room for fewer records than the list has"
+ERROR_SEM_BUSY = "own (a_call_waits_for_the_segment_lock_a_bounded_time): as for `DosCreateEventSem`"
+
+[DosStartTimer]
+ERROR_TS_SEMHANDLE = "answers: not a shared event semaphore"
+ERROR_TS_NOTIMER = "answers: the process has 64 timers"
+
+[DosAsyncTimer]
+like = "DosStartTimer"
+
+[DosStopTimer]
+ERROR_TS_HANDLE = "answers: no such timer, or one that is over"

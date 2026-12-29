@@ -295,7 +295,7 @@ static void muxwait_lists( void )
 }
 
 /* A process has up to 64K private semaphores (Control Program Guide);
-   the next DosCreate*Sem is ERROR_TOO_MANY_SEMAPHORES. */
+   the next DosCreate*Sem is ERROR_TOO_MANY_HANDLES. */
 #define MAX_PRIVATE_SEMS 65536UL
 static HEV many[MAX_PRIVATE_SEMS];
 
@@ -306,8 +306,8 @@ static void private_limit( void )
     HMTX   m;
     while( n < MAX_PRIVATE_SEMS && DosCreateEventSem( NULL, &many[n], 0, FALSE ) == NO_ERROR ) n++;
     check( "private semaphores up to 64K", n > 65000 && n <= MAX_PRIVATE_SEMS, 1 );
-    check( "one more event -> ERROR_TOO_MANY_SEMAPHORES", DosCreateEventSem( NULL, &extra, 0, FALSE ), ERROR_TOO_MANY_SEMAPHORES );
-    check( "one more mutex -> ERROR_TOO_MANY_SEMAPHORES", DosCreateMutexSem( NULL, &m, 0, FALSE ), ERROR_TOO_MANY_SEMAPHORES );
+    check( "one more event -> ERROR_TOO_MANY_HANDLES", DosCreateEventSem( NULL, &extra, 0, FALSE ), ERROR_TOO_MANY_HANDLES );
+    check( "one more mutex -> ERROR_TOO_MANY_HANDLES", DosCreateMutexSem( NULL, &m, 0, FALSE ), ERROR_TOO_MANY_HANDLES );
     for( i = 0; i < n; i++ ) DosCloseEventSem( many[i] );
     check( "room again after closing", DosCreateMutexSem( NULL, &m, 0, FALSE ), NO_ERROR );
     DosCloseMutexSem( m );

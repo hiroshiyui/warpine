@@ -246,6 +246,26 @@ mod tests {
     }
 
     #[test]
+    fn a_wait_for_a_semaphore_ends_with_a_signal() {
+        let loader = Loader::new_mock();
+        loader.dos_set_signal_exception_focus(SIG_SETFOCUS, 0);
+        let handle = || loader.guest_read::<u32>(0x3000).unwrap();
+        assert_eq!(loader.dos_create_event_sem(0, 0x3000, 0, 0), NO_ERROR);
+        let event = handle();
+        assert_eq!(loader.dos_create_mutex_sem(5, 0, 0x3000, 0, 1), NO_ERROR);
+        let mutex = handle();
+        loader.guest_write::<u32>(0x3010, event).unwrap();
+        assert_eq!(loader.dos_create_mux_wait_sem(0, 0x3000, 1, 0x3010, DCMW_WAIT_ANY), NO_ERROR);
+        let list = handle();
+        loader.post_signal(XCPT_SIGNAL_BREAK);
+        begin_call(MAIN_TID, true);
+        assert_eq!(loader.dos_wait_event_sem(event, 30_000), ERROR_INTERRUPT);
+        assert_eq!(loader.dos_request_mutex_sem(MAIN_VCPU_FOR_TEST, mutex, 30_000), ERROR_INTERRUPT);
+        assert_eq!(loader.dos_wait_mux_wait_sem(MAIN_VCPU_FOR_TEST, list, 30_000, 0), ERROR_INTERRUPT);
+        end_call();
+    }
+
+    #[test]
     fn a_termination_interrupts_thread_1_whatever_its_code() {
         let loader = Loader::new_mock();
         begin_call(MAIN_TID, false);

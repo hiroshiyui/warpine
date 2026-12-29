@@ -111,6 +111,41 @@ static ULONG post_count( HEV hev )
     return n;
 }
 
+/* Threads that wait for one event, and how many came back. */
+#define WAITERS 3
+static HEV  many_wait;
+static HMTX come_back;
+static volatile ULONG came_back;
+
+static void APIENTRY one_waits( ULONG arg )
+{
+    (void)arg;
+    if( DosWaitEventSem( many_wait, 10000 ) != NO_ERROR ) return;
+    DosRequestMutexSem( come_back, SEM_INDEFINITE_WAIT );
+    came_back++;
+    DosReleaseMutexSem( come_back );
+}
+
+static ULONG released_by_a_post( HEV hev )
+{
+    TID   tid[WAITERS];
+    ULONG i, by_one;
+
+    many_wait = hev;
+    came_back = 0;
+    DosCreateMutexSem( NULL, &come_back, 0, FALSE );
+    for( i = 0; i < WAITERS; i++ ) DosCreateThread( &tid[i], one_waits, 0, 0, STACK_SIZE );
+    DosSleep( 300 );
+    DosPostEventSem( hev );
+    DosSleep( 300 );
+    by_one = came_back;
+    /* The others, one post at a time. */
+    for( i = by_one; i < WAITERS; i++ ) DosPostEventSem( hev );
+    for( i = 0; i < WAITERS; i++ ) DosWaitThread( &tid[i], DCWW_WAIT );
+    DosCloseMutexSem( come_back );
+    return by_one;
+}
+
 static void event_flags( void )
 {
     HEV       one, autor, bad;
@@ -126,15 +161,19 @@ static void event_flags( void )
 
     DosPostEventSem( one );
     DosPostEventSem( one );
-    check( "POSTONE: first wait", DosWaitEventSem( one, SEM_IMMEDIATE_RETURN ), NO_ERROR );
-    check( "-> one post left", post_count( one ), 1 );
-    check( "POSTONE: second wait", DosWaitEventSem( one, SEM_IMMEDIATE_RETURN ), NO_ERROR );
-    check( "POSTONE: third wait times out", DosWaitEventSem( one, SEM_IMMEDIATE_RETURN ), ERROR_TIMEOUT );
+    check( "POSTONE: a wait after two posts", DosWaitEventSem( one, SEM_IMMEDIATE_RETURN ), NO_ERROR );
+    check( "-> reset", post_count( one ), 0 );
+    check( "POSTONE: the next wait times out", DosWaitEventSem( one, SEM_IMMEDIATE_RETURN ), ERROR_TIMEOUT );
 
     DosPostEventSem( autor );
     DosPostEventSem( autor );
     check( "AUTORESET: wait", DosWaitEventSem( autor, SEM_IMMEDIATE_RETURN ), NO_ERROR );
     check( "-> reset", post_count( autor ), 0 );
+
+    check( "AUTORESET: threads a post releases", released_by_a_post( autor ), WAITERS );
+    check( "-> reset", post_count( autor ), 0 );
+    check( "POSTONE: threads a post releases", released_by_a_post( one ), 1 );
+    check( "-> reset", post_count( one ), 0 );
 
     rec[0].hsemCur = (HSEM)autor;
     rec[0].ulUser = 5;

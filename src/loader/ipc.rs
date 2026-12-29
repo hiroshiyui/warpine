@@ -32,12 +32,10 @@
 //!   end; for a thread that ends while the process goes on, that the next
 //!   requester becomes the owner and the state clears is Warpine's reading
 //!   (unverified);
-//! - `DCE_POSTONE` / `DCE_AUTORESET` (`DosCreateEventSem`, `<bsedos.h>`)
-//!   are named by the toolkit headers but described by no public reference
-//!   Warpine has; Warpine's reading (unverified): a wait released by a
-//!   `DCE_AUTORESET` semaphore resets it, so one post releases one waiter;
-//!   with `DCE_POSTONE` every released wait takes one post, so each post
-//!   releases one waiter. Other flag bits are `ERROR_INVALID_PARAMETER`.
+//! - a post of a `DCE_AUTORESET` event releases every thread that waits, of
+//!   a `DCE_POSTONE` one a single thread, and it is reset at once. A post
+//!   nobody waits for stays until the next wait (unverified, ADR-0247).
+//!   Other flag bits are `ERROR_INVALID_PARAMETER`.
 //!
 //! Waking waiters: event and mutex waits block on their semaphore's own
 //! condition variable. A muxwait wait cannot block on several, so every
@@ -65,6 +63,8 @@ const EVENT_FLAGS: u32 = DC_SEM_SHARED | DCE_POSTONE | DCE_AUTORESET;
 /// A semaphore that counts the threads blocked on it (`ERROR_SEM_BUSY`).
 pub trait Waiters {
     fn waiters_mut(&mut self) -> &mut u32;
+    /// A thread left, and is no longer counted.
+    fn left(&mut self) {}
 }
 
 pub struct EventSemaphore {
@@ -74,21 +74,62 @@ pub struct EventSemaphore {
     pub flags: u32,
     /// Threads in `DosWaitEventSem` on it.
     pub waiters: u32,
+    /// `DCE_AUTORESET`: moves on with each post, which releases every
+    /// thread that began to wait before it.
+    pub epoch: u32,
+    /// `DCE_POSTONE`: waiting threads that posts released and that have
+    /// not run since; never more than `waiters`.
+    pub passes: u32,
 }
+
+/// How a post of an event semaphore releases the threads that wait.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Release { AllAndStay, AllAndReset, One }
+
+/// The epoch at which a muxwait wait first saw each event of its list.
+pub type MuxSeen = HashMap<u32, u32>;
 
 impl Waiters for EventSemaphore {
     fn waiters_mut(&mut self) -> &mut u32 { &mut self.waiters }
+
+    /// A post that released a thread which left for another reason (its
+    /// time was over, a signal) is not lost: the next wait gets it.
+    fn left(&mut self) {
+        if self.passes > self.waiters {
+            self.passes = self.waiters;
+            self.post_count = self.post_count.max(1);
+        }
+    }
 }
 
 impl EventSemaphore {
     pub fn new(posted: bool, flags: u32) -> Self {
-        EventSemaphore { post_count: posted as u32, flags: flags & (DCE_POSTONE | DCE_AUTORESET), waiters: 0 }
+        EventSemaphore { post_count: posted as u32, flags: flags & (DCE_POSTONE | DCE_AUTORESET), waiters: 0, epoch: 0, passes: 0 }
     }
 
     pub fn posted(&self) -> bool { self.post_count > 0 }
 
-    /// `DosPostEventSem`: one more post.
+    fn release(&self) -> Release {
+        if self.flags & DCE_POSTONE != 0 { Release::One }
+        else if self.flags & DCE_AUTORESET != 0 { Release::AllAndReset }
+        else { Release::AllAndStay }
+    }
+
+    /// `DosPostEventSem`: with `DCE_AUTORESET` it releases every thread
+    /// that waits, with `DCE_POSTONE` one, and is reset at once. A post
+    /// nobody waits for stays until the next wait (unverified, ADR-0247).
     pub fn post(&mut self) -> u32 {
+        match self.release() {
+            Release::AllAndReset => {
+                self.epoch = self.epoch.wrapping_add(1);
+                if self.waiters > 0 { return NO_ERROR; }
+            }
+            Release::One if self.passes < self.waiters => {
+                self.passes += 1;
+                return NO_ERROR;
+            }
+            Release::One | Release::AllAndStay => {}
+        }
         if self.post_count >= MAX_EVENT_POSTS {
             return ERROR_TOO_MANY_POSTS;
         }
@@ -104,13 +145,39 @@ impl EventSemaphore {
         Ok(std::mem::take(&mut self.post_count))
     }
 
-    /// A wait was released by the semaphore: `DCE_POSTONE` takes one post,
-    /// `DCE_AUTORESET` all of them, a plain event stays posted.
-    pub fn consume(&mut self) {
-        if self.flags & DCE_POSTONE != 0 {
-            self.post_count = self.post_count.saturating_sub(1);
-        } else if self.flags & DCE_AUTORESET != 0 {
-            self.post_count = 0;
+    /// A look of a thread that begins to wait: true when it is posted,
+    /// which the wait takes.
+    pub fn take(&mut self) -> bool {
+        let posted = self.posted();
+        if posted && self.release() != Release::AllAndStay { self.post_count = 0; }
+        posted
+    }
+
+    /// A look of a thread that has waited since `epoch`, counted among the
+    /// waiters: true when a post released it.
+    pub fn released(&mut self, epoch: u32) -> bool {
+        match self.release() {
+            Release::One if self.passes > 0 => { self.passes -= 1; true }
+            Release::AllAndReset if self.epoch != epoch => true,
+            _ => self.take(),
+        }
+    }
+
+    /// Whether event `h` ends a muxwait wait that keeps `seen`: posted, or
+    /// posted and reset since the wait began.
+    pub fn ends_mux(&self, h: u32, seen: &mut MuxSeen) -> bool {
+        let since = *seen.entry(h).or_insert(self.epoch);
+        self.posted() || (self.release() == Release::AllAndReset && self.epoch != since)
+    }
+
+    /// It ended a muxwait wait. Those waits are not counted, so of the
+    /// posts of a `DCE_POSTONE` semaphore, each of which releases one,
+    /// this takes no more than its own.
+    pub fn take_for_mux(&mut self) {
+        match self.release() {
+            Release::One => self.post_count = self.post_count.saturating_sub(1),
+            Release::AllAndReset => self.post_count = 0,
+            Release::AllAndStay => {}
         }
     }
 }
@@ -118,7 +185,7 @@ impl EventSemaphore {
 pub struct MutexSemaphore {
     /// Warpine vCPU id of the owning thread (`threads::tid_of_vcpu` gives its tid).
     pub owner_vcpu: Option<u32>,
-    /// Requests less releases by the owner.
+    /// Requests less releases by the owner, also by one that ended.
     pub request_count: u32,
     /// The owner ended without releasing the mutex: its thread id, kept
     /// for `DosQueryMutexSem` (its vCPU may run another thread by now).
@@ -195,7 +262,6 @@ impl MutexSemaphore {
             return false;
         }
         self.died_tid = Some(tid);
-        self.request_count = 0;
         true
     }
 }
@@ -378,7 +444,7 @@ impl SemaphoreManager {
 
     fn insert(&mut self, name: Option<&str>, attr: u32, object: SemObject) -> Result<u32, u32> {
         if self.sems.len() >= MAX_PRIVATE_SEMS {
-            return Err(ERROR_TOO_MANY_SEMAPHORES);
+            return Err(ERROR_TOO_MANY_HANDLES);
         }
         let name = self.check_new_name(name)?;
         let h = self.next_handle;
@@ -399,6 +465,7 @@ impl SemaphoreManager {
     /// `DosCreateMutexSem`; `owner` is the creating thread's vCPU when it
     /// is created owned.
     pub fn create_mutex(&mut self, name: Option<&str>, attr: u32, owner: Option<u32>) -> Result<u32, u32> {
+        if attr & !DC_SEM_SHARED != 0 { return Err(ERROR_INVALID_PARAMETER); }
         let sem = MutexSemaphore::new(owner);
         self.insert(name, attr, SemObject::Mutex(Arc::new((Mutex::new(sem), Condvar::new()))))
     }
@@ -488,7 +555,7 @@ impl SemaphoreManager {
 
     /// The semaphore table's invariants (ADR-0193 rule 8): an owned mutex
     /// has requests and an unowned one none (a dead owner's keeps its vCPU
-    /// with none, until the next request), every entry has a use. A muxwait
+    /// and requests, until the next request), every entry has a use. A muxwait
     /// list may name a semaphore closed since (`close` allows it; a wait on
     /// the list then fails), so its records are not held to the table
     /// (code review 2026-12-12: the check panicked on that legal state).
@@ -498,11 +565,10 @@ impl SemaphoreManager {
             match &e.object {
                 SemObject::Mutex(m) => {
                     let m = m.0.lock_or_recover();
-                    let died = m.died_tid.is_some();
-                    if died && (m.owner_vcpu.is_none() || m.request_count != 0) {
-                        return Err(format!("mutex {h:#x}: owner died, yet owner {:?} with {} requests", m.owner_vcpu, m.request_count));
+                    if m.died_tid.is_some() && m.owner_vcpu.is_none() {
+                        return Err(format!("mutex {h:#x}: owner died, yet it had none"));
                     }
-                    if !died && m.owner_vcpu.is_some() != (m.request_count > 0) {
+                    if m.owner_vcpu.is_some() != (m.request_count > 0) {
                         return Err(format!("mutex {h:#x}: owner {:?} with {} requests", m.owner_vcpu, m.request_count));
                     }
                 }
@@ -519,7 +585,7 @@ impl SemaphoreManager {
         self.sems.iter().filter_map(|(&h, e)| match &e.object {
             SemObject::Mutex(m) => {
                 let m = m.0.lock_or_recover();
-                m.owner_vcpu.filter(|_| m.request_count > 0).map(|v| (h, v))
+                m.owner_vcpu.filter(|_| m.died_tid.is_none()).map(|v| (h, v))
             }
             _ => None,
         }).collect()
@@ -670,16 +736,17 @@ impl SemaphoreManager {
     /// value of the record that ends the wait and whether a mutex it took
     /// had lost its owner (`ERROR_SEM_OWNER_DIED`), or `None` to wait on.
     /// The mutexes waited for are taken, and `DCE_POSTONE` /
-    /// `DCE_AUTORESET` events that end the wait consume their posts.
+    /// `DCE_AUTORESET` events that end the wait are reset. `seen` lives as
+    /// long as the wait.
     /// Waiting for any semaphore takes the first ready one in list order;
     /// waiting for all returns the last record's user value.
-    pub fn try_mux(&self, hmux: u32, vcpu: u32) -> Result<Option<(u32, bool)>, u32> {
+    pub fn try_mux(&self, hmux: u32, vcpu: u32, seen: &mut MuxSeen) -> Result<Option<(u32, bool)>, u32> {
         let mux = self.get_mux(hmux).ok_or(ERROR_INVALID_HANDLE)?;
         let mux = mux.lock_or_recover();
         let Some(last) = mux.records.last() else { return Err(ERROR_EMPTY_MUXWAIT) };
         if mux.records.iter().any(|r| shared_sem::is_shared(r.hsem)) {
             drop(mux);
-            return self.mixed_mux(hmux)?.ok_or(ERROR_INVALID_HANDLE)?.try_take(vcpu);
+            return self.mixed_mux(hmux)?.ok_or(ERROR_INVALID_HANDLE)?.try_take(vcpu, seen);
         }
         if mux.kind == Some(SemKind::Mutex) {
             let arcs = mux.records.iter()
@@ -701,13 +768,15 @@ impl SemaphoreManager {
             .map(|r| self.get_event(r.hsem).ok_or(ERROR_INVALID_HANDLE))
             .collect::<Result<Vec<_>, _>>()?;
         let mut guards: Vec<_> = arcs.iter().map(|a| a.0.lock_or_recover()).collect();
+        // Every one is looked at: each notes when this wait first saw it.
+        let ready: Vec<bool> = mux.records.iter().zip(&guards).map(|(r, g)| g.ends_mux(r.hsem, seen)).collect();
         if mux.wait_all {
-            if !guards.iter().all(|g| g.posted()) { return Ok(None) }
-            guards.iter_mut().for_each(|g| g.consume());
+            if !ready.iter().all(|&r| r) { return Ok(None) }
+            guards.iter_mut().for_each(|g| g.take_for_mux());
             return Ok(Some((last.user, false)));
         }
-        let Some(i) = guards.iter().position(|g| g.posted()) else { return Ok(None) };
-        guards[i].consume();
+        let Some(i) = ready.iter().position(|&r| r) else { return Ok(None) };
+        guards[i].take_for_mux();
         Ok(Some((mux.records[i].user, false)))
     }
 }
@@ -745,17 +814,17 @@ impl MixedMux {
     /// the session's lock, waited for at most `SEGMENT_LOCK_BOUND`
     /// (`ERROR_SEM_BUSY`); `Ok(None)`, as not ready, when the list changed
     /// since it was taken (the wait loop takes it again).
-    pub fn try_take(&self, vcpu: u32) -> Result<Option<(u32, bool)>, u32> {
+    pub fn try_take(&self, vcpu: u32, seen: &mut MuxSeen) -> Result<Option<(u32, bool)>, u32> {
         let mux = self.mux.lock_or_recover();
         if !mux.records.iter().map(|r| r.hsem).eq(self.handles.iter().copied()) { return Ok(None); }
-        self.shared.with_many_bounded(|m| try_mixed_mux(&mux, &self.events, &self.mutexes, m, vcpu))?
+        self.shared.with_many_bounded(|m| try_mixed_mux(&mux, &self.events, &self.mutexes, m, vcpu, seen))?
     }
 }
 
 /// A mixed list's look: its local members `events` / `mutexes` (by
 /// record), the shared ones through `m`, under the session's lock.
 fn try_mixed_mux(mux: &MuxWaitSemaphore, events: &[Option<EventArc>], mutexes: &[Option<MutexArc>],
-                 m: &mut shared_sem::Many, vcpu: u32) -> Result<Option<(u32, bool)>, u32>
+                 m: &mut shared_sem::Many, vcpu: u32, seen: &mut MuxSeen) -> Result<Option<(u32, bool)>, u32>
 {
     let tid = super::threads::tid_of_vcpu(vcpu);
     let last = mux.records.last().ok_or(ERROR_EMPTY_MUXWAIT)?;
@@ -777,12 +846,13 @@ fn try_mixed_mux(mux: &MuxWaitSemaphore, events: &[Option<EventArc>], mutexes: &
             Member::LocalMutex(mutexes[i].as_ref().ok_or(ERROR_INVALID_HANDLE)?.0.lock_or_recover())
         });
     }
-    let ready = |mem: &Member, m: &shared_sem::Many| match mem {
-        Member::LocalEvent(g) => g.posted(),
+    // Every one is looked at: an event notes when this wait first saw it.
+    let ready: Vec<bool> = mux.records.iter().zip(&members).map(|(r, mem)| match mem {
+        Member::LocalEvent(g) => g.ends_mux(r.hsem, seen),
         Member::LocalMutex(g) => g.available_to(vcpu),
-        Member::Shared(h) => if want == SemKind::Event { m.event_posted(*h) == Some(true) }
+        Member::Shared(h) => if want == SemKind::Event { m.event_ends_mux(*h, seen) }
                              else { m.mutex_available(*h, tid) == Some(true) },
-    };
+    }).collect();
     let full = |mem: &Member, m: &shared_sem::Many| match mem {
         Member::LocalEvent(_) => false,
         Member::LocalMutex(g) => g.requests_full(vcpu),
@@ -790,20 +860,20 @@ fn try_mixed_mux(mux: &MuxWaitSemaphore, events: &[Option<EventArc>], mutexes: &
     };
     let take = |mem: &mut Member, m: &mut shared_sem::Many| -> Result<bool, u32> {
         match mem {
-            Member::LocalEvent(g) => { g.consume(); Ok(false) }
+            Member::LocalEvent(g) => { g.take_for_mux(); Ok(false) }
             Member::LocalMutex(g) => g.acquire(vcpu),
-            Member::Shared(h) => if want == SemKind::Event { m.event_consume(*h); Ok(false) }
+            Member::Shared(h) => if want == SemKind::Event { m.event_take_for_mux(*h); Ok(false) }
                                  else { m.mutex_acquire(*h, tid) },
         }
     };
     if mux.wait_all {
-        if !members.iter().all(|mem| ready(mem, m)) { return Ok(None); }
+        if !ready.iter().all(|&r| r) { return Ok(None); }
         // All or none: a full mutex refuses before any member is taken.
         if members.iter().any(|mem| full(mem, m)) { return Err(ERROR_TOO_MANY_SEM_REQUESTS); }
         let died = members.iter_mut().try_fold(false, |d, mem| Ok::<_, u32>(take(mem, m)? | d))?;
         return Ok(Some((last.user, died)));
     }
-    let Some(i) = members.iter().position(|mem| ready(mem, m)) else { return Ok(None) };
+    let Some(i) = ready.iter().position(|&r| r) else { return Ok(None) };
     let died = take(&mut members[i], m)?;
     Ok(Some((mux.records[i].user, died)))
 }
@@ -1031,7 +1101,7 @@ mod tests {
     }
 
     /// A process has up to 64K private semaphores (Control Program Guide);
-    /// one more is ERROR_TOO_MANY_SEMAPHORES, and closing one makes room.
+    /// one more is ERROR_TOO_MANY_HANDLES, and closing one makes room.
     #[test]
     fn private_semaphores_are_limited_to_64k() {
         let mut sm = SemaphoreManager::new();
@@ -1039,8 +1109,8 @@ mod tests {
         for _ in 0..MAX_PRIVATE_SEMS {
             last = sm.create_event(None, 0, false).unwrap();
         }
-        assert_eq!(sm.create_event(None, 0, false), Err(ERROR_TOO_MANY_SEMAPHORES));
-        assert_eq!(sm.create_mutex(None, 0, None), Err(ERROR_TOO_MANY_SEMAPHORES));
+        assert_eq!(sm.create_event(None, 0, false), Err(ERROR_TOO_MANY_HANDLES));
+        assert_eq!(sm.create_mutex(None, 0, None), Err(ERROR_TOO_MANY_HANDLES));
         assert_eq!(sm.close(SemKind::Event, last), NO_ERROR);
         assert!(sm.create_mutex(None, 0, None).is_ok());
     }
@@ -1109,8 +1179,8 @@ mod tests {
         assert_eq!(sm.close(SemKind::MuxWait, mux), NO_ERROR);
     }
 
-    /// K6: the table check takes a dead owner's mutex (its vCPU kept, no
-    /// requests) as sound, and a broken one as not.
+    /// K6: the table check takes a dead owner's mutex (its vCPU and requests
+    /// kept) as sound, and a broken one as not.
     #[test]
     fn invariants_take_a_dead_owners_mutex() {
         let mut sm = SemaphoreManager::new();
@@ -1118,8 +1188,8 @@ mod tests {
         assert_eq!(sm.check_invariants(), Ok(()));
         assert!(sm.get_mutex(h).unwrap().0.lock_or_recover().owner_ended(2, 2));
         assert_eq!(sm.check_invariants(), Ok(()), "owner died");
-        sm.get_mutex(h).unwrap().0.lock_or_recover().request_count = 1;
-        assert!(sm.check_invariants().is_err(), "a dead owner holds no requests");
+        sm.get_mutex(h).unwrap().0.lock_or_recover().request_count = 0;
+        assert!(sm.check_invariants().is_err(), "a dead owner's requests are kept");
     }
 
     #[test]
@@ -1159,9 +1229,9 @@ mod tests {
         sm.get_mutex(full).unwrap().0.lock_or_recover().request_count = MAX_SEM_REQUESTS;
         let recs = [MuxWaitRecord { hsem: other, user: 1 }, MuxWaitRecord { hsem: full, user: 2 }];
         let all = sm.create_mux(None, DCMW_WAIT_ALL, &recs).unwrap();
-        assert_eq!(sm.try_mux(all, 1), Err(ERROR_TOO_MANY_SEM_REQUESTS));
+        assert_eq!(sm.try_mux(all, 1, &mut MuxSeen::new()), Err(ERROR_TOO_MANY_SEM_REQUESTS));
         assert_eq!(sm.get_mutex(other).unwrap().0.lock_or_recover().owner_vcpu, None, "none taken");
         let any = sm.create_mux(None, DCMW_WAIT_ANY, &recs[1..]).unwrap();
-        assert_eq!(sm.try_mux(any, 1), Err(ERROR_TOO_MANY_SEM_REQUESTS));
+        assert_eq!(sm.try_mux(any, 1, &mut MuxSeen::new()), Err(ERROR_TOO_MANY_SEM_REQUESTS));
     }
 }

@@ -36,6 +36,9 @@ const MAX_READ_BYTES: u32 = 64 * 1024 * 1024;
 /// How often a semaphore wait looks at the process end.
 const SEM_POLL: Duration = Duration::from_millis(100);
 
+/// `SEM_IMMEDIATE_RETURN`: a wait that only looks.
+const SEM_IMMEDIATE_RETURN: u32 = 0;
+
 /// When a semaphore wait of `msec` ms (`SEM_INDEFINITE_WAIT`: forever) ends.
 fn sem_deadline(msec: u32) -> std::time::Instant {
     // "Forever": far enough not to matter, near enough not to overflow.
@@ -2140,6 +2143,7 @@ impl super::Loader {
         };
         let w = guard.waiters_mut();
         *w = w.saturating_sub(1);
+        guard.left();
         result.map(|()| guard)
     }
 
@@ -2204,7 +2208,7 @@ impl super::Loader {
         let name = self.sem_name(psz_name_ptr);
         if let Some(sems) = self.shared_sems_for(fl_attr, name.is_some()) {
             if fl_attr & !(DC_SEM_SHARED | DCE_POSTONE | DCE_AUTORESET) != 0 { return ERROR_INVALID_PARAMETER; }
-            let state = super::shared_sem::State::Event { post_count: (f_state != 0) as u32 };
+            let state = super::shared_sem::State::event(f_state != 0);
             return self.create_shared_sem(sems, SemKind::Event, name, fl_attr, state, phev_ptr);
         }
         let created = self.shared.sem_mgr.lock_or_recover().create_event(name.as_deref(), fl_attr, f_state != 0);
@@ -2247,14 +2251,11 @@ impl super::Loader {
         super::ipc::post_any(&self.shared, hev)
     }
 
-    /// DosWaitEventSem (ordinal 329); a `DCE_POSTONE` / `DCE_AUTORESET`
-    /// semaphore takes its post(s) when it releases the wait.
+    /// DosWaitEventSem (ordinal 329); what `DCE_POSTONE` and
+    /// `DCE_AUTORESET` mean: `EventSemaphore::post`.
     pub fn dos_wait_event_sem(&self, hev: u32, msec: u32) -> u32 {
         if let Some(sems) = self.shared_handle(hev) {
-            return match self.wait_shared_sem(sems, hev, msec, || sems.try_event(hev).map(|p| p.then_some(()))) {
-                Ok(()) => NO_ERROR,
-                Err(e) => e,
-            };
+            return self.wait_shared_event(sems, hev, msec);
         }
         // The semaphore's own lock is taken before the table's is let go
         // (the order DosCloseEventSem takes them in), so a close sees this
@@ -2265,10 +2266,31 @@ impl super::Loader {
         let (lock, cvar) = &*sem_arc;
         let guard = lock.lock_or_recover();
         drop(mgr);
-        match self.wait_sem(cvar, guard, msec, |s| s.posted()) {
-            Ok(mut sem) => { sem.consume(); NO_ERROR }
+        let mut since = None;
+        let look = |s: &mut super::ipc::EventSemaphore| match since {
+            Some(epoch) => s.released(epoch),
+            None => { since = Some(s.epoch); s.take() }
+        };
+        match self.wait_sem(cvar, guard, msec, look) {
+            Ok(_) => NO_ERROR,
             Err(e) => e,
         }
+    }
+
+    /// `DosWaitEventSem` of a shared event: its waiters are counted in the
+    /// segment while they wait, so that a post of any process knows them.
+    fn wait_shared_event(&self, sems: &super::shared_sem::SharedSems, hev: u32, msec: u32) -> u32 {
+        if msec == SEM_IMMEDIATE_RETURN {
+            return match sems.try_event(hev) { Ok(true) => NO_ERROR, Ok(false) => ERROR_TIMEOUT, Err(e) => e };
+        }
+        let epoch = match sems.event_begin(hev) {
+            Ok(Some(epoch)) => epoch,
+            Ok(None) => return NO_ERROR,
+            Err(e) => return e,
+        };
+        let waited = self.wait_shared_sem(sems, hev, msec, || sems.event_released(hev, epoch).map(|p| p.then_some(())));
+        sems.event_left(hev);
+        waited.err().unwrap_or(NO_ERROR)
     }
 
     /// DosQueryEventSem (ordinal 330): the post count.
@@ -2288,6 +2310,7 @@ impl super::Loader {
     pub fn dos_create_mutex_sem(&self, vcpu_id: u32, psz_name_ptr: u32, phmtx_ptr: u32, fl_attr: u32, f_state: u32) -> u32 {
         let name = self.sem_name(psz_name_ptr);
         if let Some(sems) = self.shared_sems_for(fl_attr, name.is_some()) {
+            if fl_attr & !DC_SEM_SHARED != 0 { return ERROR_INVALID_PARAMETER; }
             let owner = (f_state != 0).then(|| super::shared_sem::Owner {
                 proc: sems.me(), tid: super::threads::tid_of_vcpu(vcpu_id),
             });
@@ -2343,7 +2366,7 @@ impl super::Loader {
 
     /// DosQueryMutexSem (ordinal 336): owner process and thread and the
     /// request count (all 0 when unowned). An owner that ended without
-    /// releasing it: its process and thread, count 0 (unverified), and
+    /// releasing it: its process, thread and requests, and
     /// `ERROR_SEM_OWNER_DIED`.
     pub fn dos_query_mutex_sem(&self, hmtx: u32, ppid: u32, ptid: u32, pul_count: u32) -> u32 {
         if let Some(sems) = self.shared_handle(hmtx) {
@@ -2360,7 +2383,7 @@ impl super::Loader {
         let (pid, tid, count, rc) = {
             let sem = sem_arc.0.lock_or_recover();
             match (sem.died_tid, sem.owner_vcpu) {
-                (Some(tid), _) => (own_pid, tid, 0, ERROR_SEM_OWNER_DIED),
+                (Some(tid), _) => (own_pid, tid, sem.request_count, ERROR_SEM_OWNER_DIED),
                 (None, Some(v)) => (own_pid, super::threads::tid_of_vcpu(v), sem.request_count, NO_ERROR),
                 (None, None) => (0, 0, 0, NO_ERROR),
             }
@@ -2373,6 +2396,7 @@ impl super::Loader {
 
     /// Read `count` SEMRECORDs at `ptr`.
     fn read_sem_records(&self, ptr: u32, count: u32) -> Option<Vec<MuxWaitRecord>> {
+        if count > 0 && !self.guest_pages_there(ptr, count.checked_mul(SEMRECORD_SIZE)? as usize) { return None; }
         (0..count).map(|i| {
             let at = ptr.checked_add(i.checked_mul(SEMRECORD_SIZE)?)?;
             Some(MuxWaitRecord {
@@ -2405,9 +2429,14 @@ impl super::Loader {
     /// name at `psz_name` or else by the handle at `ph`; the handle goes to `ph`.
     pub fn open_sem(&self, kind: SemKind, psz_name: u32, ph: u32) -> u32 {
         let name = self.sem_name(psz_name);
-        let h = if name.is_some() { 0 } else {
-            let Some(h) = self.guest_read::<u32>(ph) else { return ERROR_INVALID_PARAMETER };
-            h
+        let Some(h) = self.guest_read::<u32>(ph) else { return ERROR_INVALID_PARAMETER };
+        // A semaphore is opened by its name or by its handle, not by both.
+        let opened = |r: Result<u32, u32>| match r {
+            Ok(found) if name.is_some() && h != 0 => {
+                self.close_sem_handle(kind, found);
+                ERROR_INVALID_PARAMETER
+            }
+            r => self.store_sem_handle(kind, r, ph),
         };
         debug!("  open {:?} semaphore name={:?} handle={}", kind, name, h);
         if let Some(sems) = self.shared.shared_sems.get() {
@@ -2416,12 +2445,11 @@ impl super::Loader {
                 Err(e) => return e,
             };
             if super::shared_sem::is_shared(h) || canonical.is_some() {
-                let opened = sems.open(kind, canonical.as_deref(), h);
-                return self.store_sem_handle(kind, opened, ph);
+                return opened(sems.open(kind, canonical.as_deref(), h));
             }
         }
-        let opened = self.shared.sem_mgr.lock_or_recover().open(kind, name.as_deref(), h);
-        self.store_sem_handle(kind, opened, ph)
+        let found = self.shared.sem_mgr.lock_or_recover().open(kind, name.as_deref(), h);
+        opened(found)
     }
 
     /// The session's shared semaphores when `h` is one of their handles.
@@ -2450,7 +2478,8 @@ impl super::Loader {
         if pul_user_ptr != 0 && !self.guest_output_ok(pul_user_ptr, 4) { return ERROR_INVALID_PARAMETER; }
         if let Some(sems) = self.shared_handle(hmux) {
             let tid = super::threads::tid_of_vcpu(vcpu_id);
-            return match self.wait_shared_sem(sems, hmux, msec, || sems.try_mux(hmux, tid)) {
+            let mut events = super::ipc::MuxSeen::new();
+            return match self.wait_shared_sem(sems, hmux, msec, || sems.try_mux(hmux, tid, &mut events)) {
                 Ok((user, died)) => {
                     if pul_user_ptr != 0 { self.write_out::<u32>(pul_user_ptr, user); }
                     if died { ERROR_SEM_OWNER_DIED } else { NO_ERROR }
@@ -2465,6 +2494,7 @@ impl super::Loader {
         };
         let Some(mux) = mux else { return ERROR_INVALID_HANDLE };
         let mut waiting = None;
+        let mut events = super::ipc::MuxSeen::new();
         loop {
             // The generation first: a change after this look wakes the wait.
             let seen = signal.generation();
@@ -2476,8 +2506,8 @@ impl super::Loader {
             // (ADR-0193 rule 5).
             let mixed = self.shared.sem_mgr.lock_or_recover().mixed_mux(hmux);
             let ready = match mixed {
-                Ok(Some(list)) => list.try_take(vcpu_id),
-                Ok(None) => self.shared.sem_mgr.lock_or_recover().try_mux(hmux, vcpu_id),
+                Ok(Some(list)) => list.try_take(vcpu_id, &mut events),
+                Ok(None) => self.shared.sem_mgr.lock_or_recover().try_mux(hmux, vcpu_id, &mut events),
                 Err(e) => Err(e),
             };
             match ready {
@@ -2509,6 +2539,8 @@ impl super::Loader {
     pub fn dos_add_mux_wait_sem(&self, hmux: u32, psem_record: u32) -> u32 {
         let Some(rec) = self.read_sem_records(psem_record, 1) else { return ERROR_INVALID_PARAMETER };
         if let Some(sems) = self.shared_handle(hmux) {
+            // The list first: a wrong record of no list is no wrong type.
+            if let Err(e) = sems.query_mux(hmux) { return e; }
             if let Some(e) = self.private_record_error(&rec) { return e; }
             return sems.add_mux_record(hmux, rec[0]);
         }
@@ -2523,6 +2555,8 @@ impl super::Loader {
 
     /// DosQueryMuxWaitSem (ordinal 343): `*pcSemRec` records fit at
     /// `pSemRec`; too few → `ERROR_PARAM_TOO_SMALL` with the number needed.
+    /// `ERROR_SEM_OWNER_DIED`, with the records, when one of them is a
+    /// mutex whose owner ended without releasing it.
     pub fn dos_query_mux_wait_sem(&self, hmux: u32, pc_sem_rec: u32, p_sem_rec: u32, pfl_attr: u32) -> u32 {
         let queried = match self.shared_handle(hmux) {
             Some(sems) => sems.query_mux(hmux),
@@ -2549,7 +2583,14 @@ impl super::Loader {
             || self.guest_write::<u32>(pfl_attr, attr).is_none() {
             return ERROR_INVALID_PARAMETER;
         }
-        NO_ERROR
+        if records.iter().any(|r| self.mutex_lost_its_owner(r.hsem)) { ERROR_SEM_OWNER_DIED } else { NO_ERROR }
+    }
+
+    /// Whether `h` is a mutex whose owner ended without releasing it.
+    fn mutex_lost_its_owner(&self, h: u32) -> bool {
+        if let Some(sems) = self.shared_handle(h) { return sems.mutex_lost_its_owner(h).unwrap_or(false); }
+        let mutex = self.shared.sem_mgr.lock_or_recover().get_mutex(h);
+        mutex.is_some_and(|m| m.0.lock_or_recover().died_tid.is_some())
     }
 
     /// DosCreateQueue: a queue of this process, read in the order `attr`
@@ -3922,8 +3963,7 @@ mod tests {
         assert_eq!(loader.dos_post_event_sem(one), NO_ERROR);
         assert_eq!(loader.dos_post_event_sem(one), ERROR_ALREADY_POSTED);
         assert_eq!(loader.dos_wait_event_sem(one, 0), NO_ERROR);
-        assert_eq!(count(one), 1);
-        assert_eq!(loader.dos_wait_event_sem(one, 0), NO_ERROR);
+        assert_eq!(count(one), 0, "reset by the wait, with both posts");
         assert_eq!(loader.dos_wait_event_sem(one, 0), ERROR_TIMEOUT);
         // DCE_AUTORESET: a released wait resets it.
         loader.dos_post_event_sem(auto);
@@ -3943,6 +3983,105 @@ mod tests {
         assert_eq!(loader.dos_wait_mux_wait_sem(0, any, 0, PUL), ERROR_TIMEOUT);
     }
 
+    /// Threads that wait for `ev`: how many a post released, seen when
+    /// `at_least` have come back and no more did for a while.
+    fn released(done: &std::sync::atomic::AtomicU32, at_least: u32) -> u32 {
+        use std::sync::atomic::Ordering::SeqCst;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while done.load(SeqCst) < at_least {
+            assert!(std::time::Instant::now() < deadline, "only {} released", done.load(SeqCst));
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        done.load(SeqCst)
+    }
+
+    /// One post of a `DCE_AUTORESET` event releases every thread that
+    /// waits, of a `DCE_POSTONE` one a single thread; both are reset at
+    /// once (ADR-0247 decision 7).
+    #[test]
+    fn a_post_releases_all_or_one_and_resets() {
+        let loader = Loader::new_mock();
+        let done = std::sync::atomic::AtomicU32::new(0);
+        for (flags, per_post) in [(DCE_AUTORESET, 3), (DCE_POSTONE, 1)] {
+            done.store(0, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(loader.dos_create_event_sem(0, PH, flags, 0), NO_ERROR);
+            let ev = loader.guest_read::<u32>(PH).unwrap();
+            std::thread::scope(|s| {
+                for _ in 0..3 {
+                    s.spawn(|| {
+                        assert_eq!(loader.dos_wait_event_sem(ev, u32::MAX), NO_ERROR);
+                        done.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    });
+                }
+                wait_for_waiters(&loader, super::SemKind::Event, ev, 3);
+                let mut out = 0;
+                while out < 3 {
+                    assert_eq!(loader.dos_post_event_sem(ev), NO_ERROR, "reset by the post before");
+                    out += per_post;
+                    assert_eq!(released(&done, out), out, "flags {flags:#x}");
+                }
+            });
+            assert_eq!(loader.dos_wait_event_sem(ev, 0), ERROR_TIMEOUT, "nothing is left of the posts");
+        }
+        // Posts faster than the threads run: each has a thread of its own.
+        assert_eq!(loader.dos_create_event_sem(0, PH, DCE_POSTONE, 0), NO_ERROR);
+        let ev = loader.guest_read::<u32>(PH).unwrap();
+        std::thread::scope(|s| {
+            for _ in 0..3 { s.spawn(|| assert_eq!(loader.dos_wait_event_sem(ev, u32::MAX), NO_ERROR)); }
+            wait_for_waiters(&loader, super::SemKind::Event, ev, 3);
+            for _ in 0..3 { assert_eq!(loader.dos_post_event_sem(ev), NO_ERROR); }
+        });
+        assert_eq!(loader.dos_wait_event_sem(ev, 0), ERROR_TIMEOUT);
+    }
+
+    /// A post that released a thread which left for another reason is kept.
+    #[test]
+    fn a_post_nobody_took_is_not_lost() {
+        let mut e = super::super::ipc::EventSemaphore::new(false, DCE_POSTONE);
+        e.waiters = 1;
+        assert_eq!(e.post(), NO_ERROR);
+        assert!(!e.posted());
+        e.waiters = 0;
+        super::super::ipc::Waiters::left(&mut e);
+        assert!(e.take(), "the next wait gets it");
+        assert!(!e.take());
+    }
+
+    /// A muxwait list sees the post of a `DCE_AUTORESET` event that other
+    /// threads waited for too, though it is reset when the list looks.
+    #[test]
+    fn a_muxwait_sees_a_post_that_was_reset() {
+        let loader = Loader::new_mock();
+        assert_eq!(loader.dos_create_event_sem(0, PH, DCE_AUTORESET, 0), NO_ERROR);
+        let ev = loader.guest_read::<u32>(PH).unwrap();
+        for attr in [DCMW_WAIT_ANY, DCMW_WAIT_ALL] {
+            let mux = new_mux(&loader, &[(ev, 9)], attr);
+            std::thread::scope(|s| {
+                let on_event = s.spawn(|| loader.dos_wait_event_sem(ev, 10_000));
+                let on_mux = s.spawn(|| loader.dos_wait_mux_wait_sem(1, mux, 10_000, 0));
+                wait_for_waiters(&loader, super::SemKind::Event, ev, 1);
+                wait_for_waiters(&loader, super::SemKind::MuxWait, mux, 1);
+                assert_eq!(loader.dos_post_event_sem(ev), NO_ERROR);
+                assert_eq!((on_event.join().unwrap(), on_mux.join().unwrap()), (NO_ERROR, NO_ERROR));
+            });
+        }
+    }
+
+    /// A name and a handle, or a flag a mutex does not have, are refused.
+    #[test]
+    fn a_semaphore_is_opened_by_name_or_by_handle() {
+        let loader = Loader::new_mock();
+        let name = put_name(&loader, "\\SEM32\\BOTH");
+        assert_eq!(loader.dos_create_event_sem(name, PH, 0, 0), NO_ERROR);
+        let ev = loader.guest_read::<u32>(PH).unwrap();
+        assert_eq!(loader.dos_open_event_sem(name, PH), ERROR_INVALID_PARAMETER, "the handle's place is not 0");
+        assert_eq!(loader.guest_read::<u32>(PH), Some(ev));
+        assert_eq!(loader.dos_close_event_sem(ev), NO_ERROR);
+        assert_eq!(loader.dos_close_event_sem(ev), ERROR_INVALID_HANDLE, "it was not opened once more");
+        assert_eq!(loader.dos_create_mutex_sem(1, 0, PH, DCE_POSTONE, 0), ERROR_INVALID_PARAMETER, "an event's flag");
+    }
+
     #[test]
     fn test_mutex_owner_died() {
         let loader = Loader::new_mock();
@@ -3954,7 +4093,7 @@ mod tests {
         const PTID: u32 = 0x2014;
         assert_eq!(loader.dos_query_mutex_sem(m, PPID, PTID, PUL), ERROR_SEM_OWNER_DIED);
         assert_eq!(loader.guest_read::<u32>(PTID), Some(3), "the dead owner");
-        assert_eq!(loader.guest_read::<u32>(PUL), Some(0));
+        assert_eq!(loader.guest_read::<u32>(PUL), Some(2), "and its requests");
         // A new thread on the dead owner's vCPU does not own it.
         assert_eq!(loader.dos_release_mutex_sem(3, m), ERROR_NOT_OWNER);
         // The next request gets it, once with ERROR_SEM_OWNER_DIED.
@@ -3968,6 +4107,11 @@ mod tests {
         let (m1, m2) = (new_mutex(&loader, Some(6)), new_mutex(&loader, Some(7)));
         let all = new_mux(&loader, &[(m1, 1), (m2, 2)], DCMW_WAIT_ALL);
         loader.shared.sem_mgr.lock_or_recover().owner_ended(6, 6);
+        const PC: u32 = 0x2020;
+        const PBUF: u32 = 0x2100;
+        loader.guest_write::<u32>(PC, 2).unwrap();
+        assert_eq!(loader.dos_query_mux_wait_sem(all, PC, PBUF, PUL), ERROR_SEM_OWNER_DIED);
+        assert_eq!(loader.guest_read::<u32>(PBUF + 8), Some(m2), "the records all the same");
         assert_eq!(loader.dos_wait_mux_wait_sem(0, all, 0, PUL), ERROR_TIMEOUT, "m2 still owned");
         assert_eq!(loader.dos_release_mutex_sem(7, m2), NO_ERROR);
         assert_eq!(loader.dos_wait_mux_wait_sem(0, all, 0, PUL), ERROR_SEM_OWNER_DIED);

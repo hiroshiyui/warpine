@@ -190,6 +190,9 @@ pub const MAX_NAME: usize = 255;
 pub const NAME_AT: usize = 56;
 pub const OPENERS_AT: usize = NAME_AT + 256;
 pub const OPENER_BYTES: usize = 24;
+/// The most threads of one process in waits on one semaphore (a process
+/// has at most 4096).
+pub const MAX_WAITING: u32 = 0xFFFF;
 /// A muxwait list's `SEMRECORD`s (handle and user value), at the slot's end.
 pub const RECORD_BYTES: usize = 8;
 pub const RECORDS_AT: usize = SLOT_BYTES - MAX_MUXWAIT_SEMS * RECORD_BYTES;
@@ -220,17 +223,33 @@ pub struct Owner {
 /// What a semaphore is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
-    Event { post_count: u32 },
+    Event {
+        post_count: u32,
+        /// See `ipc::EventSemaphore`.
+        epoch: u32,
+        passes: u32,
+        /// The openers with threads in a wait on it, by process id, and how
+        /// many; counted for `DCE_AUTORESET` and `DCE_POSTONE` alone.
+        waiting: Vec<(u32, u32)>,
+    },
     Mutex {
         owner: Option<Owner>,
         /// Requests less releases by the owner.
         count: u32,
-        /// The owner ended without releasing it: its OS/2 process and thread.
+        /// The owner ended without releasing it: its OS/2 process and
+        /// thread; `count` stays its requests.
         died: Option<(u32, u32)>,
     },
     /// A muxwait list of shared semaphores of one kind (`None` while it is
     /// empty); `DCMW_WAIT_ALL` is in the slot's flags.
     MuxWait { records: Vec<MuxWaitRecord>, list: Option<SemKind> },
+}
+
+impl State {
+    /// A new event semaphore's.
+    pub fn event(posted: bool) -> State {
+        State::Event { post_count: posted.into(), epoch: 0, passes: 0, waiting: Vec::new() }
+    }
 }
 
 /// One semaphore of the segment.
@@ -261,11 +280,11 @@ impl Slot {
         let kind = get_u32(b, 0);
         let generation_no = get_u32(b, 4);
         let attr = get_u32(b, 8);
-        let state = match kind {
+        let mut state = match kind {
             KIND_EVENT => {
                 let post_count = get_u32(b, 12);
                 if post_count > MAX_EVENT_POSTS { return None; }
-                State::Event { post_count }
+                State::Event { post_count, epoch: get_u32(b, 16), passes: get_u32(b, 20), waiting: Vec::new() }
             }
             KIND_MUTEX => {
                 let (pid, tid, host_pid, count, start) =
@@ -274,7 +293,7 @@ impl Slot {
                     proc: Proc { os2pid: pid, host: Identity { pid: host_pid, start } }, tid,
                 });
                 let died = (get_u32(b, 40) != 0).then(|| (get_u32(b, 40), get_u32(b, 44)));
-                if owner.is_some() != (count > 0) || (owner.is_some() && died.is_some())
+                if (owner.is_some() || died.is_some()) != (count > 0) || (owner.is_some() && died.is_some())
                     || count > MAX_SEM_REQUESTS { return None; }
                 State::Mutex { owner, count, died }
             }
@@ -319,6 +338,12 @@ impl Slot {
             if count == 0 || count > MAX_SEM_OPENS || openers.iter().any(|(p, _): &(Proc, u32)| p.os2pid == proc.os2pid) {
                 return None;
             }
+            let threads = get_u32(b, at + 20);
+            if threads > 0 {
+                let State::Event { waiting, .. } = &mut state else { return None };
+                if threads > MAX_WAITING { return None; }
+                waiting.push((proc.os2pid, threads));
+            }
             openers.push((proc, count));
         }
         Some(Slot { generation_no, attr, name, state, openers })
@@ -329,9 +354,11 @@ impl Slot {
         put_u32(&mut b, 4, self.generation_no);
         put_u32(&mut b, 8, self.attr);
         match &self.state {
-            State::Event { post_count } => {
+            State::Event { post_count, epoch, passes, .. } => {
                 put_u32(&mut b, 0, KIND_EVENT);
                 put_u32(&mut b, 12, *post_count);
+                put_u32(&mut b, 16, *epoch);
+                put_u32(&mut b, 20, *passes);
             }
             State::Mutex { owner, count, died } => {
                 put_u32(&mut b, 0, KIND_MUTEX);
@@ -372,6 +399,9 @@ impl Slot {
             put_u32(&mut b, at + 4, p.host.pid);
             put_u64(&mut b, at + 8, p.host.start);
             put_u32(&mut b, at + 16, *count);
+            if let State::Event { waiting, .. } = &self.state {
+                put_u32(&mut b, at + 20, waiting.iter().find(|(pid, _)| *pid == p.os2pid).map_or(0, |&(_, n)| n));
+            }
         }
         b
     }
@@ -798,7 +828,7 @@ mod tests {
     #[test]
     fn slots_round_trip() {
         let s = Slot { generation_no: 3, attr: 0, name: Some("\\SEM32\\X".into()),
-                       state: State::Event { post_count: 2 },
+                       state: State::Event { post_count: 2, epoch: 0, passes: 0, waiting: Vec::new() },
                        openers: vec![(Proc { os2pid: 5, host: Identity { pid: 99, start: 7 } }, 1)] };
         assert_eq!(Slot::decode(&s.encode()), Some(s));
         assert_eq!(Slot::decode(&[0u8; SLOT_BYTES]), None, "free");

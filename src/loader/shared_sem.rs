@@ -53,7 +53,7 @@ use std::time::Duration;
 use log::warn;
 
 use super::constants::*;
-use super::ipc::{check_mux_attr, check_mux_records, EventSemaphore, MuxWaitRecord, SemKind};
+use super::ipc::{check_mux_attr, check_mux_records, EventSemaphore, MuxSeen, Waiters, MuxWaitRecord, SemKind};
 // The slots' codec, decoded alone (round four, fuzzed as `session_records`).
 pub use super::session_records::{valid_name, Owner, Proc, Slot, State, MAX_OPENERS};
 use super::session_records::{get_u32, put_u32, KIND_FREE, SLOT_BYTES};
@@ -83,8 +83,8 @@ const _: () = assert!(HEADER_BYTES.is_multiple_of(4096));
 const MAGIC: u32 = 0x4D45_5357; // "WSEM"
 /// 3: 64K slots of 4 KB and the used-slot bitmap; 4: OS/2 1.x system
 /// semaphores; 5: the session clock's offset; 6: without 4's semaphores
-/// (ADR-0220).
-const VERSION: u32 = 6;
+/// (ADR-0220); 7: who waits for an event, a dead owner's requests.
+const VERSION: u32 = 7;
 /// Offset of the generation word in the header.
 const GENERATION_AT: usize = 8;
 /// Offset of the session clock's offset from the host's, in milliseconds
@@ -116,22 +116,45 @@ impl Slot {
     /// alive as owner-died. False when no opener is left.
     pub fn sweep(&mut self, alive: &dyn Fn(Identity) -> bool) -> bool {
         self.openers.retain(|(p, _)| alive(p.host));
-        if let State::Mutex { owner, count, died } = &mut self.state
+        if let State::Mutex { owner, died, .. } = &mut self.state
             && let Some(o) = *owner && !alive(o.proc.host) {
             *died = Some((o.proc.os2pid, o.tid));
             *owner = None;
-            *count = 0;
         }
+        self.forget_waiting_that_left();
         !self.openers.is_empty()
+    }
+
+    /// The threads of a process that is no opener any more do not wait.
+    fn forget_waiting_that_left(&mut self) {
+        let openers = &self.openers;
+        if let State::Event { waiting, .. } = &mut self.state
+            && !waiting.iter().all(|(pid, _)| openers.iter().any(|(p, _)| p.os2pid == *pid)) {
+            waiting.retain(|(pid, _)| openers.iter().any(|(p, _)| p.os2pid == *pid));
+            self.with_event(|e| e.left());
+        }
+    }
+
+    /// One more thread of process `os2pid` waits, or (`left`) one less.
+    fn thread_waits(&mut self, os2pid: u32, left: bool) {
+        let State::Event { waiting, .. } = &mut self.state else { return };
+        match waiting.iter_mut().find(|(pid, _)| *pid == os2pid) {
+            Some((_, n)) => *n = if left { n.saturating_sub(1) } else { *n + 1 },
+            None if left => {}
+            None => waiting.push((os2pid, 1)),
+        }
+        waiting.retain(|&(_, n)| n > 0);
+        self.with_event(|e| e.left());
     }
 
     /// The event's post / reset / consume logic (`ipc::EventSemaphore`).
     fn with_event<R>(&mut self, f: impl FnOnce(&mut EventSemaphore) -> R) -> Option<R> {
-        let State::Event { post_count } = &mut self.state else { return None };
+        let State::Event { post_count, epoch, passes, waiting } = &mut self.state else { return None };
         let mut e = EventSemaphore::new(false, self.attr);
-        e.post_count = *post_count;
+        (e.post_count, e.epoch, e.passes) = (*post_count, *epoch, *passes);
+        e.waiters = waiting.iter().map(|&(_, n)| n).fold(0, u32::saturating_add);
         let r = f(&mut e);
-        *post_count = e.post_count;
+        (*post_count, *epoch, *passes) = (e.post_count, e.epoch, e.passes);
         Some(r)
     }
 
@@ -331,6 +354,13 @@ impl Locked<'_> {
     pub fn put(&mut self, i: usize, slot: &Slot) {
         self.put_raw(i, &slot.encode());
         self.set_used(i, true);
+    }
+
+    /// [`Self::put`] of what no waiter looks at: none is woken.
+    fn put_quietly(&mut self, i: usize, slot: &Slot) {
+        let changed = self.changed;
+        self.put(i, slot);
+        self.changed = changed;
     }
 
     /// Free slot `i`: a new generation, so its handles are dead.
@@ -609,11 +639,11 @@ impl SharedSems {
                 return Err(ERROR_DUPLICATE_NAME);
             }
             if self.held.load(std::sync::atomic::Ordering::Relaxed) >= MAX_SHARED_SEMS_PER_PROCESS {
-                return Err(ERROR_TOO_MANY_SEMAPHORES);
+                return Err(ERROR_TOO_MANY_HANDLES);
             }
             let i = match l.next_free() {
                 Some(i) => i,
-                None => { l.sweep(); l.next_free().ok_or(ERROR_TOO_MANY_SEMAPHORES)? }
+                None => { l.sweep(); l.next_free().ok_or(ERROR_TOO_MANY_HANDLES)? }
             };
             let slot = Slot { generation_no: l.slot_gen(i), attr, name, state, openers: vec![(self.me, 1)] };
             l.put(i, &slot);
@@ -735,15 +765,74 @@ impl SharedSems {
     }
 
     pub fn post_count(&self, h: u32) -> Result<u32, u32> {
-        self.with_mine(h, SemKind::Event, |s| match s.state { State::Event { post_count } => post_count, _ => 0 })
+        self.with_mine(h, SemKind::Event, |s| match s.state { State::Event { post_count, .. } => post_count, _ => 0 })
     }
 
     /// One look for a waiter on event `h`: true (and the post consumed as
     /// the flags say) when it is posted.
     pub fn try_event(&self, h: u32) -> Result<bool, u32> {
         self.with_mine(h, SemKind::Event, |s| {
-            s.with_event(|e| { let p = e.posted(); if p { e.consume(); } p }).unwrap_or(false)
+            s.with_event(|e| e.take()).unwrap_or(false)
         })
+    }
+
+    /// The first look of a thread that will wait on event `h`: the epoch to
+    /// look with ([`Self::event_released`]) until [`Self::event_left`], or
+    /// `None` when it is posted, which the wait took.
+    pub fn event_begin(&self, h: u32) -> Result<Option<u32>, u32> {
+        self.with_lock_bounded(|l| {
+            let (i, mut s) = self.mine_in(l, h, SemKind::Event)?;
+            if s.with_event(|e| e.take()) == Some(true) {
+                l.put(i, &s);
+                return Ok(None);
+            }
+            // Only those two count who waits. Nobody waits for the count
+            // itself, so it wakes nobody.
+            if s.attr & (DCE_AUTORESET | DCE_POSTONE) != 0 {
+                s.thread_waits(self.me.os2pid, false);
+                l.put_quietly(i, &s);
+            }
+            Ok(s.with_event(|e| e.epoch))
+        }).and_then(|r| r)
+    }
+
+    /// A further look: true when a post released the thread that began at
+    /// `epoch`.
+    pub fn event_released(&self, h: u32, epoch: u32) -> Result<bool, u32> {
+        self.with_mine(h, SemKind::Event, |s| s.with_event(|e| e.released(epoch)).unwrap_or(false))
+    }
+
+    /// The thread waits no longer, released or not. However long the
+    /// segment is locked: a count that stays would swallow posts.
+    pub fn event_left(&self, h: u32) {
+        self.with_lock(|l| {
+            let Some((i, mut s)) = l.by_handle(h, SemKind::Event) else { return };
+            if s.attr & (DCE_AUTORESET | DCE_POSTONE) == 0 { return; }
+            let State::Event { post_count: before, .. } = s.state else { return };
+            s.thread_waits(self.me.os2pid, true);
+            let State::Event { post_count: after, .. } = s.state else { return };
+            if after == before { l.put_quietly(i, &s); } else { l.put(i, &s); }
+        });
+    }
+
+    /// Semaphore `h` of `kind`, opened by this process, with what is gone
+    /// swept out of it (and written back).
+    fn mine_in(&self, l: &mut Locked, h: u32, kind: SemKind) -> Result<(usize, Slot), u32> {
+        let (i, mut s) = l.by_handle(h, kind).ok_or(ERROR_INVALID_HANDLE)?;
+        if s.opens_of(self.me.os2pid) == 0 { return Err(ERROR_INVALID_HANDLE); }
+        let before = s.clone();
+        s.sweep(&*self.alive);
+        if s != before { l.put(i, &s); }
+        Ok((i, s))
+    }
+
+    /// Whether `h` is a mutex whose owner ended without releasing it,
+    /// whoever has it open (a member of a muxwait list).
+    pub fn mutex_lost_its_owner(&self, h: u32) -> Result<bool, u32> {
+        self.with_lock_bounded(|l| l.by_handle(h, SemKind::Mutex).is_some_and(|(_, mut s)| {
+            s.sweep(&*self.alive);
+            matches!(s.state, State::Mutex { died: Some(_), .. })
+        }))
     }
 
     /// One look for thread `tid` requesting mutex `h`: `Some(died)` when it
@@ -769,7 +858,7 @@ impl SharedSems {
     /// `DosQueryMutexSem`: owner process, thread, count and the result.
     pub fn query_mutex(&self, h: u32) -> Result<(u32, u32, u32, u32), u32> {
         self.with_mine(h, SemKind::Mutex, |s| match &s.state {
-            State::Mutex { died: Some((pid, tid)), .. } => (*pid, *tid, 0, ERROR_SEM_OWNER_DIED),
+            State::Mutex { died: Some((pid, tid)), count, .. } => (*pid, *tid, *count, ERROR_SEM_OWNER_DIED),
             State::Mutex { owner: Some(o), count, .. } => (o.proc.os2pid, o.tid, *count, NO_ERROR),
             _ => (0, 0, 0, NO_ERROR),
         })
@@ -788,10 +877,9 @@ impl SharedSems {
                 let Some(mut s) = l.slot(i) else { continue };
                 let mine = |o: &Option<_>| o.is_some_and(|o: Owner| o.proc.os2pid == me.os2pid && o.tid == tid);
                 match &mut s.state {
-                    State::Mutex { owner, count, died } if mine(owner) => {
+                    State::Mutex { owner, died, .. } if mine(owner) => {
                         *died = Some((me.os2pid, tid));
                         *owner = None;
-                        *count = 0;
                     }
                     _ => continue,
                 }
@@ -823,12 +911,12 @@ impl SharedSems {
                 let Some(mut s) = l.slot(i) else { continue };
                 let before = s.clone();
                 s.openers.retain(|(p, _)| p.os2pid != me.os2pid);
-                if let State::Mutex { owner, count, died } = &mut s.state
+                if let State::Mutex { owner, died, .. } = &mut s.state
                     && let Some(o) = *owner && o.proc.os2pid == me.os2pid {
                     *died = Some((me.os2pid, o.tid));
                     *owner = None;
-                    *count = 0;
                 }
+                s.forget_waiting_that_left();
                 if s.openers.is_empty() { l.free(i) } else if s != before { l.put(i, &s) }
             }
         });
@@ -896,7 +984,7 @@ impl SharedSems {
     /// `SemaphoreManager::try_mux`: the user value of the record that ends
     /// the wait and whether a mutex it took had lost its owner, or `None`.
     /// A member nobody has open any more is `ERROR_INVALID_HANDLE`.
-    pub fn try_mux(&self, h: u32, tid: u32) -> Result<Option<(u32, bool)>, u32> {
+    pub fn try_mux(&self, h: u32, tid: u32, seen: &mut MuxSeen) -> Result<Option<(u32, bool)>, u32> {
         let who = Owner { proc: self.me, tid };
         self.with_lock_bounded(|l| {
             let (_, mux) = l.by_handle(h, SemKind::MuxWait).ok_or(ERROR_INVALID_HANDLE)?;
@@ -911,19 +999,20 @@ impl SharedSems {
                 swept.sweep(&*self.alive);
                 members.push((i, s, swept));
             }
-            let ready = |s: &Slot| match &s.state {
-                State::Event { post_count } => *post_count > 0,
+            // Every one is looked at: an event notes when this wait first saw it.
+            let ready: Vec<bool> = records.iter().zip(&mut members).map(|(r, (_, _, s))| match s.state {
+                State::Event { .. } => s.with_event(|e| e.ends_mux(r.hsem, seen)).unwrap_or(false),
                 _ => s.mutex_available(who),
-            };
+            }).collect();
             let take = |s: &mut Slot| match s.state {
-                State::Event { .. } => { s.with_event(|e| e.consume()); Ok(false) }
+                State::Event { .. } => { s.with_event(|e| e.take_for_mux()); Ok(false) }
                 _ => s.mutex_acquire(who),
             };
             let chosen: Vec<usize> = if wait_all {
-                if !members.iter().all(|(_, _, s)| ready(s)) { return Ok(None); }
+                if !ready.iter().all(|&r| r) { return Ok(None); }
                 (0..members.len()).collect()
             } else {
-                match members.iter().position(|(_, _, s)| ready(s)) {
+                match ready.iter().position(|&r| r) {
                     Some(i) => vec![i],
                     None => return Ok(None),
                 }
@@ -979,14 +1068,14 @@ impl Many<'_, '_> {
         ALL_KINDS.into_iter().find(|&k| self.get(h, k).is_some())
     }
 
-    pub fn event_posted(&self, h: u32) -> Option<bool> {
-        let (_, s) = self.get(h, SemKind::Event)?;
-        Some(matches!(s.state, State::Event { post_count } if post_count > 0))
+    /// `EventSemaphore::ends_mux` of event `h`.
+    pub fn event_ends_mux(&self, h: u32, seen: &mut MuxSeen) -> bool {
+        self.get(h, SemKind::Event).is_some_and(|(_, mut s)| s.with_event(|e| e.ends_mux(h, seen)) == Some(true))
     }
 
-    pub fn event_consume(&mut self, h: u32) {
+    pub fn event_take_for_mux(&mut self, h: u32) {
         if let Some((i, mut s)) = self.get(h, SemKind::Event) {
-            s.with_event(|e| e.consume());
+            s.with_event(|e| e.take_for_mux());
             self.l.put(i, &s);
         }
     }
@@ -1083,6 +1172,7 @@ pub fn pass_to(sems: &SharedSems, cmd: &mut std::process::Command) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::session_records::{MAX_WAITING, OPENERS_AT};
 
     fn proc(os2pid: u32, pid: u32) -> Proc { Proc { os2pid, host: Identity { pid, start: 7 } } }
 
@@ -1094,10 +1184,10 @@ mod tests {
         let (a, b) = pair();
         assert!(b.ofd_lock(libc::F_WRLCK as libc::c_short), "the other process holds the segment");
         let started = std::time::Instant::now();
-        assert_eq!(a.create_sem(None, DC_SEM_SHARED, State::Event { post_count: 0 }), Err(ERROR_SEM_BUSY));
+        assert_eq!(a.create_sem(None, DC_SEM_SHARED, State::event(false)), Err(ERROR_SEM_BUSY));
         assert!(started.elapsed() >= SEGMENT_LOCK_BOUND, "it waited its bound");
         assert!(b.ofd_lock(libc::F_UNLCK as libc::c_short));
-        assert!(a.create_sem(None, DC_SEM_SHARED, State::Event { post_count: 0 }).is_ok(), "free again");
+        assert!(a.create_sem(None, DC_SEM_SHARED, State::event(false)).is_ok(), "free again");
     }
 
     /// Two processes (1, host 100; 2, host 200) on one segment; host 300 is
@@ -1116,10 +1206,10 @@ mod tests {
     #[test]
     fn a_process_holds_a_bounded_number_of_shared_semaphores() {
         let (a, _b) = pair();
-        let ev = || State::Event { post_count: 0 };
+        let ev = || State::event(false);
         a.held.store(MAX_SHARED_SEMS_PER_PROCESS - 1, std::sync::atomic::Ordering::Relaxed);
         let h = a.create_sem(None, DC_SEM_SHARED, ev()).unwrap();
-        assert_eq!(a.create_sem(None, DC_SEM_SHARED, ev()), Err(ERROR_TOO_MANY_SEMAPHORES), "at its limit");
+        assert_eq!(a.create_sem(None, DC_SEM_SHARED, ev()), Err(ERROR_TOO_MANY_HANDLES), "at its limit");
         assert_eq!(a.close(SemKind::Event, h), NO_ERROR);
         assert!(a.create_sem(None, DC_SEM_SHARED, ev()).is_ok(), "room again");
     }
@@ -1130,7 +1220,7 @@ mod tests {
     #[test]
     fn slots_are_taken_round_robin() {
         let (a, b) = pair();
-        let ev = || State::Event { post_count: 0 };
+        let ev = || State::event(false);
         let h1 = a.create_sem(None, DC_SEM_SHARED, ev()).unwrap();
         assert_eq!(a.close(SemKind::Event, h1), NO_ERROR);
         let h2 = b.create_sem(None, DC_SEM_SHARED, ev()).unwrap();
@@ -1147,7 +1237,7 @@ mod tests {
             openers: vec![(proc(1, 100), 1), (proc(2, 200), 4)],
         };
         assert_eq!(Slot::decode(&s.encode()), Some(s.clone()));
-        let e = Slot { generation_no: 0, attr: 0, name: None, state: State::Event { post_count: 5 }, openers: vec![(proc(1, 1), 1)] };
+        let e = Slot { generation_no: 0, attr: 0, name: None, state: State::Event { post_count: 5, epoch: 7, passes: 1, waiting: vec![(1, 2)] }, openers: vec![(proc(1, 1), 1)] };
         assert_eq!(Slot::decode(&e.encode()), Some(e.clone()));
         assert_eq!(Slot::decode(&[0u8; SLOT_BYTES]), None, "free");
         let mut b = e.encode();
@@ -1172,6 +1262,12 @@ mod tests {
         let mut b = s.encode();
         put_u32(&mut b, 40, 1);
         assert_eq!(Slot::decode(&b), None, "owned and died");
+        let mut b = s.encode();
+        put_u32(&mut b, OPENERS_AT + 20, 1);
+        assert_eq!(Slot::decode(&b), None, "a mutex counts no waiters");
+        let mut b = e.encode();
+        put_u32(&mut b, OPENERS_AT + 20, MAX_WAITING + 1);
+        assert_eq!(Slot::decode(&b), None, "more threads than a process has");
     }
 
     /// MAX_OPENERS processes can hold one semaphore open; one more gets
@@ -1179,7 +1275,7 @@ mod tests {
     #[test]
     fn a_semaphore_takes_max_openers_processes() {
         let (a, _) = pair();
-        let h = a.create_sem(Some("\\SEM32\\MANY".into()), 0, State::Event { post_count: 0 }).unwrap();
+        let h = a.create_sem(Some("\\SEM32\\MANY".into()), 0, State::event(false)).unwrap();
         let views: Vec<SharedSems> = (2..=MAX_OPENERS as u32 + 1).map(|n| {
             SharedSems::map(a.fd.try_clone().unwrap(), proc(n, 1000 + n)).unwrap().with_alive(|_| true)
         }).collect();
@@ -1200,13 +1296,13 @@ mod tests {
     fn create_and_open_sweep_the_slot_they_find() {
         let (a, b) = pair();
         let dead = Slot { generation_no: 4, attr: 0, name: Some("\\SEM32\\GONE".into()),
-            state: State::Event { post_count: 0 }, openers: vec![(proc(3, 300), 1)] };
+            state: State::event(false), openers: vec![(proc(3, 300), 1)] };
         a.with_lock(|l| l.put(7, &dead));
         assert!(!b.name_exists("\\SEM32\\GONE").unwrap(), "its only opener is dead");
         a.with_lock(|l| l.put(7, &dead));
         assert_eq!(b.open(SemKind::Event, Some("\\SEM32\\GONE"), 0), Err(ERROR_SEM_NOT_FOUND));
         a.with_lock(|l| l.put(7, &dead));
-        assert!(b.create_sem(Some("\\SEM32\\GONE".into()), 0, State::Event { post_count: 0 }).is_ok());
+        assert!(b.create_sem(Some("\\SEM32\\GONE".into()), 0, State::event(false)).is_ok());
         // Written without its bit: not there.
         let live = Slot { name: Some("\\SEM32\\HIDDEN".into()), openers: vec![(proc(1, 100), 1)], ..dead };
         a.with_lock(|l| l.put_raw(9000, &live.encode()));
@@ -1226,8 +1322,8 @@ mod tests {
     #[test]
     fn processes_share_named_events() {
         let (a, b) = pair();
-        let h = a.create_sem(Some("\\SEM32\\EV".into()), 0, State::Event { post_count: 0 }).unwrap();
-        assert_eq!(b.create_sem(Some("\\SEM32\\EV".into()), 0, State::Event { post_count: 0 }), Err(ERROR_DUPLICATE_NAME));
+        let h = a.create_sem(Some("\\SEM32\\EV".into()), 0, State::event(false)).unwrap();
+        assert_eq!(b.create_sem(Some("\\SEM32\\EV".into()), 0, State::event(false)), Err(ERROR_DUPLICATE_NAME));
         assert_eq!(b.post(h), ERROR_INVALID_HANDLE, "not opened by b yet");
         assert_eq!(b.open(SemKind::Event, Some("\\SEM32\\EV"), 0), Ok(h));
         assert_eq!(b.open(SemKind::Mutex, Some("\\SEM32\\EV"), 0), Err(ERROR_SEM_NOT_FOUND));
@@ -1243,7 +1339,7 @@ mod tests {
         assert_eq!(a.post(h), ERROR_INVALID_HANDLE);
         assert_eq!(b.close(SemKind::Event, h), NO_ERROR);
         assert_eq!(b.open(SemKind::Event, None, h), Err(ERROR_INVALID_HANDLE), "deleted with the last close");
-        let h2 = a.create_sem(None, DC_SEM_SHARED, State::Event { post_count: 1 }).unwrap();
+        let h2 = a.create_sem(None, DC_SEM_SHARED, State::event(true)).unwrap();
         assert_ne!(h2, h, "a reused slot has a new generation");
         assert_eq!(b.open(SemKind::Event, None, h2), Ok(h2), "opened by handle");
         // A post kept across calls names the whole generation.
@@ -1253,6 +1349,55 @@ mod tests {
                    "another generation with the same 15 bits is refused");
         assert_eq!(a.reset(h2), Ok(Ok(1)));
         assert_eq!(a.post_if_generation(h2, g), NO_ERROR);
+    }
+
+    /// Threads of two processes wait: a post of either releases all of them
+    /// (`DCE_AUTORESET`) or one (`DCE_POSTONE`), and nothing stays.
+    #[test]
+    fn a_post_knows_the_waiters_of_every_process() {
+        let (a, b) = pair();
+        let auto = a.create_sem(None, DC_SEM_SHARED | DCE_AUTORESET, State::event(false)).unwrap();
+        let one = a.create_sem(None, DC_SEM_SHARED | DCE_POSTONE, State::event(false)).unwrap();
+        for h in [auto, one] { b.open(SemKind::Event, None, h).unwrap(); }
+        let quiet = a.generation();
+        let (ea, eb) = (a.event_begin(auto).unwrap().unwrap(), b.event_begin(auto).unwrap().unwrap());
+        assert_eq!(a.generation(), quiet, "who waits wakes nobody");
+        assert_eq!(a.event_released(auto, ea), Ok(false));
+        assert_eq!(a.post(auto), NO_ERROR);
+        assert_eq!((a.event_released(auto, ea), b.event_released(auto, eb)), (Ok(true), Ok(true)));
+        a.event_left(auto);
+        b.event_left(auto);
+        assert_eq!(a.try_event(auto), Ok(false), "reset at once");
+        // One of two; the other goes on waiting, until a second post.
+        let (ea, eb) = (a.event_begin(one).unwrap().unwrap(), b.event_begin(one).unwrap().unwrap());
+        assert_eq!(b.post(one), NO_ERROR);
+        assert_eq!(b.event_released(one, eb), Ok(true));
+        assert_eq!(a.event_released(one, ea), Ok(false));
+        b.event_left(one);
+        assert_eq!(b.post(one), NO_ERROR);
+        assert_eq!(a.event_released(one, ea), Ok(true));
+        a.event_left(one);
+        assert_eq!(a.post_count(one), Ok(0));
+        // Nobody waits: the post stays for the next wait, which takes it.
+        assert_eq!(a.post(one), NO_ERROR);
+        assert_eq!(b.event_begin(one), Ok(None));
+        assert_eq!(a.post_count(one), Ok(0));
+    }
+
+    /// The post that released a thread of a process which ended before it
+    /// ran is there for the next wait.
+    #[test]
+    fn a_process_that_ends_in_a_wait_takes_no_post_along() {
+        let (a, b) = pair();
+        let h = a.create_sem(None, DC_SEM_SHARED | DCE_POSTONE, State::event(false)).unwrap();
+        b.open(SemKind::Event, None, h).unwrap();
+        assert!(b.event_begin(h).unwrap().is_some());
+        assert_eq!(a.post(h), NO_ERROR);
+        assert_eq!(a.post_count(h), Ok(0), "b's thread has it");
+        b.leave();
+        assert_eq!(a.try_event(h), Ok(true));
+        assert_eq!(a.post(h), NO_ERROR, "and b's thread no longer waits");
+        assert_eq!(a.post_count(h), Ok(1));
     }
 
     #[test]
@@ -1270,11 +1415,11 @@ mod tests {
         assert_eq!(b.try_mutex(h, 3), Ok(Some(false)));
         // b's thread 3 ends owning it.
         b.owner_ended(3);
-        assert_eq!(a.query_mutex(h), Ok((2, 3, 0, ERROR_SEM_OWNER_DIED)));
+        assert_eq!(a.query_mutex(h), Ok((2, 3, 1, ERROR_SEM_OWNER_DIED)));
         assert_eq!(a.try_mutex(h, 1), Ok(Some(true)), "the next requester gets it, owner died");
         // a process ending while it owns one.
         a.leave();
-        assert_eq!(b.query_mutex(h), Ok((1, 1, 0, ERROR_SEM_OWNER_DIED)));
+        assert_eq!(b.query_mutex(h), Ok((1, 1, 1, ERROR_SEM_OWNER_DIED)));
         assert_eq!(a.query_mutex(h), Err(ERROR_INVALID_HANDLE), "a closed it by ending");
     }
 
@@ -1291,11 +1436,11 @@ mod tests {
         let h = ghost.create_sem(None, DC_SEM_SHARED, State::Mutex {
             owner: Some(Owner { proc: ghost.me(), tid: 4 }), count: 1, died: None }).unwrap();
         b.open(SemKind::Mutex, None, h).unwrap();
-        ghost.create_sem(Some("\\SEM32\\LONE".into()), 0, State::Event { post_count: 0 }).unwrap();
+        ghost.create_sem(Some("\\SEM32\\LONE".into()), 0, State::event(false)).unwrap();
         assert_eq!(b.query_mutex(h), Ok((3, 4, 1, NO_ERROR)));
         // It is killed: nothing of its own runs any more.
         ghost_alive.store(false, Ordering::SeqCst);
-        assert_eq!(b.query_mutex(h), Ok((3, 4, 0, ERROR_SEM_OWNER_DIED)), "its owner is gone");
+        assert_eq!(b.query_mutex(h), Ok((3, 4, 1, ERROR_SEM_OWNER_DIED)), "its owner is gone");
         assert_eq!(b.try_mutex(h, 1), Ok(Some(true)));
         assert_eq!(a.open(SemKind::Event, Some("\\SEM32\\LONE"), 0), Err(ERROR_SEM_NOT_FOUND),
                    "a semaphore only it had open is gone");
@@ -1304,7 +1449,7 @@ mod tests {
     #[test]
     fn closing_while_a_thread_waits_is_busy_and_opens_are_bounded() {
         let (a, b) = pair();
-        let h = a.create_sem(None, DC_SEM_SHARED, State::Event { post_count: 0 }).unwrap();
+        let h = a.create_sem(None, DC_SEM_SHARED, State::event(false)).unwrap();
         {
             let _w = a.waiting(h);
             assert_eq!(a.close(SemKind::Event, h), ERROR_SEM_BUSY);
@@ -1313,15 +1458,15 @@ mod tests {
         assert_eq!(a.close(SemKind::Event, h), NO_ERROR);
         // One process fills its share of the segment (ADR-0193 rule 7).
         let mut n = 0;
-        while a.create_sem(None, DC_SEM_SHARED, State::Event { post_count: 0 }).is_ok() { n += 1; }
+        while a.create_sem(None, DC_SEM_SHARED, State::event(false)).is_ok() { n += 1; }
         assert_eq!(n, MAX_SHARED_SEMS_PER_PROCESS);
-        assert_eq!(a.create_sem(None, DC_SEM_SHARED, State::Event { post_count: 0 }), Err(ERROR_TOO_MANY_SEMAPHORES));
+        assert_eq!(a.create_sem(None, DC_SEM_SHARED, State::event(false)), Err(ERROR_TOO_MANY_HANDLES));
     }
 
     #[test]
     fn waiters_in_another_process_are_woken() {
         let (a, b) = pair();
-        let h = a.create_sem(None, DC_SEM_SHARED, State::Event { post_count: 0 }).unwrap();
+        let h = a.create_sem(None, DC_SEM_SHARED, State::event(false)).unwrap();
         b.open(SemKind::Event, None, h).unwrap();
         let b = std::sync::Arc::new(b);
         let waiter = {
@@ -1476,37 +1621,37 @@ mod tests {
     fn processes_share_muxwait_lists() {
         let (a, b) = pair();
         let rec = |hsem, user| MuxWaitRecord { hsem, user };
-        let e1 = a.create_sem(None, DC_SEM_SHARED, State::Event { post_count: 0 }).unwrap();
-        let e2 = a.create_sem(None, DC_SEM_SHARED, State::Event { post_count: 0 }).unwrap();
+        let e1 = a.create_sem(None, DC_SEM_SHARED, State::event(false)).unwrap();
+        let e2 = a.create_sem(None, DC_SEM_SHARED, State::event(false)).unwrap();
         let mux = a.create_mux(Some("\\SEM32\\ANY".into()), DCMW_WAIT_ANY, &[rec(e1, 1), rec(e2, 2)]).unwrap();
         assert_eq!(a.kind_of(mux), Some(SemKind::MuxWait));
         assert_eq!(a.create_mux(None, DCMW_WAIT_ANY, &[rec(mux, 1)]), Err(ERROR_WRONG_TYPE), "no muxwait in a list");
         assert_eq!(a.create_mux(None, DCMW_WAIT_ANY, &[rec(e1, 1), rec(e1, 2)]), Err(ERROR_DUPLICATE_HANDLE));
         assert_eq!(b.create_mux(None, DCMW_WAIT_ANY, &[rec(e1, 1)]), Err(ERROR_INVALID_HANDLE), "b has not opened e1");
         assert_eq!(a.create_mux(None, 0, &[rec(e1, 1)]), Err(ERROR_INVALID_PARAMETER));
-        assert_eq!(b.try_mux(mux, 1), Err(ERROR_INVALID_HANDLE), "not opened by b yet");
+        assert_eq!(b.try_mux(mux, 1, &mut MuxSeen::new()), Err(ERROR_INVALID_HANDLE), "not opened by b yet");
         assert_eq!(b.open(SemKind::MuxWait, Some("\\SEM32\\ANY"), 0), Ok(mux));
         assert_eq!(b.open(SemKind::Event, Some("\\SEM32\\ANY"), 0), Err(ERROR_SEM_NOT_FOUND));
         // b waits on members only a has open.
-        assert_eq!(b.try_mux(mux, 1), Ok(None));
+        assert_eq!(b.try_mux(mux, 1, &mut MuxSeen::new()), Ok(None));
         let seen = b.generation();
         assert_eq!(a.post(e2), NO_ERROR);
         assert_ne!(b.generation(), seen);
-        assert_eq!(b.try_mux(mux, 1), Ok(Some((2, false))));
+        assert_eq!(b.try_mux(mux, 1, &mut MuxSeen::new()), Ok(Some((2, false))));
         assert_eq!(b.query_mux(mux), Ok((vec![rec(e1, 1), rec(e2, 2)], DCMW_WAIT_ANY | DC_SEM_SHARED)));
         // The list changes for every process.
         assert_eq!(a.delete_mux_record(mux, e2), NO_ERROR);
         assert_eq!(a.delete_mux_record(mux, e2), ERROR_INVALID_HANDLE);
-        assert_eq!(b.try_mux(mux, 1), Ok(None), "e2 left the list");
+        assert_eq!(b.try_mux(mux, 1, &mut MuxSeen::new()), Ok(None), "e2 left the list");
         assert_eq!(a.delete_mux_record(mux, e1), NO_ERROR);
-        assert_eq!(b.try_mux(mux, 1), Err(ERROR_EMPTY_MUXWAIT));
+        assert_eq!(b.try_mux(mux, 1, &mut MuxSeen::new()), Err(ERROR_EMPTY_MUXWAIT));
         assert_eq!(a.delete_mux_record(mux, e1), ERROR_EMPTY_MUXWAIT);
         assert_eq!(a.add_mux_record(mux, rec(e1, 5)), NO_ERROR);
         assert_eq!(a.add_mux_record(mux, rec(e1, 5)), ERROR_DUPLICATE_HANDLE);
         assert_eq!(b.add_mux_record(mux, rec(e2, 6)), ERROR_INVALID_HANDLE, "b has not opened e2");
         // A member closed by its last opener ends the wait.
         assert_eq!(a.close(SemKind::Event, e1), NO_ERROR);
-        assert_eq!(b.try_mux(mux, 1), Err(ERROR_INVALID_HANDLE));
+        assert_eq!(b.try_mux(mux, 1, &mut MuxSeen::new()), Err(ERROR_INVALID_HANDLE));
         assert_eq!(a.close(SemKind::MuxWait, mux), NO_ERROR);
         assert_eq!(b.close(SemKind::MuxWait, mux), NO_ERROR);
         assert_eq!(b.open(SemKind::MuxWait, None, mux), Err(ERROR_INVALID_HANDLE), "deleted with the last close");
@@ -1521,15 +1666,15 @@ mod tests {
         let m2 = a.create_sem(None, DC_SEM_SHARED, State::Mutex { owner: None, count: 0, died: None }).unwrap();
         let mux = a.create_mux(None, DC_SEM_SHARED | DCMW_WAIT_ALL, &[rec(m1, 1), rec(m2, 2)]).unwrap();
         assert_eq!(b.open(SemKind::MuxWait, None, mux), Ok(mux));
-        assert_eq!(b.try_mux(mux, 4), Ok(None), "a owns m1");
-        assert_eq!(a.try_mux(mux, 1), Ok(Some((2, false))), "the owner takes both");
+        assert_eq!(b.try_mux(mux, 4, &mut MuxSeen::new()), Ok(None), "a owns m1");
+        assert_eq!(a.try_mux(mux, 1, &mut MuxSeen::new()), Ok(Some((2, false))), "the owner takes both");
         assert_eq!(a.query_mutex(m1), Ok((1, 1, 2, NO_ERROR)));
         assert_eq!(a.query_mutex(m2), Ok((1, 1, 1, NO_ERROR)));
-        assert_eq!(b.try_mux(mux, 4), Ok(None));
+        assert_eq!(b.try_mux(mux, 4, &mut MuxSeen::new()), Ok(None));
         assert_eq!(a.release(m2, 1), NO_ERROR);
-        assert_eq!(b.try_mux(mux, 4), Ok(None), "all of them, not just m2");
+        assert_eq!(b.try_mux(mux, 4, &mut MuxSeen::new()), Ok(None), "all of them, not just m2");
         a.owner_ended(1);
-        assert_eq!(b.try_mux(mux, 4), Ok(Some((2, true))), "m1's owner died");
+        assert_eq!(b.try_mux(mux, 4, &mut MuxSeen::new()), Ok(Some((2, true))), "m1's owner died");
         assert_eq!(a.query_mutex(m1), Ok((2, 4, 1, NO_ERROR)));
         assert_eq!(a.query_mutex(m2), Ok((2, 4, 1, NO_ERROR)));
     }
@@ -1575,6 +1720,7 @@ mod tests {
         assert_eq!(l.dos_close_mux_wait_sem(mux), NO_ERROR);
         assert_eq!(l.dos_close_mux_wait_sem(mux), NO_ERROR);
         assert_eq!(l.dos_close_mux_wait_sem(mux), ERROR_INVALID_HANDLE);
+        assert_eq!(l.dos_add_mux_wait_sem(mux, ph + 24), ERROR_INVALID_HANDLE, "a list that is gone, not a wrong type");
     }
 
     #[test]
