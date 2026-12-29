@@ -2615,17 +2615,18 @@ fn a_package_in_its_namespaces_sees_only_its_grants() {
     };
     let alive = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/stat"))
         .is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, rest)| !rest.trim_start().starts_with('Z')));
-    // The program inside: the deepest process under the one started.
-    let mut inner = None;
-    for _ in 0..100 {
-        let (mut at, mut depth) = (napping.id(), 0);
-        while let Some(&c) = children_of(at).first() { at = c; depth += 1; }
-        if depth > 0 { inner = Some(at); break; }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    let inner = inner.expect("the program inside started");
-    let anchor = parent_of(inner).expect("its anchor");
-    // SAFETY: a signal to the anchor this test started (a descendant of it).
+    // The program inside, once it runs: a child of its anchor in a mount
+    // namespace of its own, with threads. The bus's processes are children
+    // too, and one that only tries whether there are namespaces.
+    let ours = std::fs::read_link("/proc/self/ns/mnt").unwrap();
+    let runs_inside = |pid: u32| std::fs::read_link(format!("/proc/{pid}/ns/mnt")).is_ok_and(|m| m != ours)
+        && std::fs::read_dir(format!("/proc/{pid}/task")).is_ok_and(|t| t.count() > 1);
+    let anchor = napping.id();
+    let inner = (0..400).find_map(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        children_of(anchor).into_iter().find(|&p| runs_inside(p))
+    }).expect("the program inside started");
+    // SAFETY: a signal to the anchor, which this test started and has not waited for.
     unsafe { libc::kill(anchor as i32, libc::SIGKILL) };
     let gone = (0..100).any(|_| { std::thread::sleep(std::time::Duration::from_millis(50)); !alive(inner) });
     // SAFETY: as above, the program this test started.

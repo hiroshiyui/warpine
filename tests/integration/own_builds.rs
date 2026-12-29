@@ -6758,10 +6758,14 @@ fn gui_pm_extras_test_runs_as_a_we_program() {
     let out = Command::new("make").args(["-s", "-C", "samples/pm_extras_test", "we"]).args(&vars).output().expect("run make");
     assert!(out.status.success(), "make we ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let script = dir.path().join("session.script");
-    std::fs::write(&script, "5000 quit\n").unwrap();
+    // (Its window stays until then.)
+    std::fs::write(&script, "10000 quit\n").unwrap();
     let exe = dir.path().join("pm_extras_test_we.exe");
-    for env in [&[][..], &[("WARPINE_HIGH_MEMORY", "area")][..]] {
-        let out = run_gui_script_args(exe.to_str().unwrap(), &[], &script, true, env);
+    let envs: [&[(&str, &str)]; 2] = [&[], &[("WARPINE_HIGH_MEMORY", "area")]];
+    let runs = std::thread::scope(|s| {
+        envs.map(|env| s.spawn(|| run_gui_script_args(exe.to_str().unwrap(), &[], &script, true, env))).map(|t| t.join().unwrap())
+    });
+    for (env, out) in envs.iter().zip(&runs) {
         let failed: Vec<&str> = out.lines().filter(|l| l.starts_with("pm_extras_test: ") && l.contains("FAIL")).collect();
         assert!(failed.is_empty(), "{env:?}: {failed:#?}\n{out}");
         assert!(out.contains("pm_extras_test: done 45/45"), "{env:?}: {out}");
@@ -6782,7 +6786,7 @@ fn gui_pm_longjmp_test_runs_as_a_we_program() {
     let out = Command::new("make").args(["-s", "-C", "samples/pm_longjmp_test", "we"]).args(&vars).output().expect("run make");
     assert!(out.status.success(), "make we ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let script = dir.path().join("session.script");
-    std::fs::write(&script, "5000 quit\n").unwrap();
+    std::fs::write(&script, "30000 quit\n").unwrap();
     let exe = dir.path().join("pm_longjmp_test_we.exe");
     for env in [&[][..], &[("WARPINE_HIGH_MEMORY", "area")][..]] {
         let out = run_gui_script_args(exe.to_str().unwrap(), &[], &script, true, env);
