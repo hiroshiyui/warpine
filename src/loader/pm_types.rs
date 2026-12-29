@@ -845,8 +845,9 @@ pub struct WindowManager {
     /// The thread (vCPU) that opened the clipboard: its end closes it
     /// (ADR-0191 addendum; a thread ending with it open left it open).
     pub clipboard_opener: u32,
-    /// Currently captured window handle (0 = none).
-    pub capture_hwnd: u32,
+    /// Who has the mouse capture (`pm_capture.rs`, whose functions alone
+    /// change it).
+    pub capture: super::pm_capture::Capture,
     /// `WinTrackRect` sessions, by vCPU (`pm_track.rs`).
     pub tracks: HashMap<u32, super::pm_track::TrackSession>,
     /// The outline a `WinTrackRect` on the desktop shows (round nine P5):
@@ -1137,6 +1138,8 @@ pub struct WindowManager {
     pub hooks: super::pm_hook::HookTable,
     /// The window `WinLockWindowUpdate` locked (0 = none; `pm_paint.rs`).
     pub update_locked: u32,
+    /// The thread that locked it: its end unlocks it.
+    pub update_locker: u32,
     /// Windows `WinEnableWindowUpdate(FALSE)` disabled: drawing into them
     /// or their descendants is not presented.
     pub update_disabled: std::collections::HashSet<u32>,
@@ -1232,7 +1235,7 @@ impl WindowManager {
             user_datatypes: HashMap::new(),
             clipboard_open: false,
             clipboard_opener: 0,
-            capture_hwnd: 0,
+            capture: Default::default(),
             track_held: HashMap::new(),
             mult_minmax: HashMap::new(),
             msg_interest: Default::default(),
@@ -1337,6 +1340,7 @@ impl WindowManager {
             owner_drawing: HashSet::new(),
             hooks: Default::default(),
             update_locked: 0,
+            update_locker: 0,
             update_disabled: std::collections::HashSet::new(),
             std_dialogs: Default::default(),
             atoms: Default::default(),
@@ -1559,6 +1563,8 @@ impl WindowManager {
             self.clipboard_opener = 0;
         }
         self.filter_checks.remove(&vcpu);
+        // Nobody else would unlock what it locked.
+        if self.update_locked != 0 && self.update_locker == vcpu { self.unlock_updates(); }
         self.message_input.forget_thread(vcpu);
     }
 
@@ -1573,6 +1579,7 @@ impl WindowManager {
         }
         self.tid_to_hmq.remove(&tid);
         self.msg_queues.remove(&hmq);
+        self.queue_leaves_capture(hmq);
         self.key_state.drop_queue(hmq);
         // Its NULLHANDLE timers end with it; their threads end on their own
         // (joining here could wait on this lock).
@@ -2937,9 +2944,10 @@ impl WindowManager {
             if self.start_given.as_ref().is_some_and(|(f, _)| *f == h) { self.start_given = None; }
             // The active frame too: with no other frame to activate it was
             // left naming a window that no longer exists.
-            for slot in [&mut self.focus_hwnd, &mut self.focused_hwnd, &mut self.capture_hwnd, &mut self.pressed_control] {
+            for slot in [&mut self.focus_hwnd, &mut self.focused_hwnd, &mut self.pressed_control] {
                 if *slot == h { *slot = 0; }
             }
+            self.window_leaves_capture(h);
         }
         self.destroyed.extend_from_slice(&doomed);
         self.forget_doomed(&doomed);
@@ -3107,7 +3115,7 @@ impl WindowManager {
         if self.taskbar_frame != 0 && self.z_order.contains(&self.taskbar_frame) && self.z_order.last() != Some(&self.taskbar_frame) {
             return Err(format!("the Task Bar {:#x} is not on top", self.taskbar_frame));
         }
-        for (what, h) in [("focus", self.focus_hwnd), ("active frame", self.focused_hwnd), ("capture", self.capture_hwnd),
+        for (what, h) in [("focus", self.focus_hwnd), ("active frame", self.focused_hwnd), ("capture", self.capture.hwnd()),
                           ("pressed control", self.pressed_control), ("clipboard owner", self.clipboard_owner),
                           ("clipboard viewer", self.clipboard_viewer), ("update lock", self.update_locked),
                           ("desktop frame", self.desktop_frame), ("Task Bar", self.taskbar_frame),
@@ -3457,13 +3465,13 @@ mod tests {
         let WindowManager {
             // Window handles: cleared at a window's destruction.
             windows: _, frame_to_client: _, ps_map: _, timers: _, clipboard_owner: _, clipboard_viewer: _,
-            capture_hwnd: _, tracks: _, desktop_outline: _, desktop_outline_changed: _, track_held: _, mult_minmax: _, msg_interest: _, filter_checks: _, message_input: _, interest_asked: _, find_word: _, window_accel: _, frame_flash: _, z_order: _,
+            capture: _, tracks: _, desktop_outline: _, desktop_outline_changed: _, track_held: _, mult_minmax: _, msg_interest: _, filter_checks: _, message_input: _, interest_asked: _, find_word: _, window_accel: _, frame_flash: _, z_order: _,
             focused_hwnd: _, focus_hwnd: _, pressed_control: _, dialog_drag: _, dialog_key_move: _,
             menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, minimized_surfaces: _, deferred_focus: _, dcs: _, print_jobs: _, spool_handles: _, metafiles: _, hit_ask: _,
             raised_frames: _, lowered_frames: _, taskbar_frame: _, taskbar_strip: _, taskbar_buttons: _, session_taskbar: _,
             desktop_frame: _, dialog_builds: _, session_desktop: _, reported_raised: _, reported_lowered: _, session_active: _, activation_sent: _,
             enums: _, window_list: _, destroying: _, hidden_with_owner: _, vio_frame: _, help: _, im32: _,
-            help_views: _, tracked_frame: _, owner_calls: _, pending_popups: _, drag: _, update_locked: _,
+            help_views: _, tracked_frame: _, owner_calls: _, pending_popups: _, drag: _, update_locked: _, update_locker: _,
             update_disabled: _, std_dialogs: _, switch_list: _, apps: _,
             // No window handles: classes, queues and threads, other kinds
             // of handle, settings, counters, values.
@@ -3794,7 +3802,7 @@ mod tests {
                     4 => if let Some(w) = wm.get_window_mut(a) { w.owner = b; },
                     5 => if wm.is_window(a) && wm.get_window(a).is_some_and(|w| w.parent == HWND_DESKTOP) { wm.z_push_top(a); },
                     6 => if wm.is_window(a) { (wm.focus_hwnd, wm.focused_hwnd) = (a, if wm.is_window(b) { b } else { 0 }); },
-                    7 => if wm.is_window(a) { (wm.capture_hwnd, wm.pressed_control) = (a, a); },
+                    7 => if wm.is_window(a) { wm.set_capture(a); wm.pressed_control = a; },
                     8 => if wm.is_window(a) { (wm.clipboard_owner, wm.clipboard_viewer, wm.update_locked) = (a, a, a); },
                     _ => if wm.is_window(a) && wm.is_window(b) && a != b { wm.frame_to_client.insert(a, b); },
                 }
@@ -3817,7 +3825,8 @@ mod tests {
         wm.z_push_top(frame);
         wm.focused_hwnd = frame;
         wm.frame_surface(frame);
-        (wm.focus_hwnd, wm.pressed_control, wm.capture_hwnd) = (button, button, client);
+        (wm.focus_hwnd, wm.pressed_control) = (button, button);
+        wm.set_capture(client);
         let t = wm.add_accel_table(Vec::new());
         wm.set_window_accel(frame, t);
 
@@ -3828,7 +3837,7 @@ mod tests {
         assert!(wm.is_window(other));
         assert!(!wm.z_order.contains(&frame) && !wm.frame_to_client.contains_key(&frame));
         assert!(!wm.surfaces.contains_key(&frame) && wm.accel_table_of(frame).is_none());
-        assert_eq!((wm.focus_hwnd, wm.pressed_control, wm.capture_hwnd), (0, 0, 0));
+        assert_eq!((wm.focus_hwnd, wm.pressed_control, wm.capture.hwnd()), (0, 0, 0));
         assert_eq!(wm.focused_hwnd, other, "the next window is active");
         assert!(!wm.destroy_window(frame), "already gone");
 

@@ -9227,6 +9227,18 @@ fn gui_pm_twoproc_test_matches_golden() {
         "3000 click 550 287\n3300 click 190 287\n4000 dump {dump}\n4100 quit\n");
 }
 
+/// pm_ends_test (ADR-0249): the mouse capture goes with its window or
+/// thread, and a thread's (HWND_THREADCAPTURE) gets messages for no window;
+/// a thread that ends unlocks what WinLockWindowUpdate locked; a dialog
+/// without a template fails instead of leaving its owner disabled; WM_QUIT
+/// ends a message box and WinGetDlgMsg and is there again for the program's
+/// loop. The script moves the pointer over the window.
+#[test]
+fn gui_pm_ends_test_nothing_waits_for_what_has_ended() {
+    let moves: String = (0..8).map(|i| format!("{} glide {} 300 {} 340 400\n", 1500 + 1000 * i, 200 + 60 * (i % 2), 260 - 60 * (i % 2))).collect();
+    assert_scripted_checks_pass("samples/pm_ends_test/pm_ends_test.exe", "pm_ends_test", 34, &format!("{moves}20000 quit\n"));
+}
+
 /// pm_xproc_test: calls on another program's windows through the desktop
 /// server (ADR-0052 phase B). The parent takes activation back from the
 /// child's frame B, then queries B (WinIsWindow, WinQueryWindowProcess,

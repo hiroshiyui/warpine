@@ -595,7 +595,7 @@ impl WindowManager {
             };
         }
         if let InputEvent::Pointer { msg, x, y, .. } = *ev {
-            return match self.pointer_target_skipping(msg, x, y, &queued.skip).and_then(|t| self.input_queue_of(t.hwnd)) {
+            return match self.pointer_target_skipping(msg, x, y, &queued.skip).and_then(|t| self.pointer_queue(t.hwnd)) {
                 Some(hmq) => Head::TakeUp { hmq },
                 None => Head::Drop,
             };
@@ -617,6 +617,14 @@ impl WindowManager {
             InputEvent::Pointer { .. } | InputEvent::Chrome { .. } | InputEvent::Compose { .. } | InputEvent::Result { .. } => unreachable!("resolved above"),
         };
         let target = self.frame_to_client.get(&hwnd).copied().unwrap_or(hwnd);
+        let (x, y) = queued.pos;
+        if hwnd == 0 && matches!(ev, InputEvent::Window { .. }) {
+            // The thread's that captured the pointer, if it still does.
+            return match self.capture.thread_queue() {
+                Some(hmq) => Head::Deliver { hmq, msg: OS2Message { hwnd, msg, mp1, mp2, time: queued.time, x, y, wide: None } },
+                None => Head::Drop,
+            };
+        }
         // The window may have been destroyed since the event arrived.
         if self.get_window(target).is_none() {
             return Head::Drop;
@@ -640,7 +648,6 @@ impl WindowManager {
             }
             _ => (mp1, mp2),
         };
-        let (x, y) = queued.pos;
         Head::Deliver { hmq, msg: OS2Message { hwnd: target, msg, mp1, mp2, time: queued.time, x, y, wide: None } }
     }
 
@@ -679,11 +686,17 @@ impl WindowManager {
 
     /// The queue that reads input for window `hwnd` (a frame stands for its
     /// client), if it has one.
-    fn input_queue_of(&self, hwnd: u32) -> Option<u32> {
+    pub(super) fn input_queue_of(&self, hwnd: u32) -> Option<u32> {
         let target = self.frame_to_client.get(&hwnd).copied().unwrap_or(hwnd);
         self.get_window(target)?;
         self.find_hmq_for_hwnd(target).or_else(|| self.find_hmq_for_hwnd(hwnd))
             .filter(|h| self.msg_queues.contains_key(h))
+    }
+
+    /// The queue of a pointer message for `hwnd`, 0 for the thread that
+    /// captured the pointer.
+    fn pointer_queue(&self, hwnd: u32) -> Option<u32> {
+        if hwnd == 0 { self.capture.thread_queue() } else { self.input_queue_of(hwnd) }
     }
 
     /// Take up the pointer event at the head of the input queue for the
@@ -732,11 +745,11 @@ impl WindowManager {
             let InputEvent::Pointer { msg, x, y, mp2 } = front.ev else { return };
             let target = self.pointer_target_skipping(msg, x, y, &front.skip);
             let asked = front.asked;
-            let Some(t) = target.filter(|t| self.input_queue_of(t.hwnd).is_some()) else {
+            let Some(t) = target.filter(|t| self.pointer_queue(t.hwnd).is_some()) else {
                 self.pop_input();
                 continue;
             };
-            if self.input_queue_of(t.hwnd) != Some(hmq) {
+            if self.pointer_queue(t.hwnd) != Some(hmq) {
                 return;
             }
             // A CS_HITTEST window is asked first (by the reading thread).
@@ -784,8 +797,12 @@ impl WindowManager {
     /// [`Self::pointer_target`] passing over the windows in `skip` (they
     /// answered `HT_TRANSPARENT`).
     pub fn pointer_target_skipping(&self, msg: u32, x: i32, y: i32, skip: &[u32]) -> Option<PointerTarget> {
-        if self.capture_hwnd != 0 {
-            let hwnd = self.capture_hwnd;
+        if self.capture.thread_queue().is_some() {
+            // The thread has it, not a window: the screen's coordinates.
+            return Some(PointerTarget { hwnd: 0, x, y, frame: 0, held: true });
+        }
+        if self.capture.hwnd() != 0 {
+            let hwnd = self.capture.hwnd();
             let (lx, ly) = self.pointer_local(hwnd, x, y);
             let frame = self.find_frame_for_hwnd(hwnd);
             return Some(PointerTarget { hwnd, x: lx, y: ly, frame, held: true });
@@ -1510,14 +1527,14 @@ mod tests {
         wm.focused_hwnd = f2;
         // The capture window gets a press anywhere, in its own coordinates,
         // and nothing is activated.
-        wm.capture_hwnd = c2;
+        wm.set_capture(c2);
         pointer(&mut wm, WM_BUTTON1DOWN, 100, 100);
         let (hwnd, msg, mp1, _) = take(&mut wm, q2).unwrap();
         let (lx, ly) = wm.pointer_local(c2, 100, 100);
         assert_eq!((hwnd, msg, mp1), (c2, WM_BUTTON1DOWN, pack_point(lx, ly)));
         assert_eq!(wm.focused_hwnd, f2);
         // A control held with button 1 gets moves and the release.
-        wm.capture_hwnd = 0;
+        wm.set_capture(0);
         wm.pressed_control = entry;
         pointer(&mut wm, WM_MOUSEMOVE, 600, 100);
         pointer(&mut wm, WM_BUTTON1UP, 600, 100);

@@ -1642,8 +1642,14 @@ impl Server {
                 // review 2026-12-04); only the active client or the one
                 // holding a button takes it (code review 2026-12-08).
                 if on && !self.may_take_pointer(slot) { return Ok(()); }
-                self.model.set_capture(slot, on);
+                let released = self.model.set_capture(slot, on);
                 self.mouse.capture(self.model.capture().is_some());
+                // A move where the pointer is, so that what lies under it
+                // may change the pointer's shape (the PM Reference).
+                if released {
+                    let (x, y) = self.last_pointer;
+                    self.queue_input(Input::Motion { x, y, dx: 0, dy: 0, buttons: self.model.held_buttons(), touch: false });
+                }
             }
             ClientMsg::Pointer(p) => {
                 let shape = match p {

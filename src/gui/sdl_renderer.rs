@@ -2491,7 +2491,7 @@ impl SdlRenderer {
         // The text as this program has it now: one emptied is not back.
         let (captured, modal, text) = {
             let wm = shared.window_mgr.lock_or_recover();
-            (wm.capture_hwnd != 0, wm.system_modal_dialog, wm.clipboard_text.clone())
+            (wm.capture.hwnd() != 0, wm.system_modal_dialog, wm.clipboard_text.clone())
         };
         let Host::Remote(r) = &self.host else { return };
         let link = r.link();
@@ -3524,7 +3524,7 @@ impl SdlRenderer {
         // `frame_track_pointer`).
         self.end_frame_track(shared);
         // VDR-D6: captured window overrides hit-test.
-        let capture = shared.window_mgr.lock_or_recover().capture_hwnd;
+        let capture = shared.window_mgr.lock_or_recover().capture.hwnd();
         let target = if capture != 0 {
             Some(capture)
         } else {
@@ -3872,7 +3872,15 @@ impl PmRenderer for SdlRenderer {
             GUIMessage::SetMouseCapture(hwnd) => {
                 // hwnd == 0 releases capture; any other value acquires it.
                 match &self.host {
-                    Host::Local(l) => l.mouse.capture(hwnd != 0),
+                    Host::Local(l) => {
+                        l.mouse.capture(hwnd != 0);
+                        // As the desktop server does: a move where the
+                        // pointer is, for what lies under it.
+                        if hwnd == 0 {
+                            let (x, y) = shared.window_mgr.lock_or_recover().key_state.pointer;
+                            push_pointer(shared, WM_MOUSEMOVE, x, y, 0);
+                        }
+                    }
                     Host::Remote(r) => {
                         r.link().send(&crate::desktop::proto::ClientMsg::Capture(hwnd != 0), None);
                     }

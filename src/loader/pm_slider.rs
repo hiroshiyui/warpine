@@ -466,8 +466,8 @@ impl Loader {
             WM_BUTTON2UP => {
                 let held = {
                     let mut wm = self.shared.window_mgr.lock_or_recover();
-                    let held = wm.capture_hwnd == hwnd && wm.pressed_control == hwnd;
-                    if held { wm.capture_hwnd = 0; }
+                    let held = wm.capture.hwnd() == hwnd && wm.pressed_control == hwnd;
+                    if held { wm.set_capture(0); }
                     held
                 };
                 ok(held && self.slider_release(hwnd, style, &g))
@@ -695,7 +695,7 @@ impl Loader {
         {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             wm.pressed_control = hwnd;
-            wm.capture_hwnd = hwnd;
+            wm.set_capture(hwnd);
             wm.drag_pointer = at;
             if let Some(sl) = wm.slider_mut(hwnd) {
                 sl.held = Some(Held::Arm { grab: 0, start: s.arm });
@@ -1337,7 +1337,7 @@ mod tests {
         f.send(WM_BUTTON2DOWN, f.at(g.arm_t(30), c), 0);
         {
             let wm = f.loader.shared.window_mgr.lock_or_recover();
-            assert_eq!((wm.pressed_control, wm.capture_hwnd), (f.slider, f.slider), "held, with the pointer");
+            assert_eq!((wm.pressed_control, wm.capture.hwnd()), (f.slider, f.slider), "held, with the pointer");
         }
         assert_eq!(f.notes(), vec![(SLN_SETFOCUS, f.slider), (SLN_SLIDERTRACK, 30)], "the arm's middle at the pointer");
         f.send(WM_MOUSEMOVE, f.at(g.arm_t(60), c), 0);
@@ -1345,7 +1345,7 @@ mod tests {
         f.send(WM_BUTTON2UP, f.at(g.arm_t(60), c), 0);
         assert_eq!(f.notes(), vec![(SLN_CHANGE, 60)]);
         let wm = f.loader.shared.window_mgr.lock_or_recover();
-        assert_eq!((wm.pressed_control, wm.capture_hwnd), (0, 0), "released");
+        assert_eq!((wm.pressed_control, wm.capture.hwnd()), (0, 0), "released");
     }
 
     #[test]

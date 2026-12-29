@@ -2494,8 +2494,11 @@ fn setup_dlg_dispatch(
 
         if let Some(msg) = msg_opt {
             if let Some(v) = owner { loader.shared.window_mgr.lock_or_recover().message_input.ask_again(v); }
-            // WM_QUIT terminates the dialog loop with DID_CANCEL.
+            // WM_QUIT ends the dialog loop with DID_CANCEL, and goes back
+            // to the queue "so that the application main loop terminates in
+            // the normal way" (the PM Reference, WinProcessDlg).
             if msg.msg == WM_QUIT {
+                if let Some(v) = owner { loader.shared.window_mgr.lock_or_recover().post_thread_quit(v, (msg.mp1, msg.mp2)); }
                 return finish(vcpu, callback_stack);
             }
             // Message interest (WinSetMsgInterest, pm_interest.rs), as

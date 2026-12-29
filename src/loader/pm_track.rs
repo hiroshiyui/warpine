@@ -37,13 +37,13 @@
 use super::guest_ptr::GuestPtr;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
+use super::pm_capture::Capture;
 use super::pm_msgqueue::Taken;
 use super::track::{Rectl, TrackInfo, Tracker, TI_RCL_TRACK, TRACKINFO_SIZE};
 /// A `RECTL`'s size: four LONGs.
 const RECTL_BYTES: usize = 16;
 use super::ApiResult;
 use crate::gui::surface::{DrawOp, Mix};
-use crate::gui::GUIMessage;
 use log::debug;
 
 /// A `WinTrackRect` in progress on one thread (a field of
@@ -69,7 +69,7 @@ pub struct TrackSession {
     /// The window holding the capture for the tracking, and the one that
     /// held it before.
     capture: u32,
-    prev_capture: u32,
+    prev_capture: Capture,
     /// The release that ends a pointer tracking (`WM_BUTTONnUP`; 0: any).
     end_on: u32,
     /// The call is being made again after a message the thread ran.
@@ -275,7 +275,7 @@ impl super::Loader {
         let (pfn, capture) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let Some(w) = wm.get_window(frame) else { drop(wm); return self.pm_fail(vcpu, PMERR_INVALID_HWND) };
-            (w.pfn_wp, wm.capture_hwnd)
+            (w.pfn_wp, wm.capture)
         };
         let Some(block) = self.alloc_for_warpine(TRACKINFO_SIZE) else { return self.pm_fail(vcpu, PMERR_HEAP_OUT_OF_MEMORY) };
         let s = TrackSession {
@@ -327,13 +327,9 @@ impl super::Loader {
         self.track_loop(vcpu, ORD_WIN_DEF_WINDOW_PROC)
     }
 
-    /// Set the capture to `hwnd`, as `WinSetCapture` does.
+    /// The tracking window takes the pointer.
     fn set_track_capture(&self, hwnd: u32) {
-        let mut wm = self.shared.window_mgr.lock_or_recover();
-        wm.capture_hwnd = hwnd;
-        if let Some(tx) = &wm.gui_tx {
-            let _ = tx.send(GUIMessage::SetMouseCapture(hwnd));
-        }
+        self.shared.window_mgr.lock_or_recover().set_capture(hwnd);
     }
 
     /// WinTrackRect(HWND hwnd, HPS hps, PTRACKINFO pti) -> BOOL. `ret` is
@@ -377,7 +373,7 @@ impl super::Loader {
             let hmq = wm.thread_queue(vcpu);
             let held = [(VK_BUTTON1, WM_BUTTON1UP), (VK_BUTTON2, WM_BUTTON2UP), (VK_BUTTON3, WM_BUTTON3UP)]
                 .into_iter().find(|&(vk, _)| wm.key_state.key_state_for(hmq, vk) & KEY_STATE_DOWN != 0).map_or(0, |(_, up)| up);
-            (capture, wm.capture_hwnd, origin, held, hmq)
+            (capture, wm.capture, origin, held, hmq)
         };
         let pointer = self.track_start_pointer(hmq);
         let Some(capture) = capture else { return self.pm_fail(vcpu, PMERR_INVALID_HWND) };
@@ -458,8 +454,7 @@ impl super::Loader {
                     let end = match m.msg {
                         WM_QUIT => {
                             // WM_QUIT cancels; it stays for the program's own loop.
-                            let wm = self.shared.window_mgr.lock_or_recover();
-                            if let Some(&hmq) = wm.tid_to_hmq.get(&vcpu) { wm.post_queue_msg(hmq, WM_QUIT, m.mp1, m.mp2); }
+                            self.shared.window_mgr.lock_or_recover().post_thread_quit(vcpu, (m.mp1, m.mp2));
                             Some(false)
                         }
                         WM_MOUSEMOVE => {
@@ -575,14 +570,13 @@ impl super::Loader {
             }
             // A frame's TRACKINFO block not read yet (the thread ended
             // while the frame was asked).
-            (wm.capture_hwnd == s.capture, removed.map_or(0, |t| t.ask_block))
+            (wm.capture.hwnd() == s.capture, removed.map_or(0, |t| t.ask_block))
         };
         // Freed after the window manager's lock (the locks' order: code
         // review of round thirty-one).
         if ask_block != 0 { self.shared.mem_mgr.lock_or_recover().free(ask_block); }
         if restore {
-            let back = if self.shared.window_mgr.lock_or_recover().is_window(s.prev_capture) { s.prev_capture } else { 0 };
-            self.set_track_capture(back);
+            self.shared.window_mgr.lock_or_recover().restore_capture(s.prev_capture);
         }
     }
 
@@ -862,11 +856,11 @@ mod tests {
     #[test]
     fn the_pointer_moves_and_a_release_accepts() {
         let (l, hwnd) = setup(TF_MOVE, &[mouse(7, 3), mouse(20, 5), (WM_BUTTON1UP, 0, 0)]);
-        l.shared.window_mgr.lock_or_recover().capture_hwnd = 0;
+        l.shared.window_mgr.lock_or_recover().set_capture(0);
         assert_eq!(val(l.win_track_rect(0, 890, RET, hwnd, 0, GuestPtr::narrow(PTI))), 1);
         assert_eq!(rect(&l), [30, 15, 80, 45], "moved by the last pointer offset");
         let wm = l.shared.window_mgr.lock_or_recover();
-        assert_eq!(wm.capture_hwnd, 0, "the capture went back");
+        assert_eq!(wm.capture.hwnd(), 0, "the capture went back");
         assert!(wm.tracks.is_empty());
     }
 
@@ -931,7 +925,7 @@ mod tests {
         let block = l.shared.mem_mgr.lock_or_recover().alloc(64).unwrap();
         let s = TrackSession {
             hwnd, call: (RET, GuestPtr::narrow(PTI)), tracker: Tracker::new(TrackInfo::default(), (0, 0)), current: Rectl::default(),
-            hps: 0, own_ps: false, border: (1, 1), shown: None, hidden: 0, capture: hwnd, prev_capture: 0,
+            hps: 0, own_ps: false, border: (1, 1), shown: None, hidden: 0, capture: hwnd, prev_capture: Capture::default(),
             end_on: 0, resuming: false, frame: hwnd, ask_block: block, answered: None,
         };
         {
@@ -954,7 +948,7 @@ mod tests {
         let (l, hwnd) = setup(TF_MOVE, &[]);
         let mut s = TrackSession {
             hwnd, call: (RET, GuestPtr::narrow(PTI)), tracker: Tracker::new(TrackInfo::default(), (0, 0)), current: Rectl::default(),
-            hps: 0, own_ps: false, border: (1, 1), shown: None, hidden: 0, capture: hwnd, prev_capture: 0,
+            hps: 0, own_ps: false, border: (1, 1), shown: None, hidden: 0, capture: hwnd, prev_capture: Capture::default(),
             end_on: 0, resuming: false, frame: 0, ask_block: 0, answered: None,
         };
         l.shared.window_mgr.lock_or_recover().tracks.insert(0, s);
@@ -981,7 +975,7 @@ mod tests {
         let s = TrackSession {
             hwnd, call: (RET, GuestPtr::narrow(PTI)), tracker: Tracker::new(TrackInfo::default(), (0, 0)), current: Rectl::default(),
             hps: 0, own_ps: false, border: (1, 1), shown: Some(Rectl::default()), hidden: 0, capture: hwnd,
-            prev_capture: 0, end_on: 0, resuming: false, frame: 0, ask_block: 0, answered: None,
+            prev_capture: Capture::default(), end_on: 0, resuming: false, frame: 0, ask_block: 0, answered: None,
         };
         l.shared.window_mgr.lock_or_recover().tracks.insert(0, s);
         let hidden = |l: &Loader| { let wm = l.shared.window_mgr.lock_or_recover(); (wm.tracks[&0].hidden, wm.tracks[&0].shown.is_some()) };
@@ -1009,7 +1003,7 @@ mod tests {
         let s = TrackSession {
             hwnd, call: (RET, GuestPtr::narrow(PTI)), tracker: Tracker::new(TrackInfo::default(), (0, 0)), current: r,
             hps, own_ps: false, border: (1, 1), shown: Some(r), hidden: 0, capture: hwnd,
-            prev_capture: 0, end_on: 0, resuming: true, frame: 0, ask_block: 0, answered: None,
+            prev_capture: Capture::default(), end_on: 0, resuming: true, frame: 0, ask_block: 0, answered: None,
         };
         l.shared.window_mgr.lock_or_recover().tracks.insert(3, s);
         // Drawing on `hps` takes the window manager: this would deadlock if

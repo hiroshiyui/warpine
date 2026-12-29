@@ -179,6 +179,13 @@ impl WindowManager {
         false
     }
 
+    /// End `WinLockWindowUpdate`'s lock and repaint what it held back.
+    pub(super) fn unlock_updates(&mut self) {
+        let was = std::mem::take(&mut self.update_locked);
+        for frame in self.locked_frames(was) { self.invalidate(frame, None, true); }
+        self.mark_all_dirty();
+    }
+
     /// The frames to repaint when `locked` is unlocked.
     fn locked_frames(&self, locked: u32) -> Vec<u32> {
         match locked {
@@ -221,13 +228,7 @@ impl Loader {
         if lock != 0 && current != 0 && current != lock {
             return ApiResult::Normal(0);
         }
-        wm.update_locked = lock;
-        if lock == 0 {
-            for frame in wm.locked_frames(current) {
-                wm.invalidate(frame, None, true);
-            }
-            wm.mark_all_dirty();
-        }
+        if lock == 0 { wm.unlock_updates(); } else { (wm.update_locked, wm.update_locker) = (lock, tid); }
         ApiResult::Normal(1)
     }
 

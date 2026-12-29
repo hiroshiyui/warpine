@@ -201,8 +201,7 @@ impl Loader {
     /// module `hmod`, its items of the program's own classes asked
     /// `WM_CREATE` by owner calls, and queue WM_INITDLG (mp1 = the control
     /// given the focus, mp2 = `p_create_params`) and WM_PAINT for it.
-    /// Without a usable template the dialog is an empty window. The
-    /// dialog's window.
+    /// The dialog's window, 0 without a usable template.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn load_dialog(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, pfn_dlg_proc: u32,
                    hmod: u32, id_dlg: u32, p_create_params: u64) -> u32 {
@@ -296,12 +295,15 @@ impl Loader {
         let read = res
             .and_then(|(addr, size)| self.guest_read_bytes(addr, (size as usize).min(MAX_DLG_TEMPLATE)).map(|d| (addr, d)));
         let at = read.as_ref().map(|(addr, data)| (*addr, data.len()));
-        let template = read.and_then(|(_, data)| super::pm_dialog::parse_dlg_template(&data, codepage));
-        if template.is_none() {
+        // No dialog without its template: an empty window, which WinDlgBox
+        // would wait for with its owner disabled, helps nobody.
+        let Some(template) = read.and_then(|(_, data)| super::pm_dialog::parse_dlg_template(&data, codepage)) else {
             warn!("  [VCPU {}] dialog {}: no usable RT_DIALOG resource", vcpu_id, id_dlg);
-        }
+            self.pm_error(vcpu_id, PMERR_RESOURCE_NOT_FOUND);
+            return (0, 0);
+        };
         let (hwnd_dlg, hmq) = self.begin_dialog(
-            vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, template, at);
+            vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, Some(template), at);
         // Its statics' pictures come from the same module (round seven P5).
         if let Some(w) = self.shared.window_mgr.lock_or_recover().get_window_mut(hwnd_dlg) {
             w.resource_module = hmod;
@@ -325,11 +327,12 @@ impl Loader {
         let read = self.read_at::<u16>(place)
             .and_then(|cb| self.read_bytes_at(place, (cb as usize).min(MAX_DLG_TEMPLATE)));
         let at = read.as_ref().map(|data| (addr, data.len()));
-        let template = read.and_then(|data| super::pm_dialog::parse_dlg_template(&data, codepage));
-        if template.is_none() {
+        let Some(template) = read.and_then(|data| super::pm_dialog::parse_dlg_template(&data, codepage)) else {
             warn!("  [VCPU {}] dialog template at 0x{:08X} not usable", vcpu_id, addr);
-        }
-        self.begin_dialog(vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, template, at)
+            self.pm_error(vcpu_id, PMERR_INVALID_PARAMETERS);
+            return (0, 0);
+        };
+        self.begin_dialog(vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, Some(template), at)
     }
 
     /// `WinDlgBox` / `WinLoadDlg` / `WinCreateDlg`: send the new dialog

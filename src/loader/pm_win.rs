@@ -499,9 +499,7 @@ impl super::Loader {
             }
             804 => {
                 // WinQueryCapture(HWND hwndDesktop) -> HWND
-                let _hwnd_desktop = read_stack(4);
-                let wm = self.shared.window_mgr.lock_or_recover();
-                ApiResult::Normal(wm.capture_hwnd)
+                self.win_query_capture()
             }
             806 => {
                 // WinQueryClipbrdData(HAB hab, ULONG fmt)

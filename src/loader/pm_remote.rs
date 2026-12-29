@@ -325,6 +325,18 @@ impl WindowManager {
         self.post_to_queue(hmq, 0, msg, mp1, mp2)
     }
 
+    /// WM_QUIT with its parameters back in the queue of thread `vcpu`,
+    /// whose loop inside a call took it: the program's own loop is to see
+    /// it. Past the queue's bound, as it came out of the queue.
+    pub(super) fn post_thread_quit(&self, vcpu: u32, (mp1, mp2): (u32, u32)) {
+        let Some(mq) = self.tid_to_hmq.get(&vcpu).and_then(|&hmq| self.get_mq(hmq)) else { return };
+        let mut q = mq.lock_or_recover();
+        q.messages.push_back(super::OS2Message {
+            hwnd: 0, msg: WM_QUIT, mp1, mp2, time: super::stubs::ms_count(), x: 0, y: 0, wide: None,
+        });
+        q.cond.notify_all();
+    }
+
     /// The first message from another program waiting in queue `hmq`.
     pub fn take_sent(&self, hmq: u32) -> Option<SentMessage> {
         self.get_mq(hmq)?.lock_or_recover().sent.pop_front()

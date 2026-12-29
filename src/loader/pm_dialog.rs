@@ -374,8 +374,7 @@ impl Loader {
                         && px >= 0 && px < w.cx);
                 if !on_title { return false; }
                 wm.dialog_drag = Some((hwnd, px, py));
-                wm.capture_hwnd = hwnd;
-                if let Some(tx) = &wm.gui_tx { let _ = tx.send(crate::gui::GUIMessage::SetMouseCapture(hwnd)); }
+                wm.set_capture(hwnd);
                 true
             }
             WM_MOUSEMOVE => {
@@ -387,10 +386,7 @@ impl Loader {
             _ => {
                 if wm.dialog_drag.is_none_or(|d| d.0 != hwnd) { return false; }
                 wm.dialog_drag = None;
-                if wm.capture_hwnd == hwnd {
-                    wm.capture_hwnd = 0;
-                    if let Some(tx) = &wm.gui_tx { let _ = tx.send(crate::gui::GUIMessage::SetMouseCapture(0)); }
-                }
+                wm.window_leaves_capture(hwnd);
                 true
             }
         }
@@ -1893,7 +1889,7 @@ pub(super) mod tests {
         assert!(!loader.embedded_title_drag(dlg, WM_BUTTON1DOWN, pt(20, 50)));
         // On it: held, the pointer captured; the dialog follows it.
         assert!(matches!(loader.def_dlg_proc(dlg, WM_BUTTON1DOWN, pt(20, 115), 0), ApiResult::Normal(1)));
-        assert_eq!(loader.shared.window_mgr.lock_or_recover().capture_hwnd, dlg);
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().capture.hwnd(), dlg);
         loader.def_dlg_proc(dlg, WM_MOUSEMOVE, pt(50, 105), 0);
         assert_eq!(pos(), (40, 0), "30 right, 10 down");
         // Not past the parent's right edge: its title bar stays in reach.
@@ -1902,7 +1898,7 @@ pub(super) mod tests {
         loader.def_dlg_proc(dlg, WM_BUTTON1UP, pt(20, 115), 0);
         {
             let wm = loader.shared.window_mgr.lock_or_recover();
-            assert_eq!((wm.capture_hwnd, wm.dialog_drag), (0, None), "let go");
+            assert_eq!((wm.capture.hwnd(), wm.dialog_drag), (0, None), "let go");
         }
         // SC_MOVE: a keyboard move. The dialog takes the focus; the arrows
         // move it a step, Esc puts it back, Enter keeps where it is.

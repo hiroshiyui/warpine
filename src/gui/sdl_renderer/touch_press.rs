@@ -75,7 +75,7 @@ struct Windows<'a> {
 
 impl Under for Windows<'_> {
     fn takes_all(&self) -> bool {
-        self.busy || self.shared.drag_channel.active() || self.shared.window_mgr.lock_or_recover().capture_hwnd != 0
+        self.busy || self.shared.drag_channel.active() || self.shared.window_mgr.lock_or_recover().capture.hwnd() != 0
     }
 
     fn border(&self, at: (i32, i32), way: (i32, i32)) -> Option<(i32, i32)> {

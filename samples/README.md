@@ -711,6 +711,11 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   the log must read A1 Aw Ax B1 By A1 Az Aq — B gets its input only after A has read `x` —, the two programs' window handles must differ in their desktop slot, B must be active when it gets `y` and lose activation when A is clicked;
   ok/FAIL line per check *Calls:*
   DosExecPgm, DosAllocSharedMem, DosGetNamedSharedMem, WinSetWindowPos, WinQueryActiveWindow, WM_ACTIVATE, WM_BUTTON1DOWN, WM_CHAR
+- **pm_ends_test** — What one part of a program holds goes when that part ends (ADR-0249):
+  the mouse capture of a window destroyed and of a thread that ended, messages for no window to a thread that captured the pointer, an update lock of a thread that ended,
+  dialogs without a template (`DID_ERROR`, the owner enabled), and `WM_QUIT` ending a message box and `WinGetDlgMsg` and there again for the program's loop, with its parameter;
+  ok/FAIL line per check *Calls:*
+  WinSetCapture, WinQueryCapture, WinLockWindowUpdate, WinDlgBox, WinLoadDlg, WinCreateDlg, WinGetDlgMsg, WinMessageBox, WinPostQueueMsg
 - **pm_xproc_test** — Calls on another program's windows (ADR-0053, ADR-0054, ADR-0055):
   the program starts itself again as a child, whose frame B ("Program B", client class `XProcTest`, `QWL_USER` = 'WARK') publishes its handles and process id in named shared memory.
   The parent takes activation back from B, then queries B (`WinIsWindow`, `WinQueryWindowProcess`, text and its length, position, client rectangle, visibility, enabled state, class name, `QWL_USER`, `QWS_ID`, `QW_PARENT`),

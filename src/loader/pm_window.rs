@@ -46,7 +46,6 @@ use super::mutex_ext::MutexExt;
 use super::pm_structs::{WndParamsLayout, WNDPARAMS_32, WNDPARAMS_WE};
 use super::pm_types::WindowManager;
 use super::ApiResult;
-use crate::gui::GUIMessage;
 
 /// Whether `hwnd` stands for the desktop as a parent: `HWND_DESKTOP`, or 0
 /// for windows created before a parent was recorded.
@@ -612,19 +611,6 @@ impl super::Loader {
         if !self.pm_check_hwnd(vcpu_id, hwnd, true) { return ApiResult::Normal(0); }
         let hwnd = if hwnd == HWND_DESKTOP { 0 } else { hwnd };
         self.set_focus_sending(vcpu_id, hwnd)
-    }
-
-    /// WinSetCapture: the window that gets every mouse message, or none.
-    pub(super) fn win_set_capture(&self, vcpu_id: u32, hwnd: u32) -> ApiResult {
-        debug!("  [VCPU {}] WinSetCapture hwnd={}", vcpu_id, hwnd);
-        let wm = if hwnd == HWND_THREADCAPTURE { Some(self.shared.window_mgr.lock_or_recover()) }
-                 else { self.checked_hwnd(vcpu_id, hwnd, true) };
-        let Some(mut wm) = wm else { return ApiResult::Normal(0) };
-        wm.capture_hwnd = hwnd;
-        if let Some(ref sender) = wm.gui_tx {
-            let _ = sender.send(GUIMessage::SetMouseCapture(hwnd));
-        }
-        ApiResult::Normal(1)
     }
 
     /// WinQueryWindowText: the window's text in its queue's codepage.

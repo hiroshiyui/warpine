@@ -727,9 +727,19 @@ impl DesktopModel {
     /// The client a held button belongs to.
     pub fn held_by(&self) -> Option<ClientId> { self.held_by }
 
-    /// Client `c` asks to keep (or let go of) the pointer.
-    pub fn set_capture(&mut self, c: ClientId, on: bool) {
-        if on { self.capture = Some(c); } else if self.capture == Some(c) { self.capture = None; }
+    /// The buttons held, as SDL's mouse state has them (button 1 is bit 0).
+    pub fn held_buttons(&self) -> u32 { self.buttons >> 1 }
+
+    /// Client `c` asks to keep (or let go of) the pointer: whether it had
+    /// it and let go. Another client's capture stays (the PM Reference's
+    /// WinSetCapture: "to prevent applications from removing the capture
+    /// from other windows or threads").
+    pub fn set_capture(&mut self, c: ClientId, on: bool) -> bool {
+        match self.capture {
+            None if on => { self.capture = Some(c); false }
+            Some(holder) if holder == c && !on => { self.capture = None; true }
+            _ => false,
+        }
     }
 
     /// The session's active frame.
@@ -1100,8 +1110,9 @@ mod tests {
         assert_eq!(m.route_pointer(60, 10, None, None), Some(1));
         assert_eq!(m.route_pointer(60, 10, None, Some(1)), Some(1));
         assert_eq!(m.route_pointer(60, 10, None, None), Some(2));
-        // A capture keeps it without a button.
-        m.set_capture(1, true);
+        // A capture keeps it without a button, and from another client.
+        assert!(!m.set_capture(1, true) && !m.set_capture(2, true) && !m.set_capture(2, false));
+        assert_eq!(m.capture(), Some(1));
         assert_eq!(m.route_pointer(60, 10, None, None), Some(1));
         m.set_capture(1, false);
         assert_eq!(m.route_pointer(60, 10, None, None), Some(2));

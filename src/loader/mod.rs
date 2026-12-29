@@ -256,6 +256,7 @@ mod pmspl;
 mod pm_stddlg;
 mod pm_filedlg;
 mod pm_fontdlg;
+mod pm_capture;
 mod pm_foreign;
 mod seh;
 mod callback_leave;

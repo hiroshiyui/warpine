@@ -216,7 +216,7 @@ mod tests {
         bar(&mut wm, c, 7, SBS_VERT, (100, 120, 16, 100), 9);
         assert_eq!(wm.scrolls_at(50, 150), UP_DOWN);
         // What has the capture has the finger.
-        wm.capture_hwnd = f;
+        wm.set_capture(f);
         assert_eq!(wm.scrolls_at(150, 20), NEITHER);
     }
 

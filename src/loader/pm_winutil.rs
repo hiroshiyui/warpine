@@ -208,7 +208,7 @@ impl super::Loader {
             }
             914 => {
                 // WinGetDlgMsg(HWND hwndDlg, PQMSG pqmsg) -> BOOL: the next message of a
-                // dialog's own loop; FALSE once the dialog is dismissed (or WM_QUIT).
+                // dialog's own loop; FALSE once the dialog is dismissed, as WM_QUIT does.
                 let (hwnd, pqmsg) = (read_stack(4), read_stack(8));
                 // check only: the dialog's messages are read later, each
                 // window looked up as its message is taken.
@@ -223,7 +223,16 @@ impl super::Loader {
                     Some(Got::AutoDispatch(m, wide)) => self.auto_dispatch(vcpu_id, m, wide, ordinal),
                     // No range, so never asked for; handled all the same.
                     Some(Got::CheckFilter) => self.check_filter_chain(vcpu_id, ordinal),
-                    Some(Got::Message(msg)) => ApiResult::Normal((msg != WM_QUIT) as u32),
+                    Some(Got::Message(WM_QUIT)) => {
+                        // It dismisses the dialog, and goes back to the
+                        // queue for the program's own loop.
+                        self.dismiss_dialog(hwnd, DID_CANCEL);
+                        let mp = |k: u32| self.guest_read::<u32>(pqmsg.wrapping_add(8 + 4 * k)).unwrap_or(0);
+                        let params = (mp(0), mp(1));
+                        self.shared.window_mgr.lock_or_recover().post_thread_quit(vcpu_id, params);
+                        ApiResult::Normal(0)
+                    }
+                    Some(Got::Message(_)) => ApiResult::Normal(1),
                     None => ApiResult::Normal(0),
                 }
             }
