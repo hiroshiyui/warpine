@@ -276,15 +276,12 @@ The object model is SOM (ADR-0127).
   - [ ] A desktop `WinTrackRect` outline's overlay is a picture of its whole bounding box, rebuilt at each move (code review 2026-12-17, round nine P5): only its strips need pels.
   - [ ] Transforms for glyphs, the char box and blits (geometric line widths scale with the transform since round eight P8).
   - [ ] Per-primitive colour and mix.
-  - [ ] The clipboard's bitmaps and a program's own formats for other programs: they stay within the program that set them.
   - [ ] The MLE draws no line under or through its text for a font with `FATTR_SEL_UNDERSCORE` or `FATTR_SEL_STRIKEOUT` (`MLM_SETFONT`).
 - [ ] **Printing** (ADR-0202, 0238, 0239: the PDF printer, files in `C:\SPOOL`):
   - [ ] Metafiles (ADR-0212, accepted 2026-12-18): steps 1 to 4 are built as recorded pictures (`pm_metafile.rs`, `metafile_codec.rs`). Left:
     drawing orders (step 5, undecided:
     a resolution-independent metafile, white a recording drew told from the page, smoothed text without pale edges, and whether IBM's `.MET` files become readable);
-    a clipboard metafile stored in more than 96 KB reaching other programs (a memory file passed to the desktop server, in place of a protocol message);
     tests of a write that fails and of a package's inactive process being refused the clipboard.
-    The clipboard viewer hears of another program's change only when its program opens the clipboard (round ten K2), not when the server pushes the new text.
   - [ ] Jobs passed to a host printer.
   - [ ] A test that compares the look of a PDF page with its pels (now by eye with three readers; the tests compare what is written).
   - [ ] Bitmaps in the PDF at their own resolution (`GpiDrawBits`, `WinDrawBitmap`: now pels of the page at 96 dpi), and hatched areas as PDF patterns (now pictures; ADR-0239).
