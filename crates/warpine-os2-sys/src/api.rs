@@ -7413,7 +7413,7 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
-    pub fn WinQueryTaskSizePos(hab: HAB, usSession: ULONG, pswp: PSWP) -> BOOL;
+    pub fn WinQueryTaskSizePos(hab: HAB, usSession: ULONG, pswp: PSWP) -> ULONG;
 }
 
 pub type HAPP = LHANDLE;

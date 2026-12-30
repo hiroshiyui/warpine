@@ -80,7 +80,7 @@ ULONG   APIENTRY WinRemoveSwitchEntry(HSWITCH hswitch);
 ULONG   APIENTRY WinSwitchToProgram(HSWITCH hswitch);
 ULONG   APIENTRY WinQuerySessionTitle(HAB hab, ULONG usSession, PSZ pszTitle, ULONG usTitlelen);
 ULONG   APIENTRY WinQueryTaskTitle(ULONG usSession, PSZ pszTitle, ULONG usTitlelen);
-BOOL    APIENTRY WinQueryTaskSizePos(HAB hab, ULONG usSession, PSWP pswp);
+ULONG   APIENTRY WinQueryTaskSizePos(HAB hab, ULONG usSession, PSWP pswp);
 
 /* ── Starting programs ──────────────────────────────────────────────── */
 typedef LHANDLE HAPP;

@@ -32,8 +32,10 @@
 // children not followed, while one started without it runs on (round
 // seven P6); a killed program's code is 1; the program categories other
 // than default, full screen, windowable VIO and PM fail with
-// `PMERR_INVALID_PROGRAM_CATEGORY`, a missing or non-OS/2 executable with
-// `PMERR_INVALID_APPL`, a host start failure with `PMERR_CANNOT_START`.
+// `PMERR_INVALID_APPL`, as does a file that is no program; a missing one
+// fails with `PMERR_DOS_ERROR`, a host start failure with
+// `PMERR_CANNOT_START`; `WinTerminateApp` also ends an application started
+// without `SAF_STARTCHILDAPP`.
 //
 // The started program's first frame takes the start options (passed as
 // `WARPINE_STARTAPP`, Warpine's own): `swpInitial`'s position and size
@@ -83,8 +85,8 @@ pub const PROG_DEFAULT: u32 = 0;
 pub const PROG_FULLSCREEN: u32 = 1;
 pub const PROG_WINDOWABLEVIO: u32 = 2;
 
-/// `PMERR_INVALID_PROGRAM_CATEGORY` (`<pmerr.h>`).
-pub const PMERR_INVALID_PROGRAM_CATEGORY: u32 = 0x152F;
+/// `PMERR_DOS_ERROR` (`<pmerr.h>`).
+pub const PMERR_DOS_ERROR: u32 = 0x1200;
 /// `PMERR_INVALID_APPL` (`<pmerr.h>`).
 pub const PMERR_INVALID_APPL: u32 = 0x1530;
 /// `PMERR_CANNOT_START` (`<pmerr.h>`).
@@ -360,7 +362,7 @@ impl super::Loader {
     /// a NULL pointer), bounded.
     fn app_string(&self, ptr: u32, max: usize) -> Result<Option<Vec<u8>>, u32> {
         if ptr == 0 { return Ok(None); }
-        self.guest_cstr(ptr, max).map(Some).ok_or(PMERR_INVALID_PARM)
+        self.guest_cstr(ptr, max).map(Some).ok_or(PMERR_INVALID_PARAMETERS)
     }
 
     /// `WinStartApp(hwndNotify, pDetails, pszParams, pReserved, fbOptions)`
@@ -379,20 +381,17 @@ impl super::Loader {
         // check only: the notify window gets its messages later, posted,
         // which looks it up then.
         if notify != 0 && !self.pm_check_hwnd(tid, notify, false) {
-            return Err(PMERR_INVALID_HWND);
+            return Err(super::pm_switch::PMERR_INVALID_WINDOW);
         }
-        if options & !SAF_VALIDFLAGS != 0 {
-            return Err(PMERR_INVALID_FLAG);
-        }
-        if p_details == 0 { return Err(PMERR_INVALID_PARM); }
-        let pd = self.guest_read_bytes(p_details, PD_READ).ok_or(PMERR_INVALID_PARM)?;
+        if options & !SAF_VALIDFLAGS != 0 || p_details == 0 { return Err(PMERR_INVALID_PARAMETERS); }
+        let pd = self.guest_read_bytes(p_details, PD_READ).ok_or(PMERR_INVALID_PARAMETERS)?;
         let field = |at: u32| u32::from_le_bytes(pd[at as usize..at as usize + 4].try_into().unwrap_or([0; 4]));
         let category = field(PD_PROGC);
         if !matches!(category, PROG_DEFAULT | PROG_FULLSCREEN | PROG_WINDOWABLEVIO | PROG_PM) {
-            return Err(PMERR_INVALID_PROGRAM_CATEGORY);
+            return Err(PMERR_INVALID_APPL);
         }
         let exe = self.app_string(field(PD_EXECUTABLE), MAX_APP_PATH)?
-            .filter(|e| !e.is_empty()).ok_or(PMERR_INVALID_APPL)?;
+            .filter(|e| !e.is_empty()).ok_or(PMERR_INVALID_PARAMETERS)?;
         let installed = self.app_string(field(PD_PARAMETERS), inherit::MAX_ARGS)?;
         let given = self.app_string(psz_params, inherit::MAX_ARGS)?;
         let params = app_parameters(options, installed, given);
@@ -417,9 +416,12 @@ impl super::Loader {
     /// its `HAPP`, or a `PMERR_*` code.
     pub(super) fn launch_app(&self, app: AppLaunch) -> Result<u32, u32> {
         let AppLaunch { notify, exe, params, start_dir, start, extra_env } = app;
+        if self.shared.window_mgr.lock_or_recover().apps.len() >= MAX_APPS {
+            return Err(PMERR_CANNOT_START);
+        }
         let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
         let exe_name = super::codepage::cp_decode(&exe, cp);
-        let prog_path = self.find_program(&exe_name, "").map_err(|_| PMERR_INVALID_APPL)?;
+        let prog_path = self.find_program(&exe_name, "").map_err(|_| PMERR_DOS_ERROR)?;
         let program = super::program_file::Program::read(&self.shared, &prog_path).ok().filter(|p| p.may_start().is_ok()).ok_or(PMERR_INVALID_APPL)?;
         if let Some((_, why)) = self.refused_for_calls(&prog_path, &program) {
             log::warn!("WinStartApp: {why}");
@@ -430,9 +432,6 @@ impl super::Loader {
         let start_dir = start_dir.filter(|d| !d.is_empty()).map(|d| super::codepage::cp_decode(&d, cp));
         let cwd = inherit::cwd_strings(&self.shared.drive_mgr.lock_or_recover(), start_dir.as_deref());
 
-        if self.shared.window_mgr.lock_or_recover().apps.len() >= MAX_APPS {
-            return Err(PMERR_CANNOT_START);
-        }
         // A limit has no PM error of its own in <pmerr.h>.
         let mut new = NewChild::admit(&self.shared).map_err(|_| PMERR_CANNOT_START)?;
         let cmd = &mut new.cmd;
@@ -602,27 +601,44 @@ mod tests {
         let l = crate::loader::Loader::new_mock();
         let err = |l: &crate::loader::Loader| l.shared.pm_errors.take(TID) & 0xFFFF;
         assert_eq!(l.win_start_app(TID, 0, 0, 0, 0), 0);
-        assert_eq!(err(&l), PMERR_INVALID_PARM);
+        assert_eq!(err(&l), PMERR_INVALID_PARAMETERS);
         assert_eq!(l.win_start_app(TID, 0x7777, PD, 0, 0), 0);
-        assert_eq!(err(&l), PMERR_INVALID_HWND);
+        assert_eq!(err(&l), super::super::pm_switch::PMERR_INVALID_WINDOW);
         assert_eq!(l.win_start_app(TID, 0, PD, 0, 0x100), 0);
-        assert_eq!(err(&l), PMERR_INVALID_FLAG);
+        assert_eq!(err(&l), PMERR_INVALID_PARAMETERS);
         let mut pd = [0u8; 72];
         pd[0..4].copy_from_slice(&72u32.to_le_bytes());
         pd[4..8].copy_from_slice(&4u32.to_le_bytes()); // PROG_REAL (DOS)
         l.guest_write_bytes(PD, &pd).unwrap();
         assert_eq!(l.win_start_app(TID, 0, PD, 0, 0), 0);
-        assert_eq!(err(&l), PMERR_INVALID_PROGRAM_CATEGORY);
+        assert_eq!(err(&l), PMERR_INVALID_APPL);
         pd[4..8].copy_from_slice(&0u32.to_le_bytes());
         l.guest_write_bytes(PD, &pd).unwrap();
         assert_eq!(l.win_start_app(TID, 0, PD, 0, 0), 0, "no executable");
-        assert_eq!(err(&l), PMERR_INVALID_APPL);
+        assert_eq!(err(&l), PMERR_INVALID_PARAMETERS);
         l.guest_write_bytes(EXE, b"C:\\NOWHERE\\MISSING.EXE\0").unwrap();
         pd[16..20].copy_from_slice(&EXE.to_le_bytes());
         l.guest_write_bytes(PD, &pd).unwrap();
         assert_eq!(l.win_start_app(TID, 0, PD, 0, 0), 0);
-        assert_eq!(err(&l), PMERR_INVALID_APPL);
+        assert_eq!(err(&l), PMERR_DOS_ERROR);
         assert_eq!(l.win_terminate_app(TID, FIRST_HAPP), 0);
         assert_eq!(err(&l), PMERR_INVALID_HAPP);
+    }
+
+    #[test]
+    fn a_program_starts_so_many_applications_at_once() {
+        let l = crate::loader::Loader::new_mock();
+        for _ in 0..MAX_APPS {
+            let child = Command::new("true").spawn().unwrap();
+            l.shared.window_mgr.lock_or_recover().apps.insert(child, 0, false);
+        }
+        l.guest_write_bytes(EXE, b"C:\\ANY.EXE\0").unwrap();
+        let mut pd = [0u8; 72];
+        pd[0..4].copy_from_slice(&72u32.to_le_bytes());
+        pd[16..20].copy_from_slice(&EXE.to_le_bytes());
+        l.guest_write_bytes(PD, &pd).unwrap();
+        assert_eq!(l.win_start_app(TID, 0, PD, 0, 0), 0);
+        assert_eq!(l.shared.pm_errors.take(TID) & 0xFFFF, PMERR_CANNOT_START);
+        for mut app in std::mem::take(&mut l.shared.window_mgr.lock_or_recover().apps.apps).into_values() { let _ = app.child.wait(); }
     }
 }

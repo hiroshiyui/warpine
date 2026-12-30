@@ -23,8 +23,12 @@ static PM_ERROR_NUMBERS: std::sync::LazyLock<std::collections::BTreeMap<&str, u3
 fn unlisted_answer(name: &str, rc: u32) -> Option<String> {
     let list = match &*CALL_ERRORS { Ok(list) => list, Err(e) => return Some(e.clone()) };
     let table = list.calls.get(name).filter(|t| rc != NO_ERROR && t.any.is_none())?;
-    let numbers = if table.pm { &*PM_ERROR_NUMBERS } else { &*ERROR_NUMBERS };
-    let mut errors = numbers.iter().filter(|&(_, &n)| n == rc).map(|(e, _)| *e).peekable();
+    let numbers: &[_] = match (table.pm, table.answers_codes()) {
+        (true, true) => &[&*ERROR_NUMBERS, &*PM_ERROR_NUMBERS],
+        (true, false) => &[&*PM_ERROR_NUMBERS],
+        _ => &[&*ERROR_NUMBERS],
+    };
+    let mut errors = numbers.iter().flat_map(|n| n.iter()).filter(|&(_, &n)| n == rc).map(|(e, _)| *e).peekable();
     let error = *errors.peek().unwrap_or(&"no error of the SDK");
     if errors.any(|e| list.entry(name, e).is_some_and(|e| e.fate.is_given())) { return None; }
     Some(format!("{name} answered {rc} ({error}), which {} does not have for it", super::call_errors::LIST))
@@ -34,6 +38,20 @@ fn unlisted_answer(name: &str, rc: u32) -> Option<String> {
 /// (Warpine's own left out), semaphores, queues, pipes, and files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Holdings { memory: usize, semaphores: usize, queues: usize, pipes: usize, files: usize }
+
+/// What [`super::Loader::watch_call`] saw before a call.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Watched {
+    /// What the kernel's tables held, when that can be compared after it.
+    holdings: Option<Holdings>,
+    /// How many errors PM's calls had left the thread.
+    pm_errors: u64,
+}
+
+/// PM's modules whose calls are in the registry: what they leave for
+/// `WinGetLastError` is looked at after each. PMWIN's and PMGPI's
+/// sub-dispatchers look at theirs themselves ([`super::Loader::pm_checked`]).
+const PM_MODULES: [&str; 5] = ["PMCTLS", "PMSHAPI", "PMSPL", "PMDRAG", "HELPMGR"];
 
 /// Calls that may fail (with the error named, or any) and still have ended
 /// or made something, and why.
@@ -107,11 +125,18 @@ pub fn check_tables_at_end(shared: &super::SharedState) {
 }
 
 impl super::Loader {
-    /// Before a call of either width, in debug builds: what the kernel's
-    /// tables hold, for [`Self::check_call`]. `None` when it is no kernel
+    /// Before a call of either width on thread `tid`, in debug builds: what
+    /// [`Self::check_call`] compares with.
+    pub(crate) fn watch_call(&self, tid: u32, ordinal: u32) -> Watched {
+        if !cfg!(debug_assertions) { return Watched::default(); }
+        let pm_errors = if PM_MODULES.contains(&module_for_ordinal(ordinal)) { self.shared.pm_errors.sets(tid) } else { 0 };
+        Watched { holdings: self.kernel_holdings(ordinal), pm_errors }
+    }
+
+    /// What the kernel's tables hold: `None` when `ordinal` is no kernel
     /// call, or when they may change meanwhile, another thread running.
-    pub(crate) fn watch_call(&self, ordinal: u32) -> Option<Holdings> {
-        if !cfg!(debug_assertions) || !is_kernel_call(ordinal) { return None; }
+    fn kernel_holdings(&self, ordinal: u32) -> Option<Holdings> {
+        if !is_kernel_call(ordinal) { return None; }
         if self.shared.threads.table.try_lock().ok()?.running_count() != 1 { return None; }
         // The end of a session it started frees memory, or adds an element to a queue.
         if self.shared.sessions.lock_or_recover().running() != 0 { return None; }
@@ -131,20 +156,28 @@ impl super::Loader {
     /// After a call of either width, in debug builds: the tables it may
     /// have changed are consistent, and when it is a kernel call that
     /// failed (`rc`), they hold as much as `before` and the error is one of
-    /// the call's (ADR-0247). A broken one panics, naming the call.
-    pub(crate) fn check_call(&self, ordinal: u32, before: Option<Holdings>, rc: Option<u32>) {
+    /// the call's (ADR-0247); the error a PM call left or answered is one
+    /// of its (ADR-0249). A broken one panics, naming the call.
+    pub(crate) fn check_call(&self, tid: u32, ordinal: u32, before: Watched, rc: Option<u32>) {
         if !cfg!(debug_assertions) { return; }
         let module = module_for_ordinal(ordinal);
         // PMWIN's and PMGPI's check their own (`handle_pmwin_call`).
         if matches!(module, "PMDRAG" | "HELPMGR" | "PMWP" | "PMCTLS" | "PMSHAPI") { self.check_window_invariants(module, ordinal); }
+        let name = || super::api_registry::find(ordinal).map_or("?", |e| e.name);
+        if PM_MODULES.contains(&module) && !self.shutting_down() {
+            let left = (self.shared.pm_errors.sets(tid) != before.pm_errors).then(|| self.shared.pm_errors.last(tid) & 0xFFFF);
+            if let Some(wrong) = left.and_then(|e| unlisted_answer(name(), e)) { panic!("{wrong}"); }
+            let code = rc.filter(|_| CALL_ERRORS.as_ref().is_ok_and(|l| l.calls.get(name()).is_some_and(|c| c.answers_codes())));
+            if let Some(wrong) = code.and_then(|rc| unlisted_answer(name(), rc)) { panic!("{wrong}"); }
+        }
         if !is_kernel_call(ordinal) { return; }
         self.check_kernel_invariants(ordinal);
         // A call cut short by the program's end: nobody gets its answer.
         if self.shutting_down() { return; }
         let Some(rc) = rc.filter(|&rc| rc != NO_ERROR) else { return };
-        let name = super::api_registry::find(ordinal).map_or("?", |e| e.name);
+        let name = name();
         if let Some(wrong) = unlisted_answer(name, rc) { panic!("{wrong}"); }
-        let Some(before) = before else { return };
+        let Some(before) = before.holdings else { return };
         if FAILS_AFTER_A_CHANGE.iter().any(|&(n, code, _)| n == name && code.is_none_or(|c| c == rc)) { return; }
         let now = self.holdings();
         assert!(now == before, "{name} failed with error {rc} and changed what the program holds: {before:?}, now {now:?}");
@@ -220,6 +253,8 @@ mod tests {
                           [B]\nlike = \"A\"\nERROR_Y = \"own (a_test): there\"\n";
 
     /// The calls on printers have their tables with those of PMSPL and PMSHAPI.
+    /// PM's modules in the registry whose stable calls have their tables.
+    const COVERED: [&str; 2] = ["PMCTLS", "PMSHAPI"];
     const FOR_PRINTING: [&str; 3] = ["DevEscape", "DevPostDeviceModes", "DevQueryHardcopyCaps"];
 
     #[test]
@@ -255,7 +290,7 @@ mod tests {
     fn an_ending_program_gets_no_answer_to_judge() {
         let loader = Loader::new_mock();
         let wait = super::super::api_registry::find_by_module_and_name("DOSCALLS", "DosWaitChild").unwrap();
-        let judged = || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| loader.check_call(wait, None, Some(1)))).is_ok();
+        let judged = || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| loader.check_call(1, wait, super::Watched::default(), Some(1)))).is_ok();
         assert!(!judged(), "no answer of the call");
         loader.shared.exit_requested.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(judged());
@@ -284,12 +319,12 @@ mod tests {
         let pmwin = pm_dispatched("PMWIN").expect("the PMWIN table");
         let gpi = pm_dispatched("PMGPI").expect("the PMGPI table");
         for (&name, call) in list.calls.iter().filter(|(n, _)| !is_for_all(n)) {
-            let known = if call.gpi { gpi.iter().any(|(n, _)| *n == name) } else if call.pm { registered("PMCTLS", name) || pmwin.iter().any(|(n, _)| *n == name) }
+            let known = if call.gpi { gpi.iter().any(|(n, _)| *n == name) } else if call.pm { super::PM_MODULES.iter().any(|m| registered(m, name)) || pmwin.iter().any(|(n, _)| *n == name) }
                         else { ["DOSCALLS", "SESMGR", "QUECALLS", "NLS", "MSG"].into_iter().any(|m| registered(m, name)) };
             assert!(known, "{name} is no call");
         }
-        for (name, call, error, entry) in list.calls.iter().flat_map(|(n, c)| c.errors.iter().map(move |(e, entry)| (n, c, e, entry))) {
-            let numbers = if call.pm { &*super::PM_ERROR_NUMBERS } else { &*super::ERROR_NUMBERS };
+        for (name, error, entry) in list.calls.iter().flat_map(|(n, c)| c.errors.iter().map(move |(e, entry)| (n, e, entry))) {
+            let numbers = if error.starts_with("ERROR_") { &*super::ERROR_NUMBERS } else { &*super::PM_ERROR_NUMBERS };
             assert!(numbers.contains_key(error), "{name}: the SDK has no {error}");
             let Some(test) = entry.test else { continue };
             assert!(sources.iter().any(|s| s.contains(&format!("    #[test]\n    fn {test}()"))), "{name} {error}: no test {test}");
@@ -297,7 +332,7 @@ mod tests {
         // Every call of the kernel, of PM's windows and of GPI a program may count on has its table.
         let marks = super::super::api_marks::parse(super::super::api_marks::MARKS).unwrap();
         let without: Vec<&str> = super::super::api_registry::all().iter()
-            .filter(|e| super::is_kernel_call(e.ordinal) || e.module == "PMCTLS").map(|e| (e.module, e.name)).chain(pmwin.iter().map(|(n, _)| ("PMWIN", *n)))
+            .filter(|e| super::is_kernel_call(e.ordinal) || COVERED.contains(&e.module)).map(|e| (e.module, e.name)).chain(pmwin.iter().map(|(n, _)| ("PMWIN", *n)))
             .chain(gpi.iter().map(|(n, _)| ("PMGPI", *n)).filter(|(_, n)| !FOR_PRINTING.contains(n)))
             .filter(|(module, name)| marks.iter().find(|t| t.name == *module).and_then(|t| t.of(name)).is_some_and(|(m, _)| m == Mark::Stable))
             .map(|(_, n)| n).filter(|n| !list.calls.contains_key(n)).collect();
@@ -400,13 +435,13 @@ mod tests {
         use crate::loader::constants::ERROR_INVALID_PARAMETER;
         const DOS_CREATE_EVENT_SEM: u32 = 324;
         let l = crate::loader::Loader::new_mock();
-        let before = l.watch_call(DOS_CREATE_EVENT_SEM);
-        assert!(before.is_some(), "one thread runs");
-        l.check_call(DOS_CREATE_EVENT_SEM, before, Some(ERROR_INVALID_PARAMETER));
+        let before = l.watch_call(1, DOS_CREATE_EVENT_SEM);
+        assert!(before.holdings.is_some(), "one thread runs");
+        l.check_call(1, DOS_CREATE_EVENT_SEM, before, Some(ERROR_INVALID_PARAMETER));
         l.shared.sem_mgr.lock_or_recover().create_event(None, 0, false).unwrap();
-        l.check_call(DOS_CREATE_EVENT_SEM, before, Some(0));
+        l.check_call(1, DOS_CREATE_EVENT_SEM, before, Some(0));
         let told = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            l.check_call(DOS_CREATE_EVENT_SEM, before, Some(ERROR_INVALID_PARAMETER));
+            l.check_call(1, DOS_CREATE_EVENT_SEM, before, Some(ERROR_INVALID_PARAMETER));
         })).unwrap_err();
         let text = told.downcast_ref::<String>().unwrap();
         assert!(text.contains("DosCreateEventSem failed with error 87"), "{text}");

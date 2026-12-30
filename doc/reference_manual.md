@@ -3527,13 +3527,26 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 
 | Calls | Errors |
 |---|---|
+| `PrfAddProgram`, `PrfChangeProgram` | *`INVALID_INI_FILE_HANDLE`*, *`INVALID_PARM`*, *`INVALID_PROGRAM_HANDLE`* |
+| `PrfCloseProfile` | `INVALID_INI_FILE_HANDLE` |
+| `PrfDestroyGroup`, `PrfRemoveProgram` | *`INVALID_INI_FILE_HANDLE`*, *`INVALID_PROGRAM_HANDLE`* |
+| `PrfOpenProfile` | *`INI_FILE_CORRUPT`*, `INI_FILE_IS_SYS_OR_USER`, *`INVALID_PARM`*, `OPENING_INI_FILE` |
+| `PrfQueryDefinition` | *`BUFFER_TOO_SMALL`*, *`INVALID_INI_FILE_HANDLE`*, *`INVALID_PARM`*, *`INVALID_PROGRAM_HANDLE`* |
+| `PrfQueryProfile` | *`BUFFER_TOO_SMALL`*, *`INVALID_PARM`* |
+| `PrfQueryProfileData`, `PrfQueryProfileInt`, `PrfQueryProfileSize` | *`INI_FILE_CORRUPT`*, *`INVALID_INI_FILE_HANDLE`*, `INVALID_PARM`, `NOT_IN_IDX`, *`OPENING_INI_FILE`* |
+| `PrfQueryProfileString` | `BUFFER_TOO_SMALL`, *`INI_FILE_CORRUPT`*, *`INVALID_INI_FILE_HANDLE`*, `INVALID_PARM`, `NOT_IN_IDX`, *`OPENING_INI_FILE`* |
+| `PrfQueryProgramTitles` | *`BUFFER_TOO_SMALL`*, *`INVALID_INI_FILE_HANDLE`*, *`INVALID_PARM`* |
+| `PrfReset` | *`INI_FILE_IS_SYS_OR_USER`*, *`INVALID_PARM`*, `OPENING_INI_FILE` |
+| `PrfWriteProfileData`, `PrfWriteProfileString` | *`INI_FILE_CORRUPT`*, *`INI_WRITE_FAIL`*, *`INVALID_INI_FILE_HANDLE`*, `INVALID_PARM`, *`OPENING_INI_FILE`* |
 | `WinAddAtom`, `WinFindAtom` | `ATOM_NAME_NOT_FOUND`, `INVALID_ATOM_NAME`, `INVALID_HATOMTBL`, `INVALID_INTEGER_ATOM` |
+| `WinAddSwitchEntry`, `WinCreateSwitchEntry` | *`INVALID_PARM`*, `INVALID_SESSION_ID`, `INVALID_WINDOW`, `NO_SPACE` |
 | `WinAlarm` | `INVALID_HWND`, `INVALID_PARM` |
 | `WinBeginEnumWindows`, `WinCalcFrameRect`, `WinDestroyWindow`, `WinDismissDlg`, `WinEnableWindow`, `WinEnableWindowUpdate`, `WinEnumDlgItem`, `WinFlashWindow`, `WinGetKeyState`, `WinGetPhysKeyState`, `WinIsChild`, `WinIsWindow`, `WinIsWindowEnabled`, `WinIsWindowShowing`, `WinIsWindowVisible`, `WinLockVisRegions`, `WinMapWindowPoints`, `WinMultWindowFromIDs`, `WinOpenWindowDC`, `WinPostMsg`, `WinProcessDlg`, `WinQueryAccelTable`, `WinQueryActiveWindow`, `WinQueryAnchorBlock`, `WinQueryCapture`, `WinQueryFocus`, `WinQueryObjectWindow`, `WinQueryPointer`, `WinQueryPointerPos`, `WinQuerySysModalWindow`, `WinQueryUpdateRect`, `WinQueryWindowDC`, `WinQueryWindowPos`, `WinQueryWindowProcess`, `WinQueryWindowTextLength`, `WinRemovePresParam`, `WinSetActiveWindow`, `WinSetCapture`, `WinSetClipbrdOwner`, `WinSetClipbrdViewer`, `WinSetDlgItemShort`, `WinSetDlgItemText`, `WinSetKeyboardStateTable`, `WinSetOwner`, `WinSetParent`, `WinSetPointerPos`, `WinSetPresParam`, `WinSetSysModalWindow`, `WinSetWindowText`, `WinShowPointer`, `WinShowTrackRect`, `WinShowWindow`, `WinStartTimer`, `WinStopTimer`, `WinSubclassWindow`, `WinUpdateWindow`, `WinWindowFromID`, `WinWindowFromPoint` | `INVALID_HWND` |
 | `WinBeginPaint` | *`INSUFFICIENT_MEMORY`*, `INVALID_HWND`, *`INVALID_PARAMETERS`*, `INV_HPS` |
 | `WinBroadcastMsg` | *`INVALID_FLAG`*, *`INVALID_HWND`* |
 | `WinCallMsgFilter`, `WinQueryMsgPos`, `WinQueryMsgTime`, `WinWaitMsg` | *`NO_MSG_QUEUE`* |
 | `WinCancelShutdown`, `WinQueryQueueInfo` | *`INVALID_HMQ`*, *`NO_MSG_QUEUE`* |
+| `WinChangeSwitchEntry` | *`INVALID_PARM`*, *`INVALID_SESSION_ID`*, `INVALID_SWITCH_HANDLE`, `INVALID_WINDOW` |
 | `WinCheckInput`, `WinCloseClipbrd`, `WinCopyRect`, `WinCreateAtomTable`, `WinDefFileDlgProc`, `WinDefFontDlgProc`, `WinDeleteLibrary`, `WinDeleteProcedure`, `WinEmptyClipbrd`, `WinEnumClipbrdFmts`, `WinEqualRect`, `WinFreeErrorInfo`, `WinFreeFileDlgList`, `WinGetCurrentTime`, `WinGetErrorInfo`, `WinGetLastError`, `WinInSendMsg`, `WinInflateRect`, `WinInitialize`, `WinIntersectRect`, `WinIsRectEmpty`, `WinIsThreadActive`, `WinLoadLibrary`, `WinLoadProcedure`, `WinMakePoints`, `WinMakeRect`, `WinOffsetRect`, `WinOpenClipbrd`, `WinPtInRect`, `WinQueryClipbrdData`, `WinQueryClipbrdFmtInfo`, `WinQueryClipbrdOwner`, `WinQueryClipbrdViewer`, `WinQueryQueueStatus`, `WinQuerySystemAtomTable`, `WinQueryVersion`, `WinRegisterCircularSlider`, `WinRequestMutexSem`, `WinSetRect`, `WinSetRectEmpty`, `WinSubtractRect`, `WinTerminate`, `WinUnionRect`, `WinWaitEventSem`, `WinWaitMuxWaitSem` | none |
 | `WinCompareStrings`, `WinNextChar`, `WinPrevChar`, `WinUpper` | `INVALID_STRING_PARM` |
 | `WinCopyAccelTable`, `WinDestroyAccelTable` | `INVALID_HACCEL` |
@@ -3587,11 +3600,17 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `WinQueryCpList` | *`INVALID_PARAMETERS`* |
 | `WinQueryDesktopWindow`, `WinWindowFromDC` | `INV_HDC` |
 | `WinQueryPresParam` | *`INVALID_FLAG`*, `INVALID_HWND` |
+| `WinQuerySessionTitle`, `WinQueryTaskTitle` | *`INVALID_PARAMETERS`*, *`INVALID_SESSION_ID`*, *`NO_HANDLE`* |
+| `WinQuerySwitchEntry` | *`INVALID_PARM`*, *`INVALID_SWITCH_HANDLE`* |
+| `WinQuerySwitchHandle` | *`NO_HANDLE`* |
+| `WinQuerySwitchList` | *`INVALID_PARM`*, *`NO_HANDLE`* |
 | `WinQuerySysColor`, `WinQuerySysValue`, `WinQueryWindow`, `WinQueryWindowPtr`, `WinQueryWindowULong`, `WinQueryWindowUShort`, `WinSetSysValue`, `WinSetWindowPtr`, `WinSetWindowULong` | `INVALID_HWND`, `PARAMETER_OUT_OF_RANGE` |
 | `WinQuerySysPointer` | *`HEAP_OUT_OF_MEMORY`*, `INVALID_HWND`, `PARAMETER_OUT_OF_RANGE` |
+| `WinQueryTaskSizePos` | *`INVALID_PARAMETERS`*, *`INVALID_SESSION_ID`* |
 | `WinQueryUpdateRegion` | `HRGN_BUSY`, `INVALID_HWND`, *`INV_HRGN`* |
 | `WinRegisterClass` | `INVALID_ATOM_NAME`, `INVALID_FLAG`, *`PARAMETER_OUT_OF_RANGE`* |
 | `WinReleaseHook` | `INVALID_HMQ`, `PARAMETER_OUT_OF_RANGE` |
+| `WinRemoveSwitchEntry` | `INVALID_SWITCH_HANDLE` |
 | `WinSendDlgItemMsg` | `INVALID_HWND`, the item's own |
 | `WinSendMsg` | `INVALID_HWND`, the window's own |
 | `WinSetAccelTable` | `INVALID_HACCEL`, `INVALID_HWND`, *`NO_MSG_QUEUE`* |
@@ -3604,6 +3623,9 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `WinSetPointer` | `INVALID_HPTR`, `INVALID_HWND` |
 | `WinSetSysColors` | `INVALID_FLAG`, `INVALID_HWND`, `PARAMETER_OUT_OF_RANGE` |
 | `WinSetWindowBits`, `WinSetWindowUShort` | *`INVALID_HWND`*, *`PARAMETER_OUT_OF_RANGE`* |
+| `WinStartApp` | *`CANNOT_START`*, `DOS_ERROR`, `INVALID_APPL`, `INVALID_PARAMETERS`, `INVALID_WINDOW` |
+| `WinSwitchToProgram` | `INVALID_SWITCH_HANDLE`, *`INVALID_WINDOW`* |
+| `WinTerminateApp` | `INVALID_HAPP` |
 | `WinTranslateAccel` | `INVALID_HACCEL`, `INVALID_HWND`, *`INVALID_PARAMETERS`* |
 | `WinUpperChar` | `INV_CODEPAGE` |
 | every call | *`INSUFFICIENT_MEMORY`*, *`INVALID_PARAMETERS`*, *`PARAMETER_OUT_OF_RANGE`* |

@@ -27,7 +27,7 @@
 // cut to `MAXNAMEL` bytes; `WinQuerySwitchList` with a buffer returning the
 // number of entries it wrote; `WinQuerySwitchHandle` also finding the entry
 // of a client's frame; `PMERR_NO_HANDLE` when no entry is found;
-// `PMERR_INVALID_WINDOW` for an `hwnd` that is no window; `WinSwitchToProgram`
+// `WinSwitchToProgram`
 // showing and activating the frame without restoring a minimized one;
 // entries a program added staying after their window is destroyed.
 
@@ -471,18 +471,22 @@ impl super::Loader {
         }
     }
 
-    /// The `SWCNTRL` at `p`: its window must be one (of any program on
-    /// the session's desktop).
-    fn read_swcntrl(&self, p: u32) -> SwitchResult<SwControl> {
+    /// The `SWCNTRL` at `p`: its window must be a frame (of any program on
+    /// the session's desktop; another program's window is not looked at
+    /// closer), and its session one there is.
+    fn read_swcntrl(&self, tid: u32, p: u32) -> SwitchResult<SwControl> {
         if p == 0 { return Err(PMERR_INVALID_PARM); }
         let bytes = self.guest_read_bytes(p, SWCNTRL_SIZE).ok_or(PMERR_INVALID_PARM)?;
         let arr: [u8; SWCNTRL_SIZE] = bytes.try_into().map_err(|_| PMERR_INVALID_PARM)?;
         let ctl = SwControl::from_bytes(&arr);
-        let wm = self.shared.window_mgr.lock_or_recover();
-        if ctl.hwnd != 0 && !super::pm_error::valid_hwnd(&wm, ctl.hwnd) && !wm.is_foreign(ctl.hwnd) {
-            return Err(PMERR_INVALID_WINDOW);
-        }
-        Ok(ctl)
+        let own_session = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            if ctl.hwnd != 0 && !wm.is_frame_window(ctl.hwnd) && !wm.is_foreign(ctl.hwnd) { return Err(PMERR_INVALID_WINDOW); }
+            wm.switch_list.own_session
+        };
+        let known = ctl.session == 0 || ctl.session == own_session || self.shared.is_related_session(ctl.session)
+            || self.switch_entries(tid).unwrap_or_default().iter().any(|(_, c)| c.session == ctl.session);
+        if known { Ok(ctl) } else { Err(PMERR_INVALID_SESSION_ID) }
     }
 
     /// A handle, or NULLHANDLE with the error recorded.
@@ -501,7 +505,7 @@ impl super::Loader {
     /// `WinAddSwitchEntry(pswctl)` / `WinCreateSwitchEntry(hab, pswctl)` →
     /// HSWITCH.
     pub fn win_add_switch_entry(&self, tid: u32, p: u32) -> u32 {
-        let r = self.read_swcntrl(p).and_then(|ctl| match self.session() {
+        let r = self.read_swcntrl(tid, p).and_then(|ctl| match self.session() {
             Some(link) => {
                 let call = WinCall::SwitchAdd { entry: self.to_entry(tid, 0, &ctl), auto: false };
                 match self.session_call(link, call, PMERR_NO_SPACE)? {
@@ -524,13 +528,15 @@ impl super::Loader {
         self.switch_rc(tid, r)
     }
 
-    /// `WinChangeSwitchEntry(hsw, pswctl)` → 0 or the error.
+    /// `WinChangeSwitchEntry(hsw, pswctl)` → 0 or the error: "leading and
+    /// trailing blanks are removed from the title".
     pub fn win_change_switch_entry(&self, tid: u32, h: u32, p: u32) -> u32 {
         // Each lock is released before the next is taken (read_swcntrl
         // locks the window manager too).
         let r = (|| {
             self.switch_query(tid, h)?;
-            let ctl = self.read_swcntrl(p)?;
+            let mut ctl = self.read_swcntrl(tid, p)?;
+            ctl.title = ctl.title.trim_ascii().to_vec();
             match self.session() {
                 Some(link) => self.session_call(link, WinCall::SwitchChange { entry: self.to_entry(tid, h, &ctl) },
                                                 PMERR_INVALID_SWITCH_HANDLE).map(|_| ()),
@@ -619,13 +625,13 @@ impl super::Loader {
         self.switch_rc(tid, r)
     }
 
-    /// `WinQueryTaskSizePos(hab, sid, pswp)` → BOOL: where the session's
+    /// `WinQueryTaskSizePos(hab, sid, pswp)` → 0 or the error: where the session's
     /// next window goes — `WinStartApp`'s `swpInitial` while the first
     /// frame has not taken it, else the next frame's default place and
     /// size (`SWP_SIZE | SWP_MOVE`).
     pub fn win_query_task_size_pos(&self, tid: u32, sid: u32, pswp: u32) -> u32 {
-        if pswp == 0 { self.pm_error(tid, PMERR_INVALID_PARAMETERS); return 0; }
-        if sid != 0 && self.session_title(tid, sid).is_err() { self.pm_error(tid, PMERR_INVALID_SESSION_ID); return 0; }
+        if pswp == 0 { return self.switch_rc(tid, Err(PMERR_INVALID_PARAMETERS)); }
+        if sid != 0 && self.session_title(tid, sid).is_err() { return self.switch_rc(tid, Err(PMERR_INVALID_SESSION_ID)); }
         let (x, y, cx, cy) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             match wm.start_options.as_ref().and_then(|s| s.swp).filter(|s| s.3 > 0 && s.4 > 0) {
@@ -639,8 +645,7 @@ impl super::Loader {
         };
         let words = [SWP_SIZE | SWP_MOVE, cy as u32, cx as u32, y as u32, x as u32, HWND_TOP, 0, 0, 0];
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        if self.guest_write_bytes(pswp, &bytes).is_none() { self.pm_error(tid, PMERR_INVALID_PARAMETERS); return 0; }
-        1
+        self.switch_rc(tid, self.guest_write_bytes(pswp, &bytes).ok_or(PMERR_INVALID_PARAMETERS))
     }
 
     /// `WinSwitchToProgram(hsw)` → 0 or the error. Another program's frame
@@ -852,20 +857,23 @@ mod tests {
         let mut other = ctl(0, "Other");
         other.session = 9;
         l.guest_write_bytes(CTL, &other.to_bytes()).unwrap();
-        assert_ne!(l.win_add_switch_entry(TID, CTL), 0);
+        assert_eq!(l.win_add_switch_entry(TID, CTL), 0, "no such session yet");
+        assert_eq!(l.shared.pm_errors.take(TID) & 0xFFFF, PMERR_INVALID_SESSION_ID);
+        l.shared.window_mgr.lock_or_recover().switch_list.add(other, false).unwrap();
+        assert_ne!(l.win_add_switch_entry(TID, CTL), 0, "a session of the list");
         assert_eq!(l.win_query_session_title(TID, 9, title, 16), 0);
         assert_eq!(l.guest_read_bytes(title, 6).unwrap(), b"Other\0");
         assert_eq!(l.win_query_session_title(TID, 8, title, 16), PMERR_INVALID_SESSION_ID);
         // The next window's place: the default, or WinStartApp's swpInitial.
         let swp = 0x0010_0900;
         let word = |i: u32| l.guest_read::<u32>(swp + 4 * i).unwrap();
-        assert_eq!(l.win_query_task_size_pos(TID, 0, swp), 1);
+        assert_eq!(l.win_query_task_size_pos(TID, 0, swp), 0);
         assert_eq!((word(0), word(2), word(1)), (SWP_SIZE | SWP_MOVE, FRAME_DEFAULT_CX as u32, FRAME_DEFAULT_CY as u32));
         l.shared.window_mgr.lock_or_recover().start_options = Some(super::super::pm_startapp::StartOptions {
             options: 0, swp: Some((SWP_SIZE | SWP_MOVE, 10, 20, 300, 200)), title: None, icon: None });
-        assert_eq!(l.win_query_task_size_pos(TID, 0, swp), 1);
+        assert_eq!(l.win_query_task_size_pos(TID, 0, swp), 0);
         assert_eq!((word(4), word(3), word(2), word(1)), (10, 20, 300, 200));
-        assert_eq!(l.win_query_task_size_pos(TID, 8, swp), 0, "no such session");
+        assert_eq!(l.win_query_task_size_pos(TID, 8, swp), PMERR_INVALID_SESSION_ID, "no such session");
         assert_eq!(l.shared.pm_errors.take(TID) & 0xFFFF, PMERR_INVALID_SESSION_ID);
     }
 
@@ -880,7 +888,7 @@ mod tests {
         assert_eq!(l.guest_read::<u32>(BLOCK), Some(1));
         assert_eq!(l.guest_read::<u32>(BLOCK + 4), Some(h));
         assert_eq!(l.win_query_switch_handle(TID, 0, 0), h);
-        l.guest_write_bytes(CTL, &ctl(0, "Changed").to_bytes()).unwrap();
+        l.guest_write_bytes(CTL, &ctl(0, "  Changed ").to_bytes()).unwrap();
         assert_eq!(l.win_change_switch_entry(TID, h, CTL), 0);
         l.guest_write_bytes(CTL, &[0u8; SWCNTRL_SIZE]).unwrap();
         assert_eq!(l.win_query_switch_entry(TID, h, CTL), 0);
@@ -890,12 +898,35 @@ mod tests {
         assert_eq!(l.win_add_switch_entry(TID, CTL), 0);
         assert_eq!(l.shared.pm_errors.take(TID) & 0xFFFF, PMERR_INVALID_WINDOW);
         assert_eq!(l.win_add_switch_entry(TID, 0), 0);
+        // A window that is no frame.
+        let plain = l.shared.window_mgr.lock_or_recover().create_window("ANY".into(), 0, 0);
+        l.guest_write_bytes(CTL, &ctl(plain, "Bad").to_bytes()).unwrap();
+        assert_eq!(l.win_add_switch_entry(TID, CTL), 0);
+        assert_eq!(l.shared.pm_errors.take(TID) & 0xFFFF, PMERR_INVALID_WINDOW);
         // The entry has no frame to switch to.
         assert_eq!(l.win_switch_to_program(TID, h), PMERR_INVALID_WINDOW);
         assert_eq!(l.win_remove_switch_entry(TID, h), 0);
         assert_eq!(l.win_remove_switch_entry(TID, h), PMERR_INVALID_SWITCH_HANDLE);
         assert_eq!(l.win_query_switch_handle(TID, 0, 0), 0);
         assert_eq!(l.shared.pm_errors.take(TID) & 0xFFFF, PMERR_NO_HANDLE);
+    }
+
+    #[test]
+    fn a_list_the_desktop_does_not_give_is_no_handle() {
+        use crate::desktop::client::DesktopLink;
+        use crate::desktop::proto::{ServerMsg, PROTOCOL_VERSION};
+        let (client, server) = crate::desktop::transport::Conn::pair().unwrap();
+        let t = std::thread::spawn(move || {
+            let _ = server.recv().unwrap().unwrap(); // Hello
+            server.send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 4, width: 800, height: 600,
+                                              frame_ns: 16_666_667, scale: 1000, text_scale: 1000 }.encode(), None).unwrap();
+        });
+        let l = Loader::new_mock();
+        let _ = l.shared.desktop_link.set(DesktopLink::handshake(client).unwrap());
+        t.join().unwrap(); // the server is gone
+        assert_eq!(l.win_query_switch_list(TID, 0, 0), 0);
+        assert_eq!(l.shared.pm_errors.take(TID) & 0xFFFF, PMERR_NO_HANDLE);
+        assert_eq!(l.win_query_session_title(TID, 0, BLOCK, 16), PMERR_NO_HANDLE);
     }
 
     /// Code review 2026-12-04: a buffer of 1–3 bytes still got the 4-byte

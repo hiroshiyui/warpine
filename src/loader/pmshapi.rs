@@ -788,6 +788,9 @@ impl super::Loader {
                         // Not found: the default is returned and the reason
                         // recorded.
                         self.pm_error(tid, code);
+                    } else if out.len() <= text.len() {
+                        // What fits is returned, and that more is there told.
+                        self.pm_error(tid, PMERR_BUFFER_TOO_SMALL);
                     }
                     Ok(out.len() as u32)
                 }
@@ -798,6 +801,7 @@ impl super::Loader {
                     drop(dm);
                     let out = fit(&list, max);
                     self.prf_put(p_buf, out)?;
+                    if out.len() < list.len() { self.pm_error(tid, PMERR_BUFFER_TOO_SMALL); }
                     Ok(if out.len() == list.len() { list.len() as u32 - 1 } else { out.len() as u32 })
                 }
             }
@@ -1220,7 +1224,11 @@ mod tests {
         write_string(&l, HINI_USERPROFILE, b"App", b"Key", b"abcdef");
         assert_eq!(query_string(&l, HINI_USERPROFILE, Some(b"App"), Some(b"Key"), None, 4),
                    (4, b"abc\0".to_vec()));
+        assert_eq!(last_error(&l), PMERR_BUFFER_TOO_SMALL, "more is there");
         assert_eq!(query_string(&l, HINI_USERPROFILE, Some(b"App"), Some(b"Key"), None, 0).0, 0);
+        assert_eq!(last_error(&l), PMERR_BUFFER_TOO_SMALL);
+        assert_eq!(query_string(&l, HINI_USERPROFILE, Some(b"App"), Some(b"Key"), None, 7).0, 7);
+        assert_eq!(last_error(&l), 0, "all of it");
     }
 
     #[test]

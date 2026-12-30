@@ -228,6 +228,12 @@ impl SharedState {
         self.with_session_table(|_, lines| lines).unwrap_or_else(|| self.sessions.lock_or_recover().lines())
     }
 
+    /// Whether `id` is a session a program started, or that of one that
+    /// started some.
+    pub(super) fn is_related_session(&self, id: u32) -> bool {
+        self.session_lines().iter().any(|l| l.session == id || l.parent_session == id)
+    }
+
     /// Tell the login session what changed in this process's children.
     fn publish_sessions(&self) {
         // A table that cannot be read is left as it is, as it is others' too.

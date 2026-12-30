@@ -73,9 +73,9 @@ impl super::Loader {
             }
             // What the call leaves behind is checked in debug builds
             // (ADR-0191 addendum, rule 5; ADR-0193 rule 8; ADR-0244 rule 4).
-            let before = self.watch_call(ordinal);
+            let before = self.watch_call(vcpu_id, ordinal);
             let r = (entry.handler)(self, vcpu, vcpu_id, args);
-            self.check_call(ordinal, before, if let ApiResult::Normal(rc) = &r { Some(*rc) } else { None });
+            self.check_call(vcpu_id, ordinal, before, if let ApiResult::Normal(rc) = &r { Some(*rc) } else { None });
             r
         } else {
             // Registry covers DOSCALLS, QUECALLS, NLS, and MDM.

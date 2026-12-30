@@ -1772,6 +1772,133 @@ PMERR_INVALID_PARAMETERS = "own: no structure for the dialog"
 
 [WinDefFileDlgProc, WinDefFontDlgProc, WinFreeFileDlgList, WinRegisterCircularSlider]
 
+# Profiles, programs and the Window List (PMSHAPI).
+[PrfOpenProfile]
+PMERR_OPENING_INI_FILE = "answers: no such drive or folder, or no name for a file"
+PMERR_MEMORY_ALLOC = "never: a profile takes no memory of the program's"
+PMERR_INI_FILE_IS_SYS_OR_USER = "answers: the user's or the system's profile, which are open"
+PMERR_INI_FILE_CORRUPT = "own: a file that is no profile"
+PMERR_INVALID_PARM = "own: no name"
+
+[PrfCloseProfile]
+PMERR_INI_FILE_IS_SYS_OR_USER = "unsaid: the user's or the system's profile is no handle the program opened"
+PMERR_INVALID_INI_FILE_HANDLE = "answers: no such profile"
+
+[PrfQueryProfileSize, PrfQueryProfileData]
+PMERR_INVALID_PARM = "answers: no memory for the answer"
+PMERR_NOT_IN_IDX = "answers: no such application or key"
+PMERR_CAN_NOT_CALL_SPOOLER = "never: the spooler has no part in a profile"
+PMERR_INVALID_INI_FILE_HANDLE = "own: no such profile"
+PMERR_INI_FILE_CORRUPT = "own: the file is no profile any more"
+PMERR_OPENING_INI_FILE = "own: the file cannot be read any more"
+
+[PrfQueryProfileInt]
+PMERR_INVALID_PARM = "answers: no application or no key"
+PMERR_NOT_IN_IDX = "answers: no such application or key"
+PMERR_CAN_NOT_CALL_SPOOLER = "never: the spooler has no part in a profile"
+PMERR_INVALID_INI_FILE_HANDLE = "own: no such profile"
+PMERR_INI_FILE_CORRUPT = "own: the file is no profile any more"
+PMERR_OPENING_INI_FILE = "own: the file cannot be read any more"
+
+[PrfQueryProfileString]
+PMERR_INVALID_PARM = "answers: no memory for the answer"
+PMERR_BUFFER_TOO_SMALL = "answers: too little room; what fits is given"
+PMERR_INVALID_ASCIIZ = "unsaid: a value without an end is given one"
+PMERR_NOT_IN_IDX = "answers: no such application or key; the default is given"
+PMERR_CAN_NOT_CALL_SPOOLER = "never: the spooler has no part in a profile"
+PMERR_INVALID_INI_FILE_HANDLE = "own: no such profile"
+PMERR_INI_FILE_CORRUPT = "own: the file is no profile any more"
+PMERR_OPENING_INI_FILE = "own: the file cannot be read any more"
+
+[PrfWriteProfileString, PrfWriteProfileData]
+PMERR_INVALID_PARM = "answers: no application"
+PMERR_CAN_NOT_CALL_SPOOLER = "never: the spooler has no part in a profile"
+PMERR_INVALID_INI_FILE_HANDLE = "own: no such profile"
+PMERR_INI_FILE_CORRUPT = "own: the file is no profile any more"
+PMERR_OPENING_INI_FILE = "own: the file cannot be read any more"
+PMERR_INI_WRITE_FAIL = "own (a_package_writes_its_profiles_but_not_into_c_os2): the file cannot be written, or is not the package's"
+
+[PrfQueryProfile]
+PMERR_INVALID_PARM = "own: no structure"
+PMERR_BUFFER_TOO_SMALL = "own: too little room for a name; the length needed is given"
+
+[PrfReset]
+PMERR_OPENING_INI_FILE = "answers: a profile that cannot be made"
+PMERR_INVALID_PARM = "own: no structure, or another system profile"
+PMERR_INI_FILE_IS_SYS_OR_USER = "own: the system's profile as the user's"
+
+[PrfAddProgram, PrfChangeProgram]
+PMERR_INVALID_INI_FILE_HANDLE = "own: a profile that is not the user's"
+PMERR_INVALID_PARM = "own: no details, or no program in them"
+PMERR_INVALID_PROGRAM_HANDLE = "own: no such program or group"
+
+[PrfRemoveProgram, PrfDestroyGroup]
+PMERR_INVALID_INI_FILE_HANDLE = "own: a profile that is not the user's"
+PMERR_INVALID_PROGRAM_HANDLE = "own: no such program or group"
+
+[PrfQueryDefinition]
+PMERR_INVALID_INI_FILE_HANDLE = "own: a profile that is not the user's"
+PMERR_INVALID_PROGRAM_HANDLE = "own: no such program"
+PMERR_BUFFER_TOO_SMALL = "own: too little room"
+PMERR_INVALID_PARM = "own: no memory at the buffer"
+
+[PrfQueryProgramTitles]
+PMERR_INVALID_INI_FILE_HANDLE = "own: a profile that is not the user's"
+PMERR_BUFFER_TOO_SMALL = "own: too little room"
+PMERR_INVALID_PARM = "own: no memory at the buffer or for the count"
+
+[WinStartApp]
+PMERR_DOS_ERROR = "answers: no such file"
+PMERR_INVALID_APPL = "answers: a file that is no program, or a kind of program Warpine does not run"
+PMERR_INVALID_PARAMETERS = "answers: no details, no program in them, or an option PM does not define"
+PMERR_INVALID_WINDOW = "answers: no such window to tell of its end"
+PMERR_STARTED_IN_BACKGROUND = "unsaid: the program starts, wherever its window comes to stand"
+PMERR_CANNOT_START = "own (a_program_starts_so_many_applications_at_once): more programs than may run"
+
+[WinTerminateApp]
+PMERR_INVALID_HAPP = "answers: no such application, or one that has ended"
+PMERR_CANNOT_STOP = "never: one started without SAF_STARTCHILDAPP is ended too"
+
+[WinAddSwitchEntry, WinCreateSwitchEntry]
+PMERR_NO_SPACE = "answers (the_list_is_bounded): more entries than the list takes"
+PMERR_INVALID_WINDOW = "answers: a window that is no frame"
+PMERR_INVALID_SESSION_ID = "answers: no such session"
+PMERR_INVALID_PARM = "own: no structure"
+
+[WinChangeSwitchEntry]
+PMERR_INVALID_SWITCH_HANDLE = "answers: no such entry"
+PMERR_INVALID_WINDOW = "answers: a window that is no frame"
+PMERR_INVALID_SESSION_ID = "own: no such session"
+PMERR_INVALID_PARM = "own: no structure"
+
+[WinRemoveSwitchEntry]
+PMERR_INVALID_SWITCH_HANDLE = "answers: no such entry"
+PMERR_INVALID_WINDOW = "never: the call takes no window"
+
+[WinSwitchToProgram]
+PMERR_INVALID_SWITCH_HANDLE = "answers: no such entry"
+PMERR_INVALID_WINDOW = "own: an entry without a window"
+
+[WinQuerySwitchEntry]
+PMERR_INVALID_SWITCH_HANDLE = "own: no such entry"
+PMERR_INVALID_PARM = "own: no structure"
+
+[WinQuerySwitchHandle]
+PMERR_NO_HANDLE = "own: a program or a window without an entry"
+
+[WinQuerySwitchList]
+PMERR_INVALID_PARM = "own: too little room for the count"
+PMERR_NO_HANDLE = "own (a_list_the_desktop_does_not_give_is_no_handle): the desktop does not answer"
+
+[WinQuerySessionTitle, WinQueryTaskTitle]
+PMERR_INVALID_SESSION_ID = "own: no such session"
+PMERR_INVALID_PARAMETERS = "own: no memory for the title"
+PMERR_NO_HANDLE = "own (a_list_the_desktop_does_not_give_is_no_handle): the desktop does not answer"
+
+[WinQueryTaskSizePos]
+PMERR_INVALID_SESSION_ID = "own: no such session"
+PMERR_INVALID_PARAMETERS = "own: no structure"
+
 # GPI's calls (ADR-0250), as the Graphics Programming Interface Programming
 # Reference lists their errors. The same sample shows them.
 [every GPI call]

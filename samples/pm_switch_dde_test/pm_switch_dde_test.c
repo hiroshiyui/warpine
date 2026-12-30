@@ -438,7 +438,7 @@ static void switch_checks( HWND frame )
         check( "WinQueryTaskTitle(0)", WinQueryTaskTitle( 0, t, 4 ), 0 );
         check( "-> cut to the buffer", strlen( t ), 3 );
         check( "WinQuerySessionTitle of no session fails", WinQuerySessionTitle( hab, 4711, t, sizeof( t ) ) != 0, TRUE );
-        check( "WinQueryTaskSizePos(0)", WinQueryTaskSizePos( hab, 0, &swp ), TRUE );
+        check( "WinQueryTaskSizePos(0)", WinQueryTaskSizePos( hab, 0, &swp ), 0 );
         check( "-> a size and place", ( swp.fl & ( SWP_SIZE | SWP_MOVE ) ) == ( SWP_SIZE | SWP_MOVE ) && swp.cx > 0 && swp.cy > 0, TRUE );
     }
 

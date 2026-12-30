@@ -67,6 +67,12 @@ pub struct Call<'a> {
     pub errors: BTreeMap<&'a str, Entry<'a>>,
 }
 
+impl Call<'_> {
+    /// Whether it is a call of PM's that answers its error (the spooler's
+    /// queries), instead of leaving it for `WinGetLastError`.
+    pub fn answers_codes(&self) -> bool { self.pm && self.errors.keys().any(|e| !e.starts_with("PMERR_")) }
+}
+
 /// The tables, by their calls.
 #[derive(Debug, Default)]
 pub struct CallErrors<'a> { pub calls: BTreeMap<&'a str, Call<'a>> }
@@ -134,16 +140,21 @@ impl<'a> CallErrors<'a> {
     }
 }
 
+/// Where the network's errors begin (`NERR_BASE`).
+const NERR_BASE: u32 = 2100;
+
 /// Whether the table `name` is one for all calls, instead of a call's.
 pub fn is_for_all(name: &str) -> bool { [EVERY_CALL, EVERY_PM_CALL, EVERY_GPI_CALL].contains(&name) }
 
-/// The names and numbers of the errors (`ERROR_*`, `PMERR_*`) in a header of
-/// the SDK.
+/// The names and numbers of the errors (`ERROR_*`, `PMERR_*`, `NERR_*`) in a
+/// header of the SDK.
 pub fn numbers(header: &str) -> BTreeMap<&str, u32> {
     header.lines().filter_map(|line| {
         let mut words = line.strip_prefix("#define ")?.split_whitespace();
-        let name = words.next().filter(|n| n.starts_with("ERROR_") || n.starts_with("PMERR_"))?;
+        let name = words.next().filter(|n| n.starts_with("ERROR_") || n.starts_with("PMERR_") || n.starts_with("NERR_"))?;
         let number = words.next()?;
+        // The network's are offsets: (NERR_BASE + 23).
+        if number == "(NERR_BASE" { return Some((name, NERR_BASE + words.nth(1)?.strip_suffix(')')?.parse::<u32>().ok()?)); }
         Some((name, number.strip_prefix("0x").map_or_else(|| number.parse(), |hex| u32::from_str_radix(hex, 16)).ok()?))
     }).collect()
 }

@@ -64,6 +64,7 @@ int main(void)
     graphics();
     names();
     dialogs();
+    shell();
     needs("a thread", DosCreateThread(&tid, without_queue, 0, 0, 65536) == NO_ERROR);
     DosWaitThread(&tid, DCWW_WAIT);
 
