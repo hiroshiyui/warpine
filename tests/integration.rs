@@ -9263,6 +9263,49 @@ fn gui_pm_place_test_asks_and_tells_the_windows() {
     assert_scripted_checks_pass("samples/pm_place_test/pm_place_test.exe", "pm_place_test", 31, "15000 quit\n");
 }
 
+/// pm_clipshare_test (ADR-0249): the clipboard is the session's: every
+/// format reaches every program, promised data is asked for, opening waits,
+/// and what a program promised is there after its end.
+#[test]
+fn gui_pm_clipshare_test_gives_every_format_to_every_program() {
+    assert_scripted_checks_pass("samples/pm_clipshare_test/pm_clipshare_test.exe", "pm_clipshare_test", 40, "30000 quit\n");
+}
+
+/// A package's program has the clipboard only while it is active
+/// (ADR-0249): the text of a program outside it is there, gone once that
+/// program is active, and there again.
+#[test]
+fn gui_a_package_reads_the_clipboard_only_while_it_is_active() {
+    use std::io::{BufRead, BufReader};
+    let sample = "samples/pm_clipshare_test/pm_clipshare_test.exe";
+    if !kvm_available() || !sample_exists(sample) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pkg = dir.path().join("pkg");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::copy(sample_path(sample), pkg.join("PM.EXE")).unwrap();
+    std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.looker\"\nname = \"Looker\"\nversion = \"1\"\n\
+        program = \"PM.EXE\"\n").unwrap();
+    let wap = dir.path().join("LOOKER.WAP");
+    let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&wap).output().expect("wap build");
+    assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+    let script = dir.path().join("s.script");
+    // The holder's client, then the looker's, again and again: the package
+    // may take its time to start.
+    let clicks: String = (2..20).map(|i| format!("{} click {} 330\n", i * 1000, if i % 2 == 0 { 550 } else { 150 })).collect();
+    std::fs::write(&script, clicks + "21000 quit\n").unwrap();
+    let mut holder = spawn_in_session(sample, &["holder"], dir.path(), &[("WARPINE_GUI_SCRIPT", script.to_str().unwrap())]);
+    let mut said = String::new();
+    BufReader::new(holder.stdout.take().unwrap()).read_line(&mut said).unwrap();
+    let mut looker = spawn_in_session(wap.to_str().unwrap(), &["looker"], dir.path(), &[]);
+    let lines: Vec<String> = BufReader::new(looker.stdout.take().unwrap()).lines().map_while(Result::ok).collect();
+    for c in [&mut holder, &mut looker] { let _ = c.kill(); let _ = c.wait(); }
+    let (reads, nothing) = ("pm_clipshare_test: looker reads", "pm_clipshare_test: looker has nothing");
+    assert!(said.contains("holder ready") && lines.len() >= 3, "{said}{lines:?}");
+    // (A click between its two looks at the clipboard refuses one of them.)
+    let clear: Vec<&str> = lines.iter().map(|l| l.trim_end()).filter(|l| *l == reads || *l == nothing).collect();
+    assert!(clear.windows(3).any(|w| w == [reads, nothing, reads]), "{lines:?}");
+}
+
 /// pm_newwin_test (ADR-0249): how windows and standard windows are made and
 /// go, what a frame passes to its client, WM_ENABLE and the desktop's place.
 #[test]

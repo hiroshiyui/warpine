@@ -23,6 +23,8 @@ mod pm_owner;
 pub(crate) use pm_owner::{OwnerCall, OwnerCallKind};
 mod pm_hook;
 mod pm_checkfilter;
+mod clip_picture;
+mod pm_clipboard;
 mod pm_msginput;
 mod pm_dlgbuild;
 mod pm_interest;
@@ -1748,7 +1750,14 @@ impl Loader {
                     EM_PASTE | MLM_PASTE => pm_controls::ClipboardCmd::Paste,
                     _ => pm_controls::ClipboardCmd::Clear,
                 };
-                let changed = self.edit_clipboard(hwnd, class_name == pm_controls::CLASS_MLE, cmd, false);
+                let paste = match cmd {
+                    pm_controls::ClipboardCmd::Paste => match self.clip_paste() {
+                        pm_clipboard::Paste::Text(text) => text,
+                        pm_clipboard::Paste::Ask { owner } => return self.clip_ask(owner, (hwnd, msg, mp1, mp2)),
+                    },
+                    _ => String::new(),
+                };
+                let changed = self.edit_clipboard(hwnd, class_name == pm_controls::CLASS_MLE, cmd, false, &paste);
                 ApiResult::Normal(changed as u32)
             }
 

@@ -12,6 +12,7 @@
 //! client space with the origin at the bottom-left; mouse messages carry the
 //! pointer position relative to the control's own bottom-left corner.
 
+use super::pm_clipboard::Paste;
 use super::constants::*;
 use super::pm_edit::{self, EditBuffer, EditKey, CARET_W};
 use super::pm_list::{ListMode, ListSelection};
@@ -1080,7 +1081,15 @@ impl Loader {
     /// WM_CHAR on an entry field, MLE or list box. Keys the control does not
     /// use are passed on to its owner, as PM controls do.
     pub(super) fn control_char(&self, hwnd: u32, class: &str, mp1: u32, mp2: u32) -> ApiResult {
-        let handled = self.control_char_once(hwnd, class, mp1, mp2);
+        // Paste by its key: a text a window of this program promised is
+        // asked for first, then the key comes again.
+        let pastes = clipboard_key(class, mp1, mp2) == Some(ClipboardCmd::Paste) && mp1 & KC_KEYUP == 0;
+        let paste = match pastes.then(|| self.clip_paste()) {
+            Some(Paste::Text(text)) => text,
+            Some(Paste::Ask { owner }) => return self.clip_ask(owner, (hwnd, WM_CHAR, mp1, mp2)),
+            None => String::new(),
+        };
+        let handled = self.control_char_once(hwnd, class, (mp1, mp2), &paste);
         match self.take_mle_overflow(hwnd) {
             Some((code, pels)) => self.mle_overflow_notice(hwnd, (code, pels), (mp1, mp2)),
             None => ApiResult::Normal(handled as u32),
@@ -1123,7 +1132,11 @@ impl Loader {
     pub(crate) fn mle_overflow_done(&self, hwnd: u32, (mp1, mp2): (u32, u32), last: u32) -> super::pm_hook::ChainEnd {
         if last != 0 {
             if self.shared.window_mgr.lock_or_recover().is_window(hwnd) {
-                self.control_char_once(hwnd, CLASS_MLE, mp1, mp2);
+                let paste = match clipboard_key(CLASS_MLE, mp1, mp2).map(|_| self.clip_paste()) {
+                    Some(Paste::Text(text)) => text,
+                    _ => String::new(),
+                };
+                self.control_char_once(hwnd, CLASS_MLE, (mp1, mp2), &paste);
             }
             self.take_mle_overflow(hwnd);
         }
@@ -1132,7 +1145,7 @@ impl Loader {
 
     /// [`Self::control_char`] without the overflow notification: whether
     /// the control took the key.
-    fn control_char_once(&self, hwnd: u32, class: &str, mp1: u32, mp2: u32) -> bool {
+    fn control_char_once(&self, hwnd: u32, class: &str, (mp1, mp2): (u32, u32), paste: &str) -> bool {
         self.show_caret(hwnd);
         // Characters arrive in the codepage of the control's message queue.
         let codepage = self.window_codepage(hwnd);
@@ -1141,7 +1154,7 @@ impl Loader {
         let handled = enabled && if let Some(cmd) = clipboard_key(class, mp1, mp2) {
             // CUA clipboard keys; the release of the chord is swallowed too.
             if mp1 & KC_KEYUP == 0 {
-                self.edit_clipboard(hwnd, class == CLASS_MLE, cmd, true);
+                self.edit_clipboard(hwnd, class == CLASS_MLE, cmd, true, paste);
             }
             true
         } else if class == CLASS_MLE && is_plain_tab(mp1, mp2) && !self.mle_ignores_tab(hwnd) {
@@ -1205,18 +1218,14 @@ impl Loader {
 
     /// Cut, copy, paste or clear in an entry field / MLE. Copied text goes to
     /// the PM clipboard (`CF_TEXT`) and the host clipboard; pasted text comes
-    /// from it. The owner is notified when the text changed. Returns whether
+    /// from it (`paste`). The owner is notified when the text changed. Returns whether
     /// the text changed.
-    pub(super) fn edit_clipboard(&self, hwnd: u32, multiline: bool, cmd: ClipboardCmd, by_key: bool) -> bool {
+    pub(super) fn edit_clipboard(&self, hwnd: u32, multiline: bool, cmd: ClipboardCmd, by_key: bool, paste: &str) -> bool {
         let (saved, before) = if multiline { self.mle_before_change(hwnd) } else { (None, (0, 0)) };
-        // What another program put on the clipboard has arrived first
-        // (ADR-0108 addendum 2026-12-15).
-        if cmd == ClipboardCmd::Paste { self.clipboard_fetch(); }
         let mut over_limit = 0;
         let copied_out;
         let changed = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            let paste = wm.clipboard_text.clone();
             let face = self.control_face(&wm, hwnd);
             let Some(win) = wm.get_window_mut(hwnd) else { return false };
             // A read-only control only copies.
@@ -1229,7 +1238,7 @@ impl Loader {
             let before = super::pm_mle::Snapshot::of(win);
             let mut changed = match cmd {
                 ClipboardCmd::Cut | ClipboardCmd::Clear => buf.delete_selection(),
-                ClipboardCmd::Paste => buf.replace_selection(&paste),
+                ClipboardCmd::Paste => buf.replace_selection(paste),
                 ClipboardCmd::Copy => false,
             };
             // The text limit holds for pasting too: an MLE's owner hears
@@ -1250,8 +1259,7 @@ impl Loader {
             changed
         };
         // Taken by the desktop server outside the window manager's lock.
-        // A guest CF_TEXT handle no longer holds the clipboard text (0).
-        if let Some(text) = copied_out { self.clipboard_put(text, 0); }
+        if let Some(text) = copied_out { self.clip_copy(&text); }
         if multiline && over_limit > 0 {
             if by_key {
                 if let Some(w) = self.shared.window_mgr.lock_or_recover().get_window_mut(hwnd) {
@@ -2419,7 +2427,7 @@ mod tests {
         fx.loader.mle_overflow_done(mle, (KC_CHAR | KC_SCANCODE, b'd' as u32), 1);
         assert_eq!(fx.text(mle), "abcd");
         // Shift+Ins pasting three characters past the limit.
-        fx.loader.shared.window_mgr.lock_or_recover().clipboard_text = "xyz".into();
+        fx.loader.shared.window_mgr.lock_or_recover().local_clip_text("xyz");
         fx.posted();
         assert_eq!(fx.send(mle, WM_CHAR, KC_VIRTUALKEY | KC_SHIFT, VK_INSERT << WM_CHAR_VKEY_SHIFT), 1);
         assert_eq!(fx.text(mle), "abcd");
@@ -3198,8 +3206,8 @@ bbbb");
         let texts: Vec<String> = fx.drawn_texts(entry).into_iter().map(|t| t.2).collect();
         assert!(texts.iter().any(|t| t == "******") && !texts.iter().any(|t| t.contains("secret")), "{texts:?}");
         assert_eq!(fx.text(entry), "secret", "the characters are kept");
-        let clip = || fx.loader.shared.window_mgr.lock_or_recover().clipboard_text.clone();
-        fx.loader.shared.window_mgr.lock_or_recover().clipboard_text = "before".into();
+        let clip = || fx.loader.shared.window_mgr.lock_or_recover().clip.text.clone();
+        fx.loader.shared.window_mgr.lock_or_recover().local_clip_text("before");
         assert_eq!(fx.send(entry, EM_SETSEL, 6 << 16, 0), 1);
         fx.send(entry, EM_COPY, 0, 0);
         assert_eq!(clip(), "before", "Copy leaves the clipboard");
@@ -3213,7 +3221,7 @@ bbbb");
         let entry = fx.add(CLASS_ENTRYFIELD, ID_ENTRY, ENTRY_RECT, "copy me");
         fx.loader.set_focus_window(entry);
         let key = |mods: u32, vk: u32| fx.send(entry, WM_CHAR, KC_VIRTUALKEY | KC_SCANCODE | mods, vk << WM_CHAR_VKEY_SHIFT);
-        let clip = || fx.loader.shared.window_mgr.lock_or_recover().clipboard_text.clone();
+        let clip = || fx.loader.shared.window_mgr.lock_or_recover().clip.text.clone();
 
         fx.with(entry, |w| (w.edit_anchor, w.edit_caret) = (0, 4));
         assert_eq!(key(KC_CTRL, VK_INSERT), 1, "Ctrl+Insert copies");
@@ -3255,7 +3263,7 @@ bbbb");
         assert_eq!(fx.send(mle, MLM_QUERYSEL, MLFQS_MINMAXSEL, 0), 1 | (6 << 16));
         assert_eq!(fx.send(mle, MLM_CUT, 0, 0), 1);
         assert_eq!(fx.text(mle), "owo");
-        assert_eq!(fx.loader.shared.window_mgr.lock_or_recover().clipboard_text, "ne\r\nt");
+        assert_eq!(fx.loader.shared.window_mgr.lock_or_recover().clip.text, "ne\r\nt");
         assert!(fx.posted().iter().any(|&(_, m, mp1, _)| m == WM_CONTROL && mp1 >> 16 == MLN_CHANGE));
     }
 
@@ -3408,7 +3416,7 @@ bbbb");
         fx.vkey(entry, VK_BACKSPACE);
         assert_eq!((fx.text(entry), sel(&fx, entry)), ("Fixed".to_string(), (0, 3)));
         assert_eq!(fx.send(entry, EM_COPY, 0, 0), 0, "copy changes no text");
-        assert_eq!(fx.loader.shared.window_mgr.lock_or_recover().clipboard_text, "Fix");
+        assert_eq!(fx.loader.shared.window_mgr.lock_or_recover().clip.text, "Fix");
         assert_eq!(fx.send(entry, EM_CUT, 0, 0), 0);
         assert_eq!(fx.send(entry, EM_PASTE, 0, 0), 0);
         assert_eq!(fx.send(entry, EM_CLEAR, 0, 0), 0);

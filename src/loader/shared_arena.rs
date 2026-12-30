@@ -88,7 +88,7 @@ impl ArenaBlock {
     /// The guest address of the block.
     pub fn addr(&self) -> u32 { SHARED_ARENA_BASE + self.offset }
 
-    fn end(&self) -> u32 { self.offset + self.size }
+    pub fn end(&self) -> u32 { self.offset + self.size }
 
     /// Whether process `pid` holds the block.
     pub fn held_by(&self, pid: u32) -> bool { self.holders.binary_search(&pid).is_ok() }

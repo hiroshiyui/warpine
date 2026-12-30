@@ -964,7 +964,14 @@ pub const CF_TEXT:   u32 = 1;
 pub const CF_BITMAP: u32 = 2;
 pub const CF_METAFILE: u32 = 5;
 /// `WinSetClipbrdData`'s format information: the data is a handle.
+pub const CF_DSPTEXT: u32 = 3;
+pub const CF_DSPBITMAP: u32 = 4;
+pub const CF_DSPMETAFILE: u32 = 6;
+pub const CF_PALETTE: u32 = 9;
+pub const CFI_OWNERFREE: u32 = 0x0001;
+pub const CFI_OWNERDISPLAY: u32 = 0x0002;
 pub const CFI_HANDLE: u32 = 0x0200;
+pub const CFI_POINTER: u32 = 0x0400;
 
 // Thread 1's TIB, the PIB and the environment page, in the system area
 // (ADR-0094); 16-bit code reaches them through the tiled selectors.
@@ -2390,6 +2397,8 @@ pub const PSF_CLIPCHILDREN:     u32 = 0x0010;
 pub const PSF_PARENTCLIP:       u32 = 0x0020;
 
 // Clipboard messages (`<pmwin.h>`).
+pub const WM_RENDERFMT: u32 = 0x0060;
+pub const WM_RENDERALLFMTS: u32 = 0x0061;
 pub const WM_DESTROYCLIPBOARD: u32 = 0x0062;
 pub const WM_DRAWCLIPBOARD:    u32 = 0x0067;
 

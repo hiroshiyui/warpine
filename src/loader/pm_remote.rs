@@ -85,7 +85,6 @@ use super::pm_drag::{DM_DRAGLEAVE, DM_DRAGOVER, DM_DROPHELP, DOR_NEVERDROP};
 use super::pm_error::window_word_in_range;
 use super::pm_types::{handle_in_slot, WindowManager};
 use super::we_exec::mparam;
-use crate::gui::GUIMessage;
 use super::pm_create::bound_window_geometry;
 use super::{ApiResult, Loader};
 use crate::desktop::client::{CallState, CallWaker, Responder};
@@ -1000,6 +999,7 @@ impl Loader {
     /// memory must not be overtaken by that program's changes). The server
     /// answers with the session's active frame.
     pub(crate) fn report_activation(&self) {
+        self.clip_report_gone();
         let Some(link) = self.shared.desktop_link.get() else { return };
         // Switch-list entries the window manager kept go first, and their
         // retitles, without its lock (pm_switch.rs).
@@ -1008,142 +1008,6 @@ impl Loader {
         let Some(report) = report else { return };
         if let Some(WinReply::Value(active)) = link.call(SERVER_ADDRESS, report) {
             self.shared.window_mgr.lock_or_recover().session_active = active;
-        }
-    }
-
-    /// `text` is the clipboard's (`CF_TEXT`), from an API call
-    /// (`WinSetClipbrdData`, a control's Copy or Cut). With a desktop
-    /// server the call waits for it to take the text, so another program
-    /// told of the change by other means reads it (ADR-0108 addendum
-    /// 2026-12-15); without one the GUI thread puts it on the host's
-    /// clipboard. Not under the window manager's lock.
-    ///
-    /// `handle` is the guest's `CF_TEXT` handle holding it (0: none, a
-    /// control's Copy or Cut). The text and its handle are recorded at
-    /// once, after the server took the text (round eight R4): recorded
-    /// apart, another thread's `WinOpenClipbrd` between them could pair the
-    /// handle with the older text it fetched.
-    pub(super) fn clipboard_put(&self, text: String, handle: u32) {
-        // As the desktop protocol carries it (code review: a longer text
-        // came back cut and looked changed, dropping the program's handle).
-        let text = crate::desktop::proto::cut_text(&text, crate::desktop::proto::MAX_TEXT).to_string();
-        // A package's process that is not active is refused, and keeps the
-        // text to itself, as before: the serial it knows stays.
-        let serial = self.shared.desktop_link.get()
-            .and_then(|link| link.call(SERVER_ADDRESS, WinCall::ClipboardSet { text: text.clone() }))
-            .and_then(|r| if let WinReply::Value(s) = r { Some(s) } else { None });
-        let gui = {
-            let mut wm = self.shared.window_mgr.lock_or_recover();
-            if let Some(s) = serial { (wm.clipboard_serials.0, wm.clipboard_own.0) = (s, s); }
-            wm.clipboard_text = text.clone();
-            wm.clipboard.insert(CF_TEXT, handle);
-            wm.gui_tx.clone()
-        };
-        // The GUI thread remembers it as its own (and, without a server,
-        // puts it on the host's clipboard).
-        if let Some(tx) = gui { let _ = tx.send(GUIMessage::SetClipboardText(text)); }
-    }
-
-    /// `WinOpenClipbrd`: what another program changed on the session's
-    /// clipboard since this process last set or read it, read now (round
-    /// ten K2): the text and the metafile each only when its serial moved,
-    /// and a change of either seen by the clipboard viewer at
-    /// `WinCloseClipbrd`. Without a server, or when it refuses, nothing.
-    /// The formats this process alone knows go with another program's
-    /// change, which is told by `clipboard_own`: a serial forgotten to have
-    /// the text read again is none (they went when a package's window became
-    /// active, before 0.8.0 came out). Not under the window manager's lock.
-    pub(super) fn clipboard_catch_up(&self) {
-        let Some(link) = self.shared.desktop_link.get() else { return };
-        let own = self.shared.window_mgr.lock_or_recover().clipboard_own;
-        let Some(WinReply::Serials { text, metafile }) = link.call(SERVER_ADDRESS, WinCall::ClipboardSerials) else { return };
-        let known = self.shared.window_mgr.lock_or_recover().clipboard_serials;
-        // A format read again only when it moved; a read that failed (the
-        // server refused, the call timed out) or a metafile not made now
-        // (no room) keeps the old serial, so the next open tries again.
-        let text_read = known.0 == text || self.clipboard_fetch();
-        let metafile_read = known.1 == metafile || self.clipboard_fetch_metafile();
-        let mut wm = self.shared.window_mgr.lock_or_recover();
-        let (serials, changed) = caught_up(known, (text, metafile), text_read, metafile_read);
-        wm.clipboard_serials = serials;
-        // (Another thread may have set the clipboard since the server
-        // answered.)
-        if (text, metafile) != own && (text, metafile) != wm.clipboard_own {
-            wm.clipboard_own = (text, metafile);
-            wm.clipboard_drop_own_formats();
-        }
-        if changed { wm.clipboard_changed = true; }
-    }
-
-    /// Read the session's clipboard text from the desktop server, before a
-    /// call reads the clipboard (`WinOpenClipbrd`, a control's Paste): what
-    /// another program put there has arrived by the time it does. A text
-    /// that changed leaves no guest `CF_TEXT` handle holding it. Nothing
-    /// without a server, or when it refuses (a package's process that is
-    /// not active). Whether the server answered. Not under the window
-    /// manager's lock.
-    ///
-    /// A text that changed here, outside `clipboard_catch_up`'s count,
-    /// forgets the text's serial: another thread may have recorded a newer
-    /// one meanwhile, for a text this older one now hides (code review of
-    /// round ten), so the next open reads the text again.
-    pub(super) fn clipboard_fetch(&self) -> bool {
-        let Some(link) = self.shared.desktop_link.get() else { return true };
-        let Some(WinReply::Clipboard(text)) = link.call(SERVER_ADDRESS, WinCall::ClipboardGet) else { return false };
-        let mut wm = self.shared.window_mgr.lock_or_recover();
-        if wm.clipboard_text != text {
-            wm.clipboard_text = text;
-            wm.clipboard.insert(CF_TEXT, 0);
-            wm.clipboard_serials.0 = 0;
-        }
-        true
-    }
-
-    /// `WinQueryClipbrdData(CF_TEXT)` on thread `tid`: the program's own
-    /// handle when it put the text there; for text another program or the
-    /// host put there (a `CF_TEXT` handle of 0), a block of this process's
-    /// holding it, NUL-terminated in the thread's code page, as OS/2 hands
-    /// a `CFI_POINTER` object to its reader (round eight P4, ADR-0108
-    /// addendum). The block is Warpine's (the program cannot free it) and
-    /// is freed when the next one replaces it. 0 for an empty clipboard,
-    /// or when the text changed while the block was made.
-    pub(crate) fn clipboard_text_handle(&self, tid: u32) -> u32 {
-        let (text, old) = {
-            let mut wm = self.shared.window_mgr.lock_or_recover();
-            match wm.clipboard.get(&CF_TEXT) {
-                Some(&0) if !wm.clipboard_text.is_empty() => (wm.clipboard_text.clone(), wm.clipboard_given.take()),
-                Some(&h) => return h,
-                None => return 0,
-            }
-        };
-        if let Some(b) = old { self.shared.mem_mgr.lock_or_recover().free(b); }
-        let mut bytes = super::codepage::cp_encode(&text, self.thread_codepage(tid));
-        bytes.push(0);
-        let Ok(len) = u32::try_from(bytes.len()) else { return 0 };
-        let Some(buf) = self.shared.mem_mgr.lock_or_recover().alloc_kept(len) else { return 0 };
-        // Recorded unless another thread recorded a block for the same text
-        // meanwhile: then that one is the handle (code review 2026-12-16:
-        // the second reader answered 0, an empty clipboard).
-        let recorded = if self.guest_write_bytes(buf, &bytes).is_none() { Err(0) } else {
-            let mut wm = self.shared.window_mgr.lock_or_recover();
-            let now = wm.clipboard.get(&CF_TEXT).copied();
-            if now == Some(0) && wm.clipboard_text == text {
-                wm.clipboard.insert(CF_TEXT, buf);
-                wm.clipboard_given = Some(buf);
-                Ok(buf)
-            } else {
-                match now {
-                    Some(h) if h != 0 && wm.clipboard_given == Some(h) && wm.clipboard_text == text => Err(h),
-                    _ => Err(0),
-                }
-            }
-        };
-        match recorded {
-            Ok(buf) => buf,
-            Err(other) => {
-                self.shared.mem_mgr.lock_or_recover().free(buf);
-                other
-            }
         }
     }
 
@@ -1624,83 +1488,6 @@ mod tests {
         assert_eq!(loader.describe_window(field).unwrap().text, "");
     }
 
-    /// Code review: the clipboard keeps the text as the protocol carries
-    /// it, so the server's copy reads as the same.
-    #[test]
-    fn a_clipboard_text_is_kept_as_the_protocol_carries_it() {
-        let (loader, _, _) = setup();
-        loader.clipboard_put("é".repeat(crate::desktop::proto::MAX_TEXT), 0);
-        let kept = loader.shared.window_mgr.lock_or_recover().clipboard_text.clone();
-        assert_eq!(kept.len(), crate::desktop::proto::MAX_TEXT);
-        assert!(kept.chars().all(|c| c == 'é'), "cut at a character boundary");
-    }
-
-    /// Round eight R4: the text and its CF_TEXT handle are recorded
-    /// together, so a reader never sees the handle beside an older text,
-    /// nor the new text beside the older handle.
-    /// Round eight P4: another program's text (a `CF_TEXT` handle of 0) is
-    /// given to the reader in a block of its own, in its code page, which
-    /// the program cannot free and which the next text's replaces; the
-    /// program's own handle and an emptied clipboard are answered as they
-    /// are.
-    #[test]
-    fn another_programs_clipboard_text_is_given_in_a_block_of_the_readers() {
-        use crate::loader::constants::CF_TEXT;
-        let loader = Loader::new_mock();
-        assert_eq!(loader.clipboard_text_handle(0), 0, "nothing there");
-        {
-            let mut wm = loader.shared.window_mgr.lock_or_recover();
-            wm.clipboard_text = "héllo".into();
-            wm.clipboard.insert(CF_TEXT, 0);
-        }
-        let h = loader.clipboard_text_handle(0);
-        assert_ne!(h, 0);
-        let cp = loader.thread_codepage(0);
-        let mut want = crate::loader::codepage::cp_encode("héllo", cp);
-        want.push(0);
-        assert_eq!(loader.guest_read_bytes(h, want.len()).as_deref(), Some(&want[..]));
-        assert_eq!(loader.clipboard_text_handle(0), h, "the same block while the text stays");
-        assert!(!loader.shared.mem_mgr.lock_or_recover().begin_program_free(h), "Warpine's block");
-        // Another text arrives: a new block, the old one freed.
-        {
-            let mut wm = loader.shared.window_mgr.lock_or_recover();
-            wm.clipboard_text = "next".into();
-            wm.clipboard.insert(CF_TEXT, 0);
-        }
-        let h2 = loader.clipboard_text_handle(0);
-        assert_ne!(h2, 0, "a block for the new text (perhaps at the freed one's address)");
-        assert_eq!(loader.guest_read_bytes(h2, 5).as_deref(), Some(&b"next\0"[..]));
-        // The program's own handle, and an emptied clipboard.
-        loader.shared.window_mgr.lock_or_recover().clipboard.insert(CF_TEXT, 0x4000);
-        assert_eq!(loader.clipboard_text_handle(0), 0x4000);
-        loader.shared.window_mgr.lock_or_recover().clipboard.clear();
-        assert_eq!(loader.clipboard_text_handle(0), 0);
-    }
-
-    #[test]
-    fn a_clipboard_text_and_its_handle_are_recorded_together() {
-        let (loader, _, _) = setup();
-        let loader = std::sync::Arc::new(loader);
-        loader.clipboard_put("old".into(), 0x1000);
-        let writer = {
-            let loader = loader.clone();
-            std::thread::spawn(move || for i in 0..500u32 {
-                loader.clipboard_put(format!("t{i}"), 0x2000 + i);
-            })
-        };
-        for _ in 0..2000 {
-            let wm = loader.shared.window_mgr.lock_or_recover();
-            let (text, handle) = (wm.clipboard_text.clone(), wm.clipboard.get(&CF_TEXT).copied().unwrap_or(0));
-            drop(wm);
-            let paired = match text.strip_prefix('t') {
-                Some(n) => handle == 0x2000 + n.parse::<u32>().unwrap(),
-                None => text == "old" && handle == 0x1000,
-            };
-            assert!(paired, "{text:?} beside handle {handle:#x}");
-        }
-        writer.join().unwrap();
-    }
-
     #[test]
     fn without_a_desktop_link_a_send_to_a_foreign_window_fails() {
         let (loader, _, _) = setup();
@@ -1884,88 +1671,5 @@ mod tests {
         assert_eq!(normal(loader.win_get_next_window(TID, h)), frame);
         assert_eq!(normal(loader.win_begin_enum_windows(TID, frame + 99)), 0, "no window");
         assert_eq!(loader.shared.pm_errors.take(TID) & 0xFFFF, PMERR_INVALID_HWND);
-    }
-}
-
-/// The clipboard serials a process knows after `WinOpenClipbrd`'s catch-up,
-/// from those it knew (`known`) and the session's (`now`), and whether
-/// each format moved and was read (`text_read`, `metafile_read`): a format
-/// not read keeps its old serial. With it, whether the clipboard viewer
-/// hears of another program's change: a format that moved and was read,
-/// once this process had read the clipboard before (0: never), so a
-/// metafile that cannot be made is not reported again at each open (code
-/// review of round ten: a viewer answering WM_DRAWCLIPBOARD by opening
-/// the clipboard would spin).
-pub(super) fn caught_up(known: (u32, u32), now: (u32, u32), text_read: bool, metafile_read: bool) -> ((u32, u32), bool) {
-    let text = if text_read { now.0 } else { known.0 };
-    let metafile = if metafile_read { now.1 } else { known.1 };
-    let moved = |was: u32, is: u32| was != 0 && was != is;
-    (( text, metafile ), moved(known.0, text) || moved(known.1, metafile))
-}
-
-#[cfg(test)]
-mod clipboard_tests {
-    use super::{caught_up, CF_TEXT};
-    use crate::desktop::proto::{ClientMsg, ServerMsg, WinCall, WinReply, PROTOCOL_VERSION};
-    use crate::loader::{mutex_ext::MutexExt, Loader};
-    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
-
-    /// A picture that this program copied stays on the clipboard until
-    /// another program changes that. What only makes the text be read again
-    /// does not (release review of 0.8.0: the server's word at a package's
-    /// becoming active took the picture away).
-    #[test]
-    fn an_own_picture_stays_until_another_program_copies() {
-        use crate::desktop::{client::DesktopLink, transport::Conn};
-        let (client, server) = Conn::pair().unwrap();
-        let text = std::sync::Arc::new(AtomicU32::new(1));
-        let serial = text.clone();
-        std::thread::spawn(move || {
-            let _ = server.recv().unwrap().unwrap(); // Hello
-            server.send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 4, width: 800, height: 600,
-                                              frame_ns: 16_666_667, scale: 1000, text_scale: 1000 }.encode(), None).unwrap();
-            while let Ok(Some((p, _))) = server.recv() {
-                let Ok(ClientMsg::Call { id, call, .. }) = ClientMsg::decode(&p) else { continue };
-                let reply = match call {
-                    WinCall::ClipboardEmpty => WinReply::Serials { text: serial.fetch_add(1, SeqCst) + 1, metafile: 1 },
-                    WinCall::ClipboardSerials => WinReply::Serials { text: serial.load(SeqCst), metafile: 1 },
-                    WinCall::ClipboardGet => WinReply::Clipboard(String::new()),
-                    WinCall::ClipboardGetMetafile => WinReply::Bytes(Vec::new()),
-                    other => panic!("{other:?}"),
-                };
-                server.send(&ServerMsg::Answered { id, reply }.encode(), None).unwrap();
-            }
-        });
-        let l = Loader::new_mock();
-        let _ = l.shared.desktop_link.set(DesktopLink::handshake(client).unwrap());
-        let (tx, gui) = crate::gui::create_gui_channel();
-        l.shared.window_mgr.lock_or_recover().gui_tx = Some(tx);
-        l.clipboard_catch_up();
-        let _ = l.win_empty_clipbrd();
-        assert!(matches!(gui.try_recv(), Ok(crate::gui::GUIMessage::SetClipboardText(t)) if t.is_empty()), "the GUI thread knows");
-        const OWN: u32 = 0xC123;
-        let _ = l.win_set_clipbrd_data(0, 0x4000, OWN, 0x0400);
-        let there = |l: &Loader| l.shared.window_mgr.lock_or_recover().clipboard.contains_key(&OWN);
-        l.clipboard_catch_up();
-        assert!(there(&l), "nothing changed");
-        l.shared.window_mgr.lock_or_recover().clipboard_serials.0 = 0;
-        l.clipboard_catch_up();
-        assert!(there(&l), "the text read again");
-        text.fetch_add(1, SeqCst);
-        l.clipboard_catch_up();
-        assert!(!there(&l), "another program's change");
-        assert!(!l.shared.window_mgr.lock_or_recover().clipboard.contains_key(&CF_TEXT));
-    }
-
-    /// Round ten K2's catch-up: a format is recorded only when it was read,
-    /// and the viewer hears of a change once.
-    #[test]
-    fn the_clipboard_is_caught_up_once_per_change() {
-        assert_eq!(caught_up((3, 5), (3, 5), true, true), ((3, 5), false), "nothing moved");
-        assert_eq!(caught_up((3, 5), (4, 5), true, true), ((4, 5), true), "another program's text");
-        assert_eq!(caught_up((0, 0), (4, 7), true, true), ((4, 7), false), "the first read is no change");
-        assert_eq!(caught_up((3, 5), (4, 5), false, true), ((3, 5), false), "a text not read is read again");
-        assert_eq!(caught_up((3, 5), (3, 6), true, false), ((3, 5), false), "a metafile not made is tried again, unreported");
-        assert_eq!(caught_up((3, 5), (3, 6), true, true), ((3, 6), true));
     }
 }

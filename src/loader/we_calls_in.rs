@@ -152,6 +152,8 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
          CALLIN, "WM_CALCVALIDRECTS: the old and the new rectangle and the SWP"),
     made("WM_WINDOWPOSCHANGED", ("pm_place.rs", "WM_WINDOWPOSCHANGED, block"), "mp1 two SWPs below the caller's stack",
          CALLIN, "WM_WINDOWPOSCHANGED: the new and the old SWP"),
+    made("the clipboard's messages", ("pm_clipboard.rs", "fn clip_steps"), "the format, 0",
+         "pm_clipshare_test/pm_clipshare_test.c", "a promised format arrives when it is read"),
     made("WM_DESTROY", ("pm_destroy.rs", "fn call_args"), "hwnd, WM_DESTROY, 0, 0", PM, "WinDestroyWindow calls WM_DESTROY"),
     made("dialog procedure in a modal loop", ("vcpu.rs", "fn dispatch_dlg_message"), "as a dispatched message",
          CONTROLS, "BM_CLICK, WM_COMMAND and WinDismissDlg's result from WinDlgBox"),
@@ -563,7 +565,7 @@ mod tests {
     #[test]
     fn the_kinds_stand_as_counted() {
         let count = |f: fn(&We) -> bool| CALLS_IN.iter().filter(|r| f(&r.we)).count();
-        assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 84);
+        assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 85);
         assert_eq!(count(|w| matches!(w, We::Made(Check::Shared(_)))), 10);
         assert_eq!(count(|w| matches!(w, We::Refused(_))), 7);
         assert_eq!(count(|w| matches!(w, We::NotReached(_))), 2);

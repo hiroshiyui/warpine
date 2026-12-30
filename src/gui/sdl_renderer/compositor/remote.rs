@@ -75,8 +75,6 @@ pub(in crate::gui::sdl_renderer) struct RemoteDesktop {
     /// The last update sent, without its damage, so an unchanged state is
     /// not sent again.
     last: Option<Update>,
-    /// The host clipboard text, as the server last reported it.
-    pub clipboard: String,
 }
 
 impl RemoteDesktop {
@@ -85,7 +83,7 @@ impl RemoteDesktop {
         let dp = f64::from(link.scale.dp);
         let generation = link.generation();
         RemoteDesktop { link, generation, dp, size, next_id: 1, frames: HashMap::new(), overlay: None, scratch: Vec::new(), leaving: Vec::new(),
-                        last: None, clipboard: String::new() }
+                        last: None }
     }
 
     /// Whether the link is with another server than the pictures: then

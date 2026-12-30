@@ -446,7 +446,8 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   DosCopy, DosSetPathInfo, DosSetFSInfo, DosOpen
 - **xqueue_test** — A queue between two processes (ADR-0172):
   the child opens the parent's queue (its owner's pid), cannot create one of the same name, writes an element pointing at shared memory it gave the parent, which posts the semaphore of the parent's DosReadQueue, counts it, and may not read, peek at or purge it;
-  the parent reads the element with the child's pid, the event code and the data at the given address, and closes the queue: the child's next write and count are ERROR_QUE_INVALID_HANDLE; one process holds 64 named queues, the next is ERROR_QUE_NO_MEMORY, and room comes back once they are closed (ADR-0172 addendum;
+  the parent reads the element with the child's pid, the event code and the data at the given address, and closes the queue:
+  the child's next write and count are ERROR_QUE_INVALID_HANDLE; one process holds 64 named queues, the next is ERROR_QUE_NO_MEMORY, and room comes back once they are closed (ADR-0172 addendum;
   24 checks) *Calls:*
   DosCreateQueue, DosOpenQueue, DosWriteQueue, DosQueryQueue, DosReadQueue, DosPeekQueue, DosPurgeQueue, DosCloseQueue, DosAllocSharedMem, DosGiveSharedMem, DosExecPgm
 - **queue_test** — Inter-thread message queue: the reader gets the writer's own pointer and process id, and a value passed with a count of 0 unchanged *Calls:* DosCreateQueue, DosWriteQueue, DosReadQueue
@@ -506,7 +507,8 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
 - **kernel_errors** — Each error of the kernel's calls provoked (ADR-0247), a line each: `ok   CALL ERROR: when`; built by GCC at both widths (`kernel_errors.exe`, `kernel_errors_we.exe`).
   Its test holds the lines against `targets/call_errors.toml` *Calls:*
   those on files, folders, extended attributes and drives, memory, modules, programs, threads and sessions
-- **pm_errors** — The same for PM's window calls (ADR-0249), the errors `WinGetLastError` gives: wrong handles, flags, names and memory, a region that clips a space, a thread without a queue; built by GCC at both widths (`pm_errors.exe`, `pm_errors_we.exe`) *Calls:*
+- **pm_errors** — The same for PM's window calls (ADR-0249), the errors `WinGetLastError` gives:
+  wrong handles, flags, names and memory, a region that clips a space, a thread without a queue; built by GCC at both widths (`pm_errors.exe`, `pm_errors_we.exe`) *Calls:*
   every stable call of PMWIN that has an error, WinFileDlg, WinFontDlg
 - **process_control_test** — Priorities of threads, a child and its child; programs ended by one that is not their parent, by a fault and by thread 1's end, and the code each leaves; the tree of a program that waits for its child; the same of a command interpreter; a dump asked for.
   With `package FILE.WAP PROGRAM`: the same for a program in a package (21 checks). GCC, both widths (47 checks) *Calls:*
@@ -746,6 +748,9 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
 - **pm_place_test** — What windows are asked and told when they are placed (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
   every message about places goes into one log, compared with what the messages' pages say: `WM_ADJUSTWINDOWPOS` and `WM_CALCVALIDRECTS` before, `WM_WINDOWPOSCHANGED`, `WM_SIZE`, `WM_SHOW` and `WM_MOVE` before the call returns;
   what each `CVR_` answer keeps of the picture, a subclassed frame maximized and restored, and owned frames that move with their owner.
+- **pm_clipshare_test** — The clipboard belongs to the session (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
+  the program starts itself a second time; a text of 100000 characters, a bitmap and a format of its own reach the other program;
+  data promised for later (`WM_RENDERFMT`, `WM_RENDERALLFMTS`), `WinOpenClipbrd` waiting for the other, `WM_DESTROYCLIPBOARD` to the owner and `WM_DRAWCLIPBOARD` to the viewer before the call returns.
 - **pm_newwin_test** — How windows are made and go, and what a frame does with its messages (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
   `WM_ADJUSTWINDOWPOS` after `WM_CREATE`, the place among the siblings, classes nobody registered, frames without a client, of no size or made invisible, `FRAMECDATA`;
   what a frame passes to its client, `WM_UPDATEFRAME`, `WM_FLASHWINDOW`, `WM_QUERYFRAMEINFO` and `WM_QUERYBORDERSIZE`, `WM_ENABLE`, owned windows, `QW_NEXTTOP`, `QW_FRAMEOWNER` and the desktop's place.

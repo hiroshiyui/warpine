@@ -26,7 +26,6 @@
 //! anything else or out of range, and leaves `*psResult` alone when it
 //! fails; a missing string or bundle fails with `PMERR_RESOURCE_NOT_FOUND`.
 
-use log::debug;
 
 use super::guest_ptr::GuestPtr;
 use super::constants::*;
@@ -198,27 +197,6 @@ impl Loader {
     }
 }
 
-impl WindowManager {
-    /// The clipboard's bitmap, given to it as a handle (`CFI_HANDLE`),
-    /// goes: the clipboard is emptied, or takes `new` in its place (round
-    /// eighty: only its number was forgotten, and a program that copied
-    /// pictures ran out of bitmaps). One that is selected into a
-    /// presentation space stays with the program.
-    fn clipboard_drop_bitmap(&mut self, new: u32) {
-        let given = self.clipboard_info.get(&CF_BITMAP).is_some_and(|flags| flags & CFI_HANDLE != 0);
-        if let Some(old) = self.clipboard.remove(&CF_BITMAP).filter(|&old| given && old != new) { self.delete_bitmap(old); }
-    }
-
-    /// Another program changed the session's clipboard: the formats that
-    /// this one alone knows stood for what is no longer there (round
-    /// eighty). The session's own, text and metafile, are read anew.
-    pub(super) fn clipboard_drop_own_formats(&mut self) {
-        self.clipboard_drop_bitmap(0);
-        self.clipboard.retain(|&f, _| matches!(f, CF_TEXT | CF_METAFILE));
-        self.clipboard_info.retain(|&f, _| matches!(f, CF_TEXT | CF_METAFILE));
-    }
-}
-
 impl Loader {
     /// WinAlarm: play alarm `kind`'s sound from the assets pack (ADR-0141)
     /// without waiting for it, when `SV_ALARM` is on and audio is there
@@ -235,52 +213,6 @@ impl Loader {
             && self.shared.audio.play(*spec, pcm.clone(), crate::gui::audio::FULL_LEVELS).is_some()
     }
 
-    /// WinEmptyClipbrd: the owner is posted WM_DESTROYCLIPBOARD and stops being
-    /// the owner. A metafile there goes for the session too (pm_metafile.rs).
-    pub(super) fn win_empty_clipbrd(&self) -> ApiResult {
-        self.clipboard_empty();
-        let mut wm = self.shared.window_mgr.lock_or_recover();
-        wm.clipboard_drop_bitmap(0);
-        wm.clipboard.clear();
-        wm.clipboard_info.clear();
-        wm.clipboard_changed = true;
-        let owner = std::mem::take(&mut wm.clipboard_owner);
-        if owner != 0 { wm.post_msg(owner, WM_DESTROYCLIPBOARD, 0, 0); }
-        ApiResult::Normal(1)
-    }
-
-    /// WinSetClipbrdData: data in one format, for every program.
-    pub(super) fn win_set_clipbrd_data(&self, vcpu_id: u32, data: u32, fmt: u32, flags: u32) -> ApiResult {
-        // The formats are atoms of the system table, PM's own integer ones.
-        if fmt == 0 || fmt > super::pm_atom::LAST_STRING_ATOM { return self.pm_fail(vcpu_id, PMERR_INVALID_INTEGER_ATOM); }
-        if !super::pm_flags::is_clipboard_format_info(fmt, flags) { return self.pm_fail(vcpu_id, PMERR_INVALID_FLAG); }
-        // A metafile is the session's too, in its stored form
-        // (pm_metafile.rs, ADR-0212 step 4); a handle that is none
-        // is refused.
-        if fmt == CF_METAFILE && data != 0 && !self.clipboard_set_metafile(vcpu_id, data) {
-            return ApiResult::Normal(0);
-        }
-        // Without a handle, the clipboard's metafile goes (code
-        // review 2026-12-19: it stayed, owned by nothing).
-        if fmt == CF_METAFILE && data == 0 { self.clipboard_empty_metafile(); }
-        {
-            let mut wm = self.shared.window_mgr.lock_or_recover();
-            if fmt == CF_BITMAP { wm.clipboard_drop_bitmap(data); }
-            wm.clipboard_info.insert(fmt, flags);
-            wm.clipboard_changed = true;
-        }
-        // CF_TEXT is the session's clipboard text too, taken by the
-        // desktop server before the call returns (pm_remote.rs).
-        if fmt == CF_TEXT && data != 0 {
-            let text = self.read_guest_string_cp(data, self.thread_codepage(vcpu_id));
-            debug!("  [VCPU {}] WinSetClipbrdData CF_TEXT: {:?}", vcpu_id, text);
-            self.clipboard_put(text, data);
-        } else {
-            let mut wm = self.shared.window_mgr.lock_or_recover();
-            wm.clipboard.insert(fmt, data);
-        }
-        ApiResult::Normal(1)
-    }
 }
 
 #[cfg(test)]
@@ -339,41 +271,6 @@ mod tests {
         assert_eq!(bundle_string(&[], 0), None);
         assert_eq!(bundle_of(5), (1, 5));
         assert_eq!(bundle_of(17), (2, 1));
-    }
-
-    /// Round eighty: a bitmap given to the clipboard goes when the
-    /// clipboard is emptied, takes another, or another program copies; the
-    /// formats only this program knows go then too. A handle the program
-    /// kept (no `CFI_HANDLE`), one selected into a presentation space, and
-    /// the same one given again stay.
-    #[test]
-    fn the_clipboards_bitmap_and_own_formats_go_with_it() {
-        const OWN: u32 = 0xC123;
-        let l = Loader::new_mock();
-        let bitmap = || l.shared.window_mgr.lock_or_recover().create_bitmap(crate::gui::surface::Surface::new(4, 4), 24, 1);
-        let there = |b: u32| l.shared.window_mgr.lock_or_recover().bitmaps.contains_key(&b);
-        let set = |b, flags| { let _ = l.win_set_clipbrd_data(0, b, CF_BITMAP, flags); };
-        let empty = || { let _ = l.win_empty_clipbrd(); };
-        let (a, b, kept) = (bitmap(), bitmap(), bitmap());
-        set(a, CFI_HANDLE);
-        set(a, CFI_HANDLE);
-        assert!(there(a), "given again");
-        set(b, CFI_HANDLE);
-        assert!(!there(a) && there(b), "another took its place");
-        empty();
-        assert!(!there(b), "emptied");
-        set(kept, 0);
-        empty();
-        assert!(there(kept), "not given as a handle");
-        let c = bitmap();
-        set(c, CFI_HANDLE);
-        let _ = l.win_set_clipbrd_data(0, 0x4000, OWN, 0x0400);
-        l.shared.window_mgr.lock_or_recover().clipboard.insert(CF_TEXT, 0);
-        l.shared.window_mgr.lock_or_recover().clipboard_drop_own_formats();
-        let wm = l.shared.window_mgr.lock_or_recover();
-        assert!(!wm.bitmaps.contains_key(&c));
-        assert_eq!(wm.clipboard.keys().copied().collect::<Vec<_>>(), [CF_TEXT], "the session's text stays");
-        assert!(!wm.clipboard_info.contains_key(&OWN));
     }
 
     #[test]

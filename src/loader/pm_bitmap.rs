@@ -1317,7 +1317,6 @@ mod api_tests {
         assert_eq!(win(&l, 806, &[0, CF_METAFILE]), 0);
         assert_eq!(win(&l, 854, &[0, first, CF_METAFILE, CFI_HANDLE]), 1);
         assert_eq!(win(&l, 806, &[0, CF_METAFILE]), first);
-        assert!(!l.shared.window_mgr.lock().unwrap().metafiles.clip_bits.is_empty(), "its stored form is remembered");
         // Set again, it stays; replaced, it is freed.
         assert_eq!(win(&l, 854, &[0, first, CF_METAFILE, CFI_HANDLE]), 1);
         assert!(held(first));
@@ -1331,8 +1330,9 @@ mod api_tests {
         assert!(held(second));
         let third = record();
         assert_eq!(win(&l, 854, &[0, third, CF_METAFILE, CFI_HANDLE]), 1);
-        assert_eq!(win(&l, 854, &[0, 0, CF_METAFILE, CFI_HANDLE]), 1, "no handle");
-        assert!(!held(third) && l.shared.window_mgr.lock().unwrap().metafiles.clip_bits.is_empty());
+        assert_eq!(win(&l, 854, &[0, 0, CF_METAFILE, CFI_HANDLE]), 0, "no handle: promised, which answers FALSE");
+        assert_eq!(l.shared.pm_errors.take(0) & 0xFFFF, 0, "without an error");
+        assert!(!held(third));
         assert_eq!(win(&l, 806, &[0, CF_METAFILE]), 0);
         let second = record();
         assert_eq!(win(&l, 854, &[0, second, CF_METAFILE, CFI_HANDLE]), 1);
@@ -1341,8 +1341,7 @@ mod api_tests {
         assert_eq!(win(&l, 733, &[0]), 1, "WinEmptyClipbrd");
         assert!(!held(second));
         let wm = l.shared.window_mgr.lock().unwrap();
-        assert!(!wm.bitmaps.contains_key(&picture) && wm.metafiles.clip_bits.is_empty() && wm.metafiles.is_empty());
-        assert_eq!(wm.clipboard.get(&CF_METAFILE), None);
+        assert!(!wm.bitmaps.contains_key(&picture) && wm.metafiles.is_empty());
     }
 
     /// GpiDrawBits and GpiWCBitBlt targets are world coordinates (mapped by

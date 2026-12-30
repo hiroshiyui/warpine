@@ -143,15 +143,6 @@ pub fn stored_len(bytes: &[u8]) -> Option<usize> {
     HEADER_LEN.checked_add(description)?.checked_add(packed)
 }
 
-/// The pels of the picture the header at the start of `bytes` describes;
-/// `None` without a whole header of this format.
-pub fn claimed_pels(bytes: &[u8]) -> Option<u64> {
-    let header = bytes.get(..HEADER_LEN)?;
-    if header[..8] != SIGNATURE { return None; }
-    let at = |i: usize| u32::from_le_bytes([header[i], header[i + 1], header[i + 2], header[i + 3]]) as u64;
-    Some(at(12) * at(16))
-}
-
 /// The picture stored in `bytes`.
 pub fn decode(bytes: &[u8]) -> Result<Picture, Refusal> {
     let header = bytes.get(..HEADER_LEN).ok_or(Refusal::Truncated)?;
@@ -249,7 +240,6 @@ mod tests {
         let raw = 512 * 300 * BYTES_PER_PEL;
         assert!(stored.len() <= HEADER_LEN + 100 + stored_len_of(raw), "{}", stored.len());
         assert_eq!(decode(&stored), Ok(picture));
-        assert_eq!(claimed_pels(&stored), Some(512 * 300));
         // Stored blocks of every shape inflate to their bytes.
         for len in [0usize, 1, STORED_BLOCK, STORED_BLOCK + 1, 3 * STORED_BLOCK] {
             let raw: Vec<u8> = (0..len).map(|i| i as u8).collect();

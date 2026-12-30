@@ -375,15 +375,8 @@ impl super::Loader {
                 ApiResult::Normal(self.win_alarm(vcpu_id, read_stack(4), read_stack(8)) as u32)
             }
             707 => {
-                // WinCloseClipbrd(HAB hab): a change since it was opened is posted
-                // to the viewer as WM_DRAWCLIPBOARD.
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                wm.clipboard_open = false;
-                if std::mem::take(&mut wm.clipboard_changed) && wm.clipboard_viewer != 0 {
-                    let viewer = wm.clipboard_viewer;
-                    wm.post_msg(viewer, WM_DRAWCLIPBOARD, 0, 0);
-                }
-                ApiResult::Normal(1)
+                // WinCloseClipbrd(HAB hab) (pm_clipboard.rs)
+                self.win_close_clipbrd(vcpu_id)
             }
             857 => {
                 // WinSetCp(HMQ hmq, ULONG idCodePage) -> BOOL
@@ -437,7 +430,7 @@ impl super::Loader {
             }
             733 => {
                 // WinEmptyClipbrd(HAB hab)
-                self.win_empty_clipbrd()
+                self.win_empty_clipbrd(vcpu_id)
             }
             743 => {
                 // WinFillRect(HPS hps, PRECTL prcl, LONG lColor)
@@ -514,13 +507,8 @@ impl super::Loader {
                                             read_stack(16) as i32, ptr(4))
             }
             793 => {
-                // WinOpenClipbrd(HAB hab): what another program put on the
-                // clipboard is read first (ADR-0108 addendum 2026-12-15).
-                self.clipboard_catch_up();
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                wm.clipboard_open = true;
-                wm.clipboard_opener = vcpu_id;
-                ApiResult::Normal(1)
+                // WinOpenClipbrd(HAB hab) (pm_clipboard.rs)
+                self.win_open_clipbrd(vcpu_id)
             }
             851 => {
                 // WinSetActiveWindow(HWND hwndDesktop, HWND hwnd) -> BOOL
@@ -573,15 +561,8 @@ impl super::Loader {
                 self.win_query_capture()
             }
             806 => {
-                // WinQueryClipbrdData(HAB hab, ULONG fmt)
-                let _hab = read_stack(4);
-                let fmt = read_stack(8);
-                // Another program's or the host's text: in a block of the
-                // reader's (pm_remote.rs).
-                if fmt == CF_TEXT { return ApiResult::Normal(self.clipboard_text_handle(vcpu_id)); }
-                let wm = self.shared.window_mgr.lock_or_recover();
-                let data = wm.clipboard.get(&fmt).copied().unwrap_or(0);
-                ApiResult::Normal(data)
+                // WinQueryClipbrdData(HAB hab, ULONG fmt) (pm_clipboard.rs)
+                self.win_query_clipbrd_data(vcpu_id, read_stack(8))
             }
             815 => {
                 // WinQueryDlgItemText(HWND hwndDlg, ULONG idItem, LONG cchBufferMax, PCSZ pchBuffer)

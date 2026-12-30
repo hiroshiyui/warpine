@@ -851,24 +851,14 @@ pub struct WindowManager {
     /// The queue each NULLHANDLE timer (key `(0, id)`) posts to: only its
     /// thread stops it, and it ends with the queue (code review 2026-12-04).
     pub null_timer_queues: HashMap<u32, u32>,
-    pub clipboard: HashMap<u32, u32>,
-    /// The `CFI_*` flags each format was set with.
-    pub clipboard_info: HashMap<u32, u32>,
-    /// The clipboard's owner and viewer windows (ADR-0086).
-    pub clipboard_owner: u32,
-    pub clipboard_viewer: u32,
-    /// The contents changed since the clipboard was opened.
-    pub clipboard_changed: bool,
+    /// This process's side of the clipboard (`pm_clipboard.rs`).
+    pub clip: super::pm_clipboard::ClipState,
     /// ERRINFO blocks WinGetErrorInfo gave, with the thread (vCPU) each
     /// was given to; WinFreeErrorInfo frees only its own thread's.
     pub error_infos: std::collections::HashMap<u32, u32>,
     /// WinRegisterUserMsg / WinRegisterUserDatatype records (ADR-0086).
     pub user_msgs: HashMap<u32, [u32; 5]>,
     pub user_datatypes: HashMap<i32, Vec<i32>>,
-    pub clipboard_open: bool,
-    /// The thread (vCPU) that opened the clipboard: its end closes it
-    /// (ADR-0191 addendum; a thread ending with it open left it open).
-    pub clipboard_opener: u32,
     /// Who has the mouse capture (`pm_capture.rs`, whose functions alone
     /// change it).
     pub capture: super::pm_capture::Capture,
@@ -908,19 +898,6 @@ pub struct WindowManager {
     pub playback: super::pm_journal::Playback,
     /// The message-input hooks' simulated input (`pm_msginput.rs`).
     pub message_input: super::pm_msginput::MessageInput,
-    /// Text-format clipboard content, kept in sync with the host SDL clipboard.
-    pub clipboard_text: String,
-    /// The session clipboard's serials, text and metafile, as this
-    /// process last set or read them from the desktop server (round ten
-    /// K2); 0 for never.
-    pub clipboard_serials: (u32, u32),
-    /// The serials since which nobody else changed the clipboard, as far as
-    /// this process has seen: its own set's or another program's last one.
-    pub clipboard_own: (u32, u32),
-    /// The block Warpine last made to hold `clipboard_text` for
-    /// `WinQueryClipbrdData(CF_TEXT)` (round eight P4), freed when another
-    /// replaces it.
-    pub clipboard_given: Option<u32>,
     pub(super) accel_tables: HashMap<u32, Vec<AccelEntry>>,
     pub(super) window_accel: HashMap<u32, u32>, // hwnd → haccel
     /// What Warpine loaded for a frame (`FCF_ACCELTABLE`, `FCF_ICON`),
@@ -1256,16 +1233,10 @@ impl WindowManager {
             gui_tx: None,
             timers: HashMap::new(),
             null_timer_queues: HashMap::new(),
-            clipboard: HashMap::new(),
-            clipboard_info: HashMap::new(),
-            clipboard_owner: 0,
-            clipboard_viewer: 0,
-            clipboard_changed: false,
+            clip: Default::default(),
             error_infos: std::collections::HashMap::new(),
             user_msgs: HashMap::new(),
             user_datatypes: HashMap::new(),
-            clipboard_open: false,
-            clipboard_opener: 0,
             capture: Default::default(),
             track_held: HashMap::new(),
             mult_minmax: HashMap::new(),
@@ -1279,10 +1250,6 @@ impl WindowManager {
             tracks: HashMap::new(),
             desktop_outline: None,
             desktop_outline_changed: false,
-            clipboard_text: String::new(),
-            clipboard_serials: (0, 0),
-            clipboard_own: (0, 0),
-            clipboard_given: None,
             accel_tables: HashMap::new(),
             window_accel: HashMap::new(),
             frame_resources: HashMap::new(),
@@ -1575,7 +1542,8 @@ impl WindowManager {
     /// What PM keeps for thread `vcpu` beyond its queue, forgotten when the
     /// thread ends (ADR-0191 addendum, ADR-0193 rule 4): a message held
     /// for `MSGF_TRACK`, the error-info blocks it may free, a drag it was
-    /// running, the clipboard it held open. Its last error and its
+    /// running. The clipboard it held open closes in `end_thread`, as what
+    /// the desktop server has to be told. Its last error and its
     /// pointers are in other managers (forgotten by `end_thread`, vcpu.rs).
     ///
     /// Its error-info blocks go back to the allocator with the guest
@@ -1595,10 +1563,6 @@ impl WindowManager {
         let ended: Vec<u32> = self.error_infos.iter().filter(|&(_, &t)| t == vcpu).map(|(&a, _)| a).collect();
         for a in &ended { self.error_infos.remove(a); }
         self.pending_guest_frees.extend(ended);
-        if self.clipboard_open && self.clipboard_opener == vcpu {
-            self.clipboard_open = false;
-            self.clipboard_opener = 0;
-        }
         self.filter_checks.remove(&vcpu);
         // Nobody else would unlock what it locked.
         if self.update_locked != 0 && self.update_locker == vcpu { self.unlock_updates(); }
@@ -2998,10 +2962,11 @@ impl WindowManager {
             self.taskbar_buttons.clear();
         }
         self.taskbar_buttons.retain(|(h, _)| !gone(h));
-        for slot in [&mut self.clipboard_owner, &mut self.clipboard_viewer, &mut self.update_locked, &mut self.taskbar_frame,
+        for slot in [&mut self.update_locked, &mut self.taskbar_frame,
                      &mut self.session_taskbar] {
             if gone(slot) { *slot = 0; }
         }
+        self.clip.forget_windows(gone);
         if self.tracked_frame.is_some_and(|h| gone(&h)) { self.tracked_frame = None; }
         if self.dialog_drag.is_some_and(|(h, ..)| gone(&h)) { self.dialog_drag = None; }
         if self.dialog_key_move.is_some_and(|(h, ..)| gone(&h)) { self.dialog_key_move = None; }
@@ -3109,8 +3074,8 @@ impl WindowManager {
             return Err(format!("the Task Bar {:#x} is not on top", self.taskbar_frame));
         }
         for (what, h) in [("focus", self.focus_hwnd()), ("active frame", self.focused_hwnd()), ("capture", self.capture.hwnd()),
-                          ("pressed control", self.pressed_control), ("clipboard owner", self.clipboard_owner),
-                          ("clipboard viewer", self.clipboard_viewer), ("update lock", self.update_locked),
+                          ("pressed control", self.pressed_control), ("clipboard owner", self.clip.owner),
+                          ("clipboard viewer", self.clip.viewer), ("update lock", self.update_locked),
                           ("desktop frame", self.desktop_frame), ("Task Bar", self.taskbar_frame),
                           ("VIO frame", self.vio_frame), ("tracked frame", self.tracked_frame.unwrap_or(0)),
                           ("hover-wait menu", self.menu_hover_wait.as_ref().map_or(0, |w| w.menu))] {
@@ -3408,7 +3373,7 @@ mod tests {
         let wm = WindowManager::new();
         let WindowManager {
             // Window handles: cleared at a window's destruction.
-            windows: _, frame_to_client: _, ps_map: _, timers: _, clipboard_owner: _, clipboard_viewer: _,
+            windows: _, frame_to_client: _, ps_map: _, timers: _, clip: _,
             capture: _, tracks: _, desktop_outline: _, desktop_outline_changed: _, track_held: _, mult_minmax: _, place: _, msg_interest: _, filter_checks: _, message_input: _, interest_asked: _, find_word: _, window_accel: _, frame_flash: _, z_order: _,
             focus: _, pressed_control: _, dialog_drag: _, dialog_key_move: _,
             menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, minimized_surfaces: _, dcs: _, print_jobs: _, spool_handles: _, metafiles: _, hit_ask: _,
@@ -3419,9 +3384,9 @@ mod tests {
             update_disabled: _, refresh_disabled: _, std_dialogs: _, switch_list: _, apps: _,
             // No window handles: classes, queues and threads, other kinds
             // of handle, settings, counters, values.
-            classes: _, msg_queues: _, tid_to_hmq: _, gui_tx: _, null_timer_queues: _, clipboard: _,
-            clipboard_info: _, clipboard_changed: _, error_infos: _, user_msgs: _, user_datatypes: _,
-            clipboard_open: _, clipboard_opener: _, clipboard_text: _, clipboard_serials: _, clipboard_own: _, clipboard_given: _, accel_tables: _, accel_codepages: _,
+            classes: _, msg_queues: _, tid_to_hmq: _, gui_tx: _, null_timer_queues: _,
+            error_infos: _, user_msgs: _, user_datatypes: _,
+            accel_tables: _, accel_codepages: _,
             keep_minimized: _, next_hwnd: _, next_hps: _, next_hmq: _, next_haccel: _, drag_pointer: _, cursor_rate_ms: _,
             first_scroll_rate_ms: _, scroll_rate_ms: _, sys_values: _, alt_alone: _, cursor_blink_off: _,
             bitmaps: _, bitmap_pels: _, bitmap_host_px: _, regions: _, palettes: _, next_hbm: _, next_hdc: _, input: _,
@@ -3496,17 +3461,13 @@ mod tests {
         wm.track_held.insert(8, msg);
         wm.error_infos.insert(0x4000, 7);
         wm.error_infos.insert(0x5000, 8);
-        (wm.clipboard_open, wm.clipboard_opener) = (true, 7);
         let (theirs, others) = (wm.enums.begin(7, vec![1]).unwrap(), wm.enums.begin(8, vec![1]).unwrap());
         wm.forget_thread(7);
         assert_eq!((wm.enums.end(theirs), wm.enums.end(others)), (false, true), "its enumerations end");
         assert!(!wm.track_held.contains_key(&7) && wm.track_held.contains_key(&8));
         assert_eq!(wm.error_infos.len(), 1);
         assert_eq!(wm.pending_guest_frees, vec![0x4000], "its error-info block is freed, not lost");
-        assert!(!wm.clipboard_open, "the clipboard it held open closes");
-        (wm.clipboard_open, wm.clipboard_opener) = (true, 8);
         wm.forget_thread(7);
-        assert!(wm.clipboard_open, "another thread's stays open");
         let hmq = wm.create_mq(437);
         wm.tid_to_hmq.insert(9, hmq);
         wm.owner_drawing.insert(hmq);
@@ -3771,7 +3732,7 @@ mod tests {
                     5 => if wm.is_window(a) && wm.get_window(a).is_some_and(|w| w.parent == HWND_DESKTOP) { wm.z_push_top(a); },
                     6 => if wm.is_window(a) { wm.start_active(if wm.is_window(b) { b } else { 0 }); wm.start_focus(a); },
                     7 => if wm.is_window(a) { wm.set_capture(a); wm.pressed_control = a; },
-                    8 => if wm.is_window(a) { (wm.clipboard_owner, wm.clipboard_viewer, wm.update_locked) = (a, a, a); },
+                    8 => if wm.is_window(a) { (wm.clip.owner, wm.clip.viewer, wm.update_locked) = (a, a, a); },
                     _ => if wm.is_window(a) && wm.is_window(b) && a != b { wm.frame_to_client.insert(a, b); },
                 }
                 if let Err(e) = wm.check_invariants() {
@@ -3815,7 +3776,7 @@ mod tests {
         let doomed = wm.create_window("App".into(), 1, 0);
         wm.get_window_mut(owned).unwrap().owner = doomed;
         wm.get_window_mut(owned).unwrap().modal_owner = doomed;
-        (wm.clipboard_owner, wm.clipboard_viewer, wm.update_locked) = (doomed, doomed, doomed);
+        (wm.clip.owner, wm.clip.viewer, wm.update_locked) = (doomed, doomed, doomed);
         wm.tracked_frame = Some(doomed);
         wm.dialog_drag = Some((doomed, 1, 2));
         wm.dialog_key_move = Some((doomed, (1, 2), 3));
@@ -3827,7 +3788,7 @@ mod tests {
         assert!(wm.destroy_window(doomed));
         let w = wm.get_window(owned).unwrap();
         assert_eq!((w.owner, w.modal_owner), (0, 0));
-        assert_eq!((wm.clipboard_owner, wm.clipboard_viewer, wm.update_locked), (0, 0, 0));
+        assert_eq!((wm.clip.owner, wm.clip.viewer, wm.update_locked), (0, 0, 0));
         assert!(wm.tracked_frame.is_none() && wm.dialog_drag.is_none() && wm.dialog_key_move.is_none());
         assert!(!wm.raised_frames.contains(&doomed) && !wm.lowered_frames.contains(&doomed));
         assert!(!wm.window_list.contains(&doomed) && !wm.frame_to_client.contains_key(&owned));

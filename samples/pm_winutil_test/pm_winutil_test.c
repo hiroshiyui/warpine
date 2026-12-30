@@ -418,9 +418,10 @@ static void store_checks( void )
 
 /* ---------- the clipboard ---------- */
 
+static int n_drawn, n_destroyed;        /* the messages the client was sent */
+
 static void clipboard_checks( HWND hwndClient )
 {
-    QMSG  q;
     ULONG info = 0;
 
     WinOpenClipbrd( hab );
@@ -434,14 +435,13 @@ static void clipboard_checks( HWND hwndClient )
     check( "WinEnumClipbrdFmts last", WinEnumClipbrdFmts( hab, FMT_TEST ), 0 );
     check( "WinQueryClipbrdFmtInfo", WinQueryClipbrdFmtInfo( hab, FMT_TEST, &info ) && info == CFI_HANDLE, TRUE );
     check( "WinQueryClipbrdFmtInfo absent", WinQueryClipbrdFmtInfo( hab, FMT_TEST + 1, &info ), FALSE );
+    n_drawn = n_destroyed = 0;
     WinCloseClipbrd( hab );
-    check( "WM_DRAWCLIPBOARD to the viewer",
-           WinPeekMsg( hab, &q, hwndClient, WM_DRAWCLIPBOARD, WM_DRAWCLIPBOARD, PM_REMOVE ), TRUE );
+    check( "WM_DRAWCLIPBOARD to the viewer", n_drawn, 1 );
     WinOpenClipbrd( hab );
     WinEmptyClipbrd( hab );
+    check( "WM_DESTROYCLIPBOARD to the owner", n_destroyed, 1 );
     WinCloseClipbrd( hab );
-    check( "WM_DESTROYCLIPBOARD to the owner",
-           WinPeekMsg( hab, &q, hwndClient, WM_DESTROYCLIPBOARD, WM_DESTROYCLIPBOARD, PM_REMOVE ), TRUE );
     check( "emptying ends the ownership", WinQueryClipbrdOwner( hab ), NULLHANDLE );
     WinSetClipbrdViewer( hab, NULLHANDLE );
 }
@@ -449,6 +449,12 @@ static void clipboard_checks( HWND hwndClient )
 MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     switch( msg ) {
+    case WM_DRAWCLIPBOARD:
+        n_drawn++;
+        return 0;
+    case WM_DESTROYCLIPBOARD:
+        n_destroyed++;
+        return 0;
     case WM_PAINT:
     {
         RECTL rcl;

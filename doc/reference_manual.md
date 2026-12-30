@@ -3588,7 +3588,7 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `WinSendDlgItemMsg` | `INVALID_HWND`, the item's own |
 | `WinSendMsg` | `INVALID_HWND`, the window's own |
 | `WinSetAccelTable` | `INVALID_HACCEL`, `INVALID_HWND`, *`NO_MSG_QUEUE`* |
-| `WinSetClipbrdData` | `INVALID_FLAG`, `INVALID_INTEGER_ATOM`, *`INV_HMF`* |
+| `WinSetClipbrdData` | `INVALID_FLAG`, `INVALID_INTEGER_ATOM`, *`INV_HBITMAP`*, *`INV_HMF`*, *`INV_HPAL`* |
 | `WinSetCp` | `INVALID_HMQ`, `RESOURCE_NOT_FOUND` |
 | `WinSetErrorInfo` | the one it is given |
 | `WinSetFocus` | `CANNOT_SET_FOCUS`, `INVALID_HWND` |
@@ -3706,6 +3706,11 @@ The chapters of the controls, dialogs, frames, the clipboard and dragging are no
 
 | Names | | What |
 |---|---|---|
+| `WM_RENDERFMT` | stable | a format its owner promised is read |
+| `WM_RENDERALLFMTS` | stable | the owner goes and still owes a format |
+| `WM_DESTROYCLIPBOARD` | stable | WinEmptyClipbrd, to the owner |
+| `WM_DRAWCLIPBOARD` | stable | the clipboard is closed after a change, to the viewer |
+| `WM_PAINTCLIPBOARD`, `WM_SIZECLIPBOARD`, `WM_HSCROLLCLIPBOARD`, `WM_VSCROLLCLIPBOARD` | missing | for a viewer to send to the owner of a CFI_OWNERDISPLAY format, which its page asks of it |
 | `WM_QUERYBORDERSIZE`, `WM_QUERYFRAMEINFO` | stable | a frame tells the size of its border and what it is |
 | `WM_SETBORDERSIZE` | missing | a border has the size of its kind |
 | `WM_ERASEBACKGROUND` | stable | to the client before it paints: TRUE has the frame fill it |

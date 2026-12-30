@@ -98,7 +98,11 @@ WS_DISABLED = "stable (test_win_enable_window_returns_success): the window takes
 [WS_GROUP, WS_TABSTOP] = "stable (gui_pm_dialog_test_is_driven_by_the_keyboard): the arrow keys and Tab in a dialog"
 
 [Clipboard, dynamic data exchange, frame controls]
-[WM_DESTROYCLIPBOARD, WM_DRAWCLIPBOARD] = "open: the clipboard"
+WM_RENDERFMT = "stable (gui_pm_clipshare_test_gives_every_format_to_every_program): a format its owner promised is read"
+WM_RENDERALLFMTS = "stable (gui_pm_clipshare_test_gives_every_format_to_every_program): the owner goes and still owes a format"
+WM_DESTROYCLIPBOARD = "stable (gui_pm_clipshare_test_gives_every_format_to_every_program): WinEmptyClipbrd, to the owner"
+WM_DRAWCLIPBOARD = "stable (gui_pm_clipshare_test_gives_every_format_to_every_program): the clipboard is closed after a change, to the viewer"
+[WM_PAINTCLIPBOARD, WM_SIZECLIPBOARD, WM_HSCROLLCLIPBOARD, WM_VSCROLLCLIPBOARD] = "missing: for a viewer to send to the owner of a CFI_OWNERDISPLAY format, which its page asks of it"
 [WM_DDE_ACK, WM_DDE_ADVISE, WM_DDE_DATA, WM_DDE_EXECUTE, WM_DDE_FIRST, WM_DDE_INITIATE, WM_DDE_INITIATEACK, WM_DDE_LAST, WM_DDE_POKE, WM_DDE_REQUEST, WM_DDE_TERMINATE, WM_DDE_UNADVISE] = "open: dynamic data exchange"
 [WM_QUERYBORDERSIZE, WM_QUERYFRAMEINFO] = "stable (gui_pm_newwin_test_makes_windows_and_frames): a frame tells the size of its border and what it is"
 WM_SETBORDERSIZE = "missing: a border has the size of its kind"

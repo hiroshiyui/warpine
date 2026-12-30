@@ -47,12 +47,6 @@ const DBM_IMAGEATTRS: u32 = 0x0008;
 /// `fl` of `WinDrawBitmap`.
 pub(super) const BITMAP_FLAGS: u32 = DBM_INVERT | DBM_HALFTONE | DBM_STRETCH | DBM_IMAGEATTRS | DBM_XOR;
 
-const CFI_OWNERFREE: u32 = 0x0001;
-const CFI_OWNERDISPLAY: u32 = 0x0002;
-const CFI_POINTER: u32 = 0x0400;
-const CF_DSPTEXT: u32 = 3;
-const CF_DSPBITMAP: u32 = 4;
-const CF_DSPMETAFILE: u32 = 6;
 
 /// Whether `flags` are ones `WinSetClipbrdData` takes for format `fmt`: one
 /// memory model, unless the owner draws the format, and the one the page

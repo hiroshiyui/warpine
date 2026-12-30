@@ -46,7 +46,8 @@
 /// 46 `LANGUAGE=` in `Locale`, ADR-0236; 47 `touch` in `Input::Motion`,
 /// `Input::Button` and `Input::Wheel`, ADR-0240; 48 `Field::area` and
 /// `InputType::Address`, ADR-0215 stage 7; 49 `HostNotify::user` and
-/// `HostNote::user` of 64 bits, ADR-0246; 50 `PostQueue`, ADR-0249).
+/// `HostNote::user` of 64 bits, ADR-0246; 50 `PostQueue`, and `Clip` in
+/// place of the calls of 28, 33 and 34, ADR-0249).
 pub const PROTOCOL_VERSION: u32 = 50;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
@@ -189,10 +190,8 @@ pub const MAX_NAME: usize = 256;
 pub const MAX_STR_TEXT: usize = 16 * 1024;
 /// Longest text (clipboard, typed text), in bytes.
 pub const MAX_TEXT: usize = 64 * 1024;
-/// The longest stored metafile the clipboard carries between programs, in
-/// bytes (ADR-0212 step 4): within a message. A longer one stays with the
-/// program that put it there.
-pub const MAX_CLIP_METAFILE: usize = 96 * 1024;
+/// Most formats on the session's clipboard at a time (Warpine's bound).
+pub const MAX_CLIP_FORMATS: usize = 64;
 
 /// `s` cut to at most `max` bytes at a character boundary, as a text of
 /// the protocol travels.
@@ -362,40 +361,11 @@ pub enum WinCall {
     /// The window's children, top first (at a [`slot_address`]: the
     /// program's windows on the desktop). Answered with `Handles`.
     Children,
-    /// To the server: the caller's text is the session's clipboard now
-    /// (`WinSetClipbrdData(CF_TEXT)`, a control's Copy or Cut; ADR-0108
-    /// addendum 2026-12-15). Made by the API thread, which waits for the
-    /// answer: every program reading the clipboard after the call returns
-    /// reads this text. `Value` of the text's new serial (see
-    /// `ClipboardSerials`), or `Failed` for a package's process that is
-    /// not active.
-    ClipboardSet { text: String },
-    /// To the server: the session's clipboard text (`WinOpenClipbrd`, a
-    /// control's Paste), answered with `Clipboard`; `Failed` for a
-    /// package's process that is not active.
-    ClipboardGet,
-    /// To the server: these stored bits are the session's clipboard
-    /// metafile now (`WinSetClipbrdData(CF_METAFILE)`; none when empty:
-    /// `WinEmptyClipbrd`, or a metafile longer than [`MAX_CLIP_METAFILE`];
-    /// ADR-0212 step 4). The server keeps them as they are; the reader
-    /// decodes them. `Value` of the metafile's new serial, or `Failed` for
-    /// a package's process that is not active.
-    ClipboardSetMetafile { bits: Vec<u8> },
-    /// To the server: the session's clipboard metafile (`WinOpenClipbrd`),
-    /// answered with `Bytes`, empty for none; `Failed` for a package's
-    /// process that is not active.
-    ClipboardGetMetafile,
-    /// To the server: how often the session's clipboard text and metafile
-    /// have changed (`WinOpenClipbrd`), answered with `Serials`; a reader
-    /// that knows them reads neither again (round ten K2: compared by
-    /// their bytes, a metafile too long for the server's and an emptied
-    /// clipboard both read as none). `Failed` for a package's process that
-    /// is not active.
-    ClipboardSerials,
-    /// To the server: the session's clipboard is empty, text and metafile
-    /// (`WinEmptyClipbrd`), answered with `Serials`; `Failed` for a
-    /// package's process that is not active.
-    ClipboardEmpty,
+    /// To the server: about the session's clipboard (ADR-0249), answered
+    /// with `WinReply::Clip`; `Failed` for a package's process that is not
+    /// active. A `Set` or `Put` with data and the answer `Data` carry the
+    /// data's memory as a descriptor.
+    Clip(ClipCall),
     /// `WinBroadcastMsg(HWND_DESKTOP, …)` to the program's windows (at a
     /// [`slot_address`]); `fl` holds the `BMSG_*` flags.
     Broadcast { msg: u32, mp1: u64, mp2: u64, fl: u32 },
@@ -508,6 +478,107 @@ impl WinCall {
     }
 }
 
+/// How a clipboard format's data is stored between programs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipForm {
+    /// Text in UTF-8, without its end.
+    Text,
+    /// The bytes of a memory object.
+    Memory,
+    /// A bit map (`pm_clipboard.rs`).
+    Bitmap,
+    /// A metafile in its stored form (`metafile_codec.rs`).
+    Metafile,
+    /// A palette's colours, four bytes each.
+    Palette,
+    /// A handle that names nothing Warpine knows: its number.
+    Number,
+}
+
+impl ClipForm {
+    const ALL: [ClipForm; 6] = [ClipForm::Text, ClipForm::Memory, ClipForm::Bitmap, ClipForm::Metafile, ClipForm::Palette, ClipForm::Number];
+}
+
+/// What `WinSetClipbrdData` puts there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipWhat {
+    /// Nothing yet: the owner is asked for it (`WM_RENDERFMT`).
+    Promised,
+    /// Nothing: the owner draws it in the viewer (`CFI_OWNERDISPLAY`).
+    Painted,
+    /// Data only the program that put it there can read.
+    Kept,
+    /// The data in the message's descriptor.
+    Data(ClipForm),
+}
+
+/// A call about the session's clipboard. `tid` is the caller's thread: the
+/// clipboard is open to one thread at a time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClipCall {
+    /// `WinOpenClipbrd`: `Formats`, or `Busy` while another thread has it.
+    Open { tid: u32 },
+    /// `WinCloseClipbrd`: `Tell` the viewer or `Done`; `None` when the
+    /// thread does not have it open.
+    Close { tid: u32 },
+    /// `WinEmptyClipbrd`: `Tell` the owner or `Done`, or `Busy`.
+    Empty { tid: u32 },
+    /// `WinSetClipbrdData`: `Placed`, or `Busy`; `None` past
+    /// [`MAX_CLIP_FORMATS`].
+    Set { tid: u32, fmt: u32, flags: u32, what: ClipWhat },
+    /// A text in place of all there is, without opening the clipboard (a
+    /// control's Copy or Cut): `Placed` or `Busy`. The server tells the
+    /// owner and the viewer.
+    Put { tid: u32 },
+    /// `WinQueryClipbrdData`: `Data`, `Same` when the caller has what is
+    /// there (its serial `known`), `Promised`, `None` or `Busy`.
+    Get { tid: u32, fmt: u32, known: u32 },
+    /// The formats, for a thread that may read them: `Formats` or `Busy`.
+    List { tid: u32 },
+    /// The owner's and the viewer's windows: `Windows`.
+    Windows,
+    /// `WinSetClipbrdOwner` / `WinSetClipbrdViewer`: `Done`.
+    SetOwner { hwnd: u32 },
+    SetViewer { hwnd: u32 },
+    /// Windows of the caller that are gone (not answered).
+    Gone { hwnds: Vec<u32> },
+    /// Whether window `hwnd`, which is to go, owns the clipboard and still
+    /// owes data (`WM_RENDERALLFMTS`): `Done`, once, or `None`.
+    Owes { hwnd: u32 },
+    /// Send window `hwnd` what an answer (`Tell`, `Promised`) asked for:
+    /// `WM_RENDERFMT` of `fmt`, `WM_DESTROYCLIPBOARD` or
+    /// `WM_DRAWCLIPBOARD`. Passed on, and answered when the window's
+    /// procedure returned or after `calls::CALL_EXPIRY`.
+    Tell { hwnd: u32, msg: u32, fmt: u32 },
+}
+
+/// A format as `ClipReply::Formats` lists it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClipFormat {
+    pub fmt: u32,
+    pub flags: u32,
+    pub serial: u32,
+}
+
+/// The answer to a [`ClipCall`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClipReply {
+    Done,
+    None,
+    Busy,
+    Same,
+    /// Send `hwnd` the message that goes with the call.
+    Tell { hwnd: u32 },
+    Formats(Vec<ClipFormat>),
+    /// The new data's serial, never 0.
+    Placed { serial: u32 },
+    /// The data in the message's descriptor.
+    Data { form: ClipForm, serial: u32 },
+    /// Window `owner` is to be asked for it, then the call made again.
+    Promised { owner: u32 },
+    Windows { owner: u32, viewer: u32 },
+}
+
 /// What a program says about one of its windows.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WindowInfo {
@@ -553,14 +624,8 @@ pub enum WinReply {
     Error(u32),
     /// Text, at most [`MAX_STR_TEXT`] bytes.
     Text(String),
-    /// The session's clipboard text, at most [`MAX_TEXT`] bytes
-    /// (`ClipboardGet`).
-    Clipboard(String),
-    /// Bytes, at most [`MAX_CLIP_METAFILE`] (`ClipboardGetMetafile`).
-    Bytes(Vec<u8>),
-    /// The session clipboard's serials (`ClipboardSerials`,
-    /// `ClipboardEmpty`): each raised when its format changes, never 0.
-    Serials { text: u32, metafile: u32 },
+    /// About the session's clipboard.
+    Clip(ClipReply),
     /// Switch-list entries, at most [`MAX_SWITCHES`].
     Switches(Vec<SwitchEntry>),
 }
@@ -745,7 +810,9 @@ pub enum ServerMsg {
     /// `frame` active; a client that has reported since ignores it.
     Deactivate { frame: u32, new_active: u32, seq: u32 },
     Resized { width: u32, height: u32 },
-    Clipboard(String),
+    /// The text on the session's clipboard, empty for none, for what a
+    /// program shows of it; `whole` unless it is cut ([`MAX_TEXT`]).
+    Clipboard { text: String, whole: bool },
     /// Answer with `Field { id }` once the program is done with all input
     /// before this (ADR-0215).
     FieldAsk { id: u32 },
@@ -912,12 +979,7 @@ impl Writer {
             WinCall::Send { msg, mp1, mp2 } => { self.u8(tag::CALL_SEND); self.u32(*msg); self.u64(*mp1); self.u64(*mp2); }
             WinCall::SetText { text } => { self.u8(tag::CALL_SETTEXT); self.text(text); }
             WinCall::Children => self.u8(tag::CALL_CHILDREN),
-            WinCall::ClipboardSet { text } => { self.u8(tag::CALL_CLIPBOARD_SET); self.text(text); }
-            WinCall::ClipboardGet => self.u8(tag::CALL_CLIPBOARD_GET),
-            WinCall::ClipboardSetMetafile { bits } => { self.u8(tag::CALL_CLIPBOARD_SET_METAFILE); self.bytes_max(bits, MAX_CLIP_METAFILE); }
-            WinCall::ClipboardGetMetafile => self.u8(tag::CALL_CLIPBOARD_GET_METAFILE),
-            WinCall::ClipboardSerials => self.u8(tag::CALL_CLIPBOARD_SERIALS),
-            WinCall::ClipboardEmpty => self.u8(tag::CALL_CLIPBOARD_EMPTY),
+            WinCall::Clip(c) => { self.u8(tag::CALL_CLIP); self.clip_call(c); }
             WinCall::Broadcast { msg, mp1, mp2, fl } => {
                 self.u8(tag::CALL_BROADCAST); self.u32(*msg); self.u64(*mp1); self.u64(*mp2); self.u32(*fl);
             }
@@ -972,6 +1034,55 @@ impl Writer {
             }
         }
     }
+    fn clip_form(&mut self, f: ClipForm) {
+        self.u8(ClipForm::ALL.iter().position(|&a| a == f).unwrap_or(0) as u8);
+    }
+
+    fn clip_call(&mut self, c: &ClipCall) {
+        match c {
+            ClipCall::Open { tid } => { self.u8(0); self.u32(*tid); }
+            ClipCall::Close { tid } => { self.u8(1); self.u32(*tid); }
+            ClipCall::Empty { tid } => { self.u8(2); self.u32(*tid); }
+            ClipCall::Set { tid, fmt, flags, what } => {
+                self.u8(3); self.u32(*tid); self.u32(*fmt); self.u32(*flags);
+                match what {
+                    ClipWhat::Promised => self.u8(0),
+                    ClipWhat::Painted => self.u8(1),
+                    ClipWhat::Kept => self.u8(2),
+                    ClipWhat::Data(form) => { self.u8(3); self.clip_form(*form); }
+                }
+            }
+            ClipCall::Put { tid } => { self.u8(4); self.u32(*tid); }
+            ClipCall::Get { tid, fmt, known } => { self.u8(5); self.u32(*tid); self.u32(*fmt); self.u32(*known); }
+            ClipCall::List { tid } => { self.u8(6); self.u32(*tid); }
+            ClipCall::Windows => self.u8(7),
+            ClipCall::SetOwner { hwnd } => { self.u8(8); self.u32(*hwnd); }
+            ClipCall::SetViewer { hwnd } => { self.u8(9); self.u32(*hwnd); }
+            ClipCall::Gone { hwnds } => { self.u8(10); self.handles_max(hwnds, MAX_HANDLES); }
+            ClipCall::Owes { hwnd } => { self.u8(11); self.u32(*hwnd); }
+            ClipCall::Tell { hwnd, msg, fmt } => { self.u8(12); self.u32(*hwnd); self.u32(*msg); self.u32(*fmt); }
+        }
+    }
+
+    fn clip_reply(&mut self, r: &ClipReply) {
+        match r {
+            ClipReply::Done => self.u8(0),
+            ClipReply::None => self.u8(1),
+            ClipReply::Busy => self.u8(2),
+            ClipReply::Same => self.u8(3),
+            ClipReply::Tell { hwnd } => { self.u8(4); self.u32(*hwnd); }
+            ClipReply::Formats(fs) => {
+                self.u8(5);
+                self.u16(fs.len().min(MAX_CLIP_FORMATS) as u16);
+                for f in fs.iter().take(MAX_CLIP_FORMATS) { self.u32(f.fmt); self.u32(f.flags); self.u32(f.serial); }
+            }
+            ClipReply::Placed { serial } => { self.u8(6); self.u32(*serial); }
+            ClipReply::Data { form, serial } => { self.u8(7); self.clip_form(*form); self.u32(*serial); }
+            ClipReply::Promised { owner } => { self.u8(8); self.u32(*owner); }
+            ClipReply::Windows { owner, viewer } => { self.u8(9); self.u32(*owner); self.u32(*viewer); }
+        }
+    }
+
     fn reply(&mut self, r: &WinReply) {
         match r {
             WinReply::Failed => self.u8(tag::REPLY_FAILED),
@@ -981,9 +1092,7 @@ impl Writer {
             WinReply::Windows { pid, hwnds } => { self.u8(tag::REPLY_WINDOWS); self.u32(*pid); self.handles_max(hwnds, MAX_HANDLES); }
             WinReply::Error(code) => { self.u8(tag::REPLY_ERROR); self.u32(*code); }
             WinReply::Text(t) => { self.u8(tag::REPLY_TEXT); self.text_max(t, MAX_STR_TEXT); }
-            WinReply::Clipboard(t) => { self.u8(tag::REPLY_CLIPBOARD); self.text(t); }
-            WinReply::Bytes(b) => { self.u8(tag::REPLY_BYTES); self.bytes_max(b, MAX_CLIP_METAFILE); }
-            WinReply::Serials { text, metafile } => { self.u8(tag::REPLY_SERIALS); self.u32(*text); self.u32(*metafile); }
+            WinReply::Clip(r) => { self.u8(tag::REPLY_CLIP); self.clip_reply(r); }
             WinReply::Switches(es) => {
                 self.u8(tag::REPLY_SWITCHES);
                 let es = &es[..es.len().min(MAX_SWITCHES)];
@@ -1126,12 +1235,7 @@ impl<'a> Reader<'a> {
             tag::CALL_SEND => WinCall::Send { msg: self.u32()?, mp1: self.u64()?, mp2: self.u64()? },
             tag::CALL_SETTEXT => WinCall::SetText { text: self.text()? },
             tag::CALL_CHILDREN => WinCall::Children,
-            tag::CALL_CLIPBOARD_SET => WinCall::ClipboardSet { text: self.text()? },
-            tag::CALL_CLIPBOARD_GET => WinCall::ClipboardGet,
-            tag::CALL_CLIPBOARD_SET_METAFILE => WinCall::ClipboardSetMetafile { bits: self.bytes_max(MAX_CLIP_METAFILE)? },
-            tag::CALL_CLIPBOARD_GET_METAFILE => WinCall::ClipboardGetMetafile,
-            tag::CALL_CLIPBOARD_SERIALS => WinCall::ClipboardSerials,
-            tag::CALL_CLIPBOARD_EMPTY => WinCall::ClipboardEmpty,
+            tag::CALL_CLIP => WinCall::Clip(self.clip_call()?),
             tag::CALL_BROADCAST => WinCall::Broadcast { msg: self.u32()?, mp1: self.u64()?, mp2: self.u64()?,
                                                         fl: self.u32()? },
             tag::CALL_POST_QUEUE => WinCall::PostQueue { hmq: self.u32()?, msg: self.u32()?, mp1: self.u64()?, mp2: self.u64()? },
@@ -1183,6 +1287,56 @@ impl<'a> Reader<'a> {
             _ => return Err(DecodeError::BadValue),
         })
     }
+    fn clip_form(&mut self) -> Result<ClipForm, DecodeError> {
+        ClipForm::ALL.get(usize::from(self.u8()?)).copied().ok_or(DecodeError::BadValue)
+    }
+
+    fn clip_call(&mut self) -> Result<ClipCall, DecodeError> {
+        Ok(match self.u8()? {
+            0 => ClipCall::Open { tid: self.u32()? },
+            1 => ClipCall::Close { tid: self.u32()? },
+            2 => ClipCall::Empty { tid: self.u32()? },
+            3 => ClipCall::Set { tid: self.u32()?, fmt: self.u32()?, flags: self.u32()?, what: match self.u8()? {
+                0 => ClipWhat::Promised,
+                1 => ClipWhat::Painted,
+                2 => ClipWhat::Kept,
+                3 => ClipWhat::Data(self.clip_form()?),
+                _ => return Err(DecodeError::BadValue),
+            } },
+            4 => ClipCall::Put { tid: self.u32()? },
+            5 => ClipCall::Get { tid: self.u32()?, fmt: self.u32()?, known: self.u32()? },
+            6 => ClipCall::List { tid: self.u32()? },
+            7 => ClipCall::Windows,
+            8 => ClipCall::SetOwner { hwnd: self.u32()? },
+            9 => ClipCall::SetViewer { hwnd: self.u32()? },
+            10 => ClipCall::Gone { hwnds: self.handles_max(MAX_HANDLES)? },
+            11 => ClipCall::Owes { hwnd: self.u32()? },
+            12 => ClipCall::Tell { hwnd: self.u32()?, msg: self.u32()?, fmt: self.u32()? },
+            _ => return Err(DecodeError::BadValue),
+        })
+    }
+
+    fn clip_reply(&mut self) -> Result<ClipReply, DecodeError> {
+        Ok(match self.u8()? {
+            0 => ClipReply::Done,
+            1 => ClipReply::None,
+            2 => ClipReply::Busy,
+            3 => ClipReply::Same,
+            4 => ClipReply::Tell { hwnd: self.u32()? },
+            5 => {
+                let n = self.count(MAX_CLIP_FORMATS)?;
+                let mut fs = Vec::with_capacity(n);
+                for _ in 0..n { fs.push(ClipFormat { fmt: self.u32()?, flags: self.u32()?, serial: self.u32()? }); }
+                ClipReply::Formats(fs)
+            }
+            6 => ClipReply::Placed { serial: self.u32()? },
+            7 => ClipReply::Data { form: self.clip_form()?, serial: self.u32()? },
+            8 => ClipReply::Promised { owner: self.u32()? },
+            9 => ClipReply::Windows { owner: self.u32()?, viewer: self.u32()? },
+            _ => return Err(DecodeError::BadValue),
+        })
+    }
+
     fn reply(&mut self) -> Result<WinReply, DecodeError> {
         Ok(match self.u8()? {
             tag::REPLY_FAILED => WinReply::Failed,
@@ -1192,9 +1346,7 @@ impl<'a> Reader<'a> {
             tag::REPLY_WINDOWS => WinReply::Windows { pid: self.u32()?, hwnds: self.handles_max(MAX_HANDLES)? },
             tag::REPLY_ERROR => WinReply::Error(self.u32()?),
             tag::REPLY_TEXT => WinReply::Text(self.text_max(MAX_STR_TEXT)?),
-            tag::REPLY_CLIPBOARD => WinReply::Clipboard(self.text()?),
-            tag::REPLY_BYTES => WinReply::Bytes(self.bytes_max(MAX_CLIP_METAFILE)?),
-            tag::REPLY_SERIALS => WinReply::Serials { text: self.u32()?, metafile: self.u32()? },
+            tag::REPLY_CLIP => WinReply::Clip(self.clip_reply()?),
             tag::REPLY_SWITCHES => {
                 let n = self.count(MAX_SWITCHES)?;
                 WinReply::Switches((0..n).map(|_| self.switch_entry()).collect::<Result<_, _>>()?)
@@ -1316,12 +1468,7 @@ mod tag {
     pub const CALL_STR_DELETE: u8 = 44;
     pub const CALL_STR_NAME: u8 = 45;
     pub const CALL_HOST_NOTIFY: u8 = 46;
-    pub const CALL_CLIPBOARD_SET: u8 = 47;
-    pub const CALL_CLIPBOARD_GET: u8 = 48;
-    pub const CALL_CLIPBOARD_SET_METAFILE: u8 = 49;
-    pub const CALL_CLIPBOARD_GET_METAFILE: u8 = 50;
-    pub const CALL_CLIPBOARD_SERIALS: u8 = 51;
-    pub const CALL_CLIPBOARD_EMPTY: u8 = 52;
+    pub const CALL_CLIP: u8 = 47;
     pub const CALL_INPUT_METHODS: u8 = 53;
     pub const CALL_POST_QUEUE: u8 = 54;
 
@@ -1333,10 +1480,8 @@ mod tag {
     pub const REPLY_ERROR: u8 = 5;
     pub const REPLY_TEXT: u8 = 6;
     pub const REPLY_SWITCHES: u8 = 7;
-    pub const REPLY_CLIPBOARD: u8 = 8;
+    pub const REPLY_CLIP: u8 = 8;
     pub const REPLY_WIDE: u8 = 9;
-    pub const REPLY_BYTES: u8 = 10;
-    pub const REPLY_SERIALS: u8 = 11;
 
     pub const IN_MOTION: u8 = 1;
     pub const IN_BUTTON: u8 = 2;
@@ -1583,7 +1728,7 @@ impl ServerMsg {
                 w = Writer::new(tag::DEACTIVATE); w.u32(*frame); w.u32(*new_active); w.u32(*seq);
             }
             ServerMsg::Resized { width, height } => { w = Writer::new(tag::RESIZED); w.u32(*width); w.u32(*height); }
-            ServerMsg::Clipboard(s) => { w = Writer::new(tag::S_CLIPBOARD); w.text(s); }
+            ServerMsg::Clipboard { text, whole } => { w = Writer::new(tag::S_CLIPBOARD); w.text(text); w.bool(*whole && text.len() <= MAX_TEXT); }
             ServerMsg::FieldAsk { id } => { w = Writer::new(tag::FIELD_ASK); w.u32(*id); }
             ServerMsg::InputMode { engine, on, mode } => {
                 w = Writer::new(tag::INPUT_MODE); w.bool(*engine); w.bool(*on); w.text_max(mode, MAX_MODE_TEXT);
@@ -1659,7 +1804,7 @@ impl ServerMsg {
             }
             tag::DEACTIVATE => ServerMsg::Deactivate { frame: r.u32()?, new_active: r.u32()?, seq: r.u32()? },
             tag::RESIZED => ServerMsg::Resized { width: r.u32()?, height: r.u32()? },
-            tag::S_CLIPBOARD => ServerMsg::Clipboard(r.text()?),
+            tag::S_CLIPBOARD => ServerMsg::Clipboard { text: r.text()?, whole: r.bool()? },
             tag::FIELD_ASK => ServerMsg::FieldAsk { id: r.u32()? },
             tag::INPUT_MODE => ServerMsg::InputMode { engine: r.bool()?, on: r.bool()?, mode: r.text_max(MAX_MODE_TEXT)? },
             tag::UNREAD_ASK => ServerMsg::UnreadAsk,
@@ -1793,19 +1938,9 @@ mod tests {
             ClientMsg::Answer { id: 12, reply: WinReply::Windows { pid: 7, hwnds: vec![0x20_1001] } },
             ClientMsg::Answer { id: 13, reply: WinReply::Error(0x1202) },
             ClientMsg::Answer { id: 14, reply: WinReply::Text("Grüße".into()) },
-            ClientMsg::Answer { id: 15, reply: WinReply::Clipboard("Grüße\r\n日本".into()) },
             // Round nine W2: a send's MRESULT past 32 bits.
             ClientMsg::Answer { id: 15, reply: WinReply::Wide(0x0000_0009_8765_4321) },
-            ClientMsg::Call { id: 16, hwnd: SERVER_ADDRESS, call: WinCall::ClipboardSet { text: "Größe".into() } },
-            ClientMsg::Call { id: 17, hwnd: SERVER_ADDRESS, call: WinCall::ClipboardGet },
             // ADR-0212 step 4: a metafile on the clipboard.
-            ClientMsg::Call { id: 19, hwnd: SERVER_ADDRESS, call: WinCall::ClipboardSetMetafile { bits: vec![0x57, 0, 0xFF] } },
-            ClientMsg::Call { id: 20, hwnd: SERVER_ADDRESS, call: WinCall::ClipboardSetMetafile { bits: Vec::new() } },
-            ClientMsg::Call { id: 21, hwnd: SERVER_ADDRESS, call: WinCall::ClipboardGetMetafile },
-            ClientMsg::Answer { id: 22, reply: WinReply::Bytes(vec![1, 2, 3]) },
-            ClientMsg::Call { id: 23, hwnd: SERVER_ADDRESS, call: WinCall::ClipboardSerials },
-            ClientMsg::Call { id: 24, hwnd: SERVER_ADDRESS, call: WinCall::ClipboardEmpty },
-            ClientMsg::Answer { id: 25, reply: WinReply::Serials { text: 7, metafile: u32::MAX } },
             ClientMsg::Answer { id: 18, reply: WinReply::Switches(vec![entry(), SwitchEntry::default()]) },
         ]
     }
@@ -1832,7 +1967,8 @@ mod tests {
             ServerMsg::SystemModal { window: 0x20_1003 },
             ServerMsg::SystemModalEnded,
             ServerMsg::Resized { width: 800, height: 600 },
-            ServerMsg::Clipboard(String::new()),
+            ServerMsg::Clipboard { text: String::new(), whole: true },
+            ServerMsg::Clipboard { text: "Grüße".into(), whole: false },
             ServerMsg::Flush { token: 8 },
             ServerMsg::FieldAsk { id: 9 },
             ServerMsg::Quit,
@@ -1968,19 +2104,32 @@ mod tests {
         assert!(back.chars().all(|c| c == 'é'));
     }
 
-    /// ADR-0212 step 4: a clipboard metafile at the bound fits a message;
-    /// a longer one is sent as none, a part of it being no metafile.
+    /// ADR-0249: every call about the clipboard, and every answer, comes
+    /// back as it was; a kind nobody knows is refused.
     #[test]
-    fn a_clipboard_metafile_keeps_to_its_bound() {
-        let call = |bits: Vec<u8>| ClientMsg::Call { id: 1, hwnd: SERVER_ADDRESS, call: WinCall::ClipboardSetMetafile { bits } };
-        let whole = call(vec![7; MAX_CLIP_METAFILE]);
-        let sent = whole.encode();
-        assert!(sent.len() <= MAX_MESSAGE);
-        assert_eq!(ClientMsg::decode(&sent).unwrap(), whole);
-        assert_eq!(ClientMsg::decode(&call(vec![7; MAX_CLIP_METAFILE + 1]).encode()).unwrap(), call(Vec::new()));
-        let answer = ServerMsg::Answered { id: 2, reply: WinReply::Bytes(vec![9; MAX_CLIP_METAFILE]) };
-        assert!(answer.encode().len() <= MAX_MESSAGE);
-        assert_eq!(ServerMsg::decode(&answer.encode()).unwrap(), answer);
+    fn the_clipboards_calls_and_answers_round_trip() {
+        let mut calls = vec![ClipCall::Open { tid: 1 }, ClipCall::Close { tid: 2 }, ClipCall::Empty { tid: 3 }, ClipCall::Put { tid: 4 },
+                             ClipCall::Get { tid: 5, fmt: 1, known: u32::MAX }, ClipCall::List { tid: 6 }, ClipCall::Windows,
+                             ClipCall::SetOwner { hwnd: 0x20_1000 }, ClipCall::SetViewer { hwnd: 0 }, ClipCall::Gone { hwnds: vec![1, 2] },
+                             ClipCall::Owes { hwnd: 7 }, ClipCall::Tell { hwnd: 8, msg: 0x60, fmt: 0xC001 }];
+        let whats = [ClipWhat::Promised, ClipWhat::Painted, ClipWhat::Kept].into_iter().chain(ClipForm::ALL.map(ClipWhat::Data));
+        calls.extend(whats.map(|what| ClipCall::Set { tid: 9, fmt: 0xFFFF, flags: 0x8000, what }));
+        for c in calls {
+            let msg = ClientMsg::Call { id: 1, hwnd: SERVER_ADDRESS, call: WinCall::Clip(c) };
+            assert_eq!(ClientMsg::decode(&msg.encode()).unwrap(), msg);
+        }
+        let format = ClipFormat { fmt: 1, flags: 0x400, serial: 3 };
+        let mut replies = vec![ClipReply::Done, ClipReply::None, ClipReply::Busy, ClipReply::Same, ClipReply::Tell { hwnd: 5 },
+                               ClipReply::Formats(Vec::new()), ClipReply::Formats(vec![format; MAX_CLIP_FORMATS]), ClipReply::Placed { serial: 1 },
+                               ClipReply::Promised { owner: 6 }, ClipReply::Windows { owner: 7, viewer: 8 }];
+        replies.extend(ClipForm::ALL.map(|form| ClipReply::Data { form, serial: 2 }));
+        for r in replies {
+            let msg = ServerMsg::Answered { id: 1, reply: WinReply::Clip(r) };
+            assert_eq!(ServerMsg::decode(&msg.encode()).unwrap(), msg);
+        }
+        let mut bad = ClientMsg::Call { id: 1, hwnd: SERVER_ADDRESS, call: WinCall::Clip(ClipCall::Windows) }.encode();
+        *bad.last_mut().unwrap() = 0xFF;
+        assert_eq!(ClientMsg::decode(&bad), Err(DecodeError::BadValue));
     }
 
     #[test]
@@ -1998,22 +2147,6 @@ mod tests {
         let i = WindowInfo { class: "c".repeat(MAX_NAME), text: "t".repeat(MAX_TEXT), ..info() };
         assert!(ClientMsg::Answer { id: 1, reply: WinReply::Info(Box::new(i.clone())) }.encode().len() <= MAX_MESSAGE);
         assert!(ServerMsg::Answered { id: 1, reply: WinReply::Info(Box::new(i)) }.encode().len() <= MAX_MESSAGE);
-    }
-
-    /// ADR-0108 addendum 2026-12-15: the clipboard's reply holds a whole
-    /// clipboard text, past `MAX_STR_TEXT`, cut at `MAX_TEXT` on a
-    /// character boundary, and fits a message.
-    #[test]
-    fn the_clipboard_reply_holds_a_whole_clipboard_text() {
-        let long = "é".repeat(MAX_STR_TEXT);
-        let msg = ClientMsg::Answer { id: 1, reply: WinReply::Clipboard(long.clone()) };
-        assert_eq!(ClientMsg::decode(&msg.encode()).unwrap(), msg);
-        let over = ServerMsg::Answered { id: 2, reply: WinReply::Clipboard("日".repeat(MAX_TEXT)) };
-        assert!(over.encode().len() <= MAX_MESSAGE);
-        let ServerMsg::Answered { reply: WinReply::Clipboard(back), .. } = ServerMsg::decode(&over.encode()).unwrap() else {
-            panic!("an answer")
-        };
-        assert!(back.len() <= MAX_TEXT && back.len() > MAX_TEXT - 3 && back.chars().all(|c| c == '日'));
     }
 
     #[test]

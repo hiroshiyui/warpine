@@ -316,6 +316,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "clip_picture"
+path = "fuzz_targets/clip_picture.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "metafile"
 path = "fuzz_targets/metafile.rs"
 test = false

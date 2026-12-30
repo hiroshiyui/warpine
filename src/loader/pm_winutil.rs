@@ -329,48 +329,30 @@ impl super::Loader {
                 let Some(wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return Some(ApiResult::Normal(0)) };
                 ApiResult::Normal(wm.is_window_showing(hwnd) as u32)
             }
+            // The clipboard's windows and formats (pm_clipboard.rs).
             855 => {
                 // WinSetClipbrdOwner(HAB hab, HWND hwnd) -> BOOL
-                let hwnd = read_stack(8);
-                let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, true) else { return Some(ApiResult::Normal(0)); };
-                wm.clipboard_owner = hwnd;
-                ApiResult::Normal(1)
+                self.win_set_clipbrd_window(vcpu_id, read_stack(8), false)
             }
             808 => {
                 // WinQueryClipbrdOwner(HAB hab) -> HWND
-                ApiResult::Normal(self.shared.window_mgr.lock_or_recover().clipboard_owner)
+                ApiResult::Normal(self.clipbrd_windows().0)
             }
             856 => {
-                // WinSetClipbrdViewer(HAB hab, HWND hwnd) -> BOOL: hwnd is posted
-                // WM_DRAWCLIPBOARD when the clipboard is closed after a change.
-                let hwnd = read_stack(8);
-                let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, true) else { return Some(ApiResult::Normal(0)); };
-                wm.clipboard_viewer = hwnd;
-                ApiResult::Normal(1)
+                // WinSetClipbrdViewer(HAB hab, HWND hwnd) -> BOOL
+                self.win_set_clipbrd_window(vcpu_id, read_stack(8), true)
             }
             809 => {
                 // WinQueryClipbrdViewer(HAB hab) -> HWND
-                ApiResult::Normal(self.shared.window_mgr.lock_or_recover().clipboard_viewer)
+                ApiResult::Normal(self.clipbrd_windows().1)
             }
             739 => {
-                // WinEnumClipbrdFmts(HAB hab, ULONG fmt) -> ULONG: the format after fmt (0:
-                // the first), in ascending order; 0 after the last.
-                let after = read_stack(8);
-                let wm = self.shared.window_mgr.lock_or_recover();
-                ApiResult::Normal(wm.clipboard.keys().copied().filter(|&f| f > after).min().unwrap_or(0))
+                // WinEnumClipbrdFmts(HAB hab, ULONG fmt) -> ULONG
+                self.win_enum_clipbrd_fmts(vcpu_id, read_stack(8))
             }
             807 => {
-                // WinQueryClipbrdFmtInfo(HAB hab, ULONG fmt, PULONG prgfFmtInfo) -> BOOL:
-                // whether the format is there, and the CFI_* flags it was set with.
-                let (fmt, out) = (read_stack(8), ptr(2));
-                let wm = self.shared.window_mgr.lock_or_recover();
-                if !wm.clipboard.contains_key(&fmt) { return Some(ApiResult::Normal(0)); }
-                let info = wm.clipboard_info.get(&fmt).copied().unwrap_or(0);
-                drop(wm);
-                if !out.is_null() && self.write_at::<u32>(out, info).is_none() {
-                    return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS));
-                }
-                ApiResult::Normal(1)
+                // WinQueryClipbrdFmtInfo(HAB hab, ULONG fmt, PULONG prgfFmtInfo) -> BOOL
+                self.win_query_clipbrd_fmt_info(vcpu_id, read_stack(8), ptr(2))
             }
             980 => {
                 // WinWaitMuxWaitSem(HMUX hmux, ULONG ulTimeout, PULONG pulUser) -> APIRET:

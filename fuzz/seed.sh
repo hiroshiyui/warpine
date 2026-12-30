@@ -91,6 +91,10 @@ mkdir -p corpus/metafile
 printf 'WRPMETA\032\001\000\003\000\002\000\000\000\001\000\000\000\000\000\000\000\013\000\000\000Box\001\006\000\371\377\377\000\000\000\000\377' \
     > corpus/metafile/two-pels
 head -c 30 corpus/metafile/two-pels > corpus/metafile/cut
+# clip_picture: a bitmap on the clipboard (ADR-0249) of 2 x 1 pels, and the same cut.
+mkdir -p corpus/clip_picture
+printf '\002\000\000\000\001\000\000\000\030\000\000\000\001\000\000\000\377\000\000\000\000\377\000\000' > corpus/clip_picture/two-pels
+head -c 20 corpus/clip_picture/two-pels > corpus/clip_picture/cut
 # po: Warpine's own translations (ADR-0237).
 mkdir -p corpus/po
 for f in ../texts/*/*.po; do cp -- "$f" "corpus/po/$(sha256sum -- "$f" | cut -c1-16)"; done

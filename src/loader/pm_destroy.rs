@@ -71,6 +71,9 @@ pub(crate) struct DestroyChain {
     /// run, so that what they do calls no hooks again (code review
     /// 2026-12-16).
     hook_tid: Option<u32>,
+    /// The window sent `WM_RENDERALLFMTS` and its procedure, whose
+    /// `WM_DESTROY` is next (`pm_clipboard.rs`).
+    rendering: Option<(u32, u32)>,
 }
 
 /// A hook call of a destruction, for window `hwnd`: the device-context
@@ -95,19 +98,22 @@ impl DestroyChain {
             hooks: None,
             freed_dc: 0,
             hook_tid: None,
+            rendering: None,
         }
     }
 
     /// The arguments of the call of `proc_addr` for `hwnd` that the chain
     /// makes next: once the hooks are being called, a destroy-window hook's
     /// `(hab, hwnd, ulReserved)` or a device-context hook's `(hab, hdc,
-    /// hwnd, FALSE)`, else `WM_DESTROY` to the window
+    /// hwnd, FALSE)`, else `WM_RENDERALLFMTS` or `WM_DESTROY` to the window
     /// procedure.
     pub(crate) fn call_args(&self, hwnd: u32) -> Vec<u32> {
         if self.freed_dc != 0 {
             vec![super::constants::MOCK_HAB, self.freed_dc, hwnd, 0]
         } else if self.hooks.is_some() {
             vec![super::constants::MOCK_HAB, hwnd, 0]
+        } else if self.rendering.is_some() {
+            vec![hwnd, super::constants::WM_RENDERALLFMTS, 0, 0]
         } else {
             vec![hwnd, super::constants::WM_DESTROY, 0, 0]
         }
@@ -428,6 +434,7 @@ impl Loader {
     /// a guest procedure is returned. `None` = all were sent and the
     /// windows have been removed.
     pub(crate) fn advance_destroy(&self, chain: &mut DestroyChain) -> Option<(u32, u32)> {
+        if let Some(next) = chain.rendering.take() { return Some(next); }
         loop {
             let step = self.shared.window_mgr.lock_or_recover().destroy_step(chain);
             match step {
@@ -435,6 +442,8 @@ impl Loader {
                     log::debug!("WM_DESTROY hwnd={hwnd:#x} (default handling)");
                 }
                 Some((hwnd, wnd_proc)) => {
+                    // The clipboard's owner gives what it promised first.
+                    if self.clip_owes(hwnd) { chain.rendering = Some((hwnd, wnd_proc)); }
                     log::debug!("WM_DESTROY hwnd={hwnd:#x} → 0x{wnd_proc:08X}");
                     return Some((hwnd, wnd_proc));
                 }

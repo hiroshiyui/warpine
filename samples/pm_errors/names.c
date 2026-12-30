@@ -100,6 +100,7 @@ static void clipboard(void)
     needs("the clipboard", WinOpenClipbrd(hab));
     P(WinSetClipbrdData, PMERR_INVALID_FLAG, "no memory model", !WinSetClipbrdData(hab, 1, CF_BITMAP, 0));
     P(WinSetClipbrdData, PMERR_INVALID_INTEGER_ATOM, "a format that is no atom", !WinSetClipbrdData(hab, 1, 0, CFI_HANDLE));
+    P(WinSetClipbrdData, PMERR_INV_HBITMAP, "no such bitmap", !WinSetClipbrdData(hab, BAD, CF_BITMAP, CFI_HANDLE));
     P(WinSetClipbrdData, PMERR_INV_HMF, "no such metafile", !WinSetClipbrdData(hab, BAD, CF_METAFILE, CFI_HANDLE));
     P(WinSetClipbrdOwner, PMERR_INVALID_HWND, "no such window", !WinSetClipbrdOwner(hab, BAD_HWND));
     P(WinSetClipbrdViewer, PMERR_INVALID_HWND, "no such window", !WinSetClipbrdViewer(hab, BAD_HWND));

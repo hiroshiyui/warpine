@@ -61,8 +61,8 @@ fn invalid(what: &str) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_string())
 }
 
-/// A new memfd of `len` zero bytes, sealed against another size.
-pub fn sealed_memory(len: usize) -> std::io::Result<OwnedFd> {
+/// A new, empty memfd.
+fn memory_file() -> std::io::Result<OwnedFd> {
     // SAFETY: the name is a NUL-terminated literal; memfd_create has no
     // other preconditions.
     let raw = unsafe {
@@ -72,16 +72,41 @@ pub fn sealed_memory(len: usize) -> std::io::Result<OwnedFd> {
         return Err(std::io::Error::last_os_error());
     }
     // SAFETY: memfd_create returned a new descriptor that nothing else owns.
-    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-    // SAFETY: plain syscalls on the descriptor owned above.
-    if unsafe { libc::ftruncate(fd.as_raw_fd(), len as libc::off_t) } != 0 {
+    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
+fn seal(fd: &OwnedFd, seals: libc::c_int) -> std::io::Result<()> {
+    // SAFETY: plain fcntl on an open descriptor.
+    if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_ADD_SEALS, seals) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    // SAFETY: as above.
-    if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_ADD_SEALS, PIXMAP_SEALS) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
+    Ok(())
+}
+
+/// A new memfd of `len` zero bytes, sealed against another size.
+pub fn sealed_memory(len: usize) -> std::io::Result<OwnedFd> {
+    let file = std::fs::File::from(memory_file()?);
+    file.set_len(len as u64)?;
+    let fd = OwnedFd::from(file);
+    seal(&fd, PIXMAP_SEALS)?;
     Ok(fd)
+}
+
+/// A new memfd holding `bytes`, which nobody can change any more.
+pub fn sealed_bytes(bytes: &[u8]) -> std::io::Result<OwnedFd> {
+    use std::io::Write;
+    let mut file = std::fs::File::from(memory_file()?);
+    file.write_all(bytes)?;
+    let fd = OwnedFd::from(file);
+    seal(&fd, PIXMAP_SEALS | libc::F_SEAL_WRITE)?;
+    Ok(fd)
+}
+
+/// Whether nobody can write to memfd `fd` any more.
+pub fn sealed_against_writing(fd: &OwnedFd) -> bool {
+    // SAFETY: plain fcntl on an open descriptor.
+    let seals = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GET_SEALS) };
+    seals >= 0 && seals & libc::F_SEAL_WRITE != 0
 }
 
 /// The size of a memfd another process made, which is sealed against

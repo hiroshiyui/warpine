@@ -111,8 +111,8 @@ pub struct SessionState {
     pub locale: Option<String>,
     /// The system colours, when not the default ones.
     pub colors: Option<Vec<u32>>,
-    /// The clipboard's serials, text and metafile.
-    pub clipboard: (u32, u32),
+    /// The last serial of the clipboard's data.
+    pub clipboard: u32,
     pub clients: Vec<Known>,
     /// The frames, bottom first.
     pub stacking: Vec<u32>,
@@ -180,8 +180,7 @@ impl SessionState {
         if let Some(l) = &self.locale { w.text_max(l, MAX_NAME); }
         w.bool(self.colors.is_some());
         for c in self.colors.iter().flatten() { w.u32(*c); }
-        w.u32(self.clipboard.0);
-        w.u32(self.clipboard.1);
+        w.u32(self.clipboard);
         w.u32(self.clients.len() as u32);
         for c in &self.clients {
             w.u32(c.slot);
@@ -242,7 +241,7 @@ impl SessionState {
         if r.bool()? {
             s.colors = Some((0..SYS_COLORS).map(|_| r.u32()).collect::<Result<_, _>>()?);
         }
-        s.clipboard = (r.u32()?, r.u32()?);
+        s.clipboard = r.u32()?;
         let mut slots = HashSet::new();
         for _ in 0..count(&mut r, MAX_HANDLE_SLOTS as usize)? {
             let mut k = Known { slot: r.u32()?, pid: r.u32()?, start: r.u64()?, confined: r.bool()?, namespace: None };
@@ -316,7 +315,7 @@ mod tests {
         let frame = |slot: u32, n: u32| super::super::proto::slot_address(slot) | n;
         SessionState {
             deaths: vec![5_000, 9_000], script_began: 4_000, scale: (1500, 1000), size: (1280, 900), locale: Some("COUNTRY=JP;LANG=zh_TW".into()),
-            colors: Some((0..SYS_COLORS as u32).collect()), clipboard: (7, 2),
+            colors: Some((0..SYS_COLORS as u32).collect()), clipboard: 7,
             clients: vec![Known { slot: 0, pid: 100, start: 77, confined: false, namespace: Some((4, 1)) },
                           Known { slot: 3, pid: 101, start: 78, confined: true, namespace: Some((4, 9)) },
                           Known { slot: 5, pid: 102, start: 79, confined: true, namespace: None }],

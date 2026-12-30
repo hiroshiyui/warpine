@@ -82,6 +82,9 @@ fn msg_in_range(msg: u32, first: u32, last: u32) -> bool {
     }
 }
 
+/// PMWIN ordinal of `WinDestroyMsgQueue`.
+const ORD_WIN_DESTROY_MSG_QUEUE: u32 = 726;
+
 impl super::Loader {
     /// WinCreateMsgQueue: the calling thread's message queue.
     pub(super) fn win_create_msg_queue(&self, vcpu_id: u32) -> ApiResult {
@@ -109,6 +112,7 @@ impl super::Loader {
     /// it (else FALSE, PMERR_INVALID_HMQ).
     pub(super) fn win_destroy_msg_queue(&self, vcpu_id: u32, hmq: u32) -> ApiResult {
         debug!("  [VCPU {}] WinDestroyMsgQueue hmq={}", vcpu_id, hmq);
+        if let Some(r) = self.clip_queue_leaves(vcpu_id, hmq, ORD_WIN_DESTROY_MSG_QUEUE) { return r; }
         let (destroyed, refused) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let refused = if wm.thread_queue(vcpu_id) == Some(hmq) { wm.drain_sent(hmq) } else { Vec::new() };

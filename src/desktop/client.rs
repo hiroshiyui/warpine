@@ -32,13 +32,14 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
-use std::os::fd::BorrowedFd;
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use super::proto::{ClientMsg, ServerMsg, WinCall, WinReply, PROTOCOL_VERSION};
+use super::clipboard::Blob;
+use super::proto::{ClientMsg, ClipCall, ClipReply, ServerMsg, WinCall, WinReply, PROTOCOL_VERSION};
 use super::transport::{Conn, join_running};
 use crate::loader::MutexExt;
 
@@ -100,6 +101,8 @@ struct Waiting {
 #[derive(Default)]
 struct Calls {
     waiting: HashMap<u32, Waiting>,
+    /// The descriptors of answers to [`DesktopLink::clip_call`].
+    fds: HashMap<u32, OwnedFd>,
     next: u32,
 }
 
@@ -412,6 +415,14 @@ impl DesktopLink {
             loop {
                 let msg = match conn.recv() {
                     Ok(Some((packet, None))) => ServerMsg::decode(&packet).ok(),
+                    Ok(Some((packet, Some(fd)))) => match ServerMsg::decode(&packet) {
+                        Ok(m @ ServerMsg::Answered { id, reply: WinReply::Clip(ClipReply::Data { .. }) }) => {
+                            let mut c = calls.0.lock_or_recover();
+                            if c.waiting.contains_key(&id) { c.fds.insert(id, fd); }
+                            Some(m)
+                        }
+                        _ => None,
+                    },
                     _ => None,
                 };
                 match msg {
@@ -619,8 +630,34 @@ impl DesktopLink {
         let _ = self.call_unchecked(super::proto::SERVER_ADDRESS, WinCall::Clients, GREETING_TIMEOUT);
     }
 
+    /// Make `call` about the session's clipboard, a format's data in
+    /// `blob`: the answer and its data. `None` when the server refuses (a
+    /// package's process that is not active) or does not answer.
+    pub fn clip_call(&self, call: ClipCall, blob: Option<&Blob>) -> Option<(ClipReply, Option<Blob>)> {
+        // An owner may take as long as the server gives it.
+        let timeout = if matches!(call, ClipCall::Tell { .. }) { super::clipboard::RENDER_TIME + CALL_TIMEOUT } else { CALL_TIMEOUT };
+        let id = self.begin_call_with(super::proto::SERVER_ADDRESS, WinCall::Clip(call), None, blob.map(Blob::fd))?;
+        let reply = self.await_call(id, timeout);
+        let fd = self.calls.0.lock_or_recover().fds.remove(&id);
+        match reply? {
+            WinReply::Clip(ClipReply::Data { form, serial }) => Some((ClipReply::Data { form, serial }, Some(Blob::from_fd(fd?).ok()?))),
+            WinReply::Clip(r) => Some((r, None)),
+            WinReply::Failed => None,
+            // The window's own answer to `Tell`.
+            _ => Some((ClipReply::Done, None)),
+        }
+    }
+
+    /// Send the clipboard's window `hwnd` `msg`, waiting for no answer.
+    pub fn clip_tell_later(&self, hwnd: u32, msg: u32) {
+        self.send(&ClientMsg::Call { id: 0, hwnd: super::proto::SERVER_ADDRESS, call: WinCall::Clip(ClipCall::Tell { hwnd, msg, fmt: 0 }) }, None);
+    }
+
     fn call_unchecked(&self, hwnd: u32, call: WinCall, timeout: Duration) -> Option<WinReply> {
-        let id = self.begin_call(hwnd, call, None)?;
+        self.await_call(self.begin_call(hwnd, call, None)?, timeout)
+    }
+
+    fn await_call(&self, id: u32, timeout: Duration) -> Option<WinReply> {
         let deadline = Instant::now() + timeout;
         loop {
             let now = Instant::now();
@@ -641,6 +678,10 @@ impl DesktopLink {
     /// could not be sent. `wake` is called when the answer arrives or the
     /// link is lost.
     pub fn begin_call(&self, hwnd: u32, call: WinCall, wake: Option<CallWaker>) -> Option<u32> {
+        self.begin_call_with(hwnd, call, wake, None)
+    }
+
+    fn begin_call_with(&self, hwnd: u32, call: WinCall, wake: Option<CallWaker>, fd: Option<BorrowedFd<'_>>) -> Option<u32> {
         debug_assert!(!crate::loader::mutex_ext::holds_level(crate::loader::LOCK_LEVEL_WINDOW_MGR),
                       "a desktop call under the window manager's lock (ADR-0191)");
         if self.confined.load(Ordering::Acquire) && !call_allowed_when_confined(&call) { return None; }
@@ -651,7 +692,7 @@ impl DesktopLink {
             c.waiting.insert(id, Waiting { reply: None, wake });
             id
         };
-        if self.send(&ClientMsg::Call { id, hwnd, call }, None) {
+        if self.send(&ClientMsg::Call { id, hwnd, call }, fd) {
             Some(id)
         } else {
             self.abandon_call(id);
@@ -702,7 +743,9 @@ impl DesktopLink {
 
     /// Stop waiting for call `id`: a late answer is dropped.
     pub fn abandon_call(&self, id: u32) {
-        self.calls.0.lock_or_recover().waiting.remove(&id);
+        let mut c = self.calls.0.lock_or_recover();
+        c.waiting.remove(&id);
+        c.fds.remove(&id);
     }
 
     /// Answer call `id` that another program made on this program's

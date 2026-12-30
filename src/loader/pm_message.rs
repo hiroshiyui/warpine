@@ -81,7 +81,7 @@ impl WindowManager {
     }
 
     /// The queue a window belongs to (not a fallback: 0 for none).
-    fn own_queue(&self, hwnd: u32) -> u32 {
+    pub(super) fn own_queue(&self, hwnd: u32) -> u32 {
         self.get_window(hwnd).map_or(0, |w| w.hmq)
     }
 }

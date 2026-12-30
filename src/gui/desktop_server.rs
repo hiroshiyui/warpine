@@ -61,6 +61,7 @@
 //! `desktop::shutdown`), when no client connects within
 //! `FIRST_CLIENT_TIMEOUT`, or `DESKTOP_LINGER` after its last client left.
 
+mod clipboard;
 mod effects;
 mod overlays;
 mod processes;
@@ -69,7 +70,7 @@ mod typing;
 pub(crate) use typing::FIELD_LIMIT;
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::os::fd::OwnedFd;
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -85,7 +86,7 @@ use crate::desktop::client::{call_allowed_when_confined, DesktopLock};
 use crate::desktop::model::{DesktopModel, Effects};
 use crate::desktop::services::{Namespace, Services};
 use crate::desktop::pixmap::SharedPixmap;
-use crate::desktop::proto::{Area, ClientMsg, Input, InputWant, Pointer, ServerMsg, WinCall, WinReply, PROTOCOL_VERSION, SERVER_ADDRESS};
+use crate::desktop::proto::{Area, ClientMsg, ClipCall, Input, InputWant, Pointer, ServerMsg, WinCall, WinReply, PROTOCOL_VERSION, SERVER_ADDRESS};
 use crate::desktop::state::{HeldBy, Known, SessionState};
 use crate::desktop::transport::{own_uid, Conn, Listener, SOCKET_NAME};
 use crate::loader::pm_types::{handle_in_slot, MAX_HANDLE_SLOTS};
@@ -268,104 +269,6 @@ type NoteTarget = (u32, u32, u64);
 /// id, where its events go (window 0: nowhere) and its action keys.
 type NoteJob = (u32, u32, NoteTarget, Vec<String>);
 
-/// How old the server's copy of the host clipboard may be before a
-/// program's `ClipboardGet` reads it again, once the host sends clipboard
-/// events (Warpine's own; round eight R4).
-const CLIPBOARD_REREAD: Duration = Duration::from_secs(1);
-
-/// How soon after the server set the host clipboard a clipboard event is
-/// taken for that set's echo, not an outside change (Warpine's own;
-/// round nine P4).
-const CLIPBOARD_ECHO: Duration = Duration::from_millis(500);
-
-/// At most this many of the server's own sets wait for their echo.
-const MAX_CLIPBOARD_ECHOES: u32 = 4;
-
-/// What the server knows of the host's clipboard events (round nine P4):
-/// its own sets come back as events too, so only an event no set of its
-/// own explains shows that the host reports outside changes; until one
-/// has, every program's `ClipboardGet` reads the host again.
-#[derive(Debug)]
-struct ClipboardWatch {
-    /// The last read of the host's text.
-    read: Instant,
-    /// Whether the host has reported a change that was not the server's.
-    outside: bool,
-    /// The server's own sets whose echo has not come, and the last one's
-    /// time.
-    echoes: u32,
-    last_set: Instant,
-    /// The text that was on the clipboard when a program emptied it.
-    emptied: Option<String>,
-}
-
-impl ClipboardWatch {
-    fn new(now: Instant) -> Self {
-        ClipboardWatch { read: now, outside: false, echoes: 0, last_set: now, emptied: None }
-    }
-
-    /// The server set the host's clipboard.
-    fn set_by_us(&mut self, now: Instant) {
-        self.echoes = (self.echoes + 1).min(MAX_CLIPBOARD_ECHOES);
-        self.last_set = now;
-    }
-
-    /// A program put `new` where `old` was.
-    fn replaced(&mut self, old: String, new: &str) {
-        if !new.is_empty() { self.emptied = None; } else if !old.is_empty() { self.emptied = Some(old); }
-    }
-
-    /// Whether the host's `text` is the one a program took away: a clipboard
-    /// manager that suffers no empty clipboard puts it back. That is nobody's
-    /// new copy, and what the program put there besides stays (release review
-    /// of 0.8.0).
-    fn is_put_back(&mut self, text: &str) -> bool { self.emptied.take().is_some_and(|t| t == text) }
-
-    /// The host sent a clipboard event: an echo of the server's own set,
-    /// when one is due, else an outside change.
-    fn event(&mut self, now: Instant) {
-        if self.echoes > 0 && now.duration_since(self.last_set) < CLIPBOARD_ECHO {
-            self.echoes -= 1;
-        } else {
-            self.echoes = 0;
-            self.outside = true;
-        }
-    }
-
-    /// The host's text was read.
-    fn was_read(&mut self, now: Instant) { self.read = now; }
-
-    /// Whether a program's `ClipboardGet` reads the host again: always
-    /// until the host has reported an outside change, then only when the
-    /// last read is older than [`CLIPBOARD_REREAD`].
-    fn reread(&self, now: Instant) -> bool {
-        !self.outside || now.duration_since(self.read) >= CLIPBOARD_REREAD
-    }
-}
-
-/// How often the session's clipboard text and metafile have changed (round
-/// ten K2): a program reads a format again only when its serial is not
-/// the one it last set or read. Never 0, which a program's "never read"
-/// is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ClipboardSerials {
-    text: u32,
-    metafile: u32,
-}
-
-impl Default for ClipboardSerials {
-    fn default() -> Self { ClipboardSerials { text: 1, metafile: 1 } }
-}
-
-impl ClipboardSerials {
-    fn reply(&self) -> WinReply { WinReply::Serials { text: self.text, metafile: self.metafile } }
-}
-
-/// The serial after `s`: one more, past `u32::MAX` back to 1, never 0.
-fn next_serial(s: u32) -> u32 {
-    s.checked_add(1).unwrap_or(1)
-}
-
 /// How many of one client's messages wait for the main thread: its reader
 /// stops at `MAX_QUEUED_MESSAGES` until the main thread catches up.
 #[derive(Default)]
@@ -423,7 +326,7 @@ struct Client {
 
 #[derive(Default)]
 struct Outbox {
-    packets: VecDeque<Vec<u8>>,
+    packets: VecDeque<(Vec<u8>, Option<OwnedFd>)>,
     bytes: usize,
     /// Left more than `MAX_OUTBOX_BYTES` unread, or the connection failed.
     dead: bool,
@@ -438,19 +341,24 @@ impl Client {
     /// Send `m` without waiting (ADR-0156): what the client's queue has no
     /// room for waits in the outbox; a client that leaves too much unread
     /// is disconnected.
-    fn send(&self, m: &ServerMsg) {
+    fn send(&self, m: &ServerMsg) { self.send_with(m, None) }
+
+    /// [`Self::send`], with a descriptor.
+    fn send_with(&self, m: &ServerMsg, fd: Option<BorrowedFd<'_>>) {
         let packet = m.encode();
         let mut ob = self.outbox.borrow_mut();
         if ob.dead { return; }
         if ob.packets.is_empty() {
-            match self.conn.try_send(&packet) {
+            match self.conn.try_send_with(&packet, fd) {
                 Ok(true) => return,
                 Ok(false) => {}
                 Err(_) => { drop(ob); self.kill(); return; }
             }
         }
+        // (Without its descriptor the answer would be a lie.)
+        let Ok(fd) = fd.map(|fd| fd.try_clone_to_owned()).transpose() else { drop(ob); self.kill(); return };
         ob.bytes += packet.len();
-        ob.packets.push_back(packet);
+        ob.packets.push_back((packet, fd));
         if ob.bytes > MAX_OUTBOX_BYTES {
             warn!("[desktop] a client left {} bytes unread; disconnecting it", ob.bytes);
             drop(ob);
@@ -461,8 +369,8 @@ impl Client {
     /// Send what waits in the outbox, as far as the client's queue takes it.
     fn flush(&self) {
         let mut ob = self.outbox.borrow_mut();
-        while let Some(p) = ob.packets.front() {
-            match self.conn.try_send(p) {
+        while let Some((p, fd)) = ob.packets.front() {
+            match self.conn.try_send_with(p, fd.as_ref().map(std::os::fd::AsFd::as_fd)) {
                 Ok(true) => {
                     let n = p.len();
                     ob.packets.pop_front();
@@ -612,20 +520,7 @@ struct Server {
     /// paces them.
     next_frame: Instant,
     frame_period: Duration,
-    clipboard: String,
-    /// The session's clipboard metafile in its stored form, as a program
-    /// gave it (ADR-0212 step 4); empty for none. Never on the host's
-    /// clipboard: no host program reads Warpine's metafiles.
-    clipboard_metafile: Vec<u8>,
-    /// How often the session's clipboard text and metafile changed
-    /// (round ten K2), each raised by its own sets and by an empty.
-    clipboard_serials: ClipboardSerials,
-    /// The host clipboard's reads and events (`ClipboardWatch`): once the
-    /// host has reported an outside change, a program's `ClipboardGet`
-    /// reads the host's text again only when the last read is older than
-    /// [`CLIPBOARD_REREAD`] (round eight R4: X11 can make the read wait,
-    /// on the server's main loop).
-    clipboard_watch: ClipboardWatch,
+    clipboard: clipboard::SessionClipboard,
     /// The session's system colours (ADR-0154): what programs set with
     /// `WinSetSysColors`; the desktop is drawn in `SYSCLR_BACKGROUND`.
     sys_colors: crate::loader::pm_syscolor::SysColorTable,
@@ -779,7 +674,7 @@ impl Server {
         let mut model = DesktopModel::new();
         model.set_screen(w, h);
         let mut services = Services::new();
-        let mut serials = ClipboardSerials::default();
+        let mut clipboard_serial = 0;
         if let Some(s) = &left {
             warn!("[desktop] the last server died: its {} programs may come back", s.clients.len());
             model.restore(&s.stacking, s.active);
@@ -789,7 +684,7 @@ impl Server {
                 .map(|k| (k.slot, k.namespace.filter(|_| peer_confined(own, k.namespace)))));
             // What was on the clipboard went with it: every reader looks
             // again.
-            serials = ClipboardSerials { text: next_serial(s.clipboard.0), metafile: next_serial(s.clipboard.1) };
+            clipboard_serial = s.clipboard;
         }
         let mut screen_keyboard = screen_keyboard::Panel::new(opens, layout);
         screen_keyboard.resized((w as i32, h as i32));
@@ -806,7 +701,7 @@ impl Server {
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: random_start(), damage: Vec::new(), full: true, veil: None, veiled_for: None, effects: animated.then(|| effects::ServerEffects::new(stepped)), motion, backlog: false,
             next_frame: now, frame_period,
-            clipboard: String::new(), clipboard_metafile: Vec::new(), clipboard_serials: serials, clipboard_watch: ClipboardWatch::new(now), sys_colors: Default::default(), first_locale, locale: left.as_ref().and_then(|s| Said::parse(s.locale.as_ref()?)), settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
+            clipboard: clipboard::SessionClipboard::new(clipboard_serial, now), sys_colors: Default::default(), first_locale, locale: left.as_ref().and_then(|s| Said::parse(s.locale.as_ref()?)), settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
             started: now, ever_connected: false, last_gone: None,
             slots, state_due: now, state_took: Duration::ZERO, state: None, deaths: left.as_ref().map(|s| s.deaths.clone()).unwrap_or_default(),
             script_began, returning_due: now,
@@ -876,7 +771,7 @@ impl Server {
             input_off, input_on, deaths: self.deaths.clone(), script_began: self.script_began,
             scale: (SCALE_MILLI.load(Ordering::Relaxed), TEXT_SCALE_MILLI.load(Ordering::Relaxed)),
             size: self.comp.size(), locale: self.locale.as_ref().map(Said::to_string), colors: (!self.sys_colors.is_default()).then(|| self.sys_colors.snapshot()),
-            clipboard: (self.clipboard_serials.text, self.clipboard_serials.metafile),
+            clipboard: self.clipboard.serial(),
             stacking, active: self.model.active().map(|(_, f)| f).filter(framed).unwrap_or(0),
             tables, clients,
         }
@@ -1064,8 +959,7 @@ impl Server {
             },
             Event::RenderTargetsReset { .. } | Event::RenderDeviceReset { .. } => self.full = true,
             Event::ClipboardUpdate { .. } => {
-                self.clipboard_watch.event(Instant::now());
-                self.sync_clipboard();
+                self.host_clipboard_changed();
             }
             // Host files dropped on the desktop: one drop of them all, at
             // the pointer, for the program under it (ADR-0068).
@@ -1430,8 +1324,8 @@ impl Server {
                 // A confined client gets the clipboard once it is active.
                 // One that came back keeps the text it has while the
                 // server has none.
-                if !confined && (known.is_none() || !self.clipboard.is_empty()) {
-                    c.send(&ServerMsg::Clipboard(self.clipboard.clone()));
+                if !confined && (known.is_none() || !self.clipboard.text().is_empty()) {
+                    c.send(&self.clipboard.shown());
                 }
                 if !self.sys_colors.is_default() {
                     c.send(&ServerMsg::SysColors { options: 0, colors: self.sys_colors.snapshot() });
@@ -1543,6 +1437,9 @@ impl Server {
                 self.comp.forget((slot, id));
                 return Ok(());
             }
+            // (With the data of a clipboard format.)
+            ClientMsg::Call { id, hwnd: SERVER_ADDRESS, call: WinCall::Clip(call @ (ClipCall::Set { .. } | ClipCall::Put { .. })) } =>
+                return self.clipboard_call(slot, id, call, fd),
             _ if fd.is_some() => return Err("an unexpected descriptor".into()),
             ClientMsg::DropPixmap { id } => {
                 self.clients.get_mut(&slot).expect("checked").pixmaps.remove(&id);
@@ -1575,11 +1472,11 @@ impl Server {
             // The first program with a text to give back, and only for a
             // server that found none on the host (ADR-0224).
             ClientMsg::KeptClipboard(text) => {
-                if self.clipboard.is_empty() && !text.is_empty() && !self.is_confined(slot) { self.take_clipboard(slot, text); }
+                if self.clipboard.is_empty() && !text.is_empty() && !self.is_confined(slot) { self.put_text(slot, &text); }
             }
             // A confined client sets it only while it is active.
             ClientMsg::Clipboard(_) if self.is_confined(slot) && !self.is_active(slot) => {}
-            ClientMsg::Clipboard(text) => self.take_clipboard(slot, text),
+            ClientMsg::Clipboard(text) => self.put_text(slot, &text),
             // The active client's focused control is the one typed into.
             ClientMsg::TextKind(kind) => {
                 if let Some(c) = self.clients.get_mut(&slot) { c.text_kind = kind; }
@@ -1716,6 +1613,7 @@ impl Server {
                     self.input_call(slot, id, clear);
                 }
             }
+            ClientMsg::Call { id, hwnd, call: WinCall::Clip(call) } if hwnd == SERVER_ADDRESS => return self.clipboard_call(slot, id, call, fd),
             ClientMsg::Call { id, hwnd, call } if hwnd == SERVER_ADDRESS => {
                 // About the session: answered here (calls.rs).
                 let reply = match call {
@@ -1727,49 +1625,6 @@ impl Server {
                     }
                     WinCall::Clients | WinCall::Stacking =>
                         server_answer(&call, self.clients.keys().copied(), self.model.stacking()),
-                    // The clipboard between programs, taken and read by
-                    // the callers' API calls (ADR-0108 addendum 2026-12-15);
-                    // a confined client only while it is active, as below.
-                    WinCall::ClipboardSet { .. } | WinCall::ClipboardGet
-                    | WinCall::ClipboardSetMetafile { .. } | WinCall::ClipboardGetMetafile
-                    | WinCall::ClipboardSerials | WinCall::ClipboardEmpty
-                        if self.is_confined(slot) && !self.is_active(slot) => WinReply::Failed,
-                    // A reader that knows both serials reads neither
-                    // format again (round ten K2).
-                    WinCall::ClipboardSerials => {
-                        if self.clipboard_watch.reread(Instant::now()) {
-                            self.sync_clipboard();
-                        }
-                        self.clipboard_serials.reply()
-                    }
-                    WinCall::ClipboardEmpty => {
-                        self.clipboard_metafile.clear();
-                        self.clipboard_serials.metafile = next_serial(self.clipboard_serials.metafile);
-                        self.take_clipboard(slot, String::new());
-                        self.clipboard_serials.reply()
-                    }
-                    // A metafile on the clipboard (ADR-0212 step 4): kept
-                    // as given, within the protocol's bound, for the next
-                    // program that opens the clipboard.
-                    WinCall::ClipboardSetMetafile { bits } => {
-                        self.clipboard_metafile = bits;
-                        self.clipboard_serials.metafile = next_serial(self.clipboard_serials.metafile);
-                        WinReply::Value(self.clipboard_serials.metafile)
-                    }
-                    WinCall::ClipboardGetMetafile => WinReply::Bytes(self.clipboard_metafile.clone()),
-                    WinCall::ClipboardSet { text } => {
-                        self.take_clipboard(slot, text);
-                        WinReply::Value(self.clipboard_serials.text)
-                    }
-                    // The host's text, should it have changed since its
-                    // last event: read again only while the host sends
-                    // none, or after a while.
-                    WinCall::ClipboardGet => {
-                        if self.clipboard_watch.reread(Instant::now()) {
-                            self.sync_clipboard();
-                        }
-                        WinReply::Clipboard(self.clipboard.clone())
-                    }
                     // PM coordinates (bottom-left origin) to the desktop's.
                     WinCall::FrameAt { x, y } => {
                         let y = self.comp.size().1 as i32 - 1 - y;
@@ -1883,8 +1738,9 @@ impl Server {
             // A confined client gets the clipboard as it becomes active.
             if let Some((slot, _)) = self.model.active()
                 && let Some(c) = self.clients.get(&slot).filter(|c| c.confined) {
-                c.send(&ServerMsg::Clipboard(self.clipboard.clone()));
+                c.send(&self.clipboard.shown());
             }
+            self.clipboard_follows_activation();
             self.typing.moved(self.model.active().map(|(slot, _)| slot));
             // The input method follows the newly active client's control.
             self.follow_text_kind();
@@ -1903,29 +1759,6 @@ impl Server {
 
     fn may_take_pointer(&self, slot: u32) -> bool {
         self.model.may_take_pointer(slot)
-    }
-
-    /// Client `slot`'s text is the session's clipboard: on the host's, and
-    /// sent to the other clients.
-    fn take_clipboard(&mut self, slot: u32, text: String) {
-        match self.video.clipboard().set_clipboard_text(&text) {
-            Ok(()) => self.clipboard_watch.set_by_us(Instant::now()),
-            Err(e) => warn!("[desktop] cannot set the host clipboard: {e}"),
-        }
-        let old = std::mem::replace(&mut self.clipboard, text);
-        self.clipboard_watch.replaced(old, &self.clipboard);
-        self.clipboard_serials.text = next_serial(self.clipboard_serials.text);
-        self.send_clipboard(Some(slot));
-    }
-
-    /// Send the session's clipboard to every client but `except`, and to a
-    /// confined one only while it is active.
-    fn send_clipboard(&self, except: Option<u32>) {
-        let active = self.model.active().map(|(c, _)| c);
-        for (s, c) in &self.clients {
-            if Some(*s) == except || (c.confined && active != Some(*s)) { continue; }
-            c.send(&ServerMsg::Clipboard(self.clipboard.clone()));
-        }
     }
 
     /// Show client `slot`'s notification (its call `id`) on the host's
@@ -1997,6 +1830,7 @@ impl Server {
             && let Some(c) = self.clients.get(&callee) {
             c.send(&ServerMsg::Called { id: 0, hwnd, call });
         }
+        self.clipboard_program_gone(slot);
         self.in_flight.gone(slot);
         self.typing.gone(slot, &mut self.queue);
         self.overlays.gone(slot);
@@ -2046,16 +1880,6 @@ impl Server {
             // On purpose: its programs end, none comes back (ADR-0224).
             SessionState::remove_from(&self.dir);
             self.broadcast(&ServerMsg::Quit);
-        }
-    }
-
-    fn sync_clipboard(&mut self) {
-        self.clipboard_watch.was_read(Instant::now());
-        if let Ok(text) = self.video.clipboard().clipboard_text()
-            && text != self.clipboard {
-            if !self.clipboard_watch.is_put_back(&text) { self.clipboard_serials.text = next_serial(self.clipboard_serials.text); }
-            self.clipboard = text;
-            self.send_clipboard(None);
         }
     }
 
@@ -2590,65 +2414,6 @@ mod tests {
     //! Hostile peers (ADR-0156): none of them can stall the server.
     use super::*;
 
-    /// Round ten K2: the clipboard's serials start at 1 and never come
-    /// back to 0, which a program's "never read" is.
-    #[test]
-    fn the_clipboard_serials_are_never_0() {
-        assert_eq!(ClipboardSerials::default(), ClipboardSerials { text: 1, metafile: 1 });
-        assert_eq!(next_serial(1), 2);
-        assert_eq!(next_serial(u32::MAX), 1, "past the last, back to 1: 0 is a program's never read");
-        assert_eq!(ClipboardSerials { text: 3, metafile: 9 }.reply(), WinReply::Serials { text: 3, metafile: 9 });
-    }
-
-    /// Round nine P4: the server's own sets come back as events, which
-    /// do not count as the host reporting changes; until an outside one
-    /// comes, every read goes to the host.
-    #[test]
-    fn the_clipboard_watch_tells_its_own_sets_from_outside_changes() {
-        use super::{ClipboardWatch, CLIPBOARD_ECHO, CLIPBOARD_REREAD};
-        use std::time::{Duration, Instant};
-        let t0 = Instant::now();
-        let ms = |n| t0 + Duration::from_millis(n);
-        let mut w = ClipboardWatch::new(t0);
-        assert!(w.reread(ms(10)), "no event yet: every read");
-        // A host that echoes only the server's own sets.
-        w.set_by_us(ms(20));
-        w.event(ms(30));
-        w.was_read(ms(30));
-        assert!(w.reread(ms(40)), "its echo is no outside change");
-        w.set_by_us(ms(100));
-        w.set_by_us(ms(110));
-        w.event(ms(120));
-        w.event(ms(130));
-        assert!(w.reread(ms(140)), "two sets, two echoes");
-        // An outside change: from then on, reads only after a while.
-        w.event(ms(200));
-        w.was_read(ms(200));
-        assert!(!w.reread(ms(300)));
-        assert!(w.reread(ms(200) + CLIPBOARD_REREAD));
-        // An echo that never came does not swallow a later outside event.
-        let mut w = ClipboardWatch::new(t0);
-        w.set_by_us(ms(0));
-        w.event(ms(0) + CLIPBOARD_ECHO + Duration::from_millis(1));
-        w.was_read(ms(600));
-        assert!(!w.reread(ms(700)), "a late event is the host's");
-    }
-
-    #[test]
-    fn a_text_the_clipboard_manager_puts_back_is_no_new_copy() {
-        let mut w = super::ClipboardWatch::new(std::time::Instant::now());
-        assert!(!w.is_put_back(""));
-        w.replaced("old".into(), "");
-        w.replaced(String::new(), "");
-        assert!(w.is_put_back("old"));
-        assert!(!w.is_put_back("old"), "once");
-        w.replaced("old".into(), "");
-        assert!(!w.is_put_back("new") && !w.is_put_back("old"));
-        w.replaced("old".into(), "");
-        w.replaced(String::new(), "new");
-        assert!(!w.is_put_back("old"), "the program copied a text of its own");
-    }
-
     /// The host pointer follows the program the pointer is with: a
     /// program's pointer is shown while its input goes to it, kept while
     /// another's shows, and shown again when the pointer comes back; a
@@ -3021,7 +2786,7 @@ mod tests {
     fn a_client_that_stops_reading_is_disconnected_not_waited_for() {
         let (server, client) = Conn::pair().unwrap();
         let c = Client::new(Arc::new(server), Peer { slot: 0, namespace: None, process: None, known: None }, false);
-        let msg = ServerMsg::Clipboard("x".repeat(60_000));
+        let msg = ServerMsg::Clipboard { text: "x".repeat(60_000), whole: true };
         let t = Instant::now();
         let mut sent = 0;
         while !c.outbox.borrow().dead {
@@ -3042,13 +2807,13 @@ mod tests {
         let (server, client) = Conn::pair().unwrap();
         let c = Client::new(Arc::new(server), Peer { slot: 0, namespace: None, process: None, known: None }, false);
         let count = 200u32;
-        for i in 0..count { c.send(&ServerMsg::Clipboard(format!("{i:05}{}", "y".repeat(20_000)))); }
+        for i in 0..count { c.send(&ServerMsg::Clipboard { text: format!("{i:05}{}", "y".repeat(20_000)), whole: true }); }
         assert!(!c.outbox.borrow().dead);
         let mut got = 0;
         while got < count {
             c.flush();
             while let Some((p, _)) = { client.set_recv_timeout(Some(Duration::from_millis(10))).unwrap(); client.recv().ok().flatten() } {
-                let Ok(ServerMsg::Clipboard(text)) = ServerMsg::decode(&p) else { panic!("clipboard") };
+                let Ok(ServerMsg::Clipboard { text, .. }) = ServerMsg::decode(&p) else { panic!("clipboard") };
                 assert_eq!(text[..5].parse::<u32>().unwrap(), got);
                 got += 1;
             }

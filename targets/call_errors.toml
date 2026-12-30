@@ -1667,6 +1667,8 @@ PMERR_PARAMETER_OUT_OF_RANGE = "answers: too little room; what fits is there"
 PMERR_INVALID_FLAG = "answers: no memory model, both, or not the one the format wants"
 PMERR_INVALID_INTEGER_ATOM = "answers: a format that is no atom"
 PMERR_INV_HMF = "own: CF_METAFILE with a handle that is no metafile"
+PMERR_INV_HBITMAP = "own: CF_BITMAP with a handle that is no bitmap"
+PMERR_INV_HPAL = "own (what_is_no_palette_is_refused): CF_PALETTE with a handle that is no palette"
 
 [WinSetClipbrdOwner, WinSetClipbrdViewer]
 PMERR_INVALID_HWND = "answers: no such window"

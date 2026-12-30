@@ -7,6 +7,7 @@
 //! - [`proto`]: the messages, strictly decoded;
 //! - [`transport`]: the `SOCK_SEQPACKET` socket in the session directory;
 //! - [`model`]: the server's stacking, activation and input routing;
+//! - [`clipboard`]: the session's clipboard, its rules (ADR-0249);
 //! - [`client`]: a Warpine process's connection (start the server if
 //!   needed, handshake, reader thread);
 //! - [`shutdown`]: the server ending on SIGTERM / SIGINT / SIGHUP;
@@ -19,6 +20,7 @@ pub mod proto;
 pub mod transport;
 pub mod model;
 pub mod calls;
+pub mod clipboard;
 pub mod services;
 pub mod client;
 pub mod shutdown;

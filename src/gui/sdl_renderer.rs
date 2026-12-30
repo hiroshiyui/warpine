@@ -16,7 +16,7 @@ use crate::loader::{SharedState, OS2Message, MutexExt,
     VK_F1, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6,
     VK_F7, VK_F8, VK_F9, VK_F10, VK_F11, VK_F12,
     VK_SHIFT, VK_CTRL, VK_ALT, VK_ALTGRAF, VK_CAPSLOCK, VK_PAUSE, VK_PRINTSCRN,
-    CF_TEXT, KC_PREVDOWN, WM_CHAR_REPEAT_SHIFT, WM_CHAR_SCANCODE_SHIFT, WM_CHAR_VKEY_SHIFT,
+    KC_PREVDOWN, WM_CHAR_REPEAT_SHIFT, WM_CHAR_SCANCODE_SHIFT, WM_CHAR_VKEY_SHIFT,
     FCF_TITLEBAR, FCF_SYSMENU, FCF_MINBUTTON, FCF_MAXBUTTON, FCF_HIDEBUTTON,
     FCF_SIZEBORDER,
     WM_SYSCOMMAND, SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE, SC_CLOSE, SC_HIDE, SC_TASKMANAGER,
@@ -1686,7 +1686,7 @@ impl SdlRenderer {
             let Some(f) = wm.get_window(vio.frame()) else { return };
             let state = f.style & (WS_MINIMIZED | WS_MAXIMIZED);
             let items = system_menu_items(state, vio.mode(), vio.mark().is_some(),
-                                          !wm.clipboard_text.is_empty());
+                                          !wm.clip.text.is_empty());
             (items, f.x + SYSMENU_ICON_X, dh as i32 - f.y - f.cy + chrome_title_height())
         };
         let items = self.system_menu_shown(items);
@@ -2143,7 +2143,7 @@ impl SdlRenderer {
             CMD_COPY => copied = vio.copy_mark(shared),
             CMD_COPY_ALL => copied = Some(vio.copy_all(shared)),
             CMD_PASTE => {
-                let text = shared.window_mgr.lock_or_recover().clipboard_text.clone();
+                let text = shared.window_mgr.lock_or_recover().clip.text.clone();
                 vio.paste(shared, &text);
             }
             _ => {}
@@ -2158,16 +2158,19 @@ impl SdlRenderer {
     /// Put `text` on the PM clipboard (`CF_TEXT`) and the host clipboard,
     /// as an entry field's Copy does (`pm_controls.rs`), from this thread.
     fn set_clipboard_text(&mut self, shared: &SharedState, text: String) {
-        {
-            let mut wm = shared.window_mgr.lock_or_recover();
-            wm.clipboard_text = text.clone();
-            // A guest CF_TEXT handle no longer holds the clipboard text.
-            wm.clipboard.insert(CF_TEXT, 0);
+        if !Self::clipboard_reachable(shared) {
+            log::warn!("[GUI] cannot set the host clipboard: a package's process sets it only while active");
+            return;
         }
-        if let Err(e) = self.set_host_clipboard(shared, &text) {
-            log::warn!("[GUI] cannot set the host clipboard: {e}");
+        match &self.host {
+            // (Everybody, this process too, is told of it.)
+            Host::Remote(r) => { r.link().send(&crate::desktop::proto::ClientMsg::Clipboard(text), None); }
+            Host::Local(_) => {
+                shared.window_mgr.lock_or_recover().local_clip_text(&text);
+                self.set_host_clipboard(&text);
+                self.cached_clipboard = text;
+            }
         }
-        self.cached_clipboard = text;
     }
 
     /// A key pressed while a pop-up menu is open, a PM frame is moved or
@@ -2407,23 +2410,11 @@ impl SdlRenderer {
         !crate::loader::inherit::guest_read_only() || shared.window_mgr.lock_or_recover().focused_hwnd() != 0
     }
 
-    /// Put `text` on the host clipboard (through the server, if any).
-    fn set_host_clipboard(&mut self, shared: &SharedState, text: &str) -> Result<(), String> {
-        if !Self::clipboard_reachable(shared) { return Err("a package's process sets it only while active".into()); }
-        match &self.host {
-            Host::Local(l) => l.video.clipboard().set_clipboard_text(text).map_err(|e| e.to_string()),
-            Host::Remote(r) => {
-                r.link().send(&crate::desktop::proto::ClientMsg::Clipboard(text.to_string()), None);
-                Ok(())
-            }
-        }
-    }
-
-    /// The host clipboard's text (as the server last reported it, if any).
-    fn host_clipboard(&self) -> Option<String> {
-        match &self.host {
-            Host::Local(l) => l.video.clipboard().clipboard_text().ok(),
-            Host::Remote(r) => Some(r.clipboard.clone()),
+    /// Put `text` on the host's clipboard, which without a desktop server
+    /// is this process's to keep.
+    fn set_host_clipboard(&self, text: &str) {
+        if let Host::Local(l) = &self.host && let Err(e) = l.video.clipboard().set_clipboard_text(text) {
+            log::warn!("[GUI] cannot set the host clipboard: {e}");
         }
     }
 
@@ -2477,7 +2468,7 @@ impl SdlRenderer {
         // The text as this program has it now: one emptied is not back.
         let (captured, modal, text) = {
             let wm = shared.window_mgr.lock_or_recover();
-            (wm.capture.hwnd() != 0, wm.system_modal_held(), wm.clipboard_text.clone())
+            (wm.capture.hwnd() != 0, wm.system_modal_held(), if wm.clip.whole { wm.clip.text.clone() } else { String::new() })
         };
         let Host::Remote(r) = &self.host else { return };
         let link = r.link();
@@ -2660,9 +2651,9 @@ impl SdlRenderer {
                     shared.window_mgr.lock_or_recover().session_resized(width, height);
                     self.force_full = true;
                 }
-                ServerMsg::Clipboard(text) => {
-                    if let Host::Remote(r) = &mut self.host { r.clipboard = text; }
-                    self.sync_host_clipboard(shared);
+                ServerMsg::Clipboard { text, whole } => {
+                    let mut wm = shared.window_mgr.lock_or_recover();
+                    (wm.clip.text, wm.clip.whole) = (text, whole);
                 }
                 ServerMsg::Flush { token } => {
                     self.composite_and_present(shared);
@@ -2725,29 +2716,18 @@ impl SdlRenderer {
         true
     }
 
-    /// Copy the host clipboard into `SharedState` so `WinQueryClipbrdData`
-    /// can read it. Called at start-up and when SDL reports a clipboard
+    /// Take the host's clipboard text for this process's clipboard, without
+    /// a desktop server. Called at start-up and when SDL reports a clipboard
     /// change or the desktop window gains focus — not on every loop
     /// iteration, since reading it allocates and on X11 can mean a round
     /// trip to the display server.
     fn sync_host_clipboard(&mut self, shared: &Arc<SharedState>) {
-        // A package's process takes the text once it is active (see
-        // `clipboard_reachable`); until then it is read again each pass.
-        if !Self::clipboard_reachable(shared) {
-            self.clipboard_synced = false;
-            return;
-        }
         self.clipboard_synced = true;
-        if let Some(host_text) = self.host_clipboard()
-            && host_text != self.cached_clipboard {
-                self.cached_clipboard = host_text.clone();
-                let mut wm = shared.window_mgr.lock_or_recover();
-                wm.clipboard_text = host_text;
-                wm.clipboard.insert(CF_TEXT, 0); // invalidate stale guest pointer
-                // Outside the serials' count (a push can arrive after this
-                // process's own later set): the next open reads the text
-                // again (code review of round ten).
-                wm.clipboard_serials.0 = 0;
+        if let Host::Local(l) = &self.host
+            && let Ok(text) = l.video.clipboard().clipboard_text()
+            && text != self.cached_clipboard {
+                shared.window_mgr.lock_or_recover().local_clip_text(&text);
+                self.cached_clipboard = text;
         }
     }
 
@@ -3829,14 +3809,8 @@ impl PmRenderer for SdlRenderer {
                     self.overlay_changed = true;
                 }
             }
-            // An API call's text: with a desktop server already taken by it
-            // (`ClipboardSet`, pm_remote.rs), so only remembered, as sending
-            // it again could undo a newer text of another program's.
             GUIMessage::SetClipboardText(text) => {
-                match &mut self.host {
-                    Host::Remote(r) => r.clipboard = text.clone(),
-                    Host::Local(_) => { let _ = self.set_host_clipboard(shared, &text); }
-                }
+                if text != self.cached_clipboard { self.set_host_clipboard(&text); }
                 self.cached_clipboard = text;
             }
             GUIMessage::SysColors { options, pairs } => match &self.host {

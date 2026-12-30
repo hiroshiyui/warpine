@@ -125,9 +125,17 @@ impl CallRouter {
     /// is given up after `CALL_EXPIRY`.
     pub fn call(&mut self, caller: ClientId, id: u32, hwnd: u32, now: Instant, expires: bool,
                 connected: impl Fn(ClientId) -> bool) -> Route {
+        if handle_slot(hwnd) == Some(caller) { return Route::Refuse; }
+        self.call_any(caller, id, hwnd, now, expires, connected)
+    }
+
+    /// [`Self::call`], on a window of the caller's own too: the clipboard's
+    /// messages reach another thread of its program with the same limit.
+    pub fn call_any(&mut self, caller: ClientId, id: u32, hwnd: u32, now: Instant, expires: bool,
+                    connected: impl Fn(ClientId) -> bool) -> Route {
         let Some(callee) = handle_slot(hwnd) else { return Route::Refuse };
         let in_flight = self.pending.values().filter(|p| p.caller == caller).count();
-        if callee == caller || !connected(callee) || in_flight >= MAX_PENDING_CALLS {
+        if !connected(callee) || in_flight >= MAX_PENDING_CALLS {
             return Route::Refuse;
         }
         self.next += 1;
