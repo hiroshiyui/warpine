@@ -97,6 +97,12 @@ pub enum Element {
     UsePath { how: PathUse, options: u32 },
     /// `GpiSetClipPath`: the path with its options, or no clip path.
     ClipPath(Option<u32>),
+    /// `GpiPolyLineDisjoint`: a line for every two points.
+    Lines(Vec<Pt>),
+    /// `GpiImage`: its bits, copied.
+    Image { width: u32, bits: Vec<u8> },
+    /// `GpiFloodFill`: while on the colour (`FF_SURFACE`), or up to it.
+    FloodFill { surface: bool, color: u32 },
     /// `GpiMarker`, `GpiPolyMarker`.
     Markers(Vec<Pt>),
     /// The `GpiCharString*` calls.
@@ -113,11 +119,12 @@ impl Element {
         use std::mem::{size_of, size_of_val};
         size_of::<Element>() + match self {
             Element::Attrs { changes, .. } => size_of_val(changes.as_slice()),
-            Element::PolyLine(points) | Element::Markers(points) => size_of_val(points.as_slice()),
+            Element::PolyLine(points) | Element::Lines(points) | Element::Markers(points) => size_of_val(points.as_slice()),
             Element::Curve { curve, points } => size_of_val(points.as_slice())
                 + if let Curve::Sharp(s) = curve { size_of_val(s.as_slice()) } else { 0 },
             Element::Polygons { polygons, .. } => size_of_val(polygons.as_slice())
                 + polygons.iter().map(|p| size_of_val(p.as_slice())).sum::<usize>(),
+            Element::Image { bits, .. } => bits.len(),
             Element::Text(call) => call.bytes.len() + call.increments.as_ref().map_or(0, |v| size_of_val(v.as_slice())),
             Element::Bitmap { points, .. } => size_of_val(points.as_slice()),
             Element::Bits { image, points, .. } => size_of_val(points.as_slice())
@@ -179,6 +186,12 @@ impl Loader {
             }
             Element::Line(to) => self.draw_line(hps, *to),
             Element::PolyLine(points) => self.draw_poly_line(hps, points),
+            Element::Lines(points) => points.chunks(2).try_for_each(|line| {
+                self.carry_out_element(hps, &Element::Move(line[0]))?;
+                self.draw_line(hps, line[1])
+            }),
+            Element::Image { width, bits } => self.draw_image(hps, *width, bits),
+            Element::FloodFill { surface, color } => self.flood_fill(hps, *surface, *color),
             Element::Box { control, to, round } => self.draw_gpi_box(hps, *control, *to, *round),
             Element::FullArc { control, multiplier } => self.draw_full_arc(hps, *control, *multiplier),
             Element::PartialArc { center, multiplier, start, sweep } =>

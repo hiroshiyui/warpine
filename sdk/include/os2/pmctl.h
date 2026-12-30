@@ -2003,6 +2003,14 @@ typedef struct _HCINFO {
 } HCINFO, *PHCINFO;
 LONG    APIENTRY DevQueryHardcopyCaps(HDC hdc, LONG lStartForm, LONG lForms, PHCINFO phciHcInfo);
 LONG    APIENTRY DevEscape(HDC hdc, LONG lCode, LONG lInCount, PBYTE pbInData, PLONG plOutCount, PBYTE pbOutData);
+typedef char STR16[16];
+typedef STR16 *PSTR16;
+typedef char STR32[32];
+typedef STR32 *PSTR32;
+typedef char STR64[64];
+typedef STR64 *PSTR64;
+BOOL    APIENTRY DevQueryDeviceNames(HAB hab, PCSZ pszDriverName, PLONG pldn, PSTR32 aDeviceName, PSTR64 aDeviceDesc,
+                                     PLONG pldt, PSTR16 aDataType);
 LONG    APIENTRY DevPostDeviceModes(HAB hab, PDRIVDATA pdrivDriverData, PCSZ pszDriverName, PCSZ pszDeviceName,
                                     PCSZ pszName, ULONG flOptions);
 SPLERR  APIENTRY SplEnumQueue(PCSZ pszComputerName, ULONG ulLevel, PVOID pBuf, ULONG cbBuf, PULONG pcReturned,

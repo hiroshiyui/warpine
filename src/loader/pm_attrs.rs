@@ -523,6 +523,10 @@ impl Loader {
                     None => GPI_ERROR,
                 }
             }
+            433 => {
+                // GpiQueryCharSet(HPS hps) → LONG
+                tell(Attr::CharSet, GPI_ALTERROR)
+            }
             533 => {
                 // GpiSetMarker(HPS hps, LONG lSymbol) → BOOL
                 set(Attr::MarkerSymbol)

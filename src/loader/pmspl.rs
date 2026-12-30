@@ -244,6 +244,8 @@ pub fn printer_cap(props: &JobProps, index: u32) -> u32 {
         CAPS_CHAR_WIDTH => char_w,
         CAPS_CHAR_HEIGHT => char_h,
         CAPS_MARKER_WIDTH | CAPS_MARKER_HEIGHT => super::pm_marker::DEFAULT_MARKER_PELS,
+        CAPS_COLOR_INDEX => super::pm_color::MAX_COLOR_INDEX,
+        CAPS_RASTER_CAPS => super::pm_bitmap::DEVICE_RASTER_CAPS,
         CAPS_ADDITIONAL_GRAPHICS => CAPS_SCALED_DEFAULT_MARKERS,
         CAPS_COLORS | CAPS_PHYS_COLORS => 1 << 24,
         CAPS_COLOR_PLANES => 1,

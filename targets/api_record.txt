@@ -1256,6 +1256,7 @@ PMGPI.389 GpiErase
 PMGPI.391 GpiExcludeClipRectangle
 PMGPI.392 GpiFillPath
 PMGPI.393 GpiFullArc
+PMGPI.395 GpiImage
 PMGPI.396 GpiIntersectClipRectangle
 PMGPI.398 GpiLine
 PMGPI.399 GpiLoadBitmap
@@ -1277,30 +1278,37 @@ PMGPI.416 GpiPolyMarker
 PMGPI.417 GpiPolySpline
 PMGPI.418 GpiPop
 PMGPI.419 GpiPtInRegion
+PMGPI.420 GpiPtVisible
 PMGPI.422 GpiQueryArcParams
 PMGPI.423 GpiQueryAttrMode
 PMGPI.424 GpiQueryBackColor
 PMGPI.425 GpiQueryBackMix
+PMGPI.426 GpiQueryBitmapDimension
 PMGPI.427 GpiQueryBitmapHandle
 PMGPI.428 GpiQueryBoundaryData
 PMGPI.429 GpiQueryCharAngle
 PMGPI.430 GpiQueryCharBox
 PMGPI.431 GpiQueryCharDirection
 PMGPI.432 GpiQueryCharMode
+PMGPI.433 GpiQueryCharSet
 PMGPI.434 GpiQueryCharShear
 PMGPI.435 GpiQueryClipBox
 PMGPI.436 GpiQueryClipRegion
 PMGPI.437 GpiQueryColor
+PMGPI.438 GpiQueryColorData
 PMGPI.439 GpiQueryColorIndex
 PMGPI.440 GpiQueryCp
 PMGPI.441 GpiQueryCurrentPosition
+PMGPI.442 GpiQueryDefCharBox
 PMGPI.443 GpiQueryDefaultViewMatrix
+PMGPI.444 GpiQueryDevice
 PMGPI.445 GpiQueryDeviceBitmapFormats
 PMGPI.446 GpiQueryDrawControl
 PMGPI.447 GpiQueryDrawingMode
 PMGPI.453 GpiQueryFontMetrics
 PMGPI.454 GpiQueryGraphicsField
 PMGPI.455 GpiQueryInitialSegmentAttrs
+PMGPI.456 GpiQueryKerningPairs
 PMGPI.457 GpiQueryLineEnd
 PMGPI.458 GpiQueryLineJoin
 PMGPI.459 GpiQueryLineType
@@ -1313,6 +1321,8 @@ PMGPI.465 GpiQueryMetaFileBits
 PMGPI.466 GpiQueryMetaFileLength
 PMGPI.467 GpiQueryMix
 PMGPI.468 GpiQueryModelTransformMatrix
+PMGPI.469 GpiQueryNearestColor
+PMGPI.470 GpiQueryNumberSetIds
 PMGPI.471 GpiQueryPS
 PMGPI.472 GpiQueryPageViewport
 PMGPI.473 GpiQueryPattern
@@ -1320,17 +1330,20 @@ PMGPI.474 GpiQueryPatternRefPoint
 PMGPI.475 GpiQueryPatternSet
 PMGPI.476 GpiQueryPel
 PMGPI.479 GpiQueryRGBColor
+PMGPI.480 GpiQueryRealColors
 PMGPI.481 GpiQueryRegionBox
 PMGPI.482 GpiQuerySegmentAttrs
 PMGPI.483 GpiQuerySegmentNames
 PMGPI.484 GpiQuerySegmentPriority
 PMGPI.485 GpiQuerySegmentTransformMatrix
+PMGPI.486 GpiQuerySetIds
 PMGPI.487 GpiQueryStopDraw
 PMGPI.489 GpiQueryTextBox
 PMGPI.490 GpiQueryViewingLimits
 PMGPI.491 GpiQueryViewingTransformMatrix
 PMGPI.492 GpiQueryWidthTable
 PMGPI.494 GpiRectInRegion
+PMGPI.495 GpiRectVisible
 PMGPI.496 GpiRemoveDynamics
 PMGPI.497 GpiResetBoundaryData
 PMGPI.498 GpiResetPS
@@ -1342,6 +1355,7 @@ PMGPI.503 GpiSetAttrMode
 PMGPI.504 GpiSetBackColor
 PMGPI.505 GpiSetBackMix
 PMGPI.506 GpiSetBitmap
+PMGPI.507 GpiSetBitmapDimension
 PMGPI.508 GpiSetBitmapId
 PMGPI.509 GpiSetCharAngle
 PMGPI.510 GpiSetCharBox
@@ -1385,7 +1399,9 @@ PMGPI.552 GpiSetViewingLimits
 PMGPI.553 GpiSetViewingTransformMatrix
 PMGPI.554 GpiStrokePath
 PMGPI.557 GpiWCBitBlt
+PMGPI.558 GpiPolyLineDisjoint
 PMGPI.559 GpiPathToRegion
+PMGPI.560 GpiFloodFill
 PMGPI.563 GpiOutlinePath
 PMGPI.564 GpiTranslate
 PMGPI.565 GpiScale
@@ -1395,6 +1411,7 @@ PMGPI.569 GpiQueryDefViewingLimits
 PMGPI.570 GpiSetDefArcParams
 PMGPI.572 GpiSetDefViewingLimits
 PMGPI.573 GpiQueryBitmapParameters
+PMGPI.574 GpiQueryLogicalFont
 PMGPI.577 GpiDeletePalette
 PMGPI.578 GpiSelectPalette
 PMGPI.579 GpiQueryPalette
@@ -1422,6 +1439,7 @@ PMGPI.603 GpiDrawBits
 PMGPI.604 DevCloseDC
 PMGPI.605 DevEscape
 PMGPI.606 DevQueryCaps
+PMGPI.607 DevQueryDeviceNames
 PMGPI.608 DevQueryHardcopyCaps
 PMGPI.609 DevPostDeviceModes
 PMGPI.610 DevOpenDC
@@ -2809,6 +2827,7 @@ mark PMGPI.DevEscape = stable
 mark PMGPI.DevOpenDC = stable
 mark PMGPI.DevPostDeviceModes = stable
 mark PMGPI.DevQueryCaps = stable
+mark PMGPI.DevQueryDeviceNames = stable
 mark PMGPI.DevQueryHardcopyCaps = stable
 mark PMGPI.GpiAnimatePalette = stable
 mark PMGPI.GpiAssociate = stable
@@ -2855,8 +2874,10 @@ mark PMGPI.GpiEqualRegion = stable
 mark PMGPI.GpiErase = stable
 mark PMGPI.GpiExcludeClipRectangle = stable
 mark PMGPI.GpiFillPath = stable
+mark PMGPI.GpiFloodFill = stable
 mark PMGPI.GpiFrameRegion = stable
 mark PMGPI.GpiFullArc = stable
+mark PMGPI.GpiImage = stable
 mark PMGPI.GpiIntersectClipRectangle = stable
 mark PMGPI.GpiLine = stable
 mark PMGPI.GpiLoadBitmap = stable
@@ -2876,17 +2897,20 @@ mark PMGPI.GpiPointArc = stable
 mark PMGPI.GpiPolyFillet = stable
 mark PMGPI.GpiPolyFilletSharp = stable
 mark PMGPI.GpiPolyLine = stable
+mark PMGPI.GpiPolyLineDisjoint = stable
 mark PMGPI.GpiPolyMarker = stable
 mark PMGPI.GpiPolySpline = stable
 mark PMGPI.GpiPolygons = stable
 mark PMGPI.GpiPop = stable
 mark PMGPI.GpiPtInRegion = stable
+mark PMGPI.GpiPtVisible = stable
 mark PMGPI.GpiQueryArcParams = stable
 mark PMGPI.GpiQueryAttrMode = stable
 mark PMGPI.GpiQueryAttrs = stable
 mark PMGPI.GpiQueryBackColor = stable
 mark PMGPI.GpiQueryBackMix = stable
 mark PMGPI.GpiQueryBitmapBits = stable
+mark PMGPI.GpiQueryBitmapDimension = stable
 mark PMGPI.GpiQueryBitmapHandle = stable
 mark PMGPI.GpiQueryBitmapInfoHeader = stable
 mark PMGPI.GpiQueryBitmapParameters = stable
@@ -2897,19 +2921,23 @@ mark PMGPI.GpiQueryCharBreakExtra = stable
 mark PMGPI.GpiQueryCharDirection = stable
 mark PMGPI.GpiQueryCharExtra = stable
 mark PMGPI.GpiQueryCharMode = stable
+mark PMGPI.GpiQueryCharSet = stable
 mark PMGPI.GpiQueryCharShear = stable
 mark PMGPI.GpiQueryCharStringPos = stable
 mark PMGPI.GpiQueryCharStringPosAt = stable
 mark PMGPI.GpiQueryClipBox = stable
 mark PMGPI.GpiQueryClipRegion = stable
 mark PMGPI.GpiQueryColor = stable
+mark PMGPI.GpiQueryColorData = stable
 mark PMGPI.GpiQueryColorIndex = stable
 mark PMGPI.GpiQueryCp = stable
 mark PMGPI.GpiQueryCurrentPosition = stable
 mark PMGPI.GpiQueryDefArcParams = stable
 mark PMGPI.GpiQueryDefAttrs = stable
+mark PMGPI.GpiQueryDefCharBox = stable
 mark PMGPI.GpiQueryDefViewingLimits = stable
 mark PMGPI.GpiQueryDefaultViewMatrix = stable
+mark PMGPI.GpiQueryDevice = stable
 mark PMGPI.GpiQueryDeviceBitmapFormats = stable
 mark PMGPI.GpiQueryDrawControl = stable
 mark PMGPI.GpiQueryDrawingMode = stable
@@ -2917,12 +2945,14 @@ mark PMGPI.GpiQueryFontMetrics = stable
 mark PMGPI.GpiQueryFonts = stable
 mark PMGPI.GpiQueryGraphicsField = stable
 mark PMGPI.GpiQueryInitialSegmentAttrs = stable
+mark PMGPI.GpiQueryKerningPairs = stable
 mark PMGPI.GpiQueryLineEnd = stable
 mark PMGPI.GpiQueryLineJoin = stable
 mark PMGPI.GpiQueryLineType = stable
 mark PMGPI.GpiQueryLineWidth = stable
 mark PMGPI.GpiQueryLineWidthGeom = stable
 mark PMGPI.GpiQueryLogColorTable = stable
+mark PMGPI.GpiQueryLogicalFont = stable
 mark PMGPI.GpiQueryMarker = stable
 mark PMGPI.GpiQueryMarkerBox = stable
 mark PMGPI.GpiQueryMarkerSet = stable
@@ -2930,7 +2960,9 @@ mark PMGPI.GpiQueryMetaFileBits = stable
 mark PMGPI.GpiQueryMetaFileLength = stable
 mark PMGPI.GpiQueryMix = stable
 mark PMGPI.GpiQueryModelTransformMatrix = stable
+mark PMGPI.GpiQueryNearestColor = stable
 mark PMGPI.GpiQueryNearestPaletteIndex = stable
+mark PMGPI.GpiQueryNumberSetIds = stable
 mark PMGPI.GpiQueryPS = stable
 mark PMGPI.GpiQueryPageViewport = stable
 mark PMGPI.GpiQueryPalette = stable
@@ -2940,12 +2972,14 @@ mark PMGPI.GpiQueryPatternRefPoint = stable
 mark PMGPI.GpiQueryPatternSet = stable
 mark PMGPI.GpiQueryPel = stable
 mark PMGPI.GpiQueryRGBColor = stable
+mark PMGPI.GpiQueryRealColors = stable
 mark PMGPI.GpiQueryRegionBox = stable
 mark PMGPI.GpiQueryRegionRects = stable
 mark PMGPI.GpiQuerySegmentAttrs = stable
 mark PMGPI.GpiQuerySegmentNames = stable
 mark PMGPI.GpiQuerySegmentPriority = stable
 mark PMGPI.GpiQuerySegmentTransformMatrix = stable
+mark PMGPI.GpiQuerySetIds = stable
 mark PMGPI.GpiQueryStopDraw = stable
 mark PMGPI.GpiQueryTextAlignment = stable
 mark PMGPI.GpiQueryTextBox = stable
@@ -2953,6 +2987,7 @@ mark PMGPI.GpiQueryViewingLimits = stable
 mark PMGPI.GpiQueryViewingTransformMatrix = stable
 mark PMGPI.GpiQueryWidthTable = stable
 mark PMGPI.GpiRectInRegion = stable
+mark PMGPI.GpiRectVisible = stable
 mark PMGPI.GpiRemoveDynamics = stable
 mark PMGPI.GpiResetBoundaryData = stable
 mark PMGPI.GpiResetPS = stable
@@ -2970,6 +3005,7 @@ mark PMGPI.GpiSetBackColor = stable
 mark PMGPI.GpiSetBackMix = stable
 mark PMGPI.GpiSetBitmap = stable
 mark PMGPI.GpiSetBitmapBits = stable
+mark PMGPI.GpiSetBitmapDimension = stable
 mark PMGPI.GpiSetBitmapId = stable
 mark PMGPI.GpiSetCharAngle = stable
 mark PMGPI.GpiSetCharBox = stable
@@ -3652,6 +3688,7 @@ call DevEscape = (u32, i32, i32, *u8, *i32, *u8) -> i32
 call DevOpenDC = (u32, i32, *const char, i32, **char, u32) -> u32
 call DevPostDeviceModes = (u32, *struct _DRIVDATA, *const char, *const char, *const char, u32) -> i32
 call DevQueryCaps = (u32, i32, i32, *i32) -> u32
+call DevQueryDeviceNames = (u32, *const char, *i32, *[char; 32], *[char; 64], *i32, *[char; 16]) -> u32
 call DevQueryHardcopyCaps = (u32, i32, i32, *struct _HCINFO) -> i32
 call DosAcknowledgeSignalException = (u32) -> u32
 call DosAddMuxWaitSem = (u32, *struct _SEMRECORD) -> u32
@@ -3904,7 +3941,7 @@ call GpiCopyMetaFile = (u32) -> u32
 call GpiCreateBitmap = (u32, *struct _BITMAPINFOHEADER2, u32, *u8, *struct _BITMAPINFO2) -> u32
 call GpiCreateEllipticRegion = (u32, *struct _RECTL) -> u32
 call GpiCreateLogColorTable = (u32, u32, i32, i32, i32, *i32) -> u32
-call GpiCreateLogFont = (u32, *char, i32, *struct _FATTRS) -> i32
+call GpiCreateLogFont = (u32, *[char; 8], i32, *struct _FATTRS) -> i32
 call GpiCreatePS = (u32, u32, *struct _SIZEL, u32) -> u32
 call GpiCreatePalette = (u32, u32, u32, u32, *u32) -> u32
 call GpiCreatePolygonRegion = (u32, u32, *struct _POLYGON, u32) -> u32
@@ -3929,8 +3966,10 @@ call GpiEqualRegion = (u32, u32, u32) -> i32
 call GpiErase = (u32) -> u32
 call GpiExcludeClipRectangle = (u32, *struct _RECTL) -> i32
 call GpiFillPath = (u32, i32, i32) -> i32
+call GpiFloodFill = (u32, i32, i32) -> i32
 call GpiFrameRegion = (u32, u32, *struct _SIZEL) -> i32
 call GpiFullArc = (u32, i32, i32) -> i32
+call GpiImage = (u32, i32, *struct _SIZEL, i32, *u8) -> i32
 call GpiIntersectClipRectangle = (u32, *struct _RECTL) -> i32
 call GpiLine = (u32, *struct _POINTL) -> i32
 call GpiLoadBitmap = (u32, u32, u32, i32, i32) -> u32
@@ -3950,17 +3989,20 @@ call GpiPointArc = (u32, *struct _POINTL) -> i32
 call GpiPolyFillet = (u32, i32, *struct _POINTL) -> i32
 call GpiPolyFilletSharp = (u32, i32, *struct _POINTL, *i32) -> i32
 call GpiPolyLine = (u32, i32, *struct _POINTL) -> i32
+call GpiPolyLineDisjoint = (u32, i32, *struct _POINTL) -> i32
 call GpiPolyMarker = (u32, i32, *struct _POINTL) -> i32
 call GpiPolySpline = (u32, i32, *struct _POINTL) -> i32
 call GpiPolygons = (u32, u32, *struct _POLYGON, u32, u32) -> i32
 call GpiPop = (u32, i32) -> u32
 call GpiPtInRegion = (u32, u32, *struct _POINTL) -> i32
+call GpiPtVisible = (u32, *struct _POINTL) -> i32
 call GpiQueryArcParams = (u32, *struct _ARCPARAMS) -> u32
 call GpiQueryAttrMode = (u32) -> i32
 call GpiQueryAttrs = (u32, i32, u32, *void) -> i32
 call GpiQueryBackColor = (u32) -> i32
 call GpiQueryBackMix = (u32) -> i32
 call GpiQueryBitmapBits = (u32, i32, i32, *u8, *struct _BITMAPINFO2) -> i32
+call GpiQueryBitmapDimension = (u32, *struct _SIZEL) -> u32
 call GpiQueryBitmapHandle = (u32, i32) -> u32
 call GpiQueryBitmapInfoHeader = (u32, *struct _BITMAPINFOHEADER2) -> u32
 call GpiQueryBitmapParameters = (u32, *struct _BITMAPINFOHEADER) -> u32
@@ -3971,19 +4013,23 @@ call GpiQueryCharBreakExtra = (u32, *i32) -> u32
 call GpiQueryCharDirection = (u32) -> i32
 call GpiQueryCharExtra = (u32, *i32) -> u32
 call GpiQueryCharMode = (u32) -> i32
+call GpiQueryCharSet = (u32) -> i32
 call GpiQueryCharShear = (u32, *struct _POINTL) -> u32
 call GpiQueryCharStringPos = (u32, u32, i32, *const char, *i32, *struct _POINTL) -> u32
 call GpiQueryCharStringPosAt = (u32, *struct _POINTL, u32, i32, *const char, *i32, *struct _POINTL) -> u32
 call GpiQueryClipBox = (u32, *struct _RECTL) -> i32
 call GpiQueryClipRegion = (u32) -> u32
 call GpiQueryColor = (u32) -> i32
+call GpiQueryColorData = (u32, i32, *i32) -> u32
 call GpiQueryColorIndex = (u32, u32, i32) -> i32
 call GpiQueryCp = (u32) -> u32
 call GpiQueryCurrentPosition = (u32, *struct _POINTL) -> u32
 call GpiQueryDefArcParams = (u32, *struct _ARCPARAMS) -> u32
 call GpiQueryDefAttrs = (u32, i32, u32, *void) -> u32
+call GpiQueryDefCharBox = (u32, *struct _SIZEL) -> u32
 call GpiQueryDefViewingLimits = (u32, *struct _RECTL) -> u32
 call GpiQueryDefaultViewMatrix = (u32, i32, *struct _MATRIXLF) -> u32
+call GpiQueryDevice = (u32) -> u32
 call GpiQueryDeviceBitmapFormats = (u32, i32, *i32) -> u32
 call GpiQueryDrawControl = (u32, i32) -> i32
 call GpiQueryDrawingMode = (u32) -> i32
@@ -3991,12 +4037,14 @@ call GpiQueryFontMetrics = (u32, i32, *struct _FONTMETRICS) -> u32
 call GpiQueryFonts = (u32, u32, *const char, *i32, i32, *struct _FONTMETRICS) -> i32
 call GpiQueryGraphicsField = (u32, *struct _RECTL) -> u32
 call GpiQueryInitialSegmentAttrs = (u32, i32) -> i32
+call GpiQueryKerningPairs = (u32, i32, *struct _KERNINGPAIRS) -> i32
 call GpiQueryLineEnd = (u32) -> i32
 call GpiQueryLineJoin = (u32) -> i32
 call GpiQueryLineType = (u32) -> i32
 call GpiQueryLineWidth = (u32) -> i32
 call GpiQueryLineWidthGeom = (u32) -> i32
 call GpiQueryLogColorTable = (u32, u32, i32, i32, *i32) -> i32
+call GpiQueryLogicalFont = (u32, i32, *[char; 8], *struct _FATTRS, i32) -> u32
 call GpiQueryMarker = (u32) -> i32
 call GpiQueryMarkerBox = (u32, *struct _SIZEF) -> u32
 call GpiQueryMarkerSet = (u32) -> i32
@@ -4004,7 +4052,9 @@ call GpiQueryMetaFileBits = (u32, i32, i32, *u8) -> u32
 call GpiQueryMetaFileLength = (u32) -> i32
 call GpiQueryMix = (u32) -> i32
 call GpiQueryModelTransformMatrix = (u32, i32, *struct _MATRIXLF) -> u32
+call GpiQueryNearestColor = (u32, u32, i32) -> i32
 call GpiQueryNearestPaletteIndex = (u32, u32) -> i32
+call GpiQueryNumberSetIds = (u32) -> i32
 call GpiQueryPS = (u32, *struct _SIZEL) -> u32
 call GpiQueryPageViewport = (u32, *struct _RECTL) -> u32
 call GpiQueryPalette = (u32) -> u32
@@ -4014,12 +4064,14 @@ call GpiQueryPatternRefPoint = (u32, *struct _POINTL) -> u32
 call GpiQueryPatternSet = (u32) -> i32
 call GpiQueryPel = (u32, *struct _POINTL) -> i32
 call GpiQueryRGBColor = (u32, u32, i32) -> i32
+call GpiQueryRealColors = (u32, u32, i32, i32, *i32) -> i32
 call GpiQueryRegionBox = (u32, u32, *struct _RECTL) -> i32
 call GpiQueryRegionRects = (u32, u32, *struct _RECTL, *struct _RGNRECT, *struct _RECTL) -> u32
 call GpiQuerySegmentAttrs = (u32, i32, i32) -> i32
 call GpiQuerySegmentNames = (u32, i32, i32, i32, *i32) -> i32
 call GpiQuerySegmentPriority = (u32, i32, i32) -> i32
 call GpiQuerySegmentTransformMatrix = (u32, i32, i32, *struct _MATRIXLF) -> u32
+call GpiQuerySetIds = (u32, i32, *i32, *[char; 8], *i32) -> u32
 call GpiQueryStopDraw = (u32) -> i32
 call GpiQueryTextAlignment = (u32, *i32, *i32) -> u32
 call GpiQueryTextBox = (u32, i32, *char, i32, *struct _POINTL) -> u32
@@ -4027,6 +4079,7 @@ call GpiQueryViewingLimits = (u32, *struct _RECTL) -> u32
 call GpiQueryViewingTransformMatrix = (u32, i32, *struct _MATRIXLF) -> u32
 call GpiQueryWidthTable = (u32, i32, i32, *i32) -> u32
 call GpiRectInRegion = (u32, u32, *struct _RECTL) -> i32
+call GpiRectVisible = (u32, *struct _RECTL) -> i32
 call GpiRemoveDynamics = (u32, i32, i32) -> u32
 call GpiResetBoundaryData = (u32) -> u32
 call GpiResetPS = (u32, u32) -> u32
@@ -4044,6 +4097,7 @@ call GpiSetBackColor = (u32, i32) -> u32
 call GpiSetBackMix = (u32, i32) -> u32
 call GpiSetBitmap = (u32, u32) -> u32
 call GpiSetBitmapBits = (u32, i32, i32, *u8, *struct _BITMAPINFO2) -> i32
+call GpiSetBitmapDimension = (u32, *struct _SIZEL) -> u32
 call GpiSetBitmapId = (u32, u32, i32) -> u32
 call GpiSetCharAngle = (u32, *struct _GRADIENTL) -> u32
 call GpiSetCharBox = (u32, *struct _SIZEF) -> u32
@@ -5186,6 +5240,7 @@ type KBDHWID = struct _KBDHWID
 type KBDINFO = struct _KBDINFO
 type KBDKEYINFO = struct _KBDKEYINFO
 type KBDTRANS = struct _KBDTRANS
+type KERNINGPAIRS = struct _KERNINGPAIRS
 type LBOXINFO = struct _LBOXINFO
 type LHANDLE = u32
 type LINEBUNDLE = struct _LINEBUNDLE
@@ -5364,6 +5419,7 @@ type PKBDHWID = *struct _KBDHWID
 type PKBDINFO = *struct _KBDINFO
 type PKBDKEYINFO = *struct _KBDKEYINFO
 type PKBDTRANS = *struct _KBDTRANS
+type PKERNINGPAIRS = *struct _KERNINGPAIRS
 type PLBOXINFO = *struct _LBOXINFO
 type PLINEBUNDLE = *struct _LINEBUNDLE
 type PLISTIO = *struct _LISTIO_CB
@@ -5467,7 +5523,10 @@ type PSORTFASTINFO = *struct _SORTFASTINFO
 type PSPBCDATA = *struct _SPBCDATA
 type PSTARTDATA = *struct _STARTDATA
 type PSTATUSDATA = *struct _STATUSDATA
-type PSTR8 = *char
+type PSTR16 = *[char; 16]
+type PSTR32 = *[char; 32]
+type PSTR64 = *[char; 64]
+type PSTR8 = *[char; 8]
 type PSTRINGINBUF = *struct _STRINGINBUF
 type PSWBLOCK = *struct _SWBLOCK
 type PSWCNTRL = *struct _SWCNTRL
@@ -5535,6 +5594,9 @@ type SPBCDATA = struct _SPBCDATA
 type SPLERR = u32
 type STARTDATA = struct _STARTDATA
 type STATUSDATA = struct _STATUSDATA
+type STR16 = [char; 16]
+type STR32 = [char; 32]
+type STR64 = [char; 64]
 type STR8 = [char; 8]
 type STRINGINBUF = struct _STRINGINBUF
 type SWBLOCK = struct _SWBLOCK
@@ -5733,6 +5795,7 @@ struct _KBDHWID = 8 bytes, aligned to 2
 struct _KBDINFO = 10 bytes, aligned to 2
 struct _KBDKEYINFO = 10 bytes, aligned to 2
 struct _KBDTRANS = 18 bytes, aligned to 2
+struct _KERNINGPAIRS = 8 bytes, aligned to 2
 struct _LBOXINFO = 16 bytes, aligned to 2
 struct _LINEBUNDLE = 28 bytes, aligned to 2
 struct _LISTIO_CB = 32: 52 bytes, aligned to 4 | 64: 56 bytes, aligned to 4
@@ -6618,6 +6681,9 @@ field _KBDTRANS.fsState = at 4: u16
 field _KBDTRANS.fsXlate = at 12: u16
 field _KBDTRANS.sZero = at 16: u16
 field _KBDTRANS.time = at 6: u32
+field _KERNINGPAIRS.lKerningAmount = at 4: i32
+field _KERNINGPAIRS.sFirstChar = at 0: i16
+field _KERNINGPAIRS.sSecondChar = at 2: i16
 field _LBOXINFO.lItemIndex = at 0: i32
 field _LBOXINFO.reserved = at 8: u32
 field _LBOXINFO.reserved2 = at 12: u32
@@ -8709,6 +8775,7 @@ const FE_TOWARDZERO = 3072 i32
 const FE_UNDERFLOW = 16 i32
 const FE_UPWARD = 2048 i32
 const FF_ACTIVE = 2 i32
+const FF_BOUNDARY = 0 i32
 const FF_DIALOGBOX = 256 i32
 const FF_DLGDISMISSED = 16 i32
 const FF_FLASHHILITE = 4 i32
@@ -8716,6 +8783,7 @@ const FF_FLASHWINDOW = 1 i32
 const FF_OWNERDISABLED = 32 i32
 const FF_OWNERHIDDEN = 8 i32
 const FF_SELECTED = 64 i32
+const FF_SURFACE = 1 i32
 const FID_CLIENT = 32776 i32
 const FID_HORZSCROLL = 32775 i32
 const FID_MENU = 32773 i32
@@ -8798,6 +8866,8 @@ const FNTS_OWNERDRAWPREVIEW = 4 i32
 const FNTS_PROPORTIONALONLY = 2048 i32
 const FNTS_RESETBUTTON = 32 i32
 const FNTS_SUCCESSFUL = 0 i32
+const FONT_DEFAULT = 1 i32
+const FONT_MATCH = 2 i32
 const FOPEN_MAX = 32 i32
 const FORMNAME_SIZE = 31 i32
 const FPATH_ALTERNATE = 0 i32
@@ -8849,6 +8919,7 @@ const HANDTYPE_PIPE = 2 i32
 const HBM_ERROR = 4294967295 u32
 const HCAPS_CURRENT = 1 i32
 const HCAPS_SELECTABLE = 2 i32
+const HDC_ERROR = 4294967295 u32
 const HDIR_CREATE = 4294967295 u32
 const HDIR_SYSTEM = 1 u32
 const HF_STDERR = 2 i32
@@ -9064,6 +9135,8 @@ const LBB_JOIN = 256 i32
 const LBB_MIX_MODE = 4 i32
 const LBB_TYPE = 64 i32
 const LBB_WIDTH = 16 i32
+const LCIDT_BITMAP = 7 i32
+const LCIDT_FONT = 6 i32
 const LCID_ALL = 32: -1 i32 | 64: -1 i64
 const LCID_DEFAULT = 0 i32
 const LCOLF_CONSECRGB = 2 i32
@@ -9071,6 +9144,8 @@ const LCOLF_DEFAULT = 0 i32
 const LCOLF_INDRGB = 1 i32
 const LCOLF_PALETTE = 4 i32
 const LCOLF_RGB = 3 i32
+const LCOLOPT_INDEX = 2 i32
+const LCOLOPT_REALIZED = 1 i32
 const LCOL_OVERRIDE_DEFAULT_COLORS = 8 i32
 const LCOL_PURECOLOR = 4 i32
 const LCOL_REALIZABLE = 2 i32
@@ -10124,8 +10199,18 @@ const PU_POSITIONONITEM = 1 i32
 const PU_SELECTITEM = 32 i32
 const PU_TWIPS = 28 i32
 const PU_VCONSTRAIN = 4 i32
+const PVIS_ERROR = 0 i32
+const PVIS_INVISIBLE = 1 i32
+const PVIS_VISIBLE = 2 i32
+const QCD_LCT_FORMAT = 0 i32
+const QCD_LCT_HIINDEX = 2 i32
+const QCD_LCT_LOINDEX = 1 i32
+const QCD_LCT_OPTIONS = 3 i32
 const QF_PRIVATE = 2 i32
 const QF_PUBLIC = 1 i32
+const QLCT_ERROR = -1 i32
+const QLCT_NOTLOADED = -1 i32
+const QLCT_RGB = -2 i32
 const QNLEN = 12 i32
 const QPF_ID1COLORINDEX = 2 i32
 const QPF_ID2COLORINDEX = 4 i32
@@ -10236,6 +10321,10 @@ const RT_STRING = 5 i32
 const RUM_IN = 1 i32
 const RUM_INOUT = 3 i32
 const RUM_OUT = 2 i32
+const RVIS_ERROR = 0 i32
+const RVIS_INVISIBLE = 1 i32
+const RVIS_PARTIAL = 2 i32
+const RVIS_VISIBLE = 3 i32
 const SAF_BACKGROUND = 16 i32
 const SAF_INSTALLEDCMDLINE = 1 i32
 const SAF_MAXIMIZED = 4 i32

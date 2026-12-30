@@ -113,6 +113,48 @@ impl Loader {
         self.open_job_dialog(hmq, data, &props)
     }
 
+    /// DevQueryDeviceNames: the devices of driver `driver` (their names and
+    /// descriptions) and the data types it takes, each with its count: how
+    /// many there is room for, 0 to be told how many there are, and how
+    /// many were written.
+    pub(super) fn dev_query_device_names(&self, driver: u32, devices: (u32, [u32; 2]), types: (u32, [u32; 1])) -> Result<(), u32> {
+        let name = if driver == 0 { String::new() } else { self.read_guest_string(driver) };
+        // The driver's file may be named.
+        let base = name.rsplit(['\\', '/', ':']).next().unwrap_or_default();
+        let base = base.split_once('.').filter(|(_, ext)| ext.eq_ignore_ascii_case("DRV")).map_or(base, |(base, _)| base);
+        if !print_forms::is_driver(base) { return Err(PMERR_DRIVER_NOT_FOUND); }
+        const DEVICES: [[(&str, usize); 2]; 1] = [[(print_forms::DEVICE_NAME, 32), (print_forms::DEVICE_NAME, 64)]];
+        const TYPES: [[(&str, usize); 1]; 1] = [[("PM_Q_RAW", 16)]];
+        let given = (self.list_room(devices, &DEVICES)?, self.list_room(types, &TYPES)?);
+        self.tell_list(devices, &DEVICES, given.0)?;
+        self.tell_list(types, &TYPES, given.1)
+    }
+
+    /// How many of `list`'s records there is room for at `arrays`, by the
+    /// count at `count`.
+    fn list_room<const N: usize>(&self, (count, arrays): (u32, [u32; N]), list: &[[(&str, usize); N]]) -> Result<usize, u32> {
+        let room = (count != 0).then(|| self.guest_read::<i32>(count)).flatten().ok_or(PMERR_INVALID_PARAMETERS)?;
+        let n = usize::try_from(room).map_err(|_| PMERR_INV_LENGTH_OR_COUNT)?.min(list.len());
+        let fits = |at: u32, len: usize| at != 0 && self.guest_output_ok(at, len);
+        if !fits(count, 4) || n > 0 && !(0..N).all(|a| fits(arrays[a], n * list[0][a].1)) { return Err(PMERR_INVALID_PARAMETERS); }
+        Ok(n)
+    }
+
+    /// Write the first `n` records of `list`, or with no room for any how
+    /// many there are.
+    fn tell_list<const N: usize>(&self, (count, arrays): (u32, [u32; N]), list: &[[(&str, usize); N]], n: usize) -> Result<(), u32> {
+        for (a, &at) in arrays.iter().enumerate() {
+            let bytes: Vec<u8> = list[..n].iter().flat_map(|record| {
+                let (text, len) = record[a];
+                let mut field = vec![0; len];
+                field[..text.len()].copy_from_slice(text.as_bytes());
+                field
+            }).collect();
+            self.tell_bytes(at, &bytes)?;
+        }
+        self.tell_bytes(count, &(if n == 0 { list.len() } else { n } as u32).to_le_bytes())
+    }
+
     /// Open the dialog for queue `hmq`, `props` shown.
     fn open_job_dialog(&self, hmq: u32, data: GuestPtr, props: &JobProps) -> ApiResult {
         let hwnd = {

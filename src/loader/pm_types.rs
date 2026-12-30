@@ -380,6 +380,8 @@ pub struct Bitmap {
     pub surface: SharedSurface,
     pub bit_count: u16,
     pub planes: u16,
+    /// `GpiSetBitmapDimension`: its width and height in 0.1 mm.
+    pub dimension: (i32, i32),
     /// Its pels when made, counted in `WindowManager::bitmap_pels`.
     pels: u64,
     /// The host pixels of its copy at the session's scale (0 without
@@ -427,6 +429,10 @@ pub enum DeviceContext {
     /// `OD_METAFILE` (ADR-0212): its presentation spaces draw into this
     /// page bitmap, the picture of the metafile `DevCloseDC` gives.
     Metafile(u32),
+    /// The device context of a presentation space PM gave out (`WinGetPS`,
+    /// `WinBeginPaint`), made when `GpiQueryDevice` asks for it: it goes
+    /// with that presentation space, and only tells of the device.
+    OfPs(u32),
 }
 
 /// Who created a presentation space.
@@ -449,6 +455,16 @@ pub struct LogFont {
     pub lines: u16,
 }
 
+/// A logical font of a local identifier, with what `GpiCreateLogFont` was
+/// given for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogicalFont {
+    pub font: LogFont,
+    /// Its name (`STR8`) and its `FATTRS`.
+    pub name: [u8; super::pm_setids::FONT_NAME_LEN],
+    pub attrs: [u8; super::pm_fontdlg::FATTRS_SIZE],
+}
+
 #[derive(Clone)]
 pub struct PresentationSpace {
     pub hps: u32,
@@ -460,6 +476,8 @@ pub struct PresentationSpace {
     /// Logical colour table entries loaded with `LCOLF_CONSECRGB` /
     /// `LCOLF_INDRGB`, overriding the default table (index → RGB).
     pub color_table: std::collections::BTreeMap<u32, u32>,
+    /// `GpiCreateLogColorTable`'s options `GpiQueryColorData` tells of.
+    pub color_options: u32,
     /// Associated device context (0 = none).
     pub hdc: u32,
     /// Bitmap selected with `GpiSetBitmap` (0 = none).
@@ -478,7 +496,7 @@ pub struct PresentationSpace {
     /// of the window's own `WS_CLIPSIBLINGS` and `WS_CLIPCHILDREN`.
     pub clip_out: Option<(u32, u32)>,
     /// Logical fonts created by `GpiCreateLogFont`, keyed by LCID.
-    pub log_fonts: HashMap<u32, LogFont>,
+    pub log_fonts: HashMap<u32, LogicalFont>,
     /// Bitmaps tagged with a local identifier (`GpiSetBitmapId`), keyed by
     /// LCID; a pattern set may name one (round eight P7).
     pub bitmap_ids: HashMap<u32, u32>,
@@ -534,6 +552,7 @@ impl PresentationSpace {
             attrs: super::pm_attrs::Attrs::default(),
             rgb_mode: false,
             color_table: std::collections::BTreeMap::new(),
+            color_options: 0,
             hdc: 0,
             bitmap: 0,
             origin: PsOrigin::Created,
@@ -631,7 +650,7 @@ impl PresentationSpace {
     }
 
     fn logical_font(&self) -> Option<&LogFont> {
-        self.log_fonts.get(&self.attr(super::pm_attrs::Attr::CharSet))
+        self.log_fonts.get(&self.attr(super::pm_attrs::Attr::CharSet)).map(|f| &f.font)
     }
 }
 
@@ -2604,7 +2623,7 @@ impl WindowManager {
         self.bitmap_pels += pels;
         let host_px = self.give_host_copy(&mut surface);
         self.bitmaps.insert(h, Bitmap {
-            surface: Arc::new(Mutex::new(surface)), bit_count, planes, pels, host_px,
+            surface: Arc::new(Mutex::new(surface)), bit_count, planes, dimension: (0, 0), pels, host_px,
         });
         h
     }

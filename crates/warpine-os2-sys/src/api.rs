@@ -4024,7 +4024,7 @@ pub type COLOR = LONG;
 
 pub type STR8 = [i8; 8];
 
-pub type PSTR8 = *mut i8;
+pub type PSTR8 = *mut STR8;
 
 pub type MPARAM = *mut core::ffi::c_void;
 
@@ -6169,6 +6169,10 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    pub fn GpiPolyLineDisjoint(hps: HPS, lCount: LONG, aptlPoints: PPOINTL) -> LONG;
+}
+
+unsafe extern "C" {
     pub fn GpiBox(hps: HPS, lControl: LONG, pptlPoint: PPOINTL, lHRound: LONG, lVRound: LONG) -> LONG;
 }
 
@@ -6249,6 +6253,22 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    pub fn GpiPtVisible(hps: HPS, pptlPoint: PPOINTL) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn GpiRectVisible(hps: HPS, prclRectangle: PRECTL) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn GpiImage(hps: HPS, lFormat: LONG, psizlImageSize: PSIZEL, lLength: LONG, pbData: PBYTE) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn GpiFloodFill(hps: HPS, lOptions: LONG, lColor: LONG) -> LONG;
+}
+
+unsafe extern "C" {
     pub fn GpiMarker(hps: HPS, pptlPoint: PPOINTL) -> LONG;
 }
 
@@ -6305,7 +6325,50 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    pub fn GpiQueryCharSet(hps: HPS) -> LONG;
+}
+
+unsafe extern "C" {
     pub fn GpiDeleteSetId(hps: HPS, lLcid: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiQueryNumberSetIds(hps: HPS) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn GpiQuerySetIds(hps: HPS, lCount: LONG, alTypes: PLONG, aNames: PSTR8, alllcids: PLONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiQueryLogicalFont(hps: HPS, lLcid: LONG, pName: PSTR8, pfatAttrs: PFATTRS, lLength: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiQueryDefCharBox(hps: HPS, psizlSize: PSIZEL) -> BOOL;
+}
+
+#[repr(C, packed(2))]
+#[derive(Clone, Copy)]
+pub struct _KERNINGPAIRS {
+    pub sFirstChar: SHORT,
+    pub sSecondChar: SHORT,
+    pub lKerningAmount: LONG,
+}
+const _: () = {
+    assert!(size_of::<_KERNINGPAIRS>() == 8);
+    assert!(align_of::<_KERNINGPAIRS>() == 2);
+    assert!(offset_of!(_KERNINGPAIRS, sFirstChar) == 0);
+    assert!(offset_of!(_KERNINGPAIRS, sSecondChar) == 2);
+    assert!(offset_of!(_KERNINGPAIRS, lKerningAmount) == 4);
+};
+
+pub type KERNINGPAIRS = _KERNINGPAIRS;
+
+pub type PKERNINGPAIRS = *mut _KERNINGPAIRS;
+
+unsafe extern "C" {
+    pub fn GpiQueryKerningPairs(hps: HPS, lCount: LONG, akrnprData: PKERNINGPAIRS) -> LONG;
 }
 
 unsafe extern "C" {
@@ -6918,6 +6981,18 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    pub fn GpiQueryRealColors(hps: HPS, flOptions: ULONG, lStart: LONG, lCount: LONG, alColors: PLONG) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn GpiQueryNearestColor(hps: HPS, flOptions: ULONG, lRgbIn: LONG) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn GpiQueryColorData(hps: HPS, lCount: LONG, alArray: PLONG) -> BOOL;
+}
+
+unsafe extern "C" {
     pub fn GpiQueryWidthTable(hps: HPS, lFirstChar: LONG, lCount: LONG, alData: PLONG) -> BOOL;
 }
 
@@ -7115,6 +7190,18 @@ unsafe extern "C" {
 
 unsafe extern "C" {
     pub fn GpiQueryBitmapParameters(hbm: HBITMAP, pbmpData: PBITMAPINFOHEADER) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiSetBitmapDimension(hbm: HBITMAP, psizlBitmapDimension: PSIZEL) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiQueryBitmapDimension(hbm: HBITMAP, psizlBitmapDimension: PSIZEL) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiQueryDevice(hps: HPS) -> HDC;
 }
 
 unsafe extern "C" {
@@ -10797,6 +10884,22 @@ unsafe extern "C" {
 
 unsafe extern "C" {
     pub fn DevEscape(hdc: HDC, lCode: LONG, lInCount: LONG, pbInData: PBYTE, plOutCount: PLONG, pbOutData: PBYTE) -> LONG;
+}
+
+pub type STR16 = [i8; 16];
+
+pub type PSTR16 = *mut STR16;
+
+pub type STR32 = [i8; 32];
+
+pub type PSTR32 = *mut STR32;
+
+pub type STR64 = [i8; 64];
+
+pub type PSTR64 = *mut STR64;
+
+unsafe extern "C" {
+    pub fn DevQueryDeviceNames(hab: HAB, pszDriverName: PCSZ, pldn: PLONG, aDeviceName: PSTR32, aDeviceDesc: PSTR64, pldt: PLONG, aDataType: PSTR16) -> BOOL;
 }
 
 unsafe extern "C" {
@@ -14881,6 +14984,15 @@ pub const FM_SEL_BOLD: ULONG = 0x20;
 pub const AM_ERROR: LONG = -1;
 pub const AM_PRESERVE: ULONG = 0;
 pub const AM_NOPRESERVE: ULONG = 1;
+pub const PVIS_ERROR: ULONG = 0;
+pub const PVIS_INVISIBLE: ULONG = 1;
+pub const PVIS_VISIBLE: ULONG = 2;
+pub const RVIS_ERROR: ULONG = 0;
+pub const RVIS_INVISIBLE: ULONG = 1;
+pub const RVIS_PARTIAL: ULONG = 2;
+pub const RVIS_VISIBLE: ULONG = 3;
+pub const FF_BOUNDARY: ULONG = 0;
+pub const FF_SURFACE: ULONG = 1;
 pub const MARKSYM_ERROR: LONG = -1;
 pub const MARKSYM_DEFAULT: ULONG = 0;
 pub const MARKSYM_CROSS: ULONG = 1;
@@ -14894,6 +15006,10 @@ pub const MARKSYM_SOLIDSQUARE: ULONG = 8;
 pub const MARKSYM_DOT: ULONG = 9;
 pub const MARKSYM_SMALLCIRCLE: ULONG = 10;
 pub const MARKSYM_BLANK: ULONG = 64;
+pub const FONT_DEFAULT: ULONG = 1;
+pub const FONT_MATCH: ULONG = 2;
+pub const LCIDT_FONT: ULONG = 6;
+pub const LCIDT_BITMAP: ULONG = 7;
 pub const PMF_SEGBASE: ULONG = 0;
 pub const PMF_LOADTYPE: ULONG = 1;
 pub const PMF_RESOLVE: ULONG = 2;
@@ -15016,19 +15132,28 @@ pub const TA_BASE: ULONG = 0x400;
 pub const TA_BOTTOM: ULONG = 0x500;
 pub const TA_STANDARD_VERT: ULONG = 0x600;
 pub const LCOL_RESET: ULONG = 0x1;
-pub const LCOL_PURECOLOR: ULONG = 0x4;
 pub const LCOLF_DEFAULT: ULONG = 0;
 pub const LCOLF_INDRGB: ULONG = 1;
 pub const LCOLF_CONSECRGB: ULONG = 2;
 pub const LCOLF_RGB: ULONG = 3;
 pub const LCOLF_PALETTE: ULONG = 4;
 pub const LCOL_REALIZABLE: ULONG = 0x2;
+pub const LCOL_PURECOLOR: ULONG = 0x4;
 pub const LCOL_OVERRIDE_DEFAULT_COLORS: ULONG = 0x8;
 pub const LCOL_REALIZED: ULONG = 0x10;
 pub const PC_RESERVED: ULONG = 1;
 pub const PC_EXPLICIT: ULONG = 2;
 pub const PC_NOCOLLAPSE: ULONG = 4;
 pub const PAL_ERROR: LONG = -1;
+pub const LCOLOPT_REALIZED: ULONG = 1;
+pub const LCOLOPT_INDEX: ULONG = 2;
+pub const QLCT_ERROR: LONG = -1;
+pub const QLCT_RGB: LONG = -2;
+pub const QLCT_NOTLOADED: LONG = -1;
+pub const QCD_LCT_FORMAT: ULONG = 0;
+pub const QCD_LCT_LOINDEX: ULONG = 1;
+pub const QCD_LCT_HIINDEX: ULONG = 2;
+pub const QCD_LCT_OPTIONS: ULONG = 3;
 pub const QF_PUBLIC: ULONG = 0x1;
 pub const QF_PRIVATE: ULONG = 0x2;
 pub const CBM_INIT: ULONG = 0x4;
@@ -15036,6 +15161,7 @@ pub const BCA_UNCOMP: ULONG = 0;
 pub const BCA_RLE8: ULONG = 1;
 pub const BCA_RLE4: ULONG = 2;
 pub const BCA_RLE24: ULONG = 4;
+pub const HDC_ERROR: HDC = 4294967295;
 pub const HINI_PROFILE: HINI = 0;
 pub const HINI_USERPROFILE: HINI = 4294967295;
 pub const HINI_SYSTEMPROFILE: HINI = 4294967294;

@@ -35,7 +35,8 @@ typedef ULONG   ATOM;
 typedef ULONG   ERRORID;
 typedef LONG    FIXED,    *PFIXED;
 typedef LONG    COLOR;
-typedef char    STR8[8],  *PSTR8;
+typedef char    STR8[8];
+typedef STR8    *PSTR8;
 
 typedef VOID *MPARAM, **PMPARAM;
 typedef VOID *MRESULT, **PMRESULT;
@@ -1882,6 +1883,7 @@ BOOL    APIENTRY GpiCreateLogColorTable(HPS hps, ULONG flOptions, LONG lFormat, 
 BOOL    APIENTRY GpiMove(HPS hps, PPOINTL pptlPoint);
 LONG    APIENTRY GpiLine(HPS hps, PPOINTL pptlEndPoint);
 LONG    APIENTRY GpiPolyLine(HPS hps, LONG lCount, PPOINTL aptlPoints);
+LONG    APIENTRY GpiPolyLineDisjoint(HPS hps, LONG lCount, PPOINTL aptlPoints);
 LONG    APIENTRY GpiBox(HPS hps, LONG lControl, PPOINTL pptlPoint, LONG lHRound, LONG lVRound);
 BOOL    APIENTRY GpiSetCurrentPosition(HPS hps, PPOINTL pptlPoint);
 BOOL    APIENTRY GpiQueryCurrentPosition(HPS hps, PPOINTL pptlPoint);
@@ -1908,6 +1910,21 @@ LONG    APIENTRY GpiFillPath(HPS hps, LONG lPath, LONG lOptions);
 LONG    APIENTRY GpiStrokePath(HPS hps, LONG lPath, ULONG flOptions);
 LONG    APIENTRY GpiSetPel(HPS hps, PPOINTL pptlPoint);
 LONG    APIENTRY GpiQueryPel(HPS hps, PPOINTL pptlPoint);
+#define PVIS_ERROR     0
+#define PVIS_INVISIBLE 1
+#define PVIS_VISIBLE   2
+LONG    APIENTRY GpiPtVisible(HPS hps, PPOINTL pptlPoint);
+#define RVIS_ERROR     0
+#define RVIS_INVISIBLE 1
+#define RVIS_PARTIAL   2
+#define RVIS_VISIBLE   3
+LONG    APIENTRY GpiRectVisible(HPS hps, PRECTL prclRectangle);
+/* One bit a pel, its top row first, at the current position */
+LONG    APIENTRY GpiImage(HPS hps, LONG lFormat, PSIZEL psizlImageSize, LONG lLength, PBYTE pbData);
+/* From the current position up to a colour, or as far as it goes */
+#define FF_BOUNDARY 0
+#define FF_SURFACE  1
+LONG    APIENTRY GpiFloodFill(HPS hps, LONG lOptions, LONG lColor);
 
 /* Markers: a symbol centred on each point */
 #define MARKSYM_ERROR          (-1)
@@ -1938,9 +1955,25 @@ LONG    APIENTRY GpiCharStringAt(HPS hps, PPOINTL pptlPoint, LONG lCount, PCCH p
 LONG    APIENTRY GpiCharStringPosAt(HPS hps, PPOINTL pptlStart, PRECTL prclRect, ULONG flOptions,
                                     LONG lCount, PCCH pchString, PLONG alAdx);
 BOOL    APIENTRY GpiQueryTextBox(HPS hps, LONG lCount1, PCH pchString, LONG lCount2, PPOINTL aptlPoints);
+#define FONT_DEFAULT 1
+#define FONT_MATCH   2
 LONG    APIENTRY GpiCreateLogFont(HPS hps, PSTR8 pName, LONG lLcid, PFATTRS pfatAttrs);
 BOOL    APIENTRY GpiSetCharSet(HPS hps, LONG llcid);
+LONG    APIENTRY GpiQueryCharSet(HPS hps);
 BOOL    APIENTRY GpiDeleteSetId(HPS hps, LONG lLcid);
+#define LCIDT_FONT   6
+#define LCIDT_BITMAP 7
+LONG    APIENTRY GpiQueryNumberSetIds(HPS hps);
+BOOL    APIENTRY GpiQuerySetIds(HPS hps, LONG lCount, PLONG alTypes, PSTR8 aNames, PLONG alllcids);
+BOOL    APIENTRY GpiQueryLogicalFont(HPS hps, LONG lLcid, PSTR8 pName, PFATTRS pfatAttrs, LONG lLength);
+BOOL    APIENTRY GpiQueryDefCharBox(HPS hps, PSIZEL psizlSize);
+/* Warpine's fonts have none. */
+typedef struct _KERNINGPAIRS {
+    SHORT sFirstChar;
+    SHORT sSecondChar;
+    LONG  lKerningAmount;
+} KERNINGPAIRS, *PKERNINGPAIRS;
+LONG    APIENTRY GpiQueryKerningPairs(HPS hps, LONG lCount, PKERNINGPAIRS akrnprData);
 BOOL    APIENTRY GpiQueryFontMetrics(HPS hps, LONG lMetricsLength, PFONTMETRICS pfmMetrics);
 BOOL    APIENTRY GpiSetCharBox(HPS hps, PSIZEF psizfxBox);
 BOOL    APIENTRY GpiQueryCharBox(HPS hps, PSIZEF psizfxSize);
@@ -2214,7 +2247,6 @@ BOOL    APIENTRY GpiSetPS(HPS hps, PSIZEL psizlsize, ULONG flOptions);
 #define TA_BOTTOM          0x0500
 #define TA_STANDARD_VERT   0x0600
 #define LCOL_RESET         0x0001
-#define LCOL_PURECOLOR     0x0004
 #define LCOLF_DEFAULT      0
 #define LCOLF_INDRGB       1
 #define LCOLF_CONSECRGB    2
@@ -2266,7 +2298,19 @@ BOOL    APIENTRY GpiQueryDefArcParams(HPS hps, PARCPARAMS parcpArcParams);
 BOOL    APIENTRY GpiSetDefViewingLimits(HPS hps, PRECTL prclLimits);
 BOOL    APIENTRY GpiQueryDefViewingLimits(HPS hps, PRECTL prclLimits);
 LONG    APIENTRY GpiQueryColorIndex(HPS hps, ULONG flOptions, LONG lRgbColor);
+#define LCOLOPT_REALIZED 1
+#define LCOLOPT_INDEX    2
+#define QLCT_ERROR       (-1)
+#define QLCT_RGB         (-2)
+#define QLCT_NOTLOADED   (-1)
 LONG    APIENTRY GpiQueryLogColorTable(HPS hps, ULONG flOptions, LONG lStart, LONG lCount, PLONG alArray);
+LONG    APIENTRY GpiQueryRealColors(HPS hps, ULONG flOptions, LONG lStart, LONG lCount, PLONG alColors);
+LONG    APIENTRY GpiQueryNearestColor(HPS hps, ULONG flOptions, LONG lRgbIn);
+#define QCD_LCT_FORMAT  0
+#define QCD_LCT_LOINDEX 1
+#define QCD_LCT_HIINDEX 2
+#define QCD_LCT_OPTIONS 3
+BOOL    APIENTRY GpiQueryColorData(HPS hps, LONG lCount, PLONG alArray);
 
 /* Text positions and fonts */
 #define QF_PUBLIC   0x0001
@@ -2361,6 +2405,11 @@ LONG    APIENTRY GpiQueryBitmapBits(HPS hps, LONG lScanStart, LONG lScans, PBYTE
                                     PBITMAPINFO2 pbmiInfoTable);
 BOOL    APIENTRY GpiQueryBitmapInfoHeader(HBITMAP hbm, PBITMAPINFOHEADER2 pbmpData);
 BOOL    APIENTRY GpiQueryBitmapParameters(HBITMAP hbm, PBITMAPINFOHEADER pbmpData);
+/* In 0.1 mm, kept for the program */
+BOOL    APIENTRY GpiSetBitmapDimension(HBITMAP hbm, PSIZEL psizlBitmapDimension);
+BOOL    APIENTRY GpiQueryBitmapDimension(HBITMAP hbm, PSIZEL psizlBitmapDimension);
+#define HDC_ERROR ((HDC)-1)
+HDC     APIENTRY GpiQueryDevice(HPS hps);
 BOOL    APIENTRY GpiQueryDeviceBitmapFormats(HPS hps, LONG lCount, PLONG alArray);
 LONG    APIENTRY GpiDrawBits(HPS hps, PVOID pBits, PBITMAPINFO2 pbmiInfoTable, LONG lCount, PPOINTL aptlPoints,
                              LONG lRop, ULONG flOptions);

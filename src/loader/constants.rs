@@ -1129,7 +1129,6 @@ pub const LCOLF_INDRGB:    u32 = 1;
 pub const LCOLF_CONSECRGB: u32 = 2;
 pub const LCOLF_RGB:       u32 = 3;
 pub const LCOLOPT_INDEX:   u32 = 2;
-pub const QLCT_ERROR:      i32 = -1;
 pub const QLCT_RGB:        i32 = -2;
 pub const QLCT_NOTLOADED:  i32 = -1;
 /// Upper bound on colour-table entries read or written per call, and on a
@@ -1378,6 +1377,8 @@ pub const CAPS_ADDITIONAL_GRAPHICS:   u32 = 32;
 /// marker box.
 pub const CAPS_SCALED_DEFAULT_MARKERS: u32 = 0x40;
 pub const CAPS_PHYS_COLORS:           u32 = 33;
+pub const CAPS_COLOR_INDEX:           u32 = 34;
+pub const CAPS_RASTER_CAPS:           u32 = 24;
 /// Number of CAPS_* entries `DevQueryCaps` reports (indices 0..).
 pub const CAPS_COUNT: u32 = 42;
 
@@ -3125,6 +3126,12 @@ pub const HRGN_ERROR: u32 = 0xFFFF_FFFF;
 pub const PRGN_ERROR:   u32 = 0;
 pub const PRGN_OUTSIDE: u32 = 1;
 pub const PRGN_INSIDE:  u32 = 2;
+/// `GpiPtVisible`'s and `GpiRectVisible`'s answers (`<pmgpi.h>`).
+pub const PVIS_INVISIBLE: u32 = 1;
+pub const PVIS_VISIBLE:   u32 = 2;
+pub const RVIS_INVISIBLE: u32 = 1;
+pub const RVIS_PARTIAL:   u32 = 2;
+pub const RVIS_VISIBLE:   u32 = 3;
 // GpiRectInRegion results.
 pub const RRGN_ERROR:   u32 = 0;
 pub const RRGN_OUTSIDE: u32 = 1;

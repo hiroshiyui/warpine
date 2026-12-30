@@ -527,7 +527,8 @@ mod tests {
             let loader = Loader::new_mock();
             let (hps, surface) = window_ps(&loader);
             if let Some(ps) = loader.shared.window_mgr.lock_or_recover().ps_map.get_mut(&hps) {
-                ps.log_fonts.insert(1, super::super::pm_types::LogFont { spec: FontSpec::system(), lines });
+                let font = super::super::pm_types::LogFont { spec: FontSpec::system(), lines };
+                ps.log_fonts.insert(1, super::super::pm_types::LogicalFont { font, name: [0; 8], attrs: [0; super::super::pm_fontdlg::FATTRS_SIZE] });
                 ps.attrs.change((Attr::CharSet, Some(Value::One(1))));
             }
             put_text(&loader, b"File");

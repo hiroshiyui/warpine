@@ -253,8 +253,9 @@ static void pattern_set_checks( HPS hps )
     box( hps, DRO_FILL, 64, 16, 79, 31 );
     check( "a black pel of the pattern is clear", pel_at( hps, 66, 18 ), CLR_BACKGROUND );
     check( "a white pel takes the colour", pel_at( hps, 69, 18 ), CLR_RED );
-    GpiDeleteSetId( hps, 5 );
-    check( "GpiDeleteSetId ends the pattern set", GpiQueryPatternSet( hps ), LCID_DEFAULT );
+    check( "GpiDeleteSetId leaves the set in use", GpiDeleteSetId( hps, 5 ), FALSE );
+    GpiSetPatternSet( hps, LCID_DEFAULT );
+    check( "... and deletes it afterwards", GpiDeleteSetId( hps, 5 ), TRUE );
     GpiDeleteBitmap( hbm );
 }
 

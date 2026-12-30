@@ -33,6 +33,21 @@
 #define MARKSYM_SOLIDSQUARE 8
 #endif
 
+/* PMERR_* and others some of the headers this is built with lack. */
+#ifndef PVIS_VISIBLE
+#define PVIS_INVISIBLE 1
+#define PVIS_VISIBLE   2
+#endif
+#ifndef RVIS_VISIBLE
+#define RVIS_ERROR     0
+#define RVIS_INVISIBLE 1
+#define RVIS_PARTIAL   2
+#define RVIS_VISIBLE   3
+#endif
+#ifndef HDC_ERROR
+#define HDC_ERROR ((HDC)-1)
+#endif
+
 #define WIDTH  100
 #define HEIGHT 100
 
@@ -474,6 +489,188 @@ static void stop_checks( HPS hps )
     GpiSetDrawingMode( hps, DM_DRAW );
 }
 
+/* What local identifiers stand for. */
+static void identifier_checks( HPS hps, HBITMAP hbm )
+{
+    FATTRS fattrs, told;
+    STR8   names[4], name;
+    LONG   types[4], ids[4];
+    SIZEL  size;
+    KERNINGPAIRS pair;
+    memset( &fattrs, 0, sizeof( fattrs ) );
+    fattrs.usRecordLength = sizeof( fattrs );
+    fattrs.fsSelection = FATTR_SEL_BOLD;
+    strcpy( fattrs.szFacename, "Courier" );
+    check( "no identifier yet", GpiQueryNumberSetIds( hps ), 0 );
+    check( "GpiCreateLogFont", GpiCreateLogFont( hps, (PSTR8)"BOLDFONT", 7, &fattrs ), FONT_MATCH );
+    check( "... needs the attributes", GpiCreateLogFont( hps, NULL, 8, NULL ) == GPI_ERROR && error() == PMERR_INV_FONT_ATTRS, TRUE );
+    check( "a bitmap in a device context has no identifier", GpiSetBitmapId( hps, hbm, 9 ), FALSE );
+    check( "... it is in use", error(), PMERR_BITMAP_IN_USE );
+    memset( ids, 0xFF, sizeof( ids ) );
+    check( "GpiQuerySetIds", GpiQuerySetIds( hps, 2, types, names, ids ), TRUE );
+    check( "... a font", types[0] == LCIDT_FONT && ids[0] == 7 && memcmp( names[0], "BOLDFONT", 8 ) == 0, TRUE );
+    check( "... and nothing more", types[1] == 0 && ids[1] == 0 && ids[2] == -1, TRUE );
+    memset( &told, 0, sizeof( told ) );
+    check( "GpiQueryLogicalFont", GpiQueryLogicalFont( hps, 7, &name, &told, sizeof( told ) ), TRUE );
+    check( "... as it was made", memcmp( name, "BOLDFONT", 8 ) == 0 && memcmp( &told, &fattrs, sizeof( told ) ) == 0, TRUE );
+    check( "... not of another", GpiQueryLogicalFont( hps, 8, &name, &told, sizeof( told ) ), FALSE );
+    GpiSetCharSet( hps, 7 );
+    check( "GpiQueryCharSet", GpiQueryCharSet( hps ), 7 );
+    check( "a font in use is not deleted", GpiDeleteSetId( hps, 7 ), FALSE );
+    check( "... it is in use", error(), PMERR_SETID_IN_USE );
+    check( "... nor with all", GpiDeleteSetId( hps, LCID_ALL ), FALSE );
+    GpiSetCharSet( hps, LCID_DEFAULT );
+    check( "... afterwards it is", GpiDeleteSetId( hps, 7 ), TRUE );
+    check( "... once", GpiDeleteSetId( hps, 7 ) == FALSE && error() == PMERR_SETID_NOT_FOUND, TRUE );
+    check( "the default font may be another", GpiCreateLogFont( hps, NULL, LCID_DEFAULT, &fattrs ), FONT_MATCH );
+    check( "... and the first again", GpiDeleteSetId( hps, LCID_DEFAULT ), TRUE );
+    check( "GpiQueryDefCharBox", GpiQueryDefCharBox( hps, &size ) && size.cx > 0 && size.cy > 0, TRUE );
+    check( "no kerning pairs", GpiQueryKerningPairs( hps, 1, &pair ), 0 );
+}
+
+static void color_checks( HPS hps )
+{
+    LONG table[8];
+    check( "the nearest colour is the colour", GpiQueryNearestColor( hps, 0, 0x123456 ), 0x123456 );
+    check( "... of three bytes", GpiQueryNearestColor( hps, 0, 0x01123456 ) == GPI_ALTERROR && error() == PMERR_INV_RGBCOLOR, TRUE );
+    check( "GpiQueryColorData", GpiQueryColorData( hps, 5, table ), TRUE );
+    check( "... the default table", table[QCD_LCT_FORMAT] == LCOLF_DEFAULT && table[QCD_LCT_LOINDEX] == 0
+                                    && table[QCD_LCT_HIINDEX] == 15 && table[4] == 0, TRUE );
+    check( "... is told", GpiQueryLogColorTable( hps, 0, 1, 8, table ) == 8 && table[0] == 0x0000FF && table[1] == 0xFF0000, TRUE );
+    table[0] = 18; table[1] = 0x123456; table[2] = 19;
+    check( "half a pair is no colour", GpiCreateLogColorTable( hps, 0, LCOLF_INDRGB, 0, 3, table ), FALSE );
+    check( "... but a wrong count", error(), PMERR_INV_LENGTH_OR_COUNT );
+    check( "GpiCreateLogColorTable", GpiCreateLogColorTable( hps, LCOL_PURECOLOR, LCOLF_INDRGB, 0, 2, table ), TRUE );
+    check( "... has gaps", GpiQueryLogColorTable( hps, 0, 17, 8, table ) == 2 && table[0] == QLCT_NOTLOADED && table[1] == 0x123456, TRUE );
+    check( "... and options", GpiQueryColorData( hps, 4, table ) && table[QCD_LCT_FORMAT] == LCOLF_INDRGB
+                              && table[QCD_LCT_HIINDEX] == 18 && table[QCD_LCT_OPTIONS] == LCOL_PURECOLOR, TRUE );
+    check( "GpiQueryRealColors", GpiQueryRealColors( hps, LCOLOPT_INDEX, 0x123456, 4, table ), 4 );
+    check( "... with their indices", table[0] == 18 && table[1] == 0x123456 && table[2] == CLR_NOINDEX && table[3] == 0x123457, TRUE );
+    GpiCreateLogColorTable( hps, LCOL_RESET, LCOLF_DEFAULT, 0, 0, NULL );
+}
+
+static void image_checks( HPS hps, HDC hdc )
+{
+    /* 10 pels wide: a frame, one pel open at its lower right. */
+    static BYTE image[] = { 0xFF, 0xC0, 0x80, 0x40, 0x80, 0x40, 0xFF, 0x80 };
+    IMAGEBUNDLE ib;
+    POINTL p[4];
+    SIZEL  size;
+    LONG   caps;
+    ib.lColor = CLR_RED; ib.lBackColor = CLR_BLUE; ib.usMixMode = FM_OVERPAINT; ib.usBackMixMode = BM_OVERPAINT;
+    GpiSetAttrs( hps, PRIM_IMAGE, IBB_COLOR | IBB_BACK_COLOR | IBB_MIX_MODE | IBB_BACK_MIX_MODE, 0, &ib );
+    GpiErase( hps );
+    p[0].x = 20; p[0].y = 50;
+    GpiMove( hps, p );
+    size.cx = 10; size.cy = 4;
+    check( "GpiImage", GpiImage( hps, 0, &size, sizeof( image ), image ), GPI_OK );
+    check( "... its top row first", pel_at( hps, 29, 50 ) == CLR_RED && pel_at( hps, 20, 47 ) == CLR_RED, TRUE );
+    check( "... its zeros in the back colour", pel_at( hps, 21, 49 ) == CLR_BLUE && pel_at( hps, 29, 47 ) == CLR_BLUE, TRUE );
+    check( "... and no more", pel_at( hps, 30, 50 ) == CLR_BACKGROUND && pel_at( hps, 20, 51 ) == CLR_BACKGROUND
+                              && pel_at( hps, 20, 46 ) == CLR_BACKGROUND, TRUE );
+    GpiQueryCurrentPosition( hps, p );
+    check( "... the position stays", p[0].x == 20 && p[0].y == 50, TRUE );
+    check( "GpiImage's length must fit", GpiImage( hps, 0, &size, 7, image ) == GPI_ERROR && error() == PMERR_INV_IMAGE_DATA_LENGTH, TRUE );
+    check( "... and its format", GpiImage( hps, 1, &size, 8, image ) == GPI_ERROR && error() == PMERR_INV_IMAGE_FORMAT, TRUE );
+
+    DevQueryCaps( hdc, CAPS_RASTER_CAPS, 1, &caps );
+    check( "the device fills floods", ( caps & CAPS_RASTER_FLOOD_FILL ) != 0, TRUE );
+    GpiErase( hps );
+    GpiSetColor( hps, CLR_RED );
+    box( hps, DRO_OUTLINE, 10, 10, 60, 60 );
+    box( hps, DRO_OUTLINE, 30, 30, 40, 40 );
+    GpiSetColor( hps, CLR_GREEN );
+    p[0].x = p[0].y = 12;
+    GpiMove( hps, p );
+    check( "GpiFloodFill", GpiFloodFill( hps, FF_BOUNDARY, CLR_RED ), GPI_OK );
+    check( "... up to the boundary", pel_at( hps, 11, 11 ) == CLR_GREEN && pel_at( hps, 59, 59 ) == CLR_GREEN && red( hps, 10, 10 ), TRUE );
+    check( "... round what is in the way", pel_at( hps, 50, 35 ) == CLR_GREEN && pel_at( hps, 35, 35 ) == CLR_BACKGROUND, TRUE );
+    check( "... and not outside", pel_at( hps, 9, 9 ), CLR_BACKGROUND );
+    GpiSetColor( hps, CLR_BLUE );
+    check( "... on a colour", GpiFloodFill( hps, FF_SURFACE, CLR_GREEN ) == GPI_OK && pel_at( hps, 50, 35 ) == CLR_BLUE, TRUE );
+    check( "... that is there", GpiFloodFill( hps, FF_SURFACE, CLR_GREEN ) == GPI_ERROR && error() == PMERR_NO_FILL, TRUE );
+    p[0].x = 500;
+    GpiMove( hps, p );
+    check( "... within the clip", GpiFloodFill( hps, FF_BOUNDARY, CLR_RED ) == GPI_ERROR && error() == PMERR_START_POINT_CLIPPED, TRUE );
+
+    GpiErase( hps );
+    GpiSetColor( hps, CLR_RED );
+    p[0].x = 5;  p[0].y = 5; p[1].x = 15; p[1].y = 5;
+    p[2].x = 25; p[2].y = 5; p[3].x = 35; p[3].y = 5;
+    check( "GpiPolyLineDisjoint", GpiPolyLineDisjoint( hps, 4, p ), GPI_OK );
+    check( "... two lines", red( hps, 10, 5 ) && !red( hps, 20, 5 ) && red( hps, 30, 5 ), TRUE );
+    check( "... of two points each", GpiPolyLineDisjoint( hps, 3, p ) == GPI_ERROR && error() == PMERR_INV_LENGTH_OR_COUNT, TRUE );
+    GpiSetColor( hps, CLR_DEFAULT );
+}
+
+static void visible_checks( HPS hps, HDC hdc, HBITMAP hbm )
+{
+    RECTL  r;
+    POINTL p;
+    MATRIXLF m;
+    SIZEL  size;
+    HPS    screen;
+    HDC    its;
+    LONG   caps[2];
+    r.xLeft = 10; r.yBottom = 10; r.xRight = 20; r.yTop = 20;
+    GpiIntersectClipRectangle( hps, &r );
+    p.x = 15; p.y = 15;
+    check( "GpiPtVisible", GpiPtVisible( hps, &p ), PVIS_VISIBLE );
+    p.x = 25;
+    check( "... clipped", GpiPtVisible( hps, &p ), PVIS_INVISIBLE );
+    r.xLeft = 12; r.xRight = 14; r.yBottom = 12; r.yTop = 14;
+    check( "GpiRectVisible", GpiRectVisible( hps, &r ), RVIS_VISIBLE );
+    r.xRight = 50;
+    check( "... in part", GpiRectVisible( hps, &r ), RVIS_PARTIAL );
+    r.xLeft = 40;
+    check( "... clipped", GpiRectVisible( hps, &r ), RVIS_INVISIBLE );
+    r.xLeft = 60;
+    check( "... not turned round", GpiRectVisible( hps, &r ) == RVIS_ERROR && error() == PMERR_INV_RECT, TRUE );
+    GpiSetClipRegion( hps, NULLHANDLE, NULL );
+    /* An eighth of a turn: it stands on a corner at the left edge. */
+    matrix( &m, 0, 0 );
+    m.fxM11 = m.fxM12 = m.fxM22 = 46341; m.fxM21 = -46341;
+    GpiSetModelTransformMatrix( hps, 9, &m, TRANSFORM_REPLACE );
+    r.xLeft = r.yBottom = 20; r.xRight = r.yTop = 30;
+    check( "... turned", GpiRectVisible( hps, &r ), RVIS_PARTIAL );
+    r.xLeft = 40; r.xRight = 50;
+    check( "... in full", GpiRectVisible( hps, &r ), RVIS_VISIBLE );
+    matrix( &m, 0, 0 );
+    GpiSetModelTransformMatrix( hps, 9, &m, TRANSFORM_REPLACE );
+
+    size.cx = size.cy = 1;
+    check( "a bitmap has no dimension", GpiQueryBitmapDimension( hbm, &size ) && size.cx == 0 && size.cy == 0, TRUE );
+    size.cx = 254; size.cy = 508;
+    check( "... until it is given one", GpiSetBitmapDimension( hbm, &size ), TRUE );
+    size.cx = size.cy = 0;
+    check( "... which it keeps", GpiQueryBitmapDimension( hbm, &size ) && size.cx == 254 && size.cy == 508, TRUE );
+
+    check( "GpiQueryDevice", GpiQueryDevice( hps ) == hdc, TRUE );
+    check( "... of no presentation space", GpiQueryDevice( NULLHANDLE ) == HDC_ERROR && error() == PMERR_INV_HPS, TRUE );
+    screen = WinGetPS( HWND_DESKTOP );
+    its = GpiQueryDevice( screen );
+    check( "a window's presentation space has one too", its != NULLHANDLE && its == GpiQueryDevice( screen ), TRUE );
+    check( "... that tells of the screen", DevQueryCaps( its, CAPS_WIDTH, 2, caps ) && caps[0] == WinQuerySysValue( HWND_DESKTOP, SV_CXSCREEN ), TRUE );
+    WinReleasePS( screen );
+    check( "... and goes with it", DevQueryCaps( its, CAPS_WIDTH, 2, caps ), FALSE );
+}
+
+static void driver_checks( void )
+{
+    STR32 names[2];
+    STR64 texts[2];
+    STR16 types[2];
+    LONG  devices = 0, kinds = 0;
+    check( "DevQueryDeviceNames", DevQueryDeviceNames( hab, "PDF.DRV", &devices, NULL, NULL, &kinds, NULL ), TRUE );
+    check( "... counts", devices == 1 && kinds == 1, TRUE );
+    devices = kinds = 2;
+    check( "... and names", DevQueryDeviceNames( hab, "PDF", &devices, (PSTR32)names, (PSTR64)texts, &kinds, (PSTR16)types ) && devices == 1 && kinds == 1
+                            && names[0][0] != 0 && texts[0][0] != 0 && strcmp( types[0], "PM_Q_RAW" ) == 0, TRUE );
+    devices = -1;
+    check( "... no fewer than none", DevQueryDeviceNames( hab, "PDF", &devices, (PSTR32)names, (PSTR64)texts, &kinds, (PSTR16)types ) == FALSE
+                                     && error() == PMERR_INV_LENGTH_OR_COUNT, TRUE );
+}
+
 int main( void )
 {
     HMQ     hmq;
@@ -503,6 +700,11 @@ int main( void )
     chain_checks( hps );
     stop_checks( hps );
     marker_checks( hps, hdc );
+    identifier_checks( hps, hbm );
+    color_checks( hps );
+    image_checks( hps, hdc );
+    visible_checks( hps, hdc, hbm );
+    driver_checks();
 
     GpiSetBitmap( hps, NULLHANDLE );
     GpiDeleteBitmap( hbm );

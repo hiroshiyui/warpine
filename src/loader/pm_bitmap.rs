@@ -122,7 +122,21 @@ fn rop_uses_source(rop: u8) -> bool {
     (rop >> 2) & 0x33 != rop & 0x33
 }
 
+/// `CAPS_RASTER_CAPS`: bit-block transfers, scaled ones too, single pels,
+/// fonts and flood fills.
+pub const DEVICE_RASTER_CAPS: u32 = 1 | 4 | 16 | 32 | 64;
+
 impl super::pm_types::WindowManager {
+    /// GpiQueryDevice: the device context `hps` is associated with, 0 for
+    /// none; of a presentation space PM gave out, one of its own.
+    pub fn device_of(&mut self, hps: u32) -> Result<u32, u32> {
+        let ps = self.ps_map.get(&hps).ok_or(PMERR_INV_HPS)?;
+        if ps.hdc != 0 || ps.origin == super::pm_types::PsOrigin::Created { return Ok(ps.hdc); }
+        let its = DeviceContext::OfPs(hps);
+        let known = self.dcs.iter().find(|&(_, dc)| *dc == its).map(|(&h, _)| h);
+        Ok(known.unwrap_or_else(|| self.open_dc(its)))
+    }
+
     /// Delete bitmap `hbm`, with its set ids, so that GpiQueryBitmapHandle
     /// never gives a deleted bitmap (code review 2026-12-16). FALSE for one
     /// that is selected into a presentation space, or is none.
@@ -196,6 +210,8 @@ impl super::Loader {
     /// is its metafile's handle (ADR-0212).
     pub(super) fn dev_close_dc(&self, hdc: u32) -> u32 {
         let mut wm = self.shared.window_mgr.lock_or_recover();
+        // PM's own goes with its presentation space.
+        if matches!(wm.dcs.get(&hdc), Some(DeviceContext::OfPs(_))) { return DEV_ERROR; }
         let Some(dc) = wm.dcs.remove(&hdc) else { return DEV_ERROR };
         // A printer's page goes with it, and its job unfinished (ADR-0202).
         if let DeviceContext::Printer(page, _) = dc {
@@ -232,6 +248,8 @@ impl super::Loader {
             CAPS_MARKER_WIDTH | CAPS_MARKER_HEIGHT => super::pm_marker::DEFAULT_MARKER_PELS,
             CAPS_ADDITIONAL_GRAPHICS => CAPS_SCALED_DEFAULT_MARKERS,
             CAPS_COLORS | CAPS_PHYS_COLORS => TRUE_COLORS,
+            CAPS_COLOR_INDEX => super::pm_color::MAX_COLOR_INDEX,
+            CAPS_RASTER_CAPS => DEVICE_RASTER_CAPS,
             CAPS_COLOR_PLANES => 1,
             CAPS_COLOR_BITCOUNT => TRUE_COLOR_BITS,
             CAPS_MOUSE_BUTTONS => MOUSE_BUTTONS,
@@ -274,7 +292,7 @@ impl super::Loader {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let dc = match hdc {
             0 => None,
-            h => match wm.dcs.get(&h) { Some(&dc) => Some(dc), None => return GPI_ERROR },
+            h => match wm.dcs.get(&h) { Some(&DeviceContext::OfPs(_)) | None => return GPI_ERROR, Some(&dc) => Some(dc) },
         };
         let Some(old_hdc) = wm.ps_map.get(&hps).map(|ps| ps.hdc) else { return GPI_ERROR };
         let old = wm.dcs.get(&old_hdc).copied();
@@ -287,6 +305,19 @@ impl super::Loader {
     }
 
     // ── Bitmaps ──────────────────────────────────────────────────────────────
+
+    /// GpiSetBitmapDimension: kept with the bitmap, and used for nothing.
+    pub(super) fn set_bitmap_dimension(&self, hbm: u32, size: u32) -> Result<(), u32> {
+        let size = self.read_pointl(size).ok_or(PMERR_INVALID_PARAMETERS);
+        self.shared.window_mgr.lock_or_recover().bitmaps.get_mut(&hbm).ok_or(PMERR_INV_HBITMAP)?.dimension = size?;
+        Ok(())
+    }
+
+    /// GpiQueryBitmapDimension: 0 by 0 until it is set.
+    pub(super) fn query_bitmap_dimension(&self, hbm: u32, size: u32) -> Result<(), u32> {
+        let (cx, cy) = self.shared.window_mgr.lock_or_recover().bitmaps.get(&hbm).ok_or(PMERR_INV_HBITMAP)?.dimension;
+        self.tell_bytes(size, &[cx, cy].map(i32::to_le_bytes).concat())
+    }
 
     /// GpiCreateBitmap: a bitmap of the size and format in the header at
     /// `pbmp`, with `CBM_INIT` initialised from `init` in the format at `pbmi`.
@@ -1442,7 +1473,7 @@ mod api_tests {
     fn logical_color_tables() {
         let l = Loader::new_mock();
         let (_, wps) = window_ps(&l);
-        assert_eq!(gpi(&l, 593, &[wps, 0, 0, 4, TBL]), QLCT_NOTLOADED as u32);
+        assert_eq!(gpi(&l, 593, &[wps, 0, 0, 4, TBL]), 4, "the default colours");
         // Index 1 redefined as orange.
         l.guest_write::<u32>(TBL, 0x00FF_8000).unwrap();
         assert_eq!(gpi(&l, 592, &[wps, 0, LCOLF_CONSECRGB, 1, 1, TBL]), GPI_OK);

@@ -181,6 +181,13 @@ fn message_room(l: &super::Loader, a: &[u64]) -> Option<u32> {
     room_at::<3, 1>(l, a)
 }
 
+/// `DevQueryDeviceNames`' arrays: of the entries of `UNIT` bytes there is
+/// room for, by the count at argument `K`, the one the handler writes.
+fn names<const K: usize, const UNIT: u32>(l: &super::Loader, a: &[u64]) -> Option<u32> {
+    let room = l.read_at::<i32>(GuestPtr::wide(a.get(K).copied()?))?;
+    Some(room.clamp(0, 1) as u32 * UNIT)
+}
+
 /// `GpiPolyFilletSharp`'s sharpness values: one for each fillet, a
 /// fillet two points.
 fn sharpness(_: &super::Loader, a: &[u64]) -> Option<u32> { Some(long(a, 1)? / 2 * LONG) }
@@ -241,6 +248,7 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("PMGPI", "GpiExcludeClipRectangle", &[r(1, Bytes(RECTL))]),
     ("PMGPI", "GpiIntersectClipRectangle", &[r(1, Bytes(RECTL))]),
     ("PMGPI", "GpiLine", &[r(1, Bytes(POINTL))]),
+    ("PMGPI", "GpiImage", &[r(2, Bytes(SIZEL)), r(4, Count { arg: 3, unit: 1 })]),
     ("PMGPI", "GpiLoadFonts", &[r(1, Str)]),
     ("PMGPI", "GpiLoadMetaFile", &[r(1, Str)]),
     ("PMGPI", "GpiMarker", &[r(1, Bytes(POINTL))]),
@@ -254,9 +262,21 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("PMGPI", "GpiPolyFillet", &[r(2, Count { arg: 1, unit: POINTL })]),
     ("PMGPI", "GpiPolyFilletSharp", &[r(2, Count { arg: 1, unit: POINTL }), r(3, With(sharpness))]),
     ("PMGPI", "GpiPolyLine", &[r(2, Count { arg: 1, unit: POINTL })]),
+    ("PMGPI", "GpiPolyLineDisjoint", &[r(2, Count { arg: 1, unit: POINTL })]),
     ("PMGPI", "GpiPolyMarker", &[r(2, Count { arg: 1, unit: POINTL })]),
     ("PMGPI", "GpiPolySpline", &[r(2, Count { arg: 1, unit: POINTL })]),
     ("PMGPI", "GpiPtInRegion", &[r(2, Bytes(POINTL))]),
+    ("PMGPI", "GpiPtVisible", &[r(1, Bytes(POINTL))]),
+    ("PMGPI", "GpiRectVisible", &[r(1, Bytes(RECTL))]),
+    ("PMGPI", "GpiSetBitmapDimension", &[r(1, Bytes(SIZEL))]),
+    ("PMGPI", "GpiQueryBitmapDimension", &[w(1, Bytes(SIZEL))]),
+    ("PMGPI", "GpiQueryColorData", &[w(2, Count { arg: 1, unit: LONG })]),
+    ("PMGPI", "GpiQueryDefCharBox", &[w(1, Bytes(SIZEL))]),
+    // Warpine's fonts have no pairs to write.
+    ("PMGPI", "GpiQueryKerningPairs", &[w(2, Unused)]),
+    ("PMGPI", "GpiQueryLogicalFont", &[w(2, Bytes(STR8)), w(3, CountMax { arg: 4, unit: 1, max: FATTRS })]),
+    ("PMGPI", "GpiQueryRealColors", &[w(4, Count { arg: 3, unit: LONG })]),
+    ("PMGPI", "GpiQuerySetIds", &[w(2, Count { arg: 1, unit: LONG }), w(3, Count { arg: 1, unit: STR8 }), w(4, Count { arg: 1, unit: LONG })]),
     ("PMGPI", "GpiQueryArcParams", &[w(1, Bytes(ARCPARAMS))]),
     ("PMGPI", "GpiQueryCharAngle", &[w(1, Bytes(POINTL))]),
     ("PMGPI", "GpiQueryCharBox", &[w(1, Bytes(SIZEL))]),
@@ -357,6 +377,8 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("PMGPI", "DevOpenDC", &[r(2, Str)]),
     // The job properties are where the program has them (`WHOLE`): a
     // dialog writes them after the call's copies are gone.
+    // One device and one data type: what the handler writes at most.
+    ("PMGPI", "DevQueryDeviceNames", &[r(1, Str), w(2, Bytes(LONG)), w(3, With(names::<2, 32>)), w(4, With(names::<2, 64>)), w(5, Bytes(LONG)), w(6, With(names::<5, 16>))]),
     ("PMGPI", "DevPostDeviceModes", &[r(2, Str), r(3, Str), r(4, Str)]),
 
     // ── PMSHAPI ─────────────────────────────────────────────────────────

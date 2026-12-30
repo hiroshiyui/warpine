@@ -59,7 +59,7 @@ use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_rect::{Rectl, EMPTY_RECTL};
 use super::pm_shapes::rounded_box;
-use super::pm_types::{DrawTarget, WindowManager};
+use super::pm_types::{DeviceContext, DrawTarget, WindowManager};
 use super::{ApiResult, Loader};
 use crate::gui::region::{
     Complexity, FillRule, Overlap, RRect, RectOrder, Region, SetOp, MAX_REGION_RECTS, REGION_COORD_LIMIT,
@@ -176,6 +176,7 @@ impl WindowManager {
         if let Some(ps) = self.ps_map.remove(&hps) && ps.clip_region != 0 {
             self.regions.remove(ps.clip_region);
         }
+        self.dcs.retain(|_, dc| *dc != DeviceContext::OfPs(hps));
     }
 
     /// The PS that has `hrgn` as its clip region, if any.
@@ -274,6 +275,14 @@ impl Loader {
             494 => {
                 // GpiRectInRegion(HPS hps, HRGN hrgn, PRECTL prclRect) → LONG
                 self.gpi_rect_in_region(tid, arg(4), arg(8), arg(12))
+            }
+            420 => {
+                // GpiPtVisible(HPS hps, PPOINTL pptlPoint) → LONG
+                self.gpi_pt_visible(arg(4), arg(8)).unwrap_or_else(|e| self.fail_with(tid, e))
+            }
+            495 => {
+                // GpiRectVisible(HPS hps, PRECTL prclRectangle) → LONG
+                self.gpi_rect_visible(arg(4), arg(8)).unwrap_or_else(|e| self.fail_with(tid, e))
             }
             407 => {
                 // GpiOffsetRegion(HPS hps, HRGN hrgn, PPOINTL pptlOffset) → BOOL
@@ -531,6 +540,39 @@ impl Loader {
             Overlap::Partial => RRGN_PARTIAL,
             Overlap::Inside => RRGN_INSIDE,
         }
+    }
+
+    /// GpiPtVisible: a world point, against everything that clips.
+    fn gpi_pt_visible(&self, hps: u32, pptl: u32) -> Result<u32, u32> {
+        let t = self.ps_target(hps).ok_or(PMERR_INV_HPS)?;
+        let (x, y) = t.dev(self.read_pointl(pptl).ok_or(PMERR_INV_COORDINATE)?);
+        let clip = self.shared.window_mgr.lock_or_recover().effective_clip(hps);
+        Ok(if clip.contains(x, y) { PVIS_VISIBLE } else { PVIS_INVISIBLE })
+    }
+
+    /// GpiRectVisible: a rectangle in world coordinates, its borders
+    /// included.
+    fn gpi_rect_visible(&self, hps: u32, prcl: u32) -> Result<u32, u32> {
+        let t = self.ps_target(hps).ok_or(PMERR_INV_HPS)?;
+        let r = self.read_rectl(prcl).ok_or(PMERR_INV_COORDINATE)?;
+        if r.x_right < r.x_left || r.y_top < r.y_bottom { return Err(PMERR_INV_RECT); }
+        let corners = [(r.x_left, r.y_bottom), (r.x_right, r.y_bottom), (r.x_right, r.y_top), (r.x_left, r.y_top)].map(|p| t.dev(p));
+        let clip = self.shared.window_mgr.lock_or_recover().effective_clip(hps);
+        let upright = corners[0].0 == corners[3].0 && corners[0].1 == corners[1].1;
+        let overlap = if upright {
+            let ((x0, y0), (x1, y1)) = (corners[0], corners[2]);
+            clip.overlap(RRect::new(x0.min(x1), y0.min(y1), x0.max(x1).saturating_add(1), y0.max(y1).saturating_add(1)))
+        } else {
+            // A turned one: what is left of it when it is clipped.
+            let it = Region::from_figures(&[(&corners, true)], Some(FillRule::Winding), 1).ok_or(PMERR_INSUFFICIENT_MEMORY)?;
+            let left = Region::combine(&it, &clip, SetOp::And).ok_or(PMERR_INSUFFICIENT_MEMORY)?;
+            if left.is_empty() { Overlap::Outside } else if left == it { Overlap::Inside } else { Overlap::Partial }
+        };
+        Ok(match overlap {
+            Overlap::Outside => RVIS_INVISIBLE,
+            Overlap::Partial => RVIS_PARTIAL,
+            Overlap::Inside => RVIS_VISIBLE,
+        })
     }
 
     fn gpi_offset_region(&self, tid: u32, hps: u32, hrgn: u32, pptl: u32) -> u32 {

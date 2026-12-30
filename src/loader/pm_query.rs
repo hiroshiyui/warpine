@@ -410,7 +410,7 @@ impl super::Loader {
     /// WinQueryDesktopWindow(HAB hab, HDC hdc) -> HWND
     pub(super) fn win_query_desktop_window(&self, tid: u32, hdc: u32) -> ApiResult {
         let screen = hdc == 0 || matches!(self.shared.window_mgr.lock_or_recover().dcs.get(&hdc),
-                                          Some(DeviceContext::Window(_)));
+                                          Some(DeviceContext::Window(_) | DeviceContext::OfPs(_)));
         if !screen { return self.pm_fail(tid, PMERR_INV_HDC); }
         ApiResult::Normal(HWND_DESKTOP)
     }

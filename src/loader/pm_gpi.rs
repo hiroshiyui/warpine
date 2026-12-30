@@ -11,25 +11,11 @@ use super::ApiResult;
 use super::pm_attrs::{Attr, Prim};
 use super::pm_element::Element;
 use super::constants::*;
-use super::pm_fontdlg::{FATTR_SEL_STRIKEOUT, FATTR_SEL_UNDERSCORE};
 use super::pm_types::{DeviceContext, DrawTarget, LogFont};
 use crate::gui::font::{self, FontFamily, FontSpec};
 use crate::gui::surface::{AreaFill, DrawOp, Mix, Pattern, Stroke, MAX_STROKE_WIDTH};
 use super::pm_shapes::{self, ArcParams};
 use super::pm_xform::Xform;
-
-// ── GpiCreateLogFont return values ────────────────────────────────────────────
-const FONT_DEFAULT: u32 = 1; // no FATTRS given: the system default font was used
-const FONT_MATCH:   u32 = 2; // a font matching the FATTRS was selected
-// FATTRS byte offsets (OS/2 Warp 4 pmgpi.h)
-const FATTRS_OFF_SELECTION:      u32 = 2;  // USHORT fsSelection
-const FATTRS_OFF_FACENAME:       u32 = 8;  // CHAR szFacename[FACESIZE]
-const FATTRS_OFF_MAXBASELINEEXT: u32 = 44; // LONG lMaxBaselineExt
-const FACESIZE: usize = 32;
-const FATTR_SEL_ITALIC: u16 = 0x0001;
-const FATTR_SEL_BOLD:   u16 = 0x0020;
-/// `fsSelection`'s lines: what `LogFont::lines` keeps.
-const FATTR_SEL_LINES:  u16 = FATTR_SEL_UNDERSCORE | FATTR_SEL_STRIKEOUT;
 
 /// Upper bound on the string length GpiQueryTextBox, GpiCharString and
 /// GpiCharStringAt read from the guest (bounds the host allocation).
@@ -192,10 +178,10 @@ const FM_SIZE:               u32 = 228;
 /// The GPI calls whose first parameter is no presentation space, as
 /// `os2/pm.h` declares them (an anchor block, a bitmap or a palette;
 /// `gpi_calls_taking_no_ps_first_match_the_header` holds the list to it).
-const FIRST_ARG_NOT_HPS: [&str; 22] = ["GpiAnimatePalette", "GpiCopyMetaFile", "GpiCreatePS", "GpiCreatePalette",
+const FIRST_ARG_NOT_HPS: [&str; 24] = ["GpiAnimatePalette", "GpiCopyMetaFile", "GpiCreatePS", "GpiCreatePalette",
     "GpiDeleteBitmap", "GpiDeleteMetaFile", "GpiDeletePalette", "GpiLoadFonts", "GpiLoadMetaFile", "GpiLoadPublicFonts",
-    "GpiQueryBitmapInfoHeader", "GpiQueryBitmapParameters", "GpiQueryMetaFileBits", "GpiQueryMetaFileLength",
-    "GpiQueryNearestPaletteIndex", "GpiQueryPaletteInfo", "GpiResizePalette", "GpiSaveMetaFile", "GpiSetMetaFileBits",
+    "GpiQueryBitmapDimension", "GpiQueryBitmapInfoHeader", "GpiQueryBitmapParameters", "GpiQueryMetaFileBits", "GpiQueryMetaFileLength",
+    "GpiQueryNearestPaletteIndex", "GpiQueryPaletteInfo", "GpiResizePalette", "GpiSaveMetaFile", "GpiSetBitmapDimension", "GpiSetMetaFileBits",
     "GpiSetPaletteEntries", "GpiUnloadFonts", "GpiUnloadPublicFonts"];
 
 /// Whether GPI call `name` takes no presentation space as its first
@@ -270,6 +256,9 @@ impl super::Loader {
             .or_else(|| self.handle_segment_call(vcpu_id, ordinal, &arg))
             .or_else(|| self.handle_drawctl_call(vcpu_id, ordinal, &arg))
             .or_else(|| self.handle_marker_call(vcpu_id, ordinal, &arg))
+            .or_else(|| self.handle_setid_call(vcpu_id, ordinal, &arg))
+            .or_else(|| self.handle_color_call(vcpu_id, ordinal, &arg))
+            .or_else(|| self.handle_image_call(vcpu_id, ordinal, &arg))
         {
             return ApiResult::Normal(r);
         }
@@ -373,6 +362,15 @@ impl super::Loader {
                     Err(code) => self.pm_fail_value(vcpu_id, code, GPI_ERROR),
                 })
             }
+            558 => {
+                // GpiPolyLineDisjoint(HPS hps, LONG lCount, PPOINTL aptlPoints) → LONG
+                let count = read_stack(8) as i32;
+                let points = if count % 2 == 0 { self.read_counted_points(count, read_stack(12)) } else { Err(PMERR_INV_LENGTH_OR_COUNT) };
+                ApiResult::Normal(match points {
+                    Ok(points) => self.element(vcpu_id, read_stack(4), Element::Lines(points)),
+                    Err(code) => self.pm_fail_value(vcpu_id, code, GPI_ERROR),
+                })
+            }
             359 => {
                 // GpiCharStringAt(HPS hps, PPOINTL pptl, LONG lCount, PCH pchString) → LONG
                 let Some(at) = self.read_pointl(read_stack(8)) else { return self.pm_fail(vcpu_id, PMERR_INV_COORDINATE) };
@@ -444,101 +442,6 @@ impl super::Loader {
                 ApiResult::Normal(1) // TRUE
             }
 
-
-            368 => {
-                // GpiCreateLogFont(HPS hps, PSTR8 pszLocalID, LONG lcid, PFATTRS pfatfs) → LONG
-                // Maps the requested face onto an IBM Plex family and registers it
-                // under `lcid`; GpiSetCharSet(lcid) then selects it for text output.
-                let hps = read_stack(4);
-                let lcid = read_stack(12);
-                let pfat = read_stack(16);
-                // Only local identifiers 1–254 exist (the *GPI Reference*);
-                // any other would let a program grow the font table without
-                // bound, and every GpiSavePS level copies it.
-                if !(LCID_FIRST..=LCID_LAST).contains(&lcid) {
-                    self.pm_error(vcpu_id, PMERR_INV_SETID);
-                    return ApiResult::Normal(GPI_ERROR);
-                }
-                // An id tagging a bitmap is in use (code review 2026-12-16).
-                let tags_bitmap = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps)
-                    .is_some_and(|ps| ps.bitmap_ids.contains_key(&lcid));
-                if tags_bitmap {
-                    self.pm_error(vcpu_id, PMERR_SETID_IN_USE);
-                    return ApiResult::Normal(GPI_ERROR);
-                }
-                let (font, ret) = if pfat != 0 {
-                    let selection = self.guest_read::<u16>(pfat.wrapping_add(FATTRS_OFF_SELECTION)).unwrap_or(0);
-                    let face_bytes: Vec<u8> = (0..FACESIZE as u32)
-                        .map(|i| self.guest_read::<u8>(pfat.wrapping_add(FATTRS_OFF_FACENAME).wrapping_add(i)).unwrap_or(0))
-                        .take_while(|&b| b != 0)
-                        .collect();
-                    let facename = super::codepage::cp_decode(&face_bytes, self.ps_codepage(hps));
-                    let max_ext = self.guest_read::<i32>(pfat.wrapping_add(FATTRS_OFF_MAXBASELINEEXT)).unwrap_or(0);
-                    let spec = FontSpec::from_facename(
-                        &facename,
-                        selection & FATTR_SEL_BOLD != 0,
-                        selection & FATTR_SEL_ITALIC != 0,
-                        max_ext.max(0) as u32,
-                    );
-                    debug!("  GpiCreateLogFont(hps={}, lcid={}, face='{}') → {:?}", hps, lcid, facename, spec);
-                    (LogFont { spec, lines: selection & FATTR_SEL_LINES }, FONT_MATCH)
-                } else {
-                    debug!("  GpiCreateLogFont(hps={}, lcid={}) → system font", hps, lcid);
-                    (LogFont { spec: FontSpec::system(), lines: 0 }, FONT_DEFAULT)
-                };
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.log_fonts.insert(lcid, font); }
-                ApiResult::Normal(ret)
-            }
-            378 => {
-                // GpiDeleteSetId(HPS hps, LONG lcid) → BOOL
-                let hps = read_stack(4);
-                let lcid = read_stack(8);
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                if let Some(ps) = wm.ps_map.get_mut(&hps) {
-                    // LCID_ALL (-1, <pmgpi.h>) deletes every set id.
-                    if lcid == LCID_ALL {
-                        ps.log_fonts.clear();
-                        ps.bitmap_ids.clear();
-                    } else {
-                        ps.log_fonts.remove(&lcid);
-                        ps.bitmap_ids.remove(&lcid);
-                    }
-                    for set in [Attr::CharSet, Attr::MarkerSet, Attr::PatternSet] {
-                        if lcid == LCID_ALL || ps.attr(set) == lcid { ps.attrs.change((set, None)); }
-                    }
-                }
-                ApiResult::Normal(1)
-            }
-
-
-            508 => {
-                // GpiSetBitmapId(HPS hps, HBITMAP hbm, LONG lcid) → BOOL
-                // Tags a bitmap with a local identifier, for a pattern set
-                // (round eight P7).
-                let (hps, hbm, lcid) = (read_stack(4), read_stack(8), read_stack(12));
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                let known = wm.bitmaps.contains_key(&hbm) && !wm.is_own_page(hbm);
-                let Some(ps) = wm.ps_map.get_mut(&hps) else { return ApiResult::Normal(GPI_ERROR) };
-                let error = if !known { Some(PMERR_INV_HBITMAP) }
-                    else if !(LCID_FIRST..=LCID_LAST).contains(&lcid) { Some(PMERR_INV_SETID) }
-                    else if ps.log_fonts.contains_key(&lcid) || ps.bitmap_ids.contains_key(&lcid) { Some(PMERR_SETID_IN_USE) }
-                    else { None };
-                if let Some(code) = error {
-                    drop(wm);
-                    self.pm_error(vcpu_id, code);
-                    return ApiResult::Normal(GPI_ERROR);
-                }
-                ps.bitmap_ids.insert(lcid, hbm);
-                ApiResult::Normal(GPI_OK)
-            }
-            427 => {
-                // GpiQueryBitmapHandle(HPS hps, LONG lcid) → HBITMAP
-                let (hps, lcid) = (read_stack(4), read_stack(8));
-                let h = self.shared.window_mgr.lock_or_recover()
-                    .ps_map.get(&hps).and_then(|ps| ps.bitmap_ids.get(&lcid).copied()).unwrap_or(0);
-                ApiResult::Normal(h)
-            }
 
             400 => {
                 // GpiLoadFonts(HAB hab, PSZ pszFilename) → BOOL  (stub)
@@ -643,42 +546,18 @@ impl super::Loader {
             }
 
 
-            // ── Logical colour tables ────────────────────────────────────────
-            592 => {
-                // GpiCreateLogColorTable(HPS hps, ULONG flOptions, LONG lFormat,
-                //                        LONG lStart, LONG lCount, PLONG alTable) → BOOL
-                let (hps, opts, format) = (read_stack(4), read_stack(8), read_stack(12));
-                let (start, count, table) = (read_stack(16), read_stack(20), read_stack(24));
-                ApiResult::Normal(self.create_log_color_table(vcpu_id, hps, opts, format, start, count, table))
-            }
-            593 => {
-                // GpiQueryLogColorTable(HPS hps, ULONG flOptions, LONG lStart,
-                //                       LONG lCount, PLONG alArray) → LONG
-                let (hps, opts, start, count, array) =
-                    (read_stack(4), read_stack(8), read_stack(12), read_stack(16), read_stack(20));
-                ApiResult::Normal(self.query_log_color_table(hps, opts, start, count, array))
-            }
-            479 => {
-                // GpiQueryRGBColor(HPS hps, ULONG flOptions, LONG lColor) → LONG
-                let (hps, color) = (read_stack(4), read_stack(12));
-                let rgb = self.shared.window_mgr.lock_or_recover()
-                    .ps_map.get(&hps).map_or(GPI_ALTERROR as u32, |ps| ps.resolve_color(color));
-                ApiResult::Normal(rgb)
-            }
-            439 => {
-                // GpiQueryColorIndex(HPS hps, ULONG flOptions, LONG lRgbColor) → LONG
-                let (hps, rgb) = (read_stack(4), read_stack(12));
-                let index = self.shared.window_mgr.lock_or_recover()
-                    .ps_map.get(&hps).map_or(GPI_ALTERROR as u32, |ps| ps.nearest_index(rgb));
-                ApiResult::Normal(index)
-            }
-
             // ── Device contexts, bitmaps and bit-block transfers ─────────────
             // (implemented in pm_bitmap.rs)
             609 => {
                 // DevPostDeviceModes(HAB hab, PDRIVDATA pdrivDriverData, PSZ pszDriverName,
                 //                    PSZ pszDeviceName, PSZ pszName, ULONG flOptions) → LONG
                 self.dev_post_device_modes(vcpu_id, super::we_exec::pointer(1, read_stack(8)), read_stack(12), read_stack(16), read_stack(24))
+            }
+            607 => {
+                // DevQueryDeviceNames(HAB hab, PSZ pszDriverName, PLONG pldn, PSTR32 aDeviceName,
+                //                     PSTR64 aDeviceDesc, PLONG pldt, PSTR16 aDataType) → BOOL
+                let done = self.dev_query_device_names(read_stack(8), (read_stack(12), [read_stack(16), read_stack(20)]), (read_stack(24), [read_stack(28)]));
+                ApiResult::Normal(self.gpi_done(vcpu_id, done))
             }
             610 => {
                 // DevOpenDC(HAB hab, LONG lType, PSZ pszToken, LONG lCount,
@@ -757,6 +636,21 @@ impl super::Loader {
             601 => {
                 // GpiQueryBitmapInfoHeader(HBITMAP hbm, PBITMAPINFOHEADER2 pbmp) → BOOL
                 ApiResult::Normal(self.query_bitmap_header(read_stack(4), read_stack(8), false))
+            }
+            507 => {
+                // GpiSetBitmapDimension(HBITMAP hbm, PSIZEL psizlBitmapDimension) → BOOL
+                let done = self.set_bitmap_dimension(read_stack(4), read_stack(8));
+                ApiResult::Normal(self.gpi_done(vcpu_id, done))
+            }
+            426 => {
+                // GpiQueryBitmapDimension(HBITMAP hbm, PSIZEL psizlBitmapDimension) → BOOL
+                let done = self.query_bitmap_dimension(read_stack(4), read_stack(8));
+                ApiResult::Normal(self.gpi_done(vcpu_id, done))
+            }
+            444 => {
+                // GpiQueryDevice(HPS hps) → HDC
+                let hdc = self.shared.window_mgr.lock_or_recover().device_of(read_stack(4));
+                ApiResult::Normal(hdc.unwrap_or_else(|code| self.pm_fail_value(vcpu_id, code, super::pm_gpi_rules::failure_value(ordinal))))
             }
             573 => {
                 // GpiQueryBitmapParameters(HBITMAP hbm, PBITMAPINFOHEADER pbmp) → BOOL
@@ -872,69 +766,6 @@ impl super::Loader {
     pub(super) fn write_pointl_at(&self, p: super::guest_ptr::GuestPtr, (x, y): (i32, i32)) -> bool {
         let bytes: Vec<u8> = [x, y].iter().flat_map(|v| v.to_le_bytes()).collect();
         self.write_bytes_at(p, &bytes).is_some()
-    }
-
-    /// GpiCreateLogColorTable: `LCOLF_RGB` switches to RGB colour values,
-    /// `LCOLF_CONSECRGB` loads `count` consecutive entries from `start`,
-    /// `LCOLF_INDRGB` loads (index, RGB) pairs, `LCOLF_DEFAULT` or
-    /// `LCOL_RESET` restore the default table. `LCOLF_PALETTE` (palette
-    /// manager) is not supported. A table may hold at most
-    /// `MAX_LOG_COLOR_ENTRIES` entries in all (Warpine's bound: each
-    /// `GpiSavePS` level copies it); a call that would grow it past that
-    /// fails with `PMERR_INSUFFICIENT_MEMORY` and changes nothing.
-    #[allow(clippy::too_many_arguments)]
-    fn create_log_color_table(&self, tid: u32, hps: u32, opts: u32, format: u32, start: u32, count: u32, table: u32) -> u32 {
-        let read = |i: u32| self.guest_read::<u32>(table.wrapping_add(4 * i));
-        let count = count.min(MAX_LOG_COLOR_ENTRIES);
-        let entries: Option<Vec<(u32, u32)>> = match format {
-            LCOLF_DEFAULT | LCOLF_RGB => Some(Vec::new()),
-            LCOLF_CONSECRGB => (0..count).map(|i| Some((start.wrapping_add(i), read(i)? & 0x00FF_FFFF))).collect(),
-            LCOLF_INDRGB => (0..count / 2).map(|k| Some((read(2 * k)?, read(2 * k + 1)? & 0x00FF_FFFF))).collect(),
-            _ => None,
-        };
-        let Some(entries) = entries else { return GPI_ERROR };
-        let mut wm = self.shared.window_mgr.lock_or_recover();
-        let Some(ps) = wm.ps_map.get_mut(&hps) else { return GPI_ERROR };
-        let reset = opts & LCOL_RESET != 0 || matches!(format, LCOLF_DEFAULT | LCOLF_RGB);
-        let kept = if reset { 0 } else { ps.color_table.len() };
-        let added = entries.iter().map(|&(i, _)| i).collect::<std::collections::BTreeSet<u32>>()
-            .into_iter().filter(|i| reset || !ps.color_table.contains_key(i)).count();
-        if kept + added > MAX_LOG_COLOR_ENTRIES as usize {
-            drop(wm);
-            self.pm_error(tid, PMERR_INSUFFICIENT_MEMORY);
-            return GPI_ERROR;
-        }
-        if reset {
-            ps.color_table.clear();
-        }
-        ps.rgb_mode = format == LCOLF_RGB;
-        ps.color_table.extend(entries);
-        GPI_OK
-    }
-
-    /// GpiQueryLogColorTable: `QLCT_RGB` in RGB mode, `QLCT_NOTLOADED` with
-    /// the default table; otherwise the RGB values of indices `start..` or,
-    /// with `LCOLOPT_INDEX`, (index, RGB) pairs. Returns the LONGs written.
-    fn query_log_color_table(&self, hps: u32, opts: u32, start: u32, count: u32, array: u32) -> u32 {
-        let values: Vec<u32> = {
-            let wm = self.shared.window_mgr.lock_or_recover();
-            let Some(ps) = wm.ps_map.get(&hps) else { return QLCT_ERROR as u32 };
-            if ps.rgb_mode { return QLCT_RGB as u32; }
-            if ps.color_table.is_empty() { return QLCT_NOTLOADED as u32; }
-            let count = count.min(MAX_LOG_COLOR_ENTRIES);
-            if opts & LCOLOPT_INDEX != 0 {
-                ps.color_entries().into_iter().filter(|&(i, _)| i >= start)
-                    .flat_map(|(i, rgb)| [i, rgb]).take((count & !1) as usize).collect()
-            } else {
-                (0..count).map(|i| ps.resolve_color(start.wrapping_add(i))).collect()
-            }
-        };
-        for (i, v) in values.iter().enumerate() {
-            if self.guest_write::<u32>(array.wrapping_add(4 * i as u32), *v).is_none() {
-                return QLCT_ERROR as u32;
-            }
-        }
-        values.len() as u32
     }
 
     /// The string of GpiCharString / GpiCharStringAt: `count` bytes at
@@ -1093,7 +924,6 @@ mod tests {
     #[test]
     fn test_font_metrics_key_constants() {
         const { assert!(super::FM_SIZE <= 256, "FONTMETRICS fits in a reasonable buffer") };
-        assert!(super::FATTRS_OFF_FACENAME + super::FACESIZE as u32 <= super::FATTRS_OFF_MAXBASELINEEXT);
     }
 
     /// A drawing call whose PS another thread destroyed since its own check
@@ -1501,6 +1331,8 @@ mod tests {
         assert_eq!(rgb(&surface, 5, 2), Some(RED), "a white pel: the foreground");
         assert_eq!(rgb(&surface, 13, 2), Some(RED), "repeated every 8 pels");
         assert_eq!(rgb(&surface, 10, 2), blank);
+        assert_eq!(call_gpi(&loader, 378, &[hps, 5]), 0, "in use");
+        assert_eq!(call_gpi(&loader, 543, &[hps, 0]), GPI_OK);
         assert_eq!(call_gpi(&loader, 378, &[hps, 5]), 1);
         assert_eq!((call_gpi(&loader, 475, &[hps]), call_gpi(&loader, 427, &[hps, 5])), (0, 0), "deleted");
         move_to(&loader, hps, (20, 0));
@@ -1710,6 +1542,7 @@ mod tests {
     #[test]
     fn test_gpi_log_font_selects_plex_face_for_drawing_and_metrics() {
         use super::super::mutex_ext::MutexExt;
+        use super::super::pm_setids::{FATTRS_OFF_FACENAME, FATTRS_OFF_MAXBASELINEEXT, FATTRS_OFF_SELECTION, FATTR_SEL_BOLD, FATTR_SEL_LINES, FONT_MATCH};
         use crate::gui::font::{self, FontFamily, FontSpec};
 
         let loader = Loader::new_mock();
@@ -1718,9 +1551,9 @@ mod tests {
         // FATTRS: bold "Courier" with a 24-px maximum baseline extent.
         let pfat: u32 = 0x4000;
         write_bytes(&loader, pfat, &[0u8; 56]);
-        loader.guest_write::<u16>(pfat + super::FATTRS_OFF_SELECTION, super::FATTR_SEL_BOLD).unwrap();
-        write_bytes(&loader, pfat + super::FATTRS_OFF_FACENAME, b"Courier\0");
-        loader.guest_write::<i32>(pfat + super::FATTRS_OFF_MAXBASELINEEXT, 24).unwrap();
+        loader.guest_write::<u16>(pfat + FATTRS_OFF_SELECTION as u32, FATTR_SEL_BOLD).unwrap();
+        write_bytes(&loader, pfat + FATTRS_OFF_FACENAME as u32, b"Courier\0");
+        loader.guest_write::<i32>(pfat + FATTRS_OFF_MAXBASELINEEXT as u32, 24).unwrap();
         use crate::gui::font::CjkRegion;
         // Text drawn under CP936 pins the Simplified Chinese face.
         loader.shared.active_codepage.store(936, std::sync::atomic::Ordering::Relaxed);
@@ -1728,7 +1561,7 @@ mod tests {
                                   cjk: CjkRegion::Auto };
         let expect = FontSpec { cjk: CjkRegion::SimplifiedChinese, ..selected };
 
-        assert_eq!(call_gpi(&loader, 368, &[hps, 0, 7, pfat]), super::FONT_MATCH);
+        assert_eq!(call_gpi(&loader, 368, &[hps, 0, 7, pfat]), FONT_MATCH);
         assert_eq!(call_gpi(&loader, 513, &[hps, 7]), 1); // GpiSetCharSet(lcid 7)
 
         // GpiCharStringAt(hps, &pt, 5, "Hello")
@@ -1771,8 +1604,8 @@ mod tests {
 
         // The font's lines are drawn with its text, two more operations, and
         // once each when the call asks for them too.
-        loader.guest_write::<u16>(pfat + super::FATTRS_OFF_SELECTION, super::FATTR_SEL_LINES).unwrap();
-        assert_eq!(call_gpi(&loader, 368, &[hps, 0, 8, pfat]), super::FONT_MATCH);
+        loader.guest_write::<u16>(pfat + FATTRS_OFF_SELECTION as u32, FATTR_SEL_LINES).unwrap();
+        assert_eq!(call_gpi(&loader, 368, &[hps, 0, 8, pfat]), FONT_MATCH);
         assert_eq!(call_gpi(&loader, 513, &[hps, 8]), 1);
         recorded(&surface);
         call_gpi(&loader, 359, &[hps, ppt, 5, ptext]);
@@ -1782,10 +1615,12 @@ mod tests {
         call_gpi(&loader, 581, &[hps, ppt, 0, CHS_UNDERSCORE | CHS_STRIKEOUT, 5, ptext, 0]);
         assert_eq!(recorded(&surface).len(), 3);
         call_gpi(&loader, 453, &[hps, super::FM_SIZE, pfm]);
-        assert_eq!(loader.guest_read::<u16>(pfm + super::FM_OFF_SELECTION).unwrap(), super::FATTR_SEL_LINES);
+        assert_eq!(loader.guest_read::<u16>(pfm + super::FM_OFF_SELECTION).unwrap(), FATTR_SEL_LINES);
         call_gpi(&loader, 513, &[hps, 7]);
 
-        // GpiDeleteSetId drops the logical font and falls back to the system font.
+        // GpiDeleteSetId drops the logical font, once it is not in use.
+        assert_eq!(call_gpi(&loader, 378, &[hps, 7]), 0);
+        call_gpi(&loader, 513, &[hps, 0]);
         assert_eq!(call_gpi(&loader, 378, &[hps, 7]), 1);
         let wm = loader.shared.window_mgr.lock_or_recover();
         assert_eq!(wm.ps_map[&hps].current_font(), FontSpec::system());
@@ -1883,31 +1718,12 @@ mod tests {
         assert_eq!(gpi(&loader, CREATE_LOG_COLOR_TABLE, &[hps, LCOL_RESET, LCOLF_CONSECRGB, n, n, TABLE]), GPI_OK);
     }
 
-    /// Code review 2026-12-04: GpiCreateLogFont accepted any local
-    /// identifier, so a program could grow the logical-font table without
-    /// bound. Only 1–254 are accepted now (PMERR_INV_SETID).
-    #[test]
-    fn test_gpi_create_log_font_takes_lcids_1_to_254() {
-        use super::super::pm_region::testing::{gpi, last_error, setup};
-        use super::super::constants::*;
-        use super::super::mutex_ext::MutexExt;
-        const CREATE_LOG_FONT: u32 = 368;
-        let (loader, _, hps) = setup();
-        for lcid in [0, 255, 0x1000, u32::MAX] {
-            assert_eq!(gpi(&loader, CREATE_LOG_FONT, &[hps, 0, lcid, 0]), GPI_ERROR, "lcid {lcid}");
-            assert_eq!(last_error(&loader), PMERR_INV_SETID);
-        }
-        assert_eq!(gpi(&loader, CREATE_LOG_FONT, &[hps, 0, 1, 0]), super::FONT_DEFAULT);
-        assert_eq!(gpi(&loader, CREATE_LOG_FONT, &[hps, 0, 254, 0]), super::FONT_DEFAULT);
-        assert_eq!(loader.shared.window_mgr.lock_or_recover().ps_map[&hps].log_fonts.len(), 2);
-    }
-
     #[test]
     fn test_pmgpi_dispatch_ordinals_match_ordinal_table() {
         let sources = [include_str!("pm_gpi.rs"), include_str!("pm_region.rs"), include_str!("pm_area.rs"),
                        include_str!("pm_text.rs"),
                        include_str!("pmspl.rs"), include_str!("pm_coords.rs"),
-                       include_str!("pm_psstate.rs"), include_str!("pm_attrs.rs"), include_str!("pm_palette.rs"), include_str!("pm_segment.rs"), include_str!("pm_drawctl.rs"), include_str!("pm_marker.rs")].concat();
+                       include_str!("pm_psstate.rs"), include_str!("pm_attrs.rs"), include_str!("pm_palette.rs"), include_str!("pm_segment.rs"), include_str!("pm_drawctl.rs"), include_str!("pm_marker.rs"), include_str!("pm_setids.rs"), include_str!("pm_color.rs"), include_str!("pm_image.rs")].concat();
         assert_arms_match_ordinal_table(&sources, "Gpi", &[]);
     }
 
@@ -2034,7 +1850,7 @@ fn listed_facename(spec: FontSpec) -> String {
     let style = match (spec.bold, spec.italic) {
         (false, false) => "", (false, true) => " Italic", (true, false) => " Bold", (true, true) => " Bold Italic",
     };
-    if !matches!(spec.family, FontFamily::Host(_)) || style.is_empty() || name.len() + style.len() >= FACESIZE {
+    if !matches!(spec.family, FontFamily::Host(_)) || style.is_empty() || name.len() + style.len() >= super::pm_setids::FACESIZE {
         return name;
     }
     format!("{name}{style}")

@@ -261,6 +261,7 @@ pub(super) fn reset_ps(wm: &mut WindowManager, hps: u32, level: u32) {
     }
     if level != GRES_ALL {
         ps.color_table = old.color_table;
+        ps.color_options = old.color_options;
         ps.rgb_mode = old.rgb_mode;
         ps.log_fonts = old.log_fonts;
         ps.bitmap_ids = old.bitmap_ids;

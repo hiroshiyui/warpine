@@ -297,10 +297,17 @@ impl super::Loader {
             898 => {
                 // WinWindowFromDC(HDC hdc) -> HWND: the window whose device context
                 // WinOpenWindowDC gave.
-                let dc = self.shared.window_mgr.lock_or_recover().dcs.get(&read_stack(4)).copied();
-                match dc {
-                    Some(super::pm_types::DeviceContext::Window(hwnd)) => ApiResult::Normal(hwnd),
-                    _ => self.pm_fail(vcpu_id, PMERR_INV_HDC),
+                let hwnd = {
+                    let wm = self.shared.window_mgr.lock_or_recover();
+                    match wm.dcs.get(&read_stack(4)) {
+                        Some(&super::pm_types::DeviceContext::Window(hwnd)) => Some(hwnd),
+                        Some(super::pm_types::DeviceContext::OfPs(hps)) => wm.ps_map.get(hps).map(|ps| ps.hwnd).filter(|&w| w != 0),
+                        _ => None,
+                    }
+                };
+                match hwnd {
+                    Some(hwnd) => ApiResult::Normal(hwnd),
+                    None => self.pm_fail(vcpu_id, PMERR_INV_HDC),
                 }
             }
             749 => {

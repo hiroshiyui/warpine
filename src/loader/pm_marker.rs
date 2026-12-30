@@ -126,7 +126,7 @@ impl Loader {
         let (set, symbol) = (ps.attr(Attr::MarkerSet), ps.attr(Attr::MarkerSymbol));
         let font = ps.log_fonts.get(&set).filter(|_| set != LCID_DEFAULT).map(|f| {
             let ch = super::codepage::cp_decode(&[symbol as u8], cp).chars().next().unwrap_or(' ');
-            (FontSpec { px: font::clamp_px(size.1 as u32), cjk: CjkRegion::from_codepage(cp), ..f.spec }, ch)
+            (FontSpec { px: font::clamp_px(size.1 as u32), cjk: CjkRegion::from_codepage(cp), ..f.font.spec }, ch)
         });
         Ok(Marker { symbol, font, size })
     }
