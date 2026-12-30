@@ -166,6 +166,7 @@ pub(crate) mod pm_wallpaper;
 mod pm_userpres;
 mod pm_bitmap;
 pub mod pm_palette;
+mod pm_marker;
 mod pm_segment;
 mod pm_segstore;
 pub mod pm_jobdlg;

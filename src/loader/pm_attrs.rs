@@ -523,6 +523,37 @@ impl Loader {
                     None => GPI_ERROR,
                 }
             }
+            533 => {
+                // GpiSetMarker(HPS hps, LONG lSymbol) → BOOL
+                set(Attr::MarkerSymbol)
+            }
+            462 => {
+                // GpiQueryMarker(HPS hps) → LONG
+                tell(Attr::MarkerSymbol, GPI_ALTERROR)
+            }
+            535 => {
+                // GpiSetMarkerSet(HPS hps, LONG lSet) → BOOL
+                set(Attr::MarkerSet)
+            }
+            464 => {
+                // GpiQueryMarkerSet(HPS hps) → LONG
+                tell(Attr::MarkerSet, GPI_ALTERROR)
+            }
+            534 => {
+                // GpiSetMarkerBox(HPS hps, PSIZEF psizfxSize) → BOOL
+                set_pair(Attr::MarkerBox)
+            }
+            463 => {
+                // GpiQueryMarkerBox(HPS hps, PSIZEF psizfxSize) → BOOL
+                match self.told(tid, hps, Attr::MarkerBox).map(Value::two) {
+                    Some((0, 0)) => {
+                        let pels = (super::pm_marker::DEFAULT_MARKER_PELS << 16) as i32;
+                        self.attr_tells(tid, arg(8), &longs(&[pels, pels]))
+                    }
+                    Some((cx, cy)) => self.attr_tells(tid, arg(8), &longs(&[cx, cy])),
+                    None => GPI_ERROR,
+                }
+            }
             512 => {
                 // GpiSetCharMode(HPS hps, LONG lMode) → BOOL
                 set(Attr::CharMode)

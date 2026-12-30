@@ -1261,6 +1261,7 @@ PMGPI.398 GpiLine
 PMGPI.399 GpiLoadBitmap
 PMGPI.400 GpiLoadFonts
 PMGPI.401 GpiLoadMetaFile
+PMGPI.402 GpiMarker
 PMGPI.403 GpiModifyPath
 PMGPI.404 GpiMove
 PMGPI.405 GpiOffsetClipRegion
@@ -1272,6 +1273,7 @@ PMGPI.412 GpiPointArc
 PMGPI.413 GpiPolyFillet
 PMGPI.414 GpiPolyFilletSharp
 PMGPI.415 GpiPolyLine
+PMGPI.416 GpiPolyMarker
 PMGPI.417 GpiPolySpline
 PMGPI.418 GpiPop
 PMGPI.419 GpiPtInRegion
@@ -1304,6 +1306,9 @@ PMGPI.458 GpiQueryLineJoin
 PMGPI.459 GpiQueryLineType
 PMGPI.460 GpiQueryLineWidth
 PMGPI.461 GpiQueryLineWidthGeom
+PMGPI.462 GpiQueryMarker
+PMGPI.463 GpiQueryMarkerBox
+PMGPI.464 GpiQueryMarkerSet
 PMGPI.465 GpiQueryMetaFileBits
 PMGPI.466 GpiQueryMetaFileLength
 PMGPI.467 GpiQueryMix
@@ -1359,6 +1364,9 @@ PMGPI.529 GpiSetLineJoin
 PMGPI.530 GpiSetLineType
 PMGPI.531 GpiSetLineWidth
 PMGPI.532 GpiSetLineWidthGeom
+PMGPI.533 GpiSetMarker
+PMGPI.534 GpiSetMarkerBox
+PMGPI.535 GpiSetMarkerSet
 PMGPI.536 GpiSetMetaFileBits
 PMGPI.537 GpiSetMix
 PMGPI.538 GpiSetModelTransformMatrix
@@ -2853,6 +2861,7 @@ mark PMGPI.GpiIntersectClipRectangle = stable
 mark PMGPI.GpiLine = stable
 mark PMGPI.GpiLoadBitmap = stable
 mark PMGPI.GpiLoadMetaFile = stable
+mark PMGPI.GpiMarker = stable
 mark PMGPI.GpiModifyPath = stable
 mark PMGPI.GpiMove = stable
 mark PMGPI.GpiOffsetClipRegion = stable
@@ -2867,6 +2876,7 @@ mark PMGPI.GpiPointArc = stable
 mark PMGPI.GpiPolyFillet = stable
 mark PMGPI.GpiPolyFilletSharp = stable
 mark PMGPI.GpiPolyLine = stable
+mark PMGPI.GpiPolyMarker = stable
 mark PMGPI.GpiPolySpline = stable
 mark PMGPI.GpiPolygons = stable
 mark PMGPI.GpiPop = stable
@@ -2913,6 +2923,9 @@ mark PMGPI.GpiQueryLineType = stable
 mark PMGPI.GpiQueryLineWidth = stable
 mark PMGPI.GpiQueryLineWidthGeom = stable
 mark PMGPI.GpiQueryLogColorTable = stable
+mark PMGPI.GpiQueryMarker = stable
+mark PMGPI.GpiQueryMarkerBox = stable
+mark PMGPI.GpiQueryMarkerSet = stable
 mark PMGPI.GpiQueryMetaFileBits = stable
 mark PMGPI.GpiQueryMetaFileLength = stable
 mark PMGPI.GpiQueryMix = stable
@@ -2984,6 +2997,9 @@ mark PMGPI.GpiSetLineJoin = stable
 mark PMGPI.GpiSetLineType = stable
 mark PMGPI.GpiSetLineWidth = stable
 mark PMGPI.GpiSetLineWidthGeom = stable
+mark PMGPI.GpiSetMarker = stable
+mark PMGPI.GpiSetMarkerBox = stable
+mark PMGPI.GpiSetMarkerSet = stable
 mark PMGPI.GpiSetMetaFileBits = stable
 mark PMGPI.GpiSetMix = stable
 mark PMGPI.GpiSetModelTransformMatrix = stable
@@ -3919,6 +3935,7 @@ call GpiIntersectClipRectangle = (u32, *struct _RECTL) -> i32
 call GpiLine = (u32, *struct _POINTL) -> i32
 call GpiLoadBitmap = (u32, u32, u32, i32, i32) -> u32
 call GpiLoadMetaFile = (u32, *const char) -> u32
+call GpiMarker = (u32, *struct _POINTL) -> i32
 call GpiModifyPath = (u32, i32, i32) -> u32
 call GpiMove = (u32, *struct _POINTL) -> u32
 call GpiOffsetClipRegion = (u32, *struct _POINTL) -> i32
@@ -3933,6 +3950,7 @@ call GpiPointArc = (u32, *struct _POINTL) -> i32
 call GpiPolyFillet = (u32, i32, *struct _POINTL) -> i32
 call GpiPolyFilletSharp = (u32, i32, *struct _POINTL, *i32) -> i32
 call GpiPolyLine = (u32, i32, *struct _POINTL) -> i32
+call GpiPolyMarker = (u32, i32, *struct _POINTL) -> i32
 call GpiPolySpline = (u32, i32, *struct _POINTL) -> i32
 call GpiPolygons = (u32, u32, *struct _POLYGON, u32, u32) -> i32
 call GpiPop = (u32, i32) -> u32
@@ -3979,6 +3997,9 @@ call GpiQueryLineType = (u32) -> i32
 call GpiQueryLineWidth = (u32) -> i32
 call GpiQueryLineWidthGeom = (u32) -> i32
 call GpiQueryLogColorTable = (u32, u32, i32, i32, *i32) -> i32
+call GpiQueryMarker = (u32) -> i32
+call GpiQueryMarkerBox = (u32, *struct _SIZEF) -> u32
+call GpiQueryMarkerSet = (u32) -> i32
 call GpiQueryMetaFileBits = (u32, i32, i32, *u8) -> u32
 call GpiQueryMetaFileLength = (u32) -> i32
 call GpiQueryMix = (u32) -> i32
@@ -4050,6 +4071,9 @@ call GpiSetLineJoin = (u32, i32) -> u32
 call GpiSetLineType = (u32, i32) -> u32
 call GpiSetLineWidth = (u32, i32) -> u32
 call GpiSetLineWidthGeom = (u32, i32) -> u32
+call GpiSetMarker = (u32, i32) -> u32
+call GpiSetMarkerBox = (u32, *struct _SIZEF) -> u32
+call GpiSetMarkerSet = (u32, i32) -> u32
 call GpiSetMetaFileBits = (u32, i32, i32, *u8) -> u32
 call GpiSetMix = (u32, i32) -> u32
 call GpiSetModelTransformMatrix = (u32, i32, *struct _MATRIXLF, i32) -> u32
@@ -7537,22 +7561,106 @@ const BS_TEXT = 16 i32
 const BS_USERBUTTON = 7 i32
 const BUFSIZ = 512 i32
 const CALLBACK_RET_TRAP = 32: 16778238 u32 | 64: 16778238 u64
+const CAPS_ADDITIONAL_GRAPHICS = 32 i32
+const CAPS_BACKGROUND_MIX_SUPPORT = 20 i32
 const CAPS_BITMAP_FORMATS = 23 i32
+const CAPS_BM_AND = 32 i32
+const CAPS_BM_DESTTRANSPARENT = 256 i32
+const CAPS_BM_GENERAL_BOOLEAN = 64 i32
+const CAPS_BM_LEAVEALONE = 16 i32
+const CAPS_BM_OR = 1 i32
+const CAPS_BM_OVERPAINT = 2 i32
+const CAPS_BM_SRCTRANSPARENT = 128 i32
+const CAPS_BM_XOR = 8 i32
+const CAPS_BYTE_ALIGN_NOT_REQUIRED = 2 i32
+const CAPS_BYTE_ALIGN_RECOMMENDED = 1 i32
+const CAPS_BYTE_ALIGN_REQUIRED = 0 i32
 const CAPS_CHAR_HEIGHT = 11 i32
 const CAPS_CHAR_WIDTH = 10 i32
+const CAPS_CLIP_FILLS = 4096 i32
 const CAPS_COLORS = 14 i32
 const CAPS_COLOR_BITCOUNT = 16 i32
+const CAPS_COLOR_CURSOR_SUPPORT = 128 i32
+const CAPS_COLOR_INDEX = 34 i32
 const CAPS_COLOR_PLANES = 15 i32
+const CAPS_COLOR_TABLE_SUPPORT = 17 i32
+const CAPS_COLTABL_REALIZE = 8 i32
+const CAPS_COLTABL_RGB_8 = 1 i32
+const CAPS_COLTABL_RGB_8_PLUS = 2 i32
+const CAPS_COLTABL_TRUE_MIX = 4 i32
+const CAPS_COSMETIC_WIDELINE_SUPPORT = 512 i32
 const CAPS_COUNT = 42 i32
+const CAPS_DEVICE_FONTS = 27 i32
+const CAPS_DEVICE_FONT_SIM = 39 i32
+const CAPS_DEVICE_POLYSET_POINTS = 41 i32
+const CAPS_DEVICE_WINDOWING = 31 i32
+const CAPS_DEV_FONT_SIM_BOLD = 1 i32
+const CAPS_DEV_FONT_SIM_ITALIC = 2 i32
+const CAPS_DEV_FONT_SIM_STRIKEOUT = 8 i32
+const CAPS_DEV_FONT_SIM_UNDERSCORE = 4 i32
+const CAPS_DEV_WINDOWING_SUPPORT = 1 i32
+const CAPS_DIRECT_FILL = 1024 i32
+const CAPS_DRIVER_VERSION = 3 i32
+const CAPS_ENHANCED_FONTMETRICS = 8192 i32
+const CAPS_EXTERNAL_16_BITCOUNT = 32768 i32
+const CAPS_EXTERNAL_32_BITCOUNT = 65536 i32
 const CAPS_FAMILY = 0 i32
+const CAPS_FM_AND = 32 i32
+const CAPS_FM_GENERAL_BOOLEAN = 64 i32
+const CAPS_FM_LEAVEALONE = 16 i32
+const CAPS_FM_OR = 1 i32
+const CAPS_FM_OVERPAINT = 2 i32
+const CAPS_FM_XOR = 8 i32
+const CAPS_FONT_IMAGE_DEFAULT = 8 i32
+const CAPS_FONT_OUTLINE_DEFAULT = 4 i32
+const CAPS_FOREGROUND_MIX_SUPPORT = 19 i32
+const CAPS_GRAPHICS_CHAR_HEIGHT = 36 i32
+const CAPS_GRAPHICS_CHAR_WIDTH = 35 i32
+const CAPS_GRAPHICS_KERNING_SUPPORT = 2 i32
+const CAPS_GRAPHICS_SUBSET = 28 i32
+const CAPS_GRAPHICS_VECTOR_SUBSET = 30 i32
+const CAPS_GRAPHICS_VERSION = 29 i32
 const CAPS_HEIGHT = 5 i32
 const CAPS_HEIGHT_IN_CHARS = 7 i32
+const CAPS_HORIZONTAL_FONT_RES = 37 i32
 const CAPS_HORIZONTAL_RESOLUTION = 8 i32
+const CAPS_IO_CAPS = 1 i32
+const CAPS_IO_DUMMY = 1 i32
+const CAPS_IO_SUPPORTS_IO = 4 i32
+const CAPS_IO_SUPPORTS_IP = 3 i32
+const CAPS_IO_SUPPORTS_OP = 2 i32
+const CAPS_LINEWIDTH_THICK = 40 i32
+const CAPS_MARKER_HEIGHT = 25 i32
+const CAPS_MARKER_WIDTH = 26 i32
 const CAPS_MOUSE_BUTTONS = 18 i32
+const CAPS_PALETTE_MANAGER = 256 i32
 const CAPS_PHYS_COLORS = 33 i32
+const CAPS_RASTER_BANDING = 2 i32
+const CAPS_RASTER_BITBLT = 1 i32
+const CAPS_RASTER_BITBLT_SCALING = 4 i32
+const CAPS_RASTER_CAPS = 24 i32
+const CAPS_RASTER_FLOOD_FILL = 64 i32
+const CAPS_RASTER_FONTS = 32 i32
+const CAPS_RASTER_SET_PEL = 16 i32
+const CAPS_REBUILD_FILLS = 2048 i32
+const CAPS_SCALED_DEFAULT_MARKERS = 64 i32
+const CAPS_SMALL_CHAR_HEIGHT = 13 i32
+const CAPS_SMALL_CHAR_WIDTH = 12 i32
+const CAPS_TECHNOLOGY = 2 i32
+const CAPS_TECH_POSTSCRIPT = 5 i32
+const CAPS_TECH_RASTER_CAMERA = 4 i32
+const CAPS_TECH_RASTER_DISPLAY = 2 i32
+const CAPS_TECH_RASTER_PRINTER = 3 i32
+const CAPS_TECH_UNKNOWN = 0 i32
+const CAPS_TECH_VECTOR_PLOTTER = 1 i32
+const CAPS_TRANSFORM_SUPPORT = 16384 i32
+const CAPS_VDD_DDB_TRANSFER = 1 i32
+const CAPS_VERTICAL_FONT_RES = 38 i32
 const CAPS_VERTICAL_RESOLUTION = 9 i32
+const CAPS_VIO_LOADABLE_FONTS = 21 i32
 const CAPS_WIDTH = 4 i32
 const CAPS_WIDTH_IN_CHARS = 6 i32
+const CAPS_WINDOW_BYTE_ALIGNMENT = 22 i32
 const CA_CONTAINERTITLE = 512 i32
 const CA_DETAILSVIEWTITLES = 32768 i32
 const CA_DRAWBITMAP = 131072 i32
@@ -7973,8 +8081,13 @@ const DEVESC_NOTIMPLEMENTED = 0 i32
 const DEVESC_QUERYESCSUPPORT = 0 i32
 const DEVESC_RAWDATA = 16303 i32
 const DEVESC_STARTDOC = 8150 i32
+const DEV_BAD_PARAMETERS = 2 i32
 const DEV_ERROR = 0 i32
+const DEV_INV_INP_JOBPROPERTIES = 6 i32
+const DEV_ITEM_BUF_TOO_SMALL = 5 i32
 const DEV_OK = 1 i32
+const DEV_PROP_BUF_TOO_SMALL = 4 i32
+const DEV_WARNING = 3 i32
 const DFF_COPY = 2 i32
 const DFF_DELETE = 3 i32
 const DFF_MOVE = 1 i32
@@ -9050,6 +9163,19 @@ const LT_DEFAULT = 0 i32
 const LT_NOMODIFY = 1 i32
 const LT_ORIGINALVIEW = 4 i32
 const L_tmpnam = 260 i32
+const MARKSYM_BLANK = 64 i32
+const MARKSYM_CROSS = 1 i32
+const MARKSYM_DEFAULT = 0 i32
+const MARKSYM_DIAMOND = 3 i32
+const MARKSYM_DOT = 9 i32
+const MARKSYM_EIGHTPOINTSTAR = 6 i32
+const MARKSYM_ERROR = -1 i32
+const MARKSYM_PLUS = 2 i32
+const MARKSYM_SIXPOINTSTAR = 5 i32
+const MARKSYM_SMALLCIRCLE = 10 i32
+const MARKSYM_SOLIDDIAMOND = 7 i32
+const MARKSYM_SOLIDSQUARE = 8 i32
+const MARKSYM_SQUARE = 4 i32
 const MAXNAMEL = 60 i32
 const MAX_MBDTEXT = 70 i32
 const MBB_BACK_COLOR = 2 i32

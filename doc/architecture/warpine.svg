@@ -373,9 +373,9 @@
 <text xml:space="preserve" text-anchor="start" x="614.88" y="-1412.09" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_shapes.rs, loader/pm_drawtext.rs, loader/pm_region.rs</text>
 <text xml:space="preserve" text-anchor="start" x="609.62" y="-1404.09" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_palette.rs, loader/pm_metafile.rs, loader/metafile_codec.rs</text>
 <text xml:space="preserve" text-anchor="start" x="611.88" y="-1396.09" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_element.rs, loader/pm_segment.rs, loader/pm_drawctl.rs</text>
-<text xml:space="preserve" text-anchor="start" x="614.5" y="-1388.09" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_gpi_rules.rs, loader/pm_segstore.rs, loader/pm_area.rs</text>
-<text xml:space="preserve" text-anchor="start" x="625.75" y="-1380.09" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_text.rs, loader/pm_xform.rs, loader/pm_coords.rs</text>
-<text xml:space="preserve" text-anchor="start" x="660.62" y="-1372.09" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_psstate.rs, loader/pm_attrs.rs</text>
+<text xml:space="preserve" text-anchor="start" x="610.38" y="-1388.09" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_marker.rs, loader/pm_gpi_rules.rs, loader/pm_segstore.rs</text>
+<text xml:space="preserve" text-anchor="start" x="629.5" y="-1380.09" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_area.rs, loader/pm_text.rs, loader/pm_xform.rs</text>
+<text xml:space="preserve" text-anchor="start" x="621.62" y="-1372.09" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_coords.rs, loader/pm_psstate.rs, loader/pm_attrs.rs</text>
 </g>
 <!-- dispatch&#45;&gt;gpi -->
 <g id="edge13" class="edge">

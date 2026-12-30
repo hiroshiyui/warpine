@@ -6249,6 +6249,38 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    pub fn GpiMarker(hps: HPS, pptlPoint: PPOINTL) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn GpiPolyMarker(hps: HPS, lCount: LONG, aptlPoints: PPOINTL) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn GpiSetMarker(hps: HPS, lSymbol: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiQueryMarker(hps: HPS) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn GpiSetMarkerSet(hps: HPS, lSet: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiQueryMarkerSet(hps: HPS) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn GpiSetMarkerBox(hps: HPS, psizfxSize: PSIZEF) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiQueryMarkerBox(hps: HPS, psizfxSize: PSIZEF) -> BOOL;
+}
+
+unsafe extern "C" {
     pub fn GpiCharString(hps: HPS, lCount: LONG, pchString: PCCH) -> LONG;
 }
 
@@ -14849,6 +14881,19 @@ pub const FM_SEL_BOLD: ULONG = 0x20;
 pub const AM_ERROR: LONG = -1;
 pub const AM_PRESERVE: ULONG = 0;
 pub const AM_NOPRESERVE: ULONG = 1;
+pub const MARKSYM_ERROR: LONG = -1;
+pub const MARKSYM_DEFAULT: ULONG = 0;
+pub const MARKSYM_CROSS: ULONG = 1;
+pub const MARKSYM_PLUS: ULONG = 2;
+pub const MARKSYM_DIAMOND: ULONG = 3;
+pub const MARKSYM_SQUARE: ULONG = 4;
+pub const MARKSYM_SIXPOINTSTAR: ULONG = 5;
+pub const MARKSYM_EIGHTPOINTSTAR: ULONG = 6;
+pub const MARKSYM_SOLIDDIAMOND: ULONG = 7;
+pub const MARKSYM_SOLIDSQUARE: ULONG = 8;
+pub const MARKSYM_DOT: ULONG = 9;
+pub const MARKSYM_SMALLCIRCLE: ULONG = 10;
+pub const MARKSYM_BLANK: ULONG = 64;
 pub const PMF_SEGBASE: ULONG = 0;
 pub const PMF_LOADTYPE: ULONG = 1;
 pub const PMF_RESOLVE: ULONG = 2;
@@ -16169,6 +16214,95 @@ pub const CAPS_MOUSE_BUTTONS: ULONG = 0x12;
 pub const CAPS_BITMAP_FORMATS: ULONG = 0x17;
 pub const CAPS_PHYS_COLORS: ULONG = 0x21;
 pub const CAPS_COUNT: ULONG = 0x2a;
+pub const CAPS_IO_CAPS: ULONG = 1;
+pub const CAPS_TECHNOLOGY: ULONG = 2;
+pub const CAPS_DRIVER_VERSION: ULONG = 3;
+pub const CAPS_SMALL_CHAR_WIDTH: ULONG = 12;
+pub const CAPS_SMALL_CHAR_HEIGHT: ULONG = 13;
+pub const CAPS_COLOR_TABLE_SUPPORT: ULONG = 17;
+pub const CAPS_FOREGROUND_MIX_SUPPORT: ULONG = 19;
+pub const CAPS_BACKGROUND_MIX_SUPPORT: ULONG = 20;
+pub const CAPS_DEVICE_WINDOWING: ULONG = 31;
+pub const CAPS_ADDITIONAL_GRAPHICS: ULONG = 32;
+pub const CAPS_VIO_LOADABLE_FONTS: ULONG = 21;
+pub const CAPS_WINDOW_BYTE_ALIGNMENT: ULONG = 22;
+pub const CAPS_RASTER_CAPS: ULONG = 24;
+pub const CAPS_MARKER_HEIGHT: ULONG = 25;
+pub const CAPS_MARKER_WIDTH: ULONG = 26;
+pub const CAPS_DEVICE_FONTS: ULONG = 27;
+pub const CAPS_GRAPHICS_SUBSET: ULONG = 28;
+pub const CAPS_GRAPHICS_VERSION: ULONG = 29;
+pub const CAPS_GRAPHICS_VECTOR_SUBSET: ULONG = 30;
+pub const CAPS_COLOR_INDEX: ULONG = 34;
+pub const CAPS_GRAPHICS_CHAR_WIDTH: ULONG = 35;
+pub const CAPS_GRAPHICS_CHAR_HEIGHT: ULONG = 36;
+pub const CAPS_HORIZONTAL_FONT_RES: ULONG = 37;
+pub const CAPS_VERTICAL_FONT_RES: ULONG = 38;
+pub const CAPS_DEVICE_FONT_SIM: ULONG = 39;
+pub const CAPS_LINEWIDTH_THICK: ULONG = 40;
+pub const CAPS_DEVICE_POLYSET_POINTS: ULONG = 41;
+pub const CAPS_IO_DUMMY: ULONG = 1;
+pub const CAPS_IO_SUPPORTS_OP: ULONG = 2;
+pub const CAPS_IO_SUPPORTS_IP: ULONG = 3;
+pub const CAPS_IO_SUPPORTS_IO: ULONG = 4;
+pub const CAPS_TECH_UNKNOWN: ULONG = 0;
+pub const CAPS_TECH_VECTOR_PLOTTER: ULONG = 1;
+pub const CAPS_TECH_RASTER_DISPLAY: ULONG = 2;
+pub const CAPS_TECH_RASTER_PRINTER: ULONG = 3;
+pub const CAPS_TECH_RASTER_CAMERA: ULONG = 4;
+pub const CAPS_TECH_POSTSCRIPT: ULONG = 5;
+pub const CAPS_COLTABL_RGB_8: ULONG = 1;
+pub const CAPS_COLTABL_RGB_8_PLUS: ULONG = 2;
+pub const CAPS_COLTABL_TRUE_MIX: ULONG = 4;
+pub const CAPS_COLTABL_REALIZE: ULONG = 8;
+pub const CAPS_FM_OR: ULONG = 0x1;
+pub const CAPS_FM_OVERPAINT: ULONG = 0x2;
+pub const CAPS_FM_XOR: ULONG = 0x8;
+pub const CAPS_FM_LEAVEALONE: ULONG = 0x10;
+pub const CAPS_FM_AND: ULONG = 0x20;
+pub const CAPS_FM_GENERAL_BOOLEAN: ULONG = 0x40;
+pub const CAPS_BM_OR: ULONG = 0x1;
+pub const CAPS_BM_OVERPAINT: ULONG = 0x2;
+pub const CAPS_BM_XOR: ULONG = 0x8;
+pub const CAPS_BM_LEAVEALONE: ULONG = 0x10;
+pub const CAPS_BM_AND: ULONG = 0x20;
+pub const CAPS_BM_GENERAL_BOOLEAN: ULONG = 0x40;
+pub const CAPS_BM_SRCTRANSPARENT: ULONG = 0x80;
+pub const CAPS_BM_DESTTRANSPARENT: ULONG = 0x100;
+pub const CAPS_DEV_WINDOWING_SUPPORT: ULONG = 1;
+pub const CAPS_DEV_FONT_SIM_BOLD: ULONG = 1;
+pub const CAPS_DEV_FONT_SIM_ITALIC: ULONG = 2;
+pub const CAPS_DEV_FONT_SIM_UNDERSCORE: ULONG = 4;
+pub const CAPS_DEV_FONT_SIM_STRIKEOUT: ULONG = 8;
+pub const CAPS_VDD_DDB_TRANSFER: ULONG = 0x1;
+pub const CAPS_GRAPHICS_KERNING_SUPPORT: ULONG = 0x2;
+pub const CAPS_FONT_OUTLINE_DEFAULT: ULONG = 0x4;
+pub const CAPS_FONT_IMAGE_DEFAULT: ULONG = 0x8;
+pub const CAPS_SCALED_DEFAULT_MARKERS: ULONG = 0x40;
+pub const CAPS_COLOR_CURSOR_SUPPORT: ULONG = 0x80;
+pub const CAPS_PALETTE_MANAGER: ULONG = 0x100;
+pub const CAPS_COSMETIC_WIDELINE_SUPPORT: ULONG = 0x200;
+pub const CAPS_DIRECT_FILL: ULONG = 0x400;
+pub const CAPS_REBUILD_FILLS: ULONG = 0x800;
+pub const CAPS_CLIP_FILLS: ULONG = 0x1000;
+pub const CAPS_ENHANCED_FONTMETRICS: ULONG = 0x2000;
+pub const CAPS_TRANSFORM_SUPPORT: ULONG = 0x4000;
+pub const CAPS_EXTERNAL_16_BITCOUNT: ULONG = 0x8000;
+pub const CAPS_EXTERNAL_32_BITCOUNT: ULONG = 0x10000;
+pub const CAPS_BYTE_ALIGN_REQUIRED: ULONG = 0;
+pub const CAPS_BYTE_ALIGN_RECOMMENDED: ULONG = 1;
+pub const CAPS_BYTE_ALIGN_NOT_REQUIRED: ULONG = 2;
+pub const CAPS_RASTER_BITBLT: ULONG = 1;
+pub const CAPS_RASTER_BANDING: ULONG = 2;
+pub const CAPS_RASTER_BITBLT_SCALING: ULONG = 4;
+pub const CAPS_RASTER_SET_PEL: ULONG = 16;
+pub const CAPS_RASTER_FONTS: ULONG = 32;
+pub const CAPS_RASTER_FLOOD_FILL: ULONG = 64;
+pub const DEV_BAD_PARAMETERS: ULONG = 2;
+pub const DEV_WARNING: ULONG = 3;
+pub const DEV_PROP_BUF_TOO_SMALL: ULONG = 4;
+pub const DEV_ITEM_BUF_TOO_SMALL: ULONG = 5;
+pub const DEV_INV_INP_JOBPROPERTIES: ULONG = 6;
 pub const CBB_COLOR: ULONG = 0x1;
 pub const CBB_BACK_COLOR: ULONG = 0x2;
 pub const CBB_MIX_MODE: ULONG = 0x4;

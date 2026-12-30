@@ -500,6 +500,7 @@ PMGPI.398     GpiLine
 PMGPI.399     GpiLoadBitmap
 PMGPI.400     GpiLoadFonts
 PMGPI.401     GpiLoadMetaFile
+PMGPI.402     GpiMarker
 PMGPI.403     GpiModifyPath
 PMGPI.404     GpiMove
 PMGPI.405     GpiOffsetClipRegion
@@ -511,6 +512,7 @@ PMGPI.412     GpiPointArc
 PMGPI.413     GpiPolyFillet
 PMGPI.414     GpiPolyFilletSharp
 PMGPI.415     GpiPolyLine
+PMGPI.416     GpiPolyMarker
 PMGPI.417     GpiPolySpline
 PMGPI.418     GpiPop
 PMGPI.419     GpiPtInRegion
@@ -543,6 +545,9 @@ PMGPI.458     GpiQueryLineJoin
 PMGPI.459     GpiQueryLineType
 PMGPI.460     GpiQueryLineWidth
 PMGPI.461     GpiQueryLineWidthGeom
+PMGPI.462     GpiQueryMarker
+PMGPI.463     GpiQueryMarkerBox
+PMGPI.464     GpiQueryMarkerSet
 PMGPI.465     GpiQueryMetaFileBits
 PMGPI.466     GpiQueryMetaFileLength
 PMGPI.467     GpiQueryMix
@@ -598,6 +603,9 @@ PMGPI.529     GpiSetLineJoin
 PMGPI.530     GpiSetLineType
 PMGPI.531     GpiSetLineWidth
 PMGPI.532     GpiSetLineWidthGeom
+PMGPI.533     GpiSetMarker
+PMGPI.534     GpiSetMarkerBox
+PMGPI.535     GpiSetMarkerSet
 PMGPI.536     GpiSetMetaFileBits
 PMGPI.537     GpiSetMix
 PMGPI.538     GpiSetModelTransformMatrix

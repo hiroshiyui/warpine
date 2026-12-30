@@ -97,6 +97,8 @@ pub enum Element {
     UsePath { how: PathUse, options: u32 },
     /// `GpiSetClipPath`: the path with its options, or no clip path.
     ClipPath(Option<u32>),
+    /// `GpiMarker`, `GpiPolyMarker`.
+    Markers(Vec<Pt>),
     /// The `GpiCharString*` calls.
     Text(StringCall),
     /// `GpiWCBitBlt`: the bitmap by its handle.
@@ -111,7 +113,7 @@ impl Element {
         use std::mem::{size_of, size_of_val};
         size_of::<Element>() + match self {
             Element::Attrs { changes, .. } => size_of_val(changes.as_slice()),
-            Element::PolyLine(points) => size_of_val(points.as_slice()),
+            Element::PolyLine(points) | Element::Markers(points) => size_of_val(points.as_slice()),
             Element::Curve { curve, points } => size_of_val(points.as_slice())
                 + if let Curve::Sharp(s) = curve { size_of_val(s.as_slice()) } else { 0 },
             Element::Polygons { polygons, .. } => size_of_val(polygons.as_slice())
@@ -192,6 +194,7 @@ impl Loader {
             Element::ModifyPath => self.modify_path(hps),
             Element::UsePath { how, options } => self.use_path(hps, *how, *options),
             Element::ClipPath(options) => self.set_clip_path(hps, *options),
+            Element::Markers(points) => self.draw_markers(hps, points),
             Element::Text(call) => self.draw_string(hps, call),
             Element::Bitmap { bitmap, points, rop } => self.draw_kept_bitmap(hps, *bitmap, points, *rop),
             Element::Bits { image, points, rop } => self.draw_kept_bits(hps, image, points, *rop),

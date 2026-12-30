@@ -1909,6 +1909,29 @@ LONG    APIENTRY GpiStrokePath(HPS hps, LONG lPath, ULONG flOptions);
 LONG    APIENTRY GpiSetPel(HPS hps, PPOINTL pptlPoint);
 LONG    APIENTRY GpiQueryPel(HPS hps, PPOINTL pptlPoint);
 
+/* Markers: a symbol centred on each point */
+#define MARKSYM_ERROR          (-1)
+#define MARKSYM_DEFAULT        0
+#define MARKSYM_CROSS          1
+#define MARKSYM_PLUS           2
+#define MARKSYM_DIAMOND        3
+#define MARKSYM_SQUARE         4
+#define MARKSYM_SIXPOINTSTAR   5
+#define MARKSYM_EIGHTPOINTSTAR 6
+#define MARKSYM_SOLIDDIAMOND   7
+#define MARKSYM_SOLIDSQUARE    8
+#define MARKSYM_DOT            9
+#define MARKSYM_SMALLCIRCLE    10
+#define MARKSYM_BLANK          64
+LONG    APIENTRY GpiMarker(HPS hps, PPOINTL pptlPoint);
+LONG    APIENTRY GpiPolyMarker(HPS hps, LONG lCount, PPOINTL aptlPoints);
+BOOL    APIENTRY GpiSetMarker(HPS hps, LONG lSymbol);
+LONG    APIENTRY GpiQueryMarker(HPS hps);
+BOOL    APIENTRY GpiSetMarkerSet(HPS hps, LONG lSet);
+LONG    APIENTRY GpiQueryMarkerSet(HPS hps);
+BOOL    APIENTRY GpiSetMarkerBox(HPS hps, PSIZEF psizfxSize);
+BOOL    APIENTRY GpiQueryMarkerBox(HPS hps, PSIZEF psizfxSize);
+
 /* Text and fonts */
 LONG    APIENTRY GpiCharString(HPS hps, LONG lCount, PCCH pchString);
 LONG    APIENTRY GpiCharStringAt(HPS hps, PPOINTL pptlPoint, LONG lCount, PCCH pchString);

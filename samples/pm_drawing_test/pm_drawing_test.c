@@ -11,7 +11,8 @@
  *     then; what a chained segment starts with;
  *   - preserved attributes and GpiPop; segments that call others, with their
  *     transforms and visibility; the chain's order; dynamic segments, draw
- *     controls and boundary data; a drawing stopped by another thread.
+ *     controls and boundary data; a drawing stopped by another thread;
+ *   - markers.
  *
  * Each check prints "pm_drawing_test: <name>: ok" or ": FAIL ...", then
  * "pm_drawing_test: done <passed>/<total>".
@@ -25,6 +26,12 @@
 #include <os2.h>
 #include <stdio.h>
 #include <string.h>
+
+/* Open Watcom's headers lack the default set's symbols. */
+#ifndef MARKSYM_DEFAULT
+#define MARKSYM_DEFAULT     0
+#define MARKSYM_SOLIDSQUARE 8
+#endif
 
 #define WIDTH  100
 #define HEIGHT 100
@@ -368,6 +375,61 @@ static void chain_checks( HPS hps )
     GpiSetDrawingMode( hps, DM_DRAW );
 }
 
+/* Whether any pel of a rectangle is red. */
+static BOOL red_in( HPS hps, LONG x1, LONG y1, LONG x2, LONG y2 )
+{
+    LONG x, y;
+    for( y = y1; y <= y2; y++ ) for( x = x1; x <= x2; x++ ) if( red( hps, x, y ) ) return( TRUE );
+    return( FALSE );
+}
+
+static void marker_checks( HPS hps, HDC hdc )
+{
+    POINTL p, two[2];
+    SIZEF  size;
+    FATTRS fattrs;
+    LONG   caps[2];
+
+    GpiErase( hps );
+    GpiSetColor( hps, CLR_RED );
+    check( "the marker at first", GpiQueryMarker( hps ), MARKSYM_DEFAULT );
+    check( "... and its set", GpiQueryMarkerSet( hps ), LCID_DEFAULT );
+    DevQueryCaps( hdc, CAPS_MARKER_HEIGHT, 2, caps );
+    check( "GpiQueryMarkerBox: the device's",
+           GpiQueryMarkerBox( hps, &size ) && size.cx == caps[1] << 16 && size.cy == caps[0] << 16, TRUE );
+    p.x = 20; p.y = 20;
+    check( "GpiMarker", GpiMarker( hps, &p ), GPI_OK );
+    check( "... a cross", red( hps, 20, 20 ) && red( hps, 18, 18 ) && red( hps, 22, 18 ) && !red( hps, 20, 18 ), TRUE );
+    GpiQueryCurrentPosition( hps, &p );
+    check( "... the position on it", p.x == 20 && p.y == 20, TRUE );
+    check( "GpiSetMarker", GpiSetMarker( hps, MARKSYM_SOLIDSQUARE ) && GpiQueryMarker( hps ) == MARKSYM_SOLIDSQUARE, TRUE );
+    size.cx = MAKEFIXED( 21, 0 ); size.cy = MAKEFIXED( 11, 0 );
+    check( "GpiSetMarkerBox", GpiSetMarkerBox( hps, &size ), TRUE );
+    two[0].x = 50; two[0].y = 20; two[1].x = 50; two[1].y = 60;
+    check( "GpiPolyMarker", GpiPolyMarker( hps, 2, two ), GPI_OK );
+    check( "... each in the box", red( hps, 40, 15 ) && red( hps, 60, 65 ) && !red( hps, 61, 60 ) && !red( hps, 50, 66 ), TRUE );
+    check( "a count below 0", GpiPolyMarker( hps, -1, two ), GPI_ERROR );
+    check( "... PMERR_INV_LENGTH_OR_COUNT", error(), PMERR_INV_LENGTH_OR_COUNT );
+    check( "a symbol past 255", GpiSetMarker( hps, 256 ), FALSE );
+    check( "... PMERR_INV_MARKER_SYMBOL_ATTR", error(), PMERR_INV_MARKER_SYMBOL_ATTR );
+    check( "a set that is no font", GpiSetMarkerSet( hps, 77 ), FALSE );
+    check( "... PMERR_INV_MARKER_SET_ATTR", error(), PMERR_INV_MARKER_SET_ATTR );
+    memset( &fattrs, 0, sizeof( fattrs ) );
+    fattrs.usRecordLength = sizeof( fattrs );
+    strcpy( fattrs.szFacename, "Courier" );
+    GpiCreateLogFont( hps, NULL, 5, &fattrs );
+    check( "GpiSetMarkerSet", GpiSetMarkerSet( hps, 5 ) && GpiQueryMarkerSet( hps ) == 5, TRUE );
+    GpiErase( hps );
+    GpiSetMarker( hps, '|' );
+    size.cx = size.cy = MAKEFIXED( 40, 0 );
+    GpiSetMarkerBox( hps, &size );
+    GpiMarker( hps, two );
+    check( "... a character of the font", red_in( hps, 45, 10, 55, 30 ) && !red_in( hps, 0, 0, 40, 99 ), TRUE );
+    GpiSetMarkerSet( hps, LCID_DEFAULT );
+    GpiDeleteSetId( hps, 5 );
+    GpiSetMarker( hps, MARKSYM_DEFAULT );
+}
+
 static HPS   thread_hps;
 static BOOL  thread_rc;
 static ERRORID thread_error;
@@ -440,6 +502,7 @@ int main( void )
     call_checks( hps );
     chain_checks( hps );
     stop_checks( hps );
+    marker_checks( hps, hdc );
 
     GpiSetBitmap( hps, NULLHANDLE );
     GpiDeleteBitmap( hbm );

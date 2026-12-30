@@ -1172,6 +1172,16 @@ pub const MAX_SYMBOL:       u32 = 255;
 // ── MARKSYM_* (GpiSetMarker), <pmgpi.h> ──────────────────────────────────────
 pub const MARKSYM_DEFAULT: u32 = 0;
 pub const MARKSYM_CROSS:   u32 = 1;
+pub const MARKSYM_PLUS:    u32 = 2;
+pub const MARKSYM_DIAMOND: u32 = 3;
+pub const MARKSYM_SQUARE:  u32 = 4;
+pub const MARKSYM_SIXPOINTSTAR:   u32 = 5;
+pub const MARKSYM_EIGHTPOINTSTAR: u32 = 6;
+pub const MARKSYM_SOLIDDIAMOND:   u32 = 7;
+pub const MARKSYM_SOLIDSQUARE:    u32 = 8;
+pub const MARKSYM_DOT:     u32 = 9;
+pub const MARKSYM_SMALLCIRCLE:    u32 = 10;
+pub const MARKSYM_BLANK:   u32 = 64;
 
 // ── Local identifiers of fonts and bitmaps, <pmgpi.h> ────────────────────────
 pub const LCID_DEFAULT: u32 = 0;
@@ -1361,6 +1371,12 @@ pub const CAPS_COLOR_PLANES:          u32 = 15;
 pub const CAPS_COLOR_BITCOUNT:        u32 = 16;
 pub const CAPS_MOUSE_BUTTONS:         u32 = 18;
 pub const CAPS_BITMAP_FORMATS:        u32 = 23;
+pub const CAPS_MARKER_HEIGHT:         u32 = 25;
+pub const CAPS_MARKER_WIDTH:          u32 = 26;
+pub const CAPS_ADDITIONAL_GRAPHICS:   u32 = 32;
+/// In `CAPS_ADDITIONAL_GRAPHICS`: the default markers take the size of the
+/// marker box.
+pub const CAPS_SCALED_DEFAULT_MARKERS: u32 = 0x40;
 pub const CAPS_PHYS_COLORS:           u32 = 33;
 /// Number of CAPS_* entries `DevQueryCaps` reports (indices 0..).
 pub const CAPS_COUNT: u32 = 42;

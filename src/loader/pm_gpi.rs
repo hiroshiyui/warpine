@@ -269,6 +269,7 @@ impl super::Loader {
             .or_else(|| self.handle_palette_call(vcpu_id, ordinal, &arg))
             .or_else(|| self.handle_segment_call(vcpu_id, ordinal, &arg))
             .or_else(|| self.handle_drawctl_call(vcpu_id, ordinal, &arg))
+            .or_else(|| self.handle_marker_call(vcpu_id, ordinal, &arg))
         {
             return ApiResult::Normal(r);
         }
@@ -947,7 +948,7 @@ impl super::Loader {
     }
 
     /// `count` (0 – [`MAX_POLYLINE_POINTS`]) POINTLs at `ptr`.
-    fn read_counted_points(&self, count: i32, ptr: u32) -> Result<Vec<(i32, i32)>, u32> {
+    pub(super) fn read_counted_points(&self, count: i32, ptr: u32) -> Result<Vec<(i32, i32)>, u32> {
         if !(0..=MAX_POLYLINE_POINTS).contains(&count) { return Err(PMERR_INV_LENGTH_OR_COUNT); }
         (0..count as u32).map(|i| self.read_pointl(ptr.wrapping_add(i * POINTL_SIZE))).collect::<Option<_>>()
             .ok_or(PMERR_INV_COORDINATE)
@@ -1906,7 +1907,7 @@ mod tests {
         let sources = [include_str!("pm_gpi.rs"), include_str!("pm_region.rs"), include_str!("pm_area.rs"),
                        include_str!("pm_text.rs"),
                        include_str!("pmspl.rs"), include_str!("pm_coords.rs"),
-                       include_str!("pm_psstate.rs"), include_str!("pm_attrs.rs"), include_str!("pm_palette.rs"), include_str!("pm_segment.rs"), include_str!("pm_drawctl.rs")].concat();
+                       include_str!("pm_psstate.rs"), include_str!("pm_attrs.rs"), include_str!("pm_palette.rs"), include_str!("pm_segment.rs"), include_str!("pm_drawctl.rs"), include_str!("pm_marker.rs")].concat();
         assert_arms_match_ordinal_table(&sources, "Gpi", &[]);
     }
 

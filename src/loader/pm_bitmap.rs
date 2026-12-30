@@ -229,6 +229,8 @@ impl super::Loader {
             }
             CAPS_CHAR_WIDTH => char_w,
             CAPS_CHAR_HEIGHT => char_h,
+            CAPS_MARKER_WIDTH | CAPS_MARKER_HEIGHT => super::pm_marker::DEFAULT_MARKER_PELS,
+            CAPS_ADDITIONAL_GRAPHICS => CAPS_SCALED_DEFAULT_MARKERS,
             CAPS_COLORS | CAPS_PHYS_COLORS => TRUE_COLORS,
             CAPS_COLOR_PLANES => 1,
             CAPS_COLOR_BITCOUNT => TRUE_COLOR_BITS,
