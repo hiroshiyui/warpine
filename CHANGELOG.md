@@ -130,6 +130,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **The SDK's `MUST_HAVE_*`** have the values of the public headers. Programs built with the old ones find nothing when they search for folders only: build them again.
 
 ### Fixed
+- **The order of a program's own frames** is right at once after a call that raised one:
+  `WinBeginEnumWindows` and `WinQueryWindow` could briefly give the order of the picture before.
 - **Windows and messages** (round 7):
   - a program that destroys a window, dialog or menu while Warpine works on it goes on;
   - messages of WE programs keep parameters past 32 bits, and none is lost;

@@ -1385,7 +1385,21 @@ fn wm_slot_address(hwnd: u32) -> bool {
 /// Windows of several programs (`lists`, each top first) in one order, top
 /// first: those in `stacking` (the session's frames, top first) in its
 /// order, then the rest of each list in its own order; each window once.
+///
+/// The frames of one program keep its own order, in the places they hold in
+/// the session's: a picture made before a call that raised a frame may reach
+/// the server after that call's report, and brings the older order with it
+/// until the next picture.
 pub(super) fn merge_by_stacking(stacking: &[u32], lists: &[Vec<u32>]) -> Vec<u32> {
+    let mut stacking = stacking.to_vec();
+    for l in lists {
+        let stacked: HashSet<u32> = stacking.iter().copied().collect();
+        let mut own = l.iter().filter(|h| stacked.contains(h));
+        let members: HashSet<u32> = l.iter().copied().collect();
+        for place in stacking.iter_mut().filter(|h| members.contains(h)) {
+            if let Some(&h) = own.next() { *place = h; }
+        }
+    }
     let known: HashSet<u32> = lists.iter().flatten().copied().collect();
     let mut seen = HashSet::new();
     let mut out: Vec<u32> = stacking.iter().copied().filter(|h| known.contains(h) && seen.insert(*h)).collect();
@@ -1825,12 +1839,22 @@ mod tests {
 
     #[test]
     fn windows_of_several_programs_follow_the_sessions_stacking() {
-        let a = vec![0x20_1001, 0x20_1002, 0x20_1003];
+        let a = vec![0x20_1002, 0x20_1001, 0x20_1003];
         let b = vec![0x30_1001, 0x30_1002];
         // The server knows the frames 0x30_1001 above 0x20_1002 above 0x20_1001.
         let order = merge_by_stacking(&[0x30_1001, 0x20_1002, 0x40_1000, 0x20_1001], &[a, b]);
         assert_eq!(order, vec![0x30_1001, 0x20_1002, 0x20_1001, 0x20_1003, 0x30_1002],
                    "stacked frames first, then the rest of each program; frames of programs not asked are left out");
+    }
+
+    /// The server's order can be that of a picture made before the program
+    /// raised a frame: `pm_focus_test` once found the frame it had left
+    /// below on top.
+    #[test]
+    fn a_programs_own_order_holds_over_an_older_one_of_the_servers() {
+        let own = vec![0x20_1002, 0x20_1001];
+        let order = merge_by_stacking(&[0x20_1001, 0x30_1001, 0x20_1002], &[own, vec![0x30_1001]]);
+        assert_eq!(order, vec![0x20_1002, 0x30_1001, 0x20_1001], "in the places its frames hold");
     }
 
     #[test]
