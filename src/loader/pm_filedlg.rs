@@ -1541,7 +1541,7 @@ mod tests {
         let d = wm.get_window(dlg).unwrap();
         assert_eq!((d.text.as_str(), d.pfn_wp), ("Open", 0));
         assert_eq!(d.window_ulong.get(&QWL_USER), Some(&FD), "QWL_USER holds the FILEDLG");
-        assert_eq!(wm.focus_hwnd, wm.find_child_by_id(dlg, DID_FILENAME_ED).unwrap());
+        assert_eq!(wm.focus_hwnd(), wm.find_child_by_id(dlg, DID_FILENAME_ED).unwrap());
         assert_ne!(wm.get_window(frame).unwrap().style & WS_DISABLED, 0, "modal: owner disabled");
     }
 

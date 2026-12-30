@@ -662,7 +662,7 @@ pub(super) mod tests {
         // One still being made (WM_INITDLG threw): no caller has its handle.
         let l = Loader::new_mock();
         let (owner, dlg) = modal_dialog(&l, false);
-        l.let_go(chain_frame(0, ChainThen::DialogStarted { hwnd_dlg: dlg, hmq: 1, focus: 0, dlg_proc: 0x1234, modal: true, owner }));
+        l.let_go(chain_frame(0, ChainThen::DialogStarted { hwnd_dlg: dlg, hmq: 1, dlg_proc: 0x1234, modal: true, owner }));
         assert!(!disabled(&l, owner));
         assert!(!l.shared.window_mgr.lock_or_recover().is_window(dlg));
 
@@ -672,7 +672,7 @@ pub(super) mod tests {
         let (owner, dlg) = modal_dialog(&l, true);
         l.shared.window_mgr.lock_or_recover().destroy_window(dlg);
         assert!(disabled(&l, owner), "the destruction alone does not enable it");
-        l.let_go(chain_frame(0, ChainThen::DialogStarted { hwnd_dlg: dlg, hmq: 1, focus: 0, dlg_proc: 0x1234, modal: true, owner }));
+        l.let_go(chain_frame(0, ChainThen::DialogStarted { hwnd_dlg: dlg, hmq: 1, dlg_proc: 0x1234, modal: true, owner }));
         assert!(!disabled(&l, owner));
     }
 

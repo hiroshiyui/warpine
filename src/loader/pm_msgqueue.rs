@@ -316,6 +316,8 @@ impl super::Loader {
             // Input became messages sent to a window (im32.rs), or another
             // program's came: before a wait, or a peek's empty answer.
             if self.shared.window_mgr.lock_or_recover().has_sent(hmq) { continue; }
+            // A click read here that no message came of moved the focus.
+            if self.post_owed_focus_of(vcpu_id) { continue; }
             if !wait { done(); return None; }
             // Block on the queue's condvar instead of spinning.
             let guard = wait_lock.lock_or_recover();
@@ -532,9 +534,12 @@ mod tests {
         assert_eq!(call_pmwin(&loader, &mut vcpu, ORD_WIN_PEEK_MSG, &[0, q, entry, 0, 0, PM_REMOVE]), 0);
         assert_eq!(get(&mut vcpu), (client, WM_CHAR, 1, 0), "no focus window: the client");
         // The first key moved the focus: the next ones go to the entry field.
-        // Its notification is a posted message and comes before them.
+        // Its notification and what the client is told (pm_focus.rs) are
+        // posted messages and come before them.
         loader.shared.window_mgr.lock_or_recover().set_focus(entry);
-        assert_eq!(get(&mut vcpu).1, WM_CONTROL);
+        use super::super::pm_focus::{WM_FOCUSCHANGE, WM_SETSELECTION};
+        let told: Vec<u32> = (0..5).map(|_| get(&mut vcpu).1).collect();
+        assert_eq!(told, [WM_CONTROL, WM_FOCUSCHANGE, WM_FOCUSCHANGE, WM_SETFOCUS, WM_SETSELECTION]);
         assert_eq!(get(&mut vcpu), (entry, WM_CHAR, KC_CHAR | (1 << WM_CHAR_REPEAT_SHIFT), b'x' as u32));
         assert_eq!(get(&mut vcpu), (client, WM_COMMAND, 77, CMDSRC_ACCELERATOR));
         assert_eq!(loader.shared.window_mgr.lock_or_recover().pending_input(), 0);

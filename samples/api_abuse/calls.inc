@@ -139,6 +139,7 @@ H(UconvObject)
     { "WinFillRect", F(WinFillRect), M_PMWIN, R_VALUE, T_NONE, 3, { { K_HANDLE, T_HPS, 0, "hps" }, { K_DATA, T_NONE, sizeof(*(PRECTL)0), "prcl" }, { K_VALUE, T_NONE, 0, "lColor" }, } },
     { "WinFindAtom", F(WinFindAtom), M_PMWIN, R_VALUE, T_NONE, 2, { { K_HANDLE, T_HATOMTABLE, 0, "hAtomTbl" }, { K_TEXT, T_NONE, 0, "pszAtomName" }, } },
     { "WinFlashWindow", F(WinFlashWindow), M_PMWIN, R_VALUE, T_NONE, 2, { { K_HANDLE, T_HWND, 0, "hwndFrame" }, { K_FLAGS, T_NONE, 0, "fFlash" }, } },
+    { "WinFocusChange", F(WinFocusChange), M_PMWIN, R_VALUE, T_NONE, 3, { { K_HANDLE, T_HWND, 0, "hwndDesktop" }, { K_HANDLE, T_HWND, 0, "hwndSetFocus" }, { K_FLAGS, T_NONE, 0, "flFocusChange" }, } },
     { "WinFreeErrorInfo", F(WinFreeErrorInfo), M_PMWIN, R_VALUE, T_NONE, 1, { { K_DATA, T_NONE, sizeof(*(PERRINFO)0), "perrinfo" }, } },
     { "WinGetClipPS", F(WinGetClipPS), M_PMWIN, R_HANDLE, T_HPS, 3, { { K_HANDLE, T_HWND, 0, "hwnd" }, { K_HANDLE, T_HWND, 0, "hwndClip" }, { K_FLAGS, T_NONE, 0, "fl" }, } },
     { "WinGetCurrentTime", F(WinGetCurrentTime), M_PMWIN, R_VALUE, T_NONE, 1, { { K_HANDLE, T_HAB, 0, "hab" }, } },

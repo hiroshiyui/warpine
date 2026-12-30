@@ -157,7 +157,7 @@ impl WindowManager {
         }
         self.layout_frame(frame);
         self.z_push_top(frame);
-        self.focused_hwnd = frame;
+        self.put_active(frame);
         self.frame_surface(frame);
         self.vio_frame = frame;
         self.vio_screen = (cols, rows);
@@ -178,7 +178,7 @@ impl WindowManager {
         else if start.options & SAF_MINIMIZED != 0 { self.vio_minmax(SWP_MINIMIZE); }
         let hidden = start.options & START_INVISIBLE != 0;
         if hidden && let Some(w) = self.get_window_mut(frame) { w.visible = false; }
-        if hidden || start.options & SAF_BACKGROUND != 0 { self.focused_hwnd = 0; }
+        if hidden || start.options & SAF_BACKGROUND != 0 { self.put_active(0); }
         self.mark_all_dirty();
     }
 
@@ -366,7 +366,7 @@ mod tests {
         assert_eq!((w.cx, w.cy), (640 + 2 * bw, 400 + chrome_title_height() + bw));
         assert_eq!(w.text, "Warpine — CMD.EXE");
         assert!(w.visible);
-        assert_eq!((wm.vio_frame, wm.focused_hwnd), (frame, frame));
+        assert_eq!((wm.vio_frame, wm.focused_hwnd()), (frame, frame));
         assert_eq!(wm.z_order.last(), Some(&frame));
         let client = wm.frame_to_client[&frame];
         assert!(wm.is_vio_window(frame) && wm.is_vio_window(client));
@@ -396,7 +396,7 @@ mod tests {
             let frame = wm.create_vio_frame("t", 80, 25);
             wm.start_vio_frame(&StartOptions { options, swp, ..Default::default() });
             let w = wm.get_window(frame).unwrap();
-            ((w.x, w.y, w.cx, w.cy), w.visible, w.style & (WS_MAXIMIZED | WS_MINIMIZED), wm.focused_hwnd == frame)
+            ((w.x, w.y, w.cx, w.cy), w.visible, w.style & (WS_MAXIMIZED | WS_MINIMIZED), wm.focused_hwnd() == frame)
         };
         let full = vio_frame_size(80, 25, C);
         let (place, visible, state, front) = started(0, Some((3, 40, 50, 400, 300)));

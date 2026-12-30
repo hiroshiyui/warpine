@@ -724,6 +724,11 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   a thread that ends or a sender that is killed leaves nobody waiting, and the default procedure's `WM_CHAR` reaches the owner with a send hook set;
   ok/FAIL line per check *Calls:*
   WinSendMsg, WinSendDlgItemMsg, WinBroadcastMsg, WinInSendMsg, WinSetFocus, WinWaitEventSem, WinRequestMutexSem, WinWaitMuxWaitSem, WinSetHook, DosKillThread
+- **pm_focus_test** — What the windows are told when the focus or the active window changes (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
+  the same messages in the order of WinFocusChange's page for `WinFocusChange`, `WinSetFocus`, `WinSetActiveWindow`, `SWP_ACTIVATE`, a new and a destroyed frame, a click and a dialog;
+  each `FC_` flag, a frame that gives the focus back, a focus moved on while its messages are sent, and a dialog that goes activating its owner;
+  ok/FAIL line per check *Calls:*
+  WinFocusChange, WinSetFocus, WinSetActiveWindow, WinSetWindowPos, WM_FOCUSCHANGE, WM_SETFOCUS, WM_SETSELECTION, WM_ACTIVATE
 - **pm_xproc_test** — Calls on another program's windows (ADR-0053, ADR-0054, ADR-0055):
   the program starts itself again as a child, whose frame B ("Program B", client class `XProcTest`, `QWL_USER` = 'WARK') publishes its handles and process id in named shared memory.
   The parent takes activation back from B, then queries B (`WinIsWindow`, `WinQueryWindowProcess`, text and its length, position, client rectangle, visibility, enabled state, class name, `QWL_USER`, `QWS_ID`, `QW_PARENT`),

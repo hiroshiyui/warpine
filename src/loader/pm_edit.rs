@@ -1535,7 +1535,7 @@ mod tests {
         dispatch(WM_CHAR, KC_CHAR, b'c' as u32);
         dispatch(WM_CHAR, KC_CHAR, b'd' as u32);
         dispatch(WM_CHAR, KC_VIRTUALKEY, VK_BACKSPACE << WM_CHAR_VKEY_SHIFT);
-        assert_eq!(loader.shared.window_mgr.lock_or_recover().focus_hwnd, entry);
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().focus_hwnd(), entry);
 
         let text_of = |n: u32| {
             (0..n).map(|i| loader.guest_read::<u8>(buf + i).unwrap() as char).collect::<String>()

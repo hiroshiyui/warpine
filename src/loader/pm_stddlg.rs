@@ -540,7 +540,7 @@ impl Loader {
             };
             w.window_ulong.insert(QWL_USER, pstruct);
             wm.z_push_top(hwnd);
-            wm.focused_hwnd = hwnd;
+            wm.put_active(hwnd);
             wm.focus_new_dialog(focus);
             if !modeless {
                 wm.begin_modal_dialog(hwnd, true);

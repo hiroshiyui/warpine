@@ -1284,7 +1284,7 @@ impl Loader {
             p.text(l + (rr - l + 1 - w) / 2, b + (r.3 - 16) / 2, label, TEXT_COLOR);
         }
         // The focus: a line under the current major tab.
-        let focused = self.shared.window_mgr.lock_or_recover().focus_hwnd == hwnd;
+        let focused = self.shared.window_mgr.lock_or_recover().focus_hwnd() == hwnd;
         if focused && let Some(&(_, r)) = lay.major.tabs.iter().find(|(i, _)| Some(*i) == cur_major) {
             let (l, b, rr, _) = at(r);
             p.fill((l + 2, b + 2, rr - 2, b + 2), FOCUS_COLOR);

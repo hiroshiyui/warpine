@@ -368,7 +368,7 @@ impl super::Loader {
         let (capture, prev_capture, origin, end_on, hmq) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let own = |h: u32| wm.get_window(h).is_some_and(|w| wm.queue_thread(w.hmq) == Some(vcpu));
-            let capture = if desktop { Some(wm.focus_hwnd).filter(|&f| own(f)) } else { Some(hwnd) };
+            let capture = if desktop { Some(wm.focus_hwnd()).filter(|&f| own(f)) } else { Some(hwnd) };
             let origin = wm.window_origin(hwnd).unwrap_or((0, 0));
             let hmq = wm.thread_queue(vcpu);
             let held = [(VK_BUTTON1, WM_BUTTON1UP), (VK_BUTTON2, WM_BUTTON2UP), (VK_BUTTON3, WM_BUTTON3UP)]

@@ -495,78 +495,6 @@ impl Loader {
         true
     }
 
-    /// Make `hwnd` the focus window (0 = none), notify the owners of the
-    /// controls that lost and gained it and repaint them. Returns the
-    /// previous focus window.
-    /// `WinSetFocus` on thread `tid`: the focus moves to `hwnd`, and
-    /// `WM_SETFOCUS` is sent (the loser first) to the windows with a
-    /// procedure of their own before the call returns TRUE, as PM sends
-    /// it, another thread's window on that thread (`pm_send.rs`).
-    pub(crate) fn set_focus_sending(&self, tid: u32, hwnd: u32) -> ApiResult {
-        let (old, notes) = {
-            let mut wm = self.shared.window_mgr.lock_or_recover();
-            // The window looked for under the lock the focus changes under
-            // (ADR-0191 rule 2): one gone since the caller's check is not
-            // given the focus.
-            if hwnd != 0 && wm.get_window(hwnd).is_none() {
-                drop(wm);
-                return self.pm_fail(tid, PMERR_INVALID_HWND);
-            }
-            wm.change_focus(hwnd)
-        };
-        if old != hwnd {
-            self.repaint_control(old);
-            self.repaint_control(hwnd);
-        }
-        self.send_focus_notes(tid, notes, 1)
-    }
-
-    /// Send `notes` (`WM_SETFOCUS`, the loser first) to their windows,
-    /// another thread's on that thread, then return `ret`; a window without
-    /// a queue (being made or gone) is posted to.
-    fn send_focus_notes(&self, tid: u32, notes: Vec<super::pm_types::FocusNote>, ret: u32) -> ApiResult {
-        let mut steps = Vec::new();
-        for n in notes {
-            let queue = self.shared.window_mgr.lock_or_recover().find_hmq_for_hwnd(n.hwnd);
-            if n.pfn != 0 && queue.is_some() {
-                steps.push(super::pm_hook::CallStep::send(n.pfn, n.hwnd, WM_SETFOCUS, n.other, n.gained as u32));
-            } else {
-                // No queue to send to (a window being made or gone): posted.
-                self.shared.window_mgr.lock_or_recover().post_msg(n.hwnd, WM_SETFOCUS, n.other, n.gained as u32);
-            }
-        }
-        if steps.is_empty() { return ApiResult::Normal(ret); }
-        self.start_chain(super::pm_hook::CallChain::new(tid, steps, false, super::pm_hook::ChainThen::Return(ret)))
-    }
-
-    /// The `WM_SETFOCUS` notes thread `tid`'s API call deferred (a focus
-    /// change Warpine made itself: a click, a dialog's Tab or mnemonic, a
-    /// frame's activation), sent before the call returns `result` (round
-    /// five P1). A call that returns otherwise than with a value (a chain
-    /// of its own, a thread's end) posts them, as before.
-    pub(crate) fn send_deferred_focus(&self, tid: u32, result: ApiResult) -> ApiResult {
-        if super::pm_types::DEFERRED_FOCUS.load(std::sync::atomic::Ordering::Relaxed) == 0 { return result; }
-        let notes = self.shared.window_mgr.lock_or_recover().take_deferred_focus(tid);
-        if notes.is_empty() { return result; }
-        match result {
-            ApiResult::Normal(v) => self.send_focus_notes(tid, notes, v),
-            other => {
-                let wm = self.shared.window_mgr.lock_or_recover();
-                for n in notes { wm.post_msg(n.hwnd, WM_SETFOCUS, n.other, n.gained as u32); }
-                other
-            }
-        }
-    }
-
-    pub(crate) fn set_focus_window(&self, hwnd: u32) -> u32 {
-        let old = self.shared.window_mgr.lock_or_recover().set_focus(hwnd);
-        if old != hwnd {
-            self.repaint_control(old);
-            self.repaint_control(hwnd);
-        }
-        old
-    }
-
     // ── Painting ─────────────────────────────────────────────────────────────
 
     /// Background behind a control: the dialog face inside a dialog, else
@@ -651,7 +579,7 @@ impl Loader {
             let wm = self.shared.window_mgr.lock_or_recover();
             let (style, picture) = wm.get_window(hwnd).map_or((0, 0), |w| (w.style, w.button_image));
             (wm.is_push_button(hwnd), wm.button_highlighted(hwnd),
-             style & BS_DEFAULT != 0, wm.focus_hwnd == hwnd, style, picture)
+             style & BS_DEFAULT != 0, wm.focus_hwnd() == hwnd, style, picture)
         };
         let push = |flag: bool| push && flag;
         let face = self.button_face(hwnd).unwrap_or_else(|| p.face_color());
@@ -704,7 +632,7 @@ impl Loader {
         let view_w = cx - 2 * CONTROL_TEXT_INSET;
         let (buf, shown, first, focused, caret_on, hilite, shift) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            let focused = wm.focus_hwnd == hwnd;
+            let focused = wm.focus_hwnd() == hwnd;
             // CBM_HILITE shows a combination box's field highlighted.
             let hilite = wm.combo_of(hwnd).and_then(|c| wm.get_window(c)?.combo).is_some_and(|c| c.hilite);
             let Some(win) = wm.get_window_mut(hwnd) else { return };
@@ -740,7 +668,7 @@ impl Loader {
                        caret_x: Option<i32>) {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         match caret_x {
-            Some(caret_x) if wm.focus_hwnd == hwnd => {
+            Some(caret_x) if wm.focus_hwnd() == hwnd => {
                 wm.text_caret = Some(super::pm_types::TextCaret {
                     hwnd, frame: p.frame, line: (x, line_y, cx, row_h), cursor: caret_x - x,
                     face: p.font(), fg: p.fg, bg: p.own_bg.unwrap_or_else(|| p.field_color()),
@@ -763,7 +691,7 @@ impl Loader {
         let row_h = mle_row_h(face);
         let (style, buf, top, h, focused, caret_on, bars, stop) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            let focused = wm.focus_hwnd == hwnd;
+            let focused = wm.focus_hwnd() == hwnd;
             let in_track = wm.in_tracked_frame(hwnd);
             let Some(win) = wm.get_window_mut(hwnd) else { return };
             let style = win.style;
@@ -869,7 +797,7 @@ impl Loader {
             let row_h = list_row_h(&wm, win);
             let top = listbox_top(win.top_row, win.listbox_items.len(), rows_of(cy, row_h));
             (item.clone(), win.listbox_sel.is_selected(index), win.listbox_sel.cursor() == Some(index),
-             wm.focus_hwnd == hwnd, row_h, top)
+             wm.focus_hwnd() == hwnd, row_h, top)
         };
         let Some(row) = index.checked_sub(top).filter(|&r| r < rows_of(cy, row_h)) else { return };
         let row_y = y + row_y_of(cy, row, row_h);
@@ -1134,7 +1062,7 @@ impl Loader {
     pub(super) fn edit_caret_blink(&self, hwnd: u32) -> ApiResult {
         {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            let focused = wm.focus_hwnd == hwnd;
+            let focused = wm.focus_hwnd() == hwnd;
             let Some(win) = wm.get_window_mut(hwnd) else { return ApiResult::Normal(0) };
             win.caret_off = focused && !win.caret_off;
         }
@@ -1861,7 +1789,7 @@ mod tests {
                 (w.cx, w.cy, w.visible) = (FRAME_CX, FRAME_CY, true);
             }
             wm.z_push_top(frame);
-            wm.focused_hwnd = frame;
+            wm.start_active(frame);
             (client, hmq, frame)
         };
         Fixture { loader, client, hmq, frame }
@@ -1883,7 +1811,7 @@ mod tests {
 
         fn text(&self, hwnd: u32) -> String { self.with(hwnd, |w| w.text.clone()) }
         fn caret(&self, hwnd: u32) -> usize { self.with(hwnd, |w| w.edit_caret) }
-        fn focus(&self) -> u32 { self.loader.shared.window_mgr.lock_or_recover().focus_hwnd }
+        fn focus(&self) -> u32 { self.loader.shared.window_mgr.lock_or_recover().focus_hwnd() }
 
         fn send(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
             match self.loader.dispatch_builtin_control(hwnd, msg, mp1, mp2) {
@@ -1963,9 +1891,9 @@ mod tests {
     #[test]
     fn the_focus_goes_to_no_window_that_is_gone() {
         let l = crate::loader::Loader::new_mock();
-        assert!(matches!(l.set_focus_sending(0, 0xDEAD_0001), crate::loader::ApiResult::Normal(0)));
+        assert!(matches!(l.win_focus_change(0, 0xDEAD_0001, 0), crate::loader::ApiResult::Normal(0)));
         assert_ne!(l.shared.pm_errors.take(0), 0);
-        assert_eq!(l.shared.window_mgr.lock_or_recover().focus_hwnd, 0, "no focus given");
+        assert_eq!(l.shared.window_mgr.lock_or_recover().focus_hwnd(), 0, "no focus given");
     }
 
     /// Fields are bordered as OS/2 Warp 3 draws them (ADR-0149 addendum):
@@ -2900,8 +2828,10 @@ bbbb");
         assert_eq!(fx.click(list, 50, control_row_y(lcy, 1) + 5), 1);
         assert_eq!(fx.focus(), list);
         assert_eq!(selection(&fx, list), 1);
-        assert_eq!(fx.posted(), vec![(fx.client, WM_CONTROL, control_msg(ID_LIST, LN_SETFOCUS), list),
-                                     (fx.client, WM_CONTROL, control_msg(ID_LIST, LN_SELECT), list)]);
+        let mut told = fx.posted();
+        told.retain(|m| m.1 == WM_CONTROL);
+        assert_eq!(told, vec![(fx.client, WM_CONTROL, control_msg(ID_LIST, LN_SETFOCUS), list),
+                              (fx.client, WM_CONTROL, control_msg(ID_LIST, LN_SELECT), list)]);
 
         // The selected row is highlighted and its text drawn in the highlight colour.
         let fills = fx.drawn_fills(list, CONTROL_SELECT_COLOR);
@@ -3039,7 +2969,7 @@ bbbb");
         let (_, row_bottom, _, row_top) = fills[0];
         assert_eq!((*ys.iter().min().unwrap(), *ys.iter().max().unwrap()), (row_bottom, row_top));
         // Losing the focus removes it.
-        fx.loader.shared.window_mgr.lock_or_recover().focus_hwnd = 0;
+        fx.loader.shared.window_mgr.lock_or_recover().start_focus(0);
         let ops = fx.paint(list);
         assert_eq!(focus_mark_lines(&ops, CONTROL_SELECT_TEXT_COLOR) + focus_mark_lines(&ops, CONTROL_EMPHASIS_COLOR), 0);
     }
@@ -3798,7 +3728,7 @@ bbbb");
         // What each takes, for Warpine's input methods (ADR-0215).
         let takes = |hwnd| {
             let mut wm = fx.loader.shared.window_mgr.lock_or_recover();
-            wm.focus_hwnd = hwnd;
+            wm.start_focus(hwnd);
             wm.input_type()
         };
         use crate::desktop::proto::InputType;

@@ -19,7 +19,7 @@ use crate::loader::{SharedState, OS2Message, MutexExt,
     CF_TEXT, KC_PREVDOWN, WM_CHAR_REPEAT_SHIFT, WM_CHAR_SCANCODE_SHIFT, WM_CHAR_VKEY_SHIFT,
     FCF_TITLEBAR, FCF_SYSMENU, FCF_MINBUTTON, FCF_MAXBUTTON, FCF_HIDEBUTTON,
     FCF_SIZEBORDER,
-    WM_ACTIVATE, WM_SYSCOMMAND, SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE, SC_CLOSE, SC_HIDE, SC_TASKMANAGER,
+    WM_SYSCOMMAND, SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE, SC_CLOSE, SC_HIDE, SC_TASKMANAGER,
     WS_MINIMIZED, WS_MAXIMIZED, CMDSRC_MENU, CMDSRC_OTHER};
 use crate::loader::constants::{
     menu_bar_height_for, title_bar_height_for, MENU_BAR_ITEM_INSET, MENU_BAR_ITEM_PAD,
@@ -1678,7 +1678,7 @@ impl SdlRenderer {
 
     /// Whether the active window is the VIO window, which takes the keys.
     fn vio_active(&self, shared: &SharedState) -> bool {
-        self.vio.as_ref().is_some_and(|v| shared.window_mgr.lock_or_recover().focused_hwnd == v.frame())
+        self.vio.as_ref().is_some_and(|v| shared.window_mgr.lock_or_recover().focused_hwnd() == v.frame())
     }
 
     /// Whether the keyboard goes to the renderer itself rather than to PM:
@@ -1749,7 +1749,7 @@ impl SdlRenderer {
     /// PM has no window to give the key to.
     fn vio_takes_window_list_key(&self, shared: &SharedState) -> bool {
         let Some(vio) = &self.vio else { return false };
-        let focused = shared.window_mgr.lock_or_recover().focused_hwnd;
+        let focused = shared.window_mgr.lock_or_recover().focused_hwnd();
         focused == 0 || focused == vio.frame()
     }
 
@@ -2418,7 +2418,7 @@ impl SdlRenderer {
     /// (code review 2026-12-06: a package read every text the user copied
     /// elsewhere, and could set the clipboard behind the user's back).
     fn clipboard_reachable(shared: &SharedState) -> bool {
-        !crate::loader::inherit::guest_read_only() || shared.window_mgr.lock_or_recover().focused_hwnd != 0
+        !crate::loader::inherit::guest_read_only() || shared.window_mgr.lock_or_recover().focused_hwnd() != 0
     }
 
     /// Put `text` on the host clipboard (through the server, if any).
@@ -2568,7 +2568,7 @@ impl SdlRenderer {
             None => {
                 let mut wm = shared.window_mgr.lock_or_recover();
                 wm.im_follow_focus();
-                (wm.input_done(), wm.focus_hwnd, wm.input_type(), wm.composing_window())
+                (wm.input_done(), wm.focus_hwnd(), wm.input_type(), wm.composing_window())
             }
         };
         if !(done && is_done) {
@@ -2967,7 +2967,7 @@ impl SdlRenderer {
                     dirty_frames.insert(*frame);
                 }
             }
-            let focused = wm.focused_hwnd;
+            let focused = wm.focused_hwnd();
             active = wm.activation_report();
             raised = std::mem::take(&mut wm.raised_frames);
             lowered = std::mem::take(&mut wm.lowered_frames);
@@ -3328,7 +3328,7 @@ impl SdlRenderer {
             // focused control's caret; the program sees nothing until it is
             // committed. An empty text gives it up.
             Event::TextEditing { text, start, length, .. } => {
-                let focus = shared.window_mgr.lock_or_recover().focus_hwnd;
+                let focus = shared.window_mgr.lock_or_recover().focus_hwnd();
                 let next = super::preedit::Composition::from_editing(focus, &text, start, length);
                 if next != self.composition {
                     self.composition = next;
@@ -4536,30 +4536,17 @@ fn resized_rect(orig: (i32, i32, i32, i32), edge: ResizeEdge, dx: i32, dy: i32,
 
 /// Make the frame of `hwnd` the active window at once, for a click the GUI
 /// thread handles itself (frame chrome, the sizing border, the VIO window):
-/// it goes to the top and `WM_ACTIVATE` is posted, FALSE to the frame that
-/// was active, then TRUE to this one. Keys typed before the click were meant
-/// for the old active window, so their target is fixed first.
+/// it goes to the top, and the windows are told by messages posted to them
+/// (pm_focus.rs). Keys typed before the click were meant for the old active
+/// window, so their target is fixed first.
 fn activate_on_arrival(shared: &Arc<SharedState>, hwnd: u32) {
     let mut wm = shared.window_mgr.lock_or_recover();
     let frame = wm.client_to_frame(hwnd);
     let frame = if wm.is_frame(frame) { frame } else { hwnd };
-    let prev = wm.focused_hwnd;
-    if !wm.is_frame(frame) {
-        return;
-    }
-    if prev == frame {
-        // Clicked again: the desktop server may have given activation to
-        // another program meanwhile (ADR-0108).
-        wm.claim_activation(frame);
-        return;
-    }
-    wm.pin_pending_input();
-    wm.claim_activation(frame);
-    wm.z_push_top(frame);
-    if prev != 0 && wm.get_window(prev).is_some() {
-        wm.post_msg(wm.frame_msg_target(prev), WM_ACTIVATE, 0, frame);
-    }
-    wm.post_msg(wm.frame_msg_target(frame), WM_ACTIVATE, 1, prev);
+    if !wm.is_frame(frame) { return; }
+    let other = wm.focused_hwnd() != frame;
+    if other { wm.pin_pending_input(); }
+    wm.activate_frame(frame, other);
 }
 
 /// The PM message for a mouse button press: `WM_BUTTONnDOWN`, or

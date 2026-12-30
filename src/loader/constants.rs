@@ -2819,6 +2819,7 @@ pub const PMERR_INVALID_HPTR:             u32 = 0x101B;
 pub const PMERR_INVALID_HENUM:            u32 = 0x101C;
 pub const PMERR_HEAP_OUT_OF_MEMORY:       u32 = 0x1011;
 pub const PMERR_NO_MSG_QUEUE:             u32 = 0x1036;
+pub const PMERR_CANNOT_SET_FOCUS:         u32 = 0x1037;
 pub const PMERR_MSG_QUEUE_ALREADY_EXISTS: u32 = 0x1052;
 pub const PMERR_INVALID_STRING_PARM:      u32 = 0x100B;
 pub const PMERR_INVALID_ATOM_NAME:        u32 = 0x1015;

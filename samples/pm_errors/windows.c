@@ -147,13 +147,46 @@ static void changed(void)
     P(WinQueryFocus, PMERR_INVALID_HWND, "no such desktop", WinQueryFocus(BAD_HWND) == NULLHANDLE);
     P(WinSetFocus, PMERR_INVALID_HWND, "no such window", !WinSetFocus(HWND_DESKTOP, BAD_HWND));
     P(WinSetFocus, PMERR_INVALID_HWND, "no such desktop", !WinSetFocus(BAD_HWND, client));
+    P(WinFocusChange, PMERR_INVALID_HWND, "no such window", !WinFocusChange(HWND_DESKTOP, BAD_HWND, 0));
+    P(WinFocusChange, PMERR_INVALID_FLAG, "a flag of its own", !WinFocusChange(HWND_DESKTOP, client, 0x40));
     P(WinQueryCapture, PMERR_INVALID_HWND, "no such desktop", WinQueryCapture(BAD_HWND) == NULLHANDLE);
     P(WinSetCapture, PMERR_INVALID_HWND, "no such window", !WinSetCapture(HWND_DESKTOP, BAD_HWND));
     P(WinSetCapture, PMERR_INVALID_HWND, "no such desktop", !WinSetCapture(BAD_HWND, client));
 }
 
+static VOID APIENTRY another_thread(ULONG_PTR arg)
+{
+    HMQ own = WinCreateMsgQueue(hab, 0);
+    (void)arg;
+    P(WinSetFocus, PMERR_CANNOT_SET_FOCUS, "another thread is changing it", !WinSetFocus(HWND_DESKTOP, client));
+    P(WinFocusChange, PMERR_CANNOT_SET_FOCUS, "another thread is changing it", !WinFocusChange(HWND_DESKTOP, client, 0));
+    WinDestroyMsgQueue(own);
+}
+
+/* A window told of the focus: a second thread tries to change it now. */
+static MRESULT EXPENTRY told_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
+{
+    TID tid;
+    if (msg == WM_SETFOCUS && SHORT1FROMMP(mp2)) {
+        needs("a thread", DosCreateThread(&tid, another_thread, 0, 0, 65536) == NO_ERROR);
+        DosWaitThread(&tid, DCWW_WAIT);
+    }
+    return WinDefWindowProc(hwnd, msg, mp1, mp2);
+}
+
+static void focus_taken(void)
+{
+    HWND told;
+    needs("a class", WinRegisterClass(hab, (PCSZ)"Told", told_proc, 0, 0));
+    told = WinCreateWindow(client, (PCSZ)"Told", (PCSZ)"", WS_VISIBLE, 0, 0, 10, 10, client, HWND_TOP, 9, NULL, NULL);
+    needs("the focus", WinSetFocus(HWND_DESKTOP, told));
+    WinSetFocus(HWND_DESKTOP, client);
+    WinDestroyWindow(told);
+}
+
 void windows(void)
 {
+    focus_taken();
     made_and_ended();
     asked();
     words();

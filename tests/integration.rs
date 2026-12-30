@@ -9249,6 +9249,18 @@ fn gui_pm_send_test_runs_messages_on_the_windows_thread() {
     assert_scripted_checks_pass("samples/pm_send_test/pm_send_test.exe", "pm_send_test", 55, "30000 quit\n");
 }
 
+/// The click pm_focus_test waits for, on its second frame's client.
+const FOCUS_TEST_SCRIPT: &str = "4000 click 500 600\n6000 click 500 600\n8000 click 500 600\n30000 quit\n";
+
+/// pm_focus_test (ADR-0249): whatever changes the focus or the active
+/// window, the windows are told by the same messages in the order of
+/// WinFocusChange's page, before the call returns; its flags leave messages
+/// out; a frame gives the focus back; a dialog that goes activates its owner.
+#[test]
+fn gui_pm_focus_test_tells_the_windows_in_order() {
+    assert_scripted_checks_pass("samples/pm_focus_test/pm_focus_test.exe", "pm_focus_test", 28, FOCUS_TEST_SCRIPT);
+}
+
 /// pm_xproc_test: calls on another program's windows through the desktop
 /// server (ADR-0052 phase B). The parent takes activation back from the
 /// child's frame B, then queries B (WinIsWindow, WinQueryWindowProcess,

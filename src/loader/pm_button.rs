@@ -384,7 +384,7 @@ impl Loader {
         let (style, state, pressed, focused) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let Some(w) = wm.get_window(hwnd) else { return };
-            (w.style, w.check_state, wm.button_highlighted(hwnd), wm.focus_hwnd == hwnd)
+            (w.style, w.check_state, wm.button_highlighted(hwnd), wm.focus_hwnd() == hwnd)
         };
         self.fill_background(p, hwnd, (x, y, x + cx, y + cy), self.control_background(hwnd), false);
         // Raised in the button face, as OS/2 Warp 3 draws them (ADR-0149
@@ -806,7 +806,7 @@ mod tests {
         let on = paint_ops(&b, b.radio_a);
         assert_eq!(discs(&on, CONTROL_TEXT_COLOR), 1, "the dot: {on:?}");
         assert!(!on.iter().any(|o| matches!(o, DrawOp::Line { style: FOCUS_MARK_STYLE, .. })));
-        b.loader.shared.window_mgr.lock_or_recover().focus_hwnd = b.radio_a;
+        b.loader.shared.window_mgr.lock_or_recover().start_focus(b.radio_a);
         let focused = paint_ops(&b, b.radio_a);
         assert_eq!(focused.iter().filter(|o| matches!(o, DrawOp::Line { style: FOCUS_MARK_STYLE, .. })).count(), 4);
     }

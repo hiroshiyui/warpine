@@ -268,7 +268,7 @@ impl Loader {
             (CBID_EDIT, EN_MEMERROR) => self.notify_combo_owner(hwnd, CBN_MEMERROR),
             // The focus left the combination box: the list closes.
             (CBID_EDIT, EN_KILLFOCUS) => {
-                let focus = self.shared.window_mgr.lock_or_recover().focus_hwnd;
+                let focus = self.shared.window_mgr.lock_or_recover().focus_hwnd();
                 let inside = self.shared.window_mgr.lock_or_recover().combo_of(focus) == Some(hwnd);
                 if !inside {
                     self.combo_show_list(hwnd, false);
@@ -728,7 +728,7 @@ mod tests {
         let notes = fx.pump();
         assert_eq!(fx.text(combo), "Green");
         assert!(notes.contains(&(CBN_LBSELECT, combo)), "{notes:?}");
-        let focus = fx.loader.shared.window_mgr.lock_or_recover().focus_hwnd;
+        let focus = fx.loader.shared.window_mgr.lock_or_recover().focus_hwnd();
         assert_eq!(focus, c.entry, "the list never takes the focus");
     }
 

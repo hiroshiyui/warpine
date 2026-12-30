@@ -322,7 +322,7 @@ mod tests {
         let client = wm.create_window("App".into(), frame, hmq);
         wm.frame_to_client.insert(frame, client);
         wm.get_window_mut(client).unwrap().visible = true;
-        wm.focused_hwnd = frame;
+        wm.start_active(frame);
         client
     }
 

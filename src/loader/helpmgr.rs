@@ -595,7 +595,7 @@ impl super::Loader {
             }
             wm.invalidate(mle, None, false);
             wm.z_push_top(win);
-            wm.focused_hwnd = win;
+            wm.put_active(win);
             // The window that had the focus hears it lost it, and repaints
             // without its caret.
             let old_focus = wm.set_focus(mle);

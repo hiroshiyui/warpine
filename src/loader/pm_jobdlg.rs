@@ -119,7 +119,7 @@ impl Loader {
             let (size, controls) = layout();
             let mut wm = self.shared.window_mgr.lock_or_recover();
             // The call names no owner: the program's active window is it.
-            let active = wm.find_frame_for_hwnd(wm.focused_hwnd);
+            let active = wm.find_frame_for_hwnd(wm.focused_hwnd());
             let owner = if wm.get_window(active).is_some_and(|w| w.hmq == hmq) { active } else { 0 };
             let pos = place(true, parent_area(&wm, owner), (0, 0), size);
             let hwnd = create_std_dialog(&mut wm, hmq, owner, 0, texts::JOB_TITLE.shown(), pos, size, &controls);

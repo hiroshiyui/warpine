@@ -609,6 +609,7 @@ impl super::Loader {
     /// freed with the thread's other leftovers (`pending_guest_frees`,
     /// round eight R5).
     fn vcpu_loop(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, initial_esp: u32, resumed: bool) -> ThreadEnd {
+        super::interrupt::runs_vcpu(vcpu_id);
         let mut callback_stack: Vec<CallbackFrame> = Vec::new();
         let end = self.vcpu_loop_with(vcpu, vcpu_id, initial_esp, resumed, &mut callback_stack);
         // What its calls held is let go (a chain's scratch block, a modal
@@ -1331,14 +1332,23 @@ impl super::Loader {
                                         } else {
                                             regs.rax = h_frame as u64;
                                         }
+                                        // The new frame is active: told now that
+                                        // it is there.
+                                        self.shared.window_mgr.lock_or_recover().held_focus_due(vcpu_id);
+                                        vcpu.set_regs(&regs).unwrap();
+                                        tell_focus(&mut *vcpu, self, callback_stack, frame.saved_rip, frame.saved_rsp);
+                                        continue;
                                     }
-                                    FrameKind::MinMaxFrame { frame, op, target, ret } => {
+                                    FrameKind::MinMaxFrame { frame: minimized, op, target, ret } => {
                                         // FALSE: the client lets the frame change state.
                                         if result == 0 {
                                             self.shared.window_mgr.lock_or_recover()
-                                                .finish_minmax(frame, op, target);
+                                                .finish_minmax(minimized, op, target);
                                         }
                                         regs.rax = ret as u64;
+                                        vcpu.set_regs(&regs).unwrap();
+                                        tell_focus(&mut *vcpu, self, callback_stack, frame.saved_rip, frame.saved_rsp);
+                                        continue;
                                     }
                                     FrameKind::DlgRunLoop { dlg_proc, hwnd_dlg, hmq } => {
                                         // Check whether the dialog was dismissed while the
@@ -2455,6 +2465,12 @@ fn modal_loop_steps(
             if let Some(v) = owner { loader.shared.window_mgr.lock_or_recover().message_input.ask_again(v); }
             return finish(vcpu, callback_stack);
         }
+        // The windows are told of a change of the focus before the next
+        // message is read.
+        if let Some(mut told) = owner.and_then(|v| loader.focus_chain(v, || super::pm_hook::ChainThen::Return(0))) {
+            told.modal = Some(super::pm_hook::ModalRef { dlg_proc, hwnd_dlg, hmq });
+            return GoOn::Chain(told);
+        }
         // A signal for thread 1, or a request to end the process, is taken
         // between messages (ADR-0093): see `leave_dlg_loop_for_signal`.
         if owner.is_some_and(|v| loader.signal_waits_for(v)) {
@@ -2617,8 +2633,8 @@ fn dispatch_dlg_message(
             if let Some(v) = owner { super::interrupt::begin_call(tid_of_vcpu(v), false); }
             let result = loader.with_builtin_message(msg.hwnd, msg.msg, w1, w2, |mp1, mp2| loader.dispatch_builtin_control(msg.hwnd, msg.msg, mp1, mp2))
                 .unwrap_or_else(|| loader.dispatch_builtin_control(msg.hwnd, msg.msg, msg.mp1, msg.mp2));
-            // The WM_SETFOCUS its focus changes owe, sent as at a call's end.
-            let result = match owner { Some(v) => loader.send_deferred_focus(v, result), None => result };
+            // What its focus changes owe, sent as at a call's end.
+            let result = match owner { Some(v) => loader.send_owed_focus(v, result, u64::from), None => result };
             super::interrupt::end_call();
             // A posted message's result goes nowhere.
             super::we_exec::drop_whole_result();
@@ -2709,7 +2725,7 @@ fn finish_dlg_loop(
     let (result, destroy, focus) = {
         let mut wm = loader.shared.window_mgr.lock_or_recover();
         let (result, destroy) = wm.end_modal_dialog(hwnd_dlg);
-        (result, destroy, wm.focus_hwnd)
+        (result, destroy, wm.focus_hwnd())
     };
     loader.repaint_control(focus);
     // WinFileDlg / WinFontDlg return TRUE (their outcome is in lReturn).
@@ -2726,7 +2742,25 @@ fn finish_dlg_loop(
             regs.rsp = saved_rsp;
             regs.rax = result as u64;
             vcpu.set_regs(&regs).unwrap();
+            tell_focus(vcpu, loader, callback_stack, saved_rip, saved_rsp);
         }
+    }
+}
+
+/// The API call that returns to `saved_rip` / `saved_rsp` now, its result in
+/// the registers: the windows are told of a change of the focus first
+/// (`pm_focus.rs`).
+fn tell_focus(
+    vcpu: &mut dyn super::vm_backend::VcpuBackend,
+    loader: &super::Loader,
+    callback_stack: &mut Vec<CallbackFrame>,
+    saved_rip: u64,
+    saved_rsp: u64,
+) {
+    let Some(tid) = super::interrupt::own_vcpu() else { return };
+    let result = vcpu.get_regs().map_or(0, |r| r.rax);
+    if let Some(chain) = loader.focus_chain(tid, || super::pm_hook::ChainThen::ReturnWide(result)) {
+        continue_call_chain(vcpu, loader, callback_stack, chain, saved_rip, saved_rsp);
     }
 }
 
@@ -2759,14 +2793,16 @@ fn continue_destroy(
             });
             set_up_callback(vcpu, loader, &mut regs, callback_stack, saved_rsp, wnd_proc, &args);
             skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
+            vcpu.set_regs(&regs).unwrap();
         }
         None => {
             regs.rip = saved_rip;
             regs.rsp = saved_rsp;
             regs.rax = chain.result as u64;
+            vcpu.set_regs(&regs).unwrap();
+            tell_focus(vcpu, loader, callback_stack, saved_rip, saved_rsp);
         }
     }
-    vcpu.set_regs(&regs).unwrap();
 }
 
 /// Go on with an owner-draw chain (`pm_owner.rs`): send the next owner
@@ -2967,6 +3003,13 @@ fn call_chain_steps(
     while let Some(step) = chain.steps.pop_front() {
         // A window's procedure runs on the thread the window belongs to
         // (pm_send.rs).
+        let step = match step {
+            CallStep::Focus(note) => match loader.focus_step(note) {
+                Some(step) => step,
+                None => continue,
+            },
+            step => step,
+        };
         let step = match loader.step_elsewhere(chain.tid, step) {
             Ok(wait) => wait,
             Err(step) => step,
@@ -3011,6 +3054,8 @@ fn call_chain_steps(
                     Awaited::Stop => chain.steps.clear(),
                 }
             }
+            // Made a message above.
+            CallStep::Focus(_) => {}
             // Its window has no thread of its own to run it.
             CallStep::Message { hwnd, msg, .. } => debug!("call chain: message {msg:#x} for {hwnd:#x} belongs to no other thread"),
             CallStep::Builtin { hwnd, msg, mp1, mp2 } => {
@@ -3118,8 +3163,11 @@ fn call_chain_steps(
             return GoOn::Owner(owner);
         }
     }
+    let end = loader.finish_chain(&chain);
+    // The windows are told of a change of the focus before the call returns.
+    if let Some(told) = loader.focus_after_chain(&chain, &end) { return GoOn::Chain(told); }
     let mut regs = vcpu.get_regs().unwrap();
-    match loader.finish_chain(&chain) {
+    match end {
         ChainEnd::Return(v) => {
             regs.rip = saved_rip;
             regs.rsp = saved_rsp;

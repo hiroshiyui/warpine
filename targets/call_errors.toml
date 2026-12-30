@@ -1319,8 +1319,17 @@ PMERR_INVALID_HWND = "answers: no such window"
 PMERR_INVALID_HWND = "answers: no such window"
 PMERR_NO_MSG_QUEUE = "own: the thread has no message queue"
 
-[WinQueryActiveWindow, WinSetActiveWindow, WinQueryFocus, WinSetFocus, WinQueryCapture, WinSetCapture]
+[WinQueryActiveWindow, WinSetActiveWindow, WinQueryFocus, WinQueryCapture, WinSetCapture]
 PMERR_INVALID_HWND = "answers: no such window"
+
+[WinSetFocus]
+PMERR_INVALID_HWND = "answers: no such window"
+PMERR_CANNOT_SET_FOCUS = "answers: another thread is changing the focus"
+
+[WinFocusChange]
+PMERR_INVALID_HWND = "own: no such window"
+PMERR_INVALID_FLAG = "own: a flag PM does not define"
+PMERR_CANNOT_SET_FOCUS = "own: another thread is changing the focus"
 
 [WinGetMaxPosition, WinGetMinPosition, WinLockWindowUpdate]
 PMERR_INVALID_HWND = "own: no such window"

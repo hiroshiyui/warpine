@@ -580,7 +580,7 @@ const PARTLY: &[(&str, &str, &str)] = &[];
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages brought down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 346), (Reach::Whole, 728)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 347), (Reach::Whole, 728)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and the
 /// tables that say which of its pointers are taken where they are.
@@ -1554,14 +1554,14 @@ impl super::Loader {
             }
         };
         drop(keeper);
-        // WM_SETFOCUS owed for focus changes this call made (round five P1).
-        let result = self.send_deferred_focus(vcpu_id, result);
         // Taken whatever the result, so none is left for a later call.
         let kept = KEPT_RESULT.with(std::cell::Cell::take);
+        let rax = |v: u32| kept.filter(|&w| w as u32 == v).unwrap_or_else(|| result_kind.rax(self, v));
+        // What the windows are owed for a focus change this call made.
+        let result = self.send_owed_focus(vcpu_id, result, rax);
         match result {
             ApiResult::Normal(v) => {
-                let rax = kept.filter(|&w| w as u32 == v).unwrap_or_else(|| result_kind.rax(self, v));
-                self.we_return_raw(vcpu, vcpu_id, ordinal, rax)
+                self.we_return_raw(vcpu, vcpu_id, ordinal, rax(v))
             }
             ApiResult::CallChain(mut chain) => {
                 chain.stand_ins = stand_ins;

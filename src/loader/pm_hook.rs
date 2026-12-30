@@ -354,6 +354,9 @@ pub(crate) enum CallStep {
     /// another thread, which runs its hooks and its procedure
     /// (`pm_send.rs`).
     Message { hwnd: u32, msg: u32, mp1: u64, mp2: u64 },
+    /// A message a change of the focus owes, made when its turn comes, if
+    /// it still holds then (`pm_focus.rs`).
+    Focus(super::pm_focus::FocusNote),
     /// Wait for the answer to `send`, a step handed to the thread window
     /// `window` belongs to; `stops`: it was a `stop_on_true` one.
     Await { send: u64, window: u32, stops: bool },
@@ -512,7 +515,7 @@ pub(crate) enum ChainThen {
     /// focus `focus` unless the answer was TRUE, then run its modal loop
     /// (`modal`, procedure `dlg_proc`, `owner` the frame it disabled) or
     /// return its handle.
-    DialogStarted { hwnd_dlg: u32, hmq: u32, focus: u32, dlg_proc: u32, modal: bool, owner: u32 },
+    DialogStarted { hwnd_dlg: u32, hmq: u32, dlg_proc: u32, modal: bool, owner: u32 },
     /// An item of dialog `hwnd_dlg`, of the program's own class, was sent
     /// WM_CREATE as it was made (round twelve P1, `pm_dlgbuild.rs`): it is
     /// discarded if it answered TRUE, then the next items are made, then
@@ -716,6 +719,9 @@ pub(crate) struct CallChain {
     /// The calls deliver a message sent to another thread's window
     /// (`WinInSendMsg`).
     pub inter_thread_send: bool,
+    /// Its calls tell the windows of a change of the focus: no other thread
+    /// changes it meanwhile (`pm_focus.rs`).
+    pub changes_focus: bool,
     pub then: ChainThen,
     /// A WE caller's argument registers (RDI, RSI, RDX, RCX, R8, R9), put
     /// back when the API runs again (`ChainEnd::Rerun`, ADR-0188).
@@ -794,7 +800,7 @@ pub(crate) const ORD_WIN_SEND_MSG: u32 = 920;
 
 impl CallChain {
     pub fn new(tid: u32, steps: Vec<CallStep>, hooks: bool, then: ChainThen) -> Self {
-        CallChain { tid, steps: steps.into(), last: 0, last_wide: 0, results: Vec::new(), stopped: false, calling: 0, answered: 0, hooks, inter_thread_send: false, then, we_args: None, skips_recorded: false, we_kept: Vec::new(), qmsg_back: None, qmsg_whole: None, stand_ins: None, inits: 0, modal: None, answers: None, owner_calls: false, interrupted: false }
+        CallChain { tid, steps: steps.into(), last: 0, last_wide: 0, results: Vec::new(), stopped: false, calling: 0, answered: 0, hooks, inter_thread_send: false, changes_focus: false, then, we_args: None, skips_recorded: false, we_kept: Vec::new(), qmsg_back: None, qmsg_whole: None, stand_ins: None, inits: 0, modal: None, answers: None, owner_calls: false, interrupted: false }
     }
 
     /// The chain with a result for every step, skipped ones too
@@ -840,6 +846,7 @@ impl Loader {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         if chain.hooks { wm.hooks.enter_hook(chain.tid); }
         if chain.inter_thread_send { wm.hooks.enter_send(chain.tid); }
+        if chain.changes_focus { wm.focus_changer(chain.tid, true); }
         drop(wm);
         ApiResult::CallChain(Box::new(chain))
     }
@@ -932,6 +939,7 @@ impl Loader {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         if chain.hooks { wm.hooks.leave_hook(chain.tid); }
         if chain.inter_thread_send { wm.hooks.leave_send(chain.tid); }
+        if chain.changes_focus { wm.focus_changer(chain.tid, false); }
     }
 
     fn finish_chain_inner(&self, chain: &CallChain) -> ChainEnd {
@@ -998,8 +1006,8 @@ impl Loader {
             ChainThen::ContainerSort { hwnd, job, ret, keep } => self.container_sort_step(hwnd, job, ret, keep, chain.last),
             ChainThen::ContainerFilter { hwnd, job } => self.container_filter_done(hwnd, job, &chain.results),
             ChainThen::DialogMnemonic { dlg } => self.dialog_mnemonic_done(dlg, chain),
-            ChainThen::DialogStarted { hwnd_dlg, hmq, focus, dlg_proc, modal, owner } =>
-                self.dialog_started(hwnd_dlg, hmq, focus, dlg_proc, modal, owner, chain.last),
+            ChainThen::DialogStarted { hwnd_dlg, hmq, dlg_proc, modal, owner } =>
+                self.dialog_started(chain.tid, hwnd_dlg, hmq, dlg_proc, modal, owner, chain.last),
             ChainThen::DialogItemCreated { hwnd_dlg, hmq, dlg_proc, modal, params } =>
                 self.dialog_item_created(chain.tid, (hwnd_dlg, hmq), dlg_proc, params, modal, chain.last),
             ChainThen::MleOverflow { hwnd, mp1, mp2 } => self.mle_overflow_done(hwnd, (mp1, mp2), chain.last),

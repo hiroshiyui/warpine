@@ -45,6 +45,7 @@ impl super::Loader {
         if msg == WM_CHAR && self.tab_around_embedded_dialogs(hwnd, mp1, mp2) {
             return ApiResult::Normal(1);
         }
+        if msg == super::pm_focus::WM_FOCUSCHANGE { return self.focus_change_default(vcpu_id, hwnd, mp1, mp2); }
         if matches!(msg, WM_CHAR | super::pm_drag::WM_BEGINDRAG | super::pm_drag::WM_ENDDRAG
                          | super::pm_input::WM_CONTEXTMENU) {
             let owner = {
@@ -334,21 +335,23 @@ mod tests {
         call_pmwin(&loader, &mut vcpu, ORD_WIN_DEF_WINDOW_PROC, &[client, WM_SYSCOMMAND, SC_HIDE, CMDSRC_MENU]);
         let wm = || loader.shared.window_mgr.lock_or_recover();
         assert!(!wm().get_window(frame).unwrap().visible);
-        assert_eq!(wm().focused_hwnd, f2);
+        assert_eq!(wm().focused_hwnd(), f2);
         assert_eq!(wm().z_order.last(), Some(&f2));
-        assert_eq!(drain_queue(&loader), vec![(client, WM_ACTIVATE, 0, f2), (c2, WM_ACTIVATE, 1, frame)]);
+        let mut told = drain_queue(&loader);
+        told.retain(|m| m.1 == WM_ACTIVATE);
+        assert_eq!(told, vec![(client, WM_ACTIVATE, 0, frame), (c2, WM_ACTIVATE, 1, f2)]);
         // WinShowWindow(TRUE): visible again, f2 stays active.
         call_pmwin(&loader, &mut vcpu, 883, &[frame, 1]);
         assert!(wm().get_window(frame).unwrap().visible);
-        assert_eq!(wm().focused_hwnd, f2);
+        assert_eq!(wm().focused_hwnd(), f2);
         // WinShowWindow(FALSE) on the active frame passes activation on too.
         call_pmwin(&loader, &mut vcpu, 883, &[f2, 0]);
-        assert_eq!(wm().focused_hwnd, frame);
+        assert_eq!(wm().focused_hwnd(), frame);
         // Hiding a frame that is not active changes no activation.
         drain_queue(&loader);
         call_pmwin(&loader, &mut vcpu, ORD_WIN_SET_WINDOW_POS, &[f2, 0, 0, 0, 0, 0, SWP_SHOW]);
         call_pmwin(&loader, &mut vcpu, ORD_WIN_DEF_WINDOW_PROC, &[c2, WM_SYSCOMMAND, SC_HIDE, 0]);
-        assert_eq!(wm().focused_hwnd, frame);
+        assert_eq!(wm().focused_hwnd(), frame);
         assert!(drain_queue(&loader).is_empty());
         // Alt+F11 (CMDSRC_ACCELERATOR) hides only a frame with a hide
         // button: f2 has none, frame has one.

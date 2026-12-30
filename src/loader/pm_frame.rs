@@ -905,8 +905,7 @@ impl Loader {
 
         // VDR-E1: SWP_ACTIVATE — update focused_hwnd.
         if fl & SWP_ACTIVATE != 0 && wm.frame_to_client.contains_key(&hwnd) {
-            wm.claim_activation(hwnd);
-            wm.z_push_top(hwnd);
+            wm.activate_frame(hwnd, true);
         }
 
         // VDR-B4: any geometry/visibility/z-order/activation change → dirty.
@@ -1203,11 +1202,11 @@ mod tests {
         assert_eq!(send(title, TBM_SETHILITE, 1), 1);
         assert_eq!(send(title, TBM_QUERYHILITE, 0), 1);
         // A change of activation takes the highlight back, as PM's does.
-        loader.shared.window_mgr.lock_or_recover().focused_hwnd = frame;
+        loader.shared.window_mgr.lock_or_recover().start_active(frame);
         assert_eq!(send(title, TBM_QUERYHILITE, 0), 1, "active: highlighted");
         assert_eq!(send(title, TBM_SETHILITE, 0), 1);
         assert_eq!(send(title, TBM_QUERYHILITE, 0), 0, "held while active");
-        loader.shared.window_mgr.lock_or_recover().focused_hwnd = 0;
+        loader.shared.window_mgr.lock_or_recover().start_active(0);
         assert_eq!(send(title, TBM_QUERYHILITE, 0), 0, "inactive again: activation decides");
         // The title bar's place: between the system menu and the min / max control.
         {

@@ -61,25 +61,6 @@ pub struct OS2Message {
     pub wide: Option<[u64; 2]>,
 }
 
-/// How many `WM_SETFOCUS` notes are deferred in the process, so an API
-/// call that owes none returns without taking the window manager's lock.
-pub static DEFERRED_FOCUS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// The most notes one thread's call defers (a call that moves the focus
-/// back and forth); the rest are posted (Warpine's own bound).
-pub const MAX_DEFERRED_FOCUS: usize = 64;
-
-/// A `WM_SETFOCUS` a focus change owes window `hwnd` (procedure `pfn`):
-/// `other` the window that gained or lost the focus, `gained` whether
-/// `hwnd` gained it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FocusNote {
-    pub hwnd: u32,
-    pub pfn: u32,
-    pub other: u32,
-    pub gained: bool,
-}
-
 #[allow(non_camel_case_types)]
 pub struct PM_MsgQueue {
     /// Posted messages: added through [`PM_MsgQueue::post`], which keeps
@@ -911,12 +892,8 @@ pub struct WindowManager {
     /// Index 0 = bottom-most; last index = top-most (foreground).
     /// Only frame windows (those present in `frame_to_client`) are tracked here.
     pub z_order: Vec<u32>,
-    /// The currently active (focused) frame window handle; 0 = none.
-    pub focused_hwnd: u32,
-    /// The PM focus window: the window that receives keyboard input. 0 means
-    /// "no explicit focus", in which case keys go to the active frame's
-    /// client. Set by `WinSetFocus` and by clicking a built-in text control.
-    pub focus_hwnd: u32,
+    /// The focus window and the active frame (pm_focus.rs).
+    pub(super) focus: super::pm_focus::FocusState,
     /// The built-in control held down with mouse button 1 (0 = none): it
     /// receives the pointer's moves and the release wherever the pointer
     /// is — a button pops up, a text control extends its selection.
@@ -969,10 +946,6 @@ pub struct WindowManager {
     pub keep_minimized: bool,
     /// Those kept, by frame.
     pub minimized_surfaces: HashMap<u32, SharedSurface>,
-    /// `WM_SETFOCUS` notes owed to windows with a procedure, by the thread
-    /// whose API call changed the focus: sent when that call returns
-    /// (`Loader::send_deferred_focus`, round five P1), not posted.
-    deferred_focus: HashMap<u32, Vec<FocusNote>>,
     /// Bitmaps (`GpiCreateBitmap`, `GpiLoadBitmap`) by handle; made with
     /// `create_bitmap`, gone with `remove_bitmap`.
     pub bitmaps: HashMap<u32, Bitmap>,
@@ -1265,8 +1238,7 @@ impl WindowManager {
             next_hmq: 0x3000,
             next_haccel: FIRST_HACCEL,
             z_order: Vec::new(),
-            focused_hwnd: 0,
-            focus_hwnd: 0,
+            focus: Default::default(),
             pressed_control: 0,
             dialog_drag: None,
             dialog_key_move: None,
@@ -1284,7 +1256,6 @@ impl WindowManager {
             surfaces: HashMap::new(),
             keep_minimized: false,
             minimized_surfaces: HashMap::new(),
-            deferred_focus: HashMap::new(),
             bitmaps: HashMap::new(),
             bitmap_pels: 0,
             bitmap_host_px: 0,
@@ -1459,8 +1430,8 @@ impl WindowManager {
     /// program's active frame, else the session's when that is another
     /// program's.
     pub fn active_window(&self) -> u32 {
-        if self.focused_hwnd != 0 || !self.is_foreign(self.session_active) {
-            self.focused_hwnd
+        if self.focused_hwnd() != 0 || !self.is_foreign(self.session_active) {
+            self.focused_hwnd()
         } else {
             self.session_active
         }
@@ -1552,9 +1523,7 @@ impl WindowManager {
     /// 2026-12-12: they were forgotten, and so never freed). A drag it was
     /// running has been ended before (`Loader::drag_left`).
     pub fn forget_thread(&mut self, vcpu: u32) {
-        if let Some(notes) = self.deferred_focus.remove(&vcpu) {
-            DEFERRED_FOCUS.fetch_sub(notes.len(), std::sync::atomic::Ordering::Relaxed);
-        }
+        self.focus_thread_gone(vcpu);
         self.track_held.remove(&vcpu);
         self.mult_minmax.remove(&vcpu);
         self.interest_asked.remove(&vcpu);
@@ -2052,7 +2021,7 @@ impl WindowManager {
     pub fn tab_around_embedded_dialogs(&self, scope: u32, backward: bool) -> Option<u32> {
         if self.is_dialog(scope) || self.embedded_dialogs(scope).is_empty() { return None; }
         let controls = self.tab_items(scope);
-        let at = controls.iter().position(|&h| h == self.focus_hwnd)?;
+        let at = controls.iter().position(|&h| h == self.focus_hwnd())?;
         self.tab_step(&controls, Some(at), backward)
     }
 
@@ -2089,7 +2058,7 @@ impl WindowManager {
     /// [`Self::tab_items`]).
     pub fn next_tab_stop(&self, dialog: u32, backward: bool) -> Option<u32> {
         let controls = self.tab_items(self.tab_scope(dialog));
-        let at = controls.iter().position(|&h| h == self.focus_hwnd);
+        let at = controls.iter().position(|&h| h == self.focus_hwnd());
         self.tab_step(&controls, at, backward)
     }
 
@@ -2100,11 +2069,11 @@ impl WindowManager {
     pub fn next_in_group(&self, dialog: u32, backward: bool) -> Option<u32> {
         use super::constants::WS_GROUP;
         let controls = self.dialog_items(dialog);
-        let at = controls.iter().position(|&h| h == self.focus_hwnd)?;
+        let at = controls.iter().position(|&h| h == self.focus_hwnd())?;
         let range = group_range(&controls, at, |h| self.windows[&h].style & WS_GROUP != 0);
         let start = range.start;
         step_from(&controls[range], Some(at - start), backward, |h| self.can_take_focus(h))
-            .filter(|&h| h != self.focus_hwnd)
+            .filter(|&h| h != self.focus_hwnd())
     }
 
     /// The control that first gets the focus in `dialog`: `preferred` (the
@@ -2139,10 +2108,10 @@ impl WindowManager {
     /// exists, is visible and belongs to the active frame; otherwise the
     /// active frame itself (whose client the input queue delivers to).
     pub fn key_target(&self) -> u32 {
-        match self.windows.get(&self.focus_hwnd) {
-            Some(w) if w.visible && self.focus_hwnd != 0
-                && self.find_frame_for_hwnd(self.focus_hwnd) == self.focused_hwnd => self.focus_hwnd,
-            _ => self.focused_hwnd,
+        match self.windows.get(&self.focus_hwnd()) {
+            Some(w) if w.visible && self.focus_hwnd() != 0
+                && self.find_frame_for_hwnd(self.focus_hwnd()) == self.focused_hwnd() => self.focus_hwnd(),
+            _ => self.focused_hwnd(),
         }
     }
 
@@ -2170,95 +2139,6 @@ impl WindowManager {
         }
     }
 
-    /// Tell the owner of control `hwnd` that it gained (`gained`) or lost
-    /// the focus: `EN_SETFOCUS` / `EN_KILLFOCUS` for an entry field,
-    /// `MLN_*` for an MLE, `LN_*` for a list box, `SLN_*` for a slider,
-    /// `VN_*` for a value set (mp2 = the control), `CSN_SETFOCUS` for a
-    /// circular slider (mp2 = TRUE / FALSE). Other
-    /// windows have no such notification.
-    pub fn notify_focus(&self, hwnd: u32, gained: bool) {
-        use super::constants::*;
-        let Some(class) = self.windows.get(&hwnd).map(|w| w.class_name.as_str()) else { return };
-        // A circular slider has one notification, with TRUE or FALSE
-        // (pm_circslider.rs).
-        if class == super::pm_circslider::CLASS_CIRCSLIDER {
-            self.notify_owner(hwnd, CSN_SETFOCUS, gained as u32);
-            return;
-        }
-        let code = match (class, gained) {
-            ("WC_ENTRYFIELD", true) => EN_SETFOCUS,
-            ("WC_ENTRYFIELD", false) => EN_KILLFOCUS,
-            ("WC_MLE", true) => MLN_SETFOCUS,
-            ("WC_MLE", false) => MLN_KILLFOCUS,
-            ("WC_LISTBOX", true) => LN_SETFOCUS,
-            ("WC_LISTBOX", false) => LN_KILLFOCUS,
-            ("WC_SLIDER", true) => SLN_SETFOCUS,
-            ("WC_SLIDER", false) => SLN_KILLFOCUS,
-            ("WC_VALUESET", true) => VN_SETFOCUS,
-            ("WC_VALUESET", false) => VN_KILLFOCUS,
-            ("WC_CONTAINER", true) => super::pm_container::CN_SETFOCUS,
-            ("WC_CONTAINER", false) => super::pm_container::CN_KILLFOCUS,
-            _ => return,
-        };
-        self.notify_owner(hwnd, code, hwnd);
-    }
-
-    /// Make `hwnd` the focus window (0 = none), notifying the owners of the
-    /// control that lost it and the one that gained it. Returns the
-    /// previous focus window.
-    pub fn set_focus(&mut self, hwnd: u32) -> u32 {
-        let (old, notes) = self.change_focus(hwnd);
-        // On an API call's thread the notes for windows with a procedure
-        // are sent when the call returns (round five P1: the PM Reference
-        // has WM_SETFOCUS sent, so the window knows of the change before
-        // the call that made it returns); elsewhere, and past the bound,
-        // posted as before.
-        let tid = super::interrupt::current_vcpu();
-        for n in notes {
-            let room = self.deferred_focus.get(&tid.unwrap_or(0)).map_or(0, Vec::len) < MAX_DEFERRED_FOCUS;
-            match tid {
-                Some(t) if n.pfn != 0 && room => {
-                    self.deferred_focus.entry(t).or_default().push(n);
-                    DEFERRED_FOCUS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
-                _ => { self.post_msg(n.hwnd, super::constants::WM_SETFOCUS, n.other, n.gained as u32); }
-            }
-        }
-        old
-    }
-
-    /// The `WM_SETFOCUS` notes thread `tid`'s call owes, taken.
-    pub fn take_deferred_focus(&mut self, tid: u32) -> Vec<FocusNote> {
-        let notes = self.deferred_focus.remove(&tid).unwrap_or_default();
-        DEFERRED_FOCUS.fetch_sub(notes.len(), std::sync::atomic::Ordering::Relaxed);
-        notes
-    }
-
-    /// [`Self::set_focus`] without telling the windows with a procedure of
-    /// their own: the `WM_SETFOCUS` each is owed (mp1 = the other window,
-    /// mp2 = gained), the loser first, for the caller to send or post.
-    /// Returns the previous focus window too.
-    pub fn change_focus(&mut self, hwnd: u32) -> (u32, Vec<FocusNote>) {
-        let hwnd = self.focus_window_for(hwnd);
-        let old = std::mem::replace(&mut self.focus_hwnd, hwnd);
-        self.save_focus(old);
-        // A control taking the focus shows its caret at once.
-        if let Some(w) = self.windows.get_mut(&hwnd) {
-            w.caret_off = false;
-        }
-        let mut notes = Vec::new();
-        if old != hwnd {
-            self.notify_focus(old, false);
-            self.notify_focus(hwnd, true);
-            for (h, other, gained) in [(old, hwnd, false), (hwnd, old, true)] {
-                if let Some(w) = self.windows.get(&h).filter(|w| w.pfn_wp != 0) {
-                    notes.push(FocusNote { hwnd: h, pfn: w.pfn_wp, other, gained });
-                }
-            }
-        }
-        (old, notes)
-    }
-
     /// One step of the caret blink: post `WM_TIMER(TID_CURSOR)` to the focus
     /// window when it is an enabled entry field or MLE, unless one is still
     /// waiting in its queue (timer messages do not pile up behind a busy
@@ -2269,7 +2149,7 @@ impl WindowManager {
     pub fn set_tracked_frame(&mut self, frame: Option<u32>) {
         let before = std::mem::replace(&mut self.tracked_frame, frame);
         if before == frame { return; }
-        let focus = self.focus_hwnd;
+        let focus = self.focus_hwnd();
         let focus_frame = self.find_frame_for_hwnd(focus);
         if focus != 0 && (before == Some(focus_frame) || frame == Some(focus_frame)) {
             self.invalidate(focus, None, false);
@@ -2283,7 +2163,7 @@ impl WindowManager {
 
     pub fn post_caret_blink(&self) -> Option<u32> {
         use super::constants::{TID_CURSOR, WM_TIMER, WS_DISABLED};
-        let hwnd = self.focus_hwnd;
+        let hwnd = self.focus_hwnd();
         let w = self.windows.get(&hwnd)?;
         if !matches!(w.class_name.as_str(), "WC_ENTRYFIELD" | "WC_MLE") || w.style & WS_DISABLED != 0 {
             return None;
@@ -2349,7 +2229,7 @@ impl WindowManager {
     /// The face and colours of the focused text control's text, for the
     /// composition drawn at its caret (`None` without a caret).
     pub fn text_input_style(&self) -> Option<(crate::gui::font::FontSpec, u32, u32)> {
-        let style = self.text_caret.filter(|c| c.hwnd == self.focus_hwnd).map(|c| (c.face, c.fg, c.bg));
+        let style = self.text_caret.filter(|c| c.hwnd == self.focus_hwnd()).map(|c| (c.face, c.fg, c.bg));
         // The program's own font for it (`ImSetConversionFont`).
         let Some(face) = self.im_font() else { return style };
         let (_, fg, bg) = style.unwrap_or((face, crate::gui::preedit::TEXT_COLOR, crate::gui::preedit::BACKGROUND_COLOR));
@@ -2361,7 +2241,7 @@ impl WindowManager {
     /// says takes one, text otherwise (ADR-0197 addendum 2026-12-16).
     pub fn text_input_kind(&self) -> crate::desktop::proto::TextKind {
         use crate::desktop::proto::{InputType, TextKind};
-        match self.windows.get(&self.focus_hwnd) {
+        match self.windows.get(&self.focus_hwnd()) {
             Some(w) if super::pm_controls::unreadable(w) || w.input_type == Some(Some(InputType::Password)) => TextKind::Password,
             // One the program wants no input method for: the host's composes
             // nothing in a password field, and its characters still come.
@@ -2379,7 +2259,7 @@ impl WindowManager {
         use super::constants::{ES_READONLY, MLS_READONLY, SPBS_NUMERICONLY};
         use super::pm_controls::{CLASS_ENTRYFIELD, CLASS_MLE};
         use crate::desktop::proto::InputType;
-        let w = self.windows.get(&self.focus_hwnd)?;
+        let w = self.windows.get(&self.focus_hwnd())?;
         // As the program's input method calls say.
         let own = self.im_takes_text();
         if own == Some(false) { return None; }
@@ -2388,7 +2268,7 @@ impl WindowManager {
             _ if super::pm_controls::unreadable(w) => Some(InputType::Password),
             _ if let Some(said) = w.input_type => said,
             CLASS_ENTRYFIELD if w.style & ES_READONLY != 0 => None,
-            CLASS_ENTRYFIELD => Some(if numeric(self.focus_hwnd) { InputType::Digits } else { InputType::Text }),
+            CLASS_ENTRYFIELD => Some(if numeric(self.focus_hwnd()) { InputType::Digits } else { InputType::Text }),
             CLASS_MLE => (w.style & MLS_READONLY == 0).then_some(InputType::Text),
             _ => (own.is_some() || self.text_cursor().is_some()).then_some(InputType::Text),
         }
@@ -2397,12 +2277,12 @@ impl WindowManager {
     /// The text cursor the focused window shows; one that is a frame
     /// (`CURSOR_FRAME`) marks a selection.
     fn text_cursor(&self) -> Option<&super::pm_cursor::PmCursor> {
-        self.cursors.values().find(|c| c.hwnd == self.focus_hwnd && c.hide_level == 0 && c.fs & super::constants::CURSOR_FRAME == 0)
+        self.cursors.values().find(|c| c.hwnd == self.focus_hwnd() && c.hide_level == 0 && c.fs & super::constants::CURSOR_FRAME == 0)
     }
 
     /// The window an input method composes in: the focused one, none while
     /// another program is active.
-    pub fn composing_window(&self) -> u32 { if self.focused_hwnd == 0 { 0 } else { self.focus_hwnd } }
+    pub fn composing_window(&self) -> u32 { if self.focused_hwnd() == 0 { 0 } else { self.focus_hwnd() } }
 
     /// The host text-input area for the caret of the focused entry field /
     /// MLE, or the focused window's text cursor (`WinCreateCursor`), on a
@@ -2410,7 +2290,7 @@ impl WindowManager {
     /// offset from left)` in screen coordinates (origin top-left), or `None`
     /// when the focused window shows neither and does not say it takes text.
     pub fn text_input_area(&self, desktop_h: i32) -> Option<((i32, i32, i32, i32), i32)> {
-        let caret = self.text_caret.filter(|c| c.hwnd == self.focus_hwnd && self.windows.contains_key(&c.hwnd));
+        let caret = self.text_caret.filter(|c| c.hwnd == self.focus_hwnd() && self.windows.contains_key(&c.hwnd));
         // Where the program wants it (`ImSetConversionWindowPos`).
         let face = self.im_font().unwrap_or(crate::gui::font::FontSpec::system());
         let line = crate::gui::font::metrics(face).line_height;
@@ -2421,7 +2301,7 @@ impl WindowManager {
             return self.cursor_input_area(desktop_h).or_else(|| {
                 // One that says it takes text and shows no cursor: its
                 // bottom line.
-                let w = self.windows.get(&self.focus_hwnd).filter(|w| w.input_type.flatten().is_some())?;
+                let w = self.windows.get(&self.focus_hwnd()).filter(|w| w.input_type.flatten().is_some())?;
                 let (left, bottom) = self.window_origin(w.handle)?;
                 Some(((left, desktop_h.saturating_sub(bottom).saturating_sub(line), w.cx.max(1), line), 0))
             });
@@ -2951,11 +2831,12 @@ impl WindowManager {
             if self.start_given.as_ref().is_some_and(|(f, _)| *f == h) { self.start_given = None; }
             // The active frame too: with no other frame to activate it was
             // left naming a window that no longer exists.
-            for slot in [&mut self.focus_hwnd, &mut self.focused_hwnd, &mut self.pressed_control] {
-                if *slot == h { *slot = 0; }
-            }
+            if self.focus_hwnd() == h { self.put_focus(0); }
+            if self.focused_hwnd() == h { self.put_active(0); }
+            if self.pressed_control == h { self.pressed_control = 0; }
             self.window_leaves_capture(h);
         }
+        self.focus_windows_gone();
         self.destroyed.extend_from_slice(&doomed);
         self.forget_doomed(&doomed);
         self.lazy_drag_windows_gone(&doomed);
@@ -3122,7 +3003,7 @@ impl WindowManager {
         if self.taskbar_frame != 0 && self.z_order.contains(&self.taskbar_frame) && self.z_order.last() != Some(&self.taskbar_frame) {
             return Err(format!("the Task Bar {:#x} is not on top", self.taskbar_frame));
         }
-        for (what, h) in [("focus", self.focus_hwnd), ("active frame", self.focused_hwnd), ("capture", self.capture.hwnd()),
+        for (what, h) in [("focus", self.focus_hwnd()), ("active frame", self.focused_hwnd()), ("capture", self.capture.hwnd()),
                           ("pressed control", self.pressed_control), ("clipboard owner", self.clipboard_owner),
                           ("clipboard viewer", self.clipboard_viewer), ("update lock", self.update_locked),
                           ("desktop frame", self.desktop_frame), ("Task Bar", self.taskbar_frame),
@@ -3153,29 +3034,6 @@ impl WindowManager {
             if !self.names_a_live_window(h) { return Err(format!("timer {id} of window {h:#x}, which is gone")); }
         }
         Ok(())
-    }
-
-    /// A new dialog's first focus, on `focus` (0: where it is).
-    pub fn focus_new_dialog(&mut self, focus: u32) {
-        if focus == 0 { return; }
-        let before = std::mem::replace(&mut self.focus_hwnd, focus);
-        self.save_focus(before);
-    }
-
-    /// The focus has left `before`: when it went to another frame, the one
-    /// of `before` remembers it for [`Self::saved_focus`].
-    fn save_focus(&mut self, before: u32) {
-        let frame = self.find_frame_for_hwnd(before);
-        if frame != self.find_frame_for_hwnd(self.focus_hwnd) && let Some(f) = self.windows.get_mut(&frame) { f.focus_saved = before; }
-    }
-
-    /// The window of the active frame that had the focus when it left that
-    /// frame, if it can be typed into now; else 0.
-    pub fn saved_focus(&self) -> u32 {
-        let frame = self.focused_hwnd;
-        let saved = self.windows.get(&frame).map_or(0, |f| f.focus_saved);
-        let takes = self.windows.get(&saved).is_some_and(|w| w.visible && w.style & super::constants::WS_DISABLED == 0);
-        if takes && self.find_frame_for_hwnd(saved) == frame && !self.frame_disabled(frame) { saved } else { 0 }
     }
 
     /// Start the modal loop of `dialog`: its owner's frame is disabled while
@@ -3240,7 +3098,7 @@ impl WindowManager {
         let Some((result, owner, destroy, dismissed)) = self.windows.get(&dialog)
             .map(|w| (w.dialog_result, w.modal_owner, w.destroy_on_dismiss, w.dialog_dismissed))
             else { return (DID_CANCEL, false) };
-        self.close_dialog(dialog);
+        // First: a disabled owner would not be made active again.
         if owner != 0 && let Some(f) = self.windows.get_mut(&owner) {
             f.style &= !WS_DISABLED;
         }
@@ -3248,6 +3106,7 @@ impl WindowManager {
         for h in others {
             if let Some(f) = self.windows.get_mut(&h) { f.style &= !WS_DISABLED; }
         }
+        self.close_dialog(dialog);
         if self.system_modal_dialog == dialog {
             self.system_modal_dialog = 0;
             if let Some(tx) = &self.gui_tx {
@@ -3259,25 +3118,24 @@ impl WindowManager {
         (if dismissed { result } else { DID_CANCEL }, destroy)
     }
 
-    /// A dialog is closed ([`Self::close_dialog`]): the focus it had goes to
-    /// the frame active now ([`Self::saved_focus`]), as quietly as the
-    /// dialog took it ([`Self::focus_new_dialog`]).
-    pub fn give_focus_back(&mut self) {
-        if self.focus_hwnd == 0 { self.focus_hwnd = self.saved_focus(); }
-    }
-
-    /// Take a dismissed dialog off the screen: out of the Z-order (the
-    /// window below becomes active) and, if one of its controls has the
+    /// Take a dismissed dialog off the screen: out of the Z-order (its
+    /// owner's frame becomes active, else the window below) and, if one of its controls has the
     /// focus, the focus is released.
     pub fn close_dialog(&mut self, dialog: u32) {
         // "hides the dialog window without destroying it" (WinDismissDlg's
         // remarks; round eight P3: it stayed WS_VISIBLE).
+        let owner = self.get_window(dialog).map_or(0, |w| self.find_frame_for_hwnd(w.owner));
+        let to_owner = self.focused_hwnd() == dialog && self.is_frame(owner) && !self.frame_disabled(owner)
+            && self.get_window(owner).is_some_and(|w| w.visible);
+        if to_owner { self.put_active(owner); }
         if self.get_window(dialog).is_some_and(|w| w.visible) {
             self.show_window(dialog, false);
         }
         self.z_remove(dialog);
-        if self.find_frame_for_hwnd(self.focus_hwnd) == dialog {
-            self.focus_hwnd = 0;
+        // Raised after the dialog has left: its closing is drawn over it.
+        if to_owner && self.z_order.last() != Some(&owner) { self.z_push_top(owner); }
+        if self.find_frame_for_hwnd(self.focus_hwnd()) == dialog {
+            self.put_focus(0);
         }
         if self.find_frame_for_hwnd(self.pressed_control) == dialog {
             self.pressed_control = 0;
@@ -3288,9 +3146,9 @@ impl WindowManager {
     pub fn z_remove(&mut self, frame_hwnd: u32) {
         self.z_order.retain(|&h| h != frame_hwnd);
         if self.desktop_frame == frame_hwnd { self.desktop_frame = 0; }
-        if self.focused_hwnd == frame_hwnd {
+        if self.focused_hwnd() == frame_hwnd {
             // Focus falls to the new top-most window, if any.
-            self.focused_hwnd = self.z_order.last().copied().unwrap_or(0);
+            self.put_active(self.z_order.last().copied().unwrap_or(0));
         }
         self.mark_all_dirty();
     }
@@ -3473,8 +3331,8 @@ mod tests {
             // Window handles: cleared at a window's destruction.
             windows: _, frame_to_client: _, ps_map: _, timers: _, clipboard_owner: _, clipboard_viewer: _,
             capture: _, tracks: _, desktop_outline: _, desktop_outline_changed: _, track_held: _, mult_minmax: _, msg_interest: _, filter_checks: _, message_input: _, interest_asked: _, find_word: _, window_accel: _, frame_flash: _, z_order: _,
-            focused_hwnd: _, focus_hwnd: _, pressed_control: _, dialog_drag: _, dialog_key_move: _,
-            menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, minimized_surfaces: _, deferred_focus: _, dcs: _, print_jobs: _, spool_handles: _, metafiles: _, hit_ask: _,
+            focus: _, pressed_control: _, dialog_drag: _, dialog_key_move: _,
+            menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, minimized_surfaces: _, dcs: _, print_jobs: _, spool_handles: _, metafiles: _, hit_ask: _,
             raised_frames: _, lowered_frames: _, taskbar_frame: _, taskbar_strip: _, taskbar_buttons: _, session_taskbar: _,
             desktop_frame: _, dialog_builds: _, session_desktop: _, reported_raised: _, reported_lowered: _, session_active: _, activation_sent: _,
             enums: _, window_list: _, destroying: _, hidden_with_owner: _, vio_frame: _, help: _, im32: _,
@@ -3630,19 +3488,19 @@ mod tests {
         wm.frame_to_client.insert(f2, c2);
         let entry = wm.create_window("WC_ENTRYFIELD".into(), c1, 0);
         wm.get_window_mut(entry).unwrap().visible = true;
-        wm.focused_hwnd = f1;
+        wm.start_active(f1);
 
         assert_eq!(wm.key_target(), f1, "no focus window: the active frame");
-        wm.focus_hwnd = entry;
+        wm.start_focus(entry);
         assert_eq!(wm.key_target(), entry);
         // The focus window belongs to another frame than the active one.
-        wm.focused_hwnd = f2;
+        wm.start_active(f2);
         assert_eq!(wm.key_target(), f2);
-        wm.focused_hwnd = f1;
+        wm.start_active(f1);
         // Hidden or destroyed focus windows do not swallow keys.
         wm.get_window_mut(entry).unwrap().visible = false;
         assert_eq!(wm.key_target(), f1);
-        wm.focus_hwnd = 0xDEAD;
+        wm.start_focus(0xDEAD);
         assert_eq!(wm.key_target(), f1);
     }
 
@@ -3688,7 +3546,7 @@ mod tests {
             for h in [dlg, button] { wm.get_window_mut(h).unwrap().visible = true; }
             wm.get_window_mut(dlg).unwrap().owner = owner;
             wm.z_push_top(dlg);
-            wm.focused_hwnd = dlg;
+            wm.start_active(dlg);
             wm.focus_new_dialog(button);
             wm.begin_modal_dialog(dlg, true);
             (dlg, button)
@@ -3699,38 +3557,38 @@ mod tests {
         let entry = wm.create_window("WC_ENTRYFIELD".to_string(), frame, hmq);
         for h in [frame, entry] { wm.get_window_mut(h).unwrap().visible = true; }
         wm.z_push_top(frame);
-        wm.focused_hwnd = frame;
-        wm.focus_hwnd = entry;
+        wm.start_active(frame);
+        wm.start_focus(entry);
         let (outer, button) = opened(&mut wm, hmq, frame);
         let (inner, _) = opened(&mut wm, hmq, outer);
         wm.finish_modal_dialog(inner);
-        assert_eq!(wm.focus_hwnd, button, "the dialog below");
+        assert_eq!(wm.focus_hwnd(), button, "the dialog below");
         wm.finish_modal_dialog(outer);
-        assert_eq!((wm.focus_hwnd, wm.focused_hwnd), (entry, frame));
+        assert_eq!((wm.focus_hwnd(), wm.focused_hwnd()), (entry, frame));
         let (dlg, _) = opened(&mut wm, hmq, frame);
         wm.get_window_mut(entry).unwrap().style |= WS_DISABLED;
         wm.finish_modal_dialog(dlg);
-        assert_eq!(wm.focus_hwnd, 0, "disabled meanwhile");
+        assert_eq!(wm.focus_hwnd(), 0, "disabled meanwhile");
         wm.get_window_mut(entry).unwrap().style &= !WS_DISABLED;
-        wm.focus_hwnd = entry;
+        wm.start_focus(entry);
         let (dlg, _) = opened(&mut wm, hmq, frame);
         wm.destroy_window(entry);
         assert_eq!(wm.get_window(frame).unwrap().focus_saved, 0, "gone meanwhile");
         wm.finish_modal_dialog(dlg);
-        assert_eq!(wm.focus_hwnd, 0);
+        assert_eq!(wm.focus_hwnd(), 0);
         // Beside a modeless dialog the user goes to and fro.
         let fields = [(); 2].map(|()| {
             let h = wm.create_window("WC_ENTRYFIELD".to_string(), frame, hmq);
             wm.get_window_mut(h).unwrap().visible = true;
             h
         });
-        wm.focus_hwnd = fields[0];
+        wm.start_focus(fields[0]);
         let (dlg, button) = opened(&mut wm, hmq, frame);
         wm.get_window_mut(frame).unwrap().style &= !WS_DISABLED;
         wm.set_focus(fields[1]);
         wm.set_focus(button);
         wm.finish_modal_dialog(dlg);
-        assert_eq!(wm.focus_hwnd, fields[1], "the last one, not the first");
+        assert_eq!(wm.focus_hwnd(), fields[1], "the last one, not the first");
     }
 
     #[test]
@@ -3808,7 +3666,7 @@ mod tests {
                     3 => { let _ = wm.set_parent(a, b); }
                     4 => if let Some(w) = wm.get_window_mut(a) { w.owner = b; },
                     5 => if wm.is_window(a) && wm.get_window(a).is_some_and(|w| w.parent == HWND_DESKTOP) { wm.z_push_top(a); },
-                    6 => if wm.is_window(a) { (wm.focus_hwnd, wm.focused_hwnd) = (a, if wm.is_window(b) { b } else { 0 }); },
+                    6 => if wm.is_window(a) { wm.start_active(if wm.is_window(b) { b } else { 0 }); wm.start_focus(a); },
                     7 => if wm.is_window(a) { wm.set_capture(a); wm.pressed_control = a; },
                     8 => if wm.is_window(a) { (wm.clipboard_owner, wm.clipboard_viewer, wm.update_locked) = (a, a, a); },
                     _ => if wm.is_window(a) && wm.is_window(b) && a != b { wm.frame_to_client.insert(a, b); },
@@ -3830,9 +3688,10 @@ mod tests {
         wm.frame_to_client.insert(frame, client);
         wm.z_push_top(other);
         wm.z_push_top(frame);
-        wm.focused_hwnd = frame;
+        wm.start_active(frame);
         wm.frame_surface(frame);
-        (wm.focus_hwnd, wm.pressed_control) = (button, button);
+        wm.start_focus(button);
+        wm.pressed_control = button;
         wm.set_capture(client);
         let t = wm.add_accel_table(Vec::new());
         wm.set_window_accel(frame, t);
@@ -3844,8 +3703,8 @@ mod tests {
         assert!(wm.is_window(other));
         assert!(!wm.z_order.contains(&frame) && !wm.frame_to_client.contains_key(&frame));
         assert!(!wm.surfaces.contains_key(&frame) && wm.accel_table_of(frame).is_none());
-        assert_eq!((wm.focus_hwnd, wm.pressed_control, wm.capture.hwnd()), (0, 0, 0));
-        assert_eq!(wm.focused_hwnd, other, "the next window is active");
+        assert_eq!((wm.focus_hwnd(), wm.pressed_control, wm.capture.hwnd()), (0, 0, 0));
+        assert_eq!(wm.focused_hwnd(), other, "the next window is active");
         assert!(!wm.destroy_window(frame), "already gone");
 
         // Nothing else names a destroyed window (ADR-0191 rule 3).
@@ -4071,11 +3930,11 @@ mod tests {
 
         wm.z_push_top(f1);
         wm.z_push_top(f2);
-        wm.focused_hwnd = f2;
+        wm.start_active(f2);
 
         wm.z_remove(f2);
         // f2 gone; focus falls back to new top (f1).
-        assert_eq!(wm.focused_hwnd, f1);
+        assert_eq!(wm.focused_hwnd(), f1);
         assert!(!wm.z_order.contains(&f2));
     }
 
@@ -4111,9 +3970,9 @@ mod tests {
         let f = make_frame(&mut wm);
         wm.session_active = other;
         assert_eq!(wm.active_window(), other);
-        wm.focused_hwnd = f;
+        wm.start_active(f);
         assert_eq!(wm.active_window(), f);
-        wm.focused_hwnd = 0;
+        wm.start_active(0);
         wm.session_active = f;
         assert_eq!(wm.active_window(), 0, "our own frame counts only while focused here");
     }
@@ -4318,15 +4177,15 @@ mod tests {
         assert_eq!((wm.tab_scope(page), wm.tab_scope(d)), (d, d));
         assert_eq!(wm.tab_items(d), vec![e1, nb, e2, ok, b], "the page's controls after the notebook, not e3");
         let mut order = Vec::new();
-        wm.focus_hwnd = e1;
+        wm.start_focus(e1);
         for _ in 0..5 {
             // The page's WinDefDlgProc asks with the page; the dialog's with the dialog.
-            let from = if [e2, ok].contains(&wm.focus_hwnd) { page } else { d };
-            wm.focus_hwnd = wm.next_tab_stop(from, false).unwrap();
-            order.push(wm.focus_hwnd);
+            let from = if [e2, ok].contains(&wm.focus_hwnd()) { page } else { d };
+            wm.start_focus(wm.next_tab_stop(from, false).unwrap());
+            order.push(wm.focus_hwnd());
         }
         assert_eq!(order, vec![nb, e2, ok, b, e1]);
-        wm.focus_hwnd = e2;
+        wm.start_focus(e2);
         assert_eq!(wm.next_tab_stop(page, true), Some(nb), "Shift+Tab leaves the page for the notebook");
         let _ = e3;
     }
@@ -4355,22 +4214,22 @@ mod tests {
         assert_eq!(wm.tab_scope(child), client, "the client around the dialog");
         assert_eq!(wm.tab_items(client), vec![outer, c1, c2, after]);
         // The dialog's WinDefDlgProc: out of it into the client's controls.
-        wm.focus_hwnd = c2;
+        wm.start_focus(c2);
         assert_eq!(wm.next_tab_stop(child, false), Some(after));
-        wm.focus_hwnd = c1;
+        wm.start_focus(c1);
         assert_eq!(wm.next_tab_stop(child, true), Some(outer));
         // The client's WinDefWindowProc: into the dialog.
-        wm.focus_hwnd = outer;
+        wm.start_focus(outer);
         assert_eq!(wm.tab_around_embedded_dialogs(client, false), Some(c1));
-        wm.focus_hwnd = after;
+        wm.start_focus(after);
         assert_eq!(wm.tab_around_embedded_dialogs(client, true), Some(c2));
         assert_eq!(wm.tab_around_embedded_dialogs(client, false), Some(outer), "wraps around");
         // Not for a dialog, nor while the focus is elsewhere, nor without a
         // shown embedded dialog.
         assert_eq!(wm.tab_around_embedded_dialogs(child, false), None);
-        wm.focus_hwnd = frame;
+        wm.start_focus(frame);
         assert_eq!(wm.tab_around_embedded_dialogs(client, false), None);
-        wm.focus_hwnd = outer;
+        wm.start_focus(outer);
         wm.get_window_mut(child).unwrap().visible = false;
         assert_eq!(wm.tab_around_embedded_dialogs(client, false), None);
     }

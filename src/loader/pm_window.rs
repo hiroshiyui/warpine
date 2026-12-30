@@ -141,36 +141,6 @@ impl WindowManager {
         self.mark_dirty(hwnd); // VDR-B4
         self.frame_visibility_changed(hwnd);
     }
-
-    /// `WinSetActiveWindow(HWND_DESKTOP, hwnd)` on a valid window: its frame
-    /// (a client's, else the window itself: a standard frame or a dialog on
-    /// the desktop) becomes the active window and goes on top; false when
-    /// it is no frame. `WM_ACTIVATE` goes to each frame's client, as for a
-    /// click and for minimizing (`frame_msg_target`): FALSE to the old
-    /// frame first, then TRUE to the new one.
-    ///
-    /// Round seven P2 (Warpine's own, unverified): a disabled frame is not
-    /// activated (FALSE), as it takes no input; a minimized one is, and
-    /// takes the keyboard focus itself, its client being hidden.
-    pub fn set_active_window(&mut self, hwnd: u32) -> bool {
-        let candidate = self.client_to_frame(hwnd);
-        let frame = if self.is_frame(candidate) { candidate } else { hwnd };
-        let Some(style) = self.get_window(frame).filter(|_| self.is_frame(frame)).map(|w| w.style) else {
-            return false;
-        };
-        if style & WS_DISABLED != 0 { return false; }
-        let prev = self.focused_hwnd;
-        self.claim_activation(frame);
-        self.z_push_top(frame);
-        if prev != frame {
-            if prev != 0 {
-                self.post_msg(self.frame_msg_target(prev), WM_ACTIVATE, 0, frame);
-            }
-            self.post_msg(self.frame_msg_target(frame), WM_ACTIVATE, 1, prev);
-        }
-        if style & WS_MINIMIZED != 0 { self.set_focus(frame); }
-        true
-    }
 }
 
 /// The members of the `WNDPARAMS` a window-parameters call sends
@@ -597,22 +567,6 @@ impl super::Loader {
         ApiResult::Normal(1)
     }
 
-    /// WinSetFocus: the focus window receives keyboard input; NULLHANDLE means
-    /// no window has the focus (keys go to the active frame's client). A
-    /// desktop window means the same (PM Reference, WinSetFocus remarks: no
-    /// window on that desktop receives the focus).
-    pub(super) fn win_set_focus(&self, vcpu_id: u32, hwnd: u32) -> ApiResult {
-        // Checked once (ADR-0191 rule 2): `set_focus_sending` takes
-        // the window manager itself and sends messages, so it cannot
-        // run under the check's guard; it looks the window up again.
-        // check only: set_focus_sending sends WM_SETFOCUS (maybe to
-        // another thread) and checks again under the lock the focus
-        // changes under.
-        if !self.pm_check_hwnd(vcpu_id, hwnd, true) { return ApiResult::Normal(0); }
-        let hwnd = if hwnd == HWND_DESKTOP { 0 } else { hwnd };
-        self.set_focus_sending(vcpu_id, hwnd)
-    }
-
     /// WinQueryWindowText: the window's text in its queue's codepage.
     pub(super) fn win_query_window_text(&self, vcpu_id: u32, hwnd: u32, cch_max: usize, buffer_ptr: GuestPtr) -> ApiResult {
         // A window that is none gets the error and an empty string.
@@ -712,7 +666,6 @@ impl super::Loader {
 
 #[cfg(test)]
 mod tests {
-    use super::super::pm_hook::CallStep;
     use std::sync::atomic::Ordering;
     use super::super::pm_win::tests::{ORD_WIN_QUERY_WINDOW_USHORT,
         ORD_WIN_SET_WINDOW_USHORT, call_pmwin, minmax_window, window_with_entry, write_stack};
@@ -1123,17 +1076,17 @@ mod tests {
             let entry = make("WC_ENTRYFIELD", client);
             let dlg = make(WindowManager::DIALOG_CLASS, client);
             let inner = make("WC_ENTRYFIELD", dlg);
-            wm.focus_hwnd = entry;
+            wm.start_focus(entry);
             (entry, inner)
         };
         let tab = |vk: u32, shift: u32| (KC_VIRTUALKEY | shift, vk << WM_CHAR_VKEY_SHIFT);
         let (mp1, mp2) = tab(VK_TAB, 0);
         assert!(matches!(loader.def_window_proc(0, client, WM_CHAR, mp1, mp2), ApiResult::Normal(1)));
-        assert_eq!(loader.shared.window_mgr.lock_or_recover().focus_hwnd, inner);
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().focus_hwnd(), inner);
         let (mp1, mp2) = tab(VK_BACKTAB, KC_SHIFT);
-        loader.shared.window_mgr.lock_or_recover().focus_hwnd = entry;
+        loader.shared.window_mgr.lock_or_recover().start_focus(entry);
         assert!(matches!(loader.def_window_proc(0, client, WM_CHAR, mp1, mp2), ApiResult::Normal(1)));
-        assert_eq!(loader.shared.window_mgr.lock_or_recover().focus_hwnd, inner, "wraps backwards");
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().focus_hwnd(), inner, "wraps backwards");
         // A key release, and another key, are not Tab.
         let (mp1, mp2) = tab(VK_TAB, KC_KEYUP);
         assert!(!matches!(loader.def_window_proc(0, client, WM_CHAR, mp1, mp2), ApiResult::Normal(1)));
@@ -1270,23 +1223,20 @@ mod tests {
         let mut vcpu = MockVcpu::new();
         let esp: u32 = 0x1000;
         vcpu.regs.rsp = esp as u64;
-        // WM_SETFOCUS sent to the calling thread's windows with a procedure
-        // of their own, as the chain's calls (PM sends it).
+        // WM_SETFOCUS to the windows with a procedure of their own (posted,
+        // the calls being made on no thread here; pm_focus.rs).
         let sent = std::cell::RefCell::new(Vec::new());
         let mut call = |ordinal: u32, args: &[u32]| {
             write_stack(&loader, esp, args);
             match loader.handle_pmwin_call(&mut vcpu, 0, ordinal) {
-                ApiResult::Normal(v) => v,
-                ApiResult::CallChain(c) => {
-                    for step in &c.steps {
-                        let CallStep::Guest { args, .. } = step else { panic!("{step:?}") };
-                        assert_eq!(args[1], super::super::constants::WM_SETFOCUS);
-                        sent.borrow_mut().push((args[0], args[2], args[3]));
-                    }
-                    assert_eq!(c.then, super::super::pm_hook::ChainThen::Return(1));
-                    1
+                ApiResult::Normal(v) => {
+                    let wm = loader.shared.window_mgr.lock_or_recover();
+                    let mq = wm.get_mq(wm.thread_queue(0).unwrap()).unwrap();
+                    sent.borrow_mut().extend(mq.lock_or_recover().messages.drain(..)
+                        .filter(|m| m.msg == super::super::constants::WM_SETFOCUS).map(|m| (m.hwnd, m.mp1, m.mp2)));
+                    v
                 }
-                _ => panic!("expected a plain return value or WM_SETFOCUS sends"),
+                _ => panic!("expected a plain return value"),
             }
         };
         const HWND_DESKTOP: u32 = 1;
@@ -1311,8 +1261,8 @@ mod tests {
         assert_eq!(call(817, &[HWND_DESKTOP]), client);
     }
 
-    /// WinSetActiveWindow posts WM_ACTIVATE to the clients of the frames
-    /// (where clicks and minimizing post it): FALSE to the old active frame's
+    /// WinSetActiveWindow has WM_ACTIVATE told to the clients of the frames,
+    /// each frame named in it: FALSE to the old active frame's
     /// client, then TRUE to the new one's.
     #[test]
     fn test_win_set_active_window_notifies_the_clients() {
@@ -1331,10 +1281,10 @@ mod tests {
         let mut vcpu = MockVcpu::new();
         assert_eq!(call_pmwin(&loader, &mut vcpu, 851, &[HWND_DESKTOP, frame2]), 1);
         let wm = loader.shared.window_mgr.lock_or_recover();
-        assert_eq!(wm.focused_hwnd, frame2);
+        assert_eq!(wm.focused_hwnd(), frame2);
         let acts: Vec<_> = wm.get_mq(hmq).unwrap().lock_or_recover().messages.iter()
             .filter(|m| m.msg == WM_ACTIVATE).map(|m| (m.hwnd, m.mp1, m.mp2)).collect();
-        assert_eq!(acts, vec![(client, 0, frame2), (client2, 1, frame)]);
+        assert_eq!(acts, vec![(client, 0, frame), (client2, 1, frame2)]);
     }
 
     /// WinEnableWindow returns TRUE whenever it updates the state, whatever

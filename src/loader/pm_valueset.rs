@@ -703,7 +703,7 @@ impl Loader {
                 outline(i + 1, selection, crate::gui::surface::SOLID_LINE);
             }
         }
-        if s.cursor == at && self.shared.window_mgr.lock_or_recover().focus_hwnd == hwnd {
+        if s.cursor == at && self.shared.window_mgr.lock_or_recover().focus_hwnd() == hwnd {
             outline(EMPHASIS, CONTROL_TEXT_COLOR, DOTTED);
         }
     }
@@ -1199,7 +1199,7 @@ mod tests {
         let f = fixture(VS_RGB);
         // Item (1, 2) spans x 54..96, y 54..96 of the 200 × 100 control.
         f.send(WM_BUTTON1DOWN, Fx::at(70, 70), 0);
-        assert_eq!(f.loader.shared.window_mgr.lock_or_recover().focus_hwnd, f.vs);
+        assert_eq!(f.loader.shared.window_mgr.lock_or_recover().focus_hwnd(), f.vs);
         assert_eq!(f.notes(), vec![(VN_SETFOCUS, f.vs), (VN_SELECT, rc((1, 2)))]);
         f.send(WM_BUTTON1DBLCLK, Fx::at(70, 70), 0);
         assert_eq!(f.notes(), vec![(VN_SELECT, rc((1, 2))), (VN_ENTER, rc((1, 2)))]);

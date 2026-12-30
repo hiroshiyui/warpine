@@ -715,7 +715,7 @@ impl Loader {
             VK_NEWLINE | VK_ENTER => {
                 let button = {
                     let wm = self.shared.window_mgr.lock_or_recover();
-                    let focus = wm.focus_hwnd;
+                    let focus = wm.focus_hwnd();
                     if wm.find_frame_for_hwnd(focus) == hwnd && wm.is_push_button(focus) {
                         Some(focus)
                     } else {
@@ -1512,7 +1512,8 @@ pub(super) mod tests {
         d.loader.queue_dialog_start(d.dlg, d.hmq, d.focus_at_start, 0x55);
         let msgs: Vec<_> = d.take_messages().into_iter().map(|m| (m.hwnd, m.msg, m.mp1, m.mp2)).collect();
         assert_eq!(msgs, [(d.dlg, WM_INITDLG, d.entry, 0x55), (d.dlg, WM_PAINT, 0, 0),
-                          (d.dlg, WM_CONTROL, (EN_SETFOCUS << 16) | ID_ENTRY as u32, d.entry)]);
+                          (d.dlg, WM_CONTROL, (EN_SETFOCUS << 16) | ID_ENTRY as u32, d.entry),
+                          (d.dlg, super::super::pm_focus::WM_FOCUSCHANGE, 0, 1), (d.dlg, WM_ACTIVATE, 1, d.dlg)]);
         // Without a focus control there is no notification.
         d.loader.queue_dialog_start(d.dlg, d.hmq, 0, 0);
         assert_eq!(d.take_messages().len(), 2);
@@ -1520,7 +1521,7 @@ pub(super) mod tests {
 
     impl Dlg {
         fn wm(&self) -> crate::loader::mutex_ext::OrderedGuard<'_, WindowManager> { self.loader.shared.window_mgr.lock_or_recover() }
-        fn focus(&self) -> u32 { self.wm().focus_hwnd }
+        fn focus(&self) -> u32 { self.wm().focus_hwnd() }
         fn take_messages(&self) -> Vec<OS2Message> {
             let mq = self.wm().get_mq(self.hmq).unwrap();
             let mut mq = mq.lock_or_recover();
@@ -1551,7 +1552,7 @@ pub(super) mod tests {
     #[test]
     fn a_new_dialog_is_active_and_focuses_its_first_tab_stop() {
         let d = dialog();
-        assert_eq!(d.wm().focused_hwnd, d.dlg);
+        assert_eq!(d.wm().focused_hwnd(), d.dlg);
         assert_eq!(d.focus_at_start, d.entry);
         assert_eq!(d.focus(), d.entry);
         let wm = d.wm();
@@ -1699,7 +1700,7 @@ pub(super) mod tests {
         // A dismissed dialog gives back the focus and the active window.
         d.wm().close_dialog(d.dlg);
         assert_eq!(d.focus(), 0);
-        assert_ne!(d.wm().focused_hwnd, d.dlg);
+        assert_ne!(d.wm().focused_hwnd(), d.dlg);
     }
 
     fn at(x: i32, y: i32) -> u32 {
@@ -1901,17 +1902,17 @@ pub(super) mod tests {
         // SC_MOVE: a keyboard move. The dialog takes the focus; the arrows
         // move it a step, Esc puts it back, Enter keeps where it is.
         use super::super::track::FRAME_TRACK_STEP as STEP;
-        loader.shared.window_mgr.lock_or_recover().focus_hwnd = client;
+        loader.shared.window_mgr.lock_or_recover().start_focus(client);
         loader.set_window_pos(dlg, 0, 50, 30, 0, 0, SWP_MOVE);
         let key = |vk: u32| loader.def_dlg_proc(dlg, WM_CHAR, KC_VIRTUALKEY, vk << WM_CHAR_VKEY_SHIFT);
         loader.def_dlg_proc(dlg, WM_SYSCOMMAND, SC_MOVE, 0);
-        assert_eq!(loader.shared.window_mgr.lock_or_recover().focus_hwnd, dlg);
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().focus_hwnd(), dlg);
         assert!(matches!(key(VK_RIGHT), ApiResult::Normal(1)));
         key(VK_UP);
         assert_eq!(pos(), (50 + STEP, 30 + STEP));
         key(VK_ESC);
         assert_eq!(pos(), (50, 30), "Esc: back where it was");
-        assert_eq!(loader.shared.window_mgr.lock_or_recover().focus_hwnd, client, "the focus returns");
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().focus_hwnd(), client, "the focus returns");
         loader.def_dlg_proc(dlg, WM_SYSCOMMAND, SC_MOVE, 0);
         key(VK_LEFT);
         key(VK_DOWN);
@@ -2219,7 +2220,7 @@ pub(super) mod tests {
         assert_eq!(loader.shared.window_mgr.lock_or_recover().tab_stops(dlg), vec![entry, d1, d2, ok]);
         loader.set_focus_window(entry);
         assert_eq!(dlg_vkey(&loader, dlg, VK_TAB), 1);
-        assert_eq!(loader.shared.window_mgr.lock_or_recover().focus_hwnd, d1, "Tab reaches the application's control");
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().focus_hwnd(), d1, "Tab reaches the application's control");
         // A mnemonic of a built-in control needs no chain.
         let (m1, m2) = key(KC_CHAR, u32::from(b'o'), 0, 0);
         assert!(matches!(loader.def_dlg_proc(dlg, WM_CHAR, m1, m2), ApiResult::Normal(1)));
@@ -2239,13 +2240,13 @@ pub(super) mod tests {
         chain.calling = d2;
         chain.returned(1, true);
         assert_eq!(loader.finish_chain(&chain), super::super::pm_hook::ChainEnd::Return(1));
-        assert_eq!(loader.shared.window_mgr.lock_or_recover().focus_hwnd, d2, "the one that said TRUE");
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().focus_hwnd(), d2, "the one that said TRUE");
     }
 
     #[test]
     fn arrow_keys_check_auto_radio_buttons_as_they_move_and_wrap() {
         let (loader, dlg, [_, red, green, blue, ..]) = radio_dialog();
-        let focus = || loader.shared.window_mgr.lock_or_recover().focus_hwnd;
+        let focus = || loader.shared.window_mgr.lock_or_recover().focus_hwnd();
         loader.set_focus_window(red);
         assert_eq!(dlg_vkey(&loader, dlg, VK_DOWN), 1);
         assert_eq!(focus(), green);
@@ -2274,7 +2275,7 @@ pub(super) mod tests {
         let (loader, dlg, [_, _, _, _, small, large, _]) = radio_dialog();
         loader.set_focus_window(small);
         dlg_vkey(&loader, dlg, VK_DOWN);
-        assert_eq!(loader.shared.window_mgr.lock_or_recover().focus_hwnd, large,
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().focus_hwnd(), large,
                    "the static label is not in the enumeration");
         assert_eq!(checks(&loader, &[small, large]), [0, 0]);
     }
@@ -2282,7 +2283,7 @@ pub(super) mod tests {
     #[test]
     fn tab_enters_a_radio_group_on_its_checked_button() {
         let (loader, dlg, [entry, red, green, blue, small, large, ok]) = radio_dialog();
-        let focus = || loader.shared.window_mgr.lock_or_recover().focus_hwnd;
+        let focus = || loader.shared.window_mgr.lock_or_recover().focus_hwnd();
         // No button checked: the group has no tab stop.
         assert_eq!(loader.shared.window_mgr.lock_or_recover().tab_stops(dlg), vec![entry, ok]);
         loader.dispatch_builtin_control(green, BM_SETCHECK, 1, 0);
@@ -2346,7 +2347,7 @@ pub(super) mod tests {
         assert_eq!(wm.finish_modal_dialog(dlg), 7);
         assert!(!wm.frame_disabled(frame), "enabled again");
         assert!(!wm.is_window(dlg) && !wm.is_window(ok), "WinDlgBox destroys the dialog");
-        assert_eq!(wm.focused_hwnd, frame, "the owner is active again");
+        assert_eq!(wm.focused_hwnd(), frame, "the owner is active again");
         drop(wm);
 
         // WinProcessDlg: the dialog stays; an owner that was already
@@ -2451,9 +2452,9 @@ pub(super) mod tests {
         // is removed.
         {
             let mut wm = loader.shared.window_mgr.lock_or_recover();
-            assert_eq!(wm.focused_hwnd, hwnd_dlg);
+            assert_eq!(wm.focused_hwnd(), hwnd_dlg);
             wm.z_remove(hwnd_dlg);
-            assert_ne!(wm.focused_hwnd, hwnd_dlg);
+            assert_ne!(wm.focused_hwnd(), hwnd_dlg);
         }
 
         // Parent is a window: the dialog is embedded in it (ADR-0042), its
@@ -2468,14 +2469,14 @@ pub(super) mod tests {
             f.x = 300; f.y = 200;
             client
         };
-        let active = loader.shared.window_mgr.lock_or_recover().focused_hwnd;
+        let active = loader.shared.window_mgr.lock_or_recover().focused_hwnd();
         let (hwnd_dlg, _, focus) = loader.create_dialog(0, client, client, 0, Some(template));
         let wm = loader.shared.window_mgr.lock_or_recover();
         let dlg = wm.get_window(hwnd_dlg).unwrap();
         assert_eq!((dlg.x, dlg.y), (dx(40), dy(40)));
         assert!(wm.is_embedded_dialog(hwnd_dlg));
         assert!(!wm.z_order.contains(&hwnd_dlg));
-        assert_eq!(wm.focused_hwnd, active);
+        assert_eq!(wm.focused_hwnd(), active);
         assert_eq!(focus, 0);
     }
 

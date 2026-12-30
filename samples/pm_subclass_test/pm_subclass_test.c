@@ -435,7 +435,7 @@ static void dialog_checks( HWND dlg )
 {
     check( "the Dial was asked one mnemonic", n_match, 1 );
     check( "... Z", last_match == 'z' || last_match == 'Z', TRUE );
-    check( "the Dial took the focus twice (Alt+Z, Shift+Tab)", n_dial_focus, 2 );
+    check( "the Dial took the focus three times (Alt+Z, Shift+Tab, its dialog active again)", n_dial_focus, 3 );
     check( "OK was pressed through the Dial's owner", TRUE, TRUE );
     check( "... through OK's subclass, as BM_CLICK", n_ok_click, 1 );
     (void)dlg;

@@ -67,6 +67,10 @@ thread_local! {
 }
 
 thread_local! {
+    static OWN_VCPU: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+thread_local! {
     /// Set when a message is sent to the calling thread, which waits in a
     /// call that ends for one (`pm_send.rs`'s semaphore waits).
     static SENT: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> = const { std::cell::RefCell::new(None) };
@@ -94,6 +98,14 @@ pub(crate) fn current_vcpu() -> Option<u32> {
         tid => Some(tid),
     }
 }
+
+/// This host thread runs vCPU `vcpu`.
+pub(crate) fn runs_vcpu(vcpu: u32) { OWN_VCPU.with(|c| c.set(Some(vcpu))); }
+
+/// The vCPU of this host thread, in a call or between two (after a window
+/// procedure has returned); `None` on a thread that runs none, as the GUI
+/// thread.
+pub(crate) fn own_vcpu() -> Option<u32> { current_vcpu().or(OWN_VCPU.with(Cell::get)) }
 
 /// The call is over: whether it gave up to be made again.
 pub(crate) fn end_call() -> bool {

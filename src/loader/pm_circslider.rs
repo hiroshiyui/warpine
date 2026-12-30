@@ -439,7 +439,7 @@ impl Loader {
         let g = Geometry::new(style, cx, cy);
         let (focused, colors) = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            (wm.focus_hwnd == hwnd, CircColors::of(&wm, hwnd, style & WS_DISABLED != 0))
+            (wm.focus_hwnd() == hwnd, CircColors::of(&wm, hwnd, style & WS_DISABLED != 0))
         };
         self.fill_background(p, hwnd, (x, y, x + cx - 1, y + cy - 1), s.background.unwrap_or_else(|| self.control_background(hwnd)), false);
         {

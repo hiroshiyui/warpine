@@ -311,7 +311,7 @@ impl Loader {
         let (args, rect) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let id = |h: u32| wm.get_window(h).map_or(0, |w| w.id);
-            let focus = id(wm.focus_hwnd);
+            let focus = id(wm.focus_hwnd());
             let (mode, topic, sub) = if mp2 & 0xFFFF == CMDSRC_MENU {
                 (HLPM_MENU, FID_MENU, mp1 & 0xFFFF)
             } else if frame {
@@ -679,65 +679,6 @@ mod tests {
         assert_eq!((next.steps.len(), next.then), (0, ChainThen::ReturnWide(0)));
     }
 
-    /// Round five P1: a focus change Warpine makes itself (a click, a
-    /// dialog's Tab) during an API call is not posted: the call returns
-    /// through a chain that sends `WM_SETFOCUS` first, then gives back the
-    /// call's own value. Outside a call it is posted, as before.
-    #[test]
-    fn warpines_own_focus_changes_are_sent_before_the_call_returns() {
-        let (loader, _, _, client) = setup();
-        let queued = |l: &Loader| -> Vec<u32> {
-            let wm = l.shared.window_mgr.lock_or_recover();
-            let mq = wm.find_hmq_for_hwnd(client).and_then(|q| wm.get_mq(q)).unwrap();
-            let msgs: Vec<u32> = mq.lock_or_recover().messages.drain(..).map(|m| m.msg).collect();
-            msgs
-        };
-        loader.shared.window_mgr.lock_or_recover().set_focus(0);
-        queued(&loader);
-        // vCPU TID (0) is thread 1's.
-        super::super::interrupt::begin_call(super::super::threads::MAIN_TID, false);
-        loader.set_focus_window(client);
-        assert!(!queued(&loader).contains(&WM_SETFOCUS), "not posted during the call");
-        let c = chain(loader.send_deferred_focus(TID, ApiResult::Normal(7)));
-        let sends: Vec<(u32, u32)> = c.steps.iter().filter_map(|s| match s {
-            CallStep::Guest { args, .. } => Some((args[0], args[1])),
-            _ => None,
-        }).collect();
-        assert!(sends.contains(&(client, WM_SETFOCUS)), "{sends:?}");
-        assert_eq!(loader.finish_chain(&c), ChainEnd::Return(7), "the call's own value");
-        assert!(matches!(loader.send_deferred_focus(TID, ApiResult::Normal(3)), ApiResult::Normal(3)), "nothing owed now");
-        super::super::interrupt::end_call();
-        loader.set_focus_window(0);
-        assert!(queued(&loader).contains(&WM_SETFOCUS), "outside a call: posted");
-    }
-
-    /// WinSetFocus from another thread sends `WM_SETFOCUS` to the window
-    /// that gains the focus, a send across threads (round four: it was
-    /// posted), not a post left in its queue.
-    #[test]
-    fn win_set_focus_sends_to_another_threads_window() {
-        let (loader, _, _, client) = setup();
-        const OTHER: u32 = 5;
-        let other_q = loader.shared.window_mgr.lock_or_recover().create_mq(437);
-        loader.shared.window_mgr.lock_or_recover().tid_to_hmq.insert(OTHER, other_q);
-        let queued = |l: &Loader| -> Vec<u32> {
-            let wm = l.shared.window_mgr.lock_or_recover();
-            let mq = wm.find_hmq_for_hwnd(client).and_then(|q| wm.get_mq(q)).unwrap();
-            let msgs: Vec<u32> = mq.lock_or_recover().messages.drain(..).map(|m| m.msg).collect();
-            msgs
-        };
-        loader.shared.window_mgr.lock_or_recover().set_focus(0);
-        queued(&loader);
-        let c = chain(loader.set_focus_sending(OTHER, client));
-        let sends: Vec<(u32, u32)> = c.steps.iter().filter_map(|s| match s {
-            CallStep::Guest { args, .. } => Some((args[0], args[1])),
-            _ => None,
-        }).collect();
-        assert!(sends.contains(&(client, WM_SETFOCUS)), "{sends:?}");
-        assert!(!queued(&loader).contains(&WM_SETFOCUS), "nothing posted");
-        assert_eq!(loader.finish_chain(&c), ChainEnd::Return(1));
-    }
-
     #[test]
     fn no_hooks_run_while_a_thread_runs_hooks() {
         let (loader, _, _, client) = setup();
@@ -828,7 +769,7 @@ mod tests {
             let f = wm.get_window_mut(frame).unwrap();
             (f.id, f.x, f.y, f.cx, f.cy) = (77, 10, 20, 300, 200);
             wm.get_window_mut(client).unwrap().id = FID_CLIENT;
-            wm.focus_hwnd = client;
+            wm.start_focus(client);
         }
         assert!(matches!(loader.help_hook(TID, client, 5, 0), ApiResult::Normal(0)), "no hooks");
         loader.win_set_hook(TID, HMQ_CURRENT, HK_HELP, 0x7000);

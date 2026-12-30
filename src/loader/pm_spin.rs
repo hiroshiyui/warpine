@@ -467,7 +467,7 @@ impl Loader {
         };
         // The focus stays in (or goes to) a field of the group.
         let target = self.spin_target(hwnd);
-        let focus = self.shared.window_mgr.lock_or_recover().focus_hwnd;
+        let focus = self.shared.window_mgr.lock_or_recover().focus_hwnd();
         if self.shared.window_mgr.lock_or_recover().spin_of(focus).is_none() {
             self.set_focus_window(entry);
         }
@@ -688,7 +688,7 @@ mod tests {
             let fx = fixture();
             let (_, field) = fx.spin(style, 1);
             let mut wm = fx.loader.shared.window_mgr.lock_or_recover();
-            wm.focus_hwnd = field;
+            wm.start_focus(field);
             assert_eq!(wm.input_type(), Some(takes));
         }
     }

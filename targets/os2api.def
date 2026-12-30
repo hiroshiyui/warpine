@@ -266,6 +266,7 @@ PMWIN.742     WinExcludeUpdateRegion
 PMWIN.743     WinFillRect
 PMWIN.744     WinFindAtom
 PMWIN.745     WinFlashWindow
+PMWIN.746     WinFocusChange
 PMWIN.748     WinFreeErrorInfo
 PMWIN.749     WinGetClipPS
 PMWIN.750     WinGetCurrentTime

@@ -1500,6 +1500,7 @@ PMWIN.742 WinExcludeUpdateRegion
 PMWIN.743 WinFillRect
 PMWIN.744 WinFindAtom
 PMWIN.745 WinFlashWindow
+PMWIN.746 WinFocusChange
 PMWIN.748 WinFreeErrorInfo
 PMWIN.749 WinGetClipPS
 PMWIN.750 WinGetCurrentTime
@@ -3048,6 +3049,7 @@ mark PMWIN.WinExcludeUpdateRegion = stable
 mark PMWIN.WinFillRect = stable
 mark PMWIN.WinFindAtom = stable
 mark PMWIN.WinFlashWindow = stable
+mark PMWIN.WinFocusChange = stable
 mark PMWIN.WinFreeErrorInfo = stable
 mark PMWIN.WinGetClipPS = stable
 mark PMWIN.WinGetCurrentTime = stable
@@ -4187,6 +4189,7 @@ call WinFileDlg = (u32, u32, *struct _FILEDLG) -> u32
 call WinFillRect = (u32, *struct _RECTL, i32) -> u32
 call WinFindAtom = (u32, *const char) -> u32
 call WinFlashWindow = (u32, u32) -> u32
+call WinFocusChange = (u32, u32, u32) -> u32
 call WinFontDlg = (u32, u32, *struct _FONTDLG) -> u32
 call WinFreeErrorInfo = (*struct _ERRINFO) -> u32
 call WinFreeFileDlgList = (*[*char; 1]) -> u32
@@ -8289,6 +8292,14 @@ const FCF_SYSMODAL = 65536 i32
 const FCF_TASKLIST = 2048 i32
 const FCF_TITLEBAR = 1 i32
 const FCF_VERTSCROLL = 64 i32
+const FC_NOBRINGTOPFIRSTWINDOW = 2 i32
+const FC_NOBRINGTOTOP = 1 i32
+const FC_NOLOSEACTIVE = 8 i32
+const FC_NOLOSEFOCUS = 2 i32
+const FC_NOLOSESELECTION = 32 i32
+const FC_NOSETACTIVE = 4 i32
+const FC_NOSETFOCUS = 1 i32
+const FC_NOSETSELECTION = 16 i32
 const FDM_ERROR = 4138 i32
 const FDM_FILTER = 4136 i32
 const FDM_VALIDATE = 4137 i32
@@ -10201,6 +10212,7 @@ const WM_DRAWITEM = 54 i32
 const WM_ENABLE = 4 i32
 const WM_ENDDRAG = 1057 i32
 const WM_ERASEBACKGROUND = 79 i32
+const WM_FOCUSCHANGE = 67 i32
 const WM_FORMATFRAME = 65 i32
 const WM_HELP = 34 i32
 const WM_HITTEST = 12 i32
@@ -10233,6 +10245,7 @@ const WM_SEM3 = 39 i32
 const WM_SEM4 = 40 i32
 const WM_SETFOCUS = 15 i32
 const WM_SETICON = 71 i32
+const WM_SETSELECTION = 16 i32
 const WM_SETWINDOWPARAMS = 10 i32
 const WM_SHOW = 5 i32
 const WM_SIZE = 7 i32

@@ -4807,6 +4807,10 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    pub fn WinFocusChange(hwndDesktop: HWND, hwndSetFocus: HWND, flFocusChange: ULONG) -> BOOL;
+}
+
+unsafe extern "C" {
     pub fn WinQueryCapture(hwndDesktop: HWND) -> HWND;
 }
 
@@ -13360,6 +13364,7 @@ pub const WM_QUERYWINDOWPARAMS: ULONG = 0xb;
 pub const WM_HITTEST: ULONG = 0xc;
 pub const WM_ACTIVATE: ULONG = 0xd;
 pub const WM_SETFOCUS: ULONG = 0xf;
+pub const WM_SETSELECTION: ULONG = 0x10;
 pub const WM_COMMAND: ULONG = 0x20;
 pub const WM_SYSCOMMAND: ULONG = 0x21;
 pub const WM_HELP: ULONG = 0x22;
@@ -13389,6 +13394,7 @@ pub const WM_MATCHMNEMONIC: ULONG = 0x3d;
 pub const WM_SAVEAPPLICATION: ULONG = 0x3e;
 pub const WM_FORMATFRAME: ULONG = 0x41;
 pub const WM_UPDATEFRAME: ULONG = 0x42;
+pub const WM_FOCUSCHANGE: ULONG = 0x43;
 pub const WM_TRACKFRAME: ULONG = 0x45;
 pub const WM_MINMAXFRAME: ULONG = 0x46;
 pub const WM_QUERYTRACKINFO: ULONG = 0x4c;
@@ -14049,6 +14055,14 @@ pub const WPM_PRESPARAMS: ULONG = 0x4;
 pub const WPM_CCHTEXT: ULONG = 0x8;
 pub const WPM_CBCTLDATA: ULONG = 0x10;
 pub const WPM_CBPRESPARAMS: ULONG = 0x20;
+pub const FC_NOSETFOCUS: ULONG = 0x1;
+pub const FC_NOBRINGTOTOP: ULONG = 1;
+pub const FC_NOLOSEFOCUS: ULONG = 0x2;
+pub const FC_NOBRINGTOPFIRSTWINDOW: ULONG = 2;
+pub const FC_NOSETACTIVE: ULONG = 0x4;
+pub const FC_NOLOSEACTIVE: ULONG = 0x8;
+pub const FC_NOSETSELECTION: ULONG = 0x10;
+pub const FC_NOLOSESELECTION: ULONG = 0x20;
 pub const WA_WARNING: ULONG = 0;
 pub const WA_NOTE: ULONG = 1;
 pub const WA_ERROR: ULONG = 2;

@@ -280,7 +280,7 @@ impl super::Loader {
         let hidden = asked & START_INVISIBLE != 0;
         if hidden && let Some(w) = wm.get_window_mut(h_frame) { w.visible = false; }
         let background = hidden || asked & SAF_BACKGROUND != 0;
-        if !background { wm.focused_hwnd = h_frame; }
+        if !background { wm.put_active(h_frame); }
         // FCF_TASKLIST: a switch-list entry with the frame's title
         // (WinStartApp's, if it gave one), removed with the frame
         // (pm_switch.rs). A full list leaves the frame without one.

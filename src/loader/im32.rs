@@ -1202,8 +1202,8 @@ mod tests {
             let other = wm.create_window("App".into(), client, q);
             wm.frame_to_client.insert(frame, client);
             for w in [client, other] { (wm.get_window_mut(w).unwrap().pfn_wp, wm.get_window_mut(w).unwrap().visible) = (0x1000, true); }
-            wm.focused_hwnd = frame;
-            wm.focus_hwnd = client;
+            wm.start_active(frame);
+            wm.start_focus(client);
             (q, [frame, client, other])
         };
         (l, hmq, w)
@@ -1328,7 +1328,7 @@ mod tests {
         settle(&l, hmq);
         comes(&l, hmq, InputEvent::Result { hwnd: 0, text: "a".into() });
         sent(&l, hmq);
-        l.shared.window_mgr.lock_or_recover().focus_hwnd = other;
+        l.shared.window_mgr.lock_or_recover().start_focus(other);
         settle(&l, hmq);
         comes(&l, hmq, compose(composed()));
         comes(&l, hmq, InputEvent::Result { hwnd: 0, text: "b".into() });
@@ -1352,12 +1352,12 @@ mod tests {
         l.shared.window_mgr.lock_or_recover().im_said(true, true, String::new());
         settle(&l, hmq);
         let ask = || {
-            l.shared.window_mgr.lock_or_recover().focus_hwnd = client;
+            l.shared.window_mgr.lock_or_recover().start_focus(client);
             settle(&l, hmq);
             comes(&l, hmq, compose(composed()));
             sent(&l, hmq);
             assert_eq!(call(&l, 131, &[himi, REQ_CONVERSIONSTRING, CNV_COMPLETE, 0]), 0);
-            l.shared.window_mgr.lock_or_recover().focus_hwnd = other;
+            l.shared.window_mgr.lock_or_recover().start_focus(other);
             settle(&l, hmq);
         };
         ask();
@@ -1412,7 +1412,7 @@ mod tests {
         assert_eq!(call(&l, 121, &[himi, OUT]), 0);
         let mut wm = l.shared.window_mgr.lock_or_recover();
         assert!(wm.input_type() == Some(InputType::Text) && wm.im_area(20, true).is_some());
-        wm.focus_hwnd = other;
+        wm.start_focus(other);
         wm.get_window_mut(other).unwrap().class_name = "WC_BUTTON".into();
         assert!(wm.input_type().is_none() && wm.im_area(20, false).is_none());
         wm.get_window_mut(other).unwrap().class_name = "WC_ENTRYFIELD".into();
@@ -1521,7 +1521,7 @@ mod tests {
         sent(&l, hmq);
         {
             let mut wm = l.shared.window_mgr.lock_or_recover();
-            wm.focus_hwnd = other;
+            wm.start_focus(other);
             wm.im_follow_focus();
             assert!(!wm.im_composing());
         }

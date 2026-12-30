@@ -900,8 +900,9 @@ impl VioWindow {
         {
             let mut wm = shared.window_mgr.lock_or_recover();
             wm.hide_frame(self.frame);
-            if wm.focused_hwnd == self.frame {
+            if wm.focused_hwnd() == self.frame {
                 wm.claim_activation(0);
+                wm.deactivate();
             }
         }
         crate::loader::pm_switch::report_host_change(shared);
@@ -1506,14 +1507,14 @@ mod tests {
         {
             let wm = shared.window_mgr.lock_or_recover();
             assert!(!wm.get_window(frame).unwrap().visible);
-            assert_eq!(wm.focused_hwnd, 0, "nothing here is active");
+            assert_eq!(wm.focused_hwnd(), 0, "nothing here is active");
         }
         let entries = crate::loader::pm_switch::window_list_entries(&shared, 437);
         assert_eq!(entries, vec![(frame, "t".to_string())]);
         assert!(crate::loader::pm_switch::host_switch_to(&shared, frame));
         let wm = shared.window_mgr.lock_or_recover();
         assert!(wm.get_window(frame).unwrap().visible);
-        assert_eq!(wm.focused_hwnd, frame);
+        assert_eq!(wm.focused_hwnd(), frame);
         assert_eq!(wm.z_order.last(), Some(&frame));
     }
 

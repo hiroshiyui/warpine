@@ -343,16 +343,8 @@ impl WindowManager {
             self.finish_minmax(frame, SWP_RESTORE, target);
         }
         if let Some(w) = self.get_window_mut(frame) { w.visible = true; }
-        let prev = self.focused_hwnd;
-        self.claim_activation(frame);
-        self.z_push_top(frame);
+        self.activate_frame(frame, true);
         self.mark_all_dirty();
-        if prev != frame {
-            if prev != 0 {
-                self.post_msg(self.frame_msg_target(prev), WM_ACTIVATE, 0, frame);
-            }
-            self.post_msg(self.frame_msg_target(frame), WM_ACTIVATE, 1, prev);
-        }
         true
     }
 }
@@ -946,7 +938,7 @@ mod tests {
             let hidden = wm.switch_list.add(SwControl { hwnd: b, visibility: 0, ..ctl(b, "hidden") }, false).unwrap();
             assert_ne!(hidden, 0);
             wm.z_push_top(a);
-            wm.focused_hwnd = a;
+            wm.start_active(a);
             (a, b)
         };
         l.show_window_list(TID, frame);
@@ -958,7 +950,7 @@ mod tests {
         assert_ne!(r.items[1].style & MIS_SYSCOMMAND, 0, "comes back as WM_SYSCOMMAND");
         // Choosing "Program B" makes it the active frame.
         assert!(l.window_list_pick(TID, SC_WINDOWLIST_FIRST + 1));
-        assert_eq!(l.shared.window_mgr.lock_or_recover().focused_hwnd, other);
+        assert_eq!(l.shared.window_mgr.lock_or_recover().focused_hwnd(), other);
         assert!(!l.window_list_pick(TID, SC_CLOSE), "other commands are not the list's");
     }
 

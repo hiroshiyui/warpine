@@ -115,8 +115,8 @@ impl super::Loader {
             }
         };
 
-        // WM_SETFOCUS owed for focus changes this call made (round five P1).
-        let result = self.send_deferred_focus(vcpu_id, result);
+        // What the windows are owed for a focus change this call made.
+        let result = self.send_owed_focus(vcpu_id, result, u64::from);
 
         let ret_val = match &result {
             ApiResult::Normal(v)               => { debug!(ret = v, "return"); *v }

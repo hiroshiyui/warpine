@@ -872,7 +872,7 @@ impl Loader {
         let Some((style, cx, cy, s)) = self.slider_info(hwnd) else { return };
         let (focused, colors) = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            (wm.focus_hwnd == hwnd, SliderColors::of(&wm, hwnd))
+            (wm.focus_hwnd() == hwnd, SliderColors::of(&wm, hwnd))
         };
         let g = Geometry::new(&s, style, cx, cy);
         // A rectangle of the slider, as inclusive corners in the surface.
@@ -1317,7 +1317,7 @@ mod tests {
         let c = g.mid_c;
         f.send(WM_BUTTON1DOWN, f.at(g.arm_t(0) + 2, c), 0);
         assert_eq!(f.loader.shared.window_mgr.lock_or_recover().pressed_control, f.slider);
-        assert_eq!(f.loader.shared.window_mgr.lock_or_recover().focus_hwnd, f.slider, "a click focuses");
+        assert_eq!(f.loader.shared.window_mgr.lock_or_recover().focus_hwnd(), f.slider, "a click focuses");
         f.notes();
         f.send(WM_MOUSEMOVE, f.at(g.arm_t(0) + 2 + 47, c), 0);
         assert_eq!(f.notes(), vec![(SLN_SLIDERTRACK, 47)]);

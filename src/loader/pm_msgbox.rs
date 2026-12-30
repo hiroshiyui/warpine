@@ -340,7 +340,7 @@ impl Loader {
                 if i == default { focus = b; }
             }
             wm.z_push_top(h);
-            wm.focused_hwnd = h;
+            wm.put_active(h);
             wm.focus_new_dialog(focus);
             if !nonmodal {
                 wm.begin_modal_dialog(h, true);
@@ -755,9 +755,9 @@ mod tests {
         let d = wm.get_window(dlg).unwrap();
         assert_eq!((d.class_name.as_str(), d.text.as_str(), d.pfn_wp), ("#Dialog", "Title", 0));
         assert_eq!(d.msgbox_icon, 0, "no icon");
-        assert_eq!(wm.focused_hwnd, dlg, "the active window");
+        assert_eq!(wm.focused_hwnd(), dlg, "the active window");
         let no = wm.find_child_by_id(dlg, MBID_NO).unwrap();
-        assert_eq!(wm.focus_hwnd, no, "the focus is on the default button");
+        assert_eq!(wm.focus_hwnd(), no, "the focus is on the default button");
         assert_ne!(wm.get_window(no).unwrap().style & BS_DEFAULT, 0);
         assert!(wm.find_child_by_id(dlg, MBID_YES).is_some() && wm.find_child_by_id(dlg, MBID_CANCEL).is_some());
         assert!(wm.find_child_by_id(dlg, MBID_HELP).is_none(), "no Help without MB_HELP");
@@ -979,7 +979,7 @@ mod tests {
         assert_eq!(keep.text, "~Keep");
         assert!(long.cx > keep.cx, "a long label widens its button");
         assert_ne!(long.style & BS_DEFAULT, 0);
-        assert_eq!(wm.focus_hwnd, wm.find_child_by_id(dlg, 502).unwrap());
+        assert_eq!(wm.focus_hwnd(), wm.find_child_by_id(dlg, 502).unwrap());
         drop(wm);
         assert_eq!(loader.custom_icon_pels(hicon), icon_pels(SPTR_ICONWARNING));
         loader.procless_dialog_message(dlg, WM_COMMAND, 501, 0);

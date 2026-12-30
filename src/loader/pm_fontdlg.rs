@@ -1239,7 +1239,7 @@ mod tests {
         assert_eq!(sample_font(&l, dlg), b"14.IBM Plex Serif Bold\0");
         let wm = l.shared.window_mgr.lock_or_recover();
         let name_entry = wm.find_child_by_id(dlg, DID_NAME).and_then(|h| wm.get_window(h)).unwrap().combo.unwrap().entry;
-        assert_eq!(wm.focus_hwnd, name_entry, "the focus on the name list");
+        assert_eq!(wm.focus_hwnd(), name_entry, "the focus on the name list");
         assert_eq!(wm.get_window(dlg).unwrap().text, "Font");
     }
 

@@ -2062,7 +2062,7 @@ impl Loader {
             WM_CONTROL if mp1 & 0xFFFF == CID_MLE && mp1 >> 16 == super::constants::MLN_KILLFOCUS => {
                 let mle_focused = {
                     let wm = self.shared.window_mgr.lock_or_recover();
-                    wm.find_child_by_id(hwnd, CID_MLE).is_some_and(|m| m == wm.focus_hwnd)
+                    wm.find_child_by_id(hwnd, CID_MLE).is_some_and(|m| m == wm.focus_hwnd())
                 };
                 ok(!mle_focused && self.cnr_close_edit_keeping_focus(hwnd))
             }
@@ -3697,7 +3697,7 @@ impl Loader {
             p.text(tx, b + sep + ROW_PAD, &title, fg);
             if sep != 0 { p.fill((l, b, r, b), SEPARATOR_COLOR); }
         }
-        let focused = self.shared.window_mgr.lock_or_recover().focus_hwnd == hwnd;
+        let focused = self.shared.window_mgr.lock_or_recover().focus_hwnd() == hwnd;
         let columns = if view == View::Detail { snap.columns() } else { Vec::new() };
         let panes = if view == View::Detail { snap.panes() } else { Vec::new() };
         // A column's cell from `l` to `r` (surface x), cut to its pane;
@@ -5028,11 +5028,11 @@ mod tests {
         assert!(f.notes().is_empty());
         // The focus goes to another window (Tab, WinSetFocus): the edit is
         // kept, and the focus stays where it went.
-        f.loader.shared.window_mgr.lock_or_recover().focus_hwnd = 0;
+        f.loader.shared.window_mgr.lock_or_recover().start_focus(0);
         assert_eq!(f.send(WM_CONTROL, kill, mle), 1);
         assert_eq!(f.notes(), vec![(CN_REALLOCPSZ, [CNREDITDATA_SIZE, f.cnr, r[0], 0, r[0] + RC_PSZTEXT, 4, ID])]);
         assert!(!f.loader.shared.window_mgr.lock_or_recover().get_window(mle).unwrap().visible);
-        assert_eq!(f.loader.shared.window_mgr.lock_or_recover().focus_hwnd, 0);
+        assert_eq!(f.loader.shared.window_mgr.lock_or_recover().focus_hwnd(), 0);
         assert_eq!(f.send(WM_CONTROL, kill, mle), 0, "nothing open any more");
     }
 
@@ -5050,7 +5050,7 @@ mod tests {
             let w = wm.get_window(mle).unwrap();
             assert!(w.visible);
             assert_eq!((w.text.as_str(), w.edit_anchor, w.edit_caret), ("old", 0, 3), "all of it selected");
-            assert_eq!(wm.focus_hwnd, mle);
+            assert_eq!(wm.focus_hwnd(), mle);
             assert!(w.cx >= EDIT_MIN_W);
         }
         let begin = f.notes();
@@ -5063,7 +5063,7 @@ mod tests {
         let notes = f.notes();
         assert_eq!(notes, vec![(CN_REALLOCPSZ, [CNREDITDATA_SIZE, f.cnr, r[0], 0, r[0] + RC_PSZTEXT, 8, id])]);
         assert!(!f.loader.shared.window_mgr.lock_or_recover().get_window(mle).unwrap().visible);
-        assert_eq!(f.loader.shared.window_mgr.lock_or_recover().focus_hwnd, f.cnr);
+        assert_eq!(f.loader.shared.window_mgr.lock_or_recover().focus_hwnd(), f.cnr);
         // The owner points pszIcon at a buffer of 8 bytes and says TRUE.
         f.wr(r[0] + RC_PSZTEXT, BUF + 0xA00);
         f.loader.container_realloc_done(f.cnr, 1, notes[0].1);

@@ -987,7 +987,7 @@ mod tests {
         assert_eq!(fl(frame), SWP_MOVE | SWP_SIZE | SWP_MINIMIZE | SWP_ACTIVATE, "the only frame stays active");
         loader.shared.window_mgr.lock_or_recover().set_minmax(frame, SWP_MAXIMIZE);
         assert_eq!(fl(frame), SWP_MOVE | SWP_SIZE | SWP_MAXIMIZE | SWP_ACTIVATE);
-        loader.shared.window_mgr.lock_or_recover().focused_hwnd = 0;
+        loader.shared.window_mgr.lock_or_recover().start_active(0);
         assert_eq!(fl(frame), SWP_MOVE | SWP_SIZE | SWP_MAXIMIZE | SWP_DEACTIVATE);
         // The whole 36-byte SWP is written: the reserved words are cleared.
         loader.guest_write::<u32>(pswp.wrapping_add(28), 0xDEAD_BEEF).unwrap();

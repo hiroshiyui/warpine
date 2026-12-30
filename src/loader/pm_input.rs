@@ -56,7 +56,7 @@
 use std::collections::VecDeque;
 
 use super::constants::{
-    KC_CHAR, WS_DISABLED, WM_ACTIVATE, WM_BUTTON1DBLCLK, WM_BUTTON1DOWN, WM_BUTTON1UP, WM_BUTTON2DBLCLK,
+    KC_CHAR, WS_DISABLED, WM_BUTTON1DBLCLK, WM_BUTTON1DOWN, WM_BUTTON1UP, WM_BUTTON2DBLCLK,
     WM_BUTTON2DOWN, WM_BUTTON3DBLCLK, WM_BUTTON3DOWN, WM_CHAR, WM_CHAR_REPEAT_SHIFT, WM_MOUSEMOVE,
     WM_PAINT, WM_TIMER, KC_VIRTUALKEY, KC_KEYUP, KC_SHIFT, KC_CTRL, KC_ALT, WM_CHAR_VKEY_SHIFT,
     WM_VSCROLL, WM_HSCROLL, SV_BEGINDRAGKB, SV_CONTEXTMENUKB, SBS_VERT,
@@ -1008,38 +1008,22 @@ impl WindowManager {
         })
     }
 
-    /// A press on `frame` makes it the active window if it is not: it goes
-    /// to the top and `WM_ACTIVATE` is posted, FALSE to the frame that was
-    /// active, then TRUE to this one (each to a standard frame's client).
+    /// A press on `frame` makes it the active window, on top of the others.
     fn activate_by_click(&mut self, frame: u32) {
-        let prev = self.focused_hwnd;
-        if !self.is_frame(frame) {
-            return;
-        }
-        // Activated again: the desktop server may have given activation to
-        // another program meanwhile (ADR-0108).
-        self.claim_activation(frame);
-        if prev == frame {
-            return;
-        }
-        self.z_push_top(frame);
-        if prev != 0 && self.get_window(prev).is_some() {
-            self.post_msg(self.frame_msg_target(prev), WM_ACTIVATE, 0, frame);
-        }
-        self.post_msg(self.frame_msg_target(frame), WM_ACTIVATE, 1, prev);
+        if self.is_frame(frame) { self.activate_frame(frame, self.focused_hwnd() != frame); }
     }
 
     /// A button-1 press on `hwnd` in `frame` that is not on a built-in
     /// control takes the keyboard focus from the control of that frame that
     /// has it (repainted without its caret).
     fn click_beside_focus(&mut self, frame: u32, hwnd: u32) {
-        let focus = self.focus_hwnd;
+        let focus = self.focus_hwnd();
         if hwnd != frame || focus == 0 || !self.frame_to_client.contains_key(&frame)
             || self.find_frame_for_hwnd(focus) != frame
         {
             return;
         }
-        self.set_focus(0);
+        self.drop_focus_of(frame);
         self.invalidate_window_only(focus);
     }
 
@@ -1086,7 +1070,7 @@ pub type InputQueue = VecDeque<QueuedInput>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::constants::VK_F10;
+    use super::super::constants::{VK_F10, WM_ACTIVATE};
     use crate::desktop::proto::Activation;
     use crate::loader::constants::WM_BUTTON2UP;
 
@@ -1108,7 +1092,7 @@ mod tests {
         wm.frame_to_client.insert(f2, c2);
         let entry = wm.create_window("WC_ENTRYFIELD".into(), c1, q1);
         wm.get_window_mut(entry).unwrap().visible = true;
-        wm.focused_hwnd = f1;
+        wm.start_active(f1);
         (wm, [q1, q2], [f1, c1, f2, c2], entry)
     }
 
@@ -1137,7 +1121,7 @@ mod tests {
         // The first key goes to the client (no focus window yet); handling
         // it gives the entry field the focus, so the second goes there.
         assert_eq!(take(&mut wm, q1), Some((c1, WM_CHAR, 1, 2)));
-        wm.focus_hwnd = entry;
+        wm.start_focus(entry);
         assert_eq!(take(&mut wm, q1), Some((entry, WM_CHAR, 3, 4)));
         assert_eq!(take(&mut wm, q1), None);
     }
@@ -1145,7 +1129,7 @@ mod tests {
     #[test]
     fn input_for_another_queue_waits_for_that_queue_and_blocks_later_input() {
         let (mut wm, [q1, q2], [_, c1, f2, c2], _) = two_frames();
-        wm.focused_hwnd = f2;
+        wm.start_active(f2);
         wm.post_input(InputEvent::Key { mp1: 1, mp2: 0 });
         wm.post_input(InputEvent::Window { hwnd: c1, msg: WM_BUTTON1DOWN, mp1: 0, mp2: 0 });
         assert_eq!(take(&mut wm, q1), None, "the oldest event belongs to the other queue");
@@ -1179,14 +1163,14 @@ mod tests {
             assert_eq!(take(&mut wm, q1), Some((c1, WM_CHAR, one, b)));
         }
         assert_eq!(wm.pending_input(), 0);
-        wm.focus_hwnd = entry;
+        wm.start_focus(entry);
         wm.post_input(InputEvent::Char('é'));
         wm.pin_pending_input();
         // Each byte's message its own sequence number (code review
         // 2026-12-11), as when split unpinned.
         let seqs: Vec<u64> = wm.input.iter().map(|q| q.seq).collect();
         assert!(seqs.len() == 2 && seqs[0] != seqs[1], "{seqs:?}");
-        wm.focus_hwnd = 0;
+        wm.start_focus(0);
         assert_eq!(take(&mut wm, q1), Some((entry, WM_CHAR, one, 0xC3)));
         assert_eq!(take(&mut wm, q1), Some((entry, WM_CHAR, one, 0xA9)), "pinned whole");
     }
@@ -1201,7 +1185,7 @@ mod tests {
         wm.post_input(InputEvent::Char('Ø'));
         assert_eq!(take(&mut wm, q1), None);
         assert_eq!(wm.pending_input(), 0);
-        wm.focused_hwnd = f2;
+        wm.start_active(f2);
         wm.post_input(InputEvent::Char('Ø'));
         assert_eq!(take(&mut wm, q2).map(|m| (m.0, m.3)), Some((c2, 0x9D)));
     }
@@ -1209,13 +1193,13 @@ mod tests {
     #[test]
     fn pinning_keeps_waiting_keys_for_the_window_they_were_typed_for() {
         let (mut wm, [q1, q2], [_, _, f2, c2], entry) = two_frames();
-        wm.focus_hwnd = entry;
+        wm.start_focus(entry);
         wm.post_input(InputEvent::Char('a'));
         wm.post_input(InputEvent::Key { mp1: 5, mp2: 0 });
         // A click activates the other frame: the waiting keys were typed
         // for the entry field and still go there.
         wm.pin_pending_input();
-        wm.focused_hwnd = f2;
+        wm.start_active(f2);
         wm.post_input(InputEvent::Key { mp1: 6, mp2: 0 });
         assert_eq!(take(&mut wm, q1).map(|m| (m.0, m.3)), Some((entry, b'a' as u32)));
         assert_eq!(take(&mut wm, q1), Some((entry, WM_CHAR, 5, 0)));
@@ -1227,7 +1211,7 @@ mod tests {
         let (mut wm, [q1, _], [_, c1, ..], entry) = two_frames();
         wm.post_input(InputEvent::Window { hwnd: entry, msg: WM_BUTTON1DOWN, mp1: 0, mp2: 0 });
         wm.destroy_window(entry);
-        wm.focused_hwnd = 0;
+        wm.start_active(0);
         wm.post_input(InputEvent::Key { mp1: 1, mp2: 0 });
         wm.post_input(InputEvent::Window { hwnd: c1, msg: WM_BUTTON1DOWN, mp1: 0, mp2: 0 });
         assert_eq!(take(&mut wm, q1), Some((c1, WM_BUTTON1DOWN, 0, 0)));
@@ -1327,31 +1311,31 @@ mod tests {
     #[test]
     fn a_click_activates_its_frame_when_read_and_later_keys_follow_it() {
         let (mut wm, [q1, q2], [f1, c1, f2, c2], _) = placed_frames();
-        wm.focused_hwnd = f2;
+        wm.start_active(f2);
         // The PM Guide's example: a key, a click on another window, a key.
         wm.post_input(InputEvent::Key { mp1: 1, mp2: 0 });
         pointer(&mut wm, WM_BUTTON1DOWN, 100, 100);
         wm.post_input(InputEvent::Key { mp1: 2, mp2: 0 });
         // Nothing changed on arrival.
-        assert_eq!(wm.focused_hwnd, f2);
+        assert_eq!(wm.focused_hwnd(), f2);
         assert_eq!(next_msg(&mut wm, q1), None, "the first key is f2's");
         assert_eq!(next_msg(&mut wm, q2), Some(WM_CHAR));
         // Reading the click activates f1: WM_ACTIVATE FALSE to c2, TRUE to
         // c1 — read before the click — and the next key goes to c1.
         assert_eq!(next_msg(&mut wm, q1), Some(WM_ACTIVATE));
-        assert_eq!(wm.focused_hwnd, f1);
+        assert_eq!(wm.focused_hwnd(), f1);
         assert_eq!(wm.z_order.last(), Some(&f1));
         let m = wm.next_queued(q1, true, |_, _| true).unwrap();
         assert_eq!((m.hwnd, m.msg), (c1, WM_BUTTON1DOWN));
         assert_eq!(take(&mut wm, q1), Some((c1, WM_CHAR, 2, 0)));
         let deact = wm.next_queued(q2, true, |_, _| true).unwrap();
-        assert_eq!((deact.hwnd, deact.msg, deact.mp1, deact.mp2), (c2, WM_ACTIVATE, 0, f1));
+        assert_eq!((deact.hwnd, deact.msg, deact.mp1, deact.mp2), (c2, WM_ACTIVATE, 0, f2));
     }
 
     #[test]
     fn button1_is_routed_to_a_control_and_a_press_beside_it_takes_its_focus() {
         let (mut wm, [q1, _], [f1, c1, ..], entry) = placed_frames();
-        wm.focused_hwnd = f1;
+        wm.start_active(f1);
         let (ex, ey) = {
             let (ox, oy) = wm.window_origin(c1).unwrap();
             (ox + 15, oy + 210)
@@ -1363,16 +1347,16 @@ mod tests {
         pointer(&mut wm, WM_BUTTON2DOWN, ex, ey);
         assert_eq!(take(&mut wm, q1).map(|m| m.0), Some(entry));
         // A press beside the control takes the focus when it is read.
-        wm.focus_hwnd = entry;
+        wm.start_focus(entry);
         pointer(&mut wm, WM_BUTTON1DOWN, 250, 50);
-        assert_eq!(wm.focus_hwnd, entry, "not on arrival");
+        assert_eq!(wm.focus_hwnd(), entry, "not on arrival");
         assert_eq!(take(&mut wm, q1).map(|m| m.0), Some(c1));
-        assert_eq!(wm.focus_hwnd, 0);
+        assert_eq!(wm.focus_hwnd(), 0);
         // A release beside it does not.
-        wm.focus_hwnd = entry;
+        wm.start_focus(entry);
         pointer(&mut wm, WM_BUTTON1UP, 250, 50);
         assert_eq!(take(&mut wm, q1).map(|m| m.0), Some(c1));
-        assert_eq!(wm.focus_hwnd, entry);
+        assert_eq!(wm.focus_hwnd(), entry);
     }
 
     /// A child window of the program's own class under the pointer: placed
@@ -1513,18 +1497,18 @@ mod tests {
     #[test]
     fn a_disabled_frame_takes_no_pointer_input() {
         let (mut wm, [q1, _], [f1, _, f2, _], _) = placed_frames();
-        wm.focused_hwnd = f2;
+        wm.start_active(f2);
         wm.get_window_mut(f1).unwrap().style |= crate::loader::constants::WS_DISABLED;
         pointer(&mut wm, WM_BUTTON1DOWN, 100, 100);
         assert_eq!(take(&mut wm, q1), None);
         assert_eq!(wm.pending_input(), 0);
-        assert_eq!(wm.focused_hwnd, f2);
+        assert_eq!(wm.focused_hwnd(), f2);
     }
 
     #[test]
     fn the_capture_and_a_held_control_take_the_pointer_without_activation() {
         let (mut wm, [q1, q2], [f1, c1, f2, c2], entry) = placed_frames();
-        wm.focused_hwnd = f2;
+        wm.start_active(f2);
         // The capture window gets a press anywhere, in its own coordinates,
         // and nothing is activated.
         wm.set_capture(c2);
@@ -1532,7 +1516,7 @@ mod tests {
         let (hwnd, msg, mp1, _) = take(&mut wm, q2).unwrap();
         let (lx, ly) = wm.pointer_local(c2, 100, 100);
         assert_eq!((hwnd, msg, mp1), (c2, WM_BUTTON1DOWN, pack_point(lx, ly)));
-        assert_eq!(wm.focused_hwnd, f2);
+        assert_eq!(wm.focused_hwnd(), f2);
         // A control held with button 1 gets moves and the release.
         wm.set_capture(0);
         wm.pressed_control = entry;
@@ -1578,7 +1562,7 @@ mod tests {
     fn server_input_is_acknowledged_when_its_last_event_is_taken() {
         use std::sync::{Arc, Mutex};
         let (mut wm, [q1, _], [f1, c1, ..], _) = placed_frames();
-        wm.focused_hwnd = f1;
+        wm.start_active(f1);
         let acks = Arc::new(Mutex::new(Vec::new()));
         let sink = acks.clone();
         wm.input_ack = Some(Arc::new(move |t, active| sink.lock().unwrap().push((t, active))));

@@ -712,7 +712,7 @@ impl super::Loader {
         match msg {
             WM_BUTTON1DOWN => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
-                wm.focus_hwnd = hwnd;
+                wm.put_focus(hwnd);
                 drop(wm);
                 // Window coordinates, bottom-left origin: the text's top-left
                 // corner is HELP_VIEW_PAD in from the top-left.

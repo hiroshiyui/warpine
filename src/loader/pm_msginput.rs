@@ -202,7 +202,7 @@ mod tests {
             wm.tid_to_hmq.insert(0, hmq);
             let w = wm.create_window("App".into(), 0, hmq);
             wm.frame_to_client.insert(w, w);
-            wm.focused_hwnd = w;
+            wm.start_active(w);
             for &h in hooks { assert!(wm.hooks.set(hmq, HK_MSGINPUT, h)); }
             hmq
         };

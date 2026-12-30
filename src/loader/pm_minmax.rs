@@ -165,7 +165,7 @@ impl WindowManager {
     pub fn frame_flags_word(&self, hwnd: u32) -> u16 {
         let Some(w) = self.get_window(hwnd) else { return 0 };
         let mut flags = 0;
-        if self.focused_hwnd == hwnd { flags |= FF_ACTIVE | FF_SELECTED; }
+        if self.focused_hwnd() == hwnd { flags |= FF_ACTIVE | FF_SELECTED; }
         if self.frame_flash.is_flashing(hwnd) { flags |= FF_FLASHWINDOW; }
         if self.frame_flash.highlighted(hwnd) { flags |= FF_FLASHHILITE; }
         let owner = self.get_window(w.owner).filter(|o| o.parent == w.parent);
@@ -520,26 +520,23 @@ impl WindowManager {
 
     /// When `frame` is the active window, make the next frame in Z-order
     /// (topmost first) that is visible, enabled and not minimized the
-    /// active window instead: raised to the top, with `WM_ACTIVATE` FALSE
-    /// posted to `frame` first and then `WM_ACTIVATE` TRUE to the new one
-    /// (mp2 = the other frame). `frame` stays active when there is no such
-    /// frame. Returns the newly active frame.
+    /// active window instead, raised to the top. `frame` stays active when
+    /// there is no such frame. Returns the newly active frame.
     ///
     /// The PM Guide ("Windows") states this for a destroyed active window
     /// ("the next window, as determined by the Alt+Esc key combination");
     /// that minimizing or hiding the active window does the same is
     /// assumed, not documented.
     pub fn activate_next_frame(&mut self, frame: u32) -> Option<u32> {
-        if self.focused_hwnd != frame { return None; }
+        if self.focused_hwnd() != frame { return None; }
         let next = self.z_order.iter().rev().copied().find(|&h| {
             h != frame && self.is_frame(h) && self.get_window(h).is_some_and(|w| {
                 w.visible && w.style & (WS_DISABLED | WS_MINIMIZED) == 0
             })
         })?;
-        self.focused_hwnd = next;
+        self.put_active(next);
         self.z_push_top(next);
-        self.post_msg(self.frame_msg_target(frame), WM_ACTIVATE, 0, next);
-        self.post_msg(self.frame_msg_target(next), WM_ACTIVATE, 1, frame);
+        self.focus_follows();
         Some(next)
     }
 
@@ -552,10 +549,10 @@ impl WindowManager {
     /// the frame again and not yet reported it, keeps it: the server takes
     /// its newer report, so this `Deactivate` is stale.
     pub fn deactivate_frame(&mut self, frame: u32, new_active: u32, seq: u32) {
-        if self.focused_hwnd != frame || frame == 0 { return; }
+        if self.focused_hwnd() != frame || frame == 0 { return; }
         if self.activation_changed() || self.activation_sent.seq != seq { return; }
-        self.focused_hwnd = 0;
-        self.post_msg(self.frame_msg_target(frame), WM_ACTIVATE, 0, new_active);
+        tracing::debug!("{frame:#x} is active no more: {new_active:#x} is");
+        self.deactivate();
         self.mark_dirty(frame);
     }
 
@@ -565,14 +562,14 @@ impl WindowManager {
     /// already active here, since the server may have given activation to
     /// another program since this program's last report (ADR-0108).
     pub fn claim_activation(&mut self, frame: u32) {
-        self.focused_hwnd = frame;
+        self.put_active(frame);
         self.activation_claimed = true;
     }
 
     /// Whether the active frame changed, or was claimed, since the last
     /// report to the desktop server.
     pub fn activation_changed(&self) -> bool {
-        self.activation_claimed || self.focused_hwnd != self.activation_sent.frame
+        self.activation_claimed || self.focused_hwnd() != self.activation_sent.frame
     }
 
     /// The report of the active frame to send the desktop server now: the
@@ -580,7 +577,7 @@ impl WindowManager {
     pub fn activation_report(&mut self) -> crate::desktop::proto::Activation {
         if self.activation_changed() {
             self.activation_sent = crate::desktop::proto::Activation {
-                frame: self.focused_hwnd,
+                frame: self.focused_hwnd(),
                 seq: self.activation_sent.seq.wrapping_add(1),
             };
             self.activation_claimed = false;
@@ -640,7 +637,7 @@ impl WindowManager {
             fl |= SWP_MAXIMIZE;
         }
         if self.is_frame(hwnd) {
-            fl |= if self.focused_hwnd == hwnd { SWP_ACTIVATE } else { SWP_DEACTIVATE };
+            fl |= if self.focused_hwnd() == hwnd { SWP_ACTIVATE } else { SWP_DEACTIVATE };
         }
         fl
     }
@@ -993,25 +990,25 @@ mod tests {
         let (f2, _) = second_frame(&mut wm, frame);
         let (f3, _) = second_frame(&mut wm, frame);
         wm.z_push_top(frame);
-        wm.focused_hwnd = frame;
+        wm.start_active(frame);
         // Z-order bottom to top: f3, f2, frame. f2 is disabled, so f3 is next.
         wm.get_window_mut(f2).unwrap().style |= WS_DISABLED;
         drain(&wm, client);
         assert!(wm.set_minmax(frame, SWP_MINIMIZE));
-        assert_eq!(wm.focused_hwnd, f3);
+        assert_eq!(wm.focused_hwnd(), f3);
         assert_eq!(wm.z_order.last(), Some(&f3), "raised");
         let c3 = wm.frame_to_client[&f3];
         let mq = wm.get_mq(wm.find_hmq_for_hwnd(client).unwrap()).unwrap();
         let acts: Vec<_> = mq.lock_or_recover().messages.iter().filter(|m| m.msg == WM_ACTIVATE)
             .map(|m| (m.hwnd, m.mp1, m.mp2)).collect();
-        assert_eq!(acts, vec![(client, 0, f3), (c3, 1, frame)], "deactivation first");
+        assert_eq!(acts, vec![(client, 0, frame), (c3, 1, f3)], "deactivation first");
         // Minimizing a frame that is not active changes nothing.
         wm.get_window_mut(f2).unwrap().style &= !WS_DISABLED;
         assert!(wm.set_minmax(f2, SWP_MINIMIZE));
-        assert_eq!(wm.focused_hwnd, f3);
+        assert_eq!(wm.focused_hwnd(), f3);
         // The last frame that is not minimized stays active when minimized.
         assert!(wm.set_minmax(f3, SWP_MINIMIZE));
-        assert_eq!(wm.focused_hwnd, f3);
+        assert_eq!(wm.focused_hwnd(), f3);
     }
 
     /// ADR-0108: reports of the active frame are numbered; a frame
@@ -1022,7 +1019,7 @@ mod tests {
         use crate::desktop::proto::Activation;
         let (mut wm, frame, client) = frame();
         wm.z_push_top(frame);
-        wm.focused_hwnd = frame;
+        wm.start_active(frame);
         assert!(wm.activation_changed());
         assert_eq!(wm.activation_report(), Activation { frame, seq: 1 });
         assert!(!wm.activation_changed());
@@ -1032,15 +1029,15 @@ mod tests {
         assert!(wm.set_active_window(frame));
         assert!(wm.activation_changed(), "claimed");
         wm.deactivate_frame(frame, 0x20_1000, 1);
-        assert_eq!(wm.focused_hwnd, frame, "stale before the claim is reported");
+        assert_eq!(wm.focused_hwnd(), frame, "stale before the claim is reported");
         assert_eq!(wm.activation_report(), Activation { frame, seq: 2 });
         wm.deactivate_frame(frame, 0x20_1000, 1);
-        assert_eq!(wm.focused_hwnd, frame, "stale: it answers report 1");
+        assert_eq!(wm.focused_hwnd(), frame, "stale: it answers report 1");
         assert!(drain(&wm, client).iter().all(|m| m.0 != WM_ACTIVATE || m.1 != 0), "no WM_ACTIVATE FALSE");
         // The Deactivate for the newest report is taken.
         wm.deactivate_frame(frame, 0x20_1000, 2);
-        assert_eq!(wm.focused_hwnd, 0);
-        assert_eq!(drain(&wm, client), vec![(WM_ACTIVATE, 0, 0x20_1000)]);
+        assert_eq!(wm.focused_hwnd(), 0);
+        assert_eq!(drain(&wm, client), vec![(WM_ACTIVATE, 0, frame)]);
         assert_eq!(wm.activation_report(), Activation { frame: 0, seq: 3 });
         // Numbers wrap around.
         wm.activation_sent.seq = u32::MAX;
@@ -1083,7 +1080,7 @@ mod tests {
     fn qws_flags_follow_the_frames_state() {
         let (mut wm, frame, client) = frame();
         assert_eq!(wm.query_window_ushort(frame, QWS_FLAGS), 0);
-        wm.focused_hwnd = frame;
+        wm.start_active(frame);
         assert_eq!(wm.query_window_ushort(frame, QWS_FLAGS), FF_ACTIVE | FF_SELECTED);
         wm.frame_flash.set(frame, true);
         assert_eq!(wm.query_window_ushort(frame, QWS_FLAGS) & (FF_FLASHWINDOW | FF_FLASHHILITE), FF_FLASHWINDOW);
@@ -1132,21 +1129,21 @@ mod tests {
     fn set_active_window_on_disabled_and_minimized_frames() {
         let (mut wm, frame, client) = frame();
         let (f2, c2) = second_frame(&mut wm, frame);
-        wm.focused_hwnd = f2;
+        wm.start_active(f2);
         wm.get_window_mut(frame).unwrap().style |= WS_DISABLED;
         assert!(!wm.set_active_window(client), "disabled");
-        assert_eq!(wm.focused_hwnd, f2);
+        assert_eq!(wm.focused_hwnd(), f2);
         wm.get_window_mut(frame).unwrap().style &= !WS_DISABLED;
         assert!(wm.set_minmax(frame, SWP_MINIMIZE));
         wm.set_focus(c2);
         assert!(wm.set_active_window(frame));
-        assert_eq!((wm.focused_hwnd, wm.focus_hwnd), (frame, frame), "active, with the focus on the frame");
+        assert_eq!((wm.focused_hwnd(), wm.focus_hwnd()), (frame, frame), "active, with the focus on the frame");
         // A dialog on the desktop can be activated too.
         let hmq = wm.find_hmq_for_hwnd(client).unwrap();
         let dlg = wm.create_window(WindowManager::DIALOG_CLASS.into(), 1, hmq);
         wm.get_window_mut(dlg).unwrap().visible = true;
         assert!(wm.set_active_window(dlg));
-        assert_eq!(wm.focused_hwnd, dlg);
+        assert_eq!(wm.focused_hwnd(), dlg);
     }
 
     #[test]
@@ -1154,14 +1151,14 @@ mod tests {
         let (mut wm, frame, client) = frame();
         let (f2, _) = second_frame(&mut wm, frame);
         wm.z_push_top(frame);
-        wm.focused_hwnd = frame;
+        wm.start_active(frame);
         let hmq = wm.find_hmq_for_hwnd(client).unwrap();
         let dlg = wm.create_window(WindowManager::DIALOG_CLASS.into(), 1, hmq);
         let w = wm.get_window_mut(dlg).unwrap();
         (w.owner, w.visible) = (client, true);
         assert!(wm.hide_frame(frame));
         assert!(!wm.get_window(dlg).unwrap().visible, "owned frame hidden with it");
-        assert_eq!(wm.focused_hwnd, f2);
+        assert_eq!(wm.focused_hwnd(), f2);
         assert!(!wm.hide_frame(frame), "already hidden");
         // Shown again: the owned frame comes back.
         wm.get_window_mut(frame).unwrap().visible = true;
@@ -1182,14 +1179,14 @@ mod tests {
     #[test]
     fn query_swp_flags_report_state_and_activation() {
         let (mut wm, frame, client) = frame();
-        wm.focused_hwnd = frame;
+        wm.start_active(frame);
         assert_eq!(wm.query_swp_flags(frame), SWP_MOVE | SWP_SIZE | SWP_ACTIVATE);
         assert_eq!(wm.query_swp_flags(client), SWP_MOVE | SWP_SIZE);
         wm.set_minmax(frame, SWP_MINIMIZE);
         assert_eq!(wm.query_swp_flags(frame) & (SWP_MINIMIZE | SWP_MAXIMIZE), SWP_MINIMIZE);
         wm.set_minmax(frame, SWP_MAXIMIZE);
         assert_eq!(wm.query_swp_flags(frame) & (SWP_MINIMIZE | SWP_MAXIMIZE), SWP_MAXIMIZE);
-        wm.focused_hwnd = 0;
+        wm.start_active(0);
         assert_eq!(wm.query_swp_flags(frame), SWP_MOVE | SWP_SIZE | SWP_MAXIMIZE | SWP_DEACTIVATE);
     }
 

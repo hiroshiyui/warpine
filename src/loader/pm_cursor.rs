@@ -315,7 +315,7 @@ mod tests {
     fn a_window_with_a_cursor_takes_text_at_it() {
         use crate::desktop::proto::InputType;
         let (l, _, client, _) = setup();
-        l.shared.window_mgr.lock_or_recover().focus_hwnd = client;
+        l.shared.window_mgr.lock_or_recover().start_focus(client);
         let takes = || {
             let wm = l.shared.window_mgr.lock_or_recover();
             (wm.input_type(), wm.text_input_area(768))

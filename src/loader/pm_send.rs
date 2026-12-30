@@ -135,7 +135,7 @@ impl CallStep {
         match self {
             CallStep::Guest { window, .. } => *window,
             CallStep::Builtin { hwnd, .. } | CallStep::BuiltinWhole { hwnd, .. } | CallStep::Message { hwnd, .. } => *hwnd,
-            CallStep::Await { .. } => 0,
+            CallStep::Await { .. } | CallStep::Focus(_) => 0,
         }
     }
 
@@ -301,7 +301,7 @@ impl Loader {
         super::we_exec::drop_whole_result();
         let own = self.shared.pm_errors.lend(tid);
         let result = self.send_here(tid, (hwnd, msg), (mp1, mp2));
-        let result = self.send_deferred_focus(tid, result);
+        let result = self.send_owed_focus(tid, result, super::we_exec::take_whole_result);
         super::interrupt::end_call();
         let error = self.shared.pm_errors.give_back(tid, own);
         self.shared.window_mgr.lock_or_recover().hooks.leave_send(tid);
@@ -341,7 +341,7 @@ impl Loader {
         super::we_exec::drop_whole_result();
         // check only: as in `win_send_msg`, whose hooks may have ended it.
         let result = if self.pm_check_hwnd(tid, hwnd, false) { self.send_here(tid, (hwnd, msg), (mp1, mp2)) } else { ApiResult::Normal(0) };
-        let result = self.send_deferred_focus(tid, result);
+        let result = self.send_owed_focus(tid, result, super::we_exec::take_whole_result);
         super::interrupt::end_call();
         let mut chain = self.result_chain(tid, result);
         chain.owner_calls = true;

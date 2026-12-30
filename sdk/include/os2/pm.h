@@ -102,6 +102,7 @@ typedef struct _SIZEL  { LONG cx; LONG cy; } SIZEL, *PSIZEL;
 #define WM_HITTEST             0x000C
 #define WM_ACTIVATE            0x000D
 #define WM_SETFOCUS            0x000F
+#define WM_SETSELECTION        0x0010
 #define WM_COMMAND             0x0020
 #define WM_SYSCOMMAND          0x0021
 #define WM_HELP                0x0022
@@ -131,6 +132,7 @@ typedef struct _SIZEL  { LONG cx; LONG cy; } SIZEL, *PSIZEL;
 #define WM_SAVEAPPLICATION     0x003E
 #define WM_FORMATFRAME         0x0041
 #define WM_UPDATEFRAME         0x0042
+#define WM_FOCUSCHANGE         0x0043
 #define WM_TRACKFRAME          0x0045
 #define WM_MINMAXFRAME         0x0046
 #define WM_QUERYTRACKINFO      0x004C
@@ -1073,6 +1075,16 @@ HWND    APIENTRY WinQueryActiveWindow(HWND hwndDesktop);
 BOOL    APIENTRY WinSetActiveWindow(HWND hwndDesktop, HWND hwnd);
 HWND    APIENTRY WinQueryFocus(HWND hwndDesktop);
 BOOL    APIENTRY WinSetFocus(HWND hwndDesktop, HWND hwndSetFocus);
+BOOL    APIENTRY WinFocusChange(HWND hwndDesktop, HWND hwndSetFocus, ULONG flFocusChange);
+/* WinFocusChange: what is left out. */
+#define FC_NOSETFOCUS             0x0001
+#define FC_NOBRINGTOTOP           FC_NOSETFOCUS
+#define FC_NOLOSEFOCUS            0x0002
+#define FC_NOBRINGTOPFIRSTWINDOW  FC_NOLOSEFOCUS
+#define FC_NOSETACTIVE            0x0004
+#define FC_NOLOSEACTIVE           0x0008
+#define FC_NOSETSELECTION         0x0010
+#define FC_NOLOSESELECTION        0x0020
 HWND    APIENTRY WinQueryCapture(HWND hwndDesktop);
 BOOL    APIENTRY WinSetCapture(HWND hwndDesktop, HWND hwnd);
 ULONG   APIENTRY WinStartTimer(HAB hab, HWND hwnd, ULONG idTimer, ULONG dtTimeout);

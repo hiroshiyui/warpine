@@ -48,6 +48,7 @@ mod pm_winutil;
 mod session_restore;
 pub mod session_record;
 mod dos_misc;
+mod pm_focus;
 mod pm_frame;
 mod pm_accel;
 mod pm_winmisc;
@@ -630,6 +631,9 @@ pub struct SharedState {
     /// no other lock held, before `vulkan`, `window_mgr` and `mem_mgr`.
     pub opengl: Mutex<opengl::OpenGl>,
     pub process_mgr: Mutex<ProcessManager>,
+    /// Whose call owes the windows word of a change of the focus, read at
+    /// the end of every call (`pm_focus.rs`).
+    pub focus_moved: Arc<std::sync::atomic::AtomicU32>,
     /// Decoded wallpapers and their layouts (ADR-0208, `pm_wallpaper.rs`):
     /// a leaf lock, never held while another is taken.
     pub wallpapers: Mutex<pm_wallpaper::WallpaperCache>,
@@ -938,6 +942,7 @@ impl Loader {
         }
         (window_mgr.switch_list.own_process, window_mgr.switch_list.own_session) = (startup.process_id(), startup.process_id());
 
+        let focus_moved = window_mgr.focus_moved();
         let shared = Arc::new(SharedState {
             mem_mgr: Mutex::new(mem_mgr),
             handle_mgr: mutex_ext::Ordered::new(handle_mgr, LOCK_LEVEL_HANDLE_MGR, "handle_mgr"),
@@ -959,6 +964,7 @@ impl Loader {
             vulkan: Mutex::default(),
             opengl: Mutex::default(),
             process_mgr: Mutex::new(process_mgr),
+            focus_moved,
             wallpapers: Mutex::default(),
             user_presparams: Mutex::default(),
             sem_mgr: mutex_ext::Ordered::new(sem_mgr, LOCK_LEVEL_SEM_MGR, "sem_mgr"),
@@ -1113,6 +1119,8 @@ impl Loader {
         let alloc_pending = mem_mgr.pending_flag();
         let drive_mgr = DriveManager::with_drive_c(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(MOCK_DRIVE_C));
         let codepage = drive_mgr.codepage();
+        let window_mgr = WindowManager::new();
+        let focus_moved = window_mgr.focus_moved();
         let shared = Arc::new(SharedState {
             mem_mgr:      Mutex::new(mem_mgr),
             handle_mgr:   mutex_ext::Ordered::new(HandleManager::new(), LOCK_LEVEL_HANDLE_MGR, "handle_mgr"),
@@ -1128,11 +1136,12 @@ impl Loader {
             vulkan: Mutex::default(),
             opengl: Mutex::default(),
             process_mgr:  Mutex::new(ProcessManager::new()),
+            focus_moved,
             wallpapers: Mutex::default(),
             user_presparams: Mutex::default(),
             sem_mgr:      mutex_ext::Ordered::new(SemaphoreManager::new(), LOCK_LEVEL_SEM_MGR, "sem_mgr"),
             queue_mgr:    mutex_ext::Ordered::new(QueueManager::new(), LOCK_LEVEL_QUEUE_MGR, "queue_mgr"),
-            window_mgr:   mutex_ext::Ordered::new(WindowManager::new(), LOCK_LEVEL_WINDOW_MGR, "window_mgr"),
+            window_mgr:   mutex_ext::Ordered::new(window_mgr, LOCK_LEVEL_WINDOW_MGR, "window_mgr"),
             pm_errors:    Default::default(),
             profiles:     mutex_ext::Ordered::new(Default::default(), LOCK_LEVEL_PROFILES, "profiles"),
             pointers:     mutex_ext::Ordered::new(Default::default(), LOCK_LEVEL_POINTERS, "pointers"),
@@ -1311,7 +1320,7 @@ impl Loader {
         if class_name == "WC_TITLEBAR" && (msg == TBM_SETHILITE || msg == TBM_QUERYHILITE) {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let frame = wm.get_window(hwnd).map_or(0, |w| w.parent);
-            let active = frame != 0 && wm.focused_hwnd == frame;
+            let active = frame != 0 && wm.focused_hwnd() == frame;
             if msg == TBM_QUERYHILITE {
                 return ApiResult::Normal(u32::from(wm.title_hilite(frame, active)));
             }

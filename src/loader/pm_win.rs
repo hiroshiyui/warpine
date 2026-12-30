@@ -478,8 +478,6 @@ impl super::Loader {
             }
             851 => {
                 // WinSetActiveWindow(HWND hwndDesktop, HWND hwnd) -> BOOL
-                // VDR-E2: set focused_hwnd and raise to top of Z-order;
-                // post WM_ACTIVATE to both the old and new active windows (VDR-D4).
                 if !self.check_desktop_arg(vcpu_id, read_stack(4)) { return ApiResult::Normal(0); }
                 let hwnd = read_stack(8);
                 let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0) };
@@ -488,7 +486,12 @@ impl super::Loader {
             860 => {
                 // WinSetFocus(HWND hwndDesktop, HWND hwndNewFocus) -> BOOL
                 if !self.check_desktop_arg(vcpu_id, read_stack(4)) { return ApiResult::Normal(0); }
-                self.win_set_focus(vcpu_id, read_stack(8))
+                self.win_focus_change(vcpu_id, read_stack(8), 0)
+            }
+            746 => {
+                // WinFocusChange(HWND hwndDesktop, HWND hwndNewFocus, ULONG flFocusChange) -> BOOL (pm_focus.rs)
+                if !self.check_desktop_arg(vcpu_id, read_stack(4)) { return ApiResult::Normal(0); }
+                self.win_focus_change(vcpu_id, read_stack(8), read_stack(12))
             }
             817 => {
                 // WinQueryFocus(HWND hwndDesktop) -> HWND
@@ -1121,7 +1124,7 @@ pub(super) mod tests {
             let owner = wm.create_window("App".into(), 0, hmq);
             wm.frame_to_client.insert(frame, client);
             wm.z_push_top(frame);
-            wm.focused_hwnd = frame;
+            wm.start_active(frame);
             (frame, client, owner)
         };
         // WC_ENTRYFIELD is passed the way the toolkit headers define it: as an atom.

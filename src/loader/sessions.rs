@@ -271,7 +271,7 @@ impl SharedState {
         if self.desktop_link.get().is_none() { return true; }
         let (active, has_windows, background) = {
             let wm = self.window_mgr.lock_or_recover();
-            if wm.focused_hwnd != 0 { return true; }
+            if wm.focused_hwnd() != 0 { return true; }
             (wm.session_active, !wm.frame_to_client.is_empty(), wm.start_options.as_ref().is_some_and(|s| s.options & SAF_BACKGROUND != 0))
         };
         if active == 0 || !has_windows && !background { return true; }
@@ -648,7 +648,7 @@ impl SharedState {
         for _ in 0..FRONT_STEPS {
             {
                 let wm = self.window_mgr.lock_or_recover();
-                if wm.focused_hwnd != 0 { return; }
+                if wm.focused_hwnd() != 0 { return; }
                 if wm.session_active == 0 && self.desktop_link.get().is_some() { break; }
             }
             if self.desktop_link.get().is_none() { return; }

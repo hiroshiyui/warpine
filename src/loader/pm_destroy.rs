@@ -171,10 +171,10 @@ impl WindowManager {
             }
             // The active window passes activation to the next frame, as for
             // Alt+Esc (the WinDestroyWindow reference).
-            if self.is_frame(h) && self.focused_hwnd == h {
+            if self.is_frame(h) && self.focused_hwnd() == h {
                 self.activate_next_frame(h);
             }
-            if self.is_frame(h) && self.focus_hwnd != 0 && self.is_same_or_descendant(self.focus_hwnd, h) {
+            if self.is_frame(h) && self.focus_hwnd() != 0 && self.is_same_or_descendant(self.focus_hwnd(), h) {
                 let parent = self.get_window(h).map_or(0, |w| w.parent);
                 self.set_focus(if self.is_window(parent) { parent } else { self.saved_focus() });
             }
@@ -534,15 +534,15 @@ mod tests {
             wm.frame_to_client.insert(dialog, inside);
             wm.z_push_top(dialog);
             for h in [frame, client, field, dialog, inside] { wm.get_window_mut(h).unwrap().visible = true; }
-            wm.focus_hwnd = field;
-            wm.focused_hwnd = dialog;
+            wm.start_focus(field);
+            wm.start_active(dialog);
             wm.set_focus(inside);
             (dialog, field)
         };
         let first = loader.win_destroy_window(0, dialog);
         drive(&loader, first, |_| {});
         let wm = loader.shared.window_mgr.lock_or_recover();
-        assert_eq!((wm.focused_hwnd, wm.focus_hwnd), (frame, field));
+        assert_eq!((wm.focused_hwnd(), wm.focus_hwnd()), (frame, field));
     }
 
     /// Round nine P2: a frame not subclassed takes its messages in its
@@ -580,7 +580,7 @@ mod tests {
         wm.frame_to_client.insert(frame, client);
         wm.get_window_mut(frame).unwrap().visible = true;
         wm.z_push_top(frame);
-        wm.focused_hwnd = frame;
+        wm.start_active(frame);
         let a = wm.create_window("App".into(), client, hmq);
         let b = wm.create_window("App".into(), client, hmq);
         let button = wm.create_window("WC_BUTTON".into(), a, hmq);
@@ -812,9 +812,8 @@ mod tests {
     }
 
     /// WinDestroyWindow of the active frame: the next frame in Z-order
-    /// becomes active (WM_ACTIVATE TRUE to its client, the destroyed frame
-    /// named in mp2); with none left, no frame is active, not the
-    /// destroyed one.
+    /// becomes active (WM_ACTIVATE TRUE to its client); with none left, no
+    /// frame is active, not the destroyed one.
     #[test]
     fn destroying_the_active_frame_activates_the_next() {
         use super::super::constants::WM_ACTIVATE;
@@ -833,13 +832,13 @@ mod tests {
         };
         drive(&loader, loader.win_destroy_window(0, frame), |_| {});
         let wm = loader.shared.window_mgr.lock_or_recover();
-        assert_eq!(wm.focused_hwnd, other, "the next frame is active");
+        assert_eq!(wm.focused_hwnd(), other, "the next frame is active");
         let q = wm.get_mq(hmq).unwrap().lock_or_recover().messages.iter()
             .filter(|m| m.msg == WM_ACTIVATE).map(|m| (m.hwnd, m.mp1, m.mp2)).collect::<Vec<_>>();
-        assert!(q.contains(&(other_client, 1, frame)), "{q:?}");
+        assert!(q.contains(&(other_client, 1, other)), "{q:?}");
         drop(wm);
         drive(&loader, loader.win_destroy_window(0, other), |_| {});
-        assert_eq!(loader.shared.window_mgr.lock_or_recover().focused_hwnd, 0, "none left: no active frame");
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().focused_hwnd(), 0, "none left: no active frame");
     }
 
     #[test]
@@ -857,7 +856,7 @@ mod tests {
             (cached, created, hdc)
         };
         let (_, _) = drive(&loader, loader.win_destroy_window(0, frame), |_| {
-            assert_eq!(loader.shared.window_mgr.lock_or_recover().focus_hwnd, 0,
+            assert_eq!(loader.shared.window_mgr.lock_or_recover().focus_hwnd(), 0,
                 "the frame's parent is the desktop: no focus window");
         });
         let wm = loader.shared.window_mgr.lock_or_recover();

@@ -184,10 +184,10 @@ impl WindowManager {
         self.z_push_top(dialog);
         // A new dialog is the active window; z_remove hands activation back
         // to the window underneath when it is dismissed.
-        self.focused_hwnd = dialog;
+        self.put_active(dialog);
         let preferred = build.focus.map(|i| build.controls[i]).filter(|&h| self.is_window(h));
         // An item that took the focus in its WM_CREATE keeps it.
-        let taken = Some(self.focus_hwnd).filter(|&h| h != dialog && self.is_same_or_descendant(h, dialog) && self.can_take_focus(h));
+        let taken = Some(self.focus_hwnd()).filter(|&h| h != dialog && self.is_same_or_descendant(h, dialog) && self.can_take_focus(h));
         let focus = taken.or_else(|| self.initial_dialog_focus(dialog, preferred)).unwrap_or(0);
         self.focus_new_dialog(focus);
         // The compositor reads position and size from the window; the
@@ -427,18 +427,18 @@ impl Loader {
             wm.get_window(hwnd_dlg).map_or(0, |w| w.modal_owner)
         } else { 0 };
         CallChain::new(vcpu_id, vec![step], false,
-            ChainThen::DialogStarted { hwnd_dlg, hmq, focus, dlg_proc: pfn_dlg_proc, modal, owner })
+            ChainThen::DialogStarted { hwnd_dlg, hmq, dlg_proc: pfn_dlg_proc, modal, owner })
     }
 
     /// A dialog's procedure answered WM_INITDLG ([`Self::start_dialog`]):
-    /// its first paint and the focus notification of the control given
-    /// the focus, if it still has it (the procedure's answer, TRUE when it
+    /// its first paint, and the windows told of the activation and the
+    /// focus (`pm_focus.rs`) (the procedure's answer, TRUE when it
     /// moved the focus itself, is not needed for that); then a modal
     /// dialog's loop, or the handle. A dialog the
     /// procedure destroyed is no loop: `DID_ERROR` for `WinDlgBox`, the
     /// handle (now invalid) for the others, as they returned it.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn dialog_started(&self, hwnd_dlg: u32, hmq: u32, focus: u32, dlg_proc: u32, modal: bool,
+    pub(super) fn dialog_started(&self, vcpu_id: u32, hwnd_dlg: u32, hmq: u32, dlg_proc: u32, modal: bool,
                                  owner: u32, _answer: u32) -> ChainEnd {
         // Built by WM_INITDLG: the user's kept choices again (ADR-0208).
         self.apply_user_presparams_on_show(hwnd_dlg, true);
@@ -449,10 +449,9 @@ impl Loader {
             return ChainEnd::Return(if modal { DID_ERROR } else { hwnd_dlg });
         }
         wm.invalidate_window_only(hwnd_dlg);
-        // The control told it has the focus only if it still has it: a
-        // procedure that moved the focus (and returned either answer) had
-        // the new window told by that move (code review of round eight).
-        if focus != 0 && wm.focus_hwnd == focus { wm.notify_focus(focus, true); }
+        // The windows are told of the focus now, unless a procedure that
+        // moved it had them told by that move (code review of round eight).
+        wm.held_focus_due(vcpu_id);
         if !modal { return ChainEnd::Return(hwnd_dlg); }
         // Modal (its owner disabled by start_dialog): WinDlgBox destroys
         // the dialog before it returns.
@@ -460,8 +459,8 @@ impl Loader {
     }
 
     /// Queue a new dialog's first messages: WM_INITDLG (mp1 = `focus`, mp2
-    /// = `p_create_params`), WM_PAINT, then the focus notification of the
-    /// control given the focus (`EN_SETFOCUS`...) to its owner.
+    /// = `p_create_params`), WM_PAINT, then what the windows are to know of
+    /// the activation and the focus (`pm_focus.rs`).
     pub(super) fn queue_dialog_start(&self, hwnd_dlg: u32, hmq: u32, focus: u32, p_create_params: u64) {
         // A WE program's creation parameters above 4 GB were lowered at
         // its call: its dialog procedure gets them as it gave them
@@ -477,7 +476,7 @@ impl Loader {
             mq.cond.notify_one();
         }
         wm.invalidate_window_only(hwnd_dlg);
-        wm.notify_focus(focus, true);
+        wm.post_owed_focus();
     }
 
     /// Create a dialog window and its controls from `template` (an empty
@@ -642,7 +641,7 @@ mod tests {
         l.shared.window_mgr.lock_or_recover().set_focus(item.hwnd);
         l.dialog_item_answered(dlg, 0);
         assert_eq!(l.next_dialog_step(dlg), DialogStep::Done { focus: item.hwnd });
-        assert_eq!(l.shared.window_mgr.lock_or_recover().focus_hwnd, item.hwnd);
+        assert_eq!(l.shared.window_mgr.lock_or_recover().focus_hwnd(), item.hwnd);
     }
 
     #[test]
