@@ -149,6 +149,51 @@ pub struct SliderState {
     pub detents: Vec<(u32, i32)>,
     pub next_detent: u32,
     pub held: Option<Held>,
+    /// Where the arm and the detents go once the shaft has a length: the
+    /// control is too small to have one now.
+    pub waiting: Option<Waiting>,
+}
+
+/// A place on the shaft that outlasts its length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShaftPlace {
+    Increment(i32),
+    /// So many pels of so many.
+    Part(i32, i32),
+}
+
+impl ShaftPlace {
+    /// The place `px` pels from home on `g`.
+    fn of(g: &Geometry, px: i32) -> ShaftPlace {
+        let i = g.nearest_increment(px);
+        if g.increment_px(i) == px { ShaftPlace::Increment(i) } else { ShaftPlace::Part(px.clamp(0, g.range), g.range) }
+    }
+
+    /// Its pels from home on `g`.
+    fn on(self, g: &Geometry) -> i32 {
+        match self {
+            ShaftPlace::Increment(i) => g.increment_px(i),
+            ShaftPlace::Part(px, range) => (i64::from(px) * i64::from(g.range) / i64::from(range.max(1))) as i32,
+        }
+    }
+}
+
+/// [`SliderState::waiting`]: the arm's place, the detents' by their ids.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiting { arm: ShaftPlace, detents: Vec<(u32, ShaftPlace)> }
+
+impl Waiting {
+    fn of(s: &SliderState, g: &Geometry) -> Waiting {
+        Waiting { arm: ShaftPlace::of(g, s.arm), detents: s.detents.iter().map(|&(id, px)| (id, ShaftPlace::of(g, px))).collect() }
+    }
+
+    /// Put `s`'s arm and detents where they were, on `g`.
+    fn put_back(&self, s: &mut SliderState, g: &Geometry) {
+        s.arm = self.arm.on(g);
+        for d in &mut s.detents {
+            if let Some(&(_, at)) = self.detents.iter().find(|w| w.0 == d.0) { d.1 = at.on(g); }
+        }
+    }
 }
 
 /// `(scale1, scale2)` from `SLDCDATA` bytes; fields past the end of `ctl`
@@ -459,19 +504,17 @@ impl Loader {
     }
 
     /// The slider was `old` in size: without a spacing its range is another
-    /// now, and the arm and the detents keep their part of it.
+    /// now, and the arm and the detents keep their part of it, also through
+    /// a size that leaves no range.
     fn slider_sized(&self, hwnd: u32, old: (i32, i32)) {
         let Some((style, cx, cy, s)) = self.slider_info(hwnd) else { return };
         let (before, now) = (Geometry::new(&s, style, old.0, old.1), Geometry::new(&s, style, cx, cy));
-        if before.range == now.range || before.range == 0 { return; }
-        let moved = |px: i32| {
-            let i = before.nearest_increment(px);
-            if before.increment_px(i) == px { return now.increment_px(i); }
-            (i64::from(px.clamp(0, before.range)) * i64::from(now.range) / i64::from(before.range)) as i32
-        };
+        if before.range == now.range { return; }
         self.update_slider(hwnd, |s| {
-            s.arm = moved(s.arm);
-            s.detents.iter_mut().for_each(|d| d.1 = moved(d.1));
+            let waiting = s.waiting.take();
+            let Some(places) = (if before.range == 0 { waiting } else { Some(Waiting::of(s, &before)) }) else { return };
+            places.put_back(s, &now);
+            if now.range == 0 { s.waiting = Some(places); }
         });
     }
 
@@ -520,7 +563,10 @@ impl Loader {
                     two_shorts(x, y)
                 }
                 SMA_SLIDERARMDIMENSIONS => two_shorts(g.arm_len, g.arm_b),
-                SMA_SLIDERARMPOSITION if hi == SMA_INCREMENTVALUE => g.nearest_increment(s.arm) as u32,
+                SMA_SLIDERARMPOSITION if hi == SMA_INCREMENTVALUE => match s.waiting {
+                    Some(Waiting { arm: ShaftPlace::Increment(i), .. }) if g.range == 0 => i as u32,
+                    _ => g.nearest_increment(s.arm) as u32,
+                },
                 SMA_SLIDERARMPOSITION if hi == SMA_RANGEVALUE => two_shorts(s.arm, g.range),
                 _ => return Some(fail(BAD.0, BAD.1)),
             }),
@@ -548,6 +594,13 @@ impl Loader {
                             (v <= g.range).then_some(v)
                         };
                         let Some(px) = px else { return Some(fail(RANGE, 0)) };
+                        // Without a length to be at, the value waits for one.
+                        if g.range == 0 && hi == SMA_INCREMENTVALUE {
+                            self.update_slider(hwnd, |s| {
+                                let detents = s.waiting.take().map(|w| w.detents).unwrap_or_default();
+                                s.waiting = Some(Waiting { arm: ShaftPlace::Increment(v), detents });
+                            });
+                        }
                         self.slider_move_to(hwnd, px, SLN_CHANGE);
                         return Some(ok(true));
                     }
@@ -1376,6 +1429,16 @@ mod tests {
             assert_eq!(f.send(SLM_QUERYSLIDERINFO, info(SMA_SLIDERARMPOSITION, SMA_RANGEVALUE), 0), two_shorts(g.increment_px(1), g.range), "{cx}");
             assert_eq!(f.send(SLM_QUERYDETENTPOS, detent, 0) & 0xFFFF, g.range as u32, "{cx}: the detent at the end too");
         }
+        // Also through a size without a shaft, where a value can be set.
+        let value = || f.send(SLM_QUERYSLIDERINFO, info(SMA_SLIDERARMPOSITION, SMA_INCREMENTVALUE), 0);
+        size(0);
+        assert_eq!((f.geometry().range, value()), (0, 1));
+        size(300);
+        assert_eq!((value(), f.send(SLM_QUERYDETENTPOS, detent, 0) & 0xFFFF), (1, f.geometry().range as u32));
+        size(0);
+        assert_eq!((f.send(SLM_SETSLIDERINFO, info(SMA_SLIDERARMPOSITION, SMA_INCREMENTVALUE), 2), value()), (1, 2));
+        size(200);
+        assert_eq!((value(), f.send(SLM_QUERYDETENTPOS, detent, 0) & 0xFFFF), (2, f.geometry().range as u32));
         f.notes();
     }
 

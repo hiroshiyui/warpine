@@ -810,12 +810,25 @@ impl WindowManager {
     }
 
     /// Hide page windows `gone` of notebook `book`, but those a page of it
-    /// still shows.
-    fn hide_page_windows(&mut self, book: u32, gone: impl IntoIterator<Item = u32>) {
+    /// still shows. Whether the focus was in one, and the notebook is to
+    /// take it.
+    #[must_use]
+    fn hide_page_windows(&mut self, book: u32, gone: impl IntoIterator<Item = u32>) -> bool {
+        let mut hidden = Vec::new();
         for h in gone {
             let used = self.get_window(book).and_then(|w| w.notebook.as_ref()).is_some_and(|n| n.pages.iter().any(|p| p.hwnd == h));
-            if !used && let Some(w) = self.get_window_mut(h) { w.visible = false; }
+            if !used && let Some(w) = self.get_window_mut(h) {
+                w.visible = false;
+                hidden.push(h);
+            }
         }
+        self.focus_leaves(book, &hidden)
+    }
+
+    /// Whether the focus is in one of `hidden`, page windows of notebook
+    /// `book` no longer shown, and the notebook can have it.
+    fn focus_leaves(&self, book: u32, hidden: &[u32]) -> bool {
+        !hidden.is_empty() && self.inside_one_of(self.focus_hwnd(), hidden) && self.can_take_focus(book)
     }
 
     /// Whether `hwnd` or a window it lies in is one of `windows`.
@@ -909,7 +922,7 @@ impl Loader {
             moved = std::mem::replace(&mut n.page_area, lay.page) != lay.page;
         }
         if moved { wm.notify_owner(hwnd, BKN_NEWPAGESIZE, hwnd); }
-        let takes_focus = !away.is_empty() && wm.inside_one_of(wm.focus_hwnd(), &away) && wm.can_take_focus(hwnd);
+        let takes_focus = wm.focus_leaves(hwnd, &away);
         drop(wm);
         if takes_focus { self.set_focus_window(hwnd); }
         self.repaint_control(hwnd);
@@ -932,11 +945,15 @@ impl Loader {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let had = wm.get_window_mut(hwnd).and_then(|w| w.notebook.as_deref_mut()).and_then(|s| s.page_mut(id))
             .map(|p| std::mem::replace(&mut p.hwnd, dlg));
-        match had {
+        let takes_focus = match had {
             Some(had) => wm.hide_page_windows(hwnd, [had]),
-            None if dlg != 0 => { wm.destroy_window(dlg); }
-            None => {}
-        }
+            None => {
+                if dlg != 0 { wm.destroy_window(dlg); }
+                false
+            }
+        };
+        drop(wm);
+        if takes_focus { self.set_focus_window(hwnd); }
         had.is_some()
     }
 
@@ -1067,21 +1084,23 @@ impl Loader {
             }
             // mp1 = page, mp2 = BKA_SINGLE / BKA_TAB / BKA_ALL.
             BKM_DELETEPAGE => {
-                {
+                let takes_focus = {
                     // Chosen and removed at once: the pages are the program's
                     // other threads' too.
                     let mut wm = self.shared.window_mgr.lock_or_recover();
                     let removed = wm.get_window_mut(hwnd).and_then(|w| w.notebook.as_deref_mut())
                         .and_then(|s| s.deletion(mp1, mp2 & 0xFFFF).map(|which| s.remove(&which)));
                     let Some(removed) = removed else { return Some(ok(false)) };
-                    wm.hide_page_windows(hwnd, removed.iter().map(|p| p.hwnd));
+                    let takes_focus = wm.hide_page_windows(hwnd, removed.iter().map(|p| p.hwnd));
                     for p in &removed {
                         wm.queue_owner_call(OwnerCall {
                             control: hwnd,
                             kind: OwnerCallKind::NotebookDeleted { page: p.hwnd, data: p.data, bitmap: p.bitmap },
                         });
                     }
-                }
+                    takes_focus
+                };
+                if takes_focus { self.set_focus_window(hwnd); }
                 self.notebook_place_pages(hwnd);
                 ok(true)
             }
@@ -1205,7 +1224,9 @@ impl Loader {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let Some(had) = wm.get_window_mut(hwnd).and_then(|w| w.notebook.as_deref_mut()).and_then(|s| s.page_mut(id))
             .map(|p| { p.dialog = None; std::mem::replace(&mut p.hwnd, new) }) else { return false };
-        wm.hide_page_windows(hwnd, [had]);
+        let takes_focus = wm.hide_page_windows(hwnd, [had]);
+        drop(wm);
+        if takes_focus { self.set_focus_window(hwnd); }
         true
     }
 
@@ -1259,7 +1280,11 @@ impl Loader {
         if let Some(h) = page && h != 0 && !self.shared.window_mgr.lock_or_recover().page_window_ok(hwnd, h) { return false; }
         // bLoadDlg TRUE: the dialog now; FALSE: when the page is turned to.
         let (dialog, loaded) = match dialog {
-            Some(d) if rd(BPI_LOADDLG).unwrap_or(0) != 0 => (None, Some(self.notebook_load_dialog(hwnd, d))),
+            Some(d) if rd(BPI_LOADDLG).unwrap_or(0) != 0 => {
+                // In place of one still waiting for the page's first turn.
+                self.update_notebook(hwnd, |s| if let Some(p) = s.page_mut(id) { p.dialog = None; });
+                (None, Some(self.notebook_load_dialog(hwnd, d)))
+            }
             other => (other, None),
         };
         if let Some(dlg) = loaded && !self.notebook_give_page(hwnd, id, dlg) { return false; }
@@ -2403,6 +2428,15 @@ mod tests {
         // A page turned away has no focus.
         fx.focus(field);
         assert_eq!((fx.key(VK_PAGEDOWN, 0), fx.turned(), fx.focused()), (1, b, fx.nb));
+        // Nor has one that is taken from its page, or whose page goes.
+        fx.send(BKM_TURNTOPAGE, a, 0);
+        fx.turned();
+        fx.focus(field);
+        let other = fx.child(WindowManager::DIALOG_CLASS, fx.nb);
+        assert_eq!((fx.send(BKM_SETPAGEWINDOWHWND, a, other), fx.focused()), (1, fx.nb));
+        fx.focus(other);
+        assert_eq!((fx.send(BKM_DELETEPAGE, a, BKA_SINGLE), fx.focused()), (1, fx.nb));
+        assert!(!fx.window(other).visible);
     }
 
     #[test]
@@ -2644,6 +2678,17 @@ mod tests {
         fx.answer(|blk| blk.to_vec());
         assert_eq!(fx.send(BKM_QUERYPAGEWINDOWHWND, b, 0), pb);
         assert_eq!(fx.send(BKM_SETPAGEINFO, 0xBAD, BUF), 0, "a bad page");
+        // A dialog loaded now takes the place of one still waiting.
+        let c = fx.insert(BKA_MAJOR);
+        page_info(&fx, BFA_PAGEFROMDLGRES, false, 0);
+        assert_eq!(fx.send(BKM_SETPAGEINFO, c, BUF), 1);
+        page_info(&fx, BFA_PAGEFROMDLGTEMPLATE, true, TEMPLATE);
+        assert_eq!(fx.send(BKM_SETPAGEINFO, c, BUF), 1);
+        let now = fx.send(BKM_QUERYPAGEWINDOWHWND, c, 0);
+        assert_ne!(now, 0);
+        fx.send(BKM_TURNTOPAGE, c, 0);
+        fx.answer(|blk| blk.to_vec());
+        assert_eq!(fx.send(BKM_QUERYPAGEWINDOWHWND, c, 0), now, "the first dialog is not loaded after all");
     }
 
     #[test]

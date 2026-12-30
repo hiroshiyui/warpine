@@ -49,6 +49,9 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - a view of rows moves by whole rows; the z-order counts in the icon view only; the workspace of the views of rows;
   - what a hidden text leaves on the picture (selection, cursor); `CRA_SOURCE` as a dotted frame; column headings never drawn by the owner, the title's `pRecord` NULL;
   - a record's own `flRecordAttr` and `ptlIcon` following the last change of any container;
+    a shared record inserted without the cursor, selection and filtering another container gave it;
+    records that bring a second cursor (or selection, where one is) losing it to the one the container has;
+  - a notification dropped when the record it names was removed while the owner handled an earlier one;
   - a picture in a heading as high as a line of text; a row of the details view with `CFA_TOP` / `CFA_BOTTOM` keeping 2 pels from its edge;
   - `CM_SETRECORDEMPHASIS` sending `CN_EMPHASIS`;
   - `CM_QUERYRECORDEMPHASIS` matching all bits;

@@ -2691,6 +2691,8 @@ static void view_checks( void )
             for( r = (PMINIRECORDCORE)WinSendMsg( acnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
                  r && r != (PMINIRECORDCORE)-1 && (WPObject *)OBJECT_FROM_PREC( r ) != aobj;
                  r = (PMINIRECORDCORE)WinSendMsg( acnr, CM_QUERYRECORD, MPFROMP( r ), MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ) ) ) {}
+            /* Where the container has it, not what was written there. */
+            if( r && r != (PMINIRECORDCORE)-1 ) WinSendMsg( acnr, CM_QUERYRECORDINFO, MPFROMP( &r ), MPFROMSHORT( 1 ) );
             check( "... the icon back there when the view opens again",
                    r && r != (PMINIRECORDCORE)-1 && r->ptlIcon.x == 300 && r->ptlIcon.y == 150 );
             _wpClose( dir );
@@ -2705,6 +2707,7 @@ static void view_checks( void )
             for( r = (PMINIRECORDCORE)WinSendMsg( acnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
                  r && r != (PMINIRECORDCORE)-1 && (WPObject *)OBJECT_FROM_PREC( r ) != bobj;
                  r = (PMINIRECORDCORE)WinSendMsg( acnr, CM_QUERYRECORD, MPFROMP( r ), MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ) ) ) {}
+            if( r && r != (PMINIRECORDCORE)-1 ) WinSendMsg( acnr, CM_QUERYRECORDINFO, MPFROMP( &r ), MPFROMSHORT( 1 ) );
             check( "ICONPOS=50,25: the icon at that part of the view, without a saved position",
                    bobj && r && r != (PMINIRECORDCORE)-1 && r->ptlIcon.x == rc.xRight / 2 && r->ptlIcon.y == rc.yTop / 4 );
             _wpClose( dir );

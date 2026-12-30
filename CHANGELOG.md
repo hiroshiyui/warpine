@@ -75,7 +75,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - **Also new:** `CM_HORZSCROLLSPLITWINDOW`, `CM_QUERYDRAGIMAGE`, `CM_SETTEXTVISIBILITY`; the grid view (`CV_GRID`, `CM_SNAPTOGRID`); five patterns for `CM_ARRANGE`; searches for a whole text (`CV_EXACTLENGTH`);
     data at the top, in the middle or at the bottom of their row, pictures as column headings, numbers in the locale's form.
   - **Notebooks work by keyboard:** Tab and the arrows move over tabs and buttons, a letter turns to its tab, Alt+Up leaves a page and Alt+Down enters it.
-  - **Value sets** choose an item by the letter of its text. Sliders without a spacing keep their value when they are sized.
+  - **Value sets** choose an item by the letter of its text. Sliders without a spacing keep their value when they are sized, also through a size of nothing.
   - **A refused message says why:** `WinGetLastError` has the reason its page names.
 - **Lists of the errors PM's calls give, and of PM's messages and styles:** which are kept, which may still change, which are missing (reference manual, *PMWIN*).
 - **A list of the errors each of the kernel's calls gives** (reference manual, *What the kernel's calls answer*), which a test program shows one by one.

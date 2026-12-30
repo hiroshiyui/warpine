@@ -532,7 +532,9 @@ impl CnrInfo {
         if take(CMA_PFIELDINFOOBJECT) { self.field_object = w[3]; }
         if take(CMA_CNRTITLE) { self.title = w[4]; }
         if take(CMA_FLWINDOWATTR) { self.window_attr = w[5]; }
-        if take(CMA_PTLORIGIN) { self.origin = (w[6], w[7]); }
+        // Held where the icons are, so that what is measured from it fits.
+        let near = |v: u32| (v as i32).clamp(-MAX_ICON_AT, MAX_ICON_AT) as u32;
+        if take(CMA_PTLORIGIN) { self.origin = (near(w[6]), near(w[7])); }
         if take(CMA_DELTA) { self.delta = w[8]; }
         if take(CMA_SLBITMAPORICON) { self.bitmap_size = (w[10], w[11]); }
         if take(CMA_SLTREEBITMAPORICON) { self.tree_size = (w[12], w[13]); }
@@ -632,20 +634,21 @@ pub struct CnrState {
     pub asked_above: bool,
 }
 
-/// The inserted records by family: each record's parent and its place
-/// among that parent's children, and each parent's children in item order.
+/// The inserted records by family: each record's parent, its place among
+/// that parent's children and its place in the whole list; and each
+/// parent's children in item order.
 #[derive(Debug, Clone, Default)]
 struct RecordTree {
-    place: HashMap<u32, (u32, usize)>,
+    place: HashMap<u32, (u32, usize, usize)>,
     kids: HashMap<u32, Vec<u32>>,
 }
 
 impl RecordTree {
     fn of(records: &[(u32, u32)]) -> RecordTree {
         let mut t = RecordTree::default();
-        for &(r, p) in records {
+        for (at, &(r, p)) in records.iter().enumerate() {
             let kids = t.kids.entry(p).or_default();
-            t.place.insert(r, (p, kids.len()));
+            t.place.insert(r, (p, kids.len(), at));
             kids.push(r);
         }
         t
@@ -714,6 +717,17 @@ impl CnrState {
 
     /// The attributes (`CRA_*`) record `rec` has in this container.
     fn attr(&self, rec: u32) -> u32 { self.views.get(&rec).map_or(0, |v| v.attr) }
+
+    /// The root records shown, or in the tree view every one shown there,
+    /// from the top.
+    fn shown_rows(&self) -> Vec<u32> {
+        let shown = |r: u32| self.attr(r) & CRA_FILTERED == 0;
+        if view_of(self.info.window_attr) == View::Tree {
+            tree_order(&self.records, &|r| self.attr(r) & CRA_EXPANDED != 0, &shown).into_iter().map(|(r, ..)| r).collect()
+        } else {
+            self.records.iter().filter(|&&(r, p)| p == 0 && shown(r)).map(|&(r, _)| r).collect()
+        }
+    }
 
     fn is_record(&self, rec: u32) -> bool {
         self.heap.item(rec).is_some_and(|i| i.kind == ItemKind::Record)
@@ -890,15 +904,26 @@ impl CnrState {
             CMA_FIRST => of(tree.children(0).first()),
             CMA_LAST => of(tree.children(0).last()),
             CMA_NEXT | CMA_PREV => {
-                let (p, i) = place(reference)?;
+                let (p, i, _) = place(reference)?;
                 let j = if cmd == CMA_NEXT { i.checked_add(1) } else { i.checked_sub(1) };
                 of(j.and_then(|j| tree.children(p).get(j)))
             }
-            c if c == u32::from(CMA_PARENT) => place(reference).map(|(p, _)| p),
+            c if c == u32::from(CMA_PARENT) => place(reference).map(|(p, ..)| p),
             c if c == u32::from(CMA_FIRSTCHILD) => place(reference).and_then(|_| of(tree.children(reference).first())),
             c if c == u32::from(CMA_LASTCHILD) => place(reference).and_then(|_| of(tree.children(reference).last())),
             _ => Err(()),
         }
+    }
+
+    /// `CM_QUERYRECORDEMPHASIS`: the first record after `after`
+    /// (`CMA_FIRST`: of all) with every bit of `mask`; `Ok(0)` for none.
+    fn next_with(&mut self, after: u32, mask: u32) -> Result<u32, ()> {
+        let records = &self.records;
+        let start = if after == CMA_FIRST { 0 } else {
+            self.tree.get_or_insert_with(|| RecordTree::of(records)).place.get(&after).ok_or(())?.2 + 1
+        };
+        if mask == 0 { return Ok(0); }
+        Ok(self.records[start..].iter().map(|&(r, _)| r).find(|&r| self.attr(r) & mask == mask).unwrap_or(0))
     }
 
     /// `CM_QUERYRECORD` with `CMA_FILTER` in `cmd`: the records `shown`
@@ -1128,6 +1153,9 @@ pub struct SortJob {
     /// The comparison function and its `pStorage`.
     pub pfn: u32,
     pub storage: u32,
+    /// The record to show first again once the order is made
+    /// ([`Loader::cnr_first_shown`]).
+    pub first: Option<u32>,
     /// Groups still to sort (last first) and groups sorted.
     todo: Vec<(u32, Vec<u32>)>,
     done: Vec<(u32, Vec<u32>)>,
@@ -1144,7 +1172,7 @@ pub struct SortJob {
 impl SortJob {
     pub fn new(id: u32, pfn: u32, storage: u32, mut groups: Vec<(u32, Vec<u32>)>) -> Self {
         groups.reverse();
-        let mut job = SortJob { id, pfn, storage, todo: groups, done: Vec::new(), parent: 0, a: Vec::new(),
+        let mut job = SortJob { id, pfn, storage, first: None, todo: groups, done: Vec::new(), parent: 0, a: Vec::new(),
                                 buf: Vec::new(), width: 1, lo: 0, i: 0, j: 0, pending: false };
         job.next_group();
         job
@@ -1233,6 +1261,12 @@ fn sort_chain(hwnd: u32, job: u32, pfn: u32, storage: u32, (a, b): (u32, u32), r
     CallChain::new(super::interrupt::current_vcpu().unwrap_or(0), vec![CallStep::hook_raised(pfn, vec![a, b, storage], STORAGE_ARG_SORT, false)], false,
                    ChainThen::ContainerSort { hwnd, job, ret, keep })
 }
+
+/// What a message answers once the records are sorted: `ret`; also when
+/// the comparisons left the order alone (`keep`), as an insertion does.
+/// `first`: the record to show first again.
+#[derive(Clone, Copy)]
+struct SortEnd { ret: u32, keep: bool, first: Option<u32> }
 
 /// The selection mode of container style `style`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1925,12 +1959,32 @@ impl Loader {
     fn rec_attr(&self, hwnd: u32, rec: u32) -> u32 { self.with_cnr(hwnd, |s, _| s.attr(rec)).unwrap_or(0) }
 
     /// Take the attributes and icon places the program wrote in `recs`.
-    fn take_views(&self, s: &mut CnrState, recs: &[u32]) {
-        let views = Arc::make_mut(&mut s.views);
-        for &r in recs {
+    ///
+    /// What only one record may have (the cursor, and the selection of a
+    /// container of `style` that selects one) stays with the record that
+    /// has it here, else goes to the first of `recs` that brings it. The
+    /// cursor, selection and filtering of a record in `foreign` are another
+    /// container's, and stay there.
+    fn take_views(&self, s: &mut CnrState, style: u32, recs: &[u32], foreign: &HashMap<u32, u32>) {
+        let taken: Vec<(u32, RecView)> = recs.iter().map(|&r| {
             let rd = |o: u32| self.guest_read::<u32>(r.wrapping_add(o)).unwrap_or(0);
-            views.insert(r, RecView { attr: rd(RC_ATTR), at: (rd(RC_PTLX) as i32, rd(RC_PTLY) as i32) });
+            let others = if foreign.contains_key(&r) { CRA_SELECTED | CRA_CURSORED | CRA_FILTERED } else { 0 };
+            (r, RecView { attr: rd(RC_ATTR) & !others, at: (rd(RC_PTLX) as i32, rd(RC_PTLY) as i32) })
+        }).collect();
+        let single = sel_mode_in(style, view_of(s.info.window_attr)) == SelMode::Single;
+        let one_only = [(CRA_CURSORED, true), (CRA_SELECTED, single)];
+        let had: Vec<(u32, Option<u32>)> = one_only.into_iter()
+            .filter(|&(bit, one)| one && taken.iter().any(|(_, v)| v.attr & bit != 0))
+            .map(|(bit, _)| (bit, s.records.iter().map(|&(r, _)| r).find(|&r| s.attr(r) & bit != 0))).collect();
+        Arc::make_mut(&mut s.views).extend(taken.iter().copied());
+        for (bit, had) in had {
+            let keep = had.filter(|&r| s.attr(r) & bit != 0).or_else(|| taken.iter().find(|(_, v)| v.attr & bit != 0).map(|&(r, _)| r));
+            for &(r, _) in taken.iter().filter(|&&(r, v)| v.attr & bit != 0 && Some(r) != keep) {
+                self.set_rec_attr(s, r, s.attr(r) & !bit);
+            }
         }
+        // The record shows its state here.
+        for (r, _) in taken.iter().filter(|(r, _)| foreign.contains_key(r)) { self.set_rec_attr(s, *r, s.attr(*r)); }
     }
 
     /// Records are the container's (its arenas, `alloc_for_warpine`), so
@@ -2484,9 +2538,9 @@ impl Loader {
                         wm.windows_by_handle().find(|(h, w)| *h != hwnd && w.container.as_deref().is_some_and(|c| c.is_record(r)))
                             .map(|(h, _)| (r, h))
                     }).collect();
-                    wm.get_window_mut(hwnd).and_then(|w| w.container.as_deref_mut()).map(|s| {
+                    wm.get_window_mut(hwnd).and_then(|w| Some((w.style, w.container.as_deref_mut()?))).map(|(style, s)| {
                         s.insert_shared(&recs, order, parent, &foreign).map(|c| {
-                            self.take_views(s, &recs);
+                            self.take_views(s, style, &recs, &foreign);
                             // zOrder CMA_BOTTOM: under the others (CMA_TOP: on top).
                             if zorder == CMA_BOTTOM { s.lower(&recs); }
                             // An array's: the root records alone are counted.
@@ -2497,7 +2551,7 @@ impl Loader {
                 match inserted {
                     // With a sort function (CNRINFO.pSortRecord) the
                     // parent's children are sorted before the call returns.
-                    Some(Ok((count, sort))) if sort != 0 => self.cnr_start_sort(hwnd, sort, 0, Some(parent), count, true),
+                    Some(Ok((count, sort))) if sort != 0 => self.cnr_start_sort(hwnd, sort, 0, Some(parent), SortEnd { ret: count, keep: true, first: shown }),
                     Some(Ok((count, _))) => {
                         self.cnr_autoposition(hwnd);
                         self.cnr_show_first(hwnd, shown);
@@ -2562,15 +2616,10 @@ impl Loader {
                 _ => return invalid(u32::MAX),
             },
             // mp1 = start after (CMA_FIRST = from the start), mp2 = emphasis mask.
-            CM_QUERYRECORDEMPHASIS => {
-                let Some(all) = self.with_cnr(hwnd, |s, _| s.records.iter().map(|&(r, _)| (r, s.attr(r))).collect::<Vec<_>>())
-                    else { return invalid(u32::MAX) };
-                let start = if mp1 == CMA_FIRST { 0 } else {
-                    match all.iter().position(|&(r, _)| r == mp1) { Some(i) => i + 1, None => return invalid(u32::MAX) }
-                };
-                let mask = lo;
-                ApiResult::Normal(all[start..].iter().find(|&&(_, a)| a & mask == mask && mask != 0).map_or(0, |&(r, _)| r))
-            }
+            CM_QUERYRECORDEMPHASIS => match self.with_cnr(hwnd, |s, _| s.next_with(mp1, lo)) {
+                Some(Ok(r)) => ApiResult::Normal(r),
+                _ => return invalid(u32::MAX),
+            },
             // mp1 = record, mp2 = MPFROM2SHORT(on, emphasis).
             CM_SETRECORDEMPHASIS => {
                 // The cursor goes to a record; it is not taken from all.
@@ -2587,9 +2636,9 @@ impl Loader {
                     let Some(listed) = self.cnr_listed(hwnd, mp1, lo) else { return invalid(0) };
                     // Erased records come back, and what the program wrote
                     // in the records counts.
-                    self.with_cnr(hwnd, |s, _| {
+                    self.with_cnr(hwnd, |s, style| {
                         for r in &listed { s.erased.remove(r); }
-                        self.take_views(s, &listed);
+                        self.take_views(s, style, &listed, &HashMap::new());
                     });
                     if place != CMA_NOREPOSITION { self.cnr_autoposition(hwnd); }
                 }
@@ -2645,7 +2694,7 @@ impl Loader {
                 }).flatten().unwrap_or(0);
                 self.cnr_clamp_top(hwnd);
                 // Another sort function sorts what is there at once.
-                if sort != 0 { return Some(self.cnr_start_sort(hwnd, sort, 0, None, 1, true)); }
+                if sort != 0 { return Some(self.cnr_start_sort(hwnd, sort, 0, None, SortEnd { ret: 1, keep: true, first: None })); }
                 if mp2 & (CMA_FLWINDOWATTR | CMA_CNRTITLE) != 0 { self.cnr_autoposition(hwnd); }
                 self.repaint_control(hwnd);
                 ok(true)
@@ -2811,7 +2860,7 @@ impl Loader {
                     fail(PMERR_COMPARISON_FAILED);
                     return Some(ok(false));
                 }
-                self.cnr_start_sort(hwnd, mp1, mp2, None, 1, false)
+                self.cnr_start_sort(hwnd, mp1, mp2, None, SortEnd { ret: 1, keep: false, first: None })
             }
             // mp1 = PCNREDITDATA (pRecord, pFieldInfo, id), mp2 = 0.
             CM_OPENEDIT => {
@@ -3005,21 +3054,24 @@ impl Loader {
     fn cnr_first_shown(&self, hwnd: u32) -> Option<u32> {
         self.with_cnr(hwnd, |s, _| s.info.delta != 0 && (s.top > 0 || s.asked_above) && view_of(s.info.window_attr) != View::Icon)
             .filter(|&keeps| keeps)?;
-        let snap = self.snapshot(hwnd)?;
-        snap.rows.get(snap.top).map(|&(r, _)| r)
+        self.with_cnr(hwnd, |s, _| s.shown_rows().get(s.top).copied()).flatten()
     }
 
     /// Show record `first` first again, if it is still there.
     fn cnr_show_first(&self, hwnd: u32, first: Option<u32>) {
         let Some(first) = first else { return };
-        let Some(snap) = self.snapshot(hwnd) else { return };
-        if let Some(i) = snap.rows.iter().position(|&(r, _)| r == first) {
-            self.with_cnr(hwnd, |s, _| s.top = i.min(snap.max_top()));
-        }
+        let there = self.with_cnr(hwnd, |s, _| {
+            let i = s.shown_rows().iter().position(|&r| r == first)?;
+            s.top = i;
+            Some(())
+        }).flatten();
+        if there.is_some() { self.cnr_clamp_top(hwnd); }
     }
 
-    /// Keep the first shown row within the records.
+    /// Keep the first shown row within the records. Only a scrolled view
+    /// is measured for it.
     fn cnr_clamp_top(&self, hwnd: u32) {
+        if self.with_cnr(hwnd, |s, _| s.top) == Some(0) { return; }
         let Some(max) = self.snapshot(hwnd).map(|s| s.max_top()) else { return };
         self.with_cnr(hwnd, |s, _| s.top = s.top.min(max));
     }
@@ -3491,15 +3543,18 @@ impl Loader {
         // Room for so many squares, says the program: the window may have
         // grown since it asked.
         let room = self.read_at::<u32>(gi.checked_add(u64::from(GI_SQUARES)).unwrap_or(gi)).unwrap_or(0);
+        let Some(squares) = self.ptr_at(gi, u64::from(wide_offset(GI_PGRID, cnr::GRIDINFO, self.is_we()))) else { return false };
+        let told = if squares.is_null() { 0 } else { (count.min(room) as usize).min(MAX_GRID_SQUARES) as u32 };
+        // Before anything is written (ADR-0193).
+        if told != 0 && !self.output_ok_at(squares, (told * GRIDSQUARE_SIZE) as usize) { return false; }
         let w16 = |o: u32, v: i32| self.write_at::<u16>(gi.checked_add(u64::from(o))?, v.clamp(0, i32::from(i16::MAX)) as u16);
         if w16(GI_CX, g.square.0).and(w16(GI_CY, g.square.1)).and(w16(GI_ROWS, g.rows)).and(w16(GI_COLS, g.cols))
             .and(self.put_u32_at(gi, u64::from(GI_SQUARES), count)).is_none() {
             return false;
         }
-        let Some(squares) = self.ptr_at(gi, u64::from(wide_offset(GI_PGRID, cnr::GRIDINFO, self.is_we()))) else { return false };
-        if squares.is_null() { return true; }
+        if told == 0 { return true; }
         let unavail = self.with_cnr(hwnd, |s, _| s.unavail.clone()).unwrap_or_default();
-        (1..=(count.min(room) as usize).min(MAX_GRID_SQUARES) as u32).all(|n| {
+        (1..=told).all(|n| {
             let at = u64::from(n - 1) * u64::from(GRIDSQUARE_SIZE);
             let (l, b, r, t) = grid_square_rect(n, g.square, g.cols, g.height);
             let state = if unavail.contains(&n) { CMA_UNAVAIL } else { CMA_AVAIL };
@@ -3552,10 +3607,11 @@ impl Loader {
                 let (x, _, w, _) = snap.pane_rect(right);
                 return Some((x, row.1, w, row.3));
             }
-            let part = |x: i32, (w, h): (i32, i32)| (row.0 + x, row.1 + (row.3 - h) / 2, w, h);
+            // Far along a wide flowed view, no further than an i32 goes.
+            let part = |x: i32, (w, h): (i32, i32)| (row.0.saturating_add(x), row.1.saturating_add((row.3 - h) / 2), w, h);
             let text = snap.text_inset(i);
             vec![(extent & CMA_ICON != 0).then(|| snap.icon_inset(i).map(|x| part(x, snap.icon()))).flatten(),
-                 (extent & CMA_TEXT != 0).then_some((row.0 + text, row.1, (row.2 - text).max(0), row.3)),
+                 (extent & CMA_TEXT != 0).then_some((row.0.saturating_add(text), row.1, (row.2 - text).max(0), row.3)),
                  (extent & CMA_TREEICON != 0 && snap.tree.get(i).is_some_and(|t| t.1))
                      .then(|| part(snap.expander_x(i), (snap.expander_w(), snap.expander_w()))),
                  (extent & (CMA_ICON | CMA_TEXT | CMA_TREEICON) == 0).then_some(row)]
@@ -3649,6 +3705,8 @@ impl Loader {
         let detail = snap.view() == View::Detail;
         let complete = search & CMA_COMPLETE != 0;
         let hit = |(x, y, w, h): Rect| {
+            let (x, y, w, h) = (i64::from(x), i64::from(y), i64::from(w), i64::from(h));
+            let (l, b, r, t) = (i64::from(l), i64::from(b), i64::from(r), i64::from(t));
             let x_ok = detail || if complete { x >= l && x + w <= r } else { x < r && x + w > l };
             let y_ok = if complete { y >= b && y + h <= t } else { y < t && y + h > b };
             x_ok && y_ok
@@ -3708,10 +3766,11 @@ impl Loader {
     /// the application's function `pfn`: a call chain asking for each
     /// comparison, then `ret` (`keep`: also when the records changed
     /// meanwhile and the order was left alone).
-    fn cnr_start_sort(&self, hwnd: u32, pfn: u32, storage: u32, only: Option<u32>, ret: u32, keep: bool) -> ApiResult {
+    fn cnr_start_sort(&self, hwnd: u32, pfn: u32, storage: u32, only: Option<u32>, SortEnd { ret, keep, first }: SortEnd) -> ApiResult {
         let started = self.with_cnr(hwnd, |s, _| {
             let id = s.new_sort_id();
             let mut job = SortJob::new(id, pfn, storage, s.sibling_groups(only));
+            job.first = first;
             match job.step(None) {
                 Some(pair) => { s.sort = Some(job); Some((id, pair)) }
                 None => { s.sort = None; s.apply_sorted(&job.into_groups()); None }
@@ -3719,7 +3778,12 @@ impl Loader {
         });
         match started {
             None => ApiResult::Normal(0),
-            Some(None) => { self.cnr_autoposition(hwnd); self.repaint_control(hwnd); ApiResult::Normal(ret) }
+            Some(None) => {
+                self.cnr_autoposition(hwnd);
+                self.cnr_show_first(hwnd, first);
+                self.repaint_control(hwnd);
+                ApiResult::Normal(ret)
+            }
             Some(Some((job, (a, b)))) => self.start_chain(sort_chain(hwnd, job, pfn, storage, (a, b), ret, keep)),
         }
     }
@@ -3729,10 +3793,12 @@ impl Loader {
     /// they were.
     pub(crate) fn container_job_left(&self, hwnd: u32, job: u32) {
         // best effort: a container that is gone has no job to drop.
-        let _ = self.with_cnr(hwnd, |s, _| {
-            if s.sort.as_ref().is_some_and(|j| j.id == job) { s.sort = None; }
+        let first = self.with_cnr(hwnd, |s, _| {
+            let first = s.sort.take_if(|j| j.id == job).and_then(|j| j.first);
             if s.filter.as_ref().is_some_and(|f| f.0 == job) { s.filter = None; }
-        });
+            first
+        }).flatten();
+        self.cnr_show_first(hwnd, first);
     }
 
     /// A comparison of sort `job` returned `result` (a `SHORT`): the chain
@@ -3741,22 +3807,24 @@ impl Loader {
     pub(crate) fn container_sort_step(&self, tid: u32, hwnd: u32, job: u32, ret: u32, keep: bool, result: u32) -> ChainEnd {
         // What the message answers when the order was left alone.
         let left_alone = || ChainEnd::Return(if keep { ret } else { self.pm_fail_value(tid, PMERR_COMPARISON_FAILED, 0) });
-        enum Next { Ask(u32, u32, (u32, u32)), Done(bool) }
+        enum Next { Ask(u32, u32, (u32, u32)), Done(bool, Option<u32>) }
         let next = self.with_cnr(hwnd, |s, _| {
             let j = s.sort.as_mut().filter(|j| j.id == job)?;
             let (pfn, storage) = (j.pfn, j.storage);
             Some(match j.step(Some(result as u16 as i16)) {
                 Some(pair) => Next::Ask(pfn, storage, pair),
                 None => {
+                    let first = j.first;
                     let groups = s.sort.take().map(SortJob::into_groups).unwrap_or_default();
-                    Next::Done(s.apply_sorted(&groups))
+                    Next::Done(s.apply_sorted(&groups), first)
                 }
             })
         }).flatten();
         match next {
             Some(Next::Ask(pfn, storage, pair)) => ChainEnd::Next(Box::new(sort_chain(hwnd, job, pfn, storage, pair, ret, keep))),
-            Some(Next::Done(applied)) => {
+            Some(Next::Done(applied, first)) => {
                 self.cnr_autoposition(hwnd);
+                self.cnr_show_first(hwnd, first);
                 self.repaint_control(hwnd);
                 if applied { ChainEnd::Return(ret) } else { left_alone() }
             }
@@ -3901,6 +3969,25 @@ impl Loader {
         });
     }
 
+    /// Whether the record a queued notification of container `hwnd` names
+    /// has left it: the owner removed (and may have freed) it while it
+    /// handled an earlier one, so it is not told of it.
+    pub(super) fn container_record_left(&self, hwnd: u32, kind: OwnerCallKind) -> bool {
+        let rec = match kind {
+            OwnerCallKind::ContainerNotify { code, block } => match u32::from(code) {
+                CN_EMPHASIS => block[1],
+                CN_ENTER => block[2],
+                _ => 0,
+            },
+            OwnerCallKind::ContainerValue { code, mp2 }
+                if matches!(u32::from(code), CN_CONTEXTMENU | CN_HELP | CN_EXPANDTREE | CN_COLLAPSETREE) => mp2,
+            OwnerCallKind::InitDrag { code: CN_INITDRAG | CN_PICKUP, block } => block[1],
+            OwnerCallKind::DropHelp { code: CN_DROPHELP, block } => block[1],
+            _ => 0,
+        };
+        rec != 0 && self.with_cnr(hwnd, |s, _| !s.is_inserted(rec)) == Some(true)
+    }
+
     /// The selection mode of container `hwnd` (of `style`) in its view.
     fn cnr_sel_mode(&self, hwnd: u32, style: u32) -> SelMode {
         sel_mode_in(style, self.with_cnr(hwnd, |s, _| view_of(s.info.window_attr)).unwrap_or(View::Icon))
@@ -3909,6 +3996,13 @@ impl Loader {
     /// Make shown row `i` the cursored record and select as the style and
     /// keys `kc` ask (`toggle`: the multiple-selection Space / click).
     fn cnr_pick(&self, hwnd: u32, style: u32, rows: &[(u32, u32)], i: usize, kc: u32, toggle: bool) {
+        self.cnr_choose(hwnd, style, rows, i, kc, toggle);
+        self.cnr_follow(hwnd, rows[i].0, ScrollBy::User);
+        self.repaint_control(hwnd);
+    }
+
+    /// [`Self::cnr_pick`] before the view follows.
+    fn cnr_choose(&self, hwnd: u32, style: u32, rows: &[(u32, u32)], i: usize, kc: u32, toggle: bool) {
         let rec = rows[i].0;
         let mode = self.cnr_sel_mode(hwnd, style);
         let (shift, ctrl) = (kc & KC_SHIFT != 0, kc & KC_CTRL != 0);
@@ -3945,8 +4039,6 @@ impl Loader {
             }
         }
         self.cnr_set_emphasis(hwnd, rec, true, CRA_CURSORED);
-        self.cnr_follow(hwnd, rec, ScrollBy::User);
-        self.repaint_control(hwnd);
     }
 
     fn cnr_click(&self, hwnd: u32, style: u32, mp1: u32, mp2: u32) -> bool {
@@ -4015,21 +4107,24 @@ impl Loader {
             _ => return false,
         };
         // To an end of all there is, which the owner may have more of.
-        if snap.info.delta != 0 && let Some(by) = match vk { VK_HOME => Some(ScrollBy::Home), VK_END => Some(ScrollBy::End), _ => None } {
-            self.cnr_follow(hwnd, snap.rows[target].0, by);
-        }
+        // Asked for last: the owner may then free the records it was told of.
+        let by = match vk {
+            VK_HOME if snap.info.delta != 0 => ScrollBy::Home,
+            VK_END if snap.info.delta != 0 => ScrollBy::End,
+            _ => ScrollBy::User,
+        };
         let kc = fs & (KC_SHIFT | KC_CTRL);
         // Arrow keys move the selection with the cursor except with Ctrl
         // (extended) or in multiple selection.
         let mode = sel_mode_in(style, snap.view());
         let moves_selection = mode == SelMode::Single || (mode == SelMode::Extended && kc & KC_CTRL == 0);
         if moves_selection {
-            self.cnr_pick(hwnd, style, &snap.rows, target, kc, false);
+            self.cnr_choose(hwnd, style, &snap.rows, target, kc, false);
         } else {
             self.cnr_set_emphasis(hwnd, snap.rows[target].0, true, CRA_CURSORED);
-            self.cnr_follow(hwnd, snap.rows[target].0, ScrollBy::User);
-            self.repaint_control(hwnd);
         }
+        self.cnr_follow(hwnd, snap.rows[target].0, by);
+        self.repaint_control(hwnd);
         true
     }
 
@@ -5259,6 +5354,20 @@ mod tests {
         let more = f.alloc(5, 0);
         f.insert(more[0], 5, CMA_FIRST, 0);
         assert_eq!(first(), more[0], "at the start of the list");
+        // Sorted into their places: the same record is first.
+        f.wr(BUF + 0x600 + 4, SORT_PROC);
+        f.wr(BUF + 0x600 + 32, 10);
+        let by_place = |a: u32, b: u32| if a < b { -1 } else { 1 };
+        run_sort_any_storage(&f, f.loader.dispatch_builtin_control(f.cnr, CM_SETCNRINFO, BUF + 0x600, CMA_PSORTRECORD), &by_place);
+        f.send(WM_VSCROLL, CID_VSCROLL, SB_SLIDERPOSITION << 16 | 30);
+        let (was, at) = (first(), top());
+        f.send(CM_REMOVERECORD, f.array(&r[..2]), 2);
+        assert_eq!((first(), top()), (was, at - 2));
+        for (o, v) in [(0, 24), (RI_ORDER, CMA_END), (RI_PARENT, 0), (RI_INVALIDATE, 1), (16, 0), (RI_COUNT, 1)] { f.wr(BUF + o, v); }
+        for x in [r[1], r[0]] {
+            run_sort_any_storage(&f, f.loader.dispatch_builtin_control(f.cnr, CM_INSERTRECORD, x, BUF), &by_place);
+        }
+        assert_eq!((first(), top()), (was, at));
     }
 
     #[test]
@@ -6227,7 +6336,130 @@ mod tests {
                 f.loader.repaint_control(f.cnr);
             }
         }
+        // The origin is the program's too.
+        for i in 0..23 { f.wr(BUF + 0x600 + 4 * i, 0); }
+        for (i, x) in at.into_iter().enumerate() {
+            for y in at {
+                f.place(r[0], y, x);
+                f.wr(BUF + 0x600 + 24, x as u32);
+                f.wr(BUF + 0x600 + 28, y as u32);
+                assert_eq!(f.send(CM_SETCNRINFO, BUF + 0x600, CMA_PTLORIGIN), 1);
+                f.loader.repaint_control(f.cnr);
+                f.send(CM_SCROLLWINDOW, CMA_VERTICAL, if i % 2 == 0 { i32::MAX } else { i32::MIN } as u32);
+                f.send(CM_SCROLLWINDOW, CMA_HORIZONTAL, if i % 2 == 0 { i32::MIN } else { i32::MAX } as u32);
+                f.send(CM_SETCNRINFO, BUF + 0x600, CMA_PTLORIGIN);
+                for whole in [CMA_PARTIAL, CMA_COMPLETE] {
+                    // QUERYRECFROMRECT: cb, rclSearch, fsSearch.
+                    for (k, v) in [(0, 24), (4, i32::MIN as u32), (8, i32::MIN as u32), (12, i32::MAX as u32), (16, i32::MAX as u32), (20, whole)] {
+                        f.wr(BUF + 0x3C0 + k, v);
+                    }
+                    f.send(CM_QUERYRECORDFROMRECT, CMA_FIRST, BUF + 0x3C0);
+                }
+                f.send(WM_BUTTON1DOWN, Fx::at(20, 20), 0);
+            }
+        }
         f.notes();
+    }
+
+    /// The owner removes a record while it is told of an earlier thing: it
+    /// is not told of that record any more. Home and End select before they
+    /// ask for more records, which may free those there are.
+    #[test]
+    fn a_record_that_left_is_not_told_of() {
+        use super::super::pm_owner::OwnerSetup;
+        let f = fixture(0);
+        f.set_view(CV_TEXT);
+        let r = f.named(&["a", "b", "c"], 0);
+        for i in 0..23 { f.wr(BUF + 0x600 + 4 * i, 0); }
+        f.wr(BUF + 0x600 + 32, 1);
+        f.send(CM_SETCNRINFO, BUF + 0x600, CMA_DELTA);
+        f.key(VK_END, 0);
+        let calls: Vec<OwnerCall> = std::mem::take(&mut f.loader.shared.window_mgr.lock_or_recover().owner_calls).into();
+        let codes: Vec<u32> = calls.iter().filter_map(|c| match c.kind {
+            OwnerCallKind::ContainerNotify { code, .. } => Some(u32::from(code)), _ => None,
+        }).collect();
+        assert_eq!((codes.contains(&CN_EMPHASIS), codes.last()), (true, Some(&CN_QUERYDELTA)));
+        {
+            let mut wm = f.loader.shared.window_mgr.lock_or_recover();
+            let owner = wm.notify_target(f.cnr);
+            wm.get_window_mut(owner).unwrap().pfn_wp = 0x6000;
+        }
+        let value = |code: u32, mp2| OwnerCallKind::ContainerValue { code: code as u16, mp2 };
+        let told = |kind| !matches!(f.loader.owner_call_setup(&OwnerCall { control: f.cnr, kind }), OwnerSetup::Skip);
+        let kinds = [
+            OwnerCallKind::ContainerNotify { code: CN_EMPHASIS as u16, block: [f.cnr, r[1], CRA_SELECTED] },
+            OwnerCallKind::ContainerNotify { code: CN_ENTER as u16, block: [f.cnr, 0, r[1]] },
+            OwnerCallKind::InitDrag { code: CN_INITDRAG, block: [f.cnr, r[1], 0, 0, 0, 0] },
+            value(CN_CONTEXTMENU, r[1]), value(CN_HELP, r[1]), value(CN_EXPANDTREE, r[1]), value(CN_COLLAPSETREE, r[1]),
+        ];
+        assert!(kinds.into_iter().all(told));
+        f.send(CM_REMOVERECORD, f.array(&[r[1]]), 1 | u32::from(CMA_FREE) << 16);
+        for k in kinds { assert!(!told(k), "{k:?}"); }
+        assert!(told(OwnerCallKind::ContainerNotify { code: CN_ENTER as u16, block: [f.cnr, 0, 0] }), "no record: the container");
+        assert!(told(value(CN_GRIDRESIZED, 3 | 2 << 16)), "no record at all");
+        let OwnerSetup::Call { block, .. } = f.loader.owner_call_setup(&OwnerCall {
+            control: f.cnr, kind: OwnerCallKind::DropHelp { code: CN_DROPHELP, block: [BUF, r[1]] },
+        }) else { panic!("told, for its DRAGINFO") };
+        assert_eq!(block, [BUF, 0]);
+    }
+
+    /// A program that has no memory for the squares gets nothing at all.
+    #[test]
+    fn a_grid_question_answers_all_or_nothing() {
+        let f = fixture(0);
+        f.named(&["a"], 0);
+        let gi = BUF + 0x380;
+        for (o, v) in [(0, 20), (4, 0x7777_7777), (8, 0x7777_7777), (12, 4), (16, 0xFFFF_FFF0)] { f.wr(gi + o, v); }
+        assert_eq!(f.loader.message_failure(|| f.send(CM_QUERYGRIDINFO, gi, 0)), (0, PMERR_INVALID_PARAMETERS));
+        assert_eq!([4, 8, 12].map(|o| f.rd(gi + o)), [0x7777_7777, 0x7777_7777, 4]);
+    }
+
+    /// `CM_QUERYRECORDEMPHASIS` walks all selected records of the largest
+    /// container in one pass.
+    #[test]
+    fn walking_the_selection_is_linear() {
+        let mut s = CnrState::new(0);
+        s.heap.add_arena(0x10_0000, MAX_CNR_ITEMS as u32 * 64);
+        let r = s.heap.carve(ItemKind::Record, 64, MAX_CNR_ITEMS as u32).unwrap();
+        s.insert(&r, CMA_END, 0).unwrap();
+        s.views = Arc::new(r.iter().step_by(2).map(|&r| (r, RecView { attr: CRA_SELECTED, at: (0, 0) })).collect());
+        let start = std::time::Instant::now();
+        let (mut at, mut seen) = (CMA_FIRST, 0);
+        loop {
+            at = s.next_with(at, CRA_SELECTED).unwrap();
+            if at == 0 { break; }
+            seen += 1;
+        }
+        assert_eq!(seen, r.len().div_ceil(2));
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+        assert_eq!((s.next_with(1, CRA_SELECTED), s.next_with(CMA_FIRST, 0)), (Err(()), Ok(0)));
+    }
+
+    /// One cursor, and one selected record where one is: also when records
+    /// bring theirs, from the program or from another container.
+    #[test]
+    fn records_taken_in_bring_no_second_cursor() {
+        let f = fixture(0);
+        let second = f.second();
+        let on = CRA_SELECTED | CRA_CURSORED;
+        let with = |cnr: u32, bit: u32| f.loader.with_cnr(cnr, |s, _| {
+            s.records.iter().map(|&(r, _)| r).filter(|&r| s.attr(r) & bit != 0).collect::<Vec<_>>()
+        }).unwrap();
+        let r = f.alloc(3, 0);
+        for &x in &r { f.wr(x + RC_ATTR, on); }
+        f.insert(r[0], 3, CMA_END, 0);
+        assert_eq!((with(f.cnr, CRA_CURSORED), with(f.cnr, CRA_SELECTED)), (vec![r[0]], vec![r[0]]), "the first that brings it");
+        assert_eq!(f.rd(r[1] + RC_ATTR) & on, 0);
+        f.wr(r[2] + RC_ATTR, on);
+        f.changed(r[2]);
+        assert_eq!((with(f.cnr, CRA_CURSORED), with(f.cnr, CRA_SELECTED)), (vec![r[0]], vec![r[0]]), "it stays");
+        // Shared: the other container's emphasis and filter are its own.
+        f.wr(r[1] + RC_ATTR, CRA_FILTERED);
+        f.changed(r[1]);
+        for (o, v) in [(0, 24), (RI_ORDER, CMA_END), (RI_PARENT, 0), (RI_INVALIDATE, 1), (16, 0), (RI_COUNT, 3)] { f.wr(BUF + o, v); }
+        let ApiResult::Normal(n) = f.loader.dispatch_builtin_control(second, CM_INSERTRECORD, r[0], BUF) else { panic!() };
+        assert_eq!((n, with(second, on), with(second, CRA_FILTERED)), (3, vec![], vec![]));
+        assert_eq!((with(f.cnr, on), with(f.cnr, CRA_FILTERED)), (vec![r[0]], vec![r[1]]), "still its own");
     }
 
     #[test]

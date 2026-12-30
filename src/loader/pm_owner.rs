@@ -473,6 +473,10 @@ impl Loader {
         if wnd_proc == 0 || owner == call.control {
             return OwnerSetup::Skip;
         }
+        let record_left = self.container_record_left(call.control, call.kind);
+        // A drop's help is still asked for, on the container: the owner
+        // frees the DRAGINFO.
+        if record_left && !matches!(call.kind, OwnerCallKind::DropHelp { .. }) { return OwnerSetup::Skip; }
         match call.kind {
             OwnerCallKind::MeasureList { index } => OwnerSetup::Call {
                 wnd_proc, owner, msg: WM_MEASUREITEM, mp1: id & 0xFFFF, mp2: index, block: Vec::new(), hps: 0,
@@ -538,8 +542,9 @@ impl Loader {
                 }
             }
             // CNRDRAGINFO (both words pointers) or VSDRAGINFO (pDragInfo).
-            OwnerCallKind::DropHelp { code, block } => {
+            OwnerCallKind::DropHelp { code, mut block } => {
                 use super::pm_structs::cnr;
+                if record_left { block[1] = 0; }
                 let ptrs = if code == super::pm_container::CN_DROPHELP { cnr::TWO_POINTERS } else { cnr::FIRST_POINTER };
                 OwnerSetup::Call {
                     wnd_proc, owner, msg: WM_CONTROL, mp1: (code << 16) | (id & 0xFFFF), mp2: 0,

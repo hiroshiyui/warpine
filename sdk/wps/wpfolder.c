@@ -1823,8 +1823,9 @@ static void place_icons( WPFolder *somSelf, HWND cnr )
         }
     }
     _wpFreeIconPosData( somSelf );
+    /* The container takes the places from the records only when told. */
+    WinSendMsg( cnr, CM_INVALIDATERECORD, NULL, MPFROM2SHORT( 0, CMA_NOREPOSITION ) );
     if( moved ) store_icons( somSelf, cnr );
-    WinInvalidateRect( cnr, NULL, TRUE );
 }
 
 /* Every record's position in the icon view stored (.ICONPOS). */
