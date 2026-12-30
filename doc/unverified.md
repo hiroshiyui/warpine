@@ -14,10 +14,11 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **Keyboard menus** (ADR-0117):
   F10 highlighting without dropping, Alt's release as the toggle, the keys and the items they skip, F1's `WM_HELP` mp1 = 0 and that F1 is a system accelerator; `WM_INITMENU` / `WM_MENUEND` with `FID_MENU` for the bar and the bar item's id for a pull-down, the menu bar's handle in mp2 for pull-downs (which are no windows in Warpine), and `WM_MENUSELECT(FALSE)` on every highlight change.
 - **Slider button 2**: the arm jumping to the pointer at once, and the slider holding the pointer until button 2 is released.
-- **Notebook looks**: the back-page corners and the binding opposite, the rounded / polygon tab cuts (5 pels), the spiral loops, and a notebook button's `hImage` as a square left of its text.
+- **Notebook looks**:
+  the back-page corners and the binding opposite, the rounded / polygon tab cuts (5 pels), the spiral loops, and a notebook button's `hImage` as a square left of its text; `BKS_TABTEXT*` and `BKS_STATUSTEXT*` not counting with `BKS_TABBEDDIALOG`.
 - **Circular slider** (ADR-0120, `pm_circslider.rs`):
   its look and sizes, the defaults (0–100, value 0, step 1, a tick every 10), the 270° sweep from lower left (`CSS_360`:
-  from the top), what `CSS_POINTSELECT`, `CSS_MIDPOINT`, `CSS_PROPORTIONALTICKS` and `CSS_CIRCULARVALUE` do, the keys, `CSN_CHANGED` / `CSN_TRACKING` carrying the value as a SHORT (also for `CSM_SETVALUE`), `CSN_SETFOCUS` with TRUE / FALSE, and the refusals of an empty range, a step of 0 and a value outside the range;
+  from the top), what `CSS_MIDPOINT` and `CSS_PROPORTIONALTICKS` do, how fast the value scrolls to the pointer, `CSN_CHANGED` / `CSN_TRACKING` carrying the value as a SHORT (also for `CSM_SETVALUE`), `CSN_SETFOCUS` with TRUE / FALSE, and the refusals of an empty range, a step of 0 and a value outside the range;
   `CSN_QUERYBACKGROUNDCOLOR` asked on every paint, an answer of 0 keeping the default background.
 - **Menu cascades** (`pm_menubar.rs`):
   where a cascade opens (beside its row, overlapping the pull-down by 2 pels, to the left without room on the right, moved up to stay inside the frame), Right / Enter / a mnemonic opening it and Left / Esc closing it, Right inside it moving along the bar, and `WM_INITMENU` with the row's item id before it opens.
@@ -42,6 +43,13 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - `LM_DELETEITEM` out of range returning the count;
   - only the CUA clipboard keys (no Ctrl+C/X/V).
 - **Containers** (more in ADR-0065, 0067):
+  - (ADR-0249, round 7d) the order of squares for `CMA_PERIMETER` and of those past the grid; squares counted from the top; an icon snapped to the nearest free square, a tie to the lower number;
+  - the sign of the sort function's answer: a negative one puts p1 first, as in C; the Reference's table, which says the opposite, is taken as a misprint;
+  - `CN_QUERYDELTA` once for each time the threshold is passed, and again at the very end; the anchor of the view when records come above it;
+  - a view of rows moves by whole rows; the z-order counts in the icon view only; the workspace of the views of rows;
+  - what a hidden text leaves on the picture (selection, cursor); `CRA_SOURCE` as a dotted frame; column headings never drawn by the owner, the title's `pRecord` NULL;
+  - a record's own `flRecordAttr` and `ptlIcon` following the last change of any container;
+  - a picture in a heading as high as a line of text; a row of the details view with `CFA_TOP` / `CFA_BOTTOM` keeping 2 pels from its edge;
   - `CM_SETRECORDEMPHASIS` sending `CN_EMPHASIS`;
   - `CM_QUERYRECORDEMPHASIS` matching all bits;
   - `RECORDCORE.cb` as the core size;
@@ -67,12 +75,11 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - mouse / key selection rules read from the PM Guide.
 - **Notebooks**:
   - notifications on inserting the first page or deleting the top one;
-  - `BKM_QUERYPAGECOUNT` and end pages;
+  - the cursor over tabs and buttons, and where it begins; `BKN_NEWPAGESIZE` after any change of the page area;
   - `BKN_PAGESELECTEDPENDING` for `BKM_TURNTOPAGE`;
   - the owner of a loaded page dialog;
   - where the buttons' `WM_COMMAND` goes;
   - `BKA_MAXBUTTONID` as a limit;
-  - `BKM_SETTABCOLOR` taking RGB;
   - a tab bitmap replacing the text;
   - arrows scrolling without turning.
 - **Embedded dialogs** (ADR-0069):

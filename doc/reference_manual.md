@@ -4784,18 +4784,20 @@ Sliders (`SLS_OWNERDRAW`) and value sets (`VIA_OWNERDRAW` items, `VS_OWNERDRAW` 
 Menus measure their `MIS_OWNERDRAW` items with `WM_MEASUREITEM` too (see "Menus, message boxes and message queues").
 
 **Circular sliders.**
-A `WC_CIRCULARSLIDER` (`WinRegisterCircularSlider` succeeds; the class is always there) is a round dial with tick marks every tick increment, its value in the middle, a knob at the value, a − and a + button at its lower corners (not with `CSS_NOBUTTON`) and its window text under it (not with `CSS_NOTEXT`; `CSS_NONUMBER` hides the value, `CSS_NOTICKS` the ticks).
+A `WC_CIRCULARSLIDER` (`WinRegisterCircularSlider` succeeds;
+the class is always there) is a round dial with tick marks every tick increment, its value in the middle, a line towards the value (a knob with `CSS_CIRCULARVALUE`), a − and a + button at its lower corners (not with `CSS_NOBUTTON`) and its window text under it (not with `CSS_NOTEXT`;
+`CSS_NONUMBER` and `CSS_360` hide the value, `CSS_NOTICKS` the ticks).
 The dial sweeps 270° clockwise from lower left, a whole turn from the top with `CSS_360`. Messages:
-`CSM_SETRANGE` (mp1 = low, mp2 = high; FALSE unless low < high), `CSM_QUERYRANGE` (two PSHORT), `CSM_SETVALUE` (FALSE outside the range), `CSM_QUERYVALUE` (PSHORT), `CSM_QUERYRADIUS` (PUSHORT, pels), `CSM_SETINCREMENT` (mp1 = the step of the buttons and keys, not 0; mp2 = the tick spacing), `CSM_QUERYINCREMENT`, `CSM_SETBITMAPDATA` (kept, not drawn).
-Defaults: 0–100, value 0, step 1, a tick every 10. Dragging on the dial turns it (`CSS_POINTSELECT`:
-a press moves the value to the pointer); the buttons step; Left / Down and Right / Up step, Page Down / Page Up step by the tick spacing, Home / End go to the ends; `CSS_CIRCULARVALUE` with `CSS_360` wraps past the ends.
+`CSM_SETRANGE` (mp1 = low, mp2 = high; FALSE unless low < high), `CSM_QUERYRANGE` (two PSHORT), `CSM_SETVALUE` (FALSE outside the range), `CSM_QUERYVALUE` (PSHORT), `CSM_QUERYRADIUS` (PUSHORT, pels), `CSM_SETINCREMENT` (mp1 = the step of the buttons and keys, not 0; mp2 = the tick spacing), `CSM_QUERYINCREMENT`, `CSM_SETBITMAPDATA` (the pictures of the buttons, stretched to them).
+Defaults: 0–100, value 0, step 1, a tick every 10. Dragging on the dial turns it; a press on it scrolls the value to the pointer (`CSS_POINTSELECT`:
+sets it there at once). The buttons and Left / Right step; its other keys go to the dialog. `CSS_CIRCULARVALUE` with `CSS_360` wraps past the ends.
 The owner gets `WM_CONTROL` with `CSN_TRACKING` while the dial is dragged and `CSN_CHANGED` after a change (also from `CSM_SETVALUE`), mp2 = the value; `CSN_SETFOCUS` with mp2 = TRUE or FALSE.
 Each paint asks the owner for the background with `CSN_QUERYBACKGROUNDCOLOR` (mp2 NULL):
 a `CLR_*` / `SYSCLR_*` answer other than 0 is painted, and a changed answer repaints the slider. ADR-0120: the look and these details are Warpine's own.
 
 **Sliders.**
 A `WC_SLIDER` is a horizontal (`SLS_HORIZONTAL`) or vertical (`SLS_VERTICAL`) shaft with an arm, created with `SLDCDATA` (`WinCreateWindow` control data or a dialog item's `CTLDATA`) giving the increments and spacing of two scales; the primary scale (`SLS_PRIMARYSCALE1` / `SLS_PRIMARYSCALE2`) sets the positions the arm steps between.
-A spacing makes the shaft as long as the increments need; a spacing of 0 divides a shaft that fills the window.
+A spacing makes the shaft as long as the increments need; a spacing of 0 divides a shaft that fills the window, and the arm keeps its value when the window is sized.
 Scale 1 lies above a horizontal shaft and right of a vertical one, scale 2 below / left; ticks (`SLM_SETTICKSIZE`, none until set) and texts (`SLM_SETSCALETEXT`) are drawn on the primary scale.
 Positions are pixels from home: the left or bottom end, or the right / top end with `SLS_HOMERIGHT` / `SLS_HOMETOP`.
 `SLS_CENTER` / `SLS_TOP` / `SLS_BOTTOM` (`SLS_LEFT` / `SLS_RIGHT`) place the slider across the window; `SLS_BUTTONSLEFT` / `RIGHT` (`BOTTOM` / `TOP`) add two arrow buttons at that end; `SLS_RIBBONSTRIP` fills the shaft from home to the arm; `SLS_SNAPTOINCREMENT` snaps a released arm to the nearest increment; `SLS_READONLY` takes no input, draws a narrow arm and no buttons.
@@ -4825,12 +4827,14 @@ Only the top page's window (`BKM_SETPAGEWINDOWHWND`, usually a dialog loaded wit
 `pdlgtPage`), with `pfnPageDlgProc` and `pPageDlgCreateParams` (`WM_INITDLG`'s mp2); `bLoadDlg` TRUE loads it at once, FALSE when the page is first turned to (ADR-0064).
 
 *Layout.*
-Major tabs run down the right (`BKS_MAJORTABLEFT` / `TOP` / `BOTTOM` move them) and minor tabs along the bottom (along the right for top or bottom major tabs).
+Major tabs run down the side the back pages are on (`BKS_MAJORTABRIGHT` / `LEFT` / `TOP` / `BOTTOM` say another) and minor tabs along the bottom (along the right for top or bottom major tabs).
 The status line (`BKS_STATUSTEXT*` alignment) and two page buttons, previous and next, lie under the page, and back-page edges right of and below it.
+A tab or page-button size of 0 hides the part.
 `BKS_TABBEDDIALOG` puts the major tabs in a row on top, with no minor tabs; when a page is a minor one or has `BKA_STATUSTEXTON`, the status line and the page buttons lie under the page, and minor pages are reached by those buttons (Warpine's reading), else there are none.
 Tabs that do not fit their band scroll: two arrows at its end move it by one tab, and the current tab is brought into view at every turn.
 A tab shows its bitmap (`BKM_SETTABBITMAP`, stretched) instead of its text, on its own colour (`BKM_SETTABCOLOR`:
-mp2 an RGB colour, `BKA_AUTOCOLOR` for the notebook's). Notebook buttons (`BKM_SETNOTEBOOKBUTTONS`:
+mp2 an RGB colour, `BKA_AUTOCOLOR` for one of ten in turn). A tab with neither text nor bitmap is drawn by the owner (`WM_DRAWITEM`).
+Notebook buttons (with `BKS_BUTTONAREA`; `BKM_SETNOTEBOOKBUTTONS`:
 mp1 = how many, at most 32, mp2 → `NOTEBOOKBUTTON`s; ids up to `BKA_MAXBUTTONID`) are push buttons of kind `BS_NOTEBOOKBUTTON` in a row along the notebook's bottom, common to all pages; their `WM_COMMAND` goes to the top page's window.
 
 *Messages:*
@@ -4846,17 +4850,19 @@ mp1 = how many, at most 32, mp2 → `NOTEBOOKBUTTON`s; ids up to `BKA_MAXBUTTONI
 - `BKM_INVALIDATETABS`;
 - `BKM_SETPAGEINFO` / `QUERYPAGEINFO` (`BFA_PAGEDATA`, `PAGEFROMHWND`, `PAGEFROMDLGRES`, `PAGEFROMDLGTEMPLATE`, `STATUSLINE`, the tab texts and bitmaps).
 
-A bad page id gives `BOOKERR_INVALID_PARAMETERS`.
+A bad page id gives `BOOKERR_INVALID_PARAMETERS`; `WinGetLastError` has the reason, for every refused message.
 
 *Input.* A click on a tab turns to its page, and the page buttons turn one page.
-On a focused notebook, PageUp / PageDown turn one page, Left / Up and Right / Down go to the previous / next major tab, and Home / End to the first / last page.
-Other keys go to the notebook's owner, so in a dialog Tab moves from the notebook into its top page's controls and from the page's last control on to the dialog's next one.
+On a focused notebook, PageUp / PageDown turn one page, and Home / End go to the first / last page.
+The arrow keys, Tab and Backtab move a cursor over the tabs and buttons, and Space or Enter chooses. A letter turns to the tab with that mnemonic.
+Alt+Up goes from a page to the notebook, Alt+Down back.
+Other keys go to the notebook's owner; Tab past the notebook's end goes into its top page's controls, and from the page's last control on to the dialog's next one.
 
 *Notifications* go to the owner as `WM_CONTROL`.
 Every turn first sends `BKN_PAGESELECTEDPENDING` (mp2 → `PAGESELECTNOTIFY`); setting its `ulPageIdNew` to 0 keeps the current page.
 `BKN_PAGESELECTED` (mp2 → `PAGESELECTNOTIFY`: notebook, current and new page) and `BKN_PAGEDELETED` (mp2 → `DELETENOTIFY`:
 notebook, page window, page data, tab bitmap) are sent, so the owner has read them when the call that caused them returns.
-`BKN_NEWPAGESIZE` is posted when the notebook's size changes.
+`BKN_NEWPAGESIZE` tells that the page area changed, `BKN_HELP` (mp2 = the page) that F1 was pressed on a tab.
 
 A notebook button shows its `hImage` (a bitmap) left of its text.
 `BKS_ROUNDEDTABS` / `BKS_POLYGONTABS` cut the tabs' outer corners round or straight (square by default); `BKS_SPIRALBIND` draws loops along the page's bound edge; `BKS_BACKPAGESBR` / `BL` / `TR` / `TL` put the back pages towards that corner (bottom right by default), the binding on the other side.
@@ -4868,10 +4874,12 @@ Its rows, title and column-title bands, and the icon view's label lines, are as 
 *Records.*
 `CM_ALLOCRECORD` (mp1 = bytes of application data after the core, mp2 = number of records) returns the first of a chain of zeroed `RECORDCORE`s (`MINIRECORDCORE`s with `CCS_MINIRECORDCORE`) linked by `preccNextRecord`, with `cb` set to the core size.
 The application fills `pszIcon`, `pszText`, `pszName`, `pszTree` and its own fields directly; the container reads them when it paints, so a change shows after `CM_INVALIDATERECORD`.
+`flRecordAttr` and `ptlIcon` are different: a record may be in several containers, and each keeps the two for itself, as they were when the record was inserted or last invalidated.
+Written there, they count only after `CM_INVALIDATERECORD`; `CM_QUERYRECORDINFO` puts this container's into the record. The record itself has the last change of any container.
 `CM_INSERTRECORD` (a chain) and `CM_INSERTRECORDARRAY` (an array) take a `RECORDINSERT`:
-`pRecordOrder` is `CMA_FIRST`, `CMA_END` or the record to insert after, `pRecordParent` a parent for the tree hierarchy.
+`pRecordOrder` is `CMA_FIRST`, `CMA_END` or the record to insert after, `pRecordParent` a parent for the tree hierarchy (none: that of the record inserted after).
 They return the number of records, or 0 (a record not allocated by this container, or inserted already: `PMERR_RECORD_CURRENTLY_INSERTED`).
-`CM_REMOVERECORD` (mp2 = `MPFROM2SHORT(count, CMA_FREE | CMA_INVALIDATE)`, count 0 = all) also removes the records' children and returns the number left.
+`CM_REMOVERECORD` (mp2 = `MPFROM2SHORT(count, CMA_FREE | CMA_INVALIDATE)`, count 0 = all) also removes the records' children and returns the number of root records left; the view changes with `CMA_INVALIDATE` only.
 `CM_FREERECORD` refuses inserted records.
 `CM_QUERYRECORD` walks `CMA_FIRST` / `CMA_LAST` / `CMA_NEXT` / `CMA_PREV` / `CMA_PARENT` / `CMA_FIRSTCHILD` / `CMA_LASTCHILD`.
 
@@ -4879,11 +4887,15 @@ They return the number of records, or 0 (a record not allocated by this containe
 - `CV_TEXT` shows `pszText`, `CV_NAME` shows `pszName`, both in one column or flowing into columns with `CV_FLOW`.
 - `CV_DETAIL` shows one column per field info (`CM_ALLOCDETAILFIELDINFO`, `CM_INSERTDETAILFIELDINFO` with a `FIELDINFOINSERT`, `CM_QUERYDETAILFIELDINFO`, `CM_REMOVEDETAILFIELDINFO`, `CM_FREEDETAILFIELDINFO`).
   A column reads `CFA_STRING`, `CFA_ULONG`, `CFA_DATE` (`CDATE`, in the country's date format) or `CFA_TIME` (`CTIME`) at `offStruct` in each record.
-  It is aligned by `CFA_LEFT` / `CFA_RIGHT` / `CFA_CENTER`, separated by `CFA_SEPARATOR` / `CFA_HORZSEPARATOR`, hidden by `CFA_INVISIBLE`, and sized to its contents when `cxWidth` is 0.
-  `CA_DETAILSVIEWTITLES` shows the column titles.
+  Numbers, dates and times have the form of the session's locale.
+  A column's data are placed by `CFA_LEFT` / `CFA_RIGHT` / `CFA_CENTER` and `CFA_TOP` / `CFA_VCENTER` / `CFA_BOTTOM`, separated by `CFA_SEPARATOR` / `CFA_HORZSEPARATOR`, hidden by `CFA_INVISIBLE`, and sized to its contents when `cxWidth` is 0.
+  `CA_DETAILSVIEWTITLES` shows the column titles: texts, or pictures with `CFA_BITMAPORICON` in `flTitle`.
+  `CM_QUERYDETAILFIELDINFO` with `0x0200` added to the command tells how wide a column's data are.
 - `CA_CONTAINERTITLE` shows `pszCnrTitle` (`CA_TITLELEFT` / `CA_TITLERIGHT`, `CA_TITLESEPARATOR`).
 - `CV_ICON` (the default) shows each record's icon at `ptlIcon` (its lower-left corner, in workspace coordinates; `CNRINFO.ptlOrigin` is the workspace point at the work area's lower-left corner) with `pszIcon` centred under it, one line per line of the text.
-  `CM_ARRANGE(CMA_ARRANGESTANDARD, 0)` places the shown records in rows from the upper left, writing their `ptlIcon`, and scrolls back to the origin; with `CCS_AUTOPOSITION` the container does that whenever records are inserted, removed, filtered, sorted or invalidated.
+  `CM_ARRANGE(CMA_ARRANGESTANDARD, 0)` places the shown records in rows from the upper left, writing their `ptlIcon`, and scrolls back to the origin;
+  with `CCS_AUTOPOSITION` the container does that whenever records are inserted, removed, filtered, sorted or invalidated, or its size, font or title changes.
+  `CM_SETTEXTVISIBILITY` hides the texts beside pictures.
   The icon view scrolls by pels.
 - Pictures:
   the icon, name (icon left of `pszName`) and tree views (unless `CV_TREE | CV_TEXT`) draw each record's `hptrIcon`, or `hbmBitmap` with `CA_DRAWBITMAP` (unless `CA_DRAWICON` is also set), stretched to `slBitmapOrIcon` (the tree view:
@@ -4914,27 +4926,29 @@ the top level) at `pRecordOrder` (`CMA_FIRST`, `CMA_END` or a child); a record c
 `CM_SORTRECORD` (mp1 = `SHORT EXPENTRY pfnCompare(PRECORDCORE p1, PRECORDCORE p2, PVOID pStorage)`, mp2 = `pStorage`) sorts each level, the top level and each record's children separately.
 It calls the function once per comparison before it returns, and the result is stable. A negative or 0 result keeps p1 first.
 With `CNRINFO.pSortRecord` set (`CMA_PSORTRECORD`), each insertion sorts the parent's children with that function (`pStorage` NULL).
-If the function adds or removes records meanwhile, the order is left as it was and `CM_SORTRECORD` returns FALSE.
+If the function adds or removes records meanwhile, the order is left as it was and `CM_SORTRECORD` returns FALSE, as it does when there was nothing to compare.
 
 *Scrolling.*
 When the rows do not fit (and the view does not flow), a vertical scroll bar (`CID_VSCROLL`, `WinWindowFromID(hwndCnr, CID_VSCROLL)`) appears on the right.
 Its arrows, shaft and slider scroll the rows, and each move sends `CN_SCROLL` (mp2 → `NOTIFYSCROLL`: container, pels scrolled, `CMA_VERTICAL`).
 When the details view's columns, or the icon view's workspace, are wider than the container, a horizontal scroll bar (`CID_HSCROLL`) appears at the bottom and scrolls across (16 pels an arrow), sending `CN_SCROLL` with `CMA_HORIZONTAL`; `CM_SCROLLWINDOW(CMA_HORIZONTAL, pels)` scrolls across from the program.
+A container need not have all records of a large database: with `CNRINFO.cDelta` set the owner hears `CN_QUERYDELTA` (mp2 → `NOTIFYDELTA`) when the user comes within that many records of an end, or goes there with Home or End.
+Records inserted or removed above those shown leave them where they are.
 
 *Split details view.*
-`CNRINFO.pFieldInfoLast` (`CMA_PFIELDINFOLAST`) names the last column of the left pane and `xVertSplitbar` (`CMA_XVERTSPLITBAR`) where the split bar stands, in pels from the left (0:
-the middle). Each pane scrolls across on its own, with its own scroll bar (`CID_HSCROLL` on the left, `CID_RIGHTHSCROLL` on the right).
+`CNRINFO.pFieldInfoLast` (`CMA_PFIELDINFOLAST`) names the last column of the left pane and `xVertSplitbar` (`CMA_XVERTSPLITBAR`) where the split bar stands, in pels from the left; the view is split when both are set.
+Each pane scrolls across on its own, with its own scroll bar (`CID_HSCROLL` on the left, `CID_RIGHTHSCROLL` on the right); `CM_HORZSCROLLSPLITWINDOW` scrolls one from the program.
 Dragging the split bar with button 1 moves it, and `CM_QUERYCNRINFO` reports its new place; `CM_QUERYVIEWPORTRECT(MPFROM2SHORT(CMA_WINDOW, TRUE))` gives the right pane's area.
 
-*Owner drawing.* With `CA_OWNERDRAW` the owner draws every record, and a column with `CFA_OWNER` its cells:
-`WM_DRAWITEM` (mp1 = the container's id, mp2 → `OWNERITEM` with the item's rectangle relative to the container, `idItem` = `CMA_ICON` or `CMA_TEXT`, `fsState` TRUE when selected, `fsAttribute` = `flRecordAttr`, `hItem` → `CNRDRAWITEMINFO` with `pRecord` and `pFieldInfo`) is sent before the call that painted returns.
+*Owner drawing.* With `CA_OWNERDRAW` the owner draws every record, the title (`CMA_CNRTITLE`, no record) and the expanders of the tree icon and tree text views (`CMA_TREEICON`), and a column with `CFA_OWNER` its cells:
+`WM_DRAWITEM` (mp1 = the container's id, mp2 → `OWNERITEM` with the item's rectangle relative to the container, `idItem` = `CMA_ICON` or `CMA_TEXT`, 0 in the details view, `fsState` TRUE when selected, `fsAttribute` = `flRecordAttr`, `hItem` → `CNRDRAWITEMINFO` with `pRecord` and `pFieldInfo`) is sent before the call that painted returns.
 TRUE keeps what the owner drew; FALSE lets the container draw the item. *Background.*
 A container with `CA_OWNERPAINTBACKGROUND` whose procedure is subclassed (`WinSubclassWindow`) sends itself `CM_PAINTBACKGROUND` (mp1 → `OWNERBACKGROUND`:
 the container, a presentation space, `rclBackground` = the whole window, `idWindow` = its id) before the owner-drawn items; TRUE keeps the program's background and the container draws its contents over it, FALSE keeps the container's own.
 
 *Filtering.*
 `CM_FILTER` (mp1 = `BOOL EXPENTRY pfnFilter(PRECORDCORE p, PVOID pStorage)`, mp2 = `pStorage`) calls the function for every record before it returns; records it answers FALSE get `CRA_FILTERED` and are not shown, the others are shown.
-mp1 = NULL shows every record again.
+mp1 = NULL shows every record again. The answer is FALSE when the function left nothing out.
 `CM_QUERYRECORD` with `CMA_FILTER` added to the command (`MPFROM2SHORT(CMA_NEXT | CMA_FILTER, CMA_ITEMORDER)`) passes over filtered records.
 
 *Direct editing.*
@@ -4943,9 +4957,10 @@ A click in the container, `CM_CLOSEEDIT`, or the focus moving elsewhere without 
 `CN_REALLOCPSZ` asks the owner for room (`cbText` = the new text's bytes with the NUL); when it returns TRUE the container copies the text into the string `*ppszText` then points to — the owner may point it at a new buffer —, and `CN_ENDEDIT` follows.
 Esc, Alt + button 1 or scrolling discards the edit (`CN_ENDEDIT` only).
 Every notification's mp2 points to a `CNREDITDATA` (`ppszText` = the record's `PSZ` field, `id` = the container's id, `CID_LEFTDVWND` in the details view).
-`CCS_READONLY`, `CRA_RECORDREADONLY` and `CFA_FIREADONLY` prevent editing. The container title and column headings cannot be edited yet.
+`CCS_READONLY`, `CRA_RECORDREADONLY` and `CFA_FIREADONLY` prevent editing.
 
-`CM_SEARCHSTRING` finds a record by prefix or substring, with or without case. `CM_QUERYRECORDRECT` gives a shown record's rectangle (`fsExtent`:
+`CM_SEARCHSTRING` finds a record by prefix, substring or whole text (`CV_EXACTLENGTH`), with or without case, below collapsed records and in every column shown too.
+`CM_QUERYRECORDRECT` gives a record's rectangle, also one scrolled out of sight (`fsExtent`:
 `CMA_ICON` the icon, `CMA_TEXT` the text, both the two together), and `CM_QUERYVIEWPORTRECT(CMA_WINDOW)` gives the rows' area.
 `CM_QUERYRECORDFROMRECT` (mp1 = `CMA_FIRST` or the record to search after, mp2 → `QUERYRECFROMRECT`) returns the next shown record lying partly (`CMA_PARTIAL`) or wholly (`CMA_COMPLETE`) in the rectangle, in item order or, with `CMA_ZORDER`, topmost first.
 `CM_SCROLLWINDOW(CMA_VERTICAL)` scrolls by rows (by pels in the icon view).
@@ -4953,7 +4968,7 @@ Every notification's mp2 points to a `CNREDITDATA` (`ppszText` = the record's `P
 *Notifications* go to the owner as `WM_CONTROL`:
 - `CN_EMPHASIS` (mp2 → `NOTIFYRECORDEMPHASIS`: container, record, changed bits) and `CN_ENTER` (mp2 → `NOTIFYRECORDENTER`:
   container, `fKey`, record; from a double click or Enter) are sent, so the owner has read them when the call that caused them returns.
-- `CN_SETFOCUS` / `CN_KILLFOCUS` are posted.
+- `CN_SETFOCUS` / `CN_KILLFOCUS` tell of the focus.
 
 *Drag and drop.* A container takes part in drags (see "Drag and drop" below): `WM_BEGINDRAG` over it sends `CN_INITDRAG` to the owner (mp2 → `CNRDRAGINIT`:
 container, record under the pointer or NULL, desktop position, offset to the record's origin), and as a target it asks the owner with `CN_DRAGOVER` / `CN_DRAGLEAVE` / `CN_DROP` (mp2 → `CNRDRAGINFO`:
@@ -4972,7 +4987,10 @@ insertion puts them on top, `RECORDINSERT.zOrder` = `CMA_BOTTOM` at the bottom; 
 `CM_SETGRIDINFO` (mp1 → `GRIDINFO`, mp2 = repaint at once) sets the grid square (`cxGrid` × `cyGrid`, up to 1024; both 0:
 Warpine's default), or, with `pGrid`, marks the squares (one `GRIDSQUARE` per square of the grid, `ulState` `CMA_AVAIL` or `CMA_UNAVAIL`; a bad number or mark refuses them all); `CM_QUERYGRIDINFO` reports the square, the rows and columns of the work area and the number of squares, and with `pGrid` each square:
 its number (from 1, row by row from the upper left), mark and rectangle in the container window.
-`CM_ARRANGE(CMA_ARRANGEGRID, 0)` puts the icons in squares row by row from the upper left, `CM_ARRANGE(CMA_USER, 0)` only in the available squares (then past the grid); mp2 = `CMA_ARRANGESELECTED` arranges only the selected records.
+`CM_ARRANGE(CMA_ARRANGEGRID, pattern)` puts the icons in squares from the top (`CMA_TOP`), `CMA_BOTTOM`, `CMA_LEFT` or `CMA_RIGHT`, along three sides (`CMA_PERIMETER`), or only in the available squares and then past the grid (`CMA_USER`).
+Not yet: `CMA_ARRANGESELECTED`, where the user points at the place for the selected records.
+With `CV_GRID` an icon that is dropped goes to the nearest square (`CM_SNAPTOGRID` does it from the program).
+`CM_QUERYDRAGIMAGE` gives a record's picture for a drag.
 When a size change gives the grid other rows or columns, every square is available again and the owner gets `WM_CONTROL` `CN_GRIDRESIZED` (mp2 = rows, columns).
 `CM_ERASERECORD` (mp1 = record) leaves a record out of the view until `CM_INVALIDATERECORD` names it or every record.
 `CM_QUERYVIEWPORTRECT(MPFROM2SHORT(CMA_WORKSPACE, …))` gives the workspace in workspace coordinates (the icon view:
@@ -5072,7 +5090,8 @@ Items fill the window divided by rows and columns until `VM_SETMETRICS(VMA_ITEMS
 Messages:
 `VM_SETITEM`, `VM_QUERYITEM` (a text item through a `VSTEXT`; a buffer length of 0 returns the length), `VM_SETITEMATTR`, `VM_QUERYITEMATTR`, `VM_SELECTITEM`, `VM_QUERYSELECTEDITEM`, `VM_SETMETRICS`, `VM_QUERYMETRICS`.
 Row 1, column 1 is selected at first; the selected item has a black box (`PP_HILITEBACKGROUNDCOLOR`, the PM Guide's "default border"), the selection cursor of a focused value set a dotted outline; the borders take `PP_BORDERCOLOR`, text items `PP_FOREGROUNDCOLOR` and `PP_FONTNAMESIZE`, the background `PP_BACKGROUNDCOLOR`.
-A click selects an item, a double click or Enter sends `VN_ENTER`; the arrow keys move the selection, Home / End to the ends of the row, Ctrl+Home / Ctrl+End to the first / last item, PageUp / PageDown to the top / bottom row.
+A click selects an item, a double click or Enter sends `VN_ENTER`; the arrow keys move the selection, Home / End to the ends of the row (Home:
+the rightmost column with `VS_RIGHTTOLEFT`), Ctrl+Home / Ctrl+End to the first / last item, PageUp / PageDown to the top / bottom row.
 The owner gets `WM_CONTROL` with `VN_SELECT` and `VN_ENTER` (mp2 = `MPFROM2SHORT(row, column)`), `VN_HELP` when it receives `WM_HELP` (mp2 = the selection cursor's row and column), `VN_SETFOCUS` and `VN_KILLFOCUS`.
 The items' grid lies at the bottom left inside the border, so what its size leaves over is on the top and right sides.
 A `VIA_OWNERDRAW` item is drawn by the owner (`WM_DRAWITEM`, `idItem` = `VDA_ITEM`, `hItem` = `MPFROM2SHORT(row, column)`, `rclItem` the item);
@@ -5081,7 +5100,8 @@ a `VS_OWNERDRAW` value set asks its owner for the area its grid leaves over (`VD
 Drag and drop: `WM_BEGINDRAG` on a `VIA_DRAGGABLE` item sends `VN_INITDRAG` (mp2 → `VSDRAGINIT`:
 the value set, the pointer in desktop coordinates, its offset to the item's origin, the row and column); as a target the value set asks its owner with `VN_DRAGOVER` / `VN_DRAGLEAVE` / `VN_DROP` (mp2 → `VSDRAGINFO`:
 the `DRAGINFO` and the row and column of the `VIA_DROPONABLE` item under the pointer, 0 and 0 elsewhere), passing the reply to `DM_DRAGOVER` on, and `VN_DROPHELP` when F1 was pressed over it during a drag.
-Not yet: `VN_HELP`.
+A new size of the window brings the default item size and spacing back. In a `VS_TEXT` value set a letter selects the item with that mnemonic.
+A message that is refused leaves its reason for `WinGetLastError`.
 
 **Text cursor.**
 `WinCreateCursor` creates the cursor of the calling thread's message queue (a queue has one;

@@ -54,7 +54,7 @@ The guest memory manager (`MemoryManager`) hands out page-sized blocks. A block 
 
 - **Status:** Accepted (the PM / WPS plan, move L6).
 - **Decision.**
-  - **One record, several containers.** A record a container allocated (`CM_ALLOCRECORD`) may also be inserted into other containers of the program: the same memory, and so the same text and attributes, in each.
+  - **One record, several containers.** A record a container allocated (`CM_ALLOCRECORD`) may also be inserted into other containers of the program: the same memory, and so the same text, in each. (The attributes and the icon's place are each container's own since ADR-0249's addendum of round 7d.)
   - **Owners.** The container that allocated it stays its owner, and each other container keeps it in `CnrState::shared_in`.
   - **Freeing waits for the last holder.** `CM_FREERECORD` refuses a record any container still holds (`PMERR_RECORD_CURRENTLY_INSERTED`). `CM_REMOVERECORD` with `CMA_FREE` frees it, by its owner, only when no other container holds it.
   - **A destroyed owner takes its records along.** Its shared records leave the other containers before its heap goes.

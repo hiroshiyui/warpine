@@ -69,6 +69,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - **MLEs:** search round the end, a double click selects a word, Page Up and Page Down, Ctrl+Delete, exports and imports in parts.
   - **Buttons and static controls** size themselves to their contents; a static control's picture can be changed (`SM_SETHANDLE`).
   - **Spin buttons** take `SPBCDATA`, go on from what was typed, and fill up with zeros.
+- **Containers, notebooks, sliders and value sets as PM has them** (round 7d of the stable APIs, ADR-0249):
+  - **A container of a large database works:** the owner is asked for more records in time (`CN_QUERYDELTA`). Very many records are walked and selected quickly.
+  - **A record in several containers** has a selection, a cursor and an icon place of its own in each.
+  - **Also new:** `CM_HORZSCROLLSPLITWINDOW`, `CM_QUERYDRAGIMAGE`, `CM_SETTEXTVISIBILITY`; the grid view (`CV_GRID`, `CM_SNAPTOGRID`); five patterns for `CM_ARRANGE`; searches for a whole text (`CV_EXACTLENGTH`);
+    data at the top, in the middle or at the bottom of their row, pictures as column headings, numbers in the locale's form.
+  - **Notebooks work by keyboard:** Tab and the arrows move over tabs and buttons, a letter turns to its tab, Alt+Up leaves a page and Alt+Down enters it.
+  - **Value sets** choose an item by the letter of its text. Sliders without a spacing keep their value when they are sized.
+  - **A refused message says why:** `WinGetLastError` has the reason its page names.
 - **Lists of the errors PM's calls give, and of PM's messages and styles:** which are kept, which may still change, which are missing (reference manual, *PMWIN*).
 - **A list of the errors each of the kernel's calls gives** (reference manual, *What the kernel's calls answer*), which a test program shows one by one.
 - **The setting `calls.missing`** (`--missing-calls`, `WARPINE_MISSING_CALLS`): with `fail` a missing call answers with an error and the 32-bit program goes on, as before.
@@ -166,6 +174,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   | `MLM_SEARCH` from the text's end, or with the stop not after the start | nothing found | goes on from the beginning: a loop that counts matches stops at the first one before its start |
   | `LM_INSERTITEM` past the end | taken as the end | `LIT_ERROR` |
   | A radio or user button clicked twice | `BN_CLICKED` twice | then `BN_DBLCLICKED` |
+  | Containers: `flRecordAttr` and `ptlIcon` written into a record | counted at the next painting | count when the record is inserted or invalidated (`CM_INVALIDATERECORD`) |
+  | Containers: the pattern of `CM_ARRANGE` | in the first parameter | in the second |
+  | Containers: the split details view | one of `pFieldInfoLast` and `xVertSplitbar` was enough | both must be set |
+  | `CM_REMOVERECORD`, `CM_REMOVEDETAILFIELDINFO` without `CMA_INVALIDATE` | redrawn | not redrawn; the answer counts root records |
+  | `CM_FILTER`, `CM_SORTRECORD` that change nothing | `TRUE` | `FALSE` |
+  | `CM_QUERYVIEWPORTRECT` with `CMA_WORKSPACE` | what the records cover | the work area, in workspace coordinates |
+  | A tree view: how many records are selected | as the style says | one |
+  | `CA_OWNERDRAW` | the owner draws records | the title and the tree's expanders too; `idItem` is 0 in the details view |
+  | Notebook buttons without `BKS_BUTTONAREA` | shown | none |
+  | `SLM_QUERYTICKPOS` of a tick that is not there | −1 | 0 |
+  | A circular slider's keys | arrows, Page Up, Home and so on | Left and Right; the others reach the dialog |
+  | A circular slider without `CSS_CIRCULARVALUE`; with `CSS_360` | a knob; the value in the middle | a line; no value |
+  | Home in a value set from right to left | the leftmost item | the rightmost, as its first |
+  | A text too long for a tab, a scale or an item | cut | refused |
 - **Five calls that no public source describes** are provisional: `DosQueryFileMode16`, `DosRawReadNPipe`, `DosRawWriteNPipe`, `DosFlatToSel` and `DosSelToFlat`.
 - **The SDK's `MUST_HAVE_*`** have the values of the public headers. Programs built with the old ones find nothing when they search for folders only: build them again.
 

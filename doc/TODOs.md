@@ -207,8 +207,13 @@ The object model is SOM (ADR-0127).
   - overtyping (`EM_SETINSERTMODE`, `EN_INSERTMODETOGGLE`), `ES_SBCS` / `ES_DBCS` / `ES_MIXED`, `ES_COMMAND`, `WM_QUERYCONVERTPOS` of the fields;
   - in an MLE: a line break as one character, `MLN_MARGIN`, `MLN_SEARCHPAUSE`, what `MLM_QUERYUNDO` names, the wait pointer while drawing is off;
   - in menus: pictures (`MIS_BITMAP`), several columns (`MIS_BREAK*`), `MIS_BUTTONSEPARATOR`, `MIA_FRAMED`, `MS_VERTICALFLIP`, `MS_TITLEBUTTON`, items of the bar and of pop-up menus drawn by their owner;
-  - a control's data asked for with `WM_QUERYWINDOWPARAMS`;
+  - a control's data asked for with `WM_QUERYWINDOWPARAMS` (sliders and value sets have it);
   - `SPBS_NOBORDER` drawn without a border.
+
+- [ ] **Containers and notebooks, left by round 7d** (ADR-0249's addendum):
+  - `CM_ARRANGE` with `CMA_ARRANGESELECTED`: the user points at the place for the selected records;
+  - the list of all pages of a `BKS_TABBEDDIALOG` notebook, by button 2;
+  - `CRA_DROPONABLE` acted on by the container itself.
 
 **Window effects** (the maintainer's request, 2026-12-19; ADR-0216, accepted 2026-12-23: built in four stages by 2026-12-24)
 - [ ] The effects' frames on an actual graphics card compared with the CPU's (the tests run on SDL's software renderer).

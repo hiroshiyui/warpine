@@ -918,7 +918,9 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   the dialog's own message; replacing an existing file:
   No keeps the dialog, Yes ends it); a font dialog with `FNTS_OWNERDRAWPREVIEW` whose owner paints the preview, three-state emphasis boxes, `flStyleMask`; 56 ok/FAIL lines and a golden picture of the Open dialog *Calls:*
   WinFileDlg, WinDefFileDlgProc, WinFontDlg, SplEnumQueue, SplQmOpen, DevEscape
-- **pm_switch_dde_test** — Switch-list entries, atom tables (string and integer atoms, usage counts), a DDE conversation between two windows, `WinQuerySessionTitle` / `WinQueryTaskTitle` / `WinQueryTaskSizePos`, `WinStartApp` of a copy of itself (its first frame taking `swpInitial` and `pszTitle`, `SAF_BACKGROUND`) and `WM_APPTERMINATENOTIFY`, `DosInsertMessage` / `DosQueryMessageCP`;
+- **pm_switch_dde_test** — Switch-list entries, atom tables (string and integer atoms, usage counts), a DDE conversation between two windows (a request, a command, an item kept up to date, data sent unasked),
+  `WinQuerySessionTitle` / `WinQueryTaskTitle` / `WinQueryTaskSizePos`, `WinStartApp` of a copy of itself (its first frame taking `swpInitial` and `pszTitle`, `SAF_BACKGROUND`) and `WM_APPTERMINATENOTIFY`,
+  `DosInsertMessage` / `DosQueryMessageCP`;
   90 ok/FAIL lines.
   The child copy finds its mode in `pib_pchcmd` *Calls:* WinStartApp, WinAddSwitchEntry, WinQuerySwitchList, WinAddAtom, WinDdeInitiate, DosInsertMessage
 - **nest_test** — Starts itself through `DosExecPgm` without end; Warpine stops it at the process nesting limit (8 copies, one `refused rc=89` line, exit code 8) *Calls:* DosExecPgm, DosGetInfoBlocks
@@ -1111,17 +1113,18 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   `DM_DRAGERROR` answered `DME_REPLACE` and with a new name; Alt+F8 set as `SV_BEGINDRAGKB` (WM_BEGINDRAG with fPointer FALSE); ok/FAIL lines, a golden picture *Calls:*
   DrgDragFiles, WinSetSysValue (SV_BEGINDRAGKB), DrgQueryDraginfoPtr, DrgQueryDraginfoPtrFromHwnd, DrgReallocDraginfo, DM_DRAGOVER / DM_DROP / DM_DRAGLEAVE, WM_ENDDRAG, WinDefWindowProc
 - **pm_cnrtree_test** — WC_CONTAINER, stage 2a:
-  CM_SORTRECORD calling the guest comparison function with pStorage, sorting each tree level, a CNRINFO pSortRecord placing an insertion, CM_EXPANDTREE / CM_COLLAPSETREE with CN_EXPANDTREE / CN_COLLAPSETREE, a click on the expander, the scroll bar's down arrow with CN_SCROLL (27 checks, golden picture) *Calls:*
+  CM_SORTRECORD calling the guest comparison function with pStorage, sorting each tree level, a CNRINFO pSortRecord placing an insertion, CM_EXPANDTREE / CM_COLLAPSETREE with CN_EXPANDTREE / CN_COLLAPSETREE, a click on the expander, the scroll bar's down arrow with CN_SCROLL (golden picture) *Calls:*
   CM_SORTRECORD, CM_EXPANDTREE, CM_COLLAPSETREE, CN_SCROLL, WinWindowFromID(CID_VSCROLL)
 - **pm_cnrgrid_test** — WC_CONTAINER, third stage:
   a tree view with tree lines, a TREEITEMDESC folder expander and CM_MOVETREE (and one refused under its own child);
   an icon view with a record stacked at the bottom, CM_SETGRIDINFO / CM_QUERYGRIDINFO / CM_ARRANGE on the grid, a square marked unavailable through GRIDINFO.pGrid and CM_ARRANGE(CMA_USER) skipping it, CM_ERASERECORD, CM_QUERYVIEWPORTRECT(CMA_WORKSPACE), CN_HELP;
-  a scripted session with a button-2 click and Shift+F10 (CN_CONTEXTMENU) and the wheel (CN_SCROLL) (24 checks, golden picture);
+  the patterns of CM_ARRANGE, CM_SNAPTOGRID, CM_SETTEXTVISIBILITY, CM_QUERYDRAGIMAGE, more records asked for (CN_QUERYDELTA), refused messages with their errors;
+  a scripted session with a button-2 click and Shift+F10 (CN_CONTEXTMENU) and the wheel (CN_SCROLL) (76 checks, golden picture);
   the icon container subclassed with CA_OWNERPAINTBACKGROUND painting its own background (CM_PAINTBACKGROUND), and a CM_OPENEDIT edit kept when the focus moves to the tree *Calls:*
   CM_MOVETREE, CM_SETGRIDINFO, CM_QUERYGRIDINFO, CM_ARRANGE, CM_ERASERECORD, WM_CONTEXTMENU, CN_CONTEXTMENU, CN_HELP, CM_PAINTBACKGROUND, CM_OPENEDIT, CN_REALLOCPSZ, CN_ENDEDIT, WinSubclassWindow
 - **pm_cnrdetail_test** — WC_CONTAINER details view, second stage:
   four columns wider than the container split after the first at pFieldInfoLast / xVertSplitbar, CM_QUERYVIEWPORTRECT of both panes, CM_SCROLLWINDOW across with CN_SCROLL (CMA_HORIZONTAL), an owner-drawn CFA_OWNER column (WM_DRAWITEM with a CNRDRAWITEMINFO, one cell left to the container with FALSE), title edits by message;
-  a scripted session dragging the split bar, scrolling the right pane and editing the title and a heading (28 checks, golden picture) *Calls:*
+  a scripted session dragging the split bar, scrolling the right pane and editing the title and a heading; a record's state in this container (CM_QUERYRECORDINFO), a search for a whole text (38 checks, golden picture) *Calls:*
   CM_SETCNRINFO (CMA_PFIELDINFOLAST, CMA_XVERTSPLITBAR), CM_QUERYVIEWPORTRECT, CM_SCROLLWINDOW, WM_DRAWITEM, CM_OPENEDIT (CID_CNRTITLEWND), CN_REALLOCPSZ
 - **pm_cnricon_test** — WC_CONTAINER, stage 2b:
   the icon view with system icons, CM_FILTER calling the guest filter function with pStorage, CMA_FILTER, CM_ARRANGE writing ptlIcon, CM_QUERYRECORDRECT (CMA_ICON) / CM_QUERYRECORDFROMRECT, CM_OPENEDIT / CM_CLOSEEDIT with a refused CN_REALLOCPSZ;
@@ -1154,7 +1157,7 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   BKM_INSERTPAGE / QUERYPAGEID / QUERYPAGECOUNT / tab and status texts / page data / page windows / CALCPAGERECT, BKN_PAGESELECTED sent before BKM_TURNTOPAGE returns, clicks on major and minor tabs, typing on a page, BKN_PAGEDELETED (42 checks, golden picture) *Calls:*
   WinCreateWindow(WC_NOTEBOOK), BKM_*, WinLoadDlg, WM_CONTROL(BKN_*)
 - **pm_notebook_dlg_test** — A BKS_TABBEDDIALOG notebook in a dialog (its Undo notebook button with a picture):
-  page dialogs loaded by BKM_SETPAGEINFO at once, on the first turn and from a template in memory (DosGetResource), BKN_PAGESELECTEDPENDING refusing a turn, notebook buttons whose WM_COMMAND reaches the top page, a tab colour and a tab bitmap, scroll arrows, Tab into the page and out to Close (35 checks, golden picture) *Calls:*
+  page dialogs loaded by BKM_SETPAGEINFO at once, on the first turn and from a template in memory (DosGetResource), BKN_PAGESELECTEDPENDING refusing a turn, notebook buttons whose WM_COMMAND reaches the top page, a tab colour and a tab bitmap, scroll arrows, Tab into the page and out to Close (38 checks, golden picture) *Calls:*
   BKM_SETPAGEINFO, BKM_SETNOTEBOOKBUTTONS, BKM_SETTABCOLOR, BKM_SETTABBITMAP, WM_CONTROL(BKN_PAGESELECTEDPENDING), DosGetResource, WinDlgBox
 - **pm_session_colors_test** — The system colours are the session's (ADR-0154):
   the program starts itself again as a second program that sets `SYSCLR_BACKGROUND` and `SYSCLR_WINDOW`; the first gets `WM_SYSCOLORCHANGE` and reads both new colours, and the desktop is drawn in the new background; ok/FAIL lines *Calls:*

@@ -210,3 +210,25 @@ For programs already built, `place_unplaced` (`pm_place.rs`) gives the shell's p
 **Provisional besides decision 8:** the messages and styles marked so in `targets/pm_messages.toml`.
 
 **Left open:** `doc/TODOs.md`, *Dialogs, menus and controls, left by round 7c*; Warpine's own choices: `doc/unverified.md`.
+
+## Addendum 2026-12-31: containers, notebooks, sliders and value sets (round 7d)
+
+**Done:** decision 7 for the five controls that were left, and with them both lists: every message, notification and style of the chapters gone through has a line in `targets/pm_messages.toml` and, unless it is missing, a test that uses it.
+
+- **Safety first.** Containers held up neither to records that go away while the owner is told, nor to a hundred thousand of them: an index of the tree, bounds that warn, and one change under one lock.
+- **What a record is in a container is the container's.**
+  `CnrState::views` keeps `flRecordAttr` and `ptlIcon` as they were when the record was inserted or invalidated, as the PM Programming Guide has it.
+  The record's own fields follow the last change, for programs that read them there.
+  This supersedes ADR-0043's "the same attributes in each".
+- **The workspace** (`CMA_WORKSPACE`) is the work area in the workspace's coordinates. This supersedes ADR-0067's rectangle of what the records cover.
+- **Records on demand:** `CN_QUERYDELTA` near an end, the view kept where it is when records come or go above it.
+- **Keyboards:** a notebook has a cursor of its own; a circular slider leaves the dialog's keys to the dialog.
+
+**Other than decided:**
+
+- **The sort function's sign** stays as in C: a negative answer puts the first record first. The Reference's table says the opposite, and is taken as a misprint.
+- **`CCS_VERIFYPOINTERS`** changes nothing: records are always looked for.
+
+**Provisional besides decision 8:** `CM_ARRANGE` (its selection with the pointer is missing), `BKS_TABBEDDIALOG` (the list of its pages is), `CRA_DROPONABLE`.
+
+**Left open:** `doc/TODOs.md`, *Containers and notebooks, left by round 7d*; Warpine's own choices: `doc/unverified.md`.
