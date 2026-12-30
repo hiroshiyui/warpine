@@ -5214,7 +5214,7 @@ Samples: `pm_send_test`, `pm_focus_test`, `pm_input_test`, `pm_queue_test`, `pm_
 | `GpiBeginPath` | `ALREADY_IN_PATH`, `INV_PATH_ID` |
 | `GpiBitBlt` | `INCORRECT_DC_TYPE`, `INV_BITBLT_MIX`, `INV_BITBLT_STYLE`, `INV_COORDINATE`, `INV_LENGTH_OR_COUNT`, `NO_BITMAP_SELECTED` |
 | `GpiBox` | `INV_BOX_CONTROL`, `INV_BOX_ROUNDING_PARM`, `INV_COORDINATE`, *`INV_LENGTH_OR_COUNT`* |
-| `GpiCallSegmentMatrix` | `CALLED_SEG_IS_CHAINED`, `CALLED_SEG_IS_CURRENT`, `CALLED_SEG_NOT_FOUND`, *`COORDINATE_OVERFLOW`*, `INV_LENGTH_OR_COUNT`, `INV_MATRIX_ELEMENT`, `INV_SEG_NAME`, `INV_TRANSFORM_TYPE`, *`SEG_CALL_RECURSIVE`*, `SEG_CALL_STACK_EMPTY`, an element's |
+| `GpiCallSegmentMatrix` | `CALLED_SEG_IS_CHAINED`, `CALLED_SEG_IS_CURRENT`, `CALLED_SEG_NOT_FOUND`, *`COORDINATE_OVERFLOW`*, `INV_LENGTH_OR_COUNT`, `INV_MATRIX_ELEMENT`, `INV_SEG_NAME`, `INV_TRANSFORM_TYPE`, *`SEG_CALL_RECURSIVE`*, `SEG_CALL_STACK_EMPTY`, *`STOP_DRAW_OCCURRED`*, an element's |
 | `GpiCharString`, `GpiQueryColorData`, `GpiQueryDeviceBitmapFormats`, `GpiQueryFontMetrics`, `GpiQueryFonts`, `GpiQueryKerningPairs`, `GpiQuerySetIds`, `GpiQueryTextBox` | `INV_LENGTH_OR_COUNT` |
 | `GpiCharStringAt`, `GpiPolyFillet`, `GpiPolyLine`, `GpiPolyLineDisjoint`, `GpiPolyMarker`, `GpiPolySpline` | `INV_COORDINATE`, `INV_LENGTH_OR_COUNT` |
 | `GpiCharStringPos` | `INV_CHAR_POS_OPTIONS`, `INV_LENGTH_OR_COUNT`, `INV_RECT` |
@@ -5237,7 +5237,7 @@ Samples: `pm_send_test`, `pm_focus_test`, `pm_input_test`, `pm_queue_test`, `pm_
 | `GpiDeleteBitmap` | `BITMAP_IS_SELECTED`, `INV_HBITMAP` |
 | `GpiDeleteMetaFile` | `INV_HMF`, `METAFILE_IN_USE` |
 | `GpiDeletePalette` | `INV_HPAL`, `PALETTE_SELECTED` |
-| `GpiDeleteSegment`, `GpiDeleteSegments` | `INV_SEG_NAME` |
+| `GpiDeleteSegment`, `GpiDeleteSegments` | *`AREA_INCOMPLETE`*, `INV_SEG_NAME`, *`PATH_INCOMPLETE`* |
 | `GpiDeleteSetId` | `INV_SETID`, `SETID_IN_USE`, `SETID_NOT_FOUND` |
 | `GpiDestroyPS`, `GpiErase`, `GpiQueryArcParams`, `GpiQueryAttrMode`, `GpiQueryBackColor`, `GpiQueryBackMix`, `GpiQueryBoundaryData`, `GpiQueryCharAngle`, `GpiQueryCharBox`, `GpiQueryCharBreakExtra`, `GpiQueryCharDirection`, `GpiQueryCharExtra`, `GpiQueryCharMode`, `GpiQueryCharSet`, `GpiQueryCharShear`, `GpiQueryClipRegion`, `GpiQueryColor`, `GpiQueryCp`, `GpiQueryCurrentPosition`, `GpiQueryDefArcParams`, `GpiQueryDefCharBox`, `GpiQueryDevice`, `GpiQueryDrawingMode`, `GpiQueryLineEnd`, `GpiQueryLineJoin`, `GpiQueryLineType`, `GpiQueryLineWidth`, `GpiQueryLineWidthGeom`, `GpiQueryMarker`, `GpiQueryMarkerBox`, `GpiQueryMarkerSet`, `GpiQueryMix`, `GpiQueryNumberSetIds`, `GpiQueryPS`, `GpiQueryPalette`, `GpiQueryPattern`, `GpiQueryPatternRefPoint`, `GpiQueryPatternSet`, `GpiQueryStopDraw`, `GpiQueryTextAlignment`, `GpiResetBoundaryData`, `GpiSetCharBreakExtra`, `GpiSetCharExtra` | none |
 | `GpiDestroyRegion`, `GpiEqualRegion`, `GpiPaintRegion` | `INV_HRGN`, `REGION_IS_CLIP_REGION` |

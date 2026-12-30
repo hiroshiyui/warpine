@@ -150,22 +150,23 @@ impl Loader {
         }
     }
 
-    fn keep_or_carry_out(&self, hps: u32, e: Element) -> Result<(), u32> {
+    /// [`Self::element`] without the call's end. What is kept of a call
+    /// that the "stop draw" condition ended is the whole call.
+    pub(super) fn keep_or_carry_out(&self, hps: u32, e: Element) -> Result<(), u32> {
         let bytes = e.bytes();
         // The room is taken first: what does not fit is not drawn either.
-        let (keep, draw) = {
+        let (kept, draw) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let ps = wm.ps_map.get_mut(&hps).ok_or(PMERR_INV_HPS)?;
             let modes = ps.segments.modes();
             if modes == (true, false) { ps.segments.follow_bracket(&e)?; }
-            if modes.0 { ps.segments.reserve(bytes)?; }
-            modes
+            (if modes.0 { Some(ps.segments.reserve(bytes)?) } else { None }, modes.1)
         };
         let done = if draw { self.carry_out_element(hps, &e) } else { Ok(()) };
-        if keep {
+        if let Some(key) = kept {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let ps = wm.ps_map.get_mut(&hps).ok_or(PMERR_INV_HPS)?;
-            if done.is_ok() { ps.segments.keep(e, bytes); } else { ps.segments.release(bytes); }
+            if matches!(done, Ok(()) | Err(PMERR_STOP_DRAW_OCCURRED)) { ps.segments.keep(key, e, bytes); } else { ps.segments.release(key, bytes); }
         }
         done
     }

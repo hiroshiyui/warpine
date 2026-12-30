@@ -188,6 +188,8 @@ impl Loader {
         // attribute mode.
         restored.segments = std::mem::take(&mut ps.segments);
         restored.draw = std::mem::take(&mut ps.draw);
+        // The open segment's, or none outside one.
+        restored.coords.viewing = ps.coords.viewing;
         restored.saved = std::mem::take(&mut ps.saved);
         *ps = restored;
         // Put the clip region's saved contents back (in its old handle, or
@@ -289,6 +291,7 @@ pub(super) fn reset_ps(wm: &mut WindowManager, hps: u32, level: u32) {
         ps.draw = old.draw;
         ps.draw.forget_preserved();
     } else {
+        ps.segments = old.segments.emptied();
         ps.draw = old.draw.reset();
         wm.drop_unused_clip_regions(hps, &[old.clip_region]);
     }

@@ -123,6 +123,12 @@ fn normalized((x0, y0, x1, y1): Rect64) -> Rect64 {
     (c(x0.min(x1)), c(y0.min(y1)), c(x0.max(x1)), c(y0.max(y1)))
 }
 
+/// What a dynamic segment uses for `rop`: drawn again, it is gone.
+fn exclusive_or(rop: u8) -> u8 {
+    if u32::from(rop) == ROP_DSTINVERT { return rop; }
+    if rop_uses_source(rop) { ROP_SRCINVERT as u8 } else { ROP_PATINVERT as u8 }
+}
+
 /// Whether ternary raster operation `rop` depends on the source.
 fn rop_uses_source(rop: u8) -> bool {
     (rop >> 2) & 0x33 != rop & 0x33
@@ -510,6 +516,12 @@ impl super::Loader {
     fn blit(&self, hps: u32, target: Rect64, src: BlitSource, src_rect: Rect64, rop: u8) -> Result<(), u32> {
         let pt = self.ps_target(hps).ok_or(PMERR_INV_HPS)?;
         if matches!(src, BlitSource::None) && rop_uses_source(rop) { return Err(PMERR_INV_LENGTH_OR_COUNT); }
+        let rop = if pt.dynamic { exclusive_or(rop) } else { rop };
+        let (tx0, ty0, tx1, ty1) = normalized(target);
+        if pt.bounded && tx0 < tx1 && ty0 < ty1 {
+            let pel = |v: i64| v.clamp(i32::MIN.into(), i32::MAX.into()) as i32;
+            self.add_bounds(hps, (pel(tx0), pel(ty0), pel(tx1 - 1), pel(ty1 - 1)));
+        }
         let (surface, extent) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let Some(surface) = wm.target_surface(pt.target) else { return Ok(()) };
@@ -521,7 +533,6 @@ impl super::Loader {
             Some((cx, cy)) => (cx as i64, cy as i64),
             None => { let s = surface.lock_or_recover(); (s.width as i64, s.height as i64) }
         };
-        let (tx0, ty0, tx1, ty1) = normalized(target);
         let (sx0, sy0, sx1, sy1) = normalized(src_rect);
         let (tw, th, sw, sh) = (tx1 - tx0, ty1 - ty0, sx1 - sx0, sy1 - sy0);
         let (cx0, cy0, cx1, cy1) = (tx0.max(0), ty0.max(0), tx1.min(w), ty1.min(h));

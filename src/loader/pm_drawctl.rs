@@ -27,6 +27,10 @@ pub const MAX_PRESERVED: usize = 65_536;
 /// space another thread draws in.
 pub const STOP_DRAW_CALLS: [u32; 2] = [550, 487];
 
+/// How often a drawing looks whether the calls of other threads that came
+/// before it have ended.
+const CALL_END_STEP: std::time::Duration = std::time::Duration::from_micros(50);
+
 /// `AM_ERROR`, `DCTL_ERROR` and `SDW_ERROR`.
 const MINUS_ONE: u32 = u32::MAX;
 
@@ -71,6 +75,8 @@ pub struct DrawState {
     pub dynamic: bool,
     /// The thread drawing segments.
     busy: Option<u32>,
+    /// The threads inside other calls on the space, once for each call.
+    users: Vec<u32>,
     /// `GpiRemoveDynamics`' range, for the next `GpiDrawDynamics`.
     pub range: Option<(u32, u32)>,
 }
@@ -86,6 +92,7 @@ impl Default for DrawState {
             frames: Vec::new(),
             dynamic: false,
             busy: None,
+            users: Vec::new(),
             range: None,
         }
     }
@@ -107,11 +114,18 @@ impl DrawState {
     /// Whether another thread than `tid` is drawing segments.
     pub fn is_busy_for(&self, tid: u32) -> bool { self.busy.is_some_and(|t| t != tid) }
 
+    /// `tid` enters a call on the space, and leaves it.
+    pub fn begin_call(&mut self, tid: u32) { self.users.push(tid); }
+
+    fn end_call(&mut self, tid: u32) {
+        if let Some(i) = self.users.iter().position(|&t| t == tid) { self.users.swap_remove(i); }
+    }
+
     pub fn is_stopped(&self) -> bool { self.stop }
 
     /// The state after `GpiResetPS(GRES_SEGMENTS)`; the "stop draw"
     /// condition is not named there and stays.
-    pub fn reset(self) -> DrawState { DrawState { stop: self.stop, busy: self.busy, ..Default::default() } }
+    pub fn reset(self) -> DrawState { DrawState { stop: self.stop, busy: self.busy, users: self.users, ..Default::default() } }
 
     /// The preserved values and the open segment's frame go.
     pub fn forget_preserved(&mut self) {
@@ -340,11 +354,27 @@ impl Loader {
         GPI_OK
     }
 
-    /// Mark `hps` as being drawn in by `tid` until the guard goes. No
-    /// drawing draws segments within another.
-    pub(super) fn drawing(&self, tid: u32, hps: u32) -> Drawing<'_> {
-        if let Some(ps) = self.shared.window_mgr.lock_or_recover().ps_map.get_mut(&hps) { ps.draw.busy = Some(tid); }
-        Drawing { loader: self, hps }
+    /// Have `hps` for `tid` alone until the guard goes, to draw segments:
+    /// `PMERR_PS_BUSY` while another thread draws some. From here on other
+    /// threads' calls are refused, and those already inside are waited for,
+    /// so that nothing changes the space under the drawing (the segments
+    /// being drawn, which end a recursion, above all). No drawing starts
+    /// within another.
+    pub(super) fn drawing(&self, tid: u32, hps: u32) -> Result<Drawing<'_>, u32> {
+        let claimed = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let draw = &mut wm.ps_map.get_mut(&hps).ok_or(PMERR_INV_HPS)?.draw;
+            if draw.is_busy_for(tid) { return Err(PMERR_PS_BUSY); }
+            draw.busy = Some(tid);
+            Drawing { loader: self, hps, tid }
+        };
+        let others = || self.shared.window_mgr.lock_or_recover().ps_map.get(&hps)
+            .is_some_and(|ps| ps.draw.users.iter().any(|&t| t != tid));
+        while others() {
+            if self.killed_or_ending() { return Err(PMERR_PS_BUSY); }
+            std::thread::sleep(CALL_END_STEP);
+        }
+        Ok(claimed)
     }
 
     /// Whether `hps` draws into a metafile.
@@ -359,11 +389,27 @@ impl Loader {
 pub struct Drawing<'a> {
     loader: &'a Loader,
     hps: u32,
+    tid: u32,
 }
 
 impl Drop for Drawing<'_> {
     fn drop(&mut self) {
-        if let Some(ps) = self.loader.shared.window_mgr.lock_or_recover().ps_map.get_mut(&self.hps) { ps.draw.busy = None; }
+        if let Some(ps) = self.loader.shared.window_mgr.lock_or_recover().ps_map.get_mut(&self.hps)
+            && ps.draw.busy == Some(self.tid) { ps.draw.busy = None; }
+    }
+}
+
+/// A call of `tid` on `hps` that [`DrawState::begin_call`] began, until it
+/// goes.
+pub struct InCall<'a> {
+    pub loader: &'a Loader,
+    pub hps: u32,
+    pub tid: u32,
+}
+
+impl Drop for InCall<'_> {
+    fn drop(&mut self) {
+        if let Some(ps) = self.loader.shared.window_mgr.lock_or_recover().ps_map.get_mut(&self.hps) { ps.draw.end_call(self.tid); }
     }
 }
 
@@ -380,16 +426,41 @@ mod tests {
         let (l, _, hps) = setup();
         let error = || l.shared.pm_errors.take(0) & 0xFFFF;
         l.shared.window_mgr.lock_or_recover().ps_map.get_mut(&hps).unwrap().origin = crate::loader::pm_types::PsOrigin::Created;
-        let by = |tid| l.shared.window_mgr.lock_or_recover().ps_map.get_mut(&hps).unwrap().draw.busy = Some(tid);
-        by(7);
+        let drawing = l.drawing(7, hps).unwrap();
         error();
         assert_eq!((gpi(&l, SET_MIX, &[hps, 1]), error()), (GPI_ERROR, PMERR_PS_BUSY));
         for call in STOP_DRAW_CALLS {
             gpi(&l, call, &[hps, SDW_ON]);
             assert_eq!(error(), 0, "{call}");
         }
-        by(0);
+        assert_eq!(l.drawing(0, hps).err(), Some(PMERR_PS_BUSY), "nor does a second drawing begin");
+        assert_eq!((gpi(&l, SET_MIX, &[hps, 1]), error()), (GPI_ERROR, PMERR_PS_BUSY), "or end the first");
+        drop(drawing);
+        assert_eq!((gpi(&l, SET_MIX, &[hps, 1]), error()), (GPI_OK, 0));
+        let _own = l.drawing(0, hps).unwrap();
         assert_eq!((gpi(&l, SET_MIX, &[hps, 1]), error()), (GPI_OK, 0), "the thread that draws");
+    }
+
+    /// A call that was inside before a drawing claimed the space is over
+    /// before the drawing starts: it could take away what ends a recursion.
+    #[test]
+    fn a_drawing_waits_for_the_calls_before_it() {
+        let (l, _, hps) = setup();
+        l.shared.window_mgr.lock_or_recover().ps_map.get_mut(&hps).unwrap().draw.begin_call(7);
+        let call = InCall { loader: &l, hps, tid: 7 };
+        let claimed = || l.shared.window_mgr.lock_or_recover().ps_map[&hps].draw.is_busy_for(7);
+        let ended = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let drawing = s.spawn(|| {
+                let _claim = l.drawing(0, hps).unwrap();
+                ended.load(std::sync::atomic::Ordering::SeqCst)
+            });
+            while !claimed() { std::thread::yield_now(); }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            ended.store(true, std::sync::atomic::Ordering::SeqCst);
+            drop(call);
+            assert!(drawing.join().unwrap(), "it starts when the other call is over");
+        });
     }
 
     #[test]

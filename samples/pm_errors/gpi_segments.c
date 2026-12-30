@@ -63,6 +63,18 @@ static void about_segments(void)
 
     P(GpiDeleteSegment, PMERR_INV_SEG_NAME, "0, or a negative number, or no such segment", !GpiDeleteSegment(hps, -1));
     P(GpiDeleteSegments, PMERR_INV_SEG_NAME, "0, or a negative number", !GpiDeleteSegments(hps, -1, 5));
+    GpiOpenSegment(hps, 9);
+    GpiBeginArea(hps, BA_NOBOUNDARY);
+    P(GpiDeleteSegment, PMERR_AREA_INCOMPLETE, "a warning: the open segment had an open area", GpiDeleteSegment(hps, 9));
+    GpiOpenSegment(hps, 9);
+    GpiBeginPath(hps, 1);
+    P(GpiDeleteSegment, PMERR_PATH_INCOMPLETE, "a warning: the open segment had an open path", GpiDeleteSegment(hps, 9));
+    GpiOpenSegment(hps, 9);
+    GpiBeginArea(hps, BA_NOBOUNDARY);
+    P(GpiDeleteSegments, PMERR_AREA_INCOMPLETE, "a warning: the open segment had an open area", GpiDeleteSegments(hps, 9, 9));
+    GpiOpenSegment(hps, 9);
+    GpiBeginPath(hps, 1);
+    P(GpiDeleteSegments, PMERR_PATH_INCOMPLETE, "a warning: the open segment had an open path", GpiDeleteSegments(hps, 9, 9));
     P(GpiQuerySegmentNames, PMERR_INV_SEG_NAME, "0, or a negative number", GpiQuerySegmentNames(hps, -1, 5, 4, found) == GPI_ALTERROR);
     P(GpiQuerySegmentNames, PMERR_INV_LENGTH_OR_COUNT, "a negative count", GpiQuerySegmentNames(hps, 1, 5, -1, found) == GPI_ALTERROR);
     P(GpiSetSegmentAttrs, PMERR_INV_SEG_NAME, "0, or a negative number", !GpiSetSegmentAttrs(hps, -1, ATTR_VISIBLE, ATTR_ON));
@@ -116,6 +128,7 @@ static void drawing_them(void)
     P(GpiDrawChain, PMERR_STOP_DRAW_OCCURRED, "a warning: `GpiSetStopDraw` ended the drawing", GpiDrawChain(hps));
     P(GpiDrawSegment, PMERR_STOP_DRAW_OCCURRED, "a warning: `GpiSetStopDraw` ended the drawing", GpiDrawSegment(hps, 1));
     P(GpiDrawFrom, PMERR_STOP_DRAW_OCCURRED, "a warning: `GpiSetStopDraw` ended the drawing", GpiDrawFrom(hps, 1, 2));
+    P(GpiCallSegmentMatrix, PMERR_STOP_DRAW_OCCURRED, "a warning: `GpiSetStopDraw` ended the drawing", GpiCallSegmentMatrix(hps, 3, 9, &unity, TRANSFORM_REPLACE) != GPI_ERROR);
     needs("a metafile", hmf != NULLHANDLE);
     P(GpiPlayMetaFile, PMERR_STOP_DRAW_OCCURRED, "a warning: `GpiSetStopDraw` ended the drawing", GpiPlayMetaFile(hps, hmf, 0, NULL, NULL, 0, NULL) != GPI_ERROR);
     GpiDeleteMetaFile(hmf);

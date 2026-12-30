@@ -8,6 +8,8 @@
 //! A segment belongs to a normal presentation space (`GpiCreatePS` without
 //! `GPIT_MICRO`); a cached one is a micro PS and has none.
 
+use std::collections::HashSet;
+
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_area::{Part, PathState};
@@ -266,17 +268,15 @@ impl Loader {
     /// with a warning.
     fn gpi_close_segment(&self, tid: u32, hps: u32, f: impl FnOnce(&mut Segments) -> Result<bool, u32>) -> u32 {
         let closed = self.normal_ps(hps, |ps| {
-            let kept = ps.segments.kept_bracket();
-            if !f(&mut ps.segments)? {
-                return Ok(kept.filter(|_| !ps.segments.is_open()).map(|b| match b {
-                    super::pm_segstore::Bracket::Area => PMERR_AREA_INCOMPLETE,
-                    super::pm_segstore::Bracket::Path => PMERR_PATH_INCOMPLETE,
-                }));
-            }
+            let kept = ps.segments.kept_bracket().map(|b| match b {
+                super::pm_segstore::Bracket::Area => PMERR_AREA_INCOMPLETE,
+                super::pm_segstore::Bracket::Path => PMERR_PATH_INCOMPLETE,
+            });
+            if !f(&mut ps.segments)? { return Ok(kept.filter(|_| !ps.segments.is_open())); }
             // Only one that is drawn as it comes was entered.
             ps.leave_segment();
             ps.coords.viewing = MatrixLf::IDENTITY;
-            Ok(ps.end_brackets())
+            Ok(ps.end_brackets().or(kept))
         });
         self.brackets_ended(tid, hps, closed)
     }
@@ -336,7 +336,8 @@ impl Loader {
             self.normal_ps(hps, |ps| {
                 ps.outside_brackets()?;
                 let range = ps.draw.range.take();
-                Ok((range.map(|(first, last)| ps.segments.section(first, last).map(<[Key]>::to_vec).unwrap_or_default()),
+                Ok((range.map(|(first, last)| ps.segments.section(first, last)
+                    .map(|keys| keys.iter().copied().collect::<HashSet<Key>>()).unwrap_or_default()),
                     ps.draw.control(DCTL_ERASE)))
             })
         };
@@ -357,7 +358,7 @@ impl Loader {
                 ps.outside_brackets()?;
                 ps.draw.range = Some((segment_name(first)?, segment_name(last)?));
                 // A first one that is not in the chain: nothing is removed.
-                Ok(ps.segments.section(first, last).map(<[Key]>::to_vec).unwrap_or_default())
+                Ok(ps.segments.section(first, last).map(|keys| keys.iter().copied().collect::<HashSet<Key>>()).unwrap_or_default())
             })
         };
         let range = match start() { Ok(r) => r, Err(code) => return self.pm_fail_value(tid, code, GPI_ERROR) };
@@ -372,7 +373,7 @@ impl Loader {
     /// model and viewing transforms are put back unless the segment `f`
     /// drew last is the open one, which is gone on with as it stands.
     fn a_drawing(&self, tid: u32, hps: u32, f: impl FnOnce(MatrixLf) -> Result<Option<Key>, u32>) -> Result<(), u32> {
-        let _busy = self.drawing(tid, hps);
+        let _busy = self.drawing(tid, hps)?;
         let (model, viewing) = self.normal_ps(hps, |ps| {
             ps.draw.reset_bounds();
             Ok((ps.coords.model, ps.coords.viewing))
@@ -450,10 +451,13 @@ impl Loader {
                 Ok(Element::Call { segment: id, matrix, option })
             })
         };
-        match checked() {
-            Ok(e) => self.element(tid, hps, e),
-            Err(code) => self.pm_fail_value(tid, code, GPI_ERROR),
-        }
+        // Carried out at once it draws a segment, as GpiDrawSegment does.
+        let done = checked().and_then(|e| {
+            let draws = self.normal_ps(hps, |ps| Ok(ps.segments.modes().1))?;
+            let _busy = if draws { Some(self.drawing(tid, hps)?) } else { None };
+            self.keep_or_carry_out(hps, e)
+        });
+        self.drawing_done(tid, done)
     }
 
     /// Draw the unchained segment called `id`: its primitives go through

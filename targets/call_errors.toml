@@ -1869,6 +1869,7 @@ PMERR_CALLED_SEG_NOT_FOUND = "answers: no such segment"
 PMERR_CALLED_SEG_IS_CHAINED = "answers: the segment is in the chain"
 PMERR_CALLED_SEG_IS_CURRENT = "answers: the segment is the open one"
 PMERR_SEG_CALL_RECURSIVE = "own: the segment calls itself, also by way of others"
+PMERR_STOP_DRAW_OCCURRED = "own: a warning: `GpiSetStopDraw` ended the drawing"
 PMERR_SEG_CALL_STACK_EMPTY = "answers: the called segment brings back more values than it preserved"
 PMERR_COORDINATE_OVERFLOW = "own: the combined transform has numbers past those there are"
 
@@ -1879,9 +1880,13 @@ PMERR_PATH_INCOMPLETE = "answers: a warning: an open path was given up"
 
 [GpiDeleteSegment]
 PMERR_INV_SEG_NAME = "answers: 0, or a negative number, or no such segment"
+PMERR_AREA_INCOMPLETE = "own: a warning: the open segment had an open area"
+PMERR_PATH_INCOMPLETE = "own: a warning: the open segment had an open path"
 
 [GpiDeleteSegments]
 PMERR_INV_SEG_NAME = "answers: 0, or a negative number"
+PMERR_AREA_INCOMPLETE = "own: a warning: the open segment had an open area"
+PMERR_PATH_INCOMPLETE = "own: a warning: the open segment had an open path"
 
 [GpiDrawChain]
 any = "an element's"

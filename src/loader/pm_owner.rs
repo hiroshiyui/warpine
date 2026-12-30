@@ -402,7 +402,8 @@ impl Loader {
     /// nothing) into control `hwnd`.
     fn release_owner_ps(&self, hwnd: u32, hps: u32, rect: Option<(i32, i32, i32, i32)>) {
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        let hbm = wm.ps_map.remove(&hps).map_or(0, |ps| ps.bitmap);
+        let hbm = wm.ps_map.get(&hps).map_or(0, |ps| ps.bitmap);
+        wm.remove_ps(hps);
         let Some(canvas) = wm.remove_bitmap(hbm) else { return };
         let Some((l, b, r, t)) = rect else { return };
         let frame = wm.find_frame_for_hwnd(hwnd);
@@ -684,7 +685,8 @@ impl Loader {
     /// presentation space go.
     fn menu_item_finish(&self, menu: u32, id: u16, hps: u32, result: u32) {
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        let hbm = wm.ps_map.remove(&hps).map_or(0, |ps| ps.bitmap);
+        let hbm = wm.ps_map.get(&hps).map_or(0, |ps| ps.bitmap);
+        wm.remove_ps(hps);
         let h = super::pm_menuitems::pulldown_row_h(&m_items(&wm, menu), id, wm.menu_face(menu));
         let image = wm.remove_bitmap(hbm).and_then(|b| {
             let s = b.surface.lock_or_recover();
@@ -982,6 +984,26 @@ mod tests {
     /// ADR-0214: `OWNERITEM.hItem` is pointer-sized. A WE program's
     /// structure ends with the handle's two words (52 bytes), a 32-bit
     /// program's with its one (48).
+    /// A space for an owner call takes the device context with it that
+    /// `GpiQueryDevice` gave (code review 2026-12-31: one stayed for each
+    /// call).
+    #[test]
+    fn an_owners_space_leaves_no_device_context() {
+        const QUERY_DEVICE: u32 = 444;
+        let f = fixture();
+        let button = f.control("#3", BS_USERBUTTON, (0, 0, 20, 10), 1);
+        let left = || f.loader.shared.window_mgr.lock_or_recover().dcs.len();
+        let before = left();
+        let ended: [&dyn Fn(u32); 2] = [&|hps| f.loader.release_owner_ps(button, hps, None), &|hps| f.loader.menu_item_finish(button, 1, hps, 0)];
+        for end in ended {
+            let hps = f.loader.owner_ps(button);
+            assert_ne!(crate::loader::pm_region::testing::gpi(&f.loader, QUERY_DEVICE, &[hps]), 0);
+            assert_eq!(left(), before + 1);
+            end(hps);
+            assert_eq!(left(), before);
+        }
+    }
+
     #[test]
     fn an_owner_item_carries_the_handle_at_the_programs_width() {
         let fx = fixture();

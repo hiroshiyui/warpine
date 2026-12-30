@@ -81,7 +81,7 @@ impl Drop for KeptBytes {
 
 /// Which of the segments a presentation space keeps: a name of its own, for
 /// several may be called 0.
-pub type Key = u32;
+pub type Key = u64;
 
 /// A segment.
 #[derive(Clone, Default)]
@@ -241,28 +241,40 @@ impl Segments {
         self.names.get(&segment_name(id)?).copied().ok_or(PMERR_SEG_NOT_FOUND)
     }
 
-    /// Take the room for an element of `bytes` bytes.
-    pub fn reserve(&mut self, bytes: usize) -> Result<(), u32> {
-        if self.bytes.take(bytes) { Ok(()) } else { Err(PMERR_SEG_STORE_LIMIT_EXCEEDED) }
-    }
-
-    /// Give room back that was taken.
-    pub fn release(&mut self, bytes: usize) {
-        self.bytes.shrink_to(self.bytes.get().saturating_sub(bytes));
-    }
-
-    /// Put `e`, whose room is taken, into the open segment.
-    pub fn keep(&mut self, e: Element, bytes: usize) {
-        let open = self.open.as_mut().and_then(|o| Some((self.all.get_mut(&o.key?)?, &mut o.at)));
-        let Some((segment, at)) = open else {
-            // Closed or deleted meanwhile.
-            self.release(bytes);
-            return;
-        };
-        Arc::make_mut(&mut segment.elements).insert(*at, e);
-        *at += 1;
+    /// Take the room for an element of `bytes` bytes in the open segment,
+    /// which is answered: it counts as the segment's at once, and goes with
+    /// it when another thread deletes it.
+    pub fn reserve(&mut self, bytes: usize) -> Result<Key, u32> {
+        let (key, segment) = self.open_key().and_then(|k| Some((k, self.all.get_mut(&k)?))).ok_or(PMERR_NOT_IN_SEG)?;
+        if !self.bytes.take(bytes) { return Err(PMERR_SEG_STORE_LIMIT_EXCEEDED); }
         segment.bytes += bytes;
+        Ok(key)
     }
+
+    /// Give back room that was taken in `key`.
+    pub fn release(&mut self, key: Key, bytes: usize) {
+        let Some(segment) = self.all.get_mut(&key) else { return };
+        segment.bytes = segment.bytes.saturating_sub(bytes);
+        self.give_back(bytes);
+    }
+
+    fn give_back(&mut self, bytes: usize) { self.bytes.shrink_to(self.bytes.get().saturating_sub(bytes)); }
+
+    /// Put `e`, whose room is taken in `key`, into it.
+    pub fn keep(&mut self, key: Key, e: Element, bytes: usize) {
+        match (self.open.as_mut().filter(|o| o.key == Some(key)), self.all.get_mut(&key)) {
+            (Some(open), Some(segment)) => {
+                Arc::make_mut(&mut segment.elements).insert(open.at, e);
+                open.at += 1;
+            }
+            // Closed or deleted meanwhile.
+            _ => self.release(key, bytes),
+        }
+    }
+
+    /// The segments after all of these are deleted (`GpiResetPS`). Keys are
+    /// not used again: a call of another thread may still have one.
+    pub fn emptied(&self) -> Segments { Segments { next_key: self.next_key, ..Default::default() } }
 
     /// `GpiOpenSegment` of `id`, a new one's viewing transform being
     /// `viewing`.
@@ -319,17 +331,18 @@ impl Segments {
     /// was among them and is closed.
     pub fn delete(&mut self, first: u32, last: u32) -> Result<bool, u32> {
         let mut closed = false;
-        for (id, key) in self.in_range(first, last)? {
+        let gone = self.in_range(first, last)?;
+        for &(id, key) in &gone {
             self.names.remove(&id);
             let bytes = self.all.remove(&key).map_or(0, |s| s.bytes);
-            self.release(bytes);
-            self.chain.retain(|&k| k != key);
+            self.give_back(bytes);
             self.drawn.remove(&key);
             if self.open_key() == Some(key) {
                 self.open = None;
                 closed = true;
             }
         }
+        if !gone.is_empty() { self.chain.retain(|k| self.all.contains_key(k)); }
         Ok(closed)
     }
 
@@ -426,8 +439,8 @@ mod tests {
 
     fn put(s: &mut Segments, x: i32) {
         let bytes = e(x).bytes();
-        s.reserve(bytes).unwrap();
-        s.keep(e(x), bytes);
+        let key = s.reserve(bytes).unwrap();
+        s.keep(key, e(x), bytes);
     }
 
     fn held(s: &Segments, id: u32) -> Vec<i32> {
@@ -564,10 +577,41 @@ mod tests {
             s.close().unwrap();
         }
         assert_eq!(open(&mut s, 1), Err(PMERR_SEG_STORE_LIMIT_EXCEEDED));
-        assert_eq!(s.reserve(MAX_KEPT_BYTES), Ok(()));
+        s.delete(1, u32::MAX >> 1).unwrap();
+        let mut s = Segments { mode: DM_RETAIN, ..Default::default() };
+        open(&mut s, 1).unwrap();
+        let key = s.reserve(MAX_KEPT_BYTES).unwrap();
         assert_eq!(s.reserve(1), Err(PMERR_SEG_STORE_LIMIT_EXCEEDED));
-        s.release(1);
-        assert_eq!(s.reserve(1), Ok(()));
+        s.release(key, 1);
+        assert_eq!(s.reserve(1), Ok(key));
+    }
+
+    /// Another thread may delete the segment, or all, and open one while a
+    /// call that has taken room draws: the element goes nowhere, and what
+    /// is counted stays right.
+    #[test]
+    fn room_goes_with_its_segment() {
+        let bytes = e(1).bytes();
+        for reset in [false, true] {
+            let mut s = Segments { mode: DM_RETAIN, ..Default::default() };
+            open(&mut s, 1).unwrap();
+            let key = s.reserve(bytes).unwrap();
+            if reset { s = Segments { mode: DM_RETAIN, ..s.emptied() }; } else { s.delete(1, 1).unwrap(); }
+            assert_eq!(s.bytes(), 0);
+            open(&mut s, 1).unwrap();
+            put(&mut s, 5);
+            s.keep(key, e(1), bytes);
+            assert_eq!((held(&s, 1), s.bytes()), (vec![5], bytes), "kept late: {reset}");
+            s.release(key, bytes);
+            assert_eq!(s.bytes(), bytes, "given back late: {reset}");
+        }
+        // Closed only: the room was the segment's.
+        let mut s = Segments { mode: DM_RETAIN, ..Default::default() };
+        open(&mut s, 1).unwrap();
+        let key = s.reserve(bytes).unwrap();
+        s.close().unwrap();
+        s.keep(key, e(1), bytes);
+        assert_eq!((held(&s, 1), s.bytes()), (vec![], 0));
     }
 
     /// Code review 2026-12-17: the process's spaces share one bound, and

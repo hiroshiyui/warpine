@@ -608,7 +608,8 @@ impl super::Loader {
         // The rectangle: exclusive at the right and top (unverified).
         let clip_rect = rect.filter(|_| call.options & CHS_CLIP != 0)
             .map(|(l, b, r, tp)| RRect::new(l.min(r), b.min(tp), l.max(r), b.max(tp)));
-        if call.options & CHS_OPAQUE != 0 && let Some((l, b, r, tp)) = rect && l != r && b != tp {
+        // A dynamic segment leaves every background alone.
+        if call.options & CHS_OPAQUE != 0 && !t.dynamic && let Some((l, b, r, tp)) = rect && l != r && b != tp {
             self.draw_ps(&t, DrawOp::Box {
                 x1: l.min(r), y1: b.min(tp), x2: l.max(r) - 1, y2: b.max(tp) - 1,
                 color: chars.back_color, fill: true, mix: crate::gui::surface::Mix::Overpaint,

@@ -448,13 +448,14 @@ static void marker_checks( HPS hps, HDC hdc )
 }
 
 static HPS   thread_hps;
-static BOOL  thread_rc;
+static BOOL  thread_rc, thread_calls;
 static ERRORID thread_error;
 
 static VOID APIENTRY draw_thread( ULONG segment )
 {
     HAB thread_hab = WinInitialize( 0 );
-    thread_rc = GpiDrawSegment( thread_hps, (LONG)segment );
+    if( thread_calls ) thread_rc = call( thread_hps, (LONG)segment, 0, 0 ) == GPI_OK;
+    else thread_rc = GpiDrawSegment( thread_hps, (LONG)segment );
     thread_error = WinGetLastError( thread_hab );
     WinTerminate( thread_hab );
 }
@@ -487,8 +488,95 @@ static void stop_checks( HPS hps )
     check( "nothing is drawn until it is cleared", GpiDrawSegment( hps, 20 ) && error() == PMERR_STOP_DRAW_OCCURRED, TRUE );
     GpiSetStopDraw( hps, SDW_OFF );
     check( "... then it is", GpiDrawSegment( hps, 20 ) && error() == 0, TRUE );
+    /* The same of a segment called from outside one. */
+    thread_calls = TRUE;
+    DosCreateThread( &tid, (PFNTHREAD)draw_thread, 29, 0, 65536 );
+    for( i = 0; i < 200 && GpiQueryAttrMode( hps ) != AM_ERROR; i++ ) DosSleep( 10 );
+    check( "a space another thread calls a segment in", i < 200 && error() == PMERR_PS_BUSY, TRUE );
+    GpiSetStopDraw( hps, SDW_ON );
+    DosWaitThread( &tid, DCWW_WAIT );
+    check( "... it ends with a warning too", thread_rc && ERRORIDERROR( thread_error ) == PMERR_STOP_DRAW_OCCURRED, TRUE );
+    GpiSetStopDraw( hps, SDW_OFF );
     GpiDeleteSegments( hps, 1, 99 );
     GpiSetDrawingMode( hps, DM_DRAW );
+}
+
+/* An 8 x 8 picture to (x, y). */
+static LONG picture( HPS hps, LONG x, LONG y )
+{
+    static BYTE       bits[8 * 24];
+    BITMAPINFOHEADER2 bmp;
+    POINTL            p[4];
+    memset( bits, 0x55, sizeof( bits ) );
+    memset( &bmp, 0, sizeof( bmp ) );
+    bmp.cbFix = 16;
+    bmp.cx = bmp.cy = 8;
+    bmp.cPlanes = 1; bmp.cBitCount = 24;
+    p[0].x = x; p[0].y = y; p[1].x = x + 7; p[1].y = y + 7;
+    p[2].x = p[2].y = 0; p[3].x = p[3].y = 8;
+    return( GpiDrawBits( hps, bits, (PBITMAPINFO2)&bmp, 4, p, ROP_SRCCOPY, BBO_IGNORE ) );
+}
+
+/* What a segment leaves behind it: nothing. */
+static void trace_checks( HPS hps )
+{
+    MATRIXLF m;
+    POINTL   p;
+    RECTL    r;
+
+    GpiErase( hps );
+    GpiSetDrawingMode( hps, DM_DRAW );
+    GpiSetColor( hps, CLR_RED );
+    box( hps, DRO_FILL, 0, 0, 9, 9 );
+    matrix( &m, 30, 0 );
+    GpiSetViewingTransformMatrix( hps, 9, &m, TRANSFORM_REPLACE );
+    GpiOpenSegment( hps, 1 );
+    check( "a space saved in a segment", GpiSavePS( hps ) > 0, TRUE );
+    GpiCloseSegment( hps );
+    check( "... and restored after it", GpiRestorePS( hps, -1 ), TRUE );
+    /* GpiQueryPel follows the transforms too. */
+    check( "... is where it was", red( hps, 5, 5 ), TRUE );
+    matrix( &m, 0, 0 );
+    GpiSetViewingTransformMatrix( hps, 9, &m, TRANSFORM_REPLACE );
+
+    GpiSetDrawingMode( hps, DM_RETAIN );
+    GpiOpenSegment( hps, 1 );
+    GpiBeginArea( hps, BA_NOBOUNDARY );
+    error();
+    check( "the open segment deleted in an area", GpiDeleteSegment( hps, 1 ), TRUE );
+    check( "... says so", error(), PMERR_AREA_INCOMPLETE );
+
+    /* A picture's bounds are all of it, seen or not. */
+    GpiOpenSegment( hps, 2 );
+    check( "a picture kept", picture( hps, -20, -4 ), GPI_OK );
+    GpiCloseSegment( hps );
+    GpiSetDrawControl( hps, DCTL_BOUNDARY, DCTL_ON );
+    GpiDrawSegment( hps, 2 );
+    GpiQueryBoundaryData( hps, &r );
+    check( "... its bounds", r.xLeft == -20 && r.yBottom == -4 && r.xRight == -13 && r.yTop == 3, TRUE );
+    GpiSetDrawControl( hps, DCTL_BOUNDARY, DCTL_OFF );
+    GpiDeleteSegment( hps, 2 );
+
+    /* What a dynamic segment draws opaque is taken away too. */
+    GpiErase( hps );
+    segment_box( hps, 3, CLR_RED, 0 );
+    GpiSetInitialSegmentAttrs( hps, ATTR_DYNAMIC, ATTR_ON );
+    GpiOpenSegment( hps, 4 );
+    picture( hps, 0, 0 );
+    p.x = 20; p.y = 0;
+    r.xLeft = 0; r.yBottom = 0; r.xRight = 9; r.yTop = 9;
+    GpiSetBackColor( hps, CLR_BLUE );
+    GpiCharStringPosAt( hps, &p, &r, CHS_OPAQUE, 1, " ", NULL );
+    GpiCloseSegment( hps );
+    GpiSetInitialSegmentAttrs( hps, ATTR_DYNAMIC, ATTR_OFF );
+    GpiDrawChain( hps );
+    check( "a dynamic picture", GpiDrawDynamics( hps ) && !red( hps, 5, 5 ), TRUE );
+    check( "... and an opaque text", red( hps, 8, 8 ), TRUE );
+    GpiRemoveDynamics( hps, 4, 4 );
+    check( "... leave nothing", red( hps, 5, 5 ) && red( hps, 8, 8 ), TRUE );
+    GpiDeleteSegments( hps, 1, 99 );
+    GpiSetDrawingMode( hps, DM_DRAW );
+    GpiSetColor( hps, CLR_DEFAULT );
 }
 
 /* What local identifiers stand for. */
@@ -701,6 +789,7 @@ int main( void )
     call_checks( hps );
     chain_checks( hps );
     stop_checks( hps );
+    trace_checks( hps );
     marker_checks( hps, hdc );
     identifier_checks( hps, hbm );
     color_checks( hps );

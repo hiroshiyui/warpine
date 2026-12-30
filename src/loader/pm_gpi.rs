@@ -43,6 +43,8 @@ pub(super) struct PsTarget {
     /// accumulated (`DCTL_BOUNDARY`).
     pub shown: bool,
     pub bounded: bool,
+    /// A dynamic segment is drawn: what is drawn twice is to be gone.
+    pub dynamic: bool,
     pub target: DrawTarget,
     /// The colours and mixes of each kind of primitive ([`PsTarget::of`]).
     paints: [Paint; Prim::ALL.len()],
@@ -228,12 +230,19 @@ impl super::Loader {
     /// is set: an earlier one left unread does not count.
     pub(crate) fn pmgpi_with(&self, vcpu_id: u32, ordinal: u32, read_stack: &dyn Fn(u64) -> u32) -> ApiResult {
         let hps = read_stack(4);
+        let mut in_call = None;
         let (missing, refusal) = if takes_hps_first(ordinal) {
-            let wm = self.shared.window_mgr.lock_or_recover();
-            let ps = wm.ps_map.get(&hps);
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let ps = wm.ps_map.get_mut(&hps);
             (ps.is_none(), ps.and_then(|ps| {
-                let busy = ps.draw.is_busy_for(vcpu_id) && !super::pm_drawctl::STOP_DRAW_CALLS.contains(&ordinal);
-                if busy { Some(PMERR_PS_BUSY) } else { super::pm_gpi_rules::refusal(ordinal, ps) }
+                let shares = !super::pm_drawctl::STOP_DRAW_CALLS.contains(&ordinal);
+                if shares && ps.draw.is_busy_for(vcpu_id) { return Some(PMERR_PS_BUSY); }
+                let refusal = super::pm_gpi_rules::refusal(ordinal, ps);
+                if shares && refusal.is_none() {
+                    ps.draw.begin_call(vcpu_id);
+                    in_call = Some(super::pm_drawctl::InCall { loader: self, hps, tid: vcpu_id });
+                }
+                refusal
             }))
         } else {
             (false, None)
@@ -742,6 +751,7 @@ impl super::Loader {
             hps,
             shown: ps.draw.is_shown(),
             bounded: ps.draw.is_bounded(),
+            dynamic: ps.draw.dynamic,
             target,
             paints: Prim::ALL.map(|prim| Paint {
                 color: ps.color(prim), back_color: ps.back_color(prim), mix: ps.mix(prim), back_mix: ps.back_mix(prim),

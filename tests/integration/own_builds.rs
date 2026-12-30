@@ -6824,7 +6824,7 @@ fn gui_pm_boxes_test_runs_as_a_we_program() {
 /// ADR-0250: pm_drawing_test as a WE program.
 #[test]
 fn gui_pm_drawing_test_runs_as_a_we_program() {
-    assert_make_we_passes("pm_drawing_test", 190, "20000 quit\n");
+    assert_make_we_passes("pm_drawing_test", 202, "20000 quit\n");
 }
 
 /// ADR-0249: pm_sysbitmap_test as a WE program.
