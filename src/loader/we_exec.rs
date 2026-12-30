@@ -580,7 +580,7 @@ const PARTLY: &[(&str, &str, &str)] = &[];
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages brought down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 347), (Reach::Whole, 728)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 355), (Reach::Whole, 731)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and the
 /// tables that say which of its pointers are taken where they are.

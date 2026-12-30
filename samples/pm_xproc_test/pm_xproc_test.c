@@ -28,6 +28,7 @@
  *     clients get it;
  *   - WinSetWindowText, read back with WinQueryWindowText;
  *   - WinDestroyWindow fails, as for another thread's window;
+ *   - WinQuerySysModalWindow, which names B's frame while B made it so;
  *   - WinPostMsg, which B receives with its parameters, and WinPostQueueMsg
  *     to the queue QWL_HMQ of its window names, which this program's own
  *     queue does not get;
@@ -67,6 +68,7 @@
 #define WM_XBPOST   ( WM_USER + 5 )   /* broadcast, posted */
 #define WM_XBSEND   ( WM_USER + 6 )   /* broadcast, sent */
 #define WM_XQUEUE   ( WM_USER + 7 )   /* to B's queue, for no window */
+#define WM_XMODAL   ( WM_USER + 8 )   /* to B: its frame system-modal, or not */
 #define LIST_ITEM   "In program B"
 #define USER_WORD   0x5741524BUL  /* 'WARK' */
 
@@ -333,11 +335,30 @@ static void pointer_checks( void )
 }
 
 /* The calls that change the child's windows. */
+/* The desktop server tells of the system-modal window: it is waited for. */
+static BOOL modal_becomes( HWND hwnd )
+{
+    int i;
+
+    for( i = 0; i < 100 && WinQuerySysModalWindow( HWND_DESKTOP ) != hwnd; i++ ) DosSleep( 50 );
+    return i < 100;
+}
+
+static void modal_checks( void )
+{
+    check( "B's frame becomes system-modal", SHORT1FROMMR( WinSendMsg( sh->child_client, WM_XMODAL, MPFROMLONG( 1 ), 0 ) ), TRUE );
+    check( "  WinQuerySysModalWindow names it", modal_becomes( (HWND)sh->child_frame ), TRUE );
+    check( "  it is not this program's to set", WinSetSysModalWindow( HWND_DESKTOP, (HWND)sh->child_frame ), FALSE );
+    WinSendMsg( sh->child_client, WM_XMODAL, 0, 0 );
+    check( "  and its end", modal_becomes( NULLHANDLE ), TRUE );
+}
+
 static void change_calls( void )
 {
     HWND b = sh->child_frame;
     SWP  swp;
 
+    modal_checks();
     check( "WinPostMsg", WinPostMsg( sh->child_client, WM_XPROC, MPFROMLONG( 42 ), MPFROMLONG( 4242 ) ), TRUE );
     check( "WinPostQueueMsg to the other program's queue",
            WinPostQueueMsg( (HMQ)WinQueryWindowULong( sh->child_client, QWL_HMQ ), WM_XQUEUE, MPFROMLONG( 99 ), 0 ), TRUE );
@@ -471,6 +492,9 @@ MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         sh->b_in_send = WinInSendMsg( hab );
         sh->b_send_tid = own_tid();
         return MRFROMLONG( LONGFROMMP( mp1 ) * LONGFROMMP( mp2 ) + 1000 );
+
+    case WM_XMODAL:
+        return MRFROMSHORT( WinSetSysModalWindow( HWND_DESKTOP, LONGFROMMP( mp1 ) ? (HWND)sh->child_frame : NULLHANDLE ) );
 
     case WM_XBACK:
         return MRFROMLONG( LONGFROMMR( WinSendMsg( sh->parent_client, WM_XECHO, mp1, 0 ) ) + 1 );

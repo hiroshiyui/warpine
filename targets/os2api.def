@@ -228,6 +228,7 @@ PMWIN.701     WinAlarm
 PMWIN.702     WinBeginEnumWindows
 PMWIN.703     WinBeginPaint
 PMWIN.704     WinCalcFrameRect
+PMWIN.705     WinCancelShutdown
 PMWIN.707     WinCloseClipbrd
 PMWIN.708     WinCompareStrings
 PMWIN.709     WinCopyAccelTable
@@ -255,6 +256,7 @@ PMWIN.730     WinDrawBitmap
 PMWIN.731     WinDrawBorder
 PMWIN.732     WinDrawPointer
 PMWIN.733     WinEmptyClipbrd
+PMWIN.734     WinEnablePhysInput
 PMWIN.735     WinEnableWindow
 PMWIN.736     WinEnableWindowUpdate
 PMWIN.737     WinEndEnumWindows
@@ -287,6 +289,7 @@ PMWIN.765     WinInvalidateRect
 PMWIN.766     WinInvalidateRegion
 PMWIN.767     WinInvertRect
 PMWIN.768     WinIsChild
+PMWIN.769     WinIsPhysInputEnabled
 PMWIN.770     WinIsRectEmpty
 PMWIN.771     WinIsThreadActive
 PMWIN.772     WinIsWindow
@@ -334,11 +337,14 @@ PMWIN.816     WinQueryDlgItemTextLength
 PMWIN.817     WinQueryFocus
 PMWIN.818     WinQueryMsgPos
 PMWIN.819     WinQueryMsgTime
+PMWIN.820     WinQueryObjectWindow
 PMWIN.821     WinQueryPointer
 PMWIN.822     WinQueryPointerInfo
 PMWIN.823     WinQueryPointerPos
+PMWIN.824     WinQueryQueueInfo
 PMWIN.825     WinQueryQueueStatus
 PMWIN.826     WinQuerySysColor
+PMWIN.827     WinQuerySysModalWindow
 PMWIN.828     WinQuerySysPointer
 PMWIN.829     WinQuerySysValue
 PMWIN.830     WinQuerySystemAtomTable
@@ -371,6 +377,7 @@ PMWIN.858     WinSetDlgItemShort
 PMWIN.859     WinSetDlgItemText
 PMWIN.860     WinSetFocus
 PMWIN.861     WinSetMsgInterest
+PMWIN.862     WinSetMsgMode
 PMWIN.863     WinSetMultWindowPos
 PMWIN.864     WinSetOwner
 PMWIN.865     WinSetParent
@@ -378,7 +385,9 @@ PMWIN.866     WinSetPointer
 PMWIN.867     WinSetPointerPos
 PMWIN.868     WinSetRect
 PMWIN.869     WinSetRectEmpty
+PMWIN.870     WinSetSynchroMode
 PMWIN.871     WinSetSysColors
+PMWIN.872     WinSetSysModalWindow
 PMWIN.873     WinSetSysValue
 PMWIN.874     WinSetWindowBits
 PMWIN.875     WinSetWindowPos
@@ -423,6 +432,7 @@ PMWIN.917     WinMultWindowFromIDs
 PMWIN.918     WinPeekMsg
 PMWIN.919     WinPostMsg
 PMWIN.920     WinSendMsg
+PMWIN.921     WinSetKeyboardStateTable
 PMWIN.922     WinCreateDlg
 PMWIN.923     WinDlgBox
 PMWIN.924     WinLoadDlg

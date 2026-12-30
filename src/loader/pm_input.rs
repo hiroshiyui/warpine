@@ -426,7 +426,8 @@ impl WindowManager {
         // A journal-playback hook disables the keyboard and mouse (the PM
         // Reference; pm_journal.rs): the event is dropped, and a desktop
         // server's acknowledged.
-        if self.hooks.playback().is_some() {
+        // So does WinEnablePhysInput.
+        if self.hooks.playback().is_some() || self.key_state.phys_input_off {
             if let Some(t) = self.input_tag && !self.input.iter().any(|q| q.token == Some(t)) { self.ack_input(t); }
             return;
         }
@@ -890,11 +891,16 @@ impl WindowManager {
     /// [`Self::pointer_target`] passing over the windows in `skip` (they
     /// answered `HT_TRANSPARENT`).
     pub fn pointer_target_skipping(&self, msg: u32, x: i32, y: i32, skip: &[u32]) -> Option<PointerTarget> {
+        self.pointer_target_at(msg, x, y, skip).filter(|t| t.hwnd == 0 || self.takes_input(t.hwnd))
+    }
+
+    fn pointer_target_at(&self, msg: u32, x: i32, y: i32, skip: &[u32]) -> Option<PointerTarget> {
         if self.capture.thread_queue().is_some() {
             // The thread has it, not a window: the screen's coordinates.
             return Some(PointerTarget { hwnd: 0, x, y, frame: 0, held: true });
         }
-        if self.capture.hwnd() != 0 {
+        // One the system-modal window keeps from input has it in vain.
+        if self.capture.hwnd() != 0 && self.takes_input(self.capture.hwnd()) {
             let hwnd = self.capture.hwnd();
             let (lx, ly) = self.pointer_local(hwnd, x, y);
             let frame = self.find_frame_for_hwnd(hwnd);
@@ -902,6 +908,7 @@ impl WindowManager {
         }
         if matches!(msg, WM_MOUSEMOVE | WM_BUTTON1UP)
             && let Some((hwnd, lx, ly)) = self.pressed_control_point(x, y)
+            && self.takes_input(hwnd)
         {
             let frame = self.find_frame_for_hwnd(hwnd);
             return Some(PointerTarget { hwnd, x: lx, y: ly, frame, held: true });
@@ -909,7 +916,7 @@ impl WindowManager {
         let frame = self.z_hit_test(x, y)?;
         // The owner of a modal dialog is disabled: it takes no clicks (the
         // PM Guide: "disabled windows do not receive mouse messages").
-        if self.frame_disabled(self.find_frame_for_hwnd(frame)) {
+        if self.frame_inert(self.find_frame_for_hwnd(frame)) {
             return None;
         }
         let (lx, ly) = self.pointer_local(frame, x, y);

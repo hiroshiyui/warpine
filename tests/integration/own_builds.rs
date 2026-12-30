@@ -490,8 +490,8 @@ tests! {
 /// A WE program's pointer argument at or above 4 GB is refused with
 /// ERROR_INVALID_PARAMETER, and a fault ends the program as a trap, its
 /// report naming the page fault (ADR-0180 addendum): built from a small
-/// source here. One that imports a PM call WE programs cannot make (the
-/// variadic WinSetErrorInfo) does not start, and is told why (ADR-0245).
+/// source here. One that imports a call WE programs cannot make (the
+/// variadic somPrintf) does not start, and is told why (ADR-0245).
 #[test]
 fn test_we_refuses_high_pointers_and_ends_on_a_fault() {
     if !kvm_available() || !compiler_available("gcc") { return; }
@@ -501,13 +501,13 @@ fn test_we_refuses_high_pointers_and_ends_on_a_fault() {
 typedef unsigned int ULONG;
 ULONG DosWrite(ULONG hf, const void *buf, ULONG cb, ULONG *written);
 void DosExit(ULONG action, ULONG result);
-ULONG WinSetErrorInfo(ULONG err, ULONG flags);
+int somPrintf(const char *format);
 static void say(const char *s) { ULONG n = 0, w; while (s[n]) n++; DosWrite(1, s, n, &w); }
 void _start(void) {
     ULONG w;
     say(DosWrite(1, (const void *)0x200000000UL, 4, &w) == 87 ? "ok high pointer\n" : "FAIL high pointer\n");
 #ifdef UNAVAILABLE
-    WinSetErrorInfo(0x1001, 0);
+    somPrintf("");
 #endif
     say("faulting\n");
     *(volatile int *)16 = 1;
@@ -526,7 +526,7 @@ void _start(void) {
         exe
     };
     let (out, code) = run_and_hear(&build("needs", &["-DUNAVAILABLE"]), dir.path());
-    assert!(out.contains("NEEDS.EXE needs calls that Warpine") && out.contains("\n  PMWIN.977 WinSetErrorInfo\n"), "{out}");
+    assert!(out.contains("NEEDS.EXE needs calls that Warpine") && out.contains("\n  SOM.35 somPrintf\n"), "{out}");
     assert!(!out.contains("ok high pointer") && code != 0, "it does not start:\n{out}");
     let (out, code) = run_sample_args(build("edge", &[]).to_str().unwrap(), &[], 15, &[("WARPINE_CRASH_DIALOG", "off")]);
     assert!(out.contains("ok high pointer") && out.contains("faulting"), "{out}");
@@ -6789,6 +6789,12 @@ fn gui_pm_focus_test_runs_as_a_we_program() {
 #[test]
 fn gui_pm_queue_test_runs_as_a_we_program() {
     assert_make_we_passes("pm_queue_test", 34, "30000 quit\n");
+}
+
+/// ADR-0249: pm_sysmodal_test as a WE program.
+#[test]
+fn gui_pm_sysmodal_test_runs_as_a_we_program() {
+    assert_make_we_passes("pm_sysmodal_test", 52, SYSMODAL_TEST_SCRIPT);
 }
 
 /// ADR-0249: pm_input_test as a WE program.

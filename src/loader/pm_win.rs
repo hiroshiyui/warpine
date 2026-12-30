@@ -197,6 +197,49 @@ impl super::Loader {
                 let class = self.string_at(p_class);
                 self.win_set_msg_interest(vcpu_id, super::pm_interest::InterestTarget::Class(class), read_stack(12), read_stack(16))
             }
+            862 => {
+                // WinSetMsgMode(HAB hab, PSZ pszClassName, LONG lControl) -> BOOL
+                let p_class = ptr(1);
+                if p_class.is_null() { return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS); }
+                self.win_set_msg_mode(vcpu_id, &self.string_at(p_class), read_stack(12))
+            }
+            870 => {
+                // WinSetSynchroMode(HAB hab, LONG lMode) -> BOOL
+                self.win_set_synchro_mode(vcpu_id, read_stack(8))
+            }
+            705 => {
+                // WinCancelShutdown(HMQ hmq, BOOL fCancelAlways) -> BOOL
+                self.win_cancel_shutdown(vcpu_id, read_stack(4))
+            }
+            824 => {
+                // WinQueryQueueInfo(HMQ hmq, PMQINFO pmqiMqinfo, ULONG cbCopied) -> BOOL
+                self.win_query_queue_info(vcpu_id, read_stack(4), ptr(1), read_stack(12))
+            }
+            820 => {
+                // WinQueryObjectWindow(HWND hwndDesktop) -> HWND
+                self.win_query_object_window(vcpu_id, read_stack(4))
+            }
+            // The system-modal window and physical input (pm_sysmodal.rs).
+            872 => {
+                // WinSetSysModalWindow(HWND hwndDesktop, HWND hwnd) -> BOOL
+                self.win_set_sys_modal_window(vcpu_id, read_stack(4), read_stack(8))
+            }
+            827 => {
+                // WinQuerySysModalWindow(HWND hwndDesktop) -> HWND
+                self.win_query_sys_modal_window(vcpu_id, read_stack(4))
+            }
+            734 => {
+                // WinEnablePhysInput(HWND hwndDesktop, BOOL fEnable) -> BOOL
+                self.win_enable_phys_input(vcpu_id, read_stack(4), read_stack(8) != 0)
+            }
+            769 => {
+                // WinIsPhysInputEnabled(HWND hwndDesktop) -> BOOL
+                self.win_is_phys_input_enabled(vcpu_id, read_stack(4))
+            }
+            921 => {
+                // WinSetKeyboardStateTable(HWND hwndDesktop, PBYTE abKeyStateTable, BOOL fSet) -> BOOL
+                self.win_set_keyboard_state_table(vcpu_id, read_stack(4), ptr(1), read_stack(12) != 0)
+            }
             928 => {
                 // WinSetHook(HAB hab, HMQ hmq, LONG iHook, PFN pfnHook, HMODULE hmod) -> BOOL
                 self.win_set_hook(vcpu_id, read_stack(8), read_stack(12) as i32, read_stack(16))
@@ -313,7 +356,8 @@ impl super::Loader {
             }
             772 => {
                 // WinIsWindow(HAB hab, HWND hwnd)
-                let is_window = self.shared.window_mgr.lock_or_recover().is_window(read_stack(8));
+                // The desktop and the object window are windows too.
+                let is_window = super::pm_error::valid_hwnd(&self.shared.window_mgr.lock_or_recover(), read_stack(8));
                 ApiResult::Normal(self.pm_check(vcpu_id, is_window, PMERR_INVALID_HWND) as u32)
             }
             884 => {

@@ -199,9 +199,6 @@ pub struct OS2Window {
     /// While a modal dialog runs: the owner frame it disabled (0 = none),
     /// enabled again when the dialog ends.
     pub modal_owner: u32,
-    /// While a system-modal message box runs: the other frames it
-    /// disabled, enabled again when it ends.
-    pub modal_disabled: Vec<u32>,
     /// A frame or dialog: the window in it that had the focus when it went
     /// to another frame's, which gets it back when that one closes.
     pub focus_saved: u32,
@@ -875,7 +872,7 @@ pub struct WindowManager {
     pub filter_checks: HashMap<u32, super::pm_checkfilter::FilterCheck>,
     /// The interest change a thread's message-control hooks are asked
     /// about: target, message class, control.
-    pub interest_asked: HashMap<u32, (super::pm_interest::InterestTarget, u32, u32)>,
+    pub interest_asked: HashMap<u32, super::pm_interest::Asked>,
     /// A thread's find-word hooks' answer for the `WinDrawText` call it
     /// makes again (`pm_drawtext.rs`): where the line breaks, or `None`
     /// for the default formatting.
@@ -1095,10 +1092,8 @@ pub struct WindowManager {
     /// The session's HiDPI scales (ADR-0159), set by the GUI when it starts;
     /// not applied to drawing yet.
     pub session_scale: crate::gui::scale::SessionScale,
-    /// The system-modal message box showing (`MB_SYSTEMMODAL`; 0: none),
-    /// told to the desktop server, which gives this program the session's
-    /// input while it is drawn (round six).
-    pub system_modal_dialog: u32,
+    /// The system-modal window (`pm_sysmodal.rs`).
+    pub system_modal: super::pm_sysmodal::SystemModal,
     /// Help Manager instances and the windows associated with them
     /// (`helpmgr.rs`).
     pub help: super::helpmgr::HelpRegistry,
@@ -1328,7 +1323,7 @@ impl WindowManager {
             vio_cell: super::vio_frame::VIO_DEFAULT_CELL,
             vio_screen_cell_h: super::vio_frame::VIO_CELL_H as u8,
             session_scale: Default::default(),
-            system_modal_dialog: 0,
+            system_modal: Default::default(),
             help: Default::default(),
             help_views: Default::default(),
             tracked_frame: None,
@@ -1395,7 +1390,6 @@ impl WindowManager {
             dialog_dismissed: false,
             dialog_result: 0,
             modal_owner: 0,
-            modal_disabled: Vec::new(),
             focus_saved: 0,
             destroy_on_dismiss: false,
             frame_flags: 0,
@@ -2145,6 +2139,11 @@ impl WindowManager {
     /// exists, is visible and belongs to the active frame; otherwise the
     /// active frame itself (whose client the input queue delivers to).
     pub fn key_target(&self) -> u32 {
+        let target = self.key_target_before_modal();
+        if self.takes_input(target) { target } else { self.system_modal_window() }
+    }
+
+    fn key_target_before_modal(&self) -> u32 {
         match self.windows.get(&self.focus_hwnd()) {
             Some(w) if w.visible && self.focus_hwnd() != 0
                 && self.find_frame_for_hwnd(self.focus_hwnd()) == self.focused_hwnd() => self.focus_hwnd(),
@@ -2872,6 +2871,7 @@ impl WindowManager {
             if self.focused_hwnd() == h { self.put_active(0); }
             if self.pressed_control == h { self.pressed_control = 0; }
             self.window_leaves_capture(h);
+            self.system_modal_leaves(h);
         }
         self.focus_windows_gone();
         self.destroyed.extend_from_slice(&doomed);
@@ -2968,7 +2968,7 @@ impl WindowManager {
         self.apps.forget_windows(doomed);
         self.track_held.retain(|_, m| !gone(&m.hwnd));
         for &h in doomed { self.msg_interest.forget_window(h); }
-        self.interest_asked.retain(|_, (t, ..)| !matches!(t, super::pm_interest::InterestTarget::Window(h) if gone(h)));
+        self.interest_asked.retain(|_, a| !matches!(a, super::pm_interest::Asked::Interest(super::pm_interest::InterestTarget::Window(h), ..) if gone(h)));
         // A state change asked about keeps neither a frame nor a client gone.
         // Marked, not removed: the answers pair with them by position.
         for asked in self.mult_minmax.values_mut().flatten() {
@@ -3090,30 +3090,6 @@ impl WindowManager {
         }
     }
 
-    /// A system-modal dialog (`MB_SYSTEMMODAL`): besides its owner, every
-    /// other enabled top-level frame of this process is disabled while it
-    /// runs (unverified: the Reference says only "system modal"; other
-    /// programs' windows are not reached).
-    pub fn begin_system_modal(&mut self, dialog: u32) {
-        use super::constants::WS_DISABLED;
-        let owner = self.windows.get(&dialog).map_or(0, |w| w.modal_owner);
-        let others: Vec<u32> = self.windows.iter()
-            .filter(|&(&h, w)| h != dialog && h != owner && w.parent == super::constants::HWND_DESKTOP && w.visible
-                    && w.style & WS_DISABLED == 0 && self.is_frame(h) && !self.is_foreign(h))
-            .map(|(&h, _)| h).collect();
-        for &h in &others {
-            if let Some(w) = self.windows.get_mut(&h) { w.style |= WS_DISABLED; }
-        }
-        if let Some(d) = self.windows.get_mut(&dialog) { d.modal_disabled = others; }
-        // Other programs' windows too, through the desktop server (round
-        // six): it gives this program the session's input while the box
-        // is drawn, and refuses a package's process.
-        self.system_modal_dialog = dialog;
-        if let Some(tx) = &self.gui_tx {
-            let _ = tx.send(crate::gui::GUIMessage::SystemModal(dialog));
-        }
-    }
-
     /// End the modal loop of `dialog`: take it off the screen
     /// (`close_dialog`), enable the owner frame it disabled, and destroy it
     /// when it was started that way. Returns the dialog result
@@ -3139,17 +3115,11 @@ impl WindowManager {
         if owner != 0 && let Some(f) = self.windows.get_mut(&owner) {
             f.style &= !WS_DISABLED;
         }
-        let others = self.windows.get_mut(&dialog).map(|d| { d.modal_owner = 0; std::mem::take(&mut d.modal_disabled) }).unwrap_or_default();
-        for h in others {
-            if let Some(f) = self.windows.get_mut(&h) { f.style &= !WS_DISABLED; }
-        }
+        if let Some(d) = self.windows.get_mut(&dialog) { d.modal_owner = 0; }
+        // A message box: before its owner becomes active, which it would
+        // keep from that.
+        if self.system_modal_box(dialog) { self.system_modal_leaves(dialog); }
         self.close_dialog(dialog);
-        if self.system_modal_dialog == dialog {
-            self.system_modal_dialog = 0;
-            if let Some(tx) = &self.gui_tx {
-                let _ = tx.send(crate::gui::GUIMessage::SystemModal(0));
-            }
-        }
         // Its owner is enabled: the focus may go back into it.
         self.give_focus_back();
         (if dismissed { result } else { DID_CANCEL }, destroy)
@@ -3164,10 +3134,10 @@ impl WindowManager {
         let owner = self.get_window(dialog).map_or(0, |w| self.find_frame_for_hwnd(w.owner));
         let to_owner = self.focused_hwnd() == dialog && self.is_frame(owner) && !self.frame_disabled(owner)
             && self.get_window(owner).is_some_and(|w| w.visible);
-        if to_owner { self.put_active(owner); }
-        if self.get_window(dialog).is_some_and(|w| w.visible) {
-            self.show_window(dialog, false);
-        }
+        self.without_modal_of(dialog, |wm| {
+            if to_owner { wm.put_active(owner); }
+            if wm.get_window(dialog).is_some_and(|w| w.visible) { wm.show_window(dialog, false); }
+        });
         self.z_remove(dialog);
         // Raised after the dialog has left: its closing is drawn over it.
         if to_owner && self.z_order.last() != Some(&owner) { self.z_push_top(owner); }
@@ -3185,7 +3155,11 @@ impl WindowManager {
         if self.desktop_frame == frame_hwnd { self.desktop_frame = 0; }
         if self.focused_hwnd() == frame_hwnd {
             // Focus falls to the new top-most window, if any.
-            self.put_active(self.z_order.last().copied().unwrap_or(0));
+            // Nobody takes the system-modal state over from it.
+            self.without_modal_of(frame_hwnd, |wm| {
+                let next = wm.z_order.iter().rev().copied().find(|&h| !wm.kept_from_input(h));
+                wm.put_active(next.unwrap_or(0));
+            });
         }
         self.mark_all_dirty();
     }
@@ -3385,7 +3359,7 @@ mod tests {
             bitmaps: _, bitmap_pels: _, bitmap_host_px: _, regions: _, palettes: _, next_hbm: _, next_hdc: _, input: _,
             input_seq: _, session_work_area: _, handle_slot: _, activation_claimed: _, remote_sends: _, own_sends: _,
             session_link: _, input_tag: _, input_tag_used: _, input_ack: _, handling: _, vio_screen: _, vio_cell: _, vio_screen_cell_h: _,
-            session_scale: _, system_modal_dialog: _, sys_colors: _, key_state: _, pending_guest_frees: _, destroyed: _, owner_drawing: _,
+            session_scale: _, system_modal: _, sys_colors: _, key_state: _, pending_guest_frees: _, destroyed: _, owner_drawing: _,
             hooks: _, atoms: _, start_options: _, start_given: _, playback: _, queue_accel: _, dde_inits: _,
         } = &wm;
     }

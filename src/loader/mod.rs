@@ -61,6 +61,7 @@ pub mod msgfile;
 pub mod vio_frame;
 pub mod pm_minmax;
 mod pm_sysmenu;
+mod pm_sysmodal;
 pub(crate) mod pm_menubar;
 pub(crate) mod pm_menuitems;
 mod pm_rect;

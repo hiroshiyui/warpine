@@ -1462,6 +1462,7 @@ PMWIN.701 WinAlarm
 PMWIN.702 WinBeginEnumWindows
 PMWIN.703 WinBeginPaint
 PMWIN.704 WinCalcFrameRect
+PMWIN.705 WinCancelShutdown
 PMWIN.707 WinCloseClipbrd
 PMWIN.708 WinCompareStrings
 PMWIN.709 WinCopyAccelTable
@@ -1489,6 +1490,7 @@ PMWIN.730 WinDrawBitmap
 PMWIN.731 WinDrawBorder
 PMWIN.732 WinDrawPointer
 PMWIN.733 WinEmptyClipbrd
+PMWIN.734 WinEnablePhysInput
 PMWIN.735 WinEnableWindow
 PMWIN.736 WinEnableWindowUpdate
 PMWIN.737 WinEndEnumWindows
@@ -1521,6 +1523,7 @@ PMWIN.765 WinInvalidateRect
 PMWIN.766 WinInvalidateRegion
 PMWIN.767 WinInvertRect
 PMWIN.768 WinIsChild
+PMWIN.769 WinIsPhysInputEnabled
 PMWIN.770 WinIsRectEmpty
 PMWIN.771 WinIsThreadActive
 PMWIN.772 WinIsWindow
@@ -1568,11 +1571,14 @@ PMWIN.816 WinQueryDlgItemTextLength
 PMWIN.817 WinQueryFocus
 PMWIN.818 WinQueryMsgPos
 PMWIN.819 WinQueryMsgTime
+PMWIN.820 WinQueryObjectWindow
 PMWIN.821 WinQueryPointer
 PMWIN.822 WinQueryPointerInfo
 PMWIN.823 WinQueryPointerPos
+PMWIN.824 WinQueryQueueInfo
 PMWIN.825 WinQueryQueueStatus
 PMWIN.826 WinQuerySysColor
+PMWIN.827 WinQuerySysModalWindow
 PMWIN.828 WinQuerySysPointer
 PMWIN.829 WinQuerySysValue
 PMWIN.830 WinQuerySystemAtomTable
@@ -1605,6 +1611,7 @@ PMWIN.858 WinSetDlgItemShort
 PMWIN.859 WinSetDlgItemText
 PMWIN.860 WinSetFocus
 PMWIN.861 WinSetMsgInterest
+PMWIN.862 WinSetMsgMode
 PMWIN.863 WinSetMultWindowPos
 PMWIN.864 WinSetOwner
 PMWIN.865 WinSetParent
@@ -1612,7 +1619,9 @@ PMWIN.866 WinSetPointer
 PMWIN.867 WinSetPointerPos
 PMWIN.868 WinSetRect
 PMWIN.869 WinSetRectEmpty
+PMWIN.870 WinSetSynchroMode
 PMWIN.871 WinSetSysColors
+PMWIN.872 WinSetSysModalWindow
 PMWIN.873 WinSetSysValue
 PMWIN.874 WinSetWindowBits
 PMWIN.875 WinSetWindowPos
@@ -1657,6 +1666,7 @@ PMWIN.917 WinMultWindowFromIDs
 PMWIN.918 WinPeekMsg
 PMWIN.919 WinPostMsg
 PMWIN.920 WinSendMsg
+PMWIN.921 WinSetKeyboardStateTable
 PMWIN.922 WinCreateDlg
 PMWIN.923 WinDlgBox
 PMWIN.924 WinLoadDlg
@@ -2998,6 +3008,7 @@ mark PMWIN.WinBeginPaint = stable
 mark PMWIN.WinBroadcastMsg = stable
 mark PMWIN.WinCalcFrameRect = stable
 mark PMWIN.WinCallMsgFilter = stable
+mark PMWIN.WinCancelShutdown = stable
 mark PMWIN.WinCheckInput = stable
 mark PMWIN.WinCloseClipbrd = stable
 mark PMWIN.WinCompareStrings = stable
@@ -3038,6 +3049,7 @@ mark PMWIN.WinDrawBorder = stable
 mark PMWIN.WinDrawPointer = stable
 mark PMWIN.WinDrawText = stable
 mark PMWIN.WinEmptyClipbrd = stable
+mark PMWIN.WinEnablePhysInput = stable
 mark PMWIN.WinEnableWindow = stable
 mark PMWIN.WinEnableWindowUpdate = stable
 mark PMWIN.WinEndEnumWindows = stable
@@ -3071,6 +3083,7 @@ mark PMWIN.WinInvalidateRect = stable
 mark PMWIN.WinInvalidateRegion = stable
 mark PMWIN.WinInvertRect = stable
 mark PMWIN.WinIsChild = stable
+mark PMWIN.WinIsPhysInputEnabled = stable
 mark PMWIN.WinIsRectEmpty = stable
 mark PMWIN.WinIsThreadActive = stable
 mark PMWIN.WinIsWindow = stable
@@ -3127,12 +3140,15 @@ mark PMWIN.WinQueryDlgItemTextLength = stable
 mark PMWIN.WinQueryFocus = stable
 mark PMWIN.WinQueryMsgPos = stable
 mark PMWIN.WinQueryMsgTime = stable
+mark PMWIN.WinQueryObjectWindow = stable
 mark PMWIN.WinQueryPointer = stable
 mark PMWIN.WinQueryPointerInfo = stable
 mark PMWIN.WinQueryPointerPos = stable
 mark PMWIN.WinQueryPresParam = stable
+mark PMWIN.WinQueryQueueInfo = stable
 mark PMWIN.WinQueryQueueStatus = stable
 mark PMWIN.WinQuerySysColor = stable
+mark PMWIN.WinQuerySysModalWindow = stable
 mark PMWIN.WinQuerySysPointer = stable
 mark PMWIN.WinQuerySysValue = stable
 mark PMWIN.WinQuerySystemAtomTable = stable
@@ -3169,6 +3185,7 @@ mark PMWIN.WinSetDlgItemText = stable
 mark PMWIN.WinSetErrorInfo = stable
 mark PMWIN.WinSetFocus = stable
 mark PMWIN.WinSetHook = stable
+mark PMWIN.WinSetKeyboardStateTable = stable
 mark PMWIN.WinSetMultWindowPos = stable
 mark PMWIN.WinSetOwner = stable
 mark PMWIN.WinSetParent = stable
@@ -3178,6 +3195,7 @@ mark PMWIN.WinSetPresParam = stable
 mark PMWIN.WinSetRect = stable
 mark PMWIN.WinSetRectEmpty = stable
 mark PMWIN.WinSetSysColors = stable
+mark PMWIN.WinSetSysModalWindow = stable
 mark PMWIN.WinSetSysValue = stable
 mark PMWIN.WinSetWindowBits = stable
 mark PMWIN.WinSetWindowPos = stable
@@ -4130,6 +4148,7 @@ call WinBeginPaint = (u32, u32, *struct _RECTL) -> u32
 call WinBroadcastMsg = (u32, u32, *void, *void, u32) -> u32
 call WinCalcFrameRect = (u32, *struct _RECTL, u32) -> u32
 call WinCallMsgFilter = (u32, *struct _QMSG, u32) -> u32
+call WinCancelShutdown = (u32, u32) -> u32
 call WinChangeSwitchEntry = (u32, *struct _SWCNTRL) -> u32
 call WinCheckInput = (u32) -> u32
 call WinCloseClipbrd = (u32) -> u32
@@ -4177,6 +4196,7 @@ call WinDrawBorder = (u32, *struct _RECTL, i32, i32, i32, i32, u32) -> u32
 call WinDrawPointer = (u32, i32, i32, u32, u32) -> u32
 call WinDrawText = (u32, i32, *const char, *struct _RECTL, i32, i32, u32) -> i32
 call WinEmptyClipbrd = (u32) -> u32
+call WinEnablePhysInput = (u32, u32) -> u32
 call WinEnableWindow = (u32, u32) -> u32
 call WinEnableWindowUpdate = (u32, u32) -> u32
 call WinEndEnumWindows = (u32) -> u32
@@ -4213,6 +4233,7 @@ call WinInvalidateRect = (u32, *struct _RECTL, u32) -> u32
 call WinInvalidateRegion = (u32, u32, u32) -> u32
 call WinInvertRect = (u32, *struct _RECTL) -> u32
 call WinIsChild = (u32, u32) -> u32
+call WinIsPhysInputEnabled = (u32) -> u32
 call WinIsRectEmpty = (u32, *struct _RECTL) -> u32
 call WinIsThreadActive = (u32) -> u32
 call WinIsWindow = (u32, u32) -> u32
@@ -4271,16 +4292,19 @@ call WinQueryFocus = (u32) -> u32
 call WinQueryHelpInstance = (u32) -> u32
 call WinQueryMsgPos = (u32, *struct _POINTL) -> u32
 call WinQueryMsgTime = (u32) -> u32
+call WinQueryObjectWindow = (u32) -> u32
 call WinQueryPointer = (u32) -> u32
 call WinQueryPointerInfo = (u32, *struct _POINTERINFO) -> u32
 call WinQueryPointerPos = (u32, *struct _POINTL) -> u32
 call WinQueryPresParam = (u32, u32, u32, *u32, u32, *void, u32) -> u32
+call WinQueryQueueInfo = (u32, *struct _MQINFO, u32) -> u32
 call WinQueryQueueStatus = (u32) -> u32
 call WinQuerySessionTitle = (u32, u32, *char, u32) -> u32
 call WinQuerySwitchEntry = (u32, *struct _SWCNTRL) -> u32
 call WinQuerySwitchHandle = (u32, u32) -> u32
 call WinQuerySwitchList = (u32, *struct _SWBLOCK, u32) -> u32
 call WinQuerySysColor = (u32, i32, i32) -> i32
+call WinQuerySysModalWindow = (u32) -> u32
 call WinQuerySysPointer = (u32, i32, u32) -> u32
 call WinQuerySysValue = (u32, i32) -> i32
 call WinQuerySystemAtomTable = () -> u32
@@ -4321,6 +4345,7 @@ call WinSetDlgItemText = (u32, u32, *const char) -> u32
 call WinSetErrorInfo = (u32, u32, ...) -> u32
 call WinSetFocus = (u32, u32) -> u32
 call WinSetHook = (u32, u32, i32, *() -> i32, u32) -> u32
+call WinSetKeyboardStateTable = (u32, *u8, u32) -> u32
 call WinSetMultWindowPos = (u32, *struct _SWP, u32) -> u32
 call WinSetOwner = (u32, u32) -> u32
 call WinSetParent = (u32, u32, u32) -> u32
@@ -4330,6 +4355,7 @@ call WinSetPresParam = (u32, u32, u32, *void) -> u32
 call WinSetRect = (u32, *struct _RECTL, i32, i32, i32, i32) -> u32
 call WinSetRectEmpty = (u32, *struct _RECTL) -> u32
 call WinSetSysColors = (u32, u32, u32, i32, u32, *i32) -> u32
+call WinSetSysModalWindow = (u32, u32) -> u32
 call WinSetSysValue = (u32, i32, i32) -> u32
 call WinSetWindowBits = (u32, i32, u32, u32) -> u32
 call WinSetWindowPos = (u32, u32, i32, i32, i32, i32, u32) -> u32
@@ -5075,6 +5101,7 @@ type MLE_SEARCHDATA = struct _SEARCH
 type MOUEVENTINFO = struct _MOUEVENTINFO
 type MOUQUEINFO = struct _MOUQUEINFO
 type MPARAM = *void
+type MQINFO = struct _MQINFO
 type MRESULT = *void
 type NOPTRRECT = struct _NOPTRRECT
 type NOTEBOOKBUTTON = struct _NOTEBOOKBUTTON
@@ -5245,6 +5272,7 @@ type PMLE_SEARCHDATA = *struct _SEARCH
 type PMOUEVENTINFO = *struct _MOUEVENTINFO
 type PMOUQUEINFO = *struct _MOUQUEINFO
 type PMPARAM = **void
+type PMQINFO = *struct _MQINFO
 type PMRESULT = **void
 type PNOPTRRECT = *struct _NOPTRRECT
 type PNOTEBOOKBUTTON = *struct _NOTEBOOKBUTTON
@@ -5602,6 +5630,7 @@ struct _MLEOVERFLOW = 16 bytes, aligned to 2
 struct _MOUEVENTINFO = 10 bytes, aligned to 2
 struct _MOUQUEINFO = 4 bytes, aligned to 2
 struct _MOUSEMSG = 8 bytes, aligned to 2
+struct _MQINFO = 32: 20 bytes, aligned to 2 | 64: 24 bytes, aligned to 2
 struct _NOPTRRECT = 8 bytes, aligned to 2
 struct _NOTEBOOKBUTTON = 32: 16 bytes, aligned to 2 | 64: 20 bytes, aligned to 2
 struct _NOTIFYDELTA = 8 bytes, aligned to 2
@@ -6522,6 +6551,11 @@ field _MOUSEMSG.codeHitTest = at 4: u16
 field _MOUSEMSG.fsInp = at 6: u16
 field _MOUSEMSG.x = at 0: i16
 field _MOUSEMSG.y = at 2: i16
+field _MQINFO.cb = at 0: u32
+field _MQINFO.cmsgs = at 12: u32
+field _MQINFO.pReserved = at 16: *void
+field _MQINFO.pid = at 4: u32
+field _MQINFO.tid = at 8: u32
 field _NOPTRRECT.cCol = at 6: u16
 field _NOPTRRECT.cRow = at 4: u16
 field _NOPTRRECT.col = at 2: u16
@@ -9711,6 +9745,8 @@ const SMA_SHAFTDIMENSIONS = 0 i32
 const SMA_SHAFTPOSITION = 1 i32
 const SMA_SLIDERARMDIMENSIONS = 2 i32
 const SMA_SLIDERARMPOSITION = 3 i32
+const SMD_DELAYED = 1 i32
+const SMD_IMMEDIATE = 2 i32
 const SMIM_ALL = 3839 i32
 const SMI_AUTODISPATCH = 8 i32
 const SMI_INTEREST = 2 i32
@@ -9845,6 +9881,9 @@ const SSF_TYPE_PM = 3 i32
 const SSF_TYPE_VDM = 4 i32
 const SSF_TYPE_WINDOWABLEVIO = 2 i32
 const SSF_TYPE_WINDOWEDVDM = 7 i32
+const SSM_ASYNCHRONOUS = 2 i32
+const SSM_MIXED = 3 i32
+const SSM_SYNCHRONOUS = 1 i32
 const SS_AUTOSIZE = 64 i32
 const SS_BITMAP = 4 i32
 const SS_BKGNDFRAME = 10 i32

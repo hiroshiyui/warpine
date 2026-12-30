@@ -23,10 +23,10 @@ pub enum GUIMessage {
     /// locale (`Said`'s text), for the desktop server to give the other
     /// programs.
     Locale(String),
-    /// A system-modal message box (`MB_SYSTEMMODAL`) shows as frame `frame`
-    /// (0: it ended): the desktop server gives this program the session's
-    /// input while it is drawn (round six). Nothing more in-process.
-    SystemModal(u32),
+    /// `window` of frame `frame` is the system-modal window (zeros: none):
+    /// the desktop server gives this program the session's input while the
+    /// frame is drawn. Nothing more in-process.
+    SystemModal { frame: u32, window: u32 },
     /// Ask the SDL backend to capture the mouse (`MouseUtil::capture`).
     /// `hwnd` is the capturing window (0 = release capture).
     SetMouseCapture(u32),

@@ -10,7 +10,9 @@ use std::sync::Arc;
 use log::debug;
 
 use super::constants::*;
+use super::guest_ptr::GuestPtr;
 use super::mutex_ext::MutexExt;
+use super::pm_hook::HMQ_CURRENT;
 use super::pm_remote::{AfterSent, SentMessage};
 use super::ApiResult;
 
@@ -116,6 +118,53 @@ impl super::Loader {
         self.refuse_sent(refused);
         if !destroyed { return self.pm_fail(vcpu_id, PMERR_INVALID_HMQ); }
         ApiResult::Normal(1)
+    }
+
+    /// WinQueryQueueInfo(HMQ hmq, PMQINFO pmqi, ULONG cbCopy) -> BOOL: the
+    /// first `cb` bytes of the MQINFO of a queue of this program.
+    /// `cmsgs` is what a queue holds here at most, since
+    /// WinCreateMsgQueue's size counts for nothing.
+    pub(super) fn win_query_queue_info(&self, tid: u32, hmq: u32, out: GuestPtr, cb: u32) -> ApiResult {
+        let owner = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let hmq = if hmq == HMQ_CURRENT { wm.thread_queue(tid).ok_or(PMERR_NO_MSG_QUEUE) } else { Ok(hmq) };
+            hmq.and_then(|hmq| wm.queue_thread(hmq).ok_or(PMERR_INVALID_HMQ))
+        };
+        let owner = match owner {
+            Ok(owner) => owner,
+            Err(e) => return self.pm_fail(tid, e),
+        };
+        // Four ULONGs and a pointer, reserved.
+        let pointer = if self.is_we() { size_of::<u64>() } else { size_of::<u32>() };
+        let size = 4 * size_of::<u32>() + pointer;
+        let words = [size as u32, self.shared.process_id(), super::threads::tid_of_vcpu(owner), super::pm_minmax::MAX_POSTED_MESSAGES as u32];
+        let mut info: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        info.resize(size, 0);
+        info.truncate(cb as usize);
+        if out.is_null() || self.write_bytes_at(out, &info).is_none() { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE); }
+        ApiResult::Normal(1)
+    }
+
+    /// WinCancelShutdown(HMQ hmq, BOOL fCancelAlways) -> BOOL: the WM_QUIT
+    /// messages waiting in the calling thread's queue go. Nothing else is
+    /// to be kept for `fCancelAlways`: the end of a session sends none here
+    /// (it closes the windows, `CloseWindows`).
+    pub(super) fn win_cancel_shutdown(&self, tid: u32, hmq: u32) -> ApiResult {
+        let mq = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            match wm.thread_queue(tid) {
+                None if hmq == HMQ_CURRENT => Err(PMERR_NO_MSG_QUEUE),
+                Some(own) if hmq == HMQ_CURRENT || hmq == own => wm.get_mq(own).ok_or(PMERR_INVALID_HMQ),
+                _ => Err(PMERR_INVALID_HMQ),
+            }
+        };
+        match mq {
+            Ok(mq) => {
+                mq.lock_or_recover().messages.retain(|m| m.msg != WM_QUIT);
+                ApiResult::Normal(1)
+            }
+            Err(e) => self.pm_fail(tid, e),
+        }
     }
 
     /// WinGetMsg: wait for a message; FALSE when it is WM_QUIT.

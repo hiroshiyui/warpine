@@ -278,6 +278,8 @@ static HINTS: &[Hint] = &[
     Hint { name: "DosEnterMustComplete", volatile: &[0], ..H },
     Hint { name: "DosExitMustComplete", volatile: &[0], ..H },
     // PM: rectangles.
+    Hint { name: "WinQueryQueueInfo", values: &[(0, Lit(super::pm_hook::HMQ_CURRENT as u64)), (2, Lit(24))], sizes: &[(1, 24)], ..H },
+    Hint { name: "WinSetKeyboardStateTable", values: &[(0, Lit(super::constants::HWND_DESKTOP as u64))], sizes: &[(1, 256)], ..H },
     Hint { name: "WinSetRect", values: &[(0, Setup("HAB")), (2, Lit(1)), (3, Lit(2)), (4, Lit(30)), (5, Lit(40))], ..H },
     Hint { name: "WinCopyRect", values: &[(0, Setup("HAB"))], pokes: &[(2, 0, Lit(1)), (2, 4, Lit(2)), (2, 8, Lit(30)), (2, 12, Lit(40))], ..H },
     Hint { name: "WinEqualRect", values: &[(0, Setup("HAB"))], pokes: &[(1, 8, Lit(5)), (1, 12, Lit(5)), (2, 8, Lit(5)), (2, 12, Lit(5))], ..H },

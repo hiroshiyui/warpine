@@ -4485,7 +4485,7 @@ const WE_AREA_GAPS: &str = "tests/we_area_gaps.txt";
 /// (its calls.inc, which `loader::we_places` writes; a call that becomes
 /// native joins it, and these counts with it).
 const WE_PLACES_DOS_CALLS: usize = 201;
-const WE_PLACES_PM_CALLS: usize = 275;
+const WE_PLACES_PM_CALLS: usize = 278;
 
 /// The resources of a classic OS/2 .res file, by (type, name): memory
 /// flags and data.
@@ -9288,6 +9288,22 @@ fn gui_pm_queue_test_keeps_the_queues_order_and_words() {
     assert_scripted_checks_pass("samples/pm_queue_test/pm_queue_test.exe", "pm_queue_test", 34, "30000 quit\n");
 }
 
+/// What pm_sysmodal_test is played, F5 after each group: clicks on the
+/// client of its first frame (left) and second, and a key.
+const SYSMODAL_TEST_SCRIPT: &str = "\
+3000 click 160 600\n3100 text k\n3300 click 500 600\n3500 key f5\n4000 click 160 600\n4300 key f5\n\
+5200 click 160 600\n5300 text k\n8500 click 160 600\n8800 key f5\n30000 quit\n";
+
+/// pm_sysmodal_test (ADR-0249): with a system-modal window clicks and keys
+/// go to it only, the others neither disabled nor told; a window made active
+/// takes the state over; no physical input is queued while it is off; the
+/// keyboard's state table, a queue's information, WinCancelShutdown, and
+/// the message-control hook's modes.
+#[test]
+fn gui_pm_sysmodal_test_keeps_input_to_one_window() {
+    assert_scripted_checks_pass("samples/pm_sysmodal_test/pm_sysmodal_test.exe", "pm_sysmodal_test", 52, SYSMODAL_TEST_SCRIPT);
+}
+
 /// pm_xproc_test: calls on another program's windows through the desktop
 /// server (ADR-0052 phase B). The parent takes activation back from the
 /// child's frame B, then queries B (WinIsWindow, WinQueryWindowProcess,
@@ -9302,7 +9318,7 @@ fn gui_pm_queue_test_keeps_the_queues_order_and_words() {
 /// a stuck run.
 #[test]
 fn gui_pm_xproc_test_calls_on_another_programs_windows() {
-    assert_scripted_checks_pass("samples/pm_xproc_test/pm_xproc_test.exe", "pm_xproc_test", 78, "20000 quit\n");
+    assert_scripted_checks_pass("samples/pm_xproc_test/pm_xproc_test.exe", "pm_xproc_test", 82, "20000 quit\n");
 }
 
 /// pm_xcountry_test (ADR-0233): WrpSetSessionLocale changes the

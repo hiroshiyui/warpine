@@ -46,6 +46,8 @@ static void input(void)
 {
     POINTL pt;
     QMSG qmsg = { 0 };
+    static BYTE keys[256];
+    MQINFO info;
     ACCELTABLE one = { 1, 850, { { AF_CHAR, 'a', 1 } } };
     HACCEL table = WinCreateAccelTable(hab, &one);
     needs("an accelerator table", table != NULLHANDLE);
@@ -55,6 +57,16 @@ static void input(void)
     P(WinGetPhysKeyState, PMERR_INVALID_HWND, "no such desktop", WinGetPhysKeyState(BAD_HWND, 1) == 0);
     P(WinQueryPointerPos, PMERR_INVALID_HWND, "no such desktop", !WinQueryPointerPos(BAD_HWND, &pt));
     P(WinSetPointerPos, PMERR_INVALID_HWND, "no such desktop", !WinSetPointerPos(BAD_HWND, 1, 1));
+    P(WinSetKeyboardStateTable, PMERR_INVALID_HWND, "no such desktop", !WinSetKeyboardStateTable(BAD_HWND, keys, FALSE));
+    P(WinEnablePhysInput, PMERR_INVALID_HWND, "no such desktop", !WinEnablePhysInput(BAD_HWND, TRUE));
+    P(WinIsPhysInputEnabled, PMERR_INVALID_HWND, "no such desktop", !WinIsPhysInputEnabled(BAD_HWND));
+    P(WinSetSysModalWindow, PMERR_INVALID_HWND, "no such window", !WinSetSysModalWindow(HWND_DESKTOP, BAD_HWND));
+    P(WinQuerySysModalWindow, PMERR_INVALID_HWND, "no such desktop", WinQuerySysModalWindow(BAD_HWND) == NULLHANDLE);
+    P(WinQueryObjectWindow, PMERR_INVALID_HWND, "no such desktop", WinQueryObjectWindow(BAD_HWND) == NULLHANDLE);
+    P(WinQueryQueueInfo, PMERR_INVALID_HMQ, "no such queue", !WinQueryQueueInfo((HMQ)BAD, &info, sizeof info));
+    P(WinCancelShutdown, PMERR_INVALID_HMQ, "no such queue", !WinCancelShutdown((HMQ)BAD, TRUE));
+    P(WinSetMsgMode, PMERR_INVALID_PARAMETERS, "no such mode", !WinSetMsgMode(hab, (PSZ)"Class", 9));
+    P(WinSetSynchroMode, PMERR_INVALID_PARAMETERS, "no such mode", !WinSetSynchroMode(hab, 9));
     P(WinQueryAccelTable, PMERR_INVALID_HWND, "no such window", WinQueryAccelTable(hab, BAD_HWND) == NULLHANDLE);
     P(WinCopyAccelTable, PMERR_INVALID_HACCEL, "no such table", WinCopyAccelTable((HACCEL)BAD, NULL, 0) == 0);
     P(WinDestroyAccelTable, PMERR_INVALID_HACCEL, "no such table", !WinDestroyAccelTable((HACCEL)BAD));
@@ -113,6 +125,7 @@ void messages(void)
 
 void messages_without_queue(void)
 {
+    MQINFO info;
     QMSG qmsg;
     POINTL pt;
     P(WinGetMsg, PMERR_NO_MSG_QUEUE, "a thread without a queue", !WinGetMsg(hab, &qmsg, NULLHANDLE, 0, 0));
@@ -120,6 +133,10 @@ void messages_without_queue(void)
     P(WinSetAccelTable, PMERR_NO_MSG_QUEUE, "no queue for it", !WinSetAccelTable(hab, NULLHANDLE, NULLHANDLE));
     P(WinGetDlgMsg, PMERR_NO_MSG_QUEUE, "a thread without a queue", !WinGetDlgMsg(frame, &qmsg));
     P(WinCallMsgFilter, PMERR_NO_MSG_QUEUE, "a thread without a queue", !WinCallMsgFilter(hab, &qmsg, 1));
+    P(WinQueryQueueInfo, PMERR_NO_MSG_QUEUE, "a thread without a queue", !WinQueryQueueInfo(HMQ_CURRENT, &info, sizeof info));
+    P(WinCancelShutdown, PMERR_NO_MSG_QUEUE, "a thread without a queue", !WinCancelShutdown(HMQ_CURRENT, TRUE));
+    P(WinSetMsgMode, PMERR_NO_MSG_QUEUE, "a thread without a queue", !WinSetMsgMode(hab, (PSZ)"Class", SMD_DELAYED));
+    P(WinSetSynchroMode, PMERR_NO_MSG_QUEUE, "a thread without a queue", !WinSetSynchroMode(hab, SSM_MIXED));
     P(WinWaitMsg, PMERR_NO_MSG_QUEUE, "a thread without a queue", !WinWaitMsg(hab, 0, 0));
     P(WinQueryMsgPos, PMERR_NO_MSG_QUEUE, "a thread without a queue", !WinQueryMsgPos(hab, &pt));
     P(WinQueryMsgTime, PMERR_NO_MSG_QUEUE, "a thread without a queue", WinQueryMsgTime(hab) == 0);

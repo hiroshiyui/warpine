@@ -73,20 +73,10 @@ VioGlobalReg = "never: replaces the text console for all programs: answers with 
 answer = "never: replaces the keyboard calls for all programs: answers with the error of a call only the system makes"
 
 [PMWIN]
-WinCancelShutdown = "before 1.0: ordinary programs use it (round 7)"
 WinGetSysBitmap = "before 1.0: ordinary programs use it (round 7)"
 WinLockVisRegions = "before 1.0: ordinary programs use it (round 7)"
-WinQueryObjectWindow = "before 1.0: ordinary programs use it (round 7)"
 WinSubstituteStrings = "before 1.0: ordinary programs use it (round 7)"
 WinWindowFromDC = "before 1.0: ordinary programs use it (round 7)"
-WinEnablePhysInput = "before 1.0: system-modal windows change who gets input, which stable calls depend on (round 7)"
-WinIsPhysInputEnabled = "before 1.0: system-modal windows change who gets input, which stable calls depend on (round 7)"
-WinQuerySysModalWindow = "before 1.0: system-modal windows change who gets input, which stable calls depend on (round 7)"
-WinSetSysModalWindow = "before 1.0: system-modal windows change who gets input, which stable calls depend on (round 7)"
-WinSetKeyboardStateTable = "before 1.0: system-modal windows change who gets input, which stable calls depend on (round 7)"
-WinQueryQueueInfo = "before 1.0: they change the order and way messages arrive (round 7)"
-WinSetMsgMode = "before 1.0: they change the order and way messages arrive (round 7)"
-WinSetSynchroMode = "before 1.0: they change the order and way messages arrive (round 7)"
 WinQueryWindowModel = "later: described publicly, changes no other call"
 WinSetDesktopBkgnd = "later: described publicly, changes no other call"
 WinQueryDesktopBkgnd = "later: described publicly, changes no other call"
@@ -298,7 +288,6 @@ answer = "never: without a public description, or for screens with palettes"
 
 [WE]
 PMWIN.WinCreateDlg = "before 1.0: the last PM calls of 32-bit programs only (round 7)"
-PMWIN.WinSetErrorInfo = "before 1.0: the last PM calls of 32-bit programs only (round 7)"
 UCONV.UniQueryUconvObject = "before 1.0: the rest of the module (round 9)"
 UCONV.UniSetUconvObject = "before 1.0: the rest of the module (round 9)"
 UCONV.UniMapCpToUcsCp = "before 1.0: the rest of the module (round 9)"

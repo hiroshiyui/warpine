@@ -154,7 +154,7 @@ impl WindowManager {
     }
 
     pub(super) fn put_active(&mut self, frame: u32) {
-        if self.focus.frame == frame { return; }
+        if self.focus.frame == frame || !self.admit_active(frame) { return; }
         self.focus.frame = frame;
         self.note_focus_moved();
     }
@@ -447,6 +447,7 @@ impl WindowManager {
     pub fn activate_frame(&mut self, frame: u32, raise: bool) {
         let before = self.focus.frame;
         self.claim_activation(frame);
+        if self.focus.frame != frame { return; }
         if raise { self.z_push_top(frame); }
         if before != frame { self.focus_follows(); }
     }
@@ -482,6 +483,8 @@ impl WindowManager {
             return false;
         };
         if style & WS_DISABLED != 0 { return false; }
+        // A system-modal message box keeps it.
+        if !self.admit_active(frame) { return false; }
         self.activate_frame(frame, true);
         if style & WS_MINIMIZED != 0 { self.set_focus(frame); }
         true
@@ -547,7 +550,7 @@ impl Loader {
         let hwnd = if hwnd == HWND_DESKTOP { 0 } else { hwnd };
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let error = if hwnd != 0 && wm.get_window(hwnd).is_none() { PMERR_INVALID_HWND }
-                    else if wm.focus_change_elsewhere(tid) { PMERR_CANNOT_SET_FOCUS }
+                    else if wm.focus_change_elsewhere(tid) || (hwnd != 0 && !wm.takes_input(hwnd)) { PMERR_CANNOT_SET_FOCUS }
                     else { 0 };
         if error != 0 {
             drop(wm);

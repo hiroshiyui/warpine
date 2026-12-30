@@ -552,6 +552,8 @@ struct Server {
     services: Services,
     /// The active frame last announced to the clients.
     announced_active: u32,
+    /// The system-modal window the programs were told of.
+    announced_modal: u32,
     /// What the host's input method was last told the focused control
     /// takes: the active client's (ADR-0197 addendum 2026-12-16).
     text_kind: crate::desktop::proto::TextKind,
@@ -800,7 +802,7 @@ impl Server {
             dir: dir.to_path_buf(), listener, rx, wake, native_wait,
             mouse: sdl.mouse(), pointer: HostPointer::new(sdl.mouse()), owners: PointerOwners::default(),
             video, pump, comp, stats,
-            clients: HashMap::new(), model, calls: CallRouter::new(), drags: Default::default(), services, announced_active: left.as_ref().map_or(0, |s| s.active), text_kind: Default::default(), typing, touch: Default::default(), overlays: Default::default(), processes: Default::default(), screen_keyboard, hosts_list_at: None, engine_labels: String::new(), input_service: None, engine_due: None, look_after: None, input_launcher: None, method_left: None, methods: Default::default(), input_calls: HashMap::new(), work_area: None,
+            clients: HashMap::new(), model, calls: CallRouter::new(), drags: Default::default(), services, announced_active: left.as_ref().map_or(0, |s| s.active), announced_modal: 0, text_kind: Default::default(), typing, touch: Default::default(), overlays: Default::default(), processes: Default::default(), screen_keyboard, hosts_list_at: None, engine_labels: String::new(), input_service: None, engine_due: None, look_after: None, input_launcher: None, method_left: None, methods: Default::default(), input_calls: HashMap::new(), work_area: None,
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: random_start(), damage: Vec::new(), full: true, veil: None, veiled_for: None, effects: animated.then(|| effects::ServerEffects::new(stepped)), motion, backlog: false,
             next_frame: now, frame_period,
@@ -1211,6 +1213,8 @@ impl Server {
         if self.typing.dragged() != dragged { self.show_input_method(); }
         self.ask_about_keys();
         self.tell_input_mode();
+        // The user may have ended the system-modal window's hold.
+        self.tell_system_modal();
         // A button released may leave a confined client neither active nor
         // holding one: it loses its capture and its overlay.
         let fx = self.model.revoke_confined();
@@ -1435,6 +1439,7 @@ impl Server {
                 if (w, h) != crate::loader::constants::desktop_size() || known.is_some() {
                     c.send(&ServerMsg::Resized { width: w, height: h });
                 }
+                if self.announced_modal != 0 { c.send(&ServerMsg::SystemModal { window: self.announced_modal }); }
                 if self.announced_active != 0 { c.send(&ServerMsg::Active { frame: self.announced_active }); }
                 if let Some(((x, y, width, height), taskbar)) = self.work_area {
                     c.send(&ServerMsg::WorkArea { x, y, width, height, taskbar });
@@ -1821,13 +1826,14 @@ impl Server {
                 self.services.confine(slot, namespace);
                 self.state_due = Instant::now();
             }
-            // MB_SYSTEMMODAL (round six): the session's input to this
-            // program only while its box is drawn; a package's process is
-            // refused (its box stays modal within its own program).
-            ClientMsg::SystemModal { frame } => {
-                if !self.model.set_system_modal(slot, frame) {
-                    warn!("[desktop] a package's program asked for a system-modal box: refused");
+            // The session's input to this program only, while the window is
+            // drawn; refused, it stays modal within its own program.
+            ClientMsg::SystemModal { frame, window } => {
+                let own = |h: u32| h == 0 || handle_in_slot(h, slot);
+                if !own(frame) || !own(window) || !self.model.set_system_modal(slot, frame, window) {
+                    warn!("[desktop] client {slot} may not have the system-modal window: refused");
                 }
+                self.tell_system_modal();
             }
             ClientMsg::FlushDone { token } => {
                 if let Some(Dump { flush: Some((t, waiting)), .. }) = self.dump.as_mut()
@@ -1839,7 +1845,17 @@ impl Server {
         Ok(())
     }
 
+    /// Tell the programs of a new system-modal window, or that it is over.
+    fn tell_system_modal(&mut self) {
+        let window = self.model.modal_window();
+        if window != self.announced_modal {
+            self.announced_modal = window;
+            self.broadcast(&ServerMsg::SystemModal { window });
+        }
+    }
+
     fn apply(&mut self, fx: Effects) {
+        self.tell_system_modal();
         if fx.capture_lost && self.model.capture().is_none() { self.mouse.capture(false); }
         if let Some((client, frame, new_active, seq)) = fx.deactivate
             && let Some(c) = self.clients.get(&client) {
@@ -2895,7 +2911,7 @@ mod tests {
             let mut q = VecDeque::from([input]);
             next_input(&mut q, m, &flight, &mut Default::default()).map(|(_, t)| t)
         };
-        assert!(model.set_system_modal(2, boxed(2)));
+        assert!(model.set_system_modal(2, boxed(2), boxed(2)));
         assert_eq!(model.system_modal(), Some(2));
         assert_eq!(go(&mut model, press(50)), Some(None), "a click on client 1 is dropped");
         assert_eq!(model.held_by(), None, "and not routed");
@@ -2909,21 +2925,27 @@ mod tests {
         go(&mut model, Input::Button { down: false, button: 1, clicks: 1, x: 50, y: 50, touch: false });
         // Ended by its program.
         model.update(2, &update(2, 200, 0, true), |f| f >> 20 == 2);
-        assert!(model.set_system_modal(2, boxed(2)));
-        assert!(model.set_system_modal(1, 0), "another program's end changes nothing");
+        assert!(model.set_system_modal(2, boxed(2), boxed(2)));
+        assert!(model.set_system_modal(1, 0, 0), "another program's end changes nothing");
         assert_eq!(model.system_modal(), Some(2));
-        assert!(model.set_system_modal(2, 0));
+        assert!(model.set_system_modal(2, 0, 0));
         assert_eq!(model.system_modal(), None);
         // Its program gone (crashed): input returns.
-        assert!(model.set_system_modal(2, boxed(2)));
+        assert!(model.set_system_modal(2, boxed(2), boxed(2)));
         model.remove_client(2);
         assert_eq!(model.system_modal(), None);
         assert_eq!(go(&mut model, press(50)), Some(Some(1)));
         go(&mut model, Input::Button { down: false, button: 1, clicks: 1, x: 50, y: 50, touch: false });
+        // The user ended a program's hold: it gets none again.
+        model.update(2, &update(2, 200, 0, true), |f| f >> 20 == 2);
+        assert!(model.set_system_modal(2, boxed(2), boxed(2)) && model.release_system_modal());
+        assert!(!model.set_system_modal(2, boxed(2), boxed(2)));
+        assert!(model.set_system_modal(2, 0, 0), "to end it is no wish");
+        assert_eq!((model.system_modal(), model.modal_window()), (None, 0));
         // A package's process is refused.
         model.update(3, &update(3, 400, 0, true), |f| f >> 20 == 3);
         model.confine(3);
-        assert!(!model.set_system_modal(3, boxed(3)));
+        assert!(!model.set_system_modal(3, boxed(3), boxed(3)));
     }
 
     /// A program holding a button or the capture as another program's
@@ -2955,7 +2977,7 @@ mod tests {
         // Client 1 presses, then client 2's box comes up.
         assert_eq!(go(&mut model, button(true, 50)), Some(Some(1)));
         assert_eq!(model.held_by(), Some(1));
-        assert!(model.set_system_modal(2, boxed(2)));
+        assert!(model.set_system_modal(2, boxed(2), boxed(2)));
         assert_eq!(go(&mut model, button(false, 50)), Some(None), "client 1's release is dropped ...");
         assert_eq!(model.held_by(), None, "... but counted");
         // Client 1 keeps the capture: the box's clicks still reach it.

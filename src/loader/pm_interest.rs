@@ -42,6 +42,16 @@ pub const SMI_AUTODISPATCH: u32 = 0x0008;
 /// The message-control hook's call contexts.
 pub const MCHK_MSGINTEREST: u32 = 1;
 pub const MCHK_CLASSMSGINTEREST: u32 = 2;
+pub const MCHK_SYNCHRONISATION: u32 = 3;
+pub const MCHK_MSGMODE: u32 = 4;
+
+/// `WinSetMsgMode`'s modes.
+const SMD_DELAYED: u32 = 1;
+const SMD_IMMEDIATE: u32 = 2;
+/// `WinSetSynchroMode`'s.
+const SSM_SYNCHRONOUS: u32 = 1;
+const SSM_ASYNCHRONOUS: u32 = 2;
+const SSM_MIXED: u32 = 3;
 
 /// Settings kept for one window or class at most (a bound on what a guest
 /// can make Warpine keep; far more message classes than a program sets).
@@ -58,6 +68,16 @@ type Settings = Vec<(u32, u32)>;
 pub struct InterestTable {
     windows: HashMap<u32, Settings>,
     classes: HashMap<String, Settings>,
+}
+
+/// What the message-control hooks were asked about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked {
+    /// The interest in a message class, and what it is to become.
+    Interest(InterestTarget, u32, u32),
+    /// The mode of a window class or of the queue, which changes nothing
+    /// here: no message is delayed, and no queue is distributed.
+    Mode,
 }
 
 /// Which settings a call changes.
@@ -143,21 +163,38 @@ impl super::Loader {
     pub(crate) fn win_set_msg_interest(&self, tid: u32, target: InterestTarget, msg_class: u32, control: u32)
         -> super::ApiResult
     {
+        let (class, hwnd, context) = match &target {
+            InterestTarget::Window(h) => {
+                let class = self.shared.window_mgr.lock_or_recover().get_window(*h).map(|w| w.class_name.clone());
+                (class.unwrap_or_default(), *h, MCHK_MSGINTEREST)
+            }
+            InterestTarget::Class(name) => (name.clone(), 0, MCHK_CLASSMSGINTEREST),
+        };
+        let valid = InterestTable::default().set(&target, msg_class, control);
+        self.ask_msg_control(tid, valid, (context, hwnd, &class, msg_class, control), Asked::Interest(target, msg_class, control))
+    }
+
+    /// `WinSetMsgMode(hab, pszClassName, lControl)` (862): the hooks are
+    /// asked, and their answer is the result.
+    pub(crate) fn win_set_msg_mode(&self, tid: u32, class: &str, mode: u32) -> super::ApiResult {
+        self.ask_msg_control(tid, matches!(mode, SMD_DELAYED | SMD_IMMEDIATE), (MCHK_MSGMODE, 0, class, 0, mode), Asked::Mode)
+    }
+
+    /// `WinSetSynchroMode(hab, lMode)` (870): the same.
+    pub(crate) fn win_set_synchro_mode(&self, tid: u32, mode: u32) -> super::ApiResult {
+        self.ask_msg_control(tid, matches!(mode, SSM_SYNCHRONOUS | SSM_ASYNCHRONOUS | SSM_MIXED), (MCHK_SYNCHRONISATION, 0, "", 0, mode), Asked::Mode)
+    }
+
+    /// Call the message-control hooks of the caller's queue with `(context,
+    /// window, class, message class, control)`; [`Self::msg_interest_done`]
+    /// does what is `asked`. FALSE without a hook.
+    fn ask_msg_control(&self, tid: u32, valid: bool, (context, hwnd, class, msg_class, control): (u32, u32, &str, u32, u32), asked: Asked)
+        -> super::ApiResult
+    {
         use super::pm_hook::{CallChain, CallStep, ChainThen, HK_MSGCONTROL};
         use super::ApiResult;
         use super::constants::{MOCK_HAB, PMERR_INVALID_PARAMETERS, PMERR_NO_MSG_QUEUE};
-        let (hmq, class, hwnd, context) = {
-            let wm = self.shared.window_mgr.lock_or_recover();
-            let Some(hmq) = wm.thread_queue(tid) else { drop(wm); return self.pm_fail(tid, PMERR_NO_MSG_QUEUE) };
-            match &target {
-                InterestTarget::Window(h) => {
-                    let class = wm.get_window(*h).map(|w| w.class_name.clone()).unwrap_or_default();
-                    (hmq, class, *h, MCHK_MSGINTEREST)
-                }
-                InterestTarget::Class(name) => (hmq, name.clone(), 0, MCHK_CLASSMSGINTEREST),
-            }
-        };
-        let valid = InterestTable::default().set(&target, msg_class, control);
+        let Some(hmq) = self.shared.window_mgr.lock_or_recover().thread_queue(tid) else { return self.pm_fail(tid, PMERR_NO_MSG_QUEUE) };
         if !valid { return self.pm_fail(tid, PMERR_INVALID_PARAMETERS); }
         let procs = self.hooks_to_call(tid, hmq, HK_MSGCONTROL);
         // No hook: no effect (the PM Reference).
@@ -176,7 +213,7 @@ impl super::Loader {
         let steps = procs.into_iter().map(|p| {
             CallStep::hook(p, vec![MOCK_HAB, context, hwnd, buf + 4, msg_class, control, buf], true)
         }).collect();
-        self.shared.window_mgr.lock_or_recover().interest_asked.insert(tid, (target, msg_class, control));
+        self.shared.window_mgr.lock_or_recover().interest_asked.insert(tid, asked);
         self.start_chain(CallChain::new(tid, steps, true, ChainThen::MsgInterest { buf }))
     }
 
@@ -186,7 +223,11 @@ impl super::Loader {
         let ok = self.guest_read::<u32>(buf).unwrap_or(0) != 0;
         self.shared.mem_mgr.lock_or_recover().free(buf);
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        let Some((target, msg_class, control)) = wm.interest_asked.remove(&tid) else { return 0 };
+        let (target, msg_class, control) = match wm.interest_asked.remove(&tid) {
+            Some(Asked::Interest(target, msg_class, control)) => (target, msg_class, control),
+            Some(Asked::Mode) => return u32::from(ok),
+            None => return 0,
+        };
         if let InterestTarget::Window(h) = target && !wm.is_window(h) { return 0; }
         (ok && wm.msg_interest.set(&target, msg_class, control)) as u32
     }

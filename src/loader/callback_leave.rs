@@ -711,7 +711,7 @@ pub(super) mod tests {
         let held = |b: u32| l.shared.mem_mgr.lock_or_recover().block_size(b).is_some();
 
         let buf = block();
-        l.shared.window_mgr.lock_or_recover().interest_asked.insert(TID, (InterestTarget::Window(1), 1, 1));
+        l.shared.window_mgr.lock_or_recover().interest_asked.insert(TID, super::super::pm_interest::Asked::Interest(InterestTarget::Window(1), 1, 1));
         l.let_go(chain_frame(TID, ChainThen::MsgInterest { buf }));
         assert!(!held(buf) && l.shared.window_mgr.lock_or_recover().interest_asked.is_empty(), "the interest is not changed");
 

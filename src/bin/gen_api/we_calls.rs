@@ -72,6 +72,9 @@ pub const WIDE_VALUE_CALLS: &[&str] = &["DosOpenL", "DosProtectOpenL", "DosProte
 /// (ADR-0189), so a pointer to one is passed as any pointer: SOM's `any`
 /// (the bus calls' arguments and results).
 pub const KERNEL_LAID_OUT: &[&str] = &["any"];
+/// The same, as the names of types that are pointers to one:
+/// `WinQueryQueueInfo`'s.
+pub const KERNEL_LAID_OUT_POINTERS: &[&str] = &["PMQINFO"];
 
 /// The parameter types that are message parameters (`MPARAM`, ADR-0188
 /// addendum 2): 64-bit values, pointers or integers, never lowered at the
@@ -792,6 +795,10 @@ fn pass_som(ty: &Ty, words: &str) -> Option<u8> {
     }
 }
 
+/// Calls with a variable number of arguments whose handlers look at the
+/// named ones only.
+const NAMED_ONLY: &[&str] = &["WinSetErrorInfo"];
+
 /// The spec of call `name` whose parameter list (without its parentheses)
 /// is `params`; None when a parameter cannot be passed.
 fn spec_of(name: &str, params: &str, types: &Types, som: bool) -> Option<WeCallSpec> {
@@ -799,6 +806,9 @@ fn spec_of(name: &str, params: &str, types: &Types, som: bool) -> Option<WeCallS
     let params = if params == ["void"] || params == ["VOID"] { Vec::new() } else { params };
     // At most 16 arguments: the rows' masks are `u16`, as is `we_exec.rs`'s
     // MAX_ARGS (it was 12, leaving `WinCreateWindow`'s 13 out).
+    // A variable number of arguments has no place in a table, except for a
+    // call whose handler looks at none past the named ones.
+    let params: Vec<&str> = if NAMED_ONLY.contains(&name) { params.into_iter().filter(|p| *p != "...").collect() } else { params };
     if params.len() > 16 || params.contains(&"...") { return None; }
     let mut spec = WeCallSpec { name: name.to_owned(), pointers: 0, null_only: 0, pointer_outs: 0, narrow_values: 0, mparams: 0, args: params.len() as u8, ret: RetKind::Plain, ret_code: false, strings: 0, buffers: Vec::new(), fixed: Vec::new() };
     // For the buffer marks: each parameter's name, which are values, which
@@ -835,7 +845,8 @@ fn spec_of(name: &str, params: &str, types: &Types, som: bool) -> Option<WeCallS
         // A structure the kernel reads at the caller's width itself (the
         // bus calls' `any`, ADR-0189): a pointer.
         if !array && ty_words.contains('*') && ty_words.replace('*', " ").split_whitespace()
-            .any(|w| KERNEL_LAID_OUT.contains(&w)) {
+            .any(|w| KERNEL_LAID_OUT.contains(&w))
+            || KERNEL_LAID_OUT_POINTERS.contains(&ty_words.trim()) {
             spec.pointers |= 1 << i;
             return true;
         }

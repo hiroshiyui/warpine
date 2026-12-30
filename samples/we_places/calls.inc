@@ -181,6 +181,7 @@
     { "WinQueryMsgPos", F(WinQueryMsgPos), 2, 1, B_NONE, R_SAME, { SETUP(S_HAB), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WinQueryPointerInfo", F(WinQueryPointerInfo), 2, 1, B_NONE, R_SAME, { VALUE(0), DATA(28, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WinQueryPointerPos", F(WinQueryPointerPos), 2, 1, B_NONE, R_SAME, { VALUE(0x1), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "WinQueryQueueInfo", F(WinQueryQueueInfo), 3, 1, B_NONE, R_SAME, { VALUE(0x1), DATA(24, 0), VALUE(0x18) }, 0, { { 0, 0, 0, 0 } } },
     { "WinQueryUpdateRect", F(WinQueryUpdateRect), 2, 1, B_NONE, R_SAME, { SETUP(S_HWND), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WinQueryWindowPos", F(WinQueryWindowPos), 2, 1, B_NONE, R_SAME, { SETUP(S_FRAME), DATA(36, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WinQueryWindowProcess", F(WinQueryWindowProcess), 3, 1, B_NONE, R_SAME, { SETUP(S_HWND), DATA(4, 0), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
@@ -190,6 +191,7 @@
     { "WinScrollWindow", F(WinScrollWindow), 8, 1, B_NONE, R_SAME, { SETUP(S_HWND), VALUE(0x1), VALUE(0x1), DATA(16, 0), DATA(16, 0), VALUE(0), DATA(16, 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     { "WinSetClassMsgInterest", F(WinSetClassMsgInterest), 4, 1, B_NONE, R_SAME, { SETUP(S_HAB), STRING("PlacesClass", 0), VALUE(0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     { "WinSetDlgItemText", F(WinSetDlgItemText), 3, 1, B_NONE, R_SAME, { SETUP(S_HWND), VALUE(0x63), STRING("text", 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "WinSetMsgMode", F(WinSetMsgMode), 3, 1, B_NONE, R_SAME, { VALUE(0), STRING("NOSUCH.TMP", 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     { "WinSetMultWindowPos", F(WinSetMultWindowPos), 3, 1, B_NONE, R_SAME, { VALUE(0), DATA(36, 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     { "WinSetRect", F(WinSetRect), 6, 1, B_NONE, R_SAME, { SETUP(S_HAB), DATA(16, 0), VALUE(0x1), VALUE(0x2), VALUE(0x1E), VALUE(0x28) }, 0, { { 0, 0, 0, 0 } } },
     { "WinSetRectEmpty", F(WinSetRectEmpty), 2, 1, B_NONE, R_SAME, { SETUP(S_HAB), DATA(16, 0) }, 2, { { 1, 8, 0, 0xA }, { 1, 12, 0, 0xA } } },
@@ -221,6 +223,7 @@
     /* WinPeekMsg: not made, its structure is laid out by the program: we_pm_test makes it past 4 GB. */
     /* WinPostMsg: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
     /* WinSendMsg: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
+    { "WinSetKeyboardStateTable", F(WinSetKeyboardStateTable), 3, 1, B_NONE, R_SAME, { VALUE(0x1), DATA(256, 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     /* WinDlgBox: not made, it waits for the user. */
     /* WinLoadDlg: not made, it needs a dialog template of the program's. */
     /* WinQueryClassInfo: not made, its structure is laid out by the program: we_pm_test makes it past 4 GB. */

@@ -137,7 +137,9 @@ pub struct DesktopModel {
     /// A program's system-modal message box (`MB_SYSTEMMODAL`, round six):
     /// while its frame is drawn, the session's input goes to that program
     /// only ([`Self::system_modal`]). Never a confined client's.
-    system_modal: Option<(ClientId, u32)>,
+    system_modal: Option<(ClientId, u32, u32)>,
+    /// The clients whose hold the user ended: they get none any more.
+    let_go: std::collections::HashSet<ClientId>,
 }
 
 /// Desktop extent of an item: its painted parts, moved to its place.
@@ -497,20 +499,22 @@ impl DesktopModel {
         self.starting.remove(&c);
         if self.input_owner == Some(c) { self.input_owner = None; }
         // A program gone (or crashed) holds the session's input no longer.
-        if self.system_modal.is_some_and(|(m, _)| m == c) { self.system_modal = None; }
+        if self.system_modal.is_some_and(|(m, ..)| m == c) { self.system_modal = None; }
+        self.let_go.remove(&c);
         let capture_lost = self.revoke_pointer();
         Effects { deactivate: None, damage: changed_extents(&before, &self.drawn()), capture_lost }
     }
 
-    /// Client `c` shows system-modal message box `frame` (0: it ended,
-    /// `MB_SYSTEMMODAL`, round six). Refused (false) for a confined client:
-    /// a package's process must not take the whole session's input (its
-    /// box stays modal within its own program).
-    pub fn set_system_modal(&mut self, c: ClientId, frame: u32) -> bool {
-        if self.confined.contains(&c) { return false; }
+    /// `window` of client `c`'s `frame` is the system-modal window (0: none
+    /// is any more). Refused (false) for a confined client: a package's
+    /// process must not take the whole session's input; and for one whose
+    /// hold the user ended, which could take it again at once. The window
+    /// stays modal within its own program.
+    pub fn set_system_modal(&mut self, c: ClientId, frame: u32, window: u32) -> bool {
         if frame != 0 {
-            self.system_modal = Some((c, frame));
-        } else if self.system_modal.is_some_and(|(m, _)| m == c) {
+            if self.confined.contains(&c) || self.let_go.contains(&c) { return false; }
+            self.system_modal = Some((c, frame, window));
+        } else if self.system_modal.is_some_and(|(m, ..)| m == c) {
             self.system_modal = None;
         }
         true
@@ -524,8 +528,13 @@ impl DesktopModel {
     /// That client and the box's frame: what the server draws over the
     /// darkened desktop.
     pub fn modal_frame(&self) -> Option<(ClientId, u32)> {
-        let (c, frame) = self.system_modal?;
+        let (c, frame, _) = self.system_modal?;
         self.items.get(&c)?.iter().any(|i| i.frame == frame).then_some((c, frame))
+    }
+
+    /// The system-modal window that holds the session's input, 0 for none.
+    pub fn modal_window(&self) -> u32 {
+        self.modal_frame().and(self.system_modal).map_or(0, |(_, _, window)| window)
     }
 
     /// The user let go of the system-modal box's hold on the session
@@ -533,9 +542,10 @@ impl DesktopModel {
     /// program outside a package could hold the session's input for good);
     /// its box stays modal within its own program. Whether one was held.
     pub fn release_system_modal(&mut self) -> bool {
-        let held = self.system_modal().is_some();
+        let held = self.system_modal();
         self.system_modal = None;
-        held
+        self.let_go.extend(held);
+        held.is_some()
     }
 
     /// Where a pointer event at `(x, y)` goes while client `m`'s
@@ -568,7 +578,7 @@ impl DesktopModel {
     /// Client `c` is a package's process (module comment), for good.
     pub fn confine(&mut self, c: ClientId) {
         self.confined.insert(c);
-        if self.system_modal.is_some_and(|(m, _)| m == c) { self.system_modal = None; }
+        if self.system_modal.is_some_and(|(m, ..)| m == c) { self.system_modal = None; }
         // A desktop or Task Bar it named before is no longer its (code
         // review 2026-12-12); the stack and work area follow at once.
         self.buttons_on_bar.remove(&c);
@@ -814,7 +824,7 @@ mod tests {
         m.update(1, &upd(A1, &[], vec![item(A1, 0), item(A2, 0)]), owner(1));
         m.update(2, &upd(B1, &[B1], vec![item(B1, 0)]), owner(2));
         assert_eq!((order(&m), m.modal_frame()), (vec![A1, A2, B1], None));
-        assert!(m.set_system_modal(1, A2));
+        assert!(m.set_system_modal(1, A2, A2));
         assert_eq!((order(&m), m.modal_frame()), (vec![A1, B1, A2], Some((1, A2))));
         assert_eq!(m.client_at(10, 10), Some(1), "a click goes to what is seen");
         // A menu, drawn as no frame's.
@@ -829,10 +839,10 @@ mod tests {
         m.update(1, &upd_n(act(A2, 2), &[], vec![item(A1, 0), item(A2, 0)]), owner(1));
         shows(&mut m, 1, vec![item(A1, 0), item(A2, 0)]);
         assert_eq!(order(&m).last(), Some(&0), "its own over it");
-        assert!(m.set_system_modal(1, 0));
+        assert!(m.set_system_modal(1, 0, 0));
         assert!(m.modal_frame().is_none());
         m.confine(2);
-        assert!(!m.set_system_modal(2, B1) && m.modal_frame().is_none(), "a package's");
+        assert!(!m.set_system_modal(2, B1, B1) && m.modal_frame().is_none(), "a package's");
     }
 
     /// The frames of a server that died take their places again whichever

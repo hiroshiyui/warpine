@@ -1220,6 +1220,7 @@ impl Responder for Loader {
         match *msg {
             ServerMsg::Deactivate { frame, new_active, seq } => wm.deactivate_frame(frame, new_active, seq),
             ServerMsg::Active { frame } => wm.session_active = frame,
+            ServerMsg::SystemModal { window } => wm.system_modal.session = window,
             ServerMsg::WorkArea { x, y, width, height, taskbar } => {
                 let first = wm.session_work_area.is_none();
                 wm.session_work_area = Some((x, y, width, height));

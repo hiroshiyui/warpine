@@ -62,6 +62,8 @@ WinRegisterUserMsg = "provisional: the types it registers are not used"
 WinRegisterUserDatatype = "provisional: the types it registers are not used"
 WinSetMsgInterest = "provisional: no message is held back for it"
 WinSetClassMsgInterest = "provisional: no message is held back for it"
+WinSetMsgMode = "provisional: no message is held back for it"
+WinSetSynchroMode = "provisional: no message is held back for it"
 WinGetScreenPS = "provisional: what it draws lasts until the next picture"
 WinRealizePalette = "provisional: every screen has 16 million colours"
 

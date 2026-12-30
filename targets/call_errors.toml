@@ -1325,12 +1325,12 @@ PMERR_INVALID_HWND = "answers: no such window"
 
 [WinSetFocus]
 PMERR_INVALID_HWND = "answers: no such window"
-PMERR_CANNOT_SET_FOCUS = "answers: another thread is changing the focus"
+PMERR_CANNOT_SET_FOCUS = "answers: another thread is changing the focus, or the window is kept from input by a system-modal one"
 
 [WinFocusChange]
 PMERR_INVALID_HWND = "own: no such window"
 PMERR_INVALID_FLAG = "own: a flag PM does not define"
-PMERR_CANNOT_SET_FOCUS = "own: another thread is changing the focus"
+PMERR_CANNOT_SET_FOCUS = "own: another thread is changing the focus, or the window is kept from input by a system-modal one"
 
 [WinGetMaxPosition, WinGetMinPosition, WinLockWindowUpdate]
 PMERR_INVALID_HWND = "own: no such window"
@@ -1394,6 +1394,18 @@ PMERR_INVALID_HWND = "answers: no such dialog"
 PMERR_NO_MSG_QUEUE = "own: the thread has no message queue"
 PMERR_INVALID_PARAMETERS = "own: no memory for the message"
 
+[WinCancelShutdown]
+PMERR_INVALID_HMQ = "own: no such queue, or another thread's"
+PMERR_NO_MSG_QUEUE = "own: the thread has no message queue"
+
+[WinQueryQueueInfo]
+PMERR_INVALID_HMQ = "own: no such queue"
+PMERR_NO_MSG_QUEUE = "own: the thread has no message queue"
+
+[WinSetMsgMode, WinSetSynchroMode]
+PMERR_INVALID_PARAMETERS = "own: no such mode"
+PMERR_NO_MSG_QUEUE = "own: the thread has no message queue"
+
 [WinQueryMsgPos, WinQueryMsgTime]
 PMERR_NO_MSG_QUEUE = "own: the thread has no message queue"
 
@@ -1425,8 +1437,14 @@ PMERR_PARAMETER_OUT_OF_RANGE = "answers: a hook PM does not define or Warpine ne
 PMERR_INVALID_HMQ = "answers: no such queue"
 PMERR_PARAMETER_OUT_OF_RANGE = "answers: the hook is not set"
 
-[WinGetKeyState, WinGetPhysKeyState, WinQueryPointerPos, WinSetPointerPos]
+[WinGetKeyState, WinGetPhysKeyState, WinQueryPointerPos, WinSetPointerPos, WinSetKeyboardStateTable, WinQueryObjectWindow, WinQuerySysModalWindow]
 PMERR_INVALID_HWND = "answers: no such window as the desktop"
+
+[WinEnablePhysInput, WinIsPhysInputEnabled]
+PMERR_INVALID_HWND = "own: no such window as the desktop"
+
+[WinSetSysModalWindow]
+PMERR_INVALID_HWND = "answers: no such window or desktop, the desktop itself, or another program's window"
 
 [WinQueryAccelTable]
 PMERR_INVALID_HWND = "answers: no such window"

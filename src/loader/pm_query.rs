@@ -359,6 +359,12 @@ impl super::Loader {
         ApiResult::Normal(wm.window_from_point(parent, ox.wrapping_add(x), oy.wrapping_add(y), deep))
     }
 
+    /// WinQueryObjectWindow(HWND hwndDesktop) -> HWND: the parent of the
+    /// object windows, each program's own under one name.
+    pub(super) fn win_query_object_window(&self, tid: u32, desktop: u32) -> ApiResult {
+        ApiResult::Normal(if self.check_desktop_arg(tid, desktop) { HWND_OBJECT } else { 0 })
+    }
+
     /// WinQueryDesktopWindow(HAB hab, HDC hdc) -> HWND
     pub(super) fn win_query_desktop_window(&self, tid: u32, hdc: u32) -> ApiResult {
         let screen = hdc == 0 || matches!(self.shared.window_mgr.lock_or_recover().dcs.get(&hdc),

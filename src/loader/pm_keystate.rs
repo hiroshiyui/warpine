@@ -57,6 +57,8 @@ use crate::gui::GUIMessage;
 
 /// Number of virtual keys and of scan codes Warpine tracks (one byte each).
 const KEY_SLOTS: usize = 256;
+/// `WinSetKeyboardStateTable`'s bit of a key that is down.
+const KEY_TABLE_DOWN: u8 = 0x80;
 
 /// Where the pointer is on the desktop (bottom-left origin), shared with
 /// every message queue, which stamps what is posted to it.
@@ -88,12 +90,15 @@ pub struct InputState {
     locks_seeded: bool,
     /// The pointer position: desktop coordinates, bottom-left origin.
     pub pointer: PointerAt,
+    /// `WinEnablePhysInput` FALSE: the keys and the pointer's messages are
+    /// not queued. `phys_scan` goes on hearing the keys.
+    pub phys_input_off: bool,
 }
 
 impl Default for InputState {
     fn default() -> Self {
         InputState { sync_vk: [0; KEY_SLOTS], phys_scan: [0; KEY_SLOTS], per_queue: HashMap::new(),
-                     locks_seeded: false, pointer: PointerAt::default() }
+                     locks_seeded: false, pointer: PointerAt::default(), phys_input_off: false }
     }
 }
 
@@ -128,6 +133,26 @@ impl InputState {
     /// The current synchronous state of `vk` (any queue's last read).
     pub fn key_state(&self, vk: u32) -> u32 {
         self.key_state_for(None, vk)
+    }
+
+    /// `WinSetKeyboardStateTable`: a byte for each virtual key as queue
+    /// `hmq` has them, [`KEY_TABLE_DOWN`] and `KEY_STATE_TOGGLED`.
+    pub fn table(&self, hmq: Option<u32>) -> [u8; KEY_SLOTS] {
+        std::array::from_fn(|vk| {
+            let state = self.key_state_for(hmq, vk as u32);
+            (if state & KEY_STATE_DOWN != 0 { KEY_TABLE_DOWN } else { 0 }) | (state & KEY_STATE_TOGGLED) as u8
+        })
+    }
+
+    /// The same, set: for queue `hmq` now, and for every queue with the
+    /// next input it reads. The host's lock keys are not looked at any more.
+    pub fn set_table(&mut self, hmq: Option<u32>, table: &[u8; KEY_SLOTS]) {
+        self.locks_seeded = true;
+        self.sync_vk = table.map(|b| {
+            let down = if b & KEY_TABLE_DOWN != 0 { KEY_STATE_DOWN as u16 } else { 0 };
+            down | u16::from(b) & KEY_STATE_TOGGLED as u16
+        });
+        if let Some(hmq) = hmq { self.per_queue.insert(hmq, Box::new(self.sync_vk)); }
     }
 
     /// Queue `hmq` is gone: its copy too.
@@ -215,6 +240,30 @@ impl super::Loader {
         if vk > 0xFF { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE); }
         let wm = self.shared.window_mgr.lock_or_recover();
         ApiResult::Normal(wm.key_state.key_state_for(wm.thread_queue(tid), vk))
+    }
+
+    /// WinSetKeyboardStateTable(HWND hwndDesktop, PBYTE abKeyStateTable,
+    /// BOOL fSet) -> BOOL. This program's keys only, as every program keeps
+    /// its own.
+    pub(super) fn win_set_keyboard_state_table(&self, tid: u32, hwnd: u32, table: GuestPtr, set: bool) -> ApiResult {
+        if !self.check_desktop_arg(tid, hwnd) { return ApiResult::Normal(0); }
+        let bad = |l: &Self| l.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
+        if table.is_null() { return bad(self); }
+        if set {
+            // Read before the lock, whole, so that a table half in reach
+            // changes nothing.
+            let Some(bytes) = self.read_bytes_at(table, KEY_SLOTS).and_then(|b| <[u8; KEY_SLOTS]>::try_from(b).ok()) else { return bad(self) };
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let hmq = wm.thread_queue(tid);
+            wm.key_state.set_table(hmq, &bytes);
+        } else {
+            let bytes = {
+                let wm = self.shared.window_mgr.lock_or_recover();
+                wm.key_state.table(wm.thread_queue(tid))
+            };
+            if self.write_bytes_at(table, &bytes).is_none() { return bad(self); }
+        }
+        ApiResult::Normal(1)
     }
 
     /// WinGetPhysKeyState(HWND hwndDesktop, LONG sc) -> LONG

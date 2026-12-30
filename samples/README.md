@@ -730,6 +730,11 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   `WinCheckInput` for a thread that waits, a hook PM would never call, the main windows by `WinQueryWindow`, the default for `WM_DDE_INITIATE`;
   ok/FAIL line per check *Calls:*
   WinPostMsg, WinGetMsg, WinPeekMsg, WinStopTimer, WinSetAccelTable, WinTranslateAccel, WinCheckInput, WinSetHook, WinQueryWindow, WinBroadcastMsg
+- **pm_sysmodal_test** — Who gets the user's input (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
+  clicks and keys while one frame is system-modal, a frame made active then, the end of the window; `WinEnablePhysInput`;
+  the keyboard's state table, a queue's `MQINFO`, `WinCancelShutdown`, the message-control hook's modes;
+  ok/FAIL line per check *Calls:*
+  WinSetSysModalWindow, WinQuerySysModalWindow, WinEnablePhysInput, WinIsPhysInputEnabled, WinSetKeyboardStateTable, WinQueryQueueInfo, WinCancelShutdown, WinQueryObjectWindow, WinSetMsgMode, WinSetSynchroMode, WinSetErrorInfo
 - **pm_input_test** — What a window is told of the pointing device and the keyboard (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
   clicks, motions and chords, what is asked for with them (`WM_SINGLESELECT`, `WM_OPEN`, `WM_BEGINDRAG`, `WM_CONTEXTMENU` …) by the mouse and by keys, and the system values that say which asks for what;
   one `WM_CHAR` for a key and its character;

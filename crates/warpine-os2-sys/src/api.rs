@@ -4542,6 +4542,59 @@ unsafe extern "C" {
     pub fn WinCreateMsgQueue(hab: HAB, cmsg: LONG) -> HMQ;
 }
 
+#[cfg(target_arch = "x86")]
+#[repr(C, packed(2))]
+#[derive(Clone, Copy)]
+pub struct _MQINFO {
+    pub cb: ULONG,
+    pub pid: PID,
+    pub tid: TID,
+    pub cmsgs: ULONG,
+    pub pReserved: PVOID,
+}
+#[cfg(target_arch = "x86")]
+const _: () = {
+    assert!(size_of::<_MQINFO>() == 20);
+    assert!(align_of::<_MQINFO>() == 2);
+    assert!(offset_of!(_MQINFO, cb) == 0);
+    assert!(offset_of!(_MQINFO, pid) == 4);
+    assert!(offset_of!(_MQINFO, tid) == 8);
+    assert!(offset_of!(_MQINFO, cmsgs) == 12);
+    assert!(offset_of!(_MQINFO, pReserved) == 16);
+};
+#[cfg(target_arch = "x86_64")]
+#[repr(C, packed(2))]
+#[derive(Clone, Copy)]
+pub struct _MQINFO {
+    pub cb: ULONG,
+    pub pid: PID,
+    pub tid: TID,
+    pub cmsgs: ULONG,
+    pub pReserved: PVOID,
+}
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(size_of::<_MQINFO>() == 24);
+    assert!(align_of::<_MQINFO>() == 2);
+    assert!(offset_of!(_MQINFO, cb) == 0);
+    assert!(offset_of!(_MQINFO, pid) == 4);
+    assert!(offset_of!(_MQINFO, tid) == 8);
+    assert!(offset_of!(_MQINFO, cmsgs) == 12);
+    assert!(offset_of!(_MQINFO, pReserved) == 16);
+};
+
+pub type MQINFO = _MQINFO;
+
+pub type PMQINFO = *mut _MQINFO;
+
+unsafe extern "C" {
+    pub fn WinQueryQueueInfo(hmq: HMQ, pmqi: PMQINFO, cbCopy: ULONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn WinCancelShutdown(hmq: HMQ, fCancelAlways: BOOL) -> BOOL;
+}
+
 unsafe extern "C" {
     pub fn WinDestroyMsgQueue(hmq: HMQ) -> BOOL;
 }
@@ -4723,6 +4776,10 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    pub fn WinQueryObjectWindow(hwndDesktop: HWND) -> HWND;
+}
+
+unsafe extern "C" {
     pub fn WinQueryAnchorBlock(hwnd: HWND) -> HAB;
 }
 
@@ -4828,6 +4885,26 @@ unsafe extern "C" {
 
 unsafe extern "C" {
     pub fn WinGetKeyState(hwndDesktop: HWND, vkey: LONG) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn WinSetKeyboardStateTable(hwndDesktop: HWND, pKeyStateTable: PBYTE, fSet: BOOL) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn WinEnablePhysInput(hwndDesktop: HWND, fEnable: BOOL) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn WinIsPhysInputEnabled(hwndDesktop: HWND) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn WinSetSysModalWindow(hwndDesktop: HWND, hwnd: HWND) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn WinQuerySysModalWindow(hwndDesktop: HWND) -> HWND;
 }
 
 unsafe extern "C" {
@@ -5320,6 +5397,14 @@ unsafe extern "C" {
 
 unsafe extern "C" {
     pub fn WinSetClassMsgInterest(hab: HAB, pszClassName: PCSZ, ulMsgClass: ULONG, lControl: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn WinSetMsgMode(hab: HAB, pszClassName: PCSZ, lControl: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn WinSetSynchroMode(hab: HAB, lMode: LONG) -> BOOL;
 }
 
 unsafe extern "C" {
@@ -14171,6 +14256,11 @@ pub const MCHK_MSGINTEREST: ULONG = 1;
 pub const MCHK_CLASSMSGINTEREST: ULONG = 2;
 pub const MCHK_SYNCHRONISATION: ULONG = 3;
 pub const MCHK_MSGMODE: ULONG = 4;
+pub const SMD_DELAYED: ULONG = 0x1;
+pub const SMD_IMMEDIATE: ULONG = 0x2;
+pub const SSM_SYNCHRONOUS: ULONG = 0x1;
+pub const SSM_ASYNCHRONOUS: ULONG = 0x2;
+pub const SSM_MIXED: ULONG = 0x3;
 pub const WCS_ERROR: ULONG = 0;
 pub const WCS_EQ: ULONG = 1;
 pub const WCS_LT: ULONG = 2;

@@ -2483,7 +2483,7 @@ impl SdlRenderer {
         // The text as this program has it now: one emptied is not back.
         let (captured, modal, text) = {
             let wm = shared.window_mgr.lock_or_recover();
-            (wm.capture.hwnd() != 0, wm.system_modal_dialog, wm.clipboard_text.clone())
+            (wm.capture.hwnd() != 0, wm.system_modal_held(), wm.clipboard_text.clone())
         };
         let Host::Remote(r) = &self.host else { return };
         let link = r.link();
@@ -2495,7 +2495,7 @@ impl SdlRenderer {
         shared.window_mgr.lock_or_recover().im_new_server();
         if self.im_joined(shared) { link.send(&ClientMsg::InputMethod(crate::desktop::proto::InputWant::Join), None); }
         if captured { link.send(&ClientMsg::Capture(true), None); }
-        if modal != 0 { link.send(&ClientMsg::SystemModal { frame: modal }, None); }
+        if modal.0 != 0 { link.send(&ClientMsg::SystemModal { frame: modal.0, window: modal.1 }, None); }
     }
 
     /// Whether a menu or a drag takes the keys, which are no text then.
@@ -2680,6 +2680,7 @@ impl SdlRenderer {
                 ServerMsg::Active { frame } => {
                     shared.window_mgr.lock_or_recover().session_active = frame;
                 }
+                ServerMsg::SystemModal { window } => shared.window_mgr.lock_or_recover().system_modal.session = window,
                 // The session's work area (ADR-0192): where frames maximize.
                 ServerMsg::WorkArea { x, y, width, height, taskbar } => {
                     let mut wm = shared.window_mgr.lock_or_recover();
@@ -3535,7 +3536,8 @@ impl SdlRenderer {
             // VDR-D2/C3/C4: chrome hit-testing (title bar + buttons).
             let (chrome_hit, state) = {
                 let wm = shared.window_mgr.lock_or_recover();
-                wm.get_window(hwnd).map_or((ChromeHit::None, 0), |win| {
+                // (A system-modal child's frame is not to be moved or closed.)
+                wm.get_window(hwnd).filter(|_| wm.takes_input(hwnd)).map_or((ChromeHit::None, 0), |win| {
                     let state = win.style & (WS_MINIMIZED | WS_MAXIMIZED);
                     (frame_chrome_hit(win.x, win.y, win.cx, win.cy, win.frame_flags, state, x, os2_y, wm.frame_title_h(hwnd)),
                      state)
@@ -3544,7 +3546,7 @@ impl SdlRenderer {
             // VDR-C5: a sizing-border hit, checked before the client.
             let resize_edge = if matches!(chrome_hit, ChromeHit::None) {
                 let wm = shared.window_mgr.lock_or_recover();
-                wm.get_window(hwnd).and_then(|win| {
+                wm.get_window(hwnd).filter(|_| wm.takes_input(hwnd)).and_then(|win| {
                     // Minimized and maximized frames are not resized.
                     if win.style & (WS_MINIMIZED | WS_MAXIMIZED) != 0 { return None; }
                     resize_hit_test(win.x, win.y, win.cx, win.cy, win.frame_flags, x, os2_y)
@@ -3880,11 +3882,11 @@ impl PmRenderer for SdlRenderer {
                 Host::Remote(r) => { r.link().send(&crate::desktop::proto::ClientMsg::Locale { said }, None); }
                 Host::Local(_) => {}
             },
-            GUIMessage::SystemModal(frame) => {
-                // The in-process desktop holds one program: its own frames
-                // are disabled already (WindowManager::begin_system_modal).
+            GUIMessage::SystemModal { frame, window } => {
+                // The in-process desktop holds one program, whose windows
+                // are kept from input already (pm_sysmodal.rs).
                 if let Host::Remote(r) = &self.host {
-                    r.link().send(&crate::desktop::proto::ClientMsg::SystemModal { frame }, None);
+                    r.link().send(&crate::desktop::proto::ClientMsg::SystemModal { frame, window }, None);
                 }
             }
             GUIMessage::SetMouseCapture(hwnd) => {
@@ -4594,10 +4596,11 @@ fn button_down_msg(button: sdl3::mouse::MouseButton, clicks: u8) -> Option<u32> 
 }
 
 /// Whether mouse clicks on window `hwnd` are ignored because its frame is
-/// disabled (the owner of a modal dialog).
+/// disabled (the owner of a modal dialog), or kept from input by the
+/// system-modal window.
 fn clicks_blocked(shared: &Arc<SharedState>, hwnd: u32) -> bool {
     let wm = shared.window_mgr.lock_or_recover();
-    wm.frame_disabled(wm.find_frame_for_hwnd(hwnd))
+    wm.frame_inert(wm.find_frame_for_hwnd(hwnd))
 }
 
 /// Record what `event` says about the physical keyboard (keys by scan code)

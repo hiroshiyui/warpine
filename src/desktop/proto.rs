@@ -611,11 +611,11 @@ pub enum ClientMsg {
     /// This program is a package's (ADR-0165 addendum): the server holds
     /// it to the package's rules from now on, for good.
     Confine,
-    /// A system-modal message box (`MB_SYSTEMMODAL`) of this program shows
-    /// as frame `frame` (0: it ended, round six): while it is drawn the
-    /// session's input goes to this program only. Refused for a package's
-    /// process.
-    SystemModal { frame: u32 },
+    /// `window` of this program's frame `frame` is the system-modal window
+    /// (zeros: none is any more): while the frame is drawn the session's
+    /// input goes to this program only. Refused for a package's process and
+    /// for one whose hold the user ended.
+    SystemModal { frame: u32, window: u32 },
     /// What the client's focused control takes, for the host's input
     /// method: a password (`ES_UNREADABLE`) or text (ADR-0197 addendum
     /// 2026-12-16). Sent when it changes; the server follows the active
@@ -772,6 +772,8 @@ pub enum ServerMsg {
     Answered { id: u32, reply: WinReply },
     /// The session's active frame is now `frame` (0: none).
     Active { frame: u32 },
+    /// The session's system-modal window is now `window` (0: none).
+    SystemModal { window: u32 },
     /// The session's work area (ADR-0192): the desktop less the Task Bar's
     /// strip, in desktop coordinates (top-left origin), where maximized
     /// frames go; `taskbar` the Task Bar's frame (0: none), to which
@@ -1273,6 +1275,7 @@ mod tag {
     pub const INPUT_SWITCH: u16 = 117;
     pub const UNREAD_ASK: u16 = 118;
     pub const CLOSE_WINDOWS: u16 = 119;
+    pub const S_SYSTEM_MODAL: u16 = 120;
 
     pub const CALL_POST: u8 = 1;
     pub const CALL_DESCRIBE: u8 = 2;
@@ -1417,7 +1420,7 @@ impl ClientMsg {
             }
             ClientMsg::Locale { said } => { w = Writer::new(tag::LOCALE); w.text_max(said, MAX_NAME); }
             ClientMsg::Confine => w = Writer::new(tag::CONFINE),
-            ClientMsg::SystemModal { frame } => { w = Writer::new(tag::SYSTEM_MODAL); w.u32(*frame); }
+            ClientMsg::SystemModal { frame, window } => { w = Writer::new(tag::SYSTEM_MODAL); w.u32(*frame); w.u32(*window); }
             ClientMsg::Unread { ms } => { w = Writer::new(tag::UNREAD); w.u32(*ms); }
             ClientMsg::ShowProcesses => w = Writer::new(tag::SHOW_PROCESSES),
             ClientMsg::TextKind(kind) => { w = Writer::new(tag::TEXT_KIND); w.u8(*kind as u8); }
@@ -1503,7 +1506,7 @@ impl ClientMsg {
             }
             tag::LOCALE => ClientMsg::Locale { said: r.text_max(MAX_NAME)? },
             tag::CONFINE => ClientMsg::Confine,
-            tag::SYSTEM_MODAL => ClientMsg::SystemModal { frame: r.u32()? },
+            tag::SYSTEM_MODAL => ClientMsg::SystemModal { frame: r.u32()?, window: r.u32()? },
             tag::UNREAD => ClientMsg::Unread { ms: r.u32()? },
             tag::SHOW_PROCESSES => ClientMsg::ShowProcesses,
             tag::TEXT_KIND => ClientMsg::TextKind(TextKind::from_wire(r.u8()?).ok_or(DecodeError::BadValue)?),
@@ -1589,6 +1592,7 @@ impl ServerMsg {
             ServerMsg::Called { id, hwnd, call } => { w = Writer::new(tag::CALLED); w.u64(*id); w.u32(*hwnd); w.call(call); }
             ServerMsg::Answered { id, reply } => { w = Writer::new(tag::ANSWERED); w.u32(*id); w.reply(reply); }
             ServerMsg::Active { frame } => { w = Writer::new(tag::ACTIVE); w.u32(*frame); }
+            ServerMsg::SystemModal { window } => { w = Writer::new(tag::S_SYSTEM_MODAL); w.u32(*window); }
             ServerMsg::SwitchChanged => { w = Writer::new(tag::SWITCH_CHANGED); }
             ServerMsg::WorkArea { x, y, width, height, taskbar } => {
                 w = Writer::new(tag::WORK_AREA);
@@ -1661,6 +1665,7 @@ impl ServerMsg {
             tag::CALLED => ServerMsg::Called { id: r.u64()?, hwnd: r.u32()?, call: r.call()? },
             tag::ANSWERED => ServerMsg::Answered { id: r.u32()?, reply: r.reply()? },
             tag::ACTIVE => ServerMsg::Active { frame: r.u32()? },
+            tag::S_SYSTEM_MODAL => ServerMsg::SystemModal { window: r.u32()? },
             tag::SWITCH_CHANGED => ServerMsg::SwitchChanged,
             tag::WORK_AREA => ServerMsg::WorkArea { x: r.coord()?, y: r.coord()?, width: r.u32()?.min(MAX_COORD as u32),
                                                     height: r.u32()?.min(MAX_COORD as u32), taskbar: r.u32()? },
@@ -1719,8 +1724,8 @@ mod tests {
             ClientMsg::InputMethod(InputWant::List { number: 7, show: false, near: None }),
             ClientMsg::FlushDone { token: 9 },
             ClientMsg::Confine,
-            ClientMsg::SystemModal { frame: 0x10_2000 },
-            ClientMsg::SystemModal { frame: 0 },
+            ClientMsg::SystemModal { frame: 0x10_2000, window: 0x10_2001 },
+            ClientMsg::SystemModal { frame: 0, window: 0 },
             ClientMsg::TextKind(TextKind::Password),
             ClientMsg::Unread { ms: 5001 },
             ClientMsg::ShowProcesses,
@@ -1818,6 +1823,7 @@ mod tests {
             ServerMsg::Input { token: 5, input: Input::Wheel { x: 10, y: 20, steps: -3, h_steps: 2, touch: false } },
             ServerMsg::Input { token: 6, input: Input::Drop { x: 3, y: 4, paths: vec!["/home/u/a b.txt".into(), "ü".into()] } },
             ServerMsg::Deactivate { frame: 5, new_active: 6, seq: 7 },
+            ServerMsg::SystemModal { window: 0x20_1003 },
             ServerMsg::Resized { width: 800, height: 600 },
             ServerMsg::Clipboard(String::new()),
             ServerMsg::Flush { token: 8 },

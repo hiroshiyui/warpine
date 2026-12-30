@@ -1061,6 +1061,15 @@ typedef struct _DLGTEMPLATE *PDLGTEMPLATE;
 HAB     APIENTRY WinInitialize(ULONG flOptions);
 BOOL    APIENTRY WinTerminate(HAB hab);
 HMQ     APIENTRY WinCreateMsgQueue(HAB hab, LONG cmsg);
+typedef struct _MQINFO {
+    ULONG cb;
+    PID   pid;
+    TID   tid;
+    ULONG cmsgs;
+    PVOID pReserved;
+} MQINFO, *PMQINFO;
+BOOL    APIENTRY WinQueryQueueInfo(HMQ hmq, PMQINFO pmqi, ULONG cbCopy);
+BOOL    APIENTRY WinCancelShutdown(HMQ hmq, BOOL fCancelAlways);
 BOOL    APIENTRY WinDestroyMsgQueue(HMQ hmq);
 ULONG   APIENTRY WinQueryVersion(HAB hab);
 BOOL    APIENTRY WinGetMsg(HAB hab, PQMSG pqmsg, HWND hwndFilter, ULONG msgFilterFirst, ULONG msgFilterLast);
@@ -1115,6 +1124,7 @@ HWND    APIENTRY WinWindowFromPoint(HWND hwnd, PPOINTL pptl, BOOL fChildren);
 BOOL    APIENTRY WinSetParent(HWND hwnd, HWND hwndNewParent, BOOL fRedraw);
 BOOL    APIENTRY WinSetOwner(HWND hwnd, HWND hwndNewOwner);
 HWND    APIENTRY WinQueryDesktopWindow(HAB hab, HDC hdc);
+HWND    APIENTRY WinQueryObjectWindow(HWND hwndDesktop);
 HAB     APIENTRY WinQueryAnchorBlock(HWND hwnd);
 BOOL    APIENTRY WinQueryWindowProcess(HWND hwnd, PPID ppid, PTID ptid);
 LONG    APIENTRY WinQueryWindowText(HWND hwnd, LONG cchBufferMax, PCH pchBuffer);
@@ -1154,6 +1164,12 @@ BOOL    APIENTRY WinSetCapture(HWND hwndDesktop, HWND hwnd);
 ULONG   APIENTRY WinStartTimer(HAB hab, HWND hwnd, ULONG idTimer, ULONG dtTimeout);
 BOOL    APIENTRY WinStopTimer(HAB hab, HWND hwnd, ULONG ulTimer);
 LONG    APIENTRY WinGetKeyState(HWND hwndDesktop, LONG vkey);
+/* 256 bytes by virtual key: 0x80 down, 0x01 toggled. */
+BOOL    APIENTRY WinSetKeyboardStateTable(HWND hwndDesktop, PBYTE pKeyStateTable, BOOL fSet);
+BOOL    APIENTRY WinEnablePhysInput(HWND hwndDesktop, BOOL fEnable);
+BOOL    APIENTRY WinIsPhysInputEnabled(HWND hwndDesktop);
+BOOL    APIENTRY WinSetSysModalWindow(HWND hwndDesktop, HWND hwnd);
+HWND    APIENTRY WinQuerySysModalWindow(HWND hwndDesktop);
 LONG    APIENTRY WinGetPhysKeyState(HWND hwndDesktop, LONG sc);
 
 /* Painting */
@@ -1365,6 +1381,13 @@ BOOL    APIENTRY WinCallMsgFilter(HAB hab, PQMSG pqmsg, ULONG msgf);
 #define MCHK_MSGMODE           4
 BOOL    APIENTRY WinSetMsgInterest(HWND hwnd, ULONG ulMsgClass, LONG lControl);
 BOOL    APIENTRY WinSetClassMsgInterest(HAB hab, PCSZ pszClassName, ULONG ulMsgClass, LONG lControl);
+#define SMD_DELAYED       0x0001
+#define SMD_IMMEDIATE     0x0002
+BOOL    APIENTRY WinSetMsgMode(HAB hab, PCSZ pszClassName, LONG lControl);
+#define SSM_SYNCHRONOUS   0x0001
+#define SSM_ASYNCHRONOUS  0x0002
+#define SSM_MIXED         0x0003
+BOOL    APIENTRY WinSetSynchroMode(HAB hab, LONG lMode);
 BOOL    APIENTRY WinGetDlgMsg(HWND hwndDlg, PQMSG pqmsg);
 BOOL    APIENTRY WinCheckInput(HAB hab);
 BOOL    APIENTRY WinIsThreadActive(HAB hab);

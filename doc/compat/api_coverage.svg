@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="760" height="1620" viewBox="0 0 760 1620" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif">
 <title id="t">Warpine API coverage</title>
-<desc id="d">Share of the charted OS/2 API that Warpine implements: OS/2 2.0 79% (831 of 1049), OS/2 Warp 3 70% (877 of 1248), OS/2 Warp 4 78% (1439 of 1844).</desc>
+<desc id="d">Share of the charted OS/2 API that Warpine implements: OS/2 2.0 80% (841 of 1049), OS/2 Warp 3 71% (887 of 1248), OS/2 Warp 4 79% (1449 of 1844).</desc>
 <rect width="760" height="1620" rx="8" fill="#fcfcfb"/>
 <text x="24" y="34" font-size="17" font-weight="600" fill="#0b0b0b">Warpine API coverage of OS/2 2.0, Warp 3 and Warp 4</text>
 <text x="24" y="55" font-size="12.5" fill="#52514e">Share of each version's API that Warpine implements (stubs not counted)</text>
@@ -21,19 +21,19 @@
 <line x1="614" y1="98" x2="614" y2="1548" stroke="#e4e3df" stroke-width="1"/>
 <text x="614" y="1564" font-size="11" text-anchor="middle" fill="#898781">100%</text>
 <text x="24" y="128" font-size="12.5" font-weight="600" fill="#0b0b0b">All charted APIs</text>
-<path d="M214 104h313a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-313z" fill="#2a78d6"><title>OS/2 2.0: 79% (831 of 1049)</title></path>
-<text x="537" y="114" font-size="11" fill="#52514e">79% · 831/1049</text>
-<path d="M214 118h277a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-277z" fill="#eb6834"><title>OS/2 Warp 3: 70% (877 of 1248)</title></path>
-<text x="501" y="128" font-size="11" fill="#52514e">70% · 877/1248</text>
-<path d="M214 132h308a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-308z" fill="#1baf7a"><title>OS/2 Warp 4: 78% (1439 of 1844)</title></path>
-<text x="532" y="142" font-size="11" fill="#52514e">78% · 1439/1844</text>
+<path d="M214 104h317a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-317z" fill="#2a78d6"><title>OS/2 2.0: 80% (841 of 1049)</title></path>
+<text x="541" y="114" font-size="11" fill="#52514e">80% · 841/1049</text>
+<path d="M214 118h280a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-280z" fill="#eb6834"><title>OS/2 Warp 3: 71% (887 of 1248)</title></path>
+<text x="504" y="128" font-size="11" fill="#52514e">71% · 887/1248</text>
+<path d="M214 132h310a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-310z" fill="#1baf7a"><title>OS/2 Warp 4: 79% (1449 of 1844)</title></path>
+<text x="534" y="142" font-size="11" fill="#52514e">79% · 1449/1844</text>
 <text x="24" y="182" font-size="12.5" font-weight="400" fill="#0b0b0b">32-bit os2386.lib APIs</text>
-<path d="M214 158h305a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-305z" fill="#2a78d6"><title>OS/2 2.0: 77% (665 of 862)</title></path>
-<text x="529" y="168" font-size="11" fill="#52514e">77% · 665/862</text>
-<path d="M214 172h299a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-299z" fill="#eb6834"><title>OS/2 Warp 3: 76% (687 of 908)</title></path>
-<text x="523" y="182" font-size="11" fill="#52514e">76% · 687/908</text>
-<path d="M214 186h297a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-297z" fill="#1baf7a"><title>OS/2 Warp 4: 75% (687 of 912)</title></path>
-<text x="521" y="196" font-size="11" fill="#52514e">75% · 687/912</text>
+<path d="M214 158h309a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-309z" fill="#2a78d6"><title>OS/2 2.0: 78% (675 of 862)</title></path>
+<text x="533" y="168" font-size="11" fill="#52514e">78% · 675/862</text>
+<path d="M214 172h303a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-303z" fill="#eb6834"><title>OS/2 Warp 3: 77% (697 of 908)</title></path>
+<text x="527" y="182" font-size="11" fill="#52514e">77% · 697/908</text>
+<path d="M214 186h302a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-302z" fill="#1baf7a"><title>OS/2 Warp 4: 76% (697 of 912)</title></path>
+<text x="526" y="196" font-size="11" fill="#52514e">76% · 697/912</text>
 <text x="24" y="236" font-size="12.5" font-weight="400" fill="#0b0b0b">Control Program</text>
 <path d="M214 212h348a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-348z" fill="#2a78d6"><title>OS/2 2.0: 88% (170 of 193)</title></path>
 <text x="572" y="222" font-size="11" fill="#52514e">88% · 170/193</text>
@@ -49,12 +49,12 @@
 <path d="M214 294h361a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-361z" fill="#1baf7a"><title>OS/2 Warp 4: 91% (93 of 102)</title></path>
 <text x="585" y="304" font-size="11" fill="#52514e">91% · 93/102</text>
 <text x="24" y="344" font-size="12.5" font-weight="400" fill="#0b0b0b">Window manager (PMWIN)</text>
-<path d="M214 320h345a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-345z" fill="#2a78d6"><title>OS/2 2.0: 87% (221 of 253)</title></path>
-<text x="569" y="330" font-size="11" fill="#52514e">87% · 221/253</text>
-<path d="M214 334h343a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-343z" fill="#eb6834"><title>OS/2 Warp 3: 87% (222 of 256)</title></path>
-<text x="567" y="344" font-size="11" fill="#52514e">87% · 222/256</text>
-<path d="M214 348h343a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-343z" fill="#1baf7a"><title>OS/2 Warp 4: 87% (222 of 256)</title></path>
-<text x="567" y="358" font-size="11" fill="#52514e">87% · 222/256</text>
+<path d="M214 320h361a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-361z" fill="#2a78d6"><title>OS/2 2.0: 91% (231 of 253)</title></path>
+<text x="585" y="330" font-size="11" fill="#52514e">91% · 231/253</text>
+<path d="M214 334h359a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-359z" fill="#eb6834"><title>OS/2 Warp 3: 91% (232 of 256)</title></path>
+<text x="583" y="344" font-size="11" fill="#52514e">91% · 232/256</text>
+<path d="M214 348h359a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-359z" fill="#1baf7a"><title>OS/2 Warp 4: 91% (232 of 256)</title></path>
+<text x="583" y="358" font-size="11" fill="#52514e">91% · 232/256</text>
 <text x="24" y="398" font-size="12.5" font-weight="400" fill="#0b0b0b">Graphics (PMGPI)</text>
 <path d="M214 374h266a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-266z" fill="#2a78d6"><title>OS/2 2.0: 67% (182 of 270)</title></path>
 <text x="490" y="384" font-size="11" fill="#52514e">67% · 182/270</text>

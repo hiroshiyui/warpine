@@ -340,11 +340,11 @@ impl Loader {
                 if i == default { focus = b; }
             }
             wm.z_push_top(h);
+            if !nonmodal && spec.style & MB_SYSTEMMODAL != 0 { wm.begin_system_modal_box(h); }
             wm.put_active(h);
             wm.focus_new_dialog(focus);
             if !nonmodal {
                 wm.begin_modal_dialog(h, true);
-                if spec.style & MB_SYSTEMMODAL != 0 { wm.begin_system_modal(h); }
             }
             (h, hmq, focus)
         };
@@ -767,11 +767,11 @@ mod tests {
         assert_eq!(label.as_deref(), Some("Really?"));
     }
 
-    /// MB_SYSTEMMODAL disables the process's other frames too, enabled
-    /// again when it ends; its Help calls the HK_HELP hooks with
+    /// MB_SYSTEMMODAL keeps input from the process's other frames too,
+    /// without disabling them, until it ends; its Help calls the HK_HELP hooks with
     /// HLPM_WINDOW and the box's id.
     #[test]
-    fn a_system_modal_box_disables_every_frame_and_its_help_calls_the_hook() {
+    fn a_system_modal_box_keeps_input_from_every_frame_and_its_help_calls_the_hook() {
         let (loader, frame) = with_owner();
         let other = {
             let mut wm = loader.shared.window_mgr.lock_or_recover();
@@ -784,7 +784,9 @@ mod tests {
         };
         let dlg = open(&loader, frame, MB_OK | MB_HELP | MB_SYSTEMMODAL);
         let disabled = |h: u32| loader.shared.window_mgr.lock_or_recover().get_window(h).unwrap().style & WS_DISABLED != 0;
-        assert!(disabled(frame) && disabled(other), "the owner and the other frame");
+        let inert = |h: u32| loader.shared.window_mgr.lock_or_recover().frame_inert(h);
+        assert!(disabled(frame) && !disabled(other), "the owner only");
+        assert!(inert(frame) && inert(other) && !inert(dlg));
         assert!(!disabled(dlg));
         // Help: the hook with HLPM_WINDOW and the box's id.
         loader.win_set_hook(0, super::super::pm_hook::HMQ_CURRENT, super::super::pm_hook::HK_HELP, 0x7000);
@@ -793,7 +795,7 @@ mod tests {
         assert_eq!(args[1..4], [super::super::pm_hook::HLPM_WINDOW as u32, 0, 0]);
         loader.procless_dialog_message(dlg, WM_COMMAND, MBID_OK, 0);
         loader.shared.window_mgr.lock_or_recover().finish_modal_dialog(dlg);
-        assert!(!disabled(frame) && !disabled(other), "enabled again");
+        assert!(!inert(frame) && !inert(other), "as before");
     }
 
     /// Round six: a system-modal box is told to the GUI thread (and so to
@@ -806,7 +808,7 @@ mod tests {
         let (loader, frame) = with_owner();
         let (tx, rx) = create_gui_channel();
         loader.shared.window_mgr.lock_or_recover().gui_tx = Some(tx);
-        let told = || rx.try_iter().filter_map(|m| match m { GUIMessage::SystemModal(f) => Some(f), _ => None }).collect::<Vec<_>>();
+        let told = || rx.try_iter().filter_map(|m| match m { GUIMessage::SystemModal { frame, .. } => Some(frame), _ => None }).collect::<Vec<_>>();
         let plain = open(&loader, frame, MB_OK);
         loader.procless_dialog_message(plain, WM_COMMAND, MBID_OK, 0);
         loader.shared.window_mgr.lock_or_recover().finish_modal_dialog(plain);
@@ -816,7 +818,7 @@ mod tests {
         loader.procless_dialog_message(dlg, WM_COMMAND, MBID_OK, 0);
         loader.shared.window_mgr.lock_or_recover().finish_modal_dialog(dlg);
         assert_eq!(told(), vec![0], "its end");
-        assert_eq!(loader.shared.window_mgr.lock_or_recover().system_modal_dialog, 0);
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().system_modal_window(), 0);
     }
 
     #[test]

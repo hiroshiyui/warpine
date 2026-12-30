@@ -2324,7 +2324,7 @@ impl WindowManager {
         use super::pm_remote::{SentKind, SentMessage};
         if files.is_empty() || self.drag.host_drops.len() >= MAX_HOST_DROPS { return false; }
         let Some((hwnd, _, _)) = self.window_under(x, y) else { return false };
-        if self.frame_disabled(self.find_frame_for_hwnd(hwnd)) { return false; }
+        if self.frame_inert(self.find_frame_for_hwnd(hwnd)) { return false; }
         let Some(hmq) = self.find_hmq_for_hwnd(hwnd) else { return false };
         let drop = loop {
             self.drag.next_drop = self.drag.next_drop.wrapping_add(1).max(1);

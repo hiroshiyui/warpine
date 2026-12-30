@@ -532,7 +532,7 @@ impl WindowManager {
         let next = self.z_order.iter().rev().copied().find(|&h| {
             h != frame && self.is_frame(h) && self.get_window(h).is_some_and(|w| {
                 w.visible && w.style & (WS_DISABLED | WS_MINIMIZED) == 0
-            })
+            }) && !self.kept_from_input(h)
         })?;
         self.put_active(next);
         self.z_push_top(next);
