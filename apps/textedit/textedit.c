@@ -857,8 +857,8 @@ static BOOL search( LONG from, ULONG flags, LONG *at )
     return( found );
 }
 
-/* The next match after the selection selected; FALSE (and a message over
- * `owner`) when there is none. */
+/* The next match after the selection, or round the text's end, selected;
+ * FALSE (and a message over `owner`) when there is none. */
 static BOOL select_next( HWND owner )
 {
     if( !*find_text ) return( FALSE );
@@ -900,11 +900,13 @@ static void replace_one( HWND owner )
 static void replace_all( HWND owner )
 {
     char  text[TEXT_MAX + 32];
-    LONG  at = 0, n = 0, step = (LONG)strlen( find_text );
+    LONG  from = 0, at, n = 0, step = (LONG)strlen( find_text );
     if( !*find_text ) return;
-    while( search( at, 0, &at ) ) {
+    /* From the text's end the search goes on at its beginning (MLM_SEARCH):
+     * a match before `from` has been counted. */
+    while( search( from, 0, &at ) && at >= from ) {
         n++;
-        at += step;
+        from = at + step;
     }
     if( n > 0 ) search( 0, MLFSEARCH_CHANGEALL, NULL );
     if( n == 0 ) strcpy( text, T( NOT_FOUND ) );

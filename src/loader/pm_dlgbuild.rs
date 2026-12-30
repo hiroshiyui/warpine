@@ -152,6 +152,8 @@ impl WindowManager {
                 return DialogStep::Ask(create);
             }
         }
+        // Now that all are made: a spin button's master may come after it.
+        for (item, &hwnd) in items.iter().zip(&build.controls) { self.set_spin_data(hwnd, &item.ctl_data); }
         DialogStep::Done { focus: self.finish_dialog_windows(dialog, &build) }
     }
 
@@ -193,6 +195,7 @@ impl WindowManager {
         self.build_slider_or_valueset(ch, &item.ctl_data);
         self.build_picture_button(ch, &item.ctl_data);
         self.build_entry_field(ch, &item.ctl_data);
+        self.init_mle(ch, &item.ctl_data);
         self.build_notebook(ch);
         self.build_container(ch);
         // An item of the program's own class: WM_CREATE before the
@@ -434,11 +437,11 @@ impl Loader {
     /// Whether there is a class for each item of `template`: a dialog
     /// without one of its controls is not made (`PMERR_INVALID_INTEGER_ATOM`,
     /// `PMERR_ATOM_NAME_NOT_FOUND`, as the pages of these calls list them).
-    fn check_item_classes(&self, template: &DlgTemplate) -> Result<(), u32> {
+    pub(super) fn check_item_classes(&self, template: &DlgTemplate) -> Result<(), u32> {
         let wm = self.shared.window_mgr.lock_or_recover();
         template.items.iter().try_for_each(|i| match i.class_name.as_str() {
             name if name.starts_with(super::pm_create::UNKNOWN_CLASS) => Err(PMERR_INVALID_INTEGER_ATOM),
-            name if name.starts_with("WC_") || wm.get_class(name).is_some() => Ok(()),
+            name if WindowManager::is_builtin_class(name) || wm.get_class(name).is_some() => Ok(()),
             _ => Err(PMERR_ATOM_NAME_NOT_FOUND),
         })
     }
@@ -741,10 +744,35 @@ mod tests {
         assert_eq!(l.check_item_classes(&t), Ok(()));
         t.items[0].class_name = super::super::pm_create::resolve_class_atom(99, String::new());
         assert_eq!(l.check_item_classes(&t), Err(PMERR_INVALID_INTEGER_ATOM));
+        t.items[0].class_name = "WC_NOSUCH".into();
+        assert_eq!(l.check_item_classes(&t), Err(PMERR_ATOM_NAME_NOT_FOUND));
         t.items[0].class_name = "Own".into();
         assert_eq!(l.check_item_classes(&t), Err(PMERR_ATOM_NAME_NOT_FOUND));
         l.shared.window_mgr.lock_or_recover().register_class("Own".into(), KEEPS, 0);
         assert_eq!(l.check_item_classes(&t), Ok(()));
+    }
+
+    /// An item's control data counts as `WinCreateWindow`'s does, a spin
+    /// button's master before or after it; nobody hears of a change.
+    #[test]
+    fn items_take_their_control_data() {
+        let (l, dlg) = made(|t| {
+            let item = t.items[0].clone();
+            let mut of = |class: &str, id: u16, ctl: Vec<u8>| t.items.push(super::super::res_templates::DlgItem {
+                class_name: class.into(), id, text: "abcdef".into(), ctl_data: ctl, ..item.clone()
+            });
+            of("WC_SPINBUTTON", 71, [20, 5, 1, 9, 70].map(u32::to_le_bytes).concat());
+            of("WC_SPINBUTTON", 70, Vec::new());
+            of("WC_MLE", 72, [16 | 2 << 16, 7, 1, 3].map(u32::to_le_bytes).concat());
+        });
+        assert!(matches!(l.next_dialog_step(dlg), DialogStep::Done { .. }));
+        let wm = l.shared.window_mgr.lock_or_recover();
+        let of = |id| wm.find_child_by_id(dlg, id).unwrap();
+        let field = wm.get_window(wm.text_window(of(71))).unwrap();
+        assert_eq!((field.text.as_str(), field.text_limit), ("1", 5));
+        assert_eq!(wm.get_window(of(71)).unwrap().spin.as_ref().unwrap().master, of(70));
+        let mle = wm.get_window(of(72)).unwrap();
+        assert_eq!((mle.mle.format, mle.text_limit, mle.edit_anchor, mle.edit_caret), (2, 7, 1, 3));
     }
 
     /// The owner of a dialog is a sibling of it: the first window up from
@@ -793,6 +821,32 @@ mod tests {
         wm.get_window_mut(owner).unwrap().style |= WS_DISABLED;
         assert_eq!(wm.end_modal_dialog(dlg), (9, false));
         assert!(wm.get_window(owner).unwrap().style & WS_DISABLED != 0);
+    }
+
+    /// `WinGetDlgMsg` in a dialog that has a modal loop, and a modal loop
+    /// after `WinGetDlgMsg`: the owner is enabled at the end, and a
+    /// `WinDlgBox`'s dialog goes. A dialog shown without the activation is
+    /// the active one once its loop begins.
+    #[test]
+    fn a_loop_within_a_dialogs_loop_changes_nothing() {
+        use super::super::constants::WS_DISABLED;
+        for (box_first, answer) in [(true, true), (false, false)] {
+            let (l, dlg) = made(|_| {});
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let owner = wm.create_window("App".into(), HWND_DESKTOP, 0);
+            wm.get_window_mut(dlg).unwrap().owner = owner;
+            if box_first { wm.begin_modal_dialog(dlg, true); }
+            wm.own_dialog_loop(dlg);
+            wm.own_dialog_loop(dlg);
+            if !box_first { wm.begin_modal_dialog(dlg, false); }
+            wm.put_active(owner);
+            wm.dialog_loop_begins(dlg);
+            assert_eq!(wm.focused_hwnd(), dlg);
+            assert!(!wm.get_window(dlg).unwrap().show_when_idle, "it is seen already");
+            assert!(wm.get_window(owner).unwrap().style & WS_DISABLED != 0);
+            assert_eq!(wm.end_modal_dialog(dlg).1, answer);
+            assert_eq!(wm.get_window(owner).unwrap().style & WS_DISABLED, 0);
+        }
     }
 
     /// A loader whose template is the About dialog's, `change`d; every item

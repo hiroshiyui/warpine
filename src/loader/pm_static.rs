@@ -137,13 +137,18 @@ pub fn text_origin(style: u32, (x, y, cx, cy): (i32, i32, i32, i32), w: i32, lin
     (tx, ty)
 }
 
+/// The lines of `text` at its line breaks (CR LF, CR or LF).
+fn text_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.split("\r\n").flat_map(|l| l.split(['\r', '\n']))
+}
+
 /// `text` broken into lines no wider than `width` (as `measure` gives a
 /// line's width): at its line breaks (CR LF, CR or LF), then where the
 /// words no longer fit (`pm_edit::wrap_rows`), the spaces ending a line
 /// dropped.
 pub fn wrapped_rows(text: &str, width: i32, measure: &dyn Fn(&str) -> i32) -> Vec<String> {
     let mut out = Vec::new();
-    for line in text.split("\r\n").flat_map(|l| l.split(['\r', '\n'])) {
+    for line in text_lines(text) {
         let chars: Vec<char> = line.chars().collect();
         for r in super::pm_edit::wrap_rows(&chars, 0..chars.len(), width.max(1), measure) {
             out.push(chars[r].iter().collect::<String>().trim_end().to_string());
@@ -423,7 +428,9 @@ impl Loader {
         if kind != StaticKind::Text { return None; }
         let shown_w = |s: &str| crate::gui::font::text_width(&super::pm_dialog::mnemonic_label(s).0, font);
         if style & DT_WORDBREAK == 0 { return Some((shown_w(&text), CONTROL_LINE_H)); }
-        let rows = wrapped_rows(&text, if cx > 0 { cx } else { i32::MAX }, &shown_w);
+        // Without a width only the text's own line breaks count.
+        let rows = if cx > 0 { wrapped_rows(&text, cx, &shown_w) }
+            else { text_lines(&text).map(|l| l.trim_end().to_string()).collect() };
         let widest = rows.iter().map(|r| shown_w(r)).max().unwrap_or(0);
         Some((if cx > 0 { cx } else { widest }, i32::try_from(rows.len()).ok()?.saturating_mul(CONTROL_LINE_H)))
     }
@@ -682,6 +689,11 @@ mod tests {
         assert_eq!(place(&l, h), (10, 40 - CONTROL_LINE_H, w("Some text"), CONTROL_LINE_H));
         l.set_window_text(h, "A longer text than that".into());
         assert_eq!(place(&l, h), (10, 40 - CONTROL_LINE_H, w("A longer text than that"), CONTROL_LINE_H));
+        // Made without a width, it is as wide as its widest line.
+        let (l, h) = a_static(SS_TEXT | SS_AUTOSIZE | DT_WORDBREAK, "Some text\r\nMore");
+        l.shared.window_mgr.lock_or_recover().get_window_mut(h).unwrap().cx = 0;
+        l.fit_new_control(h, (0, 30));
+        assert_eq!(place(&l, h), (10, 40 - 2 * CONTROL_LINE_H, w("Some text"), 2 * CONTROL_LINE_H));
         // Without the style it keeps the size it was made with.
         let (l, h) = a_static(SS_TEXT, "Some text");
         l.fit_new_control(h, (50, 30));

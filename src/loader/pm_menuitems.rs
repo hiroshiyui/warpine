@@ -15,9 +15,10 @@
 //! Warpine's pull-downs are not drawn as windows of their own: an item's
 //! submenu is its `children`. `MM_QUERYITEM` gives as `hwndSubMenu` a
 //! pull-down's handle (ADR-0155): an invisible `#Menu` child of the menu,
-//! made on demand, whose item messages act on the item's children; and
-//! `MM_INSERTITEM` with a `hwndSubMenu` copies that menu's or pull-down's
-//! items as the new item's submenu. TODO(unverified): Warpine's choices.
+//! made on demand, whose item messages act on the item's children. A menu
+//! given as `hwndSubMenu` becomes that handle itself (`adopt_submenu`), or
+//! is copied where its identities are not the only ones; `MM_REMOVEITEM`
+//! gives it back (`release_submenus`). TODO(unverified): Warpine's choices.
 //!
 //! **The system menu** (`FID_SYSMENU`). The renderer draws a frame's system
 //! menu (`gui/system_menu.rs`); the `FID_SYSMENU` window exists so that a
@@ -319,19 +320,27 @@ impl WindowManager {
     }
 
     /// Whether menu window `sub` can become the submenu of an item itself:
-    /// a menu of its own, no frame's menu bar and no pull-down already.
-    fn is_loose_menu(&self, sub: u32) -> bool {
+    /// a menu of its own, no frame's menu bar, no pull-down already and not
+    /// what menu `root` lies in.
+    fn is_loose_menu(&self, sub: u32, root: u32) -> bool {
         self.get_window(sub).is_some_and(|w| w.class_name == "#Menu" && w.pulldown_of.is_none()
-            && self.get_window(w.parent).is_none_or(|p| p.menu_hwnd != sub))
+            && self.get_window(w.parent).is_none_or(|p| p.menu_hwnd != sub)) && !self.is_same_or_descendant(root, sub)
+    }
+
+    /// The submenu windows of menu `sub`, with the items they stand for.
+    fn pulldowns(&self, sub: u32) -> Vec<(u32, u16)> {
+        self.get_window(sub).map_or(&[][..], |w| &w.children).iter()
+            .filter_map(|&c| self.get_window(c)?.pulldown_of.filter(|p| p.0 == sub).map(|p| (c, p.1))).collect()
     }
 
     /// Menu window `sub`, whose items are now those of item `id` of menu
     /// `root`, is that item's submenu from now on: what the program does to
     /// it afterwards shows there (ADR-0155 addendum). Its own submenus come
-    /// with it.
+    /// with it. Where an identity is another item's too, which a submenu
+    /// window cannot tell apart, the items stay a copy.
     fn adopt_submenu(&mut self, sub: u32, root: u32, id: u16) {
-        let nested: Vec<(u32, u16)> = self.get_window(sub).map(|w| w.children.clone()).unwrap_or_default().into_iter()
-            .filter_map(|c| self.get_window(c)?.pulldown_of.filter(|p| p.0 == sub).map(|p| (c, p.1))).collect();
+        let nested = self.pulldowns(sub);
+        if std::iter::once(id).chain(nested.iter().map(|n| n.1)).any(|id| self.items_named(root, id) != 1) { return; }
         for (h, i) in nested { self.hang_pulldown(h, root, i); }
         self.hang_pulldown(sub, root, id);
         let default = self.get_window_mut(sub).and_then(|w| {
@@ -349,12 +358,14 @@ impl WindowManager {
         }
     }
 
-    /// Item `item` has left menu `root` and its submenu windows live on
-    /// (`MM_REMOVEITEM`): each outermost one is a menu of its own again,
-    /// with its items, as an object window.
-    fn release_submenus(&mut self, root: u32, item: MenuItem) {
-        let Some(h) = self.pulldown_window(root, item.id) else {
-            for c in item.children { self.release_submenus(root, c); }
+    /// Item `item` has left menu `root`, or only its submenu has (`stays`),
+    /// and its submenu windows live on (`MM_REMOVEITEM`): each outermost one
+    /// is a menu of its own again, with its items, as an object window. One
+    /// whose identity another item of the menu has stays with that.
+    fn release_submenus(&mut self, root: u32, item: MenuItem, stays: bool) {
+        let others = self.items_named(root, item.id) > usize::from(stays);
+        let Some(h) = self.pulldown_window(root, item.id).filter(|_| !others) else {
+            for c in item.children { self.release_submenus(root, c, false); }
             return;
         };
         fn ids(items: &[MenuItem], out: &mut Vec<u16>) {
@@ -363,7 +374,7 @@ impl WindowManager {
         let mut inside = Vec::new();
         ids(&item.children, &mut inside);
         self.set_parent(h, HWND_OBJECT);
-        for (n, i) in inside.into_iter().filter_map(|i| Some((self.pulldown_window(root, i)?, i))).collect::<Vec<_>>() {
+        for (n, i) in inside.into_iter().filter(|&i| self.items_named(root, i) == 0).filter_map(|i| Some((self.pulldown_window(root, i)?, i))).collect::<Vec<_>>() {
             self.hang_pulldown(n, h, i);
         }
         if let Some(w) = self.get_window_mut(h) { (w.pulldown_of, w.menu_items) = (None, item.children); }
@@ -426,13 +437,13 @@ impl WindowManager {
         self.get_window(sub).and_then(|w| w.pulldown_of).is_some_and(|(root, _)| root == self.menu_root(menu))
     }
 
-    /// Whether one item only of menu `root` has identity `id`: a submenu
-    /// window names its item by it.
-    fn names_one_item(&self, root: u32, id: u16) -> bool {
+    /// How many items of menu `root` have identity `id`: a submenu window
+    /// names its item by it.
+    fn items_named(&self, root: u32, id: u16) -> usize {
         fn count(items: &[MenuItem], id: u16) -> usize {
             items.iter().map(|i| usize::from(i.id == id) + count(&i.children, id)).sum()
         }
-        self.get_window(root).is_some_and(|w| count(&w.menu_items, id) == 1)
+        self.get_window(root).map_or(0, |w| count(&w.menu_items, id))
     }
 
     /// Whether `menu` is shown as a pop-up menu now.
@@ -691,7 +702,7 @@ impl Loader {
                 });
                 if let Some(item) = gone {
                     if msg == MM_REMOVEITEM {
-                        wm.release_submenus(root, item);
+                        wm.release_submenus(root, item, false);
                     } else {
                         delete_item_bitmaps(&mut wm, &item);
                     }
@@ -714,8 +725,8 @@ impl Loader {
     }
 
     /// `MM_SETITEM`: the item `MENUITEM` at `pitem` names by its id takes
-    /// its style, attributes, handle and submenu (`hwndSubMenu`, its items
-    /// copied as in `MM_INSERTITEM`); its position and text stay.
+    /// its style, attributes, handle and submenu (`hwndSubMenu`, as in
+    /// `MM_INSERTITEM`); its position and text stay.
     fn menu_set_item(&self, menu: u32, deep: bool, pitem: GuestPtr) -> bool {
         let Some(raw) = self.read_bytes_at(pitem, self.menuitem_size()) else { return false };
         let word = |o: u32| u16::from_le_bytes([raw[o as usize], raw[o as usize + 1]]);
@@ -737,11 +748,14 @@ impl Loader {
         // the program has the window of lives on there.
         let given = children.is_some();
         let old = (given || style & MIS_SUBMENU == 0 && sub == 0).then(|| MenuItem {
-            children: std::mem::replace(&mut item.children, children.unwrap_or_default()), ..item.clone()
+            children: std::mem::take(&mut item.children), ..item.clone()
         });
         let root = wm.menu_root(menu);
-        if let Some(old) = old { wm.release_submenus(root, old); }
-        if given && wm.is_loose_menu(sub) && wm.names_one_item(root, id) { wm.adopt_submenu(sub, root, id); }
+        // (Before the new ones are there, which may have the same identities.)
+        if let Some(old) = old { wm.release_submenus(root, old, true); }
+        if let Some(c) = children && let Some(l) = wm.menu_list_mut(menu)
+            && let Some(item) = item_path(l, id, deep).and_then(|path| item_at(l, &path)) { item.children = c; }
+        if given && wm.is_loose_menu(sub, root) { wm.adopt_submenu(sub, root, id); }
         wm.prune_pulldown_handles(root);
         true
     }
@@ -861,7 +875,7 @@ impl Loader {
         let given = wm.submenu_items(sub, menu);
         // (Without MIS_SUBMENU the field may hold anything.)
         if given.is_none() && sub != 0 && style & MIS_SUBMENU != 0 { return MIT_ERROR_REPLY; }
-        let adopt = given.is_some() && wm.is_loose_menu(sub);
+        let adopt = given.is_some() && wm.is_loose_menu(sub, wm.menu_root(menu));
         let children = given.unwrap_or_default();
         if !wm.menu_has_room(menu, &children, 1, 0) { return MIT_ERROR_REPLY; }
         let root = wm.menu_root(menu);
@@ -869,7 +883,7 @@ impl Loader {
         let at = if pos == MIT_END || pos < 0 { l.len() } else { (pos as usize).min(l.len()) };
         let handle = menuitem_handle(&raw);
         l.insert(at, MenuItem { id, style, attr, text, children, image: None, row_h: 0, col_w: 0, handle });
-        if adopt && wm.names_one_item(root, id) { wm.adopt_submenu(sub, root, id); }
+        if adopt { wm.adopt_submenu(sub, root, id); }
         let frame = wm.find_frame_for_hwnd(root);
         wm.mark_dirty(frame);
         wm.size_popup_menu(root);
@@ -1188,6 +1202,55 @@ mod tests {
         send(&l, menu, MM_DELETEITEM, 50 | 1 << 16, 0);
         let wm = l.shared.window_mgr.lock_or_recover();
         assert!(wm.get_window(file).is_none() && wm.get_window(recent).is_none(), "both destroyed");
+    }
+
+    /// Two items of one identity: a submenu window cannot tell them apart,
+    /// so the second's items stay a copy, and a window stays with the item
+    /// that is left. A menu that `root` lies in is copied, too.
+    #[test]
+    fn submenus_of_like_identities_are_not_mixed_up() {
+        let (l, _, menu) = fixture();
+        let pitem = 0x0010_0000;
+        let insert = |into: u32, style: u16, id: u16, sub: u32| {
+            put_item(&l, pitem, style, id, sub);
+            assert_ne!(send(&l, into, MM_INSERTITEM, pitem, pitem + 0x100), MIT_ERROR_REPLY);
+        };
+        let whole = |l: &Loader| l.shared.window_mgr.lock_or_recover().check_invariants().unwrap();
+        // `more` holds an item 1 with a submenu, as the menu does.
+        let (more, inner) = (new_menu(&l), new_menu(&l));
+        insert(inner, MIS_TEXT, 91, 0);
+        insert(more, MIS_TEXT | MIS_SUBMENU, 1, inner);
+        insert(menu, MIS_TEXT | MIS_SUBMENU, 80, more);
+        let count = |m: u32| send(&l, m, MM_QUERYITEMCOUNT, 0, 0);
+        assert_eq!((count(more), count(inner)), (1, 1), "its own menu still");
+        let file = submenu_of(&l, menu, 1);
+        assert_eq!((send(&l, file, MM_ITEMPOSITIONFROMID, 11, 0), count(submenu_of(&l, menu, 80))), (0, 1));
+        // The second item 1 goes: the first keeps its window.
+        send(&l, menu, MM_REMOVEITEM, 80, 0);
+        assert_eq!(submenu_of(&l, menu, 1), file);
+        assert_eq!(send(&l, file, MM_ITEMPOSITIONFROMID, 11, 0), 0);
+        whole(&l);
+        // Another submenu whose items have the identities of the old one's.
+        let (old, new) = (new_menu(&l), new_menu(&l));
+        for m in [old, new] {
+            let deep = new_menu(&l);
+            insert(deep, MIS_TEXT, 92, 0);
+            insert(m, MIS_TEXT | MIS_SUBMENU, 81, deep);
+        }
+        let deep = [old, new].map(|m| submenu_of(&l, m, 81));
+        insert(menu, MIS_TEXT | MIS_SUBMENU, 80, old);
+        put_item(&l, pitem, MIS_TEXT | MIS_SUBMENU, 80, new);
+        assert_eq!(send(&l, menu, MM_SETITEM, 0, pitem), 1);
+        assert_eq!((submenu_of(&l, menu, 80), submenu_of(&l, menu, 81)), (new, deep[1]));
+        assert_eq!((submenu_of(&l, old, 81), count(old)), (deep[0], 1));
+        whole(&l);
+        // The menu lies in `outer`.
+        let outer = new_menu(&l);
+        insert(outer, MIS_TEXT, 95, 0);
+        let within = l.shared.window_mgr.lock_or_recover().create_window("#Menu".into(), outer, 0);
+        insert(within, MIS_TEXT | MIS_SUBMENU, 96, outer);
+        assert_eq!((count(outer), count(submenu_of(&l, within, 96))), (1, 1));
+        whole(&l);
     }
 
     /// The selection is the keyboard's, the pointer's, or a shown pop-up

@@ -236,7 +236,7 @@ mod tests {
         f.loader.shared.window_mgr.lock_or_recover().local_clip_text("xyz");
         assert_eq!((f.send(h, EM_PASTE, 0, 0), f.text(h).as_str(), codes(&f)), (0, "abcd", vec![EN_OVERFLOW]), "nothing goes in");
         // The owner answered FALSE, then TRUE without and with room.
-        let answered = |msg: u32, mp: (u32, u32), answer: u32| match f.loader.overflow_answered(h, msg, mp, answer) {
+        let answered = |msg: u32, mp: (u32, u32), answer: u32| match f.loader.overflow_answered(h, msg, mp, None, answer) {
             ChainEnd::Return(r) => (r, f.text(h)),
             _ => panic!("the message ends here"),
         };
@@ -261,6 +261,26 @@ mod tests {
             f.type_text(h, "+");
         }
         assert_eq!(f.text(h), "0123456++");
+    }
+
+    /// A character of several bytes that came a message each (codepage
+    /// 1208), refused for want of room: tried again it is the character,
+    /// not its last byte.
+    #[test]
+    fn a_refused_utf8_character_is_tried_again_whole() {
+        let (f, h) = field(0, "ab");
+        let hmq = f.with(h, |w| w.hmq);
+        f.loader.shared.window_mgr.lock_or_recover().get_mq(hmq).unwrap().lock_or_recover().codepage = 1208;
+        f.send(h, EM_SETTEXTLIMIT, 2, 0);
+        crate::loader::interrupt::begin_call(crate::loader::threads::MAIN_TID, false);
+        let last = "\u{20AC}".bytes().fold(None, |_, b| Some(f.loader.dispatch_builtin_control(h, WM_CHAR, KC_CHAR, b.into())));
+        crate::loader::interrupt::end_call();
+        let Some(super::super::ApiResult::CallChain(chain)) = last else { panic!("the owner is asked: {last:?}") };
+        let super::super::pm_hook::ChainThen::EditOverflow { typed, mp1, mp2, .. } = chain.then else { panic!("{:?}", chain.then) };
+        assert_eq!(typed, Some('\u{20AC}'));
+        f.send(h, EM_SETTEXTLIMIT, 8, 0);
+        f.loader.overflow_answered(h, WM_CHAR, (mp1, mp2), typed, 1);
+        assert_eq!(f.text(h), "ab\u{20AC}");
     }
 
     /// PM Reference, `EM_SETFIRSTCHAR`, `EM_QUERYFIRSTCHAR`, `EN_SCROLL`,

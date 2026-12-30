@@ -545,6 +545,26 @@ mod tests {
         assert_eq!(l.shared.pm_errors.take(HERE), 0);
     }
 
+    /// What a built-in window tells its owner is told before the sender
+    /// has its answer, as before a call of the window's thread returns.
+    #[test]
+    fn the_owner_hears_before_the_sender_has_its_answer() {
+        let (l, window, list) = setup();
+        l.shared.window_mgr.lock_or_recover().get_window_mut(list).unwrap().owner = window;
+        let mut c = chain(l.win_send_msg(THERE, list, LM_QUERYITEMCOUNT, 0, 0));
+        let send = hand_over(&l, &mut c);
+        let run = chain(l.win_wait_msg(HERE, 0, 0));
+        crate::loader::interrupt::begin_call(crate::loader::threads::MAIN_TID, false);
+        l.shared.window_mgr.lock_or_recover().notify_owner(list, LN_SELECT, list);
+        let ChainEnd::Next(mut told) = l.finish_chain(&run) else { panic!("the owner is told") };
+        assert!(matches!(told.steps.pop_front(), Some(CallStep::Notice(_))));
+        assert!(!l.shared.window_mgr.lock_or_recover().own_sends.sends[&send].done.load(Ordering::Acquire), "no answer yet");
+        assert_eq!(l.finish_chain(&told), ChainEnd::Rerun(ORD_WAIT_MSG));
+        crate::loader::interrupt::end_call();
+        assert_eq!(answer(&l, send).value, 0);
+        assert!(matches!(l.win_in_send_msg(HERE), ApiResult::Normal(0)));
+    }
+
     /// Nobody waits for ever: a window gone, a queue destroyed or a
     /// procedure left by an exception answers with 0 and an error.
     #[test]

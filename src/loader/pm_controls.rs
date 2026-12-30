@@ -163,6 +163,13 @@ pub(super) fn row_at_of(cy: i32, local_y: i32, h: i32) -> Option<usize> {
     (row < rows_of(cy, h)).then_some(row)
 }
 
+/// The item of list box `w` shown at `local_y`, `None` where there is none.
+pub(super) fn list_item_at(wm: &super::pm_types::WindowManager, w: &super::pm_types::OS2Window, local_y: i32) -> Option<usize> {
+    let (count, h) = (w.listbox_items.len(), list_row_h(wm, w));
+    let top = listbox_top(w.top_row, count, rows_of(w.cy, h));
+    row_at_of(w.cy, local_y, h).map(|row| top + row).filter(|&i| i < count)
+}
+
 /// `LM_SEARCHSTRING`: the first item of `items` after `start` (`None` =
 /// from the first item), wrapping round, that matches `needle` the way
 /// `flags` (`LSS_*`) asks.
@@ -869,12 +876,7 @@ impl Loader {
             CLASS_LISTBOX => {
                 let item = {
                     let wm = self.shared.window_mgr.lock_or_recover();
-                    wm.get_window(hwnd).and_then(|w| {
-                        let count = w.listbox_items.len();
-                        let h = list_row_h(&wm, w);
-                        let top = listbox_top(w.top_row, count, rows_of(cy, h));
-                        row_at_of(cy, local_y, h).map(|row| top + row).filter(|&i| i < count)
-                    })
+                    wm.get_window(hwnd).and_then(|w| list_item_at(&wm, w, local_y))
                 };
                 if let Some(item) = item {
                     let ctrl = (mp2 >> 16) & KC_CTRL != 0;
@@ -918,12 +920,7 @@ impl Loader {
         let result = self.control_button_down(hwnd, CLASS_LISTBOX, cy, mp1, mp2);
         let on_item = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            wm.get_window(hwnd).is_some_and(|w| {
-                let h = list_row_h(&wm, w);
-                let top = listbox_top(w.top_row, w.listbox_items.len(), rows_of(cy, h));
-                row_at_of(cy, mouse_pos(mp1).1, h)
-                    .is_some_and(|row| top + row < w.listbox_items.len())
-            })
+            wm.get_window(hwnd).is_some_and(|w| list_item_at(&wm, w, mouse_pos(mp1).1).is_some())
         };
         if matches!(result, ApiResult::Normal(1)) && on_item {
             self.notify_owner(hwnd, LN_ENTER, hwnd);
@@ -1129,16 +1126,16 @@ impl Loader {
     /// of a chain already has it told without that.
     pub(super) fn overflow_notice(&self, hwnd: u32, (code, pels): (u32, u32), msg: u32, (mp1, mp2): (u32, u32)) -> ApiResult {
         use super::pm_hook::{CallChain, CallStep, ChainThen};
-        let target = {
+        let (target, typed) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let owner = wm.notify_target(hwnd);
-            let id = wm.get_window(hwnd).map_or(0, |w| w.id);
-            wm.get_window(owner).filter(|_| owner != hwnd).map(|o| (owner, o.pfn_wp, id))
+            let (id, typed) = wm.get_window(hwnd).map_or((0, None), |w| (w.id, w.mle.typed));
+            (wm.get_window(owner).filter(|_| owner != hwnd).map(|o| (owner, o.pfn_wp, id)), typed.filter(|_| msg == WM_CHAR))
         };
         match (target, super::interrupt::current_vcpu()) {
             (Some((owner, pfn, id)), Some(tid)) if pfn != 0 && !super::pm_dialog::in_builtin_step() => {
                 let step = CallStep::send(pfn, owner, WM_CONTROL, (code << 16) | (id & 0xFFFF), pels);
-                self.start_chain(CallChain::new(tid, vec![step], false, ChainThen::EditOverflow { hwnd, msg, mp1, mp2 }))
+                self.start_chain(CallChain::new(tid, vec![step], false, ChainThen::EditOverflow { hwnd, msg, mp1, mp2, typed }))
             }
             _ => {
                 self.notify_owner(hwnd, code, pels);
@@ -1149,8 +1146,10 @@ impl Loader {
 
     /// The owner of field `hwnd` answered an overflow notification (`last`):
     /// TRUE does the refused message again; should it overflow once
-    /// more, it is refused without another notification.
-    pub(crate) fn overflow_answered(&self, hwnd: u32, msg: u32, (mp1, mp2): (u32, u32), last: u32) -> super::pm_hook::ChainEnd {
+    /// more, it is refused without another notification. `typed`: the
+    /// character of a key whose bytes came one by one.
+    pub(crate) fn overflow_answered(&self, hwnd: u32, msg: u32, (mp1, mp2): (u32, u32), typed: Option<char>, last: u32)
+                                    -> super::pm_hook::ChainEnd {
         let mut result = u32::from(msg == WM_CHAR);
         let class = self.shared.window_mgr.lock_or_recover().get_window(hwnd).map(|w| w.class_name.clone())
             .filter(|c| is_edit_control(c));
@@ -1160,7 +1159,9 @@ impl Loader {
                 Some(Paste::Text(text)) => text,
                 _ => String::new(),
             };
-            if msg == WM_CHAR {
+            if let Some(ch) = typed {
+                self.edit_key(hwnd, class == CLASS_MLE, EditKey::Char(ch), false, false);
+            } else if msg == WM_CHAR {
                 self.control_char_once(hwnd, &class, (mp1, mp2), &paste);
             } else {
                 result = self.edit_clipboard(hwnd, class == CLASS_MLE, ClipboardCmd::Paste, false, &paste).is_some() as u32;
@@ -1236,10 +1237,12 @@ impl Loader {
             && mp1 & (KC_KEYUP | KC_CTRL | KC_ALT | KC_VIRTUALKEY) == 0 && mp2 & 0xFF00 == 0 && byte >= 0x80;
         if !char_byte {
             win.typed_utf8.flush();
+            win.mle.typed = None;
             return None;
         }
         let ch = win.typed_utf8.feed(byte).ch;
-        Some(ch.filter(|&c| c != char::REPLACEMENT_CHARACTER))
+        win.mle.typed = ch.filter(|&c| c != char::REPLACEMENT_CHARACTER);
+        Some(win.mle.typed)
     }
 
     /// Whether MLE `hwnd` has `MLS_IGNORETAB`.
@@ -2426,11 +2429,11 @@ pub(super) mod tests {
         assert!(fx.posted().contains(&(fx.client, WM_CONTROL, control_msg(ID_MLE, MLN_PIXHORZOVERFLOW), over)));
         // The owner widened the rectangle and answered TRUE.
         fx.with(mle, |win| win.mle.format_rect = Some((w + 100, 0, MLFFMTRECT_LIMITHORZ)));
-        fx.loader.overflow_answered(mle, WM_CHAR, (KC_CHAR | KC_SCANCODE, b'c' as u32), 1);
+        fx.loader.overflow_answered(mle, WM_CHAR, (KC_CHAR | KC_SCANCODE, b'c' as u32), None, 1);
         assert_eq!(fx.text(mle), "abc", "typed again");
         // FALSE: the key stays refused.
         fx.with(mle, |win| win.mle.format_rect = Some((w, 0, MLFFMTRECT_LIMITHORZ)));
-        fx.loader.overflow_answered(mle, WM_CHAR, (KC_CHAR | KC_SCANCODE, b'd' as u32), 0);
+        fx.loader.overflow_answered(mle, WM_CHAR, (KC_CHAR | KC_SCANCODE, b'd' as u32), None, 0);
         assert_eq!(fx.text(mle), "abc");
         // MLM_SETFORMATRECT with a height the two rows pass: FALSE, the
         // height replaced by the overflow, the old rectangle kept.
@@ -2486,7 +2489,7 @@ pub(super) mod tests {
         assert!(fx.posted().contains(&(fx.client, WM_CONTROL, control_msg(ID_MLE, MLN_TEXTOVERFLOW), 1)));
         // The owner raised the limit and answered TRUE.
         fx.send(mle, MLM_SETTEXTLIMIT, 4, 0);
-        fx.loader.overflow_answered(mle, WM_CHAR, (KC_CHAR | KC_SCANCODE, b'd' as u32), 1);
+        fx.loader.overflow_answered(mle, WM_CHAR, (KC_CHAR | KC_SCANCODE, b'd' as u32), None, 1);
         assert_eq!(fx.text(mle), "abcd");
         // Shift+Ins pasting three characters past the limit.
         fx.loader.shared.window_mgr.lock_or_recover().local_clip_text("xyz");

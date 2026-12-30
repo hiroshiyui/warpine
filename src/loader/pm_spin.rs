@@ -197,6 +197,47 @@ fn field_style(style: u32) -> u32 {
 }
 
 impl WindowManager {
+    /// The text spin button `hwnd` shows for value `v`, with leading zeros
+    /// where its style asks for them.
+    fn spin_text(&self, hwnd: u32, v: i32) -> Option<String> {
+        let s = self.spin_state(hwnd)?;
+        let pad = if self.get_window(hwnd)?.style & SPBS_PADWITHZEROS == 0 { 0 }
+            else { self.get_window(s.entry).map_or(0, |w| w.text_limit.min(MAX_PADDED)) };
+        s.text_of(v, pad)
+    }
+
+    /// The control data `ctl` (`SPBCDATA`) of new spin button `hwnd`: its
+    /// text limit, limits and master, each where it gives one. A control
+    /// being made tells its owner of no change.
+    pub(super) fn set_spin_data(&mut self, hwnd: u32, ctl: &[u8]) {
+        let long = |at: usize| ctl.get(at..at + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        let Some(entry) = self.spin_state(hwnd).map(|s| s.entry) else { return };
+        if (long(0) as usize) < SPBCDATA_FIELDS_SIZE || ctl.len() < SPBCDATA_FIELDS_SIZE { return; }
+        let (limit, low, high, id) = (long(4), long(8) as i32, long(12) as i32, long(16));
+        if (1..=MAX_SPIN_TEXT).contains(&limit) && let Some(e) = self.get_window_mut(entry) { e.text_limit = limit as usize; }
+        if low < high {
+            let typed = self.get_window(entry).map(|e| e.text.clone()).unwrap_or_default();
+            let mut current = 0;
+            if let Some(s) = self.spin_state_mut(hwnd) {
+                s.values = SpinValues::Range { low, high };
+                s.current = s.parse(&typed).or_else(|| s.nearest_limit(&typed)).unwrap_or_else(|| s.clamped(s.current));
+                current = s.current;
+            }
+            let shown = self.spin_text(hwnd, current);
+            if let (Some(text), Some(e)) = (shown, self.get_window_mut(entry)) {
+                let n = text.chars().count();
+                (e.text, e.edit_anchor, e.edit_caret) = (text, n, n);
+            }
+        }
+        let parent = self.get_window(hwnd).map_or(0, |w| w.parent);
+        let siblings = self.get_window(parent).map(|p| p.children.clone()).unwrap_or_default();
+        let master = siblings.into_iter()
+            .find(|&c| id != 0 && c != hwnd && self.is_spin(c) && self.get_window(c).is_some_and(|w| w.id == id));
+        if let Some(master) = master && let Some(s) = self.spin_state_mut(hwnd) {
+            (s.master, s.auto) = (master, true);
+        }
+    }
+
     /// Whether `hwnd` is a spin button.
     pub fn is_spin(&self, hwnd: u32) -> bool {
         self.get_window(hwnd).is_some_and(|w| w.class_name == CLASS_SPINBUTTON)
@@ -394,13 +435,8 @@ impl Loader {
     fn spin_show_current(&self, hwnd: u32) {
         let (entry, text) = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            let Some(style) = wm.get_window(hwnd).map(|w| w.style) else { return };
-            let Some(s) = wm.spin_state(hwnd) else { return };
-            let entry = s.entry;
-            let pad = if style & SPBS_PADWITHZEROS != 0 {
-                wm.get_window(entry).map_or(0, |w| w.text_limit.min(MAX_PADDED))
-            } else { 0 };
-            let Some(text) = s.text_of(s.current, pad) else { return };
+            let Some((entry, current)) = wm.spin_state(hwnd).map(|s| (s.entry, s.current)) else { return };
+            let Some(text) = wm.spin_text(hwnd, current) else { return };
             if wm.get_window(entry).is_none_or(|e| e.text == text) { return; }
             (entry, text)
         };
@@ -432,35 +468,29 @@ impl Loader {
     fn spin_query_value(&self, hwnd: u32, storage: u32, mp2: u32) -> bool {
         let size = (mp2 & 0xFFFF) as usize;
         let mode = mp2 >> 16;
-        let (valid, entry) = {
-            let mut wm = self.shared.window_mgr.lock_or_recover();
-            let Some(entry) = wm.spin_state(hwnd).map(|s| s.entry) else { return false };
-            let text = wm.get_window(entry).map(|w| w.text.clone()).unwrap_or_default();
-            let Some(s) = wm.spin_state_mut(hwnd) else { return false };
-            let valid = s.standing(&text);
-            if let Some(v) = valid && mode != SPBQ_DONOTUPDATE {
-                s.current = v;
-            } else if mode == SPBQ_ALWAYSUPDATE && let Some(v) = s.nearest_limit(&text) {
+        let (valid, current, shows, text) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let Some(s) = wm.spin_state(hwnd) else { return false };
+            let typed = wm.get_window(s.entry).map(|w| w.text.clone()).unwrap_or_default();
+            let valid = s.standing(&typed);
+            let current = match mode {
+                SPBQ_DONOTUPDATE => s.current,
                 // Out of range: the nearer limit, and still FALSE.
-                s.current = v;
-            }
-            (valid, entry)
-        };
-        if mode != SPBQ_DONOTUPDATE && (valid.is_some() || mode == SPBQ_ALWAYSUPDATE) {
+                SPBQ_ALWAYSUPDATE => valid.or_else(|| s.nearest_limit(&typed)).unwrap_or(s.current),
+                _ => valid.unwrap_or(s.current),
+            };
             // The field shows the value it stands for (or the last valid one).
-            self.spin_show_current(hwnd);
-        }
+            let shows = mode != SPBQ_DONOTUPDATE && (valid.is_some() || mode == SPBQ_ALWAYSUPDATE);
+            let text = if shows { wm.spin_text(hwnd, current).unwrap_or(typed) } else { typed };
+            (valid, current, shows, text)
+        };
         // Where the program has its storage (round thirty-four).
         let storage = super::we_exec::message_pointer(1, storage);
         if !storage.is_null() {
-            let (cur, text) = {
-                let wm = self.shared.window_mgr.lock_or_recover();
-                let cur = wm.spin_state(hwnd).map_or(0, |s| s.current);
-                (cur, wm.get_window(entry).map(|w| w.text.clone()).unwrap_or_default())
-            };
-            // An answer the storage cannot take is FALSE (ADR-0193 rule 6).
+            // An answer the storage cannot take is FALSE, and changes
+            // nothing (ADR-0193 rule 6).
             let written = if size == 0 {
-                self.write_at::<i32>(storage, cur)
+                self.write_at::<i32>(storage, current)
             } else {
                 let mut bytes = super::codepage::cp_encode(&text, self.window_codepage(hwnd));
                 let cp = self.window_codepage(hwnd);
@@ -470,6 +500,10 @@ impl Loader {
             };
             if written.is_none() { return false; }
         }
+        if mode != SPBQ_DONOTUPDATE && let Some(s) = self.shared.window_mgr.lock_or_recover().spin_state_mut(hwnd) {
+            s.current = current;
+        }
+        if shows { self.spin_show_current(hwnd); }
         valid.is_some()
     }
 
@@ -615,13 +649,17 @@ impl Loader {
         }
     }
 
-    /// What of `text`, pasted by its user, field `field` takes: digits and
-    /// minus signs in the field of a `SPBS_NUMERICONLY` spin button,
-    /// everything elsewhere.
+    /// What of `text`, pasted by its user, field `field` takes: the first
+    /// line's digits in the field of a `SPBS_NUMERICONLY` spin button, with
+    /// the minus sign they begin with at its start; everything elsewhere.
     pub(super) fn spin_takes(&self, field: u32, text: &str) -> String {
         let wm = self.shared.window_mgr.lock_or_recover();
         let numeric = wm.spin_of(field).and_then(|s| wm.get_window(s)).is_some_and(|w| w.style & SPBS_NUMERICONLY != 0);
-        text.chars().filter(|c| !numeric || c.is_ascii_digit() || *c == '-').collect()
+        if !numeric { return text.to_string(); }
+        let line = text.split(['\r', '\n']).next().unwrap_or("").trim_start();
+        let at_start = wm.get_window(field).is_some_and(|w| w.edit_caret.min(w.edit_anchor) == 0);
+        let sign = if at_start && line.starts_with('-') { "-" } else { "" };
+        sign.chars().chain(line.chars().filter(char::is_ascii_digit)).collect()
     }
 
     /// `WinCreateWindow`'s control data `pctl` (`SPBCDATA`) for a spin
@@ -629,25 +667,17 @@ impl Loader {
     pub(super) fn init_spin(&self, hwnd: u32, pctl: super::guest_ptr::GuestPtr) {
         if pctl.is_null() || !self.shared.window_mgr.lock_or_recover().is_spin(hwnd) { return; }
         let Some(ctl) = self.read_bytes_at(pctl, SPBCDATA_FIELDS_SIZE) else { return };
-        let long = |at: usize| u32::from_le_bytes([ctl[at], ctl[at + 1], ctl[at + 2], ctl[at + 3]]);
-        if (long(0) as usize) < SPBCDATA_FIELDS_SIZE { return; }
-        let (limit, low, high, id) = (long(4), long(8) as i32, long(12) as i32, long(16));
-        if (1..=MAX_SPIN_TEXT).contains(&limit) { self.spin_message(hwnd, SPBM_SETTEXTLIMIT, limit, 0); }
-        if low < high { self.spin_message(hwnd, SPBM_SETLIMITS, high as u32, low as u32); }
-        let master = {
-            let wm = self.shared.window_mgr.lock_or_recover();
-            let parent = wm.get_window(hwnd).map_or(0, |w| w.parent);
-            let siblings = wm.get_window(parent).map(|p| p.children.clone()).unwrap_or_default();
-            siblings.into_iter().find(|&c| id != 0 && c != hwnd && wm.is_spin(c) && wm.get_window(c).is_some_and(|w| w.id == id))
-        };
-        if let Some(master) = master { self.spin_message(hwnd, SPBM_SETMASTER, master, 0); }
+        self.shared.window_mgr.lock_or_recover().set_spin_data(hwnd, &ctl);
     }
 
     /// Whether the field of a `SPBS_NUMERICONLY` spin button refuses the
     /// typed character in `WM_CHAR` (mp1, mp2): only digits, and a minus
     /// sign at the start, are taken.
     pub(super) fn spin_refuses_char(&self, field: u32, mp1: u32, mp2: u32) -> bool {
-        if mp1 & KC_CHAR == 0 || mp1 & (KC_CTRL | KC_ALT | KC_VIRTUALKEY) != 0 {
+        let ch = (mp2 & 0xFFFF) as u8 as char;
+        // (The space bar is a virtual key too; Enter and Tab give no
+        // character that shows.)
+        if mp1 & KC_CHAR == 0 || mp1 & (KC_CTRL | KC_ALT) != 0 || ch.is_ascii_control() {
             return false;
         }
         let wm = self.shared.window_mgr.lock_or_recover();
@@ -655,7 +685,6 @@ impl Loader {
         if wm.get_window(spin).is_none_or(|w| w.style & SPBS_NUMERICONLY == 0) {
             return false;
         }
-        let ch = (mp2 & 0xFFFF) as u8 as char;
         let caret_at_start = wm.get_window(field).is_some_and(|w| w.edit_caret.min(w.edit_anchor) == 0);
         !(ch.is_ascii_digit() || (ch == '-' && caret_at_start))
     }
@@ -1067,7 +1096,18 @@ mod tests {
         assert_eq!(fx.text(h), "00000000005", "11 characters at most");
         assert_eq!((fx.send(h, SPBM_SETTEXTLIMIT, 256, 0), fx.send(h, SPBM_SETTEXTLIMIT, 3, 0)), (0, 1));
         assert_eq!(fx.text(h), "005");
-        assert_eq!(fx.loader.spin_takes(e, "a-1b2"), "-12");
+        assert_eq!(fx.loader.spin_takes(e, "1b-2"), "12", "a minus sign only at the start");
+        assert_eq!(fx.loader.spin_takes(e, "-12\r\n34"), "12", "the first line, not at the field's start");
+        fx.loader.dispatch_builtin_control(e, EM_SETSEL, 0x00FF_0000, 0);
+        assert_eq!(fx.loader.spin_takes(e, " -12\n34"), "-12");
+        // The space bar is a key and a character.
+        let space = |mp1: u32, ch: u32| fx.loader.spin_refuses_char(e, mp1, ch);
+        assert!(space(KC_CHAR | KC_VIRTUALKEY | KC_SCANCODE, (VK_SPACE << WM_CHAR_VKEY_SHIFT) | 0x20));
+        assert!(!space(KC_CHAR | KC_VIRTUALKEY | KC_SCANCODE, (VK_NEWLINE << WM_CHAR_VKEY_SHIFT) | 13), "Enter goes on");
+        // A value that cannot be given changes nothing.
+        fx.loader.shared.window_mgr.lock_or_recover().get_window_mut(e).unwrap().text = "7".into();
+        assert_eq!(fx.send(h, SPBM_QUERYVALUE, 0xE000_0000, SPBQ_ALWAYSUPDATE << 16), 0);
+        assert_eq!((fx.text(h).as_str(), fx.query(h, SPBQ_DONOTUPDATE).1), ("7", 5));
         // Both limits' places are checked before either is written.
         fx.loader.guest_write_bytes(0x9_0000, &[7; 4]).unwrap();
         assert_eq!(fx.send(h, SPBM_QUERYLIMITS, 0x9_0000, 0xE000_0000), 0);

@@ -451,6 +451,7 @@ impl Loader {
         let template = res
             .and_then(|(addr, size)| self.guest_read_bytes(addr, (size as usize).min(MAX_DLG_TEMPLATE)))
             .and_then(|data| super::pm_dialog::parse_dlg_template(&data, cp))?;
+        self.check_item_classes(&template).ok()?;
         let (h, _, _) = self.create_dialog(tid, parent, owner, pfn, Some(template));
         (h != 0).then_some(h)
     }

@@ -612,7 +612,7 @@ pub(crate) enum ChainThen {
     TrackFrameInfo { ordinal: u32 },
     /// The owner of an MLE or entry field answered its overflow notification
     /// (`pm_controls.rs`): TRUE does the refused message again.
-    EditOverflow { hwnd: u32, msg: u32, mp1: u32, mp2: u32 },
+    EditOverflow { hwnd: u32, msg: u32, mp1: u32, mp2: u32, typed: Option<char> },
     /// Messages of `DrgDrag`'s conversation (`pm_drag.rs`): go on with the
     /// step's next messages, or record the `DM_DRAGOVER` reply and wait
     /// for the next input, or end.
@@ -948,6 +948,9 @@ impl Loader {
         // Another thread's sent message: answered with the chain's result,
         // then on with what the thread was doing.
         if let Some(a) = chain.answers {
+            // What its windows are owed is told before the answer, as before
+            // a call of this thread returns.
+            if matches!(end, ChainEnd::Return(_)) && let Some(told) = self.owed_after_chain(chain, &end) { end = ChainEnd::Next(told); }
             let answer = |wide: u64, value: u32| super::pm_send::OwnAnswer { taken: true, wide, value, error: a.error, block: Vec::new() };
             match &mut end {
                 ChainEnd::Next(next) => {
@@ -1115,7 +1118,7 @@ impl Loader {
                 self.dialog_started(chain.tid, hwnd_dlg, hmq, dlg_proc, modal, owner, chain.last),
             ChainThen::DialogItemCreated { hwnd_dlg, hmq, dlg_proc, modal, params } =>
                 self.dialog_item_created(chain.tid, (hwnd_dlg, hmq), dlg_proc, params, modal, self.whole_answer(chain)),
-            ChainThen::EditOverflow { hwnd, msg, mp1, mp2 } => self.overflow_answered(hwnd, msg, (mp1, mp2), chain.last),
+            ChainThen::EditOverflow { hwnd, msg, mp1, mp2, typed } => self.overflow_answered(hwnd, msg, (mp1, mp2), typed, chain.last),
             ChainThen::TrackFrameInfo { ordinal } => {
                 self.track_frame_info_done(chain.tid, chain.last);
                 ChainEnd::Rerun(ordinal)
@@ -1570,7 +1573,7 @@ mod tests {
         for then in [ChainThen::ContainerSort { hwnd: GONE, job: 1, ret: 0, keep: false },
                      ChainThen::ContainerFilter { hwnd: GONE, job: 1 },
                      ChainThen::DialogMnemonic { dlg: GONE },
-                     ChainThen::EditOverflow { hwnd: GONE, msg: 0, mp1: 0, mp2: 0 },
+                     ChainThen::EditOverflow { hwnd: GONE, msg: 0, mp1: 0, mp2: 0, typed: None },
                      ChainThen::HelpAfterHooks { hwnd: GONE, mode: 0, topic: 0, sub: 0 }] {
             assert_eq!(then.acting_window(), Some(GONE));
             let chain = CallChain::new(0, Vec::new(), false, then);

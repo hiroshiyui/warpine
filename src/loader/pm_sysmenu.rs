@@ -144,9 +144,13 @@ impl Loader {
         let id = wm.get_window(hwnd_menu).map_or(0, |m| m.id) as u16;
         let before = wm.get_window(hwnd_menu).map_or(0, |m| m.owner);
         if let Some(m) = wm.get_window_mut(hwnd_menu) { m.owner = owner; }
-        // An owner that is not reached any more gets no menu either.
-        if !wm.queue_owner_call(OwnerCall { control: hwnd_menu, kind: OwnerCallKind::MenuInit { id } })
-            || !wm.queue_owner_call(OwnerCall { control: hwnd_menu, kind: OwnerCallKind::ShowPopup }) {
+        // An owner that is not reached any more gets no menu either. One
+        // that waits to be shown is shown as asked for now.
+        let mut waits = |kind| {
+            let call = OwnerCall { control: hwnd_menu, kind };
+            wm.owner_calls.contains(&call) || wm.queue_owner_call(call)
+        };
+        if !waits(OwnerCallKind::MenuInit { id }) || !waits(OwnerCallKind::ShowPopup) {
             if let Some(m) = wm.get_window_mut(hwnd_menu) { m.owner = before; }
             return ApiResult::Normal(0);
         }
@@ -338,6 +342,10 @@ mod tests {
             format!("popup {client} {} 70 Some(8)", 110 + border),
             format!("popup {client} 500 400 None"),
         ]);
+        // Asked for again before it is shown: shown once, where asked last.
+        for at in [1, 2] { assert_eq!(call(&loader, ORD_WIN_POPUP_MENU, &[HWND_DESKTOP, client, menu, at, at, 0, PU_NONE]), 1); }
+        run_owner_calls(&loader);
+        assert_eq!(messages(&rx), vec![format!("popup {client} 2 2 None")]);
         let _ = frame;
         assert_eq!(loader.shared.window_mgr.lock_or_recover().pending_popups.len(), 0);
         // Not a menu (no items): FALSE.

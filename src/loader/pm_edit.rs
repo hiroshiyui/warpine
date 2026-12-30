@@ -287,14 +287,15 @@ impl EditBuffer {
         let mut changed = self.delete_selection();
         let text = if self.multiline { text } else { text.split(['\r', '\n']).next().unwrap_or("") };
         let mut chars = text.chars().peekable();
+        let mut kept = Vec::new();
         while let Some(ch) = chars.next() {
             let keep = !ch.is_control() || (self.multiline && (ch == '\n' || (ch == '\r' && chars.peek() == Some(&'\n'))));
-            if keep {
-                self.chars.insert(self.caret, ch);
-                self.caret += 1;
-                changed = true;
-            }
+            if keep { kept.push(ch); }
         }
+        let end = self.caret + kept.len();
+        changed |= !kept.is_empty();
+        self.chars.splice(self.caret..self.caret, kept);
+        self.caret = end;
         self.anchor = self.caret;
         changed
     }
@@ -768,22 +769,39 @@ pub fn wrap_rows(chars: &[char], range: Range<usize>, width: i32,
     rows
 }
 
+/// The widest a row with tabs is taken for, in pels.
+const MAX_ROW_W: i32 = 1 << 26;
+
+/// The first of `range` for which `is` holds, or its end: `is` must hold for
+/// all after the first it holds for. A text's width only grows with its
+/// length, so a place in a long line is found without measuring each prefix.
+pub fn first_where(range: Range<usize>, is: impl Fn(usize) -> bool) -> usize {
+    let (mut lo, mut hi) = (range.start, range.end);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if is(mid) { hi = mid } else { lo = mid + 1 }
+    }
+    lo
+}
+
 /// The runs of `chars` (one row of text) between tab characters, each with
 /// the pixel offset it starts at: a tab moves the next run to the next
 /// multiple of `stop` pels from the row's start (at least one pel on). The
 /// tabs themselves are in no run. Returns the runs and the row's width.
+/// No row is taken for wider than [`MAX_ROW_W`]: a program may set a wide
+/// stop and a text of nothing but tabs.
 pub fn tab_runs(chars: &[char], stop: i32, measure: &dyn Fn(&str) -> i32) -> (Vec<(i32, Range<usize>)>, i32) {
     let stop = stop.max(1);
     let mut runs = Vec::new();
-    let (mut x, mut start) = (0, 0);
+    let (mut x, mut start) = (0i32, 0);
     for i in 0..=chars.len() {
         if i < chars.len() && chars[i] != '\t' { continue; }
         if i > start {
             runs.push((x, start..i));
-            x += measure(&chars[start..i].iter().collect::<String>());
+            x = x.saturating_add(measure(&chars[start..i].iter().collect::<String>())).min(MAX_ROW_W);
         }
         if i < chars.len() {
-            x = (x / stop + 1) * stop;
+            x = (x / stop + 1).saturating_mul(stop).min(MAX_ROW_W);
         }
         start = i + 1;
     }
@@ -800,17 +818,8 @@ pub fn tabbed_width(s: &str, stop: i32, measure: &dyn Fn(&str) -> i32) -> i32 {
 /// start of the text: a click on the left half of a character puts the caret
 /// before it, on the right half after it.
 pub fn caret_from_x(chars: &[char], x: i32, width: &dyn Fn(&str) -> i32) -> usize {
-    let mut prefix = String::new();
-    let mut left = 0;
-    for (i, &ch) in chars.iter().enumerate() {
-        prefix.push(ch);
-        let right = width(&prefix);
-        if 2 * x < left + right {
-            return i;
-        }
-        left = right;
-    }
-    chars.len()
+    let before = |n: usize| i64::from(width(&chars[..n].iter().collect::<String>()));
+    first_where(0..chars.len(), |i| 2 * i64::from(x) < before(i) + before(i + 1))
 }
 
 /// Horizontal scroll of one line of text: the index of the first visible
@@ -827,15 +836,9 @@ pub fn scroll_to_caret(chars: &[char], caret: usize, first: usize, view_w: i32,
     let span = |from: usize| width(&chars[from..caret].iter().collect::<String>());
     let mut first = first.min(chars.len());
     if caret <= first {
-        first = caret;
-        while first > 0 && span(first - 1) <= view_w / 4 {
-            first -= 1;
-        }
+        first = first_where(0..caret, |from| span(from) <= view_w / 4);
     }
-    while first < caret && span(first) > view_w {
-        first += 1;
-    }
-    first
+    first_where(first..caret, |from| span(from) <= view_w)
 }
 
 /// [`scroll_to_caret`] of a field that scrolls by a third of its view
@@ -845,14 +848,14 @@ pub fn scroll_a_third(chars: &[char], caret: usize, first: usize, view_w: i32,
                       width: &dyn Fn(&str) -> i32) -> usize {
     let caret = caret.min(chars.len());
     let span = |from: usize| width(&chars[from..caret].iter().collect::<String>());
-    let mut first = first.min(chars.len());
+    let first = first.min(chars.len());
     if caret <= first {
-        first = caret;
-        while first > 0 && span(first - 1) <= view_w / 3 { first -= 1; }
+        first_where(0..caret, |from| span(from) <= view_w / 3)
     } else if span(first) > view_w {
-        while first < caret && span(first) > view_w - view_w / 3 { first += 1; }
+        first_where(first..caret, |from| span(from) <= view_w - view_w / 3)
+    } else {
+        first
     }
-    first
 }
 
 /// Vertical scroll of a list of `count` rows shown `visible` at a time: the
@@ -936,6 +939,22 @@ mod tests {
         assert_eq!(tabbed_width("\t", 64, &m), 64);
         assert_eq!(tabbed_width("abcdefg\tx", 64, &m), 138, "70 pels of text: the next stop is 128");
         assert_eq!(tabbed_width("", 64, &m), 0);
+    }
+
+    /// A row of tabs at the widest stop a program can set has an end, and
+    /// what is found by halves is what each place in turn finds.
+    #[test]
+    fn long_rows_stay_in_bounds_and_are_searched_by_halves() {
+        let tabs = vec!['\t'; 200_000];
+        assert_eq!(tab_runs(&tabs, i32::MAX, &mono).1, MAX_ROW_W);
+        for (is_from, found) in [(0, 3), (3, 3), (5, 5), (9, 9), (12, 9)] {
+            assert_eq!(first_where(3..9, |i| i >= is_from), found, "{is_from}");
+        }
+        assert_eq!(first_where(4..4, |_| true), 4);
+        let calls = std::cell::Cell::new(0);
+        let chars = vec!['a'; 4096];
+        assert_eq!(caret_from_x(&chars, 30_001, &|s| { calls.set(calls.get() + 1); 10 * s.len() as i32 }), 3000);
+        assert!(calls.get() < 40, "{} measures", calls.get());
     }
 
     #[test]

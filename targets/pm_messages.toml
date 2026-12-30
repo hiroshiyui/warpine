@@ -11,7 +11,8 @@
 # The test is a function of tests/ or src/ that has the names, or runs a
 # sample that does. `gen_compat check` holds it to that, and every message,
 # notification and style of the SDK's headers to be here (`LISTED` in
-# src/bin/gen_compat/messages.rs: the chapters gone through). The reference manual's tables are made from it (gen_compat render).
+# src/bin/gen_compat/messages.rs: the chapters gone through). The reference
+# manual's tables are made from it (gen_compat render).
 # Several names may share a line: [A, B] = "...".
 
 [General window messages]

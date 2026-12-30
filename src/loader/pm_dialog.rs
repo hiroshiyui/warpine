@@ -634,6 +634,10 @@ impl Loader {
     /// owner, otherwise rc is set to FALSE."
     fn dialog_char_result(&self, tid: u32, hwnd: u32, mp1: u32, mp2: u32) -> ApiResult {
         let to_owner = || self.send_to_owner(tid, hwnd, WM_CHAR, mp1, mp2);
+        // A disabled one is the owner of a modal dialog that did not use the
+        // key: its own buttons are not to be pressed.
+        let disabled = self.shared.window_mgr.lock_or_recover().get_window(hwnd).is_some_and(|w| w.style & WS_DISABLED != 0);
+        if disabled { return to_owner(); }
         match self.dialog_char(hwnd, mp1, mp2) {
             DialogKey::Used => return ApiResult::Normal(1),
             // A subclassed button is pressed through its procedure, as
@@ -887,8 +891,11 @@ impl Loader {
     pub(crate) fn set_field_directly(&self, field: FieldText) {
         {
             let mut wm = self.shared.window_mgr.lock_or_recover();
+            // (The limit of a spin button's field is for what is typed: a
+            // number cut would be another one.)
+            let cut = !wm.is_spin(field.control);
             let Some(e) = wm.get_window_mut(field.entry) else { return };
-            e.text = field.text;
+            e.text = if cut { super::pm_entry::within_limit(e, &field.text) } else { field.text };
             e.mle.changed = true;
         }
         self.field_text_settled(field.entry, field.control, field.code, field.select_all);
@@ -906,6 +913,7 @@ impl Loader {
         }
         self.repaint_control(entry);
         self.shared.window_mgr.lock_or_recover().notify_owner(control, code, control);
+        self.field_moved(entry);
     }
 
     /// [`Self::dispatch_builtin_control`] for a built-in step of a call
@@ -2127,6 +2135,11 @@ pub(super) mod tests {
         let (m1, m2) = key(KC_CHAR | KC_KEYUP, b'c' as u32, 0, 0);
         assert!(matches!(d.loader.def_dlg_proc(d.dlg, WM_CHAR, m1, m2), ApiResult::Normal(0)));
         assert!(d.take_messages().is_empty());
+        // A disabled dialog, which owns a modal one, uses no key.
+        d.wm().get_window_mut(d.dlg).unwrap().style |= WS_DISABLED;
+        assert_eq!((chr(&d, 'c', 0), d.vkey(d.dlg, VK_NEWLINE, 0), d.vkey(d.dlg, VK_ESC, 0)), (0, 0, 0));
+        assert!(d.take_messages().is_empty());
+        d.wm().get_window_mut(d.dlg).unwrap().style &= !WS_DISABLED;
         // A disabled control's mnemonic is not taken.
         d.wm().get_window_mut(d.cancel).unwrap().style |= WS_DISABLED;
         assert_eq!(chr(&d, 'c', 0), 0);

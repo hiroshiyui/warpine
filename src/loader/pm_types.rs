@@ -3148,7 +3148,9 @@ impl WindowManager {
             f.style |= WS_DISABLED;
         }
         if let Some(d) = self.windows.get_mut(&dialog) {
-            d.modal_owner = if disable { frame } else { 0 };
+            // (A loop within the dialog's loop finds the owner disabled: it
+            // is still this dialog's to enable.)
+            if disable { d.modal_owner = frame; }
             d.destroy_on_dismiss = destroy;
         }
     }
@@ -3213,15 +3215,16 @@ impl WindowManager {
         0
     }
 
-    /// The modal loop of `dialog` begins. A hidden one becomes active, so
-    /// that it gets what is typed, and is shown when nothing typed is left
-    /// ([`Self::show_idle_dialog`]).
+    /// The modal loop of `dialog` begins. It becomes active, so that it
+    /// gets what is typed (its `WM_INITDLG` may have shown it with
+    /// `SWP_SHOW` alone), and a hidden one is shown when nothing typed is
+    /// left ([`Self::show_idle_dialog`]).
     pub(super) fn dialog_loop_begins(&mut self, dialog: u32) {
         match self.windows.get_mut(&dialog) {
-            Some(w) if !w.visible && !w.dialog_dismissed => w.show_when_idle = true,
+            Some(w) if !w.dialog_dismissed => w.show_when_idle = !w.visible,
             _ => return,
         }
-        if self.is_frame(dialog) {
+        if self.is_frame(dialog) && self.focused_hwnd() != dialog {
             self.first_seen(dialog);
             self.activate_frame(dialog, true);
         }
@@ -3248,11 +3251,11 @@ impl WindowManager {
     /// `WinGetDlgMsg`: "the first time that this function is issued, the
     /// owner of the window specified by hwndDlg is disabled".
     pub(super) fn own_dialog_loop(&mut self, dialog: u32) {
-        match self.windows.get_mut(&dialog) {
-            Some(w) if !w.own_loop => w.own_loop = true,
+        let destroy = match self.windows.get_mut(&dialog) {
+            Some(w) if !w.own_loop => { w.own_loop = true; w.destroy_on_dismiss }
             _ => return,
-        }
-        self.begin_modal_dialog(dialog, false);
+        };
+        self.begin_modal_dialog(dialog, destroy);
     }
 
     /// Take a dismissed dialog off the screen: out of the Z-order (its

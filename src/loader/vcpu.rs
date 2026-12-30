@@ -2651,6 +2651,14 @@ fn dispatch_dlg_message(
             if let Some(v) = owner { super::interrupt::begin_call(tid_of_vcpu(v), false); }
             let result = loader.with_builtin_message(msg.hwnd, msg.msg, w1, w2, |mp1, mp2| loader.dispatch_builtin_control(msg.hwnd, msg.msg, mp1, mp2))
                 .unwrap_or_else(|| loader.dispatch_builtin_control(msg.hwnd, msg.msg, msg.mp1, msg.mp2));
+            // A message it sends on, as an unused key to the dialog's owner.
+            let result = match (result, owner) {
+                (ApiResult::Callback { wnd_proc, hwnd, msg, mp1, mp2 }, Some(v)) => {
+                    let step = super::pm_hook::CallStep::send_whole(wnd_proc, hwnd, msg, mp1, mp2);
+                    loader.start_chain(super::pm_hook::CallChain::new(v, vec![step], false, super::pm_hook::ChainThen::Return(0)))
+                }
+                (result, _) => result,
+            };
             // What its focus changes owe, sent as at a call's end.
             let result = match owner { Some(v) => loader.send_owed(v, result, u64::from), None => result };
             super::interrupt::end_call();
@@ -4140,6 +4148,38 @@ pub(super) mod tests {
         assert!(setup_dlg_dispatch(&mut vcpu, &loader, &mut stack, 0x1234, dlg, hmq, 0x4000, saved_rsp));
         let sp = vcpu.get_regs().unwrap().rsp as u32;
         assert_eq!(rd(sp + 12), MSGF_MESSAGEBOX);
+    }
+
+    /// A key a dialog without a procedure of the program (a message box)
+    /// does not use goes to its owner's procedure, then the loop goes on.
+    #[test]
+    fn an_unused_key_reaches_the_owner_of_a_message_box() {
+        let loader = super::super::Loader::new_mock();
+        let (hmq, dlg, owner) = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            wm.tid_to_hmq.insert(0, hmq);
+            wm.register_class("App".into(), 0x1234, 0);
+            let owner = wm.create_window("App".into(), 0, hmq);
+            let dlg = wm.create_window(super::super::pm_types::WindowManager::DIALOG_CLASS.into(), 0, hmq);
+            wm.get_window_mut(dlg).unwrap().owner = owner;
+            // (The second keeps a loop that loses the key from waiting.)
+            for (hwnd, msg) in [(dlg, WM_CHAR), (owner, WM_USER)] {
+                wm.get_mq(hmq).unwrap().lock_or_recover().messages.push_back(
+                    OS2Message { hwnd, msg, mp1: 0x0002, mp2: 0x3B00, time: 0, x: 0, y: 0, wide: None });
+            }
+            (hmq, dlg, owner)
+        };
+        let mut vcpu = MockVcpu::new();
+        let mut stack = Vec::new();
+        assert!(setup_dlg_dispatch(&mut vcpu, &loader, &mut stack, 0, dlg, hmq, 0x4000, 0x8_0000));
+        let regs = vcpu.get_regs().unwrap();
+        assert_eq!(regs.rip, 0x1234, "the owner's procedure");
+        let rd = |a: u32| loader.guest_read::<u32>(a).unwrap();
+        let sp = regs.rsp as u32;
+        assert_eq!([rd(sp + 4), rd(sp + 8), rd(sp + 12), rd(sp + 16)], [owner, WM_CHAR, 0x0002, 0x3B00]);
+        let Some(CallbackFrame { kind: FrameKind::CallChain { chain, .. }, .. }) = stack.pop() else { panic!("a call-chain frame") };
+        assert!(chain.modal.is_some(), "on with the loop");
     }
 
     /// Round nine P1: the modal loop reads its queue as WinGetMsg does. A

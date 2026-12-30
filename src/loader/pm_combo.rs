@@ -30,10 +30,12 @@
 //! mp2 of every `CBN_*` is the combination box. Keys the entry field does
 //! not use come to the combination box: Alt+Down / F4 drop or close the
 //! list, Up / Down / PageUp / PageDown move the selection, Enter closes the
-//! list and sends `CBN_ENTER` (and, with the list closed, goes on to the
+//! list, then sends `CBN_ENTER` (and, with the list closed, goes on to the
 //! owner so a dialog's default button works — unverified), Esc closes the
 //! list (or goes on to the owner). An item clicked in the dropped list is
-//! selected and the list closes when the button is released.
+//! selected; released, the button closes the list, with `CBN_ENTER` when it
+//! was on an item. What is typed at the field's end is completed from the
+//! list.
 //!
 //! Messages: `CBM_SHOWLIST`, `CBM_HILITE` (the entry field's text is shown
 //! highlighted), `CBM_ISLISTSHOWING`; `LM_*` go to the list box (selecting
@@ -314,7 +316,7 @@ impl Loader {
         }
     }
 
-    /// Post `WM_CONTROL(code)` from combination box `hwnd` to its owner.
+    /// Tell the owner of combination box `hwnd` `WM_CONTROL(code)`.
     fn notify_combo_owner(&self, hwnd: u32, code: u32) {
         self.shared.window_mgr.lock_or_recover().notify_owner(hwnd, code, hwnd);
     }
@@ -495,17 +497,19 @@ impl Loader {
 
     /// Button 1 was released on a part of a combination box: an item picked
     /// in a dropped list closes it, and is `CBN_ENTER` ("single clicked in
-    /// the case of a drop-down list").
+    /// the case of a drop-down list"). Below its last item nothing is picked.
     pub(super) fn combo_part_released(&self, hwnd: u32) {
-        let combo = {
+        let (combo, picked) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             if !wm.is_dropped_list(hwnd) { return; }
-            wm.combo_of(hwnd)
+            // Dragged out of the list, it is the item nearest to it.
+            let y = wm.drag_pointer.1;
+            let picked = wm.get_window(hwnd).is_some_and(|l| l.listbox_sel.next_after(None).is_some()
+                && (!(0..l.cy).contains(&y) || super::pm_controls::list_item_at(&wm, l, y).is_some()));
+            (wm.combo_of(hwnd), picked)
         };
         if let Some(combo) = combo {
             self.combo_show_list(combo, false);
-            let picked = self.shared.window_mgr.lock_or_recover().get_window(hwnd)
-                .is_some_and(|l| l.listbox_sel.next_after(None).is_some());
             if picked { self.notify_combo_owner(combo, CBN_ENTER); }
         }
     }
@@ -804,6 +808,26 @@ mod tests {
         assert!(notes.contains(&(CBN_ENTER, combo)), "single clicked in the case of a drop-down list");
         let focus = fx.loader.shared.window_mgr.lock_or_recover().focus_hwnd();
         assert_eq!(focus, c.entry, "the list never takes the focus");
+    }
+
+    /// Below the last item of a dropped list nothing is picked; a text set
+    /// into the field keeps to its limit.
+    #[test]
+    fn nothing_is_picked_below_the_last_item() {
+        let fx = fixture();
+        let (combo, c) = fx.combo(CBS_DROPDOWN, (10, 10, 120, 100));
+        fx.insert(combo, &["Red", "Green"]);
+        fx.send(combo, LM_SELECTITEM, 0, 1);
+        fx.send(combo, WM_BUTTON1DOWN, pos(115, 95), 0);
+        assert!(fx.visible(c.list));
+        fx.pump();
+        fx.send(c.list, WM_BUTTON1DOWN, pos(5, 4), 0);
+        fx.send(c.list, WM_BUTTON1UP, pos(5, 4), 0);
+        assert!(!fx.pump().contains(&(CBN_ENTER, combo)));
+        assert_eq!(fx.text(combo), "Red");
+        fx.send(combo, EM_SETTEXTLIMIT, 3, 0);
+        fx.send(combo, LM_SELECTITEM, 1, 1);
+        assert_eq!(fx.text(combo), "Gre");
     }
 
     #[test]

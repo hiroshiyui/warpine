@@ -21,18 +21,21 @@
 //! * `MLM_QUERYTEXTLENGTH`: the text's length in bytes of the window's
 //!   codepage, line ends as stored.
 //! * `MLM_SETTEXTLIMIT` / `MLM_QUERYTEXTLIMIT`: the most characters the
-//!   text may hold (0: no limit, Warpine's default). Typing stops at it.
+//!   text may hold (0: no limit, Warpine's default). Typing stops at it;
+//!   one below the text is refused with the characters over it.
 //! * `MLM_INSERT`: the NUL-terminated text at mp1 replaces the selection;
-//!   the result is the number of bytes inserted.
+//!   the result is the number of bytes inserted. Past the limit nothing is.
 //! * `MLM_DELETE`: mp2 characters from insertion point mp1 go; the result
 //!   is the number deleted.
 //! * `MLM_SEARCH`: mp1 the `MLFSEARCH_*` flags, mp2 a `MLE_SEARCHDATA`. The
 //!   text `pchFind` (`cchFind` bytes, or NUL-terminated when -1) is looked
-//!   for from `iptStart` up to `iptStop` (-1: the end), case ignored unless
+//!   for from `iptStart` up to `iptStop` (-1: the end), round the end when the
+//!   stop is not after the start, case ignored unless
 //!   `MLFSEARCH_CASESENSITIVE`. Found: `iptStart` is moved to it, `cchFound`
 //!   set, and with `MLFSEARCH_SELECTMATCH` it is selected; the result is
 //!   TRUE. `MLFSEARCH_CHANGEALL` replaces every match in the range with
-//!   `pchReplace` (`cchReplace` bytes, or NUL-terminated).
+//!   `pchReplace` (`cchReplace` bytes, or NUL-terminated) and tells in
+//!   `iptStart` where it stopped.
 //!
 //! * `MLM_SETIMPORTEXPORT` / `MLM_QUERYIMPORTEXPORT`: the transfer buffer
 //!   (mp1 its address, mp2 its size, at most 64 KB) that `MLM_IMPORT` and
@@ -44,7 +47,7 @@
 //! * `MLM_IMPORT`: mp1 a `PIPT`, mp2 a byte count: that many bytes of the
 //!   buffer are inserted at `*mp1` (a soft break CR CR LF dropped in
 //!   `MLFIE_WINFMT`), and `*mp1` moves past them; the result is the bytes
-//!   imported.
+//!   imported, fewer when the last character or line break is cut.
 //! * `MLM_EXPORT`: mp1 a `PIPT`, mp2 a `PULONG` byte count: text from
 //!   `*mp1` is written to the buffer in the format, whole characters and
 //!   line ends, until the count or the buffer is used up; `*mp1` moves past
@@ -53,8 +56,8 @@
 //!   characters: the bytes they take exported. `MLM_QUERYFORMATLINELENGTH`:
 //!   mp1 an insertion point: the bytes from it to the end of its line, the
 //!   line end included.
-//! * `MLM_QUERYSELTEXT`: the selection written at mp1 in the format, with
-//!   a NUL; the result is its bytes.
+//! * `MLM_QUERYSELTEXT`: the selection written at mp1 as `CF_TEXT`, with a
+//!   NUL; the result is its bytes, the NUL counted.
 //! * `MLM_SETTABSTOP` / `MLM_QUERYTABSTOP`: the tab interval in pels.
 //! * `MLM_DISABLEREFRESH` / `MLM_ENABLEREFRESH`: drawing stops (the MLE
 //!   stays as it is on the screen) and starts again with a repaint.
@@ -73,7 +76,7 @@
 //!   refused and the owner sent `MLN_OVERFLOW` with an `MLEOVERFLOW`
 //!   (`mle_change_fits`): `MLM_SETFONT` (`MLFEFR_FONT`), `MLM_SETTABSTOP`
 //!   (`MLFEFR_TABSTOP`), `MLM_SETWRAP` (`MLFEFR_WORDWRAP`), `MLM_IMPORT`,
-//!   `MLM_DELETE`, `MLM_CUT`, `MLM_PASTE`, `MLM_UNDO` (`MLFEFR_TEXT`); past
+//!   `MLM_DELETE`, `MLM_CUT`, `MLM_CLEAR`, `MLM_PASTE`, `MLM_UNDO` (`MLFEFR_TEXT`); past
 //!   the text limit `MLM_IMPORT`, `MLM_PASTE` and `MLM_UNDO` send
 //!   `MLFETL_TEXTBYTES` with the bytes over, and a key `MLN_TEXTOVERFLOW`
 //!   (TRUE types it again), as the PM Reference's MLE `WM_CONTROL` says.
@@ -94,13 +97,11 @@
 //! that `WinSetWindowText` leaves the changed flag alone, and positions
 //! counted in characters; `MLM_EXPORT`'s and `MLM_QUERYFORMAT*`'s counts in
 //! bytes of the window's codepage, the selection kept (moved with the text)
-//! by `MLM_IMPORT`, `MLM_QUERYSELTEXT`'s NUL, the default tab interval and
-//! that tab stops count from each row's start; a key retried once after
-//! the owner's TRUE (refused without another notification should it
-//! overflow again), the notification posted when the owner has no
-//! procedure; `MLN_OVERFLOW` queued after the message refused, a refused
-//! text change, `nBytesOver` in characters (see `doc/unverified.md`); the font and colour messages kept as
-//! presentation parameters (`WM_PRESPARAMCHANGED` not sent), the colour
+//! by `MLM_IMPORT`, the default tab interval and that tab stops count from
+//! each row's start; a key retried once after the owner's TRUE (refused
+//! without another notification should it overflow again); a refused text
+//! change, `nBytesOver` in characters (see `doc/unverified.md`); the font
+//! and colour messages kept as presentation parameters (`WM_PRESPARAMCHANGED` not sent), the colour
 //! index answered for an RGB colour, a smaller font keeping the system
 //! font's rows.
 
@@ -241,26 +242,38 @@ pub struct MleState {
     /// The overflow the last key was refused for (`MLN_PIX*OVERFLOW` and
     /// pels, `MLN_TEXTOVERFLOW` and characters), until its owner is told.
     pub overflow: Option<(u32, u32)>,
+    /// The character the last key gave whose bytes came one by one
+    /// (codepage 1208): its last byte alone does not make it again.
+    pub typed: Option<char>,
 }
 
 /// The text `MLM_EXPORT` writes for the stored character at `i` (a CR LF
-/// pair as one line end) in `format`, after a soft line break when
-/// `soft_before`: the text and the next index.
-pub fn export_piece(chars: &[char], i: usize, format: u32, soft_before: bool) -> (usize, String) {
+/// pair as one line end) in `format`: the text and the next index.
+pub fn export_piece(chars: &[char], i: usize, format: u32) -> (usize, String) {
     let eol = if format == MLFIE_NOTRANS { "\n" } else { "\r\n" };
-    let mut out = if soft_before && format == MLFIE_WINFMT { "\r\r\n".to_string() } else { String::new() };
-    let next = match chars[i] {
-        '\r' if chars.get(i + 1) == Some(&'\n') => { out.push_str(eol); i + 2 }
-        '\n' => { out.push_str(eol); i + 1 }
-        c => { out.push(c); i + 1 }
-    };
-    (next, out)
+    match chars[i] {
+        '\r' if chars.get(i + 1) == Some(&'\n') => (i + 2, eol.to_string()),
+        '\n' => (i + 1, eol.to_string()),
+        c => (i + 1, c.to_string()),
+    }
 }
+
+/// [`export_piece`], with the soft line break of `soft` that follows it: a
+/// soft break goes with what stands before it, so that an export in parts
+/// has it whichever part ends there.
+fn export_unit(chars: &[char], i: usize, format: u32, soft: &std::collections::HashSet<usize>) -> (usize, String) {
+    let (next, mut piece) = export_piece(chars, i, format);
+    if next < chars.len() && soft.contains(&next) { piece.push_str(SOFT_BREAK); }
+    (next, piece)
+}
+
+/// A soft line break as `MLFIE_WINFMT` has it.
+const SOFT_BREAK: &str = "\r\r\n";
 
 /// Imported text in `format` as the MLE keeps it: `MLFIE_WINFMT`'s soft
 /// line breaks (CR CR LF) dropped; line ends kept as they come.
 pub fn import_text(text: &str, format: u32) -> String {
-    if format == MLFIE_WINFMT { text.replace("\r\r\n", "") } else { text.to_string() }
+    if format == MLFIE_WINFMT { text.replace(SOFT_BREAK, "") } else { text.to_string() }
 }
 
 /// Where word wrap breaks a line without a line end: the first character
@@ -492,7 +505,7 @@ pub fn cf_text(text: &str, cp: u32) -> Vec<u8> {
     let chars: Vec<char> = text.chars().collect();
     let (mut i, mut out) = (0, String::with_capacity(text.len()));
     while i < chars.len() {
-        let (next, piece) = export_piece(&chars, i, MLFIE_CFTEXT, false);
+        let (next, piece) = export_piece(&chars, i, MLFIE_CFTEXT);
         out.push_str(&piece);
         i = next;
     }
@@ -847,7 +860,7 @@ impl super::Loader {
         let end = to.map_or(chars.len(), |t| t.min(chars.len()));
         let (mut i, mut out) = (from.min(end), Vec::new());
         while i < end {
-            let (next, piece) = export_piece(&chars, i, format, soft.contains(&i) && i > from);
+            let (next, piece) = export_unit(&chars[..end], i, format, &soft);
             let bytes = super::codepage::cp_encode(&piece, cp);
             if out.len() + bytes.len() > budget { break; }
             out.extend_from_slice(&bytes);
@@ -858,7 +871,9 @@ impl super::Loader {
 
     /// `MLM_IMPORT`: `cb` bytes of the transfer buffer inserted at `*pipt`
     /// (-1: the caret); how many of them, a character or line break cut at
-    /// the end left to the program (`importable`).
+    /// the end left to the program (`importable`). A buffer with nothing
+    /// else in it is taken as it is: no more comes, and a program that goes
+    /// on until all is taken gets to its end.
     fn mle_import(&self, hwnd: u32, pipt: GuestPtr, cb: u32) -> u32 {
         let ((buf, size), format) = self.with_mle_value(hwnd, |w| (w.mle.transfer, w.mle.format));
         if buf == 0 || cb == 0 || cb > size { return 0; }
@@ -867,8 +882,7 @@ impl super::Loader {
         if !self.output_ok_at(pipt, 4) { return 0; }
         let (Some(at), Some(bytes)) = (self.read_at::<u32>(pipt), self.read_bytes_at(self.alias_ptr(buf), cb as usize)) else { return 0 };
         let cp = self.window_codepage(hwnd);
-        let taken = importable(&bytes, cp);
-        if taken == 0 { return 0; }
+        let taken = match importable(&bytes, cp) { 0 => bytes.len(), n => n };
         let text: Vec<char> = import_text(&super::codepage::cp_decode(&bytes[..taken], cp), format).chars().collect();
         let mut after = 0;
         let done = self.mle_edit(hwnd, |chars, (a, c)| {
@@ -1049,7 +1063,10 @@ impl super::Loader {
         let mut gone = 0;
         let done = self.mle_edit(hwnd, |chars, (a, c)| {
             let range = match usize::try_from(at) {
-                Ok(at) => round_point(chars, at)..at.saturating_add(count).min(chars.len()),
+                Ok(at) => {
+                    let at = round_point(chars, at);
+                    at..at.saturating_add(count).min(chars.len())
+                }
                 Err(_) => a.min(c)..a.max(c),
             };
             if range.is_empty() { return None; }
@@ -1114,7 +1131,7 @@ impl super::Loader {
                 (new.count > 0).then_some(Edit { sel: (new.caret, new.caret), text: new.text })
             });
             // It went to the stop.
-            if done { let _ = self.write_bytes_at(p_start, &(stop.unwrap_or(len) as i32).to_le_bytes()); }
+            if done { let _ = self.write_bytes_at(p_start, &(stop.unwrap_or(len).min(len) as i32).to_le_bytes()); }
             return done as u32;
         }
         // Where it was found goes into the MLE_SEARCHDATA (ADR-0193 rule 6).
@@ -1295,9 +1312,8 @@ impl super::Loader {
         };
         if x <= 0 { return line.start; }
         let width = super::pm_controls::measure_tabbed(face, stop);
-        let mut shown = String::new();
-        let first = chars.iter().position(|&c| { shown.push(c); width(&shown) > x });
-        line.start + first.unwrap_or(chars.len().saturating_sub(1))
+        let first = super::pm_edit::first_where(0..chars.len(), |i| width(&chars[..=i].iter().collect::<String>()) > x);
+        line.start + first.min(chars.len().saturating_sub(1))
     }
 
     /// `MLM_SETFIRSTCHAR`: the character after insertion point `ipt` into
@@ -1451,7 +1467,7 @@ mod tests {
         let export = |format: u32, soft: &[usize]| {
             let (mut i, mut out) = (0, String::new());
             while i < chars.len() {
-                let (next, piece) = export_piece(&chars, i, format, soft.contains(&i));
+                let (next, piece) = export_unit(&chars, i, format, &soft.iter().copied().collect());
                 out.push_str(&piece);
                 i = next;
             }
@@ -1460,7 +1476,10 @@ mod tests {
         assert_eq!(export(MLFIE_CFTEXT, &[]), "a\r\nb\r\nc");
         assert_eq!(export(MLFIE_NOTRANS, &[]), "a\nb\nc");
         assert_eq!(export(MLFIE_WINFMT, &[5]), "a\r\nb\r\n\r\r\nc");
-        assert_eq!(export(MLFIE_CFTEXT, &[5]), "a\r\nb\r\nc", "only WINFMT marks soft breaks");
+        // Read in two parts, the break is in the first and only once.
+        let soft = [3].into_iter().collect();
+        let part = |i: usize| export_unit(&c("abcdef"), i, MLFIE_WINFMT, &soft).1;
+        assert_eq!((part(2).as_str(), part(3).as_str()), ("c\r\r\n", "d"));
         assert_eq!(import_text("ab\r\r\ncd\r\ne", MLFIE_WINFMT), "abcd\r\ne");
         assert_eq!(import_text("ab\r\r\ncd", MLFIE_CFTEXT), "ab\r\r\ncd");
     }
@@ -1534,6 +1553,38 @@ mod tests {
         let text = l.shared.window_mgr.lock_or_recover().get_window(h).unwrap().text.clone();
         assert_eq!(text, "a dog and a dog", "pchReplace through its 8-byte place");
         assert_eq!((SEARCH_32.replace, SEARCH_32.cch_found), (8, 24), "the 32-bit layout");
+    }
+
+    /// Between a CR and its LF is no place: a deletion from there begins at
+    /// the CR and takes as many as asked. An import of a last CR alone is
+    /// taken as it is, so that a program's loop ends. MLFSEARCH_CHANGEALL
+    /// tells where it stopped.
+    #[test]
+    fn points_ends_and_stops_are_told_as_they_are() {
+        const POINT: u32 = 0x0003_0000;
+        const BUFFER: u32 = 0x0003_0100;
+        let l = super::super::Loader::new_mock();
+        let h = l.shared.window_mgr.lock_or_recover().create_window(super::super::pm_controls::CLASS_MLE.into(), HWND_DESKTOP, 0);
+        let set = |text: &str| l.shared.window_mgr.lock_or_recover().get_window_mut(h).unwrap().text = text.into();
+        let text = || l.shared.window_mgr.lock_or_recover().get_window(h).unwrap().text.clone();
+        set("a\r\nbcd");
+        assert_eq!((l.mle_delete(h, 2, 3), text().as_str()), (3, "acd"));
+        // The import in parts.
+        l.with_mle(h, |w| { w.mle.transfer = (BUFFER, 16); 1 });
+        l.guest_write::<u32>(POINT, 3).unwrap();
+        for (bytes, taken, now) in [(&b"x\r"[..], 1, "acdx"), (b"\r", 1, "acdx\r")] {
+            l.guest_write_bytes(BUFFER, bytes).unwrap();
+            assert_eq!((l.mle_import(h, GuestPtr::narrow(POINT), bytes.len() as u32), text().as_str()), (taken, now));
+        }
+        assert_eq!(l.guest_read::<u32>(POINT), Some(5));
+        // A stop past the text's end is its end.
+        set("cat cat");
+        l.guest_write_bytes(BUFFER, b"cat\0dog\0").unwrap();
+        let mut b = Vec::new();
+        for v in [28, BUFFER, BUFFER + 4, 0xFFFF_FFFF, 0, 100, 0] { b.extend_from_slice(&u32::to_le_bytes(v)); }
+        l.guest_write_bytes(POINT, &b).unwrap();
+        assert_eq!((l.mle_search(h, MLFSEARCH_CHANGEALL, GuestPtr::narrow(POINT)), text().as_str()), (1, "dog dog"));
+        assert_eq!(l.guest_read::<i32>(POINT + 16), Some(7));
     }
 
     /// A WE program's MLE messages with their memory in the reservation
