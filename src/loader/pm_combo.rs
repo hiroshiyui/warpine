@@ -576,8 +576,8 @@ mod tests {
         fx.insert(h, &["Apple", "Pear"]);
         fx.posted();
         fx.loader.shared.window_mgr.lock_or_recover().get_window_mut(c.entry).unwrap().pfn_wp = SUBCLASS;
-        let ef_changes = |fx: &Fx| fx.posted().iter().filter(|m| m.hwnd == fx.client && m.msg == WM_CONTROL
-                                                              && m.mp1 >> 16 == CBN_EFCHANGE).count();
+        let ef_changes = |fx: &Fx| { fx.loader.shared.window_mgr.lock_or_recover().defer_notices(crate::loader::threads::MAIN_VCPU_ID); fx.posted().iter().filter(|m| m.hwnd == fx.client && m.msg == WM_CONTROL
+                                                              && m.mp1 >> 16 == CBN_EFCHANGE).count() };
         crate::loader::interrupt::begin_call(crate::loader::threads::MAIN_TID, false);
         let chain_of = |r: ApiResult| {
             let ApiResult::CallChain(chain) = r else { panic!("a chain, got {r:?}") };

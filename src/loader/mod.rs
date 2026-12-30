@@ -36,6 +36,7 @@ mod pm_slider;
 mod pm_circslider;
 mod pm_valueset;
 mod pm_notebook;
+mod pm_notice;
 mod pm_container;
 pub mod pm_drag;
 pub mod pm_dragimage;
@@ -645,6 +646,9 @@ pub struct SharedState {
     /// How many windows a call is to tell of their new place, read there
     /// too (`pm_place.rs`).
     pub places_to_tell: Arc<std::sync::atomic::AtomicU32>,
+    /// How many notifications of controls are to be sent, read there too
+    /// (`pm_notice.rs`).
+    pub notices_to_send: Arc<std::sync::atomic::AtomicU32>,
     /// Decoded wallpapers and their layouts (ADR-0208, `pm_wallpaper.rs`):
     /// a leaf lock, never held while another is taken.
     pub wallpapers: Mutex<pm_wallpaper::WallpaperCache>,
@@ -953,7 +957,7 @@ impl Loader {
         }
         (window_mgr.switch_list.own_process, window_mgr.switch_list.own_session) = (startup.process_id(), startup.process_id());
 
-        let (focus_moved, places_to_tell) = (window_mgr.focus_moved(), window_mgr.places_to_tell());
+        let (focus_moved, places_to_tell, notices_to_send) = (window_mgr.focus_moved(), window_mgr.places_to_tell(), window_mgr.notices.count());
         let shared = Arc::new(SharedState {
             mem_mgr: Mutex::new(mem_mgr),
             handle_mgr: mutex_ext::Ordered::new(handle_mgr, LOCK_LEVEL_HANDLE_MGR, "handle_mgr"),
@@ -977,6 +981,7 @@ impl Loader {
             process_mgr: Mutex::new(process_mgr),
             focus_moved,
             places_to_tell,
+            notices_to_send,
             wallpapers: Mutex::default(),
             user_presparams: Mutex::default(),
             sem_mgr: mutex_ext::Ordered::new(sem_mgr, LOCK_LEVEL_SEM_MGR, "sem_mgr"),
@@ -1132,7 +1137,7 @@ impl Loader {
         let drive_mgr = DriveManager::with_drive_c(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(MOCK_DRIVE_C));
         let codepage = drive_mgr.codepage();
         let window_mgr = WindowManager::new();
-        let (focus_moved, places_to_tell) = (window_mgr.focus_moved(), window_mgr.places_to_tell());
+        let (focus_moved, places_to_tell, notices_to_send) = (window_mgr.focus_moved(), window_mgr.places_to_tell(), window_mgr.notices.count());
         let shared = Arc::new(SharedState {
             mem_mgr:      Mutex::new(mem_mgr),
             handle_mgr:   mutex_ext::Ordered::new(HandleManager::new(), LOCK_LEVEL_HANDLE_MGR, "handle_mgr"),
@@ -1150,6 +1155,7 @@ impl Loader {
             process_mgr:  Mutex::new(ProcessManager::new()),
             focus_moved,
             places_to_tell,
+            notices_to_send,
             wallpapers: Mutex::default(),
             user_presparams: Mutex::default(),
             sem_mgr:      mutex_ext::Ordered::new(SemaphoreManager::new(), LOCK_LEVEL_SEM_MGR, "sem_mgr"),

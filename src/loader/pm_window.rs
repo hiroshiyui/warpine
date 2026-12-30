@@ -158,6 +158,24 @@ impl WindowManager {
         was != show
     }
 
+    /// What window `hwnd`, whose text `target` shows, tells its owner when
+    /// a program changes that text ("the content of the entry field control
+    /// has changed", "whenever any text change occurs"): nothing for a
+    /// window that is no field, nor for the field of a combination box or
+    /// spin button, which tells it itself.
+    fn text_change_code(&self, hwnd: u32, target: u32) -> Option<u32> {
+        let w = self.get_window(hwnd)?;
+        let part = self.get_window(self.notify_target(hwnd)).is_some_and(|o| o.combo.is_some() || o.spin.is_some());
+        match w.class_name.as_str() {
+            "WC_ENTRYFIELD" if !part => Some(EN_CHANGE),
+            "WC_MLE" if !part => Some(MLN_CHANGE),
+            _ if target == hwnd => None,
+            _ if w.combo.is_some() => Some(CBN_EFCHANGE),
+            _ if w.spin.is_some() => Some(SPBN_CHANGE),
+            _ => None,
+        }
+    }
+
     /// `WinShowWindow(hwnd, show)` on a valid window.
     pub fn show_window(&mut self, hwnd: u32, show: bool) {
         self.set_shown(hwnd, show, true);
@@ -656,6 +674,7 @@ impl super::Loader {
             wm.switch_list.retitle_frame(hwnd, bytes, text.clone());
         }
         let (mut entry_field, mut shows_it) = (false, false);
+        let tells = wm.text_change_code(hwnd, target).filter(|_| wm.get_window(target).is_some_and(|w| w.text != text));
         if let Some(win) = wm.get_window_mut(target) {
             win.text = text;
             entry_field = win.class_name == "WC_ENTRYFIELD";
@@ -675,6 +694,7 @@ impl super::Loader {
         if target != hwnd || entry_field {
             self.set_field_text_done(target);
         }
+        if let Some(code) = tells { self.shared.window_mgr.lock_or_recover().notify_owner(hwnd, code, hwnd); }
     }
 
     /// A text output of at most `cch_max` bytes, its NUL included, at
@@ -1405,6 +1425,31 @@ mod tests {
         let wm = loader.shared.window_mgr.lock_or_recover();
         let w = wm.get_window(entry).unwrap();
         assert_eq!((w.text.as_str(), w.edit_anchor, w.edit_caret, w.edit_scroll), ("GR", 2, 2, 0));
+    }
+
+    /// A field whose text the program changes tells its owner, once a real
+    /// change; a static text and the field of a combination box do not.
+    #[test]
+    fn a_changed_text_is_told_to_the_owner() {
+        let loader = Loader::new_mock();
+        let (_frame, _client, owner, control) = window_with_entry(&loader);
+        let told = |class: &str, text: &str| -> Vec<u32> {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            wm.get_window_mut(control).unwrap().class_name = class.into();
+            let mq = wm.find_hmq_for_hwnd(owner).and_then(|h| wm.get_mq(h)).unwrap();
+            drop(wm);
+            mq.lock_or_recover().messages.clear();
+            loader.set_window_text(control, text.into());
+            mq.lock_or_recover().messages.iter().filter(|m| m.msg == WM_CONTROL && m.hwnd == owner).map(|m| m.mp1 >> 16).collect()
+        };
+        assert_eq!(told("WC_ENTRYFIELD", "new"), [EN_CHANGE]);
+        assert!(told("WC_ENTRYFIELD", "new").is_empty(), "the same text");
+        assert_eq!(told("WC_MLE", "other"), [MLN_CHANGE]);
+        assert!(told("WC_STATIC", "label").is_empty());
+        let mut wm = loader.shared.window_mgr.lock_or_recover();
+        wm.get_window_mut(owner).unwrap().combo = Some(Default::default());
+        drop(wm);
+        assert!(told("WC_ENTRYFIELD", "chosen").is_empty(), "a part of a combination box");
     }
 
     /// A new text of a static text or a button is drawn; a hidden one's when

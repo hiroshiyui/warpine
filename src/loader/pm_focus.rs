@@ -335,12 +335,12 @@ impl WindowManager {
     /// `VN_*` for a value set (mp2 = the control), `CSN_SETFOCUS` for a
     /// circular slider (mp2 = TRUE / FALSE). Other
     /// windows have no such notification.
-    fn notify_focus(&self, hwnd: u32, gained: bool) {
+    fn notify_focus(&mut self, hwnd: u32, gained: bool) {
         let Some(class) = self.get_window(hwnd).map(|w| w.class_name.as_str()) else { return };
         // A circular slider has one notification, with TRUE or FALSE
         // (pm_circslider.rs).
         if class == super::pm_circslider::CLASS_CIRCSLIDER {
-            self.notify_owner(hwnd, CSN_SETFOCUS, gained as u32);
+            self.notify_owner_of_focus(hwnd, CSN_SETFOCUS, gained as u32);
             return;
         }
         let code = match (class, gained) {
@@ -358,7 +358,7 @@ impl WindowManager {
             ("WC_CONTAINER", false) => super::pm_container::CN_KILLFOCUS,
             _ => return,
         };
-        self.notify_owner(hwnd, code, hwnd);
+        self.notify_owner_of_focus(hwnd, code, hwnd);
     }
 
     /// Make `hwnd` the focus window (0 = none) without activating its
@@ -577,9 +577,11 @@ impl Loader {
     }
 
     /// Whether thread `tid`'s call is to tell windows something: of a change
-    /// of the focus, its own or one made in no call, or of their places.
+    /// of the focus, its own or one made in no call, of their places, or of
+    /// their controls.
     fn owes(&self, tid: u32) -> bool {
         self.focus_owed_to(tid) || self.shared.places_to_tell.load(Ordering::Relaxed) != 0
+            || self.shared.notices_to_send.load(Ordering::Relaxed) != 0
     }
 
     /// Whether thread `tid` is to tell the windows of a change of the focus:
@@ -593,15 +595,18 @@ impl Loader {
     /// `None` when nothing is owed.
     pub(crate) fn owed_chain(&self, tid: u32, then: impl FnOnce() -> ChainThen) -> Option<Box<CallChain>> {
         if !self.owes(tid) { return None; }
-        let (places, focus) = {
+        let (places, focus, notices) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            (wm.owed_places(tid), if self.focus_owed_to(tid) { wm.owed_focus() } else { Vec::new() })
+            (wm.owed_places(tid), if self.focus_owed_to(tid) { wm.owed_focus() } else { Vec::new() }, wm.owed_notices(tid))
         };
-        if places.is_empty() && focus.is_empty() { return None; }
+        if places.is_empty() && focus.is_empty() && notices.is_empty() { return None; }
         let changes_focus = !focus.is_empty();
-        let steps = places.into_iter().map(CallStep::Place).chain(focus.into_iter().map(CallStep::Focus)).collect();
+        let steps = places.into_iter().map(CallStep::Place).chain(focus.into_iter().map(CallStep::Focus))
+            .chain(notices.into_iter().map(CallStep::Notice)).collect();
         let mut chain = CallChain::new(tid, steps, false, then());
         chain.changes_focus = changes_focus;
+        // What an owner is to draw is drawn before the call returns.
+        chain.owner_calls = true;
         match self.start_chain(chain) {
             ApiResult::CallChain(c) => Some(c),
             _ => None,
@@ -677,7 +682,8 @@ impl Loader {
         if !self.owes(tid) { return false; }
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let places = wm.defer_places(tid);
-        (self.focus_owed_to(tid) && wm.post_owed_focus()) || places
+        let notices = wm.defer_notices(tid);
+        (self.focus_owed_to(tid) && wm.post_owed_focus()) || places || notices
     }
 
     /// The default handling of `WM_FOCUSCHANGE`: "sends this message to the

@@ -814,6 +814,9 @@ impl Loader {
     pub(crate) fn with_field_texts(&self, f: impl FnOnce() -> ApiResult) -> ApiResult {
         let outer = FIELD_DEPTH.with(|d| { let v = d.get(); d.set(v.saturating_add(1)); v == 0 });
         let r = f();
+        // What a list or field in it told the combination box or spin button
+        // is part of the same handling.
+        if outer { self.hear_own_parts(); }
         FIELD_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
         if !outer { return r; }
         let Some(field) = PENDING_FIELD.with(|p| p.borrow_mut().take()) else { return r };
@@ -836,6 +839,8 @@ impl Loader {
             && self.shared.window_mgr.lock_or_recover().subclass_proc(field.entry).is_some()
             && super::interrupt::current_vcpu().is_some() && self.params_proc(field.entry).is_some();
         if !through { return self.set_field_directly(field); }
+        // Asked for by the box and by its list's notification: one change.
+        if PENDING_FIELD.with(|p| p.borrow().as_ref().is_some_and(|f| f.entry == field.entry && f.text == field.text)) { return; }
         // One change a handling: an earlier one is set at once.
         if let Some(earlier) = PENDING_FIELD.with(|p| p.borrow_mut().replace(field)) {
             self.set_field_directly(earlier);
@@ -908,7 +913,7 @@ impl Loader {
             };
             self.post_to_window(owner, msg, id, command_mp2(CMDSRC_PUSHBUTTON, pointer));
         } else {
-            self.post_to_window(owner, WM_CONTROL, (BN_CLICKED << 16) | id, hwnd);
+            self.shared.window_mgr.lock_or_recover().notify_owner(hwnd, BN_CLICKED, hwnd);
         }
         sends
     }

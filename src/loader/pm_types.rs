@@ -882,6 +882,8 @@ pub struct WindowManager {
     /// The windows that changed their place and are to be told of it
     /// (`pm_place.rs`).
     pub place: super::pm_place::PlaceState,
+    /// What controls are to tell their owners (`pm_notice.rs`).
+    pub notices: super::pm_notice::Notices,
     /// What `WinSetMsgInterest` / `WinSetClassMsgInterest` set
     /// (`pm_interest.rs`).
     pub msg_interest: super::pm_interest::InterestTable,
@@ -1245,6 +1247,7 @@ impl WindowManager {
             track_held: HashMap::new(),
             mult_minmax: HashMap::new(),
             place: Default::default(),
+            notices: Default::default(),
             msg_interest: Default::default(),
             message_input: Default::default(),
             filter_checks: Default::default(),
@@ -1560,6 +1563,7 @@ impl WindowManager {
         self.track_held.remove(&vcpu);
         self.mult_minmax.remove(&vcpu);
         self.defer_places(vcpu);
+        self.defer_notices(vcpu);
         self.interest_asked.remove(&vcpu);
         self.enums.forget_thread(vcpu);
         self.find_word.remove(&vcpu);
@@ -2174,24 +2178,6 @@ impl WindowManager {
     /// owner, or its parent when it was created without one.
     pub fn notify_target(&self, hwnd: u32) -> u32 {
         self.windows.get(&hwnd).map_or(0, |w| if w.owner != 0 { w.owner } else { w.parent })
-    }
-
-    /// Post `WM_CONTROL` to the owner of control `hwnd`:
-    /// mp1 = MPFROM2SHORT(control id, notify code), mp2 = `data`.
-    pub fn notify_owner(&self, hwnd: u32, code: u32, data: u32) {
-        use super::constants::WM_CONTROL;
-        let target = self.notify_target(hwnd);
-        let Some(id) = self.windows.get(&hwnd).map(|w| w.id) else { return };
-        if target == 0 || target == hwnd {
-            return;
-        }
-        if let Some(mq_arc) = self.find_hmq_for_hwnd(target).and_then(|hmq| self.get_mq(hmq)) {
-            let mut mq = mq_arc.lock_or_recover();
-            let _ = mq.post(OS2Message {
-                hwnd: target, msg: WM_CONTROL, mp1: (code << 16) | (id & 0xFFFF), mp2: data,
-                time: 0, x: 0, y: 0, wide: None,
-            });
-        }
     }
 
     /// One step of the caret blink: post `WM_TIMER(TID_CURSOR)` to the focus
@@ -2999,6 +2985,7 @@ impl WindowManager {
         self.drag.forget_windows(doomed);
         self.apps.forget_windows(doomed);
         self.places_gone(&|h| gone(h));
+        self.notices.forget(gone);
         self.track_held.retain(|_, m| !gone(&m.hwnd));
         for &h in doomed { self.msg_interest.forget_window(h); }
         self.interest_asked.retain(|_, a| !matches!(a, super::pm_interest::Asked::Interest(super::pm_interest::InterestTarget::Window(h), ..) if gone(h)));
@@ -3380,7 +3367,7 @@ mod tests {
         let WindowManager {
             // Window handles: cleared at a window's destruction.
             windows: _, frame_to_client: _, ps_map: _, timers: _, clip: _,
-            capture: _, tracks: _, desktop_outline: _, desktop_outline_changed: _, track_held: _, mult_minmax: _, place: _, msg_interest: _, filter_checks: _, message_input: _, interest_asked: _, find_word: _, window_accel: _, frame_flash: _, z_order: _,
+            capture: _, tracks: _, desktop_outline: _, desktop_outline_changed: _, track_held: _, mult_minmax: _, place: _, notices: _, msg_interest: _, filter_checks: _, message_input: _, interest_asked: _, find_word: _, window_accel: _, frame_flash: _, z_order: _,
             focus: _, pressed_control: _, dialog_drag: _, dialog_key_move: _,
             menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, minimized_surfaces: _, dcs: _, print_jobs: _, spool_handles: _, metafiles: _, hit_ask: _,
             raised_frames: _, lowered_frames: _, taskbar_frame: _, taskbar_strip: _, taskbar_buttons: _, session_taskbar: _,

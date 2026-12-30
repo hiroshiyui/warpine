@@ -370,6 +370,9 @@ pub(crate) enum CallStep {
     /// A message a change of place owes a window (`pm_place.rs`), as
     /// [`Self::Focus`].
     Place(super::pm_place::PlaceNote),
+    /// What a control tells its owner (`pm_notice.rs`), made a message when
+    /// it is its turn.
+    Notice(super::pm_notice::Notice),
     /// Wait for the answer to `send`, a step handed to the thread window
     /// `window` belongs to; `stops`: it was a `stop_on_true` one.
     Await { send: u64, window: u32, stops: bool },

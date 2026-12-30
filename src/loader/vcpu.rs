@@ -3023,6 +3023,10 @@ fn call_chain_steps(
                 Some(step) => step,
                 None => continue,
             },
+            CallStep::Notice(notice) => match loader.notice_step(notice) {
+                Some(step) => step,
+                None => continue,
+            },
             step => step,
         };
         let step = match loader.step_elsewhere(chain.tid, step) {
@@ -3071,7 +3075,7 @@ fn call_chain_steps(
                 }
             }
             // Made a message above.
-            CallStep::Focus(_) | CallStep::Place(_) => {}
+            CallStep::Focus(_) | CallStep::Place(_) | CallStep::Notice(_) => {}
             // Its window has no thread of its own to run it.
             CallStep::Message { hwnd, msg, .. } => debug!("call chain: message {msg:#x} for {hwnd:#x} belongs to no other thread"),
             CallStep::Builtin { hwnd, msg, mp1, mp2 } => {

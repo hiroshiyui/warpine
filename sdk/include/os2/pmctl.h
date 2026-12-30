@@ -1279,6 +1279,22 @@ typedef struct _BTNCDATA {
     LHANDLE hImage;
 } BTNCDATA, *PBTNCDATA;
 
+/* List box helpers. */
+#define WinDeleteLboxItem(hwndLbox, index) \
+    ((LONG)LONGFROMMR(WinSendMsg(hwndLbox, LM_DELETEITEM, MPFROMLONG(index), (MPARAM)NULL)))
+#define WinInsertLboxItem(hwndLbox, index, psz) \
+    ((LONG)LONGFROMMR(WinSendMsg(hwndLbox, LM_INSERTITEM, MPFROMLONG(index), MPFROMP(psz))))
+#define WinQueryLboxCount(hwndLbox) \
+    ((LONG)LONGFROMMR(WinSendMsg(hwndLbox, LM_QUERYITEMCOUNT, (MPARAM)NULL, (MPARAM)NULL)))
+#define WinQueryLboxItemText(hwndLbox, index, psz, cchMax) \
+    ((LONG)LONGFROMMR(WinSendMsg(hwndLbox, LM_QUERYITEMTEXT, MPFROM2SHORT((index), (cchMax)), MPFROMP(psz))))
+#define WinQueryLboxItemTextLength(hwndLbox, index) \
+    ((SHORT)SHORT1FROMMR(WinSendMsg(hwndLbox, LM_QUERYITEMTEXTLENGTH, MPFROMSHORT(index), (MPARAM)NULL)))
+#define WinSetLboxItemText(hwndLbox, index, psz) \
+    ((BOOL)LONGFROMMR(WinSendMsg(hwndLbox, LM_SETITEMTEXT, MPFROMLONG(index), MPFROMP(psz))))
+#define WinQueryLboxSelectedItem(hwndLbox) \
+    ((LONG)LONGFROMMR(WinSendMsg(hwndLbox, LM_QUERYSELECTION, MPFROMLONG(LIT_FIRST), (MPARAM)NULL)))
+
 /* Button and dialog helpers. */
 #define WinCheckButton(hwndDlg, id, usCheckState) \
     ((ULONG)LONGFROMMR(WinSendDlgItemMsg(hwndDlg, id, BM_SETCHECK, MPFROMSHORT(usCheckState), (MPARAM)NULL)))

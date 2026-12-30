@@ -1153,7 +1153,7 @@ impl super::Loader {
         };
         if vmoved || hmoved {
             self.repaint_control(hwnd);
-            let wm = self.shared.window_mgr.lock_or_recover();
+            let mut wm = self.shared.window_mgr.lock_or_recover();
             if vmoved { wm.notify_owner(hwnd, MLN_VSCROLL, 0); }
             if hmoved { wm.notify_owner(hwnd, MLN_HSCROLL, 0); }
         }

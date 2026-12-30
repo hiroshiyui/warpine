@@ -665,7 +665,10 @@ mod tests {
             (ok, self.loader.guest_read::<i32>(at).unwrap())
         }
         fn notes(&self) -> Vec<(u32, u32, u32)> {
-            let mq = self.loader.shared.window_mgr.lock_or_recover().get_mq(self.hmq).unwrap();
+            let mut wm = self.loader.shared.window_mgr.lock_or_recover();
+            wm.defer_notices(crate::loader::threads::MAIN_VCPU_ID);
+            let mq = wm.get_mq(self.hmq).unwrap();
+            drop(wm);
             let msgs: Vec<OS2Message> = mq.lock_or_recover().messages.drain(..).collect();
             msgs.into_iter().filter(|m| m.msg == WM_CONTROL && m.hwnd == self.client)
                 .map(|m| (m.mp1 & 0xFFFF, m.mp1 >> 16, m.mp2)).collect()

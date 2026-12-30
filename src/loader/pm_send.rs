@@ -137,7 +137,7 @@ impl CallStep {
         match self {
             CallStep::Guest { window, .. } => *window,
             CallStep::Builtin { hwnd, .. } | CallStep::BuiltinWhole { hwnd, .. } | CallStep::Message { hwnd, .. } => *hwnd,
-            CallStep::Await { .. } | CallStep::Focus(_) | CallStep::Place(_) => 0,
+            CallStep::Await { .. } | CallStep::Focus(_) | CallStep::Place(_) | CallStep::Notice(_) => 0,
         }
     }
 

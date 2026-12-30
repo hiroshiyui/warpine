@@ -9263,6 +9263,13 @@ fn gui_pm_place_test_asks_and_tells_the_windows() {
     assert_scripted_checks_pass("samples/pm_place_test/pm_place_test.exe", "pm_place_test", 31, "15000 quit\n");
 }
 
+/// pm_notice_test (ADR-0249): a control's owner hears WM_CONTROL before the
+/// call that caused it returns, whichever thread made it.
+#[test]
+fn gui_pm_notice_test_hears_controls_at_once() {
+    assert_scripted_checks_pass("samples/pm_notice_test/pm_notice_test.exe", "pm_notice_test", 16, "9000 quit\n");
+}
+
 /// pm_sysbitmap_test (ADR-0249): the system's bitmaps, the window behind a
 /// device context, what pointers are made of, and the lock on the visible
 /// regions.

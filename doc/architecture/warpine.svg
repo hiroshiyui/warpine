@@ -324,41 +324,42 @@
 <!-- pmwin -->
 <g id="node14" class="node">
 <title>pmwin</title>
-<path fill="#bbdefb" stroke="black" d="M875.67,-2121.53C875.67,-2121.53 616.33,-2121.53 616.33,-2121.53 610.33,-2121.53 604.33,-2115.53 604.33,-2109.53 604.33,-2109.53 604.33,-1883.01 604.33,-1883.01 604.33,-1877.01 610.33,-1871.01 616.33,-1871.01 616.33,-1871.01 875.67,-1871.01 875.67,-1871.01 881.67,-1871.01 887.67,-1877.01 887.67,-1883.01 887.67,-1883.01 887.67,-2109.53 887.67,-2109.53 887.67,-2115.53 881.67,-2121.53 875.67,-2121.53"/>
-<text xml:space="preserve" text-anchor="start" x="643.62" y="-2106.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">PM window manager: PMWIN windows,</text>
-<text xml:space="preserve" text-anchor="start" x="651.12" y="-2095.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">messages, hooks (ADR&#45;0026), input,</text>
-<text xml:space="preserve" text-anchor="start" x="656" y="-2084.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">painting, presentation parameters,</text>
-<text xml:space="preserve" text-anchor="start" x="657.5" y="-2073.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">atoms, DDE, dialogs embedded in</text>
-<text xml:space="preserve" text-anchor="start" x="691.62" y="-2062.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">windows (ADR&#45;0042)</text>
-<text xml:space="preserve" text-anchor="start" x="636.5" y="-2054.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_win.rs, loader/pm_create.rs, loader/pm_defproc.rs</text>
-<text xml:space="preserve" text-anchor="start" x="629.75" y="-2046.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_msgqueue.rs, loader/pm_menu.rs, loader/pm_timer.rs</text>
-<text xml:space="preserve" text-anchor="start" x="616.25" y="-2038.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_sysvalue.rs, loader/pm_codepage.rs, loader/pm_answering.rs</text>
-<text xml:space="preserve" text-anchor="start" x="633.88" y="-2030.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_types.rs, loader/pm_window.rs, loader/pm_words.rs</text>
-<text xml:space="preserve" text-anchor="start" x="647" y="-2022.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_winutil.rs, loader/pm_track.rs, loader/track.rs</text>
-<text xml:space="preserve" text-anchor="start" x="647.38" y="-2014.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_input.rs, loader/im32.rs, loader/pm_dialog.rs</text>
-<text xml:space="preserve" text-anchor="start" x="637.62" y="-2006.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/res_templates.rs, loader/res_file.rs, loader/translate.rs</text>
-<text xml:space="preserve" text-anchor="start" x="623" y="-1998.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pointer_codec.rs, loader/pm_msgbox.rs, loader/pm_destroy.rs</text>
-<text xml:space="preserve" text-anchor="start" x="632.75" y="-1990.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_error.rs, loader/pm_pointer.rs, loader/pm_minmax.rs</text>
-<text xml:space="preserve" text-anchor="start" x="625.62" y="-1982.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_place.rs, loader/pm_sysmenu.rs, loader/pm_sysmodal.rs</text>
-<text xml:space="preserve" text-anchor="start" x="623.38" y="-1974.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_menubar.rs, loader/pm_menuitems.rs, loader/pm_paint.rs</text>
-<text xml:space="preserve" text-anchor="start" x="628.62" y="-1966.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_query.rs, loader/pm_keystate.rs, loader/pm_syscolor.rs</text>
-<text xml:space="preserve" text-anchor="start" x="633.5" y="-1958.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_rect.rs, loader/pm_cursor.rs, loader/pm_message.rs</text>
-<text xml:space="preserve" text-anchor="start" x="628.25" y="-1950.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_hook.rs, loader/pm_interest.rs, loader/pm_checkfilter.rs</text>
-<text xml:space="preserve" text-anchor="start" x="621.5" y="-1942.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_clipboard.rs, loader/clip_picture.rs, loader/pm_sysbitmap.rs</text>
-<text xml:space="preserve" text-anchor="start" x="623.75" y="-1934.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_pointerinfo.rs, loader/pm_vislock.rs, loader/pm_dlgbuild.rs</text>
-<text xml:space="preserve" text-anchor="start" x="629.75" y="-1926.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_msginput.rs, loader/pm_journal.rs, loader/pm_focus.rs</text>
-<text xml:space="preserve" text-anchor="start" x="633.88" y="-1918.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_frame.rs, loader/pm_accel.rs, loader/pm_winmisc.rs</text>
-<text xml:space="preserve" text-anchor="start" x="628.62" y="-1910.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_remote.rs, loader/pm_foreign.rs, loader/pm_capture.rs</text>
-<text xml:space="preserve" text-anchor="start" x="640.25" y="-1902.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_send.rs, loader/pm_flags.rs, loader/pm_enum.rs</text>
-<text xml:space="preserve" text-anchor="start" x="615.12" y="-1894.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_presparam.rs, loader/pm_userpres.rs, loader/pm_wallpaper.rs</text>
-<text xml:space="preserve" text-anchor="start" x="620" y="-1886.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/wallpaper_codec.rs, loader/pm_records.rs, loader/pm_structs.rs</text>
-<text xml:space="preserve" text-anchor="start" x="632.75" y="-1878.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_paint_style.rs, loader/pm_atom.rs, loader/pm_dde.rs</text>
+<path fill="#bbdefb" stroke="black" d="M876.05,-2125.53C876.05,-2125.53 615.95,-2125.53 615.95,-2125.53 609.95,-2125.53 603.95,-2119.53 603.95,-2113.53 603.95,-2113.53 603.95,-1879.01 603.95,-1879.01 603.95,-1873.01 609.95,-1867.01 615.95,-1867.01 615.95,-1867.01 876.05,-1867.01 876.05,-1867.01 882.05,-1867.01 888.05,-1873.01 888.05,-1879.01 888.05,-1879.01 888.05,-2113.53 888.05,-2113.53 888.05,-2119.53 882.05,-2125.53 876.05,-2125.53"/>
+<text xml:space="preserve" text-anchor="start" x="643.62" y="-2110.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">PM window manager: PMWIN windows,</text>
+<text xml:space="preserve" text-anchor="start" x="651.12" y="-2099.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">messages, hooks (ADR&#45;0026), input,</text>
+<text xml:space="preserve" text-anchor="start" x="656" y="-2088.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">painting, presentation parameters,</text>
+<text xml:space="preserve" text-anchor="start" x="657.5" y="-2077.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">atoms, DDE, dialogs embedded in</text>
+<text xml:space="preserve" text-anchor="start" x="691.62" y="-2066.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">windows (ADR&#45;0042)</text>
+<text xml:space="preserve" text-anchor="start" x="636.5" y="-2058.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_win.rs, loader/pm_create.rs, loader/pm_defproc.rs</text>
+<text xml:space="preserve" text-anchor="start" x="629.75" y="-2050.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_msgqueue.rs, loader/pm_menu.rs, loader/pm_timer.rs</text>
+<text xml:space="preserve" text-anchor="start" x="616.25" y="-2042.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_sysvalue.rs, loader/pm_codepage.rs, loader/pm_answering.rs</text>
+<text xml:space="preserve" text-anchor="start" x="633.88" y="-2034.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_types.rs, loader/pm_window.rs, loader/pm_words.rs</text>
+<text xml:space="preserve" text-anchor="start" x="647" y="-2026.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_winutil.rs, loader/pm_track.rs, loader/track.rs</text>
+<text xml:space="preserve" text-anchor="start" x="647.38" y="-2018.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_input.rs, loader/im32.rs, loader/pm_dialog.rs</text>
+<text xml:space="preserve" text-anchor="start" x="637.62" y="-2010.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/res_templates.rs, loader/res_file.rs, loader/translate.rs</text>
+<text xml:space="preserve" text-anchor="start" x="623" y="-2002.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pointer_codec.rs, loader/pm_msgbox.rs, loader/pm_destroy.rs</text>
+<text xml:space="preserve" text-anchor="start" x="632.75" y="-1994.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_error.rs, loader/pm_pointer.rs, loader/pm_minmax.rs</text>
+<text xml:space="preserve" text-anchor="start" x="631.62" y="-1986.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_place.rs, loader/pm_notice.rs, loader/pm_sysmenu.rs</text>
+<text xml:space="preserve" text-anchor="start" x="615.5" y="-1978.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_sysmodal.rs, loader/pm_menubar.rs, loader/pm_menuitems.rs</text>
+<text xml:space="preserve" text-anchor="start" x="633.88" y="-1970.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_paint.rs, loader/pm_query.rs, loader/pm_keystate.rs</text>
+<text xml:space="preserve" text-anchor="start" x="635.75" y="-1962.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_syscolor.rs, loader/pm_rect.rs, loader/pm_cursor.rs</text>
+<text xml:space="preserve" text-anchor="start" x="629.38" y="-1954.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_message.rs, loader/pm_hook.rs, loader/pm_interest.rs</text>
+<text xml:space="preserve" text-anchor="start" x="621.88" y="-1946.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_checkfilter.rs, loader/pm_clipboard.rs, loader/clip_picture.rs</text>
+<text xml:space="preserve" text-anchor="start" x="619.62" y="-1938.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_sysbitmap.rs, loader/pm_pointerinfo.rs, loader/pm_vislock.rs</text>
+<text xml:space="preserve" text-anchor="start" x="625.62" y="-1930.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_dlgbuild.rs, loader/pm_msginput.rs, loader/pm_journal.rs</text>
+<text xml:space="preserve" text-anchor="start" x="638.38" y="-1922.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_focus.rs, loader/pm_frame.rs, loader/pm_accel.rs</text>
+<text xml:space="preserve" text-anchor="start" x="628.25" y="-1914.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_winmisc.rs, loader/pm_remote.rs, loader/pm_foreign.rs</text>
+<text xml:space="preserve" text-anchor="start" x="636.88" y="-1906.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_capture.rs, loader/pm_send.rs, loader/pm_flags.rs</text>
+<text xml:space="preserve" text-anchor="start" x="621.88" y="-1898.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_enum.rs, loader/pm_presparam.rs, loader/pm_userpres.rs</text>
+<text xml:space="preserve" text-anchor="start" x="614.75" y="-1890.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_wallpaper.rs, loader/wallpaper_codec.rs, loader/pm_records.rs</text>
+<text xml:space="preserve" text-anchor="start" x="627.88" y="-1882.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_structs.rs, loader/pm_paint_style.rs, loader/pm_atom.rs</text>
+<text xml:space="preserve" text-anchor="start" x="714.5" y="-1874.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_dde.rs</text>
 </g>
 <!-- dispatch&#45;&gt;pmwin -->
 <g id="edge12" class="edge">
 <title>dispatch&#45;&gt;pmwin</title>
-<path fill="none" stroke="#455a64" d="M941.96,-2207.56C929.68,-2202.73 917.77,-2196.95 907,-2190.03 881.84,-2173.88 858.6,-2152.54 838.07,-2129.97"/>
-<polygon fill="#455a64" stroke="#455a64" points="840.89,-2127.88 831.63,-2122.73 835.66,-2132.53 840.89,-2127.88"/>
+<path fill="none" stroke="#455a64" d="M941.96,-2207.56C929.68,-2202.73 917.77,-2196.95 907,-2190.03 883.35,-2174.85 861.41,-2155.1 841.81,-2134.04"/>
+<polygon fill="#455a64" stroke="#455a64" points="844.46,-2131.75 835.15,-2126.71 839.28,-2136.46 844.46,-2131.75"/>
 </g>
 <!-- gpi -->
 <g id="node16" class="node">
@@ -419,8 +420,8 @@
 <!-- dispatch&#45;&gt;stddlg -->
 <g id="edge21" class="edge">
 <title>dispatch&#45;&gt;stddlg</title>
-<path fill="none" stroke="#455a64" d="M932.7,-2222.96C814.54,-2212.93 648.64,-2193.65 592,-2161.53 546.76,-2135.87 510.42,-2088.69 486.89,-2051.46"/>
-<polygon fill="#455a64" stroke="#455a64" points="489.92,-2049.7 481.69,-2043.03 483.96,-2053.37 489.92,-2049.7"/>
+<path fill="none" stroke="#455a64" d="M932.68,-2223.05C814.24,-2213.09 647.75,-2193.84 591,-2161.53 545.93,-2135.87 509.88,-2088.69 486.57,-2051.46"/>
+<polygon fill="#455a64" stroke="#455a64" points="489.62,-2049.74 481.42,-2043.03 483.65,-2053.39 489.62,-2049.74"/>
 </g>
 <!-- buslink -->
 <g id="node23" class="node">
@@ -580,13 +581,13 @@
 <!-- pmwin&#45;&gt;controls -->
 <g id="edge27" class="edge">
 <title>pmwin&#45;&gt;controls</title>
-<path fill="none" stroke="#455a64" d="M734.39,-1870.66C729.93,-1822.69 724.9,-1768.76 720.75,-1724.15"/>
-<polygon fill="#455a64" stroke="#455a64" points="724.24,-1723.86 719.82,-1714.23 717.27,-1724.51 724.24,-1723.86"/>
+<path fill="none" stroke="#455a64" d="M734.01,-1866.57C729.64,-1819.65 724.79,-1767.52 720.75,-1724.18"/>
+<polygon fill="#455a64" stroke="#455a64" points="724.24,-1723.93 719.83,-1714.29 717.27,-1724.58 724.24,-1723.93"/>
 </g>
 <!-- pmwin&#45;&gt;gpi -->
 <g id="edge28" class="edge">
 <title>pmwin&#45;&gt;gpi</title>
-<path fill="none" stroke="#455a64" d="M815.43,-1870.97C857.15,-1779.77 895.51,-1653.57 858,-1545.97 848.2,-1517.86 829.66,-1491.24 810.85,-1469.35"/>
+<path fill="none" stroke="#455a64" d="M817.41,-1866.6C858.34,-1775.76 894.92,-1651.86 858,-1545.97 848.2,-1517.86 829.66,-1491.24 810.85,-1469.35"/>
 <polygon fill="#455a64" stroke="#455a64" points="813.62,-1467.2 804.37,-1462.03 808.38,-1471.84 813.62,-1467.2"/>
 <text xml:space="preserve" text-anchor="middle" x="883.38" y="-1625.93" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">paint</text>
 </g>
@@ -604,7 +605,7 @@
 <!-- pmwin&#45;&gt;desklink -->
 <g id="edge37" class="edge">
 <title>pmwin&#45;&gt;desklink</title>
-<path fill="none" stroke="#455a64" d="M851.21,-1870.74C897.26,-1803.83 941,-1717.35 941,-1630.23 941,-1630.23 941,-1630.23 941,-1231.17 941,-1190.42 941,-1144.01 941,-1110.81"/>
+<path fill="none" stroke="#455a64" d="M854.05,-1866.57C899.04,-1800.27 941,-1715.55 941,-1630.23 941,-1630.23 941,-1630.23 941,-1231.17 941,-1190.42 941,-1144.01 941,-1110.81"/>
 <polygon fill="#455a64" stroke="#455a64" points="944.5,-1111.17 941,-1101.17 937.5,-1111.17 944.5,-1111.17"/>
 <text xml:space="preserve" text-anchor="middle" x="1008.88" y="-1409.39" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">calls on other programs&#39; windows</text>
 </g>
@@ -669,8 +670,8 @@
 <!-- desktop&#45;&gt;pmwin -->
 <g id="edge31" class="edge">
 <title>desktop&#45;&gt;pmwin</title>
-<path fill="none" stroke="#455a64" d="M639.79,-1318.59C626.95,-1332.96 615.14,-1348.57 606,-1364.93 530.18,-1500.68 522.52,-1563.2 566,-1712.49 581.23,-1764.78 609.38,-1816.64 638.98,-1861.38"/>
-<polygon fill="#455a64" stroke="#455a64" points="635.99,-1863.21 644.46,-1869.56 641.8,-1859.31 635.99,-1863.21"/>
+<path fill="none" stroke="#455a64" d="M639.79,-1318.59C626.95,-1332.96 615.14,-1348.57 606,-1364.93 530.18,-1500.68 522.52,-1563.2 566,-1712.49 580.74,-1763.11 607.6,-1813.32 636.14,-1857.07"/>
+<polygon fill="#455a64" stroke="#455a64" points="633.18,-1858.93 641.61,-1865.33 639.01,-1855.06 633.18,-1858.93"/>
 <text xml:space="preserve" text-anchor="middle" x="621.91" y="-1499.91" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">input events, GUIMessage replies</text>
 </g>
 <!-- desktop&#45;&gt;desklink -->

@@ -177,6 +177,7 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
     shared("WM_HITTEST from another program", ("pm_remote.rs", "fn hit_test_chain"), "values", VALUES),
     shared("a format rectangle's WM_CONTROL", ("pm_controls.rs", "CallStep::send"), "values", VALUES),
     shared("a focus change's WM_FOCUSCHANGE, WM_SETFOCUS, WM_SETSELECTION and WM_ACTIVATE", ("pm_focus.rs", "CallStep::send"), "values", VALUES),
+    shared("a control's WM_CONTROL", ("pm_notice.rs", "CallStep::send"), "values", VALUES),
     shared("a dialog's WM_MATCHMNEMONIC, BM_CLICK and BM_SETCHECK to the program's controls", ("pm_dialog.rs", "CallStep::send"),
            "values", VALUES),
     shared("help's messages to the active window", ("helpmgr.rs", "HM_ERROR"), "values", VALUES),
@@ -566,7 +567,7 @@ mod tests {
     fn the_kinds_stand_as_counted() {
         let count = |f: fn(&We) -> bool| CALLS_IN.iter().filter(|r| f(&r.we)).count();
         assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 85);
-        assert_eq!(count(|w| matches!(w, We::Made(Check::Shared(_)))), 10);
+        assert_eq!(count(|w| matches!(w, We::Made(Check::Shared(_)))), 11);
         assert_eq!(count(|w| matches!(w, We::Refused(_))), 7);
         assert_eq!(count(|w| matches!(w, We::NotReached(_))), 2);
     }
