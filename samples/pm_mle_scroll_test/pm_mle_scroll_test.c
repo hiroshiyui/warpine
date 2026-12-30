@@ -155,13 +155,15 @@ static void line_checks( void )
     check( "MLM_LINEFROMCHAR: within its title", SEND( MLM_LINEFROMCHAR, a30 + 3, 0 ), l30 );
     check( "MLM_QUERYLINELENGTH: the title and CR LF", SEND( MLM_QUERYLINELENGTH, a30, 0 ),
            (LONG)strlen( "Article 30" ) + 2 );
-    check( "MLM_QUERYLINELENGTH: a long line", SEND( MLM_QUERYLINELENGTH, body30 + 10, 0 ),
-           hard_line_len( body30 ) + 2 );
+    check( "MLM_QUERYLINELENGTH: a long line, from a point in it", SEND( MLM_QUERYLINELENGTH, body30 + 10, 0 ),
+           hard_line_len( body30 ) - 10 + 2 );
     SEND( MLM_SETSEL, a15, a15 );
     check( "MLM_LINEFROMCHAR(-1): the cursor's line", SEND( MLM_LINEFROMCHAR, -1, 0 ), hard_line_of( a15 ) );
 
     check( "MLM_SETFIRSTCHAR", SEND( MLM_SETFIRSTCHAR, at_article1 + 4, 0 ), TRUE );
-    check( "MLM_QUERYFIRSTCHAR: its line's start", SEND( MLM_QUERYFIRSTCHAR, 0, 0 ), at_article1 );
+    check( "MLM_QUERYFIRSTCHAR: the character itself", SEND( MLM_QUERYFIRSTCHAR, 0, 0 ), at_article1 + 4 );
+    SEND( MLM_SETFIRSTCHAR, at_article1, 0 );
+    check( "  or its line's start", SEND( MLM_QUERYFIRSTCHAR, 0, 0 ), at_article1 );
     WinSendMsg( mle, WM_VSCROLL, MPFROMSHORT( 0 ), MPFROM2SHORT( 0, SB_LINEDOWN ) );
     check( "WM_VSCROLL SB_LINEDOWN: a line down", SEND( MLM_QUERYFIRSTCHAR, 0, 0 ),
            SEND( MLM_CHARFROMLINE, hard_line_of( at_article1 ) + 1, 0 ) );

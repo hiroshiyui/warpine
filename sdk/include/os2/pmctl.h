@@ -345,6 +345,30 @@ extern "C" {
 #define CBN_LBSCROLL       0x0005
 #define CBN_SHOWLIST       0x0006
 #define CBN_ENTER          0x0007
+/* WinCreateWindow's control data of a combination box, an entry field and
+ * a spin button. */
+#pragma pack(push, 4)
+typedef struct _COMBOCDATA {
+    ULONG cbSize;
+    ULONG reserved;
+    PVOID pHWXCtlData;
+} COMBOCDATA, *PCOMBOCDATA;
+typedef struct _ENTRYFDATA {
+    USHORT cb;
+    USHORT cchEditLimit;
+    USHORT ichMinSel;
+    USHORT ichMaxSel;
+    PVOID  pHWXCtlData;
+} ENTRYFDATA, *PENTRYFDATA;
+typedef struct _SPBCDATA {
+    ULONG  cbSize;
+    ULONG  ulTextLimit;
+    LONG   lLowerLimit;
+    LONG   lUpperLimit;
+    ULONG  idMasterSpb;
+    PVOID  pHWXCtlData;
+} SPBCDATA, *PSPBCDATA;
+#pragma pack(pop)
 #define LSS_SUBSTRING      0x0001
 #define LSS_PREFIX         0x0002
 #define LSS_CASESENSITIVE  0x0004
@@ -438,6 +462,25 @@ typedef struct _SEARCH {
 #define MLN_CHANGE         0x0007
 #define MLN_SETFOCUS       0x0008
 #define MLN_KILLFOCUS      0x0009
+#define MLN_MARGIN         0x000A
+#define MLN_SEARCHPAUSE    0x000B
+#define MLN_MEMERROR       0x000C
+#define MLN_UNDOOVERFLOW   0x000D
+#define MLN_CLPBDFAIL      0x000F
+/* WinCreateWindow's control data of an MLE. */
+#pragma pack(push, 4)
+typedef struct _MLECTLDATA {
+    USHORT cbCtlData;
+    USHORT afIEFormat;
+    ULONG  cchText;
+    IPT    iptAnchor;
+    IPT    iptCursor;
+    LONG   cxFormat;
+    LONG   cyFormat;
+    ULONG  afFormatFlags;
+    PVOID  pHWXCtlData;
+} MLECTLDATA, *PMLECTLDATA;
+#pragma pack(pop)
 #define MLFEFR_RESIZE      0x01
 #define MLFEFR_TABSTOP     0x02
 #define MLFEFR_FONT        0x04

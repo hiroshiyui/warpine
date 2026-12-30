@@ -631,6 +631,7 @@ impl super::Loader {
             }
             if repaint {
                 wm.invalidate_window_only(hwnd);
+                wm.enable_parts(hwnd);
             }
             if !changed { return ApiResult::Normal(1); }
             let focus = wm.focus_hwnd();

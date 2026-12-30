@@ -7844,7 +7844,7 @@ fn gui_pm_mlefont_test_sets_fonts_colours_tabs_and_the_vertical_limit() {
 /// into it (at (200, 380)) undone in one step.
 #[test]
 fn gui_pm_mle_test_edits_searches_and_undoes() {
-    assert_scripted_checks_pass("samples/pm_mle_test/pm_mle_test.exe", "pm_mle_test", 57,
+    assert_scripted_checks_pass("samples/pm_mle_test/pm_mle_test.exe", "pm_mle_test", 58,
         "1200 click 200 380\n1500 text xyz\n6000 quit\n");
 }
 
@@ -8450,7 +8450,7 @@ fn gui_pm_touch_test_gets_fingers_as_the_mouse() {
 /// caret left where it was.
 #[test]
 fn gui_pm_mle_scroll_test_scrolls_a_long_text() {
-    assert_scripted_checks_pass("samples/pm_mle_scroll_test/pm_mle_scroll_test.exe", "pm_mle_scroll_test", 24,
+    assert_scripted_checks_pass("samples/pm_mle_scroll_test/pm_mle_scroll_test.exe", "pm_mle_scroll_test", 25,
         // The sample posts WM_QUIT itself after its 7th one-second tick,
         // counted from the end of its set-up; the script's quit is only a
         // safety net, late enough for a slow runner's set-up. The wheel's
@@ -9268,6 +9268,13 @@ fn gui_pm_place_test_asks_and_tells_the_windows() {
 #[test]
 fn gui_pm_notice_test_hears_controls_at_once() {
     assert_scripted_checks_pass("samples/pm_notice_test/pm_notice_test.exe", "pm_notice_test", 16, "9000 quit\n");
+}
+
+/// pm_ctls_test (ADR-0249): what the messages of buttons, entry fields,
+/// list and combination boxes, MLEs, spin buttons and scroll bars answer.
+#[test]
+fn gui_pm_ctls_test_answers_as_the_pages_say() {
+    assert_scripted_checks_pass("samples/pm_ctls_test/pm_ctls_test.exe", "pm_ctls_test", 59, "15000 quit\n");
 }
 
 /// pm_dlgloop_test (ADR-0249): when a dialog is seen, whose window it

@@ -1424,6 +1424,7 @@ impl Loader {
                 return self.listbox_double_click(hwnd, cy, mp1, mp2);
             }
             if class_name == "WC_BUTTON" { return self.button_down(hwnd, true); }
+            if class_name == pm_controls::CLASS_MLE { return self.mle_double_click(hwnd, cy, mp1, mp2); }
             return self.dispatch_builtin_control(hwnd, WM_BUTTON1DOWN, mp1, mp2);
         }
 
@@ -1793,7 +1794,11 @@ impl Loader {
                 let moved = self.edit_clipboard(hwnd, multiline, cmd, false, &paste);
                 // Past an entry field's limit: its owner may make room.
                 if let Some(over) = self.take_overflow(hwnd) { return self.overflow_notice(hwnd, over, msg, (mp1, mp2)); }
-                ApiResult::Normal(moved.is_some() as u32)
+                // An MLE answers how many bytes, an entry field whether.
+                ApiResult::Normal(match moved {
+                    Some(text) if multiline => pm_mle::cf_text(&text, self.window_codepage(hwnd)).len() as u32,
+                    moved => moved.is_some() as u32,
+                })
             }
 
             // EM_SETSEL: mp1 = MPFROM2SHORT(first, last); the caret ends at last.
@@ -1807,9 +1812,12 @@ impl Loader {
                 ApiResult::Normal((a.min(c) as u32 & 0xFFFF) | ((a.max(c) as u32 & 0xFFFF) << 16))
             }
 
-            // MLM_SETSEL: mp1 = anchor, mp2 = cursor insertion points.
+            // MLM_SETSEL: mp1 = anchor, mp2 = cursor insertion points; a
+            // negative one leaves that point alone.
             MLM_SETSEL if class_name == pm_controls::CLASS_MLE => {
-                self.edit_set_selection(hwnd, true, mp1 as usize, mp2 as usize)
+                let (a, c) = self.edit_selection(hwnd, true);
+                let point = |mp: u32, now: usize| usize::try_from(mp as i32).unwrap_or(now);
+                self.edit_set_selection(hwnd, true, point(mp1, a), point(mp2, c))
             }
 
             // MLM_QUERYSEL: mp1 = MLFQS_* mode.
@@ -1820,7 +1828,8 @@ impl Loader {
                     MLFQS_MAXSEL => a.max(c) as u32,
                     MLFQS_ANCHORSEL => a as u32,
                     MLFQS_CURSORSEL => c as u32,
-                    _ => (a.min(c) as u32 & 0xFFFF) | ((a.max(c) as u32 & 0xFFFF) << 16),
+                    // Each at most what its half holds.
+                    _ => (a.min(c).min(0xFFFF) | (a.max(c).min(0xFFFF) << 16)) as u32,
                 })
             }
 

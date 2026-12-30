@@ -132,7 +132,7 @@ impl WindowManager {
         let list_style = if drops_down(style) { 0 } else { WS_VISIBLE };
         for (h, id, s) in [(entry, CBID_EDIT, entry_style), (list, CBID_LIST, list_style)] {
             if let Some(w) = self.get_window_mut(h) {
-                (w.id, w.style, w.owner, w.visible) = (id, s, hwnd, s & WS_VISIBLE != 0);
+                (w.id, w.style, w.owner, w.visible) = (id, s | (style & WS_DISABLED), hwnd, s & WS_VISIBLE != 0);
             }
         }
         if let Some(w) = self.get_window_mut(hwnd) {
@@ -149,6 +149,17 @@ impl WindowManager {
             Some(super::pm_spin::CLASS_SPINBUTTON) => self.build_spin(hwnd),
             Some(super::pm_controls::CLASS_MLE) => self.build_mle_bars(hwnd),
             _ => {}
+        }
+    }
+
+    /// The parts of combination box or spin button `hwnd` are disabled with
+    /// it, and drawn so.
+    pub(super) fn enable_parts(&mut self, hwnd: u32) {
+        let Some(w) = self.get_window(hwnd).filter(|w| w.combo.is_some() || w.spin.is_some()) else { return };
+        let disabled = w.style & WS_DISABLED;
+        for part in w.children.clone() {
+            if let Some(p) = self.get_window_mut(part) { p.style = (p.style & !WS_DISABLED) | disabled; }
+            if self.get_window(part).is_some_and(|p| p.visible) { self.invalidate_window_only(part); }
         }
     }
 
@@ -871,6 +882,19 @@ mod tests {
     }
 
     /// PM Reference, `CBS_SIMPLE` (and `CBS_DROPDOWN`, which inherits it):
+    /// PM Reference, CBN_EFSCROLL: "the entry field control is about to
+    /// scroll horizontally"; told once it has, as EN_SCROLL is.
+    #[test]
+    fn the_field_tells_its_scrolling_on() {
+        let fx = fixture();
+        let (combo, c) = fx.combo(CBS_SIMPLE, (10, 10, 60, 100));
+        fx.loader.set_window_text(combo, "a text much wider than its field".into());
+        fx.vkey(c.entry, VK_HOME, 0);
+        fx.pump();
+        fx.vkey(c.entry, VK_END, 0);
+        assert_eq!(fx.pump(), [(CBN_EFSCROLL, combo)]);
+    }
+
     /// "the text in the entry field is completed by extending the text of
     /// the entry field with the closest match from the list box".
     #[test]

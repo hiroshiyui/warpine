@@ -208,12 +208,19 @@ impl Loader {
     /// (silent otherwise, as headless).
     pub(super) fn win_alarm(&self, vcpu_id: u32, hwnd_desktop: u32, kind: u32) -> bool {
         if !self.check_desktop_arg(vcpu_id, hwnd_desktop) { return false; }
-        let Some((spec, pcm)) = crate::gui::assets::alarm(kind) else {
+        if crate::gui::assets::alarm(kind).is_none() {
             self.pm_error(vcpu_id, PMERR_INVALID_PARM);
             return false;
-        };
+        }
         // FALSE without an error where nothing sounds: alarms are off, or
         // there is no sound.
+        self.sound_alarm(kind)
+    }
+
+    /// Sound alarm `kind` (`WA_*`), unless alarms are off (`SV_ALARM`);
+    /// whether it sounded.
+    pub(super) fn sound_alarm(&self, kind: u32) -> bool {
+        let Some((spec, pcm)) = crate::gui::assets::alarm(kind) else { return false };
         self.query_sys_value(SV_ALARM) != 0
             && self.shared.audio.play(*spec, pcm.clone(), crate::gui::audio::FULL_LEVELS).is_some()
     }

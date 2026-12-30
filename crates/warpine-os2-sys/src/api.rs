@@ -8494,6 +8494,137 @@ unsafe extern "C" {
     pub fn SplQmClose(hspl: HSPL) -> BOOL;
 }
 
+#[cfg(target_arch = "x86")]
+#[repr(C, packed(4))]
+#[derive(Clone, Copy)]
+pub struct _COMBOCDATA {
+    pub cbSize: ULONG,
+    pub reserved: ULONG,
+    pub pHWXCtlData: PVOID,
+}
+#[cfg(target_arch = "x86")]
+const _: () = {
+    assert!(size_of::<_COMBOCDATA>() == 12);
+    assert!(align_of::<_COMBOCDATA>() == 4);
+    assert!(offset_of!(_COMBOCDATA, cbSize) == 0);
+    assert!(offset_of!(_COMBOCDATA, reserved) == 4);
+    assert!(offset_of!(_COMBOCDATA, pHWXCtlData) == 8);
+};
+#[cfg(target_arch = "x86_64")]
+#[repr(C, packed(4))]
+#[derive(Clone, Copy)]
+pub struct _COMBOCDATA {
+    pub cbSize: ULONG,
+    pub reserved: ULONG,
+    pub pHWXCtlData: PVOID,
+}
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(size_of::<_COMBOCDATA>() == 16);
+    assert!(align_of::<_COMBOCDATA>() == 4);
+    assert!(offset_of!(_COMBOCDATA, cbSize) == 0);
+    assert!(offset_of!(_COMBOCDATA, reserved) == 4);
+    assert!(offset_of!(_COMBOCDATA, pHWXCtlData) == 8);
+};
+
+pub type COMBOCDATA = _COMBOCDATA;
+
+pub type PCOMBOCDATA = *mut _COMBOCDATA;
+
+#[cfg(target_arch = "x86")]
+#[repr(C, packed(4))]
+#[derive(Clone, Copy)]
+pub struct _ENTRYFDATA {
+    pub cb: USHORT,
+    pub cchEditLimit: USHORT,
+    pub ichMinSel: USHORT,
+    pub ichMaxSel: USHORT,
+    pub pHWXCtlData: PVOID,
+}
+#[cfg(target_arch = "x86")]
+const _: () = {
+    assert!(size_of::<_ENTRYFDATA>() == 12);
+    assert!(align_of::<_ENTRYFDATA>() == 4);
+    assert!(offset_of!(_ENTRYFDATA, cb) == 0);
+    assert!(offset_of!(_ENTRYFDATA, cchEditLimit) == 2);
+    assert!(offset_of!(_ENTRYFDATA, ichMinSel) == 4);
+    assert!(offset_of!(_ENTRYFDATA, ichMaxSel) == 6);
+    assert!(offset_of!(_ENTRYFDATA, pHWXCtlData) == 8);
+};
+#[cfg(target_arch = "x86_64")]
+#[repr(C, packed(4))]
+#[derive(Clone, Copy)]
+pub struct _ENTRYFDATA {
+    pub cb: USHORT,
+    pub cchEditLimit: USHORT,
+    pub ichMinSel: USHORT,
+    pub ichMaxSel: USHORT,
+    pub pHWXCtlData: PVOID,
+}
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(size_of::<_ENTRYFDATA>() == 16);
+    assert!(align_of::<_ENTRYFDATA>() == 4);
+    assert!(offset_of!(_ENTRYFDATA, cb) == 0);
+    assert!(offset_of!(_ENTRYFDATA, cchEditLimit) == 2);
+    assert!(offset_of!(_ENTRYFDATA, ichMinSel) == 4);
+    assert!(offset_of!(_ENTRYFDATA, ichMaxSel) == 6);
+    assert!(offset_of!(_ENTRYFDATA, pHWXCtlData) == 8);
+};
+
+pub type ENTRYFDATA = _ENTRYFDATA;
+
+pub type PENTRYFDATA = *mut _ENTRYFDATA;
+
+#[cfg(target_arch = "x86")]
+#[repr(C, packed(4))]
+#[derive(Clone, Copy)]
+pub struct _SPBCDATA {
+    pub cbSize: ULONG,
+    pub ulTextLimit: ULONG,
+    pub lLowerLimit: LONG,
+    pub lUpperLimit: LONG,
+    pub idMasterSpb: ULONG,
+    pub pHWXCtlData: PVOID,
+}
+#[cfg(target_arch = "x86")]
+const _: () = {
+    assert!(size_of::<_SPBCDATA>() == 24);
+    assert!(align_of::<_SPBCDATA>() == 4);
+    assert!(offset_of!(_SPBCDATA, cbSize) == 0);
+    assert!(offset_of!(_SPBCDATA, ulTextLimit) == 4);
+    assert!(offset_of!(_SPBCDATA, lLowerLimit) == 8);
+    assert!(offset_of!(_SPBCDATA, lUpperLimit) == 12);
+    assert!(offset_of!(_SPBCDATA, idMasterSpb) == 16);
+    assert!(offset_of!(_SPBCDATA, pHWXCtlData) == 20);
+};
+#[cfg(target_arch = "x86_64")]
+#[repr(C, packed(4))]
+#[derive(Clone, Copy)]
+pub struct _SPBCDATA {
+    pub cbSize: ULONG,
+    pub ulTextLimit: ULONG,
+    pub lLowerLimit: LONG,
+    pub lUpperLimit: LONG,
+    pub idMasterSpb: ULONG,
+    pub pHWXCtlData: PVOID,
+}
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(size_of::<_SPBCDATA>() == 28);
+    assert!(align_of::<_SPBCDATA>() == 4);
+    assert!(offset_of!(_SPBCDATA, cbSize) == 0);
+    assert!(offset_of!(_SPBCDATA, ulTextLimit) == 4);
+    assert!(offset_of!(_SPBCDATA, lLowerLimit) == 8);
+    assert!(offset_of!(_SPBCDATA, lUpperLimit) == 12);
+    assert!(offset_of!(_SPBCDATA, idMasterSpb) == 16);
+    assert!(offset_of!(_SPBCDATA, pHWXCtlData) == 20);
+};
+
+pub type SPBCDATA = _SPBCDATA;
+
+pub type PSPBCDATA = *mut _SPBCDATA;
+
 pub type IPT = LONG;
 
 pub type PIPT = PLONG;
@@ -8554,6 +8685,67 @@ const _: () = {
 pub type MLE_SEARCHDATA = _SEARCH;
 
 pub type PMLE_SEARCHDATA = *mut _SEARCH;
+
+#[cfg(target_arch = "x86")]
+#[repr(C, packed(4))]
+#[derive(Clone, Copy)]
+pub struct _MLECTLDATA {
+    pub cbCtlData: USHORT,
+    pub afIEFormat: USHORT,
+    pub cchText: ULONG,
+    pub iptAnchor: IPT,
+    pub iptCursor: IPT,
+    pub cxFormat: LONG,
+    pub cyFormat: LONG,
+    pub afFormatFlags: ULONG,
+    pub pHWXCtlData: PVOID,
+}
+#[cfg(target_arch = "x86")]
+const _: () = {
+    assert!(size_of::<_MLECTLDATA>() == 32);
+    assert!(align_of::<_MLECTLDATA>() == 4);
+    assert!(offset_of!(_MLECTLDATA, cbCtlData) == 0);
+    assert!(offset_of!(_MLECTLDATA, afIEFormat) == 2);
+    assert!(offset_of!(_MLECTLDATA, cchText) == 4);
+    assert!(offset_of!(_MLECTLDATA, iptAnchor) == 8);
+    assert!(offset_of!(_MLECTLDATA, iptCursor) == 12);
+    assert!(offset_of!(_MLECTLDATA, cxFormat) == 16);
+    assert!(offset_of!(_MLECTLDATA, cyFormat) == 20);
+    assert!(offset_of!(_MLECTLDATA, afFormatFlags) == 24);
+    assert!(offset_of!(_MLECTLDATA, pHWXCtlData) == 28);
+};
+#[cfg(target_arch = "x86_64")]
+#[repr(C, packed(4))]
+#[derive(Clone, Copy)]
+pub struct _MLECTLDATA {
+    pub cbCtlData: USHORT,
+    pub afIEFormat: USHORT,
+    pub cchText: ULONG,
+    pub iptAnchor: IPT,
+    pub iptCursor: IPT,
+    pub cxFormat: LONG,
+    pub cyFormat: LONG,
+    pub afFormatFlags: ULONG,
+    pub pHWXCtlData: PVOID,
+}
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(size_of::<_MLECTLDATA>() == 36);
+    assert!(align_of::<_MLECTLDATA>() == 4);
+    assert!(offset_of!(_MLECTLDATA, cbCtlData) == 0);
+    assert!(offset_of!(_MLECTLDATA, afIEFormat) == 2);
+    assert!(offset_of!(_MLECTLDATA, cchText) == 4);
+    assert!(offset_of!(_MLECTLDATA, iptAnchor) == 8);
+    assert!(offset_of!(_MLECTLDATA, iptCursor) == 12);
+    assert!(offset_of!(_MLECTLDATA, cxFormat) == 16);
+    assert!(offset_of!(_MLECTLDATA, cyFormat) == 20);
+    assert!(offset_of!(_MLECTLDATA, afFormatFlags) == 24);
+    assert!(offset_of!(_MLECTLDATA, pHWXCtlData) == 28);
+};
+
+pub type MLECTLDATA = _MLECTLDATA;
+
+pub type PMLECTLDATA = *mut _MLECTLDATA;
 
 #[repr(C, packed(2))]
 #[derive(Clone, Copy)]
@@ -14277,6 +14469,7 @@ pub const MLS_VSCROLL: ULONG = 0x4;
 pub const MLS_HSCROLL: ULONG = 0x8;
 pub const MLS_READONLY: ULONG = 0x10;
 pub const MLS_IGNORETAB: ULONG = 0x20;
+pub const MLS_DISABLEUNDO: ULONG = 0x40;
 pub const MLS_LIMITVSCROLL: ULONG = 0x80;
 pub const SPBS_NUMERICONLY: ULONG = 0x1;
 pub const SPBS_READONLY: ULONG = 0x2;
@@ -15218,6 +15411,11 @@ pub const MLN_HSCROLL: ULONG = 0x6;
 pub const MLN_CHANGE: ULONG = 0x7;
 pub const MLN_SETFOCUS: ULONG = 0x8;
 pub const MLN_KILLFOCUS: ULONG = 0x9;
+pub const MLN_MARGIN: ULONG = 0xa;
+pub const MLN_SEARCHPAUSE: ULONG = 0xb;
+pub const MLN_MEMERROR: ULONG = 0xc;
+pub const MLN_UNDOOVERFLOW: ULONG = 0xd;
+pub const MLN_CLPBDFAIL: ULONG = 0xf;
 pub const MLFEFR_RESIZE: ULONG = 0x1;
 pub const MLFEFR_TABSTOP: ULONG = 0x2;
 pub const MLFEFR_FONT: ULONG = 0x4;

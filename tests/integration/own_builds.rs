@@ -6797,6 +6797,12 @@ fn gui_pm_notice_test_runs_as_a_we_program() {
     assert_make_we_passes("pm_notice_test", 16, "9000 quit\n");
 }
 
+/// ADR-0249: pm_ctls_test as a WE program.
+#[test]
+fn gui_pm_ctls_test_runs_as_a_we_program() {
+    assert_make_we_passes("pm_ctls_test", 59, "15000 quit\n");
+}
+
 /// ADR-0249: pm_dlgloop_test as a WE program.
 #[test]
 fn gui_pm_dlgloop_test_runs_as_a_we_program() {

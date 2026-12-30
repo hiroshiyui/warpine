@@ -128,6 +128,7 @@ static void message_checks( void )
            (LONG)WinSendMsg( mle, MLM_SEARCH, MPFROMLONG( MLFSEARCH_CHANGEALL ), MPFROMP( &sd ) ), TRUE );
     check( "  the text", text_is( "Hell0 w0rld" ), TRUE );
 
+    check( "MLM_SETTEXTLIMIT below the text: by how much", SEND( MLM_SETTEXTLIMIT, 4, 0 ), 7 );
     check( "MLM_SETTEXTLIMIT", SEND( MLM_SETTEXTLIMIT, 12, 0 ), 0 );
     check( "MLM_QUERYTEXTLIMIT", SEND( MLM_QUERYTEXTLIMIT, 0, 0 ), 12 );
     SEND( MLM_SETSEL, 11, 11 );
@@ -149,8 +150,9 @@ static void transfer_checks( void )
     WinSetWindowText( mle, "" );
     memset( buf, 0, sizeof( buf ) );
     check( "MLM_SETIMPORTEXPORT", (LONG)WinSendMsg( mle, MLM_SETIMPORTEXPORT, MPFROMP( buf ), MPFROMLONG( sizeof( buf ) ) ), TRUE );
-    check( "MLM_FORMAT MLFIE_RTF refused", SEND( MLM_FORMAT, MLFIE_RTF, 0 ), FALSE );
-    check( "MLM_FORMAT MLFIE_CFTEXT", SEND( MLM_FORMAT, MLFIE_CFTEXT, 0 ), TRUE );
+    check( "MLM_FORMAT MLFIE_NOTRANS: the previous format", SEND( MLM_FORMAT, MLFIE_NOTRANS, 0 ), MLFIE_CFTEXT );
+    check( "MLM_FORMAT MLFIE_RTF refused", SEND( MLM_FORMAT, MLFIE_RTF, 0 ), MLFIE_NOTRANS );
+    check( "MLM_FORMAT MLFIE_CFTEXT", SEND( MLM_FORMAT, MLFIE_CFTEXT, 0 ), MLFIE_NOTRANS );
     strcpy( buf, "one\r\ntwo" );
     ipt = 0;
     check( "MLM_IMPORT: bytes imported", (LONG)WinSendMsg( mle, MLM_IMPORT, MPFROMP( &ipt ), MPFROMLONG( 8 ) ), 8 );
@@ -159,7 +161,7 @@ static void transfer_checks( void )
     check( "  two lines", SEND( MLM_QUERYLINECOUNT, 0, 0 ), 2 );
     check( "MLM_QUERYFORMATTEXTLENGTH, CR LF", SEND( MLM_QUERYFORMATTEXTLENGTH, 0, 8 ), 8 );
     check( "MLM_QUERYFORMATLINELENGTH: the first line and its end", SEND( MLM_QUERYFORMATLINELENGTH, 0, 0 ), 5 );
-    check( "MLM_FORMAT MLFIE_NOTRANS", SEND( MLM_FORMAT, MLFIE_NOTRANS, 0 ), TRUE );
+    SEND( MLM_FORMAT, MLFIE_NOTRANS, 0 );
     check( "  the length with LF", SEND( MLM_QUERYFORMATTEXTLENGTH, 0, 8 ), 7 );
     memset( buf, 0, sizeof( buf ) );
     ipt = 0;
@@ -174,7 +176,7 @@ static void transfer_checks( void )
     SEND( MLM_FORMAT, MLFIE_CFTEXT, 0 );
     SEND( MLM_SETSEL, 2, 7 );
     memset( sel, 'x', sizeof( sel ) );
-    check( "MLM_QUERYSELTEXT: bytes", (LONG)WinSendMsg( mle, MLM_QUERYSELTEXT, MPFROMP( sel ), 0 ), 5 );
+    check( "MLM_QUERYSELTEXT: bytes and the NUL", (LONG)WinSendMsg( mle, MLM_QUERYSELTEXT, MPFROMP( sel ), 0 ), 6 );
     check( "  the selection with CR LF", strcmp( sel, "e\r\ntw" ) == 0, TRUE );
     check( "MLM_SETTABSTOP", SEND( MLM_SETTABSTOP, 40, 0 ), 40 );
     check( "MLM_QUERYTABSTOP", SEND( MLM_QUERYTABSTOP, 0, 0 ), 40 );

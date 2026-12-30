@@ -8,12 +8,13 @@
 //! (`SPBM_SETARRAY`); the current value is a number or an array index
 //! (`SPBM_SETCURRENTVALUE`). Spinning (`SPBM_SPINUP` / `SPBM_SPINDOWN`, the
 //! arrows, Up / Down in the field) moves through them and wraps round at the
-//! ends (unverified: the references do not say what happens at a limit).
+//! ends (unverified: the references do not say what happens at a limit),
+//! from what the field holds, typed or not.
 //! `SPBM_QUERYVALUE` reads the field back: a number in range or an item of
 //! the array (compared without case — unverified) is valid and, with
 //! `SPBQ_UPDATEIFVALID` / `SPBQ_ALWAYSUPDATE`, becomes the current value;
 //! `SPBQ_ALWAYSUPDATE` puts the last valid value back into a field holding
-//! something invalid.
+//! something invalid, and takes the nearer limit for a number out of range.
 //!
 //! A servant (`SPBS_SERVANT`, no arrows) joins a master with
 //! `SPBM_SETMASTER`; the master's arrows spin the member of the group that
@@ -24,7 +25,8 @@
 //! Styles: `SPBS_NUMERICONLY` (the field takes digits and, first, a minus
 //! sign), `SPBS_READONLY`, `SPBS_JUSTLEFT` / `JUSTRIGHT` / `JUSTCENTER`
 //! (the field's `ES_LEFT` / `ES_RIGHT` / `ES_CENTER`), `SPBS_PADWITHZEROS`
-//! (numbers padded with zeros to the text limit, `SPBM_SETTEXTLIMIT`),
+//! (numbers padded with zeros to the text limit, `SPBM_SETTEXTLIMIT`, at
+//! most 11 characters),
 //! `SPBS_FASTSPIN` (a held arrow steps twice as far every
 //! `FAST_SPIN_REPEATS` repeats, up to `FAST_SPIN_MAX_STEP` — Warpine's
 //! own rates). `SPBS_NOBORDER` is accepted and not drawn differently.
@@ -44,10 +46,18 @@ pub(super) const CLASS_SPINBUTTON: &str = "WC_SPINBUTTON";
 
 /// Width of a master's arrows.
 pub(super) const SPIN_ARROW_W: i32 = 16;
-/// Most strings `SPBM_SETARRAY` takes.
-pub(super) const MAX_SPIN_ITEMS: usize = 4096;
-/// Longest string of a spin array, in bytes.
-const MAX_SPIN_ITEM_LEN: usize = 256;
+/// The most `SPBM_SETARRAY`'s strings take together, in bytes with their
+/// NULs (the PM Reference: "if the data exceeds 64KB").
+const MAX_SPIN_DATA: usize = 64 * 1024;
+/// The most characters of a spin field, and what it starts with
+/// (`SPBM_SETTEXTLIMIT`).
+const MAX_SPIN_TEXT: u32 = 255;
+/// The most characters `SPBS_PADWITHZEROS` pads a number to: what a LONG
+/// may need.
+const MAX_PADDED: usize = 11;
+/// `SPBCDATA` before its pointer: cbSize, ulTextLimit, lLowerLimit,
+/// lUpperLimit, idMasterSpb.
+const SPBCDATA_FIELDS_SIZE: usize = 20;
 /// `SPBS_FASTSPIN`: repeats of a held arrow before its step doubles.
 const FAST_SPIN_REPEATS: u32 = 10;
 /// `SPBS_FASTSPIN`: the largest step of a held arrow.
@@ -119,6 +129,23 @@ impl SpinState {
         }
     }
 
+    /// The value the field's `text` stands for: the current one while it
+    /// shows it (an array may hold a string twice), else [`Self::parse`]'s.
+    fn standing(&self, text: &str) -> Option<i32> {
+        let same = |s: &str| s.trim().to_lowercase() == text.trim().to_lowercase();
+        if matches!(&self.values, SpinValues::Array(_)) && self.text_of(self.current, 0).is_some_and(|s| same(&s)) {
+            return Some(self.current);
+        }
+        self.parse(text)
+    }
+
+    /// The limit nearest to `text`, a number outside the range.
+    fn nearest_limit(&self, text: &str) -> Option<i32> {
+        let SpinValues::Range { low, high } = self.values else { return None };
+        let v = text.trim().parse::<i128>().ok()?;
+        (v < i128::from(low)).then_some(low).or((v > i128::from(high)).then_some(high))
+    }
+
     /// `current` moved `steps` up (negative: down), wrapping round.
     pub fn spun(&self, steps: i64) -> Option<i32> {
         let (low, high) = match &self.values {
@@ -166,7 +193,7 @@ fn field_style(style: u32) -> u32 {
         SPBS_JUSTCENTER => ES_CENTER,
         _ => 0,
     };
-    WS_VISIBLE | (style & WS_TABSTOP) | just | if style & SPBS_READONLY != 0 { ES_READONLY } else { 0 }
+    WS_VISIBLE | (style & (WS_TABSTOP | WS_DISABLED)) | just | if style & SPBS_READONLY != 0 { ES_READONLY } else { 0 }
 }
 
 impl WindowManager {
@@ -190,6 +217,7 @@ impl WindowManager {
         let entry = self.create_window("WC_ENTRYFIELD".into(), hwnd, hmq);
         if let Some(w) = self.get_window_mut(entry) {
             (w.id, w.style, w.owner, w.visible) = (id, field_style(style), hwnd, true);
+            w.text_limit = MAX_SPIN_TEXT as usize;
         }
         if let Some(w) = self.get_window_mut(hwnd) {
             w.spin = Some(Box::new(SpinState { entry, auto: true, selected: hwnd, ..Default::default() }));
@@ -213,6 +241,12 @@ impl WindowManager {
 
     fn spin_state_mut(&mut self, hwnd: u32) -> Option<&mut SpinState> {
         self.get_window_mut(hwnd)?.spin.as_deref_mut()
+    }
+
+    /// The master of spin button `hwnd` while it lives, else itself.
+    fn spin_master(&self, hwnd: u32) -> u32 {
+        let master = self.spin_state(hwnd).map_or(0, |s| s.master);
+        if master != 0 && self.is_spin(master) { master } else { hwnd }
     }
 }
 
@@ -263,8 +297,11 @@ impl Loader {
                     _ => None,
                 };
                 let Some((high, low)) = range else { return Some(ok(false)) };
-                let w1 = mp1 == 0 || self.write_at::<i32>(super::we_exec::message_pointer(1, mp1), high).is_some();
-                let w2 = mp2 == 0 || self.write_at::<i32>(super::we_exec::message_pointer(2, mp2), low).is_some();
+                let (p_high, p_low) = (super::we_exec::message_pointer(1, mp1), super::we_exec::message_pointer(2, mp2));
+                // Both checked before either is written (ADR-0193 rule 6).
+                if [p_high, p_low].iter().any(|&p| !p.is_null() && !self.output_ok_at(p, 4)) { return Some(ok(false)); }
+                let w1 = p_high.is_null() || self.write_at::<i32>(p_high, high).is_some();
+                let w2 = p_low.is_null() || self.write_at::<i32>(p_low, low).is_some();
                 ok(w1 && w2)
             }
             SPBM_SETARRAY => {
@@ -272,20 +309,17 @@ impl Loader {
                 // The array at the program's width: pointers of 4 bytes, a
                 // WE program's of 8, it and its strings where they lie.
                 let array = super::we_exec::message_pointer(1, mp1);
-                if array.is_null() || count == 0 || count > MAX_SPIN_ITEMS {
+                if array.is_null() || count == 0 {
                     return Some(ok(false));
                 }
                 let cp = self.window_codepage(hwnd);
                 let step: u64 = if self.is_we() { 8 } else { 4 };
-                let mut items = Vec::with_capacity(count);
+                let mut items = Vec::new();
+                let mut data = 0;
                 for i in 0..count as u64 {
-                    let Some(p) = self.ptr_at(array, step * i) else { return Some(ok(false)) };
-                    let mut s = if p.is_null() { String::new() } else { self.string_cp_at(p, cp) };
-                    if s.len() > MAX_SPIN_ITEM_LEN {
-                        let mut end = MAX_SPIN_ITEM_LEN;
-                        while !s.is_char_boundary(end) { end -= 1; }
-                        s.truncate(end);
-                    }
+                    let Some(s) = self.ptr_at(array, step * i).and_then(|p| self.given_text(p, cp)) else { return Some(ok(false)) };
+                    data += super::codepage::cp_encode(&s, cp).len() + 1;
+                    if data > MAX_SPIN_DATA { return Some(ok(false)); }
                     items.push(s);
                 }
                 self.spin_set_values(hwnd, SpinValues::Array(items), false);
@@ -304,10 +338,12 @@ impl Loader {
                 let n = mp1 as i64;
                 ok(self.spin_by(hwnd, if msg == SPBM_SPINUP { n } else { -n }))
             }
+            SPBM_SETTEXTLIMIT if mp1 & 0xFFFF > MAX_SPIN_TEXT => ok(false),
             SPBM_SETTEXTLIMIT => {
                 let entry = self.shared.window_mgr.lock_or_recover().spin_state(hwnd).map_or(0, |s| s.entry);
                 if let Some(w) = self.shared.window_mgr.lock_or_recover().get_window_mut(entry) {
-                    w.text_limit = (mp1 & 0xFFFF) as usize;
+                    // (0, which would take nothing, is the default.)
+                    w.text_limit = if mp1 & 0xFFFF == 0 { MAX_SPIN_TEXT } else { mp1 & 0xFFFF } as usize;
                 }
                 self.spin_show_current(hwnd);
                 ok(true)
@@ -338,7 +374,7 @@ impl Loader {
             if keep {
                 return;
             }
-            s.parse(&text).unwrap_or_else(|| s.clamped(s.current))
+            s.parse(&text).or_else(|| s.nearest_limit(&text)).unwrap_or_else(|| s.clamped(s.current))
         };
         self.spin_set_current(hwnd, cur);
     }
@@ -362,7 +398,7 @@ impl Loader {
             let Some(s) = wm.spin_state(hwnd) else { return };
             let entry = s.entry;
             let pad = if style & SPBS_PADWITHZEROS != 0 {
-                wm.get_window(entry).map_or(0, |w| w.text_limit)
+                wm.get_window(entry).map_or(0, |w| w.text_limit.min(MAX_PADDED))
             } else { 0 };
             let Some(text) = s.text_of(s.current, pad) else { return };
             if wm.get_window(entry).is_none_or(|e| e.text == text) { return; }
@@ -371,10 +407,20 @@ impl Loader {
         self.show_field_text(super::pm_dialog::FieldText { entry, text, control: hwnd, code: SPBN_CHANGE, select_all: false });
     }
 
-    /// Spin `hwnd` `steps` values on (negative: back). FALSE when there is
-    /// nothing to spin.
+    /// Spin `hwnd` `steps` values on (negative: back), from what its field
+    /// holds: one that spins by itself takes a typed value first, the
+    /// nearer limit for a number out of range (the PM Reference: it "sends
+    /// itself an SPBM_QUERYVALUE message with SPBQ_ALWAYSUPDATE"). FALSE
+    /// when there is nothing to spin.
     fn spin_by(&self, hwnd: u32, steps: i64) -> bool {
-        let next = self.shared.window_mgr.lock_or_recover().spin_state(hwnd).and_then(|s| s.spun(steps));
+        let next = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let text = wm.spin_state(hwnd).and_then(|s| wm.get_window(s.entry)).map(|w| w.text.clone()).unwrap_or_default();
+            wm.spin_state_mut(hwnd).and_then(|s| {
+                if s.auto && let Some(v) = s.standing(&text).or_else(|| s.nearest_limit(&text)) { s.current = v; }
+                s.spun(steps)
+            })
+        };
         match next {
             Some(v) => { self.spin_set_current(hwnd, v); true }
             None => false,
@@ -391,8 +437,11 @@ impl Loader {
             let Some(entry) = wm.spin_state(hwnd).map(|s| s.entry) else { return false };
             let text = wm.get_window(entry).map(|w| w.text.clone()).unwrap_or_default();
             let Some(s) = wm.spin_state_mut(hwnd) else { return false };
-            let valid = s.parse(&text);
+            let valid = s.standing(&text);
             if let Some(v) = valid && mode != SPBQ_DONOTUPDATE {
+                s.current = v;
+            } else if mode == SPBQ_ALWAYSUPDATE && let Some(v) = s.nearest_limit(&text) {
+                // Out of range: the nearer limit, and still FALSE.
                 s.current = v;
             }
             (valid, entry)
@@ -414,7 +463,8 @@ impl Loader {
                 self.write_at::<i32>(storage, cur)
             } else {
                 let mut bytes = super::codepage::cp_encode(&text, self.window_codepage(hwnd));
-                bytes.truncate(size - 1);
+                let cp = self.window_codepage(hwnd);
+                bytes.truncate(super::codepage::whole_characters(&bytes[..bytes.len().min(size - 1)], cp));
                 bytes.push(0);
                 self.write_bytes_at(storage, &bytes)
             };
@@ -468,7 +518,12 @@ impl Loader {
         // The focus stays in (or goes to) a field of the group.
         let target = self.spin_target(hwnd);
         let focus = self.shared.window_mgr.lock_or_recover().focus_hwnd();
-        if self.shared.window_mgr.lock_or_recover().spin_of(focus).is_none() {
+        let (in_a_field, auto) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            (wm.spin_of(focus).is_some(), wm.spin_state(hwnd).is_some_and(|s| s.auto))
+        };
+        // (Not of one the program spins, SPBM_SETMASTER(NULLHANDLE).)
+        if !in_a_field && auto {
             self.set_focus_window(entry);
         }
         self.repaint_control(hwnd);
@@ -534,10 +589,7 @@ impl Loader {
             }
             return false;
         };
-        let master = {
-            let wm = self.shared.window_mgr.lock_or_recover();
-            wm.spin_state(hwnd).map_or(hwnd, |s| if s.master != 0 { s.master } else { hwnd })
-        };
+        let master = self.shared.window_mgr.lock_or_recover().spin_master(hwnd);
         if fs & KC_KEYUP != 0 {
             self.shared.window_mgr.lock_or_recover().notify_owner(master, SPBN_ENDSPIN, hwnd);
         } else {
@@ -552,7 +604,7 @@ impl Loader {
             EN_CHANGE => self.shared.window_mgr.lock_or_recover().notify_owner(hwnd, SPBN_CHANGE, hwnd),
             EN_SETFOCUS => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
-                let master = wm.spin_state(hwnd).map_or(0, |s| if s.master != 0 { s.master } else { hwnd });
+                let master = wm.spin_master(hwnd);
                 if let Some(m) = wm.spin_state_mut(master) {
                     m.selected = hwnd;
                 }
@@ -561,6 +613,34 @@ impl Loader {
             EN_KILLFOCUS => self.shared.window_mgr.lock_or_recover().notify_owner(hwnd, SPBN_KILLFOCUS, 0),
             _ => {}
         }
+    }
+
+    /// What of `text`, pasted by its user, field `field` takes: digits and
+    /// minus signs in the field of a `SPBS_NUMERICONLY` spin button,
+    /// everything elsewhere.
+    pub(super) fn spin_takes(&self, field: u32, text: &str) -> String {
+        let wm = self.shared.window_mgr.lock_or_recover();
+        let numeric = wm.spin_of(field).and_then(|s| wm.get_window(s)).is_some_and(|w| w.style & SPBS_NUMERICONLY != 0);
+        text.chars().filter(|c| !numeric || c.is_ascii_digit() || *c == '-').collect()
+    }
+
+    /// `WinCreateWindow`'s control data `pctl` (`SPBCDATA`) for a spin
+    /// button: its text limit, limits and master, each where it gives one.
+    pub(super) fn init_spin(&self, hwnd: u32, pctl: super::guest_ptr::GuestPtr) {
+        if pctl.is_null() || !self.shared.window_mgr.lock_or_recover().is_spin(hwnd) { return; }
+        let Some(ctl) = self.read_bytes_at(pctl, SPBCDATA_FIELDS_SIZE) else { return };
+        let long = |at: usize| u32::from_le_bytes([ctl[at], ctl[at + 1], ctl[at + 2], ctl[at + 3]]);
+        if (long(0) as usize) < SPBCDATA_FIELDS_SIZE { return; }
+        let (limit, low, high, id) = (long(4), long(8) as i32, long(12) as i32, long(16));
+        if (1..=MAX_SPIN_TEXT).contains(&limit) { self.spin_message(hwnd, SPBM_SETTEXTLIMIT, limit, 0); }
+        if low < high { self.spin_message(hwnd, SPBM_SETLIMITS, high as u32, low as u32); }
+        let master = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let parent = wm.get_window(hwnd).map_or(0, |w| w.parent);
+            let siblings = wm.get_window(parent).map(|p| p.children.clone()).unwrap_or_default();
+            siblings.into_iter().find(|&c| id != 0 && c != hwnd && wm.is_spin(c) && wm.get_window(c).is_some_and(|w| w.id == id))
+        };
+        if let Some(master) = master { self.spin_message(hwnd, SPBM_SETMASTER, master, 0); }
     }
 
     /// Whether the field of a `SPBS_NUMERICONLY` spin button refuses the
@@ -927,5 +1007,102 @@ mod tests {
         fx.send(servant, WM_CHAR, KC_VIRTUALKEY, VK_UP << WM_CHAR_VKEY_SHIFT);
         assert_eq!(fx.text(servant), "1");
         let _ = mfield;
+    }
+
+    /// PM Reference, `SPBM_SETMASTER`: a spin button sends itself
+    /// SPBM_QUERYVALUE with SPBQ_ALWAYSUPDATE before it spins, which takes
+    /// the nearer limit for a number out of range.
+    #[test]
+    fn it_spins_from_what_was_typed() {
+        let fx = fixture();
+        let (h, _) = fx.spin(SPBS_MASTER, 7);
+        fx.send(h, SPBM_SETLIMITS, 100, 0);
+        fx.set_text(h, "50");
+        assert_eq!((fx.send(h, SPBM_SPINUP, 1, 0), fx.text(h).as_str()), (1, "51"));
+        fx.set_text(h, "7000000000");
+        assert_eq!((fx.send(h, SPBM_SPINDOWN, 1, 0), fx.text(h).as_str()), (1, "99"));
+        fx.set_text(h, "-5");
+        assert_eq!((fx.query(h, SPBQ_ALWAYSUPDATE), fx.text(h).as_str()), ((0, 0), "0"), "FALSE all the same");
+        fx.set_text(h, "abc");
+        assert_eq!((fx.query(h, SPBQ_ALWAYSUPDATE).0, fx.text(h).as_str()), (0, "0"), "the last valid value");
+        // One the program spins keeps to its own value.
+        fx.send(h, SPBM_SETCURRENTVALUE, 10, 0);
+        fx.send(h, SPBM_SETMASTER, 0, 0);
+        fx.set_text(h, "50");
+        assert_eq!((fx.send(h, SPBM_SPINUP, 1, 0), fx.text(h).as_str()), (1, "11"));
+    }
+
+    /// An array that holds a string twice is spun through, long strings are
+    /// kept whole, and one that cannot be read refuses all.
+    #[test]
+    fn an_array_is_taken_whole_or_not_at_all() {
+        let fx = fixture();
+        let (h, _) = fx.spin(SPBS_MASTER, 7);
+        let long = "x".repeat(1000);
+        fx.loader.guest_write_bytes(0x9_1000, b"a\0b\0").unwrap();
+        fx.loader.guest_write_bytes(0x9_2000, format!("{long}\0").as_bytes()).unwrap();
+        let array = |ptrs: [u32; 4]| {
+            fx.loader.guest_write_bytes(0x9_0000, &ptrs.map(u32::to_le_bytes).concat()).unwrap();
+            fx.send(h, SPBM_SETARRAY, 0x9_0000, 4)
+        };
+        assert_eq!(array([0x9_1000, 0x9_1002, 0x9_1000, 0x9_2000]), 1);
+        let walked = [(); 4].map(|_| { fx.send(h, SPBM_SPINUP, 1, 0); fx.query(h, SPBQ_UPDATEIFVALID).1 });
+        assert_eq!(walked, [1, 2, 3, 0]);
+        fx.send(h, SPBM_SETCURRENTVALUE, 3, 0);
+        assert_eq!(fx.text(h), long);
+        assert_eq!(array([0x9_1000, 0xE000_0000, 0x9_1000, 0x9_1000]), 0);
+        assert_eq!(fx.text(h), long, "unchanged");
+        // More than 64 KB of strings.
+        fx.loader.guest_write_bytes(0x9_2000, format!("{}\0", "y".repeat(4000)).as_bytes()).unwrap();
+        fx.loader.guest_write_bytes(0x9_0000, &[0x9_2000u32; 17].map(u32::to_le_bytes).concat()).unwrap();
+        assert_eq!((fx.send(h, SPBM_SETARRAY, 0x9_0000, 16), fx.send(h, SPBM_SETARRAY, 0x9_0000, 17)), (1, 0));
+    }
+
+    #[test]
+    fn text_limits_padding_and_pasted_text_keep_to_the_pages() {
+        let fx = fixture();
+        let (h, e) = fx.spin(SPBS_MASTER | SPBS_NUMERICONLY | SPBS_PADWITHZEROS, 7);
+        fx.send(h, SPBM_SETLIMITS, 100, -100i32 as u32);
+        fx.send(h, SPBM_SETCURRENTVALUE, 5, 0);
+        assert_eq!(fx.text(h), "00000000005", "11 characters at most");
+        assert_eq!((fx.send(h, SPBM_SETTEXTLIMIT, 256, 0), fx.send(h, SPBM_SETTEXTLIMIT, 3, 0)), (0, 1));
+        assert_eq!(fx.text(h), "005");
+        assert_eq!(fx.loader.spin_takes(e, "a-1b2"), "-12");
+        // Both limits' places are checked before either is written.
+        fx.loader.guest_write_bytes(0x9_0000, &[7; 4]).unwrap();
+        assert_eq!(fx.send(h, SPBM_QUERYLIMITS, 0x9_0000, 0xE000_0000), 0);
+        assert_eq!(fx.loader.guest_read::<[u8; 4]>(0x9_0000), Some([7; 4]));
+    }
+
+    /// `SPBCDATA`, and a master that is gone.
+    #[test]
+    fn control_data_joins_a_master_which_may_go() {
+        let fx = fixture();
+        let (master, _) = fx.spin(SPBS_MASTER, 70);
+        let (h, e) = fx.spin(0, 71);
+        let data = [24, 5, 1, 9, 70].map(u32::to_le_bytes).concat();
+        fx.loader.guest_write_bytes(0x9_0000, &data).unwrap();
+        fx.loader.init_spin(h, crate::loader::guest_ptr::GuestPtr::narrow(0x9_0000));
+        assert_eq!((fx.text(h).as_str(), fx.query(h, SPBQ_DONOTUPDATE)), ("1", (1, 1)));
+        {
+            let wm = fx.loader.shared.window_mgr.lock_or_recover();
+            assert_eq!((wm.get_window(e).unwrap().text_limit, wm.spin_master(h)), (5, master));
+        }
+        fx.notes();
+        fx.loader.shared.window_mgr.lock_or_recover().destroy_window(master);
+        fx.loader.dispatch_builtin_control(h, WM_CHAR, KC_VIRTUALKEY | KC_SCANCODE, VK_UP << WM_CHAR_VKEY_SHIFT);
+        assert!(fx.notes().iter().any(|n| (n.0, n.1) == (71, SPBN_UPARROW)), "its own owner hears");
+    }
+
+    /// WinEnableWindow: the parts look disabled with the whole.
+    #[test]
+    fn the_parts_are_disabled_with_their_spin_button() {
+        let fx = fixture();
+        let (h, e) = fx.spin(SPBS_MASTER, 7);
+        for on in [false, true] {
+            fx.loader.win_enable_window(0, h, on);
+            let style = fx.loader.shared.window_mgr.lock_or_recover().get_window(e).unwrap().style;
+            assert_eq!(style & WS_DISABLED == 0, on);
+        }
     }
 }

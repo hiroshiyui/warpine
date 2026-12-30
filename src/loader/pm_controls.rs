@@ -107,7 +107,7 @@ pub(super) fn measure_tabbed(face: FontSpec, stop: i32) -> impl Fn(&str) -> i32 
 }
 
 /// How an edit control measures its text: an MLE with its tab stops.
-fn edit_measure(win: &super::pm_types::OS2Window, multiline: bool, face: FontSpec)
+pub(super) fn edit_measure(win: &super::pm_types::OS2Window, multiline: bool, face: FontSpec)
                 -> impl Fn(&str) -> i32 + Copy + 'static {
     measure_tabbed(face, if multiline { super::pm_mle::tab_stop(win) } else { 0 })
 }
@@ -117,6 +117,11 @@ fn edit_measure(win: &super::pm_types::OS2Window, multiline: bool, face: FontSpe
 /// keep the system row).
 pub(super) fn mle_row_h(face: FontSpec) -> i32 {
     CONTROL_LINE_H.max(face.px as i32 + CONTROL_LINE_H - font::SYSTEM_FONT_PX as i32)
+}
+
+/// The height of `rows` rows of an MLE, at most what an `i32` holds.
+pub(super) fn mle_rows_h(rows: usize, face: FontSpec) -> i32 {
+    i32::try_from(rows).unwrap_or(i32::MAX).saturating_mul(mle_row_h(face))
 }
 
 /// Number of whole text rows that fit in a control `cy` pixels high: rows run
@@ -194,7 +199,7 @@ fn listbox_top(top_row: usize, count: usize, visible: usize) -> usize {
 }
 
 /// Signed x / y of a mouse message's mp1 (POINTS: two SHORTs).
-fn mouse_pos(mp1: u32) -> (i32, i32) {
+pub(super) fn mouse_pos(mp1: u32) -> (i32, i32) {
     ((mp1 & 0xFFFF) as i16 as i32, (mp1 >> 16) as i16 as i32)
 }
 
@@ -266,7 +271,7 @@ fn typing_overflow(win: &super::pm_types::OS2Window, buf: &EditBuffer, face: Fon
     let (_, fcy, flags) = win.mle.format_rect?;
     if flags & MLFFMTRECT_LIMITVERT != 0 {
         let rows = buf.lines().len();
-        let h = rows as i32 * mle_row_h(face);
+        let h = mle_rows_h(rows, face);
         if rows > rows_before && h > fcy { return Some((MLN_PIXVERTOVERFLOW, (h - fcy) as u32)); }
     }
     let limit = horizontal_limit(win)?;
@@ -348,7 +353,7 @@ pub(super) fn read_only_style(class: &str) -> u32 {
 }
 
 /// Store the caret and selection of `buf` in its window.
-fn store_selection(win: &mut super::pm_types::OS2Window, buf: &EditBuffer) {
+pub(super) fn store_selection(win: &mut super::pm_types::OS2Window, buf: &EditBuffer) {
     win.edit_caret = buf.caret();
     win.edit_anchor = buf.anchor();
 }
@@ -411,7 +416,7 @@ pub(super) const BUTTON_IMAGE_INSET: i32 = 4;
 /// the pointer (see [`row_under_pointer`]; clamped to the text), then the
 /// nearest caret position in it, allowing for the horizontal scroll of the
 /// caret's line. Text is measured in `face`.
-fn edit_pos_at(win: &super::pm_types::OS2Window, multiline: bool, face: FontSpec, cy: i32,
+pub(super) fn edit_pos_at(win: &super::pm_types::OS2Window, multiline: bool, face: FontSpec, cy: i32,
                (local_x, local_y): (i32, i32)) -> usize {
     let buf = edit_buffer(win, multiline, face);
     let lines = buf.lines();
@@ -845,6 +850,7 @@ impl Loader {
     /// control's selection is extended to the pointer instead.
     pub(super) fn control_button_down(&self, hwnd: u32, class: &str, cy: i32, mp1: u32, mp2: u32) -> ApiResult {
         let (local_x, local_y) = mouse_pos(mp1);
+        if class == CLASS_MLE && self.mle_discards_input(hwnd, true) { return ApiResult::Normal(1); }
         self.show_caret(hwnd);
         let extend = (mp2 >> 16) & KC_SHIFT != 0;
         let old_focus = {
@@ -954,6 +960,7 @@ impl Loader {
             return ApiResult::Normal(1);
         }
         let multiline = class == CLASS_MLE;
+        if multiline && self.mle_discards_input(hwnd, false) { return ApiResult::Normal(1); }
         let changed = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let face = self.control_face(&wm, hwnd);
@@ -1166,6 +1173,7 @@ impl Loader {
     /// [`Self::control_char`] without the overflow notification: whether
     /// the control took the key.
     fn control_char_once(&self, hwnd: u32, class: &str, (mp1, mp2): (u32, u32), paste: &str) -> bool {
+        if class == CLASS_MLE && self.mle_discards_input(hwnd, mp1 & KC_KEYUP == 0) { return true; }
         self.show_caret(hwnd);
         // Characters arrive in the codepage of the control's message queue.
         let codepage = self.window_codepage(hwnd);
@@ -1174,8 +1182,11 @@ impl Loader {
         let handled = enabled && if let Some(cmd) = clipboard_key(class, mp1, mp2) {
             // CUA clipboard keys; the release of the chord is swallowed too.
             if mp1 & KC_KEYUP == 0 {
-                self.edit_clipboard(hwnd, class == CLASS_MLE, cmd, true, paste);
+                self.edit_clipboard(hwnd, class == CLASS_MLE, cmd, true, &self.spin_takes(hwnd, paste));
             }
+            true
+        } else if let Some(page) = super::pm_mle::side_page_key(class, mp1, mp2) {
+            if mp1 & KC_KEYUP == 0 { self.mle_scroll(hwnd, WM_HSCROLL, page << 16); }
             true
         } else if class == CLASS_MLE && is_plain_tab(mp1, mp2) && !self.mle_ignores_tab(hwnd) {
             // Tab goes into the text of an MLE without MLS_IGNORETAB; with
@@ -2524,7 +2535,8 @@ bbbb");
         assert!(mle_overflows(&fx, mle).is_empty());
         // A tab stop the tabbed line no longer fits at.
         fx.with(mle, |win| { win.text = "a\tb".into(); win.mle.format_rect = Some((80, 0, MLFFMTRECT_LIMITHORZ)); });
-        assert_eq!(fx.send(mle, MLM_SETTABSTOP, 150, 0), 64, "refused: the old interval");
+        assert_eq!(fx.send(mle, MLM_SETTABSTOP, 150, 0) as i32, -1, "refused");
+        assert_eq!(fx.send(mle, MLM_QUERYTABSTOP, 0, 0), 64, "the old interval");
         assert_eq!(mle_overflows(&fx, mle)[0][0], MLFEFR_TABSTOP);
         // Word wrap that would take the text below a one-row rectangle.
         fx.with(mle, |win| {
@@ -2795,7 +2807,7 @@ bbbb");
         assert_eq!(fx.send(mle, MLM_CHARFROMLINE, 99, 0), 12, "past the last line: the last");
         assert_eq!(fx.send(mle, MLM_LINEFROMCHAR, 5, 0), 1);
         assert_eq!(fx.send(mle, MLM_LINEFROMCHAR, 13, 0), 3);
-        assert_eq!(fx.send(mle, MLM_QUERYLINELENGTH, 5, 0), 6, "cdef and its CR LF");
+        assert_eq!(fx.send(mle, MLM_QUERYLINELENGTH, 5, 0), 5, "def and its CR LF");
         assert_eq!(fx.send(mle, MLM_QUERYLINELENGTH, 12, 0), 1, "the last line has no break");
         fx.send(mle, MLM_SETSEL, 7, 7);
         assert_eq!(fx.send(mle, MLM_LINEFROMCHAR, u32::MAX, 0), 1, "-1: the cursor");
@@ -3311,7 +3323,7 @@ bbbb");
         assert_eq!(fx.send(mle, MLM_QUERYSEL, MLFQS_MINSEL, 0), 1);
         assert_eq!(fx.send(mle, MLM_QUERYSEL, MLFQS_MAXSEL, 0), 6);
         assert_eq!(fx.send(mle, MLM_QUERYSEL, MLFQS_MINMAXSEL, 0), 1 | (6 << 16));
-        assert_eq!(fx.send(mle, MLM_CUT, 0, 0), 1);
+        assert_eq!(fx.send(mle, MLM_CUT, 0, 0), 5, "bytes");
         assert_eq!(fx.text(mle), "owo");
         assert_eq!(fx.loader.shared.window_mgr.lock_or_recover().clip.text, "ne\r\nt");
         assert!(fx.posted().iter().any(|&(_, m, mp1, _)| m == WM_CONTROL && mp1 >> 16 == MLN_CHANGE));

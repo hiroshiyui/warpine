@@ -138,6 +138,10 @@ const SEARCH_64: SearchLayout =
 pub const MAX_TRANSFER: u32 = 64 * 1024;
 /// The tab interval in pels an MLE starts with (Warpine's own).
 pub const DEFAULT_TAB_STOP: i32 = 64;
+/// The widest tab interval taken (Warpine's own bound).
+const MAX_TAB_STOP: i32 = i16::MAX as i32;
+/// `MLM_SETTABSTOP`'s and `MLM_QUERYTABSTOP`'s failure: below 0.
+const TAB_STOP_ERROR: u32 = -1i32 as u32;
 
 /// The colour indices `MLM_QUERYTEXTCOLOR` / `MLM_QUERYBACKCOLOR` answer
 /// in `MLE_INDEX` mode: black, white and `CLR_BLUE` … `CLR_PALEGRAY`.
@@ -328,6 +332,11 @@ impl MleState {
     }
 }
 
+/// Whether `win` undoes changes: not with `MLS_DISABLEUNDO`.
+fn undo_allowed(win: &OS2Window) -> bool {
+    win.style & MLS_DISABLEUNDO == 0
+}
+
 /// Put snapshot `s`'s text and selection into `win`.
 fn apply(win: &mut OS2Window, s: &Snapshot) {
     win.text = s.text.clone();
@@ -342,6 +351,7 @@ fn apply(win: &mut OS2Window, s: &Snapshot) {
 /// it; with more, they go to the redo history. Returns whether there was
 /// one.
 pub fn undo(win: &mut OS2Window) -> bool {
+    if !undo_allowed(win) { return false; }
     let Some(before) = win.mle.undo.pop() else { return false };
     let now = std::sync::Arc::new(Snapshot::of(win));
     apply(win, &before);
@@ -352,6 +362,7 @@ pub fn undo(win: &mut OS2Window) -> bool {
 /// Redo the change `win`'s last undo took back (ADR-0174); FALSE when
 /// there is none.
 pub fn redo(win: &mut OS2Window) -> bool {
+    if !undo_allowed(win) { return false; }
     let Some(after) = win.mle.redo.pop() else { return false };
     let now = std::sync::Arc::new(Snapshot::of(win));
     apply(win, &after);
@@ -419,11 +430,10 @@ pub fn line_of(lines: &[std::ops::Range<usize>], ipt: usize) -> usize {
     lines.partition_point(|l| l.start <= ipt).saturating_sub(1)
 }
 
-/// The characters of line `line`, its break included: up to the next
-/// line's start, or the end of the text `len`.
-pub fn line_len(lines: &[std::ops::Range<usize>], line: usize, len: usize) -> usize {
-    let start = lines.get(line).map_or(len, |l| l.start);
-    lines.get(line + 1).map_or(len, |n| n.start) - start
+/// Where the line insertion point `ipt` is in ends, its break included:
+/// the next line's start, or the end of the text `len`.
+pub fn line_end(lines: &[std::ops::Range<usize>], ipt: usize, len: usize) -> usize {
+    lines.get(line_of(lines, ipt) + 1).map_or(len, |n| n.start)
 }
 
 /// `chars[at..]` starts with `pat`, case ignored unless `case`.
@@ -441,28 +451,92 @@ pub fn find(chars: &[char], pat: &[char], start: usize, stop: usize, case: bool)
     (start..=stop.saturating_sub(pat.len())).find(|&i| i + pat.len() <= stop && matches_at(chars, i, pat, case))
 }
 
-/// `chars` with every match of `pat` in `start..stop` replaced by `with`;
-/// how many were replaced. `None` when the result would pass `limit`
-/// characters.
-pub fn replace_all(chars: &[char], pat: &[char], with: &[char], start: usize, stop: usize, case: bool,
-                   limit: usize) -> Option<(Vec<char>, usize)> {
-    let stop = stop.min(chars.len());
-    let mut out = chars[..start.min(stop)].to_vec();
-    let mut i = start.min(stop);
-    let mut n = 0;
-    while i < stop {
-        if !pat.is_empty() && i + pat.len() <= stop && matches_at(chars, i, pat, case) {
-            if out.len() + with.len() + (chars.len() - i - pat.len()) > limit { return None; }
-            out.extend_from_slice(with);
-            i += pat.len();
-            n += 1;
+/// A text with its replacements made ([`replace_all`]).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Replaced {
+    pub text: Vec<char>,
+    /// How many matches were replaced.
+    pub count: usize,
+    /// The caret, still at the text it was at (after the replacement when
+    /// it was inside a match).
+    pub caret: usize,
+}
+
+/// `chars` with every match of `pat` that lies in one of `ranges` replaced
+/// by `with`. `None` when the result would pass `limit` characters.
+pub fn replace_all(chars: &[char], (pat, with): (&[char], &[char]), ranges: &[std::ops::Range<usize>], case: bool,
+                   limit: usize, caret: usize) -> Option<Replaced> {
+    let mut r = Replaced { text: Vec::with_capacity(chars.len()), count: 0, caret: 0 };
+    let mut i = 0;
+    let caret = caret.min(chars.len());
+    while i < chars.len() {
+        if i == caret { r.caret = r.text.len(); }
+        let end = i + pat.len();
+        if end > i && ranges.iter().any(|w| i >= w.start && end <= w.end) && matches_at(chars, i, pat, case) {
+            if r.text.len() + with.len() + (chars.len() - end) > limit { return None; }
+            r.text.extend_from_slice(with);
+            if (i + 1..end).contains(&caret) { r.caret = r.text.len(); }
+            i = end;
+            r.count += 1;
         } else {
-            out.push(chars[i]);
+            r.text.push(chars[i]);
             i += 1;
         }
     }
-    out.extend_from_slice(&chars[stop..]);
-    Some((out, n))
+    if caret == chars.len() { r.caret = r.text.len(); }
+    Some(r)
+}
+
+/// `text` as `CF_TEXT` in codepage `cp`: its line ends as CR LF.
+pub fn cf_text(text: &str, cp: u32) -> Vec<u8> {
+    let chars: Vec<char> = text.chars().collect();
+    let (mut i, mut out) = (0, String::with_capacity(text.len()));
+    while i < chars.len() {
+        let (next, piece) = export_piece(&chars, i, MLFIE_CFTEXT, false);
+        out.push_str(&piece);
+        i = next;
+    }
+    super::codepage::cp_encode(&out, cp)
+}
+
+/// How many of `bytes` `MLM_IMPORT` takes: no character and no line break
+/// is cut in two (the PM Reference), so not a lead byte alone at the end,
+/// nor a CR whose LF may follow in the next buffer.
+pub fn importable(bytes: &[u8], cp: u32) -> usize {
+    let whole = &bytes[..super::codepage::whole_characters(bytes, cp)];
+    whole.iter().rposition(|&b| b != b'\r').map_or(0, |i| i + 1)
+}
+
+/// Insertion point `at` of `chars`, never between the CR and LF of a line
+/// break and never past the text's end.
+fn round_point(chars: &[char], at: usize) -> usize {
+    let at = at.min(chars.len());
+    let split = at > 0 && chars.get(at) == Some(&'\n') && chars[at - 1] == '\r';
+    at - usize::from(split)
+}
+
+/// The scroll-bar command of Ctrl+PageUp / Ctrl+PageDown in an MLE: a page
+/// to the left or right (the PM Reference). `None` for other keys and
+/// classes.
+pub fn side_page_key(class: &str, mp1: u32, mp2: u32) -> Option<u32> {
+    if class != super::pm_controls::CLASS_MLE || mp1 & (KC_VIRTUALKEY | KC_CTRL | KC_ALT) != KC_VIRTUALKEY | KC_CTRL { return None; }
+    match mp2 >> WM_CHAR_VKEY_SHIFT {
+        VK_PAGEUP => Some(SB_PAGEUP),
+        VK_PAGEDOWN => Some(SB_PAGEDOWN),
+        _ => None,
+    }
+}
+
+/// What an MLE's `MLECTLDATA` holds before its pointer: cbCtlData and
+/// afIEFormat (USHORTs), cchText, iptAnchor, iptCursor, cxFormat, cyFormat
+/// and afFormatFlags (LONGs).
+const MLECTLDATA_FIELDS_SIZE: u32 = 28;
+
+/// What a change to an MLE's text makes of it.
+struct Edit {
+    text: Vec<char>,
+    /// The selection after it, `(anchor, caret)`.
+    sel: (usize, usize),
 }
 
 /// The format rectangle of MLE `w` that follows its window: the window's
@@ -488,21 +562,29 @@ impl super::Loader {
             MLM_SETCHANGED => self.with_mle(hwnd, |w| {
                 std::mem::replace(&mut w.mle.changed, mp1 & 0xFFFF != 0) as u32
             }),
-            MLM_QUERYUNDO => self.with_mle(hwnd, |w| w.mle.can_undo() as u32),
+            MLM_QUERYUNDO => self.with_mle(hwnd, |w| (undo_allowed(w) && w.mle.can_undo()) as u32),
             MLM_RESETUNDO => self.with_mle(hwnd, |w| { w.mle.reset_undo(); 1 }),
             MLM_UNDO => self.mle_undo(hwnd, false),
             MLM_WRPREDO => self.mle_undo(hwnd, true),
-            MLM_WRPQUERYREDO => self.with_mle(hwnd, |w| w.mle.can_redo() as u32),
+            MLM_WRPQUERYREDO => self.with_mle(hwnd, |w| (undo_allowed(w) && w.mle.can_redo()) as u32),
             MLM_WRPSETUNDOLEVELS => self.with_mle(hwnd, |w| w.mle.set_levels(mp1 as usize) as u32),
             MLM_WRPQUERYUNDOLEVELS => self.with_mle(hwnd, |w| w.mle.levels() as u32),
             MLM_QUERYTEXTLENGTH => {
                 let cp = self.window_codepage(hwnd);
                 self.with_mle(hwnd, |w| super::codepage::cp_encode(&w.text, cp).len() as u32)
             }
-            MLM_SETTEXTLIMIT => self.with_mle(hwnd, |w| { w.text_limit = mp1 as usize; 0 }),
+            // Not below the text there is: by how much it would pass is the
+            // answer. None for a limit of 0 or less.
+            MLM_SETTEXTLIMIT => self.with_mle(hwnd, |w| {
+                let limit = usize::try_from(mp1 as i32).unwrap_or(0);
+                let over = w.text.chars().count().saturating_sub(limit);
+                if limit > 0 && over > 0 { return over as u32; }
+                w.text_limit = limit;
+                0
+            }),
             MLM_QUERYTEXTLIMIT => self.with_mle(hwnd, |w| w.text_limit as u32),
             MLM_INSERT => self.mle_insert(hwnd, message_pointer(1, mp1)),
-            MLM_DELETE => self.mle_delete(hwnd, mp1 as usize, mp2 as usize),
+            MLM_DELETE => self.mle_delete(hwnd, mp1 as i32, mp2 as usize),
             MLM_SEARCH => self.mle_search(hwnd, mp1, message_pointer(2, mp2)),
             MLM_SETIMPORTEXPORT => {
                 // The buffer's address as the word Warpine keeps: a WE
@@ -520,7 +602,11 @@ impl super::Loader {
             MLM_QUERYIMPORTEXPORT => {
                 let (buf, size) = self.with_mle_value(hwnd, |w| w.mle.transfer);
                 // The buffer's address at the program's width, as it gave it.
-                let place = message_pointer(1, mp1);
+                let (place, size_place) = (message_pointer(1, mp1), message_pointer(2, mp2));
+                // Both checked before either is written (ADR-0193 rule 6).
+                let width = if self.is_we() { 8 } else { 4 };
+                let writable = |p: GuestPtr, n: usize| p.is_null() || self.output_ok_at(p, n);
+                if !writable(place, width) || !writable(size_place, 4) { return Some(0); }
                 // (None is written for NULL: code review of round
                 // thirty-four.)
                 let address = place.is_null() || if self.is_we() {
@@ -528,31 +614,33 @@ impl super::Loader {
                 } else {
                     self.write_at::<u32>(place, buf).is_some()
                 };
-                let ok = address
-                    && (mp2 == 0 || self.write_at::<u32>(message_pointer(2, mp2), size).is_some());
+                let ok = address && (size_place.is_null() || self.write_at::<u32>(size_place, size).is_some());
                 (ok && buf != 0) as u32
             }
             MLM_FORMAT => self.with_mle(hwnd, |w| {
-                if !matches!(mp1, MLFIE_CFTEXT | MLFIE_NOTRANS | MLFIE_WINFMT) { return 0; }
-                w.mle.format = mp1;
-                1
+                // The previous format; one that is none changes nothing.
+                let previous = w.mle.format;
+                let format = mp1 & 0xFFFF;
+                if matches!(format, MLFIE_CFTEXT | MLFIE_NOTRANS | MLFIE_WINFMT) { w.mle.format = format; }
+                previous
             }),
             MLM_IMPORT => self.mle_import(hwnd, message_pointer(1, mp1), mp2),
             MLM_EXPORT => self.mle_export(hwnd, message_pointer(1, mp1), message_pointer(2, mp2)),
-            MLM_QUERYFORMATTEXTLENGTH => self.mle_formatted_len(hwnd, mp1 as usize, Some(mp2 as usize)),
-            MLM_QUERYFORMATLINELENGTH => self.mle_formatted_len(hwnd, mp1 as usize, None),
+            MLM_QUERYFORMATTEXTLENGTH => self.mle_formatted_len(hwnd, mp1 as i32, (mp2 != u32::MAX).then_some(mp2 as usize)),
+            MLM_QUERYFORMATLINELENGTH => self.mle_formatted_len(hwnd, mp1 as i32, None),
             MLM_QUERYSELTEXT => self.mle_query_sel_text(hwnd, message_pointer(1, mp1)),
             MLM_SETTABSTOP => {
-                let pels = (mp1 & 0xFFFF) as i16 as i32;
-                if pels > 0 {
-                    let (saved, before) = self.mle_before_change(hwnd);
-                    self.with_mle(hwnd, |w| { w.mle.tab_stop = pels; 0 });
-                    if saved.is_some_and(|saved| self.mle_change_fits(hwnd, saved, before, MLFEFR_TABSTOP)) {
-                        self.repaint_control(hwnd);
-                    }
+                let pels = mp1 as i32;
+                if mp2 != 0 || !(1..=MAX_TAB_STOP).contains(&pels) { return Some(TAB_STOP_ERROR); }
+                let (saved, before) = self.mle_before_change(hwnd);
+                self.with_mle(hwnd, |w| { w.mle.tab_stop = pels; 0 });
+                if !saved.is_some_and(|saved| self.mle_change_fits(hwnd, saved, before, MLFEFR_TABSTOP)) {
+                    return Some(TAB_STOP_ERROR);
                 }
-                self.with_mle(hwnd, |w| tab_stop(w) as u32)
+                self.repaint_control(hwnd);
+                pels as u32
             }
+            MLM_QUERYTABSTOP if mp1 != 0 || mp2 != 0 => TAB_STOP_ERROR,
             MLM_QUERYTABSTOP => self.with_mle(hwnd, |w| tab_stop(w) as u32),
             MLM_DISABLEREFRESH => {
                 self.shared.window_mgr.lock_or_recover().refresh_disabled.insert(hwnd);
@@ -739,24 +827,23 @@ impl super::Loader {
         self.shared.window_mgr.lock_or_recover().get_window(hwnd).map_or_else(T::default, f)
     }
 
-    /// MLE `hwnd`'s characters, format and, in `MLFIE_WINFMT`, its soft
-    /// line breaks.
-    fn mle_export_view(&self, hwnd: u32) -> (Vec<char>, u32, std::collections::HashSet<usize>) {
-        let (chars, format) = self.with_mle_value(hwnd, |w| (w.text.chars().collect::<Vec<char>>(), w.mle.format));
+    /// MLE `hwnd`'s characters and, in `MLFIE_WINFMT`, its soft line breaks.
+    fn mle_export_view(&self, hwnd: u32, format: u32) -> (Vec<char>, std::collections::HashSet<usize>) {
+        let chars = self.with_mle_value(hwnd, |w| w.text.chars().collect::<Vec<char>>());
         let soft = if format == MLFIE_WINFMT {
             self.mle_lines(hwnd).map(|v| soft_breaks(&v.lines)).unwrap_or_default()
         } else {
             Default::default()
         };
-        (chars, format, soft)
+        (chars, soft)
     }
 
-    /// The text from character `from` on, exported in the MLE's format, as
-    /// whole pieces of at most `budget` bytes in all: the bytes and the
-    /// index after the last piece taken. `to` stops it earlier.
-    fn mle_export_bytes(&self, hwnd: u32, from: usize, to: Option<usize>, budget: usize) -> (Vec<u8>, usize) {
+    /// The text from character `from` to `to` (or its end), exported in
+    /// `format`, as whole pieces of at most `budget` bytes in all: the bytes
+    /// and the index after the last piece taken.
+    fn mle_export_bytes(&self, hwnd: u32, format: u32, (from, to): (usize, Option<usize>), budget: usize) -> (Vec<u8>, usize) {
         let cp = self.window_codepage(hwnd);
-        let (chars, format, soft) = self.mle_export_view(hwnd);
+        let (chars, soft) = self.mle_export_view(hwnd, format);
         let end = to.map_or(chars.len(), |t| t.min(chars.len()));
         let (mut i, mut out) = (from.min(end), Vec::new());
         while i < end {
@@ -769,7 +856,9 @@ impl super::Loader {
         (out, i)
     }
 
-    /// `MLM_IMPORT`: `cb` bytes of the transfer buffer inserted at `*pipt`.
+    /// `MLM_IMPORT`: `cb` bytes of the transfer buffer inserted at `*pipt`
+    /// (-1: the caret); how many of them, a character or line break cut at
+    /// the end left to the program (`importable`).
     fn mle_import(&self, hwnd: u32, pipt: GuestPtr, cb: u32) -> u32 {
         let ((buf, size), format) = self.with_mle_value(hwnd, |w| (w.mle.transfer, w.mle.format));
         if buf == 0 || cb == 0 || cb > size { return 0; }
@@ -777,25 +866,40 @@ impl super::Loader {
         // (ADR-0193 rule 6).
         if !self.output_ok_at(pipt, 4) { return 0; }
         let (Some(at), Some(bytes)) = (self.read_at::<u32>(pipt), self.read_bytes_at(self.alias_ptr(buf), cb as usize)) else { return 0 };
-        let text: Vec<char> = import_text(&super::codepage::cp_decode(&bytes, self.window_codepage(hwnd)), format).chars().collect();
-        let len = self.with_mle_value(hwnd, |w| w.text.chars().count());
-        let at = (at as usize).min(len);
-        // The selection stays on its text, moved past the import when after it.
-        let (a, c) = self.edit_selection(hwnd, true);
-        let shift = |p: usize| if p >= at { p + text.len() } else { p };
-        if !self.mle_replace(hwnd, at, at, &text, (shift(a), shift(c)), true) { return 0; }
+        let cp = self.window_codepage(hwnd);
+        let taken = importable(&bytes, cp);
+        if taken == 0 { return 0; }
+        let text: Vec<char> = import_text(&super::codepage::cp_decode(&bytes[..taken], cp), format).chars().collect();
+        let mut after = 0;
+        let done = self.mle_edit(hwnd, |chars, (a, c)| {
+            let at = round_point(chars, usize::try_from(at as i32).unwrap_or(c));
+            after = at + text.len();
+            // The selection stays on its text, moved past the import when after it.
+            let shift = |p: usize| if p >= at { p + text.len() } else { p };
+            Some(Edit { text: spliced(chars, at..at, &text), sel: (shift(a), shift(c)) })
+        });
+        if !done { return 0; }
         // Writable, as checked above.
-        let _ = self.write_at::<u32>(pipt, (at + text.len()) as u32);
-        cb
+        let _ = self.write_at::<u32>(pipt, after as u32);
+        taken as u32
     }
 
     /// `MLM_EXPORT`: text from `*pipt` into the transfer buffer, at most
-    /// `*pcb` bytes.
+    /// `*pcb` bytes; the selection, whole, for a `*pipt` of -1.
     fn mle_export(&self, hwnd: u32, pipt: GuestPtr, pcb: GuestPtr) -> u32 {
         let (buf, size) = self.with_mle_value(hwnd, |w| w.mle.transfer);
         let (Some(at), Some(want)) = (self.read_at::<u32>(pipt), self.read_at::<u32>(pcb)) else { return 0 };
         if buf == 0 || !self.output_ok_at(pipt, 4) || !self.output_ok_at(pcb, 4) { return 0; }
-        let (bytes, next) = self.mle_export_bytes(hwnd, at as usize, None, want.min(size) as usize);
+        let format = self.with_mle_value(hwnd, |w| w.mle.format);
+        let (from, to, want) = match usize::try_from(at as i32) {
+            Ok(at) => (at, None, want),
+            Err(_) => {
+                let (a, c) = self.edit_selection(hwnd, true);
+                let sel = (a.min(c), Some(a.max(c)));
+                (sel.0, sel.1, self.mle_export_bytes(hwnd, format, sel, usize::MAX).0.len() as u32)
+            }
+        };
+        let (bytes, next) = self.mle_export_bytes(hwnd, format, (from, to), want.min(size) as usize);
         if self.write_bytes_at(self.alias_ptr(buf), &bytes).is_none() { return 0; }
         // Both writable, as checked above.
         let _ = self.write_at::<u32>(pipt, next as u32);
@@ -804,30 +908,25 @@ impl super::Loader {
     }
 
     /// `MLM_QUERYFORMATTEXTLENGTH` (`count` characters from `from`) and
-    /// `MLM_QUERYFORMATLINELENGTH` (`count` None: to the end of its line,
-    /// the line end included): their bytes exported.
-    fn mle_formatted_len(&self, hwnd: u32, from: usize, count: Option<usize>) -> u32 {
-        let to = match count {
-            Some(n) => from.saturating_add(n),
-            None => {
-                let chars: Vec<char> = self.with_mle_value(hwnd, |w| w.text.chars().collect());
-                match chars.iter().skip(from).position(|&c| c == '\n') {
-                    Some(p) => from + p + 1,
-                    None => chars.len(),
-                }
-            }
-        };
-        self.mle_export_bytes(hwnd, from, Some(to), usize::MAX).0.len() as u32
+    /// `MLM_QUERYFORMATLINELENGTH` (`count` None: to the end of its line as
+    /// shown, a line break included): their bytes exported. A negative
+    /// `from` is the caret.
+    fn mle_formatted_len(&self, hwnd: u32, from: i32, count: Option<usize>) -> u32 {
+        let Some(v) = self.mle_lines(hwnd) else { return 0 };
+        let from = usize::try_from(from).unwrap_or(v.caret).min(v.len);
+        let to = count.map_or_else(|| line_end(&v.lines, from, v.len), |n| from.saturating_add(n));
+        let format = self.with_mle_value(hwnd, |w| w.mle.format);
+        self.mle_export_bytes(hwnd, format, (from, Some(to)), usize::MAX).0.len() as u32
     }
 
-    /// `MLM_QUERYSELTEXT`: the selection, exported, at `buf` with a NUL.
+    /// `MLM_QUERYSELTEXT`: the selection as `CF_TEXT` at `buf` with a NUL,
+    /// which the bytes answered count too.
     fn mle_query_sel_text(&self, hwnd: u32, buf: GuestPtr) -> u32 {
         let (a, c) = self.edit_selection(hwnd, true);
-        let (mut bytes, _) = self.mle_export_bytes(hwnd, a.min(c), Some(a.max(c)), MAX_MLE_TEXT);
-        let len = bytes.len() as u32;
+        let (mut bytes, _) = self.mle_export_bytes(hwnd, MLFIE_CFTEXT, (a.min(c), Some(a.max(c))), MAX_MLE_TEXT);
         bytes.push(0);
         if buf.is_null() || self.write_bytes_at(buf, &bytes).is_none() { return 0; }
-        len
+        bytes.len() as u32
     }
 
     /// `MLM_SETFORMATRECT`: the width and height of the `POINTL` at `size`
@@ -871,10 +970,10 @@ impl super::Loader {
         let buf = super::pm_controls::edit_buffer(w, true, face);
         w.mle.format_rect = old;
         let down = if limits & MLFFMTRECT_LIMITVERT != 0 {
-            (buf.lines().len() as i32 * super::pm_controls::mle_row_h(face) - cy).max(0)
+            super::pm_controls::mle_rows_h(buf.lines().len(), face).saturating_sub(cy).max(0)
         } else { 0 };
         let across = if limits & MLFFMTRECT_LIMITHORZ != 0 && w.style & MLS_WORDWRAP == 0 {
-            (super::pm_controls::mle_widest(&buf, face, tab_stop(w)) - super::pm_edit::CARET_W - cx).max(0)
+            (super::pm_controls::mle_widest(&buf, face, tab_stop(w)) - super::pm_edit::CARET_W).saturating_sub(cx).max(0)
         } else { 0 };
         (across, down)
     }
@@ -887,6 +986,8 @@ impl super::Loader {
             let (cx, cy) = window_format_size(w);
             (cx, cy, MLFFMTRECT_MATCHWINDOW)
         }))) else { return 0 };
+        // Both checked before either is written (ADR-0193 rule 6).
+        if (!size.is_null() && !self.output_ok_at(size, 8)) || (!pfl.is_null() && !self.output_ok_at(pfl, 4)) { return 0; }
         let ok = (size.is_null() || self.write_bytes_at(size, &pointl(cx, cy)).is_some())
             && (pfl.is_null() || self.write_at::<u32>(pfl, flags).is_some());
         ok as u32
@@ -898,35 +999,33 @@ impl super::Loader {
         self.shared.window_mgr.lock_or_recover().notify_owner(hwnd, MLN_CHANGE, 0);
     }
 
-    /// Replace MLE `hwnd`'s characters `from..to` with `with`, selecting
-    /// `sel` afterwards, as one change. A change past the text limit is
-    /// refused; with `checked` (the messages the PM Reference names for
-    /// `MLN_OVERFLOW`: `MLM_IMPORT`, `MLM_DELETE`) so is one taking the text
-    /// past the format rectangle's limits, and the owner is told.
-    fn mle_replace(&self, hwnd: u32, from: usize, to: usize, with: &[char], sel: (usize, usize), checked: bool) -> bool {
-        let (saved, before) = if checked { self.mle_before_change(hwnd) } else { (None, (0, 0)) };
-        let over = std::cell::Cell::new(0);
+    /// Change MLE `hwnd`'s text for a message, as one change: `f` is given
+    /// its characters and selection `(anchor, caret)` and makes the new
+    /// ones (`None`: no change), under one lock. One past the text limit or
+    /// taking the text past the format rectangle's limits is refused and
+    /// the owner told `MLN_OVERFLOW`. A read-only MLE refuses its user, not
+    /// these messages (the PM Reference: "the API insertion interface,
+    /// however, is still functional"). Whether the change was made.
+    fn mle_edit(&self, hwnd: u32, f: impl FnOnce(&[char], (usize, usize)) -> Option<Edit>) -> bool {
+        let (saved, before) = self.mle_before_change(hwnd);
+        let mut over = 0;
         let done = self.with_mle(hwnd, |w| {
-            if w.style & MLS_READONLY != 0 { return 0; }
             let chars: Vec<char> = w.text.chars().collect();
-            let (from, to) = (from.min(chars.len()), to.min(chars.len()));
-            let mut new: Vec<char> = chars[..from].to_vec();
-            new.extend_from_slice(with);
-            new.extend_from_slice(&chars[to.max(from)..]);
-            if w.text_limit > 0 && new.len() > w.text_limit && new.len() > chars.len() {
-                over.set(new.len() - w.text_limit);
+            let sel = (w.edit_anchor.min(chars.len()), w.edit_caret.min(chars.len()));
+            let Some(Edit { text, sel }) = f(&chars, sel) else { return 0 };
+            if w.text_limit > 0 && text.len() > w.text_limit && text.len() > chars.len() {
+                over = text.len() - w.text_limit;
                 return 0;
             }
-            if new.len() > MAX_MLE_CHARS && new.len() > chars.len() { return 0; }
+            if text.len() > MAX_MLE_CHARS && text.len() > chars.len() { return 0; }
             let before = Snapshot::of(w);
-            w.text = new.into_iter().collect();
-            let len = w.text.chars().count();
-            (w.edit_anchor, w.edit_caret) = (sel.0.min(len), sel.1.min(len));
+            (w.edit_anchor, w.edit_caret) = (sel.0.min(text.len()), sel.1.min(text.len()));
+            w.text = text.into_iter().collect();
             w.mle.changed(before, false);
             1
         }) != 0;
-        if checked && over.get() > 0 {
-            self.mle_overflow_message(hwnd, MLFETL_TEXTBYTES, over.get() as u32, (0, 0));
+        if over > 0 {
+            self.mle_overflow_message(hwnd, MLFETL_TEXTBYTES, over as u32, (0, 0));
         }
         let done = done && saved.is_none_or(|saved| self.mle_change_fits(hwnd, saved, before, MLFEFR_TEXT));
         if done { self.mle_changed(hwnd); }
@@ -937,18 +1036,27 @@ impl super::Loader {
     fn mle_insert(&self, hwnd: u32, psz: GuestPtr) -> u32 {
         let Some(bytes) = self.cstr_at(psz, MAX_MLE_TEXT) else { return 0 };
         let text: Vec<char> = super::codepage::cp_decode(&bytes, self.window_codepage(hwnd)).chars().collect();
-        let (a, c) = self.edit_selection(hwnd, true);
-        let (from, to) = (a.min(c), a.max(c));
-        let end = from + text.len();
-        if self.mle_replace(hwnd, from, to, &text, (end, end), false) { bytes.len() as u32 } else { 0 }
+        let done = self.mle_edit(hwnd, |chars, (a, c)| {
+            let end = a.min(c) + text.len();
+            Some(Edit { text: spliced(chars, a.min(c)..a.max(c), &text), sel: (end, end) })
+        });
+        if done { bytes.len() as u32 } else { 0 }
     }
 
-    /// `MLM_DELETE`: `count` characters from `at`; how many went.
-    fn mle_delete(&self, hwnd: u32, at: usize, count: usize) -> u32 {
-        let len = self.with_mle(hwnd, |w| w.text.chars().count() as u32) as usize;
-        let to = at.saturating_add(count).min(len);
-        if at >= to { return 0; }
-        if self.mle_replace(hwnd, at, to, &[], (at, at), true) { (to - at) as u32 } else { 0 }
+    /// `MLM_DELETE`: `count` characters from `at`, or the selection for an
+    /// `at` of -1; how many went.
+    fn mle_delete(&self, hwnd: u32, at: i32, count: usize) -> u32 {
+        let mut gone = 0;
+        let done = self.mle_edit(hwnd, |chars, (a, c)| {
+            let range = match usize::try_from(at) {
+                Ok(at) => round_point(chars, at)..at.saturating_add(count).min(chars.len()),
+                Err(_) => a.min(c)..a.max(c),
+            };
+            if range.is_empty() { return None; }
+            gone = range.len();
+            Some(Edit { text: spliced(chars, range.clone(), &[]), sel: (range.start, range.start) })
+        });
+        if done { gone as u32 } else { 0 }
     }
 
     /// A string of `MLE_SEARCHDATA`: `cch` bytes at `ptr`, or up to its NUL
@@ -976,15 +1084,18 @@ impl super::Loader {
         let cch_find = i16::from_le_bytes([cch[0], cch[1]]);
         let cch_replace = i16::from_le_bytes([cch[2], cch[3]]);
         let word = |off: u32| read(off).map_or(0, |b| i32::from_le_bytes(b.try_into().unwrap_or([0; 4])));
-        let (start, stop) = (word(layout.start).max(0) as usize, word(layout.stop));
+        // A negative start is the caret, a negative stop the text's end.
+        let (start, stop) = (usize::try_from(word(layout.start)).ok(), usize::try_from(word(layout.stop)).ok());
         let cp = self.window_codepage(hwnd);
         let Some(pat) = self.search_string(find_p, cch_find, cp) else { return 0 };
-        let chars: Vec<char> = {
-            let wm = self.shared.window_mgr.lock_or_recover();
-            wm.get_window(hwnd).map_or_else(Vec::new, |w| w.text.chars().collect())
-        };
-        let stop = if stop < 0 { chars.len() } else { stop as usize };
         let case = flags & MLFSEARCH_CASESENSITIVE != 0;
+        // Where it is looked for, in this order: up to the stop, or round
+        // the text's end when the stop is not after the start.
+        let ranges = |len: usize, caret: usize| {
+            let (from, to) = (start.unwrap_or(caret).min(len), stop.unwrap_or(len).min(len));
+            if to > from { [from..to, 0..0] } else { [from..len, 0..to] }
+        };
+        let Some(p_start) = member(layout.start) else { return 0 };
         if flags & MLFSEARCH_CHANGEALL != 0 {
             let Some(replace_p) = pointer(layout.replace) else { return 0 };
             let Some(with) = self.search_string(replace_p, cch_replace, cp) else { return 0 };
@@ -993,15 +1104,24 @@ impl super::Loader {
                 wm.get_window(hwnd).map_or(0, |w| w.text_limit)
             };
             let limit = if limit == 0 { MAX_MLE_CHARS } else { limit.min(MAX_MLE_CHARS) };
-            let Some((new, n)) = replace_all(&chars, &pat, &with, start, stop, case, limit) else { return 0 };
-            if n == 0 { return 0; }
-            let len = new.len();
-            return self.mle_replace(hwnd, 0, chars.len(), &new, (len.min(start), len.min(start)), false) as u32;
+            // Where it stopped goes into the MLE_SEARCHDATA (ADR-0193 rule 6).
+            if !self.output_ok_at(p_start, 4) { return 0; }
+            let mut len = 0;
+            let done = self.mle_edit(hwnd, |chars, (_, caret)| {
+                let new = replace_all(chars, (&pat, &with), &ranges(chars.len(), caret), case, limit, caret)?;
+                len = new.text.len();
+                // The caret stays, a selection goes.
+                (new.count > 0).then_some(Edit { sel: (new.caret, new.caret), text: new.text })
+            });
+            // It went to the stop.
+            if done { let _ = self.write_bytes_at(p_start, &(stop.unwrap_or(len) as i32).to_le_bytes()); }
+            return done as u32;
         }
         // Where it was found goes into the MLE_SEARCHDATA (ADR-0193 rule 6).
-        let (Some(p_start), Some(p_found)) = (member(layout.start), member(layout.cch_found)) else { return 0 };
+        let Some(p_found) = member(layout.cch_found) else { return 0 };
         if !self.output_ok_at(p_start, 4) || !self.output_ok_at(p_found, 2) { return 0; }
-        let Some(at) = find(&chars, &pat, start, stop, case) else { return 0 };
+        let (chars, caret) = self.with_mle_value(hwnd, |w| (w.text.chars().collect::<Vec<char>>(), w.edit_caret));
+        let Some(at) = ranges(chars.len(), caret).into_iter().find_map(|r| find(&chars, &pat, r.start, r.end, case)) else { return 0 };
         // Both writable, as checked above.
         let _ = self.write_bytes_at(p_start, &(at as i32).to_le_bytes());
         let _ = self.write_bytes_at(p_found, &(pat.len() as u16).to_le_bytes());
@@ -1010,6 +1130,11 @@ impl super::Loader {
         }
         1
     }
+}
+
+/// `chars` with `range` replaced by `with`.
+fn spliced(chars: &[char], range: std::ops::Range<usize>, with: &[char]) -> Vec<char> {
+    [&chars[..range.start], with, &chars[range.end..]].concat()
 }
 
 /// The selection and length a view follows (see [`MleState::followed`]).
@@ -1031,6 +1156,30 @@ pub struct MleLines {
 }
 
 impl super::pm_types::WindowManager {
+    /// The state new MLE `hwnd` starts with, from its `MLECTLDATA` `ctl`
+    /// (the fields before its pointer): what its size does not cover, and
+    /// what lies outside the text, is left alone.
+    pub(super) fn init_mle(&mut self, hwnd: u32, ctl: &[u8]) {
+        let Some(w) = self.get_window_mut(hwnd).filter(|w| w.class_name == super::pm_controls::CLASS_MLE) else { return };
+        let Some(head) = ctl.get(..4) else { return };
+        let cb = usize::from(u16::from_le_bytes([head[0], head[1]])).min(ctl.len());
+        let long = |at: usize| ctl[..cb].get(at..at + 4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        if cb < 4 { return; }
+        let format = u32::from(u16::from_le_bytes([head[2], head[3]]));
+        if matches!(format, MLFIE_CFTEXT | MLFIE_NOTRANS | MLFIE_WINFMT) { w.mle.format = format; }
+        if let Some(limit) = long(4) { w.text_limit = usize::try_from(limit).unwrap_or(0); }
+        let len = w.text.chars().count();
+        let point = |v: Option<i32>, now: usize| v.and_then(|v| usize::try_from(v).ok()).map_or(now, |v| v.min(len));
+        (w.edit_anchor, w.edit_caret) = (point(long(8), w.edit_anchor), point(long(12), w.edit_caret));
+        if let (Some(cx), Some(cy), Some(flags)) = (long(16), long(20), long(24)) {
+            let limits = flags as u32 & (MLFFMTRECT_LIMITHORZ | MLFFMTRECT_LIMITVERT);
+            if limits != 0 && flags as u32 & MLFFMTRECT_MATCHWINDOW == 0 {
+                let (wx, wy) = window_format_size(w);
+                w.mle.format_rect = Some((if cx < 0 { wx } else { cx }, if cy < 0 { wy } else { cy }, limits));
+            }
+        }
+    }
+
     /// Create the scroll bars of new MLE `hwnd` that its style asks for
     /// (`MLS_VSCROLL`, `MLS_HSCROLL`): `WC_SCROLLBAR` children it owns, so
     /// their `WM_VSCROLL` / `WM_HSCROLL` come to it.
@@ -1079,6 +1228,93 @@ impl super::pm_types::WindowManager {
 }
 
 impl super::Loader {
+    /// `WinCreateWindow`'s control data `pctl` for an MLE.
+    pub(super) fn init_mle_data(&self, hwnd: u32, pctl: GuestPtr) {
+        if pctl.is_null() || !self.with_mle_value(hwnd, |w| w.class_name == super::pm_controls::CLASS_MLE) { return; }
+        // As much as its first word says, up to what is known.
+        let cb = self.read_at::<u16>(pctl).map_or(0, u32::from).min(MLECTLDATA_FIELDS_SIZE);
+        let ctl = self.read_bytes_at(pctl, cb as usize).unwrap_or_default();
+        self.shared.window_mgr.lock_or_recover().init_mle(hwnd, &ctl);
+    }
+
+    /// Whether MLE `hwnd` ignores its user: while its refresh is disabled
+    /// "mouse and keyboard messages are processed by beeping and ignoring
+    /// them" (the PM Reference), with `beep` for a press.
+    pub(super) fn mle_discards_input(&self, hwnd: u32, beep: bool) -> bool {
+        let off = self.shared.window_mgr.lock_or_recover().refresh_disabled.contains(&hwnd);
+        if off && beep { self.sound_alarm(WA_WARNING); }
+        off
+    }
+
+    /// `WM_BUTTON1DBLCLK` on an MLE: its focus and caret as by a press,
+    /// then the word under the pointer selected (`EditBuffer::token_at`).
+    /// With Shift the anchor stays and the caret goes to the word's start,
+    /// or its end when it lies after the anchor.
+    pub(super) fn mle_double_click(&self, hwnd: u32, cy: i32, mp1: u32, mp2: u32) -> super::ApiResult {
+        use super::pm_controls::{CLASS_MLE, edit_buffer, edit_measure, edit_pos_at, mouse_pos, store_selection};
+        let extend = (mp2 >> 16) & KC_SHIFT != 0;
+        if self.mle_discards_input(hwnd, false) { return self.control_button_down(hwnd, CLASS_MLE, cy, mp1, mp2); }
+        let result = self.control_button_down(hwnd, CLASS_MLE, cy, mp1, mp2);
+        if !matches!(result, super::ApiResult::Normal(1)) { return result; }
+        {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            // It is no drag: a small move leaves the word selected.
+            if wm.pressed_control == hwnd { wm.pressed_control = 0; }
+            let face = self.control_face(&wm, hwnd);
+            let Some(w) = wm.get_window_mut(hwnd) else { return result };
+            let (x, y) = mouse_pos(mp1);
+            let near = edit_pos_at(w, true, face, cy, (x, y));
+            let mut buf = edit_buffer(w, true, face);
+            // The point is the nearest one, so past a character's middle it
+            // is the next: back to the character under the pointer.
+            let lines = buf.lines();
+            let line = &lines[line_of(&lines, near)];
+            let left = edit_measure(w, true, face)(&buf.slice(line.start..near));
+            let on = near - usize::from(near > line.start && x - super::CONTROL_TEXT_INSET + w.mle.h_offset < left);
+            let word = buf.token_at(on);
+            if extend {
+                buf.extend_to(if on < buf.anchor() { word.start } else { word.end });
+            } else {
+                buf.set_selection(word.start, word.end);
+            }
+            store_selection(w, &buf);
+        }
+        self.repaint_control(hwnd);
+        result
+    }
+
+    /// `MLM_QUERYFIRSTCHAR`: the insertion point before the character in
+    /// the upper left corner of MLE `hwnd`, one shown in part included; its
+    /// line's last character when the text is scrolled past it.
+    fn mle_first_char(&self, hwnd: u32, line: &std::ops::Range<usize>) -> usize {
+        let (chars, face, stop, x) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let face = self.control_face(&wm, hwnd);
+            let Some(w) = wm.get_window(hwnd) else { return 0 };
+            (w.text.chars().skip(line.start).take(line.len()).collect::<Vec<char>>(), face, tab_stop(w), w.mle.h_offset)
+        };
+        if x <= 0 { return line.start; }
+        let width = super::pm_controls::measure_tabbed(face, stop);
+        let mut shown = String::new();
+        let first = chars.iter().position(|&c| { shown.push(c); width(&shown) > x });
+        line.start + first.unwrap_or(chars.len().saturating_sub(1))
+    }
+
+    /// `MLM_SETFIRSTCHAR`: the character after insertion point `ipt` into
+    /// the upper left corner, as far as the view scrolls.
+    fn mle_set_first_char(&self, hwnd: u32, v: &MleLines, ipt: usize) {
+        let line = line_of(&v.lines, ipt.min(v.len));
+        let range = v.lines[line].start..ipt.min(v.lines[line].end);
+        let x = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let face = self.control_face(&wm, hwnd);
+            let Some(w) = wm.get_window(hwnd) else { return };
+            let before: String = w.text.chars().skip(range.start).take(range.len()).collect();
+            super::pm_controls::measure_tabbed(face, tab_stop(w))(&before)
+        };
+        self.mle_set_view(hwnd, |w, max, _| { (w.top_row, w.mle.h_offset) = (line.min(max), x); });
+    }
+
     /// MLE `hwnd`'s lines and view, measured as it is painted.
     pub(super) fn mle_lines(&self, hwnd: u32) -> Option<MleLines> {
         let wm = self.shared.window_mgr.lock_or_recover();
@@ -1097,13 +1333,14 @@ impl super::Loader {
     /// * `MLM_QUERYLINECOUNT`: the number of lines;
     /// * `MLM_CHARFROMLINE`: mp1 a line (-1: the cursor's), the insertion
     ///   point of its first character;
-    /// * `MLM_LINEFROMCHAR`: mp1 an insertion point (-1: the cursor), its line;
+    /// * `MLM_LINEFROMCHAR`: mp1 an insertion point (-1: the selection's
+    ///   first), its line;
     /// * `MLM_QUERYLINELENGTH`: mp1 an insertion point (-1: the cursor), the
-    ///   characters of its line, the line break included;
+    ///   characters from it to its line's end, the line break included;
     /// * `MLM_QUERYFIRSTCHAR`: the insertion point of the first character
     ///   in view;
-    /// * `MLM_SETFIRSTCHAR`: mp1 an insertion point, whose line scrolls to
-    ///   the top of the view.
+    /// * `MLM_SETFIRSTCHAR`: mp1 an insertion point, which scrolls to the
+    ///   view's upper left corner.
     ///
     /// A line is a row as shown: with word wrap, a wrapped paragraph is
     /// several lines.
@@ -1117,12 +1354,15 @@ impl super::Loader {
                 let line = if mp1 as i32 == -1 { line_of(&v.lines, v.caret) } else { (mp1 as usize).min(last) };
                 v.lines[line].start as u32
             }
+            MLM_LINEFROMCHAR if mp1 as i32 == -1 => {
+                let (a, c) = self.edit_selection(hwnd, true);
+                line_of(&v.lines, a.min(c)) as u32
+            }
             MLM_LINEFROMCHAR => line_of(&v.lines, ipt()) as u32,
-            MLM_QUERYLINELENGTH => line_len(&v.lines, line_of(&v.lines, ipt()), v.len) as u32,
-            MLM_QUERYFIRSTCHAR => v.lines[v.top].start as u32,
+            MLM_QUERYLINELENGTH => (line_end(&v.lines, ipt(), v.len) - ipt()) as u32,
+            MLM_QUERYFIRSTCHAR => self.mle_first_char(hwnd, &v.lines[v.top]) as u32,
             MLM_SETFIRSTCHAR => {
-                let line = line_of(&v.lines, (mp1 as usize).min(v.len));
-                self.mle_set_view(hwnd, |w, max, _| { w.top_row = line.min(max); });
+                self.mle_set_first_char(hwnd, &v, ipt());
                 1
             }
             _ => return None,
@@ -1247,11 +1487,15 @@ mod tests {
 
     #[test]
     fn replace_all_counts_and_keeps_the_rest() {
-        let (new, n) = replace_all(&c("a-b-a-b"), &c("a"), &c("xy"), 1, 7, false, usize::MAX).unwrap();
-        assert_eq!((new.iter().collect::<String>(), n), ("a-b-xy-b".to_string(), 1));
-        let (new, n) = replace_all(&c("AaA"), &c("a"), &c("."), 0, 3, false, usize::MAX).unwrap();
-        assert!(replace_all(&c("aaaa"), &c("a"), &c("xyz"), 0, 4, false, 10).is_none(), "past the limit");
-        assert_eq!((new.iter().collect::<String>(), n), ("...".to_string(), 3));
+        let all = |text: &str, with: &str, ranges: &[std::ops::Range<usize>], limit: usize, caret: usize| {
+            replace_all(&c(text), (&c("a"), &c(with)), ranges, false, limit, caret)
+                .map(|r| (r.text.iter().collect::<String>(), r.count, r.caret))
+        };
+        let one = |r: std::ops::Range<usize>| [r, 0..0];
+        assert_eq!(all("a-b-a-b", "xy", &one(1..7), usize::MAX, 7), Some(("a-b-xy-b".into(), 1, 8)), "the caret moves with its text");
+        assert_eq!(all("AaA", ".", &one(0..3), usize::MAX, 0), Some(("...".into(), 3, 0)));
+        assert_eq!(all("a.a.a", "bb", &[4..5, 0..2], usize::MAX, 2), Some(("bb.a.bb".into(), 2, 3)), "round the end");
+        assert_eq!(all("aaaa", "xyz", &one(0..4), 10, 0), None, "past the limit");
     }
 
     /// MLM_SEARCH of a WE program reads its MLE_SEARCHDATA at the 64-bit
@@ -1358,7 +1602,7 @@ mod tests {
         assert_eq!(text(), "The dog, a dog");
         l.edit_set_selection(h, true, 4, 7);
         put(far + 0x600, &[0xEE; 8]);
-        assert_eq!(send(MLM_QUERYSELTEXT, far + 0x600, 0), 3);
+        assert_eq!(send(MLM_QUERYSELTEXT, far + 0x600, 0), 4, "and its NUL");
         assert_eq!(get(far + 0x600, 5), b"dog\0\xEE");
         // The format rectangle and the font, written there.
         put(far + 0x700, &[0xEE; 12]);
@@ -1447,8 +1691,8 @@ mod tests {
         assert_eq!(line_of(&lines, 3), 0, "a line break belongs to its line");
         assert_eq!(line_of(&lines, 4), 1);
         assert_eq!(line_of(&lines, 13), 3);
-        assert_eq!(line_len(&lines, 1, 13), 6);
-        assert_eq!(line_len(&lines, 3, 13), 1);
+        assert_eq!(line_end(&lines, 5, 13), 10);
+        assert_eq!(line_end(&lines, 12, 13), 13);
     }
 
     #[test]
@@ -1472,4 +1716,231 @@ mod tests {
         assert_eq!(max_top(MLS_LIMITVSCROLL, 2, 3), 0);
     }
 
+
+    use super::super::pm_controls::tests::{fixture, Fixture};
+    use super::super::pm_controls::CLASS_MLE;
+    const RECT: (i32, i32, i32, i32) = (10, 10, 300, 100);
+    const DATA: u32 = 0x0030_0000;
+    const BUFFER: u32 = 0x0030_1000;
+    const NONE: u32 = u32::MAX;
+
+    fn mle(f: &Fixture, text: &str) -> u32 { f.add(CLASS_MLE, 9, RECT, text) }
+    fn sel(f: &Fixture, h: u32) -> (u32, u32) {
+        (f.send(h, MLM_QUERYSEL, MLFQS_ANCHORSEL, 0), f.send(h, MLM_QUERYSEL, MLFQS_CURSORSEL, 0))
+    }
+
+    /// PM Reference: the clipboard messages answer the bytes moved in
+    /// CF_TEXT; a read-only MLE refuses its user, not the program.
+    #[test]
+    fn a_program_changes_a_read_only_mle_and_hears_how_many_bytes() {
+        let f = fixture();
+        let h = mle(&f, "one\ntwo");
+        assert_eq!(f.send(h, MLM_SETREADONLY, 1, 0), 0);
+        f.type_text(h, "x");
+        assert_eq!(f.text(h), "one\ntwo", "not its user");
+        f.send(h, MLM_SETSEL, 2, 5);
+        assert_eq!(f.send(h, MLM_COPY, 0, 0), 4, "e CR LF t");
+        assert_eq!((f.send(h, MLM_CUT, 0, 0), f.text(h).as_str()), (4, "onwo"));
+        assert_eq!((f.send(h, MLM_PASTE, 0, 0), f.text(h).as_str()), (4, "one\ntwo"));
+        assert_eq!(f.send(h, MLM_CLEAR, 0, 0), 0, "nothing selected");
+        f.send(h, MLM_SETSEL, 0, 1);
+        assert_eq!((f.send(h, MLM_CLEAR, 0, 0), f.text(h).as_str()), (1, "ne\ntwo"));
+        f.loader.guest_write_bytes(DATA, b"O\0").unwrap();
+        assert_eq!((f.send(h, MLM_INSERT, DATA, 0), f.text(h).as_str()), (1, "One\ntwo"));
+        assert_eq!((f.send(h, MLM_DELETE, 0, 4), f.text(h).as_str()), (4, "two"));
+        // -1 deletes the selection.
+        f.send(h, MLM_SETSEL, 2, 1);
+        assert_eq!((f.send(h, MLM_DELETE, NONE, 0), f.text(h).as_str()), (1, "to"));
+    }
+
+    /// A negative point is the caret, the selection, or left alone, as each
+    /// message's page says.
+    #[test]
+    fn negative_points_stand_for_what_the_pages_say() {
+        let f = fixture();
+        let h = mle(&f, "abc\ndefg\nh");
+        f.send(h, MLM_SETSEL, 5, 2);
+        assert_eq!(f.send(h, MLM_LINEFROMCHAR, NONE, 0), 0, "the selection's first point");
+        f.send(h, MLM_SETSEL, 0, 6);
+        assert_eq!((f.send(h, MLM_SETSEL, NONE, 7), sel(&f, h)), (1, (0, 7)));
+        assert_eq!((f.send(h, MLM_SETSEL, 5, NONE), sel(&f, h)), (1, (5, 7)));
+        assert_eq!(f.send(h, MLM_QUERYLINELENGTH, NONE, 0), 2, "from the caret, the break counted");
+        assert_eq!(f.send(h, MLM_QUERYLINELENGTH, 4, 0), 5);
+        assert_eq!(f.send(h, MLM_QUERYFORMATLINELENGTH, NONE, 0), 3, "CR LF");
+        assert_eq!(f.send(h, MLM_QUERYFORMATTEXTLENGTH, 4, NONE), 6, "to the end of the line");
+        assert_eq!(f.send(h, MLM_QUERYFORMATTEXTLENGTH, 0, 5), 6);
+        // MLM_EXPORT of the selection, whatever *pCopy says.
+        f.loader.guest_write_bytes(DATA, &[NONE.to_le_bytes(), 0u32.to_le_bytes()].concat()).unwrap();
+        assert_eq!(f.send(h, MLM_SETIMPORTEXPORT, BUFFER, 100), 1);
+        assert_eq!(f.send(h, MLM_EXPORT, DATA, DATA + 4), 2);
+        assert_eq!(f.loader.guest_read::<[u8; 2]>(BUFFER), Some(*b"ef"));
+        assert_eq!((f.loader.guest_read::<u32>(DATA), f.loader.guest_read::<u32>(DATA + 4)), (Some(7), Some(0)));
+        // MLM_IMPORT at the caret.
+        f.loader.guest_write_bytes(BUFFER, b"XY").unwrap();
+        f.loader.guest_write_bytes(DATA, &NONE.to_le_bytes()).unwrap();
+        assert_eq!((f.send(h, MLM_IMPORT, DATA, 2), f.text(h).as_str()), (2, "abc\ndefXYg\nh"));
+        assert_eq!(f.loader.guest_read::<u32>(DATA), Some(9));
+    }
+
+    /// "All imports are done in full characters": neither a DBCS character
+    /// nor CR LF is cut in two.
+    #[test]
+    fn an_import_leaves_what_is_cut_in_two_to_the_program() {
+        assert_eq!(importable(b"ab", 437), 2);
+        assert_eq!(importable(b"ab\r", 437), 2);
+        assert_eq!(importable(b"ab\r\r", 437), 2);
+        assert_eq!(importable(b"ab\r\r\n", 437), 5);
+        assert_eq!(importable(b"\r", 437), 0);
+        assert_eq!(importable(&[0x82, 0xA0, 0x82], 932), 2);
+        assert_eq!(importable("a\u{20AC}".as_bytes(), 1208), 4);
+        assert_eq!(importable(&"a\u{20AC}".as_bytes()[..3], 1208), 1);
+        let f = fixture();
+        let h = mle(&f, "");
+        f.send(h, MLM_SETIMPORTEXPORT, BUFFER, 100);
+        f.loader.guest_write_bytes(DATA, &0u32.to_le_bytes()).unwrap();
+        f.loader.guest_write_bytes(BUFFER, b"ab\r\nc").unwrap();
+        assert_eq!((f.send(h, MLM_IMPORT, DATA, 3), f.text(h).as_str()), (2, "ab"));
+    }
+
+    /// The limits and formats: the previous value, by how much, or a
+    /// number below 0.
+    #[test]
+    fn settings_answer_what_they_were_and_refuse_what_does_not_fit() {
+        let f = fixture();
+        let h = mle(&f, "abcdef");
+        assert_eq!(f.send(h, MLM_FORMAT, MLFIE_NOTRANS, 0), MLFIE_CFTEXT);
+        assert_eq!(f.send(h, MLM_FORMAT, MLFIE_RTF, 0), MLFIE_NOTRANS, "none: unchanged");
+        assert_eq!(f.send(h, MLM_FORMAT, 0xABCD_0000 | MLFIE_CFTEXT, 0), MLFIE_NOTRANS, "a USHORT");
+        assert_eq!(f.send(h, MLM_SETTEXTLIMIT, 4, 0), 2, "two over");
+        assert_eq!(f.send(h, MLM_QUERYTEXTLIMIT, 0, 0), 0, "and unchanged");
+        assert_eq!((f.send(h, MLM_SETTEXTLIMIT, 6, 0), f.send(h, MLM_QUERYTEXTLIMIT, 0, 0)), (0, 6));
+        assert_eq!((f.send(h, MLM_SETTEXTLIMIT, NONE, 0), f.send(h, MLM_QUERYTEXTLIMIT, 0, 0)), (0, 0));
+        assert_eq!(f.send(h, MLM_SETTABSTOP, 40, 0), 40);
+        for (mp1, mp2) in [(0, 0), (NONE, 0), (40, 1), (0x7FFF_FFFF, 0)] {
+            assert!((f.send(h, MLM_SETTABSTOP, mp1, mp2) as i32) < 0, "{mp1:#x} {mp2}");
+        }
+        assert_eq!(f.send(h, MLM_QUERYTABSTOP, 0, 0), 40);
+        assert!((f.send(h, MLM_QUERYTABSTOP, 1, 0) as i32) < 0);
+        // The text in CF_TEXT and its NUL counted, whatever the format.
+        f.with(h, |w| w.text = "a\nb".into());
+        f.send(h, MLM_FORMAT, MLFIE_NOTRANS, 0);
+        f.send(h, MLM_SETSEL, 0, 3);
+        assert_eq!(f.send(h, MLM_QUERYSELTEXT, BUFFER, 0), 5);
+        assert_eq!(f.loader.guest_read::<[u8; 5]>(BUFFER), Some(*b"a\r\nb\0"));
+        // Both places are checked before either is written.
+        f.loader.guest_write_bytes(DATA, &[7; 8]).unwrap();
+        assert_eq!(f.send(h, MLM_QUERYFORMATRECT, DATA, 0xE000_0000), 0);
+        assert_eq!(f.send(h, MLM_QUERYIMPORTEXPORT, DATA, 0xE000_0000), 0);
+        assert_eq!(f.loader.guest_read::<[u8; 8]>(DATA), Some([7; 8]));
+        // A selection past a USHORT is cut to it.
+        f.with(h, |w| w.text = "x".repeat(70_000));
+        f.send(h, MLM_SETSEL, 65_537, 65_540);
+        assert_eq!(f.send(h, MLM_QUERYSEL, MLFQS_MINMAXSEL, 0), NONE);
+    }
+
+    #[test]
+    fn a_search_starts_at_the_caret_goes_round_and_says_where_it_stopped() {
+        let f = fixture();
+        let h = mle(&f, "cat dog cat");
+        f.loader.guest_write_bytes(DATA + 0x100, b"cat\0cow\0").unwrap();
+        let search = |flags: u32, start: i32, stop: i32| {
+            let long = |v: u32| v.to_le_bytes();
+            let data = [long(28), long(DATA + 0x100), long(DATA + 0x104), long(NONE), long(start as u32), long(stop as u32), long(0)].concat();
+            f.loader.guest_write_bytes(DATA, &data).unwrap();
+            (f.send(h, MLM_SEARCH, flags, DATA), f.loader.guest_read::<i32>(DATA + 16).unwrap())
+        };
+        assert_eq!(search(0, 1, -1), (1, 8));
+        f.send(h, MLM_SETSEL, 3, 3);
+        assert_eq!(search(0, -1, -1), (1, 8), "from the caret");
+        assert_eq!(search(0, 9, 5), (1, 0), "round the end");
+        assert_eq!(search(0, 9, 11), (0, 9));
+        f.send(h, MLM_SETSEL, 0, 5);
+        assert_eq!(search(MLFSEARCH_CHANGEALL, 0, 4), (1, 4), "to the stop");
+        assert_eq!((f.text(h).as_str(), sel(&f, h)), ("cow dog cat", (5, 5)), "the caret stays, the selection goes");
+        f.send(h, MLM_SETREADONLY, 1, 0);
+        assert_eq!(search(MLFSEARCH_CHANGEALL, 0, -1), (1, 11));
+        assert_eq!(f.text(h), "cow dog cow");
+        assert_eq!(search(MLFSEARCH_CHANGEALL, 0, -1).0, 0, "none left");
+    }
+
+    /// Ctrl+Left / Right move by words, line breaks and tabs being words;
+    /// a double click selects the word and the spaces after it.
+    #[test]
+    fn words_are_moved_over_and_selected_by_a_double_click() {
+        let f = fixture();
+        let h = mle(&f, "one  two\n\tx");
+        let ctrl = |vk: u32, shift: u32| { f.send(h, WM_CHAR, KC_VIRTUALKEY | KC_CTRL | shift, vk << WM_CHAR_VKEY_SHIFT); f.caret(h) };
+        f.send(h, MLM_SETSEL, 0, 0);
+        assert_eq!([(); 6].map(|_| ctrl(VK_RIGHT, 0)), [5, 8, 9, 10, 11, 11]);
+        assert_eq!([(); 6].map(|_| ctrl(VK_LEFT, 0)), [10, 9, 8, 5, 0, 0]);
+        ctrl(VK_RIGHT, KC_SHIFT);
+        assert_eq!(sel(&f, h), (0, 5));
+        let token = |at: usize| super::super::pm_edit::EditBuffer::new("  ab  cd\r\n\tx", 0, true).token_at(at);
+        assert_eq!([0, 1, 2, 3, 4, 5, 6].map(token), [0..2, 0..2, 2..6, 2..6, 2..6, 2..6, 6..8]);
+        assert_eq!([8, 9, 10, 11, 12].map(token), [8..10, 8..10, 10..11, 11..12, 11..12]);
+        // With the pointer: inside "one", then Shift inside "two".
+        let y = RECT.3 - 10;
+        let at = |x: i32| (x as u32) | ((y as u32) << 16);
+        let width = |s: &str| crate::gui::font::text_width(s, super::super::pm_controls::system_font(850));
+        let inset = super::super::CONTROL_TEXT_INSET;
+        assert_eq!(f.send(h, WM_BUTTON1DBLCLK, at(inset + width("on") + 1), 0), 1);
+        assert_eq!(sel(&f, h), (0, 5), "the word and its spaces");
+        f.send(h, WM_BUTTON1DBLCLK, at(inset + width("one  tw") + 1), KC_SHIFT << 16);
+        assert_eq!(sel(&f, h), (0, 8), "extended to the word's end");
+    }
+
+    /// `MLM_DISABLEREFRESH`: "mouse and keyboard messages are processed by
+    /// beeping and ignoring them".
+    #[test]
+    fn an_mle_without_refresh_ignores_its_user() {
+        let f = fixture();
+        let h = mle(&f, "text");
+        f.send(h, MLM_DISABLEREFRESH, 0, 0);
+        f.type_text(h, "x");
+        assert_eq!(f.click(h, 100, 90), 1);
+        assert_eq!((f.text(h).as_str(), sel(&f, h), f.focus() == h), ("text", (0, 0), false));
+        f.send(h, MLM_ENABLEREFRESH, 0, 0);
+        f.type_text(h, "x");
+        assert_eq!(f.text(h), "xtext");
+        f.with(h, |w| w.style |= MLS_DISABLEUNDO);
+        assert_eq!((f.send(h, MLM_QUERYUNDO, 0, 0), f.send(h, MLM_UNDO, 0, 0), f.text(h).as_str()), (0, 0, "xtext"));
+    }
+
+    /// The upper left corner is a character, scrolled to sideways too.
+    #[test]
+    fn the_first_character_in_view_is_set_and_asked_for() {
+        let f = fixture();
+        let long = "wide ".repeat(60);
+        let h = mle(&f, &format!("{long}\n{long}\nshort"));
+        assert_eq!(f.send(h, MLM_QUERYFIRSTCHAR, 0, 0), 0);
+        assert_eq!(f.send(h, MLM_SETFIRSTCHAR, 311, 0), 1);
+        assert_eq!(f.send(h, MLM_QUERYFIRSTCHAR, 0, 0), 311, "line 1, its 11th character");
+        f.send(h, MLM_SETFIRSTCHAR, 0, 0);
+        assert_eq!(f.send(h, MLM_QUERYFIRSTCHAR, 0, 0), 0);
+        // Ctrl+PageDown goes a view to the right, the caret where it was.
+        f.send(h, WM_CHAR, KC_VIRTUALKEY | KC_CTRL, VK_PAGEDOWN << WM_CHAR_VKEY_SHIFT);
+        assert!(f.send(h, MLM_QUERYFIRSTCHAR, 0, 0) > 20);
+        assert_eq!(f.caret(h), 0);
+    }
+
+    /// `MLECTLDATA`, as much of it as cbCtlData covers.
+    #[test]
+    fn control_data_sets_the_format_limit_selection_and_rectangle() {
+        let f = fixture();
+        let data = |cb: u16, format: u16, longs: [i32; 6]| {
+            let mut b = [cb.to_le_bytes(), format.to_le_bytes()].concat();
+            for v in longs { b.extend_from_slice(&v.to_le_bytes()); }
+            f.loader.guest_write_bytes(DATA, &b).unwrap();
+        };
+        let h = mle(&f, "abcdef");
+        data(32, MLFIE_NOTRANS as u16, [20, 1, 3, 200, -1, MLFFMTRECT_LIMITHORZ as i32]);
+        f.loader.init_mle_data(h, GuestPtr::narrow(DATA));
+        assert_eq!((f.send(h, MLM_QUERYTEXTLIMIT, 0, 0), sel(&f, h)), (20, (1, 3)));
+        assert_eq!(f.with(h, |w| (w.mle.format, w.mle.format_rect.map(|r| (r.0, r.2)))), (MLFIE_NOTRANS, Some((200, MLFFMTRECT_LIMITHORZ))));
+        let short = mle(&f, "abcdef");
+        data(8, MLFIE_CFTEXT as u16, [30, 1, 3, 200, 50, 3]);
+        f.loader.init_mle_data(short, GuestPtr::narrow(DATA));
+        assert_eq!((f.send(short, MLM_QUERYTEXTLIMIT, 0, 0), sel(&f, short)), (30, (0, 0)));
+        assert_eq!(f.with(short, |w| w.mle.format_rect), None);
+    }
 }

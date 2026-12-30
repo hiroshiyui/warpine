@@ -557,10 +557,14 @@ impl super::Loader {
         self.init_picture_button(hwnd, ctl_ptr);
         // An entry field's limit and selection (ENTRYFDATA).
         self.init_entry_field(hwnd, ctl_ptr);
+        // An MLE's format, limit, selection and rectangle (MLECTLDATA).
+        self.init_mle_data(hwnd, ctl_ptr);
         self.shared.window_mgr.lock_or_recover().build_notebook(hwnd);
         self.shared.window_mgr.lock_or_recover().build_container(hwnd);
         // The parts of a combination box / spin button.
         self.build_compound_control(hwnd);
+        // A spin button's limits and master (SPBCDATA).
+        self.init_spin(hwnd, ctl_ptr);
         // The client of a WC_FRAME window (pm_frame.rs); a WC_FRAME
         // on the desktop is composited from the start.
         self.adopt_frame_client(hwnd);

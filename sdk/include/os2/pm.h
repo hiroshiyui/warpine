@@ -940,6 +940,7 @@ typedef struct _LBOXINFO {
 #define MLS_HSCROLL    0x0008
 #define MLS_READONLY   0x0010
 #define MLS_IGNORETAB  0x0020
+#define MLS_DISABLEUNDO 0x0040
 #define MLS_LIMITVSCROLL 0x0080
 
 /* Spin buttons */

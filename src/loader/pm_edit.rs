@@ -55,6 +55,9 @@ pub enum EditKey {
     Tab,
     /// Ctrl+Delete: what follows the caret on its line of the text.
     DeleteToEnd,
+    /// Ctrl+Left / Ctrl+Right: the start of a word (multi-line only).
+    WordLeft,
+    WordRight,
 }
 
 /// Decode a WM_CHAR message (`mp1` = flags/repeat/scan code, `mp2` =
@@ -69,12 +72,15 @@ pub fn key_from_wm_char(mp1: u32, mp2: u32, codepage: u32) -> Option<(EditKey, b
     let flags = mp1 & WORD_MASK;
     let key_up = flags & KC_KEYUP != 0;
     // Ctrl+Home / Ctrl+End go to the start / end of the text (the PM
-    // Reference's MLE keys), Ctrl+Delete deletes to the end; other Ctrl and Alt chords are not editing keys.
+    // Reference's MLE keys), Ctrl+Left / Ctrl+Right by a word, Ctrl+Delete
+    // deletes to the end; other Ctrl and Alt chords are not editing keys.
     if flags & KC_CTRL != 0 && flags & KC_ALT == 0 && flags & KC_VIRTUALKEY != 0 {
         match mp2 >> WM_CHAR_VKEY_SHIFT {
             VK_HOME => return Some((EditKey::TextStart, key_up)),
             VK_END => return Some((EditKey::TextEnd, key_up)),
             VK_DELETE => return Some((EditKey::DeleteToEnd, key_up)),
+            VK_LEFT => return Some((EditKey::WordLeft, key_up)),
+            VK_RIGHT => return Some((EditKey::WordRight, key_up)),
             _ => {}
         }
     }
@@ -464,6 +470,64 @@ impl EditBuffer {
         n > 0
     }
 
+    /// A character of a word: no white space (line breaks and tabs are
+    /// words of their own, the PM Reference).
+    fn in_word(&self, i: usize) -> bool {
+        self.chars.get(i).is_some_and(|c| !c.is_whitespace())
+    }
+
+    /// A space between words: white space, but no tab and no line break.
+    fn is_space(&self, i: usize) -> bool {
+        self.chars.get(i).is_some_and(|&c| c.is_whitespace() && c != '\t') && !self.in_break(i)
+    }
+
+    /// Whether character `i` is part of a line break.
+    fn in_break(&self, i: usize) -> bool {
+        self.break_len_at(i) > 0 || (i > 0 && self.break_len_at(i - 1) == 2)
+    }
+
+    /// The start of the word after `at` (the PM Reference's Ctrl+Right):
+    /// past the word it is in and the spaces after it.
+    fn next_word(&self, at: usize) -> usize {
+        let mut i = at;
+        if i < self.chars.len() && !self.in_word(i) && !self.is_space(i) {
+            return i + self.break_len_at(i).max(1);
+        }
+        while self.in_word(i) { i += 1; }
+        while self.is_space(i) { i += 1; }
+        i
+    }
+
+    /// The start of the word before `at` (Ctrl+Left).
+    fn word_start_before(&self, at: usize) -> usize {
+        let mut i = at;
+        while i > 0 && self.is_space(i - 1) { i -= 1; }
+        if i > 0 && !self.in_word(i - 1) {
+            // A tab or a line break, unless only spaces lay before it.
+            return if i < at { i } else if self.in_break(i - 1) && i >= 2 && self.break_len_at(i - 2) == 2 { i - 2 } else { i - 1 };
+        }
+        while i > 0 && self.in_word(i - 1) { i -= 1; }
+        i
+    }
+
+    /// What a double click on character `at` selects (the PM Reference): its
+    /// word with the spaces after it; on a space the word before it, or the
+    /// run of spaces when there is none; a tab or a line break itself.
+    pub fn token_at(&self, at: usize) -> Range<usize> {
+        let at = at.min(self.chars.len());
+        if at < self.chars.len() && !self.in_word(at) && !self.is_space(at) {
+            let start = at - usize::from(at > 0 && self.break_len_at(at - 1) == 2);
+            return start..start + self.break_len_at(start).max(1);
+        }
+        let mut start = at;
+        while start > 0 && self.is_space(start - 1) && !self.in_word(at) { start -= 1; }
+        while start > 0 && self.in_word(start - 1) { start -= 1; }
+        let mut end = at;
+        while self.in_word(end) { end += 1; }
+        while self.is_space(end) { end += 1; }
+        start..end
+    }
+
     /// Move the caret to the start of its line.
     pub fn move_home(&mut self) -> bool {
         let (_, col) = self.caret_line();
@@ -509,7 +573,8 @@ impl EditBuffer {
     /// caret at its start / end.
     pub fn apply(&mut self, key: EditKey, extend: bool, width: &dyn Fn(&str) -> i32) -> Option<bool> {
         if !self.multiline && matches!(key, EditKey::Enter | EditKey::Up | EditKey::Down
-                                                | EditKey::PageUp | EditKey::PageDown | EditKey::Tab) {
+                                                | EditKey::PageUp | EditKey::PageDown | EditKey::Tab
+                                                | EditKey::WordLeft | EditKey::WordRight) {
             return None;
         }
         let selected = self.has_selection();
@@ -548,6 +613,8 @@ impl EditBuffer {
             EditKey::End => { self.move_end(); false }
             EditKey::TextStart => { self.caret = 0; false }
             EditKey::TextEnd => { self.caret = self.chars.len(); false }
+            EditKey::WordLeft => { self.caret = self.word_start_before(self.caret); false }
+            EditKey::WordRight => { self.caret = self.next_word(self.caret); false }
             EditKey::Up => { self.move_vertical(-1, width); false }
             EditKey::Down => { self.move_vertical(1, width); false }
             EditKey::PageUp => { self.move_vertical(-(self.page_lines as i32), width); false }

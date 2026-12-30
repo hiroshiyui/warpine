@@ -533,6 +533,8 @@ pub const MLS_LIMITVSCROLL: u32 = 0x0000_0080;
 /// The MLE passes the Tab key on to its owner instead of taking it into its
 /// text (`MLS_IGNORETAB`).
 pub const MLS_IGNORETAB: u32 = 0x0000_0020;
+/// Nothing is undone.
+pub const MLS_DISABLEUNDO: u32 = 0x0000_0040;
 
 // WC_ENTRYFIELD messages (EM_*, <pmwin.h>)
 pub const EM_QUERYSEL: u32 = 0x0141;
