@@ -70,11 +70,39 @@ enum BlitSource<'a> {
     /// A shared surface, its source coordinates starting at the origin
     /// given (a client's place in its frame's surface).
     Shared(SharedSurface, (i64, i64)),
+    /// A shared surface whose pels are changed on the way
+    /// (`WinDrawBitmap`).
+    Changed(SharedSurface, PelChange),
     Local(&'a Surface),
     /// A shared surface whose pels of the colour given are not drawn (a
     /// metafile's picture without its page, ADR-0212).
     Keyed(SharedSurface, u32),
 }
+
+/// How `WinDrawBitmap` changes the pels it draws.
+#[derive(Clone, Copy)]
+struct PelChange {
+    /// The colours of the 1 and the 0 bits of a monochrome bitmap.
+    mono: Option<(u32, u32)>,
+    /// `DBM_HALFTONE`: every other pel is all ones.
+    halftone: bool,
+}
+
+impl PelChange {
+    fn at(self, x: i64, y: i64, pel: u32) -> u32 {
+        // A 1 bit is any pel but black: what a monochrome bitmap is made
+        // of are its two colours, by default black and white.
+        let one = pel != 0 || self.halftone && (x + y) & 1 == 0;
+        match self.mono {
+            Some((fore, back)) => if one { fore } else { back },
+            None if self.halftone && one && (x + y) & 1 == 0 => ALL_ONES,
+            None => pel,
+        }
+    }
+}
+
+/// A pel of all ones, white.
+const ALL_ONES: u32 = 0x00FF_FFFF;
 
 /// A rectangle as `(x0, y0, x1, y1)`, x1 / y1 exclusive.
 pub(super) type Rect64 = (i64, i64, i64, i64);
@@ -427,6 +455,12 @@ impl super::Loader {
                 let hi = s.host_source((block.0 + origin.0, block.1 + origin.1, block.2, block.3), onto);
                 (Some(sample(&s, origin)), hi)
             }
+            BlitSource::Changed(s, change) => {
+                let mut pels = sample(&s.lock_or_recover(), (0, 0));
+                let places = (cy0..cy1).flat_map(|y| (cx0..cx1).map(move |x| (x, y)));
+                for (pel, (x, y)) in pels.iter_mut().zip(places) { *pel = pel.map(|p| change.at(x, y, p)); }
+                (Some(pels), None)
+            }
             BlitSource::Local(s) => (Some(sample(s, (0, 0))), None),
             BlitSource::Keyed(s, key) => {
                 let mut pels = sample(&s.lock_or_recover(), (0, 0));
@@ -538,13 +572,18 @@ impl super::Loader {
         self.blit(hps, target, BlitSource::Local(&image), src_rect, rop)
     }
 
-    /// WinDrawBitmap: draw `src` of bitmap `hbm` (the whole bitmap when
-    /// `None`) at `dst`; both exclusive. Returns TRUE / FALSE.
-    pub(super) fn draw_bitmap(&self, hps: u32, hbm: u32, src: Option<Rect64>, dst: Rect64, rop: u32) -> u32 {
+    /// Draw `src` of bitmap `hbm` (the whole bitmap when `None`) at `dst`;
+    /// both exclusive, its pels changed on the way as `change` says. Returns
+    /// TRUE / FALSE.
+    fn draw_bitmap(&self, hps: u32, hbm: u32, src: Option<Rect64>, dst: Rect64, rop: u32, change: Option<PelChange>) -> u32 {
         let Some(surface) = self.bitmap_surface(hbm) else { return GPI_ERROR };
         let (w, h) = { let s = surface.lock_or_recover(); (s.width as i64, s.height as i64) };
         let src = src.unwrap_or((0, 0, w, h));
-        self.blit(hps, dst, BlitSource::Shared(surface, (0, 0)), src, rop)
+        let from = match change {
+            Some(change) => BlitSource::Changed(surface, change),
+            None => BlitSource::Shared(surface, (0, 0)),
+        };
+        self.blit(hps, dst, from, src, rop)
     }
 }
 
@@ -562,13 +601,23 @@ fn stretched(src: &Surface, w: u32, h: u32) -> Surface {
 
 impl super::Loader {
     /// WinDrawBitmap: `pdst` is a RECTL with DBM_STRETCH, else a POINTL.
-    /// DBM_INVERT and DBM_XOR select the raster operation; DBM_HALFTONE /
-    /// DBM_IMAGEATTRS (monochrome colouring) are ignored.
-    pub(super) fn win_draw_bitmap(&self, vcpu_id: u32, hps: u32, hbm: u32, psrc: GuestPtr, pdst: GuestPtr,
-                       fl: u32) -> ApiResult {
-        if !self.shared.window_mgr.lock_or_recover().ps_map.contains_key(&hps) {
-            return self.pm_fail(vcpu_id, PMERR_INV_HPS);
-        }
+    /// DBM_INVERT and DBM_XOR select the raster operation. The 1 bits of a
+    /// monochrome bitmap are drawn in the first of `colors`, the 0 bits in
+    /// the second, or with DBM_IMAGEATTRS in the presentation space's
+    /// colours; DBM_HALFTONE turns every other pel into ones.
+    pub(super) fn win_draw_bitmap(&self, vcpu_id: u32, hps: u32, hbm: u32, (psrc, pdst): (GuestPtr, GuestPtr),
+                       colors: (u32, u32), fl: u32) -> ApiResult {
+        let found = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            wm.ps_map.get(&hps).map(|ps| {
+                let mono = wm.bitmaps.get(&hbm).is_some_and(|b| b.bit_count == 1 && b.planes == 1);
+                mono.then(|| if fl & DBM_IMAGEATTRS != 0 { (ps.color, ps.back_color) }
+                    else { (ps.resolve_color(colors.0), ps.resolve_color(colors.1)) })
+            })
+        };
+        let Some(mono) = found else { return self.pm_fail(vcpu_id, PMERR_INV_HPS) };
+        let halftone = fl & DBM_HALFTONE != 0;
+        let change = (mono.is_some() || halftone).then_some(PelChange { mono, halftone });
         if !self.pm_check_flags(vcpu_id, fl, super::pm_flags::BITMAP_FLAGS) { return ApiResult::Normal(0); }
         let rect = |p: GuestPtr| -> Option<(i64, i64, i64, i64)> {
             let v = |i: u64| self.i32_at(p, 4 * i).map(|v| v as i64);
@@ -595,7 +644,7 @@ impl super::Loader {
         let Some(dst) = dst else { return ApiResult::Normal(0) };
         let rop = if fl & DBM_INVERT != 0 { ROP_NOTSRCCOPY }
             else if fl & DBM_XOR != 0 { ROP_SRCINVERT } else { ROP_SRCCOPY };
-        ApiResult::Normal(self.draw_bitmap(hps, hbm, src, dst, rop))
+        ApiResult::Normal(self.draw_bitmap(hps, hbm, src, dst, rop, change))
     }
 }
 
@@ -615,6 +664,19 @@ mod tests {
             b.extend([c as u8, (c >> 8) as u8, (c >> 16) as u8, 0]);
         }
         b
+    }
+
+    /// The bits of a monochrome bitmap are drawn in the colours given, or
+    /// the presentation space's; the halftone turns every other pel to one.
+    #[test]
+    fn what_win_draw_bitmap_changes_on_the_way() {
+        let (fore, back) = (0x0011_2233, 0x0044_5566);
+        let mono = PelChange { mono: Some((fore, back)), halftone: false };
+        assert_eq!((mono.at(0, 0, ALL_ONES), mono.at(1, 0, 0)), (fore, back));
+        let half = PelChange { halftone: true, ..mono };
+        assert_eq!((half.at(0, 0, 0), half.at(1, 0, 0), half.at(1, 0, ALL_ONES)), (fore, back, fore));
+        let colour = PelChange { mono: None, halftone: true };
+        assert_eq!((colour.at(2, 2, 0x12), colour.at(2, 3, 0x12)), (ALL_ONES, 0x12));
     }
 
     #[test]
@@ -1346,7 +1408,7 @@ mod api_tests {
 
         // WinDrawBitmap at (20, 20), inverted.
         let p = points(&l, &[(20, 20)]);
-        assert_eq!(win(&l, 730, &[wps, hbm, 0, p, 0, 0, DBM_INVERT]), 1);
+        assert_eq!(win(&l, 730, &[wps, hbm, 0, p, CLR_WHITE as u32, CLR_BLACK as u32, DBM_INVERT]), 1);
         assert_eq!(pel(&l, wps, 20, 20), CLR_BLACK as u32, "white → black");
         assert_eq!(pel(&l, wps, 21, 20), 0, "black → white");
         assert_eq!(win(&l, 730, &[wps, 0xBAD, 0, p, 0, 0, 0]), 0);

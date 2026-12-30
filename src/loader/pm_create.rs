@@ -148,14 +148,15 @@ impl WindowManager {
     }
 
     /// Set up a standard frame's client, its frame control FID_CLIENT. It
-    /// takes flClientStyle (the PM Guide's samples pass WS_VISIBLE there to
-    /// "make client window visible").
+    /// takes flClientStyle, and is visible also without WS_VISIBLE there:
+    /// most programs give 0 and draw in it all the same (unverified; the PM
+    /// Guide's samples pass WS_VISIBLE to "make client window visible").
     fn init_std_client(&mut self, h_client: u32, client_style: u32, class_name: &str) {
         let class_style = self.class_window_style(class_name);
         let Some(win) = self.get_window_mut(h_client) else { return };
         win.id = FID_CLIENT;
-        win.style = client_style | class_style;
-        win.visible = client_style & WS_VISIBLE != 0;
+        win.style = client_style | class_style | WS_VISIBLE;
+        win.visible = true;
     }
 
     /// Give a new standard frame its menu bar, with `items`.

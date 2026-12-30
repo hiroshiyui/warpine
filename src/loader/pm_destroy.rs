@@ -165,9 +165,11 @@ impl WindowManager {
                 continue;
             }
             self.destroying.insert(h);
-            if chain.removals.contains(&h) && let Some(w) = self.get_window_mut(h) {
-                w.visible = false;
+            if chain.removals.contains(&h) {
+                let seen = self.seen_in_parent(h);
+                if let Some(w) = self.get_window_mut(h) { w.visible = false; }
                 self.mark_dirty(h);
+                if let Some((parent, at)) = seen && !self.destroying.contains(&parent) { self.uncover(parent, at); }
             }
             // The active window passes activation to the next frame, as for
             // Alt+Esc (the WinDestroyWindow reference).

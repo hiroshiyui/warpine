@@ -1002,6 +1002,8 @@ pub const SWP_MOVE: u32 = 0x0002;
 pub const SWP_ZORDER: u32 = 0x0004;
 pub const SWP_SHOW: u32 = 0x0008;
 pub const SWP_HIDE: u32 = 0x0010;
+pub const SWP_NOREDRAW: u32 = 0x0020;
+pub const SWP_NOADJUST: u32 = 0x0040;
 pub const SWP_ACTIVATE: u32 = 0x0080;
 pub const SWP_DEACTIVATE: u32 = 0x0100;
 pub const SWP_MINIMIZE: u32 = 0x0400;
@@ -1290,7 +1292,9 @@ pub const CAPS_COUNT: u32 = 42;
 
 // ── DBM_* (WinDrawBitmap fl), <pmwin.h> ──────────────────────────────────────
 pub const DBM_INVERT:  u32 = 0x0001;
+pub const DBM_HALFTONE: u32 = 0x0002;
 pub const DBM_STRETCH: u32 = 0x0004;
+pub const DBM_IMAGEATTRS: u32 = 0x0008;
 pub const DBM_XOR:     u32 = 0x0010;
 
 // ── FM_* foreground mix modes (GpiSetMix), <pmgpi.h> ─────────────────────────

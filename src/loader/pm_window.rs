@@ -70,13 +70,14 @@ impl WindowManager {
         false
     }
 
-    /// `WinIsWindowShowing`: visible, not minimized, and some of it inside
-    /// each of its parents (windows covering it are not considered,
+    /// `WinIsWindowShowing`: visible, not minimized, neither disabled nor
+    /// with its update disabled (by its page), and some of it inside each of
+    /// its parents (windows covering it are not considered,
     /// unverified).
     pub fn is_window_showing(&self, hwnd: u32) -> bool {
         if !self.is_window_visible(hwnd) { return false; }
         let Some(w) = self.get_window(hwnd) else { return false };
-        if w.style & WS_MINIMIZED != 0 || w.cx <= 0 || w.cy <= 0 { return false; }
+        if w.style & (WS_MINIMIZED | WS_DISABLED) != 0 || self.is_update_disabled(hwnd) || w.cx <= 0 || w.cy <= 0 { return false; }
         // The window's rectangle in its parent's coordinates, cut by each
         // parent in turn.
         let (mut x0, mut y0, mut x1, mut y1) = (w.x, w.y, w.x + w.cx, w.y + w.cy);
@@ -134,16 +135,30 @@ impl WindowManager {
 const MAX_OWNERS: usize = 256;
 
 impl WindowManager {
-    /// `WinShowWindow(hwnd, show)` on a valid window.
-    pub fn show_window(&mut self, hwnd: u32, show: bool) {
-        let was = self.get_window(hwnd).is_some_and(|w| w.visible);
+    /// Show or hide `hwnd`, and with `redraw` have painted what that
+    /// changes: the window with its children when it is shown again (also
+    /// when its update was disabled, by the page of
+    /// `WinEnableWindowUpdate`), what it covered when it is hidden. Returns
+    /// whether `WS_VISIBLE` changed.
+    pub fn set_shown(&mut self, hwnd: u32, show: bool, redraw: bool) -> bool {
+        let was = self.ws_visible(hwnd);
+        let seen = self.seen_in_parent(hwnd);
+        self.update_disabled.remove(&hwnd);
         if let Some(win) = self.get_window_mut(hwnd) {
             win.visible = show;
         }
-        // A window shown again needs painting, with its children.
-        if show && !was {
+        if redraw && show && !was {
             self.invalidate(hwnd, None, true);
         }
+        if redraw && !show && let Some((parent, at)) = seen {
+            self.uncover(parent, at);
+        }
+        was != show
+    }
+
+    /// `WinShowWindow(hwnd, show)` on a valid window.
+    pub fn show_window(&mut self, hwnd: u32, show: bool) {
+        self.set_shown(hwnd, show, true);
         self.mark_dirty(hwnd); // VDR-B4
         self.frame_visibility_changed(hwnd);
     }
@@ -163,7 +178,7 @@ impl super::Loader {
     /// WinIsWindowVisible(HWND hwnd) -> BOOL
     pub(super) fn win_is_window_visible(&self, tid: u32, hwnd: u32) -> ApiResult {
         let Some(wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
-        ApiResult::Normal(wm.is_window_visible(hwnd) as u32)
+        ApiResult::Normal((wm.is_window_visible(hwnd) && !wm.is_update_disabled(hwnd)) as u32)
     }
 
     /// WinQueryWindowTextLength(HWND hwnd) -> LONG: the bytes of the window

@@ -383,6 +383,13 @@ pub struct Bitmap {
 /// past it stay pels, enlarged where they are drawn.
 pub const MAX_BITMAP_HOST_PX: u64 = 32 << 20;
 
+/// What a `WinBeginPaint` found in the presentation space given to it.
+#[derive(Debug, Clone)]
+pub struct PaintOuter {
+    pub hwnd: u32,
+    pub paint_clip: Option<Arc<crate::gui::region::Region>>,
+}
+
 /// Most pels a process's bitmaps may hold together (Warpine's own bound,
 /// unverified; code review 2026-12-06: each 8192 × 8192 `GpiCreateBitmap`
 /// took 256 MB with no limit, the session's memory shared by every
@@ -483,6 +490,13 @@ pub struct PresentationSpace {
     /// window's update region is already emptied). A live resize waits for
     /// this too (`paint_pending`); the renderer tells paints apart by it.
     pub painting: Option<std::time::Instant>,
+    /// What each `WinBeginPaint` still open found in a presentation space
+    /// given to it, which its `WinEndPaint` puts back: the window drawn
+    /// into and the paint clip.
+    pub paint_outer: Vec<PaintOuter>,
+    /// `WinGetClipPS`: the flags and the window it was asked with, in place
+    /// of the window's own `WS_CLIPSIBLINGS` and `WS_CLIPCHILDREN`.
+    pub clip_out: Option<(u32, u32)>,
     /// Foreground mix mode (`FM_*`, set by `GpiSetMix`).
     pub mix_mode: u32,
     /// Background mix mode (`BM_*`, set by `GpiSetBackMix`).
@@ -571,6 +585,8 @@ impl PresentationSpace {
             bitmap: 0,
             origin: PsOrigin::Created,
             painting: None,
+            paint_outer: Vec::new(),
+            clip_out: None,
             mix_mode: super::constants::FM_OVERPAINT,
             back_mix: super::constants::BM_LEAVEALONE,
             char_set: 0,
@@ -1153,6 +1169,8 @@ pub struct WindowManager {
     /// Windows `WinEnableWindowUpdate(FALSE)` disabled: drawing into them
     /// or their descendants is not presented.
     pub update_disabled: std::collections::HashSet<u32>,
+    /// MLEs that do not show what changes (`MLM_DISABLEREFRESH`).
+    pub refresh_disabled: std::collections::HashSet<u32>,
     /// The standard file and font dialogs and the file lists they handed
     /// out (`pm_stddlg.rs`).
     pub std_dialogs: super::pm_stddlg::StdDialogs,
@@ -1355,6 +1373,7 @@ impl WindowManager {
             update_locked: 0,
             update_locker: 0,
             update_disabled: std::collections::HashSet::new(),
+            refresh_disabled: std::collections::HashSet::new(),
             std_dialogs: Default::default(),
             atoms: Default::default(),
             switch_list: Default::default(),
@@ -2882,6 +2901,7 @@ impl WindowManager {
             self.destroying.remove(&h);
             self.hidden_with_owner.remove(&h);
             self.update_disabled.remove(&h);
+            self.refresh_disabled.remove(&h);
             self.dialog_builds.remove(&h);
             if self.start_given.as_ref().is_some_and(|(f, _)| *f == h) { self.start_given = None; }
             // The active frame too: with no other frame to activate it was
@@ -2909,6 +2929,15 @@ impl WindowManager {
             .map(|(&h, _)| h).collect();
         for hdc in &window_dcs {
             self.dcs.remove(hdc);
+        }
+        // A presentation space lent to a WinBeginPaint of a window that went
+        // is its own window's again.
+        for ps in self.ps_map.values_mut().filter(|ps| !ps.paint_outer.is_empty()) {
+            for o in &mut ps.paint_outer { if doomed.contains(&o.hwnd) { o.hwnd = 0; } }
+            if doomed.contains(&ps.hwnd) {
+                (ps.hwnd, ps.painting) = (ps.paint_outer[0].hwnd, None);
+                ps.paint_outer.clear();
+            }
         }
         let freed: Vec<u32> = self.ps_map.values()
             .filter(|ps| doomed.contains(&ps.hwnd) && ps.origin != PsOrigin::Created)
@@ -3373,7 +3402,7 @@ mod tests {
             desktop_frame: _, dialog_builds: _, session_desktop: _, reported_raised: _, reported_lowered: _, session_active: _, activation_sent: _,
             enums: _, window_list: _, destroying: _, hidden_with_owner: _, vio_frame: _, help: _, im32: _,
             help_views: _, tracked_frame: _, owner_calls: _, pending_popups: _, drag: _, update_locked: _, update_locker: _,
-            update_disabled: _, std_dialogs: _, switch_list: _, apps: _,
+            update_disabled: _, refresh_disabled: _, std_dialogs: _, switch_list: _, apps: _,
             // No window handles: classes, queues and threads, other kinds
             // of handle, settings, counters, values.
             classes: _, msg_queues: _, tid_to_hmq: _, gui_tx: _, null_timer_queues: _, clipboard: _,

@@ -77,12 +77,19 @@ impl WindowManager {
             if let Some(w) = self.get_window_mut(hwnd) { w.focus_saved = v; }
             return true;
         }
+        let shown = self.ws_visible(hwnd);
         let Some(w) = self.get_window_mut(hwnd) else { return false };
         if index == QWL_STYLE {
-            let current = (w.style & !WS_VISIBLE) | if w.visible { WS_VISIBLE } else { 0 };
+            let current = (w.style & !WS_VISIBLE) | if shown { WS_VISIBLE } else { 0 };
             let style = (current & !mask) | (data & mask);
             w.style = style;
-            w.visible = style & WS_VISIBLE != 0;
+            // The bit alone, by its page without a redraw; a window whose
+            // update is disabled keeps that until the bit is set.
+            let show = style & WS_VISIBLE != 0;
+            if show != shown {
+                w.visible = show;
+                self.update_disabled.remove(&hwnd);
+            }
             self.mark_dirty(hwnd);
         } else {
             let v = (w.words.long(index) & !mask) | (data & mask);

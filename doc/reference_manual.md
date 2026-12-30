@@ -3560,9 +3560,10 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `WinDrawPointer` | `INVALID_FLAG`, `INVALID_HPTR`, *`INV_HPS`* |
 | `WinEnablePhysInput`, `WinGetMaxPosition`, `WinGetMinPosition`, `WinIsPhysInputEnabled`, `WinLoadMenu`, `WinLockWindowUpdate`, `WinPopupMenu`, `WinQueryDlgItemTextLength` | *`INVALID_HWND`* |
 | `WinEndEnumWindows`, `WinGetNextWindow` | `INVALID_HENUM` |
-| `WinEndPaint`, `WinFillRect`, `WinInvertRect`, `WinReleasePS` | *`INV_HPS`* |
+| `WinEndPaint`, `WinReleasePS` | *`INV_HPS`* |
 | `WinExcludeUpdateRegion` | `INVALID_HWND`, *`INV_HPS`* |
 | `WinFileDlg`, `WinFontDlg` | *`INVALID_HWND`*, *`INVALID_PARAMETERS`* |
+| `WinFillRect`, `WinInvertRect` | *`INVALID_PARAMETERS`*, *`INV_HPS`* |
 | `WinFocusChange` | *`CANNOT_SET_FOCUS`*, *`INVALID_FLAG`*, *`INVALID_HWND`* |
 | `WinGetClipPS` | *`INSUFFICIENT_MEMORY`*, *`INVALID_FLAG`*, `INVALID_HWND` |
 | `WinGetDlgMsg`, `WinGetMsg` | `INVALID_HWND`, *`INVALID_PARAMETERS`*, *`NO_MSG_QUEUE`* |

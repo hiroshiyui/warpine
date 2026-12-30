@@ -11,8 +11,10 @@
 //!   `WS_CLIPCHILDREN` keeps an invalidated window's children valid
 //!   (`pm_paint.rs`). `WS_CLIPSIBLINGS` clips what a window draws to its
 //!   own rectangle less the visible siblings above it (later in its
-//!   parent's children), worked out at each drawing call, so a sibling
-//!   that moves is followed (`WindowManager::sibling_clip`). Without it a
+//!   parent's children), `WS_CLIPCHILDREN` leaves its visible children out
+//!   of what it draws; both are worked out at each drawing call, so a window
+//!   that moves is followed (`WindowManager::style_clip`), and
+//!   `WinGetClipPS` asks for its own choice of them. Without them a
 //!   window draws unclipped, as before (ADR-0011: every window of a frame
 //!   draws into the frame's one surface), which is also what
 //!   `WS_PARENTCLIP` asks for (drawing may reach into the parent).
@@ -58,29 +60,83 @@ use super::{ApiResult, Loader, Painter};
 /// `mp1` = HPS, `mp2` = PRECTL; reply TRUE to have the frame erase.
 pub const WM_ERASEBACKGROUND: u32 = 0x004f;
 
-// Kept in the window style; nothing to do in Warpine (see above).
-#[cfg_attr(not(test), allow(dead_code))]
 pub const WS_CLIPSIBLINGS: u32 = 0x1000_0000;
 
 impl super::pm_types::WindowManager {
-    /// What drawing on window `hwnd` is clipped to for `WS_CLIPSIBLINGS`,
-    /// in its own coordinates: its rectangle less every visible sibling
-    /// above it (later in the parent's children) that overlaps it. `None`
-    /// for a window without the style, a top-level one, or one with no
-    /// such sibling (no clip needed beyond its own).
-    pub fn sibling_clip(&self, hwnd: u32) -> Option<crate::gui::region::Region> {
+    /// What drawing on window `hwnd` is clipped to for its styles, or for
+    /// what `WinGetClipPS` asked for (`asked`: its flags and its window), in
+    /// its own coordinates: its rectangle less the visible windows left out.
+    /// `None` where nothing is to be left out.
+    ///
+    /// `WS_CLIPSIBLINGS` leaves out the siblings above the window,
+    /// `WS_CLIPCHILDREN` its children (not a standard frame's: its client
+    /// and controls are the frame's own picture). The page of `WinGetClipPS`
+    /// leaves room for how its window and flags go together; Warpine reads
+    /// `PSF_CLIPUPWARDS` as the siblings above the window named and
+    /// `PSF_CLIPDOWNWARDS` as those below it, `HWND_TOP` and `HWND_BOTTOM`
+    /// as those above and below `hwnd` itself (unverified).
+    pub fn style_clip(&self, hwnd: u32, asked: Option<(u32, u32)>) -> Option<crate::gui::region::Region> {
         use crate::gui::region::{RRect, Region, SetOp};
-        let w = self.get_window(hwnd).filter(|w| w.style & WS_CLIPSIBLINGS != 0)?;
-        let parent = self.get_window(w.parent)?;
-        let at = parent.children.iter().position(|&c| c == hwnd)?;
-        let mut clip = Region::rect(RRect::new(0, 0, w.cx.max(0), w.cy.max(0)));
-        for &s in &parent.children[at + 1..] {
-            let Some(sib) = self.get_window(s).filter(|s| s.visible) else { continue };
-            let r = RRect::new(sib.x - w.x, sib.y - w.y, sib.x - w.x + sib.cx.max(0), sib.y - w.y + sib.cy.max(0));
-            if r.is_empty() { continue; }
-            clip = Region::combine(&clip, &Region::rect(r), SetOp::Diff)?;
+        let w = self.get_window(hwnd)?;
+        let (fl, by) = asked.unwrap_or_else(|| {
+            let siblings = if w.style & WS_CLIPSIBLINGS != 0 { PSF_CLIPUPWARDS } else { 0 };
+            let own = w.style & WS_CLIPCHILDREN != 0 && !self.frame_to_client.contains_key(&hwnd);
+            (siblings | if own { PSF_CLIPCHILDREN } else { 0 }, HWND_TOP)
+        });
+        let mut out: Vec<u32> = Vec::new();
+        if fl & (PSF_CLIPSIBLINGS | PSF_CLIPUPWARDS | PSF_CLIPDOWNWARDS) != 0
+            && let Some(parent) = self.get_window(w.parent) {
+            // Lowest first: what is above a window stands behind it.
+            let all = &parent.children;
+            let named = if matches!(by, 0 | HWND_TOP | HWND_BOTTOM) { hwnd } else { by };
+            let at = all.iter().position(|&c| c == named);
+            if fl & PSF_CLIPSIBLINGS != 0 {
+                out.extend(all);
+            } else if let Some(at) = at {
+                out.extend(if fl & PSF_CLIPUPWARDS != 0 && by != HWND_BOTTOM { &all[at + 1..] } else { &all[..at] });
+            }
+            out.retain(|&s| s != hwnd);
         }
-        Some(clip)
+        let place = |h: &u32, (ox, oy): (i32, i32)| {
+            let o = self.get_window(*h).filter(|o| o.visible)?;
+            let (x, y) = (o.x.saturating_sub(ox), o.y.saturating_sub(oy));
+            Some(RRect::new(x, y, x.saturating_add(o.cx.max(0)), y.saturating_add(o.cy.max(0))))
+        };
+        let mut rects: Vec<RRect> = out.iter().filter_map(|h| place(h, (w.x, w.y))).collect();
+        if fl & PSF_CLIPCHILDREN != 0 {
+            rects.extend(w.children.iter().filter_map(|h| place(h, (0, 0))));
+        } else if out.is_empty() && (fl == 0 || asked.is_some()) {
+            return None;
+        }
+        let own = RRect::new(0, 0, w.cx.max(0), w.cy.max(0));
+        rects.retain(|r| !r.is_empty() && r.x0 < own.x1 && r.x1 > 0 && r.y0 < own.y1 && r.y1 > 0);
+        Region::combine(&Region::rect(own), &Region::from_rects(&rects)?, SetOp::Diff)
+    }
+
+    /// `hwnd`, a window drawn into its parent's picture (a frame or a dialog
+    /// on the desktop is not), is no longer to be seen at `at` in its
+    /// parent: what it covered is painted again, by the parent and by its
+    /// other children.
+    pub fn uncover(&mut self, parent: u32, at: Rectl) {
+        if parent != 0 && parent != HWND_DESKTOP && parent != HWND_OBJECT && self.is_window_visible(parent) {
+            self.invalidate(parent, Some(at), true);
+        }
+    }
+
+    /// Where `hwnd` is seen in its parent's picture: its parent and its
+    /// rectangle there, `None` for a frame, for a window on the desktop and
+    /// for one that is not to be seen or whose picture stays when it goes
+    /// (`WinEnableWindowUpdate(FALSE)`, by its page).
+    pub fn seen_in_parent(&self, hwnd: u32) -> Option<(u32, Rectl)> {
+        if self.is_frame_window(hwnd) || self.update_disabled.contains(&hwnd) || !self.is_window_visible(hwnd) { return None; }
+        self.get_window(hwnd).filter(|w| w.parent != HWND_DESKTOP && w.parent != 0)
+            .map(|w| (w.parent, Rectl::new(w.x, w.y, w.x + w.cx, w.y + w.cy)))
+    }
+
+    /// `WS_VISIBLE` as a program reads it: cleared too while the window's
+    /// update is disabled, although what it drew before is still seen.
+    pub fn ws_visible(&self, hwnd: u32) -> bool {
+        self.get_window(hwnd).is_some_and(|w| w.visible) && !self.update_disabled.contains(&hwnd)
     }
 }
 #[cfg_attr(not(test), allow(dead_code))]
@@ -166,11 +222,11 @@ impl WindowManager {
     }
 
     /// Whether `hwnd` or one of its ancestors has its update disabled
-    /// (`WinEnableWindowUpdate(FALSE)`).
+    /// (`WinEnableWindowUpdate(FALSE)`, or an MLE's `MLM_DISABLEREFRESH`).
     pub fn is_update_disabled(&self, mut hwnd: u32) -> bool {
-        if self.update_disabled.is_empty() { return false; }
+        if self.update_disabled.is_empty() && self.refresh_disabled.is_empty() { return false; }
         for _ in 0..MAX_ANCESTORS {
-            if self.update_disabled.contains(&hwnd) { return true; }
+            if self.update_disabled.contains(&hwnd) || self.refresh_disabled.contains(&hwnd) { return true; }
             match self.get_window(hwnd) {
                 Some(w) if w.parent != 0 && w.parent != hwnd => hwnd = w.parent,
                 _ => return false,
@@ -205,13 +261,20 @@ impl Loader {
     /// drawing into the window and its descendants is no longer
     /// presented, the window staying on the screen as it is; with TRUE it
     /// is again, without a redraw (the PM Reference: the application
-    /// invalidates the window, or shows it with WinShowWindow).
-    /// TODO(unverified): Warpine leaves `WS_VISIBLE` as it is and sends no
-    /// `WM_SHOW`.
+    /// invalidates the window, or shows it with WinShowWindow, which
+    /// `WindowManager::show_window` redraws then). `WS_VISIBLE` follows
+    /// `enable` ([`WindowManager::ws_visible`]); a frame that was hidden is
+    /// seen with TRUE already, as Warpine shows the frames whose bit is set.
     pub(super) fn win_enable_window_update(&self, tid: u32, hwnd: u32, enable: bool) -> ApiResult {
         // Checked and acted on under one lock (ADR-0191 rule 2).
         let Some(mut wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0); };
-        if enable { wm.update_disabled.remove(&hwnd); } else { wm.update_disabled.insert(hwnd); }
+        if wm.get_window(hwnd).is_none() { return ApiResult::Normal(1); }
+        if enable {
+            wm.update_disabled.remove(&hwnd);
+            if let Some(w) = wm.get_window_mut(hwnd) { w.visible = true; }
+        } else {
+            wm.update_disabled.insert(hwnd);
+        }
         ApiResult::Normal(1)
     }
 
@@ -366,15 +429,15 @@ mod tests {
                 let w = wm.get_window_mut(h).unwrap();
                 (w.x, w.y, w.cx, w.cy, w.visible) = (x, y, 100, 100, true);
             }
-            assert!(wm.sibling_clip(low).is_none(), "no WS_CLIPSIBLINGS: unclipped");
+            assert!(wm.style_clip(low, None).is_none(), "no WS_CLIPSIBLINGS: unclipped");
             wm.get_window_mut(low).unwrap().style |= WS_CLIPSIBLINGS;
-            let clip = wm.sibling_clip(low).unwrap();
+            let clip = wm.style_clip(low, None).unwrap();
             assert!(clip.contains(10, 10) && !clip.contains(60, 60), "the sibling's part left out");
             assert!(!clip.contains(120, 10), "its own rectangle only");
             wm.get_window_mut(high).unwrap().visible = false;
-            assert!(wm.sibling_clip(low).unwrap().contains(60, 60), "a hidden sibling clips nothing");
+            assert!(wm.style_clip(low, None).unwrap().contains(60, 60), "a hidden sibling clips nothing");
             wm.get_window_mut(high).unwrap().style |= WS_CLIPSIBLINGS;
-            assert!(wm.sibling_clip(high).unwrap().contains(60, 60), "the top sibling: none above it");
+            assert!(wm.style_clip(high, None).unwrap().contains(60, 60), "the top sibling: none above it");
         }
     }
 

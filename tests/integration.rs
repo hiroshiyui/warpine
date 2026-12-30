@@ -9249,6 +9249,13 @@ fn gui_pm_send_test_runs_messages_on_the_windows_thread() {
     assert_scripted_checks_pass("samples/pm_send_test/pm_send_test.exe", "pm_send_test", 55, "30000 quit\n");
 }
 
+/// pm_over_test (ADR-0249): what is hidden or destroyed is painted over,
+/// and clipping keeps windows out of each other.
+#[test]
+fn gui_pm_over_test_paints_over_what_is_gone() {
+    assert_scripted_checks_pass("samples/pm_over_test/pm_over_test.exe", "pm_over_test", 27, "15000 quit\n");
+}
+
 /// The click pm_focus_test waits for, on its second frame's client.
 const FOCUS_TEST_SCRIPT: &str = "4000 click 500 600\n6000 click 500 600\n8000 click 500 600\n30000 quit\n";
 

@@ -555,11 +555,11 @@ impl super::Loader {
             }
             MLM_QUERYTABSTOP => self.with_mle(hwnd, |w| tab_stop(w) as u32),
             MLM_DISABLEREFRESH => {
-                self.shared.window_mgr.lock_or_recover().update_disabled.insert(hwnd);
+                self.shared.window_mgr.lock_or_recover().refresh_disabled.insert(hwnd);
                 1
             }
             MLM_ENABLEREFRESH => {
-                self.shared.window_mgr.lock_or_recover().update_disabled.remove(&hwnd);
+                self.shared.window_mgr.lock_or_recover().refresh_disabled.remove(&hwnd);
                 self.repaint_control(hwnd);
                 1
             }

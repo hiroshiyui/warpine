@@ -315,7 +315,7 @@ impl super::Loader {
             730 => {
                 // WinDrawBitmap(HPS hpsDst, HBITMAP hbm, PRECTL pwrcSrc, PPOINTL pptlDst,
                 //               LONG clrFore, LONG clrBack, ULONG fl) → BOOL
-                self.win_draw_bitmap(vcpu_id, read_stack(4), read_stack(8), ptr(2), ptr(3), read_stack(28))
+                self.win_draw_bitmap(vcpu_id, read_stack(4), read_stack(8), (ptr(2), ptr(3)), (read_stack(20), read_stack(24)), read_stack(28))
             }
             753 => {
                 // WinGetLastError(HAB hab): this thread's last PMERR_*, reset to 0.
@@ -780,9 +780,11 @@ impl super::Loader {
                 let hwnd = read_stack(4);
                 // Checked and acted on under one lock (ADR-0191 rule 2).
                 let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0); };
-                wm.queue_update_window(hwnd);
+                let controls = wm.queue_update_window(hwnd);
                 let frame_hwnd = wm.client_to_frame(hwnd);
                 wm.mark_dirty(frame_hwnd);
+                drop(wm);
+                for c in controls { self.repaint_control(c); }
                 ApiResult::Normal(1)
             }
             899 => {

@@ -923,8 +923,9 @@ impl Loader {
                 win.cx = cx;
                 win.cy = cy;
             }
-            if fl & SWP_SHOW != 0 { win.visible = true; }
-            if fl & SWP_HIDE != 0 { win.visible = false; }
+        }
+        if fl & (SWP_SHOW | SWP_HIDE) != 0 {
+            wm.set_shown(hwnd, fl & SWP_HIDE == 0, fl & SWP_NOREDRAW == 0);
         }
         // Combination boxes and spin buttons place their parts.
         if fl & SWP_SIZE != 0 {

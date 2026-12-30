@@ -1522,8 +1522,12 @@ PMERR_INVALID_HWND = "answers: no such window"
 PMERR_INSUFFICIENT_MEMORY = "own (presentation_spaces_have_a_bound): the program has 16384 presentation spaces"
 PMERR_INVALID_FLAG = "own: a flag PM does not define"
 
-[WinEndPaint, WinReleasePS, WinFillRect, WinInvertRect]
+[WinEndPaint, WinReleasePS]
 PMERR_INV_HPS = "own: no such presentation space"
+
+[WinFillRect, WinInvertRect]
+PMERR_INV_HPS = "own: no such presentation space"
+PMERR_INVALID_PARAMETERS = "own: a rectangle that cannot be read"
 
 [WinInvalidateRect, WinValidateRect]
 PMERR_INVALID_HWND = "answers: no such window"

@@ -32,9 +32,9 @@
 use super::guest_ptr::GuestPtr;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
-use crate::gui::region::{RRect, Region, SetOp};
+use crate::gui::region::{RRect, RectOrder, Region, SetOp};
 use super::pm_rect::{Rectl, EMPTY_RECTL, RECTL_SIZE};
-use super::pm_types::{OS2Message, PsOrigin, WindowManager};
+use super::pm_types::{OS2Message, PaintOuter, PsOrigin, WindowManager};
 use super::{ApiResult, Loader};
 use crate::gui::surface::{AreaFill, Pattern};
 use crate::gui::{DrawOp, Mix};
@@ -72,6 +72,10 @@ pub fn rect_difference(a: &Rectl, b: &Rectl) -> Vec<Rectl> {
     ].into_iter().filter(|r| !r.is_empty()).collect()
 }
 
+/// Most `WinBeginPaint`s open at one time in one presentation space whose
+/// earlier state is kept; further ones go back to the last of them.
+const MAX_NESTED_PAINTS: usize = 16;
+
 /// How deep invalidation and validation go into child windows.
 const MAX_PAINT_DEPTH: usize = 64;
 
@@ -89,6 +93,12 @@ pub fn bounds_of(r: &Region) -> Rectl {
 /// both.
 fn union(a: &Region, b: &Region) -> Region {
     Region::combine(a, b, SetOp::Or).unwrap_or_else(|| region_of_rect(&bounds_of(a).union(&bounds_of(b))))
+}
+
+/// The disjoint rectangles that make up all of `rects` together.
+fn joined(rects: impl Iterator<Item = Rectl>) -> Vec<Rectl> {
+    rects.fold(Region::empty(), |all, r| union(&all, &region_of_rect(&r)))
+        .rects(RectOrder::LeftRightTopBottom).into_iter().map(|r| Rectl::new(r.x0, r.y0, r.x1, r.y1)).collect()
 }
 
 fn area(r: &Rectl) -> i64 {
@@ -399,22 +409,87 @@ impl WindowManager {
 
     /// WinUpdateWindow: `hwnd` and its descendants with a window procedure
     /// and something to paint get `WM_PAINT` before the call returns,
-    /// parents first (the owner-call queue, as `WS_SYNCPAINT`).
-    pub fn queue_update_window(&mut self, hwnd: u32) {
+    /// parents first (the owner-call queue, as `WS_SYNCPAINT`). Returns the
+    /// built-in controls with something to paint, which the caller paints.
+    pub fn queue_update_window(&mut self, hwnd: u32) -> Vec<u32> {
+        let mut controls = Vec::new();
         let mut stack = vec![hwnd];
         let mut left = MAX_UPDATE_WINDOWS;
         while let Some(h) = stack.pop() {
             if left == 0 { break; }
             left -= 1;
             let Some(w) = self.get_window(h) else { continue };
-            let (paint, kids) = (w.pfn_wp != 0 && w.visible && !w.update.is_empty(), w.children.clone());
-            if paint {
+            if !w.visible { continue; }
+            let (paint, kids) = (!w.update.is_empty(), w.children.clone());
+            if paint && w.pfn_wp == 0 && w.class_name.starts_with("WC_") { controls.push(h); }
+            if paint && w.pfn_wp != 0 {
                 self.queue_owner_call(super::pm_owner::OwnerCall {
                     control: h, kind: super::pm_owner::OwnerCallKind::SyncPaint,
                 });
             }
             stack.extend(kids.into_iter().rev());
         }
+        controls
+    }
+
+    /// A paint of `hwnd` begins in `hps`: clipped to `r`, and a presentation
+    /// space the program gave (`given`) is of that window until the paint
+    /// ends, unless it draws into a bitmap.
+    fn paint_begins(&mut self, hps: u32, hwnd: u32, given: bool, r: Region) {
+        if let Some(ps) = self.ps_map.get_mut(&hps) {
+            ps.painting = Some(std::time::Instant::now());
+            if given && ps.paint_outer.len() < MAX_NESTED_PAINTS {
+                ps.paint_outer.push(PaintOuter { hwnd: ps.hwnd, paint_clip: ps.paint_clip.clone() });
+            }
+            if given && ps.bitmap == 0 { ps.hwnd = hwnd; }
+        }
+        self.set_paint_clip(hps, Some(r));
+    }
+
+    /// The paint in `hps` ends: a presentation space `WinBeginPaint` made
+    /// goes, one given to it is again what it was before.
+    fn paint_ends(&mut self, hps: u32) {
+        let Some(ps) = self.ps_map.get_mut(&hps) else { return };
+        if ps.origin == PsOrigin::Paint { return self.remove_ps(hps); }
+        if let Some(outer) = ps.paint_outer.pop() {
+            (ps.hwnd, ps.paint_clip) = (outer.hwnd, outer.paint_clip);
+        }
+        if ps.paint_outer.is_empty() { ps.painting = None; }
+        self.refresh_clip(hps);
+    }
+
+    /// The pels of `area` (coordinates of `hwnd`) went `(dx, dy)` further,
+    /// to `dest`, and the windows drawn over it stayed (its children with
+    /// `children`): they are painted again. Where their picture went, `hwnd`
+    /// has something to paint: these rectangles.
+    fn repaint_under_scroll(&mut self, hwnd: u32, children: bool, (area, dest): (Rectl, Rectl), (dx, dy): (i32, i32)) -> Vec<Rectl> {
+        let mut left = Vec::new();
+        for (h, at) in self.drawn_over(hwnd, children) {
+            if let Some(hit) = at.intersect(&dest) {
+                self.invalidate(h, Some(hit.offset(-at.x_left, -at.y_bottom)), true);
+            }
+            if let Some(went) = at.intersect(&area).and_then(|r| r.offset(dx, dy).intersect(&dest)) {
+                left.push(went);
+            }
+        }
+        left
+    }
+
+    /// The windows drawn over `hwnd` in its frame's picture, with their
+    /// rectangles in its coordinates: its visible children (`children`) and
+    /// the siblings above it.
+    fn drawn_over(&self, hwnd: u32, children: bool) -> Vec<(u32, Rectl)> {
+        let Some(w) = self.get_window(hwnd) else { return Vec::new() };
+        let mut out: Vec<(u32, Rectl)> = Vec::new();
+        let mut add = |h: u32, x: i32, y: i32| if let Some(o) = self.get_window(h).filter(|o| o.visible) {
+            out.push((h, Rectl::new(o.x, o.y, o.x.saturating_add(o.cx), o.y.saturating_add(o.cy)).offset(-x, -y)));
+        };
+        if children { for &c in &w.children { add(c, 0, 0); } }
+        if let Some(parent) = self.get_window(w.parent)
+            && let Some(at) = parent.children.iter().position(|&c| c == hwnd) {
+            for &s in &parent.children[at + 1..] { add(s, w.x, w.y); }
+        }
+        out
     }
 
     /// The whole of `hwnd` was painted without `WinBeginPaint` (a built-in
@@ -495,8 +570,9 @@ impl Loader {
     /// `(dx, dy)`; what lands outside the clip rectangle (NULL = the scroll
     /// rectangle) is dropped. The part of the scroll rectangle no moved pel
     /// covers is "uncovered": its bounding rectangle goes to `prclUpdate`,
-    /// and with `SW_INVALIDATERGN` it joins the update rectangle (with the
-    /// part of the old update rectangle in the scroll rectangle moved too).
+    /// and with `SW_INVALIDATERGN` it joins the update region. The part of
+    /// the old update region in the scroll rectangle moves with its pels,
+    /// and so does the cursor.
     /// `SW_SCROLLCHILDREN` moves the child windows (with a scroll
     /// rectangle, those that intersect it). `hrgnUpdate`, when given, is set
     /// to the uncovered area (window coordinates).
@@ -538,12 +614,28 @@ impl Loader {
         };
         let area = s.zip(c).and_then(|(s, c)| s.intersect(&c));
         let dest = s.zip(c).and_then(|(s, c)| s.offset(dx, dy).intersect(&c));
-        let uncovered = match (area, dest) {
+        let mut uncovered = match (area, dest) {
             (Some(a), Some(d)) => rect_difference(&a, &d),
             (Some(a), None) => vec![a],
             (None, _) => Vec::new(),
         };
-        let (bound, complexity) = region_of(&uncovered);
+
+        // The old update region goes with what it covers (the page), with
+        // or without SW_INVALIDATERGN.
+        let old = wm.get_window(target).map_or_else(Region::empty, |w| w.update.clone());
+        if let Some(a) = area && !old.is_empty() {
+            let went = Region::combine(&old, &region_of_rect(&a), SetOp::And).and_then(|mut r| {
+                r.offset(dx, dy);
+                Region::combine(&r, &region_of_rect(&dest.unwrap_or(EMPTY_RECTL)), SetOp::And)
+            });
+            // Too complex to keep apart: the old one stays as it is.
+            if let Some(went) = went && let Some(rest) = Region::combine(&old, &region_of_rect(&a), SetOp::Diff) {
+                let now = union(&rest, &went);
+                let none = now.is_empty();
+                if let Some(w) = wm.get_window_mut(target) { w.update = now; }
+                if none { wm.withdraw_paint(target); }
+            }
+        }
 
         // Move the pels on the frame's surface.
         let frame = wm.find_frame_for_hwnd(target);
@@ -553,8 +645,21 @@ impl Loader {
                 let d = d.offset(ax, ay);
                 surface.lock_or_recover().scroll(d.x_left, d.y_bottom, d.x_right, d.y_top, dx, dy);
             }
+            // The windows over this one share its frame's picture and stay
+            // where they are, but for the children that go with it.
+            if let Some(area) = area && (dx, dy) != (0, 0) {
+                let left = wm.repaint_under_scroll(target, fl & SW_SCROLLCHILDREN == 0, (area, d), (dx, dy));
+                if !left.is_empty() { uncovered = joined(uncovered.into_iter().chain(left)); }
+            }
         }
         wm.mark_dirty(frame);
+        // The cursor goes with what it stands in.
+        if let Some(a) = area {
+            for c in wm.cursors.values_mut().filter(|c| c.hwnd == target) {
+                let at = Rectl::new(c.x, c.y, c.x.saturating_add(c.cx), c.y.saturating_add(c.cy));
+                if at.intersect(&a).is_some() { (c.x, c.y) = (c.x.saturating_add(dx), c.y.saturating_add(dy)); }
+            }
+        }
 
         if fl & SW_SCROLLCHILDREN != 0 {
             let children = wm.get_window(target).map(|w| w.children.clone()).unwrap_or_default();
@@ -569,22 +674,13 @@ impl Loader {
         }
 
         if fl & SW_INVALIDATERGN != 0 {
-            // The part of the old update region in the scroll area moves.
-            let old = wm.get_window(target).map_or_else(Region::empty, |w| w.update.clone());
-            if let (Some(a), Some(c)) = (area, c)
-                && let Some(mut moved) = Region::combine(&old, &region_of_rect(&a), SetOp::And) {
-                moved.offset(dx, dy);
-                if let Some(moved) = Region::combine(&moved, &region_of_rect(&c), SetOp::And)
-                    && !moved.is_empty() {
-                    wm.invalidate_area(target, Some(&moved), false);
-                }
-            }
             for r in &uncovered {
                 wm.invalidate(target, Some(*r), false);
             }
         }
         drop(wm);
 
+        let (bound, complexity) = region_of(&uncovered);
         let in_window: Vec<Rectl> = uncovered.iter().map(|r| r.offset(-ox, -oy)).collect();
         self.set_region_rects(hrgn, &in_window);
         if !prcl_update.is_null() {
@@ -717,22 +813,19 @@ impl Loader {
             self.pm_error(vcpu_id, PMERR_INVALID_HWND);
             return ApiResult::Normal(0);
         }
-        wm.set_paint_clip(hps, Some(r));
-        if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.painting = Some(std::time::Instant::now()); }
+        wm.paint_begins(hps, hwnd, hps_in != 0, r);
         ApiResult::Normal(hps)
     }
 
     /// WinEndPaint: the end of the paint WinBeginPaint began.
     pub(super) fn win_end_paint(&self, vcpu_id: u32, hps: u32) -> ApiResult {
-        // Round three's PMWIN table: a PS that is none fails.
-        if !self.shared.window_mgr.lock_or_recover().ps_map.contains_key(&hps) {
-            return self.pm_fail(vcpu_id, PMERR_INV_HPS);
-        }
-        let (frame_hwnd, controls) = {
+        // Round three's PMWIN table: a PS that is none fails. What follows
+        // is of the window found now, whatever becomes of the PS meanwhile.
+        let found = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            let ps_hwnd = wm.ps_map.get(&hps).map(|ps| ps.hwnd).unwrap_or(0);
-            (wm.client_to_frame(ps_hwnd), wm.builtin_control_descendants(ps_hwnd))
+            wm.ps_map.get(&hps).map(|ps| (ps.hwnd, wm.client_to_frame(ps.hwnd), wm.builtin_control_descendants(ps.hwnd)))
         };
+        let Some((ps_hwnd, frame_hwnd, controls)) = found else { return self.pm_fail(vcpu_id, PMERR_INV_HPS) };
         // Child controls share the window's FrameBuffer, so whatever the
         // window just painted (typically a full background fill) has
         // covered them. Repaint them on top before presenting (a
@@ -742,19 +835,11 @@ impl Loader {
         }
         let mut wm = self.shared.window_mgr.lock_or_recover();
         // Dialogs embedded in the window (ADR-0042) paint over it again.
-        let ps_hwnd = wm.ps_map.get(&hps).map(|ps| ps.hwnd).unwrap_or(0);
         for d in wm.embedded_dialogs(ps_hwnd) {
             wm.invalidate_window_only(d);
         }
         wm.mark_dirty(frame_hwnd);
-        if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.painting = None; }
-        // A presentation space WinBeginPaint created ends with the
-        // paint; one the program passed in loses the paint clip.
-        if wm.ps_map.get(&hps).is_some_and(|ps| ps.origin == PsOrigin::Paint) {
-            wm.remove_ps(hps);
-        } else {
-            wm.set_paint_clip(hps, None);
-        }
+        wm.paint_ends(hps);
         ApiResult::Normal(1)
     }
 
@@ -765,20 +850,22 @@ impl Loader {
         let resolved = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps)
             .map(|ps| ps.resolve_color(color_idx));
         let color = resolved.unwrap_or_else(|| self.map_color(color_idx));
-        let (x_left, y_bottom, x_right, y_top) = (
-            self.i32_at(prcl, 0).unwrap_or(0),
-            self.i32_at(prcl, 4).unwrap_or(0),
-            self.i32_at(prcl, 8).unwrap_or(0),
-            self.i32_at(prcl, 12).unwrap_or(0),
-        );
+        self.fill_rectangle(vcpu_id, hps, prcl, color, Mix::Overpaint)
+    }
+
+    /// The rectangle at `prcl` filled through `hps`: nothing for an empty
+    /// one, FALSE without one.
+    pub(super) fn fill_rectangle(&self, vcpu_id: u32, hps: u32, prcl: GuestPtr, color: u32, mix: Mix) -> ApiResult {
         // Into whatever the PS draws into (its window or a bitmap),
         // through its clip region.
         let Some(t) = self.ps_target(hps) else { return self.pm_fail(vcpu_id, PMERR_INV_HPS) };
+        let Some(r) = self.read_rectl_at(prcl) else { return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS) };
         // RECTL is exclusive at the top and right; any numbers may be in it.
-        self.draw_ps(&t, DrawOp::Box {
-            x1: x_left, y1: y_bottom, x2: x_right.saturating_sub(1), y2: y_top.saturating_sub(1),
-            color, fill: true, mix: Mix::Overpaint,
-        });
+        if !r.is_empty() {
+            self.draw_ps(&t, DrawOp::Box {
+                x1: r.x_left, y1: r.y_bottom, x2: r.x_right - 1, y2: r.y_top - 1, color, fill: true, mix,
+            });
+        }
         ApiResult::Normal(1)
     }
 }
@@ -842,6 +929,172 @@ mod tests {
             (win, child)
         };
         (loader, hmq, win, child)
+    }
+
+    /// What a hidden or destroyed child covered is painted by its parent;
+    /// one whose update is disabled leaves its picture, and comes back
+    /// painted with WinShowWindow(TRUE).
+    #[test]
+    fn what_is_hidden_or_destroyed_is_painted_over() {
+        const SET_WINDOW_POS: u32 = 875;
+        const ENABLE_UPDATE: u32 = 736;
+        const IS_VISIBLE: u32 = 775;
+        let (loader, _, win, child) = setup();
+        let at = Rectl::new(10, 10, 50, 30);
+        let valid = || {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            wm.begin_paint(win);
+            wm.begin_paint(child);
+        };
+        for (hide, show) in [
+            ((ORD_WIN_SHOW_WINDOW, vec![child, 0]), (ORD_WIN_SHOW_WINDOW, vec![child, 1])),
+            ((SET_WINDOW_POS, vec![child, 0, 0, 0, 0, 0, SWP_HIDE]), (SET_WINDOW_POS, vec![child, 0, 0, 0, 0, 0, SWP_SHOW])),
+        ] {
+            valid();
+            assert_eq!(call(&loader, hide.0, &hide.1), 1);
+            assert_eq!(update(&loader, win), at, "what it covered");
+            valid();
+            assert_eq!(call(&loader, show.0, &show.1), 1);
+            assert_eq!(update(&loader, child), Rectl::new(0, 0, 40, 20), "shown: painted");
+            assert!(update(&loader, win).is_empty());
+        }
+        valid();
+        assert_eq!(call(&loader, SET_WINDOW_POS, &[child, 0, 0, 0, 0, 0, SWP_HIDE | SWP_NOREDRAW]), 1);
+        assert!(update(&loader, win).is_empty(), "SWP_NOREDRAW");
+        call(&loader, ORD_WIN_SHOW_WINDOW, &[child, 1]);
+        // Its update disabled: WS_VISIBLE is clear, the picture stays.
+        valid();
+        assert_eq!(call(&loader, ENABLE_UPDATE, &[child, 0]), 1);
+        assert_eq!(call(&loader, IS_VISIBLE, &[child]), 0);
+        assert!(update(&loader, win).is_empty() && update(&loader, child).is_empty(), "no redraw");
+        assert_eq!(call(&loader, ORD_WIN_SHOW_WINDOW, &[child, 1]), 1);
+        assert_eq!(call(&loader, IS_VISIBLE, &[child]), 1);
+        assert_eq!(update(&loader, child), Rectl::new(0, 0, 40, 20), "the page's way to have it redrawn");
+        assert!(!loader.shared.window_mgr.lock_or_recover().is_update_disabled(child));
+        // Destroyed.
+        valid();
+        let mut wm = loader.shared.window_mgr.lock_or_recover();
+        let mut chain = super::super::pm_destroy::DestroyChain::new(child, 1);
+        wm.destroy_step(&mut chain);
+        assert_eq!(wm.update_rect(win), at);
+    }
+
+    /// WS_CLIPCHILDREN keeps a parent's drawing out of its visible children,
+    /// and WinGetClipPS does what it is asked instead.
+    #[test]
+    fn a_parents_drawing_leaves_clipped_children_alone() {
+        const GET_CLIP_PS: u32 = 749;
+        let (loader, _, win, child) = setup();
+        let fill = |hps: u32, color: u32| {
+            put_rect(&loader, RC, Rectl::new(0, 0, 200, 100));
+            assert_eq!(call(&loader, ORD_WIN_FILL_RECT, &[hps, RC, color]), 1);
+        };
+        let hps = call(&loader, ORD_WIN_GET_PS, &[win]);
+        fill(hps, CLR_RED);
+        let red = pel(&loader, win, 100, 50);
+        assert_eq!(pel(&loader, win, 20, 20), red, "without the style it is painted over");
+        loader.shared.window_mgr.lock_or_recover().get_window_mut(win).unwrap().style |= WS_CLIPCHILDREN;
+        fill(hps, CLR_BLUE);
+        assert_ne!(pel(&loader, win, 100, 50), red);
+        assert_eq!(pel(&loader, win, 20, 20), red, "the child's place");
+        assert_ne!(pel(&loader, win, 9, 10), red);
+        loader.shared.window_mgr.lock_or_recover().get_window_mut(child).unwrap().visible = false;
+        fill(hps, CLR_BLUE);
+        assert_ne!(pel(&loader, win, 20, 20), red, "a hidden child clips nothing");
+        {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            wm.get_window_mut(child).unwrap().visible = true;
+            wm.get_window_mut(win).unwrap().style &= !WS_CLIPCHILDREN;
+        }
+        let clipped = call(&loader, GET_CLIP_PS, &[win, 0, PSF_CLIPCHILDREN]);
+        assert_ne!(clipped, 0);
+        fill(clipped, CLR_RED);
+        assert_eq!(pel(&loader, win, 100, 50), red);
+        assert_ne!(pel(&loader, win, 20, 20), red);
+        assert_eq!(call(&loader, GET_CLIP_PS, &[win, 0, PSF_CLIPUPWARDS | PSF_CLIPDOWNWARDS]), 0);
+        assert_eq!(last_error(&loader), error_id(0x8, PMERR_INVALID_FLAG));
+    }
+
+    /// An empty rectangle fills and inverts nothing, one that cannot be read
+    /// fails the call.
+    #[test]
+    fn empty_rectangles_draw_nothing() {
+        const INVERT: u32 = 767;
+        let (loader, _, win, _) = setup();
+        let hps = call(&loader, ORD_WIN_GET_PS, &[win]);
+        let blank = pel(&loader, win, 5, 5);
+        for r in [Rectl::new(5, 5, 5, 20), Rectl::new(5, 5, 20, 5), Rectl::new(5, 5, 5, 5), Rectl::new(9, 9, 5, 5)] {
+            put_rect(&loader, RC, r);
+            assert_eq!(call(&loader, ORD_WIN_FILL_RECT, &[hps, RC, CLR_RED]), 1);
+            assert_eq!(call(&loader, INVERT, &[hps, RC]), 1);
+            for (x, y) in [(4, 5), (5, 4), (4, 4), (5, 5), (8, 8)] { assert_eq!(pel(&loader, win, x, y), blank, "{r:?} at {x}, {y}"); }
+        }
+        for args in [&[hps, 0, 0][..], &[hps, 0xFFFF_FFF0, 0]] {
+            assert_eq!(call(&loader, ORD_WIN_FILL_RECT, args), 0);
+            assert_eq!(last_error(&loader), error_id(0x8, PMERR_INVALID_PARAMETERS));
+            assert_eq!(call(&loader, INVERT, args), 0);
+            assert_eq!(last_error(&loader), error_id(0x8, PMERR_INVALID_PARAMETERS));
+        }
+    }
+
+    /// A presentation space given to WinBeginPaint draws into that window
+    /// until WinEndPaint, and is then what it was.
+    #[test]
+    fn a_given_presentation_space_is_lent_to_the_paint() {
+        let (loader, _, win, child) = setup();
+        let hps = call(&loader, ORD_WIN_GET_PS, &[win]);
+        call(&loader, ORD_WIN_INVALIDATE_RECT, &[win, 0, 1]);
+        assert_eq!(call(&loader, ORD_WIN_BEGIN_PAINT, &[win, hps, 0]), hps);
+        assert_eq!(call(&loader, ORD_WIN_BEGIN_PAINT, &[child, hps, 0]), hps);
+        put_rect(&loader, RC, Rectl::new(0, 0, 5, 5));
+        let blank = pel(&loader, win, 1, 1);
+        assert_eq!(call(&loader, ORD_WIN_FILL_RECT, &[hps, RC, CLR_RED]), 1);
+        assert_eq!(pel(&loader, win, 1, 1), blank);
+        assert_ne!(pel(&loader, win, 11, 11), blank, "in the child");
+        assert_eq!(call(&loader, ORD_WIN_END_PAINT, &[hps]), 1);
+        {
+            let wm = loader.shared.window_mgr.lock_or_recover();
+            let ps = &wm.ps_map[&hps];
+            assert_eq!(ps.hwnd, win);
+            assert!(ps.paint_clip.is_some() && ps.painting.is_some(), "the outer paint goes on");
+        }
+        assert_eq!(call(&loader, ORD_WIN_END_PAINT, &[hps]), 1);
+        assert!(loader.shared.window_mgr.lock_or_recover().ps_map[&hps].paint_clip.is_none());
+        // The window gone in the middle of its paint: not the program's PS.
+        assert_eq!(call(&loader, ORD_WIN_BEGIN_PAINT, &[child, hps, 0]), hps);
+        let mut wm = loader.shared.window_mgr.lock_or_recover();
+        wm.destroy_window(child);
+        assert_eq!(wm.ps_map.get(&hps).map(|ps| (ps.hwnd, ps.painting)), Some((win, None)));
+    }
+
+    /// Without SW_SCROLLCHILDREN a child stays, and what the moved pels did
+    /// to its picture and to the window's is painted again; the update
+    /// region and the cursor go with the pels.
+    #[test]
+    fn scrolling_past_a_child_repaints_it_and_moves_the_update_region() {
+        let (loader, _, win, child) = setup();
+        let old = Rectl::new(100, 50, 120, 60);
+        {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            wm.begin_paint(win);
+            wm.begin_paint(child);
+            wm.invalidate(win, Some(old), false);
+            wm.cursors.insert(1, super::super::pm_cursor::PmCursor {
+                hwnd: win, x: 60, y: 60, cx: 2, cy: 8, fs: 0, clip: None, hide_level: 0,
+            });
+        }
+        let r = call(&loader, WIN_SCROLL_WINDOW, &[win, 30, 0, 0, 0, 0, OUT, 0]);
+        assert_eq!((r, get_rect(&loader, OUT)), (RGN_COMPLEX, Rectl::new(0, 0, 80, 100)), "with where the child's picture went");
+        let wm = loader.shared.window_mgr.lock_or_recover();
+        assert_eq!(wm.cursors[&1].x, 90);
+        let u = wm.update_region(win);
+        assert!(u.contains(140, 55) && !u.contains(105, 55), "the update region went along");
+        assert!(!u.contains(60, 15), "the caller paints what it is told");
+        assert_eq!(wm.update_rect(child), Rectl::new(20, 0, 40, 20), "what came over the child");
+        drop(wm);
+        call(&loader, WIN_SCROLL_WINDOW, &[win, 0, 5, 0, 0, 0, OUT, SW_INVALIDATERGN]);
+        let u = loader.shared.window_mgr.lock_or_recover().update_region(win);
+        assert!(u.contains(40, 28) && u.contains(100, 2), "or is asked to");
     }
 
     /// A rectangle the caller cannot be told is refused before the update
@@ -1327,10 +1580,11 @@ mod tests {
         assert_eq!(last_error(&loader), error_id(SEVERITY_ERROR, PMERR_INVALID_FLAG));
         assert_eq!(call(&loader, WIN_SCROLL_WINDOW, &[0xDEAD, 0, 1, 0, 0, 0, 0, 0]), RGN_ERROR);
         assert_eq!(last_error(&loader), error_id(SEVERITY_ERROR, PMERR_INVALID_HWND));
-        // A clip rectangle limits where pels land and what is uncovered.
-        put_rect(&loader, RC, Rectl::new(0, 0, 50, 50));
+        // A clip rectangle limits where pels land and what is uncovered
+        // (the child lies outside it).
+        put_rect(&loader, RC, Rectl::new(100, 0, 150, 50));
         assert_eq!(call(&loader, WIN_SCROLL_WINDOW, &[win, 0, 10, 0, RC, 0, OUT, 0]), RGN_RECT);
-        assert_eq!(get_rect(&loader, OUT), Rectl::new(0, 0, 50, 10));
+        assert_eq!(get_rect(&loader, OUT), Rectl::new(100, 0, 150, 10));
     }
 
     fn border_ps(loader: &Loader) -> (u32, crate::gui::SharedSurface) {

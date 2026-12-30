@@ -182,7 +182,7 @@ impl WindowManager {
         let mut frames: Vec<u32> = self.windows().map(|w| w.handle).filter(|&h| self.is_frame(h)).collect();
         frames.sort_unstable();
         for h in frames {
-            self.post_msg(self.frame_msg_target(h), WM_PAINT, 0, 0);
+            self.invalidate_window_only(h);
         }
         // The built-in controls draw in the system colours: they repaint.
         let mut controls: Vec<u32> = self.windows()

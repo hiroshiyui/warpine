@@ -145,7 +145,7 @@ impl WindowManager {
     pub fn query_window_ulong(&self, hwnd: u32, index: i32) -> u32 {
         let Some(w) = self.get_window(hwnd) else { return 0 };
         match index {
-            QWL_STYLE => (w.style & !WS_VISIBLE) | if w.visible { WS_VISIBLE } else { 0 },
+            QWL_STYLE => (w.style & !WS_VISIBLE) | if self.ws_visible(hwnd) { WS_VISIBLE } else { 0 },
             QWL_HMQ => w.hmq,
             // The window procedure, as WinQueryWindowPtr gives it (code
             // review 2026-12-03: an unset word was read).

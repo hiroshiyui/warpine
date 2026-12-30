@@ -284,11 +284,16 @@ impl super::Loader {
                 ApiResult::Normal(hps)
             }
             749 => {
-                // WinGetClipPS(HWND hwnd, HWND hwndClip, ULONG fl) -> HPS: as WinGetPS; the
-                // window is clipped to itself, the PSF_* flags otherwise ignored.
-                let (hwnd, fl) = (read_stack(4), read_stack(12));
+                // WinGetClipPS(HWND hwnd, HWND hwndClip, ULONG fl) -> HPS: as WinGetPS,
+                // leaving out the windows the flags name (WindowManager::style_clip).
+                // PSF_LOCKWINDOWUPDATE and PSF_PARENTCLIP change nothing (unverified.md).
+                let (hwnd, by, fl) = (read_stack(4), read_stack(8), read_stack(12));
                 if fl & !(PSF_LOCKWINDOWUPDATE | PSF_CLIPUPWARDS | PSF_CLIPDOWNWARDS | PSF_CLIPSIBLINGS
                           | PSF_CLIPCHILDREN | PSF_PARENTCLIP) != 0 {
+                    return Some(self.pm_fail(vcpu_id, PMERR_INVALID_FLAG));
+                }
+                // The page: not to be used together.
+                if fl & PSF_CLIPUPWARDS != 0 && fl & PSF_CLIPDOWNWARDS != 0 {
                     return Some(self.pm_fail(vcpu_id, PMERR_INVALID_FLAG));
                 }
                 // Checked and acted on under one lock (ADR-0191 rule 2).
@@ -296,19 +301,17 @@ impl super::Loader {
                 if wm.get_window(hwnd).is_none() { return Some(ApiResult::Normal(0)); }
                 let hps = wm.create_ps(hwnd);
                 if hps == 0 { drop(wm); return Some(self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY)); }
-                if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.origin = PsOrigin::Cached; }
+                let parts = PSF_CLIPUPWARDS | PSF_CLIPDOWNWARDS | PSF_CLIPSIBLINGS | PSF_CLIPCHILDREN;
+                if let Some(ps) = wm.ps_map.get_mut(&hps) {
+                    ps.origin = PsOrigin::Cached;
+                    if fl & parts != 0 { ps.clip_out = Some((fl & parts, by)); }
+                }
                 ApiResult::Normal(hps)
             }
             767 => {
                 // WinInvertRect(HPS hps, PRECTL prcl) -> BOOL: every pel inverted.
                 let (hps, prcl) = (read_stack(4), ptr(1));
-                let r = |i: u64| self.i32_at(prcl, 4 * i);
-                let (Some(x1), Some(y1), Some(x2), Some(y2)) = (r(0), r(1), r(2), r(3)) else { return Some(ApiResult::Normal(0)) };
-                let Some(t) = self.ps_target(hps) else { return Some(self.pm_fail(vcpu_id, PMERR_INV_HPS)) };
-                self.draw_ps(&t, DrawOp::Box {
-                    x1, y1, x2: x2.saturating_sub(1), y2: y2.saturating_sub(1), color: 0, fill: true, mix: Mix::Invert,
-                });
-                ApiResult::Normal(1)
+                self.fill_rectangle(vcpu_id, hps, prcl, 0, Mix::Invert)
             }
             786 => {
                 // WinMakeRect(HAB hab, PRECTL pwrc) -> BOOL: a WRECT and a RECTL are the same

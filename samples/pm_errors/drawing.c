@@ -62,6 +62,8 @@ static void pictures(HPS hps)
     P(WinDrawText, PMERR_INV_HPS, "no such space", WinDrawText(BAD_HPS, -1, (PCCH)"text", &rcl, 0, 0, DT_LEFT) == 0);
     P(WinFillRect, PMERR_INV_HPS, "no such space", !WinFillRect(BAD_HPS, &rcl, CLR_RED));
     P(WinInvertRect, PMERR_INV_HPS, "no such space", !WinInvertRect(BAD_HPS, &rcl));
+    P(WinFillRect, PMERR_INVALID_PARAMETERS, "a rectangle that is nowhere", !WinFillRect(hps, (PRECTL)NOWHERE, CLR_RED));
+    P(WinInvertRect, PMERR_INVALID_PARAMETERS, "a rectangle that is nowhere", !WinInvertRect(hps, (PRECTL)NOWHERE));
     GpiDeleteBitmap(hbm);
 }
 

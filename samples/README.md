@@ -741,6 +741,8 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   what a window leaves to `WinDefWindowProc` going to its owner.
   the test plays the input, F5 ends a group; ok/FAIL line per check *Calls:*
   WinQuerySysValue, WinSetSysValue, WinDefWindowProc, WM_CHAR, WM_BUTTON1CLICK, WM_CHORD, WM_BUTTON1MOTIONSTART
+- **pm_over_test** — Which windows paint over which (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
+  a hidden or destroyed child is painted over, `WS_CLIPCHILDREN`, `WS_CLIPSIBLINGS` and `WinGetClipPS` keep drawing out, empty rectangles, a presentation space given to `WinBeginPaint`, `WinScrollWindow` and `WinDrawBitmap`'s flags, all read back with `GpiQueryPel`.
 - **pm_focus_test** — What the windows are told when the focus or the active window changes (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
   the same messages in the order of WinFocusChange's page for `WinFocusChange`, `WinSetFocus`, `WinSetActiveWindow`, `SWP_ACTIVATE`, a new and a destroyed frame, a click and a dialog;
   each `FC_` flag, a frame that gives the focus back, a focus moved on while its messages are sent, and a dialog that goes activating its owner;
