@@ -15,8 +15,10 @@
  *     CMA_BOTTOM), arranged on a 72 x 70 grid (CM_SETGRIDINFO,
  *     CM_ARRANGE CMA_ARRANGEGRID), and with square 2 marked unavailable
  *     (GRIDINFO.pGrid) CMA_USER puts the second icon in square 3;
+ *     the other patterns (CMA_BOTTOM, CMA_LEFT, CMA_RIGHT, CMA_PERIMETER);
  *     CM_ERASERECORD and CM_INVALIDATERECORD;
- *     CM_QUERYVIEWPORTRECT(CMA_WORKSPACE). It is subclassed and paints its
+ *     CM_QUERYVIEWPORTRECT(CMA_WORKSPACE); the stacking walked with
+ *     CMA_ZORDER; what each message refuses, with its error. It is subclassed and paints its
  *     own background (CA_OWNERPAINTBACKGROUND: CM_PAINTBACKGROUND with an
  *     OWNERBACKGROUND); a direct edit of "Two" (CM_OPENEDIT) is kept when
  *     the focus moves to the tree without a click (CN_REALLOCPSZ).
@@ -41,6 +43,11 @@
 #define INCL_WINSTDCNR
 #include <os2.h>
 #include <string.h>
+
+/* Open Watcom's headers lack it. */
+#ifndef PMERR_INVALID_PARAMETERS
+#define PMERR_INVALID_PARAMETERS 0x1208
+#endif
 
 #define ID_TREE   1
 #define ID_ICONS  2
@@ -138,6 +145,92 @@ static ULONG insert( HWND cnr, PRECORDCORE first, ULONG n, PRECORDCORE parent, U
 static PRECORDCORE parent_of( HWND cnr, PRECORDCORE r )
 {
     return (PRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, MPFROMP( r ), MPFROM2SHORT( CMA_PARENT, CMA_ITEMORDER ) );
+}
+
+/* A message that is refused: its answer, and why (WinGetLastError). */
+static void refused( const char *what, HWND cnr, ULONG msg, MPARAM mp1, MPARAM mp2, LONG want, ULONG error )
+{
+    char  line[80];
+    LONG  got;
+    ULONG why;
+    WinGetLastError( hab );
+    got = LONGFROMMR( WinSendMsg( cnr, msg, mp1, mp2 ) );
+    why = WinGetLastError( hab ) & 0xFFFF;
+    append_str( append_str( line, what ), " refused" );
+    check( line, got == want ? (LONG)why : -2, (LONG)error );
+}
+
+static void refusals( void )
+{
+    PRECORDCORE loose = alloc_records( icons, 1 ), none = (PRECORDCORE)&hab;
+    QUERYRECORDRECT qr;
+    TREEMOVE tm;
+    RECTL    rcl;
+
+    refused( "CM_ALLOCRECORD with 64001 bytes", icons, CM_ALLOCRECORD, MPFROMLONG( 64001 ), MPFROMSHORT( 1 ), 0, PMERR_INVALID_PARAMETERS );
+    refused( "CM_FREERECORD of an inserted record", icons, CM_FREERECORD, MPFROMP( &icon_rec[0] ), MPFROMSHORT( 1 ), 0,
+             PMERR_RECORD_CURRENTLY_INSERTED );
+    refused( "CM_REMOVERECORD of a loose record", icons, CM_REMOVERECORD, MPFROMP( &loose ), MPFROM2SHORT( 1, CMA_FREE ), -1,
+             PMERR_INVALID_PARAMETERS );
+    refused( "CM_INVALIDATERECORD of a loose record", icons, CM_INVALIDATERECORD, MPFROMP( &loose ), MPFROM2SHORT( 1, 0 ), 0,
+             PMERR_INVALID_PARAMETERS );
+    refused( "CM_QUERYRECORDINFO of a loose record", icons, CM_QUERYRECORDINFO, MPFROMP( &loose ), MPFROMSHORT( 1 ), 0,
+             PMERR_INVALID_PARAMETERS );
+    refused( "CM_QUERYRECORD after no record", icons, CM_QUERYRECORD, MPFROMP( none ), MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ), -1,
+             PMERR_INVALID_PARAMETERS );
+    refused( "CM_QUERYRECORDEMPHASIS after no record", icons, CM_QUERYRECORDEMPHASIS, MPFROMP( none ), MPFROMSHORT( CRA_SELECTED ), -1,
+             PMERR_INVALID_PARAMETERS );
+    refused( "CM_SETRECORDEMPHASIS taking the cursor away", icons, CM_SETRECORDEMPHASIS, MPFROMP( icon_rec[0] ),
+             MPFROM2SHORT( FALSE, CRA_CURSORED ), 0, PMERR_INVALID_PARAMETERS );
+    refused( "CM_ERASERECORD of a loose record", icons, CM_ERASERECORD, MPFROMP( loose ), 0, 0, PMERR_INVALID_PARAMETERS );
+    refused( "CM_EXPANDTREE of no record", tree, CM_EXPANDTREE, MPFROMP( none ), 0, 0, PMERR_INVALID_PARAMETERS );
+    refused( "CM_COLLAPSETREE of no record", tree, CM_COLLAPSETREE, MPFROMP( none ), 0, 0, PMERR_INVALID_PARAMETERS );
+    refused( "CM_SCROLLWINDOW no way", icons, CM_SCROLLWINDOW, MPFROMSHORT( 1 ), MPFROMLONG( 10 ), 0, PMERR_INVALID_PARAMETERS );
+    refused( "CM_ARRANGE in two patterns", icons, CM_ARRANGE, MPFROMLONG( CMA_ARRANGEGRID ), MPFROMLONG( CMA_LEFT | CMA_RIGHT ), 0,
+             PMERR_INVALID_PARAMETERS );
+    refused( "CM_QUERYVIEWPORTRECT of no space", icons, CM_QUERYVIEWPORTRECT, MPFROMP( &rcl ), MPFROM2SHORT( 0, FALSE ), 0,
+             PMERR_INVALID_PARAMETERS );
+    refused( "CM_QUERYDETAILFIELDINFO after no column", icons, CM_QUERYDETAILFIELDINFO, MPFROMP( none ), MPFROMSHORT( CMA_NEXT ), -1,
+             PMERR_INVALID_PARAMETERS );
+    memset( &qr, 0, sizeof( qr ) );
+    qr.cb = sizeof( qr );
+    qr.pRecord = loose;
+    qr.fsExtent = CMA_TEXT;
+    refused( "CM_QUERYRECORDRECT of a loose record", icons, CM_QUERYRECORDRECT, MPFROMP( &rcl ), MPFROMP( &qr ), 0, PMERR_INVALID_PARAMETERS );
+    check( "... an empty rectangle", rcl.xLeft == rcl.xRight && rcl.yBottom == rcl.yTop, TRUE );
+    memset( &tm, 0, sizeof( tm ) );
+    tm.preccMove = alpha;
+    tm.pRecordOrder = (PRECORDCORE)CMA_LAST;
+    tm.flMoveSiblings = TRUE;
+    refused( "CM_MOVETREE of the first record with its siblings", tree, CM_MOVETREE, MPFROMP( &tm ), 0, 0, PMERR_INVALID_PARAMETERS );
+    refused( "CM_SORTRECORD without a function", icons, CM_SORTRECORD, 0, 0, 0, PMERR_COMPARISON_FAILED );
+    check( "CM_FREERECORD of the loose record", (LONG)WinSendMsg( icons, CM_FREERECORD, MPFROMP( &loose ), MPFROMSHORT( 1 ) ), TRUE );
+}
+
+static LONG arrange( ULONG pattern )
+{
+    return (LONG)WinSendMsg( icons, CM_ARRANGE, MPFROMLONG( CMA_ARRANGEGRID ), MPFROMLONG( pattern ) );
+}
+
+/* The patterns of the grid for the six icons on its three columns. */
+static void patterns( void )
+{
+    LONG top_x, top_y;
+    arrange( CMA_TOP );
+    top_x = icon_rec[0]->ptlIcon.x; top_y = icon_rec[0]->ptlIcon.y;
+    check( "CMA_BOTTOM", arrange( CMA_BOTTOM ), TRUE );
+    check( "... from the lower left, to the right", icon_rec[0]->ptlIcon.x == top_x && icon_rec[0]->ptlIcon.y < top_y
+           && icon_rec[1]->ptlIcon.x == top_x + 72 && icon_rec[1]->ptlIcon.y == icon_rec[0]->ptlIcon.y
+           && icon_rec[3]->ptlIcon.y == icon_rec[0]->ptlIcon.y + 70, TRUE );
+    check( "CMA_LEFT", arrange( CMA_LEFT ), TRUE );
+    check( "... from the upper left, down", icon_rec[0]->ptlIcon.x == top_x && icon_rec[0]->ptlIcon.y == top_y
+           && icon_rec[1]->ptlIcon.x == top_x && icon_rec[1]->ptlIcon.y == top_y - 70, TRUE );
+    check( "CMA_RIGHT", arrange( CMA_RIGHT ), TRUE );
+    check( "... from the upper right, down", icon_rec[0]->ptlIcon.x == top_x + 2 * 72 && icon_rec[0]->ptlIcon.y == top_y
+           && icon_rec[1]->ptlIcon.x == top_x + 2 * 72 && icon_rec[1]->ptlIcon.y == top_y - 70, TRUE );
+    check( "CMA_PERIMETER", arrange( CMA_PERIMETER ), TRUE );
+    check( "... nothing in the middle", icon_rec[2]->ptlIcon.y == top_y && icon_rec[3]->ptlIcon.x == top_x
+           && icon_rec[4]->ptlIcon.x == top_x + 2 * 72 && icon_rec[4]->ptlIcon.y == top_y - 70, TRUE );
 }
 
 static void build_tree( void )
@@ -249,7 +342,8 @@ static void build_icons( void )
                && squares[1].rctlSquare.xLeft == squares[0].rctlSquare.xRight, TRUE );
         squares[1].ulState = CMA_UNAVAIL;
         check( "CM_SETGRIDINFO marks square 2", (LONG)WinSendMsg( icons, CM_SETGRIDINFO, MPFROMP( &gi ), 0 ), TRUE );
-        check( "CM_ARRANGE CMA_USER", (LONG)WinSendMsg( icons, CM_ARRANGE, MPFROMLONG( CMA_USER ), 0 ), TRUE );
+        check( "CM_ARRANGE CMA_USER", (LONG)WinSendMsg( icons, CM_ARRANGE, MPFROMLONG( CMA_ARRANGEGRID ),
+               MPFROMLONG( CMA_USER ) ), TRUE );
         check( "... Two in square 3, past the unavailable one",
                icon_rec[1]->ptlIcon.x - icon_rec[0]->ptlIcon.x, 2 * 72 );
         gi.pGrid = NULL;
@@ -273,7 +367,13 @@ static void build_icons( void )
     check( "CM_INVALIDATERECORD brings it back", (LONG)WinSendMsg( icons, CM_INVALIDATERECORD, 0, 0 ), TRUE );
     check( "CM_QUERYVIEWPORTRECT (CMA_WORKSPACE)", (LONG)WinSendMsg( icons, CM_QUERYVIEWPORTRECT, MPFROMP( &ws ),
            MPFROM2SHORT( CMA_WORKSPACE, FALSE ) ), TRUE );
-    check( "... holds the last square", ws.xRight >= icon_rec[2]->ptlIcon.x + 32 && ws.yTop >= icon_rec[0]->ptlIcon.y, TRUE );
+    check( "... at the workspace's origin", ws.xLeft == 0 && ws.yBottom == 0 && ws.xRight >= icon_rec[2]->ptlIcon.x + 32
+           && ws.yTop >= icon_rec[0]->ptlIcon.y, TRUE );
+    check( "CM_QUERYRECORD with CMA_ZORDER: Under is the first", (LONG)WinSendMsg( icons, CM_QUERYRECORD, 0,
+           MPFROM2SHORT( CMA_FIRST, CMA_ZORDER ) ), (LONG)icon_rec[5] );
+    patterns();
+    refusals();
+    arrange( CMA_TOP );
 
     /* WM_CONTEXTMENU and WM_HELP sent to the container. */
     WinSendMsg( icons, CM_SETRECORDEMPHASIS, MPFROMP( icon_rec[4] ), MPFROM2SHORT( TRUE, CRA_CURSORED ) );

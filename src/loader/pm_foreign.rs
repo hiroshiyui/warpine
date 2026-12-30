@@ -52,7 +52,9 @@ fn params(class: &str, msg: u32, mp2: u64) -> Params {
     }
     match msg {
         WM_SETWINDOWPARAMS | WM_QUERYWINDOWPARAMS | MLM_SEARCH => Refused,
-        cnr::CM_FILTER | cnr::CM_SORTRECORD | cnr::CM_SETCNRINFO | cnr::CM_INSERTRECORD | cnr::CM_INSERTRECORDARRAY
+        // Records and fields allocated are the container's program's memory.
+        cnr::CM_ALLOCRECORD | cnr::CM_ALLOCDETAILFIELDINFO
+        | cnr::CM_FILTER | cnr::CM_SORTRECORD | cnr::CM_SETCNRINFO | cnr::CM_INSERTRECORD | cnr::CM_INSERTRECORDARRAY
         | cnr::CM_INSERTDETAILFIELDINFO | cnr::CM_SEARCHSTRING | cnr::CM_OPENEDIT | cnr::CM_QUERYGRIDINFO
         | cnr::CM_SETGRIDINFO => Refused,
         CSM_SETBITMAPDATA | SPBM_SETARRAY | LM_INSERTMULTITEMS | WM_TRANSLATEACCEL => Refused,
@@ -142,7 +144,7 @@ mod tests {
         assert_eq!(step(LM_SETITEMHANDLE, 0, whole), Some(CallStep::BuiltinWhole { hwnd: list, msg: LM_SETITEMHANDLE, mp1: 0, mp2: whole }));
         // Procedures, and pointers in structures.
         assert!(step(VM_QUERYITEM, 1, 0).is_some(), "a bitmap item's");
-        for msg in [VM_QUERYITEM, SPBM_SETARRAY, WM_TRANSLATEACCEL, cnr::CM_SORTRECORD, cnr::CM_FILTER, cnr::CM_QUERYGRIDINFO, WM_SETWINDOWPARAMS] {
+        for msg in [VM_QUERYITEM, SPBM_SETARRAY, WM_TRANSLATEACCEL, cnr::CM_SORTRECORD, cnr::CM_FILTER, cnr::CM_QUERYGRIDINFO, cnr::CM_ALLOCRECORD, WM_SETWINDOWPARAMS] {
             assert_eq!(step(msg, shared, shared), None, "{msg:#x}");
         }
         // A notebook's numbers are others: BKM_INSERTPAGE is CM_QUERYGRIDINFO.

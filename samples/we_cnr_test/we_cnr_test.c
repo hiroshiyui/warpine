@@ -141,8 +141,10 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
         check("CM_SORTRECORD with a pStorage above 4 GB",
               WinSendMsg(cnr, CM_SORTRECORD, MPFROMP((PVOID)compare), MPFROMP(high + 2048)) != 0);
         filter_ok = 1;
+        WinGetLastError(0);
         check("CM_FILTER with a pStorage above 4 GB",
-              WinSendMsg(cnr, CM_FILTER, MPFROMP((PVOID)keep_all), MPFROMP(high + 2048)) != 0);
+              WinSendMsg(cnr, CM_FILTER, MPFROMP((PVOID)keep_all), MPFROMP(high + 2048)) == 0
+              && (WinGetLastError(0) & 0xFFFF) == PMERR_NO_FILTERED_ITEMS);
         WinPostMsg(hwnd, WM_REPORT, 0, 0);
         return 0;
     }

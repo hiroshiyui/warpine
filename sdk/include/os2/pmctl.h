@@ -95,6 +95,9 @@ extern "C" {
 #define CMA_PARENT                    0x0001
 #define CMA_TOP                       0x0001
 #define CMA_ARRANGESELECTED           0x0002
+#define CMA_LEFT                      0x0004
+#define CMA_RIGHT                     0x0008
+#define CMA_PERIMETER                 0x0010
 #define CMA_USER                      0x0020
 #define CMA_AVAIL                     0x0001
 #define CMA_UNAVAIL                   0x0002
@@ -701,6 +704,9 @@ typedef struct _MLEOVERFLOW {
 #define PMERR_INVALID_HAPP               0x1533
 #define PMERR_NOT_DRAGGING               0x1F00
 #define PMERR_ALREADY_DRAGGING           0x1F01
+#define PMERR_NOFILTERED_ITEMS           0x1F02
+#define PMERR_NO_FILTERED_ITEMS          PMERR_NOFILTERED_ITEMS
+#define PMERR_COMPARISON_FAILED          0x1F03
 #define PMERR_RECORD_CURRENTLY_INSERTED  0x1F04
 #define PMERR_FI_CURRENTLY_INSERTED      0x1F05
 #define PMERR_ALREADY_IN_AREA            0x2001

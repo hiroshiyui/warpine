@@ -104,8 +104,12 @@ pub const CN_PICKUP: u32 = 135;
 /// A lazy drag set was dropped over the container (its `DM_DROP`; mp2 → a
 /// `CNRLAZYDRAGINFO`: the `DRAGINFO`, the record or NULL, the container).
 pub const CN_DROPNOTIFY: u32 = 136;
-/// `CM_ARRANGE`'s pattern of the available grid squares, and a square's
-/// marks (`GRIDSQUARE.ulState`).
+/// `CM_ARRANGE`'s patterns on the grid (its mp2; `CMA_TOP` and
+/// `CMA_BOTTOM` are others), and a square's marks (`GRIDSQUARE.ulState`).
+pub const CMA_LEFT: u32 = 0x0004;
+pub const CMA_RIGHT: u32 = 0x0008;
+pub const CMA_PERIMETER: u32 = 0x0010;
+/// The available grid squares only.
 pub const CMA_USER: u32 = 0x0020;
 pub const CMA_AVAIL: u32 = 0x0001;
 pub const CMA_UNAVAIL: u32 = 0x0002;
@@ -160,6 +164,8 @@ pub const CRA_CURSORED: u32 = 0x0000_0004;
 pub const CRA_INUSE: u32 = 0x0000_0008;
 pub const CRA_FILTERED: u32 = 0x0000_0010;
 pub const CRA_RECORDREADONLY: u32 = 0x0000_0040;
+/// The record whose pop-up menu is open: a dotted outline.
+pub const CRA_SOURCE: u32 = 0x0000_4000;
 pub const CRA_DISABLED: u32 = 0x0000_1000;
 pub const CRA_EXPANDED: u32 = 0x0000_0080;
 pub const CRA_COLLAPSED: u32 = 0x0000_0100;
@@ -198,8 +204,8 @@ pub const CMA_TEXT: u32 = 0x1000;
 pub const CMA_COMPLETE: u32 = 0x4000;
 pub const CMA_ZORDER: u32 = 0x0008;
 pub const CMA_WORKSPACE: u16 = 0x0004;
-/// `RECORDINSERT.zOrder` on top, the default (only `CMA_BOTTOM` is acted on).
-#[allow(dead_code)]
+/// `RECORDINSERT.zOrder` on top, the default (only `CMA_BOTTOM` is acted
+/// on), and `CM_ARRANGE`'s pattern along the top.
 pub const CMA_TOP: u32 = 0x0001;
 pub const CMA_BOTTOM: u32 = 0x0002;
 pub const CMA_ARRANGEGRID: u32 = 0x0001;
@@ -216,6 +222,14 @@ use super::pm_structs::{cnr, narrow_words, wide_offset, widen_words};
 /// `CM_ARRANGE`'s standard arrangement.
 pub const CMA_ARRANGESTANDARD: u32 = 0;
 pub const CMA_FREE: u16 = 0x0001;
+/// `CM_REMOVERECORD` / `CM_REMOVEDETAILFIELDINFO`: draw what is left.
+pub const CMA_INVALIDATE: u16 = 0x0002;
+/// How `CM_INVALIDATERECORD` places the records again: one of these, the
+/// second when none is given. (`CMA_ERASE` may come with each; Warpine
+/// draws the whole view, so it asks for nothing more.)
+pub const CMA_NOREPOSITION: u16 = 0x0001;
+pub const CMA_REPOSITION: u16 = 0x0002;
+pub const CMA_TEXTCHANGED: u16 = 0x0004;
 pub const CMA_WINDOW: u16 = 0x0002;
 /// `CM_SETCNRINFO` flags.
 pub const CMA_CNRTITLE: u32 = 0x0001;
@@ -234,6 +248,10 @@ pub const CMA_CXTREEINDENT: u32 = 0x1000;
 pub const CMA_CXTREELINE: u32 = 0x2000;
 pub const CMA_SLTREEBITMAPORICON: u32 = 0x4000;
 
+/// `CM_FILTER`: the function left no record out.
+pub const PMERR_NO_FILTERED_ITEMS: u32 = 0x1f02;
+/// `CM_SORTRECORD`: nothing to compare, or the records changed meanwhile.
+pub const PMERR_COMPARISON_FAILED: u32 = 0x1f03;
 pub const PMERR_RECORD_CURRENTLY_INSERTED: u32 = 0x1f04;
 pub const PMERR_FI_CURRENTLY_INSERTED: u32 = 0x1f05;
 
@@ -293,6 +311,7 @@ const SS_PREFIX: u32 = 8;
 const SS_CASE: u32 = 12;
 const SS_VIEW: u32 = 16;
 const QRR_RECORD: u32 = 4;
+const QRR_RIGHT: u32 = 8;
 const QRR_EXTENT: u32 = 12;
 const QRFR_RECT: u32 = 4;
 const QRFR_SEARCH: u32 = 20;
@@ -304,8 +323,9 @@ const CED_ID: u32 = 24;
 pub const CNR_ARENA_BYTES: u32 = 64 * 1024;
 /// Most records and field infos a container holds allocated.
 pub const MAX_CNR_ITEMS: usize = 100_000;
-/// Most application bytes after a record's core (`cbRecordData`).
-pub const MAX_RECORD_DATA: u32 = 64 * 1024;
+/// Most application bytes after a record's core (`cbRecordData`, by the
+/// page of `CM_ALLOCRECORD`).
+pub const MAX_RECORD_DATA: u32 = 64_000;
 /// Most bytes one allocation takes.
 const MAX_ALLOC_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -465,6 +485,12 @@ pub struct CnrInfo {
 }
 
 impl CnrInfo {
+    /// A new container's: the icon view, and what is below 0 for "the
+    /// default" at its default (`CM_SETCNRINFO`'s page).
+    pub fn new() -> Self {
+        CnrInfo { window_attr: CV_ICON, tree_indent: u32::MAX, tree_line: u32::MAX, split_bar: u32::MAX, ..CnrInfo::default() }
+    }
+
     /// The 23 ULONGs of a `CNRINFO` with `records` and `fields` counted.
     pub fn words(&self, records: u32, fields: u32) -> [u32; 23] {
         [CNRINFO_SIZE, self.sort_record, self.field_last, self.field_object, self.title, self.window_attr,
@@ -516,6 +542,8 @@ pub struct CnrState {
     /// dropped whenever they change: a program that walks n records with
     /// `CMA_NEXT` takes n steps, not n for each.
     tree: Option<RecordTree>,
+    /// The same for the root records in the icon view's stacking.
+    stacked: Option<RecordTree>,
     /// Records of another container's heap inserted here (ADR-0043
     /// addendum 2026-12-11): the record to the container that allocated
     /// it, which frees it once no container holds it.
@@ -626,8 +654,8 @@ impl EditSession {
 impl CnrState {
     pub fn new(style: u32) -> Self {
         CnrState {
-            heap: RecordHeap::default(), records: Vec::new(), inserted: HashSet::new(), tree: None, fields: Vec::new(),
-            info: CnrInfo { window_attr: CV_ICON, ..CnrInfo::default() },
+            heap: RecordHeap::default(), records: Vec::new(), inserted: HashSet::new(), tree: None, stacked: None, fields: Vec::new(),
+            info: CnrInfo::new(),
             top: 0, anchor: None, mini: style & CCS_MINIRECORDCORE != 0, sort: None, next_sort_id: 0, filter: None, edit: None, edit_text: None,
             hscroll: [0; 2], split_drag: None, title_cell: 0, zorder: Vec::new(), erased: HashSet::new(), grid: None,
             unavail: HashSet::new(), grid_dims: None,
@@ -662,13 +690,21 @@ impl CnrState {
         if recs.is_empty() || (parent != 0 && !self.is_inserted(parent)) {
             return Err(CnrError::Invalid);
         }
+        // With a sort function the order is its, whatever the program says.
+        let order = if self.info.sort_record != 0 { CMA_END } else { order };
+        // After a record: under that record's parent, when none is given.
+        let parent = match order {
+            CMA_FIRST | CMA_END => parent,
+            after if parent == 0 => self.parent_of(after).ok_or(CnrError::Invalid)?,
+            _ => parent,
+        };
         let mut seen = HashSet::new();
         for &r in recs {
             if !(self.is_record(r) || foreign.contains_key(&r)) || !seen.insert(r) { return Err(CnrError::Invalid); }
             if self.is_inserted(r) { return Err(CnrError::Inserted); }
         }
         let at = self.position(order, parent).ok_or(CnrError::Invalid)?;
-        self.tree = None;
+        self.forget_trees();
         self.records.splice(at..at, recs.iter().map(|&r| (r, parent)));
         self.inserted.extend(recs.iter().copied());
         self.zorder.extend(recs.iter().copied());
@@ -677,6 +713,16 @@ impl CnrState {
         }
         Ok(self.records.len() as u32)
     }
+
+    fn forget_trees(&mut self) { (self.tree, self.stacked) = (None, None); }
+
+    /// The parent of inserted record `rec` (0: it is at the root level).
+    pub fn parent_of(&self, rec: u32) -> Option<u32> {
+        self.records.iter().find(|&&(r, _)| r == rec).map(|&(_, p)| p)
+    }
+
+    /// How many records are at the root level.
+    pub fn root_count(&self) -> u32 { self.children(0).count() as u32 }
 
     /// Where records go in item order for `order` (`CMA_FIRST`, `CMA_END`,
     /// or after a child of `parent`) under `parent`.
@@ -696,16 +742,22 @@ impl CnrState {
         let lowered: HashSet<u32> = recs.iter().copied().collect();
         self.zorder.retain(|r| !lowered.contains(r));
         self.zorder.splice(0..0, recs.iter().copied());
+        self.stacked = None;
     }
 
     /// `CM_MOVETREE`: move `rec` — with `siblings` also the siblings after
     /// it — and their descendants under `parent` (0: the top level) at
-    /// `order` (`CMA_FIRST`, `CMA_END`, or after a child of `parent`),
-    /// keeping their order. A record cannot move under itself or its
-    /// descendants.
+    /// `order` (`CMA_FIRST`, `CMA_LAST` / `CMA_END`, or after a child of
+    /// `parent`), keeping their order. A record cannot move under itself or
+    /// its descendants, nor the first or last of the root level with its
+    /// siblings (both the message's page).
     pub fn move_tree(&mut self, rec: u32, parent: u32, order: u32, siblings: bool) -> Result<(), CnrError> {
         if !self.is_inserted(rec) || (parent != 0 && !self.is_inserted(parent)) { return Err(CnrError::Invalid); }
-        let old_parent = self.records.iter().find(|&&(r, _)| r == rec).map(|&(_, p)| p).ok_or(CnrError::Invalid)?;
+        let old_parent = self.parent_of(rec).ok_or(CnrError::Invalid)?;
+        if siblings && old_parent == 0 && (self.children(0).next() == Some(rec) || self.children(0).last() == Some(rec)) {
+            return Err(CnrError::Invalid);
+        }
+        let order = if order == CMA_LAST { CMA_END } else { order };
         let tops: Vec<u32> = if siblings {
             self.children(old_parent).skip_while(|&r| r != rec).collect()
         } else {
@@ -722,7 +774,7 @@ impl CnrState {
             self.records = saved;
             return Err(CnrError::Invalid);
         };
-        self.tree = None;
+        self.forget_trees();
         self.records.splice(at..at, moved);
         Ok(())
     }
@@ -753,7 +805,7 @@ impl CnrState {
     /// Take `recs` out of the container (not freeing them).
     pub fn remove(&mut self, recs: &[u32]) {
         let gone: HashSet<u32> = recs.iter().copied().collect();
-        self.tree = None;
+        self.forget_trees();
         self.records.retain(|(r, _)| !gone.contains(r));
         self.inserted.retain(|r| !gone.contains(r));
         self.zorder.retain(|r| !gone.contains(r));
@@ -768,9 +820,23 @@ impl CnrState {
 
     /// `CM_QUERYRECORD`: the record `cmd` names relative to `reference`;
     /// `Ok(0)` for none, `Err` for a bad request.
-    pub fn query(&mut self, reference: u32, cmd: u32) -> Result<u32, ()> {
+    #[cfg(test)]
+    pub fn query(&mut self, reference: u32, cmd: u32) -> Result<u32, ()> { self.query_in(reference, cmd, false) }
+
+    /// [`Self::query`] in item order or, with `stacked` (`CMA_ZORDER`),
+    /// the root records in the icon view's stacking: the last one is drawn
+    /// last.
+    fn query_in(&mut self, reference: u32, cmd: u32, stacked: bool) -> Result<u32, ()> {
         let records = &self.records;
-        let tree = self.tree.get_or_insert_with(|| RecordTree::of(records));
+        let tree = if stacked {
+            let zorder = &self.zorder;
+            self.stacked.get_or_insert_with(|| {
+                let root: HashSet<u32> = records.iter().filter(|&&(_, p)| p == 0).map(|&(r, _)| r).collect();
+                RecordTree::of(&zorder.iter().filter(|r| root.contains(r)).map(|&r| (r, 0)).collect::<Vec<_>>())
+            })
+        } else {
+            self.tree.get_or_insert_with(|| RecordTree::of(records))
+        };
         let place = |r: u32| tree.place.get(&r).copied().ok_or(());
         let of = |r: Option<&u32>| Ok(r.copied().unwrap_or(0));
         match cmd {
@@ -790,9 +856,11 @@ impl CnrState {
 
     /// `CM_QUERYRECORD` with `CMA_FILTER` in `cmd`: the records `shown`
     /// rejects (filtered) are passed over in the direction of the request.
-    pub fn query_shown(&mut self, reference: u32, cmd: u32, shown: &dyn Fn(u32) -> bool) -> Result<u32, ()> {
+    pub fn query_shown(&mut self, reference: u32, cmd: u32, stacked: bool, shown: &dyn Fn(u32) -> bool) -> Result<u32, ()> {
         let base = cmd & !CMA_FILTER;
-        let mut r = self.query(reference, base)?;
+        // Parents and children are of the tree, not of the stacking.
+        let stacked = stacked && matches!(base, CMA_FIRST | CMA_LAST | CMA_NEXT | CMA_PREV);
+        let mut r = self.query_in(reference, base, stacked)?;
         if cmd & CMA_FILTER == 0 { return Ok(r); }
         let step = match base {
             CMA_FIRST | CMA_NEXT => CMA_NEXT,
@@ -803,7 +871,7 @@ impl CnrState {
         };
         let mut left = self.records.len();
         while r != 0 && !shown(r) && left > 0 {
-            r = self.query(r, step)?;
+            r = self.query_in(r, step, stacked)?;
             left -= 1;
         }
         Ok(r)
@@ -859,7 +927,7 @@ impl CnrState {
             want.sort_unstable();
             if have != want { return false; }
         }
-        self.tree = None;
+        self.forget_trees();
         for (p, g) in groups {
             for (k, &i) in slots.get(p).map_or(&[][..], |v| v.as_slice()).iter().enumerate() {
                 self.records[i].0 = g[k];
@@ -925,7 +993,26 @@ pub fn default_grid((iw, ih): (i32, i32), line_h: i32) -> (i32, i32) {
 
 /// `CM_ARRANGE`'s patterns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Arrange { Standard, Grid, User }
+enum Arrange { Standard, Top, Bottom, Left, Right, Perimeter, User }
+
+/// The grid square (column, row from the top) of item `k` arranged in
+/// `pattern` on a grid of `rows` × `cols`; past the grid, on in the
+/// pattern's direction. (The order round the sides of `CMA_PERIMETER`, the
+/// top row and then left and right in turn, is Warpine's.)
+fn pattern_square(pattern: Arrange, k: usize, rows: i32, cols: i32) -> (i32, i32) {
+    let k = i32::try_from(k).unwrap_or(i32::MAX);
+    let (rows, cols) = (rows.max(1), cols.max(1));
+    match pattern {
+        Arrange::Bottom => (k % cols, rows - 1 - k / cols),
+        Arrange::Left => (k / rows, k % rows),
+        Arrange::Right => (cols - 1 - k / rows, k % rows),
+        Arrange::Perimeter if k >= cols && cols > 2 => {
+            let side = k - cols;
+            (if side % 2 == 0 { 0 } else { cols - 1 }, 1 + side / 2)
+        }
+        Arrange::Standard | Arrange::Top | Arrange::User | Arrange::Perimeter => (k % cols, k / cols),
+    }
+}
 
 /// A container's grid (see [`Loader::cnr_grid`]).
 #[derive(Clone, Copy, Debug)]
@@ -939,8 +1026,7 @@ pub fn grid_dims((cx, cy): (i32, i32), width: i32, height: i32) -> (i32, i32) {
 
 /// Grid square `number`'s rectangle (xLeft, yBottom, xRight, yTop) in a
 /// work area `height` pels tall with `cols` columns: squares are numbered
-/// from 1, row by row from the upper left (TODO(unverified): the PM
-/// Reference says a square's number "identifies its location", not how).
+/// from 1, row by row from the upper left (`GRIDSQUARE.ulNumber`).
 pub fn grid_square_rect(number: u32, (cx, cy): (i32, i32), cols: i32, height: i32) -> (i32, i32, i32, i32) {
     let k = number.saturating_sub(1) as i32;
     let (c, r) = (k % cols.max(1), k / cols.max(1));
@@ -949,14 +1035,15 @@ pub fn grid_square_rect(number: u32, (cx, cy): (i32, i32), cols: i32, height: i3
 }
 
 /// Grid arrangement (`CMA_ARRANGEGRID`): the `ptlIcon` of `n` items of
-/// icon size `(iw, ih)` in squares `cx` × `cy`, row by row from the upper
-/// left of a `width` × `height` work area, each icon centred across its
-/// square and at the square's top.
-pub fn arrange_grid(n: usize, (iw, ih): (i32, i32), (cx, cy): (i32, i32), width: i32, height: i32) -> Vec<(i32, i32)> {
-    let cols = (width / cx.max(1)).max(1) as usize;
+/// icon size `(iw, ih)` in squares `cx` × `cy` of a `width` × `height`
+/// work area in `pattern`, each icon centred across its square and at the
+/// square's top.
+fn arrange_grid(pattern: Arrange, n: usize, (iw, ih): (i32, i32), (cx, cy): (i32, i32), width: i32, height: i32) -> Vec<(i32, i32)> {
+    let (rows, cols) = grid_dims((cx, cy), width, height);
     (0..n).map(|k| {
-        let (c, r) = ((k % cols) as i32, (k / cols) as i32);
-        (c * cx + (cx - iw) / 2, height - r * cy - ARRANGE_GAP / 2 - ih)
+        let (c, r) = pattern_square(pattern, k, rows, cols);
+        (c.saturating_mul(cx).saturating_add((cx - iw) / 2),
+         height.saturating_sub(r.saturating_mul(cy)).saturating_sub(ARRANGE_GAP / 2 + ih))
     }).collect()
 }
 
@@ -1101,6 +1188,12 @@ pub fn sel_mode(style: u32) -> SelMode {
     if style & CCS_EXTENDSEL != 0 { SelMode::Extended }
     else if style & CCS_MULTIPLESEL != 0 { SelMode::Multiple }
     else { SelMode::Single }
+}
+
+/// The selection mode of a container of `style` showing `view`: the tree
+/// view has single selection only.
+fn sel_mode_in(style: u32, view: View) -> SelMode {
+    if view == View::Tree { SelMode::Single } else { sel_mode(style) }
 }
 
 /// The views Warpine draws.
@@ -1350,12 +1443,10 @@ struct Column { fi: u32, fl_data: u32, fl_title: u32, x: i32, w: i32, adv: i32, 
 pub struct Pane { pub x: i32, pub w: i32, pub first: usize, pub end: usize, pub content: i32, pub off: i32 }
 
 /// Where the split bar starts, from the left edge of rows `w` wide:
-/// `split_bar` (`CNRINFO.xVertSplitbar`; half the width when not above 0,
-/// Warpine's choice), kept so that both panes are `MIN_PANE` wide.
+/// `split_bar` (`CNRINFO.xVertSplitbar`, not below 0), kept so that both panes are `MIN_PANE` wide.
 pub fn split_x(split_bar: i32, w: i32) -> i32 {
-    let want = if split_bar <= 0 { w / 2 } else { split_bar };
     let lo = MIN_PANE.min(w.max(0));
-    want.clamp(lo, (w - SPLIT_W - MIN_PANE).max(lo))
+    split_bar.clamp(lo, (w - SPLIT_W - MIN_PANE).max(lo))
 }
 
 /// The panes of a details view whose rows lie at `x`, `w` pels wide, for
@@ -1518,6 +1609,17 @@ impl Snapshot {
         Some((left.x + left.w, f.rows.1, SPLIT_W, top - f.rows.1))
     }
 
+    /// The rows' area in window coordinates: of a split details view its
+    /// right pane, with `right`, or its left one.
+    fn pane_rect(&self, right: bool) -> Rect {
+        let rows = self.frame().rows;
+        if self.view() != View::Detail { return rows; }
+        match self.panes()[..] {
+            [left, other] => { let p = if right { other } else { left }; (p.x, rows.1, p.w, rows.3) }
+            _ => rows,
+        }
+    }
+
     /// The work area's origin in the workspace (`CNRINFO.ptlOrigin`).
     fn origin(&self) -> (i32, i32) {
         (self.info.origin.0 as i32, self.info.origin.1 as i32)
@@ -1556,7 +1658,7 @@ impl Snapshot {
     }
 
     fn indent(&self) -> i32 {
-        match self.info.tree_indent as i32 { i if i > 0 => i.min(256), _ => TREE_INDENT }
+        match self.info.tree_indent as i32 { i if i >= 0 => i.min(256), _ => TREE_INDENT }
     }
 
     /// Where row `i`'s expander starts, from its rectangle's left edge.
@@ -1616,6 +1718,32 @@ struct CnrCall {
     core: u32,
     mini: bool,
     vcpu: Option<u32>,
+}
+
+impl CnrCall {
+    /// Record `code` as the error of the program's call this message is.
+    fn fail(&self, loader: &Loader, code: u32) {
+        if let Some(v) = self.vcpu { loader.pm_error(v, code); }
+    }
+}
+
+/// `pels` in rows `row_h` high, away from 0: a view of rows moves by whole
+/// ones, by one at least.
+fn rows_for(pels: i64, row_h: i64) -> i64 {
+    let row_h = row_h.max(1);
+    pels.signum() * ((pels.abs() + row_h - 1) / row_h)
+}
+
+/// The width of the flowed column of `cap` rows from row `from` on, as
+/// wide as its widest item (`widths`).
+fn flow_column_width(widths: &[i32], from: i64, cap: i64) -> i32 {
+    let at = |v: i64| usize::try_from(v).unwrap_or(0).min(widths.len());
+    widths[at(from)..at(from + cap)].iter().copied().max().unwrap_or(0) + 2 * CELL_PAD
+}
+
+/// Rectangle `(x, y, cx, cy)` as a `RECTL`.
+fn rectl((x, y, w, h): Rect) -> super::pm_rect::Rectl {
+    super::pm_rect::Rectl { x_left: x, y_bottom: y, x_right: x.saturating_add(w), y_top: y.saturating_add(h) }
 }
 
 impl Loader {
@@ -1777,7 +1905,9 @@ impl Loader {
                                   line_h: text_line_h(font) };
         if snap.view() == View::Detail {
             snap.cols = self.column_widths(hwnd, &snap, font);
-            snap.left_cols = (info.field_last != 0)
+            // Split only with a last column on the left and a place for
+            // the bar (CMA_PFIELDINFOLAST, CMA_XVERTSPLITBAR).
+            snap.left_cols = (info.field_last != 0 && info.split_bar as i32 >= 0)
                 .then(|| snap.cols.iter().position(|c| c.fi == info.field_last).map(|i| i + 1)).flatten();
         }
         Some(snap)
@@ -1867,13 +1997,8 @@ impl Loader {
             let placed = self.icon_items(snap, font).into_iter().map(|(i, a, b)| (i, union(a, b))).collect();
             return (f, placed);
         }
-        let view = snap.view();
         let flow = snap.flow();
-        let widths: Vec<i32> = if flow {
-            snap.rows.iter().enumerate().map(|(i, &(r, _))| {
-                crate::gui::font::text_width(&self.record_text(hwnd, r, view, snap.mini), font) + snap.text_inset(i)
-            }).collect()
-        } else { vec![0; snap.rows.len()] };
+        let widths = if flow { self.flow_widths(hwnd, snap, font) } else { vec![0; snap.rows.len()] };
         let top = snap.top.min(snap.rows.len().saturating_sub(1));
         (f, place_list(&f, &widths, top, flow))
     }
@@ -1929,7 +2054,7 @@ impl Loader {
             }
         };
         let exclusive = mask & CRA_CURSORED
-            | if sel_mode(style) == SelMode::Single { mask & CRA_SELECTED } else { 0 };
+            | if sel_mode_in(style, view_of(state.info.window_attr)) == SelMode::Single { mask & CRA_SELECTED } else { 0 };
         // The last one put on is the one that keeps what only one may have.
         if exclusive != 0 && let Some(&(keep, _)) = sets.iter().rev().find(|s| s.1) {
             for &(r, _) in state.records.iter().filter(|&&(r, _)| r != keep) { set(r, exclusive, false); }
@@ -1959,6 +2084,14 @@ impl Loader {
     /// was followed as given, its records inserted twice).
     fn read_chain(&self, first: u32, n: u32, next: u32, min_cb: u32) -> Option<Vec<u32>> {
         super::pm_structs::walk_chain(|a| self.guest_read::<u32>(a), |a| self.read_gptr(a), first, n, next, min_cb, MAX_CNR_ITEMS).ok()
+    }
+
+    /// The `n` records (0: all) of the array at `ptr`; `None` when it cannot
+    /// be read or names one that is not inserted.
+    fn cnr_listed(&self, hwnd: u32, ptr: u32, n: u32) -> Option<Vec<u32>> {
+        if n == 0 { return self.with_cnr(hwnd, |s, _| s.all_records()); }
+        let recs = self.read_ptr_array(ptr, n)?;
+        self.with_cnr(hwnd, |s, _| recs.iter().all(|&r| s.is_inserted(r)))?.then_some(recs)
     }
 
     /// `CM_ALLOCRECORD` / `CM_ALLOCDETAILFIELDINFO`: `n` items of `size`
@@ -2151,43 +2284,51 @@ impl Loader {
     /// [`Self::container_message`]'s messages of records: allocated, inserted, removed, queried, emphasized; `None` for another.
     fn cnr_record_message(&self, c: &CnrCall) -> Option<ApiResult> {
         let CnrCall { hwnd, msg, mp1, mp2, core, .. } = *c;
-        let fail = |code: u32| if let Some(v) = c.vcpu { self.pm_error(v, code); };
+        let fail = |code: u32| c.fail(self, code);
+        // The answer `v` of a message whose parameters are refused.
+        let invalid = |v: u32| { fail(PMERR_INVALID_PARAMETERS); Some(ApiResult::Normal(v)) };
         let ok = |b: bool| ApiResult::Normal(b as u32);
-        let minus1 = ApiResult::Normal(u32::MAX);
         let lo = c.mp2 & 0xFFFF;
         let hi = (c.mp2 >> 16) as u16;
         Some(match msg {
             // mp1 = cbRecordData, mp2 = number of records.
             CM_ALLOCRECORD => {
-                if mp1 > MAX_RECORD_DATA { return Some(ApiResult::Normal(0)); }
-                ApiResult::Normal(self.cnr_alloc(hwnd, ItemKind::Record, core + mp1, core, lo, self.rc(RC_NEXT)))
+                if mp1 > MAX_RECORD_DATA || lo == 0 { return invalid(0); }
+                let first = self.cnr_alloc(hwnd, ItemKind::Record, core + mp1, core, lo, self.rc(RC_NEXT));
+                if first == 0 { fail(PMERR_INSUFFICIENT_MEMORY); }
+                ApiResult::Normal(first)
             }
             CM_ALLOCDETAILFIELDINFO => {
                 let size = self.cnr_size(FIELDINFO_SIZE, cnr::FIELDINFO);
-                ApiResult::Normal(self.cnr_alloc(hwnd, ItemKind::Field, size, size, mp1 & 0xFFFF, self.fio(FI_NEXT)))
+                if mp1 & 0xFFFF == 0 { return invalid(0); }
+                let first = self.cnr_alloc(hwnd, ItemKind::Field, size, size, mp1 & 0xFFFF, self.fio(FI_NEXT));
+                if first == 0 { fail(PMERR_INSUFFICIENT_MEMORY); }
+                ApiResult::Normal(first)
             }
             // mp1 = array of records, mp2 = count.
             CM_FREERECORD => {
-                let Some(recs) = self.read_ptr_array(mp1, lo) else { return Some(ok(false)) };
+                let Some(recs) = self.read_ptr_array(mp1, lo).filter(|r| !r.is_empty()) else { return invalid(0) };
                 if self.with_cnr(hwnd, |s, _| recs.iter().any(|&r| s.is_inserted(r))) == Some(true)
                     || recs.iter().any(|&r| self.inserted_elsewhere(r, hwnd)) {
                     fail(PMERR_RECORD_CURRENTLY_INSERTED);
                     return Some(ok(false));
                 }
-                ok(self.cnr_free(hwnd, &recs, ItemKind::Record))
+                if !self.cnr_free(hwnd, &recs, ItemKind::Record) { return invalid(0); }
+                ok(true)
             }
             CM_FREEDETAILFIELDINFO => {
-                let Some(fis) = self.read_ptr_array(mp1, lo) else { return Some(ok(false)) };
+                let Some(fis) = self.read_ptr_array(mp1, lo).filter(|f| !f.is_empty()) else { return invalid(0) };
                 if self.with_cnr(hwnd, |s, _| fis.iter().any(|f| s.fields.contains(f))) == Some(true) {
                     fail(PMERR_FI_CURRENTLY_INSERTED);
                     return Some(ok(false));
                 }
-                ok(self.cnr_free(hwnd, &fis, ItemKind::Field))
+                if !self.cnr_free(hwnd, &fis, ItemKind::Field) { return invalid(0); }
+                ok(true)
             }
             // mp1 = first record (chained), mp2 = PRECORDINSERT.
             CM_INSERTRECORD | CM_INSERTRECORDARRAY => {
                 // A RECORDINSERT, at the program's width.
-                let Some(ri) = self.read_cnr_words(mp2, RECORDINSERT_WORDS, cnr::RECORDINSERT) else { return Some(ApiResult::Normal(0)) };
+                let Some(ri) = self.read_cnr_words(mp2, RECORDINSERT_WORDS, cnr::RECORDINSERT) else { return invalid(0) };
                 let rd = |o: u32| ri[(o / 4) as usize];
                 let (order, parent, inval, n) = (rd(RI_ORDER), rd(RI_PARENT), rd(RI_INVALIDATE), rd(RI_COUNT));
                 let zorder = rd(RI_ZORDER);
@@ -2196,7 +2337,7 @@ impl Loader {
                 // Each a record of this container's kind: a MINIRECORDCORE
                 // among full ones is read past its end.
                 let of_kind = |r: &u32| self.guest_read::<u32>(*r).is_some_and(|cb| cb >= min_cb);
-                let Some(recs) = recs.filter(|r| !r.is_empty() && r.iter().all(of_kind)) else { return Some(ApiResult::Normal(0)) };
+                let Some(recs) = recs.filter(|r| !r.is_empty() && r.iter().all(of_kind)) else { return invalid(0) };
                 // Another container's records may be inserted here too:
                 // shared, the same memory (ADR-0043 addendum 2026-12-11).
                 // Their owners found and the records inserted under one
@@ -2214,7 +2355,8 @@ impl Loader {
                         s.insert_shared(&recs, order, parent, &foreign).map(|c| {
                             // zOrder CMA_BOTTOM: under the others (CMA_TOP: on top).
                             if zorder == CMA_BOTTOM { s.lower(&recs); }
-                            (c, s.info.sort_record)
+                            // An array's: the root records alone are counted.
+                            (if msg == CM_INSERTRECORD { c } else { s.root_count() }, s.info.sort_record)
                         })
                     })
                 };
@@ -2228,7 +2370,7 @@ impl Loader {
                         ApiResult::Normal(count)
                     }
                     Some(Err(CnrError::Inserted)) => { fail(PMERR_RECORD_CURRENTLY_INSERTED); ApiResult::Normal(0) }
-                    _ => ApiResult::Normal(0),
+                    _ => return invalid(0),
                 }
             }
             // mp1 = array, mp2 = MPFROM2SHORT(count (0 = all), CMA_FREE | CMA_INVALIDATE).
@@ -2236,7 +2378,8 @@ impl Loader {
                 let all = lo == 0;
                 let recs = if all { self.with_cnr(hwnd, |s, _| s.records.iter().map(|&(r, _)| r).collect::<Vec<_>>()) }
                            else { self.read_ptr_array(mp1, lo) };
-                let Some(recs) = recs else { return Some(minus1) };
+                let Some(recs) = recs else { return invalid(u32::MAX) };
+                if self.with_cnr(hwnd, |s, _| s.removal(&recs).is_ok()) != Some(true) { return invalid(u32::MAX); }
                 // A direct edit of a record that goes ends first, discarded,
                 // so nothing is written through it once it is freed; target
                 // emphasis on it goes too (code review 2026-12-04).
@@ -2251,7 +2394,7 @@ impl Loader {
                         s.target = None;
                     }
                     Ok::<_, CnrError>(gone)
-                }) else { return Some(minus1) };
+                }) else { return invalid(u32::MAX) };
                 for &r in &gone {
                     let a = self.rec_attr(r);
                     self.set_rec_attr(r, a & !(CRA_SELECTED | CRA_CURSORED));
@@ -2268,45 +2411,54 @@ impl Loader {
                 }
                 self.cnr_autoposition(hwnd);
                 self.cnr_clamp_top(hwnd);
-                self.repaint_control(hwnd);
-                ApiResult::Normal(self.with_cnr(hwnd, |s, _| s.records.len() as u32).unwrap_or(0))
+                if hi & CMA_INVALIDATE != 0 { self.repaint_control(hwnd); }
+                ApiResult::Normal(self.with_cnr(hwnd, |s, _| s.root_count()).unwrap_or(0))
             }
-            // mp1 = reference record, mp2 = MPFROM2SHORT(cmd, order).
-            CM_QUERYRECORD => match self.with_cnr(hwnd, |s, _| s.query_shown(mp1, lo, &|r| self.rec_attr(r) & CRA_FILTERED == 0)) {
+            // mp1 = reference record, mp2 = MPFROM2SHORT(cmd, order): the
+            // stacking (CMA_ZORDER) is the icon view's only, else item order.
+            CM_QUERYRECORD => match self.with_cnr(hwnd, |s, _| {
+                let stacked = u32::from(hi) & CMA_ZORDER != 0 && view_of(s.info.window_attr) == View::Icon;
+                s.query_shown(mp1, lo, stacked, &|r| self.rec_attr(r) & CRA_FILTERED == 0)
+            }) {
                 Some(Ok(r)) => ApiResult::Normal(r),
-                _ => minus1,
+                _ => return invalid(u32::MAX),
             },
             // mp1 = start after (CMA_FIRST = from the start), mp2 = emphasis mask.
             CM_QUERYRECORDEMPHASIS => {
-                let Some(all) = self.with_cnr(hwnd, |s, _| s.records.iter().map(|&(r, _)| r).collect::<Vec<_>>()) else { return Some(minus1) };
+                let Some(all) = self.with_cnr(hwnd, |s, _| s.records.iter().map(|&(r, _)| r).collect::<Vec<_>>()) else { return invalid(u32::MAX) };
                 let start = if mp1 == CMA_FIRST { 0 } else {
-                    match all.iter().position(|&r| r == mp1) { Some(i) => i + 1, None => return Some(minus1) }
+                    match all.iter().position(|&r| r == mp1) { Some(i) => i + 1, None => return invalid(u32::MAX) }
                 };
                 let mask = lo;
                 ApiResult::Normal(all[start..].iter().copied().find(|&r| self.rec_attr(r) & mask == mask && mask != 0).unwrap_or(0))
             }
             // mp1 = record, mp2 = MPFROM2SHORT(on, emphasis).
             CM_SETRECORDEMPHASIS => {
-                if mp1 == 0 { return Some(ok(true)); }
-                if !self.cnr_set_emphasis(hwnd, mp1, lo != 0, u32::from(hi)) { return Some(ok(false)); }
+                // The cursor goes to a record; it is not taken from all.
+                if lo == 0 && u32::from(hi) & CRA_CURSORED != 0 { return invalid(0); }
+                if !self.cnr_set_emphasis(hwnd, mp1, lo != 0, u32::from(hi)) { return invalid(0); }
                 if u32::from(hi) & CRA_CURSORED != 0 && lo != 0 { self.cnr_follow(hwnd, mp1); }
                 self.repaint_control(hwnd);
                 ok(true)
             }
             CM_INVALIDATERECORD | CM_INVALIDATEDETAILFIELDINFO => {
                 if msg == CM_INVALIDATERECORD {
-                    // Erased records come back: those listed, or all (count 0).
-                    let listed = if lo == 0 { None } else { self.read_ptr_array(mp1, lo) };
-                    self.with_cnr(hwnd, |s, _| match &listed {
-                        Some(recs) => for r in recs { s.erased.remove(r); },
-                        None => s.erased.clear(),
-                    });
-                    self.cnr_autoposition(hwnd);
+                    let place = hi & (CMA_NOREPOSITION | CMA_REPOSITION | CMA_TEXTCHANGED);
+                    if place.count_ones() > 1 { return invalid(0); }
+                    let Some(listed) = self.cnr_listed(hwnd, mp1, lo) else { return invalid(0) };
+                    // Erased records come back.
+                    self.with_cnr(hwnd, |s, _| for r in &listed { s.erased.remove(r); });
+                    if place != CMA_NOREPOSITION { self.cnr_autoposition(hwnd); }
                 }
                 self.cnr_clamp_top(hwnd);
                 ok(self.repaint_control(hwnd))
             }
-            CM_QUERYRECORDINFO => ok(true),
+            // mp1 = array of records, mp2 = count (0 = all): their
+            // flRecordAttr and ptlIcon, which Warpine keeps nowhere else.
+            CM_QUERYRECORDINFO => {
+                if self.cnr_listed(hwnd, mp1, lo).is_none() { return invalid(0); }
+                ok(true)
+            }
             _ => return None,
         })
     }
@@ -2314,56 +2466,67 @@ impl Loader {
     /// [`Self::container_message`]'s messages of the container's information and the details view's fields; `None` for another.
     fn cnr_field_message(&self, c: &CnrCall) -> Option<ApiResult> {
         let CnrCall { hwnd, mp1, mp2, .. } = *c;
-        let fail = |code: u32| if let Some(v) = c.vcpu { self.pm_error(v, code); };
+        let fail = |code: u32| c.fail(self, code);
+        let invalid = |v: u32| { fail(PMERR_INVALID_PARAMETERS); Some(ApiResult::Normal(v)) };
         let ok = |b: bool| ApiResult::Normal(b as u32);
-        let minus1 = ApiResult::Normal(u32::MAX);
         let lo = c.mp2 & 0xFFFF;
         let hi = (c.mp2 >> 16) as u16;
         Some(match c.msg {
             // mp1 = PCNRINFO, mp2 = bytes to copy.
             CM_QUERYCNRINFO => {
                 let Some(words) = self.with_cnr(hwnd, |s, _| s.info.words(s.records.len() as u32, s.fields.len() as u32))
-                else { return Some(ApiResult::Normal(0)) };
+                else { return invalid(0) };
                 let words = self.cnr_block(words.to_vec(), cnr::CNRINFO, true);
                 let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
                 let n = (mp2 as usize).min(bytes.len());
-                if mp1 == 0 || self.write_bytes_at(self.alias_ptr(mp1), &bytes[..n]).is_none() { return Some(ApiResult::Normal(0)); }
+                if mp1 == 0 || self.write_bytes_at(self.alias_ptr(mp1), &bytes[..n]).is_none() { return invalid(0); }
                 ApiResult::Normal(n as u32)
             }
             // mp1 = PCNRINFO, mp2 = CMA_* flags.
             CM_SETCNRINFO => {
-                let Some(raw) = self.read_cnr_words(mp1, CNRINFO_WORDS, cnr::CNRINFO) else { return Some(ok(false)) };
+                let Some(raw) = self.read_cnr_words(mp1, CNRINFO_WORDS, cnr::CNRINFO) else { return invalid(0) };
                 let mut w = [0u32; CNRINFO_WORDS];
                 w.copy_from_slice(&raw);
-                self.with_cnr(hwnd, |s, _| { s.info.set_from(&w, mp2); s.top = 0; });
+                // Another view begins at its top; else what is shown stays.
+                let sort = self.with_cnr(hwnd, |s, _| {
+                    let before = s.info;
+                    s.info.set_from(&w, mp2);
+                    let shape = |attr: u32| (view_of(attr), attr & CV_FLOW);
+                    if shape(before.window_attr) != shape(s.info.window_attr) { s.top = 0; }
+                    (s.info.sort_record != before.sort_record).then_some(s.info.sort_record)
+                }).flatten().unwrap_or(0);
+                self.cnr_clamp_top(hwnd);
+                // Another sort function sorts what is there at once.
+                if sort != 0 { return Some(self.cnr_start_sort(hwnd, sort, 0, None, 1, true)); }
                 if mp2 & CMA_FLWINDOWATTR != 0 { self.cnr_autoposition(hwnd); }
                 self.repaint_control(hwnd);
                 ok(true)
             }
             // mp1 = first field info (chained), mp2 = PFIELDINFOINSERT.
             CM_INSERTDETAILFIELDINFO => {
-                let Some(fii) = self.read_cnr_words(mp2, FIELDINFOINSERT_WORDS, cnr::FIELDINFOINSERT) else { return Some(ApiResult::Normal(0)) };
+                let Some(fii) = self.read_cnr_words(mp2, FIELDINFOINSERT_WORDS, cnr::FIELDINFOINSERT) else { return invalid(0) };
                 let rd = |o: u32| fii[(o / 4) as usize];
                 let (order, inval, n) = (rd(FII_ORDER), rd(FII_INVALIDATE), rd(FII_COUNT));
                 let min_cb = self.cnr_size(FIELDINFO_SIZE, cnr::FIELDINFO);
-                let Some(fis) = self.read_chain(mp1, n, self.fio(FI_NEXT), min_cb) else { return Some(ApiResult::Normal(0)) };
+                let Some(fis) = self.read_chain(mp1, n, self.fio(FI_NEXT), min_cb) else { return invalid(0) };
                 match self.with_cnr(hwnd, |s, _| s.insert_fields(&fis, order)) {
                     Some(Ok(count)) => {
                         if inval != 0 { self.repaint_control(hwnd); }
                         ApiResult::Normal(count)
                     }
                     Some(Err(CnrError::Inserted)) => { fail(PMERR_FI_CURRENTLY_INSERTED); ApiResult::Normal(0) }
-                    _ => ApiResult::Normal(0),
+                    _ => return invalid(0),
                 }
             }
             CM_QUERYDETAILFIELDINFO => match self.with_cnr(hwnd, |s, _| s.query_field(mp1, mp2 & 0xFFFF)) {
                 Some(Ok(f)) => ApiResult::Normal(f),
-                _ => minus1,
+                _ => return invalid(u32::MAX),
             },
             // mp1 = array, mp2 = MPFROM2SHORT(count (0 = all), CMA_FREE | CMA_INVALIDATE).
             CM_REMOVEDETAILFIELDINFO => {
                 let fis = if lo == 0 { self.with_cnr(hwnd, |s, _| s.fields.clone()) } else { self.read_ptr_array(mp1, lo) };
-                let Some(fis) = fis else { return Some(minus1) };
+                let Some(fis) = fis else { return invalid(u32::MAX) };
+                if self.with_cnr(hwnd, |s, _| fis.iter().all(|f| s.fields.contains(f))) != Some(true) { return invalid(u32::MAX); }
                 // A heading or a cell of a column that goes: its edit ends
                 // first, discarded, as a record's (CM_REMOVERECORD).
                 let editing = self.with_cnr(hwnd, |s, _| s.edit.as_ref().map(|e| e.fi)).flatten();
@@ -2373,9 +2536,9 @@ impl Loader {
                     s.fields.retain(|f| !fis.contains(f));
                     true
                 });
-                if removed != Some(true) { return Some(minus1); }
+                if removed != Some(true) { return invalid(u32::MAX); }
                 if hi & CMA_FREE != 0 { self.cnr_free(hwnd, &fis, ItemKind::Field); }
-                self.repaint_control(hwnd);
+                if hi & CMA_INVALIDATE != 0 { self.repaint_control(hwnd); }
                 ApiResult::Normal(self.with_cnr(hwnd, |s, _| s.fields.len() as u32).unwrap_or(0))
             }
             _ => return None,
@@ -2386,26 +2549,34 @@ impl Loader {
     fn cnr_scroll_message(&self, c: &CnrCall) -> Option<ApiResult> {
         let CnrCall { hwnd, mp1, mp2, .. } = *c;
         let ok = |b: bool| ApiResult::Normal(b as u32);
+        let invalid = |v: u32| { c.fail(self, PMERR_INVALID_PARAMETERS); Some(ApiResult::Normal(v)) };
         Some(match c.msg {
-            // mp1 = CMA_VERTICAL / CMA_HORIZONTAL, mp2 = pels.
+            // mp1 = CMA_VERTICAL / CMA_HORIZONTAL, mp2 = pels, down or to
+            // the right above 0.
             CM_SCROLLWINDOW => {
-                if mp1 & 0xFFFF == CMA_HORIZONTAL {
-                    // The left (or only) pane, or the icon view's work area.
-                    let Some(snap) = self.snapshot(hwnd) else { return Some(ok(false)) };
-                    let pos = match snap.view() {
-                        View::Icon => snap.icon_xscroll().0,
-                        _ => snap.panes().first().map_or(0, |p| p.off),
-                    };
-                    return Some(ok(self.cnr_hscroll(hwnd, &snap, 0, i64::from(pos) + i64::from(mp2 as i32))));
-                }
-                if mp1 & 0xFFFF == CMA_VERTICAL {
-                    let Some(snap) = self.snapshot(hwnd) else { return Some(ok(false)) };
-                    if snap.view() == View::Icon {
-                        self.cnr_scroll_icons(hwnd, &snap, i64::from(snap.icon_scroll().0) + i64::from(mp2 as i32));
-                        return Some(ok(true));
+                let Some(snap) = self.snapshot(hwnd) else { return invalid(0) };
+                let pels = i64::from(mp2 as i32);
+                match (mp1 & 0xFFFF, snap.view()) {
+                    (CMA_VERTICAL, View::Icon) => self.cnr_scroll_icons(hwnd, &snap, i64::from(snap.icon_scroll().0) + pels),
+                    // A flowed view has no more below, only to the right.
+                    (CMA_VERTICAL, _) if snap.flow() => {}
+                    (CMA_VERTICAL, _) => {
+                        let rows = rows_for(pels, i64::from(snap.frame().row_h));
+                        self.cnr_scroll_to(hwnd, &snap, snap.top as i64 + rows);
                     }
-                    let rows = (mp2 as i32) / snap.frame().row_h;
-                    self.cnr_scroll_to(hwnd, &snap, snap.top as i64 + i64::from(rows));
+                    (CMA_HORIZONTAL, View::Icon) => { self.cnr_hscroll(hwnd, &snap, 0, i64::from(snap.icon_xscroll().0) + pels); }
+                    // The left (or only) pane.
+                    (CMA_HORIZONTAL, View::Detail) => {
+                        let pos = snap.panes().first().map_or(0, |p| p.off);
+                        self.cnr_hscroll(hwnd, &snap, 0, i64::from(pos) + pels);
+                    }
+                    (CMA_HORIZONTAL, _) if snap.flow() => {
+                        let to = self.flow_scrolled(hwnd, &snap, pels);
+                        self.cnr_scroll_to(hwnd, &snap, to);
+                    }
+                    // The other views show no more to a side.
+                    (CMA_HORIZONTAL, _) => {}
+                    _ => return invalid(0),
                 }
                 ok(true)
             }
@@ -2465,15 +2636,18 @@ impl Loader {
     /// [`Self::container_message`]'s messages of sorting, editing, filtering, the tree, arrangement, the grid and the viewport; `None` for another.
     fn cnr_view_message(&self, c: &CnrCall) -> Option<ApiResult> {
         let CnrCall { hwnd, msg, mp1, mp2, style, mini, .. } = *c;
-        let fail = |code: u32| if let Some(v) = c.vcpu { self.pm_error(v, code); };
+        let fail = |code: u32| c.fail(self, code);
+        let invalid = |v: u32| { fail(PMERR_INVALID_PARAMETERS); Some(ApiResult::Normal(v)) };
         let ok = |b: bool| ApiResult::Normal(b as u32);
-        let minus1 = ApiResult::Normal(u32::MAX);
         let lo = c.mp2 & 0xFFFF;
         let hi = (c.mp2 >> 16) as u16;
         Some(match msg {
             // mp1 = comparison function, mp2 = pStorage.
             CM_SORTRECORD => {
-                if mp1 == 0 { return Some(ok(false)); }
+                if mp1 == 0 || self.with_cnr(hwnd, |s, _| s.records.len()).unwrap_or(0) < 2 {
+                    fail(PMERR_COMPARISON_FAILED);
+                    return Some(ok(false));
+                }
                 self.cnr_start_sort(hwnd, mp1, mp2, None, 1, false)
             }
             // mp1 = PCNREDITDATA (pRecord, pFieldInfo, id), mp2 = 0.
@@ -2493,38 +2667,60 @@ impl Loader {
                 self.cnr_start_filter(hwnd, mp1, mp2)
             }
             // mp1 = record (NULL: every record).
-            CM_EXPANDTREE | CM_COLLAPSETREE => ok(self.cnr_expand(hwnd, mp1, msg == CM_EXPANDTREE)),
+            CM_EXPANDTREE | CM_COLLAPSETREE => {
+                if !self.cnr_expand(hwnd, mp1, msg == CM_EXPANDTREE) { return invalid(0); }
+                ok(true)
+            }
             // mp1 = PSEARCHSTRING, mp2 = start after (CMA_FIRST = from the start).
-            CM_SEARCHSTRING => self.cnr_search(hwnd, mini, mp1, mp2).map_or(minus1, ApiResult::Normal),
+            CM_SEARCHSTRING => match self.cnr_search(hwnd, mini, mp1, mp2) {
+                Some(r) => ApiResult::Normal(r),
+                None => return invalid(u32::MAX),
+            },
             // mp1 = PRECTL out, mp2 = PQUERYRECORDRECT.
             CM_QUERYRECORDRECT => {
-                let qrr = self.read_cnr_words(mp2, QUERYRECORDRECT_WORDS, cnr::QUERYRECORDRECT).unwrap_or_default();
-                let rd = |o: u32| qrr.get((o / 4) as usize).copied().unwrap_or(0);
-                let (rec, extent) = (rd(QRR_RECORD), rd(QRR_EXTENT));
-                let Some(snap) = self.snapshot(hwnd) else { return Some(ok(false)) };
-                let Some((x, y, w, h)) = self.record_rect(hwnd, &snap, rec, extent) else { return Some(ok(false)) };
-                ok(self.write_rectl_at(self.alias_ptr(mp1), super::pm_rect::Rectl { x_left: x, y_bottom: y, x_right: x.saturating_add(w), y_top: y.saturating_add(h) }))
+                let Some(qrr) = self.read_cnr_words(mp2, QUERYRECORDRECT_WORDS, cnr::QUERYRECORDRECT) else { return invalid(0) };
+                let rd = |o: u32| qrr[(o / 4) as usize];
+                let (rec, right, extent) = (rd(QRR_RECORD), rd(QRR_RIGHT) != 0, rd(QRR_EXTENT));
+                let rect = self.snapshot(hwnd).and_then(|snap| self.record_rect(hwnd, &snap, rec, right, extent));
+                // Of a record that is not shown: an empty one.
+                let written = self.write_rectl_at(self.alias_ptr(mp1), rectl(rect.unwrap_or_default()));
+                if !written || rect.is_none() { return invalid(0); }
+                ok(true)
             }
             // mp1 = search after (CMA_FIRST = from the start), mp2 = PQUERYRECFROMRECT.
-            CM_QUERYRECORDFROMRECT => self.cnr_record_from_rect(hwnd, mp1, mp2).map_or(minus1, ApiResult::Normal),
-            // mp1 = CMA_ARRANGESTANDARD / CMA_ARRANGEGRID / CMA_USER, mp2 = 0 or CMA_ARRANGESELECTED.
+            CM_QUERYRECORDFROMRECT => match self.cnr_record_from_rect(hwnd, mp1, mp2) {
+                Some(r) => ApiResult::Normal(r),
+                None => return invalid(u32::MAX),
+            },
+            // mp1 = CMA_ARRANGESTANDARD, mp2 = 0 (or Warpine's own
+            // CMA_ARRANGESELECTED: the selected records alone); mp1 =
+            // CMA_ARRANGEGRID, mp2 = its pattern (0: CMA_TOP).
             CM_ARRANGE => {
-                let pattern = match mp1 {
-                    CMA_ARRANGESTANDARD => Arrange::Standard,
-                    CMA_ARRANGEGRID => Arrange::Grid,
-                    CMA_USER => Arrange::User,
-                    _ => return Some(ok(false)),
+                let pattern = match (mp1, mp2) {
+                    (CMA_ARRANGESTANDARD, 0 | CMA_ARRANGESELECTED) => Arrange::Standard,
+                    (CMA_ARRANGEGRID, 0 | CMA_TOP) => Arrange::Top,
+                    (CMA_ARRANGEGRID, CMA_BOTTOM) => Arrange::Bottom,
+                    (CMA_ARRANGEGRID, CMA_LEFT) => Arrange::Left,
+                    (CMA_ARRANGEGRID, CMA_RIGHT) => Arrange::Right,
+                    (CMA_ARRANGEGRID, CMA_PERIMETER) => Arrange::Perimeter,
+                    (CMA_ARRANGEGRID, CMA_USER) => Arrange::User,
+                    _ => return invalid(0),
                 };
-                if mp2 & !CMA_ARRANGESELECTED != 0 { return Some(ok(false)); }
-                ok(self.cnr_arrange(hwnd, pattern, mp2 & CMA_ARRANGESELECTED != 0))
+                ok(self.cnr_arrange(hwnd, pattern, pattern == Arrange::Standard && mp2 == CMA_ARRANGESELECTED))
             }
             // mp1 = PGRIDINFO in, mp2 = bRepaint. With pGrid, its squares'
             // marks (cxGrid / cyGrid ignored); else the square cxGrid ×
             // cyGrid, Warpine's when both are 0.
-            CM_SETGRIDINFO => ok(mp1 != 0 && self.cnr_set_grid(hwnd, mp1, mp2 != 0)),
+            CM_SETGRIDINFO => {
+                if mp1 == 0 || !self.cnr_set_grid(hwnd, mp1, mp2 != 0) { return invalid(0); }
+                ok(true)
+            }
             // mp1 = PGRIDINFO in / out: the square, the rows and columns of
             // the work area, their count, and with pGrid each square.
-            CM_QUERYGRIDINFO => ok(mp1 != 0 && self.cnr_query_grid(hwnd, mp1)),
+            CM_QUERYGRIDINFO => {
+                if mp1 == 0 || !self.cnr_query_grid(hwnd, mp1) { return invalid(0); }
+                ok(true)
+            }
             // A new size: the owner hears of a grid with other rows or
             // columns (CN_GRIDRESIZED), every square available again.
             WM_SIZE => {
@@ -2533,24 +2729,22 @@ impl Loader {
             }
             // mp1 = record: erased from the view until it is invalidated.
             CM_ERASERECORD => {
-                if self.with_cnr(hwnd, |s, _| s.is_inserted(mp1)) != Some(true) { return Some(ok(false)); }
-                self.with_cnr(hwnd, |s, _| s.erased.insert(mp1));
+                if self.with_cnr(hwnd, |s, _| s.is_inserted(mp1).then(|| s.erased.insert(mp1))).flatten().is_none() { return invalid(0); }
                 ok(self.repaint_control(hwnd))
             }
             // mp1 = PTREEMOVE (preccMove, preccNewParent, pRecordOrder, flMoveSiblings).
             CM_MOVETREE => {
                 // At the program's width (code review: a WE program's
                 // TREEMOVE was read at the 32-bit layout).
-                let Some(tm) = self.read_cnr_words(mp1, TREEMOVE_WORDS, cnr::TREEMOVE) else { return Some(ok(false)) };
+                let Some(tm) = self.read_cnr_words(mp1, TREEMOVE_WORDS, cnr::TREEMOVE) else { return invalid(0) };
                 let (rec, parent, order, sibs) = (tm[0], tm[1], tm[2], tm[3]);
                 let moved = self.with_cnr(hwnd, |s, _| s.move_tree(rec, parent, order, sibs != 0)) == Some(Ok(()));
-                if moved {
-                    // The text edited is no longer where it is edited.
-                    self.cnr_close_edit(hwnd, true);
-                    self.cnr_clamp_top(hwnd);
-                    self.repaint_control(hwnd);
-                }
-                ok(moved)
+                if !moved { return invalid(0); }
+                // The text edited is no longer where it is edited.
+                self.cnr_close_edit(hwnd, true);
+                self.cnr_clamp_top(hwnd);
+                self.repaint_control(hwnd);
+                ok(true)
             }
             // The context-menu gesture (button 2, Shift+F10) or help (F1)
             // on the container: the owner hears it with the record under
@@ -2570,22 +2764,12 @@ impl Loader {
             }
             // mp1 = PRECTL out, mp2 = MPFROM2SHORT(CMA_WINDOW / CMA_WORKSPACE, right split window).
             CM_QUERYVIEWPORTRECT => {
-                if lo == u32::from(CMA_WORKSPACE) {
-                    let Some(r) = self.snapshot(hwnd).and_then(|snap| self.cnr_workspace(hwnd, &snap)) else { return Some(ok(false)) };
-                    return Some(ok(self.write_rectl_at(self.alias_ptr(mp1), r)));
-                }
-                if lo != u32::from(CMA_WINDOW) { return Some(ok(false)); }
-                let Some(snap) = self.snapshot(hwnd) else { return Some(ok(false)) };
-                let (mut x, y, mut w, h) = snap.frame().rows;
-                // A split details view: the left or the right pane.
-                let panes = if snap.view() == View::Detail { snap.panes() } else { Vec::new() };
-                if panes.len() == 2 {
-                    let p = panes[usize::from(hi != 0)];
-                    (x, w) = (p.x, p.w);
-                } else if hi != 0 {
-                    return Some(ok(false));
-                }
-                ok(self.write_rectl_at(self.alias_ptr(mp1), super::pm_rect::Rectl { x_left: x, y_bottom: y, x_right: x.saturating_add(w), y_top: y.saturating_add(h) }))
+                let Some(snap) = self.snapshot(hwnd) else { return invalid(0) };
+                let workspace = lo == u32::from(CMA_WORKSPACE);
+                if !workspace && lo != u32::from(CMA_WINDOW) { return invalid(0); }
+                let r = self.viewport(hwnd, &snap, hi != 0, workspace);
+                if !self.write_rectl_at(self.alias_ptr(mp1), rectl(r)) { return invalid(0); }
+                ok(true)
             }
             _ => return None,
         })
@@ -2593,21 +2777,36 @@ impl Loader {
 
     /// `CM_SEARCHSTRING`: the next record (after `after`, or from the
     /// first with `CMA_FIRST`) whose text in the asked view starts with
-    /// (`fsPrefix`) or contains the string; `Some(0)` for none.
+    /// (`fsPrefix`) or contains the string; `Some(0)` for none. In the tree
+    /// view the records below collapsed ones are searched too; the details
+    /// view is every column's text.
     fn cnr_search(&self, hwnd: u32, mini: bool, pss: u32, after: u32) -> Option<u32> {
         let ss = self.read_cnr_words(pss, SEARCHSTRING_WORDS, cnr::SEARCHSTRING)?;
         let rd = |o: u32| ss[(o / 4) as usize];
         let (psz, prefix, case, usview) = (rd(SS_PSZ), rd(SS_PREFIX), rd(SS_CASE), rd(SS_VIEW));
-        let needle = self.cnr_text(hwnd, psz);
-        let rows: Vec<u32> = self.snapshot(hwnd)?.rows.iter().map(|&(r, _)| r).collect();
-        let start = if after == CMA_FIRST { 0 } else { rows.iter().position(|&r| r == after)? + 1 };
-        let fold = |t: String| if case != 0 { t } else { t.to_lowercase() };
-        let needle = fold(needle);
+        if psz == 0 { return None; }
         let view = view_of(usview);
-        Some(rows[start..].iter().copied().find(|&r| {
-            let t = fold(self.record_text(hwnd, r, view, mini));
-            if prefix != 0 { t.starts_with(&needle) } else { t.contains(&needle) }
-        }).unwrap_or(0))
+        let snap = self.snapshot(hwnd)?;
+        // (record, its size, for a details cell's bounds)
+        let rows: Vec<(u32, u32)> = if view == View::Tree || snap.view() == View::Tree {
+            let records = self.with_cnr(hwnd, |s, _| s.records.clone())?;
+            let sizes: HashMap<u32, u32> = snap.rows.iter().copied().collect();
+            tree_order(&records, &|_| true, &|r| self.rec_attr(r) & CRA_FILTERED == 0).into_iter()
+                .filter(|&(_, depth, _)| view == View::Tree || depth == 0)
+                .map(|(r, _, _)| (r, sizes.get(&r).copied().unwrap_or(0))).collect()
+        } else { snap.rows.clone() };
+        let start = if after == CMA_FIRST { 0 } else { rows.iter().position(|&(r, _)| r == after)? + 1 };
+        let fold = |t: String| if case != 0 { t } else { t.to_lowercase() };
+        let needle = fold(self.cnr_text(hwnd, psz));
+        let matches = |t: String| { let t = fold(t); if prefix != 0 { t.starts_with(&needle) } else { t.contains(&needle) } };
+        let columns: Vec<(u32, u32)> = if view != View::Detail { Vec::new() } else {
+            snap.fields.iter().map(|&(fi, _)| (fi, self.guest_read::<u32>(fi.wrapping_add(self.fio(FI_FLDATA))).unwrap_or(0)))
+                .filter(|&(_, fl)| fl & CFA_INVISIBLE == 0).collect()
+        };
+        Some(rows[start..].iter().find(|&&(r, size)| {
+            if view == View::Detail { columns.iter().any(|&(fi, fl)| matches(self.field_value(hwnd, r, size, fi, fl))) }
+            else { matches(self.record_text(hwnd, r, view, mini)) }
+        }).map_or(0, |&(r, _)| r))
     }
 
     /// Keep the first shown row within the records.
@@ -2908,9 +3107,9 @@ impl Loader {
         self.repaint_control(hwnd);
     }
 
-    /// `CM_ARRANGE` (standard): place the shown top-level records in rows
-    /// from the upper left of the work area (see [`arrange_icons`]),
-    /// writing their `ptlIcon`, and scroll back to the workspace origin.
+    /// `CM_ARRANGE`: place the shown top-level records in `pattern`, rows
+    /// from the upper left of the work area by default (see
+    /// [`arrange_icons`]), writing their `ptlIcon`, and scroll back to the workspace origin.
     fn cnr_arrange(&self, hwnd: u32, pattern: Arrange, selected_only: bool) -> bool {
         let Some(snap) = self.snapshot(hwnd) else { return false };
         let font = Painter::new(self, 0, hwnd).font();
@@ -2929,10 +3128,6 @@ impl Loader {
         let icon = icon_size(&CnrInfo { window_attr: CV_ICON | (snap.info.window_attr & CV_MINI), ..snap.info }, snap.mini);
         let rows = snap.plain_frame().rows;
         let places = match pattern {
-            Arrange::Grid => {
-                let square = self.with_cnr(hwnd, |s, _| s.grid).flatten().unwrap_or_else(|| default_grid(icon, snap.line_h));
-                arrange_grid(recs.len(), icon, square, rows.2 - SCROLLBAR_W, rows.3)
-            }
             // The available grid squares in their order, the squares past
             // the grid after them.
             Arrange::User => {
@@ -2945,6 +3140,10 @@ impl Loader {
             }
             Arrange::Standard => arrange_icons(&items, icon, rows.2 - SCROLLBAR_W, rows.3, snap.info.line_spacing as i32,
                                                snap.line_h),
+            _ => {
+                let square = self.with_cnr(hwnd, |s, _| s.grid).flatten().unwrap_or_else(|| default_grid(icon, snap.line_h));
+                arrange_grid(pattern, recs.len(), icon, square, rows.2 - SCROLLBAR_W, rows.3)
+            }
         };
         for (&r, &(px, py)) in recs.iter().zip(&places) {
             self.write_out::<u32>(r.wrapping_add(RC_PTLX), px as u32);
@@ -3057,34 +3256,109 @@ impl Loader {
         if auto == Some(true) { self.cnr_arrange(hwnd, Arrange::Standard, false); }
     }
 
-    /// `CM_QUERYRECORDRECT`: record `rec`'s rectangle; in the icon view
-    /// `extent` picks the icon (`CMA_ICON`), the text (`CMA_TEXT`) or both,
-    /// in the name and tree views the picture alone with `CMA_ICON`.
-    fn record_rect(&self, hwnd: u32, snap: &Snapshot, rec: u32, extent: u32) -> Option<Rect> {
+    /// `CM_QUERYRECORDRECT`: record `rec`'s rectangle, where it is or, of
+    /// one scrolled out, where it would be. `extent` asks for the picture
+    /// (`CMA_ICON`), the text (`CMA_TEXT`) and the expander of the tree view
+    /// (`CMA_TREEICON`), or the rectangle around several; with none of
+    /// them, and in the details view, the row's (`right`: in the right pane
+    /// of a split one). `None`: it is not shown.
+    fn record_rect(&self, hwnd: u32, snap: &Snapshot, rec: u32, right: bool, extent: u32) -> Option<Rect> {
         let i = snap.rows.iter().position(|&(r, _)| r == rec)?;
         let font = Painter::new(self, 0, hwnd).font();
-        if snap.view() == View::Icon {
+        let parts: Vec<Option<Rect>> = if snap.view() == View::Icon {
             let (_, a, b) = self.icon_items(snap, font).into_iter().find(|&(k, _, _)| k == i)?;
-            return Some(match (extent & CMA_ICON != 0, extent & CMA_TEXT != 0) {
-                (true, false) => a,
-                (false, true) => b,
-                _ => union(a, b),
-            });
+            if extent & (CMA_ICON | CMA_TEXT) == 0 { return Some(union(a, b)); }
+            vec![(extent & CMA_ICON != 0).then_some(a), (extent & CMA_TEXT != 0).then_some(b)]
+        } else {
+            let row = self.row_rects(hwnd, snap, font)(i);
+            if snap.view() == View::Detail {
+                let (x, _, w, _) = snap.pane_rect(right);
+                return Some((x, row.1, w, row.3));
+            }
+            let part = |x: i32, (w, h): (i32, i32)| (row.0 + x, row.1 + (row.3 - h) / 2, w, h);
+            let text = snap.text_inset(i);
+            vec![(extent & CMA_ICON != 0).then(|| snap.icon_inset(i).map(|x| part(x, snap.icon()))).flatten(),
+                 (extent & CMA_TEXT != 0).then_some((row.0 + text, row.1, (row.2 - text).max(0), row.3)),
+                 (extent & CMA_TREEICON != 0 && snap.tree.get(i).is_some_and(|t| t.1))
+                     .then(|| part(snap.expander_x(i), (snap.expander_w(), snap.expander_w()))),
+                 (extent & (CMA_ICON | CMA_TEXT | CMA_TREEICON) == 0).then_some(row)]
+        };
+        // A part this record does not have: the row, or the icon's place.
+        parts.into_iter().flatten().reduce(union).or_else(|| self.record_rect(hwnd, snap, rec, right, 0))
+    }
+
+    /// The width of each row of a flowed view.
+    fn flow_widths(&self, hwnd: u32, snap: &Snapshot, font: crate::gui::font::FontSpec) -> Vec<i32> {
+        snap.rows.iter().enumerate().map(|(i, &(r, _))| {
+            crate::gui::font::text_width(&self.record_text(hwnd, r, snap.view(), snap.mini), font) + snap.text_inset(i)
+        }).collect()
+    }
+
+    /// Where row `i` of a view of rows is, shown or scrolled out: what
+    /// [`place_list`] says of those shown, carried on both ways.
+    fn row_rects(&self, hwnd: u32, snap: &Snapshot, font: crate::gui::font::FontSpec) -> impl Fn(usize) -> Rect {
+        let f = snap.frame();
+        let top = snap.top.min(snap.rows.len().saturating_sub(1)) as i64;
+        let cap = f.capacity() as i64;
+        let flow = snap.flow();
+        let widths = if flow { self.flow_widths(hwnd, snap, font) } else { Vec::new() };
+        move |i: usize| {
+            let (rx, ry, rw, rh) = f.rows;
+            let y = |k: i64| sat32(i64::from(ry) + i64::from(rh) - (k + 1) * i64::from(f.row_h));
+            let k = i as i64 - top;
+            if !flow { return (rx, y(k), rw, f.row_h); }
+            let col = k.div_euclid(cap);
+            let col_w = |c: i64| flow_column_width(&widths, top + c * cap, cap);
+            let across = |c: i64| i64::from(col_w(c)) + i64::from(COLUMN_GAP);
+            let x = if col >= 0 { (0..col).map(across).sum::<i64>() } else { -(col..0).map(across).sum::<i64>() };
+            (sat32(i64::from(rx) + x), y(k.rem_euclid(cap)), col_w(col), f.row_h)
         }
-        let (_, placed) = self.placements(hwnd, snap, font);
-        let &(_, row) = placed.iter().find(|&&(k, _)| k == i)?;
-        if extent & (CMA_ICON | CMA_TEXT) == CMA_ICON && let Some(ix) = snap.icon_inset(i) {
-            let (iw, ih) = snap.icon();
-            return Some((row.0 + ix, row.1 + (row.3 - ih) / 2, iw, ih));
+    }
+
+    /// The first row of flowed view `snap` scrolled by `pels` to the right
+    /// (below 0: to the left), whole columns, one at least.
+    fn flow_scrolled(&self, hwnd: u32, snap: &Snapshot, pels: i64) -> i64 {
+        let widths = self.flow_widths(hwnd, snap, Painter::new(self, 0, hwnd).font());
+        let cap = snap.frame().capacity() as i64;
+        let (mut top, mut left) = (snap.top as i64, pels.abs());
+        while left > 0 {
+            let next = top + pels.signum() * cap;
+            if next <= -cap || next >= widths.len() as i64 { break; }
+            left -= i64::from(flow_column_width(&widths, top.min(next), cap) + COLUMN_GAP);
+            top = next;
         }
-        Some(row)
+        top
+    }
+
+    /// `CM_QUERYVIEWPORTRECT`: the rows' area of `snap` (of a split details
+    /// view the right pane's with `right`, else the left one's), in window
+    /// coordinates or (`workspace`) in the workspace's: there the icon view
+    /// is at its `ptlOrigin`, and a view of rows at (0, 0) while its first
+    /// row is at the top, below 0 and to the right of it when scrolled down
+    /// and to the right.
+    fn viewport(&self, hwnd: u32, snap: &Snapshot, right: bool, workspace: bool) -> Rect {
+        let pane = snap.pane_rect(right);
+        if !workspace { return pane; }
+        let (x, y) = match snap.view() {
+            View::Icon => snap.origin(),
+            _ if snap.rows.is_empty() => (0, 0),
+            view => {
+                let (rx, ry, _, rh) = snap.frame().rows;
+                let first = self.row_rects(hwnd, snap, Painter::new(self, 0, hwnd).font())(0);
+                let panes = if view == View::Detail { snap.panes() } else { Vec::new() };
+                let off = panes.get(usize::from(right)).or(panes.first()).map_or(rx.saturating_sub(first.0), |p| p.off);
+                (off, if snap.flow() { 0 } else { (ry + rh).saturating_sub(first.1.saturating_add(first.3)) })
+            }
+        };
+        (x, y, pane.2, pane.3)
     }
 
     /// `CM_QUERYRECORDFROMRECT`: the next shown record (after `after`, or
     /// from the first with `CMA_FIRST`) lying partly (`CMA_PARTIAL`) or
-    /// wholly (`CMA_COMPLETE`) in the `QUERYRECFROMRECT`'s rectangle;
-    /// `CMA_ZORDER` searches from the topmost (the last drawn). The
-    /// rectangle's x is ignored in the details view. `Some(0)` for none.
+    /// wholly (`CMA_COMPLETE`) in the `QUERYRECFROMRECT`'s rectangle, in
+    /// item order or, in the icon view with `CMA_ZORDER`, from the topmost
+    /// (the last drawn). The rectangle's x is ignored in the details view.
+    /// `Some(0)` for none.
     fn cnr_record_from_rect(&self, hwnd: u32, after: u32, pq: u32) -> Option<u32> {
         let pq = self.alias_ptr(pq);
         let rd = |o: u32| self.u32_at(pq, u64::from(o)).map(|v| v as i32);
@@ -3093,7 +3367,8 @@ impl Loader {
         let snap = self.snapshot(hwnd)?;
         let font = Painter::new(self, 0, hwnd).font();
         let (_, mut placed) = self.placements(hwnd, &snap, font);
-        if search & CMA_ZORDER != 0 { placed.reverse(); }
+        let stacked = snap.view() == View::Icon && search & CMA_ZORDER != 0;
+        if stacked { placed.reverse(); } else { placed.sort_by_key(|p| p.0); }
         let detail = snap.view() == View::Detail;
         let complete = search & CMA_COMPLETE != 0;
         let hit = |(x, y, w, h): Rect| {
@@ -3101,8 +3376,13 @@ impl Loader {
             let y_ok = if complete { y >= b && y + h <= t } else { y < t && y + h > b };
             x_ok && y_ok
         };
-        let order: Vec<u32> = placed.iter().map(|&(i, _)| snap.rows[i].0).collect();
-        let start = if after == CMA_FIRST { 0 } else { order.iter().position(|&x| x == after)? + 1 };
+        let after = if after == CMA_FIRST { None } else { Some(snap.rows.iter().position(|&(r, _)| r == after)?) };
+        // A record scrolled out has its place in the order too.
+        let start = match after {
+            None => 0,
+            Some(a) if stacked => placed.iter().position(|p| p.0 == a)? + 1,
+            Some(a) => placed.partition_point(|p| p.0 <= a),
+        };
         Some(placed[start..].iter().find(|&&(_, rect)| hit(rect)).map_or(0, |&(i, _)| snap.rows[i].0))
     }
 
@@ -3162,7 +3442,7 @@ impl Loader {
         });
         match started {
             None => ApiResult::Normal(0),
-            Some(None) => { self.repaint_control(hwnd); ApiResult::Normal(ret) }
+            Some(None) => { self.cnr_autoposition(hwnd); self.repaint_control(hwnd); ApiResult::Normal(ret) }
             Some(Some((job, (a, b)))) => self.start_chain(sort_chain(hwnd, job, pfn, storage, (a, b), ret, keep)),
         }
     }
@@ -3179,8 +3459,11 @@ impl Loader {
     }
 
     /// A comparison of sort `job` returned `result` (a `SHORT`): the chain
-    /// asking for the next one, or the end of the sort with its result.
-    pub(crate) fn container_sort_step(&self, hwnd: u32, job: u32, ret: u32, keep: bool, result: u32) -> ChainEnd {
+    /// asking for the next one, or the end of the sort with its result (of
+    /// thread `tid`'s message).
+    pub(crate) fn container_sort_step(&self, tid: u32, hwnd: u32, job: u32, ret: u32, keep: bool, result: u32) -> ChainEnd {
+        // What the message answers when the order was left alone.
+        let left_alone = || ChainEnd::Return(if keep { ret } else { self.pm_fail_value(tid, PMERR_COMPARISON_FAILED, 0) });
         enum Next { Ask(u32, u32, (u32, u32)), Done(bool) }
         let next = self.with_cnr(hwnd, |s, _| {
             let j = s.sort.as_mut().filter(|j| j.id == job)?;
@@ -3198,10 +3481,10 @@ impl Loader {
             Some(Next::Done(applied)) => {
                 self.cnr_autoposition(hwnd);
                 self.repaint_control(hwnd);
-                ChainEnd::Return(if applied || keep { ret } else { 0 })
+                if applied { ChainEnd::Return(ret) } else { left_alone() }
             }
             // The container is gone or another sort replaced this one.
-            None => ChainEnd::Return(if keep { ret } else { 0 }),
+            None => left_alone(),
         }
     }
 
@@ -3223,7 +3506,9 @@ impl Loader {
             self.cnr_autoposition(hwnd);
             self.cnr_clamp_top(hwnd);
             self.repaint_control(hwnd);
-            return ApiResult::Normal(1);
+            // Without records there is none to leave out.
+            if pfn != 0 { self.message_error(PMERR_NO_FILTERED_ITEMS); }
+            return ApiResult::Normal(u32::from(pfn == 0));
         }
         let steps = recs.iter().map(|&r| CallStep::hook_raised(pfn, vec![r, storage], STORAGE_ARG_FILTER, false)).collect();
         self.start_chain(CallChain::new(super::interrupt::current_vcpu().unwrap_or(0), steps, false,
@@ -3231,12 +3516,14 @@ impl Loader {
     }
 
     /// Filter `job` of container `hwnd` got its answers (`results`, one
-    /// per record asked about): mark the records, show the rest.
-    pub(crate) fn container_filter_done(&self, hwnd: u32, job: u32, results: &[u32]) -> ChainEnd {
+    /// per record asked about): mark the records, show the rest. FALSE
+    /// (`PMERR_NO_FILTERED_ITEMS`) when none was left out.
+    pub(crate) fn container_filter_done(&self, tid: u32, hwnd: u32, job: u32, results: &[u32]) -> ChainEnd {
         let Some(Some(recs)) = self.with_cnr(hwnd, |s, _| match s.filter.take() {
             Some((id, recs)) if id == job => Some(recs.into_iter().zip(results).filter(|&(r, _)| s.is_inserted(r)).map(|(r, &k)| (r, k)).collect::<Vec<_>>()),
             other => { s.filter = other; None }
         }) else { return ChainEnd::Return(0) };
+        let left_out = recs.iter().any(|&(_, keep)| keep == 0);
         for (r, keep) in recs {
             let a = self.rec_attr(r);
             let new = if keep != 0 { a & !CRA_FILTERED } else { a | CRA_FILTERED };
@@ -3245,7 +3532,7 @@ impl Loader {
         self.cnr_autoposition(hwnd);
         self.cnr_clamp_top(hwnd);
         self.repaint_control(hwnd);
-        ChainEnd::Return(1)
+        ChainEnd::Return(if left_out { 1 } else { self.pm_fail_value(tid, PMERR_NO_FILTERED_ITEMS, 0) })
     }
 
     /// Scroll so that record `rec` is shown.
@@ -3266,7 +3553,7 @@ impl Loader {
         let (f, placed) = self.placements(hwnd, &snap, font);
         let flow = snap.flow();
         let top = scroll_to(snap.top, cursor, f.capacity(), flow, &placed, f.rows.0 + f.rows.2);
-        self.with_cnr(hwnd, |s, _| s.top = top);
+        self.cnr_scroll_to(hwnd, &snap, top as i64);
     }
 
     /// The shown record at container point `local`, or 0 (white space).
@@ -3337,11 +3624,16 @@ impl Loader {
         });
     }
 
+    /// The selection mode of container `hwnd` (of `style`) in its view.
+    fn cnr_sel_mode(&self, hwnd: u32, style: u32) -> SelMode {
+        sel_mode_in(style, self.with_cnr(hwnd, |s, _| view_of(s.info.window_attr)).unwrap_or(View::Icon))
+    }
+
     /// Make shown row `i` the cursored record and select as the style and
     /// keys `kc` ask (`toggle`: the multiple-selection Space / click).
     fn cnr_pick(&self, hwnd: u32, style: u32, rows: &[(u32, u32)], i: usize, kc: u32, toggle: bool) {
         let rec = rows[i].0;
-        let mode = sel_mode(style);
+        let mode = self.cnr_sel_mode(hwnd, style);
         let (shift, ctrl) = (kc & KC_SHIFT != 0, kc & KC_CTRL != 0);
         // Records gone since `rows` was made are passed over.
         let select = |mut sets: Vec<(u32, bool)>| {
@@ -3425,7 +3717,7 @@ impl Loader {
         let (cap, last, c) = (f.capacity(), snap.rows.len() - 1, cur.unwrap_or(0));
         let target = match vk {
             VK_SPACE => {
-                if let Some(i) = cur && sel_mode(style) != SelMode::Single {
+                if let Some(i) = cur && sel_mode_in(style, snap.view()) != SelMode::Single {
                     let on = self.rec_attr(snap.rows[i].0) & CRA_SELECTED == 0;
                     self.cnr_set_emphasis(hwnd, snap.rows[i].0, on, CRA_SELECTED);
                     self.repaint_control(hwnd);
@@ -3448,8 +3740,8 @@ impl Loader {
         let kc = fs & (KC_SHIFT | KC_CTRL);
         // Arrow keys move the selection with the cursor except with Ctrl
         // (extended) or in multiple selection.
-        let moves_selection = sel_mode(style) == SelMode::Single
-            || (sel_mode(style) == SelMode::Extended && kc & KC_CTRL == 0);
+        let mode = sel_mode_in(style, snap.view());
+        let moves_selection = mode == SelMode::Single || (mode == SelMode::Extended && kc & KC_CTRL == 0);
         if moves_selection {
             self.cnr_pick(hwnd, style, &snap.rows, target, kc, false);
         } else {
@@ -3555,28 +3847,6 @@ impl Loader {
             .find(|&r| self.rec_attr(r) & CRA_CURSORED != 0)).unwrap_or(0)
     }
 
-    /// `CM_QUERYVIEWPORTRECT(CMA_WORKSPACE)`: the workspace in workspace
-    /// coordinates. The icon view's spans everything its items cover and
-    /// the work area at the origin; the other views' is their content from
-    /// (0, 0): the rows' height, and the columns' width in the details view.
-    fn cnr_workspace(&self, hwnd: u32, snap: &Snapshot) -> Option<super::pm_rect::Rectl> {
-        let f = snap.frame();
-        if snap.view() == View::Icon {
-            let (yl, yh) = snap.extent();
-            let (xl, xh) = icon_extent(snap.xspan, f.rows.2);
-            return Some(super::pm_rect::Rectl { x_left: xl, y_bottom: yl, x_right: xh, y_top: yh });
-        }
-        let font = Painter::new(self, 0, hwnd).font();
-        let (_, placed) = self.placements(hwnd, snap, font);
-        let width = if snap.view() == View::Detail {
-            snap.panes().iter().map(|p| p.content).fold(0i32, i32::saturating_add)
-        } else {
-            placed.iter().map(|&(_, r)| r.0 + r.2 - f.rows.0).max().unwrap_or(0).max(f.rows.2)
-        };
-        let height = (snap.rows.len() as i64 * i64::from(f.row_h)).min(i64::from(i32::MAX)) as i32;
-        Some(super::pm_rect::Rectl { x_left: 0, y_bottom: 0, x_right: width, y_top: height })
-    }
-
     /// Button 1 pressed at container point `mp1`: on the split bar it is
     /// taken, to be dragged until the button is released.
     fn cnr_split_press(&self, hwnd: u32, mp1: u32) -> bool {
@@ -3644,19 +3914,7 @@ impl Loader {
 
     /// Draw record `rec`'s picture (see [`picture_fields`]) in `rect`.
     fn paint_record_picture(&self, p: &Painter, rec: u32, snap: &Snapshot, rect: Rect) {
-        // In-use emphasis (CRA_INUSE): a diagonal hatch in the dark shadow
-        // colour behind the picture (unverified: the PM Reference names the
-        // emphasis, not its look; this is Warp's).
-        if self.rec_attr(rec) & CRA_INUSE != 0 {
-            use crate::gui::surface::{AreaFill, DrawOp, Mix, Pattern};
-            let (x, y, w, h) = rect;
-            let rows = super::pm_shapes::pattern_rows(super::constants::PATSYM_DIAG1).unwrap_or(Pattern::SOLID_ROWS);
-            let pattern = Pattern { rows, fg: p.sys_color(super::constants::SYSCLR_BUTTONDARK), bg: 0, origin: (0, 0) };
-            p.op(DrawOp::Shape {
-                points: vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)], closed: true,
-                fill: Some(AreaFill { pattern, mix: Mix::Overpaint, back_mix: None }), stroke: None,
-            });
-        }
+        if self.rec_attr(rec) & CRA_INUSE != 0 { paint_in_use(p, rect); }
         let (fields, bitmap) = picture_fields(snap.info.window_attr, snap.mini);
         let h = fields.iter().map(|&o| self.guest_read::<u32>(rec.wrapping_add(self.rc(o))).unwrap_or(0)).find(|&h| h != 0);
         if let Some(h) = h { self.paint_picture(p, h, bitmap, rect); }
@@ -3751,6 +4009,9 @@ impl Loader {
         let owner_all = full && attr & CA_OWNERDRAW != 0;
         let mut owner_items: Vec<(u32, u32, u32)> = Vec::new();
         let bg = p.own_bg.unwrap_or(FIELD_COLOR);
+        // The separators and the split bar's edges (PP_BORDERCOLOR).
+        let separator = self.shared.window_mgr.lock_or_recover()
+            .pres_color_or(hwnd, super::pm_presparam::PP_BORDERCOLOR, SEPARATOR_COLOR);
         let at = |(rx, ry, rw, rh): (i32, i32, i32, i32)| (x + rx, y + ry, x + rx + rw - 1, y + ry + rh - 1);
         if full {
             // The scroll bars first: a bar this paint hides must not keep
@@ -3777,7 +4038,7 @@ impl Loader {
                      else if attr & CA_TITLERIGHT != 0 { r - CELL_PAD - w } else { l + (r - l + 1 - w) / 2 };
             let sep = (attr & CA_TITLESEPARATOR != 0) as i32;
             p.text(tx, b + sep + ROW_PAD, &title, fg);
-            if sep != 0 { p.fill((l, b, r, b), SEPARATOR_COLOR); }
+            if sep != 0 { p.fill((l, b, r, b), separator); }
         }
         let focused = self.shared.window_mgr.lock_or_recover().focus_hwnd() == hwnd;
         let columns = if view == View::Detail { snap.columns() } else { Vec::new() };
@@ -3800,10 +4061,10 @@ impl Loader {
                 } else { String::new() };
                 let cp = p.clone_clipped((vl, b, (vr.min(cr) - vl + 1).max(0), hd.3));
                 cp.text(aligned(cl, cr, crate::gui::font::text_width(&title, font), c.fl_title), b + 1 + ROW_PAD, &title, fg);
-                if c.fl_data & CFA_SEPARATOR != 0 && vr > cr { p.fill((cr + 1, y + f.rows.1, cr + 1, b + hd.3 - 1), SEPARATOR_COLOR); }
+                if c.fl_data & CFA_SEPARATOR != 0 && vr > cr { p.fill((cr + 1, y + f.rows.1, cr + 1, b + hd.3 - 1), separator); }
             }
             if columns.iter().any(|c| (c.fl_title | c.fl_data) & CFA_HORZSEPARATOR != 0) || !columns.is_empty() {
-                p.fill((l, b, r, b), SEPARATOR_COLOR);
+                p.fill((l, b, r, b), separator);
             }
         }
         // The records.
@@ -3840,10 +4101,14 @@ impl Loader {
             }
         }
         // Tree lines (CA_TREELINE), cxTreeLine pels wide (1 by default).
-        let lines = if full && view == View::Tree && attr & CA_TREELINE != 0 {
+        let line_w = match snap.info.tree_line as i32 { w if w < 0 => 1, w => w.min(8) };
+        let lines = if full && view == View::Tree && attr & CA_TREELINE != 0 && line_w > 0 {
             tree_lines(&snap.tree.iter().map(|t| t.0).collect::<Vec<_>>())
         } else { Vec::new() };
-        let line_w = (snap.info.tree_line as i32).clamp(1, 8);
+        // Details view: the column that stands for the object, which alone
+        // shows that it is in use (CNRINFO.pFieldInfoObject; the leftmost).
+        let object = if columns.iter().any(|c| c.fi == snap.info.field_object) { snap.info.field_object }
+                     else { columns.first().map_or(0, |c| c.fi) };
         let ew = snap.expander_w();
         for &(i, r) in placed.iter().filter(|_| view != View::Icon) {
             let (rec, size) = snap.rows[i];
@@ -3888,6 +4153,7 @@ impl Loader {
                             let cp = rp.clone_clipped(cell);
                             let side = LINE_H.min(c.w);
                             let pic = (cl + (c.w - side) / 2, b + (r.3 - side) / 2, side, side);
+                            if a & CRA_INUSE != 0 && c.fi == object { paint_in_use(&cp, pic); }
                             self.paint_picture(&cp, h, attr & CA_DRAWBITMAP != 0 && attr & CA_DRAWICON == 0, pic);
                         }
                         continue;
@@ -3937,7 +4203,7 @@ impl Loader {
         // Column separators through the rows.
         for c in columns.iter().filter(|c| c.fl_data & CFA_SEPARATOR != 0) {
             let cr = x + c.x + c.w;
-            if in_pane(c, cr, cr).is_some() { rp.fill((cr, rows_clip.1, cr, rows_clip.3), SEPARATOR_COLOR); }
+            if in_pane(c, cr, cr).is_some() { rp.fill((cr, rows_clip.1, cr, rows_clip.3), separator); }
         }
         // Target emphasis: the drag's (when its owner accepts) and records
         // with CRA_TARGET, an outline; CN_DRAGAFTER's, a line.
@@ -3947,7 +4213,9 @@ impl Loader {
         let target = self.with_cnr(hwnd, |s, _| s.target).flatten();
         for &(i, r) in &placed {
             let rec = snap.rows[i].0;
-            if target == Some(TargetEmph::Record(rec)) || self.rec_attr(rec) & CRA_TARGET != 0 { outline(at(r)); }
+            let a = self.rec_attr(rec);
+            if target == Some(TargetEmph::Record(rec)) || a & CRA_TARGET != 0 { outline(at(r)); }
+            else if a & CRA_SOURCE != 0 { super::pm_button::focus_mark(&rp, at(r), fg); }
             let (l, b, rr, t) = at(r);
             match target {
                 Some(TargetEmph::After(a)) if a == rec => rp.fill((l, b, rr, b + TARGET_LINE - 1), TARGET_COLOR),
@@ -3960,8 +4228,8 @@ impl Loader {
         if let Some(sr) = snap.split_rect() {
             let (l, b, r, t) = at(sr);
             p.fill((l, b, r, t), p.face_color());
-            p.fill((l, b, l, t), SEPARATOR_COLOR);
-            p.fill((r, b, r, t), SEPARATOR_COLOR);
+            p.fill((l, b, l, t), separator);
+            p.fill((r, b, r, t), separator);
         }
         // The owner draws its items now, before the call that painted
         // returns (the drawing so far stays when it answers FALSE). Without any, those
@@ -4011,6 +4279,19 @@ impl Loader {
     pub(crate) fn container_record_attr(&self, rec: u32) -> u32 { self.rec_attr(rec) }
 }
 
+
+/// In-use emphasis (`CRA_INUSE`): a diagonal hatch in the dark shadow
+/// colour behind the picture in `rect` (unverified: the PM Reference names
+/// the emphasis, not its look; this is Warp's).
+fn paint_in_use(p: &Painter, (x, y, w, h): Rect) {
+    use crate::gui::surface::{AreaFill, DrawOp, Mix, Pattern};
+    let rows = super::pm_shapes::pattern_rows(super::constants::PATSYM_DIAG1).unwrap_or(Pattern::SOLID_ROWS);
+    let pattern = Pattern { rows, fg: p.sys_color(super::constants::SYSCLR_BUTTONDARK), bg: 0, origin: (0, 0) };
+    p.op(DrawOp::Shape {
+        points: vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)], closed: true,
+        fill: Some(AreaFill { pattern, mix: Mix::Overpaint, back_mix: None }), stroke: None,
+    });
+}
 
 /// `v` within i32 (saturated).
 fn sat32(v: i64) -> i32 {
@@ -4317,6 +4598,237 @@ mod tests {
         assert_eq!(f.loader.with_cnr(f.cnr, |s, _| (s.top, s.edit.map(|e| e.rec))), Some((0, Some(r[0]))));
     }
 
+    /// What each message refuses, with the error its page names, and that
+    /// nothing changed.
+    #[test]
+    fn refused_messages_say_why() {
+        let f = fixture(0);
+        let r = f.named(&["a", "b", "c"], 0);
+        let kid = f.alloc(1, 0)[0];
+        f.insert(kid, 1, CMA_END, r[0]);
+        let loose = f.alloc(1, 0)[0];
+        let fi = f.send(CM_ALLOCDETAILFIELDINFO, 1, 0);
+        const NONE: u32 = 0x1234;
+        const BAD: u32 = 0xFFFF_F000;
+        const M1: u32 = u32::MAX;
+        let one = |v: u32| { f.wr(BUF + 0x700, v); BUF + 0x700 };
+        let block = |words: &[u32]| { for (i, &w) in words.iter().enumerate() { f.wr(BUF + 0x740 + 4 * i as u32, w); } BUF + 0x740 };
+        let refused = |msg: u32, mp1: u32, mp2: u32| f.loader.message_failure(|| f.send(msg, mp1, mp2));
+        let before = f.loader.with_cnr(f.cnr, |s, _| (s.records.clone(), s.fields.clone())).unwrap();
+        // (message, mp1, mp2, its failure value)
+        let cases = |rows: &[(u32, u32, u32, u32)]| for &(msg, mp1, mp2, value) in rows {
+            assert_eq!(refused(msg, mp1, mp2), (value, PMERR_INVALID_PARAMETERS), "{msg:#x} {mp1:#x} {mp2:#x}");
+        };
+        cases(&[
+            (CM_ALLOCRECORD, MAX_RECORD_DATA + 1, 1, 0), (CM_ALLOCRECORD, 0, 0, 0), (CM_ALLOCDETAILFIELDINFO, 0, 0, 0),
+            (CM_FREERECORD, one(loose), 0, 0), (CM_FREERECORD, BAD, 1, 0), (CM_FREEDETAILFIELDINFO, one(fi), 0, 0),
+        ]);
+        cases(&[(CM_FREERECORD, one(NONE), 1, 0), (CM_FREEDETAILFIELDINFO, one(NONE), 1, 0), (CM_REMOVERECORD, one(loose), 1, M1),
+                (CM_REMOVERECORD, BAD, 1, M1), (CM_REMOVEDETAILFIELDINFO, one(NONE), 1, M1)]);
+        // An array read, one record of it not inserted.
+        cases(&[(CM_INVALIDATERECORD, one(NONE), 1, 0), (CM_INVALIDATERECORD, BAD, 1, 0), (CM_QUERYRECORDINFO, one(loose), 1, 0)]);
+        cases(&[(CM_INVALIDATERECORD, one(r[0]), 1 | u32::from(CMA_NOREPOSITION | CMA_TEXTCHANGED) << 16, 0)]);
+        cases(&[
+            (CM_INSERTRECORD, loose, BAD, 0), (CM_INSERTRECORDARRAY, BAD, BAD, 0), (CM_INSERTDETAILFIELDINFO, fi, BAD, 0),
+            (CM_QUERYCNRINFO, 0, 92, 0), (CM_QUERYCNRINFO, BAD, 92, 0), (CM_SETCNRINFO, BAD, CMA_DELTA, 0),
+            (CM_QUERYDETAILFIELDINFO, NONE, CMA_NEXT, M1), (CM_QUERYDETAILFIELDINFO, 0, 0x7777, M1),
+            (CM_QUERYRECORD, NONE, CMA_NEXT, M1), (CM_QUERYRECORD, 0, 0x7777, M1),
+            (CM_QUERYRECORDEMPHASIS, NONE, CRA_SELECTED, M1),
+            (CM_SETRECORDEMPHASIS, 0, 1 | CRA_SELECTED << 16, 0), (CM_SETRECORDEMPHASIS, loose, 1 | CRA_SELECTED << 16, 0),
+            (CM_SETRECORDEMPHASIS, r[0], CRA_CURSORED << 16, 0),
+            (CM_EXPANDTREE, NONE, 0, 0), (CM_COLLAPSETREE, loose, 0, 0), (CM_ERASERECORD, loose, 0, 0),
+            (CM_SCROLLWINDOW, 0x1111, 5, 0), (CM_ARRANGE, 7, 0, 0), (CM_ARRANGE, CMA_ARRANGEGRID, 3, 0), (CM_ARRANGE, CMA_ARRANGESELECTED, 0, 0),
+            (CM_SETGRIDINFO, 0, 0, 0), (CM_QUERYGRIDINFO, 0, 0, 0), (CM_QUERYGRIDINFO, BAD, 0, 0),
+            (CM_QUERYVIEWPORTRECT, BUF, 0, 0), (CM_QUERYVIEWPORTRECT, BAD, u32::from(CMA_WINDOW), 0),
+            (CM_MOVETREE, BAD, 0, 0), (CM_SEARCHSTRING, BAD, CMA_FIRST, M1), (CM_OPENEDIT, BAD, 0, 0),
+            (CM_QUERYRECORDRECT, BUF, BAD, 0), (CM_QUERYRECORDFROMRECT, CMA_FIRST, BAD, M1),
+        ]);
+        cases(&[(CM_SEARCHSTRING, block(&[20, 0, 0, 0, CV_TEXT]), CMA_FIRST, M1)]);
+        cases(&[(CM_QUERYRECORDFROMRECT, NONE, block(&[24, 0, 0, 9, 9, CMA_PARTIAL]), M1)]);
+        for i in 0..4 { f.wr(BUF + 4 * i, 77); }
+        cases(&[(CM_QUERYRECORDRECT, BUF, block(&[16, loose, 0, CMA_TEXT]), 0)]);
+        assert_eq!((f.rd(BUF), f.rd(BUF + 12)), (0, 0), "an empty rectangle");
+        // Moves (record, new parent, order, siblings too).
+        for w in [[r[0], 0, CMA_LAST, 1], [r[2], kid, CMA_LAST, 1], [r[0], kid, CMA_FIRST, 0], [r[1], r[0], r[2], 0], [r[1], 0, kid, 0]] {
+            cases(&[(CM_MOVETREE, block(&w), 0, 0)]);
+        }
+        // Inserted already, or still.
+        assert_eq!(refused(CM_FREERECORD, one(r[0]), 1), (0, PMERR_RECORD_CURRENTLY_INSERTED));
+        block(&[24, CMA_END, 0, 0, 0, 1]);
+        assert_eq!(refused(CM_INSERTRECORD, r[0], BUF + 0x740), (0, PMERR_RECORD_CURRENTLY_INSERTED));
+        assert_eq!(f.loader.with_cnr(f.cnr, |s, _| (s.records.clone(), s.fields.clone())).unwrap(), before);
+        assert_eq!(f.send(CM_FREERECORD, one(loose), 1), 1);
+    }
+
+    /// A record as `pRecordOrder` brings its parent; an array's count is of
+    /// the root records; the last place is `CMA_LAST` to `CM_MOVETREE`.
+    #[test]
+    fn records_go_after_a_record_wherever_it_is() {
+        let f = fixture(0);
+        let r = f.named(&["a", "b"], 0);
+        let k = f.alloc(4, 0);
+        assert_eq!(f.insert(k[0], 1, CMA_END, r[0]), 3);
+        assert_eq!(f.insert(k[1], 1, k[0], 0), 4, "after a child, no parent named");
+        assert_eq!(f.send(CM_QUERYRECORD, k[1], u32::from(CMA_PARENT)), r[0]);
+        for (o, v) in [(0, 24), (RI_ORDER, CMA_FIRST), (RI_PARENT, r[1]), (RI_INVALIDATE, 1), (16, 0), (RI_COUNT, 1)] { f.wr(BUF + o, v); }
+        assert_eq!(f.send(CM_INSERTRECORDARRAY, f.array(&[k[2]]), BUF), 2, "two at the root level");
+        assert_eq!(f.send(CM_REMOVERECORD, f.array(&[k[2]]), 1), 2, "and so when one is removed");
+        for (o, v) in [(0, k[0]), (4, 0), (8, CMA_LAST), (12, 0)] { f.wr(BUF + 0x300 + o, v); }
+        assert_eq!(f.send(CM_MOVETREE, BUF + 0x300, 0), 1);
+        assert_eq!(f.send(CM_QUERYRECORD, 0, CMA_LAST), k[0]);
+    }
+
+    /// The stacking walked by `CM_QUERYRECORD` with `CMA_ZORDER`: the last
+    /// is drawn last. In another view the order is the items'.
+    #[test]
+    fn the_stacking_is_walked_in_the_icon_view() {
+        let f = fixture(0);
+        let r = f.named(&["a", "b", "c"], 0);
+        f.loader.with_cnr(f.cnr, |s, _| s.lower(&[r[2]]));
+        let z = CMA_ZORDER << 16;
+        let walk = || {
+            let mut out = vec![f.send(CM_QUERYRECORD, 0, CMA_FIRST | z)];
+            while let n @ 1.. = f.send(CM_QUERYRECORD, *out.last().unwrap(), CMA_NEXT | z) { out.push(n); }
+            out
+        };
+        assert_eq!(walk(), [r[2], r[0], r[1]]);
+        assert_eq!(f.send(CM_QUERYRECORD, 0, CMA_LAST | z), r[1]);
+        f.loader.with_cnr(f.cnr, |s, _| s.lower(&[r[1]]));
+        assert_eq!(walk(), [r[1], r[2], r[0]], "after a change");
+        f.set_view(CV_TEXT);
+        assert_eq!(walk(), r);
+    }
+
+    /// The rectangles of records scrolled out go on where the shown ones
+    /// end, in rows and in flowed columns; a search goes on after them.
+    #[test]
+    fn records_scrolled_out_have_their_places() {
+        let f = fixture(0);
+        let names: Vec<String> = (0..60).map(|i| format!("record {i}")).collect();
+        let r = f.named(&names.iter().map(String::as_str).collect::<Vec<_>>()[..], 0);
+        let rect = |rec: u32| {
+            for (o, v) in [(0, 16), (4, rec), (8, 0), (12, 0)] { f.wr(BUF + 0x700 + o, v); }
+            assert_eq!(f.send(CM_QUERYRECORDRECT, BUF + 0x780, BUF + 0x700), 1);
+            [0, 4, 8, 12].map(|o| f.rd(BUF + 0x780 + o) as i32)
+        };
+        for attr in [CV_TEXT, CV_TEXT | CV_FLOW, CV_TREE] {
+            f.set_view(attr);
+            let (all, flow) = (r.iter().map(|&x| rect(x)).collect::<Vec<_>>(), attr & CV_FLOW != 0);
+            let row_h = f.loader.snapshot(f.cnr).unwrap().frame().row_h;
+            if !flow { assert!(all.windows(2).all(|w| w[0][1] - w[1][1] == row_h && w[1][3] == w[0][1])); }
+            // Scrolled, every one moves alike.
+            f.send(CM_SCROLLWINDOW, if flow { CMA_HORIZONTAL } else { CMA_VERTICAL }, 1);
+            let top = f.loader.snapshot(f.cnr).unwrap().top;
+            assert_eq!(top, if flow { f.loader.snapshot(f.cnr).unwrap().frame().capacity() } else { 1 }, "a row or column at least");
+            let moved: Vec<_> = r.iter().map(|&x| rect(x)).collect();
+            let by = |a: [i32; 4], b: [i32; 4]| [a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3]];
+            let first = by(moved[0], all[0]);
+            assert!(first != [0; 4] && all.iter().zip(&moved).all(|(a, m)| by(*m, *a) == first), "{attr:#x} {first:?}");
+        }
+        f.set_view(CV_TEXT);
+        f.send(CM_SCROLLWINDOW, CMA_VERTICAL, 100_000);
+        for (o, v) in [(0, 24), (4, 0), (8, 0), (12, 300), (16, 200), (20, CMA_PARTIAL)] { f.wr(BUF + 0x700 + o, v); }
+        let top = f.loader.snapshot(f.cnr).unwrap().top;
+        assert_eq!(f.send(CM_QUERYRECORDFROMRECT, r[3], BUF + 0x700), r[top], "the first one shown after it");
+        assert_eq!(f.send(CM_QUERYRECORDFROMRECT, r[59], BUF + 0x700), 0);
+    }
+
+    /// `CM_SEARCHSTRING` finds what is below a collapsed record and, in the
+    /// details view, what any column shows.
+    #[test]
+    fn a_search_looks_everywhere() {
+        let f = fixture(0);
+        let fis = detail(&f, [0; 3], 0, 2);
+        let rows: Vec<u32> = f.loader.snapshot(f.cnr).unwrap().rows.iter().map(|r| r.0).collect();
+        f.loader.guest_write_bytes(BUF + 0xE00, b"needle\0").unwrap();
+        f.wr(rows[1] + RECORDCORE_SIZE + 8, BUF + 0xE00);
+        let find = |view: u32, after: u32| {
+            for (o, v) in [(0, 20), (4, BUF + 0xE00), (8, 0), (12, 0), (16, view)] { f.wr(BUF + 0x700 + o, v); }
+            f.send(CM_SEARCHSTRING, BUF + 0x700, after)
+        };
+        assert_eq!((find(CV_DETAIL, CMA_FIRST), find(CV_DETAIL, rows[1])), (rows[1], 0), "the third column");
+        f.wr(fis[2] + FI_FLDATA, CFA_STRING | CFA_INVISIBLE);
+        assert_eq!(find(CV_DETAIL, CMA_FIRST), 0, "a column nobody sees");
+        let kid = f.alloc(1, 12)[0];
+        f.wr(kid + RC_PSZTREE, BUF + 0xE00);
+        f.insert(kid, 1, CMA_END, rows[0]);
+        f.set_view(CV_TREE);
+        assert_eq!(f.rd(rows[0] + RC_ATTR) & CRA_EXPANDED, 0);
+        assert_eq!(find(CV_TREE, CMA_FIRST), kid);
+    }
+
+    /// The patterns of the grid, for five icons on 3 rows of 4 squares.
+    #[test]
+    fn icons_are_arranged_in_each_pattern() {
+        let at = |p: Arrange| (0..5).map(|k| pattern_square(p, k, 3, 4)).collect::<Vec<_>>();
+        assert_eq!(at(Arrange::Top), [(0, 0), (1, 0), (2, 0), (3, 0), (0, 1)]);
+        assert_eq!(at(Arrange::Bottom), [(0, 2), (1, 2), (2, 2), (3, 2), (0, 1)]);
+        assert_eq!(at(Arrange::Left), [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1)]);
+        assert_eq!(at(Arrange::Right), [(3, 0), (3, 1), (3, 2), (2, 0), (2, 1)]);
+        assert_eq!(at(Arrange::Perimeter), [(0, 0), (1, 0), (2, 0), (3, 0), (0, 1)]);
+        assert_eq!((5..8).map(|k| pattern_square(Arrange::Perimeter, k, 3, 4)).collect::<Vec<_>>(), [(3, 1), (0, 2), (3, 2)], "the middle stays free");
+        let f = fixture(0);
+        let r = f.named(&["a", "b"], 0);
+        let mut seen = Vec::new();
+        for p in [CMA_TOP, CMA_BOTTOM, CMA_RIGHT] {
+            assert_eq!(f.send(CM_ARRANGE, CMA_ARRANGEGRID, p), 1);
+            seen.push((f.ptl(r[0]), f.ptl(r[1])));
+        }
+        let [(top, _), (bottom, next), (right, under)] = seen[..] else { panic!() };
+        assert!(bottom.1 < top.1 && bottom.0 == top.0 && next.0 > bottom.0, "{seen:?}");
+        assert!(right.0 > top.0 && right.1 == top.1 && under.0 == right.0 && under.1 < right.1, "{seen:?}");
+    }
+
+    /// The function of `CNRINFO.pSortRecord` sorts what is there when it is
+    /// set, and only when it is another; setting anything else leaves the
+    /// rows shown where they are.
+    #[test]
+    fn a_new_sort_function_sorts_at_once() {
+        let f = fixture(0);
+        let r = keyed(&f, &[3, 1, 2]);
+        let set = |fl: u32, pfn: u32| {
+            for i in 0..23 { f.wr(BUF + 0x600 + 4 * i, 0); }
+            f.wr(BUF + 0x604, pfn);
+            f.loader.dispatch_builtin_control(f.cnr, CM_SETCNRINFO, BUF + 0x600, fl)
+        };
+        let cmp = |a: u32, b: u32| (f.rd(a + RECORDCORE_SIZE) as i32 - f.rd(b + RECORDCORE_SIZE) as i32) as i16;
+        let (ret, asked) = run_sort_with(&f, set(CMA_PSORTRECORD, SORT_PROC), 0, &cmp);
+        assert!(ret == 1 && asked >= 2);
+        assert_eq!(order(&f), [r[1], r[2], r[0]]);
+        assert!(matches!(set(CMA_PSORTRECORD, SORT_PROC), ApiResult::Normal(1)), "the same function: nothing to do");
+        // Not the top again.
+        assert!(matches!(set(CMA_PSORTRECORD, 0), ApiResult::Normal(1)));
+        let many = f.alloc(60, 0);
+        f.insert(many[0], 60, CMA_END, 0);
+        f.set_view(CV_TEXT);
+        f.send(CM_SCROLLWINDOW, CMA_VERTICAL, 200);
+        let top = f.loader.snapshot(f.cnr).unwrap().top;
+        assert!(top > 0);
+        assert!(matches!(set(CMA_DELTA, 0), ApiResult::Normal(1)));
+        assert_eq!(f.loader.snapshot(f.cnr).unwrap().top, top);
+    }
+
+    /// Keys scroll as the scroll bar does: the owner hears `CN_SCROLL`. The
+    /// tree view selects one record, whatever the style.
+    #[test]
+    fn keys_tell_of_scrolling_and_a_tree_selects_one() {
+        let f = fixture(CCS_EXTENDSEL);
+        let n = 40;
+        let r = f.alloc(n, 0);
+        f.insert(r[0], n, CMA_END, 0);
+        f.set_view(CV_TREE);
+        f.key(VK_HOME, 0);
+        f.loader.shared.window_mgr.lock_or_recover().owner_calls.clear();
+        f.key(VK_END, KC_SHIFT);
+        let snap = f.loader.snapshot(f.cnr).unwrap();
+        let scrolled: Vec<u32> = f.loader.shared.window_mgr.lock_or_recover().owner_calls.iter().filter_map(|c| match c.kind {
+            OwnerCallKind::ContainerNotify { code, block } if u32::from(code) == CN_SCROLL => Some(block[1]),
+            _ => None,
+        }).collect();
+        assert_eq!(scrolled, [snap.top as u32 * snap.frame().row_h as u32]);
+        assert_eq!(r.iter().filter(|&&x| f.rd(x + RC_ATTR) & CRA_SELECTED != 0).count(), 1);
+    }
+
     /// Every record of a large selection is told, and one told twice is
     /// told twice.
     #[test]
@@ -4528,7 +5040,10 @@ mod tests {
     /// Run sort `r` (a call chain or an immediate result) to its end,
     /// answering each comparison as `cmp` says; the result and how many
     /// comparisons were asked.
-    fn run_sort(f: &Fx, r: ApiResult, cmp: &dyn Fn(u32, u32) -> i16) -> (u32, usize) {
+    fn run_sort(f: &Fx, r: ApiResult, cmp: &dyn Fn(u32, u32) -> i16) -> (u32, usize) { run_sort_with(f, r, SORT_STORAGE, cmp) }
+
+    /// [`run_sort`] with the function's third argument `storage`.
+    fn run_sort_with(f: &Fx, r: ApiResult, storage: u32, cmp: &dyn Fn(u32, u32) -> i16) -> (u32, usize) {
         use crate::loader::pm_hook::ChainEnd;
         let mut chain = match r {
             ApiResult::Normal(v) => return (v, 0),
@@ -4538,7 +5053,7 @@ mod tests {
         let mut asked = 0;
         loop {
             let CallStep::Guest { proc_addr, args, .. } = chain.steps.pop_front().unwrap() else { panic!() };
-            assert_eq!((proc_addr, args.len(), args[2]), (SORT_PROC, 3, SORT_STORAGE));
+            assert_eq!((proc_addr, args.len(), args[2]), (SORT_PROC, 3, storage));
             asked += 1;
             chain.returned(cmp(args[0], args[1]) as u16 as u32, false);
             match f.loader.finish_chain(&chain) {
@@ -4624,11 +5139,12 @@ mod tests {
         assert_eq!(ret, 1);
         assert!(asked >= 3);
         assert_eq!(order(&f), vec![r[1], r[3], r[2], r[0]]);
-        // One record: no call at all.
+        // One record: nothing to compare.
         let g = fixture(0);
         keyed(&g, &[1]);
-        assert!(matches!(g.loader.dispatch_builtin_control(g.cnr, CM_SORTRECORD, SORT_PROC, 0), ApiResult::Normal(1)));
-        assert_eq!(g.send(CM_SORTRECORD, 0, 0), 0, "no function");
+        for pfn in [SORT_PROC, 0] {
+            assert_eq!(g.loader.message_failure(|| g.send(CM_SORTRECORD, pfn, 0)), (0, PMERR_COMPARISON_FAILED));
+        }
     }
 
     #[test]
@@ -5693,7 +6209,7 @@ mod tests {
 
     #[test]
     fn split_bar_and_panes() {
-        assert_eq!(split_x(0, 200), 100, "the middle by default");
+        assert_eq!(split_x(0, 200), MIN_PANE);
         assert_eq!(split_x(5, 200), MIN_PANE);
         assert_eq!(split_x(500, 200), 200 - SPLIT_W - MIN_PANE);
         let one = detail_panes(&[50, 60, 70], None, 0, (1, 100), [500, 0]);
@@ -5773,6 +6289,62 @@ mod tests {
         let g = fixture(0);
         detail(&g, [20, 20, 20], 0, 2);
         assert_eq!(g.loader.snapshot(g.cnr).unwrap().bars(), (false, false));
+    }
+
+    /// The separators and the split bar's edges are drawn in
+    /// `PP_BORDERCOLOR`; without a place for it there is no split bar.
+    #[test]
+    fn the_border_colour_is_the_separators() {
+        use crate::gui::surface::DrawOp;
+        const RED: u32 = 0x00FF_0000;
+        let f = fixture(0);
+        let fis = detail(&f, [100, 100, 100], CA_DETAILSVIEWTITLES | CA_CONTAINERTITLE | CA_TITLESEPARATOR, 2);
+        f.wr(fis[1] + FI_FLDATA, CFA_STRING | CFA_SEPARATOR);
+        let set = |fl: u32| {
+            for i in 0..23 { f.wr(BUF + 0x600 + 4 * i, 0); }
+            f.wr(BUF + 0x608, fis[0]);
+            f.wr(BUF + 0x600 + 88, 60);
+            assert_eq!(f.send(CM_SETCNRINFO, BUF + 0x600, fl), 1);
+        };
+        set(CMA_PFIELDINFOLAST);
+        assert_eq!(f.loader.snapshot(f.cnr).unwrap().panes().len(), 1);
+        set(CMA_XVERTSPLITBAR);
+        let red = || f.paint_ops().iter().filter(|o| matches!(o, DrawOp::Box { color: RED, .. })).count();
+        assert_eq!(red(), 0);
+        f.loader.shared.window_mgr.lock_or_recover().get_window_mut(f.cnr).unwrap().pres_params
+            .set(super::super::pm_presparam::PP_BORDERCOLOR, &RED.to_le_bytes());
+        assert_eq!(red(), 6, "under the title, under the headings, the column's twice, both edges of the bar");
+    }
+
+    /// In use is what the object's column shows (`pFieldInfoObject`, the
+    /// leftmost without one); the source of a menu is outlined.
+    #[test]
+    fn emphasis_is_drawn_in_the_details_view() {
+        use crate::gui::surface::DrawOp;
+        let f = fixture(0);
+        let fis = detail(&f, [40; 3], 0, 1);
+        let rec = f.loader.snapshot(f.cnr).unwrap().rows[0].0;
+        for (k, &fi) in fis.iter().enumerate().take(2) {
+            f.wr(fi + FI_FLDATA, CFA_BITMAPORICON);
+            f.wr(rec + RECORDCORE_SIZE + 4 * k as u32, FOLDER);
+        }
+        let hatched = || f.paint_ops().iter().filter_map(|o| match o {
+            DrawOp::Shape { points, .. } => Some(points[0].0),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert!(hatched().is_empty());
+        f.send(CM_SETRECORDEMPHASIS, rec, 1 | CRA_INUSE << 16);
+        let first = hatched();
+        assert_eq!(first.len(), 1);
+        for i in 0..23 { f.wr(BUF + 0x600 + 4 * i, 0); }
+        f.wr(BUF + 0x60C, fis[1]);
+        assert_eq!(f.send(CM_SETCNRINFO, BUF + 0x600, CMA_PFIELDINFOOBJECT), 1);
+        let second = hatched();
+        assert_eq!((second.len(), second[0] - first[0]), (1, 40 + 2 * CELL_PAD), "one column on");
+        let dotted = || f.paint_ops().iter().filter(|o| matches!(o, DrawOp::Line { .. })).count();
+        let before = dotted();
+        f.send(CM_SETRECORDEMPHASIS, rec, 1 | CRA_SOURCE << 16);
+        assert_eq!(dotted(), before + 4);
     }
 
     #[test]
@@ -6048,7 +6620,7 @@ mod tests {
 
     #[test]
     fn grid_arrangement_places_rows_of_squares() {
-        let p = arrange_grid(5, (32, 32), (80, 70), 250, 200);
+        let p = arrange_grid(Arrange::Top, 5, (32, 32), (80, 70), 250, 200);
         assert_eq!(p.len(), 5);
         assert_eq!(p[0], ((80 - 32) / 2, 200 - ARRANGE_GAP / 2 - 32));
         assert_eq!(p[1].0, 80 + (80 - 32) / 2);
@@ -6172,12 +6744,12 @@ mod tests {
         assert_eq!(rd16(BUF + 0x3AA), (298 / 90) as i16, "columns of the work area");
         assert_eq!(f.send(CM_ARRANGE, CMA_ARRANGEGRID, 0), 1);
         assert_eq!(f.ptl(r[1]).0 - f.ptl(r[0]).0, 90, "one square apart");
-        // Only the selected one, with CMA_ARRANGESELECTED.
+        // Only the selected one, with Warpine's own CMA_ARRANGESELECTED.
         f.place(r[2], 200, 5);
         f.place(r[0], 222, 6);
         f.send(CM_SETRECORDEMPHASIS, r[2], 1 | CRA_SELECTED << 16);
-        assert_eq!(f.send(CM_ARRANGE, CMA_ARRANGEGRID, CMA_ARRANGESELECTED), 1);
-        assert_eq!(f.ptl(r[2]).0, (90 - ICON_SIZE) / 2, "the selected record to the first square");
+        assert_eq!(f.send(CM_ARRANGE, CMA_ARRANGESTANDARD, CMA_ARRANGESELECTED), 1);
+        assert!(f.ptl(r[2]).0 < 90, "the selected record to the first place");
         assert_eq!(f.ptl(r[0]), (222, 6), "the others stay");
         f.loader.guest_write::<i16>(BUF + 0x384, 0).unwrap();
         assert_eq!(f.send(CM_SETGRIDINFO, BUF + 0x380, 0), 0, "an empty square");
@@ -6231,7 +6803,7 @@ mod tests {
         f.wr(squares + 24 + 4, 0);
         assert_eq!(f.send(CM_QUERYGRIDINFO, gi, 0), 1);
         assert_eq!(f.rd(squares + 24 + 4), CMA_UNAVAIL, "the mark kept");
-        assert_eq!(f.send(CM_ARRANGE, CMA_USER, 0), 1);
+        assert_eq!(f.send(CM_ARRANGE, CMA_ARRANGEGRID, CMA_USER), 1);
         assert_eq!(f.ptl(r[0]).0, (100 - ICON_SIZE) / 2, "a in square 1");
         assert_eq!(f.ptl(r[1]).0, f.ptl(r[0]).0, "b in square 3, under a");
         assert!(f.ptl(r[1]).1 < f.ptl(r[0]).1);
@@ -6274,12 +6846,21 @@ mod tests {
         f.send(CM_INVALIDATERECORD, 0, 0);
         assert_eq!(f.send(CM_QUERYVIEWPORTRECT, BUF + 0x700, u32::from(CMA_WORKSPACE)), 1);
         let rd = |o: u32| f.rd(BUF + 0x700 + o) as i32;
-        assert_eq!((rd(0), rd(4)), (0, 0));
-        assert!(rd(8) >= 500 + ICON_SIZE && rd(12) >= 300 + ICON_SIZE, "{} {}", rd(8), rd(12));
-        // A text view: its rows.
-        f.set_view(CV_TEXT);
+        let (_, _, w, h) = f.loader.snapshot(f.cnr).unwrap().frame().rows;
+        assert_eq!((rd(0), rd(4), rd(8), rd(12)), (0, 0, w, h), "the work area at the workspace's origin");
+        f.send(CM_SCROLLWINDOW, CMA_HORIZONTAL, 40);
+        f.send(CM_SCROLLWINDOW, CMA_VERTICAL, -30i32 as u32);
         f.send(CM_QUERYVIEWPORTRECT, BUF + 0x700, u32::from(CMA_WORKSPACE));
-        assert_eq!(rd(12), f.loader.snapshot(f.cnr).unwrap().frame().row_h);
+        assert_eq!((rd(0), rd(4), rd(8), rd(12)), (40, 30, 40 + w, 30 + h), "moved with the scrolling");
+        // A view of rows: below 0 when scrolled down.
+        let many = f.alloc(40, 0);
+        f.insert(many[0], 40, CMA_END, 0);
+        f.set_view(CV_TEXT);
+        let (_, _, w, h) = f.loader.snapshot(f.cnr).unwrap().frame().rows;
+        let row_h = f.loader.snapshot(f.cnr).unwrap().frame().row_h;
+        f.send(CM_SCROLLWINDOW, CMA_VERTICAL, 3 * row_h as u32);
+        f.send(CM_QUERYVIEWPORTRECT, BUF + 0x700, u32::from(CMA_WORKSPACE) | 1 << 16);
+        assert_eq!((rd(0), rd(4), rd(8), rd(12)), (0, -3 * row_h, w, h - 3 * row_h), "no split window: the flag is ignored");
     }
 
     #[test]

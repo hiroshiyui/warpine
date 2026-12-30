@@ -122,8 +122,8 @@ static void final_checks( void )
     qrr.cb = sizeof( qrr );
     qrr.pRecord = folder;
     qrr.fsExtent = CMA_TEXT;
-    check( "the folder is scrolled away", (LONG)WinSendMsg( cnr, CM_QUERYRECORDRECT, MPFROMP( &r ), MPFROMP( &qrr ) ),
-           FALSE );
+    check( "the folder is scrolled away", (LONG)WinSendMsg( cnr, CM_QUERYRECORDRECT, MPFROMP( &r ), MPFROMP( &qrr ) )
+           && r.yBottom >= 249, TRUE );
     qrr.pRecord = child[1];
     check( "child b is the top row", (LONG)WinSendMsg( cnr, CM_QUERYRECORDRECT, MPFROMP( &r ), MPFROMP( &qrr ) ), TRUE );
     check( "... at the top", r.yTop, 249 );

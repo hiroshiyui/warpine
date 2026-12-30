@@ -2278,7 +2278,8 @@ SOM_Scope BOOL SOMLINK wpfo_wpMenuItemSelected( WPFolder *somSelf, HWND hwndFram
         if( ulMenuId == WPMENUID_ARRANGE || ulMenuId == WPMENUID_ARRANGE + 0x100 )
             return( (BOOL)LONGFROMMR( WinSendMsg( cnr, CM_ARRANGE, MPFROMLONG( CMA_ARRANGESTANDARD ), 0 ) ) );
         if( ulMenuId == WRP_WPS_MENUID_ARRANGE_GRID )
-            return( (BOOL)LONGFROMMR( WinSendMsg( cnr, CM_ARRANGE, MPFROMLONG( CMA_ARRANGEGRID ), 0 ) ) );
+            return( (BOOL)LONGFROMMR( WinSendMsg( cnr, CM_ARRANGE, MPFROMLONG( CMA_ARRANGEGRID ),
+                                                  MPFROMLONG( CMA_TOP ) ) ) );
         if( ulMenuId == WRP_WPS_MENUID_ARRANGE_SELECTED )
             return( (BOOL)LONGFROMMR( WinSendMsg( cnr, CM_ARRANGE, MPFROMLONG( CMA_ARRANGESTANDARD ),
                                                   MPFROMLONG( CMA_ARRANGESELECTED ) ) ) );

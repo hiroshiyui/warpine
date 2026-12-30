@@ -1111,8 +1111,8 @@ impl Loader {
                 ChainEnd::Return(if peek { 1 } else { (msg != WM_QUIT) as u32 })
             }
             ChainThen::GluJob { job } => self.glu_job_done(job),
-            ChainThen::ContainerSort { hwnd, job, ret, keep } => self.container_sort_step(hwnd, job, ret, keep, chain.last),
-            ChainThen::ContainerFilter { hwnd, job } => self.container_filter_done(hwnd, job, &chain.results),
+            ChainThen::ContainerSort { hwnd, job, ret, keep } => self.container_sort_step(chain.tid, hwnd, job, ret, keep, chain.last),
+            ChainThen::ContainerFilter { hwnd, job } => self.container_filter_done(chain.tid, hwnd, job, &chain.results),
             ChainThen::DialogMnemonic { dlg } => self.dialog_mnemonic_done(dlg, chain),
             ChainThen::DialogStarted { hwnd_dlg, hmq, dlg_proc, modal, owner } =>
                 self.dialog_started(chain.tid, hwnd_dlg, hmq, dlg_proc, modal, owner, chain.last),
