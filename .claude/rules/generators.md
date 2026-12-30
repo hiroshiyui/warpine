@@ -26,5 +26,6 @@ paths:
 - `gen_compat -- render` (ADR-0033): after an API is added, removed or stubbed.
   `targets/missing_calls.toml` answers for each public call that is missing or a stub, and `[WE]` for each that only WE programs lack (ADR-0245): a call that is added loses its answer there.
   `targets/call_errors.toml` (ADR-0247, 0249) lists the errors of the kernel's calls and of PMWIN's: a new or changed answer needs its entry and a line in `samples/kernel_errors` or `samples/pm_errors`, else debug builds end the program.
+  `targets/pm_messages.toml` (ADR-0249) lists PM's messages and styles: a new or changed one needs its line, a stable one the test that holds it; then `gen_compat -- render`.
 - `gen_locales` (ADR-0234, after `./vendor/setup_cldr.sh`): `src/uls/texts.rs`, after a language or territory joins `settings/locale_names.rs`.
 - A file a fuzz target includes by `#[path]` (`fuzz/fuzz_targets/`) must not name modules the target lacks: `cargo check --bins` in `fuzz/` shows it.

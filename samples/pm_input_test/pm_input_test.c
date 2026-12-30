@@ -112,7 +112,8 @@ static void next_group( void )
     case 11: check( "Shift+F10, and SV_OPENKB's key", "menu ^v41/lone open ^v40/lone" ); break;
     case 12: check( "a key and its character", "a v0 +char ^a/lone B v0 +char ^B/lone" ); break;
     case 13: check( "keys without a character", "v37 ^v37/lone" ); break;
-    case 14: check( "the space bar", "x v0 +char ^x/lone   v16 +char ^ /lone y v0 +char ^y/lone" ); finished = TRUE; break;
+    case 14: check( "the space bar", "x v0 +char ^x/lone   v16 +char ^ /lone y v0 +char ^y/lone" ); break;
+    case 15: check( "button 3", "d3 (3 u3 )3 d3 u3 c3 D3 u3" ); finished = TRUE; break;
     }
 }
 
@@ -152,6 +153,8 @@ static BOOL button( ULONG msg, MPARAM mp1, MPARAM mp2 )
         { WM_BUTTON2DOWN, "d2" }, { WM_BUTTON2UP, "u2" }, { WM_BUTTON2DBLCLK, "D2" }, { WM_BUTTON2CLICK, "c2" },
         { WM_BUTTON1MOTIONSTART, "(1" }, { WM_BUTTON1MOTIONEND, ")1" },
         { WM_BUTTON2MOTIONSTART, "(2" }, { WM_BUTTON2MOTIONEND, ")2" }, { WM_CHORD, "CHORD" },
+        { WM_BUTTON3DOWN, "d3" }, { WM_BUTTON3UP, "u3" }, { WM_BUTTON3DBLCLK, "D3" }, { WM_BUTTON3CLICK, "c3" },
+        { WM_BUTTON3MOTIONSTART, "(3" }, { WM_BUTTON3MOTIONEND, ")3" },
     };
     char   word[24];
     size_t i;
@@ -244,7 +247,7 @@ int main( void )
     WinStartTimer( hab, client, TIMER_ID, TIME_LIMIT );
     while( !finished && WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) ) WinDispatchMsg( hab, &qmsg );
     WinStopTimer( hab, client, TIMER_ID );
-    check_that( "every group was played", group == 15 );
+    check_that( "every group was played", group == 16 );
     printf( "pm_input_test: done %d/%d\n", n_passed, n_checks );
     WinDestroyWindow( frame );
     WinDestroyMsgQueue( hmq );

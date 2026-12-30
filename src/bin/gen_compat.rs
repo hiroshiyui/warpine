@@ -42,6 +42,8 @@ use std::process::ExitCode;
 
 #[path = "gen_compat/errors.rs"]
 mod errors;
+#[path = "gen_compat/messages.rs"]
+mod messages;
 #[path = "gen_compat/missing.rs"]
 mod missing;
 
@@ -572,14 +574,36 @@ fn charts(root: &Path) -> Result<(String, String), String> {
     Ok((render(&rows, &d, &LIGHT, ""), render(&rows, &d, &DARK, " (dark)")))
 }
 
-/// The manual with its lists of the missing calls and of the kernel
-/// calls' errors as they should be.
+/// The manual with its lists of the missing calls, of the calls' errors and
+/// of PM's messages as they should be.
 fn manual(root: &Path) -> Result<String, String> {
     let (d, imp) = (dated(root)?, implemented(root)?);
     let missing: Vec<(&str, &str)> = d.exports.iter().chain(&d.undated).filter(|e| e.table != Table::Far16 && !imp.has(e))
         .map(|e| (e.module.as_str(), e.name.as_str())).collect();
     let manual = missing::manual_with_list(&read(root, missing::ANSWERS)?, &missing, &read(root, missing::MANUAL)?)?;
-    errors::manual_with_list(&read(root, errors::LIST)?, &manual)
+    let manual = errors::manual_with_list(&read(root, errors::LIST)?, &manual)?;
+    messages::manual_with_list(&read(root, messages::LIST)?, &manual)
+}
+
+/// The texts of the files under `dir` whose names end with `ending`.
+fn texts(dir: &Path, ending: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.is_dir() { out.extend(texts(&path, ending)?); }
+        else if path.to_string_lossy().ends_with(ending) {
+            out.push(std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?);
+        }
+    }
+    Ok(out)
+}
+
+/// The list of PM's messages held to the SDK's headers and to the tests.
+fn check_messages(root: &Path) -> Result<(), String> {
+    let mut sources = texts(&root.join("tests"), ".rs")?;
+    sources.extend(texts(&root.join("src"), ".rs")?);
+    let wrong = messages::problems(&read(root, messages::LIST)?, &texts(&root.join("sdk/include/os2"), ".h")?, &sources)?;
+    if wrong.is_empty() { Ok(()) } else { Err(wrong.join("\n")) }
 }
 
 /// What this program writes: each file and its text.
@@ -597,10 +621,10 @@ fn main() -> ExitCode {
             println!("wrote {}", files.map(|(path, _)| path).join(", "));
             Ok(())
         }),
-        "check" => outputs(&root).and_then(|files| {
+        "check" => check_messages(&root).and_then(|()| outputs(&root)).and_then(|files| {
             let stale: Vec<&str> = files.iter().filter(|(path, text)| read(&root, path).ok().as_ref() != Some(text)).map(|(path, _)| *path).collect();
             if stale.is_empty() {
-                println!("✓  the charts and the lists of missing calls and of errors are up to date");
+                println!("✓  the charts and the lists of missing calls, of errors and of messages are up to date");
                 Ok(())
             } else {
                 Err(format!("{} out of date: run `cargo run --bin gen_compat -- render`", stale.join(", ")))

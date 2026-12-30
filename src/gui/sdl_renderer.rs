@@ -4920,6 +4920,8 @@ fn build_wm_char(
 const SDL_LEFT_BUTTON_MASK: u32 = 1;
 /// The right button's bit (`SDL_BUTTON_RMASK`, button 3 in SDL's order).
 const SDL_RIGHT_BUTTON_MASK: u32 = 4;
+/// The middle button's bit (`SDL_BUTTON_MMASK`, button 2 in SDL's order).
+const SDL_MIDDLE_BUTTON_MASK: u32 = 2;
 
 /// SDL key code and hardware scan code a US keyboard reports for a script key.
 /// `None` for a `Key::Char` that is not an unshifted printable key or an
@@ -5022,6 +5024,7 @@ pub(crate) fn script_input_to_event(input: &gui_script::Input) -> Option<Event> 
     let sdl_button = |b: &Button| match b {
         Button::Left  => MouseButton::Left,
         Button::Right => MouseButton::Right,
+        Button::Middle => MouseButton::Middle,
     };
     let (timestamp, window_id, which) = (0, 0, 0);
     Some(match input {
@@ -5036,6 +5039,7 @@ pub(crate) fn script_input_to_event(input: &gui_script::Input) -> Option<Event> 
             mousestate: MouseState::from_sdl_state(match button {
                 Button::Left => SDL_LEFT_BUTTON_MASK,
                 Button::Right => SDL_RIGHT_BUTTON_MASK,
+                Button::Middle => SDL_MIDDLE_BUTTON_MASK,
             }),
             x: *x as f32, y: *y as f32, xrel: *dx as f32, yrel: *dy as f32 },
         Input::MouseMove { x, y } => Event::MouseMotion {

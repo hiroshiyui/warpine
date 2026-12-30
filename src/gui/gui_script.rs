@@ -36,6 +36,8 @@
 //! * `rclick X Y` — right button press and release at `(X, Y)`.
 //! * `[MOD+]...rclick X Y` — the same with modifier keys held: `alt+rclick`
 //!   picks up for a lazy drag (`WM_PICKUP`), `ctrl+rclick` drops one.
+//! * `mclick`, `mdblclick X Y`, `mdrag X1 Y1 X2 Y2` — as `click`,
+//!   `dblclick` and `drag`, with the middle button (PM's button 3).
 //! * `chord X Y` — both buttons pressed at `(X, Y)`, the left first, and
 //!   released, the right first (`WM_CHORD`).
 //! * `wheel X Y N [H]` — the mouse wheel turned `N` notches (up positive,
@@ -159,7 +161,7 @@ pub struct Mods {
 
 /// Mouse button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Button { Left, Right }
+pub enum Button { Left, Right, Middle }
 
 /// Names accepted by `key`, lowercase. `f1`..`f12` and single characters are
 /// handled by [`key_from_name`].
@@ -272,6 +274,7 @@ pub enum Action {
     /// (Alt picks up for a lazy drag, Ctrl / Shift drops one).
     ModRClick { x: i32, y: i32, mods: Mods },
     RClick { x: i32, y: i32 },
+    MClick { x: i32, y: i32 },
     /// Both buttons pressed and released at a point.
     Chord { x: i32, y: i32 },
     /// The wheel turned `steps` notches and tilted `h_steps` at `(x, y)`
@@ -286,11 +289,12 @@ pub enum Action {
     /// takes them (`end`; `holdtaken X Y MS`).
     Swipe { fingers: u8, x1: i32, y1: i32, x2: i32, y2: i32, hold: u64, ms: u64, step: u64, end: Phase },
     /// Two left clicks in quick succession (`dblclick X Y`).
-    DblClick { x: i32, y: i32 },
+    DblClick { button: Button, x: i32, y: i32 },
     Drag { x1: i32, y1: i32, x2: i32, y2: i32 },
     /// A drag with the right button (`rdrag X1 Y1 X2 Y2`): the OS/2 drag
     /// button.
     RDrag { x1: i32, y1: i32, x2: i32, y2: i32 },
+    MDrag { x1: i32, y1: i32, x2: i32, y2: i32 },
     /// `drag` / `rdrag` with a duration (`drag X1 Y1 X2 Y2 MS`): the moves
     /// spread over `ms`, one every [`DRAG_STEP_MS`] (smooth animations).
     DragOver { button: Button, x1: i32, y1: i32, x2: i32, y2: i32, ms: u64, step: u64 },
@@ -474,6 +478,7 @@ impl Action {
                 out.push((at, Input::MouseUp { button: Button::Left, x, y }));
             }),
             &Action::RClick { x, y } => press_release(Button::Right, x, y),
+            &Action::MClick { x, y } => press_release(Button::Middle, x, y),
             &Action::Chord { x, y } => out.extend([
                 Input::MouseDown { button: Button::Left, x, y }, Input::MouseDown { button: Button::Right, x, y },
                 Input::MouseUp { button: Button::Right, x, y }, Input::MouseUp { button: Button::Left, x, y },
@@ -488,8 +493,7 @@ impl Action {
             },
             &Action::Swipe { fingers, x1, y1, x2, y2, hold, ms, step, end } =>
                 push_swipe(&mut out, at, fingers, (x1, y1), (x2, y2), (hold, ms, step), end),
-            &Action::DblClick { x, y } => {
-                let button = Button::Left;
+            &Action::DblClick { button, x, y } => {
                 out.push((at, Input::MouseDown { button, x, y }));
                 out.push((at, Input::MouseUp { button, x, y }));
                 out.push((at, Input::MouseDoubleDown { button, x, y }));
@@ -497,6 +501,7 @@ impl Action {
             }
             &Action::Drag { x1, y1, x2, y2 } => push_drag(&mut out, at, Button::Left, (x1, y1), (x2, y2)),
             &Action::RDrag { x1, y1, x2, y2 } => push_drag(&mut out, at, Button::Right, (x1, y1), (x2, y2)),
+            &Action::MDrag { x1, y1, x2, y2 } => push_drag(&mut out, at, Button::Middle, (x1, y1), (x2, y2)),
             &Action::DragOver { button, x1, y1, x2, y2, ms, step } =>
                 push_drag_moves(&mut out, at, button, (x1, y1), (x2, y2), glide_moves(ms, step), step),
             &Action::Glide { x1, y1, x2, y2, ms, step } =>
@@ -624,7 +629,13 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
                     fingers: if name == "swipe2" { 2 } else { 1 }, x1, y1, x2, y2,
                     hold: if name == "holdswipe" { HOLD_MS } else { 0 }, ms: u64::try_from(ms).ok()?, step, end: Phase::Up }))
                 .ok_or_else(|| err("swipe needs X1 Y1 X2 Y2 MS"))?,
-            "dblclick" => coords(args).map(|[x, y]| Action::DblClick { x, y })
+            "mclick" => coords(args).map(|[x, y]| Action::MClick { x, y })
+                .ok_or_else(|| err("mclick needs X Y"))?,
+            "mdrag" => coords(args).map(|[x1, y1, x2, y2]| Action::MDrag { x1, y1, x2, y2 })
+                .ok_or_else(|| err("mdrag needs X1 Y1 X2 Y2"))?,
+            "mdblclick" => coords(args).map(|[x, y]| Action::DblClick { button: Button::Middle, x, y })
+                .ok_or_else(|| err("mdblclick needs X Y"))?,
+            "dblclick" => coords(args).map(|[x, y]| Action::DblClick { button: Button::Left, x, y })
                 .ok_or_else(|| err("dblclick needs X and Y"))?,
             "drag" | "rdrag" if args.split_whitespace().count() == 5 => {
                 let [x1, y1, x2, y2, ms] = coords(args).ok_or_else(|| err("drag needs X1 Y1 X2 Y2 [MS]"))?;
@@ -1207,10 +1218,12 @@ mod tests {
 
     #[test]
     fn double_clicks_expand_to_a_click_then_a_double_press() {
-        assert_eq!(parse("5 dblclick 3 4").unwrap()[0].action, Action::DblClick { x: 3, y: 4 });
+        assert_eq!(parse("5 dblclick 3 4").unwrap()[0].action, Action::DblClick { button: Button::Left, x: 3, y: 4 });
+        assert_eq!(parse("5 mdblclick 3 4\n6 mclick 3 4\n7 mdrag 1 2 3 4").unwrap().iter().map(|s| s.action.clone()).collect::<Vec<_>>(),
+                   [Action::DblClick { button: Button::Middle, x: 3, y: 4 }, Action::MClick { x: 3, y: 4 }, Action::MDrag { x1: 1, y1: 2, x2: 3, y2: 4 }]);
         assert!(parse("5 dblclick 3").is_err());
         let button = Button::Left;
-        assert_eq!(Action::DblClick { x: 3, y: 4 }.expand(50), vec![
+        assert_eq!(Action::DblClick { button: Button::Left, x: 3, y: 4 }.expand(50), vec![
             (50, Input::MouseDown { button, x: 3, y: 4 }),
             (50, Input::MouseUp { button, x: 3, y: 4 }),
             (50, Input::MouseDoubleDown { button, x: 3, y: 4 }),

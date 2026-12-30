@@ -4901,6 +4901,8 @@ Coordinates are desktop pixels with the origin at the top-left.
 | `MOD+click X Y` | The same with modifier keys held (`shift+click`, `ctrl+shift+click`): they go down before the press and up after the release. |
 | `move X Y` | The pointer moves to `(X, Y)` with no button held (`WM_MOUSEMOVE`). |
 | `rclick X Y` | Right button press and release. |
+| `mclick X Y`, `mdblclick X Y`, `mdrag X1 Y1 X2 Y2` | As `click`, `dblclick` and `drag`, with the middle button (PM's button 3). |
+| `chord X Y` | Both buttons pressed, the left first, and released, the right first (`WM_CHORD`). |
 | `dblclick X Y` | Two left clicks; the second press is reported as the second click of a double click (`WM_BUTTON1DBLCLK`). |
 | `drag X1 Y1 X2 Y2` | Left button down at `(X1, Y1)`, four evenly spaced mouse moves ending at `(X2, Y2)`, button up there; the six events are 20 ms apart (100 ms in all). Starting on a title bar moves the window, starting on a sizing border resizes it. |
 | `key [MOD+]NAME` | Press and release one key: `enter`, `tab`, `esc`, `backspace`, `delete`, `insert`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `space`, `f1`..`f12`, or one printable ASCII character (`key a`). Modifiers `shift+`, `ctrl+`, `alt+` may be combined (`key alt+f4`, `key ctrl+shift+tab`); `caps+` / `num+` are lock states, on in every event's modifiers with no key pressed (`caps+shift+click 10 20`); a character that needs Shift on a US keyboard (`key A`, `key ?`) implies it. |
@@ -5157,6 +5159,7 @@ A PM arm counts only when its comment is `// Name(` (see "A PM dispatcher arm" a
 It also reads `targets/missing_calls.toml` (ADR-0245), the answer for each public call that is missing or a stub:
 a missing call without an answer fails the check, as does an answer to a call that is there, and `render` writes the counts into the reference manual (*Calls That Are Missing*).
 `targets/call_errors.toml` (ADR-0247) gives the manual's list of the kernel calls' errors.
+`targets/pm_messages.toml` (ADR-0249) gives its tables of PM's messages and styles; `check` also holds the tests it names, and every `WM_`, `CS_` and `WS_` name of the SDK's headers to be in it.
 In `missing_calls.toml` the table `[WE]` is held against the loader by `loader/missing.rs`'s `what_is_there_is_what_the_def_lists`, and `gen-abuse` leaves those calls out of the WE half of `samples/api_abuse`.
 
 The test `layer_map_matches_src_and_the_committed_diagram` runs the validation and the comparison, so adding, renaming or removing a module fails `cargo test` until `layers.toml` places it and `render` has been run.
