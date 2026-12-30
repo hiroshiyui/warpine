@@ -51,13 +51,21 @@ if [[ -n $(git status --porcelain) ]]; then
     exit 1
 fi
 
+# The samples the push changes: CI's gcc and clang entries run them too, so
+# they are tried before the suite (ADR-0106 addendum 2026-12-30).
+samples=$(printf '%s\n' "${files[@]}" | sed -n 's|^samples/\([^/]*\)/.*|\1|p' | sort -u \
+    | while read -r name; do [[ ! -f samples/$name/Makefile ]] || echo "$name"; done | tr '\n' ' ')
+sdk_changed=""
+if printf '%s\n' "${files[@]}" | grep -qE '^(sdk/(include/|libc/|Makefile$)|samples/build_sdk\.sh|src/bin/(lx_link|os2rc))'; then sdk_changed=1; fi
+
 # In CI's pinned image (ADR-0106 addendum 2026-12-17), so that the SDK and
 # the samples are built by CI's compilers: the host's, newer, had passed what
 # CI then refused. The container has the scope's caps of its own.
 # WARPINE_TEST_ON_HOST=1, or no podman, runs the suite with the host's.
 if [[ ${WARPINE_TEST_ON_HOST:-} != 1 ]] && command -v podman >/dev/null 2>&1; then
     echo "Running cargo test in CI's pinned image before push (memory $MEMORY_MAX, tasks $TASKS_MAX)..."
-    CI_JOBS="${CI_JOBS:-$(nproc)}" CI_MEMORY_MAX="$MEMORY_MAX" CI_TASKS_MAX="$TASKS_MAX" ci/run.sh push
+    CI_JOBS="${CI_JOBS:-$(nproc)}" CI_MEMORY_MAX="$MEMORY_MAX" CI_TASKS_MAX="$TASKS_MAX" \
+        CI_SAMPLES="$samples" CI_SDK_CHANGED="$sdk_changed" ci/run.sh push
 else
     echo "warning: testing with the host's compilers, which may differ from CI's." >&2
     echo "$capped_note"

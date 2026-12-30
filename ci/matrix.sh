@@ -5,7 +5,8 @@
 #
 #   ci/matrix.sh watcom   # Open Watcom's samples: every unit test, the integration tests on the samples
 #   ci/matrix.sh own-builds  # the integration tests that build their own programs (tests/integration/own_builds.rs)
-#   ci/matrix.sh push     # what githooks/pre-push runs: the whole suite, with the samples already built
+#   ci/matrix.sh push     # what githooks/pre-push runs: the changed samples (CI_SAMPLES) from GCC and clang, then the whole suite, with the samples already built
+#   ci/matrix.sh sdk-samples  # the first part of it alone (CI_SAMPLES="pm_focus_test" ci/run.sh sdk-samples)
 #   ci/matrix.sh lint     # clippy, the generators, cargo deny with advisories (no KVM)
 #   ci/matrix.sh fuzz-1   # a third of the fuzz targets for a minute each (fuzz-2, fuzz-3 the rest)
 #   ci/matrix.sh gcc      # every C sample from the pinned GCC, the integration tests on them
@@ -21,7 +22,7 @@
 # is left when the tests end.
 set -euo pipefail
 
-MODE=${1:?usage: ci/matrix.sh watcom|own-builds|push|lint|fuzz-1|fuzz-2|fuzz-3|gcc|clang|fuzz|abuse|probe}
+MODE=${1:?usage: ci/matrix.sh watcom|own-builds|push|sdk-samples|lint|fuzz-1|fuzz-2|fuzz-3|gcc|clang|fuzz|abuse|probe}
 JOBS=${CI_JOBS:-2}
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 cd "$ROOT"
@@ -42,7 +43,7 @@ export WARPINE_REQUIRE_HIGH_MEMORY=1
 # Vulkan and OpenGL (ADR-0217): the image has lavapipe and Mesa's software
 # OpenGL, own-builds fetches Vulkan's headers.
 # (`push` takes the working tree as it is, headers or none.)
-[ "$MODE" = push ] || export WARPINE_REQUIRE_VULKAN=1
+[ "$MODE" = push ] || [ "$MODE" = sdk-samples ] || export WARPINE_REQUIRE_VULKAN=1
 # Drive C and the session directories: a fresh place, never a home's.
 SCRATCH=$(mktemp -d)
 trap 'rm -rf -- "$SCRATCH"' EXIT
@@ -56,6 +57,26 @@ step() { echo; echo "=== $* ==="; }
 # The tests that build the programs they run: the same in every entry, so
 # only own-builds runs them (ADR-0106 addendum, 2026-12-22).
 OWN_BUILDS=own_builds::
+
+# changed_samples: the samples a push changes (CI_SAMPLES="NAME NAME"),
+# built with GCC and clang and tested, before the long suite, which has Open Watcom's builds
+# only: what fails there would show on CI (ADR-0106 addendum, 2026-12-30).
+# CI_SDK_CHANGED=1: every sample is built, as the SDK is part of each.
+changed_samples() {
+    local names cc
+    read -ra names <<< "${CI_SAMPLES:-}"
+    set -- "${names[@]}"
+    [ $# -gt 0 ] || [ "${CI_SDK_CHANGED:-}" = 1 ] || return 0
+    mapfile -t names < <(ci/sample_tests.sh "$@")
+    [ "${CI_SDK_CHANGED:-}" != 1 ] || set --
+    for cc in gcc clang; do
+        step "$cc: ${*:-every sample, as the SDK changed}"
+        OUT_TAG="ci-$cc" samples/build_sdk.sh "$cc" "$@"
+        [ ${#names[@]} -gt 0 ] || continue
+        step "$cc: the ${#names[@]} tests of the samples changed"
+        WARPINE_SAMPLES="ci-$cc" cargo test --test integration -- --test-threads="$JOBS" --exact "${names[@]}"
+    done
+}
 
 # The fuzz targets CI runs, in the three shares fuzz-1, fuzz-2 and fuzz-3
 # (every third one, from the first, second or third): every target of
@@ -137,10 +158,14 @@ case "$MODE" in
         step "integration tests that build their own programs"
         cargo test --test integration -- --test-threads="$JOBS" "$OWN_BUILDS"
         ;;
+    sdk-samples)
+        changed_samples
+        ;;
     push)
         # The whole suite on the working tree, before a push: CI's
         # compilers, so that what a newer host compiler lets pass fails
         # here and not on CI. Open Watcom's samples are the working tree's.
+        changed_samples
         step "unit and integration tests"
         cargo test -- --test-threads="$JOBS"
         ;;
@@ -246,7 +271,7 @@ case "$MODE" in
         WARPINE_SAMPLES="ci-$MODE" cargo test --test integration -- --test-threads="$JOBS" --skip "$OWN_BUILDS"
         ;;
     *)
-        echo "ci/matrix.sh: unknown entry $MODE (watcom, own-builds, push, lint, fuzz-1, fuzz-2, fuzz-3, gcc, clang, fuzz, abuse or probe)" >&2
+        echo "ci/matrix.sh: unknown entry $MODE (watcom, own-builds, push, sdk-samples, lint, fuzz-1, fuzz-2, fuzz-3, gcc, clang, fuzz, abuse or probe)" >&2
         exit 2
         ;;
 esac

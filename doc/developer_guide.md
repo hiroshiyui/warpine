@@ -4575,6 +4575,7 @@ cargo clippy --all-targets -- -D warnings   # lint, test code included
 The hooks (`githooks/`; `git config core.hooksPath githooks`) split them:
 the pre-commit hook runs clippy and `cargo deny` and aborts the commit on any lint; the pre-push hook runs `cargo test` once for the commits being pushed, so a batch of commits is tested together, and aborts the push on a failing test (it tests the working tree, so it refuses a push of a commit other than `HEAD`, or with uncommitted or untracked files).
 It runs the suite in CI's pinned image (`ci/run.sh push`, ADR-0106), so that the SDK and the samples are built by CI's GCC and clang; `WARPINE_TEST_ON_HOST=1`, or a host without Podman, runs it with the host's compilers.
+Before the suite it builds the samples the push changes with GCC and clang and runs their tests on both builds (`CI_SAMPLES="pm_focus_test" ci/run.sh sdk-samples` does that alone).
 Documents only (every file Markdown, but `doc/os2_ordinals.md`, which tests and the generators read, or a picture in `doc/screenshots/`) run no checks, at a commit or a push; nor does a push of no new commits (a tag).
 The image's container has the same caps; outside it both hooks run their checks inside a transient `systemd-run --user --scope` with `MemoryMax` (default 24G, `WARPINE_TEST_MEMORY_MAX`), `MemorySwapMax=0` and `TasksMax` (default 8192, as a session's scope, ADR-0116:
 the thread-cap test's 1199 threads share it with the tests beside it; `WARPINE_TEST_TASKS_MAX`) when a user systemd instance exists, and without caps otherwise:
@@ -4780,7 +4781,7 @@ the samples are git-ignored, so a clean worktree has none, and the test then ski
 A `ci-` prefix (`ci-gcc`, `ci-clang`) is the CI matrix's own build (ADR-0106).
 
 **CI** (ADR-0106):
-`ci/matrix.sh watcom|own-builds|lint|fuzz-1|fuzz-2|fuzz-3|gcc|clang` (and `push`, the pre-push hook's) is one matrix entry (the tests on Open Watcom's samples; those that build their own programs; clippy, the generators and `cargo deny`;
+`ci/matrix.sh watcom|own-builds|lint|fuzz-1|fuzz-2|fuzz-3|gcc|clang` (and `push`, the pre-push hook's, with `sdk-samples`, its first part) is one matrix entry (the tests on Open Watcom's samples; those that build their own programs; clippy, the generators and `cargo deny`;
 a third of the fuzz targets each; the tests on GCC's or clang's samples), run in parallel on GitHub and in turn by `ci/run.sh` with no arguments;
 it runs in the image `vendor/setup_ci_image.sh` builds, started by `ci/run.sh` (locally, or from `.github/workflows/ci.yml`).
 A new tool or package the tests need goes into that image's package list, with `IMAGE_REVISION` counted up so that a new tag builds a new image; the script removes the images of older tags (`KEEP_OLD_CI_IMAGES=1` keeps them).

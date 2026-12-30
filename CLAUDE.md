@@ -44,7 +44,7 @@ WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden
 - **Host settings** (`src/settings/`, ADR-0225):
   a new user setting is a row of `table.rs` (then `WARPINE_UPDATE_SETTINGS=1 cargo test --bin warpine settings::table`), any other `WARPINE_*` variable goes into its `NOT_SETTINGS`; code reads the variable.
   What starts Warpine for a guest puts `--` (`END_OF_OPTIONS`) before the program; what starts a process serving the session calls `without_run_only`.
-- **CI** (ADR-0106): `ci/run.sh [watcom|own-builds|push|lint|fuzz-1|fuzz-2|fuzz-3|gcc|clang|abuse]` runs the workflow's matrix locally.
+- **CI** (ADR-0106): `ci/run.sh [watcom|own-builds|push|sdk-samples|lint|fuzz-1|fuzz-2|fuzz-3|gcc|clang|abuse]` runs the workflow's matrix locally.
   A package-list change bumps `IMAGE_REVISION`; after a pin change, add the digest line to `ci/image.digest`.
   After pushing, check the Actions run; never release on a red CI.
 

@@ -16,7 +16,8 @@
 # setup_watcom.sh the pinned snapshot. CI_CARGO_HOME (GitHub's CI) puts
 # cargo's own directory, where those crates are kept, in the repository,
 # so that the workflow can keep it between runs. CI_MEMORY_MAX and
-# CI_TASKS_MAX cap the container's memory (no swap) and tasks.
+# CI_TASKS_MAX cap the container's memory (no swap) and tasks. CI_SAMPLES
+# ("NAME NAME") and CI_SDK_CHANGED=1 are what `push` tries with GCC and clang.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 cd "$ROOT"
@@ -41,5 +42,7 @@ for mode in "$@"; do
         ${FUZZ_SHARD:+-e FUZZ_SHARD="$FUZZ_SHARD"} \
         ${FUZZ_BUDGET_MINUTES:+-e FUZZ_BUDGET_MINUTES="$FUZZ_BUDGET_MINUTES"} \
         ${ABUSE_SEEDS:+-e ABUSE_SEEDS="$ABUSE_SEEDS"} \
+        ${CI_SAMPLES:+-e CI_SAMPLES="$CI_SAMPLES"} \
+        ${CI_SDK_CHANGED:+-e CI_SDK_CHANGED="$CI_SDK_CHANGED"} \
         -v "$ROOT:$ROOT" -w "$ROOT" "$IMAGE" ci/matrix.sh "$mode"
 done

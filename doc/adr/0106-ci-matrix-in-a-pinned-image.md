@@ -175,3 +175,20 @@ The rule of the crates' cache holds, that only what is checked again when it is 
 **Consequences.** A run fails for codeberg.org only when that site is down and the cache is empty:
 the first time, after the cache was dropped (GitHub does so after seven days without use), or when the pinned commits changed.
 The cache is saved only by a run whose tests passed.
+
+## Addendum (2026-12-30): changed samples are tried with GCC and clang before a push
+
+The suite before a push runs Open Watcom's builds of the samples.
+What failed only with the SDK's compilers showed on GitHub, 25 to 30 minutes after the push had begun: `pm_focus_test` built a part of itself with Open Watcom alone.
+
+**Decision.** Before the suite, the hook has the samples of the pushed commits built with CI's GCC and clang and runs their integration tests on both builds.
+When the SDK, `lx-link` or `os2rc` changed, every sample is built, as it is part of each.
+
+- `ci/sample_tests.sh NAME...` finds the tests: those that name the sample, themselves or through a constant or a helper function. It says which samples have none.
+- `CI_SAMPLES="NAME NAME" ci/run.sh sdk-samples` runs this part alone.
+- A failure ends the push at once. The suite does not start.
+
+**Not taken:** `fail-fast` in the workflow. A run should name every entry that fails, and a new push cancels the old run anyway.
+
+**Consequences.** On a machine of twelve cores, 15 changed samples with every sample built take 80 seconds more; the failure above is found after 24.
+A change of Warpine alone that breaks only a GCC or clang build still shows on GitHub first.
