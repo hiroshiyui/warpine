@@ -266,6 +266,7 @@ static void snap_and_texts( void )
     WinSendMsg( icons, CM_QUERYRECORDRECT, MPFROMP( &icon ), MPFROMP( &qr ) );
     /* Two moves out of the second square, and the others take it. */
     icon_rec[1]->ptlIcon.y -= 3 * 70;
+    WinSendMsg( icons, CM_INVALIDATERECORD, MPFROMP( &icon_rec[1] ), MPFROM2SHORT( 1, CMA_NOREPOSITION ) );
     WinMapWindowPoints( icons, HWND_DESKTOP, (PPOINTL)&icon, 1 );
     drop = MPFROM2SHORT( icon.xLeft + 5, icon.yBottom + 5 );
     check( "CM_SNAPTOGRID", (LONG)WinSendMsg( icons, CM_SNAPTOGRID, MPFROMP( icon_rec[4] ), drop ), TRUE );

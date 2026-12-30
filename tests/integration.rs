@@ -9962,7 +9962,7 @@ const CNRDETAIL_STEPS: &str = "\
 #[test]
 fn gui_pm_cnrdetail_test_split_scroll_owner_draw_and_title_edits() {
     let steps = format!("{CNRDETAIL_STEPS}3600 key alt+f4\n6000 quit\n");
-    assert_scripted_checks_pass("samples/pm_cnrdetail_test/pm_cnrdetail_test.exe", "pm_cnrdetail_test", 31, &steps);
+    assert_scripted_checks_pass("samples/pm_cnrdetail_test/pm_cnrdetail_test.exe", "pm_cnrdetail_test", 38, &steps);
 }
 
 /// pm_cnrdetail_test's picture: the title "Report", the left pane with

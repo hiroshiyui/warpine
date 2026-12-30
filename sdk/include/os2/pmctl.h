@@ -19,6 +19,7 @@ extern "C" {
 #define CA_TITLESEPARATOR             0x0400
 #define CA_TITLELEFT                  0x0800
 #define CA_TITLERIGHT                 0x1000
+#define CA_TITLECENTER                0x2000
 #define CA_OWNERDRAW                  0x4000
 #define CA_DETAILSVIEWTITLES          0x8000
 #define CA_DRAWBITMAP                 0x00020000
@@ -169,6 +170,7 @@ extern "C" {
 #define CRA_TARGET                    0x0002
 #define CRA_CURSORED                  0x0004
 #define CRA_FILTERED                  0x0010
+#define CRA_DROPONABLE                0x0020
 #define CRA_RECORDREADONLY            0x0040
 #define CRA_EXPANDED                  0x0080
 #define CRA_COLLAPSED                 0x0100
@@ -182,6 +184,7 @@ extern "C" {
 #define CV_MINI                       0x0020
 #define CV_GRID                       0x0080
 #define CV_TREE                       0x0040
+#define CV_EXACTLENGTH                0x10000000
 
 /* Notebooks */
 #define BDS_HILITED                   0x0100

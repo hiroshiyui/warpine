@@ -38,6 +38,7 @@
 //! any of `CM_QUERYRECORDEMPHASIS`'s emphasis bits (Warpine: all).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use super::constants::*;
 use super::pm_hook::{CallChain, CallStep, ChainEnd, ChainThen};
@@ -129,6 +130,8 @@ pub const CV_FLOW: u32 = 0x0000_0010;
 pub const CV_GRID: u32 = 0x0000_0080;
 pub const CV_MINI: u32 = 0x0000_0020;
 pub const CV_TREE: u32 = 0x0000_0040;
+/// In a `SEARCHSTRING`'s view: only the whole text matches.
+pub const CV_EXACTLENGTH: u32 = 0x1000_0000;
 
 pub const CA_CONTAINERTITLE: u32 = 0x0000_0200;
 pub const CA_TITLESEPARATOR: u32 = 0x0000_0400;
@@ -255,6 +258,9 @@ pub const CMA_PTLORIGIN: u32 = 0x0040;
 pub const CMA_SLBITMAPORICON: u32 = 0x0080;
 pub const CMA_XVERTSPLITBAR: u32 = 0x0100;
 pub const CMA_PFIELDINFOOBJECT: u32 = 0x0200;
+/// `CM_QUERYDETAILFIELDINFO`'s command for a column's data width in pels;
+/// the programming guide has the program name it.
+const QUERY_DATA_WIDTH: u32 = 0x0200;
 pub const CMA_TREEICON: u32 = 0x0400;
 pub const CMA_TREEBITMAP: u32 = 0x0800;
 pub const CMA_CXTREEINDENT: u32 = 0x1000;
@@ -543,6 +549,15 @@ pub enum CnrError {
     Inserted,
 }
 
+/// What a container keeps of an inserted record: its `flRecordAttr` and
+/// `ptlIcon`, taken when the record is inserted or invalidated. The
+/// record gets every change too, for programs that read it there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RecView {
+    attr: u32,
+    at: (i32, i32),
+}
+
 /// A container: its heap, the inserted records in item order with their
 /// parents (0 = top level), the inserted field infos, its `CNRINFO`, the
 /// first row shown and the extended-selection anchor.
@@ -561,6 +576,10 @@ pub struct CnrState {
     /// addendum 2026-12-11): the record to the container that allocated
     /// it, which frees it once no container holds it.
     pub shared_in: HashMap<u32, u32>,
+    /// What the container keeps of each inserted record for itself: a
+    /// record in several containers has its state in each. Shared with
+    /// the [`Snapshot`]s, and copied only when it changes beside one.
+    views: Arc<HashMap<u32, RecView>>,
     pub fields: Vec<u32>,
     pub info: CnrInfo,
     pub top: usize,
@@ -678,7 +697,7 @@ impl CnrState {
             top: 0, anchor: None, mini: style & CCS_MINIRECORDCORE != 0, sort: None, next_sort_id: 0, filter: None, edit: None, edit_text: None,
             hscroll: [0; 2], split_drag: None, title_cell: 0, zorder: Vec::new(), erased: HashSet::new(), grid: None,
             unavail: HashSet::new(), grid_dims: None,
-            target: None, shared_in: HashMap::new(), text_hidden: false, asked_above: false,
+            target: None, shared_in: HashMap::new(), views: Arc::default(), text_hidden: false, asked_above: false,
         }
     }
 
@@ -687,6 +706,9 @@ impl CnrState {
     }
 
     pub fn is_inserted(&self, rec: u32) -> bool { self.inserted.contains(&rec) }
+
+    /// The attributes (`CRA_*`) record `rec` has in this container.
+    fn attr(&self, rec: u32) -> u32 { self.views.get(&rec).map_or(0, |v| v.attr) }
 
     fn is_record(&self, rec: u32) -> bool {
         self.heap.item(rec).is_some_and(|i| i.kind == ItemKind::Record)
@@ -830,6 +852,7 @@ impl CnrState {
         self.zorder.retain(|r| !gone.contains(r));
         self.erased.retain(|r| !gone.contains(r));
         self.shared_in.retain(|r, _| !gone.contains(r));
+        Arc::make_mut(&mut self.views).retain(|r, _| !gone.contains(r));
         if self.anchor.is_some_and(|a| gone.contains(&a)) { self.anchor = None; }
     }
 
@@ -1496,6 +1519,7 @@ pub fn detail_panes(advances: &[i32], left: Option<usize>, split_bar: i32, (x, w
 
 /// What a paint or hit test needs, taken under the lock.
 struct Snapshot {
+    views: Arc<HashMap<u32, RecView>>,
     cx: i32,
     cy: i32,
     info: CnrInfo,
@@ -1555,6 +1579,9 @@ fn text_line_h(face: crate::gui::font::FontSpec) -> i32 {
 }
 
 impl Snapshot {
+    /// The attributes of record `rec`, when the snapshot was made.
+    fn attr(&self, rec: u32) -> u32 { self.views.get(&rec).map_or(0, |v| v.attr) }
+
     fn view(&self) -> View { view_of(self.info.window_attr) }
 
     /// Whether the texts beside the pictures are hidden in this view: not
@@ -1872,18 +1899,34 @@ impl Loader {
     /// The bytes a pointer takes at the program's width.
     fn ptr_bytes(&self) -> u32 { if self.is_we() { 8 } else { 4 } }
 
-    fn rec_attr(&self, rec: u32) -> u32 {
-        self.guest_read::<u32>(rec.wrapping_add(RC_ATTR)).unwrap_or(0)
+    /// The attributes record `rec` has in container `hwnd`.
+    fn rec_attr(&self, hwnd: u32, rec: u32) -> u32 { self.with_cnr(hwnd, |s, _| s.attr(rec)).unwrap_or(0) }
+
+    /// Take the attributes and icon places the program wrote in `recs`.
+    fn take_views(&self, s: &mut CnrState, recs: &[u32]) {
+        let views = Arc::make_mut(&mut s.views);
+        for &r in recs {
+            let rd = |o: u32| self.guest_read::<u32>(r.wrapping_add(o)).unwrap_or(0);
+            views.insert(r, RecView { attr: rd(RC_ATTR), at: (rd(RC_PTLX) as i32, rd(RC_PTLY) as i32) });
+        }
     }
 
     /// Records are the container's (its arenas, `alloc_for_warpine`), so
     /// their fields are written with `write_out` (ADR-0193 rule 6).
-    fn set_rec_attr(&self, rec: u32, attr: u32) {
+    fn set_rec_attr(&self, s: &mut CnrState, rec: u32, attr: u32) {
+        if let Some(v) = Arc::make_mut(&mut s.views).get_mut(&rec) { v.attr = attr; }
         self.write_out::<u32>(rec.wrapping_add(RC_ATTR), attr);
     }
 
+    /// Put the icon of record `rec` at `at` of the workspace.
+    fn set_rec_place(&self, s: &mut CnrState, rec: u32, at: (i32, i32)) {
+        if let Some(v) = Arc::make_mut(&mut s.views).get_mut(&rec) { v.at = at; }
+        self.write_out::<u32>(rec.wrapping_add(RC_PTLX), at.0 as u32);
+        self.write_out::<u32>(rec.wrapping_add(RC_PTLY), at.1 as u32);
+    }
+
     fn snapshot(&self, hwnd: u32) -> Option<Snapshot> {
-        let (cx, cy, info, mini, top, records, sizes, fields, hscroll, zorder, erased, text_hidden) = {
+        let (cx, cy, info, mini, top, records, sizes, fields, hscroll, zorder, erased, text_hidden, views) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let w = wm.get_window(hwnd)?;
             let s = w.container.as_deref()?;
@@ -1894,14 +1937,15 @@ impl Loader {
             let sizes: HashMap<u32, u32> = s.records.iter().map(|&(r, _)| (r, size(r))).collect();
             let fields: Vec<(u32, u32)> = s.fields.iter().map(|&f| (f, size(f))).collect();
             (w.cx, w.cy, s.info, s.mini, s.top, s.records.clone(), sizes, fields, s.hscroll, s.zorder.clone(), s.erased.clone(),
-             s.text_hidden)
+             s.text_hidden, s.views.clone())
         };
         let font = Painter::new(self, 0, hwnd).font();
-        let shown = |r: u32| self.rec_attr(r) & CRA_FILTERED == 0;
+        let attr = |r: u32| views.get(&r).map_or(0, |v| v.attr);
+        let shown = |r: u32| attr(r) & CRA_FILTERED == 0;
         let size = |r: u32| sizes.get(&r).copied().unwrap_or(0);
         type Rows = (Vec<(u32, u32)>, Vec<(u16, bool)>);
         let (rows, tree): Rows = if view_of(info.window_attr) == View::Tree {
-            tree_order(&records, &|r| self.rec_attr(r) & CRA_EXPANDED != 0, &shown)
+            tree_order(&records, &|r| attr(r) & CRA_EXPANDED != 0, &shown)
                 .into_iter().map(|(r, d, k)| ((r, size(r)), (d, k))).unzip()
         } else {
             records.iter().filter(|&&(r, p)| p == 0 && shown(r)).map(|&(r, _)| ((r, size(r)), (0, false))).unzip()
@@ -1911,8 +1955,8 @@ impl Loader {
             let mut span: Option<(i32, i32)> = None;
             let mut xspan: Option<(i32, i32)> = None;
             let icons: Vec<((i32, i32), Vec<String>)> = rows.iter().map(|&(r, _)| {
-                let rd = |o: u32| self.guest_read::<u32>(r.wrapping_add(o)).unwrap_or(0) as i32;
-                let ptl = (rd(RC_PTLX).clamp(-MAX_ICON_AT, MAX_ICON_AT), rd(RC_PTLY).clamp(-MAX_ICON_AT, MAX_ICON_AT));
+                let at = views.get(&r).map_or((0, 0), |v| v.at);
+                let ptl = (at.0.clamp(-MAX_ICON_AT, MAX_ICON_AT), at.1.clamp(-MAX_ICON_AT, MAX_ICON_AT));
                 let text = if text_hidden { String::new() } else { self.record_text(hwnd, r, View::Icon, mini) };
                 let lines: Vec<String> = text.split('\n').map(|l| l.trim_end_matches('\r').to_string()).take(64).collect();
                 let lo = ptl.1.saturating_sub(icon_text_h(lines.len(), text_line_h(font)));
@@ -1942,7 +1986,7 @@ impl Loader {
             let bitmaps_first = info.window_attr & CA_DRAWBITMAP != 0 && info.window_attr & CA_DRAWICON == 0;
             rows.iter().zip(&tree).map(|(&(r, _), &(_, kids))| {
                 if !kids { return None; }
-                let open = self.rec_attr(r) & CRA_EXPANDED != 0;
+                let open = attr(r) & CRA_EXPANDED != 0;
                 let desc = if mini { None } else { self.read_gptr_now(r.wrapping_add(self.rc(RC_PTREEITEMDESC))).filter(|p| !p.is_null()) };
                 let rd = |o: u32| desc.and_then(|d| self.u32_at(d, u64::from(o))).unwrap_or(0);
                 // TREEITEMDESC: hbmExpanded, hbmCollapsed, hptrExpanded, hptrCollapsed.
@@ -1957,7 +2001,7 @@ impl Loader {
         } else { Vec::new() };
         let mut snap = Snapshot { cx, cy, info, mini, top, rows, tree, fields, icons, span, xspan,
                                   cols: Vec::new(), left_cols: None, hscroll, z, tree_pics, erased,
-                                  line_h: text_line_h(font), text_hidden };
+                                  line_h: text_line_h(font), text_hidden, views };
         if snap.view() == View::Detail {
             snap.cols = self.column_widths(hwnd, &snap, font);
             // Split only with a last column on the left and a place for
@@ -2021,6 +2065,13 @@ impl Loader {
         }
     }
 
+    /// How wide the widest text, icon or bit map of column `fi` is.
+    fn column_data_width(&self, hwnd: u32, snap: &Snapshot, font: crate::gui::font::FontSpec, fi: u32, fl_data: u32) -> i32 {
+        let widest = snap.rows.iter()
+            .map(|&(r, size)| crate::gui::font::text_width(&self.field_value(hwnd, r, size, fi, fl_data), font)).max().unwrap_or(0);
+        widest.max(if fl_data & CFA_BITMAPORICON != 0 { LINE_H } else { 0 })
+    }
+
     /// The detail-view columns of `snap` (visible field infos; `cxWidth`
     /// 0 = as wide as the title and the widest value), side by side from 0.
     fn column_widths(&self, hwnd: u32, snap: &Snapshot, font: crate::gui::font::FontSpec) -> Vec<Column> {
@@ -2035,11 +2086,8 @@ impl Loader {
                 let title = if fl_title & CFA_BITMAPORICON == 0 {
                     self.cnr_text_in(hwnd, fi.wrapping_add(self.fio(FI_TITLE)))
                 } else { String::new() };
-                let mut w = crate::gui::font::text_width(&title, font);
-                for &(r, size) in &snap.rows {
-                    w = w.max(crate::gui::font::text_width(&self.field_value(hwnd, r, size, fi, fl_data), font));
-                }
-                w.max(if fl_data & CFA_BITMAPORICON != 0 { LINE_H } else { 0 })
+                let w = crate::gui::font::text_width(&title, font);
+                w.max(self.column_data_width(hwnd, snap, font, fi, fl_data))
             } + 2 * CELL_PAD;
             let adv = w + if fl_data & CFA_SEPARATOR != 0 { 1 } else { 0 };
             out.push(Column { fi, fl_data, fl_title, x, w, adv, pane: 0 });
@@ -2103,14 +2151,14 @@ impl Loader {
     /// [`Self::cnr_set_emphasis`] for many records in one step: each of
     /// `sets` on or off, in their order.
     fn change_emphasis(&self, wm: &mut WindowManager, hwnd: u32, sets: &[(u32, bool)], mask: u32) -> bool {
-        let Some((style, state)) = wm.get_window(hwnd).and_then(|w| Some((w.style, w.container.as_deref()?))) else { return false };
+        let Some((style, state)) = wm.get_window_mut(hwnd).and_then(|w| Some((w.style, w.container.as_deref_mut()?))) else { return false };
         if sets.iter().any(|&(r, _)| !state.is_inserted(r)) { return false; }
         let mut changes: Vec<(u32, u32)> = Vec::new();
-        let mut set = |r: u32, bits: u32, on: bool| {
-            let old = self.rec_attr(r);
+        let mut set = |state: &mut CnrState, r: u32, bits: u32, on: bool| {
+            let old = state.attr(r);
             let new = if on { old | bits } else { old & !bits };
             if new != old {
-                self.set_rec_attr(r, new);
+                self.set_rec_attr(state, r, new);
                 changes.push((r, old ^ new));
             }
         };
@@ -2118,9 +2166,10 @@ impl Loader {
             | if sel_mode_in(style, view_of(state.info.window_attr)) == SelMode::Single { mask & CRA_SELECTED } else { 0 };
         // The last one put on is the one that keeps what only one may have.
         if exclusive != 0 && let Some(&(keep, _)) = sets.iter().rev().find(|s| s.1) {
-            for &(r, _) in state.records.iter().filter(|&&(r, _)| r != keep) { set(r, exclusive, false); }
+            let others: Vec<u32> = state.records.iter().map(|&(r, _)| r).filter(|&r| r != keep && state.attr(r) & exclusive != 0).collect();
+            for r in others { set(state, r, exclusive, false); }
         }
-        for &(r, on) in sets { set(r, mask, on); }
+        for &(r, on) in sets { set(state, r, mask, on); }
         for (r, bits) in changes {
             wm.queue_owner_call(OwnerCall { control: hwnd, kind: OwnerCallKind::ContainerNotify {
                 code: CN_EMPHASIS as u16, block: [hwnd, r, bits],
@@ -2415,6 +2464,7 @@ impl Loader {
                     }).collect();
                     wm.get_window_mut(hwnd).and_then(|w| w.container.as_deref_mut()).map(|s| {
                         s.insert_shared(&recs, order, parent, &foreign).map(|c| {
+                            self.take_views(s, &recs);
                             // zOrder CMA_BOTTOM: under the others (CMA_TOP: on top).
                             if zorder == CMA_BOTTOM { s.lower(&recs); }
                             // An array's: the root records alone are counted.
@@ -2460,8 +2510,8 @@ impl Loader {
                     Ok::<_, CnrError>(gone)
                 }) else { return invalid(u32::MAX) };
                 for &r in &gone {
-                    let a = self.rec_attr(r);
-                    self.set_rec_attr(r, a & !(CRA_SELECTED | CRA_CURSORED));
+                    let at = r.wrapping_add(RC_ATTR);
+                    if let Some(a) = self.guest_read::<u32>(at) { self.write_out::<u32>(at, a & !(CRA_SELECTED | CRA_CURSORED)); }
                 }
                 if hi & CMA_FREE != 0 {
                     // A shared record is freed by the container that
@@ -2483,19 +2533,21 @@ impl Loader {
             // stacking (CMA_ZORDER) is the icon view's only, else item order.
             CM_QUERYRECORD => match self.with_cnr(hwnd, |s, _| {
                 let stacked = u32::from(hi) & CMA_ZORDER != 0 && view_of(s.info.window_attr) == View::Icon;
-                s.query_shown(mp1, lo, stacked, &|r| self.rec_attr(r) & CRA_FILTERED == 0)
+                let views = s.views.clone();
+                s.query_shown(mp1, lo, stacked, &|r| views.get(&r).is_none_or(|v| v.attr & CRA_FILTERED == 0))
             }) {
                 Some(Ok(r)) => ApiResult::Normal(r),
                 _ => return invalid(u32::MAX),
             },
             // mp1 = start after (CMA_FIRST = from the start), mp2 = emphasis mask.
             CM_QUERYRECORDEMPHASIS => {
-                let Some(all) = self.with_cnr(hwnd, |s, _| s.records.iter().map(|&(r, _)| r).collect::<Vec<_>>()) else { return invalid(u32::MAX) };
+                let Some(all) = self.with_cnr(hwnd, |s, _| s.records.iter().map(|&(r, _)| (r, s.attr(r))).collect::<Vec<_>>())
+                    else { return invalid(u32::MAX) };
                 let start = if mp1 == CMA_FIRST { 0 } else {
-                    match all.iter().position(|&r| r == mp1) { Some(i) => i + 1, None => return invalid(u32::MAX) }
+                    match all.iter().position(|&(r, _)| r == mp1) { Some(i) => i + 1, None => return invalid(u32::MAX) }
                 };
                 let mask = lo;
-                ApiResult::Normal(all[start..].iter().copied().find(|&r| self.rec_attr(r) & mask == mask && mask != 0).unwrap_or(0))
+                ApiResult::Normal(all[start..].iter().find(|&&(_, a)| a & mask == mask && mask != 0).map_or(0, |&(r, _)| r))
             }
             // mp1 = record, mp2 = MPFROM2SHORT(on, emphasis).
             CM_SETRECORDEMPHASIS => {
@@ -2511,17 +2563,26 @@ impl Loader {
                     let place = hi & (CMA_NOREPOSITION | CMA_REPOSITION | CMA_TEXTCHANGED);
                     if place.count_ones() > 1 { return invalid(0); }
                     let Some(listed) = self.cnr_listed(hwnd, mp1, lo) else { return invalid(0) };
-                    // Erased records come back.
-                    self.with_cnr(hwnd, |s, _| for r in &listed { s.erased.remove(r); });
+                    // Erased records come back, and what the program wrote
+                    // in the records counts.
+                    self.with_cnr(hwnd, |s, _| {
+                        for r in &listed { s.erased.remove(r); }
+                        self.take_views(s, &listed);
+                    });
                     if place != CMA_NOREPOSITION { self.cnr_autoposition(hwnd); }
                 }
                 self.cnr_clamp_top(hwnd);
                 ok(self.repaint_control(hwnd))
             }
-            // mp1 = array of records, mp2 = count (0 = all): their
-            // flRecordAttr and ptlIcon, which Warpine keeps nowhere else.
+            // mp1 = array of records, mp2 = count (0 = all): they get the
+            // flRecordAttr and ptlIcon they have in this container.
             CM_QUERYRECORDINFO => {
-                if self.cnr_listed(hwnd, mp1, lo).is_none() { return invalid(0); }
+                let Some(listed) = self.cnr_listed(hwnd, mp1, lo) else { return invalid(0) };
+                self.with_cnr(hwnd, |s, _| for r in listed {
+                    let Some(v) = s.views.get(&r).copied() else { continue };
+                    self.set_rec_attr(s, r, v.attr);
+                    self.set_rec_place(s, r, v.at);
+                });
                 ok(true)
             }
             _ => return None,
@@ -2582,6 +2643,12 @@ impl Loader {
                     Some(Err(CnrError::Inserted)) => { fail(PMERR_FI_CURRENTLY_INSERTED); ApiResult::Normal(0) }
                     _ => return invalid(0),
                 }
+            }
+            CM_QUERYDETAILFIELDINFO if mp2 & 0xFFFF == QUERY_DATA_WIDTH => {
+                let Some(snap) = self.snapshot(hwnd).filter(|s| s.fields.iter().any(|&(f, _)| f == mp1)) else { return invalid(u32::MAX) };
+                let fl_data = self.guest_read::<u32>(mp1.wrapping_add(self.fio(FI_FLDATA))).unwrap_or(0);
+                let font = Painter::new(self, 0, hwnd).font();
+                ApiResult::Normal(self.column_data_width(hwnd, &snap, font, mp1, fl_data) as u32)
             }
             CM_QUERYDETAILFIELDINFO => match self.with_cnr(hwnd, |s, _| s.query_field(mp1, mp2 & 0xFFFF)) {
                 Some(Ok(f)) => ApiResult::Normal(f),
@@ -2876,7 +2943,8 @@ impl Loader {
 
     /// `CM_SEARCHSTRING`: the next record (after `after`, or from the
     /// first with `CMA_FIRST`) whose text in the asked view starts with
-    /// (`fsPrefix`) or contains the string; `Some(0)` for none. In the tree
+    /// (`fsPrefix`), contains or is (`CV_EXACTLENGTH`) the string;
+    /// `Some(0)` for none. In the tree
     /// view the records below collapsed ones are searched too; the details
     /// view is every column's text.
     fn cnr_search(&self, hwnd: u32, mini: bool, pss: u32, after: u32) -> Option<u32> {
@@ -2890,14 +2958,15 @@ impl Loader {
         let rows: Vec<(u32, u32)> = if view == View::Tree || snap.view() == View::Tree {
             let records = self.with_cnr(hwnd, |s, _| s.records.clone())?;
             let sizes: HashMap<u32, u32> = snap.rows.iter().copied().collect();
-            tree_order(&records, &|_| true, &|r| self.rec_attr(r) & CRA_FILTERED == 0).into_iter()
+            tree_order(&records, &|_| true, &|r| snap.attr(r) & CRA_FILTERED == 0).into_iter()
                 .filter(|&(_, depth, _)| view == View::Tree || depth == 0)
                 .map(|(r, _, _)| (r, sizes.get(&r).copied().unwrap_or(0))).collect()
         } else { snap.rows.clone() };
         let start = if after == CMA_FIRST { 0 } else { rows.iter().position(|&(r, _)| r == after)? + 1 };
         let fold = |t: String| if case != 0 { t } else { t.to_lowercase() };
         let needle = fold(self.cnr_text(hwnd, psz));
-        let matches = |t: String| { let t = fold(t); if prefix != 0 { t.starts_with(&needle) } else { t.contains(&needle) } };
+        let exact = usview & CV_EXACTLENGTH != 0;
+        let matches = |t: String| { let t = fold(t); if exact { t == needle } else if prefix != 0 { t.starts_with(&needle) } else { t.contains(&needle) } };
         let columns: Vec<(u32, u32)> = if view != View::Detail { Vec::new() } else {
             snap.fields.iter().map(|&(fi, _)| (fi, self.guest_read::<u32>(fi.wrapping_add(self.fio(FI_FLDATA))).unwrap_or(0)))
                 .filter(|&(_, fl)| fl & CFA_INVISIBLE == 0).collect()
@@ -3021,7 +3090,7 @@ impl Loader {
     fn record_edit_text(&self, snap: &Snapshot, style: u32, rec: u32, fi: u32) -> Option<(usize, u32)> {
         if style & CCS_READONLY != 0 { return None; }
         let i = snap.rows.iter().position(|&(r, _)| r == rec)?;
-        if self.rec_attr(rec) & CRA_RECORDREADONLY != 0 || snap.hides_text() { return None; }
+        if snap.attr(rec) & CRA_RECORDREADONLY != 0 || snap.hides_text() { return None; }
         let view = snap.view();
         if view != View::Detail {
             return (fi == 0).then(|| (i, rec.wrapping_add(self.rc(text_offset(view, snap.mini)))));
@@ -3265,10 +3334,10 @@ impl Loader {
         let font = Painter::new(self, 0, hwnd).font();
         let mut recs: Vec<u32> = if snap.view() == View::Icon { snap.rows.iter().map(|&(r, _)| r).collect() } else {
             let all = self.with_cnr(hwnd, |s, _| s.records.clone()).unwrap_or_default();
-            all.into_iter().filter(|&(r, p)| p == 0 && self.rec_attr(r) & CRA_FILTERED == 0).map(|(r, _)| r).collect()
+            all.into_iter().filter(|&(r, p)| p == 0 && snap.attr(r) & CRA_FILTERED == 0).map(|(r, _)| r).collect()
         };
         if selected_only {
-            recs.retain(|&r| self.rec_attr(r) & CRA_SELECTED != 0);
+            recs.retain(|&r| snap.attr(r) & CRA_SELECTED != 0);
         }
         let items: Vec<(i32, usize)> = recs.iter().map(|&r| {
             let text = if snap.text_hidden { String::new() } else { self.record_text(hwnd, r, View::Icon, snap.mini) };
@@ -3292,11 +3361,13 @@ impl Loader {
                 arrange_grid(pattern, recs.len(), icon, square, rows.2 - SCROLLBAR_W, rows.3)
             }
         };
-        for (&r, &(px, py)) in recs.iter().zip(&places) {
-            self.write_out::<u32>(r.wrapping_add(RC_PTLX), px as u32);
-            self.write_out::<u32>(r.wrapping_add(RC_PTLY), py as u32);
-        }
-        self.with_cnr(hwnd, |s, _| s.info.origin = (0, 0));
+        self.with_cnr(hwnd, |s, _| {
+            // Still here: another thread may have removed some.
+            for (&r, &at) in recs.iter().zip(&places).filter(|(r, _)| s.inserted.contains(r)).collect::<Vec<_>>() {
+                self.set_rec_place(s, r, at);
+            }
+            s.info.origin = (0, 0);
+        });
         self.repaint_control(hwnd);
         true
     }
@@ -3331,11 +3402,9 @@ impl Loader {
         let (rows, origin) = (snap.frame().rows, snap.origin());
         let start = square_at((i64::from(drop.0) - i64::from(wx) - i64::from(rows.0) + i64::from(origin.0),
                                i64::from(drop.1) - i64::from(wy) - i64::from(rows.1) + i64::from(origin.1)));
-        for (&r, n) in recs.iter().zip((start..).filter(|n| !taken.contains(n))) {
-            let (px, py) = icon_in_square(n, &g, icon);
-            self.write_out::<u32>(r.wrapping_add(RC_PTLX), px as u32);
-            self.write_out::<u32>(r.wrapping_add(RC_PTLY), py as u32);
-        }
+        self.with_cnr(hwnd, |s, _| for (&r, n) in recs.iter().zip((start..).filter(|n| !taken.contains(n))) {
+            if s.is_inserted(r) { self.set_rec_place(s, r, icon_in_square(n, &g, icon)); }
+        });
         self.repaint_control(hwnd);
         true
     }
@@ -3580,7 +3649,7 @@ impl Loader {
         {
             // One step under the lock, linear in the records.
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            let Some(s) = wm.get_window(hwnd).and_then(|w| w.container.as_deref()) else { return false };
+            let Some(s) = wm.get_window_mut(hwnd).and_then(|w| w.container.as_deref_mut()) else { return false };
             let targets: Vec<u32> = if rec == 0 {
                 let parents: HashSet<u32> = s.records.iter().map(|&(_, p)| p).filter(|&p| p != 0).collect();
                 s.records.iter().map(|&(r, _)| r).filter(|r| parents.contains(r)).collect()
@@ -3589,10 +3658,10 @@ impl Loader {
             } else { return false };
             let mut changed = Vec::new();
             for r in targets {
-                let a = self.rec_attr(r);
+                let a = s.attr(r);
                 let new = if expand { (a | CRA_EXPANDED) & !CRA_COLLAPSED } else { (a | CRA_COLLAPSED) & !CRA_EXPANDED };
                 if new == a { continue; }
-                self.set_rec_attr(r, new);
+                self.set_rec_attr(s, r, new);
                 changed.push(r);
             }
             // The cursor leaves what is hidden now, for the outermost
@@ -3600,7 +3669,7 @@ impl Loader {
             let hides = if expand || changed.is_empty() { None } else {
                 let parent: HashMap<u32, u32> = s.records.iter().copied().collect();
                 let closed: HashSet<u32> = changed.iter().copied().collect();
-                let cursor = s.records.iter().map(|&(r, _)| r).find(|&r| self.rec_attr(r) & CRA_CURSORED != 0);
+                let cursor = s.records.iter().map(|&(r, _)| r).find(|&r| s.attr(r) & CRA_CURSORED != 0);
                 std::iter::successors(cursor.and_then(|c| parent.get(&c)), |p| parent.get(p)).filter(|p| closed.contains(p)).last().copied()
             };
             if let Some(h) = hides { self.change_emphasis(&mut wm, hwnd, &[(h, true)], CRA_CURSORED); }
@@ -3685,10 +3754,10 @@ impl Loader {
             (id, recs)
         }) else { return ApiResult::Normal(0) };
         if pfn == 0 || recs.is_empty() {
-            for r in recs {
-                let a = self.rec_attr(r);
-                if a & CRA_FILTERED != 0 { self.set_rec_attr(r, a & !CRA_FILTERED); }
-            }
+            self.with_cnr(hwnd, |s, _| for r in recs {
+                let a = s.attr(r);
+                if a & CRA_FILTERED != 0 { self.set_rec_attr(s, r, a & !CRA_FILTERED); }
+            });
             self.cnr_autoposition(hwnd);
             self.cnr_clamp_top(hwnd);
             self.repaint_control(hwnd);
@@ -3710,11 +3779,11 @@ impl Loader {
             other => { s.filter = other; None }
         }) else { return ChainEnd::Return(0) };
         let left_out = recs.iter().any(|&(_, keep)| keep == 0);
-        for (r, keep) in recs {
-            let a = self.rec_attr(r);
+        self.with_cnr(hwnd, |s, _| for (r, keep) in recs {
+            let a = s.attr(r);
             let new = if keep != 0 { a & !CRA_FILTERED } else { a | CRA_FILTERED };
-            if new != a { self.set_rec_attr(r, new); }
-        }
+            if new != a && s.is_inserted(r) { self.set_rec_attr(s, r, new); }
+        });
         self.cnr_autoposition(hwnd);
         self.cnr_clamp_top(hwnd);
         self.repaint_control(hwnd);
@@ -3828,11 +3897,11 @@ impl Loader {
             sets.retain(|&(r, _)| s.is_inserted(r));
             self.change_emphasis(&mut wm, hwnd, &sets, CRA_SELECTED);
         };
-        if self.rec_attr(rec) & CRA_DISABLED == 0 {
+        if self.rec_attr(hwnd, rec) & CRA_DISABLED == 0 {
             match mode {
                 SelMode::Single => { self.cnr_set_emphasis(hwnd, rec, true, CRA_SELECTED); }
                 SelMode::Multiple => if toggle {
-                    let on = self.rec_attr(rec) & CRA_SELECTED == 0;
+                    let on = self.rec_attr(hwnd, rec) & CRA_SELECTED == 0;
                     self.cnr_set_emphasis(hwnd, rec, on, CRA_SELECTED);
                 },
                 SelMode::Extended => {
@@ -3843,7 +3912,7 @@ impl Loader {
                         select(rows.iter().enumerate().map(|(k, &(r, _))| (r, (lo..=hi).contains(&k))).collect());
                     } else if ctrl {
                         if toggle {
-                            let on = self.rec_attr(rec) & CRA_SELECTED == 0;
+                            let on = self.rec_attr(hwnd, rec) & CRA_SELECTED == 0;
                             self.cnr_set_emphasis(hwnd, rec, on, CRA_SELECTED);
                         }
                     } else {
@@ -3868,7 +3937,7 @@ impl Loader {
             if snap.view() == View::Tree && snap.tree[i].1 {
                 let ex = BORDER + snap.expander_x(i);
                 if (ex - 2..=ex + snap.expander_w() + 1).contains(&at.0) {
-                    let open = self.rec_attr(snap.rows[i].0) & CRA_EXPANDED != 0;
+                    let open = self.rec_attr(hwnd, snap.rows[i].0) & CRA_EXPANDED != 0;
                     return self.cnr_expand(hwnd, snap.rows[i].0, !open);
                 }
             }
@@ -3887,7 +3956,7 @@ impl Loader {
         let fs = mp1 & 0xFFFF;
         if fs & KC_KEYUP != 0 || style & WS_DISABLED != 0 { return false; }
         let Some(snap) = self.snapshot(hwnd) else { return false };
-        let cur = snap.rows.iter().position(|&(r, _)| self.rec_attr(r) & CRA_CURSORED != 0);
+        let cur = snap.rows.iter().position(|&(r, _)| snap.attr(r) & CRA_CURSORED != 0);
         if snap.view() == View::Tree && let Some(i) = cur && let Some(done) = self.cnr_tree_key(hwnd, style, &snap, i, fs, mp2) {
             return done;
         }
@@ -3904,7 +3973,7 @@ impl Loader {
         let target = match vk {
             VK_SPACE => {
                 if let Some(i) = cur && sel_mode_in(style, snap.view()) != SelMode::Single {
-                    let on = self.rec_attr(snap.rows[i].0) & CRA_SELECTED == 0;
+                    let on = self.rec_attr(hwnd, snap.rows[i].0) & CRA_SELECTED == 0;
                     self.cnr_set_emphasis(hwnd, snap.rows[i].0, on, CRA_SELECTED);
                     self.repaint_control(hwnd);
                 }
@@ -3949,7 +4018,7 @@ impl Loader {
     fn cnr_tree_key(&self, hwnd: u32, style: u32, snap: &Snapshot, i: usize, fs: u32, mp2: u32) -> Option<bool> {
         let rec = snap.rows[i].0;
         let (depth, kids) = snap.tree[i];
-        let open = self.rec_attr(rec) & CRA_EXPANDED != 0;
+        let open = self.rec_attr(hwnd, rec) & CRA_EXPANDED != 0;
         let ch = if fs & KC_CHAR != 0 { mp2 & 0xFFFF } else { 0 };
         let vk = if fs & KC_VIRTUALKEY != 0 { mp2 >> WM_CHAR_VKEY_SHIFT } else { 0 };
         let expand = ch == u32::from(b'+') || vk == VK_RIGHT;
@@ -4034,7 +4103,7 @@ impl Loader {
     /// The cursored record (`CRA_CURSORED`) among the shown ones, or 0.
     fn cnr_cursored(&self, hwnd: u32) -> u32 {
         self.snapshot(hwnd).and_then(|snap| snap.rows.iter().map(|&(r, _)| r)
-            .find(|&r| self.rec_attr(r) & CRA_CURSORED != 0)).unwrap_or(0)
+            .find(|&r| snap.attr(r) & CRA_CURSORED != 0)).unwrap_or(0)
     }
 
     /// Button 1 pressed at container point `mp1`: on the split bar it is
@@ -4104,7 +4173,7 @@ impl Loader {
 
     /// Draw record `rec`'s picture (see [`picture_fields`]) in `rect`.
     fn paint_record_picture(&self, p: &Painter, rec: u32, snap: &Snapshot, rect: Rect) {
-        if self.rec_attr(rec) & CRA_INUSE != 0 { paint_in_use(p, rect); }
+        if snap.attr(rec) & CRA_INUSE != 0 { paint_in_use(p, rect); }
         if let Some((h, bitmap)) = self.record_picture(rec, snap.info.window_attr, snap.mini) { self.paint_picture(p, h, bitmap, rect); }
     }
 
@@ -4275,7 +4344,7 @@ impl Loader {
             for (i, ir, tr) in self.icon_items(&snap, font) {
                 let rec = snap.rows[i].0;
                 if only.is_some_and(|o| o.0 != rec) || snap.erased.contains(&rec) { continue; }
-                let a = self.rec_attr(rec);
+                let a = snap.attr(rec);
                 let selected = a & CRA_SELECTED != 0;
                 let color = if selected { p.hilite_fg } else if a & CRA_DISABLED != 0 { DISABLED_TEXT_COLOR } else { fg };
                 // Without its text the picture is what is marked.
@@ -4335,7 +4404,7 @@ impl Loader {
                     rp.fill((x, y_mid, end.max(x), y_mid + line_w - 1), SEPARATOR_COLOR);
                 }
             }
-            let a = self.rec_attr(rec);
+            let a = snap.attr(rec);
             let (l, b, rr, t) = at(r);
             let selected = a & CRA_SELECTED != 0;
             let color = if selected { p.hilite_fg } else if a & CRA_DISABLED != 0 { DISABLED_TEXT_COLOR } else { fg };
@@ -4429,7 +4498,7 @@ impl Loader {
         let target = self.with_cnr(hwnd, |s, _| s.target).flatten();
         for &(i, r) in &placed {
             let rec = snap.rows[i].0;
-            let a = self.rec_attr(rec);
+            let a = snap.attr(rec);
             if target == Some(TargetEmph::Record(rec)) || a & CRA_TARGET != 0 { outline(at(r)); }
             else if a & CRA_SOURCE != 0 { super::pm_button::focus_mark(&rp, at(r), fg); }
             let (l, b, rr, t) = at(r);
@@ -4500,8 +4569,8 @@ impl Loader {
         (l < rr && b < t).then_some((l, b, rr, t))
     }
 
-    /// The `flRecordAttr` of record `rec`.
-    pub(crate) fn container_record_attr(&self, rec: u32) -> u32 { if rec == 0 { 0 } else { self.rec_attr(rec) } }
+    /// The `flRecordAttr` of record `rec` in container `hwnd` (0: of none).
+    pub(crate) fn container_record_attr(&self, hwnd: u32, rec: u32) -> u32 { self.rec_attr(hwnd, rec) }
 }
 
 
@@ -4737,6 +4806,52 @@ mod tests {
         assert_eq!(send2(CM_QUERYRECORD, 0, CMA_FIRST), 0, "nothing left");
     }
 
+    /// A record in two containers has its attributes and icon place in
+    /// each. The record itself shows the last change, or the state of the
+    /// container asked with `CM_QUERYRECORDINFO`; what a program writes in
+    /// it counts where it is invalidated.
+    #[test]
+    fn a_shared_record_has_its_state_in_each_container() {
+        let f = fixture(0);
+        let second = f.second();
+        let send2 = |msg, mp1, mp2| match f.loader.dispatch_builtin_control(second, msg, mp1, mp2) {
+            ApiResult::Normal(v) => v,
+            other => panic!("{other:?}"),
+        };
+        let r = f.alloc(1, 0)[0];
+        f.wr(r + RC_PTLX, 40);
+        f.insert(r, 1, CMA_END, 0);
+        f.wr(r + RC_PTLX, 70);
+        for (o, v) in [(0, 24), (RI_ORDER, CMA_END), (RI_PARENT, 0), (RI_INVALIDATE, 1), (16, 0), (RI_COUNT, 1)] { f.wr(BUF + o, v); }
+        assert_eq!(send2(CM_INSERTRECORD, r, BUF), 1);
+        assert_eq!(f.send(CM_SETRECORDEMPHASIS, r, 1 | CRA_SELECTED << 16), 1);
+        let selected = |s: u32| s & CRA_SELECTED != 0;
+        assert_eq!((f.send(CM_QUERYRECORDEMPHASIS, CMA_FIRST, CRA_SELECTED), send2(CM_QUERYRECORDEMPHASIS, CMA_FIRST, CRA_SELECTED)), (r, 0));
+        assert!(selected(f.rd(r + RC_ATTR)), "the last change shows in the record");
+        assert_eq!(send2(CM_QUERYRECORDINFO, f.array(&[r]), 1), 1);
+        assert_eq!((selected(f.rd(r + RC_ATTR)), f.rd(r + RC_PTLX)), (false, 70));
+        assert_eq!(f.send(CM_QUERYRECORDINFO, 0, 0), 1, "every record");
+        assert_eq!((selected(f.rd(r + RC_ATTR)), f.rd(r + RC_PTLX)), (true, 40));
+        f.wr(r + RC_PTLX, 90);
+        let x = |cnr: u32| f.loader.with_cnr(cnr, |s, _| s.views[&r].at.0);
+        assert_eq!((x(f.cnr), x(second)), (Some(40), Some(70)), "not invalidated yet");
+        assert_eq!(send2(CM_INVALIDATERECORD, f.array(&[r]), 1), 1);
+        assert_eq!((x(f.cnr), x(second)), (Some(40), Some(90)));
+    }
+
+    /// `CM_QUERYDETAILFIELDINFO` with 0x0200, whatever the program calls
+    /// it: how wide a column's data is.
+    #[test]
+    fn a_columns_data_width_is_asked_for() {
+        let f = fixture(0);
+        let fis = detail(&f, [200, 0, 0], 0, 2);
+        let font = Painter::new(&f.loader, 0, f.cnr).font();
+        let wide = crate::gui::font::text_width("value", font) as u32;
+        assert!(wide > 0);
+        assert_eq!(f.send(CM_QUERYDETAILFIELDINFO, fis[0], QUERY_DATA_WIDTH), wide, "not the column's own width");
+        assert_eq!(f.loader.message_failure(|| f.send(CM_QUERYDETAILFIELDINFO, 0x1234, QUERY_DATA_WIDTH)), (u32::MAX, PMERR_INVALID_PARAMETERS));
+    }
+
     /// The container `second` holds a record of `f`'s container, whose text
     /// it edits; then `f`'s container goes, and the record with it, also
     /// what `second` put under it.
@@ -4816,6 +4931,7 @@ mod tests {
         f.notes();
         let a = f.rd(r[39] + RC_ATTR);
         f.wr(r[39] + RC_ATTR, a | CRA_RECORDREADONLY);
+        f.changed(r[39]);
         assert_eq!((open(r[39]), open(0x1234)), (0, 0));
         for (o, v) in [(0, r[1]), (4, 0), (8, 0x1234), (12, 0)] { f.wr(BUF + 0x300 + o, v); }
         assert_eq!(f.send(CM_MOVETREE, BUF + 0x300, 0), 0);
@@ -5459,6 +5575,11 @@ mod tests {
         assert_eq!(f.send(CM_SEARCHSTRING, BUF + 0x780, r[0]), r[2], "substring");
         f.wr(BUF + 0x780 + SS_CASE, 1);
         assert_eq!(f.send(CM_SEARCHSTRING, BUF + 0x780, CMA_FIRST), r[2], "case-sensitive");
+        // CV_EXACTLENGTH: the whole text.
+        f.wr(BUF + 0x780 + SS_CASE, 0);
+        f.wr(BUF + 0x780 + SS_VIEW, CV_TEXT | CV_EXACTLENGTH);
+        assert_eq!(f.send(CM_SEARCHSTRING, BUF + 0x780, CMA_FIRST), r[0]);
+        assert_eq!(f.send(CM_SEARCHSTRING, BUF + 0x780, r[0]), 0, "\"Gamma alpha\" is more");
     }
 
 
@@ -5734,6 +5855,12 @@ mod tests {
         fn place(&self, rec: u32, x: i32, y: i32) {
             self.wr(rec + RC_PTLX, x as u32);
             self.wr(rec + RC_PTLY, y as u32);
+            self.changed(rec);
+        }
+        /// What was written in `rec` counts from now on.
+        fn changed(&self, rec: u32) {
+            self.wr(BUF + 0x1F0, rec);
+            assert_eq!(self.send(CM_INVALIDATERECORD, BUF + 0x1F0, 1 | u32::from(CMA_NOREPOSITION) << 16), 1);
         }
         fn ptl(&self, rec: u32) -> (i32, i32) { (self.rd(rec + RC_PTLX) as i32, self.rd(rec + RC_PTLY) as i32) }
         fn notes(&self) -> Vec<(u32, [u32; 7])> {
@@ -6315,6 +6442,7 @@ mod tests {
         let g = fixture(0);
         let r = g.named(&["x", "y"], 0);
         g.wr(r[0] + RC_ATTR, CRA_RECORDREADONLY);
+        g.changed(r[0]);
         assert_eq!(open(&g, r[0], 0), 0, "CRA_RECORDREADONLY");
         assert_eq!(open(&g, 0x4444, 0), 0, "not a record");
         assert_eq!(open(&g, r[1], 0), 1);
@@ -6932,7 +7060,7 @@ mod tests {
         let icon = h.loader.container_item_rect(h.cnr, r[0], 0, CMA_ICON).unwrap();
         assert_eq!((icon.2 - icon.0, icon.3 - icon.1), (ICON_SIZE, ICON_SIZE));
         // One out of view is not asked for.
-        h.wr(r[0] + RC_PTLX, 5000);
+        h.place(r[0], 5000, 0);
         h.paint_ops();
         assert!(draw_calls(&h).is_empty());
     }

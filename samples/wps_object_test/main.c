@@ -2667,6 +2667,7 @@ static void view_checks( void )
         if( rec ) {
             rec->ptlIcon.x = 300;
             rec->ptlIcon.y = 150;
+            WinSendMsg( cnr, CM_INVALIDATERECORD, MPFROMP( &rec ), MPFROM2SHORT( 1, CMA_NOREPOSITION ) );
         }
         check( "wpClose: the views gone, no record left", _wpClose( dir ) && !WinIsWindow( hab, icons )
                && !WinIsWindow( hab, tree ) && !WinIsWindow( hab, details ) && obj && _wpQueryCoreRecord( obj ) == NULL );

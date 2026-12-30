@@ -65,6 +65,12 @@ static char  title_buf[64] = "Files";
 static char  head_buf[64] = "Note";
 static int   n_endedit = 0, n_begin_title = 0;
 
+#ifndef CV_EXACTLENGTH
+#define CV_EXACTLENGTH 0x10000000L
+#endif
+/* The guide's name for CM_QUERYDETAILFIELDINFO's fifth command. */
+#define CMA_DATAWIDTH 0x0200
+
 static char *append_str( char *p, const char *s )
 {
     while( *s ) *p++ = *s++;
@@ -217,6 +223,9 @@ static void build_container( void )
     FIELDINFOINSERT fii;
     RECORDINSERT    ri;
     CNREDITDATA     ed;
+    SEARCHSTRING    ss;
+    LONG            wide;
+    HWND            other;
     PFIELDINFO      f;
     PUSERRECORD     r;
     RECTL           left, right;
@@ -304,6 +313,40 @@ static void build_container( void )
     check( "... CN_BEGINEDIT", n_begin_title, 1 );
     check( "CM_CLOSEEDIT", (LONG)WinSendMsg( cnr, CM_CLOSEEDIT, 0, 0 ), TRUE );
     check( "... CN_ENDEDIT", n_endedit, 1 );
+
+    /* The whole text, and how wide a column's data is. */
+    memset( &ss, 0, sizeof( ss ) );
+    ss.cb = sizeof( ss );
+    ss.pszSearch = "bet";
+    ss.fsPrefix = TRUE;
+    ss.usView = CV_DETAIL;
+    check( "CM_SEARCHSTRING finds a beginning", (PUSERRECORD)WinSendMsg( cnr, CM_SEARCHSTRING, MPFROMP( &ss ),
+           MPFROMLONG( CMA_FIRST ) ) == rec[1], TRUE );
+    ss.usView = CV_EXACTLENGTH | CV_DETAIL;
+    check( "... not with CV_EXACTLENGTH", (LONG)WinSendMsg( cnr, CM_SEARCHSTRING, MPFROMP( &ss ),
+           MPFROMLONG( CMA_FIRST ) ), 0 );
+    ss.pszSearch = "beta";
+    check( "... which finds the whole text", (PUSERRECORD)WinSendMsg( cnr, CM_SEARCHSTRING, MPFROMP( &ss ),
+           MPFROMLONG( CMA_FIRST ) ) == rec[1], TRUE );
+    wide = (LONG)WinSendMsg( cnr, CM_QUERYDETAILFIELDINFO, MPFROMP( fname ), MPFROMSHORT( CMA_DATAWIDTH ) );
+    check( "a column's data width", wide > 10 && wide < 100, TRUE );
+
+    /* A record in two containers is selected in each on its own. */
+    other = WinCreateWindow( client, WC_CONTAINER, "", CCS_SINGLESEL, 0, 0, 50, 50, client, HWND_TOP, 9, NULL, NULL );
+    memset( &ri, 0, sizeof( ri ) );
+    ri.cb = sizeof( ri );
+    ri.pRecordOrder = (PRECORDCORE)CMA_END;
+    ri.zOrder = CMA_TOP;
+    ri.cRecordsInsert = 1;
+    check( "the record in a second container", (LONG)WinSendMsg( other, CM_INSERTRECORDARRAY, MPFROMP( &rec[2] ),
+           MPFROMP( &ri ) ), 1 );
+    WinSendMsg( other, CM_SETRECORDEMPHASIS, MPFROMP( rec[2] ), MPFROM2SHORT( TRUE, CRA_SELECTED ) );
+    WinSendMsg( cnr, CM_QUERYRECORDINFO, MPFROMP( &rec[2] ), MPFROMSHORT( 1 ) );
+    check( "... selected there is not selected here", ( rec[2]->core.flRecordAttr & CRA_SELECTED ) == 0, TRUE );
+    WinSendMsg( other, CM_QUERYRECORDINFO, MPFROMP( &rec[2] ), MPFROMSHORT( 1 ) );
+    check( "... but there", ( rec[2]->core.flRecordAttr & CRA_SELECTED ) != 0, TRUE );
+    WinSendMsg( other, CM_REMOVERECORD, MPFROMP( &rec[2] ), MPFROM2SHORT( 1, 0 ) );
+    WinDestroyWindow( other );
 }
 
 int main( void )

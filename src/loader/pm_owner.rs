@@ -579,7 +579,7 @@ impl Loader {
             },
             OwnerCallKind::ContainerDrawItem { rec, fi, part } => {
                 let Some((l, b, r, t)) = self.container_item_rect(call.control, rec, fi, part) else { return OwnerSetup::Skip };
-                let attr = self.container_record_attr(rec);
+                let attr = self.container_record_attr(call.control, rec);
                 let selected = u32::from(attr & super::pm_container::CRA_SELECTED != 0);
                 let hps = self.owner_ps(call.control);
                 // hItem is set to the CNRDRAWITEMINFO's address when the
