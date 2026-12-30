@@ -9261,6 +9261,24 @@ fn gui_pm_focus_test_tells_the_windows_in_order() {
     assert_scripted_checks_pass("samples/pm_focus_test/pm_focus_test.exe", "pm_focus_test", 28, FOCUS_TEST_SCRIPT);
 }
 
+/// What pm_input_test's client is played, F5 after each group: its frame is
+/// at (40, 100), 400 by 300, with a child window at the right.
+const INPUT_TEST_SCRIPT: &str = "\
+1000 click 200 517\n1100 key f5\n2400 dblclick 200 517\n2500 key f5\n2800 rclick 200 517\n2900 key f5\n\
+3200 drag 150 517 220 480\n3500 key f5\n3800 rdrag 150 517 220 480\n4100 key f5\n4400 chord 200 517\n4500 key f5\n\
+4800 alt+click 200 517\n4900 key f5\n5700 click 230 547\n5800 key f5\n6400 ctrl+click 200 517\n6500 key f5\n\
+6800 drag 150 517 190 517\n7100 key f5\n8200 click 340 567\n8300 rclick 340 567\n8400 key f5\n\
+8700 key shift+f10\n8800 key shift+f9\n8900 key f5\n9200 text aB\n9300 key f5\n9600 key f6\n9700 key f5\n\
+10000 text x y\n10100 key f5\n30000 quit\n";
+
+/// pm_input_test (ADR-0249): clicks, motions and chords, what is asked for
+/// with them by the system values, by the keyboard too, one WM_CHAR for a key
+/// with its character, and the owner's share of what a window leaves.
+#[test]
+fn gui_pm_input_test_tells_what_the_buttons_and_keys_do() {
+    assert_scripted_checks_pass("samples/pm_input_test/pm_input_test.exe", "pm_input_test", 24, INPUT_TEST_SCRIPT);
+}
+
 /// pm_xproc_test: calls on another program's windows through the desktop
 /// server (ADR-0052 phase B). The parent takes activation back from the
 /// child's frame B, then queries B (WinIsWindow, WinQueryWindowProcess,

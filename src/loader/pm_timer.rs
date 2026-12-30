@@ -39,6 +39,9 @@ impl WindowManager {
         self.timers.len() < MAX_PM_TIMERS || self.timers.contains_key(&key)
     }
 
+    /// How many more timers may be started (`SV_CTIMERS`).
+    pub fn timers_left(&self) -> usize { MAX_PM_TIMERS.saturating_sub(self.timers.len()) }
+
     /// Pick a NULLHANDLE timer's id for queue `hmq` and reserve it (a
     /// stopped placeholder in `timers`, replaced when the timer is
     /// recorded): two threads picking at once took the same id, and the

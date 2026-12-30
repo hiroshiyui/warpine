@@ -439,6 +439,23 @@ pub const WM_BUTTON2DBLCLK: u32 = 0x0076;
 pub const WM_BUTTON3DOWN: u32 = 0x0077;
 pub const WM_BUTTON3UP: u32 = 0x0078;
 pub const WM_BUTTON3DBLCLK: u32 = 0x0079;
+// What the operator does with the pointing device beyond single presses
+// (`gui/gestures.rs`, ADR-0249), and what is asked for with it.
+pub const WM_CHORD: u32 = 0x0410;
+pub const WM_BUTTON1MOTIONSTART: u32 = 0x0411;
+pub const WM_BUTTON1MOTIONEND: u32 = 0x0412;
+pub const WM_BUTTON1CLICK: u32 = 0x0413;
+pub const WM_BUTTON2MOTIONSTART: u32 = 0x0414;
+pub const WM_BUTTON2MOTIONEND: u32 = 0x0415;
+pub const WM_BUTTON2CLICK: u32 = 0x0416;
+pub const WM_BUTTON3MOTIONSTART: u32 = 0x0417;
+pub const WM_BUTTON3MOTIONEND: u32 = 0x0418;
+pub const WM_BUTTON3CLICK: u32 = 0x0419;
+pub const WM_SINGLESELECT: u32 = 0x0422;
+pub const WM_OPEN: u32 = 0x0423;
+pub const WM_TEXTEDIT: u32 = 0x0426;
+pub const WM_BEGINSELECT: u32 = 0x0427;
+pub const WM_ENDSELECT: u32 = 0x0428;
 pub const WM_COMMAND: u32 = 0x0020;
 pub const WM_CHAR: u32 = 0x007A;
 pub const WM_ENABLE: u32 = 0x0004;
@@ -2150,11 +2167,63 @@ pub const SV_INSERTMODE:   i32 = 59;
 pub const SV_MENUROLLDOWNDELAY: i32 = 64;
 pub const SV_MENUROLLUPDELAY:   i32 = 65;
 pub const SV_ANIMATION:    i32 = 93;
-/// The keyboard's begin-drag key: low word the `VK_*` key, high word the
-/// `KC_*` shift keys (the PM Reference's `WinQuerySysValue`).
+// `WinAlarm`'s sounds: frequency and duration.
+pub const SV_WARNINGFREQ:  i32 = 13;
+pub const SV_NOTEFREQ:     i32 = 14;
+pub const SV_ERRORFREQ:    i32 = 15;
+pub const SV_WARNINGDURATION: i32 = 16;
+pub const SV_NOTEDURATION: i32 = 17;
+pub const SV_ERRORDURATION: i32 = 18;
+pub const SV_CYVSCROLLARROW: i32 = 24;
+pub const SV_CXHSCROLLARROW: i32 = 25;
+pub const SV_CYVSLIDER:    i32 = 31;
+pub const SV_CXHSLIDER:    i32 = 32;
+pub const SV_CXMINMAXBUTTON: i32 = 33;
+pub const SV_CYMINMAXBUTTON: i32 = 34;
+pub const SV_DEBUG:        i32 = 42;
+pub const SV_CURSORLEVEL:  i32 = 45;
+pub const SV_TRACKRECTLEVEL: i32 = 46;
+pub const SV_CTIMERS:      i32 = 47;
+pub const SV_CXBYTEALIGN:  i32 = 49;
+pub const SV_CYBYTEALIGN:  i32 = 50;
+pub const SV_EXTRAKEYBEEP: i32 = 57;
+pub const SV_SETLIGHTS:    i32 = 58;
+pub const SV_ALTMNEMONIC:  i32 = 66;
+pub const SV_TASKLISTMOUSEACCESS: i32 = 67;
+pub const SV_CXICONTEXTWIDTH: i32 = 68;
+pub const SV_CICONTEXTLINES: i32 = 69;
+/// How soon after one another, and how near, two buttons make a chord.
+pub const SV_CHORDTIME:    i32 = 70;
+pub const SV_CXCHORD:      i32 = 71;
+pub const SV_CYCHORD:      i32 = 72;
+/// How far the pointer moves with a button held before it is a motion.
+pub const SV_CXMOTIONSTART: i32 = 73;
+pub const SV_CYMOTIONSTART: i32 = 74;
+// Which mouse message asks for what: low word the `WM_*` message, high
+// word the `KC_*` keys held (the PM Reference's `WinQuerySysValue`).
+pub const SV_BEGINDRAG:    i32 = 75;
+pub const SV_ENDDRAG:      i32 = 76;
+pub const SV_SINGLESELECT: i32 = 77;
+pub const SV_OPEN:         i32 = 78;
+pub const SV_CONTEXTMENU:  i32 = 79;
+pub const SV_CONTEXTHELP:  i32 = 80;
+pub const SV_TEXTEDIT:     i32 = 81;
+pub const SV_BEGINSELECT:  i32 = 82;
+pub const SV_ENDSELECT:    i32 = 83;
+// Which key asks for it: low word the `VK_*` key, high word the `KC_*`.
 pub const SV_BEGINDRAGKB:  i32 = 84;
-/// The keyboard's pop-up menu key, encoded as `SV_BEGINDRAGKB`.
+pub const SV_ENDDRAGKB:    i32 = 85;
+pub const SV_SELECTKB:     i32 = 86;
+pub const SV_OPENKB:       i32 = 87;
 pub const SV_CONTEXTMENUKB: i32 = 88;
+pub const SV_CONTEXTHELPKB: i32 = 89;
+pub const SV_TEXTEDITKB:   i32 = 90;
+pub const SV_BEGINSELECTKB: i32 = 91;
+pub const SV_ENDSELECTKB:  i32 = 92;
+pub const SV_MONOICONS:    i32 = 95;
+pub const SV_KBDALTERED:   i32 = 96;
+pub const SV_PRINTSCREEN:  i32 = 97;
+pub const SV_LOCKSTARTINPUT: i32 = 98;
 /// One past the last system value index.
 pub const SV_CSYSVALUES:   i32 = 108;
 

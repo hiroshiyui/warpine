@@ -2508,7 +2508,7 @@ impl Loader {
             // on the container: the owner hears it with the record under
             // the pointer, or the cursored one from the keyboard.
             WM_CONTEXTMENU | WM_HELP => {
-                let rec = if msg == WM_CONTEXTMENU && mp2 & 0xFFFF != 0 {
+                let rec = if msg == WM_CONTEXTMENU && mp2 != super::pm_input::MENU_BY_KEY {
                     let at = ((mp1 & 0xFFFF) as i16 as i32, (mp1 >> 16) as i16 as i32);
                     self.snapshot(hwnd).and_then(|snap| self.record_at(hwnd, &snap, at).map(|i| snap.rows[i].0)).unwrap_or(0)
                 } else {
@@ -6044,14 +6044,14 @@ mod tests {
         };
         values(&f);
         // From the pointer: the record under it (row 1 at the top).
-        f.send(WM_CONTEXTMENU, Fx::at(20, 189), 1);
+        f.send(WM_CONTEXTMENU, Fx::at(20, 189), 0);
         assert_eq!(values(&f), vec![(CN_CONTEXTMENU, r[0])]);
-        f.send(WM_CONTEXTMENU, Fx::at(20, 20), 1);
+        f.send(WM_CONTEXTMENU, Fx::at(20, 20), 0);
         assert_eq!(values(&f), vec![(CN_CONTEXTMENU, 0)], "over no record");
         // From the keyboard and for help: the cursored record.
         f.send(CM_SETRECORDEMPHASIS, r[1], 1 | CRA_CURSORED << 16);
         values(&f);
-        f.send(WM_CONTEXTMENU, 0, 0);
+        f.send(WM_CONTEXTMENU, 0, super::super::pm_input::MENU_BY_KEY);
         f.send(WM_HELP, 0, 0);
         assert_eq!(values(&f), vec![(CN_CONTEXTMENU, r[1]), (CN_HELP, r[1])]);
     }

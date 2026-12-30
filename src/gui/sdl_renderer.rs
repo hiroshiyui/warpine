@@ -1403,15 +1403,6 @@ struct FrameTrack {
 ///
 /// Created on the main thread; must stay on the main thread for the duration
 /// of `run_pm_loop`.
-/// A press of the drag button that may become a drag.
-#[derive(Debug, Clone, Copy)]
-struct DragPress {
-    x: i32,
-    y: i32,
-    target: Option<(u32, i32, i32)>,
-    fired: bool,
-}
-
 pub struct SdlRenderer {
     /// Where the desktop is shown: a window of this process, or the
     /// session's desktop server (ADR-0052).
@@ -1503,11 +1494,11 @@ pub struct SdlRenderer {
     stats: FrameStats,
     /// Active drag operation (VDR-D3); `None` when no drag is in progress.
     drag_state: Option<DragState>,
-    /// Button 2 went down here (desktop coordinates, the window under it
-    /// with the point in its coordinates); `WM_BEGINDRAG` is posted once
-    /// the pointer moves `DRAG_THRESHOLD` pels with the button held
-    /// (`pm_drag.rs`).
-    drag_press: Option<DragPress>,
+    /// The buttons held over windows, and the clicks, motions and chords
+    /// made of them.
+    gestures: super::gestures::Gestures,
+    /// The key waiting for its character, and what was typed.
+    typing: super::typing::Typing,
     /// The fingers on the screen of a program that draws its desktop
     /// itself, and what the one that pressed button 1 does (ADR-0240).
     touch: super::touch::Touch,
@@ -2321,7 +2312,8 @@ impl SdlRenderer {
             dropped: Vec::new(),
             stats: FrameStats::new(now),
             drag_state: None,
-            drag_press: None,
+            gestures: Default::default(),
+            typing: Default::default(),
             touch: Default::default(),
             touch_press: Default::default(),
             held_mods: (false, false, false),
@@ -3193,6 +3185,13 @@ impl SdlRenderer {
             // A VIO window's screen likely changes now: its poll speeds up.
             if let Some(vio) = self.vio.as_mut() { vio.note_activity(); }
         }
+        // A key still waiting for its text goes before what comes now.
+        if !matches!(event, Event::TextInput { .. } | Event::MouseMotion { .. }) && let Some(key) = self.typing.flush() {
+            shared.window_mgr.lock_or_recover().post_input(key);
+        }
+        if let Event::KeyDown { scancode: Some(sc), repeat, .. } = event {
+            self.typing.note_down(sdl_scancode_to_os2(sc), repeat);
+        }
         let dh = self.desktop_size().1;
         // The physical keyboard and the pointer position, whoever gets the
         // input (WinGetPhysKeyState, WinQueryPointerPos).
@@ -3271,6 +3270,7 @@ impl SdlRenderer {
                 shared.window_mgr.lock_or_recover().im_composed(what);
             }
             Event::TextInput { ref text, .. } if self.is_im_result(shared) => {
+                if let Some(key) = self.typing.flush() { shared.window_mgr.lock_or_recover().post_input(key); }
                 if self.composition.take().is_some() { self.overlay_changed = true; }
                 shared.window_mgr.lock_or_recover().im_result(text.clone());
             }
@@ -3304,25 +3304,29 @@ impl SdlRenderer {
             }
             Event::KeyDown { keycode, scancode, keymod, repeat, .. } => {
                 self.key_mods = kc_modifiers(keymod);
-                let (mp1, mp2) = build_wm_char(keycode, scancode, keymod, repeat, false);
-                shared.window_mgr.lock_or_recover().post_input(InputEvent::Key { mp1, mp2 });
+                let key = build_wm_char(keycode, scancode, keymod, repeat, false);
+                let follows = key.0 & KC_CHAR == 0 && keycode.is_some_and(types_text);
+                let events = self.typing.down(scancode.map_or(0, sdl_scancode_to_os2), key, follows, Instant::now());
+                let mut wm = shared.window_mgr.lock_or_recover();
+                for ev in events { wm.post_input(ev); }
             }
             Event::KeyUp { keycode, scancode, keymod, .. } => {
                 self.key_mods = kc_modifiers(keymod);
-                let (mp1, mp2) = build_wm_char(keycode, scancode, keymod, false, true);
-                shared.window_mgr.lock_or_recover().post_input(InputEvent::Key { mp1, mp2 });
+                let key = build_wm_char(keycode, scancode, keymod, false, true);
+                let events = self.typing.up(scancode.map_or(0, sdl_scancode_to_os2), key);
+                let mut wm = shared.window_mgr.lock_or_recover();
+                for ev in events { wm.post_input(ev); }
             }
             // Typed text: the final characters after keyboard layout, Shift,
-            // dead keys and input-method composition. KeyDown above carries no
-            // printable character, so nothing is delivered twice. Each
-            // character is encoded in the codepage of the queue that reads it.
+            // dead keys and input-method composition. The first is that of
+            // the key before it (`typing.rs`). Each character is encoded in
+            // the codepage of the queue that reads it.
             Event::TextInput { text, .. } => {
                 // A commit ends the composition (ADR-0197).
                 if self.composition.take().is_some() { self.overlay_changed = true; }
+                let events = self.typing.text(&text);
                 let mut wm = shared.window_mgr.lock_or_recover();
-                for ch in text.chars().filter(|ch| !ch.is_control()) {
-                    wm.post_input(InputEvent::Char(ch));
-                }
+                for ev in events { wm.post_input(ev); }
             }
             // The text an input method is composing (ADR-0197): shown at the
             // focused control's caret; the program sees nothing until it is
@@ -3397,8 +3401,9 @@ impl SdlRenderer {
     fn on_mouse_motion(&mut self, shared: &Arc<SharedState>, dh: u32, x: f32, y: f32) -> bool {
         // SDL3 reports float pixels; PM works in whole pels.
         let (x, y) = (x as i32, y as i32);
-        // A drag (DrgDrag) takes the pointer; before it starts, the
-        // drag button held and moved far enough posts WM_BEGINDRAG.
+        // A drag (DrgDrag) takes the pointer; before it starts, a button
+        // held and moved far enough makes a motion, which may ask for one
+        // (WM_BEGINDRAG).
         let pm = (x, (dh as i32 - 1) - y);
         if shared.drag_channel.active() {
             shared.drag_channel.moved(pm);
@@ -3410,16 +3415,9 @@ impl SdlRenderer {
             let mut wm = shared.window_mgr.lock_or_recover();
             if wm.drag.lazy.is_some() { wm.lazy_drag_moved(pm); }
         }
-        if let Some(p) = self.drag_press.as_mut()
-            && !p.fired
-            && ((pm.0 - p.x).abs() >= loader_drag::DRAG_THRESHOLD || (pm.1 - p.y).abs() >= loader_drag::DRAG_THRESHOLD)
-        {
-            p.fired = true;
-            if let Some((hwnd, lx, ly)) = p.target {
-                shared.drag_channel.arm(loader_drag::DRAG_BUTTON, pm);
-                let mp1 = ((lx as u32) & 0xFFFF) | ((ly as u32 & 0xFFFF) << 16);
-                push_input(shared, hwnd, loader_drag::WM_BEGINDRAG, mp1, 1);
-            }
+        if self.gestures.any_held() {
+            let made = self.gestures.moved(pm, self.key_mods, &self.gesture_settings(shared));
+            self.push_made(shared, &made, pm);
         }
         // A pop-up menu takes the pointer: the item under it lights up.
         if let Some(p) = self.popup.as_mut() {
@@ -3504,15 +3502,12 @@ impl SdlRenderer {
         if mouse_btn == sdl3::mouse::MouseButton::Right && self.popup.is_none() {
             let (ctrl, shift, alt) = self.held_mods;
             if crate::loader::pm_lazydrag::lazy_drag_button(shared, (x, os2_y), ctrl, shift, alt) {
-                self.drag_press = None;
                 self.swallow_release = true;
                 return true;
             }
         }
         if mouse_btn == sdl3::mouse::MouseButton::Right {
             shared.drag_channel.reset_if_idle();
-            let target = shared.window_mgr.lock_or_recover().window_under(x, os2_y);
-            self.drag_press = Some(DragPress { x, y: os2_y, target, fired: false });
         }
         // An open pop-up menu takes the click.
         if self.popup.is_some()
@@ -3717,6 +3712,13 @@ impl SdlRenderer {
                         // Hit-tested again, and routed to a built-in
                         // control, when it is read (`take_up_input`).
                         push_pointer(shared, m, x, os2_y, mouse_mp2(self.key_mods));
+                        let over = shared.window_mgr.lock_or_recover().window_under(x, os2_y);
+                        let double = matches!(m, WM_BUTTON1DBLCLK | WM_BUTTON2DBLCLK | WM_BUTTON3DBLCLK);
+                        let settings = self.gesture_settings(shared);
+                        let made = self.gestures.press(button_number(mouse_btn), Instant::now(), (x, os2_y), over, double, self.key_mods, &settings);
+                        self.push_made(shared, &made, (x, os2_y));
+                        // (Pressed and let go while its frame was asked.)
+                        if released { self.gestures.forget(button_number(mouse_btn)); }
                     }
                 }
             }
@@ -3729,19 +3731,12 @@ impl SdlRenderer {
         let (x, y) = (x as i32, y as i32);
         let left = mouse_btn == sdl3::mouse::MouseButton::Left;
         // A drag takes the release of a button (the drop).
-        let number = match mouse_btn {
-            sdl3::mouse::MouseButton::Left => 1,
-            sdl3::mouse::MouseButton::Right => 2,
-            sdl3::mouse::MouseButton::Middle => 3,
-            _ => 0,
-        };
-        // Button 2 coming up without having started a drag is the
-        // context-menu gesture (WM_CONTEXTMENU after WM_BUTTON2UP).
-        let context_click = number == 2 && !taken_back && self.drag_press.as_ref().is_some_and(|p| !p.fired);
-        // Button 2 coming up after WM_BEGINDRAG, with no drag
-        // (DrgDrag) running, ends the gesture: WM_ENDDRAG.
-        let end_drag = number == 2 && self.drag_press.as_ref().is_some_and(|p| p.fired && p.target.is_some());
-        if number == 2 { self.drag_press = None; }
+        let number = button_number(mouse_btn);
+        // The click it makes, or the motion it ends (with what these ask
+        // for: a selection, a pop-up menu, the end of a drag), after
+        // WM_BUTTONnUP; nothing when something below takes the release.
+        if taken_back { self.gestures.forget(number); }
+        let made = self.gestures.release(number, Instant::now(), self.key_mods, &self.gesture_settings(shared));
         if number != 0 && shared.drag_channel.released(number, (x, (dh as i32 - 1) - y)) {
             return true;
         }
@@ -3799,13 +3794,36 @@ impl SdlRenderer {
         if let Some(m) = msg {
             push_pointer(shared, m, x, (dh as i32 - 1) - y, mouse_mp2(self.key_mods));
         }
-        if context_click {
-            push_pointer(shared, loader_input::WM_CONTEXTMENU, x, (dh as i32 - 1) - y, 1);
-        }
-        if end_drag && number == 2 {
-            push_pointer(shared, loader_drag::WM_ENDDRAG, x, (dh as i32 - 1) - y, 1);
-        }
+        self.push_made(shared, &made, (x, (dh as i32 - 1) - y));
         true
+    }
+
+    /// The system values gestures are judged by; a scripted session's have
+    /// no limits of time.
+    fn gesture_settings(&self, shared: &SharedState) -> super::gestures::GestureSettings {
+        let settings = {
+            let wm = shared.window_mgr.lock_or_recover();
+            super::gestures::GestureSettings::of(|index| wm.sys_value(index))
+        };
+        if self.script.is_some() { settings.untimed() } else { settings }
+    }
+
+    /// Queue the messages `made` of what was done with the buttons, the
+    /// pointer at `pm` in the desktop's coordinates.
+    fn push_made(&self, shared: &Arc<SharedState>, made: &[super::gestures::Made], pm: (i32, i32)) {
+        use super::gestures::Place;
+        for m in made {
+            // The drag it may start is fed from here on.
+            if m.msg == loader_drag::WM_BEGINDRAG { shared.drag_channel.arm(m.button, pm); }
+            let mp2 = loader_input::gesture_mp2(m.msg, self.key_mods);
+            match m.place {
+                Place::Pointer => push_pointer(shared, m.msg, pm.0, pm.1, mp2),
+                Place::Pressed { hwnd, x, y } => {
+                    let (mp1, mp2) = loader_input::pointer_params(m.msg, loader_input::pack_point(x, y), mp2);
+                    push_input(shared, hwnd, m.msg, mp1, mp2);
+                }
+            }
+        }
     }
 }
 
@@ -3921,6 +3939,7 @@ impl PmRenderer for SdlRenderer {
 
     fn poll_events(&mut self, shared: &Arc<SharedState>) -> bool {
         self.expire_pending_chrome(shared);
+        if let Some(key) = self.typing.expired(Instant::now()) { shared.window_mgr.lock_or_recover().post_input(key); }
         self.stats.record_iteration();
         // The session's scales, for the loader (once).
         if let Some(scale) = self.unpublished_scale.take() {
@@ -4165,7 +4184,7 @@ impl PmRenderer for SdlRenderer {
         };
         let chrome_next = self.pending_chrome.as_ref().map(|p| p.at + CHROME_ANSWER_WAIT);
         let timed_next = script_next.into_iter().chain(self.caret_next).chain(self.drag_scroll_next).chain(pointer_next)
-            .chain(chrome_next).chain(self.touch.deadline()).min();
+            .chain(chrome_next).chain(self.touch.deadline()).chain(self.typing.deadline()).min();
         let mut timeout = wait_timeout(Instant::now(), self.next_frame, busy, timed_next);
         if resize_wait {
             timeout = timeout.min(RESIZE_SYNC_POLL);
@@ -4552,6 +4571,17 @@ fn activate_on_arrival(shared: &Arc<SharedState>, hwnd: u32) {
 /// The PM message for a mouse button press: `WM_BUTTONnDOWN`, or
 /// `WM_BUTTONnDBLCLK` for the second press of a double click (SDL counts
 /// the presses of a multi-click; every second one completes a double click).
+/// PM's number of a mouse button, 0 for one it does not know.
+fn button_number(button: sdl3::mouse::MouseButton) -> u8 {
+    use sdl3::mouse::MouseButton;
+    match button {
+        MouseButton::Left => 1,
+        MouseButton::Right => 2,
+        MouseButton::Middle => 3,
+        _ => 0,
+    }
+}
+
 fn button_down_msg(button: sdl3::mouse::MouseButton, clicks: u8) -> Option<u32> {
     use sdl3::mouse::MouseButton;
     let double = clicks >= 2 && clicks.is_multiple_of(2);
@@ -4847,11 +4877,11 @@ pub(crate) fn engine_key(scancode: i32, keycode: u32, mods: u16, repeat: bool, t
 ///   bits 15–0  : character code (`chr`, 0 if none)
 ///   bits 31–16 : virtual key code (`vkey`, 0 if none)
 ///
-/// A key event only carries a character when no `TextInput` event will: for
+/// The character is here only when no `TextInput` event will bring it: for
 /// control characters (Enter, Tab, Backspace, Esc, Delete) and for Ctrl/Alt
 /// chords, which report the key's unshifted character for accelerators.
-/// Printable characters are delivered by `pm_input::char_message` instead, with
-/// the keyboard layout and Shift state applied, so they never arrive twice.
+/// `typing.rs` adds a printable one, with the keyboard layout and Shift
+/// state applied.
 fn build_wm_char(
     keycode:  Option<Keycode>,
     scancode: Option<Scancode>,
@@ -5042,6 +5072,14 @@ fn is_text_input_char(ch: u32) -> bool {
     const SPACE: u32 = 0x20;
     const DEL: u32 = 0x7F;
     ch >= SPACE && ch != DEL
+}
+
+/// Whether key `kc` types a character of its own: it names one, not a key
+/// without (`SDLK_SCANCODE_MASK`) or a control character.
+fn types_text(kc: Keycode) -> bool {
+    const NAMED_BY_SCANCODE: u32 = 1 << 30;
+    let kc = kc as u32;
+    kc & NAMED_BY_SCANCODE == 0 && is_text_input_char(kc)
 }
 
 /// SDL modifier state → `KC_SHIFT` / `KC_CTRL` / `KC_ALT`.

@@ -7,30 +7,79 @@ use super::mutex_ext::MutexExt;
 use super::pm_types::WindowManager;
 use super::ApiResult;
 
-/// The system values `WinSetSysValue` keeps besides the rates, with the
-/// values it accepts: booleans (`SV_SWAPBUTTON`, `SV_ALARM`,
-/// `SV_INSERTMODE`, `SV_ANIMATION`) 0 or 1, the double-click time and the
-/// menu delays milliseconds up to a minute, the double-click box pels up to
-/// a screen. `SV_MENUROLLDOWNDELAY` (the delay before a cascade opens
-/// under the resting pointer, pm_menubar.rs) and `SV_ALARM` (whether
-/// `WinAlarm` sounds) change what Warpine does; the others are kept for
-/// `WinQuerySysValue` (the double-click values and `SV_SWAPBUTTON` judge
-/// presses, `gui/clicks.rs`): entry fields start in insert mode and frames
-/// do not animate (TODO(unverified): the ranges are Warpine's own; the PM
-/// Reference names the values, not their limits).
-pub(super) const SETTABLE_SYS_VALUES: [(i32, std::ops::RangeInclusive<i32>); 11] = [
+/// A key or mouse message and the keys held with it: `VK_*` or `WM_*` in the
+/// low word, `KC_*` in the high one; 0: none.
+const ASSIGNMENT: std::ops::RangeInclusive<i32> = 0..=0x00FF_FFFF;
+/// Milliseconds, up to a minute.
+const DELAY: std::ops::RangeInclusive<i32> = 0..=60_000;
+/// Pels, up to a large screen.
+const PELS: std::ops::RangeInclusive<i32> = 0..=4096;
+/// Hertz, as far as `DosBeep` goes.
+const HERTZ: std::ops::RangeInclusive<i32> = 0..=0x7FFF;
+
+/// The system values `WinSetSysValue` keeps besides the rates (those its
+/// page marks with an asterisk), with the values it accepts.
+///
+/// What they do: `SV_MENUROLLDOWNDELAY` delays a cascade under the resting
+/// pointer (pm_menubar.rs), `SV_ALARM` lets `WinAlarm` sound, the double
+/// click's values and `SV_SWAPBUTTON` judge presses (`gui/clicks.rs`), those
+/// of chords and motions and the mouse assignments make the messages of
+/// `gui/gestures.rs`, the keyboard assignments those of [`asked_by_key`].
+/// The others are only kept for `WinQuerySysValue`.
+///
+/// TODO(unverified): the ranges are Warpine's own; the PM Reference names
+/// the values, not their limits. `SV_CXSIZEBORDER` and `SV_CYSIZEBORDER`
+/// have an asterisk too and are not here: a frame's border is as broad as
+/// Warpine draws it.
+pub(super) const SETTABLE_SYS_VALUES: [(i32, std::ops::RangeInclusive<i32>); 48] = [
     (SV_SWAPBUTTON, 0..=1),
     (SV_DBLCLKTIME, 1..=60_000),
-    (SV_CXDBLCLK, 0..=4096),
-    (SV_CYDBLCLK, 0..=4096),
+    (SV_CXDBLCLK, PELS),
+    (SV_CYDBLCLK, PELS),
     (SV_ALARM, 0..=1),
     (SV_INSERTMODE, 0..=1),
-    (SV_MENUROLLDOWNDELAY, 0..=60_000),
-    (SV_MENUROLLUPDELAY, 0..=60_000),
+    (SV_MENUROLLDOWNDELAY, DELAY),
+    (SV_MENUROLLUPDELAY, DELAY),
     (SV_ANIMATION, 0..=1),
-    // A key and its shift keys (`VK_*` | `KC_*` << 16); 0: none.
-    (SV_BEGINDRAGKB, 0..=0x00FF_FFFF),
-    (SV_CONTEXTMENUKB, 0..=0x00FF_FFFF),
+    (SV_WARNINGFREQ, HERTZ), (SV_NOTEFREQ, HERTZ), (SV_ERRORFREQ, HERTZ),
+    (SV_WARNINGDURATION, DELAY), (SV_NOTEDURATION, DELAY), (SV_ERRORDURATION, DELAY),
+    (SV_EXTRAKEYBEEP, 0..=1),
+    (SV_SETLIGHTS, 0..=1),
+    (SV_ALTMNEMONIC, 0..=1),
+    (SV_TASKLISTMOUSEACCESS, 0..=i32::MAX),
+    (SV_CXICONTEXTWIDTH, 0..=255),
+    (SV_CICONTEXTLINES, 0..=255),
+    (SV_CHORDTIME, DELAY),
+    (SV_CXCHORD, PELS), (SV_CYCHORD, PELS),
+    (SV_CXMOTIONSTART, PELS), (SV_CYMOTIONSTART, PELS),
+    (SV_BEGINDRAG, ASSIGNMENT), (SV_ENDDRAG, ASSIGNMENT),
+    (SV_SINGLESELECT, ASSIGNMENT), (SV_OPEN, ASSIGNMENT),
+    (SV_CONTEXTMENU, ASSIGNMENT), (SV_CONTEXTHELP, ASSIGNMENT),
+    (SV_TEXTEDIT, ASSIGNMENT),
+    (SV_BEGINSELECT, ASSIGNMENT), (SV_ENDSELECT, ASSIGNMENT),
+    (SV_BEGINDRAGKB, ASSIGNMENT), (SV_ENDDRAGKB, ASSIGNMENT),
+    (SV_SELECTKB, ASSIGNMENT), (SV_OPENKB, ASSIGNMENT),
+    (SV_CONTEXTMENUKB, ASSIGNMENT), (SV_CONTEXTHELPKB, ASSIGNMENT),
+    (SV_TEXTEDITKB, ASSIGNMENT),
+    (SV_BEGINSELECTKB, ASSIGNMENT), (SV_ENDSELECTKB, ASSIGNMENT),
+    (SV_MONOICONS, 0..=1),
+    (SV_KBDALTERED, 0..=0xFFFF),
+    (SV_PRINTSCREEN, 0..=1),
+    (SV_LOCKSTARTINPUT, 0..=1),
+];
+
+/// What a key asks for by a keyboard assignment: the system value that
+/// names the key, and the message then posted to the focus window with
+/// `fPointer` FALSE.
+const KEY_ACTIONS: [(i32, u32); 8] = [
+    (SV_CONTEXTMENUKB, super::pm_input::WM_CONTEXTMENU),
+    (SV_BEGINDRAGKB, super::pm_drag::WM_BEGINDRAG),
+    (SV_ENDDRAGKB, super::pm_drag::WM_ENDDRAG),
+    (SV_SELECTKB, WM_SINGLESELECT),
+    (SV_OPENKB, WM_OPEN),
+    (SV_TEXTEDITKB, WM_TEXTEDIT),
+    (SV_BEGINSELECTKB, WM_BEGINSELECT),
+    (SV_ENDSELECTKB, WM_ENDSELECT),
 ];
 
 /// The user profile's saved pointer settings (ADR-0204 addendum
@@ -65,7 +114,23 @@ const MOUSE_BUTTONS: i32 = 3;
 
 /// The last index `<pmwin.h>` names.
 const LAST_SYS_VALUE: i32 = SV_LOCKSTARTINPUT;
-const SV_LOCKSTARTINPUT: i32 = 98;
+
+/// How soon after one another two buttons make a chord, milliseconds
+/// (TODO(unverified): PM's default is not public).
+const DEFAULT_CHORD_MS: i32 = 200;
+
+/// The characters of a line, and the lines, of a minimized window's icon
+/// text (TODO(unverified): Warpine's own; it shows a title bar instead).
+const ICON_TEXT_WIDTH: i32 = 20;
+const ICON_TEXT_LINES: i32 = 2;
+
+/// The sounds of the alarms a program makes itself from the system values:
+/// hertz and milliseconds (TODO(unverified): Warpine's own; `WinAlarm`
+/// plays recorded sounds, ADR-0141, and these change nothing there).
+const ALARM_MS: i32 = 100;
+const WARNING_HZ: i32 = 880;
+const NOTE_HZ: i32 = 1760;
+const ERROR_HZ: i32 = 440;
 
 /// Whether `index` is one of the system values `<pmwin.h>` names, or one of
 /// the numbers it leaves free between them.
@@ -73,7 +138,7 @@ pub(super) fn is_sys_value(index: i32) -> bool { (0..=LAST_SYS_VALUE).contains(&
 
 /// WinQuerySysValue: the system value `index` (`SV_*`), describing the
 /// desktop and the chrome Warpine draws; 0 for values it does not keep.
-pub(super) fn sys_value(index: i32) -> i32 {
+pub(crate) fn sys_value(index: i32) -> i32 {
     let (dw, dh) = desktop_size();
     match index {
         SV_DBLCLKTIME => DEFAULT_DBLCLK_MS,
@@ -89,6 +154,37 @@ pub(super) fn sys_value(index: i32) -> i32 {
         // program sets one (TODO(unverified): PM's defaults are not public).
         SV_CONTEXTMENUKB => (VK_F10 | (KC_SHIFT << 16)) as i32,
         SV_BEGINDRAGKB => 0,
+        SV_CHORDTIME => DEFAULT_CHORD_MS,
+        // As the double click's area.
+        SV_CXCHORD => sys_value(SV_CXDBLCLK) * 2,
+        SV_CYCHORD => sys_value(SV_CYDBLCLK) * 2,
+        SV_CXMOTIONSTART | SV_CYMOTIONSTART => super::pm_drag::DRAG_THRESHOLD,
+        // Button 1 selects and opens, button 2 drags and asks for the menu
+        // (TODO(unverified): PM's own assignments are not public).
+        SV_SINGLESELECT => WM_BUTTON1CLICK as i32,
+        SV_OPEN => WM_BUTTON1DBLCLK as i32,
+        SV_TEXTEDIT => (WM_BUTTON1CLICK | (KC_ALT << 16)) as i32,
+        SV_BEGINSELECT => WM_BUTTON1MOTIONSTART as i32,
+        SV_ENDSELECT => WM_BUTTON1MOTIONEND as i32,
+        SV_BEGINDRAG => WM_BUTTON2MOTIONSTART as i32,
+        SV_ENDDRAG => WM_BUTTON2MOTIONEND as i32,
+        // Its release: a button held long asks for the menu too.
+        SV_CONTEXTMENU => WM_BUTTON2UP as i32,
+        SV_WARNINGFREQ => WARNING_HZ,
+        SV_NOTEFREQ => NOTE_HZ,
+        SV_ERRORFREQ => ERROR_HZ,
+        SV_WARNINGDURATION | SV_NOTEDURATION | SV_ERRORDURATION => ALARM_MS,
+        SV_SETLIGHTS | SV_PRINTSCREEN | SV_LOCKSTARTINPUT => 1,
+        SV_CXICONTEXTWIDTH => ICON_TEXT_WIDTH,
+        SV_CICONTEXTLINES => ICON_TEXT_LINES,
+        // Warpine aligns windows to no more than a pel.
+        SV_CXBYTEALIGN | SV_CYBYTEALIGN => 1,
+        // An arrow, and a slider without a size of its own, are as long as
+        // the bar is broad (pm_scrollbar.rs).
+        SV_CYVSCROLLARROW | SV_CXHSCROLLARROW | SV_CYVSLIDER | SV_CXHSLIDER => super::pm_frame::FRAME_SCROLLBAR_W,
+        // Both buttons, side by side.
+        SV_CXMINMAXBUTTON => CHROME_BTN_W * 2 + CHROME_BTN_GAP,
+        SV_CYMINMAXBUTTON => chrome_title_height(),
         SV_CXICON | SV_CYICON => ICON_SIDE,
         SV_CMOUSEBUTTONS => MOUSE_BUTTONS,
         SV_CXSCREEN | SV_CXFULLSCREEN => dw as i32,
@@ -109,6 +205,11 @@ impl WindowManager {
     /// System value `index`: the one `WinSetSysValue` set, else its default.
     pub fn sys_value(&self, index: i32) -> i32 {
         if let Some(v) = self.sys_values.get(&index) { return *v; }
+        match index {
+            SV_CTIMERS => return self.timers_left() as i32,
+            SV_CURSORLEVEL => return self.cursor_level(),
+            _ => {}
+        }
         // The session's desktop as it is now (round five S2).
         if let Some((dw, dh)) = self.session_desktop {
             match index {
@@ -119,6 +220,12 @@ impl WindowManager {
             }
         }
         sys_value(index)
+    }
+
+    /// The message key press `(mp1, mp2)` of a `WM_CHAR` asks for by one of
+    /// [`KEY_ACTIONS`], instead of being typed.
+    pub(super) fn asked_by_key(&self, mp1: u32, mp2: u32) -> Option<u32> {
+        KEY_ACTIONS.iter().find(|&&(value, _)| super::pm_input::is_system_key(self.sys_value(value), mp1, mp2)).map(|&(_, msg)| msg)
     }
 }
 

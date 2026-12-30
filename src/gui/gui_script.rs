@@ -36,6 +36,8 @@
 //! * `rclick X Y` — right button press and release at `(X, Y)`.
 //! * `[MOD+]...rclick X Y` — the same with modifier keys held: `alt+rclick`
 //!   picks up for a lazy drag (`WM_PICKUP`), `ctrl+rclick` drops one.
+//! * `chord X Y` — both buttons pressed at `(X, Y)`, the left first, and
+//!   released, the right first (`WM_CHORD`).
 //! * `wheel X Y N [H]` — the mouse wheel turned `N` notches (up positive,
 //!   within ±64) and, optionally, tilted `H` notches (right positive,
 //!   within ±64) with the pointer at `(X, Y)`.
@@ -270,6 +272,8 @@ pub enum Action {
     /// (Alt picks up for a lazy drag, Ctrl / Shift drops one).
     ModRClick { x: i32, y: i32, mods: Mods },
     RClick { x: i32, y: i32 },
+    /// Both buttons pressed and released at a point.
+    Chord { x: i32, y: i32 },
     /// The wheel turned `steps` notches and tilted `h_steps` at `(x, y)`
     /// (`wheel X Y N [H]`).
     Wheel { x: i32, y: i32, steps: i32, h_steps: i32 },
@@ -470,6 +474,10 @@ impl Action {
                 out.push((at, Input::MouseUp { button: Button::Left, x, y }));
             }),
             &Action::RClick { x, y } => press_release(Button::Right, x, y),
+            &Action::Chord { x, y } => out.extend([
+                Input::MouseDown { button: Button::Left, x, y }, Input::MouseDown { button: Button::Right, x, y },
+                Input::MouseUp { button: Button::Right, x, y }, Input::MouseUp { button: Button::Left, x, y },
+            ].map(|input| (at, input))),
             &Action::ModRClick { x, y, mods } => push_with_mods(&mut out, at, mods, |out| {
                 out.push((at, Input::MouseDown { button: Button::Right, x, y }));
                 out.push((at, Input::MouseUp { button: Button::Right, x, y }));
@@ -593,6 +601,8 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
             }
             "rclick" => coords(args).map(|[x, y]| Action::RClick { x, y })
                 .ok_or_else(|| err("rclick needs X and Y"))?,
+            "chord" => coords(args).map(|[x, y]| Action::Chord { x, y })
+                .ok_or_else(|| err("chord needs X and Y"))?,
             "wheel" => {
                 // Notches up (and, optionally, tilted right), each -64 to 64.
                 let notches = |n: &i32| (-64..=64).contains(n);
@@ -1027,6 +1037,10 @@ mod tests {
             Action::Compose("にほん".into()),
             Action::Compose(String::new()),
         ]);
+        let chord = Action::Chord { x: 1, y: 2 }.expand(5);
+        assert_eq!((chord.len(), &chord[1].1), (4, &Input::MouseDown { button: Button::Right, x: 1, y: 2 }));
+        assert_eq!(chord[3].1, Input::MouseUp { button: Button::Left, x: 1, y: 2 });
+        assert_eq!(parse("5 chord 1 2").unwrap()[0].action, Action::Chord { x: 1, y: 2 });
         assert_eq!(Action::Move { x: 12, y: 34 }.expand(5), vec![(5, Input::MouseMove { x: 12, y: 34 })]);
         assert_eq!(Action::Compose("か".into()).expand(7), vec![(7, Input::TextEditing("か".into()))]);
     }

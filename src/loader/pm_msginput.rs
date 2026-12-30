@@ -80,7 +80,7 @@ impl WindowManager {
                 let (x, y) = self.move_pointer(x, y);
                 InputEvent::Pointer { msg, x, y, mp2 }
             }
-            InputEvent::Key { mp1, .. } => {
+            InputEvent::Key { mp1, .. } | InputEvent::Typed { mp1, .. } => {
                 let scan = (mp1 >> WM_CHAR_SCANCODE_SHIFT) as u8;
                 if mp1 & KC_SCANCODE != 0 && scan != 0 { self.key_state.physical_key(scan, mp1 & KC_KEYUP == 0); }
                 ev

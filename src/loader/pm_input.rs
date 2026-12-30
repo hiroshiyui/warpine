@@ -59,7 +59,8 @@ use super::constants::{
     KC_CHAR, WS_DISABLED, WM_BUTTON1DBLCLK, WM_BUTTON1DOWN, WM_BUTTON1UP, WM_BUTTON2DBLCLK,
     WM_BUTTON2DOWN, WM_BUTTON3DBLCLK, WM_BUTTON3DOWN, WM_CHAR, WM_CHAR_REPEAT_SHIFT, WM_MOUSEMOVE,
     WM_PAINT, WM_TIMER, KC_VIRTUALKEY, KC_KEYUP, KC_SHIFT, KC_CTRL, KC_ALT, WM_CHAR_VKEY_SHIFT,
-    WM_VSCROLL, WM_HSCROLL, SV_BEGINDRAGKB, SV_CONTEXTMENUKB, SBS_VERT,
+    WM_VSCROLL, WM_HSCROLL, SBS_VERT, WM_BUTTON1CLICK, WM_BUTTON2CLICK, WM_BUTTON3CLICK,
+    WM_BUTTON2UP, WM_BUTTON3UP, WM_CHORD, WM_OPEN, WM_TEXTEDIT, WM_SINGLESELECT, WM_BEGINSELECT, WM_ENDSELECT,
 };
 use super::mutex_ext::MutexExt;
 use super::pm_types::{OS2Message, WindowManager};
@@ -76,6 +77,10 @@ pub enum InputEvent {
     Key { mp1: u32, mp2: u32 },
     /// A typed character (SDL text input), encoded when the event is read.
     Char(char),
+    /// A key press with the character it typed, or its release
+    /// (`gui/typing.rs`): one `WM_CHAR`, the character encoded when the
+    /// event is read; in a release without `KC_CHAR`.
+    Typed { mp1: u32, mp2: u32, ch: char },
     /// A message for a window already fixed (a pointer event taken up, a
     /// key whose target a click on frame chrome fixed, a drag message).
     Window { hwnd: u32, msg: u32, mp1: u32, mp2: u32 },
@@ -98,9 +103,47 @@ pub enum InputEvent {
 }
 
 /// `WM_CONTEXTMENU` (Warp 4): mp1 = the pointer position in the window, mp2
-/// = TRUE when the pointer asked for it (button 2 clicked), FALSE for the
-/// keyboard (Shift+F10).
+/// = `MPFROM2SHORT(0, fPointer)`, where, unlike elsewhere, TRUE is the
+/// keyboard (Shift+F10) and FALSE the pointer (its page).
 pub const WM_CONTEXTMENU: u32 = 0x0424;
+/// mp2 of a `WM_CONTEXTMENU` the keyboard asked for.
+pub const MENU_BY_KEY: u32 = 1 << 16;
+
+/// The parameters of pointer message `msg` at `point` (packed) in its
+/// window: the point and `mp2`, but for the messages whose pages have them
+/// otherwise.
+pub fn pointer_params(msg: u32, point: u32, mp2: u32) -> (u32, u32) {
+    match msg {
+        WM_OPEN | WM_TEXTEDIT => (1, point),
+        WM_CHORD => (0, mp2),
+        _ => (point, mp2),
+    }
+}
+
+/// mp2 of pointer message `msg` made of what was done with the buttons
+/// (`gui/gestures.rs`), the `KC_*` flags `keys` held: the hit-test result
+/// (`HT_NORMAL`) and, for a click, the keys; TRUE for what is asked for by
+/// the pointer.
+pub fn gesture_mp2(msg: u32, keys: u32) -> u32 {
+    match msg {
+        WM_BUTTON1CLICK | WM_BUTTON2CLICK | WM_BUTTON3CLICK => keys << 16,
+        WM_SINGLESELECT | WM_BEGINSELECT | WM_ENDSELECT | super::pm_drag::WM_BEGINDRAG | super::pm_drag::WM_ENDDRAG => 1,
+        _ => 0,
+    }
+}
+
+/// Whether `msg` tells of the pointer: a move, a button, or what was done
+/// with them.
+pub fn is_pointer_message(msg: u32) -> bool {
+    matches!(msg, WM_MOUSEMOVE | WM_BUTTON1DOWN..=WM_BUTTON3DBLCLK) || is_made_message(msg)
+}
+
+/// Whether `msg` is made of what was done with the buttons, or asked for
+/// with it (`gui/gestures.rs`).
+fn is_made_message(msg: u32) -> bool {
+    matches!(msg, WM_CHORD..=WM_BUTTON3CLICK | WM_SINGLESELECT | WM_OPEN | WM_CONTEXTMENU | WM_TEXTEDIT | WM_BEGINSELECT
+        | WM_ENDSELECT | super::pm_drag::WM_BEGINDRAG | super::pm_drag::WM_ENDDRAG)
+}
 /// Lines one wheel notch scrolls (`WM_VSCROLL` `SB_LINEUP` /
 /// `SB_LINEDOWN` to the window under the pointer, as OS/2 wheel drivers
 /// send; Warp 4 has no wheel message).
@@ -165,7 +208,7 @@ fn is_press(msg: u32) -> bool {
 }
 
 /// Pack a point as a pointer message's mp1, `MPFROM2SHORT(x, y)`.
-fn pack_point(x: i32, y: i32) -> u32 {
+pub fn pack_point(x: i32, y: i32) -> u32 {
     (x as u32 & 0xFFFF) | ((y as u32 & 0xFFFF) << 16)
 }
 
@@ -222,7 +265,7 @@ fn status_flag(msg: u32) -> u32 {
     match msg {
         WM_CHAR => QS_KEY,
         WM_MOUSEMOVE => QS_MOUSEMOVE,
-        m if (WM_BUTTON1DOWN..=WM_BUTTON3DBLCLK).contains(&m) => QS_MOUSEBUTTON,
+        m if is_pointer_message(m) => QS_MOUSEBUTTON,
         WM_PAINT => QS_PAINT,
         WM_TIMER => QS_TIMER,
         WM_SEM1 => QS_SEM1,
@@ -328,7 +371,20 @@ impl WindowManager {
         posted.or_else(|| {
             // Input waits for its WM_HITTEST answer; so do paint and timers.
             if asking { return None; }
-            match self.next_input(hmq, false, |_| true) {
+            let probe = loop {
+                match self.next_input(hmq, false, |_| true) {
+                    // What was made of the buttons holds nothing back for a
+                    // thread that reads the mouse's own messages only (a
+                    // tracking of its own): it is posted, and read later.
+                    Some(probe) if is_made_message(probe.msg) && !pass(self, &probe) => {
+                        self.handling.insert(hmq);
+                        let Some(m) = self.next_input(hmq, true, |_| true) else { break None };
+                        mq_arc.lock_or_recover().post(m);
+                    }
+                    probe => break probe,
+                }
+            };
+            match probe {
                 Some(probe) if pass(self, &probe) =>
                     if remove {
                         self.handling.insert(hmq);
@@ -378,7 +434,7 @@ impl WindowManager {
         // held the next programs' clicks and keys for up to 5 s (its token,
         // not taken, is acknowledged at once).
         if self.vio_frame != 0 && self.msg_queues.is_empty() { return; }
-        if self.input.len() >= MAX_INPUT_EVENTS {
+        if self.input.len() >= MAX_INPUT_EVENTS && !self.make_input_room(&ev) {
             log::warn!("system input queue full: event dropped");
             return;
         }
@@ -409,6 +465,23 @@ impl WindowManager {
         self.wake_input_reader();
     }
 
+    /// Room for `ev` in a full input queue: the oldest move goes, which the
+    /// next one makes good; and what goes up again is always taken, up to
+    /// as many again, so that no key or button stays down for a program
+    /// that did not read for long. Whether there is room.
+    fn make_input_room(&mut self, ev: &InputEvent) -> bool {
+        let is_move = |ev: &InputEvent| matches!(ev, InputEvent::Pointer { msg: WM_MOUSEMOVE, .. });
+        // (The head may be the event its window is asked about.)
+        if let Some(i) = self.input.iter().skip(1).position(|q| is_move(&q.ev)).map(|i| i + 1) {
+            let gone = self.input.remove(i);
+            if let Some(t) = gone.and_then(|q| q.token) && !self.input.iter().any(|q| q.token == Some(t)) { self.ack_input(t); }
+            return true;
+        }
+        let goes_up = matches!(ev, InputEvent::Key { mp1, .. } | InputEvent::Typed { mp1, .. } if mp1 & KC_KEYUP != 0)
+            || matches!(ev, InputEvent::Pointer { msg: WM_BUTTON1UP | WM_BUTTON2UP | WM_BUTTON3UP, .. });
+        goes_up && self.input.len() < 2 * MAX_INPUT_EVENTS
+    }
+
     /// Remove the oldest input event. When it is the last one of a desktop
     /// server event still waiting, the server hears that it was taken, with
     /// this process's active frame now (ADR-0052).
@@ -428,7 +501,7 @@ impl WindowManager {
     pub fn drop_pointer_input(&mut self) {
         let is_pointer = |q: &QueuedInput| match q.ev {
             InputEvent::Pointer { .. } | InputEvent::Chrome { .. } => true,
-            InputEvent::Window { msg, .. } => msg == WM_MOUSEMOVE || (WM_BUTTON1DOWN..=WM_BUTTON3DBLCLK).contains(&msg),
+            InputEvent::Window { msg, .. } => is_pointer_message(msg),
             _ => false,
         };
         let gone: Vec<u64> = self.input.iter().filter(|q| is_pointer(q)).filter_map(|q| q.token).collect();
@@ -551,7 +624,7 @@ impl WindowManager {
         let mut now: Vec<StatusKey> = Vec::new();
         for q in &self.input {
             let flag = match &q.ev {
-                InputEvent::Key { .. } | InputEvent::Char(_) => QS_KEY,
+                InputEvent::Key { .. } | InputEvent::Char(_) | InputEvent::Typed { .. } => QS_KEY,
                 InputEvent::Window { msg, .. } | InputEvent::Pointer { msg, .. } => status_flag(*msg),
                 InputEvent::Chrome { .. } => status_flag(WM_BUTTON1DOWN),
                 InputEvent::Compose { .. } | InputEvent::Result { .. } => QS_SENDMSG,
@@ -601,17 +674,14 @@ impl WindowManager {
             };
         }
         let (hwnd, msg, mp1, mp2) = match *ev {
-            // The context-menu key (SV_CONTEXTMENUKB, Shift+F10) is
-            // WM_CONTEXTMENU, and the begin-drag key (SV_BEGINDRAGKB, none
-            // at first) WM_BEGINDRAG, for the focus window, mp2 FALSE: not
-            // from the pointer (the PM Reference's fPointer).
-            InputEvent::Key { mp1, mp2 } if is_system_key(self.sys_value(SV_CONTEXTMENUKB), mp1, mp2) => {
-                (self.key_target(), WM_CONTEXTMENU, 0, 0)
-            }
-            InputEvent::Key { mp1, mp2 } if is_system_key(self.sys_value(SV_BEGINDRAGKB), mp1, mp2) => {
-                (self.key_target(), super::pm_drag::WM_BEGINDRAG, 0, 0)
-            }
-            InputEvent::Key { mp1, mp2 } => (self.key_target(), WM_CHAR, mp1, mp2),
+            // A key the system values assign (Shift+F10 for the pop-up
+            // menu, the others none at first) asks for its message, for the
+            // focus window and not from the pointer: no point.
+            InputEvent::Key { mp1, mp2 } | InputEvent::Typed { mp1, mp2, .. } => match self.asked_by_key(mp1, mp2) {
+                Some(WM_CONTEXTMENU) => (self.key_target(), WM_CONTEXTMENU, 0, MENU_BY_KEY),
+                Some(msg) => (self.key_target(), msg, 0, 0),
+                None => (self.key_target(), WM_CHAR, mp1, mp2),
+            },
             InputEvent::Char(_) => (self.key_target(), WM_CHAR, 0, 0),
             InputEvent::Window { hwnd, msg, mp1, mp2 } => (hwnd, msg, mp1, mp2),
             InputEvent::Pointer { .. } | InputEvent::Chrome { .. } | InputEvent::Compose { .. } | InputEvent::Result { .. } => unreachable!("resolved above"),
@@ -634,18 +704,25 @@ impl WindowManager {
         else {
             return Head::Drop;
         };
+        // In UTF-8 the first of the character's byte messages
+        // (`split_utf8_char` makes the others).
+        let message = |ch: char| {
+            let cp = self.get_mq(hmq).map_or(0, |mq| mq.lock_or_recover().codepage);
+            if cp == super::codepage::CP_UTF8 { utf8_char_messages(ch).first().copied() } else { char_message(ch, cp) }
+        };
         let (mp1, mp2) = match *ev {
-            InputEvent::Char(ch) => {
-                let cp = self.get_mq(hmq).map_or(0, |mq| mq.lock_or_recover().codepage);
-                // In UTF-8 the first of the character's byte messages
-                // (`split_utf8_char` makes the others).
-                let message = if cp == super::codepage::CP_UTF8 { utf8_char_messages(ch).first().copied() }
-                              else { char_message(ch, cp) };
-                match message {
-                    Some(m) => m,
-                    None => return Head::Drop,
-                }
-            }
+            InputEvent::Char(ch) => match message(ch) {
+                Some(m) => m,
+                None => return Head::Drop,
+            },
+            // The key goes on without a character the codepage lacks.
+            InputEvent::Typed { ch, .. } if msg == WM_CHAR => match message(ch) {
+                // (A release has no room for a character of several messages.)
+                Some(_) if mp1 & KC_KEYUP != 0 && self.utf8_multibyte(ev, hmq).is_some() => (mp1, mp2),
+                Some((_, chr)) if mp1 & KC_KEYUP != 0 => (mp1, mp2 | chr),
+                Some((_, chr)) => (mp1 | KC_CHAR, mp2 | chr),
+                None => (mp1, mp2),
+            },
             _ => (mp1, mp2),
         };
         Head::Deliver { hmq, msg: OS2Message { hwnd: target, msg, mp1, mp2, time: queued.time, x, y, wide: None } }
@@ -654,7 +731,7 @@ impl WindowManager {
     /// `ev` as a character of several UTF-8 bytes for queue `hmq` in
     /// codepage 1208: the character.
     fn utf8_multibyte(&self, ev: &InputEvent, hmq: u32) -> Option<char> {
-        let InputEvent::Char(ch) = *ev else { return None };
+        let (InputEvent::Char(ch) | InputEvent::Typed { ch, .. }) = *ev else { return None };
         let cp = self.get_mq(hmq).map(|mq| mq.lock_or_recover().codepage)?;
         (cp == super::codepage::CP_UTF8 && ch.len_utf8() > 1).then_some(ch)
     }
@@ -665,9 +742,13 @@ impl WindowManager {
     /// keyboard gives a VIO program the bytes (`KbdCharIn`). Whether it did.
     fn split_utf8_char(&mut self, hmq: u32, msg: &OS2Message) -> bool {
         let Some(front) = self.input.front() else { return false };
+        // (A release tells of the key only.)
+        if msg.msg != WM_CHAR || msg.mp1 & KC_KEYUP != 0 { return false; }
         let Some(ch) = self.utf8_multibyte(&front.ev, hmq) else { return false };
         let Some(front) = self.input.pop_front() else { return false };
         for (i, (mp1, mp2)) in utf8_char_messages(ch).into_iter().enumerate().rev() {
+            // The first is the key's message, if one typed it.
+            let (mp1, mp2) = if i == 0 { (msg.mp1, msg.mp2) } else { (mp1, mp2) };
             let seq = if i == 0 { front.seq } else { self.input_seq += 1; self.input_seq };
             let ev = InputEvent::Window { hwnd: msg.hwnd, msg: WM_CHAR, mp1, mp2 };
             self.input.push_front(QueuedInput { ev, skip: Vec::new(), seq, ..front.clone() });
@@ -778,6 +859,7 @@ impl WindowManager {
             } else {
                 (t.hwnd, pack_point(t.x, t.y))
             };
+            let (mp1, mp2) = pointer_params(msg, mp1, mp2);
             if let Some(front) = self.input.front_mut() {
                 front.ev = InputEvent::Window { hwnd, msg, mp1, mp2 };
             }
@@ -1070,9 +1152,8 @@ pub type InputQueue = VecDeque<QueuedInput>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::constants::{VK_F10, WM_ACTIVATE};
+    use super::super::constants::{WM_BUTTON1MOTIONSTART, SV_BEGINDRAGKB, SV_CONTEXTMENUKB, VK_F10, WM_ACTIVATE};
     use crate::desktop::proto::Activation;
-    use crate::loader::constants::WM_BUTTON2UP;
 
     fn act(frame: u32, seq: u32) -> Activation {
         Activation { frame, seq }
@@ -1647,6 +1728,84 @@ mod tests {
         assert_eq!(char_message('\r', 437), None);
     }
 
+    /// A key and its character are one WM_CHAR, in the codepage of the queue
+    /// that reads it; a release has the character without KC_CHAR.
+    #[test]
+    fn a_key_carries_the_character_it_typed() {
+        let (mut wm, [q1, _], [_, c1, ..], _) = two_frames();
+        let rep = 1 << WM_CHAR_REPEAT_SHIFT;
+        let typed = |wm: &mut WindowManager, up: u32, ch| {
+            wm.post_input(InputEvent::Typed { mp1: 0x1E00_0004 | rep | up, mp2: 0, ch });
+        };
+        wm.get_mq(q1).unwrap().lock().unwrap().codepage = 850;
+        typed(&mut wm, 0, 'é');
+        assert_eq!(take(&mut wm, q1), Some((c1, WM_CHAR, 0x1E00_0004 | rep | KC_CHAR, 0x82)));
+        typed(&mut wm, KC_KEYUP, 'é');
+        assert_eq!(take(&mut wm, q1), Some((c1, WM_CHAR, 0x1E00_0004 | rep | KC_KEYUP, 0x82)));
+        // One the codepage lacks: the key alone.
+        typed(&mut wm, 0, '日');
+        assert_eq!(take(&mut wm, q1), Some((c1, WM_CHAR, 0x1E00_0004 | rep, 0)));
+        // UTF-8: the first byte with the key, the others after it.
+        wm.get_mq(q1).unwrap().lock().unwrap().codepage = super::super::codepage::CP_UTF8;
+        typed(&mut wm, 0, 'é');
+        assert_eq!(take(&mut wm, q1), Some((c1, WM_CHAR, 0x1E00_0004 | rep | KC_CHAR, 0xC3)));
+        assert_eq!(take(&mut wm, q1), Some((c1, WM_CHAR, rep | KC_CHAR, 0xA9)));
+        typed(&mut wm, KC_KEYUP, 'é');
+        assert_eq!(take(&mut wm, q1), Some((c1, WM_CHAR, 0x1E00_0004 | rep | KC_KEYUP, 0)));
+        assert_eq!(take(&mut wm, q1), None);
+    }
+
+    /// WM_OPEN and WM_TEXTEDIT have the pointer flag first and the point
+    /// second, by their pages; the other asked-for messages the point first.
+    #[test]
+    fn open_and_text_edit_have_their_parameters_the_other_way_round() {
+        let (mut wm, [q1, _], [_, c1, ..], _) = placed_frames();
+        pointer(&mut wm, WM_MOUSEMOVE, 100, 100);
+        let point = take(&mut wm, q1).unwrap().2;
+        assert_ne!(point, 0);
+        for (msg, params) in [(WM_OPEN, (1, point)), (WM_TEXTEDIT, (1, point)), (WM_SINGLESELECT, (point, 1)),
+                              (WM_CONTEXTMENU, (point, 0)), (WM_BUTTON1CLICK, (point, KC_CTRL << 16))] {
+            wm.post_input(InputEvent::Pointer { msg, x: 100, y: 100, mp2: gesture_mp2(msg, KC_CTRL) });
+            assert_eq!(take(&mut wm, q1), Some((c1, msg, params.0, params.1)), "{msg:#x}");
+        }
+    }
+
+    /// A thread that reads the mouse's own messages only, in a loop of its
+    /// own, is not held up by a motion between them; it is read after.
+    #[test]
+    fn a_made_message_holds_no_filtered_reader_up() {
+        let (mut wm, [q1, _], [_, c1, ..], _) = placed_frames();
+        for (msg, x) in [(WM_BUTTON1MOTIONSTART, 100), (WM_BEGINSELECT, 100), (WM_MOUSEMOVE, 110), (WM_BUTTON1UP, 110)] {
+            wm.post_input(InputEvent::Pointer { msg, x, y: 100, mp2: 0 });
+        }
+        let mouse = |_: &WindowManager, m: &OS2Message| (WM_MOUSEMOVE..=WM_BUTTON3DBLCLK).contains(&m.msg);
+        let mut read = Vec::new();
+        while let Some(m) = wm.next_queued(q1, true, mouse) { read.push((m.hwnd, m.msg)); }
+        while let Some(m) = wm.next_queued(q1, true, |_, _| true) { read.push((m.hwnd, m.msg)); }
+        assert_eq!(read, [WM_MOUSEMOVE, WM_BUTTON1UP, WM_BUTTON1MOTIONSTART, WM_BEGINSELECT].map(|m| (c1, m)));
+    }
+
+    /// A full input queue lets the oldest move go, and always takes what
+    /// comes up again.
+    #[test]
+    fn a_full_input_queue_keeps_releases() {
+        let (mut wm, _, [_, c1, ..], _) = placed_frames();
+        let key = |mp1| InputEvent::Key { mp1, mp2: 0 };
+        wm.post_input(key(1));
+        pointer(&mut wm, WM_MOUSEMOVE, 100, 100);
+        while wm.input.len() < MAX_INPUT_EVENTS { wm.post_input(key(1)); }
+        wm.post_input(key(2));
+        assert_eq!((wm.input.len(), &wm.input.back().unwrap().ev), (MAX_INPUT_EVENTS, &key(2)), "the move went");
+        wm.post_input(key(3));
+        assert_eq!(wm.input.back().unwrap().ev, key(2), "no room");
+        wm.post_input(key(KC_KEYUP));
+        pointer(&mut wm, WM_BUTTON1UP, 100, 100);
+        assert_eq!(wm.input.len(), MAX_INPUT_EVENTS + 2);
+        for _ in 0..2 * MAX_INPUT_EVENTS { wm.post_input(key(KC_KEYUP)); }
+        assert_eq!(wm.input.len(), 2 * MAX_INPUT_EVENTS);
+        assert!(wm.is_window(c1));
+    }
+
     #[test]
     fn shift_f10_is_the_context_menu_key() {
         let (mut wm, [q1, _], [_, c1, ..], _) = two_frames();
@@ -1656,7 +1815,7 @@ mod tests {
         assert!(!is_system_key(wm.sys_value(SV_CONTEXTMENUKB), KC_VIRTUALKEY | KC_SHIFT | KC_KEYUP, f10));
         assert!(!is_system_key(wm.sys_value(SV_CONTEXTMENUKB), KC_VIRTUALKEY | KC_SHIFT | KC_CTRL, f10));
         wm.post_input(InputEvent::Key { mp1: KC_VIRTUALKEY | KC_SHIFT, mp2: f10 });
-        assert_eq!(take(&mut wm, q1), Some((c1, WM_CONTEXTMENU, 0, 0)), "not from the pointer");
+        assert_eq!(take(&mut wm, q1), Some((c1, WM_CONTEXTMENU, 0, MENU_BY_KEY)), "from the keyboard");
     }
 
     /// SV_BEGINDRAGKB names no key at first; once set, its key is

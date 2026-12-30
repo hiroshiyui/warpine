@@ -36,27 +36,15 @@ impl super::Loader {
         }
         // "The default window procedure sends the message to the owner
         // window if it exists" (WM_CHAR): a key a control does not use
-        // reaches its dialog. The direct-manipulation messages go the same
-        // way, so a child window's drag or context menu reaches the window
-        // that owns it (ADR-0068; unverified for these: their pages' default
-        // processing is read as WM_CHAR's).
+        // reaches its dialog, and what is done with the buttons the window
+        // that owns the one under the pointer (ADR-0068, 0249).
         // Tab in a window around embedded dialogs moves between its
         // controls and theirs (ADR-0069).
         if msg == WM_CHAR && self.tab_around_embedded_dialogs(hwnd, mp1, mp2) {
             return ApiResult::Normal(1);
         }
         if msg == super::pm_focus::WM_FOCUSCHANGE { return self.focus_change_default(vcpu_id, hwnd, mp1, mp2); }
-        if matches!(msg, WM_CHAR | super::pm_drag::WM_BEGINDRAG | super::pm_drag::WM_ENDDRAG
-                         | super::pm_input::WM_CONTEXTMENU) {
-            let owner = {
-                let wm = self.shared.window_mgr.lock_or_recover();
-                wm.get_window(hwnd).map_or(0, |w| w.owner)
-            };
-            let ok = owner != 0 && owner != hwnd && self.shared.window_mgr.lock_or_recover().is_window(owner);
-            // (Passed on as they came: a pointer into the area whole.)
-            let whole = |k: usize, mp: u32| self.mparam_of(super::we_exec::message_pointer(k, mp));
-            return if ok { self.win_send_msg(vcpu_id, owner, msg, whole(1, mp1), whole(2, mp2)) } else { ApiResult::Normal(0) };
-        }
+        if msg == WM_CHAR || goes_to_the_owner(msg) { return self.send_to_owner(vcpu_id, hwnd, msg, mp1, mp2); }
         // A frame's tracking with the pointer and its limits (ADR-0089
         // phase 2, pm_track.rs).
         if matches!(msg, WM_TRACKFRAME | WM_QUERYTRACKINFO) && self.shared.window_mgr.lock_or_recover().is_frame_window(hwnd) {
@@ -179,7 +167,7 @@ impl super::Loader {
                     }
                 }
             }
-            WM_BUTTON1DOWN | WM_BUTTON1DBLCLK | WM_BUTTON1UP => {
+            WM_BUTTON1DOWN | WM_BUTTON1DBLCLK => {
                 // If this frame has a menu, delegate mouse events to the menu
                 // control handler so it can handle menu-bar clicks and dropdown
                 // item selection.
@@ -205,7 +193,7 @@ impl super::Loader {
                     (mh, cy - wm.frame_title_h(frame_h) - wm.frame_menu_h(frame_h))
                 };
                 // The second press of a double click acts as a press.
-                if menu_hwnd != 0 && msg != WM_BUTTON1UP {
+                if menu_hwnd != 0 {
                     let click_y = ((mp1 >> 16) & 0xFFFF) as i32;
                     // Check if click is in the menu bar or open dropdown.
                     // The menu bar lies below the title bar; the dropdown
@@ -222,11 +210,36 @@ impl super::Loader {
                         return self.dispatch_builtin_control(menu_hwnd, WM_BUTTON1DOWN, mp1, 0);
                     }
                 }
+                if msg == WM_BUTTON1DBLCLK { return self.send_to_owner(vcpu_id, hwnd, msg, mp1, mp2); }
             }
             _ => {}
         }
         ApiResult::Normal(0)
     }
+
+    /// Send `msg`, which window `hwnd` left to the default, to its owner if
+    /// it has one; FALSE without.
+    fn send_to_owner(&self, vcpu_id: u32, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> ApiResult {
+        let owner = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            wm.get_window(hwnd).map(|w| w.owner).filter(|&o| o != hwnd && wm.is_window(o))
+        };
+        // (Passed on as they came: a pointer into the area whole.)
+        let whole = |k: usize, mp: u32| self.mparam_of(super::we_exec::message_pointer(k, mp));
+        match owner {
+            Some(owner) if owner != 0 => self.win_send_msg(vcpu_id, owner, msg, whole(1, mp1), whole(2, mp2)),
+            _ => ApiResult::Normal(0),
+        }
+    }
+}
+
+/// Whether the default for `msg` is to send it to the window's owner: what
+/// is done with the buttons and what is asked for with it (`gui/gestures.rs`).
+/// Not a move or a press; a double click of button 1 may be the menu bar's
+/// and goes there first.
+fn goes_to_the_owner(msg: u32) -> bool {
+    super::pm_input::is_pointer_message(msg)
+        && !matches!(msg, WM_MOUSEMOVE | WM_BUTTON1DOWN | WM_BUTTON2DOWN | WM_BUTTON3DOWN | WM_BUTTON1DBLCLK)
 }
 
 #[cfg(test)]

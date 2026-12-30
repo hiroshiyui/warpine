@@ -724,6 +724,12 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   a thread that ends or a sender that is killed leaves nobody waiting, and the default procedure's `WM_CHAR` reaches the owner with a send hook set;
   ok/FAIL line per check *Calls:*
   WinSendMsg, WinSendDlgItemMsg, WinBroadcastMsg, WinInSendMsg, WinSetFocus, WinWaitEventSem, WinRequestMutexSem, WinWaitMuxWaitSem, WinSetHook, DosKillThread
+- **pm_input_test** — What a window is told of the pointing device and the keyboard (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
+  clicks, motions and chords, what is asked for with them (`WM_SINGLESELECT`, `WM_OPEN`, `WM_BEGINDRAG`, `WM_CONTEXTMENU` …) by the mouse and by keys, and the system values that say which asks for what;
+  one `WM_CHAR` for a key and its character;
+  what a window leaves to `WinDefWindowProc` going to its owner.
+  the test plays the input, F5 ends a group; ok/FAIL line per check *Calls:*
+  WinQuerySysValue, WinSetSysValue, WinDefWindowProc, WM_CHAR, WM_BUTTON1CLICK, WM_CHORD, WM_BUTTON1MOTIONSTART
 - **pm_focus_test** — What the windows are told when the focus or the active window changes (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
   the same messages in the order of WinFocusChange's page for `WinFocusChange`, `WinSetFocus`, `WinSetActiveWindow`, `SWP_ACTIVATE`, a new and a destroyed frame, a click and a dialog;
   each `FC_` flag, a frame that gives the focus back, a focus moved on while its messages are sent, and a dialog that goes activating its owner;

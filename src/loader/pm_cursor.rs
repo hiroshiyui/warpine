@@ -104,6 +104,12 @@ impl WindowManager {
         out
     }
 
+    /// `SV_CURSORLEVEL`: the hide level of the cursor that is shown most,
+    /// 0 without one.
+    pub fn cursor_level(&self) -> i32 {
+        self.cursors.values().map(|c| c.hide_level).min().map_or(0, |n| i32::try_from(n).unwrap_or(i32::MAX))
+    }
+
     /// One step of the cursor flash: switch the blink phase and have the
     /// windows of flashing, shown cursors redrawn. Returns whether any
     /// cursor flashes.

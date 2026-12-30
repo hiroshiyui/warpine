@@ -121,6 +121,9 @@ static MRESULT EXPENTRY PadProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         pad_click_x = SHORT1FROMMP( mp1 );
         pad_click_y = SHORT2FROMMP( mp1 );
         return (MRESULT)TRUE;
+    case WM_BUTTON1UP:
+        /* Kept: the default sends it to the owner, the dialog, which counts. */
+        return (MRESULT)TRUE;
     }
     return WinDefWindowProc( hwnd, msg, mp1, mp2 );
 }

@@ -139,7 +139,7 @@ mod pm_timer;
 mod pm_msgqueue;
 mod pm_codepage;
 mod pm_menu;
-mod pm_sysvalue;
+pub(crate) mod pm_sysvalue;
 mod pm_defproc;
 mod table_checks;
 mod call_errors;
