@@ -211,7 +211,26 @@ static void gone( void )
 }
 
 /* WinCreateDlg is 32-bit programs' only so far. */
-#ifdef __WATCOMC__
+#ifndef __x86_64__
+#define HAS_DIALOG
+#endif
+
+#ifdef HAS_DIALOG
+/* A dialog template as the PM Reference has DLGTEMPLATE and DLGTITEM: the
+   frame and one control. The C SDK does not define them yet. */
+#pragma pack( push, 1 )
+struct item {
+    USHORT status, cChildren, class_length, offClassName, text_length, offText;
+    ULONG  flStyle;
+    SHORT  x, y, cx, cy;
+    USHORT id, offPresParams, offCtlData;
+};
+struct template {
+    USHORT cbTemplate, type, codepage, offadlgti, fsTemplateStatus, iItemFocus, coffPresParams;
+    struct item adlgti[2];
+};
+#pragma pack( pop )
+
 static MRESULT EXPENTRY DlgProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     if( msg == WM_INITDLG ) {
@@ -229,34 +248,34 @@ static MRESULT EXPENTRY DlgProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 
 static void dialog( void )
 {
-    struct { DLGTEMPLATE head; DLGTITEM item; } t;
+    struct template t;
     HWND dlg;
 
     memset( &t, 0, sizeof t );
-    t.head.cbTemplate = sizeof t;
-    t.head.offadlgti = (USHORT)( (char *)&t.head.adlgti[0] - (char *)&t.head );
-    t.head.fsTemplateStatus = 1;
-    t.head.iItemFocus = 0xFFFF;
-    t.head.coffPresParams = 0xFFFF;
-    t.head.adlgti[0].cChildren = 1;
-    t.head.adlgti[0].offClassName = (USHORT)SHORT1FROMMP( (MPARAM)WC_FRAME );
-    t.head.adlgti[0].flStyle = FS_DLGBORDER | WS_VISIBLE;
-    t.head.adlgti[0].x = 20;
-    t.head.adlgti[0].y = 20;
-    t.head.adlgti[0].cx = 100;
-    t.head.adlgti[0].cy = 60;
-    t.head.adlgti[0].id = 100;
-    t.head.adlgti[0].offPresParams = 0xFFFF;
-    t.head.adlgti[0].offCtlData = 0xFFFF;
-    t.head.adlgti[1] = t.head.adlgti[0];
-    t.head.adlgti[1].cChildren = 0;
-    t.head.adlgti[1].offClassName = (USHORT)SHORT1FROMMP( (MPARAM)WC_ENTRYFIELD );
-    t.head.adlgti[1].flStyle = WS_VISIBLE | WS_TABSTOP;
-    t.head.adlgti[1].x = 5;
-    t.head.adlgti[1].y = 5;
-    t.head.adlgti[1].cx = 50;
-    t.head.adlgti[1].cy = 10;
-    t.head.adlgti[1].id = ID_ENTRY;
+    t.cbTemplate = sizeof t;
+    t.offadlgti = (USHORT)( (char *)&t.adlgti[0] - (char *)&t );
+    t.fsTemplateStatus = 1;
+    t.iItemFocus = 0xFFFF;
+    t.coffPresParams = 0xFFFF;
+    t.adlgti[0].cChildren = 1;
+    t.adlgti[0].offClassName = (USHORT)SHORT1FROMMP( (MPARAM)WC_FRAME );
+    t.adlgti[0].flStyle = FS_DLGBORDER | WS_VISIBLE;
+    t.adlgti[0].x = 20;
+    t.adlgti[0].y = 20;
+    t.adlgti[0].cx = 100;
+    t.adlgti[0].cy = 60;
+    t.adlgti[0].id = 100;
+    t.adlgti[0].offPresParams = 0xFFFF;
+    t.adlgti[0].offCtlData = 0xFFFF;
+    t.adlgti[1] = t.adlgti[0];
+    t.adlgti[1].cChildren = 0;
+    t.adlgti[1].offClassName = (USHORT)SHORT1FROMMP( (MPARAM)WC_ENTRYFIELD );
+    t.adlgti[1].flStyle = WS_VISIBLE | WS_TABSTOP;
+    t.adlgti[1].x = 5;
+    t.adlgti[1].y = 5;
+    t.adlgti[1].cx = 50;
+    t.adlgti[1].cy = 10;
+    t.adlgti[1].id = ID_ENTRY;
     WinSetActiveWindow( HWND_DESKTOP, frames[0] );
     WinSetFocus( HWND_DESKTOP, clients[0] );
     drain();
@@ -307,7 +326,7 @@ int main( void )
     gone();
     click();
     check_that( "WM_ACTIVATE names the frame itself", right_frames );
-#ifdef __WATCOMC__
+#ifdef HAS_DIALOG
     dialog();
 #endif
     printf( "pm_focus_test: done %d/%d\n", n_passed, n_checks );
