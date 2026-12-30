@@ -441,7 +441,8 @@ impl DesktopLink {
                         answering.1.notify_all();
                         continue;
                     }
-                    Some(m @ (ServerMsg::Deactivate { .. } | ServerMsg::Active { .. } | ServerMsg::SystemModal { .. })) => {
+                    Some(m @ (ServerMsg::Deactivate { .. } | ServerMsg::Active { .. } | ServerMsg::SystemModal { .. }
+                                | ServerMsg::SystemModalEnded)) => {
                         let r = responder.lock_or_recover().clone();
                         if !r.is_some_and(|r| r.take_activation(&m)) {
                             inbox.lock_or_recover().push_back(m);

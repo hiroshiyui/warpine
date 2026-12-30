@@ -19,6 +19,7 @@ use super::pm_container as cnr;
 use super::pm_hook::CallStep;
 use super::pm_notebook as book;
 use super::pm_paint_style::WM_ERASEBACKGROUND;
+use super::pm_types::WindowManager;
 use super::shared_arena::in_arena;
 use super::we_exec::is_wide;
 
@@ -54,18 +55,20 @@ fn params(class: &str, msg: u32, mp2: u64) -> Params {
         cnr::CM_FILTER | cnr::CM_SORTRECORD | cnr::CM_SETCNRINFO | cnr::CM_INSERTRECORD | cnr::CM_INSERTRECORDARRAY
         | cnr::CM_INSERTDETAILFIELDINFO | cnr::CM_SEARCHSTRING | cnr::CM_OPENEDIT | cnr::CM_QUERYGRIDINFO
         | cnr::CM_SETGRIDINFO => Refused,
-        CSM_SETBITMAPDATA => Refused,
+        CSM_SETBITMAPDATA | SPBM_SETARRAY | WM_TRANSLATEACCEL => Refused,
+        // A text item's VSTEXT.
+        VM_QUERYITEM if mp2 != 0 => Refused,
         WM_FORMATFRAME | MLM_EXPORT | SPBM_QUERYLIMITS | CSM_QUERYRANGE | CSM_QUERYINCREMENT
         | cnr::CM_QUERYRECORDRECT => Pointers(MP1 | MP2),
         WM_CALCFRAMERECT | WM_MINMAXFRAME | MLM_SETFORMATRECT | MLM_QUERYFORMATRECT | MLM_SETIMPORTEXPORT | MLM_IMPORT
-        | MLM_INSERT | MLM_QUERYSELTEXT | MLM_QUERYFONT | MLM_SETFONT | SPBM_QUERYVALUE | SPBM_SETARRAY | CSM_QUERYVALUE
+        | MLM_INSERT | MLM_QUERYSELTEXT | MLM_QUERYFONT | MLM_SETFONT | SPBM_QUERYVALUE | CSM_QUERYVALUE
         | CSM_QUERYRADIUS | cnr::CM_ERASERECORD | cnr::CM_FREERECORD | cnr::CM_FREEDETAILFIELDINFO
         | cnr::CM_INVALIDATERECORD | cnr::CM_REMOVERECORD | cnr::CM_REMOVEDETAILFIELDINFO | cnr::CM_QUERYCNRINFO
         | cnr::CM_QUERYVIEWPORTRECT | cnr::CM_MOVETREE => Pointers(MP1),
         WM_QUERYTRACKINFO | WM_ERASEBACKGROUND | LM_INSERTITEM | LM_SETITEMTEXT | LM_QUERYITEMTEXT | LM_SEARCHSTRING
         | MM_QUERYITEM | MM_SETITEM | MM_QUERYITEMTEXT | MM_SETITEMTEXT | MM_QUERYITEMRECT | MLM_QUERYIMPORTEXPORT
         | cnr::CM_QUERYRECORDFROMRECT | SLM_QUERYSCALETEXT
-        | SLM_SETSCALETEXT | VM_QUERYITEM | VM_SETITEM => Pointers(MP2),
+        | SLM_SETSCALETEXT | VM_SETITEM => Pointers(MP2),
         MM_INSERTITEM => Pointers(MP1 | MP2),
         // A panel's name, not its number.
         HM_DISPLAY_HELP if mp2 == u64::from(HM_PANELNAME) => Pointers(MP1),
@@ -73,22 +76,37 @@ fn params(class: &str, msg: u32, mp2: u64) -> Params {
     }
 }
 
+/// Which parameters of `msg` to built-in window `hwnd` are pointers, all of
+/// them into shared memory; None when one is not, or the message is not
+/// taken.
+fn pointers_taken(wm: &WindowManager, hwnd: u32, msg: u32, mp1: u64, mp2: u64) -> Option<u8> {
+    let class = wm.get_window(hwnd).map_or("", |w| w.class_name.as_str());
+    let shared = |v: u64| v == 0 || u32::try_from(v).is_ok_and(in_arena);
+    match params(class, msg, mp2) {
+        Params::Pointers(of) if (of & MP1 == 0 || shared(mp1)) && (of & MP2 == 0 || shared(mp2)) => Some(of),
+        _ => {
+            tracing::warn!("message {msg:#x} of another program to window {hwnd}: its pointers mean nothing here");
+            None
+        }
+    }
+}
+
+/// Whether message `msg` another program posts to window `hwnd` is taken: a
+/// window with a procedure gets any.
+pub(super) fn post_taken(wm: &WindowManager, hwnd: u32, msg: u32, mp1: u64, mp2: u64) -> bool {
+    wm.get_window(hwnd).is_none_or(|w| w.pfn_wp != 0) || pointers_taken(wm, hwnd, msg, mp1, mp2).is_some()
+}
+
 impl super::Loader {
     /// Message `msg` another program sent to built-in window `hwnd`, as the
     /// step that handles it; None when it is not taken (module comment),
     /// which answers it with 0.
     pub(super) fn foreign_step(&self, hwnd: u32, msg: u32, mp1: u64, mp2: u64) -> Option<CallStep> {
-        let class = self.shared.window_mgr.lock_or_recover().get_window(hwnd).map(|w| w.class_name.clone()).unwrap_or_default();
-        let Params::Pointers(pointers) = params(&class, msg, mp2) else {
-            tracing::warn!("message {msg:#x} of another program to window {hwnd}: its pointers mean nothing here");
-            return None;
-        };
+        let pointers = pointers_taken(&self.shared.window_mgr.lock_or_recover(), hwnd, msg, mp1, mp2)?;
         let values = self.value_mparams(hwnd, msg, mp1, mp2);
         for (bit, v) in [(MP1, mp1), (MP2, mp2)] {
-            let shared = || u32::try_from(v).is_ok_and(in_arena);
-            let taken = if pointers & bit != 0 { v == 0 || shared() } else { !is_wide(v) || values & bit != 0 };
-            if !taken {
-                tracing::warn!("message {msg:#x} of another program to window {hwnd}: parameter {v:#x} is not in shared memory");
+            if pointers & bit == 0 && is_wide(v) && values & bit == 0 {
+                tracing::warn!("message {msg:#x} of another program to window {hwnd}: parameter {v:#x} is too wide");
                 return None;
             }
         }
@@ -123,7 +141,8 @@ mod tests {
         let whole = 0x1234_5678_9ABCu64;
         assert_eq!(step(LM_SETITEMHANDLE, 0, whole), Some(CallStep::BuiltinWhole { hwnd: list, msg: LM_SETITEMHANDLE, mp1: 0, mp2: whole }));
         // Procedures, and pointers in structures.
-        for msg in [cnr::CM_SORTRECORD, cnr::CM_FILTER, cnr::CM_QUERYGRIDINFO, WM_SETWINDOWPARAMS] {
+        assert!(step(VM_QUERYITEM, 1, 0).is_some(), "a bitmap item's");
+        for msg in [VM_QUERYITEM, SPBM_SETARRAY, WM_TRANSLATEACCEL, cnr::CM_SORTRECORD, cnr::CM_FILTER, cnr::CM_QUERYGRIDINFO, WM_SETWINDOWPARAMS] {
             assert_eq!(step(msg, shared, shared), None, "{msg:#x}");
         }
         // A notebook's numbers are others: BKM_INSERTPAGE is CM_QUERYGRIDINFO.

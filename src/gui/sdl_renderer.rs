@@ -2681,6 +2681,7 @@ impl SdlRenderer {
                     shared.window_mgr.lock_or_recover().session_active = frame;
                 }
                 ServerMsg::SystemModal { window } => shared.window_mgr.lock_or_recover().system_modal.session = window,
+                ServerMsg::SystemModalEnded => shared.window_mgr.lock_or_recover().system_modal.let_go = true,
                 // The session's work area (ADR-0192): where frames maximize.
                 ServerMsg::WorkArea { x, y, width, height, taskbar } => {
                     let mut wm = shared.window_mgr.lock_or_recover();

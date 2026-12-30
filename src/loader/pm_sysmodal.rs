@@ -50,6 +50,9 @@ pub struct SystemModal {
     /// The session's system-modal window as the desktop server told it,
     /// this program's or another's; 0: none.
     pub session: u32,
+    /// The user ended this program's hold on the session: it asks for none
+    /// again, also of a new desktop server.
+    pub let_go: bool,
 }
 
 impl WindowManager {
@@ -61,9 +64,9 @@ impl WindowManager {
     }
 
     /// This program's system-modal window with its frame, for the desktop
-    /// server; zeros for none.
+    /// server; zeros for none, and once the user ended its hold.
     pub fn system_modal_held(&self) -> (u32, u32) {
-        let hwnd = self.system_modal.now.hwnd;
+        let hwnd = if self.system_modal.let_go { 0 } else { self.system_modal.now.hwnd };
         (if hwnd == 0 { 0 } else { self.find_frame_for_hwnd(hwnd) }, hwnd)
     }
 
@@ -344,6 +347,12 @@ mod tests {
         }
         assert_eq!(value(l.win_set_sys_modal_window(1, HWND_DESKTOP, 0)), 1);
         assert_eq!(told(), [(0, 0)]);
+        // Once the user ended the hold the server is not asked again.
+        l.shared.window_mgr.lock_or_recover().system_modal.let_go = true;
+        assert_eq!(value(l.win_set_sys_modal_window(1, HWND_DESKTOP, client)), 1);
+        assert_eq!(value(l.win_query_sys_modal_window(1, HWND_DESKTOP)), client);
+        assert!(told().iter().all(|&t| t == (0, 0)));
+        l.win_set_sys_modal_window(1, HWND_DESKTOP, 0);
         // The session's, another program's.
         {
             let mut wm = l.shared.window_mgr.lock_or_recover();

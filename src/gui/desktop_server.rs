@@ -1185,6 +1185,7 @@ impl Server {
     fn dispatch_input(&mut self) {
         self.show_input_method();
         let dragged = self.typing.dragged();
+        let captured = self.model.capture();
         while let Some((input, target)) = next_input(&mut self.queue, &mut self.model, &self.in_flight, &mut self.typing) {
             let pointer_input = matches!(input, Input::Motion { .. } | Input::Button { .. } | Input::Wheel { .. });
             let Some(slot) = target else {
@@ -1213,8 +1214,10 @@ impl Server {
         if self.typing.dragged() != dragged { self.show_input_method(); }
         self.ask_about_keys();
         self.tell_input_mode();
-        // The user may have ended the system-modal window's hold.
+        // The user may have ended the system-modal window's hold, or a
+        // capture.
         self.tell_system_modal();
+        if self.model.capture() != captured { self.mouse.capture(self.model.capture().is_some()); }
         // A button released may leave a confined client neither active nor
         // holding one: it loses its capture and its overlay.
         let fx = self.model.revoke_confined();
@@ -1439,7 +1442,7 @@ impl Server {
                 if (w, h) != crate::loader::constants::desktop_size() || known.is_some() {
                     c.send(&ServerMsg::Resized { width: w, height: h });
                 }
-                if self.announced_modal != 0 { c.send(&ServerMsg::SystemModal { window: self.announced_modal }); }
+                if self.announced_modal != 0 || known.is_some() { c.send(&ServerMsg::SystemModal { window: self.announced_modal }); }
                 if self.announced_active != 0 { c.send(&ServerMsg::Active { frame: self.announced_active }); }
                 if let Some(((x, y, width, height), taskbar)) = self.work_area {
                     c.send(&ServerMsg::WorkArea { x, y, width, height, taskbar });
@@ -1845,8 +1848,10 @@ impl Server {
         Ok(())
     }
 
-    /// Tell the programs of a new system-modal window, or that it is over.
+    /// Tell the programs of a new system-modal window, or that it is over,
+    /// and one whose hold the user ended of that.
     fn tell_system_modal(&mut self) {
+        if let Some(c) = self.model.take_newly_let_go().and_then(|c| self.clients.get(&c)) { c.send(&ServerMsg::SystemModalEnded); }
         let window = self.model.modal_window();
         if window != self.announced_modal {
             self.announced_modal = window;
@@ -1856,7 +1861,7 @@ impl Server {
 
     fn apply(&mut self, fx: Effects) {
         self.tell_system_modal();
-        if fx.capture_lost && self.model.capture().is_none() { self.mouse.capture(false); }
+        if fx.capture_lost { self.mouse.capture(self.model.capture().is_some()); }
         if let Some((client, frame, new_active, seq)) = fx.deactivate
             && let Some(c) = self.clients.get(&client) {
             c.send(&ServerMsg::Deactivate { frame, new_active, seq });
@@ -1984,9 +1989,6 @@ impl Server {
         self.input_calls.retain(|_, (s, _)| *s != slot);
         c.kill();
         self.comp.forget_client(slot);
-        // A capture it held ends with it (code review 2026-12-03: the host
-        // pointer stayed captured).
-        if self.model.capture() == Some(slot) { self.mouse.capture(false); }
         self.forget_program(slot);
         let refused = self.calls.client_gone(slot);
         self.refuse(refused);
@@ -2009,6 +2011,9 @@ impl Server {
     /// Nothing of the program in `slot` is left in the session's tables.
     fn forget_program(&mut self, slot: u32) {
         let fx = self.model.remove_client(slot);
+        // A capture it held ends with it (code review 2026-12-03: the host
+        // pointer stayed captured), or is the next one's.
+        self.mouse.capture(self.model.capture().is_some());
         self.apply(fx);
         self.announce_work_area();
         let switch_gen = self.services.switch_generation();
@@ -2383,13 +2388,19 @@ fn next_input(queue: &mut VecDeque<Input>, model: &mut DesktopModel, in_flight: 
     -> Option<(Input, Option<u32>)> {
     // A system-modal message box (MB_SYSTEMMODAL, round six): its program
     // takes the keys, and pointer input for any other is dropped (a
-    // button's release still counted); Ctrl+Alt+Esc lets go of its hold.
+    // button's release still counted); Ctrl+Alt+Esc lets go of its hold,
+    // and without one of a capture.
     let modal = model.system_modal();
     if let (Some(m), Some(Input::Key { down: true, scancode, mods, .. })) = (modal, queue.front())
         && is_modal_escape(*scancode, *mods) && model.release_system_modal() {
         warn!("[desktop] the user let go of client {m}'s system-modal hold");
         let input = queue.pop_front()?;
         return Some((input, None));
+    }
+    if let (None, Some(Input::Key { down: true, scancode, mods, .. })) = (modal, queue.front())
+        && is_modal_escape(*scancode, *mods) && let Some(c) = model.release_capture() {
+        warn!("[desktop] the user took the pointer from client {c}, which had captured it");
+        return Some((queue.pop_front()?, None));
     }
     let typed_into = modal.or_else(|| model.key_target());
     typing.do_wants(queue, typed_into, Instant::now());
@@ -2992,10 +3003,17 @@ mod tests {
         let plain_escape = Input::Key { down: true, scancode: sdl3::keyboard::Scancode::Escape as i32, keycode: 27, mods: 0, repeat: false };
         assert_eq!(go(&mut model, plain_escape), Some(Some(2)), "Esc alone goes to the box");
         assert_eq!(model.system_modal(), Some(2));
-        assert_eq!(go(&mut model, escape), Some(None), "Ctrl+Alt+Esc is the server's own");
+        assert_eq!(go(&mut model, escape.clone()), Some(None), "Ctrl+Alt+Esc is the server's own");
         assert_eq!(model.system_modal(), None);
         model.set_capture(1, false);
+        assert_eq!((model.take_newly_let_go(), model.take_newly_let_go()), (Some(2), None), "it is told once");
         assert_eq!(go(&mut model, button(true, 50)), Some(Some(1)), "clicks reach other programs again");
+        // Without such a box it ends a capture; with none it is a key.
+        go(&mut model, button(false, 50));
+        model.set_capture(1, true);
+        assert_eq!(go(&mut model, escape.clone()), Some(None));
+        assert_eq!(model.capture(), None);
+        assert!(matches!(go(&mut model, escape), Some(Some(_))));
         assert_eq!(model.system_modal(), None);
     }
 

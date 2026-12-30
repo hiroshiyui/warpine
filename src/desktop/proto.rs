@@ -774,6 +774,9 @@ pub enum ServerMsg {
     Active { frame: u32 },
     /// The session's system-modal window is now `window` (0: none).
     SystemModal { window: u32 },
+    /// The user ended the client's hold on the session's input: it does not
+    /// ask for it again, of a new server neither.
+    SystemModalEnded,
     /// The session's work area (ADR-0192): the desktop less the Task Bar's
     /// strip, in desktop coordinates (top-left origin), where maximized
     /// frames go; `taskbar` the Task Bar's frame (0: none), to which
@@ -1276,6 +1279,7 @@ mod tag {
     pub const UNREAD_ASK: u16 = 118;
     pub const CLOSE_WINDOWS: u16 = 119;
     pub const S_SYSTEM_MODAL: u16 = 120;
+    pub const S_SYSTEM_MODAL_ENDED: u16 = 121;
 
     pub const CALL_POST: u8 = 1;
     pub const CALL_DESCRIBE: u8 = 2;
@@ -1593,6 +1597,7 @@ impl ServerMsg {
             ServerMsg::Answered { id, reply } => { w = Writer::new(tag::ANSWERED); w.u32(*id); w.reply(reply); }
             ServerMsg::Active { frame } => { w = Writer::new(tag::ACTIVE); w.u32(*frame); }
             ServerMsg::SystemModal { window } => { w = Writer::new(tag::S_SYSTEM_MODAL); w.u32(*window); }
+            ServerMsg::SystemModalEnded => w = Writer::new(tag::S_SYSTEM_MODAL_ENDED),
             ServerMsg::SwitchChanged => { w = Writer::new(tag::SWITCH_CHANGED); }
             ServerMsg::WorkArea { x, y, width, height, taskbar } => {
                 w = Writer::new(tag::WORK_AREA);
@@ -1666,6 +1671,7 @@ impl ServerMsg {
             tag::ANSWERED => ServerMsg::Answered { id: r.u32()?, reply: r.reply()? },
             tag::ACTIVE => ServerMsg::Active { frame: r.u32()? },
             tag::S_SYSTEM_MODAL => ServerMsg::SystemModal { window: r.u32()? },
+            tag::S_SYSTEM_MODAL_ENDED => ServerMsg::SystemModalEnded,
             tag::SWITCH_CHANGED => ServerMsg::SwitchChanged,
             tag::WORK_AREA => ServerMsg::WorkArea { x: r.coord()?, y: r.coord()?, width: r.u32()?.min(MAX_COORD as u32),
                                                     height: r.u32()?.min(MAX_COORD as u32), taskbar: r.u32()? },
@@ -1824,6 +1830,7 @@ mod tests {
             ServerMsg::Input { token: 6, input: Input::Drop { x: 3, y: 4, paths: vec!["/home/u/a b.txt".into(), "ü".into()] } },
             ServerMsg::Deactivate { frame: 5, new_active: 6, seq: 7 },
             ServerMsg::SystemModal { window: 0x20_1003 },
+            ServerMsg::SystemModalEnded,
             ServerMsg::Resized { width: 800, height: 600 },
             ServerMsg::Clipboard(String::new()),
             ServerMsg::Flush { token: 8 },

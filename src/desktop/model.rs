@@ -140,6 +140,10 @@ pub struct DesktopModel {
     system_modal: Option<(ClientId, u32, u32)>,
     /// The clients whose hold the user ended: they get none any more.
     let_go: std::collections::HashSet<ClientId>,
+    /// The one of them that has not been told.
+    newly_let_go: Option<ClientId>,
+    /// The client that asked last for the pointer while another had it.
+    wants_capture: Option<ClientId>,
 }
 
 /// Desktop extent of an item: its painted parts, moved to its place.
@@ -492,7 +496,9 @@ impl DesktopModel {
         if self.active.is_some_and(|(ac, _)| ac == c) { self.active = None; }
         if self.last_active == Some(c) { self.last_active = None; }
         if self.held_by == Some(c) { self.held_by = None; self.buttons = 0; }
-        if self.capture == Some(c) { self.capture = None; }
+        if self.wants_capture == Some(c) { self.wants_capture = None; }
+        if self.capture == Some(c) { self.hand_capture_on(); }
+        if self.newly_let_go == Some(c) { self.newly_let_go = None; }
         self.confined.remove(&c);
         self.returning.remove(&c);
         self.asked.remove(&c);
@@ -545,7 +551,25 @@ impl DesktopModel {
         let held = self.system_modal();
         self.system_modal = None;
         self.let_go.extend(held);
+        self.newly_let_go = held.or(self.newly_let_go);
         held.is_some()
+    }
+
+    /// The client to be told that the user ended its hold.
+    pub fn take_newly_let_go(&mut self) -> Option<ClientId> { self.newly_let_go.take() }
+
+    /// The user takes the pointer from the program that has captured it
+    /// (`Ctrl+Alt+Esc`): one that hangs would keep it. Whose it was.
+    pub fn release_capture(&mut self) -> Option<ClientId> {
+        let held = self.capture?;
+        self.hand_capture_on();
+        Some(held)
+    }
+
+    /// The capture's holder has it no more: it goes to the client that asked
+    /// meanwhile, and was told that it has it, if it may still take it.
+    fn hand_capture_on(&mut self) {
+        self.capture = self.wants_capture.take().filter(|&c| self.may_take_pointer(c));
     }
 
     /// Where a pointer event at `(x, y)` goes while client `m`'s
@@ -636,7 +660,7 @@ impl DesktopModel {
         let lapsed = |m: &Self, c: ClientId| m.confined.contains(&c) && !m.may_take_pointer(c);
         if let Some((oc, _)) = self.overlay && lapsed(self, oc) { self.overlay = None; }
         match self.capture {
-            Some(cc) if lapsed(self, cc) => { self.capture = None; true }
+            Some(cc) if lapsed(self, cc) => { self.hand_capture_on(); true }
             _ => false,
         }
     }
@@ -743,11 +767,15 @@ impl DesktopModel {
     /// Client `c` asks to keep (or let go of) the pointer: whether it had
     /// it and let go. Another client's capture stays (the PM Reference's
     /// WinSetCapture: "to prevent applications from removing the capture
-    /// from other windows or threads").
+    /// from other windows or threads"), and `c` gets it after that one.
     pub fn set_capture(&mut self, c: ClientId, on: bool) -> bool {
         match self.capture {
             None if on => { self.capture = Some(c); false }
-            Some(holder) if holder == c && !on => { self.capture = None; true }
+            Some(holder) if holder == c && !on => { self.hand_capture_on(); true }
+            Some(holder) if holder != c => {
+                if on { self.wants_capture = Some(c); } else if self.wants_capture == Some(c) { self.wants_capture = None; }
+                false
+            }
             _ => false,
         }
     }
@@ -1126,6 +1154,24 @@ mod tests {
         assert_eq!(m.route_pointer(60, 10, None, None), Some(1));
         m.set_capture(1, false);
         assert_eq!(m.route_pointer(60, 10, None, None), Some(2));
+        // One that asked meanwhile was told that it has it: it gets it once
+        // the holder lets go, ends, or loses it to the user, if it is still
+        // the active program.
+        let active = m.active().expect("a frame is active").0;
+        let other = 3 - active;
+        assert!(!m.set_capture(other, true) && !m.set_capture(active, true));
+        assert!(m.set_capture(other, false));
+        assert_eq!(m.capture(), Some(active));
+        assert!(m.set_capture(active, false) && !m.set_capture(active, true) && !m.set_capture(other, true));
+        assert_eq!((m.release_capture(), m.capture()), (Some(active), None), "the other one is not active");
+        m.set_capture(other, true);
+        m.set_capture(active, true);
+        m.set_capture(active, false);
+        assert_eq!((m.release_capture(), m.capture(), m.release_capture()), (Some(other), None, None), "it had let go");
+        m.set_capture(other, true);
+        m.set_capture(active, true);
+        m.remove_client(other);
+        assert_eq!(m.capture(), Some(active));
     }
 
     #[test]

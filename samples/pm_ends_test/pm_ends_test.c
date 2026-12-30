@@ -172,10 +172,22 @@ static void next_stage( HWND hwnd )
     }
 }
 
+/* The dialog in a template, as the PM Reference has DLGTITEM. */
+#pragma pack( push, 1 )
+struct item {
+    USHORT status, children, class_length, offClassName, text_length, offText;
+    ULONG  flStyle;
+    SHORT  x, y, cx, cy;
+    USHORT id, offPresParams, offCtlData;
+};
+#pragma pack( pop )
+
 /* A dialog of the smallest template: a frame without controls. */
 static HWND small_dialog( void )
 {
-    static struct { USHORT head[7]; DLGTITEM item; } t;
+#pragma pack( push, 1 )
+    static struct { USHORT head[7]; struct item item; } t;
+#pragma pack( pop )
     t.head[0] = sizeof( t );        /* cbTemplate */
     t.head[2] = 850;                /* codepage */
     t.head[3] = sizeof( t.head );   /* offadlgti */

@@ -495,12 +495,13 @@ impl WindowManager {
     pub fn change_focus(&mut self, hwnd: u32, flags: u32) {
         let frame = self.find_frame_for_hwnd(hwnd);
         let shown = self.get_window(frame).is_some_and(|w| w.visible);
-        (self.focus.flags, self.focus.asked) = (flags, true);
         if hwnd != 0 && shown && self.is_frame(frame) && !self.frame_disabled(frame) && self.focus.frame != frame {
             self.claim_activation(frame);
             if flags & (FC_NOBRINGTOTOP | FC_NOBRINGTOPFIRSTWINDOW) == 0 { self.z_push_top(frame); }
         }
         self.move_focus(hwnd);
+        // Nothing moved: the flags are not the next change's.
+        if self.focus.moved.load(Ordering::Relaxed) != NOBODY { (self.focus.flags, self.focus.asked) = (flags, true); }
         self.tell_focus();
     }
 
@@ -910,6 +911,26 @@ mod tests {
             assert_eq!((sent.iter().filter(|m| lost(m)).count(), posted.len()), if asked { (4, 0) } else { (0, 4) });
             assert_eq!(sent.iter().filter(|m| !lost(m)).count(), 4);
             assert_eq!(posted.last().map(|m| (m.1, m.3)), (!asked).then_some((WM_ACTIVATE, theirs)));
+        }
+    }
+
+    /// A call that changes nothing leaves nothing for the next change: that
+    /// one is posted to another thread all the same, and told whole.
+    #[test]
+    fn a_call_that_changes_nothing_is_forgotten() {
+        for flags in [0, FC_NOSETFOCUS | FC_NOSETACTIVE] {
+            let t = two();
+            {
+                let mut wm = t.loader.shared.window_mgr.lock_or_recover();
+                let q = wm.create_mq(437);
+                wm.tid_to_hmq.insert(5, t.hmq);
+                wm.tid_to_hmq.insert(TID, q);
+                for h in [t.frame[1], t.client[1], t.child[1]] { wm.get_window_mut(h).unwrap().hmq = q; }
+            }
+            let has_it = t.loader.shared.window_mgr.lock_or_recover().focus_receiver();
+            assert!(t.told(|l| l.win_focus_change(TID, has_it, flags)).0.is_empty() && t.posted().is_empty());
+            let (sent, _) = t.told(|l| ApiResult::Normal(l.shared.window_mgr.lock_or_recover().set_active_window(t.frame[1]).into()));
+            assert_eq!((sent.len(), t.posted().len()), (4, 4));
         }
     }
 

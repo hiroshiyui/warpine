@@ -974,7 +974,7 @@ impl Loader {
                 if q != 0 {
                     wm.queue_sent(q, SentMessage::message(None, h, msg, mp1, mp2));
                 }
-            } else if let Some(q) = wm.find_hmq_for_hwnd(h) {
+            } else if let Some(q) = wm.find_hmq_for_hwnd(h) && super::pm_foreign::post_taken(&wm, h, msg, mp1, mp2) {
                 let (a, b) = for_window(&wm, h, mp1, mp2);
                 wm.post_wide_to_queue(q, h, msg, a, b);
             }
@@ -1221,6 +1221,7 @@ impl Responder for Loader {
             ServerMsg::Deactivate { frame, new_active, seq } => wm.deactivate_frame(frame, new_active, seq),
             ServerMsg::Active { frame } => wm.session_active = frame,
             ServerMsg::SystemModal { window } => wm.system_modal.session = window,
+            ServerMsg::SystemModalEnded => wm.system_modal.let_go = true,
             ServerMsg::WorkArea { x, y, width, height, taskbar } => {
                 let first = wm.session_work_area.is_none();
                 wm.session_work_area = Some((x, y, width, height));
@@ -1330,6 +1331,7 @@ impl Loader {
                 } else {
                     hwnd
                 };
+                if !super::pm_foreign::post_taken(&wm, to, msg, mp1, mp2) { return WinReply::Failed; }
                 let (a, b) = for_window(&wm, to, mp1, mp2);
                 value(wm.find_hmq_for_hwnd(to).is_some_and(|q| wm.post_wide_to_queue(q, to, msg, a, b)))
             }
@@ -1480,6 +1482,11 @@ mod tests {
         // A built-in window reads 32 bits: the low halves, nothing lowered.
         let button = loader.shared.window_mgr.lock_or_recover().create_window("WC_BUTTON".into(), frame, hmq);
         assert_eq!(loader.answer(3, button, &WinCall::Post { msg: 0x1003, mp1: WIDE, mp2: 5 }), Some(WinReply::Value(1)));
+        // A pointer of another program's is not posted to it either.
+        let queued = || loader.shared.window_mgr.lock_or_recover().msg_queues.values().map(|q| q.lock_or_recover().messages.len()).sum::<usize>();
+        let before = queued();
+        assert_eq!(loader.answer(4, button, &WinCall::Post { msg: super::super::constants::MM_QUERYITEMTEXT, mp1: 1, mp2: 0x20_0000 }), Some(WinReply::Failed));
+        assert_eq!(queued(), before);
         let posted = {
             let mq = loader.shared.window_mgr.lock_or_recover().get_mq(hmq).unwrap();
             let m = mq.lock_or_recover().messages.pop_front().unwrap();
