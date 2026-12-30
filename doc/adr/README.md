@@ -208,7 +208,7 @@ A changed decision gets a new record that supersedes the old one; the old record
 | [0198](0198-we-dlls.md) | WE DLLs | Accepted | 2026-12-13; addendum 2026-12-16: `WinLoadLibrary` & co., C++ across a WE DLL and its GDB companion tested |
 | [0199](0199-session-restore.md) | Session restore | Accepted | 2026-12-13 |
 | [0200](0200-package-starter.md) | The package starter | Accepted | 2026-12-16 |
-| [0201](0201-gpi-segments-retained-drawing.md) | GPI segments as kept drawing operations | Accepted | 2026-12-16 |
+| [0201](0201-gpi-segments-retained-drawing.md) | GPI segments as kept drawing operations | Accepted; decisions 1, 2, 3 and 5 superseded by 0250 | 2026-12-16 |
 | [0202](0202-pdf-printer.md) | The PDF printer | Accepted | 2026-12-16 |
 | [0203](0203-guest-physical-addresses-at-64-bits.md) | Guest-physical addresses at 64 bits in the host, in stages | Accepted | 2026-12-16 |
 | [0204](0204-host-settings-and-configuration-program.md) | Where the session's settings live, and the configuration program | Accepted | 2026-12-16 |
@@ -257,3 +257,4 @@ A changed decision gets a new record that supersedes the old one; the old record
 | [0247](0247-the-kernel-calls-errors-and-limits.md) | The kernel calls: their errors, limits and promises | Accepted | 2026-12-28 |
 | [0248](0248-servo-on-warpine.md) | Porting Servo, and what WE needs for it | Accepted | 2026-12-29 |
 | [0249](0249-windows-messages-and-controls.md) | Windows, messages and controls: their errors, order and promises | Accepted | 2026-12-30 |
+| [0250](0250-segments-keep-calls.md) | Segments keep what was asked for, not what was drawn | Accepted | 2026-12-31 |

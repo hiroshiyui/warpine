@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-12-16)
+Accepted (2026-12-16); decisions 1, 2, 3 and 5 are superseded by ADR-0250 (2026-12-31)
 
 ## Context
 
