@@ -51,6 +51,9 @@ pub struct MessageInput {
     advance: Option<u32>,
     /// Threads whose call has asked: made again, it asks no more.
     asked: HashSet<u32>,
+    /// Threads with such a hook since a `WinCheckInput`: one that waits in
+    /// `WinGetMsg` asks again.
+    look: HashSet<u32>,
 }
 
 impl MessageInput {
@@ -67,10 +70,24 @@ impl MessageInput {
     pub fn forget_thread(&mut self, tid: u32) {
         if self.asking.as_ref().is_some_and(|a| a.0 == tid) { self.asking = None; }
         self.asked.remove(&tid);
+        self.look.remove(&tid);
     }
 }
 
 impl WindowManager {
+    /// `WinCheckInput`: the threads with a message-input hook ask it again.
+    pub(super) fn look_for_simulated_input(&mut self) {
+        let threads: Vec<(u32, u32)> = self.tid_to_hmq.iter().map(|(&t, &q)| (t, q))
+            .filter(|&(_, q)| self.hooks.has_hook(q, HK_MSGINPUT)).collect();
+        for (tid, hmq) in threads {
+            self.message_input.look.insert(tid);
+            self.wake_queue(hmq);
+        }
+    }
+
+    /// Whether waiting thread `tid` is to ask its message-input hooks again.
+    pub(super) fn takes_look(&mut self, tid: u32) -> bool { self.message_input.look.remove(&tid) }
+
     /// Input event `ev` as the mouse or the keyboard would give it: the
     /// pointer moves, the key goes down or up, and the event is routed;
     /// `no_record` keeps it from the journal-record hooks.
@@ -99,6 +116,7 @@ impl super::Loader {
     pub(super) fn asks_message_input(&self, tid: u32, first: u32, last: u32) -> bool {
         let hmq = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
+            if !wm.message_input.asked.contains(&tid) { wm.message_input.look.remove(&tid); }
             if wm.message_input.asked.remove(&tid) || wm.hooks.playback().is_some() { return false; }
             wm.thread_queue(tid)
         };
@@ -316,12 +334,12 @@ mod tests {
         run(&l, GET, |_, _| Some((WM_MOUSEMOVE, 0, 40, 50, 0)));
         {
             let wm = l.shared.window_mgr.lock_or_recover();
-            assert_eq!(wm.key_state.pointer, (40, 50));
+            assert_eq!(wm.key_state.pointer.get(), (40, 50));
             assert_eq!(wm.pending_input(), 1);
         }
         run(&l, GET, |_, _| Some((WM_PAINT, 0, 1, 1, 0)));
         let wm = l.shared.window_mgr.lock_or_recover();
-        assert_eq!((wm.pending_input(), wm.key_state.pointer), (1, (40, 50)));
+        assert_eq!((wm.pending_input(), wm.key_state.pointer.get()), (1, (40, 50)));
     }
 
     #[test]

@@ -236,10 +236,10 @@ pub const QS_SEM2: u32 = 0x0080;
 pub const QS_SEM3: u32 = 0x0100;
 pub const QS_SEM4: u32 = 0x0200;
 pub const QS_SENDMSG: u32 = 0x0400;
-const WM_SEM1: u32 = 0x0025;
-const WM_SEM2: u32 = 0x0026;
-const WM_SEM3: u32 = 0x0027;
-const WM_SEM4: u32 = 0x0028;
+pub const WM_SEM1: u32 = 0x0025;
+pub const WM_SEM2: u32 = 0x0026;
+pub const WM_SEM3: u32 = 0x0027;
+pub const WM_SEM4: u32 = 0x0028;
 
 /// One thing in a queue as `WinQueryQueueStatus` tells them apart: a
 /// queued message, an input event (its serial number) or a message another
@@ -302,21 +302,29 @@ pub struct PointerTarget {
 /// Where a queued message ranks when a thread reads its queue. The PM
 /// Reference ranks `WM_TIMER` "lower than all other messages except
 /// WM_SEM4" and the `WM_PAINT` / `WM_TIMER` messages the system generates
-/// below `WM_SEM2`, itself "lower than any other message": so posted
-/// messages and input come first, then `WM_PAINT`, then `WM_TIMER`.
-/// (Warpine has no `WM_SEMn` messages.)
+/// below `WM_SEM2`, itself "lower than any other message", and `WM_SEM1`
+/// "higher than any other type of message": input comes behind the posted
+/// messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rank {
+    Sem1,
     Posted,
+    Sem2,
     Paint,
+    Sem3,
     Timer,
+    Sem4,
 }
 
 impl Rank {
     pub fn of(msg: u32) -> Rank {
         match msg {
+            WM_SEM1 => Rank::Sem1,
+            WM_SEM2 => Rank::Sem2,
             WM_PAINT => Rank::Paint,
+            WM_SEM3 => Rank::Sem3,
             WM_TIMER => Rank::Timer,
+            WM_SEM4 => Rank::Sem4,
             _ => Rank::Posted,
         }
     }
@@ -362,6 +370,7 @@ impl WindowManager {
             let i = mq.messages.iter().position(|m| Rank::of(m.msg) == rank && pass(wm, m))?;
             if remove { mq.messages.remove(i) } else { mq.messages.get(i).cloned() }
         };
+        if let Some(m) = take(self, Rank::Sem1) { return Some(m); }
         let posted = take(self, Rank::Posted);
         // It is done with the input it read before, and with what that
         // posted to it: a message its filter keeps back waits still.
@@ -390,20 +399,20 @@ impl WindowManager {
                         self.handling.insert(hmq);
                         self.next_input(hmq, true, |_| true)
                     } else { Some(probe) },
-                _ => take(self, Rank::Paint).or_else(|| take(self, Rank::Timer)),
+                _ => [Rank::Sem2, Rank::Paint, Rank::Sem3, Rank::Timer, Rank::Sem4].into_iter().find_map(|rank| take(self, rank)),
             }
         })
     }
 
     /// A message the thread of queue `mq` reads: stamped with the time and
-    /// pointer position now if it has none yet (a message that is not
-    /// input), and remembered as the queue's last message
+    /// pointer position now if it has none yet (one put into the queue
+    /// without `PM_MsgQueue::post`), and remembered as the queue's last message
     /// (`WinQueryMsgTime` / `WinQueryMsgPos`).
     fn note_read(&self, mq: &std::sync::Arc<std::sync::Mutex<super::pm_types::PM_MsgQueue>>,
                  mut m: OS2Message) -> OS2Message {
         if m.time == 0 {
             m.time = super::stubs::ms_count();
-            (m.x, m.y) = self.key_state.pointer;
+            (m.x, m.y) = self.key_state.pointer.get();
         }
         let mut q = mq.lock_or_recover();
         q.last_msg_time = m.time;
@@ -438,7 +447,7 @@ impl WindowManager {
             log::warn!("system input queue full: event dropped");
             return;
         }
-        let pos = self.key_state.pointer;
+        let pos = self.key_state.pointer.get();
         // Input from the desktop server (ADR-0052) carries its token, which
         // is acknowledged once the program has read the event (ADR-0160).
         let token = self.input_tag;
@@ -637,7 +646,9 @@ impl WindowManager {
         }
         let mut q = mq.lock_or_recover();
         now.extend(q.messages.iter().map(|m| StatusKey::Message {
-            flag: status_flag(m.msg), hwnd: m.hwnd, msg: m.msg, mp1: m.mp1, mp2: m.mp2,
+            // Input a program posted is a posted message, not input.
+            flag: match status_flag(m.msg) { QS_KEY | QS_MOUSEBUTTON | QS_MOUSEMOVE => QS_POSTMSG, flag => flag },
+            hwnd: m.hwnd, msg: m.msg, mp1: m.mp1, mp2: m.mp2,
         }));
         now.extend(q.sent.iter().map(|s| StatusKey::Sent { hwnd: s.hwnd, id: s.id, kind: s.kind }));
         let current = now.iter().fold(0, |acc, k| acc | k.flag());
@@ -1012,8 +1023,19 @@ impl WindowManager {
 
     /// Window `hwnd` answered `WM_HITTEST` with `answer` for the pointer
     /// event at the head of the input queue.
-    pub fn hit_test_answered(&mut self, hwnd: u32, answer: i32) {
-        if self.hit_ask.is_none_or(|a| a.hwnd != hwnd) { return; }
+    /// Whether an alarm is to sound for it: a press answered `HT_ERROR`.
+    pub fn hit_test_answered(&mut self, hwnd: u32, answer: i32) -> bool {
+        let press = self.input.front().is_some_and(|front| match front.ev {
+            InputEvent::Chrome { .. } => true,
+            InputEvent::Pointer { msg, .. } => is_press(msg),
+            _ => false,
+        });
+        if self.hit_ask.is_none_or(|a| a.hwnd != hwnd) { return false; }
+        self.hit_test_taken(hwnd, answer);
+        press && answer == HT_ERROR
+    }
+
+    fn hit_test_taken(&mut self, hwnd: u32, answer: i32) {
         self.hit_ask = None;
         let Some(front) = self.input.front_mut() else { return };
         // A chrome press: the GUI thread carries it out on HT_NORMAL (any
@@ -1034,8 +1056,7 @@ impl WindowManager {
             HT_TRANSPARENT if front.skip.len() < MAX_HIT_SKIPS => front.skip.push(hwnd),
             HT_DISCARD | HT_TRANSPARENT => self.pop_input(),
             HT_ERROR => {
-                // A press still brings its frame forward (the alarm is not
-                // sounded).
+                // A press still brings its frame forward.
                 if is_press(msg) && let Some(t) = self.pointer_target(msg, x, y) && !t.held {
                     self.activate_by_click(t.frame);
                 }
@@ -1109,7 +1130,7 @@ impl WindowManager {
         self.invalidate_window_only(focus);
     }
 
-    fn wake_queue(&self, hmq: u32) {
+    pub(super) fn wake_queue(&self, hmq: u32) {
         if let Some(mq) = self.get_mq(hmq) {
             mq.lock_or_recover().cond.notify_all();
         }

@@ -820,7 +820,7 @@ impl Loader {
     }
 
     /// The menu bar (`FID_MENU`) of `frame`, if it has one with items.
-    fn frame_menu_bar(&self, frame: u32) -> Option<u32> {
+    pub(super) fn frame_menu_bar(&self, frame: u32) -> Option<u32> {
         let wm = self.shared.window_mgr.lock_or_recover();
         wm.find_child_by_id(frame, FID_MENU)
             .filter(|&m| wm.get_window(m).is_some_and(|w| w.class_name == "#Menu" && !w.menu_items.is_empty()))

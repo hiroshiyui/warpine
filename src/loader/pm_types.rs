@@ -92,14 +92,33 @@ pub struct PM_MsgQueue {
     /// (`pm_answering.rs`).
     pub reads: u64,
     pub reading: bool,
+    /// Where the pointer is (`InputState::pointer`).
+    pub pointer: super::pm_keystate::PointerAt,
 }
 
 impl PM_MsgQueue {
     /// Post `m` and wake the queue's thread: `false`, and nothing posted,
     /// when the queue already holds `MAX_POSTED_MESSAGES` (as
     /// `WinPostMsg` fails on a full queue; ADR-0191).
-    pub fn post(&mut self, m: OS2Message) -> bool {
+    ///
+    /// `m` gets the time and the pointer's position of now ("the time and
+    /// pointer position when this function is called", `WinPostMsg`). A
+    /// `WM_SEMn` is merged with the one waiting for the same window, its
+    /// bits added, in a full queue too.
+    pub fn post(&mut self, mut m: OS2Message) -> bool {
+        use super::pm_input::{WM_SEM1, WM_SEM4};
+        if (WM_SEM1..=WM_SEM4).contains(&m.msg)
+            && let Some(waiting) = self.messages.iter_mut().find(|w| w.msg == m.msg && w.hwnd == m.hwnd) {
+            waiting.mp1 |= m.mp1;
+            if let (Some(all), Some(new)) = (&mut waiting.wide, m.wide) { all[0] |= new[0]; }
+            self.cond.notify_one();
+            return true;
+        }
         if self.messages.len() >= super::pm_minmax::MAX_POSTED_MESSAGES { return false; }
+        if m.time == 0 {
+            m.time = super::stubs::ms_count();
+            (m.x, m.y) = self.pointer.get();
+        }
         self.messages.push_back(m);
         self.cond.notify_one();
         true
@@ -880,6 +899,10 @@ pub struct WindowManager {
     pub clipboard_given: Option<u32>,
     pub(super) accel_tables: HashMap<u32, Vec<AccelEntry>>,
     pub(super) window_accel: HashMap<u32, u32>, // hwnd → haccel
+    pub(super) queue_accel: HashMap<u32, u32>, // hmq → haccel
+    /// The `DDEINIT` blocks made for windows of this program that nobody
+    /// freed yet as far as is known (`pm_dde.rs`).
+    pub(super) dde_inits: std::collections::HashSet<u32>,
     /// Codepage of each accelerator table (`ACCELTABLE.codepage`, pm_accel.rs).
     pub(super) accel_codepages: HashMap<u32, u16>,
     /// Frames whose title bars flash (`WinFlashWindow`, pm_frame.rs).
@@ -1231,6 +1254,8 @@ impl WindowManager {
             clipboard_given: None,
             accel_tables: HashMap::new(),
             window_accel: HashMap::new(),
+            queue_accel: HashMap::new(),
+            dde_inits: Default::default(),
             accel_codepages: HashMap::new(),
             frame_flash: Default::default(),
             next_hwnd: 0x1000,
@@ -1498,6 +1523,7 @@ impl WindowManager {
             status_seen: Default::default(),
             reads: 0,
             reading: false,
+            pointer: self.key_state.pointer.clone(),
         })));
         self.next_hmq += 1;
         h
@@ -1570,6 +1596,7 @@ impl WindowManager {
         self.owner_drawing.remove(&hmq);
         self.handling.remove(&hmq);
         self.im32.drop_queue(hmq);
+        self.queue_accel.remove(&hmq);
         // The queue's cursor goes with it.
         if let Some(c) = self.cursors.remove(&hmq) {
             self.mark_dirty(c.hwnd);
@@ -1637,6 +1664,11 @@ impl WindowManager {
         } else {
             self.window_accel.insert(hwnd, haccel);
         }
+    }
+
+    /// The accelerator table of queue `hmq`, or none.
+    pub fn set_queue_accel(&mut self, hmq: u32, haccel: u32) {
+        if haccel == 0 { self.queue_accel.remove(&hmq); } else { self.queue_accel.insert(hmq, haccel); }
     }
 
     pub fn translate_accel(&self, hwnd: u32, key: u16, flags: u16) -> Option<u16> {
@@ -2099,7 +2131,12 @@ impl WindowManager {
         self.accel_tables.get(&haccel)
     }
 
-    /// The accelerator table set for `hwnd` (0 = the queue's table).
+    /// The accelerator table set for queue `hmq`.
+    pub fn accel_table_of_queue(&self, hmq: u32) -> Option<&Vec<AccelEntry>> {
+        self.accel_tables.get(self.queue_accel.get(&hmq)?)
+    }
+
+    /// The accelerator table set for `hwnd`.
     pub fn accel_table_of(&self, hwnd: u32) -> Option<&Vec<AccelEntry>> {
         self.accel_tables.get(self.window_accel.get(&hwnd)?)
     }
@@ -3349,7 +3386,7 @@ mod tests {
             input_seq: _, session_work_area: _, handle_slot: _, activation_claimed: _, remote_sends: _, own_sends: _,
             session_link: _, input_tag: _, input_tag_used: _, input_ack: _, handling: _, vio_screen: _, vio_cell: _, vio_screen_cell_h: _,
             session_scale: _, system_modal_dialog: _, sys_colors: _, key_state: _, pending_guest_frees: _, destroyed: _, owner_drawing: _,
-            hooks: _, atoms: _, start_options: _, start_given: _, playback: _,
+            hooks: _, atoms: _, start_options: _, start_given: _, playback: _, queue_accel: _, dde_inits: _,
         } = &wm;
     }
 

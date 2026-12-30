@@ -724,6 +724,12 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   a thread that ends or a sender that is killed leaves nobody waiting, and the default procedure's `WM_CHAR` reaches the owner with a send hook set;
   ok/FAIL line per check *Calls:*
   WinSendMsg, WinSendDlgItemMsg, WinBroadcastMsg, WinInSendMsg, WinSetFocus, WinWaitEventSem, WinRequestMutexSem, WinWaitMuxWaitSem, WinSetHook, DosKillThread
+- **pm_queue_test** — What a message queue does with what is in it (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
+  `WM_SEM1` to `WM_SEM4` merged and in their places, the time a message was posted at, stopped timers;
+  `WM_TRANSLATEACCEL` to a window and its subclassed frame, a queue's accelerator table, a disabled item's key;
+  `WinCheckInput` for a thread that waits, a hook PM would never call, the main windows by `WinQueryWindow`, the default for `WM_DDE_INITIATE`;
+  ok/FAIL line per check *Calls:*
+  WinPostMsg, WinGetMsg, WinPeekMsg, WinStopTimer, WinSetAccelTable, WinTranslateAccel, WinCheckInput, WinSetHook, WinQueryWindow, WinBroadcastMsg
 - **pm_input_test** — What a window is told of the pointing device and the keyboard (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
   clicks, motions and chords, what is asked for with them (`WM_SINGLESELECT`, `WM_OPEN`, `WM_BEGINDRAG`, `WM_CONTEXTMENU` …) by the mouse and by keys, and the system values that say which asks for what;
   one `WM_CHAR` for a key and its character;

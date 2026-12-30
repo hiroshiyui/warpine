@@ -282,7 +282,7 @@ impl Loader {
             } else if wm.drag.session.is_some() {
                 Err(PMERR_ALREADY_DRAGGING)
             } else {
-                let pos = wm.key_state.pointer;
+                let pos = wm.key_state.pointer.get();
                 let again = wm.drag.lazy.is_some();
                 // A target keeps its place; it is asked again about the
                 // new drag set.

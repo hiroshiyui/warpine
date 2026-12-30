@@ -85,6 +85,7 @@ fn leave_of_chain(then: &ChainThen) -> Leave {
         // typed after the answer: nothing was begun.
         ChainThen::Return(_) | ChainThen::ReturnRaised(_) | ChainThen::ReturnWide(_) | ChainThen::ReturnLast
         | ChainThen::ReturnStopped | ChainThen::Again { .. } | ChainThen::SendHooked { .. } | ChainThen::MinMaxAsked { .. } | ChainThen::Message { .. }
+        | ChainThen::Accelerator { .. }
         | ChainThen::DialogMnemonic { .. } | ChainThen::MleOverflow { .. } | ChainThen::SomStoreLast { .. }
         | ChainThen::SomFindClassNamed { .. } | ChainThen::SomFindInFile { .. }
         | ChainThen::SomIrRepository { .. } | ChainThen::HelpSubitemNotFound { .. } | ChainThen::HelpKeys { .. }
@@ -275,7 +276,7 @@ impl Loader {
         let free = |block: u32| if block != 0 { self.shared.mem_mgr.lock_or_recover().free(block); };
         match chain.then {
             ChainThen::Return(_) | ChainThen::ReturnRaised(_) | ChainThen::ReturnWide(_) | ChainThen::ReturnLast
-            | ChainThen::ReturnStopped | ChainThen::Again { .. } | ChainThen::SendHooked { .. } | ChainThen::MinMaxAsked { .. } | ChainThen::Message { .. }
+            | ChainThen::ReturnStopped | ChainThen::Again { .. } | ChainThen::SendHooked { .. } | ChainThen::MinMaxAsked { .. } | ChainThen::Message { .. } | ChainThen::Accelerator { .. }
             | ChainThen::DialogMnemonic { .. } | ChainThen::MleOverflow { .. } | ChainThen::SomStoreLast { .. }
             | ChainThen::SomFindClassNamed { .. } | ChainThen::SomFindInFile { .. }
             | ChainThen::SomIrRepository { .. } | ChainThen::HelpSubitemNotFound { .. } | ChainThen::HelpKeys { .. }

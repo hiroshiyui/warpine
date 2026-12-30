@@ -28,7 +28,9 @@
  *     clients get it;
  *   - WinSetWindowText, read back with WinQueryWindowText;
  *   - WinDestroyWindow fails, as for another thread's window;
- *   - WinPostMsg, which B receives with its parameters;
+ *   - WinPostMsg, which B receives with its parameters, and WinPostQueueMsg
+ *     to the queue QWL_HMQ of its window names, which this program's own
+ *     queue does not get;
  *   - WinSetWindowPos (move and size: B's client gets WM_SIZE), then
  *     WinSetActiveWindow: B becomes the active window, A loses activation,
  *     and WinQueryActiveWindow in A names B;
@@ -64,6 +66,7 @@
 #define WM_XECHO    ( WM_USER + 4 )   /* to A: returns mp1 * 2 */
 #define WM_XBPOST   ( WM_USER + 5 )   /* broadcast, posted */
 #define WM_XBSEND   ( WM_USER + 6 )   /* broadcast, sent */
+#define WM_XQUEUE   ( WM_USER + 7 )   /* to B's queue, for no window */
 #define LIST_ITEM   "In program B"
 #define USER_WORD   0x5741524BUL  /* 'WARK' */
 
@@ -97,6 +100,7 @@ typedef struct {
     LONG  b_bcast_send;         /* WM_XBSEND's mp1 at B */
     LONG  veto_maximize;        /* B's client refuses SWP_MAXIMIZE */
     LONG  b_minmax;             /* WM_MINMAXFRAME calls at B */
+    LONG  b_queue;              /* WM_XQUEUE's mp1 in B's queue */
     ULONG child_list;           /* B's list box, one item */
     char  text[32];             /* a buffer both programs have */
 } SHARED;
@@ -109,7 +113,7 @@ static int     step = 0;
 static int     waited = 0;
 static int     a_deactivated = 0;
 static int     a_in_send = -1;          /* WinInSendMsg in A's WM_XECHO */
-static LONG    a_bcast_post = 0, a_bcast_send = 0;
+static LONG    a_bcast_post = 0, a_bcast_send = 0, a_queue = 0;
 static int     n_checks = 0, n_passed = 0;
 
 static void write_stdout( const char *s )
@@ -335,6 +339,8 @@ static void change_calls( void )
     SWP  swp;
 
     check( "WinPostMsg", WinPostMsg( sh->child_client, WM_XPROC, MPFROMLONG( 42 ), MPFROMLONG( 4242 ) ), TRUE );
+    check( "WinPostQueueMsg to the other program's queue",
+           WinPostQueueMsg( (HMQ)WinQueryWindowULong( sh->child_client, QWL_HMQ ), WM_XQUEUE, MPFROMLONG( 99 ), 0 ), TRUE );
     check( "WinBroadcastMsg(HWND_DESKTOP, BMSG_POST)",
            WinBroadcastMsg( HWND_DESKTOP, WM_XBPOST, MPFROMLONG( 77 ), 0, BMSG_POST | BMSG_DESCENDANTS ), TRUE );
     check( "WinBroadcastMsg(HWND_DESKTOP, BMSG_SEND)",
@@ -352,7 +358,7 @@ static void change_calls( void )
 /* What reaches the child, and the activation, once it arrived. */
 static BOOL arrived( void )
 {
-    return sh->posted_mp1 == 42 && sh->b_sized_cx != 0 && sh->b_activated && a_deactivated
+    return sh->posted_mp1 == 42 && sh->b_queue != 0 && sh->b_sized_cx != 0 && sh->b_activated && a_deactivated
         && sh->b_bcast_post == 77 && sh->b_bcast_send == 88 && a_bcast_post == 77
         && WinQueryActiveWindow( HWND_DESKTOP ) == sh->child_frame;
 }
@@ -361,6 +367,8 @@ static void arrival_checks( void )
 {
     check( "the posted message reached the other program", sh->posted_mp1, 42 );
     check( "  with its second parameter", sh->posted_mp2, 4242 );
+    check( "the message for its queue too", sh->b_queue, 99 );
+    check( "  and not this program's", a_queue, 0 );
     check( "the posted broadcast reached the other program", sh->b_bcast_post, 77 );
     check( "  and this one", a_bcast_post, 77 );
     check( "the sent broadcast reached the other program", sh->b_bcast_send, 88 );
@@ -560,8 +568,13 @@ int main( void )
         if( start_child() != NO_ERROR ) write_stdout( "pm_xproc_test: cannot start the child\r\n" );
     }
 
-    while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) )
+    while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) ) {
+        if( qmsg.msg == WM_XQUEUE && qmsg.hwnd == NULLHANDLE ) {
+            if( is_child ) sh->b_queue = LONGFROMMP( qmsg.mp1 );
+            else a_queue = LONGFROMMP( qmsg.mp1 );
+        }
         WinDispatchMsg( hab, &qmsg );
+    }
 
     if( !is_child ) {
         sprintf( line, "pm_xproc_test: done %d/%d\r\n", n_passed, n_checks );

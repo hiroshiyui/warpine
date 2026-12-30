@@ -50,6 +50,7 @@ static void input(void)
     HACCEL table = WinCreateAccelTable(hab, &one);
     needs("an accelerator table", table != NULLHANDLE);
 
+    P(WinDispatchMsg, PMERR_PARAMETER_OUT_OF_RANGE, "no message", WinDispatchMsg(hab, NULL) == 0);
     P(WinGetKeyState, PMERR_INVALID_HWND, "no such desktop", WinGetKeyState(BAD_HWND, VK_SHIFT) == 0);
     P(WinGetPhysKeyState, PMERR_INVALID_HWND, "no such desktop", WinGetPhysKeyState(BAD_HWND, 1) == 0);
     P(WinQueryPointerPos, PMERR_INVALID_HWND, "no such desktop", !WinQueryPointerPos(BAD_HWND, &pt));
@@ -116,6 +117,7 @@ void messages_without_queue(void)
     POINTL pt;
     P(WinGetMsg, PMERR_NO_MSG_QUEUE, "a thread without a queue", !WinGetMsg(hab, &qmsg, NULLHANDLE, 0, 0));
     P(WinPeekMsg, PMERR_NO_MSG_QUEUE, "a thread without a queue", !WinPeekMsg(hab, &qmsg, NULLHANDLE, 0, 0, PM_NOREMOVE));
+    P(WinSetAccelTable, PMERR_NO_MSG_QUEUE, "no queue for it", !WinSetAccelTable(hab, NULLHANDLE, NULLHANDLE));
     P(WinGetDlgMsg, PMERR_NO_MSG_QUEUE, "a thread without a queue", !WinGetDlgMsg(frame, &qmsg));
     P(WinCallMsgFilter, PMERR_NO_MSG_QUEUE, "a thread without a queue", !WinCallMsgFilter(hab, &qmsg, 1));
     P(WinWaitMsg, PMERR_NO_MSG_QUEUE, "a thread without a queue", !WinWaitMsg(hab, 0, 0));

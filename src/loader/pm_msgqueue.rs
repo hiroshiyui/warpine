@@ -31,6 +31,8 @@ pub(super) enum Taken {
     HitTest(super::pm_input::HitAsk),
     /// As [`Got::AutoDispatch`]: taken out of the queue, to be sent.
     AutoDispatch([u32; 4], Option<[u64; 2]>),
+    /// As [`Got::LookAgain`].
+    LookAgain,
     /// As [`Got::CheckFilter`].
     CheckFilter,
 }
@@ -49,6 +51,9 @@ pub(super) enum Got {
     /// (`SMI_AUTODISPATCH`, `pm_interest.rs`): `[hwnd, msg, mp1, mp2]`,
     /// taken from the queue; the thread sends it, then reads again.
     AutoDispatch([u32; 4], Option<[u64; 2]>),
+    /// `WinCheckInput` asks a waiting `WinGetMsg` to ask its message-input
+    /// hooks again: the call is made again.
+    LookAgain,
     /// A message the check-filter hooks are to be asked about
     /// (`pm_checkfilter.rs`), left in the queue: the thread asks, then
     /// reads again.
@@ -155,8 +160,11 @@ impl super::Loader {
             Some(Got::AutoDispatch(m, wide)) => self.auto_dispatch(vcpu_id, m, wide, ordinal),
             Some(Got::HitTest(a)) => self.hit_test_chain(vcpu_id, a, AfterSent::Rerun(ordinal)),
             Some(Got::CheckFilter) => self.check_filter_chain(vcpu_id, ordinal),
+            Some(Got::LookAgain) => self.start_chain(super::pm_hook::CallChain::new(vcpu_id, Vec::new(), false,
+                super::pm_hook::ChainThen::Again { ordinal })),
             Some(_) if !hooks.is_empty() || !recorders.is_empty() =>
                 self.input_hook_chain(vcpu_id, recorders, hooks, ordinal, pqmsg, PM_REMOVE, false),
+            Some(Got::Message(WM_CHAR)) if let Some(r) = self.accelerator_chain(vcpu_id, pqmsg, false) => r,
             Some(Got::Message(msg)) => ApiResult::Normal((msg != WM_QUIT) as u32),
             None => ApiResult::Normal(0),
         }
@@ -204,13 +212,16 @@ impl super::Loader {
         if found.is_some() && (!hooks.is_empty() || !recorders.is_empty()) {
             return self.input_hook_chain(vcpu_id, recorders, hooks, ordinal, pqmsg, fl, true);
         }
+        if fl & PM_REMOVE != 0 && matches!(found, Some(Got::Message(WM_CHAR)))
+            && let Some(r) = self.accelerator_chain(vcpu_id, pqmsg, true) {
+            return r;
+        }
         ApiResult::Normal(found.is_some() as u32)
     }
 
-    /// Whether `pqmsg` may take the QMSG a message call writes (NULL: none
-    /// is written), checked before a message is taken from the queue.
+    /// Whether `pqmsg` may take the QMSG a message call writes, checked before a message is taken from the queue.
     pub(super) fn qmsg_out_ok(&self, pqmsg: u32) -> bool {
-        pqmsg == 0 || self.guest_output_ok(pqmsg, super::pm_hook::QMSG_BYTES)
+        pqmsg != 0 && self.guest_output_ok(pqmsg, super::pm_hook::QMSG_BYTES)
     }
 
     /// WinGetMsg / WinPeekMsg: take the first message of the calling
@@ -228,7 +239,7 @@ impl super::Loader {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn next_message(&self, vcpu_id: u32, pqmsg: u32, hwnd_filter: u32, first: u32, last: u32,
                     fl: u32, wait: bool, translate: bool) -> Option<Got> {
-        let taken = self.take_message(vcpu_id, hwnd_filter, first, last, fl, wait, translate, true)?;
+        let taken = self.take_message(vcpu_id, hwnd_filter, first, last, fl, wait, translate, true, pqmsg != 0 && fl & PM_REMOVE != 0)?;
         Some(match taken {
             Taken::Message(msg) => {
                 if pqmsg != 0 {
@@ -247,6 +258,7 @@ impl super::Loader {
             Taken::HitTest(a) => Got::HitTest(a),
             Taken::AutoDispatch(m, wide) => Got::AutoDispatch(m, wide),
             Taken::CheckFilter => Got::CheckFilter,
+            Taken::LookAgain => Got::LookAgain,
         })
     }
 
@@ -254,9 +266,10 @@ impl super::Loader {
     /// `QMSG` in guest memory (`WinTrackRect`'s loop reads its input so).
     /// With `check` a message in a range is put to the check-filter hooks
     /// first (`WinGetMsg`, `WinPeekMsg`, `WinWaitMsg`; `pm_checkfilter.rs`).
+    /// `asks`: the caller goes on with `accelerator_chain`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn take_message(&self, vcpu_id: u32, hwnd_filter: u32, first: u32, last: u32,
-                    fl: u32, wait: bool, translate: bool, check: bool) -> Option<Taken> {
+                    fl: u32, wait: bool, translate: bool, check: bool, asks: bool) -> Option<Taken> {
         let (hmq, mq_arc) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let hmq = wm.tid_to_hmq.get(&vcpu_id).copied().unwrap_or(0);
@@ -290,7 +303,9 @@ impl super::Loader {
                 // Keystrokes that are accelerators arrive as the command
                 // they stand for.
                 let mut msg = raw.clone();
-                if translate { self.translate_queued_accelerator(&mut msg); }
+                // (Not one a window of the program is to be asked about
+                // first: `accelerator_chain`, by the call.)
+                if translate && !(asks && self.asks_for_accelerator(&msg)) { self.translate_queued_accelerator(&mut msg); }
                 // Message interest (pm_interest.rs): a message of no
                 // interest is dropped, one to be auto-dispatched handed back
                 // to send. A peek takes out the very message it found (code
@@ -319,6 +334,7 @@ impl super::Loader {
             // A click read here that no message came of moved the focus.
             if self.post_owed_focus_of(vcpu_id) { continue; }
             if !wait { done(); return None; }
+            if asks && self.shared.window_mgr.lock_or_recover().takes_look(vcpu_id) { return Some(Taken::LookAgain); }
             // Block on the queue's condvar instead of spinning.
             let guard = wait_lock.lock_or_recover();
             // One sent since the look above took this lock to wake the
@@ -394,6 +410,52 @@ mod tests {
     use super::super::vm_backend::mock::MockVcpu;
     use super::super::Loader;
 
+    /// `WinGetMsg`; the windows asked `WM_TRANSLATEACCEL` answer `answers`.
+    fn get_msg(loader: &Loader, pqmsg: u32, answers: &[u32]) -> u32 {
+        use super::super::pm_hook::ChainEnd;
+        use super::super::pm_win::tests::call_pmwin_raw;
+        match call_pmwin_raw(loader, ORD_WIN_GET_MSG, &[0, pqmsg, 0, 0, 0]) {
+            super::super::ApiResult::Normal(v) => v,
+            super::super::ApiResult::CallChain(mut c) => {
+                assert_eq!(c.steps.len(), answers.len());
+                (c.results, c.stopped) = (answers.to_vec(), answers.last() == Some(&1));
+                let ChainEnd::Return(v) = loader.finish_chain(&c) else { panic!("the call returns") };
+                v
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// `WM_SEMn` messages are merged by window, in a full queue too, and
+    /// come in their places; the rest keep the order they were posted in.
+    #[test]
+    fn semaphore_messages_are_merged_and_in_order() {
+        use super::super::constants::{WM_PAINT, WM_TIMER};
+        use super::super::pm_input::{WM_SEM1, WM_SEM2, WM_SEM3, WM_SEM4};
+        use super::super::pm_minmax::MAX_POSTED_MESSAGES;
+        use super::super::pm_types::OS2Message;
+        const WM_USER: u32 = 0x1000;
+        let loader = Loader::new_mock();
+        let (_, client, owner, _) = window_with_entry(&loader);
+        let mut wm = loader.shared.window_mgr.lock_or_recover();
+        let hmq = wm.find_hmq_for_hwnd(client).unwrap();
+        let mq = wm.get_mq(hmq).unwrap();
+        mq.lock_or_recover().messages.clear();
+        let post = |hwnd: u32, msg: u32, mp1: u32| {
+            mq.lock_or_recover().post(OS2Message { hwnd, msg, mp1, mp2: 0, time: 0, x: 0, y: 0, wide: None })
+        };
+        for m in [WM_SEM4, WM_TIMER, WM_SEM3, WM_PAINT, WM_SEM2, WM_USER, WM_USER + 1, WM_SEM1] { assert!(post(client, m, 1)); }
+        assert!(post(owner, WM_SEM1, 8));
+        while mq.lock_or_recover().messages.len() < MAX_POSTED_MESSAGES { assert!(post(client, WM_USER + 2, 0)); }
+        assert!(!post(client, WM_USER, 0), "full");
+        assert!(post(client, WM_SEM1, 6) && post(client, WM_SEM4, 2), "merged in a full queue");
+        mq.lock_or_recover().messages.retain(|m| m.msg != WM_USER + 2);
+        let mut read = Vec::new();
+        while let Some(m) = wm.next_queued(hmq, true, |_, _| true) { read.push((m.hwnd, m.msg, m.mp1)); }
+        assert_eq!(read, [(client, WM_SEM1, 7), (owner, WM_SEM1, 8), (client, WM_USER, 1), (client, WM_USER + 1, 1), (client, WM_SEM2, 1),
+                          (client, WM_PAINT, 1), (client, WM_SEM3, 1), (client, WM_TIMER, 1), (client, WM_SEM4, 3)]);
+    }
+
     /// One message queue per thread: a second WinCreateMsgQueue fails;
     /// WinDestroyMsgQueue destroys only the calling thread's own queue, drops
     /// its messages (posting to its windows then fails), and the thread can
@@ -450,13 +512,16 @@ mod tests {
         let (mp1, mp2) = f3_press();
         // Sent to the focused entry field: the accelerator still applies.
         loader.post_to_window(entry, WM_CHAR, mp1, mp2);
-        let mut vcpu = MockVcpu::new();
         let pqmsg = 0x13200;
-        assert_eq!(call_pmwin(&loader, &mut vcpu, ORD_WIN_GET_MSG, &[0, pqmsg, 0, 0, 0]), 1);
+        assert_eq!(get_msg(&loader, pqmsg, &[0]), 1);
         assert_eq!(read_qmsg(&loader, pqmsg), (client, WM_COMMAND, 77, CMDSRC_ACCELERATOR));
         // The key release is not an accelerator and stays a WM_CHAR.
         loader.post_to_window(entry, WM_CHAR, mp1 | KC_KEYUP, mp2);
-        call_pmwin(&loader, &mut vcpu, ORD_WIN_GET_MSG, &[0, pqmsg, 0, 0, 0]);
+        get_msg(&loader, pqmsg, &[0]);
+        assert_eq!(read_qmsg(&loader, pqmsg).1, WM_CHAR);
+        // The window answers WM_TRANSLATEACCEL with TRUE: it keeps the key.
+        loader.post_to_window(entry, WM_CHAR, mp1, mp2);
+        assert_eq!(get_msg(&loader, pqmsg, &[1]), 1);
         assert_eq!(read_qmsg(&loader, pqmsg).1, WM_CHAR);
     }
 
@@ -525,8 +590,8 @@ mod tests {
         loader.post_to_window(client, WM_USER, 0, 0);
         let mut vcpu = MockVcpu::new();
         let q = 0x13200;
-        let get = |vcpu: &mut MockVcpu| {
-            call_pmwin(&loader, vcpu, ORD_WIN_GET_MSG, &[0, q, 0, 0, 0]);
+        let get = |_: &mut MockVcpu| {
+            get_msg(&loader, q, &[0]);
             read_qmsg(&loader, q)
         };
         assert_eq!(get(&mut vcpu).1, WM_USER, "posted messages first");

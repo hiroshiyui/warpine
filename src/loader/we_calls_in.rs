@@ -22,7 +22,7 @@
 //! the compiler keeps whole; every module that builds a call step is
 //! named by a row; every row's code and every check's text exist. A new
 //! kind fails them until it is decided here. The module is built for the
-//! tests only: it decides nothing at run time (`we_hook_kind` is the
+//! tests only: it decides nothing at run time (`called_hook_kind` is the
 //! rule `WinSetHook` applies, held to this table).
 
 use super::pm_hook::*;
@@ -70,7 +70,7 @@ const fn shared(name: &'static str, made_in: (&'static str, &'static str), given
 }
 
 const fn refused_hook(name: &'static str) -> CallIn {
-    CallIn { name, made_in: ("pm_hook.rs", "fn we_hook_kind"), given: "nothing: Warpine stores the hook and never calls it",
+    CallIn { name, made_in: ("pm_hook.rs", "fn called_hook_kind"), given: "nothing: WinSetHook refuses it",
              we: We::Refused(NEVER_CALLED) }
 }
 
@@ -190,7 +190,7 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
     made("find-word text given back", ("pm_drawtext.rs", "CallStep::hook_whole"), "the program's text whole",
          PM, "HK_FINDWORD gets the program's text above 4 GB whole"),
 
-    // ── PM: hooks (`we_hook_kind`) ──
+    // ── PM: hooks (`called_hook_kind`) ──
     made("HK_SENDMSG", ("pm_hook.rs", "fn send_hook_steps"), "hab, a 64-bit SMHSTRUCT below the caller's stack, fInterTask",
          PM, "... it gets a 64-bit SMHSTRUCT, both MPARAMs whole"),
     made("HK_INPUT", ("pm_hook.rs", "fn input_hook_chain"), "hab, a 64-bit QMSG, fs",
@@ -436,14 +436,14 @@ mod tests {
     }
 
     /// Every hook kind `WinSetHook` knows has its row, made for a WE
-    /// program exactly when `we_hook_kind` lets it be set.
+    /// program exactly when `called_hook_kind` lets it be set.
     #[test]
     fn every_hook_kind_is_made_or_refused_by_name() {
         for kind in KNOWN_HOOKS {
             let name = hook_row(kind).unwrap_or_else(|| panic!("hook kind {kind} has no row"));
             let r = row(name).unwrap_or_else(|| panic!("{name}: no row"));
-            assert_eq!(matches!(r.we, We::Made(_)), we_hook_kind(kind), "{name}");
-            assert_eq!(matches!(r.we, We::Refused(_)), !we_hook_kind(kind), "{name}");
+            assert_eq!(matches!(r.we, We::Made(_)), called_hook_kind(kind), "{name}");
+            assert_eq!(matches!(r.we, We::Refused(_)), !called_hook_kind(kind), "{name}");
         }
         let hooks = CALLS_IN.iter().filter(|r| r.name.starts_with("HK_")).count();
         assert_eq!(hooks, KNOWN_HOOKS.len(), "a row for a hook kind WinSetHook does not know");

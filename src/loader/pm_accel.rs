@@ -27,6 +27,7 @@ use log::debug;
 
 use super::guest_ptr::GuestPtr;
 use super::constants::*;
+use super::pm_hook::{QMSG64_WORDS, QMSG_WORDS};
 use super::mutex_ext::MutexExt;
 use super::pm_dialog::{parse_accel_table, ACCEL_SIZE, AT_HEADER_SIZE};
 use super::pm_types::{AccelEntry, WindowManager};
@@ -61,6 +62,7 @@ impl WindowManager {
         if self.accel_tables.remove(&haccel).is_none() { return false; }
         self.accel_codepages.remove(&haccel);
         self.window_accel.retain(|_, h| *h != haccel);
+        self.queue_accel.retain(|_, h| *h != haccel);
         true
     }
 
@@ -73,6 +75,11 @@ impl WindowManager {
     /// The table set for `hwnd` by `WinSetAccelTable` (0 = the queue's), or 0.
     pub fn window_accel_table(&self, hwnd: u32) -> u32 {
         self.window_accel.get(&hwnd).copied().unwrap_or(0)
+    }
+
+    /// The table set for queue `hmq`, or 0.
+    pub fn queue_accel_table(&self, hmq: u32) -> u32 {
+        self.queue_accel.get(&hmq).copied().unwrap_or(0)
     }
 }
 
@@ -122,7 +129,7 @@ impl Loader {
     /// `WinQueryAccelTable(hab, hwnd)` → HACCEL (0 when none is set).
     pub(super) fn win_query_accel_table(&self, tid: u32, hwnd: u32) -> ApiResult {
         let Some(wm) = self.checked_hwnd(tid, hwnd, true) else { return ApiResult::Normal(0) };
-        ApiResult::Normal(wm.window_accel_table(hwnd))
+        ApiResult::Normal(if hwnd == 0 { wm.thread_queue(tid).map_or(0, |q| wm.queue_accel_table(q)) } else { wm.window_accel_table(hwnd) })
     }
 }
 
@@ -136,8 +143,98 @@ impl Loader {
             drop(wm);
             return self.pm_fail(vcpu_id, PMERR_INVALID_HACCEL);
         }
-        wm.set_window_accel(hwnd, haccel);
+        if hwnd != 0 {
+            wm.set_window_accel(hwnd, haccel);
+            return ApiResult::Normal(1);
+        }
+        // The queue's of the calling thread.
+        let Some(hmq) = wm.thread_queue(vcpu_id) else {
+            drop(wm);
+            return self.pm_fail(vcpu_id, PMERR_NO_MSG_QUEUE);
+        };
+        wm.set_queue_accel(hmq, haccel);
         ApiResult::Normal(1)
+    }
+
+    /// The message accelerator `entry` stands for, in frame `frame`: its
+    /// command, or `WM_NULL` when the menu item with that command is
+    /// disabled (`WinTranslateAccel`).
+    pub(super) fn accel_command(&self, frame: u32, entry: &AccelEntry) -> (u32, u32, u32) {
+        let (msg, mp1, mp2) = super::pm_dialog::accel_message(entry);
+        let menu = self.frame_menu_bar(frame);
+        let wm = self.shared.window_mgr.lock_or_recover();
+        let disabled = if msg == WM_SYSCOMMAND {
+            wm.system_menu_attr(frame, mp1) & MIA_DISABLED != 0
+        } else {
+            menu.and_then(|m| wm.get_window(m)).is_some_and(|m| has_disabled_item(&m.menu_items, mp1 & 0xFFFF, false))
+        };
+        if disabled { (WM_NULL, 0, 0) } else { (msg, mp1, mp2) }
+    }
+
+    /// The windows that are asked `WM_TRANSLATEACCEL` for a key of `hwnd`,
+    /// with their procedures: those of the program's among the window, its
+    /// parents and the frame they lie in ("passed to its parent, which
+    /// passes it to its parent, until a frame window is reached"). And
+    /// whether the frame is among them, whose procedure then has the word.
+    fn accel_askers(&self, hwnd: u32) -> (Vec<(u32, u32)>, bool) {
+        let wm = self.shared.window_mgr.lock_or_recover();
+        let frame = wm.find_frame_for_hwnd(hwnd);
+        let (mut asked, mut at) = (Vec::new(), hwnd);
+        for _ in 0..MAX_ASKED_PARENTS {
+            let Some(w) = wm.get_window(at) else { break };
+            let pfn = wm.own_proc(at);
+            if pfn != 0 { asked.push((pfn, at)); }
+            if at == frame { return (asked, pfn != 0); }
+            at = w.parent;
+        }
+        (asked, false)
+    }
+
+    /// Whether key message `msg` is put to the program's windows before
+    /// Warpine looks for an accelerator: not while a menu has the keys.
+    pub(super) fn asks_for_accelerator(&self, msg: &super::pm_types::OS2Message) -> bool {
+        if msg.msg != WM_CHAR { return false; }
+        let frame = self.shared.window_mgr.lock_or_recover().find_frame_for_hwnd(msg.hwnd);
+        self.frame_menu_bar(frame).is_none_or(|m| self.menu_mode(m).is_none()) && !self.accel_askers(msg.hwnd).0.is_empty()
+    }
+
+    /// The key message in the `QMSG` at `pqmsg`, read by `WinGetMsg` or
+    /// `WinPeekMsg` (`peek`) on thread `tid`, put to its windows as
+    /// `WM_TRANSLATEACCEL`: the first that answers TRUE has translated or
+    /// kept it. `None` when no procedure of the program is to be asked.
+    pub(super) fn accelerator_chain(&self, tid: u32, pqmsg: u32, peek: bool) -> Option<ApiResult> {
+        use super::pm_hook::{CallChain, CallStep, ChainThen};
+        let msg = self.read_qmsg(pqmsg);
+        if !self.asks_for_accelerator(&msg) { return None; }
+        let (asked, frame_too) = self.accel_askers(msg.hwnd);
+        let steps = asked.into_iter().map(|(pfn, hwnd)| CallStep::ask_qmsg(pfn, hwnd, WM_TRANSLATEACCEL, pqmsg)).collect();
+        Some(self.start_chain(CallChain::new(tid, steps, false, ChainThen::Accelerator { pqmsg, peek, frame_too })))
+    }
+
+    /// `WinDefWindowProc` for a frame's accelerator messages: `None` for
+    /// another message or window. `WM_TRANSLATEACCEL` translates the
+    /// `QMSG` at `mp1` by the frame's, the queue's and the system's tables.
+    pub(super) fn accel_default(&self, tid: u32, hwnd: u32, msg: u32, mp1: u32) -> Option<ApiResult> {
+        use super::guest_ptr::GuestPtr;
+        if !matches!(msg, WM_TRANSLATEACCEL | WM_QUERYACCELTABLE | WM_SETACCELTABLE) { return None; }
+        if !self.shared.window_mgr.lock_or_recover().is_frame(hwnd) { return Some(ApiResult::Normal(0)); }
+        match msg {
+            WM_QUERYACCELTABLE => return Some(self.win_query_accel_table(tid, hwnd)),
+            WM_SETACCELTABLE => return Some(self.win_set_accel_table(tid, mp1, hwnd)),
+            _ => {}
+        }
+        // At the program's width: hwnd, msg, then mp1 and mp2.
+        let at: GuestPtr = super::we_exec::message_pointer(1, mp1);
+        let words = if self.is_we() { QMSG64_WORDS } else { QMSG_WORDS };
+        let read = self.read_bytes_at(at, words * 4)?;
+        let mut w: Vec<u32> = read.as_chunks().0.iter().map(|b| u32::from_le_bytes(*b)).collect();
+        let (a, b) = if self.is_we() { (2, 4) } else { (2, 3) };
+        if w[1] != WM_CHAR { return Some(ApiResult::Normal(0)); }
+        let Some(m) = self.translate_accelerator(w[0], w[a], w[b]) else { return Some(ApiResult::Normal(0)) };
+        if self.is_we() { (w[3], w[5]) = (0, 0); }
+        (w[0], w[1], w[a], w[b]) = (m.hwnd, m.msg, m.mp1, m.mp2);
+        let out: Vec<u8> = w.iter().flat_map(|v| v.to_le_bytes()).collect();
+        Some(ApiResult::Normal(self.write_bytes_at(at, &out).is_some() as u32))
     }
 
     /// WinTranslateAccel: a WM_CHAR in *pqmsg that is a key of table `haccel`
@@ -147,14 +244,21 @@ impl Loader {
         // command written there; the window itself is not used.
         if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
         if pqmsg == 0 { return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS); }
-        if self.shared.window_mgr.lock_or_recover().accel_table(haccel).is_none() { return self.pm_fail(vcpu_id, PMERR_INVALID_HACCEL); }
+        // NULLHANDLE: the current tables, the window's, then the queue's.
+        if haccel != 0 && self.shared.window_mgr.lock_or_recover().accel_table(haccel).is_none() { return self.pm_fail(vcpu_id, PMERR_INVALID_HACCEL); }
         if self.guest_read::<u32>(pqmsg.wrapping_add(4)) != Some(WM_CHAR) { return ApiResult::Normal(0); }
         let mp1 = self.guest_read::<u32>(pqmsg.wrapping_add(8)).unwrap_or(0);
         let mp2 = self.guest_read::<u32>(pqmsg.wrapping_add(12)).unwrap_or(0);
-        let entry = self.shared.window_mgr.lock_or_recover().accel_table(haccel)
-            .and_then(|t| t.iter().find(|e| super::pm_dialog::accel_matches(e, mp1, mp2)).cloned());
+        let (entry, frame) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let tables = if haccel != 0 { [wm.accel_table(haccel), None] } else {
+                [wm.accel_table_of(hwnd), wm.thread_queue(vcpu_id).and_then(|q| wm.accel_table_of_queue(q))]
+            };
+            (tables.into_iter().flatten().flat_map(|t| t.iter()).find(|e| super::pm_dialog::accel_matches(e, mp1, mp2)).cloned(),
+             wm.find_frame_for_hwnd(hwnd))
+        };
         let Some(entry) = entry else { return ApiResult::Normal(0) };
-        let (msg, mp1, mp2) = super::pm_dialog::accel_message(&entry);
+        let (msg, mp1, mp2) = self.accel_command(frame, &entry);
         // The QMSG's hwnd, msg, mp1 and mp2, rewritten in one piece.
         let out: Vec<u8> = [hwnd, msg, mp1, mp2].iter().flat_map(|v| v.to_le_bytes()).collect();
         if self.guest_write_bytes(pqmsg, &out).is_none() {
@@ -174,6 +278,19 @@ impl Loader {
         let codepage = data.get(2..4).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
         Some(self.shared.window_mgr.lock_or_recover().create_accel_table(entries, codepage))
     }
+}
+
+/// How many windows above the one with the focus are asked
+/// `WM_TRANSLATEACCEL` at most.
+const MAX_ASKED_PARENTS: usize = 64;
+
+/// Whether the item with command `id` in `items`, submenus included, is
+/// disabled, itself or by a submenu it lies in (`under`).
+fn has_disabled_item(items: &[super::pm_types::MenuItem], id: u32, under: bool) -> bool {
+    items.iter().any(|i| {
+        let off = under || i.attr & MIA_DISABLED != 0;
+        (off && u32::from(i.id) == id) || has_disabled_item(&i.children, id, off)
+    })
 }
 
 #[cfg(test)]
@@ -223,6 +340,7 @@ mod tests {
     #[test]
     fn create_copy_query_and_destroy() {
         let loader = Loader::new_mock();
+        call(&loader, super::super::pm_win::tests::ORD_WIN_CREATE_MSG_QUEUE, &[MOCK_HAB, 0]);
         loader.guest_write_bytes(BUF, &serialize_accel_table(&table(), 437)).unwrap();
         let h = call(&loader, ORD_WIN_CREATE_ACCEL_TABLE, &[MOCK_HAB, BUF]);
         assert_ne!(h, 0);

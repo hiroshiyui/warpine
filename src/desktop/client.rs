@@ -221,7 +221,8 @@ pub fn call_allowed_when_confined(call: &WinCall) -> bool {
     use crate::loader::constants::{SWP_ACTIVATE, SWP_DEACTIVATE, SWP_HIDE, SWP_MAXIMIZE, SWP_MINIMIZE, SWP_RESTORE, SWP_SHOW};
     const STATE: u32 = SWP_SHOW | SWP_HIDE | SWP_ACTIVATE | SWP_DEACTIVATE | SWP_MINIMIZE | SWP_MAXIMIZE | SWP_RESTORE;
     match call {
-        WinCall::Send { msg, .. } | WinCall::Post { msg, .. } | WinCall::Broadcast { msg, .. } => is_dde_message(*msg),
+        WinCall::Send { msg, .. } | WinCall::Post { msg, .. } | WinCall::Broadcast { msg, .. }
+        | WinCall::PostQueue { msg, .. } => is_dde_message(*msg),
         WinCall::Drag { .. } | WinCall::SetText { .. } | WinCall::Show { .. } | WinCall::Activate => false,
         // A package reaches the host's desktop only through the Workplace
         // Shell, which names it (ADR-0171).
@@ -803,6 +804,7 @@ mod tests {
             assert!(!call_allowed_when_confined(&WinCall::Drag { msg, pdinfo: 0, x: 0, y: 0 }));
         }
         assert!(!call_allowed_when_confined(&WinCall::SetText { text: "x".into() }));
+        assert!(!call_allowed_when_confined(&WinCall::PostQueue { hmq: 0x3000, msg: 0x1001, mp1: 0, mp2: 0 }));
         // Code review 2026-12-06: no showing, hiding, activating,
         // minimizing, maximizing or restoring; moving and sizing stay.
         use crate::loader::constants::{SWP_HIDE, SWP_MINIMIZE, SWP_MOVE, SWP_RESTORE, SWP_SIZE};

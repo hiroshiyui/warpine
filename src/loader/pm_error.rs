@@ -576,7 +576,7 @@ mod tests {
         assert_eq!(call(&loader, 0, ORD_WIN_UPDATE_WINDOW, &[hwnd]), 1);
         assert_eq!(call(&loader, 0, ORD_WIN_QUERY_WINDOW_POS, &[hwnd, buf]), 1);
         assert_eq!(call(&loader, 0, ORD_WIN_SET_FOCUS, &[HWND_DESKTOP, 0]), 1, "NULLHANDLE focus");
-        assert_eq!(call(&loader, 0, ORD_WIN_STOP_TIMER, &[MOCK_HAB, 0, 1]), 1, "queue timer");
+        assert_eq!(call(&loader, 0, ORD_WIN_STOP_TIMER, &[MOCK_HAB, 0, 1]), 0, "no such timer: FALSE, and no error");
         assert_eq!(call(&loader, 0, ORD_WIN_SET_CAPTURE, &[HWND_DESKTOP, 0]), 1, "release");
         assert_eq!(call(&loader, 0, ORD_WIN_SET_CAPTURE, &[HWND_DESKTOP, HWND_THREADCAPTURE]), 1);
         assert_eq!(call(&loader, 0, ORD_WIN_SET_ACCEL_TABLE, &[MOCK_HAB, 0, 0]), 1, "no queue table");
@@ -676,6 +676,9 @@ mod tests {
     #[test]
     fn set_accel_table_with_a_bad_table_reports_invalid_haccel() {
         let loader = Loader::new_mock();
+        assert_eq!(call(&loader, 0, ORD_WIN_SET_ACCEL_TABLE, &[MOCK_HAB, 0, 0]), 0);
+        assert_eq!(last_error(&loader, 0), err(PMERR_NO_MSG_QUEUE));
+        call(&loader, 0, ORD_WIN_CREATE_MSG_QUEUE, &[MOCK_HAB, 0]);
         assert_eq!(call(&loader, 0, ORD_WIN_SET_ACCEL_TABLE, &[MOCK_HAB, 0xBAD, 0]), 0);
         assert_eq!(last_error(&loader, 0), err(PMERR_INVALID_HACCEL));
         let haccel = loader.shared.window_mgr.lock_or_recover().add_accel_table(Vec::new());
@@ -777,15 +780,15 @@ mod tests {
         assert_eq!((query(SV_SWAPBUTTON), query(SV_DBLCLKTIME), query(SV_CXICON)), (1, 350, 32));
     }
 
-    /// WinAlarm sounds each WA_* alarm (silently without audio, as here)
-    /// with SV_ALARM on or off; an unknown alarm is refused.
+    /// WinAlarm takes each WA_* alarm and says whether it sounded (not
+    /// without audio, as here); an unknown alarm is refused.
     #[test]
     fn win_alarm_takes_the_three_alarms() {
         const ORD_WIN_ALARM: u32 = 701;
         const ORD_WIN_SET_SYS_VALUE: u32 = 873;
         let loader = Loader::new_mock();
         for wa in [WA_WARNING, WA_NOTE, WA_ERROR] {
-            assert_eq!(call(&loader, 0, ORD_WIN_ALARM, &[HWND_DESKTOP, wa]), 1, "alarm {wa}");
+            assert_eq!(call(&loader, 0, ORD_WIN_ALARM, &[HWND_DESKTOP, wa]), 0, "alarm {wa}");
         }
         assert_eq!(last_error(&loader, 0), 0);
         assert_eq!(call(&loader, 0, ORD_WIN_ALARM, &[HWND_DESKTOP, WA_ERROR + 1]), 0);
@@ -793,7 +796,8 @@ mod tests {
         assert_eq!(call(&loader, 0, ORD_WIN_ALARM, &[0xDEAD, WA_NOTE]), 0);
         assert_eq!(last_error(&loader, 0), err(PMERR_INVALID_HWND));
         call(&loader, 0, ORD_WIN_SET_SYS_VALUE, &[HWND_DESKTOP, SV_ALARM as u32, 0]);
-        assert_eq!(call(&loader, 0, ORD_WIN_ALARM, &[HWND_DESKTOP, WA_NOTE]), 1, "SV_ALARM off: silent, still TRUE");
+        assert_eq!(call(&loader, 0, ORD_WIN_ALARM, &[HWND_DESKTOP, WA_NOTE]), 0, "SV_ALARM off");
+        assert_eq!(last_error(&loader, 0), 0);
     }
 
     /// Failures that used to return 0 without an error now set one

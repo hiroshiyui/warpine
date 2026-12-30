@@ -67,8 +67,8 @@
 //!   (`pm_drawtext.rs`). The pages: the PM Reference's hook pages (round
 //!   eight P2, `doc/sources.md`).
 //!
-//! Other hook types are accepted and kept for a 32-bit program, and
-//! refused to a WE program (`we_hook_kind`), but Warpine never calls them:
+//! Other hook types are refused (`called_hook_kind`, ADR-0249), as
+//! Warpine would never call them:
 //! `HK_LOADER`'s `LHK_*` contexts have no public values,
 //! `HK_REGISTERUSERMSG`'s arguments are not clear from its page,
 //! `HK_PLIST_ENTRY` / `HK_PLIST_EXIT`'s packets have no public layout, of
@@ -164,7 +164,7 @@ pub const MSGF_TRACK: u32 = 8;
 /// round thirty the list is every kind Warpine calls for any program,
 /// each with a WE sample's check, and the refused ones are those it
 /// calls for none; `we_calls_in.rs` holds both to this rule by name.
-pub(crate) fn we_hook_kind(kind: i32) -> bool {
+pub(crate) fn called_hook_kind(kind: i32) -> bool {
     matches!(kind, HK_HELP | HK_FINDWORD | HK_CODEPAGECHANGED | HK_DESTROYWINDOW | HK_MSGCONTROL
         | HK_INPUT | HK_MSGFILTER | HK_SENDMSG | HK_JOURNALRECORD | HK_JOURNALPLAYBACK | HK_CHECKMSGFILTER
         | HK_MSGINPUT | HK_WINDOWDC)
@@ -215,6 +215,13 @@ pub struct HookTable {
     /// Threads running window procedures for messages that other threads'
     /// windows were sent (`WinInSendMsg`), with their nesting depth.
     in_send: HashMap<u32, u32>,
+}
+
+impl HookTable {
+    /// Whether a hook of `kind` is set for queue `hmq` or the process.
+    pub fn has_hook(&self, hmq: u32, kind: i32) -> bool {
+        [hmq, PROCESS_SCOPE].iter().filter_map(|scope| self.hooks.get(scope)).flatten().any(|&(k, _)| k == kind)
+    }
 }
 
 /// Whether `kind` is a hook type `<pmwin.h>` defines.
@@ -377,6 +384,15 @@ impl CallStep {
         step
     }
 
+    /// Message `msg` for window `hwnd` with the 32-bit `QMSG` at `pqmsg` as
+    /// its first parameter, which its procedure may change; TRUE ends the
+    /// chain's calls.
+    pub fn ask_qmsg(wnd_proc: u32, hwnd: u32, msg: u32, pqmsg: u32) -> Self {
+        let mut step = Self::hook_qmsg(wnd_proc, vec![hwnd, msg, pqmsg, 0], 2, true);
+        if let CallStep::Guest { window, .. } = &mut step { *window = hwnd; }
+        step
+    }
+
     /// [`Self::hook`] whose arguments of `raised`'s bits are the program's
     /// own pointers, lowered when they reached Warpine, given back raised to
     /// a WE procedure.
@@ -510,6 +526,10 @@ pub(crate) enum ChainThen {
     /// `WinGetMsg` / `WinPeekMsg` (`ordinal`) after the input hooks, the
     /// message in the `QMSG` at `pqmsg`.
     Message { ordinal: u32, pqmsg: u32, remove: bool, peek: bool },
+    /// `WinGetMsg` / `WinPeekMsg` after the windows of the key in the
+    /// `QMSG` at `pqmsg` were asked `WM_TRANSLATEACCEL` (`pm_accel.rs`);
+    /// `frame_too`: their frame's procedure was among them.
+    Accelerator { pqmsg: u32, peek: bool, frame_too: bool },
     /// `WinDlgBox` / `WinLoadDlg` / `WinCreateDlg` sent dialog `hwnd_dlg`
     /// WM_INITDLG (`pm_dlgbuild.rs`, round eight R3): paint it, notify the
     /// focus `focus` unless the answer was TRUE, then run its modal loop
@@ -999,7 +1019,12 @@ impl Loader {
                     // the same one again.
                     return if peek && !remove { ChainEnd::Return(0) } else { ChainEnd::Rerun(ordinal) };
                 }
-                let msg = self.finish_hooked_message(pqmsg);
+                if remove && let Some(r) = self.accelerator_chain(chain.tid, pqmsg, peek) { return super::helpmgr::chain_end(r); }
+                let msg = self.finish_hooked_message(pqmsg, true);
+                ChainEnd::Return(if peek { 1 } else { (msg != WM_QUIT) as u32 })
+            }
+            ChainThen::Accelerator { pqmsg, peek, frame_too } => {
+                let msg = if chain.stopped { self.read_qmsg(pqmsg).msg } else { self.finish_hooked_message(pqmsg, !frame_too) };
                 ChainEnd::Return(if peek { 1 } else { (msg != WM_QUIT) as u32 })
             }
             ChainThen::GluJob { job } => self.glu_job_done(job),
@@ -1105,7 +1130,7 @@ impl Loader {
     }
 
     /// The `QMSG` at `pqmsg` (fields that cannot be read are 0).
-    fn read_qmsg(&self, pqmsg: u32) -> OS2Message {
+    pub(super) fn read_qmsg(&self, pqmsg: u32) -> OS2Message {
         let rd = |o: u32| self.guest_read::<u32>(pqmsg.wrapping_add(o)).unwrap_or(0);
         OS2Message {
             hwnd: rd(QMSG_HWND), msg: rd(QMSG_MSG), mp1: rd(QMSG_MP1), mp2: rd(QMSG_MP2),
@@ -1154,10 +1179,11 @@ impl Loader {
     /// The input hooks let the message in the `QMSG` at `pqmsg` through:
     /// translate an accelerator keystroke in it, as `WinGetMsg` does, and
     /// return its message number.
-    fn finish_hooked_message(&self, pqmsg: u32) -> u32 {
+    /// Without `accelerators` only what a menu makes of it.
+    fn finish_hooked_message(&self, pqmsg: u32, accelerators: bool) -> u32 {
         let mut msg = self.read_qmsg(pqmsg);
         let before = (msg.hwnd, msg.msg, msg.mp1, msg.mp2);
-        self.translate_queued_accelerator(&mut msg);
+        if accelerators { self.translate_queued_accelerator(&mut msg); } else { self.menu_mode_message(&mut msg); }
         if (msg.hwnd, msg.msg, msg.mp1, msg.mp2) != before {
             // The QMSG was checked before the message was taken
             // (`next_message`'s callers, ADR-0193 rule 6).
@@ -1221,20 +1247,16 @@ impl Loader {
         if !is_known_hook(kind) || pfn == 0 {
             return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
         }
-        // A WE program's hooks are called System V as its window procedures
-        // are (round eight W2), given their QMSG and SMHSTRUCT at 64 bits
-        // (round nine W3); the kinds not on the list are refused
-        // (unverified error code). They are the kinds Warpine calls for
-        // no program (round thirty, `we_calls_in.rs`): a 32-bit program's
-        // is stored and never called, which the log says to a WE
-        // program's developer in place of a hook that stays silent.
-        if self.is_we() && !we_hook_kind(kind) {
+        // A hook of a kind Warpine calls for no program is refused, not
+        // taken and never called (ADR-0249; `we_calls_in.rs` holds the
+        // list to the kinds called). The error code is unverified.
+        if !called_hook_kind(kind) {
             // Once a process: a program may ask again and again.
             static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                tracing::warn!("WinSetHook: hook kind {kind} is refused to a WE program: Warpine calls it for no program");
+                tracing::warn!("WinSetHook: hook kind {kind} is refused: Warpine calls it for no program");
             }
-            return self.pm_fail(tid, PMERR_INVALID_PARAMETERS);
+            return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
         }
         {
             let mut wm = self.shared.window_mgr.lock_or_recover();
@@ -1375,14 +1397,14 @@ mod tests {
     #[test]
     fn we_programs_may_set_the_hooks_given_values_only() {
         use super::*;
-        for k in [HK_HELP, HK_FINDWORD, HK_CODEPAGECHANGED, HK_DESTROYWINDOW, HK_MSGCONTROL] { assert!(we_hook_kind(k), "{k}"); }
+        for k in [HK_HELP, HK_FINDWORD, HK_CODEPAGECHANGED, HK_DESTROYWINDOW, HK_MSGCONTROL] { assert!(called_hook_kind(k), "{k}"); }
         // Round nine W3: given their QMSG / SMHSTRUCT at 64 bits.
         for k in [HK_SENDMSG, HK_INPUT, HK_MSGFILTER, HK_JOURNALRECORD, HK_JOURNALPLAYBACK, HK_CHECKMSGFILTER, HK_MSGINPUT, HK_WINDOWDC] {
-            assert!(we_hook_kind(k), "{k}: its structure at 64 bits");
+            assert!(called_hook_kind(k), "{k}: its structure at 64 bits");
         }
         // Kinds Warpine calls for no program: refused, not left unchecked. `we_calls_in.rs` fails when one comes to be called.
         for k in [HK_LOADER, HK_REGISTERUSERMSG, HK_PLIST_ENTRY, HK_PLIST_EXIT, HK_CALLHOOK, HK_LOCKUP, HK_FLUSHBUF] {
-            assert!(!we_hook_kind(k), "{k}: not called, its arguments unchecked");
+            assert!(!called_hook_kind(k), "{k}: not called, its arguments unchecked");
         }
     }
 

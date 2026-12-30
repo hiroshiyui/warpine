@@ -42,7 +42,7 @@ pub const BMSG_ALL: u32 = BMSG_SEND | BMSG_POSTQUEUE | BMSG_DESCENDANTS | BMSG_F
 /// Words of a `RECTL`.
 const RECTL_WORDS: usize = 4;
 
-fn is_desktop(hwnd: u32) -> bool {
+pub(super) fn is_desktop(hwnd: u32) -> bool {
     hwnd == 0 || hwnd == HWND_DESKTOP
 }
 
@@ -153,6 +153,7 @@ impl Loader {
         let wm = self.shared.window_mgr.lock_or_recover();
         if wm.get_mq(hmq).is_none() {
             drop(wm);
+            if hmq & super::pm_types::HWND_SLOT_MASK != 0 && self.post_to_other_queue(hmq, msg, mp1, mp2) { return ApiResult::Normal(1); }
             return self.pm_fail(tid, PMERR_INVALID_HMQ);
         }
         ApiResult::Normal(wm.post_wide_to_queue(hmq, 0, msg, mp1, mp2) as u32)
@@ -203,10 +204,10 @@ impl Loader {
             // Within each queue's bound (code review 2026-12-04).
             let wm = self.shared.window_mgr.lock_or_recover();
             let queues: Vec<u32> = wm.msg_queues.keys().copied().collect();
-            for hmq in queues {
-                wm.post_wide_to_queue(hmq, 0, msg, mp1, mp2);
-            }
-            return ApiResult::Normal(1);
+            // FALSE when one is full; the others have it.
+            let mut all = true;
+            for hmq in queues { all &= wm.post_wide_to_queue(hmq, 0, msg, mp1, mp2); }
+            return ApiResult::Normal(all as u32);
         }
         let parent = if hwnd == 0 { HWND_DESKTOP } else { hwnd };
         let Some(wm) = self.checked_hwnd(tid, parent, false) else { return ApiResult::Normal(0) };
@@ -217,6 +218,7 @@ impl Loader {
             // stays whole, asked before the lock.
             let targets: Vec<(u32, bool)> = targets.into_iter().map(|h| (h, self.value_mparams(h, msg, mp1, mp2) != 0)).collect();
             let wm = self.shared.window_mgr.lock_or_recover();
+            let mut all = true;
             for (h, value) in targets {
                 // A built-in window reads 32 bits (a pointer lowered, one
                 // into the reservation area whole, as WinPostMsg keeps
@@ -225,9 +227,9 @@ impl Loader {
                 let builtin = !value && wm.get_window(h).is_some_and(|w| w.pfn_wp == 0);
                 let kept = |mp: u64, l: u32| if self.builtin_mparam(mp).is_none() && self.ext_offset(mp).is_some() { mp } else { u64::from(l) };
                 let (a, b) = if builtin { (kept(mp1, low1), kept(mp2, low2)) } else { (mp1, mp2) };
-                if let Some(hmq) = wm.find_hmq_for_hwnd(h) { wm.post_wide_to_queue(hmq, h, msg, a, b); }
+                if let Some(hmq) = wm.find_hmq_for_hwnd(h) { all &= wm.post_wide_to_queue(hmq, h, msg, a, b); }
             }
-            return ApiResult::Normal(1);
+            return ApiResult::Normal(all as u32);
         }
         let mut steps = Vec::new();
         for h in targets {
@@ -365,12 +367,9 @@ impl Loader {
         debug!("  [VCPU {}] WinDispatchMsg called.", vcpu_id);
         if pqmsg_ptr == 0 { return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE); }
 
-        let (hwnd, msg, mp1, mp2) = (
-            self.guest_read::<u32>(pqmsg_ptr).unwrap_or(0),
-            self.guest_read::<u32>(pqmsg_ptr.wrapping_add(4)).unwrap_or(0),
-            self.guest_read::<u32>(pqmsg_ptr.wrapping_add(8)).unwrap_or(0),
-            self.guest_read::<u32>(pqmsg_ptr.wrapping_add(12)).unwrap_or(0),
-        );
+        let Some([hwnd, msg, mp1, mp2]) = self.guest_read::<[u32; 4]>(pqmsg_ptr) else {
+            return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);
+        };
 
         // A frame not subclassed: its frame control, or the
         // client it passes the message to (round nine P2).

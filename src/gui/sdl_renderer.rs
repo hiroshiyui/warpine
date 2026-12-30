@@ -3231,7 +3231,7 @@ impl SdlRenderer {
                 if self.dropped.len() < crate::desktop::proto::MAX_DROP_FILES { self.dropped.push(filename); }
             }
             Event::DropComplete { .. } => {
-                let at = shared.window_mgr.lock_or_recover().key_state.pointer;
+                let at = shared.window_mgr.lock_or_recover().key_state.pointer.get();
                 host_drop(shared, at.0, at.1, std::mem::take(&mut self.dropped));
             }
             // Keyboard input goes to the system input queue; the thread
@@ -3895,7 +3895,7 @@ impl PmRenderer for SdlRenderer {
                         // As the desktop server does: a move where the
                         // pointer is, for what lies under it.
                         if hwnd == 0 {
-                            let (x, y) = shared.window_mgr.lock_or_recover().key_state.pointer;
+                            let (x, y) = shared.window_mgr.lock_or_recover().key_state.pointer.get();
                             push_pointer(shared, WM_MOUSEMOVE, x, y, 0);
                         }
                     }
@@ -4626,7 +4626,7 @@ fn track_physical_input(shared: &Arc<SharedState>, event: &Event, desk_h: i32) {
         wm.key_state.physical_key(sc, down);
     }
     if let Some(p) = pointer {
-        wm.key_state.pointer = p;
+        wm.key_state.pointer.set(p);
     }
 }
 

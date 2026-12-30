@@ -559,16 +559,18 @@ impl Loader {
     /// order. Returns the message to deliver instead — addressed to the
     /// frame's client, or to the dialog — or `None` when nothing matches.
     pub(crate) fn translate_accelerator(&self, hwnd: u32, mp1: u32, mp2: u32) -> Option<OS2Message> {
-        let wm = self.shared.window_mgr.lock_or_recover();
-        let frame = wm.find_frame_for_hwnd(hwnd);
-        let entry = [frame, 0].iter()
-            .filter_map(|&h| wm.accel_table_of(h))
-            .flat_map(|t| t.iter())
-            .chain(SYSTEM_ACCELS.iter())
-            .find(|e| accel_matches(e, mp1, mp2))?
-            .clone();
-        let target = wm.frame_to_client.get(&frame).copied().unwrap_or(frame);
-        let (msg, mp1, mp2) = accel_message(&entry);
+        let (frame, target, entry) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let frame = wm.find_frame_for_hwnd(hwnd);
+            let queue = wm.get_window(hwnd).map_or(0, |w| w.hmq);
+            let entry = [wm.accel_table_of(frame), wm.accel_table_of_queue(queue)].into_iter().flatten()
+                .flat_map(|t| t.iter())
+                .chain(SYSTEM_ACCELS.iter())
+                .find(|e| accel_matches(e, mp1, mp2))?
+                .clone();
+            (frame, wm.frame_to_client.get(&frame).copied().unwrap_or(frame), entry)
+        };
+        let (msg, mp1, mp2) = self.accel_command(frame, &entry);
         Some(OS2Message { hwnd: target, msg, mp1, mp2, time: 0, x: 0, y: 0, wide: None })
     }
 
@@ -2026,7 +2028,7 @@ pub(super) mod tests {
             let t = wm.add_accel_table(vec![AccelEntry { flags: AF_VIRTUALKEY, key: VK_F3 as u16, cmd: 300 }]);
             wm.set_window_accel(frame, t);
             let q = wm.add_accel_table(vec![AccelEntry { flags: AF_CHAR | AF_CONTROL, key: b'n' as u16, cmd: 301 }]);
-            wm.set_window_accel(0, q);
+            wm.set_queue_accel(hmq, q);
             (frame, client)
         };
         let (m1, m2) = key(KC_VIRTUALKEY | KC_SCANCODE, 0, VK_F3, 0x3D);

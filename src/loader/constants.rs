@@ -429,6 +429,10 @@ pub const WM_SAVEAPPLICATION: u32 = 0x003E;
 pub const WM_QUIT: u32 = 0x002A;
 pub const WM_MOUSEMOVE: u32 = 0x0070;
 pub const WM_NULL: u32 = 0x0000;
+// The accelerator messages (`pm_accel.rs`).
+pub const WM_SETACCELTABLE: u32 = 0x0049;
+pub const WM_QUERYACCELTABLE: u32 = 0x004A;
+pub const WM_TRANSLATEACCEL: u32 = 0x004B;
 pub const WM_BUTTON1DOWN: u32 = 0x0071;
 pub const WM_BUTTON1UP: u32 = 0x0072;
 /// The second press of a double click (instead of a second `WM_BUTTON1DOWN`).

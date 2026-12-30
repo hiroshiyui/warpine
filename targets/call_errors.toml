@@ -1218,6 +1218,7 @@ ERROR_MR_UN_PERFORM = "answers: a pipe that is not to be waited for has no room"
 # error of something it runs.
 [every PM call]
 PMERR_PARAMETER_OUT_OF_RANGE = "own: a pointer the program has no memory at"
+PMERR_INVALID_PARAMETERS = "own (refused_calls_answer_as_their_module_fails): a WE program's pointer to a place the call cannot take, or has no memory at"
 PMERR_INSUFFICIENT_MEMORY = "own (window_creation_stops_at_max_windows): more windows, regions or presentation spaces than a program may have"
 
 # Calls whose pages list no error, and that leave none.
@@ -1413,11 +1414,12 @@ PMERR_INVALID_HWND = "answers: no such window"
 any = "those of what the message asks for"
 
 [WinDispatchMsg]
+PMERR_PARAMETER_OUT_OF_RANGE = "own: no message, or one the program cannot read"
 any = "the window's own"
 
 [WinSetHook]
 PMERR_INVALID_HMQ = "answers: no such queue"
-PMERR_PARAMETER_OUT_OF_RANGE = "answers: a hook PM does not define, no procedure, or more than 64 of a kind"
+PMERR_PARAMETER_OUT_OF_RANGE = "answers: a hook PM does not define or Warpine never calls, no procedure, or more than 64 of a kind"
 
 [WinReleaseHook]
 PMERR_INVALID_HMQ = "answers: no such queue"
@@ -1442,6 +1444,7 @@ PMERR_HEAP_OUT_OF_MEMORY = "own (tables_are_bounded_and_handles_wrap_past_those_
 [WinSetAccelTable]
 PMERR_INVALID_HWND = "answers: no such window"
 PMERR_INVALID_HACCEL = "answers: no such accelerator table"
+PMERR_NO_MSG_QUEUE = "own: a table for the queue of a thread without one"
 
 [WinTranslateAccel]
 PMERR_INVALID_HWND = "answers: no such window"

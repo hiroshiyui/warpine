@@ -582,7 +582,12 @@ impl super::Loader {
                     drop(wm);
                     return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);
                 }
-                ApiResult::Normal(wm.query_window(hwnd, code))
+                let found = wm.query_window(hwnd, code);
+                // The desktop's children are not in the window table, and
+                // are other programs' too.
+                let on_desktop = super::pm_message::is_desktop(hwnd) || wm.get_window(hwnd).is_some_and(|w| super::pm_message::is_desktop(w.parent));
+                drop(wm);
+                ApiResult::Normal(if found == 0 && on_desktop { self.query_main_window(hwnd, code) } else { found })
             }
             843 => {
                 // WinQueryWindowULong(HWND hwnd, LONG index)

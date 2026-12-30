@@ -118,11 +118,6 @@ impl super::Loader {
         drop(wm);
         if !room { return self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY); }
 
-        // Stop any existing timer with the same id. A NULLHANDLE timer's id
-        // is new: its reservation stays until the timer replaces it.
-        let old = if hwnd == 0 { None } else { self.shared.window_mgr.lock_or_recover().timers.remove(&(hwnd, id_timer)) };
-        if let Some(old) = old { end_timer(old); }
-
         let stop = Arc::new(TimerStop::default());
         let Ok(thread) = self.spawn_timer_thread(&stop, queue, hwnd, id_timer, dt_timeout) else {
             if hwnd == 0 { self.shared.window_mgr.lock_or_recover().unreserve_null_timer(id_timer); }
@@ -131,8 +126,8 @@ impl super::Loader {
         let recorded = self.shared.window_mgr.lock_or_recover()
             .record_timer(hwnd, id_timer, queue, (Arc::clone(&stop), Some(thread)));
         match recorded {
-            // A timer another thread started meanwhile under the same id is
-            // stopped, not left running unrecorded.
+            // The timer there was under the same id ends once the new one
+            // runs: a call that fails leaves it as it is.
             Ok(replaced) => {
                 if let Some(other) = replaced { end_timer(other); }
                 ApiResult::Normal(id_timer) // Return the timer ID
@@ -158,7 +153,10 @@ impl super::Loader {
         })
     }
 
-    /// WinStopTimer: stop a timer and wait for its thread to end.
+    /// WinStopTimer: stop a timer and wait for its thread to end; FALSE
+    /// for one that does not run. A `WM_TIMER` of it still in the queue
+    /// goes ("no further messages are received from the stopped timer,
+    /// even if it has timed out").
     pub(super) fn win_stop_timer(&self, vcpu_id: u32, hwnd: u32, id_timer: u32) -> ApiResult {
         // Checked and acted on under one lock (ADR-0191 rule 2).
         let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, true) else { return ApiResult::Normal(0); };
@@ -170,10 +168,13 @@ impl super::Loader {
             }
             wm.null_timer_queues.remove(&id_timer);
         }
-        if let Some((stop, handle)) = wm.timers.remove(&(hwnd, id_timer)) {
-            stop.stop();
-            drop(wm); // Release lock before joining
-            if let Some(h) = handle { let _ = h.join(); }
+        let Some(timer) = wm.timers.remove(&(hwnd, id_timer)) else { return ApiResult::Normal(0) };
+        let queue = if hwnd == 0 { wm.thread_queue(vcpu_id) } else { wm.find_hmq_for_hwnd(hwnd) };
+        let queue = queue.and_then(|hmq| wm.get_mq(hmq));
+        drop(wm); // Release lock before joining
+        end_timer(timer);
+        if let Some(mq) = queue {
+            mq.lock_or_recover().messages.retain(|m| m.msg != WM_TIMER || m.hwnd != hwnd || m.mp1 != id_timer);
         }
         ApiResult::Normal(1)
     }

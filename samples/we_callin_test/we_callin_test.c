@@ -323,7 +323,7 @@ static void hook_checks(HMQ hmq)
         unsigned i, refused = 0;
         for (i = 0; i < sizeof never / sizeof never[0]; i++)
             if (!WinSetHook(hab, hmq, never[i], HOOK(help_hook), NULLHANDLE)
-                && ERRORIDERROR(WinGetLastError(hab)) == PMERR_INVALID_PARAMETERS) refused++;
+                && ERRORIDERROR(WinGetLastError(hab)) == PMERR_PARAMETER_OUT_OF_RANGE) refused++;
         check("the seven hook kinds Warpine calls for no program are refused by name", refused == 7);
     }
 

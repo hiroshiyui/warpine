@@ -206,10 +206,10 @@ impl Loader {
             self.pm_error(vcpu_id, PMERR_INVALID_PARM);
             return false;
         };
-        if self.query_sys_value(SV_ALARM) != 0 {
-            let _ = self.shared.audio.play(*spec, pcm.clone(), crate::gui::audio::FULL_LEVELS);
-        }
-        true
+        // FALSE without an error where nothing sounds: alarms are off, or
+        // there is no sound.
+        self.query_sys_value(SV_ALARM) != 0
+            && self.shared.audio.play(*spec, pcm.clone(), crate::gui::audio::FULL_LEVELS).is_some()
     }
 
     /// WinEmptyClipbrd: the owner is posted WM_DESTROYCLIPBOARD and stops being

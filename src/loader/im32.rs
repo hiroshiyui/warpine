@@ -528,7 +528,7 @@ impl WindowManager {
                            else { super::pm_input::char_message(ch, cp).into_iter().collect() };
             evs.extend(messages.into_iter().map(|(mp1, mp2)| InputEvent::Window { hwnd, msg: WM_CHAR, mp1, mp2 }));
         }
-        let (time, pos) = (super::stubs::ms_count(), self.key_state.pointer);
+        let (time, pos) = (super::stubs::ms_count(), self.key_state.pointer.get());
         for ev in evs.into_iter().rev() {
             self.input_seq += 1;
             self.input.push_front(QueuedInput { ev, time, pos, seq: self.input_seq, ..QueuedInput::default() });

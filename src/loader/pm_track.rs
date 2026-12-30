@@ -409,7 +409,7 @@ impl super::Loader {
     fn track_start_pointer(&self, hmq: Option<u32>) -> (i32, i32) {
         let (mq, now) = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            (hmq.and_then(|h| wm.get_mq(h)), wm.key_state.pointer)
+            (hmq.and_then(|h| wm.get_mq(h)), wm.key_state.pointer.get())
         };
         mq.map(|mq| {
             let q = mq.lock_or_recover();
@@ -428,7 +428,7 @@ impl super::Loader {
             let filtered = held.is_some();
             let taken = match held {
                 Some(m) => Some(Taken::Message(m)),
-                None => self.take_message(vcpu, 0, TRACK_FIRST, TRACK_LAST, PM_REMOVE, true, false, false),
+                None => self.take_message(vcpu, 0, TRACK_FIRST, TRACK_LAST, PM_REMOVE, true, false, false, false),
             };
             let Some(mut s) = self.shared.window_mgr.lock_or_recover().tracks.get(&vcpu).copied() else {
                 return ApiResult::Normal(0);
@@ -446,7 +446,8 @@ impl super::Loader {
                 Some(Taken::Sent(m)) => { resume(&mut s); return self.run_sent(vcpu, m, AfterSent::Rerun(ordinal)); }
                 Some(Taken::HitTest(a)) => { resume(&mut s); return self.hit_test_chain(vcpu, a, AfterSent::Rerun(ordinal)); }
                 Some(Taken::AutoDispatch(m, wide)) => { resume(&mut s); return self.auto_dispatch(vcpu, m, wide, ordinal); }
-                // Not asked for: the tracking names its own range.
+                // Neither is asked for: the tracking names its own range.
+                Some(Taken::LookAgain) => {}
                 Some(Taken::CheckFilter) => { resume(&mut s); return self.check_filter_chain(vcpu, ordinal); }
                 // Interrupted (the call is made again) or the process ends.
                 None => { resume(&mut s); return ApiResult::Normal(0); }
@@ -702,7 +703,7 @@ mod tests {
         l.track_frame_info_done(0, 1);
         // The pointer from the corner far in, then the release.
         let origin = l.shared.window_mgr.lock_or_recover().window_origin(frame).unwrap_or((0, 0));
-        l.shared.window_mgr.lock_or_recover().key_state.pointer = (499, 200);
+        l.shared.window_mgr.lock_or_recover().key_state.pointer.set((499, 200));
         let at = |x: i32, y: i32| ((x - origin.0) as u32 & 0xFFFF) | (((y - origin.1) as u32) << 16);
         {
             let wm = l.shared.window_mgr.lock_or_recover();
@@ -872,8 +873,8 @@ mod tests {
     fn the_pointer_counts_from_the_message_read_last() {
         let (l, hwnd) = setup(TF_MOVE, &[mouse(7, 3), mouse(20, 5), (WM_BUTTON1UP, 0, 0)]);
         {
-            let mut wm = l.shared.window_mgr.lock_or_recover();
-            wm.key_state.pointer = (20, 5);   // the drag is over
+            let wm = l.shared.window_mgr.lock_or_recover();
+            wm.key_state.pointer.set((20, 5));   // the drag is over
             let mq = wm.get_mq(wm.thread_queue(0).unwrap()).unwrap();
             let mut q = mq.lock_or_recover();
             q.last_msg_time = 1;

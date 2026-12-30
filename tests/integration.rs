@@ -9279,6 +9279,15 @@ fn gui_pm_input_test_tells_what_the_buttons_and_keys_do() {
     assert_scripted_checks_pass("samples/pm_input_test/pm_input_test.exe", "pm_input_test", 24, INPUT_TEST_SCRIPT);
 }
 
+/// pm_queue_test (ADR-0249): WM_SEM1 to WM_SEM4 merged and in their
+/// places, the time of the post, stopped timers, WM_TRANSLATEACCEL and the
+/// accelerator tables of windows and queues, WinCheckInput for a waiting
+/// thread, and calls that refuse what they took without a word.
+#[test]
+fn gui_pm_queue_test_keeps_the_queues_order_and_words() {
+    assert_scripted_checks_pass("samples/pm_queue_test/pm_queue_test.exe", "pm_queue_test", 34, "30000 quit\n");
+}
+
 /// pm_xproc_test: calls on another program's windows through the desktop
 /// server (ADR-0052 phase B). The parent takes activation back from the
 /// child's frame B, then queries B (WinIsWindow, WinQueryWindowProcess,
@@ -9293,7 +9302,7 @@ fn gui_pm_input_test_tells_what_the_buttons_and_keys_do() {
 /// a stuck run.
 #[test]
 fn gui_pm_xproc_test_calls_on_another_programs_windows() {
-    assert_scripted_checks_pass("samples/pm_xproc_test/pm_xproc_test.exe", "pm_xproc_test", 75, "20000 quit\n");
+    assert_scripted_checks_pass("samples/pm_xproc_test/pm_xproc_test.exe", "pm_xproc_test", 78, "20000 quit\n");
 }
 
 /// pm_xcountry_test (ADR-0233): WrpSetSessionLocale changes the

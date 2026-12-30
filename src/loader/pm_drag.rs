@@ -870,7 +870,7 @@ impl Loader {
         let (x, y) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             wm.drag.infos.insert(base, DragInfoBlock { items: n });
-            wm.key_state.pointer
+            wm.key_state.pointer.get()
         };
         self.write_out::<u32>(base.wrapping_add(DI_CB_DRAGINFO), size);
         self.write_out::<u16>(base.wrapping_add(DI_CB_DRAGITEM), DRAGITEM_SIZE as u16);
@@ -1772,7 +1772,7 @@ impl Loader {
         if self.guest_read::<u32>(pdinfo.wrapping_add(DI_HWND_SOURCE)) == Some(0) {
             self.write_out::<u32>(pdinfo.wrapping_add(DI_HWND_SOURCE), source);
         }
-        let at = self.shared.window_mgr.lock_or_recover().key_state.pointer;
+        let at = self.shared.window_mgr.lock_or_recover().key_state.pointer.get();
         {
             let mut f = self.shared.drag_channel.feed.lock_or_recover();
             // Input since WM_BEGINDRAG stays (a release may have come
@@ -3509,7 +3509,7 @@ mod tests {
             q.messages.drain(..).filter(|m| m.msg == DM_DROPNOTIFY).map(|m| (m.hwnd, m.msg, m.mp1, m.mp2)).collect()
         };
         let pd = ok(l.drg_alloc_draginfo(0, 1));
-        l.shared.window_mgr.lock_or_recover().key_state.pointer = (ox + 150, oy + 50);
+        l.shared.window_mgr.lock_or_recover().key_state.pointer.set((ox + 150, oy + 50));
         assert_eq!(ok(l.drg_lazy_drag(0, client, pd)), 1, "it returns at once");
         assert_eq!(ok(l.drg_query_drag_status()), DGS_LAZYDRAGINPROGRESS);
         assert_eq!(l.guest_read::<u32>(pd.wrapping_add(DI_HWND_SOURCE)), Some(client));
@@ -3595,7 +3595,7 @@ mod tests {
         };
         let start = |l: &Loader, source: u32| {
             let pd = ok(l.drg_alloc_draginfo(0, 1));
-            l.shared.window_mgr.lock_or_recover().key_state.pointer = under;
+            l.shared.window_mgr.lock_or_recover().key_state.pointer.set(under);
             assert_eq!(ok(l.drg_lazy_drag(0, source, pd)), 1);
             pd
         };

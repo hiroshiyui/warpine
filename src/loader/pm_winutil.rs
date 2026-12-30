@@ -248,6 +248,9 @@ impl super::Loader {
                     Some(Got::AutoDispatch(m, wide)) => self.auto_dispatch(vcpu_id, m, wide, ordinal),
                     // No range, so never asked for; handled all the same.
                     Some(Got::CheckFilter) => self.check_filter_chain(vcpu_id, ordinal),
+                    Some(Got::LookAgain) => self.start_chain(super::pm_hook::CallChain::new(vcpu_id, Vec::new(), false,
+                        super::pm_hook::ChainThen::Again { ordinal })),
+                    Some(Got::Message(WM_CHAR)) if let Some(r) = self.accelerator_chain(vcpu_id, pqmsg, false) => r,
                     Some(Got::Message(WM_QUIT)) => {
                         // It dismisses the dialog, and goes back to the
                         // queue for the program's own loop.
@@ -374,8 +377,11 @@ impl super::Loader {
                     |ms| self.through_low(ptr(2), 4, true, |user| self.dos_wait_mux_wait_sem(vcpu_id, hmux, ms, user)))
             }
             998 => {
-                // WinCheckInput(HAB hab) -> BOOL: input waits in the system queue.
-                ApiResult::Normal((self.shared.window_mgr.lock_or_recover().pending_input() > 0) as u32)
+                // WinCheckInput(HAB hab) -> BOOL: "the system checked for
+                // mouse and keyboard input". A thread that waits in
+                // WinGetMsg looks again, and so asks a MsgInputHook.
+                self.shared.window_mgr.lock_or_recover().look_for_simulated_input();
+                ApiResult::Normal(1)
             }
             771 => {
                 // WinIsThreadActive(HAB hab) -> BOOL: the active window is this thread's.

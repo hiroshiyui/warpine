@@ -3550,7 +3550,7 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `WinDestroyCursor`, `WinQueryCursorInfo`, `WinShowCursor`, `WinTrackRect` | `INVALID_HWND`, *`NO_MSG_QUEUE`* |
 | `WinDestroyMsgQueue`, `WinPostQueueMsg`, `WinQueryCp` | `INVALID_HMQ` |
 | `WinDestroyPointer`, `WinQueryPointerInfo` | `INVALID_HPTR` |
-| `WinDispatchMsg` | the window's own |
+| `WinDispatchMsg` | *`PARAMETER_OUT_OF_RANGE`*, the window's own |
 | `WinDlgBox` | `INVALID_HWND`, *`INVALID_PARAMETERS`*, `RESOURCE_NOT_FOUND` |
 | `WinDrawBitmap`, `WinDrawText` | `INVALID_FLAG`, *`INV_HPS`* |
 | `WinDrawBorder` | `INVALID_FLAG`, `INV_DRAW_BORDER_OPTION`, *`INV_HPS`* |
@@ -3581,7 +3581,7 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `WinReleaseHook`, `WinSetHook` | `INVALID_HMQ`, `PARAMETER_OUT_OF_RANGE` |
 | `WinSendDlgItemMsg` | `INVALID_HWND`, the item's own |
 | `WinSendMsg` | `INVALID_HWND`, the window's own |
-| `WinSetAccelTable` | `INVALID_HACCEL`, `INVALID_HWND` |
+| `WinSetAccelTable` | `INVALID_HACCEL`, `INVALID_HWND`, *`NO_MSG_QUEUE`* |
 | `WinSetClipbrdData` | `INVALID_FLAG`, `INVALID_INTEGER_ATOM`, *`INV_HMF`* |
 | `WinSetCp` | `INVALID_HMQ`, `RESOURCE_NOT_FOUND` |
 | `WinSetErrorInfo` | the one it is given |
@@ -3591,7 +3591,7 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `WinSetWindowBits`, `WinSetWindowUShort` | *`INVALID_HWND`*, *`PARAMETER_OUT_OF_RANGE`* |
 | `WinTranslateAccel` | `INVALID_HACCEL`, `INVALID_HWND`, *`INVALID_PARAMETERS`* |
 | `WinUpperChar` | `INV_CODEPAGE` |
-| every call | *`INSUFFICIENT_MEMORY`*, *`PARAMETER_OUT_OF_RANGE`* |
+| every call | *`INSUFFICIENT_MEMORY`*, *`INVALID_PARAMETERS`*, *`PARAMETER_OUT_OF_RANGE`* |
 
 <!-- pm-errors:end -->
 

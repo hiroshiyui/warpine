@@ -258,7 +258,13 @@ impl super::Loader {
     /// 2026-12-06).
     pub(crate) fn dde_default(&self, msg: u32, mp2: u32) {
         use super::shared_arena::{in_arena, GIVEN_DDEINIT};
-        if !matches!(msg, WM_DDE_INITIATE | WM_DDE_INITIATEACK) || !in_arena(mp2) { return; }
+        if !matches!(msg, WM_DDE_INITIATE | WM_DDE_INITIATEACK) { return; }
+        if !in_arena(mp2) {
+            // One of this program's own: freed unless the program did.
+            if self.shared.window_mgr.lock_or_recover().dde_inits.remove(&mp2)
+                && self.shared.shmem_mgr.lock_or_recover().block(mp2).is_some() { self.free_ddeinit(mp2); }
+            return;
+        }
         let offset = mp2 - SHARED_ARENA_BASE;
         let given = self.shared.with_arena_table(|t, _, _| t.at(offset).is_some_and(|b| b.flags & GIVEN_DDEINIT != 0))
             .unwrap_or(false);
@@ -291,11 +297,13 @@ impl super::Loader {
         }
         self.shared.shmem_mgr.lock_or_recover()
             .register(SharedBlock { addr: at, size, flags: DDEINIT_FLAGS, name: None });
+        self.shared.window_mgr.lock_or_recover().dde_inits.insert(at);
         Ok(at)
     }
 
     /// The block of [`Self::alloc_ddeinit`] at `at`, given to nobody, freed.
     fn free_ddeinit(&self, at: u32) {
+        self.shared.window_mgr.lock_or_recover().dde_inits.remove(&at);
         self.shared.shmem_mgr.lock_or_recover().remove(at);
         self.shared.mem_mgr.lock_or_recover().free(at);
     }
@@ -610,8 +618,15 @@ mod tests {
         assert_eq!(u32_at(&b, 12), DDEINIT_SIZE as u32);
         assert_eq!(l.read_guest_string(u32_at(&b, 4)), "Srv");
         assert_eq!(l.read_guest_string(u32_at(&b, 8)), "Sys");
-        // Giveable shared memory: DosFreeMem frees it.
+        // Giveable shared memory: DosFreeMem frees it, and the default
+        // for the message then has nothing left to free.
         assert_eq!(l.dos_free_mem(init), NO_ERROR);
+        l.dde_default(WM_DDE_INITIATE, init);
+        let ApiResult::CallChain(chain) = l.win_dde_initiate(TID, client, GuestPtr::narrow(APP), GuestPtr::narrow(TOPIC), GuestPtr::narrow(0)) else { panic!("a chain") };
+        let CallStep::Guest { args, .. } = &chain.steps[0] else { panic!("a guest call") };
+        assert!(l.shared.shmem_mgr.lock_or_recover().block(args[3]).is_some());
+        l.dde_default(WM_DDE_INITIATE, args[3]);
+        assert!(l.shared.shmem_mgr.lock_or_recover().block(args[3]).is_none(), "freed by the default");
     }
 
     #[test]

@@ -43,6 +43,7 @@ impl super::Loader {
         if msg == WM_CHAR && self.tab_around_embedded_dialogs(hwnd, mp1, mp2) {
             return ApiResult::Normal(1);
         }
+        if let Some(r) = self.accel_default(vcpu_id, hwnd, msg, mp1) { return r; }
         if msg == super::pm_focus::WM_FOCUSCHANGE { return self.focus_change_default(vcpu_id, hwnd, mp1, mp2); }
         if msg == WM_CHAR || goes_to_the_owner(msg) { return self.send_to_owner(vcpu_id, hwnd, msg, mp1, mp2); }
         // A frame's tracking with the pointer and its limits (ADR-0089

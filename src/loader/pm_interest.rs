@@ -93,6 +93,9 @@ impl InterestTable {
                 self.classes.entry(name.clone()).or_default()
             }
         };
+        // (A call that fails changes nothing.)
+        if control != SMI_RESET && msg_class != SMIM_ALL && settings.len() >= MAX_INTEREST_ENTRIES
+            && !settings.iter().any(|&(m, _)| m == msg_class) { return false; }
         if msg_class == SMIM_ALL {
             // All of them: what was set message by message goes.
             settings.clear();
@@ -100,7 +103,6 @@ impl InterestTable {
             settings.retain(|&(m, _)| m != msg_class);
         }
         if control != SMI_RESET {
-            if settings.len() >= MAX_INTEREST_ENTRIES { return false; }
             settings.push((msg_class, control));
         }
         if let InterestTarget::Window(h) = target && self.windows.get(h).is_some_and(Vec::is_empty) {

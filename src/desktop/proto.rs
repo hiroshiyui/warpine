@@ -46,8 +46,8 @@
 /// 46 `LANGUAGE=` in `Locale`, ADR-0236; 47 `touch` in `Input::Motion`,
 /// `Input::Button` and `Input::Wheel`, ADR-0240; 48 `Field::area` and
 /// `InputType::Address`, ADR-0215 stage 7; 49 `HostNotify::user` and
-/// `HostNote::user` of 64 bits, ADR-0246).
-pub const PROTOCOL_VERSION: u32 = 49;
+/// `HostNote::user` of 64 bits, ADR-0246; 50 `PostQueue`, ADR-0249).
+pub const PROTOCOL_VERSION: u32 = 50;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -399,6 +399,9 @@ pub enum WinCall {
     /// `WinBroadcastMsg(HWND_DESKTOP, …)` to the program's windows (at a
     /// [`slot_address`]); `fl` holds the `BMSG_*` flags.
     Broadcast { msg: u32, mp1: u64, mp2: u64, fl: u32 },
+    /// `WinPostQueueMsg` to message queue `hmq` of the program (at a
+    /// [`slot_address`]): `Value` 1, or `Failed` for no such queue.
+    PostQueue { hmq: u32, msg: u32, mp1: u64, mp2: u64 },
     /// The slots of the connected programs (at [`SERVER_ADDRESS`]).
     Clients,
     /// The session's frames, top first (at [`SERVER_ADDRESS`]).
@@ -913,6 +916,9 @@ impl Writer {
             WinCall::Broadcast { msg, mp1, mp2, fl } => {
                 self.u8(tag::CALL_BROADCAST); self.u32(*msg); self.u64(*mp1); self.u64(*mp2); self.u32(*fl);
             }
+            WinCall::PostQueue { hmq, msg, mp1, mp2 } => {
+                self.u8(tag::CALL_POST_QUEUE); self.u32(*hmq); self.u32(*msg); self.u64(*mp1); self.u64(*mp2);
+            }
             WinCall::Clients => self.u8(tag::CALL_CLIENTS),
             WinCall::Stacking => self.u8(tag::CALL_STACKING),
             WinCall::DdeTargets => self.u8(tag::CALL_DDE_TARGETS),
@@ -1123,6 +1129,7 @@ impl<'a> Reader<'a> {
             tag::CALL_CLIPBOARD_EMPTY => WinCall::ClipboardEmpty,
             tag::CALL_BROADCAST => WinCall::Broadcast { msg: self.u32()?, mp1: self.u64()?, mp2: self.u64()?,
                                                         fl: self.u32()? },
+            tag::CALL_POST_QUEUE => WinCall::PostQueue { hmq: self.u32()?, msg: self.u32()?, mp1: self.u64()?, mp2: self.u64()? },
             tag::CALL_CLIENTS => WinCall::Clients,
             tag::CALL_STACKING => WinCall::Stacking,
             tag::CALL_DDE_TARGETS => WinCall::DdeTargets,
@@ -1309,6 +1316,7 @@ mod tag {
     pub const CALL_CLIPBOARD_SERIALS: u8 = 51;
     pub const CALL_CLIPBOARD_EMPTY: u8 = 52;
     pub const CALL_INPUT_METHODS: u8 = 53;
+    pub const CALL_POST_QUEUE: u8 = 54;
 
     pub const REPLY_FAILED: u8 = 0;
     pub const REPLY_VALUE: u8 = 1;
@@ -1735,6 +1743,7 @@ mod tests {
             ClientMsg::Call { id: 10, hwnd: 0x20_0000, call: WinCall::Broadcast { msg: 1, mp1: 2, mp2: 3, fl: 4 } },
             ClientMsg::Call { id: 91, hwnd: 0x20_1000, call: WinCall::Send { msg: 0x1002, mp1: 0x1_2345_6789, mp2: u64::MAX } },
             ClientMsg::Call { id: 92, hwnd: 0x20_1000, call: WinCall::Post { msg: 0x1001, mp1: 0x7_0000_0000, mp2: 1 } },
+            ClientMsg::Call { id: 93, hwnd: 0x20_0000, call: WinCall::PostQueue { hmq: 0x3001, msg: 0x1001, mp1: 1 << 40, mp2: 2 } },
             ClientMsg::Call { id: 11, hwnd: SERVER_ADDRESS, call: WinCall::Clients },
             ClientMsg::Call { id: 12, hwnd: SERVER_ADDRESS, call: WinCall::Stacking },
             ClientMsg::Call { id: 13, hwnd: 0x20_0000, call: WinCall::DdeTargets },

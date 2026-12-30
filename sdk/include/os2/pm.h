@@ -1295,6 +1295,9 @@ BOOL    APIENTRY WinValidateRegion(HWND hwnd, HRGN hrgn, BOOL fIncludeChildren);
 BOOL    APIENTRY WinShowTrackRect(HWND hwnd, BOOL fShow);
 
 /* Accelerator tables */
+#define WM_SETACCELTABLE    0x0049
+#define WM_QUERYACCELTABLE  0x004A
+#define WM_TRANSLATEACCEL   0x004B
 #define AF_CHAR        0x0001
 #define AF_VIRTUALKEY  0x0002
 #define AF_SCANCODE    0x0004

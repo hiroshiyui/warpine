@@ -500,7 +500,13 @@ impl Loader {
             ORD_IS_WINDOW_VISIBLE => done(self.describe_remote(tid, hwnd).is_some_and(|i| i.showing)),
             ORD_IS_WINDOW_ENABLED => done(self.describe_remote(tid, hwnd).is_some_and(|i| i.style & WS_DISABLED == 0)),
             ORD_QUERY_WINDOW_ULONG => {
-                ApiResult::Normal(self.value_remote(tid, hwnd, WinCall::Word { index: arg(8) as i32, size: 4 }))
+                let index = arg(8) as i32;
+                let value = self.value_remote(tid, hwnd, WinCall::Word { index, size: 4 });
+                // Another program's queue: its handle there, with the
+                // program's slot, so that it names no queue of this one's
+                // (`WinPostQueueMsg`).
+                let slot = if index == QWL_HMQ && value != 0 { hwnd & super::pm_types::HWND_SLOT_MASK } else { 0 };
+                ApiResult::Normal(value | slot)
             }
             ORD_QUERY_WINDOW_USHORT => {
                 ApiResult::Normal(self.value_remote(tid, hwnd, WinCall::Word { index: arg(8) as i32, size: 2 }))
@@ -842,7 +848,8 @@ impl Loader {
     /// (`HT_NORMAL` when the window went first) steers the pointer event.
     pub(super) fn hit_test_done(&self, hwnd: u32, after: AfterSent, chain: &CallChain) -> ChainEnd {
         let answer = if chain.results.is_empty() { super::pm_input::HT_NORMAL } else { chain.last as i32 };
-        self.shared.window_mgr.lock_or_recover().hit_test_answered(hwnd, answer);
+        let alarm = self.shared.window_mgr.lock_or_recover().hit_test_answered(hwnd, answer);
+        if alarm { self.win_alarm(chain.tid, super::constants::HWND_DESKTOP, super::constants::WA_ERROR); }
         match after {
             AfterSent::Resume(ordinal) => ChainEnd::Rerun(ordinal),
             after => self.after_sent(chain.tid, after),
@@ -1146,6 +1153,14 @@ impl Loader {
         }
     }
 
+    /// `WinPostQueueMsg` to queue `hmq` of another program, as
+    /// `WinQueryWindowULong(QWL_HMQ)` of a window there gave it.
+    pub(super) fn post_to_other_queue(&self, hmq: u32, msg: u32, mp1: u64, mp2: u64) -> bool {
+        use super::pm_types::{HWND_LOCAL_MASK, HWND_SLOT_MASK};
+        let call = WinCall::PostQueue { hmq: hmq & HWND_LOCAL_MASK, msg, mp1, mp2 };
+        matches!(self.shared.desktop_link.get().and_then(|l| l.call(hmq & HWND_SLOT_MASK, call)), Some(WinReply::Value(1)))
+    }
+
     /// `WinBroadcastMsg(HWND_DESKTOP, …)` (or `BMSG_POSTQUEUE`) to the other
     /// programs' windows (module comment).
     pub(super) fn broadcast_to_others(&self, msg: u32, mp1: u64, mp2: u64, fl: u32) {
@@ -1163,6 +1178,22 @@ impl Loader {
             Some(WinReply::Handles(hs)) => Some(hs),
             _ => None,
         }
+    }
+
+    /// `WinQueryWindow` among the main windows: the topmost or bottommost
+    /// of the desktop, or the one below or above `hwnd`; 0 for none.
+    pub(super) fn query_main_window(&self, hwnd: u32, code: i32) -> u32 {
+        use super::constants::{QW_BOTTOM, QW_NEXT, QW_PREV, QW_TOP};
+        if !matches!(code, QW_TOP | QW_BOTTOM | QW_NEXT | QW_PREV) { return 0; }
+        let windows = self.desktop_windows();
+        let at = || windows.iter().position(|&h| h == hwnd);
+        match (code, super::pm_message::is_desktop(hwnd)) {
+            (QW_TOP, true) => windows.first(),
+            (QW_BOTTOM, true) => windows.last(),
+            (QW_NEXT, false) => at().and_then(|i| windows.get(i + 1)),
+            (QW_PREV, false) => at().and_then(|i| windows.get(i.checked_sub(1)?)),
+            _ => None,
+        }.copied().unwrap_or(0)
     }
 
     /// The windows on the session's desktop, top first: this program's and
@@ -1237,6 +1268,10 @@ impl Loader {
             }
             WinCall::Broadcast { msg, mp1, mp2, fl } if whole => {
                 return Some(self.broadcast_for_other(msg, mp1, mp2, fl));
+            }
+            WinCall::PostQueue { hmq, msg, mp1, mp2 } => {
+                let posted = whole && self.shared.window_mgr.lock_or_recover().post_wide_to_queue(hmq, 0, msg, mp1, mp2);
+                return Some(if posted { WinReply::Value(1) } else { WinReply::Failed });
             }
             WinCall::DdeTargets if whole => {
                 let hwnds = self.shared.window_mgr.lock_or_recover().dde_targets();

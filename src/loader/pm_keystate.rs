@@ -58,6 +58,21 @@ use crate::gui::GUIMessage;
 /// Number of virtual keys and of scan codes Warpine tracks (one byte each).
 const KEY_SLOTS: usize = 256;
 
+/// Where the pointer is on the desktop (bottom-left origin), shared with
+/// every message queue, which stamps what is posted to it.
+#[derive(Debug, Clone, Default)]
+pub struct PointerAt(std::sync::Arc<std::sync::atomic::AtomicU64>);
+
+impl PointerAt {
+    pub fn get(&self) -> (i32, i32) {
+        let both = self.0.load(std::sync::atomic::Ordering::Relaxed);
+        ((both >> 32) as u32 as i32, both as u32 as i32)
+    }
+    pub fn set(&self, (x, y): (i32, i32)) {
+        self.0.store(u64::from(x as u32) << 32 | u64::from(y as u32), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Key, button and pointer state (a field of `WindowManager`).
 #[derive(Debug, Clone)]
 pub struct InputState {
@@ -72,13 +87,13 @@ pub struct InputState {
     /// Whether the lock keys' toggle bits were taken from the host yet.
     locks_seeded: bool,
     /// The pointer position: desktop coordinates, bottom-left origin.
-    pub pointer: (i32, i32),
+    pub pointer: PointerAt,
 }
 
 impl Default for InputState {
     fn default() -> Self {
         InputState { sync_vk: [0; KEY_SLOTS], phys_scan: [0; KEY_SLOTS], per_queue: HashMap::new(),
-                     locks_seeded: false, pointer: (0, 0) }
+                     locks_seeded: false, pointer: PointerAt::default() }
     }
 }
 
@@ -239,7 +254,7 @@ impl super::Loader {
     /// WinQueryPointerPos(HWND hwndDesktop, PPOINTL pptl) -> BOOL
     pub(super) fn win_query_pointer_pos(&self, tid: u32, hwnd: u32, pptl: GuestPtr) -> ApiResult {
         if !self.check_desktop_arg(tid, hwnd) { return ApiResult::Normal(0); }
-        let pos = self.shared.window_mgr.lock_or_recover().key_state.pointer;
+        let pos = self.shared.window_mgr.lock_or_recover().key_state.pointer.get();
         if pptl.is_null() || !self.write_pointl_at(pptl, pos) { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE); }
         ApiResult::Normal(1)
     }
@@ -260,7 +275,7 @@ impl super::pm_types::WindowManager {
     pub(super) fn move_pointer(&mut self, x: i32, y: i32) -> (i32, i32) {
         let (dw, dh) = desktop_size();
         let pos = (x.clamp(0, dw as i32 - 1), y.clamp(0, dh as i32 - 1));
-        self.key_state.pointer = pos;
+        self.key_state.pointer.set(pos);
         if let Some(tx) = &self.gui_tx {
             // best effort: without a GUI thread there is no host pointer.
             let _ = tx.send(GUIMessage::SetPointerPos { x: pos.0, y: pos.1 });
@@ -470,9 +485,9 @@ mod tests {
         let client = window(&loader);
         {
             let mut wm = loader.shared.window_mgr.lock_or_recover();
-            wm.key_state.pointer = (120, 340);
+            wm.key_state.pointer.set((120, 340));
             wm.post_input(InputEvent::Window { hwnd: client, msg: WM_BUTTON1DOWN, mp1: 0, mp2: 0 });
-            wm.key_state.pointer = (5, 6);
+            wm.key_state.pointer.set((5, 6));
         }
         let before = super::super::stubs::ms_count();
         assert_eq!(get_msg(&loader), WM_BUTTON1DOWN);
@@ -511,7 +526,7 @@ mod tests {
         let loader = Loader::new_mock();
         let (tx, rx) = crate::gui::message::create_gui_channel();
         loader.shared.window_mgr.lock_or_recover().gui_tx = Some(tx);
-        loader.shared.window_mgr.lock_or_recover().key_state.pointer = (10, 20);
+        loader.shared.window_mgr.lock_or_recover().key_state.pointer.set((10, 20));
         assert_eq!(call(&loader, ORD_WIN_QUERY_POINTER_POS, &[HWND_DESKTOP, PTL]), 1);
         assert_eq!(pointl(&loader, PTL), (10, 20));
         assert_eq!(call(&loader, ORD_WIN_SET_POINTER_POS, &[HWND_DESKTOP, 300, 200]), 1);
@@ -524,7 +539,7 @@ mod tests {
         assert_eq!(call(&loader, ORD_WIN_QUERY_POINTER_POS, &[HWND_DESKTOP, PTL]), 1);
         assert_eq!(pointl(&loader, PTL), (0, dh as i32 - 1));
         assert_eq!(call(&loader, ORD_WIN_SET_POINTER_POS, &[HWND_DESKTOP, dw + 7, 0]), 1);
-        assert_eq!(loader.shared.window_mgr.lock_or_recover().key_state.pointer, (dw as i32 - 1, 0));
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().key_state.pointer.get(), (dw as i32 - 1, 0));
         // Errors.
         assert_eq!(call(&loader, ORD_WIN_QUERY_POINTER_POS, &[HWND_DESKTOP, 0]), 0);
         assert_eq!(last_error(&loader), error_id(SEVERITY_ERROR, PMERR_PARAMETER_OUT_OF_RANGE));
