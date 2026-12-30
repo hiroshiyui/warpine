@@ -159,7 +159,7 @@ Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Wind
 ### Work in progress
 
 - **Applications** — a Text Editor, System Setup and a few tools so far ([apps/README.md](apps/README.md)).
-- **More GPI** — palettes, pattern sets, glyphs and blits, elliptic and polygon regions.
+- **More GPI** — outline text in paths, and glyphs, blits and character boxes under transforms.
 - **HiDPI** — the pointer and small icons are still enlarged pels.
 - **Games and video** — Vulkan 1.3 for WE programs draws and computes, without extensions beyond its windows; OpenGL ES 3.2 draws for them too; OpenGL 1.1 with GLU and PGL draws for both kinds of programs, without colour-index modes; no DIVE. Printing makes PDF files only.
 
@@ -243,7 +243,7 @@ Other toolchains, debugging, tracing and the environment variables are in the [d
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 5215 unit tests and 726 integration tests (these need /dev/kvm)
+cargo test                                  # 5241 unit tests and 728 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 git config core.hooksPath githooks          # once: clippy and cargo deny per commit, the tests per push
 ```

@@ -270,12 +270,10 @@ The object model is SOM (ADR-0127).
   - [ ] Fonts as pattern sets (`GpiSetPatternSet` with a logical font's identifier, the symbol a character; bitmaps are, round eight P7); `GpiCreateLogColorTable(LCOLF_PALETTE)` and palettes realized on a palette display (Warpine's surfaces are true colour, `pm_palette.rs`).
   - [ ] 🚧 16-bit and `BCA_HUFFMAN1D` bitmaps, compressed `GpiQueryBitmapBits`:
     the public descriptions (EDM/2's `BITMAPINFOHEADER2` and `GpiQueryBitmapBits`) list no bit counts, call Huffman 1D only "modified Huffman encoding" for one bit per pel (not its end-of-line codes, row alignment, first run's colour or white's index), and do not say which compression `GpiQueryBitmapBits` writes (round eight P7).
-  - [ ] Segments past ADR-0201's step one (kept drawing operations, `GpiDrawSegment` / `GpiDrawChain`):
-    segment attributes and chain flags, tags and `GpiCorrelate*`, element editing, segment transforms and `GpiCallSegmentMatrix`, kept segments drawn with the current transforms (orders rather than operations).
+  - [ ] Element editing, tags and `GpiCorrelate*`, and fonts of a program's own files (ADR-0245: *later*).
   - [ ] Outline text in paths and areas; GPOS pair kerning (char-box width scaling since round nine P7); a negative character box mirroring the characters (Warpine draws them at the font's own width).
   - [ ] A desktop `WinTrackRect` outline's overlay is a picture of its whole bounding box, rebuilt at each move (code review 2026-12-17, round nine P5): only its strips need pels.
   - [ ] Transforms for glyphs, the char box and blits (geometric line widths scale with the transform since round eight P8).
-  - [ ] Per-primitive colour and mix.
   - [ ] The MLE draws no line under or through its text for a font with `FATTR_SEL_UNDERSCORE` or `FATTR_SEL_STRIKEOUT` (`MLM_SETFONT`).
 - [ ] **Printing** (ADR-0202, 0238, 0239: the PDF printer, files in `C:\SPOOL`):
   - [ ] Metafiles (ADR-0212, accepted 2026-12-18): steps 1 to 4 are built as recorded pictures (`pm_metafile.rs`, `metafile_codec.rs`). Left:

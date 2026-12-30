@@ -470,8 +470,14 @@ which are stored in `OS2Window::class_name`.  The corresponding `WC_*_ATOM` cons
 
 ### PMGPI (src/loader/pm_gpi.rs)
 
-Graphics Primitive Interface, 145 ordinals (see the reference manual for the list):
-presentation spaces, colours and mixes, lines, boxes, arcs, area patterns, line widths, text and fonts, read-back, colour tables, and — in `pm_bitmap.rs` — device contexts, bitmaps and bit-block transfers.
+Graphics Primitive Interface: presentation spaces, colours and mixes, lines, boxes, arcs, area patterns, line widths, text and fonts, read-back, and — in `pm_bitmap.rs` — device contexts, bitmaps and bit-block transfers.
+
+- **A drawing call goes one way** (ADR-0250): its handler reads and checks it into an `Element` (`pm_element.rs`), and `Loader::element` keeps that in the open segment, carries it out, or both. A new call that makes drawing orders is a new `Element` and an arm of `carry_out_element`; it never draws from its handler.
+- **Segments:** `pm_segstore.rs` holds them (chain, limits), `pm_segment.rs` opens, draws and calls them, `pm_drawctl.rs` has the draw controls, preserved values and the thread that is drawing.
+- **`pm_gpi_rules.rs`** holds what the Reference says of every call alike: the value it fails with, and where it may not be made.
+- **Attributes** are in `pm_attrs.rs`, markers in `pm_marker.rs`, images and flood fills in `pm_image.rs`, colour tables in `pm_color.rs`, identifiers in `pm_setids.rs`, the clipping queries in `pm_region.rs`.
+- **Errors:** a stable call answers only those `targets/call_errors.toml` has for it; a debug build stops at another (`table_checks.rs`).
+
 Arc geometry and the pattern table are in `pm_shapes.rs`. How drawing reaches the screen: "Rendering Pipeline" below.
 Presentation-space state (`GpiSavePS` / `GpiRestorePS` / `GpiResetPS`, attribute bundles, `GpiQueryPS` / `GpiSetPS`) is in `pm_psstate.rs`, the transform and coordinate calls in `pm_coords.rs` and their pure matrix maths in `pm_xform.rs`.
 
@@ -4616,7 +4622,7 @@ The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named
 The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is:
 on a busy disk a session waits for it.
 
-The unit tests (5215: 4930 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 21 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (5241: 4956 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 21 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -5130,7 +5136,7 @@ Ordinal-based and name-based export maps. `DllManager` in `SharedState`. `jpos2d
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 5215 unit tests, 726 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 5241 unit tests, 728 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

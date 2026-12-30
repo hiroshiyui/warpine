@@ -5456,7 +5456,7 @@ A segment keeps the calls made between `GpiOpenSegment` and `GpiCloseSegment` as
   A called segment starts with the caller's model transform, the call's own combined with it as the call says, and then its segment transform; the caller's comes back afterwards.
   After the model transform come the viewing transform, which is the one set when the segment was first opened (`GpiSetViewingTransformMatrix` holds for nothing outside segments), and the default view matrix.
 - **`AM_PRESERVE`** (`GpiSetAttrMode`) keeps the value an attribute call replaces; `GpiPop` brings it back, and a segment's end what it left.
-- **Dynamic segments** are drawn over a picture with exclusive-or by `GpiDrawDynamics`, and taken away again by `GpiRemoveDynamics`.
+- **Dynamic segments** are drawn over a picture with exclusive-or by `GpiDrawDynamics`, pictures too and texts without their opaque box, and taken away again by `GpiRemoveDynamics`.
 - **`GpiSetDrawControl`:**
   `DCTL_DISPLAY` off draws nothing, `DCTL_BOUNDARY` collects the bounds for `GpiQueryBoundaryData` (in model space), `DCTL_ERASE` erases before segments are drawn, `DCTL_DYNAMIC` draws the dynamic ones with the others.
   `DCTL_CORRELATE` is only stored.

@@ -77,7 +77,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - **Notebooks work by keyboard:** Tab and the arrows move over tabs and buttons, a letter turns to its tab, Alt+Up leaves a page and Alt+Down enters it.
   - **Value sets** choose an item by the letter of its text. Sliders without a spacing keep their value when they are sized, also through a size of nothing.
   - **A refused message says why:** `WinGetLastError` has the reason its page names.
-- **Lists of the errors PM's calls give, and of PM's messages and styles:** which are kept, which may still change, which are missing (reference manual, *PMWIN*).
+- **Drawing as PM has it** (round 8 of the stable APIs, ADR-0250):
+  - **A segment keeps the calls, not what they drew.** Drawn again, it follows the transforms, the window or printer and the clip region of that moment: a kept picture can be zoomed, turned and moved.
+  - **Segments call each other** (`GpiCallSegmentMatrix`), have an order, a transform and attributes, and can be drawn over a picture and taken away again (dynamic segments).
+  - **`GpiSetStopDraw`** ends a long drawing from another thread; draw controls, boundary data, `GpiDrawFrom`.
+  - **Lines, texts, markers, areas and images have their own colours and mixes.** `GpiSetAttrMode` and `GpiPop` bring values back.
+  - **Markers, images, flood fills,** `GpiPolyLineDisjoint`, `GpiPtVisible`, `GpiRectVisible`, `GpiQueryRealColors`, `GpiQueryDevice`, `DevQueryDeviceNames` and the other queries that were missing: 48 calls in all.
+- **Lists of the errors PM's and GPI's calls give, and of PM's messages and styles:** which are kept, which may still change, which are missing (reference manual, *PMWIN* and *PMGPI*).
 - **A list of the errors each of the kernel's calls gives** (reference manual, *What the kernel's calls answer*), which a test program shows one by one.
 - **The setting `calls.missing`** (`--missing-calls`, `WARPINE_MISSING_CALLS`): with `fail` a missing call answers with an error and the 32-bit program goes on, as before.
 
@@ -188,6 +194,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   | A circular slider without `CSS_CIRCULARVALUE`; with `CSS_360` | a knob; the value in the middle | a line; no value |
   | Home in a value set from right to left | the leftmost item | the rightmost, as its first |
   | A text too long for a tab, a scale or an item | cut | refused |
+- **Drawing calls whose answers changed** (ADR-0250):
+
+  | | Before | Now |
+  |---|---|---|
+  | A null pointer given to a GPI call | taken as memory at address 0 | an error |
+  | `GpiOpenSegment` of a segment that is there | emptied it | in `DM_RETAIN` the new calls go before the old ones; else an error. `GpiDeleteSegment` empties |
+  | A transform or default changed after a segment was kept | no effect on it | counts when it is drawn |
+  | `GpiSetViewingTransformMatrix` | for all drawing | for the segments opened next |
+  | `GpiSetAttrs` of a colour or mix | for all primitives | for the one named |
+  | Queries of an attribute at its default | the value it has | the `*_DEFAULT` value |
+  | A `*_DEFAULT` value, or a negative colour, in a bundle | taken | an error |
+  | A call inside an area or path, in a micro space or while a segment is only kept, where its page forbids it | done | refused |
+  | `GpiQueryPel` outside the bitmap or clip | `CLR_NOINDEX` | `GPI_ALTERROR`, with the reason |
+  | `GpiCreatePS` without units; without a size and a device context | done | an error |
+  | A second presentation space on one device context; closing one that is in use | done | an error |
+  | `GpiResetPS` with `GRES_SEGMENTS` or `GRES_ALL` | kept the clip region and the defaults | destroys the one, resets the others |
+  | `GpiDeleteSetId` of an identifier in use | done | an error |
+  | `GpiSetBitmapId`, `GpiSetBitmap` of a bitmap that a device context has | done | an error |
+  | `GpiCreateLogFont` without attributes | the default font | an error |
+  | `GpiCreateBitmap`, `GpiLoadBitmap` without a presentation space | done | an error |
+  | Viewing limits the wrong way round | an error | nothing is drawn |
+  | Colour tables and palettes: options, flags and starts PM does not define | ignored | an error |
+  | Arcs with a multiplier over 255 or a negative angle | drawn | an error |
+  | `GpiPlayMetaFile` in an open segment; of bits that are not whole | drawn; the old picture | an error |
+  | `WinDrawBitmap` of a bitmap that is not there | `FALSE` | and the reason |
+  | A WE program's GPI call with a pointer it may not use | 0 | the call's own failure value |
+  | `PSTR8` in the SDK's headers | `char *` | a pointer to `STR8`: a plain string needs a cast |
+
 - **Five calls that no public source describes** are provisional: `DosQueryFileMode16`, `DosRawReadNPipe`, `DosRawWriteNPipe`, `DosFlatToSel` and `DosSelToFlat`.
 - **The SDK's `MUST_HAVE_*`** have the values of the public headers. Programs built with the old ones find nothing when they search for folders only: build them again.
 

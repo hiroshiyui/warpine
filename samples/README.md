@@ -507,9 +507,9 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
 - **kernel_errors** — Each error of the kernel's calls provoked (ADR-0247), a line each: `ok   CALL ERROR: when`; built by GCC at both widths (`kernel_errors.exe`, `kernel_errors_we.exe`).
   Its test holds the lines against `targets/call_errors.toml` *Calls:*
   those on files, folders, extended attributes and drives, memory, modules, programs, threads and sessions
-- **pm_errors** — The same for PM's window calls (ADR-0249), the errors `WinGetLastError` gives:
+- **pm_errors** — The same for PM's window and drawing calls (ADR-0249, 0250), the errors `WinGetLastError` gives:
   wrong handles, flags, names and memory, a region that clips a space, a thread without a queue; built by GCC at both widths (`pm_errors.exe`, `pm_errors_we.exe`) *Calls:*
-  every stable call of PMWIN that has an error, WinFileDlg, WinFontDlg
+  every stable call of PMWIN and PMGPI that has an error, WinFileDlg, WinFontDlg
 - **process_control_test** — Priorities of threads, a child and its child; programs ended by one that is not their parent, by a fault and by thread 1's end, and the code each leaves; the tree of a program that waits for its child; the same of a command interpreter; a dump asked for.
   With `package FILE.WAP PROGRAM`: the same for a program in a package (21 checks). GCC, both widths (47 checks) *Calls:*
   DosSetPriority, DosGetInfoBlocks, DosExecPgm, DosWaitChild, DosKillProcess, DosKillThread, DosVerifyPidTid, DosDumpProcess
@@ -1190,6 +1190,9 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
 - **gl_glu_test** — GLU's calls into the program, and NURBS (ADR-0217):
   an L, a star and a square with a hole cut into triangles and drawn by callbacks, one of which begins another polygon and one leaves by `longjmp`; curves, a trimmed surface; errors.
 - **gl_pgl_test** — The rest of PGL (ADR-0217): GPI and OpenGL drawing by turns into one window, a logical font as display lists, state copied between contexts, pictures blended in an accumulation buffer.
+- **pm_drawing_test** — The GPI's drawing model on a memory bitmap, read back with GpiQueryPel (ADR-0250):
+  colours and mixes of each kind of primitive, kept segments and what changes them, calls between segments, preserved attributes, the chain's order, dynamic segments, draw controls, boundary data, a drawing stopped by another thread, markers, identifiers, colour tables, images, flood fills, visibility; also built as a WE program *Calls:*
+  GpiSetAttrs, GpiOpenSegment, GpiDrawChain, GpiDrawFrom, GpiDrawSegment, GpiCallSegmentMatrix, GpiSetSegmentPriority, GpiSetAttrMode, GpiPop, GpiDrawDynamics, GpiRemoveDynamics, GpiSetDrawControl, GpiQueryBoundaryData, GpiSetStopDraw, GpiMarker, GpiPolyMarker, GpiImage, GpiFloodFill, GpiPtVisible, GpiRectVisible, DevQueryDeviceNames
 - **pm_shapes_test** — GPI arcs, area patterns and line widths, checked with GpiQueryPel, plus a picture of them; ok/FAIL lines *Calls:*
   GpiFullArc (DRO_OUTLINE / DRO_FILL / DRO_OUTLINEFILL), GpiPartialArc, GpiPointArc, GpiSetArcParams / GpiQueryArcParams, GpiSetPattern / GpiQueryPattern, GpiSetPatternRefPoint, GpiBitBlt (ROP_PATCOPY), GpiSetLineWidth / GpiQueryLineWidth, GpiSetLineWidthGeom / GpiQueryLineWidthGeom
 - **pm_audio_test** — DosBeep timing and MMPM/2 waveaudio playback of a WAV file it writes (`MM_MCINOTIFY` with the user parameter and `MCI_PLAY`); ok/FAIL lines *Calls:*

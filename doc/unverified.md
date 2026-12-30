@@ -814,7 +814,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   the `PMERR_*` picked where the PM Reference lists more than one for a call, or none (`PMERR_PARAMETER_OUT_OF_RANGE` for `WinDispatchMsg` / `WinQueryWindowPos` with a NULL pointer, `PMERR_INVALID_HWND` for `WinDestroyWindow` on another thread's window);
   `WM_QUIT` and `WM_INITDLG` queued past the 4096-message limit (`WM_INITDLG` only for notebook pages and standard dialogs since round eight R3); `wpFree` of a locked object freeing it after removing it from every list;
   `WinReplaceObjectClass` taking only the SDK's or registered classes, following at most four replacements, and refusing to undo a replacement by another class than the one named;
-  the palette manager's bounds (4096 entries a palette, 256 palettes a process), an index past a selected palette's end drawing in the index's default colour, only `LCOLF_CONSECRGB` tables, `GpiQueryPaletteInfo` with a count of 0 answering the size and with `hpal` 0 asking about the selected palette, `WinRealizePalette` answering 0;
+  the palette manager's bounds (4096 entries a palette, 256 palettes a process), an index past a selected palette's end drawing in the index's default colour, only `LCOLF_CONSECRGB` tables, `PC_EXPLICIT` ignored, `GpiAnimatePalette` counting every animating entry it changed, `GpiQueryPaletteInfo` with a count of 0 answering the size, `WinRealizePalette` answering 0;
   `WS_CLIPSIBLINGS` clipping to the window's own rectangle too, and windows without it (and with `WS_PARENTCLIP`) drawing unclipped; `HK_JOURNALRECORD` called for pointer, button and key messages only, before the input hooks;
   a shared container record vanishing with its owning container; in-use emphasis drawn as a diagonal hatch in `SYSCLR_BUTTONDARK` behind the record's picture;
   the work area taken from the lowest-numbered client's Task Bar, only maximizing following it (not minimized icons or default positions);
@@ -994,7 +994,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   the next frame is found as for minimizing (visible, enabled, not minimized, topmost first); a destroyed window is told nothing.
 - **Rounded boxes** (Warpine's own): rounding larger than the box cut to its sides (an ellipse at most); each corner of 2 to 32 straight segments; the rounded outline drawn through the general polygon path, also for an axis-aligned box.
 - **Presentation-space defaults** (Warpine's own reading of the PM Reference):
-  a current value "set to the default" is one equal to it, so it follows a new default; the defaults survive every `GpiResetPS` level and are saved and restored with the rest of the state by `GpiSavePS` / `GpiRestorePS`; `GpiSetPS` keeps the current and default viewing limits.
+  a current value "set to the default" is one equal to it, so it follows a new default; `GpiResetPS` with `GRES_ATTRS` restores them, and they are saved and restored with the rest of the state by `GpiSavePS` / `GpiRestorePS`; `GpiSetPS` keeps the current and default viewing limits.
 - **Line ends and joins** (Warpine's own):
   a mitre longer than ten half-widths bevelled (the PM Reference names no limit); round ends and joins as polygons of 8 to 64 sides; a line one pel wide drawn as before, under a one-pel brush, whatever its end and join.
 - **Volume labels** (Warpine's own):
@@ -1184,7 +1184,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   Step 2 built:
   a metafile plays through the target's transforms, pel for pel by default (not scaled to the target's page); the page's white is not drawn, so white a recording drew is lost and smoothed text keeps pale edges; at most 13 options read, `PMF_RESET` as `GpiResetPS(GRES_ALL)`, `*plSegCount` 0, never `GPI_HITS`.
   Step 3 built:
-  the stored form (signature `WRPMETA\x1A`, a 28-byte header, a deflated RGB picture, at most 4096 pels a side and 4 194 304 in all), a save that replaces no file, bits set in parts kept beside the old picture until they are whole, and each refusal's error.
+  the stored form (signature `WRPMETA\x1A`, a 28-byte header, a deflated RGB picture, at most 4096 pels a side and 4 194 304 in all), a save that replaces no file, bits set in parts playing nothing until they are whole (ADR-0250), and each refusal's error.
   Step 4 built:
   `CF_METAFILE` between programs as the stored form through the desktop server, at most 96 KB (a longer one stays with its program), the clipboard freeing the handle set on it; `wpPrintMetaFile` on one page, a file taken for a metafile by the type `Metafile` or, without types, the extension `.MET`.
   After the review:
@@ -1757,10 +1757,22 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   `WinSetActiveWindow` refusing a disabled frame and giving a minimized one the focus (and `WinQueryFocus` naming it); `WinSetMultWindowPos` making its positions first and the state changes after all clients have answered;
   a `SWP_ZORDER` behind a window that is no sibling leaving the window where it is.
 - **Large pointers scaled** (`sdl_renderer.rs` `fit_pointer`): a pointer image past the desktop protocol's 128 × 128 is scaled down by the nearest pel, both sides by one factor, its hot spot with it.
-- **GPI segments** (ADR-0201, `pm_segment.rs`):
-  device-level drawing operations kept rather than orders (later transforms and attributes do not change a kept segment); primitives outside a segment drawn in every mode; a reopened segment emptied in its chain place;
-  no drawing of segments while one is open (`PMERR_INV_IN_SEG`); 4096 segments, 65 536 kept operations and 64 MB of them a PS, 256 MB a process, past which nothing more is kept, silently; `GRES_ATTRS` keeping them;
-  `GpiSavePS` / `GpiRestorePS` leaving the segments and the drawing mode as they are.
+- **GPI segments** (ADR-0250):
+  - calls inside each other at most 64 deep, 65 536 preserved values, 64 MB a presentation space and 256 MB a process; the bits of `GpiDrawBits` copied; an element's error ending the whole drawing with that error;
+  - `GpiSetStopDraw` ending a drawing with a warning and `TRUE`; a dynamic drawing that is stopped leaving its rest; `GpiRemoveDynamics`' range holding for the next `GpiDrawDynamics`;
+  - a dynamic segment's pictures drawn in exclusive-OR whatever their raster operation, the box of its opaque texts left out;
+  - a drawing waiting for other threads' calls on the space that came before it, and refusing those after it;
+  - boundary data taken before clipping and without invisible segments; `DCTL_CORRELATE` stored only;
+  - an open area or path given up with a warning where a segment opens, closes or is deleted, an error in a drawing;
+  - the viewing transform of a called segment ignored; the open segment's transform not settable (`PMERR_INV_IN_SEG`); `GpiPlayMetaFile` refused in a segment;
+  - `GpiPop` past what the segment preserved bringing back none; `GpiSavePS` / `GpiRestorePS` leaving the segments, the modes and the viewing transform as they are.
+- **GPI markers, images and flood fills** (ADR-0250):
+  the marker shapes and their box of 9 pels; a cross for a symbol the default set lacks; a marker in a path only starting a new figure; an image's pels not scaled by the transforms, its position kept; floods over pels that touch side by side.
+- **GPI's identifiers, colour tables and devices** (ADR-0250):
+  - `GpiCreateLogFont` with identifier 0 changing the default font; `GpiDeleteSetId(LCID_ALL)` deleting nothing while one is selected;
+  - `LCOL_REALIZABLE` without effect; `GpiQueryRealColors` counting the 2^24 colours by value; no kerning pairs;
+  - `DevQueryDeviceNames` telling one device, "Warpine PDF Printer", with the data type `PM_Q_RAW`; `WinGetPS`' and `WinBeginPaint`'s spaces having a device context of their own, which goes with them;
+  - `GpiCharString` taking up to 4096 bytes, where the page says 512.
 - **64-bit guest-physical addresses** (ADR-0203):
   the staging, and the `u32` accessors kept for 32-bit and 16-bit code; stage 2's region table:
   at most 8 regions besides the low memory, 2 MB aligned; stage 3's accessors:
@@ -1863,7 +1875,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **PING, HOST and HOSTNAME in Rust** (ADR-0148):
   HOST asking `getaddrinfo` / `getnameinfo` at both widths, so its 32-bit build names no aliases either; `warpine_os2::net`'s `lookup` keeping each address once (at most 16) and the first canonical name, `IcmpSocket::recv_from` waiting through `select`.
 - **A refused WE call's answer** (ADR-0188):
-  a PM call (PMWIN, PMGPI, PMSHAPI, HELPMGR, PMSPL, PMCTLS, PMDRAG, PMWP, but those returning an error code) whose arguments cannot be passed returns 0 with `PMERR_INVALID_PARAMETERS` (`PMERR_INSUFFICIENT_MEMORY` without memory for a structure's copy), whatever value the call fails with otherwise.
+  a PM call (PMWIN, PMGPI, PMSHAPI, HELPMGR, PMSPL, PMCTLS, PMDRAG, PMWP, but those returning an error code) whose arguments cannot be passed returns 0 (a PMGPI call its own failure value) with `PMERR_INVALID_PARAMETERS` (`PMERR_INSUFFICIENT_MEMORY` without memory for a structure's copy).
 - **A sign-extended resource mark** (ADR-0188): a WE program's `HELPINIT.phtHelpTable` of `0xFFFFFFFFFFFFxxxx` (`MAKELONG(id, 0xFFFF)` sign-extended) taken as the resource mark `0xFFFFxxxx`.
 - **Session restore** (ADR-0199):
   the record's text format and its place (`WrpWPS:Session`, keys `P0`–`P31`), the 32-record bound and the field limits (260 / 1024 / 260 bytes), recording as `WM_SAVEAPPLICATION` is dispatched to an `FCF_TASKLIST` frame (OS/2's own mechanism is undocumented), only the first frame's place kept, `ask` as the default with a Yes / No box and `WPSHELL /RESTORE` are Warpine's own.

@@ -109,7 +109,7 @@ The reader refuses another signature (IBM's metafiles among them), another versi
 - **`GpiSetMetaFileBits`** writes into the stored form, which grows to hold the bytes (at most `MAX_STORED_LEN`, about 12.6 MB).
   Once the bits from their start are a whole metafile (the length their header gives; what lies past it is dropped), they become the metafile's picture and description.
   Until then (a transfer in parts) the picture stays as it was and the bits are kept and read back as set, at most 25 MB over a process's metafiles (`PMERR_METAFILE_LIMIT_EXCEEDED`).
-  (Corrected by the review's addendum below: the bits are kept as written in either case.)
+  (Corrected by the review's addendum below: the bits are kept as written in either case. Since ADR-0250 nothing plays until they are whole.)
 - **`GpiSaveMetaFile`** writes a new file through the drives (the caller's protections and grants hold, as for `DosOpen`), never replacing one (`PMERR_DOSOPEN_FAILURE`), then deletes the handle; bits half set are `PMERR_INV_METAFILE`.
 - **`GpiLoadMetaFile`** reads at most `MAX_STORED_LEN` bytes; no file is `PMERR_DOSOPEN_FAILURE`, another format `PMERR_INV_METAFILE`.
 
