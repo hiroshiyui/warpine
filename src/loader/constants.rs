@@ -557,6 +557,7 @@ pub const EM_SETINSERTMODE: u32 = 0x014c;
 /// mp1 = maximum number of characters (`EM_SETTEXTLIMIT`); returns TRUE.
 pub const EM_SETTEXTLIMIT: u32 = 0x0143;
 /// Entry field styles: text alignment (`ES_LEFT` is 0).
+pub const ES_LEFT: u32 = 0;
 pub const ES_CENTER: u32 = 0x0000_0001;
 pub const ES_RIGHT:  u32 = 0x0000_0002;
 

@@ -191,7 +191,7 @@ fn field_style(style: u32) -> u32 {
     let just = match style & SPBS_JUSTCENTER {
         SPBS_JUSTRIGHT => ES_RIGHT,
         SPBS_JUSTCENTER => ES_CENTER,
-        _ => 0,
+        _ => ES_LEFT,
     };
     WS_VISIBLE | (style & (WS_TABSTOP | WS_DISABLED)) | just | if style & SPBS_READONLY != 0 { ES_READONLY } else { 0 }
 }
@@ -1092,6 +1092,16 @@ mod tests {
         fx.loader.shared.window_mgr.lock_or_recover().destroy_window(master);
         fx.loader.dispatch_builtin_control(h, WM_CHAR, KC_VIRTUALKEY | KC_SCANCODE, VK_UP << WM_CHAR_VKEY_SHIFT);
         assert!(fx.notes().iter().any(|n| (n.0, n.1) == (71, SPBN_UPARROW)), "its own owner hears");
+    }
+
+    #[test]
+    fn a_fields_text_stands_as_the_style_says() {
+        let fx = fixture();
+        for (style, field) in [(SPBS_JUSTLEFT, ES_LEFT), (SPBS_JUSTRIGHT, ES_RIGHT), (SPBS_JUSTCENTER, ES_CENTER)] {
+            let (_, e) = fx.spin(SPBS_MASTER | style, 7);
+            let got = fx.loader.shared.window_mgr.lock_or_recover().get_window(e).unwrap().style;
+            assert_eq!(got & (ES_RIGHT | ES_CENTER), field, "{style:#x}");
+        }
     }
 
     /// WinEnableWindow: the parts look disabled with the whole.

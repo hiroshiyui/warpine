@@ -2213,6 +2213,7 @@ pub(super) mod tests {
         assert_eq!(dialog_code("WC_BUTTON", BS_RADIOBUTTON), DLGC_BUTTON | DLGC_RADIOBUTTON);
         assert_eq!(dialog_code("WC_STATIC", 0), DLGC_STATIC);
         assert_eq!(dialog_code("WC_MLE", 0), DLGC_MLE);
+        assert_eq!((dialog_code("WC_SCROLLBAR", 0), dialog_code("WC_MENU", 0)), (DLGC_SCROLLBAR, DLGC_MENU));
         assert_eq!(dialog_code("MyClass", 0), 0);
         // Through the built-in path, as WinSendMsg reaches them.
         let (loader, dlg, [_, red, ..]) = radio_dialog();

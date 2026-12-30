@@ -1069,6 +1069,10 @@ mod tests {
         fx.send(button, BM_SETHILITE, 1, 0);
         let sent = fx.run(|s| (0, block_of(s)));
         assert_eq!((sent[0].3[2], sent[0].3[3]), (BDS_DEFAULT | BDS_HILITED, BDS_DEFAULT));
+        fx.send(button, BM_SETHILITE, 0, 0);
+        fx.loader.win_enable_window(0, button, false);
+        let sent = fx.run(|s| (0, block_of(s)));
+        assert_eq!(sent.last().map(|s| s.3[2]), Some(BDS_DEFAULT | BDS_DISABLED));
     }
 
     #[test]

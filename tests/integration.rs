@@ -9274,7 +9274,7 @@ fn gui_pm_notice_test_hears_controls_at_once() {
 /// list and combination boxes, MLEs, spin buttons and scroll bars answer.
 #[test]
 fn gui_pm_ctls_test_answers_as_the_pages_say() {
-    assert_scripted_checks_pass("samples/pm_ctls_test/pm_ctls_test.exe", "pm_ctls_test", 59, "15000 quit\n");
+    assert_scripted_checks_pass("samples/pm_ctls_test/pm_ctls_test.exe", "pm_ctls_test", 62, "15000 quit\n");
 }
 
 /// pm_dlgloop_test (ADR-0249): when a dialog is seen, whose window it

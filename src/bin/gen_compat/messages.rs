@@ -11,7 +11,15 @@ const BEGIN: &str = "<!-- pm-messages:begin (gen_compat render) -->";
 const END: &str = "<!-- pm-messages:end -->";
 /// What the names of the SDK's headers begin with that have to be listed.
 /// A chapter gone through adds its own.
-const LISTED: [&str; 4] = ["PL_", "WM_", "CS_", "WS_"];
+const LISTED: [&str; 39] = [
+    "PL_", "WM_", "CS_", "WS_",
+    "BM_", "BN_", "BS_", "BDS_", "SM_", "SS_", "EM_", "EN_", "ES_", "LM_", "LN_", "LS_", "CBM_", "CBN_", "CBS_",
+    "MM_", "MS_", "MIS_", "MIA_", "MLM_", "MLN_", "MLS_", "SBM_", "SBS_", "SB_",
+    "SPBM_", "SPBN_", "SPBS_", "SPBQ_", "TBM_", "FDM_", "FNTM_", "FDS_", "FNTS_", "DLGC_",
+];
+/// Names that begin so and are GPI's: the mixes of colours, and the flag of
+/// a bit map to be made.
+const NOT_LISTED: [&str; 7] = ["BM_DEFAULT", "BM_OR", "BM_OVERPAINT", "BM_LEAVEALONE", "BM_SRCTRANSPARENT", "BM_DESTTRANSPARENT", "CBM_INIT"];
 
 /// What becomes of a message or style.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,23 +75,51 @@ fn parse(text: &str) -> Result<Vec<(&str, Vec<Line<'_>>)>, String> {
     Ok(chapters)
 }
 
+/// Whether `text` has `name` as a word of its own.
+fn says(text: &str, name: &str) -> bool {
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(i, _)| !text[..i].ends_with(part) && !text[i + name.len()..].starts_with(part))
+}
+
+/// The test `name` in `sources`: from its `fn` to the next test. (Modules
+/// shared by path have it more than once.)
+fn test_text(sources: &[String], name: &str) -> Option<String> {
+    let head = format!("fn {name}(");
+    let bodies: Vec<&str> = sources.iter().filter_map(|s| s.split_once(&head)).map(|(_, rest)| rest.split("#[test]").next().unwrap_or(rest)).collect();
+    if bodies.is_empty() { None } else { Some(bodies.concat()) }
+}
+
+/// The names the test of `line` does not show: neither it nor a program it
+/// runs (`programs`: a sample's folder and its sources), named in it or in
+/// its own name, has them.
+fn not_shown<'a>(line: &Line<'a>, sources: &[String], programs: &[(String, String)]) -> Vec<&'a str> {
+    let Some(test) = line.test else { return Vec::new() };
+    let Some(text) = test_text(sources, test) else { return Vec::new() };
+    let run: Vec<&str> = programs.iter().filter(|(p, _)| says(&text, p) || test.contains(&format!("_{p}_"))).map(|(_, t)| t.as_str()).collect();
+    line.names.iter().copied().filter(|n| !says(&text, n) && !run.iter().any(|t| says(t, n))).collect()
+}
+
 /// What is wrong with the list: a test that `sources` (the tests' and
-/// Warpine's own) do not have, a name of `headers` that is not in it, and
-/// one that is, though a program cannot name it.
-pub fn problems(text: &str, headers: &[String], sources: &[String]) -> Result<Vec<String>, String> {
+/// Warpine's own) do not have, or that has nothing of what it is to hold
+/// (nor has a sample of `programs` it runs), a name of `headers` that is
+/// not in the list, and one that is, though a program cannot name it.
+pub fn problems(text: &str, headers: &[String], sources: &[String], programs: &[(String, String)]) -> Result<Vec<String>, String> {
     let chapters = parse(text)?;
     let lines = || chapters.iter().flat_map(|(_, lines)| lines);
     let named: BTreeMap<&str, Fate> = lines().flat_map(|l| l.names.iter().map(|n| (*n, l.fate))).collect();
     let defined: BTreeSet<&str> = headers.iter().flat_map(|h| h.lines())
         .filter_map(|l| l.strip_prefix("#define ")?.split_whitespace().next())
-        .filter(|n| LISTED.iter().any(|p| n.starts_with(p))).collect();
+        .filter(|n| LISTED.iter().any(|p| n.starts_with(p)) && !NOT_LISTED.contains(n)).collect();
     let tests = lines().filter_map(|l| l.test).collect::<BTreeSet<_>>().into_iter()
-        .filter(|t| !sources.iter().any(|s| s.contains(&format!("fn {t}("))))
+        .filter(|t| test_text(sources, t).is_none())
         .map(|t| format!("{LIST} names the test {t}, which is not there"));
+    let unheld = lines().flat_map(|l| not_shown(l, sources, programs).into_iter().map(|n| {
+        format!("{LIST}: the test {} has nothing of {n}", l.test.unwrap_or_default())
+    }));
     let unlisted = defined.iter().filter(|n| !named.contains_key(*n)).map(|n| format!("{LIST} does not have {n} of the SDK's headers"));
     let unnamed = named.iter().filter(|(n, fate)| **fate != Fate::Missing && !defined.contains(*n) && LISTED.iter().any(|p| n.starts_with(p)))
         .map(|(n, _)| format!("{LIST} has {n}, which the SDK's headers do not"));
-    Ok(tests.chain(unlisted).chain(unnamed).collect())
+    Ok(tests.chain(unheld).chain(unlisted).chain(unnamed).collect())
 }
 
 /// `manual` with its tables replaced by those of `text`: the chapters of
@@ -123,13 +159,20 @@ mod tests {
 
     #[test]
     fn the_list_is_held_to_the_headers_and_the_tests() {
-        let headers = ["#define WM_A 1\n#define WM_B 2\n#define WM_C 3\n#define WM_E 5\n#define BM_X 6\n".to_string()];
-        let sources = ["    fn holds_a() {".to_string()];
-        assert_eq!(problems(TEXT, &headers, &sources), Ok(vec![]));
-        assert_eq!(problems(TEXT, &headers, &[]).unwrap().len(), 1, "the test is gone");
+        let headers = ["#define WM_A 1\n#define WM_B 2\n#define WM_C 3\n#define WM_E 5\n#define BM_OR 2\n#define OD_X 6\n".to_string()];
+        let sources = ["    fn holds_a() { send(WM_A);\n#[test]\n fn other() { WM_B }".to_string()];
+        assert_eq!(problems(TEXT, &headers, &sources, &[]), Ok(vec![]));
+        assert_eq!(problems(TEXT, &headers, &[], &[]).unwrap().len(), 1, "the test is gone");
         let more = ["#define WM_A 1\n#define WM_C 3\n#define WM_E 5\n#define WM_F 6\n".to_string()];
-        let wrong = problems(TEXT, &more, &sources).unwrap();
+        let wrong = problems(TEXT, &more, &sources, &[]).unwrap();
         assert!(wrong.len() == 2 && wrong[0].contains("WM_F") && wrong[1].contains("WM_B"), "{wrong:?}");
+        // A test that shows the name itself, or runs a program that does.
+        let run = |test: &str, sample: &str| {
+            let program = [("a_test".to_string(), sample.to_string())];
+            problems(TEXT, &headers, &[test.to_string()], &program).unwrap().len()
+        };
+        assert_eq!(run("fn holds_a() { WM_AB }\n#[test]\nfn b() { WM_A }", ""), 1, "another name, another test");
+        assert_eq!((run("fn holds_a() { run(\"a_test/a_test.exe\") }", "WM_A"), run("fn holds_a() {}", "WM_A")), (0, 1));
         for bad in ["WM_A = \"stable (t): x\"", "[C]\nWM_A = \"stable: x\"", "[C]\nWM_A = \"missing (t): x\"", "[C]\nWM_A = \"gone: x\"",
                     "[C]\nWM_A = \"own: x\"\nWM_A = \"own: x\"", "[C]\nWM_A = \"own: \"", "[C]\nWM_A"] {
             assert!(parse(bad).is_err(), "{bad}");

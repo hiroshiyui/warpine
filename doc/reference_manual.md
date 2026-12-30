@@ -3721,6 +3721,225 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `WM_QUERYFRAMECTLCOUNT` | stable | how many controls a frame places |
 | `WM_QUERYICON`, `WM_SETICON` | stable | the icon of a frame |
 
+**Dialogs**
+
+| Names | | What |
+|---|---|---|
+| `WM_QUERYDLGCODE`, `DLGC_ENTRYFIELD`, `DLGC_BUTTON`, `DLGC_PUSHBUTTON`, `DLGC_DEFAULT`, `DLGC_CHECKBOX`, `DLGC_RADIOBUTTON`, `DLGC_STATIC`, `DLGC_SCROLLBAR`, `DLGC_MENU`, `DLGC_MLE` | stable | what a control is to its dialog |
+
+**Buttons**
+
+| Names | | What |
+|---|---|---|
+| `BM_CLICK` | stable | as a click of the pointer: down, up, or both |
+| `BM_QUERYCHECK`, `BM_SETCHECK` | stable | the state, and the one before |
+| `BM_QUERYCHECKINDEX` | stable | the checked radio button of the group |
+| `BM_SETHILITE`, `BM_QUERYHILITE` | stable | drawn pressed; asked, only of a push button |
+| `BM_SETDEFAULT` | stable | the thick border of a push button |
+| `BM_AUTOSIZE` | stable | the size its contents need |
+| `BN_CLICKED`, `BN_DBLCLICKED` | stable | a second click of a user or radio button is the double one, in place of the first kind |
+| `BN_PAINT`, `BDS_HILITED`, `BDS_DISABLED`, `BDS_DEFAULT` | stable | a user button draws itself, from its USERBUTTON |
+| `BS_PUSHBUTTON`, `BS_CHECKBOX`, `BS_AUTOCHECKBOX`, `BS_RADIOBUTTON`, `BS_AUTORADIOBUTTON`, `BS_3STATE`, `BS_AUTO3STATE`, `BS_USERBUTTON`, `BS_PRIMARYSTYLES` | stable | the kinds, and their mask |
+| `BS_NOTEBOOKBUTTON` | stable | a push button of a page, in a row along the notebook's bottom |
+| `BS_HELP`, `BS_SYSCOMMAND` | stable | posts WM_HELP or WM_SYSCOMMAND; with both, WM_HELP |
+| `BS_TEXT`, `BS_ICON`, `BS_MINIICON` | stable | a picture, also from the text (`#n`), and the text beside it |
+| `BS_BITMAP`, `BS_NOPOINTERFOCUS`, `BS_NOBORDER` | stable | a bit map; a click that leaves the focus; no border |
+| `BS_AUTOSIZE` | stable | a width or height of -1 is that of the contents |
+| `BS_DEFAULT` | stable | Enter clicks it |
+| `BS_NOCURSORSELECT` | stable | the arrow keys do not check it |
+
+**Static controls**
+
+| Names | | What |
+|---|---|---|
+| `SM_SETHANDLE`, `SM_QUERYHANDLE` | stable | the picture shown |
+| `SS_TEXT` | stable | the text, by the DT_ bits of the style |
+| `SS_GROUPBOX` | stable | a frame with its text in the top edge |
+| `SS_FGNDRECT`, `SS_HALFTONERECT`, `SS_BKGNDRECT`, `SS_FGNDFRAME`, `SS_HALFTONEFRAME`, `SS_BKGNDFRAME` | stable | a rectangle, a frame |
+| `SS_BITMAP` | stable | a resource of the program or of the dialog's module |
+| `SS_ICON` | stable | as that of a bit map |
+| `SS_SYSICON` | stable | a pointer of the system |
+| `SS_AUTOSIZE` | stable | a width or height of -1 is that of the contents |
+
+**Entry fields**
+
+| Names | | What |
+|---|---|---|
+| `EM_QUERYCHANGED` | stable | since the last time it was asked |
+| `EM_QUERYSEL`, `EM_SETSEL` | stable | the selection, in characters |
+| `EM_SETTEXTLIMIT` | stable | in characters; 0: none |
+| `EM_CUT`, `EM_COPY`, `EM_CLEAR`, `EM_PASTE` | stable | TRUE when something was moved; a read-only field obeys its program |
+| `EM_QUERYFIRSTCHAR`, `EM_SETFIRSTCHAR` | stable | the first character seen |
+| `EM_QUERYREADONLY`, `EM_SETREADONLY` | stable | for its user |
+| `EM_SETINSERTMODE`, `EN_INSERTMODETOGGLE` | missing | typing always inserts |
+| `EN_SETFOCUS`, `EN_KILLFOCUS`, `EN_CHANGE` | stable | sent, before the call that caused it returns |
+| `EN_SCROLL` | stable | the text moved in the field |
+| `EN_OVERFLOW` | stable | past the limit: with TRUE it is tried again |
+| `EN_MEMERROR` | missing | there is always room |
+| `ES_LEFT`, `ES_CENTER`, `ES_RIGHT` | stable | the text's place |
+| `ES_READONLY` | stable | for the user; the program changes it all the same |
+| `ES_UNREADABLE` | stable | asterisks, and nothing to copy |
+| `ES_AUTOSCROLL` | stable | by a third of the field; without it, just to the cursor |
+| `ES_MARGIN` | stable | a border around it |
+| `ES_AUTOTAB` | stable | the last character that fits goes to the next field |
+| `ES_AUTOSIZE` | stable | a width or height of -1 is that of the contents |
+| `ES_ANY`, `ES_SBCS`, `ES_DBCS`, `ES_MIXED` | missing | a field takes characters of every width |
+| `ES_COMMAND` | missing | for a command line |
+
+**List boxes**
+
+| Names | | What |
+|---|---|---|
+| `LM_QUERYITEMCOUNT` | stable | the items |
+| `LM_INSERTITEM` | stable | at a place, the end, or in order; LIT_ERROR for another |
+| `LM_INSERTMULTITEMS` | stable | as many as could be read |
+| `LM_DELETEITEM` | stable | the items left |
+| `LM_DELETEALL` | stable | TRUE |
+| `LM_SELECTITEM`, `LM_QUERYSELECTION` | stable | a list of one selection ignores where to start |
+| `LM_SETITEMTEXT`, `LM_QUERYITEMTEXT`, `LM_QUERYITEMTEXTLENGTH`, `LM_SETITEMHANDLE`, `LM_QUERYITEMHANDLE`, `LM_SETITEMHEIGHT`, `LM_SETTOPINDEX`, `LM_QUERYTOPINDEX` | stable | an item's text and handle, the items' height, the first one seen |
+| `LM_SEARCHSTRING` | stable | from an item round to it |
+| `LM_SETITEMWIDTH`, `LS_HORZSCROLL`, `LN_SCROLL` | missing | a list box does not scroll sideways |
+| `LN_SELECT`, `LN_SETFOCUS` | stable | sent, before the call that caused it returns |
+| `LN_KILLFOCUS` | stable | as LN_SETFOCUS |
+| `LN_ENTER` | stable | Enter, or a double click |
+| `LS_MULTIPLESEL` | stable | several selections |
+| `LS_EXTENDEDSEL` | stable | with Shift and Ctrl |
+| `LS_OWNERDRAW` | stable | the owner measures and draws the items |
+| `LS_NOADJUSTPOS` | provisional | a list box keeps the size it is given, with it or without |
+
+**Combination boxes**
+
+| Names | | What |
+|---|---|---|
+| `CBM_SHOWLIST`, `CBM_ISLISTSHOWING` | stable | the list, dropped or not |
+| `CBM_HILITE` | stable | the arrow drawn pressed |
+| `CBN_EFCHANGE` | stable | sent, before the call that caused it returns |
+| `CBN_LBSELECT`, `CBN_ENTER` | stable | an item chosen; picked with the pointer or Enter |
+| `CBN_SHOWLIST` | stable | the list is about to drop |
+| `CBN_EFSCROLL` | stable | told with EN_SCROLL of the field |
+| `CBN_LBSCROLL` | missing | the list scrolls unheard |
+| `CBN_MEMERROR` | missing | there is always room |
+| `CBS_SIMPLE`, `CBS_DROPDOWN`, `CBS_DROPDOWNLIST` | stable | the list always shown, dropped, or the only way to choose |
+
+**Menus**
+
+| Names | | What |
+|---|---|---|
+| `MM_INSERTITEM`, `MM_QUERYITEM`, `MM_DELETEITEM`, `MM_REMOVEITEM`, `MM_QUERYITEMCOUNT` | stable | the items, those of the submenus with them where asked |
+| `MM_SETITEM`, `MM_SETITEMHANDLE`, `MM_QUERYITEMRECT` | stable | an item changed; where it is drawn |
+| `MM_SETITEMTEXT`, `MM_QUERYITEMTEXT`, `MM_QUERYITEMTEXTLENGTH` | stable | its text |
+| `MM_ITEMPOSITIONFROMID`, `MM_ITEMIDFROMPOSITION`, `MM_QUERYITEMATTR`, `MM_SETITEMATTR`, `MM_ISITEMVALID` | stable | where an item is and how it stands |
+| `MM_STARTMENUMODE` | stable | the menu bar is worked by keys |
+| `MM_ENDMENUMODE`, `MM_SELECTITEM`, `MM_QUERYSELITEMID` | stable | the program works the menu |
+| `MM_QUERYDEFAULTITEMID`, `MM_SETDEFAULTITEMID`, `MS_CONDITIONALCASCADE` | stable | the item a click on a cascade's row chooses |
+| `MS_ACTIONBAR` | stable | a frame's menu bar |
+| `MIS_TEXT`, `MIS_SUBMENU` | stable | the kinds |
+| `MIS_SEPARATOR` | stable | a line between the items |
+| `MIS_SYSCOMMAND`, `MIS_HELP` | stable | what a choice posts instead of WM_COMMAND |
+| `MIS_STATIC` | stable | not to be chosen |
+| `MIS_OWNERDRAW` | provisional | in a pull-down menu; an item of the bar or of a pop-up menu is drawn as its text |
+| `MIS_BITMAP` | missing | the item is drawn as its text |
+| `MIS_BUTTONSEPARATOR`, `MIS_BREAK`, `MIS_BREAKSEPARATOR` | missing | a menu has one row or one column |
+| `MIS_MULTMENU`, `MIS_GROUP`, `MIS_SINGLE` | provisional | kept with the item, and nothing done with it |
+| `MIA_NODISMISS` | stable | the menu stays when it is chosen |
+| `MIA_CHECKED`, `MIA_DISABLED` | stable | how an item stands |
+| `MIA_HILITED` | stable | the one chosen next |
+| `MIA_FRAMED` | missing | no frame is drawn around an item |
+
+**Multiple-line entry fields**
+
+| Names | | What |
+|---|---|---|
+| `MLM_SETWRAP`, `MLM_QUERYWRAP`, `MLS_WORDWRAP` | stable | the rows end at words |
+| `MLM_SETREADONLY`, `MLM_QUERYREADONLY`, `MLS_READONLY` | stable | for its user; the program changes it all the same |
+| `MLM_SETSEL`, `MLM_QUERYSEL` | stable | the anchor and the cursor; a point below 0 leaves that one |
+| `MLM_CUT`, `MLM_COPY`, `MLM_PASTE`, `MLM_CLEAR`, `MLM_DELETE` | stable | the bytes, or for MLM_DELETE the characters |
+| `MLM_INSERT` | provisional | a line break counts as two characters, as everywhere in an MLE |
+| `MLM_SETTEXTLIMIT`, `MLM_QUERYTEXTLIMIT` | stable | how far the text is past a limit that is refused |
+| `MLM_QUERYCHANGED`, `MLM_SETCHANGED`, `MLM_QUERYTEXTLENGTH` | stable | the changed flag, the length |
+| `MLM_UNDO`, `MLM_QUERYUNDO`, `MLM_RESETUNDO` | provisional | of the last change, whatever it was; MLM_QUERYUNDO does not name it |
+| `MLM_SEARCH` | stable | from a point round to it; change all |
+| `MLM_QUERYLINECOUNT`, `MLM_CHARFROMLINE`, `MLM_LINEFROMCHAR` | stable | the rows as they are shown |
+| `MLM_QUERYLINELENGTH` | provisional | from the point to the row's end, a line break as two |
+| `MLM_QUERYFIRSTCHAR`, `MLM_SETFIRSTCHAR` | stable | the upper left character, scrolled sideways too |
+| `MLM_SETFORMATRECT`, `MLM_QUERYFORMATRECT` | stable | where the text must fit |
+| `MLM_SETTABSTOP`, `MLM_QUERYTABSTOP`, `MLM_FORMAT`, `MLM_QUERYSELTEXT` | stable | below 0, or the format as it was, for what is not possible |
+| `MLM_SETIMPORTEXPORT`, `MLM_IMPORT` | stable | the text in parts, whole characters only |
+| `MLM_EXPORT`, `MLM_QUERYFORMATLINELENGTH`, `MLM_QUERYFORMATTEXTLENGTH` | stable | the text in the format set, and how long it is there |
+| `MLM_QUERYIMPORTEXPORT` | stable | the buffer set |
+| `MLM_ENABLEREFRESH`, `MLM_DISABLEREFRESH` | stable | keys and clicks beep meanwhile; the pointer stays as it is |
+| `MLM_QUERYFONT`, `MLM_SETFONT` | stable | one font for the text |
+| `MLM_SETTEXTCOLOR`, `MLM_QUERYTEXTCOLOR`, `MLM_SETBACKCOLOR`, `MLM_QUERYBACKCOLOR` | stable | its colours |
+| `MLN_OVERFLOW`, `MLN_TEXTOVERFLOW` | stable | what would not fit, before it is refused: with TRUE a key is tried again |
+| `MLN_PIXHORZOVERFLOW` | stable | as those, for the format rectangle's width |
+| `MLN_PIXVERTOVERFLOW` | stable | and its height |
+| `MLN_CHANGE` | stable | sent, before the call that caused it returns |
+| `MLN_SETFOCUS`, `MLN_KILLFOCUS` | stable | as those of an entry field |
+| `MLN_VSCROLL`, `MLN_HSCROLL` | stable | the text moved in the window |
+| `MLN_MARGIN`, `MLN_SEARCHPAUSE` | missing | the owner is not asked |
+| `MLN_MEMERROR`, `MLN_UNDOOVERFLOW`, `MLN_CLPBDFAIL` | missing | there is always room |
+| `MLS_BORDER`, `MLS_VSCROLL`, `MLS_HSCROLL` | stable | a border, scroll bars |
+| `MLS_IGNORETAB` | stable | Tab goes to the owner |
+| `MLS_DISABLEUNDO` | stable | nothing is undone |
+| `MLS_LIMITVSCROLL` | stable | the last row stays at the bottom |
+
+**Scroll bars**
+
+| Names | | What |
+|---|---|---|
+| `SBM_SETSCROLLBAR`, `SBM_SETPOS`, `SBM_QUERYPOS`, `SBM_QUERYRANGE` | stable | the slider keeps within its range |
+| `SBM_SETTHUMBSIZE` | stable | how much of the whole is seen: the slider's size |
+| `SBS_THUMBSIZE`, `SBS_AUTOSIZE` | provisional | the slider shows how much is seen, with them or without |
+| `SBS_HORZ`, `SBS_VERT` | stable | its direction |
+| `SBS_AUTOTRACK` | stable | the slider follows the pointer; without it, an outline |
+| `SB_LINEUP`, `SB_LINELEFT`, `SB_LINEDOWN`, `SB_LINERIGHT`, `SB_PAGEUP`, `SB_PAGELEFT`, `SB_PAGEDOWN`, `SB_PAGERIGHT` | stable | an arrow, the shaft, or a key |
+| `SB_SLIDERTRACK`, `SB_SLIDERPOSITION`, `SB_ENDSCROLL` | stable | the slider dragged and left; the end |
+
+**Spin buttons**
+
+| Names | | What |
+|---|---|---|
+| `SPBM_SETLIMITS`, `SPBM_QUERYLIMITS`, `SPBM_SETCURRENTVALUE`, `SPBM_SPINUP`, `SPBM_SPINDOWN` | stable | from what was typed, and round the ends |
+| `SPBM_OVERRIDESETLIMITS` | stable | limits that leave the value as it is |
+| `SPBM_QUERYVALUE`, `SPBQ_UPDATEIFVALID`, `SPBQ_ALWAYSUPDATE`, `SPBQ_DONOTUPDATE` | stable | whether the field has a value, and what it becomes |
+| `SPBM_SETARRAY` | stable | at most 64 KB of strings |
+| `SPBM_SETTEXTLIMIT`, `SPBS_PADWITHZEROS` | stable | 255 at most, 11 with leading zeros |
+| `SPBM_SETMASTER`, `SPBS_MASTER` | stable | one with arrows spins those without |
+| `SPBN_UPARROW`, `SPBN_DOWNARROW`, `SPBN_ENDSPIN` | stable | the arrows, by pointer or key |
+| `SPBN_CHANGE` | stable | sent, before the call that caused it returns |
+| `SPBN_SETFOCUS`, `SPBN_KILLFOCUS` | stable | of its field |
+| `SPBS_NUMERICONLY` | stable | digits, and a minus sign first |
+| `SPBS_READONLY` | stable | nothing is typed |
+| `SPBS_NOBORDER` | provisional | drawn as with one |
+| `SPBS_JUSTLEFT`, `SPBS_JUSTRIGHT`, `SPBS_JUSTCENTER` | stable | its field's text |
+| `SPBS_FASTSPIN` | provisional | further at a time the longer the arrow is held, at Warpine's own rate |
+
+**Title bars**
+
+| Names | | What |
+|---|---|---|
+| `TBM_SETHILITE`, `TBM_QUERYHILITE` | stable | the colours of an active frame |
+
+**File and font dialogs**
+
+| Names | | What |
+|---|---|---|
+| `FDM_FILTER`, `FDM_VALIDATE`, `FDM_ERROR` | stable | which files are shown, whether one is taken, and what is said instead |
+| `FNTM_FACENAMECHANGED`, `FNTM_POINTSIZECHANGED` | stable | what the user chose; the procedure may change the string |
+| `FNTM_STYLECHANGED`, `FNTM_UPDATEPREVIEW`, `FNTM_FILTERLIST` | stable | what the user chose, and what the lists offer |
+| `FNTM_COLORCHANGED` | stable | as those |
+| `FDS_OPEN_DIALOG`, `FDS_SAVEAS_DIALOG`, `FDS_CENTER`, `FNTS_CENTER`, `FNTS_RESETBUTTON`, `FDS_SUCCESSFUL` | stable | the kinds, where they are, how they ended |
+| `FDS_MODELESS`, `FDS_HELPBUTTON`, `FNTS_MODELESS`, `FNTS_HELPBUTTON` | stable | the program goes on meanwhile; WM_HELP to the owner |
+| `FDS_MULTIPLESEL` | stable | several files, in a list to free |
+| `FDS_APPLYBUTTON`, `FNTS_APPLYBUTTON`, `FDS_ENABLEFILELB` | stable | the choice told without the dialog's end; the list of files, to use when saving too |
+| `FDS_CUSTOM` | stable | the program's own template, by the ids of the controls |
+| `FDS_ERR_INVALID_DRIVE`, `FDS_ERR_INVALID_PATHFILE` | stable | in FDM_ERROR |
+| `FDS_ERR_INVALID_DIALOG`, `FDS_ERR_INVALID_VERSION`, `FDS_ERR_DIALOG_LOAD_ERROR` | stable | in lSRC |
+| `FNTS_SUCCESSFUL`, `FNTS_CUSTOM`, `FNTS_ERR_INVALID_DIALOG`, `FNTS_ERR_INVALID_VERSION`, `FNTS_ERR_DIALOG_LOAD_ERROR` | stable | as those of the file dialog |
+| `FNTS_OWNERDRAWPREVIEW` | stable | the owner draws the sample |
+| `FNTS_INITFROMFATTRS` | stable | the first choice |
+| `FNTS_FIXEDWIDTHONLY`, `FNTS_PROPORTIONALONLY` | stable | the fonts offered |
+
 <!-- pm-messages:end -->
 
 **Tracking (ADR-0089, `pm_track.rs`):** WinTrackRect (890), WinShowTrackRect (882).

@@ -1609,12 +1609,17 @@ mod tests {
         fontdlg(&l, FNTS_CUSTOM, "", 0, 0);
         assert!(matches!(l.win_font_dlg(0, HWND_DESKTOP, frame, FD), ApiResult::Normal(0)));
         assert_eq!(l.guest_read::<u32>(FD + FN_LSRC), Some(FNTS_ERR_DIALOG_LOAD_ERROR));
+        // A thread without a message queue.
+        fontdlg(&l, 0, "", 0, 0);
+        assert!(matches!(l.win_font_dlg(77, HWND_DESKTOP, frame, FD), ApiResult::Normal(0)));
+        assert_eq!(l.guest_read::<u32>(FD + FN_LSRC), Some(FNTS_ERR_INVALID_DIALOG));
         fontdlg(&l, FNTS_MODELESS, "", 0, 0);
         let ApiResult::Normal(dlg) = l.win_font_dlg(0, HWND_DESKTOP, frame, FD) else { panic!("modeless") };
         assert_ne!(dlg, 0);
         assert_eq!(choice(&l, dlg).points, DEFAULT_POINTS);
         l.std_dialog_procless(dlg, WM_CLOSE, 0, 0).unwrap();
         assert_eq!(l.guest_read::<u32>(FD + FN_LRETURN), Some(DID_CANCEL));
+        assert_eq!(l.guest_read::<u32>(FD + FN_LSRC), Some(FNTS_SUCCESSFUL));
         let wm = l.shared.window_mgr.lock_or_recover();
         assert!(!wm.get_window(dlg).unwrap().visible);
         let told: Vec<_> = wm.find_hmq_for_hwnd(frame).and_then(|q| wm.get_mq(q)).unwrap().lock_or_recover().messages.iter()

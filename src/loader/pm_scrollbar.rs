@@ -890,9 +890,11 @@ mod tests {
 
     #[test]
     fn key_commands_follow_the_axis() {
-        assert_eq!(key_command(true, VK_UP), Some(SB_LINEUP));
-        assert_eq!(key_command(false, VK_UP), None);
-        assert_eq!(key_command(false, VK_PAGEUP), Some(SB_PAGELEFT));
+        assert_eq!([VK_UP, VK_DOWN, VK_PAGEUP, VK_PAGEDOWN].map(|k| key_command(true, k)),
+                   [SB_LINEUP, SB_LINEDOWN, SB_PAGEUP, SB_PAGEDOWN].map(Some));
+        assert_eq!([VK_LEFT, VK_RIGHT, VK_PAGEUP, VK_PAGEDOWN].map(|k| key_command(false, k)),
+                   [SB_LINELEFT, SB_LINERIGHT, SB_PAGELEFT, SB_PAGERIGHT].map(Some));
+        assert_eq!((key_command(false, VK_UP), key_command(true, VK_LEFT)), (None, None));
         assert_eq!(key_command(true, VK_HOME), None);
     }
 }

@@ -552,6 +552,7 @@ mod tests {
         assert!(!has_check_state(7)); // BS_USERBUTTON
         assert!(is_radio(BS_RADIOBUTTON) && is_radio(BS_AUTORADIOBUTTON | BS_NOCURSORSELECT));
         assert!(!is_radio(BS_AUTOCHECKBOX));
+        assert_eq!(kind(BS_AUTORADIOBUTTON | BS_NOCURSORSELECT | WS_TABSTOP), BS_AUTORADIOBUTTON & BS_PRIMARYSTYLES);
         assert!(cursor_selects(BS_AUTORADIOBUTTON));
         assert!(!cursor_selects(BS_AUTORADIOBUTTON | BS_NOCURSORSELECT));
         assert!(!cursor_selects(BS_RADIOBUTTON), "only auto-radio buttons");

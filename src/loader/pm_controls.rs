@@ -3927,6 +3927,8 @@ bbbb");
         let fx = fixture();
         let entry = fx.add(CLASS_ENTRYFIELD, ID_ENTRY, ENTRY_RECT, "ab");
         let left = fx.drawn_texts(entry)[0].0;
+        fx.with(entry, |w| w.style |= ES_LEFT);
+        assert_eq!(fx.drawn_texts(entry)[0].0, left, "as without a style");
         fx.with(entry, |w| w.style |= ES_RIGHT);
         let right = fx.drawn_texts(entry)[0].0;
         fx.with(entry, |w| w.style = (w.style & !ES_RIGHT) | ES_CENTER);

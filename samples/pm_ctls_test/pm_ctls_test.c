@@ -33,6 +33,8 @@ static int  n_checks, n_passed;
  * room for so many more and have it tried again. */
 static LONG room;
 static LONG overflows, over_by;
+/* What the spin button told: the codes, each a bit. */
+static LONG spin_told;
 
 static void equal( const char *name, LONG got, LONG want )
 {
@@ -96,6 +98,7 @@ MRESULT EXPENTRY client_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
             if( room > 0 ) ask( from, MLM_SETTEXTLIMIT, room, 0 );
             return( MRFROMLONG( room > 0 ) );
         }
+        if( id == ID_SPIN ) spin_told |= 1L << ( code & 31 );
         return( 0 );
     case WM_PAINT:
         hps = WinBeginPaint( hwnd, NULLHANDLE, &rcl );
@@ -282,6 +285,14 @@ static void spins( void )
     ask( hwnd, SPBM_SPINDOWN, 45, 0 );
     WinSendMsg( hwnd, SPBM_QUERYVALUE, MPFROMP( &value ), MPFROM2SHORT( 0, SPBQ_DONOTUPDATE ) );
     equal( "and round the end", value, 97 );
+    ask( hwnd, SPBM_OVERRIDESETLIMITS, 50, 10 );
+    equal( "SPBM_OVERRIDESETLIMITS leaves the value", text_is( hwnd, "97" ), TRUE );
+    spin_told = 0;
+    WinSetFocus( HWND_DESKTOP, hwnd );
+    equal( "SPBN_SETFOCUS", spin_told, 1L << ( SPBN_SETFOCUS & 31 ) );
+    spin_told = 0;
+    WinSetFocus( HWND_DESKTOP, client );
+    equal( "SPBN_KILLFOCUS", spin_told, 1L << ( SPBN_KILLFOCUS & 31 ) );
     WinDestroyWindow( hwnd );
 }
 

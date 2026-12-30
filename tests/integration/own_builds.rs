@@ -6800,7 +6800,7 @@ fn gui_pm_notice_test_runs_as_a_we_program() {
 /// ADR-0249: pm_ctls_test as a WE program.
 #[test]
 fn gui_pm_ctls_test_runs_as_a_we_program() {
-    assert_make_we_passes("pm_ctls_test", 59, "15000 quit\n");
+    assert_make_we_passes("pm_ctls_test", 62, "15000 quit\n");
 }
 
 /// ADR-0249: pm_dlgloop_test as a WE program.
@@ -7473,6 +7473,7 @@ fn gui_the_shells_desktop_stays_below_other_programs() {
 /// program again.
 #[test]
 fn gui_the_shell_restores_the_programs_of_the_last_session() {
+    // (The shell sends WM_SAVEAPPLICATION at Shut down.)
     const PM: &str = "samples/pm_font_test/pm_font_test.exe";
     if !can_run(PM) || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
     let dir = tempfile::tempdir().expect("tempdir");

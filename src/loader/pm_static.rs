@@ -839,6 +839,14 @@ mod tests {
             DrawOp::Shape { fill: Some(f), .. } => Some(*f), _ => None }).collect();
         assert_eq!(shapes.len(), 4, "a frame is four edges");
         assert!(shapes.iter().all(|f| f.pattern.bg == 0x0011_2233 && !f.pattern.is_solid()));
+        // Each kind: how many shapes, and whether they are of one colour.
+        let look = |style: u32| {
+            let (ops, _) = static_ops(style, "", &[]);
+            let fills: Vec<bool> = ops.iter().filter_map(|o| match o { DrawOp::Shape { fill: Some(f), .. } => Some(f.pattern.is_solid()), _ => None }).collect();
+            (fills.len(), fills.iter().all(|&s| s))
+        };
+        assert_eq!([SS_FGNDRECT, SS_BKGNDRECT, SS_HALFTONERECT].map(look), [(1, true), (1, true), (1, false)]);
+        assert_eq!([SS_FGNDFRAME, SS_BKGNDFRAME, SS_HALFTONEFRAME].map(look), [(4, true), (4, true), (4, false)]);
     }
 
     #[test]
