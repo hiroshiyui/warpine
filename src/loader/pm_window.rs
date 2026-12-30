@@ -44,6 +44,7 @@ use super::guest_ptr::GuestPtr;
 use super::guest_mem::MAX_WINDOW_TEXT_LEN;
 use super::mutex_ext::MutexExt;
 use super::pm_structs::{WndParamsLayout, WNDPARAMS_32, WNDPARAMS_WE};
+use super::pm_hook::CallStep;
 use super::pm_types::WindowManager;
 use super::ApiResult;
 
@@ -162,6 +163,10 @@ impl WindowManager {
         self.set_shown(hwnd, show, true);
         self.mark_dirty(hwnd); // VDR-B4
         self.frame_visibility_changed(hwnd);
+        // A new main window made invisible is active from now on, as one
+        // made visible is from the start (unverified: Warpine's own; the
+        // page of WinShowWindow says nothing).
+        if show && self.first_seen(hwnd) { self.activate_frame(hwnd, true); }
     }
 }
 
@@ -563,11 +568,17 @@ impl super::Loader {
     /// WinEnableWindow: sets or clears the WS_DISABLED style bit and returns
     /// TRUE: the PM Reference defines the result as "enabled state
     /// successfully updated", not the previous state.
+    ///
+    /// "If the enable state of hwnd is changing, a WM_ENABLE message is sent
+    /// before this function returns"; to another thread's window it is
+    /// posted. A window that loses it with the focus in it "loses the focus,
+    /// so that no window has the focus".
     pub(super) fn win_enable_window(&self, vcpu_id: u32, hwnd: u32, enable: bool) -> ApiResult {
         debug!("  [VCPU {}] WinEnableWindow hwnd={} enable={}", vcpu_id, hwnd, enable);
-        {
+        let pfn = {
             let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0) };
             let mut repaint = false;
+            let mut changed = false;
             if let Some(win) = wm.get_window_mut(hwnd) {
                 let before = win.style;
                 if enable {
@@ -578,16 +589,24 @@ impl super::Loader {
                 // A built-in control redraws itself on WM_ENABLE (a
                 // disabled button's label is greyed): Warpine paints
                 // them, so it repaints one whose state changed.
-                repaint = win.style != before && win.class_name.starts_with("WC_");
+                changed = win.style != before;
+                repaint = changed && win.class_name.starts_with("WC_");
             }
             if repaint {
                 wm.invalidate_window_only(hwnd);
             }
-            // Notify the window proc of the state change via WM_ENABLE.
-            wm.post_msg(hwnd, WM_ENABLE, enable as u32, 0);
-        }
-
-        ApiResult::Normal(1)
+            if !changed { return ApiResult::Normal(1); }
+            let focus = wm.focus_hwnd();
+            if !enable && focus != 0 && wm.is_same_or_descendant(focus, hwnd) { wm.put_focus(0); }
+            if wm.elsewhere(vcpu_id, hwnd).is_some() {
+                wm.post_msg(hwnd, WM_ENABLE, enable as u32, 0);
+                return ApiResult::Normal(1);
+            }
+            wm.own_proc(hwnd)
+        };
+        if pfn == 0 { return ApiResult::Normal(1); }
+        let step = CallStep::send(pfn, hwnd, WM_ENABLE, u32::from(enable), 0);
+        self.start_chain(super::pm_hook::CallChain::new(vcpu_id, vec![step], false, super::pm_hook::ChainThen::Return(1)))
     }
 
     /// WinQueryWindowText: the window's text in its queue's codepage.

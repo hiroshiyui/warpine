@@ -196,10 +196,9 @@ int main( void )
     check( "... FID_TITLEBAR again", WinWindowFromID( frame, FID_TITLEBAR ) != NULLHANDLE, TRUE );
     check( "... the client as tall as before", client_cy( client ), cy );
 
-    /* Round nine P2: the frame's messages are the frame control's; it
-     * passes WM_COMMAND on to the client, not an application message. */
-    check( "WinSendMsg(frame, WM_USER + 1) does not reach the client", (LONG)WinSendMsg( frame, WM_PING, 0, 0 ), 0 );
-    check( "... its procedure saw nothing", got_ping, 0 );
+    /* The frame passes on what it does not process (ADR-0249). */
+    check( "WinSendMsg(frame, WM_USER + 1) reaches the client", (LONG)WinSendMsg( frame, WM_PING, 0, 0 ), 7 );
+    check( "... once, with its handle", got_ping == 1 && ping_hwnd == client, TRUE );
     check( "WinSendMsg(client, WM_USER + 1) does", (LONG)WinSendMsg( client, WM_PING, 0, 0 ), 7 );
     check( "... with the client's handle", ping_hwnd == client, TRUE );
     WinSendMsg( frame, WM_COMMAND, MPFROMSHORT( ID_PINGCMD ), MPFROM2SHORT( CMDSRC_MENU, FALSE ) );
@@ -211,7 +210,7 @@ int main( void )
     WinPostMsg( frame, WM_QUIT, 0, 0 );
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) )
         WinDispatchMsg( hab, &qmsg );
-    check( "a posted WM_USER + 1 to the frame does not reach the client", got_ping, 0 );
+    check( "a posted WM_USER + 1 to the frame does too", got_ping, 1 );
     check( "a posted WM_COMMAND to the frame does", got_command, 2 );
 
     WinPostMsg( frame, WM_QUIT, 0, 0 );

@@ -4,6 +4,7 @@
 
 use super::constants::*;
 use super::mutex_ext::MutexExt;
+use super::pm_hook::{CallChain, CallStep, ChainThen};
 use super::ApiResult;
 
 impl super::Loader {
@@ -217,6 +218,38 @@ impl super::Loader {
             _ => {}
         }
         ApiResult::Normal(0)
+    }
+
+    /// The frame control's procedure for the standard frame `frame`: what
+    /// it does not process goes to its client; `WM_UPDATEFRAME` and
+    /// `WM_FORMATFRAME` go there first, and an answer other than 0 says
+    /// that the client did it.
+    pub(super) fn frame_procedure(&self, tid: u32, frame: u32, msg: u32, mp1: u32, mp2: u32) -> ApiResult {
+        let to_client = super::pm_destroy::frame_passes_on(msg, mp1);
+        let asks = matches!(msg, WM_UPDATEFRAME | WM_FORMATFRAME);
+        if to_client || asks {
+            let (client, pfn) = {
+                let wm = self.shared.window_mgr.lock_or_recover();
+                let client = wm.frame_to_client.get(&frame).copied().filter(|&c| c != frame && wm.is_window(c)).unwrap_or(0);
+                (client, wm.get_window(client).map_or(0, |w| w.pfn_wp))
+            };
+            // (As they came: a pointer into the area whole.)
+            let [whole1, whole2] = [(1, mp1), (2, mp2)].map(|(k, mp)| self.mparam_of(super::we_exec::message_pointer(k, mp)));
+            if to_client && client != 0 { return self.win_send_msg(tid, client, msg, whole1, whole2); }
+            if asks && pfn != 0 {
+                let mut step = CallStep::send(pfn, client, msg, whole1 as u32, whole2 as u32);
+                if let CallStep::Guest { wide, .. } = &mut step { *wide = Some([whole1, whole2]); }
+                return self.start_chain(CallChain::new(tid, vec![step], false, ChainThen::FrameAsked { frame, msg, mp1: whole1, mp2: whole2 }));
+            }
+        }
+        self.def_window_proc(tid, frame, msg, mp1, mp2)
+    }
+
+    /// The client of `frame` answered `answer` to [`Self::frame_procedure`].
+    pub(super) fn frame_asked_done(&self, tid: u32, frame: u32, msg: u32, (mp1, mp2): (u64, u64), answer: u32) -> ApiResult {
+        if answer != 0 { return ApiResult::Normal(answer); }
+        self.with_builtin_message(frame, msg, mp1, mp2, |mp1, mp2| self.def_window_proc(tid, frame, msg, mp1, mp2))
+            .unwrap_or(ApiResult::Normal(0))
     }
 
     /// Send `msg`, which window `hwnd` left to the default, to its owner if

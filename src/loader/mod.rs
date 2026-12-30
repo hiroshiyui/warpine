@@ -1309,16 +1309,13 @@ impl Loader {
             && let Some(r) = self.help_view_message(hwnd, msg, mp1, mp2) {
             return ApiResult::Normal(r);
         }
-        // A standard frame (of the application's class, without a procedure
-        // of its own) runs the system frame procedure: WinDefWindowProc,
-        // with the frame formatting messages (pm_frame.rs).
+        // A standard frame: the frame control's procedure (pm_defproc.rs).
         let std_frame = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            wm.frame_to_client.contains_key(&hwnd) && !wm.is_dialog(hwnd)
-                && !pm_types::WindowManager::is_builtin_class(&class_name)
+            wm.is_frame_window(hwnd) && !wm.is_dialog(hwnd)
         };
         if std_frame {
-            return self.def_window_proc(interrupt::current_vcpu().unwrap_or(0), hwnd, msg, mp1, mp2);
+            return self.frame_procedure(interrupt::current_vcpu().unwrap_or(0), hwnd, msg, mp1, mp2);
         }
         // The frame procedure's formatting messages (pm_frame.rs), also
         // for a subclass procedure passing them on.

@@ -186,13 +186,14 @@ impl WindowManager {
         }
     }
 
-    /// Queue what follows `hwnd` after its `WM_DESTROY`: the windows owned
-    /// by a frame (and by its descendants), then its children, in that
-    /// order.
+    /// Queue what follows `hwnd` after its `WM_DESTROY`: the windows it or
+    /// its descendants own ("If hwnd is the owner of other windows, those
+    /// are destroyed too"), then its children, in that order.
     fn collect_destroy_followers(&self, chain: &mut DestroyChain, hwnd: u32) {
         let Some(w) = self.get_window(hwnd) else { return };
         let mut next: Vec<u32> = Vec::new();
-        if self.is_frame(hwnd) {
+        // Once for each window that goes with what is below it.
+        if chain.removals.contains(&hwnd) {
             for owned in self.owned_outside(hwnd) {
                 if !chain.removals.contains(&owned) {
                     chain.removals.push(owned);
@@ -474,21 +475,48 @@ impl Loader {
 /// (unverified): their notifications (`WM_CONTROL`, `WM_HELP`, the scroll
 /// bars', `WM_CONTROLPOINTER`, `WM_MENUEND`) and `WM_SAVEAPPLICATION`;
 /// `WM_MENUSELECT` whichever menu sent it, and DDE's messages.
+///
+/// So everything but what is a frame's own: what the frame procedure
+/// handles, and what is about one window (its making and end, its place,
+/// painting and focus). `WM_CHAR` and what is done with the buttons stay
+/// too: their default goes to the owner, which for a client is the frame.
 pub(crate) fn frame_passes_on(msg: u32, mp1: u32) -> bool {
-    use super::constants::{FID_SYSMENU, WM_CLOSE, WM_COMMAND, WM_CONTROL, WM_CONTROLPOINTER, WM_DRAWITEM, WM_HELP,
-                           WM_HSCROLL, WM_INITMENU, WM_MEASUREITEM, WM_MENUEND, WM_MENUSELECT, WM_SAVEAPPLICATION,
-                           WM_VSCROLL};
-    use super::pm_place::WM_SHOW;
+    use super::constants::*;
+    use super::im32::{WM_IMECONTROL, WM_IMENOTIFY, WM_IMEREQUEST};
+    use super::pm_focus::WM_SETSELECTION;
+    use super::pm_presparam::WM_PRESPARAMCHANGED;
     match msg {
-        WM_COMMAND | WM_CLOSE | WM_CONTROL | WM_HELP | WM_VSCROLL | WM_HSCROLL | WM_CONTROLPOINTER
-        | WM_SAVEAPPLICATION | WM_MENUSELECT | WM_MENUEND | WM_SHOW => true,
-        // Dynamic data exchange: the program's conversation.
-        m if (super::pm_dde::WM_DDE_FIRST..=super::pm_dde::WM_DDE_LAST).contains(&m) => true,
         // The system menu's own are the frame's (mp1, the menu's ID).
         WM_INITMENU | WM_DRAWITEM | WM_MEASUREITEM => mp1 & 0xFFFF != FID_SYSMENU,
-        _ => false,
+        super::pm_place::WM_SHOW => true,
+        0..=WM_SETSELECTION | WM_SYSCOMMAND | WM_PAINT | WM_PRESPARAMCHANGED | WM_QUIT
+        | WM_QUERYDLGCODE | WM_INITDLG | WM_MATCHMNEMONIC => false,
+        // WM_FLASHWINDOW to WM_QUERYCONVERTPOS (0xB0 apart).
+        FRAME_MESSAGES_FIRST..=FRAME_MESSAGES_LAST | WM_QUERYCONVERTPOS => false,
+        WM_CHAR | WM_IMECONTROL | WM_IMEREQUEST | WM_IMENOTIFY => false,
+        m if super::pm_input::is_pointer_message(m) || m == super::pm_lazydrag::WM_PICKUP => false,
+        // A drag's, the help manager's and Warpine's own.
+        DRAG_MESSAGES_FIRST..=DRAG_MESSAGES_LAST | HELP_MESSAGES_FIRST..=HELP_MESSAGES_LAST
+        | OWN_MESSAGES_FIRST..=OWN_MESSAGES_LAST => false,
+        _ => true,
     }
 }
+
+/// The frame control's own messages: `WM_FLASHWINDOW` to
+/// `WM_QUERYFRAMECTLCOUNT`.
+const FRAME_MESSAGES_FIRST: u32 = 0x0040;
+const FRAME_MESSAGES_LAST: u32 = 0x005B;
+/// `WM_QUERYCONVERTPOS`: where the frame has the insertion point.
+const WM_QUERYCONVERTPOS: u32 = 0x00B0;
+/// `DM_*` (`<pmstddlg.h>`).
+const DRAG_MESSAGES_FIRST: u32 = 0x0310;
+const DRAG_MESSAGES_LAST: u32 = 0x032F;
+/// `HM_*` (`<pmhelp.h>`).
+const HELP_MESSAGES_FIRST: u32 = 0x0220;
+const HELP_MESSAGES_LAST: u32 = 0x024F;
+/// Warpine's own (`WM_WRP*`).
+const OWN_MESSAGES_FIRST: u32 = 0x0FB0;
+const OWN_MESSAGES_LAST: u32 = 0x0FBF;
 
 #[cfg(test)]
 mod tests {
@@ -556,7 +584,11 @@ mod tests {
         let loader = Loader::new_mock();
         let (frame, client, ..) = tree(&loader);
         let wm = loader.shared.window_mgr.lock_or_recover();
-        assert_eq!(wm.message_route(frame, WM_USER, 0), (0, frame), "the frame control's");
+        assert_eq!(wm.message_route(frame, WM_USER, 0), (PROC, client), "not the frame's to process");
+        assert_eq!(wm.message_route(frame, WM_TIMER, 0), (PROC, client));
+        for own in [WM_ACTIVATE, WM_PAINT, WM_CHAR, WM_BUTTON1DOWN, WM_FORMATFRAME, crate::loader::bus_api::WM_WRPBUS] {
+            assert_eq!(wm.message_route(frame, own, 0), (0, frame), "{own:#x} is the frame control's");
+        }
         assert_eq!(wm.message_route(frame, WM_SYSCOMMAND, 0), (0, frame));
         assert_eq!(wm.message_route(frame, WM_COMMAND, 7), (PROC, client), "passed on to the client");
         assert_eq!(wm.message_route(frame, WM_INITMENU, FID_MENU), (PROC, client), "the action bar's");

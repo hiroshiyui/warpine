@@ -186,6 +186,9 @@ pub(crate) struct PlaceJob {
     /// `WinSetMultWindowPos`: the clients of all frames that change their
     /// state are asked before the first one does.
     together: bool,
+    /// `WinCreateWindow`: the window it made, the call's result (TRUE for
+    /// the others).
+    made: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -277,6 +280,16 @@ impl WindowManager {
     /// led to its first place (`WM_SIZE`, "not sent by `WinCreateWindow`").
     pub(super) fn place_is_new(&mut self, hwnd: u32) {
         if self.place.owed.remove(&hwnd).is_some() { self.recount_places(); }
+    }
+
+    /// The new client `hwnd` of a frame the shell placed: the frame was
+    /// made without a size, and got one after `WM_CREATE`.
+    pub(super) fn first_size(&mut self, tid: u32, hwnd: u32) {
+        let Some(mut old) = self.place_of(hwnd).filter(|p| p.at.cx > 0 || p.at.cy > 0) else { return };
+        (old.at.cx, old.at.cy) = (0, 0);
+        self.place.next += 1;
+        self.place.owed.insert(hwnd, Owed { seq: self.place.next, old, fl: 0, awp: 0, by: tid + 1, waits: false });
+        self.recount_places();
     }
 
     /// `owed` is told to `hwnd` on its own thread.
@@ -547,8 +560,14 @@ impl WindowManager {
         } else if at != was {
             self.put_child(hwnd, was, at, valid, redraw);
         }
+        // SWP_ACTIVATE says whether a new frame becomes active. One of a
+        // program that has no active frame does without it, or nobody
+        // could type into the program's only window (unverified:
+        // Warpine's own).
+        let mut starts = false;
         if fl & (SWP_SHOW | SWP_HIDE) != 0 {
             self.set_shown(hwnd, fl & SWP_HIDE == 0, redraw);
+            starts = fl & SWP_HIDE == 0 && self.first_seen(hwnd) && self.focused_hwnd() == 0;
             self.mark_dirty(hwnd);
             self.frame_visibility_changed(hwnd);
         }
@@ -566,7 +585,7 @@ impl WindowManager {
             }
             self.placed_as(hwnd, SWP_ZORDER, 0);
         }
-        if on_desktop && fl & SWP_ACTIVATE != 0 {
+        if on_desktop && (fl & SWP_ACTIVATE != 0 || starts && fl & SWP_DEACTIVATE == 0) {
             // On top of the others unless its place there is given.
             self.activate_frame(hwnd, fl & SWP_ZORDER == 0);
             self.placed_as(hwnd, SWP_ACTIVATE, AWP_ACTIVATE);
@@ -668,7 +687,7 @@ impl Loader {
     /// "First redundancy checks": a window that is shown, hidden or has the
     /// size already is not asked for it.
     pub(super) fn place_windows(&self, tid: u32, swps: Vec<Swp>, together: bool) -> ApiResult {
-        let mut job = PlaceJob { asks: Vec::new(), about: Vec::new(), together };
+        let mut job = PlaceJob { asks: Vec::new(), about: Vec::new(), together, made: None };
         let mut steps = Vec::new();
         {
             let wm = self.shared.window_mgr.lock_or_recover();
@@ -689,6 +708,25 @@ impl Loader {
         }
         if steps.is_empty() { return self.place_measured(tid, job); }
         self.start_place_chain(tid, steps, job, ChainThen::PlaceAdjusted)
+    }
+
+    /// `WM_CREATE` has returned to `WinCreateWindow` for `hwnd`:
+    /// `WM_ADJUSTWINDOWPOS`, sent "after the `WM_CREATE` message, and before
+    /// the window is displayed", with the place it was given. `None` for a
+    /// window that is not asked: a standard window's frame.
+    pub(super) fn ask_new_window(&self, tid: u32, hwnd: u32) -> Option<Box<CallChain>> {
+        let (pfn, swp) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let at = wm.place_of(hwnd)?.at;
+            (wm.own_proc(hwnd), Swp { fl: SWP_SIZE | SWP_MOVE, x: at.x, y: at.y, cx: at.cx, cy: at.cy, behind: HWND_TOP, hwnd })
+        };
+        if pfn == 0 { return None; }
+        let step = CallStep::ask_block(pfn, hwnd, WM_ADJUSTWINDOWPOS, swp_words(&swp).to_vec(), 0);
+        let job = PlaceJob { asks: vec![PlaceAsk { swp, awp: 0, valid: None }], about: vec![0], together: false, made: Some(hwnd) };
+        match self.start_place_chain(tid, vec![step], job, ChainThen::PlaceAdjusted) {
+            ApiResult::CallChain(chain) => Some(chain),
+            _ => None,
+        }
     }
 
     fn start_place_chain(&self, tid: u32, steps: Vec<CallStep>, job: PlaceJob, then: ChainThen) -> ApiResult {
@@ -757,6 +795,7 @@ impl Loader {
                 if let Some((op, target)) = wm.put_window(&ask.swp, ask.awp, ask.valid) { changes.push((ask.swp.hwnd, op, target)); }
             }
             wm.place_waits(tid);
+            if let Some(made) = job.made { return ApiResult::Normal(if wm.is_window(made) { made } else { 0 }); }
         }
         match changes[..] {
             [(frame, op, target)] if !job.together => self.send_minmax(frame, op, target, 1),
@@ -988,6 +1027,24 @@ pub(crate) mod tests {
         let r = call_pmwin_raw(&loader, ORD_WIN_SET_WINDOW_POS, &[kid, 0, 1, 2, 100, 50, SWP_SIZE | SWP_MOVE | SWP_NOADJUST]);
         assert!(matches!(r, ApiResult::Normal(1)), "{r:?}");
         assert_eq!(at(&loader, kid), (1, 2, 100, 50));
+    }
+
+    /// A new frame shown by its place is active when it says so, or when
+    /// its program has no other that is.
+    #[test]
+    fn the_first_frame_shown_is_active() {
+        let loader = Loader::new_mock();
+        let mut wm = loader.shared.window_mgr.lock_or_recover();
+        let mut frame = || {
+            let h = wm.create_window(super::super::pm_frame::FRAME_CLASS.into(), HWND_DESKTOP, 0);
+            wm.frame_unseen(h);
+            h
+        };
+        let (first, second, third) = (frame(), frame(), frame());
+        for (hwnd, fl, active) in [(first, SWP_SHOW, first), (second, SWP_SHOW, first), (third, SWP_SHOW | SWP_ACTIVATE, third)] {
+            wm.put_window(&Swp { fl: fl | SWP_SIZE, cy: 50, cx: 50, y: 0, x: 0, behind: 0, hwnd }, 0, None);
+            assert_eq!(wm.focused_hwnd(), active);
+        }
     }
 
     /// A window that comes back to where it was before anybody was told has

@@ -6790,6 +6790,12 @@ fn gui_pm_place_test_runs_as_a_we_program() {
     assert_make_we_passes("pm_place_test", 31, "15000 quit\n");
 }
 
+/// ADR-0249: pm_newwin_test as a WE program.
+#[test]
+fn gui_pm_newwin_test_runs_as_a_we_program() {
+    assert_make_we_passes("pm_newwin_test", 48, "15000 quit\n");
+}
+
 /// ADR-0249: pm_focus_test as a WE program (its dialog is made by
 /// WinCreateDlg, which WE has not yet).
 #[test]

@@ -1789,18 +1789,24 @@ impl WindowManager {
         false
     }
 
-    /// Whether `hwnd` is a frame with its own surface: a standard frame
-    /// (which has a client) or a dialog on the desktop.
+    /// Whether `hwnd` is a frame with its own surface: a frame with a
+    /// client, or a frame or a dialog on the desktop.
     pub fn is_frame(&self, hwnd: u32) -> bool {
-        self.frame_to_client.contains_key(&hwnd) || self.is_top_dialog(hwnd)
+        self.frame_to_client.contains_key(&hwnd) || self.is_top_dialog(hwnd) || self.is_bare_frame(hwnd)
     }
 
-    /// The window under which `frame`'s controls live: a standard frame's
-    /// client, or the dialog itself.
+    /// Whether `hwnd` is a frame on the desktop without a client.
+    fn is_bare_frame(&self, hwnd: u32) -> bool {
+        self.windows.get(&hwnd).is_some_and(|w| w.class_name == super::pm_frame::FRAME_CLASS
+            && matches!(w.parent, 0 | super::constants::HWND_DESKTOP)) && !self.frame_to_client.contains_key(&hwnd)
+    }
+
+    /// The window under which `frame`'s controls live: its client, or the
+    /// dialog or the frame without one itself.
     pub fn control_root(&self, frame: u32) -> Option<u32> {
         match self.frame_to_client.get(&frame) {
             Some(&client) => Some(client),
-            None => self.is_top_dialog(frame).then_some(frame),
+            None => self.is_frame(frame).then_some(frame),
         }
     }
 
@@ -1859,8 +1865,9 @@ impl WindowManager {
     /// top of its siblings), so `QW_TOP` is its last entry and `QW_NEXT`
     /// (the next window down) the entry before `hwnd`.
     pub fn query_window(&self, hwnd: u32, code: i32) -> u32 {
-        use super::constants::{QW_BOTTOM, QW_NEXT, QW_OWNER, QW_PARENT, QW_PREV, QW_TOP};
+        use super::constants::{QW_BOTTOM, QW_FRAMEOWNER, QW_NEXT, QW_OWNER, QW_PARENT, QW_PREV, QW_TOP};
         let Some(w) = self.windows.get(&hwnd) else { return 0 };
+        if code == QW_FRAMEOWNER { return self.frame_owner(hwnd); }
         let siblings = || self.windows.get(&w.parent).map(|p| p.children.as_slice()).unwrap_or(&[]);
         let children = w.children.as_slice();
         let pos = || siblings().iter().position(|&h| h == hwnd);

@@ -1236,7 +1236,7 @@ PMERR_INVALID_HWND = "answers: no such parent or owner"
 PMERR_INVALID_FLAG = "answers: a style bit PM does not define; the low 16 are the class's"
 PMERR_NO_MSG_QUEUE = "answers: the thread has no message queue"
 PMERR_INVALID_PARAMETERS = "answers: a place, a size or an id past 16 bits; -1 is taken as the id 0xFFFF"
-PMERR_INVALID_PARM = "unsaid: control data that makes no sense gives the control its defaults"
+PMERR_INVALID_PARM = "answers: a class nobody registered, or a frame's control data that cannot be read; that of another control gives it its defaults when it makes no sense"
 
 [WinCreateStdWindow]
 PMERR_INVALID_HWND = "answers: no such parent"

@@ -109,6 +109,9 @@ pub struct FocusState {
     /// The threads whose call is sending the messages of a change, once for
     /// each such call.
     changers: Vec<u32>,
+    /// The frames `WinCreateStdWindow` made that are not to be seen yet:
+    /// `WinShowWindow` makes one active when it first shows it.
+    unseen: Vec<u32>,
 }
 
 /// A message a change of the focus owes a window.
@@ -528,6 +531,18 @@ impl WindowManager {
         let mut selected = std::mem::take(&mut self.focus.selected);
         selected.retain(|t| self.get_window(t.hwnd).is_some());
         self.focus.selected = selected;
+        let mut unseen = std::mem::take(&mut self.focus.unseen);
+        unseen.retain(|&h| self.get_window(h).is_some());
+        self.focus.unseen = unseen;
+    }
+
+    /// Frame `frame` is new and not to be seen yet.
+    pub(super) fn frame_unseen(&mut self, frame: u32) { self.focus.unseen.push(frame); }
+
+    /// Frame `frame` is shown: whether for the first time.
+    pub(super) fn first_seen(&mut self, frame: u32) -> bool {
+        let at = self.focus.unseen.iter().position(|&h| h == frame);
+        at.map(|i| self.focus.unseen.swap_remove(i)).is_some()
     }
 
     /// `tid`'s call begins (`on`) or ends sending a change's messages.
@@ -598,7 +613,7 @@ impl Loader {
     /// its end ([`Self::owed_after_chain`]), as a window's making, ending or
     /// minimizing and a modal loop do; before another result it is posted. `whole` is what the program gets for a value.
     pub(crate) fn send_owed(&self, tid: u32, result: ApiResult, whole: impl FnOnce(u32) -> u64) -> ApiResult {
-        if !self.owes(tid) { return result; }
+        if !self.owes(tid) && !matches!(result, ApiResult::WmCreateCallback { .. }) { return result; }
         match result {
             ApiResult::Normal(v) => match self.owed_chain(tid, || ChainThen::ReturnWide(whole(v))) {
                 Some(chain) => ApiResult::CallChain(chain),
@@ -609,6 +624,7 @@ impl Loader {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 if self.focus_owed_to(tid) { wm.hold_focus(); }
                 for h in [hwnd, h_frame] { wm.place_is_new(h); }
+                if hwnd != h_frame { wm.first_size(tid, hwnd); }
                 result
             }
             // Told as these end (`vcpu.rs`, `tell_owed` and the modal loop).

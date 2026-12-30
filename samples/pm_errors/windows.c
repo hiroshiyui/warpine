@@ -29,6 +29,7 @@ static void made_and_ended(void)
     P(WinCreateWindow, PMERR_INVALID_PARAMETERS, "a width past 16 bits", make(client, client, 0, 40000, 5) == NULLHANDLE);
     P(WinCreateWindow, PMERR_INVALID_PARAMETERS, "an id past 16 bits", make(client, client, 0, 10, 0x10000) == NULLHANDLE);
 
+    P(WinCreateWindow, PMERR_INVALID_PARM, "nobody's class", WinCreateWindow(client, (PCSZ)"Nobody's", (PCSZ)"", 0, 0, 0, 10, 10, client, HWND_TOP, 5, NULL, NULL) == NULLHANDLE);
     P(WinCreateStdWindow, PMERR_INVALID_HWND, "no such parent", make_standard(BAD_HWND, 0, &none, (PCSZ)"PmErrors") == NULLHANDLE);
     P(WinCreateStdWindow, PMERR_INVALID_FLAG, "a style PM does not define", make_standard(HWND_DESKTOP, NO_STYLE, &none, (PCSZ)"PmErrors") == NULLHANDLE);
     P(WinCreateStdWindow, PMERR_INVALID_FLAG, "a frame flag PM does not define", make_standard(HWND_DESKTOP, 0, &unknown, (PCSZ)"PmErrors") == NULLHANDLE);

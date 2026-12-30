@@ -9263,6 +9263,13 @@ fn gui_pm_place_test_asks_and_tells_the_windows() {
     assert_scripted_checks_pass("samples/pm_place_test/pm_place_test.exe", "pm_place_test", 31, "15000 quit\n");
 }
 
+/// pm_newwin_test (ADR-0249): how windows and standard windows are made and
+/// go, what a frame passes to its client, WM_ENABLE and the desktop's place.
+#[test]
+fn gui_pm_newwin_test_makes_windows_and_frames() {
+    assert_scripted_checks_pass("samples/pm_newwin_test/pm_newwin_test.exe", "pm_newwin_test", 48, "15000 quit\n");
+}
+
 /// The click pm_focus_test waits for, on its second frame's client.
 const FOCUS_TEST_SCRIPT: &str = "4000 click 500 600\n6000 click 500 600\n8000 click 500 600\n30000 quit\n";
 

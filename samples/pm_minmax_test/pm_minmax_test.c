@@ -417,6 +417,7 @@ int main( void )
     WinSetWindowPos( frame_c, NULLHANDLE, 700, 100, 250, 150, SWP_MOVE | SWP_SIZE );
     child = WinCreateWindow( client_a, "MinMaxChild", "", 0, 10, 10, 50, 40,
                              client_a, HWND_TOP, 99, NULL, NULL );
+    n_size = 0;     /* the size it was made with */
     WinPostMsg( client_a, WM_START, 0, 0 );
 
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) )

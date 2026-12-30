@@ -330,7 +330,7 @@ static void relations(void)
     is("an independent session", DosStartSession(&s, &id, &pid), NO_ERROR);
     is("has no number to tell", id, UNTOUCHED);
     is("nor a program's", pid, UNTOUCHED);
-    is("it is in front", SOON(told->second != 0 && listed(told->second, &entry) && !in_front()), 1);
+    is("it is in front", SOON(told->second != 0 && listed(told->second, &entry) && WinQueryActiveWindow(HWND_DESKTOP) == entry.swctl.hwnd), 1);
     is("where nobody else is put", DosSelectSession(0), ERROR_SMG_NO_TARGET_WINDOW);
     s = session(SSF_RELATED_CHILD, SSF_FGBG_FORE, "part e ");
     is("nor started", start(&s, &id), ERROR_SMG_START_IN_BACKGROUND);

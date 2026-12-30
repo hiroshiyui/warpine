@@ -746,6 +746,9 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
 - **pm_place_test** — What windows are asked and told when they are placed (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
   every message about places goes into one log, compared with what the messages' pages say: `WM_ADJUSTWINDOWPOS` and `WM_CALCVALIDRECTS` before, `WM_WINDOWPOSCHANGED`, `WM_SIZE`, `WM_SHOW` and `WM_MOVE` before the call returns;
   what each `CVR_` answer keeps of the picture, a subclassed frame maximized and restored, and owned frames that move with their owner.
+- **pm_newwin_test** — How windows are made and go, and what a frame does with its messages (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
+  `WM_ADJUSTWINDOWPOS` after `WM_CREATE`, the place among the siblings, classes nobody registered, frames without a client, of no size or made invisible, `FRAMECDATA`;
+  what a frame passes to its client, `WM_UPDATEFRAME`, `WM_FLASHWINDOW`, `WM_QUERYFRAMEINFO` and `WM_QUERYBORDERSIZE`, `WM_ENABLE`, owned windows, `QW_NEXTTOP`, `QW_FRAMEOWNER` and the desktop's place.
 - **pm_focus_test** — What the windows are told when the focus or the active window changes (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
   the same messages in the order of WinFocusChange's page for `WinFocusChange`, `WinSetFocus`, `WinSetActiveWindow`, `SWP_ACTIVATE`, a new and a destroyed frame, a click and a dialog;
   each `FC_` flag, a frame that gives the focus back, a focus moved on while its messages are sent, and a dialog that goes activating its owner;

@@ -515,6 +515,9 @@ pub(crate) enum ChainThen {
     PlaceAdjusted,
     /// They answered `WM_CALCVALIDRECTS`: place them.
     PlaceMeasured,
+    /// The client of `frame` was given a message of the frame's first
+    /// ([`super::Loader::frame_procedure`]).
+    FrameAsked { frame: u32, msg: u32, mp1: u64, mp2: u64 },
     /// `WinSetMsgInterest` / `WinSetClassMsgInterest` asked the
     /// message-control hooks: `fSuccess` at `buf` says whether the interest
     /// changes (`pm_interest.rs`).
@@ -1065,6 +1068,8 @@ impl Loader {
             }
             ChainThen::PlaceAdjusted => self.placed_end(chain.tid, self.place_adjusted(chain)),
             ChainThen::PlaceMeasured => self.placed_end(chain.tid, self.place_answered(chain)),
+            ChainThen::FrameAsked { frame, msg, mp1, mp2 } =>
+                super::helpmgr::chain_end(self.frame_asked_done(chain.tid, frame, msg, (mp1, mp2), chain.last)),
             ChainThen::ReturnLast => ChainEnd::Return(chain.last),
             ChainThen::WindowParams { block, ask } => ChainEnd::Return(self.window_params_done(block, ask, chain.last)),
             ChainThen::ReturnStopped => ChainEnd::Return(chain.stopped as u32),

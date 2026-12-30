@@ -22,6 +22,9 @@ pub(super) fn bound_window_geometry(x: i32, y: i32, cx: i32, cy: i32) -> (i32, i
     (pos(x), pos(y), size(cx), size(cy))
 }
 
+/// The high word of an integer atom given where a name goes.
+const MAKEINTATOM: u32 = 0xFFFF_0000;
+
 /// What the name of a class PM does not have begins with.
 const UNKNOWN_CLASS: &str = "WC_ATOM_";
 
@@ -52,7 +55,11 @@ pub(super) fn resolve_class_atom(ptr: u32, string: String) -> String {
         n if (n & 0xFFFF_0000) == 0xFFFF_0000
                            => format!("{UNKNOWN_CLASS}0x{:04X}", n & 0xFFFF),
         n if n < 0x10000   => format!("{UNKNOWN_CLASS}{n}"),
-        _                  => string,
+        // "#nnnnn", the name of the same atom.
+        _ => match super::pm_query::class_atom_of_name(&string) {
+            Some(atom) => resolve_class_atom(MAKEINTATOM | atom, String::new()),
+            None => string,
+        },
     }
 }
 
@@ -80,7 +87,6 @@ pub(super) struct CreateWindowArgs {
     pub(super) cx: i32,
     pub(super) cy: i32,
     pub(super) hwnd_owner: u32,
-    /// hwndInsertBehind: only WM_CREATE's CREATESTRUCT shows it yet.
     pub(super) insert_behind: u32,
     pub(super) id: u32,
     pub(super) ctl_ptr: GuestPtr,
@@ -90,7 +96,10 @@ pub(super) struct CreateWindowArgs {
 /// What WinCreateStdWindow makes its frame from, read and loaded before the
 /// window manager is locked.
 struct StdFrame {
-    class_name: String,
+    /// The client's class; `None`: no client.
+    client_class: Option<String>,
+    /// The client's items when it is a menu.
+    client_items: Option<Vec<MenuItem>>,
     title: String,
     /// `flCreateFlags` (`FCF_*`).
     flags: u32,
@@ -110,6 +119,7 @@ struct StdFrame {
 /// The windows WinCreateStdWindow made.
 struct MadeStdWindow {
     frame: u32,
+    /// 0: none.
     client: u32,
     /// The client's window procedure; 0: none of the program's.
     client_proc: u32,
@@ -145,13 +155,11 @@ impl WindowManager {
         // resources' (PM Reference).
         win.id = args.id_resources & 0xFFFF;
         // The frame's FS_* border style follows its flags, as
-        // WM_UPDATEFRAME reads it back (pm_frame.rs).
-        win.style = args.style | super::pm_frame::border_style(frame.flags);
+        // WM_UPDATEFRAME reads it back (pm_frame.rs). "These two styles are
+        // ignored if they are specified."
+        win.style = args.style & !(WS_MINIMIZED | WS_MAXIMIZED) | super::pm_frame::border_style(frame.flags);
         win.visible = args.style & WS_VISIBLE != 0;
         win.text = frame.title.clone();
-        // The frame runs the system frame procedure, not the client's
-        // (subclassing gives it one: pm_window.rs).
-        win.pfn_wp = 0;
     }
 
     /// Set up a standard frame's client, its frame control FID_CLIENT. It
@@ -184,8 +192,12 @@ impl super::Loader {
                           cb_window_data: u32) -> ApiResult {
         let name = self.string_at(psz_class_name_ptr);
         debug!("  [VCPU {}] WinRegisterClass: name='{}', pfn_wp=0x{:08X}", vcpu_id, name, pfn_wp);
-        // A class name is an atom's (NULL and unreadable ones read as "").
-        if name.is_empty() || name.len() > super::pm_atom::MAX_ATOM_NAME { return self.pm_fail(vcpu_id, PMERR_INVALID_ATOM_NAME); }
+        // A class name is an atom's (NULL and unreadable ones read as "");
+        // one of PM's own classes is not the program's to register.
+        if name.is_empty() || name.len() > super::pm_atom::MAX_ATOM_NAME || WindowManager::is_builtin_class(&name)
+            || super::pm_query::class_atom_of_name(&name).is_some() {
+            return self.pm_fail(vcpu_id, PMERR_INVALID_ATOM_NAME);
+        }
         if !self.pm_check_flags(vcpu_id, style, super::pm_flags::CLASS_STYLES) { return ApiResult::Normal(0); }
         if cb_window_data > super::pm_words::MAX_CLASS_WINDOW_DATA {
             return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);
@@ -211,13 +223,18 @@ impl super::Loader {
             return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
         }
         if !self.pm_check_flags(vcpu_id, args.style, super::pm_flags::WINDOW_STYLES) { return ApiResult::Normal(0); }
-        let flags = if args.pfc_flags_ptr.is_null() { Some(0) } else { self.read_at::<u32>(args.pfc_flags_ptr) };
+        // The standard flags "if any Frame Window is created with no Control
+        // Data".
+        let flags = if args.pfc_flags_ptr.is_null() { Some(FCF_STANDARD) } else { self.read_at::<u32>(args.pfc_flags_ptr) };
         let Some(flags) = flags else { return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS) };
         if !self.pm_check_flags(vcpu_id, flags, super::pm_flags::FRAME_FLAGS) { return ApiResult::Normal(0); }
-        if let Err(e) = self.check_client_class(args.psz_class_name_ptr) { return self.pm_fail(vcpu_id, e); }
-        let mut frame = self.read_std_frame(vcpu_id, &args, flags);
-        debug!("  [VCPU {}] WinCreateStdWindow: class='{}', title='{}', parent=0x{:08X}, style=0x{:08X}, fcf=0x{:08X}",
-               vcpu_id, frame.class_name, frame.title, args.parent, args.style, frame.flags);
+        // NULL and a zero-length name: no client.
+        let none = args.psz_class_name_ptr.is_null()
+            || self.cstr_at(args.psz_class_name_ptr, super::pm_atom::MAX_ATOM_NAME).is_some_and(|n| n.is_empty());
+        if !none && let Err(e) = self.check_class(args.psz_class_name_ptr) { return self.pm_fail(vcpu_id, e); }
+        let mut frame = self.read_std_frame(vcpu_id, &args, flags, !none);
+        debug!("  [VCPU {}] WinCreateStdWindow: client class={:?}, title='{}', parent=0x{:08X}, style=0x{:08X}, fcf=0x{:08X}",
+               vcpu_id, frame.client_class, frame.title, args.parent, args.style, frame.flags);
         let Some(made) = self.make_std_window(vcpu_id, &args, &mut frame) else { return ApiResult::Normal(0) };
 
         if let Some(hptr) = frame.icon { self.frame_icon_message(made.frame, WM_SETICON, hptr); }
@@ -228,40 +245,49 @@ impl super::Loader {
         }
         // The user's kept background choices (ADR-0208).
         self.apply_user_presparams_on_create(made.frame);
+        // A client of a built-in class, without control data.
+        if let Some(class) = frame.client_class.as_deref().filter(|_| made.client_proc == 0) {
+            self.init_new_control(made.client, class, GuestPtr::narrow(0));
+        }
 
         if made.client_proc != 0 { return self.create_std_client(vcpu_id, &args, made); }
         ApiResult::Normal(made.frame)
     }
 
-    /// Whether WinCreateStdWindow can make a client of the class at `class`:
-    /// one the program registered, or one of PM's by its atom. NULL, and an
-    /// empty name, is no class.
-    fn check_client_class(&self, class: GuestPtr) -> Result<(), u32> {
-        if class.is_null() { return Ok(()); }
-        if let Some(atom) = self.low_of(class).filter(|a| a >> 16 == u32::from(u16::MAX)) {
-            return if resolve_class_atom(atom, String::new()).starts_with(UNKNOWN_CLASS) { Err(PMERR_INVALID_INTEGER_ATOM) } else { Ok(()) };
-        }
-        let name = self.cstr_at(class, super::pm_atom::MAX_ATOM_NAME).ok_or(PMERR_INVALID_ATOM_NAME)?;
-        let known = name.is_empty() || self.shared.window_mgr.lock_or_recover().get_class(&self.string_at(class)).is_some();
-        if known { Ok(()) } else { Err(PMERR_ATOM_NAME_NOT_FOUND) }
+    /// Whether there is the class at `class`: one the program registered, or
+    /// one of PM's by its atom or its name "#nnnnn".
+    fn check_class(&self, class: GuestPtr) -> Result<(), u32> {
+        let builtin = |atom: u32| if resolve_class_atom(atom, String::new()).starts_with(UNKNOWN_CLASS) { Err(PMERR_INVALID_INTEGER_ATOM) } else { Ok(()) };
+        // (An atom without its high word, too, for robustness.)
+        if let Some(atom) = self.low_of(class).filter(|a| a >> 16 == u32::from(u16::MAX) || a >> 16 == 0) { return builtin(atom); }
+        self.cstr_at(class, super::pm_atom::MAX_ATOM_NAME).filter(|n| !n.is_empty()).ok_or(PMERR_INVALID_ATOM_NAME)?;
+        let name = self.string_at(class);
+        if let Some(atom) = super::pm_query::class_atom_of_name(&name) { return builtin(MAKEINTATOM | atom); }
+        if self.shared.window_mgr.lock_or_recover().get_class(&name).is_some() { Ok(()) } else { Err(PMERR_ATOM_NAME_NOT_FOUND) }
     }
 
     /// Read WinCreateStdWindow's strings and flags, and load the resources
     /// its `FCF_*` flags ask for: all have the id `idResources`, and a
-    /// missing one simply leaves the frame without it.
-    fn read_std_frame(&self, vcpu_id: u32, args: &StdWindowArgs, flags: u32) -> StdFrame {
+    /// missing one simply leaves the frame without it. `client`: it is to
+    /// have one.
+    fn read_std_frame(&self, vcpu_id: u32, args: &StdWindowArgs, flags: u32, client: bool) -> StdFrame {
         let codepage = self.thread_codepage(vcpu_id);
-        let class_name = self.string_at(args.psz_class_name_ptr);
-        let title = if args.psz_title_ptr.is_null() { "Warpine Window".to_string() }
-                    else { self.string_cp_at(args.psz_title_ptr, codepage) };
+        let (client_class, client_items) = client.then(|| self.new_window_class(args.psz_class_name_ptr, GuestPtr::narrow(0))).unzip();
+        let title = if args.psz_title_ptr.is_null() { String::new() } else { self.string_cp_at(args.psz_title_ptr, codepage) };
         let asks = |flag: u32| flags & flag != 0;
         let (hmod, id) = (args.hmod, args.id_resources);
         let menu_items = if asks(FCF_MENU) { self.load_menu_resource(hmod, id, vcpu_id) } else { None };
         let accel = if asks(FCF_ACCELTABLE) { self.load_accel_table(hmod, id) } else { None };
         let icon = if asks(FCF_ICON) { self.load_frame_icon(hmod, id) } else { None };
-        let tasklist_title = asks(FCF_TASKLIST)
-            .then(|| (super::codepage::cp_encode(&title, codepage), title.clone()));
-        StdFrame { class_name, title, flags, menu_items, accel, icon, tasklist_title, codepage }
+        // Without a title, the Window List has the program's file name.
+        let tasklist_title = asks(FCF_TASKLIST).then(|| {
+            let text = if title.is_empty() {
+                let exe = self.shared.exe_name.lock_or_recover();
+                exe.rsplit(['\\', '/']).next().unwrap_or_default().to_string()
+            } else { title.clone() };
+            (super::codepage::cp_encode(&text, codepage), text)
+        });
+        StdFrame { client_class, client_items: client_items.flatten(), title, flags, menu_items, accel, icon, tasklist_title, codepage }
     }
 
     /// Make the frame, its controls and its client, laid out, on top and
@@ -274,12 +300,21 @@ impl super::Loader {
             return None;
         };
         let hmq = wm.tid_to_hmq.get(&vcpu_id).copied().unwrap_or(0);
-        let h_frame = wm.create_window(frame.class_name.clone(), args.parent, hmq);
+        // "The window of class WC_FRAME": the frame control, Warpine's
+        // (subclassing gives it a procedure: pm_window.rs).
+        let h_frame = wm.create_window(super::pm_frame::FRAME_CLASS.to_string(), args.parent, hmq);
         let start = wm.start_options.take();
-        let h_client = wm.create_window(frame.class_name.clone(), h_frame, hmq);
-        wm.frame_to_client.insert(h_frame, h_client);
+        let h_client = match &frame.client_class {
+            Some(class) => {
+                let h = wm.create_window(class.clone(), h_frame, hmq);
+                wm.frame_to_client.insert(h_frame, h);
+                h
+            }
+            None => 0,
+        };
         wm.init_std_frame(h_frame, args, frame, start.as_ref());
-        wm.init_std_client(h_client, args.client_style, &frame.class_name);
+        if let Some(class) = &frame.client_class { wm.init_std_client(h_client, args.client_style, class); }
+        if let Some(w) = wm.get_window_mut(h_client) { w.menu_items = frame.client_items.take().unwrap_or_default(); }
         if let Some(items) = frame.menu_items.take() { wm.add_std_menu(h_frame, items); }
         if let Some(haccel) = frame.accel { wm.set_window_accel(h_frame, haccel); }
         wm.keep_frame_resources(h_frame, frame.accel, frame.icon);
@@ -294,8 +329,10 @@ impl super::Loader {
         let asked = start.as_ref().map_or(0, |s| s.options);
         let hidden = asked & START_INVISIBLE != 0;
         if hidden && let Some(w) = wm.get_window_mut(h_frame) { w.visible = false; }
-        let background = hidden || asked & SAF_BACKGROUND != 0;
+        // One that is not to be seen becomes active when it is shown.
+        let background = hidden || asked & SAF_BACKGROUND != 0 || args.style & WS_VISIBLE == 0;
         if !background { wm.put_active(h_frame); }
+        else if !hidden && asked & SAF_BACKGROUND == 0 { wm.frame_unseen(h_frame); }
         // FCF_TASKLIST: a switch-list entry with the frame's title
         // (WinStartApp's, if it gave one), removed with the frame
         // (pm_switch.rs). A full list leaves the frame without one.
@@ -403,8 +440,18 @@ impl super::Loader {
             return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
         }
         let (x, y, cx, cy) = bound_window_geometry(x, y, cx, cy);
+        // (Its page has no error of its own for the class.)
+        if self.check_class(class_ptr).is_err() { return self.pm_fail(vcpu_id, PMERR_INVALID_PARM); }
 
         let (class_name, menu_items) = self.new_window_class(class_ptr, ctl_ptr);
+        // A frame's control data names its controls.
+        let frame_controls = if class_name == super::pm_frame::FRAME_CLASS && !ctl_ptr.is_null() {
+            match self.read_frame_controls(ctl_ptr) {
+                Ok(c) => Some(c),
+                Err(PMERR_INVALID_FLAG) => return self.pm_fail(vcpu_id, PMERR_INVALID_FLAG),
+                Err(_) => return self.pm_fail(vcpu_id, PMERR_INVALID_PARM),
+            }
+        } else { None };
         let text = if !name_ptr.is_null() { self.window_text_at(name_ptr, self.thread_codepage(vcpu_id)) } else { String::new() };
         debug!("  [VCPU {}] WinCreateWindow class='{}' text='{}' parent={} ({},{}) {}x{} id={} style=0x{:08X}",
                vcpu_id, class_name, text, hwnd_parent, x, y, cx, cy, id, fl_style);
@@ -414,8 +461,17 @@ impl super::Loader {
             let Some(mut wm) = self.checked_hwnds(vcpu_id, &[(hwnd_parent, false), (hwnd_owner, true)]) else {
                 return ApiResult::Normal(0);
             };
+            // "HWND_TOP, HWND_BOTTOM, or a child of hwndParent"; NULLHANDLE is
+            // the top (unverified: Warpine's own, as before).
+            let sibling = |h: u32| wm.get_window(h).is_some_and(|w| w.parent == hwnd_parent
+                || matches!((w.parent, hwnd_parent), (0 | HWND_DESKTOP, 0 | HWND_DESKTOP)));
+            if !matches!(insert_behind, 0 | HWND_TOP | HWND_BOTTOM) && !sibling(insert_behind) {
+                drop(wm);
+                return self.pm_fail(vcpu_id, PMERR_INVALID_HWND);
+            }
             let hmq = wm.tid_to_hmq.get(&vcpu_id).copied().unwrap_or(0);
             let h = wm.create_window(class_name.clone(), hwnd_parent, hmq);
+            if insert_behind != 0 { wm.restack_child(h, insert_behind); }
             // CS_CLIPCHILDREN & co. are window styles too (pm_paint_style.rs).
             let class_style = wm.class_window_style(&class_name);
             if let Some(win) = wm.get_window_mut(h) {
@@ -435,6 +491,8 @@ impl super::Loader {
         self.apply_guest_presparams(hwnd, pres_ptr);
         self.apply_user_presparams_on_create(hwnd);
         self.init_new_control(hwnd, &class_name, ctl_ptr);
+        if let Some(c) = frame_controls { self.add_frame_controls(vcpu_id, hwnd, &c, None); }
+        self.shared.window_mgr.lock_or_recover().stack_new_frame(hwnd, insert_behind);
 
         // A visible new window is invalid: it draws itself on creation.
         if fl_style & WS_VISIBLE != 0 {
@@ -548,11 +606,12 @@ mod tests {
         }
         loader.shared.resource_mgr.lock_or_recover().add(0, crate::lx::header::RT_MENU, 7, base, data.len() as u32);
         // Class name string and flCreateFlags in guest memory.
-        let (p_class, p_flags, p_client) = (0x6000u32, 0x6100u32, 0x6200u32);
+        let (p_class, p_flags, p_client) = (0x2_6000u32, 0x6100u32, 0x6200u32);
         for (i, &b) in b"MenuTest\0".iter().enumerate() {
             loader.guest_write::<u8>(p_class + i as u32, b).unwrap();
         }
         loader.guest_write::<u32>(p_flags, FCF_TITLEBAR | FCF_MENU | FCF_SHELLPOSITION).unwrap();
+        loader.shared.window_mgr.lock_or_recover().register_class("MenuTest".to_string(), 0, 0);
 
         let create = |id_resources: u32| {
             let mut vcpu = MockVcpu::new();

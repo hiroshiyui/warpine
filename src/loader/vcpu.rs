@@ -1309,6 +1309,7 @@ impl super::Loader {
                                         if !self.is_we() { regs.rax = result as u64; }
                                     }
                                     FrameKind::WmCreate { h_frame, veto, client_out } => {
+                                        let made = !(veto && result != 0);
                                         // WM_CREATE returned; pass the window handle
                                         // back to the caller. With `veto` (both
                                         // WinCreateWindow and WinCreateStdWindow,
@@ -1336,7 +1337,10 @@ impl super::Loader {
                                         // it is there.
                                         self.shared.window_mgr.lock_or_recover().held_focus_due(vcpu_id);
                                         vcpu.set_regs(&regs).unwrap();
-                                        tell_owed(&mut *vcpu, self, callback_stack, frame.saved_rip, frame.saved_rsp);
+                                        match self.ask_new_window(vcpu_id, h_frame).filter(|_| made) {
+                                            Some(chain) => continue_call_chain(&mut *vcpu, self, callback_stack, chain, frame.saved_rip, frame.saved_rsp),
+                                            None => tell_owed(&mut *vcpu, self, callback_stack, frame.saved_rip, frame.saved_rsp),
+                                        }
                                         continue;
                                     }
                                     FrameKind::MinMaxFrame { frame: minimized, op, target, ret } => {

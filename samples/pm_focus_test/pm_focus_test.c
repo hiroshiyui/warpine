@@ -103,7 +103,7 @@ static HWND make( int i, LONG x )
     ULONG flags = FCF_TITLEBAR | FCF_SIZEBORDER;
     frames[i] = WinCreateStdWindow( HWND_DESKTOP, 0, &flags, (PCSZ)"FocusTest", (PCSZ)"Focus", 0, NULLHANDLE, 1 + i, &clients[i] );
     childs[i] = WinCreateWindow( clients[i], (PCSZ)"FocusTest", (PCSZ)"", WS_VISIBLE, 10, 10, 60, 40, clients[i], HWND_TOP, 10, NULL, NULL );
-    WinSetWindowPos( frames[i], NULLHANDLE, x, 100, 250, 200, SWP_SIZE | SWP_MOVE | SWP_SHOW );
+    WinSetWindowPos( frames[i], NULLHANDLE, x, 100, 250, 200, SWP_SIZE | SWP_MOVE | SWP_SHOW | SWP_ACTIVATE );
     return frames[i];
 }
 
@@ -205,7 +205,7 @@ static void gone( void )
     WinDestroyWindow( frames[1] );
     check( "the active frame destroyed", "Bc AC Bf Bs Bw AW AS AF" );
     make( 1, 320 );
-    /* A new frame is active, and told once its windows are there. */
+    /* A new frame that is shown to be active, told then. */
     check( "a new frame", "Ac BC Af As Aw BW BS BF" );
     told[0] = '\0';
 }

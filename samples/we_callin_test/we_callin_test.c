@@ -150,6 +150,7 @@ static MRESULT EXPENTRY child_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
        caller's stack. */
     if (msg == WM_ADJUSTWINDOWPOS) {
         PSWP swp = (PSWP)PVOIDFROMMP(mp1);
+        if (swp->x != 5) return (MRESULT)0; /* as it is made */
         adjust_ok = swp->hwnd == hwnd && swp->x == 5 && swp->y == 6 && swp->cx == 40 && swp->cy == 30
                     && swp->fl == (SWP_SIZE | SWP_MOVE);
         swp->cx = 50;

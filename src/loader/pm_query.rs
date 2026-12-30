@@ -104,7 +104,7 @@ fn is_desktop(hwnd: u32) -> bool {
 }
 
 /// The atom of a preregistered class name "#nnnnn" (one to five digits).
-fn class_atom_of_name(name: &str) -> Option<u32> {
+pub(super) fn class_atom_of_name(name: &str) -> Option<u32> {
     let digits = name.strip_prefix('#')?;
     if digits.is_empty() || digits.len() > 5 || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -199,6 +199,48 @@ impl WindowManager {
             .map(|w| w.handle).collect();
         others.sort_unstable();
         others.into_iter().chain(self.z_order.iter().copied().filter(|&h| self.is_window(h))).collect()
+    }
+
+    /// Where window `hwnd` is in its parent; the desktop all of the screen.
+    fn window_place(&self, hwnd: u32) -> super::pm_minmax::WinRect {
+        if hwnd == HWND_DESKTOP {
+            let (cx, cy) = self.screen_size();
+            return super::pm_minmax::WinRect { x: 0, y: 0, cx: cx as i32, cy: cy as i32 };
+        }
+        self.get_window(hwnd).map_or(super::pm_minmax::WinRect { x: 0, y: 0, cx: 0, cy: 0 },
+            |w| super::pm_minmax::WinRect { x: w.x, y: w.y, cx: w.cx, cy: w.cy })
+    }
+
+    /// `QW_FRAMEOWNER`: the owner of `hwnd`, or the window it lies in that
+    /// has the parent `hwnd` has; 0 for none.
+    pub(super) fn frame_owner(&self, hwnd: u32) -> u32 {
+        let Some(w) = self.get_window(hwnd) else { return 0 };
+        let mut at = w.owner;
+        for _ in 0..super::pm_paint_style::MAX_ANCESTORS {
+            let Some(o) = self.get_window(at) else { return 0 };
+            if o.parent == w.parent || (is_desktop(o.parent) && is_desktop(w.parent)) { return at; }
+            at = o.parent;
+        }
+        0
+    }
+
+    /// `QW_NEXTTOP` / `QW_PREVTOP` among the main windows `main` (top
+    /// first): each unowned one, followed by the windows it owns, those by
+    /// theirs. 0 at the end, or when `hwnd` is none of them.
+    pub(super) fn owner_order_beside(&self, main: &[u32], hwnd: u32, next: bool) -> u32 {
+        let owned_by = |owner: u32| main.iter().rev().copied().filter(move |&h| {
+            let o = self.frame_owner(h);
+            if main.contains(&o) { o == owner } else { owner == 0 }
+        });
+        let (mut order, mut left) = (Vec::with_capacity(main.len()), owned_by(0).collect::<Vec<u32>>());
+        while let Some(h) = left.pop() {
+            order.push(h);
+            if order.len() > main.len() { break; }
+            left.extend(owned_by(h));
+        }
+        let at = order.iter().position(|&h| h == hwnd);
+        at.and_then(|i| if next { i.checked_add(1) } else { i.checked_sub(1) })
+            .and_then(|i| order.get(i).copied()).unwrap_or(0)
     }
 
     /// `WinWindowFromPoint`: the window under desktop point `(x, y)` below
@@ -524,7 +566,8 @@ impl super::Loader {
     /// WinQueryWindowRect: the window's size, as a rectangle from (0, 0).
     pub(super) fn win_query_window_rect(&self, vcpu_id: u32, hwnd: u32, prcl_ptr: GuestPtr) -> ApiResult {
         let Some(wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0) };
-        let (cx, cy) = wm.get_window(hwnd).map(|w| (w.cx, w.cy)).unwrap_or((640, 480));
+        let at = wm.window_place(hwnd);
+        let (cx, cy) = (at.cx, at.cy);
         drop(wm);
         if !prcl_ptr.is_null() {
             // RECTL: xLeft, yBottom, xRight, yTop.
@@ -548,7 +591,7 @@ impl super::Loader {
     /// LONG   cx;               +8  width
     /// LONG   y;                +12 y position
     /// LONG   x;                +16 x position
-    /// HWND   hwndInsertBehind; +20 (always 0 here)
+    /// HWND   hwndInsertBehind; +20 the window above it, HWND_TOP
     /// HWND   hwnd;             +24 window handle
     /// ULONG  ulReserved1;      +28 0
     /// ULONG  ulReserved2;      +32 0
@@ -559,15 +602,15 @@ impl super::Loader {
             drop(wm);
             return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);
         }
-        let (x, y, cx, cy) = wm.get_window(hwnd)
-            .map(|w| (w.x, w.y, w.cx, w.cy))
-            .unwrap_or((0, 0, 0, 0));
+        let super::pm_minmax::WinRect { x, y, cx, cy } = wm.window_place(hwnd);
+        // The window above it, or that it is the topmost.
+        let behind = match wm.query_window(hwnd, QW_PREV) { 0 => HWND_TOP, above => above };
         // fl: position and size, minimized / maximized, active.
         let fl = wm.query_swp_flags(hwnd);
         drop(wm);
         // The SWP in one piece (ADR-0193 rule 6): fl, cy, cx, y, x,
         // hwndInsertBehind, hwnd, the two reserved words.
-        let swp: Vec<u8> = [fl, cy as u32, cx as u32, y as u32, x as u32, 0, hwnd, 0, 0]
+        let swp: Vec<u8> = [fl, cy as u32, cx as u32, y as u32, x as u32, behind, hwnd, 0, 0]
             .iter().flat_map(|v| v.to_le_bytes()).collect();
         if self.write_bytes_at(pswp_ptr, &swp).is_none() {
             return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);

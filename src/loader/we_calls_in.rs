@@ -263,6 +263,8 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
     made("WM_QUERYFRAMECTLCOUNT and WM_FORMATFRAME to a subclassed frame", ("pm_frame.rs", "fn frame_format_setup"),
          "an array of SWPs and the client's RECTL below the caller's stack",
          CALLIN, "... and WM_FORMATFRAME with its array of SWPs, the client's among them"),
+    made("WM_UPDATEFRAME and WM_FORMATFRAME to a frame's client", ("pm_defproc.rs", "ChainThen::FrameAsked"), "the frame's MPARAMs, whole",
+         "pm_newwin_test/pm_newwin_test.c", "the client did it"),
     made("a container's notifications with a structure", ("pm_owner.rs", "OwnerCallKind::ContainerNotify"),
          "mp2 a NOTIFYRECORDEMPHASIS, NOTIFYRECORDENTER or NOTIFYSCROLL at the program's layout",
          CNR, "CN_EMPHASIS's NOTIFYRECORDEMPHASIS"),
@@ -561,7 +563,7 @@ mod tests {
     #[test]
     fn the_kinds_stand_as_counted() {
         let count = |f: fn(&We) -> bool| CALLS_IN.iter().filter(|r| f(&r.we)).count();
-        assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 83);
+        assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 84);
         assert_eq!(count(|w| matches!(w, We::Made(Check::Shared(_)))), 10);
         assert_eq!(count(|w| matches!(w, We::Refused(_))), 7);
         assert_eq!(count(|w| matches!(w, We::NotReached(_))), 2);

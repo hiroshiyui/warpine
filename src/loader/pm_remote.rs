@@ -1187,7 +1187,11 @@ impl Loader {
     /// `WinQueryWindow` among the main windows: the topmost or bottommost
     /// of the desktop, or the one below or above `hwnd`; 0 for none.
     pub(super) fn query_main_window(&self, hwnd: u32, code: i32) -> u32 {
-        use super::constants::{QW_BOTTOM, QW_NEXT, QW_PREV, QW_TOP};
+        use super::constants::{QW_BOTTOM, QW_NEXT, QW_NEXTTOP, QW_PREV, QW_PREVTOP, QW_TOP};
+        if matches!(code, QW_NEXTTOP | QW_PREVTOP) {
+            let main = self.desktop_windows();
+            return self.shared.window_mgr.lock_or_recover().owner_order_beside(&main, hwnd, code == QW_NEXTTOP);
+        }
         if !matches!(code, QW_TOP | QW_BOTTOM | QW_NEXT | QW_PREV) { return 0; }
         let windows = self.desktop_windows();
         let at = || windows.iter().position(|&h| h == hwnd);

@@ -489,6 +489,40 @@ impl WindowManager {
     }
 }
 
+/// Messages of the frame control (`<pmwin.h>`).
+const WM_FLASHWINDOW: u32 = 0x0040;
+const WM_SETBORDERSIZE: u32 = 0x0044;
+const WM_QUERYBORDERSIZE: u32 = 0x004D;
+const WM_NEXTMENU: u32 = 0x004E;
+const WM_QUERYFRAMEINFO: u32 = 0x0050;
+/// `WM_QUERYFRAMEINFO`'s answer.
+const FI_FRAME: u32 = 1;
+const FI_OWNERHIDE: u32 = 2;
+const FI_ACTIVATEOK: u32 = 4;
+const FI_NOMOVEWITHOWNER: u32 = 8;
+
+/// A `FRAMECDATA`: which controls a frame is to have (`FCF_*`), and where
+/// their resources are.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct FrameControls {
+    flags: u32,
+    hmod: u32,
+    id: u32,
+}
+
+impl WindowManager {
+    /// New window `frame`, if it stands on the desktop, goes behind
+    /// `behind` there.
+    pub(super) fn stack_new_frame(&mut self, frame: u32, behind: u32) {
+        if !self.z_order.contains(&frame) { return; }
+        match behind {
+            0 | HWND_TOP => {}
+            HWND_BOTTOM => self.z_push_bottom(frame),
+            behind => self.z_insert_behind(frame, behind),
+        }
+    }
+}
+
 impl Loader {
     /// Read `SWP` number `i` of the array at `pswp`.
     pub(super) fn read_swp(&self, pswp: GuestPtr, i: u32) -> Option<Swp> {
@@ -529,19 +563,31 @@ impl Loader {
         // check only: keeps the error order; the frame is checked again
         // under the lock its controls are made under (below).
         if !self.pm_check_hwnd(tid, frame, false) { return ApiResult::Normal(0); }
-        let Some(cb) = self.read_at::<u16>(pfcdata).filter(|_| !pfcdata.is_null()) else {
-            return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
+        let controls = match self.read_frame_controls(pfcdata) {
+            Ok(c) => c,
+            Err(e) => return self.pm_fail(tid, e),
         };
-        let read16 = |off: u32| pfcdata.checked_add(u64::from(off)).and_then(|p| self.read_at::<u16>(p));
-        let (Some(fl), Some(hmod), Some(id)) = (
-            self.u32_at(pfcdata, u64::from(FRAMECDATA_FL_CREATE_FLAGS)),
-            read16(FRAMECDATA_HMOD_RESOURCES), read16(FRAMECDATA_ID_RESOURCES),
-        ) else { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE) };
-        if cb < FRAMECDATA_SIZE { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE); }
-        if !self.pm_check_flags(tid, fl, super::pm_flags::FRAME_FLAGS) { return ApiResult::Normal(0); }
         let title = (!psz_title.is_null()).then(|| self.string_cp_at(psz_title, self.thread_codepage(tid)));
-        debug!("  [VCPU {}] WinCreateFrameControls frame={} fcf=0x{:08X} hmod={} id={}", tid, frame, fl, hmod, id);
-        let (hmod, id) = (hmod as u32, id as u32);
+        debug!("  [VCPU {}] WinCreateFrameControls frame={} {:?}", tid, frame, controls);
+        self.add_frame_controls(tid, frame, &controls, title)
+    }
+
+    /// Read the `FRAMECDATA` at `pfcdata`.
+    pub(super) fn read_frame_controls(&self, pfcdata: GuestPtr) -> Result<FrameControls, u32> {
+        let read16 = |off: u32| pfcdata.checked_add(u64::from(off)).and_then(|p| self.read_at::<u16>(p));
+        let read = || Some((read16(0)?, FrameControls {
+            flags: self.u32_at(pfcdata, u64::from(FRAMECDATA_FL_CREATE_FLAGS))?,
+            hmod: u32::from(read16(FRAMECDATA_HMOD_RESOURCES)?), id: u32::from(read16(FRAMECDATA_ID_RESOURCES)?),
+        }));
+        let read = if pfcdata.is_null() { None } else { read() };
+        let (_, controls) = read.filter(|&(cb, _)| cb >= FRAMECDATA_SIZE).ok_or(PMERR_PARAMETER_OUT_OF_RANGE)?;
+        if controls.flags & !super::pm_flags::FRAME_FLAGS != 0 { return Err(PMERR_INVALID_FLAG); }
+        Ok(controls)
+    }
+
+    /// Give `frame` the controls `controls` names, and `title`.
+    pub(super) fn add_frame_controls(&self, tid: u32, frame: u32, controls: &FrameControls, title: Option<String>) -> ApiResult {
+        let FrameControls { flags: fl, hmod, id } = *controls;
         let menu_items = if fl & FCF_MENU != 0 { self.load_menu_resource(hmod, id, tid) } else { None };
         let accel = if fl & FCF_ACCELTABLE != 0 { self.load_accel_table(hmod, id) } else { None };
         let icon = if fl & FCF_ICON != 0 { self.load_frame_icon(hmod, id) } else { None };
@@ -839,6 +885,7 @@ impl Loader {
     /// window; `None` when `hwnd` is no frame or `msg` is another message.
     pub(super) fn frame_default_message(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> Option<u32> {
         if matches!(msg, WM_SETICON | WM_QUERYICON) { return self.frame_icon_message(hwnd, msg, mp1); }
+        if let Some(r) = self.frame_query_message(hwnd, msg, mp1) { return Some(r); }
         if !matches!(msg, WM_FORMATFRAME | WM_QUERYFRAMECTLCOUNT | WM_CALCFRAMERECT) { return None; }
         let places = {
             let wm = self.shared.window_mgr.lock_or_recover();
@@ -870,13 +917,55 @@ impl Loader {
         })
     }
 
-    /// `WinFlashWindow(hwnd, fFlash)`: start or stop flashing the title bar
-    /// of the frame `hwnd` (or of the frame whose client it is).
+    /// What a frame answers about itself, and `WM_FLASHWINDOW`.
+    /// `WM_SETBORDERSIZE` is refused: Warpine's borders have the size their
+    /// kind has (unverified).
+    fn frame_query_message(&self, hwnd: u32, msg: u32, mp1: u32) -> Option<u32> {
+        if !matches!(msg, WM_FLASHWINDOW | WM_QUERYFRAMEINFO | WM_QUERYBORDERSIZE | WM_SETBORDERSIZE | WM_NEXTMENU) { return None; }
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        if !wm.is_frame_window(hwnd) { return None; }
+        let (flags, owner, style, menu) = wm.get_window(hwnd).map(|w| (w.frame_flags, w.owner, w.style, w.menu_hwnd))?;
+        Some(match msg {
+            WM_FLASHWINDOW => {
+                wm.frame_flash.set(hwnd, mp1 & 0xFFFF != 0);
+                wm.mark_dirty(hwnd);
+                1
+            }
+            WM_QUERYFRAMEINFO => {
+                let bit = |on: bool, bit: u32| if on { bit } else { 0 };
+                FI_FRAME | bit(owner != 0, FI_OWNERHIDE) | bit(style & WS_DISABLED == 0, FI_ACTIVATEOK)
+                    | bit(flags & FCF_NOMOVEWITHOWNER != 0, FI_NOMOVEWITHOWNER)
+            }
+            WM_QUERYBORDERSIZE => {
+                let size = if flags & FCF_SIZEBORDER != 0 { Some((SV_CXSIZEBORDER, SV_CYSIZEBORDER)) }
+                    else if flags & FCF_DLGBORDER != 0 { Some((SV_CXDLGFRAME, SV_CYDLGFRAME)) }
+                    else if flags & FCF_BORDER != 0 { Some((SV_CXBORDER, SV_CYBORDER)) } else { None };
+                let (cx, cy) = size.map_or((0, 0), |(x, y)| (wm.sys_value(x), wm.sys_value(y)));
+                drop(wm);
+                let at = super::we_exec::message_pointer(1, mp1);
+                let bytes: Vec<u8> = [cx, cy].iter().flat_map(|v| v.to_le_bytes()).collect();
+                u32::from(mp1 != 0 && self.write_bytes_at(at, &bytes).is_some())
+            }
+            WM_NEXTMENU => {
+                let system = wm.find_child_by_id(hwnd, FID_SYSMENU).unwrap_or(0);
+                if mp1 == menu { system } else if mp1 == system { menu } else { 0 }
+            }
+            _ => 0,
+        })
+    }
+
+    /// `WinFlashWindow(hwnd, fFlash)`: `WM_FLASHWINDOW` to the frame `hwnd`
+    /// (or the frame whose client it is), which starts or stops flashing
+    /// its title bar.
     pub(super) fn win_flash_window(&self, tid: u32, hwnd: u32, flash: bool) -> ApiResult {
         // Checked and acted on under one lock (ADR-0191 rule 2).
         let Some(mut wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0); };
         let frame = wm.client_to_frame(hwnd);
         if !wm.is_frame_window(frame) { return ApiResult::Normal(0); }
+        if wm.own_proc(frame) != 0 {
+            drop(wm);
+            return self.win_send_msg(tid, frame, WM_FLASHWINDOW, flash.into(), 0);
+        }
         wm.frame_flash.set(frame, flash);
         wm.mark_dirty(frame);
         ApiResult::Normal(1)
@@ -1337,7 +1426,9 @@ mod tests {
             let hmq = wm.create_mq(850);
             wm.tid_to_hmq.insert(0, hmq);
         }
-        loader.guest_write_bytes(BUF2, b"App\0").unwrap();
+        const CLASS: u32 = 0x2_3000;
+        loader.guest_write_bytes(CLASS, b"App\0").unwrap();
+        loader.shared.window_mgr.lock_or_recover().register_class("App".to_string(), 0, 0);
         // WinCreateWindow(HWND_DESKTOP, WC_FRAME, ..., 10, 10, 200, 150, ...)
         let frame = call(&loader, ORD_WIN_CREATE_WINDOW,
                          &[HWND_DESKTOP, WC_FRAME_ATOM, 0, WS_VISIBLE, 10, 10, 200, 150, 0, HWND_TOP, 7, 0, 0]);
@@ -1346,7 +1437,7 @@ mod tests {
         assert_eq!(call(&loader, ORD_WIN_CREATE_FRAME_CONTROLS, &[frame, BUF, 0]), 1);
         assert!(loader.shared.window_mgr.lock_or_recover().z_order.contains(&frame));
         let client = call(&loader, ORD_WIN_CREATE_WINDOW,
-                          &[frame, BUF2, 0, WS_VISIBLE, 0, 0, 0, 0, frame, HWND_TOP, FID_CLIENT, 0, 0]);
+                          &[frame, CLASS, 0, WS_VISIBLE, 0, 0, 0, 0, frame, HWND_TOP, FID_CLIENT, 0, 0]);
         let wm = loader.shared.window_mgr.lock_or_recover();
         assert_eq!(wm.frame_to_client.get(&frame), Some(&client));
         let c = wm.get_window(client).unwrap();

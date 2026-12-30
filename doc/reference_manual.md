@@ -3544,7 +3544,7 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `WinCreateMsgQueue` | `MSG_QUEUE_ALREADY_EXISTS` |
 | `WinCreatePointer`, `WinCreatePointerIndirect` | `INVALID_HWND`, *`INVALID_PARAMETERS`*, *`INV_HBITMAP`* |
 | `WinCreateStdWindow` | `ATOM_NAME_NOT_FOUND`, `INVALID_ATOM_NAME`, `INVALID_FLAG`, `INVALID_HWND`, `INVALID_INTEGER_ATOM`, *`INVALID_PARAMETERS`* |
-| `WinCreateWindow` | `INVALID_FLAG`, `INVALID_HWND`, `INVALID_PARAMETERS`, `NO_MSG_QUEUE` |
+| `WinCreateWindow` | `INVALID_FLAG`, `INVALID_HWND`, `INVALID_PARAMETERS`, `INVALID_PARM`, `NO_MSG_QUEUE` |
 | `WinDdeInitiate`, `WinDdeRespond` | *`HEAP_OUT_OF_MEMORY`*, *`INVALID_HWND`*, *`INVALID_PARM`*, *`INVALID_STRING_PARM`* |
 | `WinDdePostMsg` | *`INVALID_FLAG`*, *`INVALID_HWND`*, *`INVALID_PARM`* |
 | `WinDefDlgProc`, `WinDefWindowProc` | `INVALID_HWND`, those of what the message asks for |
@@ -3632,10 +3632,11 @@ The chapters of the controls, dialogs, frames, the clipboard and dragging are no
 | `WM_CTLCOLORCHANGE` | missing | the controls follow WM_SYSCOLORCHANGE |
 | `WM_DESTROY` | stable | sent to the window and what belongs to it |
 | `WM_DRAWITEM`, `WM_MEASUREITEM` | stable | owner drawing |
-| `WM_ENABLE` | provisional | posted, where its page has it sent |
+| `WM_ENABLE` | stable | a window was enabled or disabled |
+| `WM_FLASHWINDOW` | stable | WinFlashWindow was called |
 | `WM_ERROR` | missing | its page names no case |
 | `WM_FOCUSCHANGE`, `WM_SETFOCUS`, `WM_SETSELECTION` | stable | sent when the focus changes, in the order of the pages |
-| `WM_FORMATFRAME` | stable | the frame places its controls |
+| `WM_FORMATFRAME` | stable | the frame places its controls; sent to a subclassed frame |
 | `WM_HELP` | stable | F1, or a help button |
 | `WM_HITTEST` | stable | to windows of a class with CS_HITTEST |
 | `WM_HSCROLL`, `WM_VSCROLL` | stable | a scroll bar tells its owner |
@@ -3649,7 +3650,7 @@ The chapters of the controls, dialogs, frames, the clipboard and dragging are no
 | `WM_MOVE` | stable | a window moved within its parent, and those in it with CS_MOVENOTIFY |
 | `WM_SIZE` | stable | sent by the default handling of WM_WINDOWPOSCHANGED |
 | `WM_MSGBOXINIT`, `WM_MSGBOXDISMISS` | stable | to the owner of a box of WinMessageBox2 that is not modal |
-| `WM_NEXTMENU` | missing | the menu bar goes from menu to menu without asking |
+| `WM_NEXTMENU` | provisional | a frame answers it; the menu bar goes from menu to menu without asking |
 | `WM_NULL` | stable | does nothing |
 | `WM_PACTIVATE`, `WM_PCONTROL`, `WM_PPAINT`, `WM_PSETFOCUS`, `WM_PSIZE`, `WM_PSYSCOLORCHANGE` | missing | for languages without callbacks: a class needs a window procedure |
 | `WM_PAINT` | stable | while something of the window is not painted |
@@ -3671,7 +3672,7 @@ The chapters of the controls, dialogs, frames, the clipboard and dragging are no
 | `WM_SYSVALUECHANGED` | missing | for the program to post, which its page asks of it |
 | `WM_TIMER` | stable | a stopped timer sends no more |
 | `WM_TRANSLATEMNEMONIC` | missing | a frame looks its mnemonics up itself |
-| `WM_UPDATEFRAME` | provisional | the client is not asked first |
+| `WM_UPDATEFRAME` | stable | a frame control was made or destroyed; the client is asked first |
 | `WM_VRNDISABLED`, `WM_VRNENABLED` | missing | WinSetVisibleRegionNotify is missing |
 | `WM_WINDOWPOSCHANGED` | stable | a window was moved, sized, shown, hidden or put elsewhere among the others |
 
@@ -3700,6 +3701,16 @@ The chapters of the controls, dialogs, frames, the clipboard and dragging are no
 | `WS_DISABLED` | stable | the window takes no input |
 | `WS_MAXIMIZED`, `WS_MINIMIZED` | provisional | set by the calls; given at the creation they place nothing |
 | `WS_GROUP`, `WS_TABSTOP` | stable | the arrow keys and Tab in a dialog |
+
+**Clipboard, dynamic data exchange, frame controls**
+
+| Names | | What |
+|---|---|---|
+| `WM_QUERYBORDERSIZE`, `WM_QUERYFRAMEINFO` | stable | a frame tells the size of its border and what it is |
+| `WM_SETBORDERSIZE` | missing | a border has the size of its kind |
+| `WM_ERASEBACKGROUND` | stable | to the client before it paints: TRUE has the frame fill it |
+| `WM_QUERYFRAMECTLCOUNT` | stable | how many controls a frame places |
+| `WM_QUERYICON`, `WM_SETICON` | stable | the icon of a frame |
 
 <!-- pm-messages:end -->
 
