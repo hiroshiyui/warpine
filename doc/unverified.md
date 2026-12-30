@@ -8,7 +8,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 
 - **Queues, windows and DDE**:
   a post or timer for `HWND_DESKTOP` / `HWND_OBJECT` (or a window made before any queue) goes to the queue of the lowest-numbered thread that has one; a program has at most 65,536 windows (`PMERR_INSUFFICIENT_MEMORY`);
-  `WinDefWindowProc` lets go of a `DDEINIT` another program gave with `WM_DDE_INITIATE` / `WM_DDE_INITIATEACK` (a program's own are left alone); a `WinCreateMenu` template whose size field is below 10 reads 4096 bytes.
+  a `WinCreateMenu` template whose size field is below 10 reads 4096 bytes.
 - **Scroll bars**: the keys a focused bar takes (the arrows along its axis, Page Up / Page Down on both kinds, no Home / End), `SB_ENDSCROLL` on the key's release; the tracking outline's look without `SBS_AUTOTRACK`.
 - **Pointers**: which controls send `WM_CONTROLPOINTER` (every built-in control class but frames, menus and title bars), the I-beam only for entry fields and MLEs; the sizing border's hit width (the renderer's 6 pels) for the sizing arrows.
 - **Keyboard menus** (ADR-0117):
@@ -99,7 +99,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - an unchecked radio group having no tab stop.
 - **Dialogs and `WM_DESTROY`**:
   - owned windows destroyed before the frame's children;
-  - the focus of a destroyed window going to no window; that of a closed dialog going back, without `WM_SETFOCUS`, to the window that had it, when its frame is the active one;
+  - the focus of a destroyed window going to no window; that of a closed dialog going back to the window that had it;
   - Esc's `CMDSRC_OTHER`;
   - IBM `rc` frame control data;
   - a push-button mnemonic not moving the focus;
@@ -363,6 +363,32 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   Otherwise only by the user's click or key, or another program's activating call. Warpine's choice. A refused report is answered with `Deactivate`.
   Its pointer capture and pop-up overlay go once it is neither active nor holding a button.
 
+- **Windows, sends and captures** (ADR-0249, decisions 1 and 2):
+  - `WinQueryCapture` gives NULLHANDLE for a capture of another thread; `WinSetCapture` that fails for another holder leaves no error; between programs only the server refuses, the call still answers TRUE, and the program gets the pointer after the holder if it is the active one then; Ctrl+Alt+Esc ends a capture;
+  - a bad template of `WinCreateDlg` is `PMERR_INVALID_PARAMETERS`; icons are shown within ±2^24 pels; a refused message of another program answers 0, and posting one fails;
+  - a thread that waits for its send also runs messages sent to it; the error of a built-in window goes to the sender; messages run in a semaphore wait do not lengthen its time; `WM_QUIT` passes every filter;
+  - any window or NULLHANDLE is taken as the desktop argument of the calls that only want one; an id of -1 is 0xFFFF; `CS_PUBLIC` has no effect; `WinCpTranslateString` still writes what fits; system value numbers without a name are accepted; memory reserved but not committed reads as zeros;
+  - every `own` and `unsaid` entry of `targets/call_errors.toml`.
+- **Focus and activation** (ADR-0249, decision 3):
+  - Warpine sends the messages after `WM_FOCUSCHANGE` itself, whatever a procedure does with that one; `WinQueryFocus` and `WinQueryActiveWindow` give the new state during all of them; two changes in one call are told as one;
+  - a frame remembers which of its windows had the focus; a press beside a control forgets it; a hidden or disabled frame is not activated by `WinSetFocus`; a new frame or dialog is told after `WM_CREATE` / `WM_INITDLG`;
+  - a change made by another call than `WinSetFocus` or `WinFocusChange` is posted to another thread's windows; a window of another frame owned by the selected one keeps the selection.
+- **What is made of clicks, moves and keys** (ADR-0249, decision 3):
+  - the times and areas of a click, a motion and a chord, and which message is assigned to what at the start; a chord asks for no pop-up menu; the pop-up menu is asked for at button 2's release, before `WM_BUTTON2CLICK`; `WM_CONTEXTMENU`'s `fPointer` as its page has it literally;
+  - what a program sets holds for that program only; values kept without effect:
+    the sounds' frequencies, `SV_SETLIGHTS`, `SV_EXTRAKEYBEEP`, `SV_PRINTSCREEN`, `SV_LOCKSTARTINPUT`, `SV_TASKLISTMOUSEACCESS`, `SV_MONOICONS`, `SV_ALTMNEMONIC`, `SV_KBDALTERED`, `SV_CONTEXTHELP(KB)`; the sizing border's cannot be set;
+  - a made message that a filter keeps out is read after the reader's own; a frame is activated at the press, before its procedure sees it;
+  - a release carries its character without `KC_CHAR` (none for one of several UTF-8 bytes); a key waits up to 20 ms for its text; `KC_DEADKEY`, `KC_COMPOSITE` and `KC_INVALIDCOMP` are never set; `WM_MOUSEMAP` and `WM_JOURNALNOTIFY` are not acted on.
+- **Queues, timers and accelerators** (ADR-0249, decision 3):
+  - the errors of refused hooks, of `WinDispatchMsg` and of `WinSetAccelTable`; input a program posts is `QS_POSTMSG`; `WM_SEMn` merged keeps the time of the first; `QWL_HMQ` of another program's window also names that program;
+  - a frame's procedure that answers FALSE to `WM_TRANSLATEACCEL` ends the search, another window's FALSE goes on to its parent, at most 64 of them; the system's accelerators are part of the frame's default;
+  - `WM_MOUSEMOVE` does not follow a `WinSetFocus`; `DDEPM_RETRY` changes nothing; `WM_TRANSLATEACCEL` is not sent in the loops of modal dialogs and menus; a full queue leaves no error.
+- **The system-modal window and physical input** (ADR-0249, decision 3):
+  - a hidden or minimized one holds nothing until it is shown; the active window stays when it is set; the focus cannot be set outside it; a message box keeps the state against an activation and gives it back; the frame of one that is a child is not moved or closed by the user;
+  - another program's window is `PMERR_INVALID_HWND`; NULLHANDLE by a program that holds nothing changes nothing in the session; where the server refuses, the call answers TRUE and the state holds within the program; a capture outside the window counts for nothing;
+  - with physical input off, what Warpine draws of a frame still works, and `WinGetPhysKeyState` goes on; the keyboard table counts at once for the caller's queue, for the program's others with their next input;
+  - `MQINFO.cmsgs` is the real bound of 4096; `WinCancelShutdown` takes out every `WM_QUIT`, as the end of the session sends none; the object window is each program's own; `WinSetErrorInfo` of a WE program does not look at what follows its flags.
+
 ## Kernel and processes
 
 - **`DosQueryFSAttach`**:
@@ -412,7 +438,8 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - Pointer and size:
     a method other than 0, 1 and 2 is 1, for pipes too; a 32-bit pointer that would pass 4 GB, with a place for it, is 131 and stays; the size of a pipe or a device cannot be set (5); growth past the free space is 112, before anything is written.
   - Locks: a cancelled wait is 95; the same range may be locked twice by one handle; a read-only handle's exclusive lock is shared at the host.
-  - Handles: a plain call on a protected handle is 5, also `DosDupHandle` onto one and `WrpIoStart`; `DosQueryFileInfo` does not ask for the sharing mode its page wants; `DosResetBuffer` on a pipe does nothing, where the reference has it wait for the reader.
+  - Handles:
+    a plain call on a protected handle is 5, also `DosDupHandle` onto one and `WrpIoStart`; `DosQueryFileInfo` does not ask for the sharing mode its page wants; `DosResetBuffer` on a pipe does nothing, where the reference has it wait for the reader.
   - Children:
     protected handles, console duplicates and files of a package's own view are not passed; a package started from outside, and a program with a permissions file, get no files; 1024 handles and 100 KB of their names at most; a child can use the ranges its parent locked until the parent closes the file; when the parent is killed they stay locked until the child ends.
   - Copying:
@@ -710,7 +737,6 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   a freed window handle given out again only after its slot's whole range;
   the `PMERR_*` picked where the PM Reference lists more than one for a call, or none (`PMERR_PARAMETER_OUT_OF_RANGE` for `WinDispatchMsg` / `WinQueryWindowPos` with a NULL pointer, `PMERR_INVALID_HWND` for `WinDestroyWindow` on another thread's window);
   `WM_QUIT` and `WM_INITDLG` queued past the 4096-message limit (`WM_INITDLG` only for notebook pages and standard dialogs since round eight R3); `wpFree` of a locked object freeing it after removing it from every list;
-  `WinSetFocus` posting `WM_SETFOCUS` to another thread's windows instead of sending it;
   `WinReplaceObjectClass` taking only the SDK's or registered classes, following at most four replacements, and refusing to undo a replacement by another class than the one named;
   the palette manager's bounds (4096 entries a palette, 256 palettes a process), an index past a selected palette's end drawing in the index's default colour, only `LCOLF_CONSECRGB` tables, `GpiQueryPaletteInfo` with a count of 0 answering the size and with `hpal` 0 asking about the selected palette, `WinRealizePalette` answering 0;
   `WS_CLIPSIBLINGS` clipping to the window's own rectangle too, and windows without it (and with `WS_PARENTCLIP`) drawing unclipped; `HK_JOURNALRECORD` called for pointer, button and key messages only, before the input hooks;
@@ -889,7 +915,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **The MCI `capability` answers** (Warpine's own, for its waveaudio device):
   every TRUE / FALSE item, `preroll time` 0 and `preroll type` none, `message` TRUE only for the string commands Warpine carries out, a missing item `MCIERR_MISSING_PARAMETER`.
 - **Activation after a destroyed frame** (Warpine's own):
-  the next frame is found as for minimizing (visible, enabled, not minimized, topmost first); the destroyed frame's `WM_ACTIVATE` FALSE is posted to its queue, where it is gone before the message is read.
+  the next frame is found as for minimizing (visible, enabled, not minimized, topmost first); a destroyed window is told nothing.
 - **Rounded boxes** (Warpine's own): rounding larger than the box cut to its sides (an ellipse at most); each corner of 2 to 32 straight segments; the rounded outline drawn through the general polygon path, also for an axis-aligned box.
 - **Presentation-space defaults** (Warpine's own reading of the PM Reference):
   a current value "set to the default" is one equal to it, so it follows a new default; the defaults survive every `GpiResetPS` level and are saved and restored with the rest of the state by `GpiSavePS` / `GpiRestorePS`; `GpiSetPS` keeps the current and default viewing limits.
@@ -1254,7 +1280,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **The folder picker** (ADR-0129): the Copy / Move / Create shadow dialog, its layout and root (C:\ only), the new name applied as the title, the picker modeless, `WA_ERROR` on a failure.
 - **Container grid squares** (2026-12-02):
   squares numbered from 1, row by row from the upper left; `CM_SETGRIDINFO`'s repaint not moving records; `CMA_USER` going on past the grid when the available squares run out; `CN_GRIDRESIZED` in every view, its first size not told; at most 4096 squares through `pGrid`.
-- **`WinAlarm`** (ADR-0141): Warpine's own sounds for `WA_WARNING`, `WA_NOTE` and `WA_ERROR`; playing without waiting; an unknown alarm refused with `PMERR_INVALID_FLAG`; TRUE with `SV_ALARM` off or without audio.
+- **`WinAlarm`** (ADR-0141): Warpine's own sounds for `WA_WARNING`, `WA_NOTE` and `WA_ERROR`; playing without waiting; TRUE with `SV_ALARM` off or without audio.
 - **Icon positions** (ADR-0129):
   the `.ICONPOS` EA's layout (`EAT_BINARY`, entries back to back); `WPAbstract`'s identity part (its handle in hexadecimal); positions stored when the icon view closes; `CCHMAXSTRING` 256; `ICONPOS=x,y` kept in memory only; the next icon position kept but unused by the views.
 - **System folders, the tree, sorting** (ADR-0129):
@@ -1295,7 +1321,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   FALSE taken as `DME_IGNORECONTINUE`, `DME_REPLACE` deleting the file at the destination before the retry, a new name replacing the target name only, the same file tried at most 16 more times (`MAX_DROP_RETRIES`) and then given up, `DME_IGNOREABORT` posting `DMFL_TARGETFAIL` for the item and every later one;
   `DM_ENDCONVERSATION` posted, also with `DMFL_TARGETSUCCESSFUL`; FALSE without `PMERR_*` for a bad window, `PMERR_INVALID_PARAMETERS` for another default operation; the registration kept until the program changes it.
 - **Message boxes** (2026-12-02):
-  `MB_SYSTEMMODAL` as disabling the process's other enabled, visible top-level frames, and, through the desktop server, giving the program the session's input while the box is drawn:
+  `MB_SYSTEMMODAL` keeping the user's input from the process's other windows and, through the desktop server, from other programs while the box is drawn:
   other programs' clicks dropped, keys to the box's program; not for a package's process, ended by the box's end, its frame no longer drawn, its program's disconnection or the user's Ctrl+Alt+Esc (Warpine's own escape, 2026-12-14;
   OS/2 documents none), other programs' captures and held buttons counting for nothing meanwhile;
   the Help button's hook arguments (`HLPM_WINDOW`, `idWindow` as both topic and subtopic, the box's rectangle) and the Help Manager looking `idWindow` up as a field of the active window's subtable.

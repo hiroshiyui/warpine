@@ -260,7 +260,7 @@ the child's `MRESULT` `0x987654321` comes back whole to the parent.
 
 ## Addendum 12 (2026-12-17): the hooks given a QMSG or SMHSTRUCT (round nine W3)
 
-A WE program sets the input, message-filter, send-message and journal (record and playback) hooks too (`pm_hook::we_hook_kind`). Warpine builds what they are given at the program's width:
+A WE program sets the input, message-filter, send-message and journal (record and playback) hooks too (`pm_hook.rs`). Warpine builds what they are given at the program's width:
 
 - **`QMSG`.**
   A chain step names the argument that points to a 32-bit `QMSG` (or is its block, the tracking loop's), `CallStep::Guest::qmsg` (`CallStep::hook_qmsg`).

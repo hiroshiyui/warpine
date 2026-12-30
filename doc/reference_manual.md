@@ -1752,7 +1752,9 @@ Unverified choices:
 deleting a semaphore that is not in the list is `ERROR_INVALID_HANDLE`; a full list reports `ERROR_TOO_MANY_SEMAPHORES` before a duplicate; a waiter on a list whose semaphore was closed gets `ERROR_INVALID_HANDLE`.
 Closing a semaphore another thread is blocked on (`DosWaitEventSem`, `DosRequestMutexSem`, `DosWaitMuxWaitSem`) returns `ERROR_SEM_BUSY` (an owned mutex nobody waits for closes).
 A mutex whose owner thread ends without releasing it is left in the owner-died state:
-`DosQueryMutexSem` reports the dead owner's process, thread and request count with `ERROR_SEM_OWNER_DIED`, `DosQueryMuxWaitSem` returns that error with the records, and the next `DosRequestMutexSem` — also one already blocked — or `DosWaitMuxWaitSem` taking it gets the mutex with `ERROR_SEM_OWNER_DIED`, after which it is an ordinary mutex again (the reference describes the owner-died state for a process end;
+`DosQueryMutexSem` reports the dead owner's process, thread and request count with `ERROR_SEM_OWNER_DIED`, `DosQueryMuxWaitSem` returns that error with the records,
+and the next `DosRequestMutexSem` — also one already blocked — or `DosWaitMuxWaitSem` taking it gets the mutex with `ERROR_SEM_OWNER_DIED`,
+after which it is an ordinary mutex again (the reference describes the owner-died state for a process end;
 the hand-over to the next requester is Warpine's reading, unverified).
 `DosCreateEventSem` accepts `DC_SEM_SHARED`, `DCE_POSTONE` and `DCE_AUTORESET` (other bits: `ERROR_INVALID_PARAMETER`).
 A post of a `DCE_AUTORESET` semaphore releases every thread that waits, one of a `DCE_POSTONE` semaphore only one of them, and both are reset at once; so in muxwait lists and between processes.
@@ -3723,13 +3725,15 @@ The chapters of the controls, dialogs, frames, the clipboard and dragging are no
 - **Waits:** WinWaitMuxWaitSem (980), WinCheckInput (998), WinIsThreadActive (771).
 - **Pointers:** WinCreatePointer (717), WinCreatePointerIndirect (942; its mini bitmaps kept), WinQueryPointerInfo (822), WinDrawPointer (732; `DP_HALFTONED`, `DP_INVERTED`, `DP_MINI`: the mini icon, or the picture reduced to 16 pels).
 - **Errors:** WinGetErrorInfo (751), WinFreeErrorInfo (748), WinSetErrorInfo (977).
+- **Input and queues:**
+  WinFocusChange (746), WinSetSysModalWindow (872), WinQuerySysModalWindow (827), WinEnablePhysInput (734), WinIsPhysInputEnabled (769), WinSetKeyboardStateTable (921), WinQueryQueueInfo (824), WinCancelShutdown (705), WinQueryObjectWindow (820), WinSetMsgMode (862), WinSetSynchroMode (870).
 - **Libraries:** WinLoadLibrary (777), WinLoadProcedure (986), WinDeleteLibrary (722), WinDeleteProcedure (987).
 - **User types:** WinRegisterUserMsg (846), WinRegisterUserDatatype (845).
 - **Positions:** WinGetMaxPosition (754), WinGetMinPosition (755).
 
 How they behave:
 - **Strings** use the codepage given (0: the queue's); `WinCompareStrings` uses `DosQueryCollate`'s order.
-- **`WinGetDlgMsg`** returns FALSE once the dialog is dismissed.
+- **`WinGetDlgMsg`** returns FALSE once the dialog is dismissed, and for `WM_QUIT`, which stays for the program's own loop.
 - **The clipboard's viewer** is posted `WM_DRAWCLIPBOARD` when the clipboard is closed after a change:
   its own program's, or another program's that `WinOpenClipbrd` found.
   Emptying posts `WM_DESTROYCLIPBOARD` to the owner and ends the ownership, and empties the session's clipboard for every program, its text too (and the host's clipboard).
@@ -3865,7 +3869,9 @@ Transfers:
 `MLM_IMPORT` (mp1 a `PIPT`, mp2 bytes from the buffer inserted there, `*mp1` moved past them; a soft break dropped in `MLFIE_WINFMT`); `MLM_EXPORT` (mp1 a `PIPT`, mp2 a `PULONG` byte count:
 whole characters and line ends from `*mp1` into the buffer in the format, `*mp1` moved and `*mp2` decreased; bytes written); `MLM_QUERYFORMATTEXTLENGTH` (mp1 an insertion point, mp2 characters:
 their bytes exported) and `MLM_QUERYFORMATLINELENGTH` (from mp1 to its line's end, the line end included); `MLM_QUERYSELTEXT` (the selection at mp1 in the format, with a NUL; its bytes).
-`MLM_SETTABSTOP` / `MLM_QUERYTABSTOP` (the interval in pels, 64 at first; tab characters are not yet drawn at the stops); `MLM_DISABLEREFRESH` / `MLM_ENABLEREFRESH` (drawing stops, the MLE staying on the screen as it is, and starts again with a repaint); `MLM_SETFORMATRECT` / `MLM_QUERYFORMATRECT` (mp1 a `POINTL`, the format rectangle's width and height, a negative one or a NULL pointer standing for the window's, mp2 the `MLFFMTRECT_*` flags:
+`MLM_SETTABSTOP` / `MLM_QUERYTABSTOP` (the interval in pels, 64 at first; tab characters are not yet drawn at the stops);
+`MLM_DISABLEREFRESH` / `MLM_ENABLEREFRESH` (drawing stops, the MLE staying on the screen as it is, and starts again with a repaint);
+`MLM_SETFORMATRECT` / `MLM_QUERYFORMATRECT` (mp1 a `POINTL`, the format rectangle's width and height, a negative one or a NULL pointer standing for the window's, mp2 the `MLFFMTRECT_*` flags:
 with `MLFFMTRECT_LIMITHORZ` word wrap breaks at its width;
 with `MLFFMTRECT_LIMITVERT` typing that would take the text below its height is refused and the owner is sent `MLN_PIXVERTOVERFLOW` (mp2 the pels over), with `MLFFMTRECT_LIMITHORZ` and no word wrap a line past its width `MLN_PIXHORZOVERFLOW`;
 an owner answering TRUE, having made room, has the key typed again; a rectangle the text already passes is refused (FALSE, its size replaced by the overflow); `MLFFMTRECT_MATCHWINDOW` follows the window again;
@@ -3968,7 +3974,8 @@ a red circle with a line across it, "i", "!", "?")
 and the buttons of its `MB_*` style (default button from `MB_DEFBUTTON*`; `MB_HELP` adds a Help button, which sends `WM_HELP` to the box and leaves it open), and returns the `MBID_*` of the button pressed;
 other windows keep running while it is open and only its owner is disabled; Close (the close button, Alt+F4) returns `MBID_CANCEL` whatever the buttons, Esc only when the box has a Cancel button.
 Only a box with `MB_MOVEABLE` has a system menu and can be moved;
-`MB_SYSTEMMODAL` disables, besides the owner, every other top-level frame of the process while the box is open, and, with the session's desktop server, gives the program the session's input while the box is drawn (other programs' clicks are dropped, a button held before the box comes up let go of, keys go to it;
+`MB_SYSTEMMODAL` makes the box the [system-modal window](#who-gets-the-input):
+the program's other frames get no input, without being disabled, and with the session's desktop server neither do other programs while the box is drawn (other programs' clicks are dropped, a button held before the box comes up let go of, keys go to it;
 not for a package's process); Ctrl+Alt+Esc lets go of that hold, the box staying modal within its own program.
 The Help button's `WM_HELP` calls the queue's `HK_HELP` hooks with `HLPM_WINDOW` and the box's `idWindow` as topic and subtopic, then, unless a hook returns TRUE, the Help Manager shows the panel of that id in the active window's subtable.
 `WinMessageBox2` takes an `MB2INFO`: its own buttons (`MB2D`:
@@ -4054,7 +4061,8 @@ Alt+F5 restores, Alt+F9 minimizes, Alt+F10 maximizes, Alt+F4 closes; a title-bar
 A single click on a minimized frame (not a drag) opens its system menu; a double click on it still restores it. Not yet: F10 for the menu bar.
 
 **Window destruction.**
-When the frame being destroyed is the active window, the next frame in Z-order that is visible, enabled and not minimized becomes active, as Alt+Esc would make it (the `WinDestroyWindow` reference), and gets `WM_ACTIVATE`; with none, no frame is active.
+When the frame being destroyed is the active window, the next frame in Z-order that is visible, enabled and not minimized becomes active, as Alt+Esc would make it (the `WinDestroyWindow` reference); with none, no frame is active.
+A dialog that goes makes its owner's frame active.
 `WinDestroyWindow` hides the window and sends `WM_DESTROY` to it and then to its descendants (each parent before its children, all of them still existing while they handle it), destroys the windows owned by a destroyed frame, and then removes them all; it returns FALSE for an unknown handle (`PMERR_INVALID_HWND`) or a window of another thread, and TRUE for a window already being destroyed.
 `WinDlgBox` destroys its dialog the same way before returning.
 
@@ -4132,7 +4140,7 @@ When a subclassed frame is sized or its controls change, it is asked `WM_QUERYFR
 the positions, sizes and visibility of the frame's children it returns are applied (how a tool bar or status line is added).
 `WinCalcFrameRect` asks a subclassed frame `WM_CALCFRAMERECT`.
 A `WC_FRAME` made with `WinCreateWindow` on the desktop is shown at once, with or without a client.
-`WinDefWindowProc` sends `WM_CHAR` on to the window's owner, so keys a control does not use reach its dialog; focus changes post `WM_SETFOCUS` (FALSE to the window losing it, then TRUE) to windows with a procedure of their own.
+`WinDefWindowProc` sends `WM_CHAR` on to the window's owner, so keys a control does not use reach its dialog, and the mouse's releases, double clicks and higher messages too.
 When a thread ends, its windows are destroyed with it (no `WM_DESTROY`).
 
 **Painting through other presentation spaces.**
@@ -4554,8 +4562,8 @@ The mouse wheel scrolls the rows like the scroll bar (`CN_SCROLL`).
 *Not yet:* `CA_OWNERPAINTBACKGROUND`, the grid's square list (`pGrid`, `CN_GRIDRESIZED`), and records shared between containers.
 
 **Context menus and the wheel.**
-Clicking button 2 without moving the pointer far enough to start a drag sends `WM_CONTEXTMENU` (Warp 4; mp1 = the point in the window, mp2 = TRUE) to the window under the pointer after its `WM_BUTTON2UP`;
-The pop-up menu key (`SV_CONTEXTMENUKB`, Shift+F10) sends it to the focus window instead of a `WM_CHAR` (mp1 = 0, mp2 = FALSE);
+Clicking button 2 without moving the pointer far enough to start a drag sends `WM_CONTEXTMENU` (Warp 4; mp1 = the point in the window, mp2's `fPointer` FALSE, as its page has it) to the window under the pointer after its `WM_BUTTON2UP`.
+The pop-up menu key (`SV_CONTEXTMENUKB`, Shift+F10) sends it to the focus window instead of a `WM_CHAR` (mp1 = 0, `fPointer` TRUE);
 the begin-drag key, once a program names one in `SV_BEGINDRAGKB`, sends `WM_BEGINDRAG` there the same way (`fPointer` FALSE).
 Each notch of the mouse wheel sends three `WM_VSCROLL` messages (mp1 = the id of the scroll bar the window scrolls by, 0 without one; mp2 = `MPFROM2SHORT(0, SB_LINEUP / SB_LINEDOWN)`) to the window under the pointer, or a scroll bar's owner, as OS/2 wheel drivers do (ADR-0067).
 
@@ -4671,6 +4679,76 @@ A window whose class has `CS_HITTEST` is first sent `WM_HITTEST` (mp1 = the poin
 A mouse move right behind a move not yet read replaces it.
 `WinQueryQueueStatus(HWND_DESKTOP)` returns the `QS_*` kinds waiting for the calling thread (posted messages, input, `WM_PAINT`, `WM_TIMER`, `WM_SEMn`, messages sent from other programs) in the high word and those added since its previous call in the low word.
 Unverified: statics letting the pointer through, no alarm for `HT_ERROR`, only `WinQueryQueueStatus` resetting the low word.
+
+#### Threads and messages
+
+ADR-0249, decision 2.
+
+- **A window's procedure runs on the thread that made the window.** `WinSendMsg` from another thread waits for it, and runs meanwhile what is sent to its own windows.
+- **The window's thread runs what was sent to it** while it reads or waits:
+  in `WinGetMsg`, `WinPeekMsg`, `WinWaitMsg`, a dialog, a menu or a drag, in a send of its own, and in `WinWaitEventSem`, `WinRequestMutexSem` and `WinWaitMuxWaitSem`, which then wait on by the time that is left.
+  A thread in `DosWaitEventSem` or `DosWaitThread` runs nothing: who sends to it waits as long.
+- **The order of a queue:** `WM_SEM1`, posted messages, input, `WM_SEM2`, `WM_PAINT`, `WM_SEM3`, `WM_TIMER`, `WM_SEM4`.
+  One `WM_SEMn` waits for each window; another is added to it (the bits of `mp1`).
+- **`WinStopTimer`** also takes the `WM_TIMER` that waits.
+- **`WinQueryMsgTime` and `QMSG.time`** are of the time a message was posted or an input happened.
+- **Pointers from another program** count for a window Warpine handles itself only when they lie in shared memory. The message is refused else, posted or sent, and so is one whose structure has pointers of its own.
+
+#### The focus and the active frame
+
+`WinFocusChange`, `WinSetFocus`, `WinSetActiveWindow`, `SWP_ACTIVATE`, a click, the Window List and the end of a window change them in one way. The messages, in their order:
+
+| To | Message |
+|---|---|
+| the window that loses the focus, then the one that gets it | `WM_FOCUSCHANGE` |
+| the one that loses it | `WM_SETFOCUS` FALSE |
+| what was selected and no longer is | `WM_SETSELECTION` FALSE |
+| the frame that is no longer active | `WM_ACTIVATE` FALSE |
+| the new frame | `WM_ACTIVATE` TRUE |
+| the window that gets the focus | `WM_SETSELECTION` TRUE |
+| the same | `WM_SETFOCUS` TRUE |
+
+- **`WM_ACTIVATE`'s `mp2`** is the frame itself, active or not. A standard frame's client gets the message.
+- **The `FC_NO…` flags** of `WinFocusChange` leave out what they name.
+- **They are sent** within the thread and, by `WinSetFocus` and `WinFocusChange`, to another thread of the program.
+  Any other change is posted to another thread's windows, and another program is told by the desktop server: nobody waits for it.
+- **A change while another thread makes one** fails with `PMERR_CANNOT_SET_FOCUS`, as does one to a window outside the system-modal one.
+
+#### What the mouse and the keys ask for
+
+A press and release within `SV_CXMOTIONSTART` × `SV_CYMOTIONSTART` pels is `WM_BUTTONnCLICK`, a longer way `WM_BUTTONnMOTIONSTART` and `WM_BUTTONnMOTIONEND`, and buttons 1 and 2 together are `WM_CHORD`.
+These system values say what asks for more. Their low half is the message or virtual key, their high half the `KC_` keys to be held; `WinSetSysValue` changes them for the program.
+
+| Message | The mouse | The keyboard |
+|---|---|---|
+| `WM_SINGLESELECT` | `SV_SINGLESELECT`: button 1 clicked | |
+| `WM_OPEN` | `SV_OPEN`: button 1 clicked twice | `SV_OPENKB` |
+| `WM_TEXTEDIT` | `SV_TEXTEDIT`: Alt and button 1 clicked | `SV_TEXTEDITKB` |
+| `WM_CONTEXTMENU` | `SV_CONTEXTMENU`: button 2 released | `SV_CONTEXTMENUKB`: Shift+F10 |
+| `WM_BEGINDRAG`, `WM_ENDDRAG` | `SV_BEGINDRAG`, `SV_ENDDRAG`: a motion with button 2 | `SV_BEGINDRAGKB`, `SV_ENDDRAGKB` |
+| `WM_BEGINSELECT`, `WM_ENDSELECT` | `SV_BEGINSELECT`, `SV_ENDSELECT`: a motion with button 1 | `SV_BEGINSELECTKB`, `SV_ENDSELECTKB` |
+
+A key and the character it typed are one `WM_CHAR`, with `KC_CHAR`, the scan code and, where there is one, the virtual key.
+
+#### Accelerators
+
+- **`WM_TRANSLATEACCEL`** goes to the window with the focus and its parents before their tables are looked at. TRUE says that the message is translated.
+- **The tables** are looked up in this order: the frame's (`WinSetAccelTable` with a frame), the queue's (without), the system's.
+  `WM_QUERYACCELTABLE` and `WM_SETACCELTABLE` ask a window for its table.
+- **The key of a disabled menu item** becomes `WM_NULL`.
+
+#### Who gets the input
+
+- **`WinSetSysModalWindow`** keeps the user's input to a window and what belongs to it: its children, what it owns, and the menus and dialogs opened from there. The other windows are not disabled and are told nothing.
+  Making another window active passes the state on to it. It ends with `NULLHANDLE` or the end of the window.
+- **In the session** the desktop server grants it, not to a package. Ctrl+Alt+Esc ends it, and the program gets none again; its window stays system-modal among its own.
+  Without a system-modal window Ctrl+Alt+Esc ends another program's capture of the pointer.
+- **`WinQuerySysModalWindow`** names this program's system-modal window, else the session's.
+- **`WinEnablePhysInput(…, FALSE)`** throws the program's keyboard and mouse input away; what programs post still comes. `WinSetKeyboardStateTable` sets the key states that `WinGetKeyState` gives. Both hold for the calling program only.
+- **`WinQueryQueueInfo`** gives the process, the thread and the number of messages (4096) a queue of this program holds; `WinCancelShutdown` takes `WM_QUIT` out of a queue.
+- **`WinSetMsgMode` and `WinSetSynchroMode`** (provisional) ask the `HK_MSGCONTROL` hook and answer what it says, FALSE without one. No message is held back.
+
+Samples: `pm_send_test`, `pm_focus_test`, `pm_input_test`, `pm_queue_test`, `pm_sysmodal_test`.
 
 ### PMGPI (190 APIs: 187 implemented, 3 stub)
 

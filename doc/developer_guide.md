@@ -423,11 +423,13 @@ status, stop, play, save, or a waiter's 20 ms loop for `MCI_WAIT` / `MCI_NOTIFY`
 
 ### PMWIN (src/loader/pm_win.rs, pm_*.rs)
 
-Window management APIs — 169 ordinals (see the reference manual for the list) including WinInitialize, WinCreateMsgQueue, WinRegisterClass, WinCreateStdWindow, WinGetMsg, WinDispatchMsg, WinSendMsg, WinPostMsg, WinDefWindowProc, WinBeginPaint, WinEndPaint, WinMessageBox, WinStartTimer, WinStopTimer, clipboard operations, and dialog support.
+Window management APIs — the ordinals are in the reference manual including WinInitialize, WinCreateMsgQueue, WinRegisterClass, WinCreateStdWindow, WinGetMsg, WinDispatchMsg, WinSendMsg, WinPostMsg, WinDefWindowProc, WinBeginPaint, WinEndPaint, WinMessageBox, WinStartTimer, WinStopTimer, clipboard operations, and dialog support.
 
 `Loader::pmwin_with` only dispatches:
 an arm names its call in a comment (tests read `N => {` and that line), reads the arguments, and calls a `win_…` method in the module of its subject:
-making windows `pm_create.rs`, their text, focus and words `pm_window.rs`, frames `pm_frame.rs`, painting `pm_paint.rs`, message queues `pm_msgqueue.rs`, posting and sending `pm_message.rs`, the default window procedure `pm_defproc.rs`, menus `pm_menu.rs`, dialogs `pm_dialog.rs`, timers `pm_timer.rs`, system values `pm_sysvalue.rs`, code pages `pm_codepage.rs`.
+making windows `pm_create.rs`, their text, focus and words `pm_window.rs`, frames `pm_frame.rs`, painting `pm_paint.rs`, message queues `pm_msgqueue.rs`, posting and sending `pm_message.rs`, sends between threads `pm_send.rs`,
+the focus and the active frame `pm_focus.rs`, the system-modal window and physical input `pm_sysmodal.rs`, the default window procedure `pm_defproc.rs`, menus `pm_menu.rs`, dialogs `pm_dialog.rs`, timers `pm_timer.rs`,
+system values `pm_sysvalue.rs`, code pages `pm_codepage.rs`.
 A call of a few lines may stay in its arm. The helpers other modules' tests make calls with (`call_pmwin`, `write_stack`, …) are in `pm_win::tests`.
 
 #### Built-in window class atoms (MAKEINTATOM encoding)
@@ -1215,9 +1217,9 @@ The GUI thread translates SDL input events into OS/2 messages:
 OS/2 uses a bottom-left coordinate origin (Y increases upward), so Y coordinates are flipped during translation.
 
 **The system input queue (type-ahead).** Keyboard and pointer messages are not posted to a window's queue on arrival:
-they go into one queue in arrival order, `WindowManager::input` (`pm_input.rs`), as `InputEvent::Key` (WM_CHAR parameters), `InputEvent::Char` (a typed character) `InputEvent::Pointer` (a pointer message at a desktop point, hit-tested when read) or `InputEvent::Window` (a message whose window is already fixed).
+they go into one queue in arrival order, `WindowManager::input` (`pm_input.rs`), as `InputEvent::Key` (WM_CHAR parameters, with the character `gui/typing.rs` found to belong to the key), `InputEvent::Char` (a character without a key), `InputEvent::Pointer` (a pointer message at a desktop point, hit-tested when read) or `InputEvent::Window` (a message whose window is already fixed).
 `WinGetMsg` / `WinPeekMsg` (`next_message`) and the modal dialog loop (`setup_dlg_dispatch`) read a queue through `WindowManager::next_queued`, in PM's order:
-posted messages in posting order, then input (`next_input(hmq, …)`), then `WM_PAINT`, then `WM_TIMER` (`pm_input::Rank`; the PM Reference ranks `WM_TIMER` "lower than all other messages except WM_SEM4" and the system's `WM_PAINT` / `WM_TIMER` below `WM_SEM2`, which is "lower than any other message").
+`WM_SEM1`, posted messages in posting order, input (`next_input(hmq, …)`), `WM_SEM2`, `WM_PAINT`, `WM_SEM3`, `WM_TIMER`, `WM_SEM4` (`pm_input::Rank`; the PM Reference ranks `WM_TIMER` "lower than all other messages except WM_SEM4" and the system's `WM_PAINT` / `WM_TIMER` below `WM_SEM2`, which is "lower than any other message").
 For input, the oldest event is resolved at that moment — a key to `key_target()`, the focus window *now*, a character encoded in that window's queue codepage (`char_message`) — and delivered only if its window belongs to the reading queue; otherwise it stays, blocks the events behind it and wakes that queue's thread.
 So keys typed while the program is busy go to the window that has the focus once the program reads them — after a key whose handling called `WinSetFocus`, for example — as in PM, which handles one input event before routing the next.
 Events for destroyed windows and characters the codepage lacks are dropped; at most `MAX_INPUT_EVENTS` wait. **Pointer input at read time (ADR-0051).**
@@ -2479,6 +2481,15 @@ Alt+F4 → `WM_SYSCOMMAND(SC_CLOSE)`) are searched in that order, and a match is
 `accel_matches()` requires Ctrl and Alt exactly as the entry says, Shift too for `AF_VIRTUALKEY` / `AF_SCANCODE` (for `AF_CHAR` the character already includes it), and compares characters without case when Ctrl or Alt is held (chords report the unshifted character).
 `WinTranslateAccel` applies the table it is given to a `QMSG` and readdresses it to the window it names.
 
+**Sends between threads** (`pm_send.rs`, ADR-0249).
+`WinSendMsg` to a window of another thread puts the message into that thread's queue of sent messages and waits; the window's thread runs it as a call chain and answers.
+Every loop in which a thread waits serves those messages and then goes on where it was: `WinGetMsg`, the modal loops, a send of its own, the three waits for semaphores (`win_wait_sem`, which goes on by the time that is left).
+A new call that waits in PM must do the same, else who sends to its thread waits as long. What ends a window, queue or thread answers the sends that wait there.
+
+**Focus changes** (`pm_focus.rs`):
+the methods of `WindowManager` only change the state; what the windows are owed since they were told last (`owed_focus`) is sent as a call chain at the end of the API call, or posted when the change came from no thread of the program.
+Never write the focus or the active frame anywhere else.
+
 **Getting messages.** `WinGetMsg` (waits) and `WinPeekMsg` (never waits; `PM_REMOVE` / `PM_NOREMOVE`) share `next_message()` in `pm_msgqueue.rs`:
 the first queued message that passes the window filter (that window or a descendant, `is_same_or_descendant()`) and the message range (`msg_in_range()`:
 both 0 = all, `first > last` = all but the gap between them — the exact bounds are unverified) is written to the `QMSG`, translated if it is an accelerator keystroke.
@@ -2494,7 +2505,7 @@ The state lives in the menu window's `window_ulong[-2]` (`MenuMode`:
 bar item and pull-down row, 1-based words), beside the open pull-down in `[-1]` that the mouse code uses; the renderer draws both from `pm_menubar::draw_state` through `ChromeCache` (`draw_menu_bar` highlights the item, `draw_menu_pulldown` the row).
 The keys are taken where accelerators are translated (`translate_queued_accelerator` calls `menu_mode_message` first):
 in menu mode a `WM_CHAR` for the menu's frame goes through the pure `menu_key` and is delivered as `WM_NULL`, or replaced by the chosen item's `WM_COMMAND` to the client; a button press elsewhere ends menu mode; Alt pressed and released with no key between (`WindowManager::alt_alone`) becomes `SC_APPMENU`.
-Typed characters arrive as their own `WM_CHAR` (text input), which is the one carrying `KC_CHAR` for mnemonics. ADR-0117.
+A key's `WM_CHAR` carries the character it typed (`KC_CHAR`), which mnemonics are compared with. ADR-0117.
 The client is told through owner calls (`OwnerCallKind::MenuInit` / `MenuSelect` / `MenuEnd`, `pm_owner.rs`):
 `set_menu_mode` turns each change of state into calls with the pure `transition_calls` (`WM_INITMENU` when menu mode starts and before a pull-down drops, `WM_MENUSELECT(FALSE)` on a highlight change, `WM_DRAWITEM` again for an owner-drawn row the highlight reaches or leaves, `WM_MENUEND` when it ends);
 a chosen item queues `MenuSelect` with the command to post, which `owner_call_finish` posts only on a TRUE reply (without a guest window procedure, `menu_notify_setup` posts it at once).
@@ -2752,7 +2763,8 @@ The ordinals are those of the toolkit's `<bseord.h>` (`ORD_DOS32QUERYCTRYINFO` �
 | 7 | `DosMapCase(cb, pcc, pch)` | Full case mapping: SBCS (CP437/850/852/866/1250–1258) and DBCS (CP932/936/949/950) |
 | 8 | `DosQueryCollate(cb, pcc, pch, pcch)` | 256 sort weights (`codepage::collate_table`) |
 
-- `Loader::nls_request(pcc)` gives the locale and the codepage that 5–8 are asked for: the user's and the process's where `COUNTRYCODE` has 0 (`Os2Locale::in_country` for a country); else `ERROR_NLS_NO_CTRY_CODE` or `ERROR_CODE_PAGE_NOT_FOUND`.
+- `Loader::nls_request(pcc)` gives the locale and the codepage that 5–8 are asked for:
+  the user's and the process's where `COUNTRYCODE` has 0 (`Os2Locale::in_country` for a country); else `ERROR_NLS_NO_CTRY_CODE` or `ERROR_CODE_PAGE_NOT_FOUND`.
 - A short buffer gets as much of the table as fits, in order ("as much information as possible is provided in the available space", CP Reference), and `ERROR_NLS_TABLE_TRUNCATED`.
   The reference does not say when that code is returned; Warpine's choice.
 - IBM's collating tables (COUNTRY.SYS) are not published. Warpine weighs each byte as its uppercase form (`cp_map_case_upper`): letters sort without regard to case, everything else in byte order, DBCS lead bytes as themselves.
@@ -3007,7 +3019,8 @@ Waits look at it where they already poll the process end (at least every 100 ms;
     Every write sends the tail before its own frame, so frames stay whole and in order.
   - **Byte streams:** a write stops after the cut chunk.
   - **`NP_NOWAIT`:** `send_all_or_nothing` sends a message, or a chunk of bytes, whole or not; what the socket has no room for once it took a part becomes the tail.
-  - **`DosDisConnectNPipe`** (`Conn::disconnect`): a blocked writer sees `ending` and gives the send lock back. When not even the disconnect's frame fits, the connection ends within a frame, which the client takes for a disconnect (`Rx::cut_off`).
+  - **`DosDisConnectNPipe`** (`Conn::disconnect`): a blocked writer sees `ending` and gives the send lock back.
+    When not even the disconnect's frame fits, the connection ends within a frame, which the client takes for a disconnect (`Rx::cut_off`).
   - **`DosTransactNPipe` / `DosCallNPipe`:** once the message is out, the wait for the reply stops with `ERROR_INTERRUPT`.
 - The modal dialog loop (ADR-0093). `setup_dlg_dispatch` checks `Loader::signal_waits_for(owner)` between messages; a held signal does not count.
   If a signal waits, `leave_dlg_loop_for_signal` pushes a `DlgRunLoop` frame and sets the guest at `CALLBACK_RET_TRAP` on the message-call stack.
@@ -4574,7 +4587,7 @@ The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named
 The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is:
 on a busy disk a session waits for it.
 
-The unit tests (4993: 4710 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 19 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (5042: 4757 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 21 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -4621,6 +4634,8 @@ The unit tests (4993: 4710 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 
 | `src/loader/pm_dialog.rs`, `pm_msgbox.rs` | DLGTEMPLATE / ACCELTABLE parsing, dialog keys, mnemonics, arrow keys over radio buttons, accelerators (system keys); message-box layout, icons, Help and Close, MB_MOVEABLE, WinMessageBox2 (buttons, custom icon, refused infos) and the non-modal box with its notifications |
 | `src/loader/pm_win.rs`, `pm_types.rs` | Every PMWIN call on a missing handle and with parameters no call can carry, two threads on the same windows, `MAX_WINDOWS`; window tree, Z-order, focus |
 | `src/loader/pm_create.rs`, `pm_menu.rs`, `pm_defproc.rs` | Making windows (bounds, `FCF_MENU`, `WC_MENU`, cascaded places), menu templates and `WM_UPDATEFRAME`, the default window procedure's `SC_*` commands |
+| `src/loader/pm_send.rs`, `pm_focus.rs`, `pm_sysmodal.rs` | Sends between threads (order, ends of windows and threads, waits), the messages of a focus change and what is posted, who gets the input |
+| `src/gui/gestures.rs`, `typing.rs` | Clicks, motions and chords with their assignments; keys joined with their characters |
 | `src/loader/pm_msgqueue.rs`, `pm_timer.rs` | Message queues, `WinPeekMsg` filters, accelerators in `WinGetMsg`, NULLHANDLE timers' ids |
 | `src/loader/pm_codepage.rs`, `pm_sysvalue.rs` | A queue's codepage and its hooks, system values, the saved pointer settings |
 | `src/loader/table_checks.rs` | The kernel tables checked against each other (ADR-0193) |
@@ -4865,11 +4880,11 @@ samples/build_sdk.sh gcc && WARPINE_SAMPLES=gcc cargo test --test integration
 - **What it taught:**
   no access to guest memory while `vmem` or `mem_mgr` is held (`guest_write*`, `guest_output_ok` and long reads take both); no waiting for a thread under the window manager's lock; "cannot look" is no proof that something is gone.
 
-### The errors of the kernel's calls
+### The errors of the kernel's and PM's calls
 
-`targets/call_errors.toml` says what becomes of each error on a call's page (ADR-0247; its head explains the entries).
+`targets/call_errors.toml` says what becomes of each error on a call's page (ADR-0247, 0249; its head explains the entries).
 
-- **A new error** needs its entry, and a line in `samples/kernel_errors` (`E(DosOpen, ERROR_SHARING_VIOLATION, "when", DosOpen(...))`) or, when no program can provoke it, a unit test named in the entry.
+- **A new error** needs its entry, and a line in `samples/kernel_errors` (`E(DosOpen, ERROR_SHARING_VIOLATION, "when", DosOpen(...))`), for a PM call in `samples/pm_errors` (`P(WinSetFocus, PMERR_INVALID_HWND, "when", !WinSetFocus(...))`), or, when no program can provoke it, a unit test named in the entry.
   `tests/integration/kernel_errors.rs` compares both at both widths (`cargo test --test integration kernel_errors::`), and `gen_compat render` writes the manual's list.
 - **Debug builds end the program** at an answer the call's entry does not have (`table_checks.rs`): `DosClose answered 2 (ERROR_FILE_NOT_FOUND), which targets/call_errors.toml does not have for it`.
   Decide first whether the call or the list is wrong; the page decides.
@@ -5083,7 +5098,7 @@ Ordinal-based and name-based export maps. `DllManager` in `SharedState`. `jpos2d
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 4993 unit tests, 691 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 5042 unit tests, 704 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

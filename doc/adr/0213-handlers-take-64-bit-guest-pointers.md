@@ -1335,3 +1335,7 @@ A `LONGLONG` by value is one register, which the generated table's 32-bit rows c
 `REACH_COUNTS`: `Values` 345 (343), `Whole` 728 (726): `DosSelectSession`, `DosStopSession`; `DosStartSession`, `DosSetSession`.
 
 `DosDumpProcess` makes it 346 (ADR-0247, round 6b): DOSCALLS has no call left that only WE programs lack.
+
+## Addendum 2026-12-30: windows and input (ADR-0249)
+
+`REACH_COUNTS`: `Values` 355 (346), `Whole` 731 (728): `WinFocusChange` and the calls about the system-modal window, physical input and queues; `WinSetErrorInfo`, of which only the named arguments pass the boundary.

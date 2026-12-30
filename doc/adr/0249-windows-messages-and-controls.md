@@ -143,4 +143,26 @@ By the twelve factors (https://12factor.net/): what programs share is in a servi
 - **The desktop protocol gets a new version** (rounds 7 and 7b). Desktop and programs come from one Warpine, so no old one has to be served.
 - Rounds 8 and 8b use both lists for their calls and messages.
 
-**Warpine's choices (unverified):** that another program is told of a lost focus instead of waited for, the 10 seconds for promised data, the scope of the two input calls, who gets a system-modal window, the pictures of `WinGetSysBitmap`, and every `unsaid` and `own` entry of the lists.
+**Warpine's choices (unverified):**
+that another program is told of a lost focus instead of waited for, the 10 seconds for promised data, the scope of the two input calls, who gets a system-modal window, the pictures of `WinGetSysBitmap`, and every `unsaid` and `own` entry of the lists.
+
+## Addendum 2026-12-30: messages, focus and input (round 7)
+
+**Done:** decisions 1 to 3.
+
+- **Safety first:** what a program could do to a window while Warpine worked on it, wide parameters lost between WE programs, captures left behind, pointers of other programs.
+- **`src/loader/pm_send.rs`:** a send between threads waits at the window's queue. Every place where a thread waits for messages serves them.
+- **`src/loader/pm_focus.rs`** is the only place that changes the focus and the active frame. What the windows are owed is told at the end of the call.
+- **`src/gui/gestures.rs`, `src/gui/typing.rs`:** clicks, motions and chords; a key and its character in one message.
+- **`src/loader/pm_sysmodal.rs`:** the system-modal window, which message boxes use too.
+- **The lists:** `targets/call_errors.toml` has all PMWIN and PMCTLS calls, shown by `samples/pm_errors`. `targets/pm_messages.toml` has the general messages and the class and window styles; the other chapters follow with their rounds.
+- **The eleven missing calls** of this part are built, `WinSetMsgMode` and `WinSetSynchroMode` provisionally.
+
+**Other than decided:**
+
+- **A change of the focus made by any other call than `WinSetFocus` and `WinFocusChange`** is posted to another thread's windows, not sent. That thread may be waiting for this one, as at the end of a program.
+- **`WinSetFocus` to a window outside the system-modal one fails.** Making it active passes the state on, as the page has it.
+- **A program whose hold on the session the user ended gets none again,** nor of a new desktop server. It could take it back at once otherwise.
+
+**Left open** (`doc/unverified.md`, `targets/pm_messages.toml`):
+`WM_TRANSLATEMNEMONIC`, `WM_JOURNALNOTIFY`, `WM_MOUSEMAP`; `WM_TRANSLATEACCEL` in modal dialogs and menus; an error for a full queue; the messages of placing and showing a window, which are round 7b's.

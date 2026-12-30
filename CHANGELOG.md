@@ -42,6 +42,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - **A program can ask for another country's formats,** not only the user's.
   - **`DosPutMessage` breaks lines** between words.
 - **`DosDumpProcess` for WE programs,** and crash reports of theirs with all sixteen registers and the last calls.
+- **Messages, focus and input as PM has them** (round 7 of the stable APIs, ADR-0249):
+  - **A window procedure runs on the thread that made its window,** also when another thread sends to it. Two threads are never in one window at once.
+  - **`WinFocusChange`,** and one order of the messages when the focus or the active frame changes, whatever changed it.
+  - **The mouse's higher messages:** `WM_BUTTON1CLICK`, `WM_CHORD`, `WM_BUTTON1MOTIONSTART`, `WM_SINGLESELECT`, `WM_OPEN`, `WM_TEXTEDIT` and the others, assigned to buttons and keys by system values that a program can set.
+  - **`WM_SEM1` to `WM_SEM4`** are merged and come at their places in the queue. `WM_TRANSLATEACCEL` lets a window keep a key from its frame, and each queue has an accelerator table of its own.
+  - **`WinSetSysModalWindow`** keeps the user's input to one window; `WinEnablePhysInput` turns it off for the program.
+  - **Also new:**
+    `WinQuerySysModalWindow`, `WinIsPhysInputEnabled`, `WinSetKeyboardStateTable`, `WinQueryQueueInfo`, `WinCancelShutdown`, `WinQueryObjectWindow`; `WinSetMsgMode` and `WinSetSynchroMode` (provisional); `WinSetErrorInfo` for WE programs.
+- **Lists of the errors PM's calls give, and of PM's messages and styles:** which are kept, which may still change, which are missing (reference manual, *PMWIN*).
 - **A list of the errors each of the kernel's calls gives** (reference manual, *What the kernel's calls answer*), which a test program shows one by one.
 - **The setting `calls.missing`** (`--missing-calls`, `WARPINE_MISSING_CALLS`): with `fail` a missing call answers with an error and the 32-bit program goes on, as before.
 
@@ -101,10 +110,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   | The NLS calls: a country or codepage Warpine does not have | taken | 398, 476 |
   | `DosQueryCtryInfo` with an area under 40 bytes | 0 | 399 |
   | `DosGetMessage`, `DosQueryMessageCP`: the file is not there | 318 | 2 |
+- **PM's messages and answers that changed** (ADR-0249):
+
+  | | Before | Now |
+  |---|---|---|
+  | `WM_ACTIVATE`, second parameter | the other window | the frame itself |
+  | `WM_CONTEXTMENU`, second parameter | `TRUE` for the mouse, in the low word | `TRUE` for the keyboard, in the high word |
+  | `WM_ACTIVATE` when the focus changes | posted, after `WM_SETFOCUS` | sent, between the two `WM_SETFOCUS` |
+  | `WM_CHAR` of a printable key | two messages, the key and the character | one with both |
+  | A button's release or double click left to the default | nothing | sent to the owner |
+  | `WM_SEM1` to `WM_SEM4` | each waits by itself, in the order posted | one of a kind, at its rank |
+  | `MB_SYSTEMMODAL` | the program's other frames are disabled | they get no input |
+  | `WinStopTimer` of no timer | `TRUE` | `FALSE` |
+  | `WinSetHook` of a hook that is never called | done | refused |
+  | `WinSetCapture` while another window of the program has the pointer | taken over | refused |
+  | `WinGetMsg` without a `QMSG` | ignored | an error |
+  | A pointer in a message to another program's control | followed there | refused, unless it is in shared memory |
 - **Five calls that no public source describes** are provisional: `DosQueryFileMode16`, `DosRawReadNPipe`, `DosRawWriteNPipe`, `DosFlatToSel` and `DosSelToFlat`.
 - **The SDK's `MUST_HAVE_*`** have the values of the public headers. Programs built with the old ones find nothing when they search for folders only: build them again.
 
 ### Fixed
+- **Windows and messages** (round 7):
+  - a program that destroys a window, dialog or menu while Warpine works on it goes on;
+  - messages of WE programs keep parameters past 32 bits, and none is lost;
+  - a window class of the wrong kind, a dialog template or an icon with wrong numbers is refused;
+  - a capture ends with its window, queue or thread, and that of a program that hangs with Ctrl+Alt+Esc;
+  - a dialog that ends makes its owner's frame active again;
+  - a stopped timer sends nothing more;
+  - the opening block of a DDE conversation no longer leaks for each window that takes no part.
 - **Programs that leave a window procedure or exception handler by `longjmp`** go on working. A dialog left that way stayed on the screen, and after 512 times no window procedure was called any more.
 - **Windows of WE programs** are in the Window List as soon as they are shown. They were missing until the user touched them.
 - **`CMD.EXE` ends when another program asks it to,** also while it waits for a command.
