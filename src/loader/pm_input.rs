@@ -935,7 +935,7 @@ impl WindowManager {
     /// Whether `frame`'s menu bar has a pull-down open.
     pub fn pulldown_open(&self, frame: u32) -> bool {
         let menu = self.get_window(frame).map_or(0, |w| w.menu_hwnd);
-        self.get_window(menu).and_then(|m| m.window_ulong.get(&super::pm_menubar::OPEN_ITEM_KEY))
+        self.get_window(menu).and_then(|m| m.control_state.get(&super::pm_menubar::OPEN_ITEM_KEY))
             .is_some_and(|&open| open != 0)
     }
 
@@ -1654,7 +1654,7 @@ mod tests {
         wm.get_window_mut(menu).unwrap().id = super::super::constants::FID_MENU;
         wm.get_window_mut(f1).unwrap().menu_hwnd = menu;
         assert_eq!(hit(&wm), Some(entry), "the control, with the pull-downs closed");
-        wm.get_window_mut(menu).unwrap().window_ulong.insert(super::super::pm_menubar::OPEN_ITEM_KEY, 1);
+        wm.get_window_mut(menu).unwrap().control_state.insert(super::super::pm_menubar::OPEN_ITEM_KEY, 1);
         assert_eq!(hit(&wm), Some(f1), "the frame, with a pull-down open");
     }
 

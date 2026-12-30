@@ -1540,7 +1540,7 @@ mod tests {
         let wm = l.shared.window_mgr.lock_or_recover();
         let d = wm.get_window(dlg).unwrap();
         assert_eq!((d.text.as_str(), d.pfn_wp), ("Open", 0));
-        assert_eq!(d.window_ulong.get(&QWL_USER), Some(&FD), "QWL_USER holds the FILEDLG");
+        assert_eq!(d.words.long(QWL_USER), FD, "QWL_USER holds the FILEDLG");
         assert_eq!(wm.focus_hwnd(), wm.find_child_by_id(dlg, DID_FILENAME_ED).unwrap());
         assert_ne!(wm.get_window(frame).unwrap().style & WS_DISABLED, 0, "modal: owner disabled");
     }
@@ -1567,7 +1567,7 @@ mod tests {
             let wm = l.shared.window_mgr.lock_or_recover();
             let d = wm.get_window(dlg).unwrap();
             assert_eq!(d.text, "Pick one", "the title read through its 8-byte pointer");
-            assert_eq!(d.window_ulong.get(&QWL_USER), Some(&FD), "QWL_USER: the program's own FILEDLG");
+            assert_eq!(d.words.long(QWL_USER), FD, "QWL_USER: the program's own FILEDLG");
             assert!(wm.std_dialogs.file(dlg).is_some_and(|s| s.program == Some(FD) && s.pfiledlg != FD));
         }
         type_into(&l, dlg, "alpha.txt");

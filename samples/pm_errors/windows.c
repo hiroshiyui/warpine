@@ -38,6 +38,8 @@ static void made_and_ended(void)
     P(WinCreateStdWindow, PMERR_INVALID_PARAMETERS, "no memory at the flags", make_standard(HWND_DESKTOP, 0, NOWHERE, (PCSZ)"PmErrors") == NULLHANDLE);
 
     P(WinRegisterClass, PMERR_INVALID_FLAG, "a style PM does not define", !WinRegisterClass(hab, (PCSZ)"Other", WinDefWindowProc, 0x00000100UL, 0));
+    P(WinRegisterClass, PMERR_PARAMETER_OUT_OF_RANGE, "more than 65536 bytes of window words",
+      !WinRegisterClass(hab, (PCSZ)"Other", WinDefWindowProc, 0, 65537));
     P(WinRegisterClass, PMERR_INVALID_ATOM_NAME, "a long name", !WinRegisterClass(hab, (PCSZ)long_name, WinDefWindowProc, 0, 0));
     P(WinRegisterClass, PMERR_INVALID_ATOM_NAME, "no name", !WinRegisterClass(hab, NULL, WinDefWindowProc, 0, 0));
     P(WinQueryClassInfo, PMERR_INVALID_INTEGER_ATOM, "an atom that is no class", !WinQueryClassInfo(hab, (PCSZ)0xFFFF0077UL, &info));

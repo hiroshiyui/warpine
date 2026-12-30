@@ -16,10 +16,10 @@ use super::ApiResult;
 use crate::lx::header::{RT_MESSAGE, RT_STRING};
 
 /// PMWIN calls that make windows: WinLoadMenu (778), WinMessageBox (789),
-/// WinCreateMenu (907), WinCreateStdWindow (908), WinCreateWindow (909),
+/// WinCreateFrameControls (906), WinCreateMenu (907), WinCreateStdWindow (908), WinCreateWindow (909),
 /// WinCreateDlg (922), WinDlgBox (923), WinLoadDlg (924), WinMessageBox2
 /// (1015).
-const WINDOW_MAKING_CALLS: [u32; 9] = [778, 789, 907, 908, 909, 922, 923, 924, 1015];
+const WINDOW_MAKING_CALLS: [u32; 10] = [778, 789, 906, 907, 908, 909, 922, 923, 924, 1015];
 
 impl super::Loader {
     pub(crate) fn handle_pmwin_call(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32) -> ApiResult {
@@ -279,6 +279,7 @@ impl super::Loader {
                 let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0); };
                 if wm.get_window(hwnd).is_none() { return ApiResult::Normal(0); }
                 let hps = wm.create_ps(hwnd);
+                if hps == 0 { drop(wm); return self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY); }
                 if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.origin = PsOrigin::Cached; }
                 ApiResult::Normal(hps)
             }
@@ -637,16 +638,15 @@ impl super::Loader {
                 // WinQueryWindowULong(HWND hwnd, LONG index)
                 let hwnd = read_stack(4);
                 let index = read_stack(8) as i32;
-                if !self.pm_check_window_word(vcpu_id, hwnd, index, 4) { return ApiResult::Normal(0); }
-                ApiResult::Normal(self.shared.window_mgr.lock_or_recover().query_window_ulong(hwnd, index))
+                let Some(wm) = self.checked_window_word(vcpu_id, hwnd, index, 4) else { return ApiResult::Normal(0) };
+                ApiResult::Normal(wm.query_window_ulong(hwnd, index))
             }
             844 => {
                 // WinQueryWindowUShort(HWND hwnd, LONG index)
                 let hwnd = read_stack(4);
                 let index = read_stack(8) as i32;
-                if !self.pm_check_window_word(vcpu_id, hwnd, index, 2) { return ApiResult::Normal(0); }
-                let val = self.shared.window_mgr.lock_or_recover().query_window_ushort(hwnd, index);
-                ApiResult::Normal(val as u32)
+                let Some(wm) = self.checked_window_word(vcpu_id, hwnd, index, 2) else { return ApiResult::Normal(0) };
+                ApiResult::Normal(u32::from(wm.query_window_ushort(hwnd, index)))
             }
             903 => {
                 // WinSendDlgItemMsg(HWND hwndDlg, ULONG idItem, ULONG msg, MPARAM mp1, MPARAM mp2)

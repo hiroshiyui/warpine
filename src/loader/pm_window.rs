@@ -116,6 +116,9 @@ impl WindowManager {
             w.parent = new_parent;
             w.visible
         };
+        // A frame's client moved elsewhere is its client no more: messages
+        // and the layout of the old frame would follow it.
+        if old_parent != new_parent { self.frame_to_client.retain(|&f, &mut c| c != hwnd || f == new_parent); }
         let main_frame = self.is_frame(hwnd) || self.is_dialog(hwnd);
         if main_frame && is_desktop(new_parent) {
             if visible { self.z_push_top(hwnd); }
@@ -126,6 +129,9 @@ impl WindowManager {
         true
     }
 }
+
+/// How far `WinSetOwner` follows a window's owners.
+const MAX_OWNERS: usize = 256;
 
 impl WindowManager {
     /// `WinShowWindow(hwnd, show)` on a valid window.
@@ -422,6 +428,14 @@ impl super::Loader {
     /// disowns the window.
     pub(super) fn win_set_owner(&self, tid: u32, hwnd: u32, new_owner: u32) -> ApiResult {
         let Some(mut wm) = self.checked_hwnds(tid, &[(hwnd, false), (new_owner, true)]) else { return ApiResult::Normal(0) };
+        // Neither itself nor a window it owns: what is passed on from owner
+        // to owner would come round again.
+        let mut at = new_owner;
+        for _ in 0..MAX_OWNERS {
+            if at == 0 { break; }
+            if at == hwnd { drop(wm); return self.pm_fail(tid, PMERR_INVALID_HWND); }
+            at = wm.get_window(at).map_or(0, |w| w.owner);
+        }
         if let Some(w) = wm.get_window_mut(hwnd) {
             w.owner = new_owner;
         }
@@ -466,59 +480,52 @@ impl super::Loader {
     /// Whether `index` is valid for `WinQueryWindowPtr` / `WinSetWindowPtr`
     /// on `hwnd`: `QWP_PFNWP`, or a pointer inside the application's window
     /// words (the other reserved negative indices are not pointers).
-    fn pm_check_window_ptr(&self, tid: u32, hwnd: u32, index: i32) -> bool {
-        // check only: a check for WinQuery/SetWindowPtr, which look the
-        // window up again under their lock and do nothing for one gone.
-        if index == QWP_PFNWP { return self.pm_check_hwnd(tid, hwnd, false); }
+    /// The guard it was checked under, or `None` with the error recorded.
+    fn checked_window_ptr(&self, tid: u32, hwnd: u32, index: i32)
+        -> Option<super::mutex_ext::OrderedGuard<'_, WindowManager>> {
+        if index == QWP_PFNWP { return self.checked_hwnd(tid, hwnd, false); }
         if index < 0 {
             // check only: nothing follows but the error.
-            if !self.pm_check_hwnd(tid, hwnd, false) { return false; }
+            drop(self.checked_hwnd(tid, hwnd, false)?);
             self.pm_error(tid, PMERR_PARAMETER_OUT_OF_RANGE);
-            return false;
+            return None;
         }
-        self.pm_check_window_word(tid, hwnd, index, 4)
+        self.checked_window_word(tid, hwnd, index, 4)
     }
 
     /// WinQueryWindowPtr(HWND hwnd, LONG index) -> PVOID; NULL on error.
     /// The application's words are shared with `WinQueryWindowULong`.
     pub(super) fn win_query_window_ptr(&self, tid: u32, hwnd: u32, index: i32) -> ApiResult {
-        if !self.pm_check_window_ptr(tid, hwnd, index) { return ApiResult::Normal(0); }
-        let wm = self.shared.window_mgr.lock_or_recover();
+        let Some(wm) = self.checked_window_ptr(tid, hwnd, index) else { return ApiResult::Normal(0) };
         let Some(w) = wm.get_window(hwnd) else { return ApiResult::Normal(0) };
         let builtin = WindowManager::is_builtin_class(&w.class_name) || wm.is_frame(hwnd);
         ApiResult::Normal(if index == QWP_PFNWP {
             if w.pfn_wp == 0 && builtin { self.builtin_window_proc() } else { w.pfn_wp }
         } else {
-            let low = w.window_ulong.get(&index).copied().unwrap_or(0);
             // One kept whole, as the program gave it.
-            if let Some(&va) = w.window_ptr.get(&index) && va as u32 == low {
-                super::we_exec::note_pointer_result(GuestPtr::wide(va));
-            }
-            low
+            if let Some(va) = w.words.wide(index) { super::we_exec::note_pointer_result(GuestPtr::wide(va)); }
+            w.words.long(index)
         })
     }
 
     /// WinSetWindowPtr(HWND hwnd, LONG index, PVOID p) -> BOOL.
     /// `QWP_PFNWP` replaces the window procedure.
     pub(super) fn win_set_window_ptr(&self, tid: u32, hwnd: u32, index: i32, p: GuestPtr) -> ApiResult {
-        if !self.pm_check_window_ptr(tid, hwnd, index) { return ApiResult::Normal(0); }
+        let Some(mut wm) = self.checked_window_ptr(tid, hwnd, index) else { return ApiResult::Normal(0) };
         if index == QWP_PFNWP {
+            drop(wm);
             // A procedure is code below 4 GB.
             let Some(pfn) = self.low_of(p) else { return self.pm_fail(tid, super::constants::PMERR_INVALID_PARAMETERS) };
-            return ApiResult::Normal(self.set_window_proc(hwnd, pfn).is_some() as u32);
+            return match self.set_window_proc(hwnd, pfn) {
+                Some(_) => ApiResult::Normal(1),
+                None => self.pm_fail(tid, PMERR_INVALID_HWND),
+            };
         }
-        let mut wm = self.shared.window_mgr.lock_or_recover();
         let Some(w) = wm.get_window_mut(hwnd) else { return ApiResult::Normal(0) };
         match p {
-            GuestPtr::Narrow(a) => {
-                w.window_ulong.insert(index, a);
-                w.window_ptr.remove(&index);
-            }
+            GuestPtr::Narrow(a) => w.words.set_pointer(index, a, None),
             // The word reads its low half (`WinQueryWindowULong`).
-            GuestPtr::Wide(va) => {
-                w.window_ulong.insert(index, va as u32);
-                w.window_ptr.insert(index, va);
-            }
+            GuestPtr::Wide(va) => w.words.set_pointer(index, va as u32, Some(va)),
         }
         ApiResult::Normal(1)
     }
@@ -650,15 +657,14 @@ impl super::Loader {
 
     /// WinSetWindowUShort: a 16-bit window word, or one of the QWS_* values.
     pub(super) fn win_set_window_ushort(&self, vcpu_id: u32, hwnd: u32, index: i32, value: u16) -> ApiResult {
-        if !self.pm_check_window_word(vcpu_id, hwnd, index, 2) { return ApiResult::Normal(0); }
-        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let Some(mut wm) = self.checked_window_word(vcpu_id, hwnd, index, 2) else { return ApiResult::Normal(0) };
         let wm_is_frame = wm.is_frame_window(hwnd);
         if let Some(win) = wm.get_window_mut(hwnd) {
             // QWS_ID changes the window's identity; a frame's
             // QWS_FLAGS is its state, not changed by a write
             // (Warpine's own, unverified).
             if index == QWS_ID { win.id = value as u32; }
-            else if index != QWS_FLAGS || !wm_is_frame { win.window_ushort.insert(index, value); }
+            else if index != QWS_FLAGS || !wm_is_frame { win.words.set_short(index, value); }
         }
         ApiResult::Normal(1)
     }
@@ -737,6 +743,46 @@ mod tests {
             loader.guest_write::<u32>(0x1004 + i as u32 * 4, a).unwrap();
         }
         loader.handle_pmwin_call(&mut vcpu, 0, ordinal)
+    }
+
+    /// The words of a window are bytes of one area for every call; the
+    /// procedure is reached by `WinSetWindowULong` too, and a frame's
+    /// focus word is the window it remembers.
+    #[test]
+    fn window_words_are_one_area_whichever_call_reads_them() {
+        const SET_LONG: u32 = 878;
+        let loader = Loader::new_mock();
+        let (frame, client, child, _) = tree(&loader);
+        loader.shared.window_mgr.lock_or_recover().set_class_window_data("App", 8);
+        assert_eq!(call(&loader, ORD_WIN_SET_WINDOW_USHORT, &[child, 0, 0x1122]), 1);
+        assert_eq!(call(&loader, ORD_WIN_SET_WINDOW_USHORT, &[child, 2, 0x3344]), 1);
+        assert_eq!(call(&loader, ORD_WIN_QUERY_WINDOW_ULONG, &[child, 0]), 0x3344_1122);
+        assert_eq!(call(&loader, ORD_WIN_SET_WINDOW_PTR, &[child, 4, 0xAABB_CCDD]), 1);
+        assert_eq!(call(&loader, ORD_WIN_QUERY_WINDOW_USHORT, &[child, 6]), 0xAABB);
+        assert_eq!(call(&loader, SET_LONG, &[child, QWP_PFNWP as u32, 0x5678]), 1);
+        assert_eq!(call(&loader, ORD_WIN_QUERY_WINDOW_PTR, &[child, QWP_PFNWP as u32]), 0x5678, "the procedure");
+        assert_eq!(call(&loader, SET_LONG, &[frame, QWL_HWNDFOCUSSAVE as u32, client]), 1);
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().get_window(frame).unwrap().focus_saved, client);
+        assert_eq!(call(&loader, ORD_WIN_QUERY_WINDOW_ULONG, &[frame, QWL_HWNDFOCUSSAVE as u32]), client);
+        assert_eq!(call(&loader, SET_LONG, &[frame, QWL_HWNDFOCUSSAVE as u32, BAD_HWND]), 1);
+        assert_eq!(call(&loader, ORD_WIN_QUERY_WINDOW_ULONG, &[frame, QWL_HWNDFOCUSSAVE as u32]), 0, "no such window");
+    }
+
+    /// No window is its own owner, itself or by those between: a key its
+    /// owners pass on would come round again. A client given another
+    /// parent is its old frame's client no more.
+    #[test]
+    fn owners_make_no_circle_and_a_client_moved_away_is_none() {
+        let loader = Loader::new_mock();
+        let (frame, client, child, frame2) = tree(&loader);
+        assert_eq!(call(&loader, ORD_WIN_SET_OWNER, &[client, frame]), 1);
+        assert_eq!(call(&loader, ORD_WIN_SET_OWNER, &[child, client]), 1);
+        for (h, owner) in [(frame, frame), (frame, child)] {
+            assert_eq!(call(&loader, ORD_WIN_SET_OWNER, &[h, owner]), 0);
+            assert_eq!(last_error(&loader), error_id(0x8, PMERR_INVALID_HWND));
+        }
+        assert_eq!(call(&loader, ORD_WIN_SET_PARENT, &[client, frame2, 0]), 1);
+        assert!(!loader.shared.window_mgr.lock_or_recover().frame_to_client.contains_key(&frame));
     }
 
     /// WinSetWindowText, WinQueryWindowText and WinQueryWindowTextLength on

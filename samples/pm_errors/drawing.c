@@ -74,6 +74,8 @@ static void spaces(HPS hps)
     P(WinGetClipPS, PMERR_INVALID_FLAG, "a flag PM does not define", WinGetClipPS(client, HWND_TOP, 0x40000000UL) == NULLHANDLE);
     P(WinBeginPaint, PMERR_INVALID_HWND, "no such window", WinBeginPaint(BAD_HWND, NULLHANDLE, NULL) == NULLHANDLE);
     P(WinBeginPaint, PMERR_INV_HPS, "no such space", WinBeginPaint(client, BAD_HPS, NULL) == NULLHANDLE);
+    P(WinBeginPaint, PMERR_INVALID_PARAMETERS, "a rectangle that cannot be written",
+      WinBeginPaint(client, NULLHANDLE, (PRECTL)nothing) == NULLHANDLE);
     P(WinEndPaint, PMERR_INV_HPS, "no such space", !WinEndPaint(BAD_HPS));
     P(WinReleasePS, PMERR_INV_HPS, "no such space", !WinReleasePS(BAD_HPS));
     P(WinOpenWindowDC, PMERR_INVALID_HWND, "no such window", WinOpenWindowDC(BAD_HWND) == NULLHANDLE);

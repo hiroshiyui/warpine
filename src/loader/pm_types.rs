@@ -114,7 +114,10 @@ impl PM_MsgQueue {
             self.cond.notify_one();
             return true;
         }
-        if self.messages.len() >= super::pm_minmax::MAX_POSTED_MESSAGES { return false; }
+        // A WM_PAINT stands for its window's update region, one at most for
+        // each: refused, the window would never be asked to paint again.
+        let paint = m.msg == super::constants::WM_PAINT;
+        if !paint && self.messages.len() >= super::pm_minmax::MAX_POSTED_MESSAGES { return false; }
         if m.time == 0 {
             m.time = super::stubs::ms_count();
             (m.x, m.y) = self.pointer.get();
@@ -124,6 +127,12 @@ impl PM_MsgQueue {
         true
     }
 }
+
+/// The first presentation-space handle.
+const FIRST_HPS: u32 = 0x2000;
+/// The most presentation spaces a program has at once (Warpine's bound,
+/// unverified: PM's is its memory).
+pub const MAX_PRESENTATION_SPACES: usize = 0x4000;
 
 pub struct WindowClass {
     pub name: String,
@@ -141,12 +150,11 @@ pub struct OS2Window {
     pub parent: u32,
     pub hmq: u32,
     pub text: String,
-    pub window_ulong: HashMap<i32, u32>,
-    /// Pointers `WinSetWindowPtr` was given in a WE program's reservation
-    /// area, whole (ADR-0213 stage 5b): the word of `window_ulong` holds
-    /// the low half, and one that no longer matches it was set since.
-    pub window_ptr: HashMap<i32, u64>,
-    pub window_ushort: HashMap<i32, u16>,
+    /// The program's window words.
+    pub words: super::pm_words::WindowWords,
+    /// What Warpine keeps of a menu or title bar (`pm_menubar.rs`,
+    /// `*_KEY`), out of the program's reach.
+    pub control_state: HashMap<i32, u32>,
     pub id: u32,
     pub children: Vec<u32>,
     pub x: i32,
@@ -896,6 +904,12 @@ pub struct WindowManager {
     pub clipboard_given: Option<u32>,
     pub(super) accel_tables: HashMap<u32, Vec<AccelEntry>>,
     pub(super) window_accel: HashMap<u32, u32>, // hwnd → haccel
+    /// What Warpine loaded for a frame (`FCF_ACCELTABLE`, `FCF_ICON`),
+    /// frame by frame: destroyed with it.
+    pub(super) frame_resources: HashMap<u32, super::pm_frame::FrameResources>,
+    /// Pointers to destroy once the window manager is let go
+    /// (`free_pending_guest_blocks`; its lock comes after the pointers').
+    pub pending_pointer_frees: Vec<u32>,
     pub(super) queue_accel: HashMap<u32, u32>, // hmq → haccel
     /// The `DDEINIT` blocks made for windows of this program that nobody
     /// freed yet as far as is known (`pm_dde.rs`).
@@ -1249,12 +1263,14 @@ impl WindowManager {
             clipboard_given: None,
             accel_tables: HashMap::new(),
             window_accel: HashMap::new(),
+            frame_resources: HashMap::new(),
+            pending_pointer_frees: Vec::new(),
             queue_accel: HashMap::new(),
             dde_inits: Default::default(),
             accel_codepages: HashMap::new(),
             frame_flash: Default::default(),
             next_hwnd: 0x1000,
-            next_hps: 0x2000,
+            next_hps: FIRST_HPS,
             next_hmq: 0x3000,
             next_haccel: FIRST_HACCEL,
             z_order: Vec::new(),
@@ -1366,9 +1382,8 @@ impl WindowManager {
         self.windows.insert(h, OS2Window {
             handle: h, class_name, pfn_wp, parent, hmq,
             text: String::new(),
-            window_ulong: HashMap::new(),
-            window_ptr: HashMap::new(),
-            window_ushort: HashMap::new(),
+            words: Default::default(),
+            control_state: HashMap::new(),
             id: 0,
             children: Vec::new(),
             x: 0, y: 0, cx: 0, cy: 0,
@@ -1495,10 +1510,12 @@ impl WindowManager {
         // desktop stay allowed; ADR-0191 rule 2, round three): it would
         // outlive the window, which never frees it.
         if hwnd != 0 && hwnd != super::constants::HWND_DESKTOP && !self.is_window(hwnd) { return 0; }
-        let h = self.next_hps;
+        // Each keeps fonts, segments and colours of Warpine's memory.
+        if self.ps_map.len() >= MAX_PRESENTATION_SPACES { return 0; }
+        let spaces = &self.ps_map;
+        let h = next_free_handle(&mut self.next_hps, FIRST_HPS, |h| spaces.contains_key(&h));
         let codepage = self.queue_codepage(hwnd).unwrap_or(0);
         self.ps_map.insert(h, PresentationSpace::fresh(h, hwnd, codepage, Arc::clone(&self.sys_colors)));
-        self.next_hps += 1;
         h
     }
     /// Create a message queue whose codepage starts as `codepage` (the
@@ -1547,6 +1564,7 @@ impl WindowManager {
         self.track_held.remove(&vcpu);
         self.mult_minmax.remove(&vcpu);
         self.interest_asked.remove(&vcpu);
+        self.enums.forget_thread(vcpu);
         self.find_word.remove(&vcpu);
         if self.playback.playing == Some(vcpu) { self.playback.playing = None; }
         if self.playback.peek_played == Some(vcpu) { self.playback.peek_played = None; }
@@ -2859,6 +2877,7 @@ impl WindowManager {
             self.surfaces.remove(&h);
             self.minimized_surfaces.remove(&h);
             self.window_accel.remove(&h);
+            if let Some(r) = self.frame_resources.remove(&h) { self.free_frame_resources(r); }
             self.dirty.remove(&h);
             self.destroying.remove(&h);
             self.hidden_with_owner.remove(&h);
@@ -2979,8 +2998,14 @@ impl WindowManager {
         }
         // A tracking in a doomed window: its PS goes with the window (the
         // loop below), so the tracking must not free it again.
-        for t in self.tracks.values_mut() {
-            if gone(&t.hwnd) { t.own_ps = false; }
+        let mut ended = Vec::new();
+        for (&vcpu, t) in self.tracks.iter_mut() {
+            if gone(&t.hwnd) { t.own_ps = false; ended.push(vcpu); }
+        }
+        // Its thread waits for input that no longer comes: a motion of no
+        // window has it look again, and end.
+        for q in ended.iter().filter_map(|t| self.tid_to_hmq.get(t)) {
+            self.post_to_queue(*q, 0, super::constants::WM_MOUSEMOVE, 0, 0);
         }
 
     }
@@ -3359,7 +3384,7 @@ mod tests {
             bitmaps: _, bitmap_pels: _, bitmap_host_px: _, regions: _, palettes: _, next_hbm: _, next_hdc: _, input: _,
             input_seq: _, session_work_area: _, handle_slot: _, activation_claimed: _, remote_sends: _, own_sends: _,
             session_link: _, input_tag: _, input_tag_used: _, input_ack: _, handling: _, vio_screen: _, vio_cell: _, vio_screen_cell_h: _,
-            session_scale: _, system_modal: _, sys_colors: _, key_state: _, pending_guest_frees: _, destroyed: _, owner_drawing: _,
+            session_scale: _, system_modal: _, sys_colors: _, key_state: _, pending_guest_frees: _, pending_pointer_frees: _, frame_resources: _, destroyed: _, owner_drawing: _,
             hooks: _, atoms: _, start_options: _, start_given: _, playback: _, queue_accel: _, dde_inits: _,
         } = &wm;
     }
@@ -3394,6 +3419,28 @@ mod tests {
         assert!(wm.create_ps(0) != 0, "a PS of no window");
     }
 
+    /// The accelerator table and the icon Warpine loaded for a frame go with
+    /// it: after 4096 frames new ones had no accelerators. A table the
+    /// program has set for another window stays.
+    #[test]
+    fn what_was_loaded_for_a_frame_goes_with_it() {
+        use super::super::pm_frame::FrameResources;
+        let mut wm = WindowManager::new();
+        let (frame, other) = (wm.create_window("A".into(), 1, 0), wm.create_window("A".into(), 1, 0));
+        let tables: Vec<u32> = (0..3).map(|_| wm.add_accel_table(Vec::new())).collect();
+        wm.keep_frame_resources(frame, Some(tables[0]), Some(77));
+        wm.keep_frame_resources(frame, Some(tables[1]), None);
+        assert!(!wm.accel_tables.contains_key(&tables[0]), "replaced");
+        assert_eq!((wm.frame_resources[&frame], wm.pending_pointer_frees.len()), (FrameResources { accel: tables[1], icon: 77 }, 0));
+        wm.keep_frame_resources(other, Some(tables[2]), None);
+        wm.set_window_accel(frame, tables[2]);
+        assert!(wm.destroy_window(other));
+        assert!(wm.accel_tables.contains_key(&tables[2]), "in use elsewhere");
+        assert!(wm.destroy_window(frame));
+        assert!(!wm.accel_tables.contains_key(&tables[1]) && wm.frame_resources.is_empty());
+        assert_eq!(wm.pending_pointer_frees, [77]);
+    }
+
     /// ADR-0191 addendum / ADR-0193 rule 4: what PM keeps for a thread
     /// goes with it, so a later thread on its vCPU inherits nothing: a
     /// held tracking message, its error-info blocks, the clipboard it held
@@ -3407,7 +3454,9 @@ mod tests {
         wm.error_infos.insert(0x4000, 7);
         wm.error_infos.insert(0x5000, 8);
         (wm.clipboard_open, wm.clipboard_opener) = (true, 7);
+        let (theirs, others) = (wm.enums.begin(7, vec![1]).unwrap(), wm.enums.begin(8, vec![1]).unwrap());
         wm.forget_thread(7);
+        assert_eq!((wm.enums.end(theirs), wm.enums.end(others)), (false, true), "its enumerations end");
         assert!(!wm.track_held.contains_key(&7) && wm.track_held.contains_key(&8));
         assert_eq!(wm.error_infos.len(), 1);
         assert_eq!(wm.pending_guest_frees, vec![0x4000], "its error-info block is freed, not lost");

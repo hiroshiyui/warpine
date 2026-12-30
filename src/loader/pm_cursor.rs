@@ -232,12 +232,10 @@ impl Loader {
         let (l, b, r, t) = c.clip.unwrap_or((0, 0, window.0, window.1));
         let fields = [c.hwnd, c.x as u32, c.y as u32, c.cx as u32, c.cy as u32, c.fs,
                       l as u32, b as u32, r as u32, t as u32];
-        for (i, v) in fields.into_iter().enumerate() {
-            if self.put_u32_at(pci, i as u64 * 4, v).is_none() {
-                return ApiResult::Normal(0);
-            }
-        }
-        ApiResult::Normal(1)
+        // As a whole or not at all: a buffer over the end of a page is not
+        // left half written.
+        let bytes: Vec<u8> = fields.iter().flat_map(|v| v.to_le_bytes()).collect();
+        ApiResult::Normal(u32::from(self.write_bytes_at(pci, &bytes).is_some()))
     }
 }
 

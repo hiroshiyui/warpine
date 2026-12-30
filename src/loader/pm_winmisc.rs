@@ -70,6 +70,13 @@ impl WindowManager {
         // QWL_HMQ is the queue's handle, not the program's to change (PM
         // Reference; code review 2026-12-03).
         if index == QWL_HMQ { return false; }
+        if index == QWL_HWNDFOCUSSAVE && self.is_frame_window(hwnd) {
+            // The window the frame gives the focus back to.
+            let v = (self.query_window_ulong(hwnd, index) & !mask) | (data & mask);
+            let v = if self.is_window(v) { v } else { 0 };
+            if let Some(w) = self.get_window_mut(hwnd) { w.focus_saved = v; }
+            return true;
+        }
         let Some(w) = self.get_window_mut(hwnd) else { return false };
         if index == QWL_STYLE {
             let current = (w.style & !WS_VISIBLE) | if w.visible { WS_VISIBLE } else { 0 };
@@ -78,8 +85,8 @@ impl WindowManager {
             w.visible = style & WS_VISIBLE != 0;
             self.mark_dirty(hwnd);
         } else {
-            let v = w.window_ulong.entry(index).or_insert(0);
-            *v = (*v & !mask) | (data & mask);
+            let v = (w.words.long(index) & !mask) | (data & mask);
+            w.words.set_long(index, v);
         }
         true
     }
@@ -126,9 +133,18 @@ impl Loader {
     /// `WinSetWindowBits(hwnd, index, flData, flMask)` (and
     /// `WinSetWindowULong`, which sets all bits).
     pub(super) fn win_set_window_bits(&self, tid: u32, hwnd: u32, index: i32, data: u32, mask: u32) -> ApiResult {
-        if !self.pm_check_window_word(tid, hwnd, index, 4) { return ApiResult::Normal(0); }
-        let ok = self.shared.window_mgr.lock_or_recover().set_window_bits(hwnd, index, data, mask);
-        ApiResult::Normal(ok as u32)
+        let Some(mut wm) = self.checked_window_word(tid, hwnd, index, 4) else { return ApiResult::Normal(0) };
+        if index == QWP_PFNWP {
+            // The window procedure, as WinSetWindowPtr sets it: the word
+            // was taken and never used.
+            let pfn = (wm.query_window_ulong(hwnd, index) & !mask) | (data & mask);
+            drop(wm);
+            return match self.set_window_proc(hwnd, pfn) {
+                Some(_) => ApiResult::Normal(1),
+                None => self.pm_fail(tid, PMERR_INVALID_HWND),
+            };
+        }
+        ApiResult::Normal(u32::from(wm.set_window_bits(hwnd, index, data, mask)))
     }
 
     /// Set the text of item `id` of `hwnd_dlg` (`WinSetDlgItemText`); a

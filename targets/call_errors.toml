@@ -1248,6 +1248,7 @@ PMERR_INVALID_PARAMETERS = "own: no memory at the frame's flags or for the clien
 
 [WinRegisterClass]
 PMERR_INVALID_FLAG = "answers: a class style PM does not define"
+PMERR_PARAMETER_OUT_OF_RANGE = "own: more than 65536 bytes of window words"
 PMERR_INVALID_ATOM_NAME = "answers: no name, an empty one or one over 255 bytes"
 PMERR_INVALID_INTEGER_ATOM = "unsaid: an atom as the name is an invalid name"
 PMERR_ATOM_NAME_NOT_FOUND = "unsaid: a name need not be there before"
@@ -1509,12 +1510,16 @@ any = "the one it is given"
 [WinBeginPaint]
 PMERR_INVALID_HWND = "answers: no such window"
 PMERR_INV_HPS = "answers: no such presentation space"
+PMERR_INVALID_PARAMETERS = "own: the rectangle cannot be written"
+PMERR_INSUFFICIENT_MEMORY = "own (presentation_spaces_have_a_bound): the program has 16384 presentation spaces"
 
 [WinGetPS]
 PMERR_INVALID_HWND = "answers: no such window"
+PMERR_INSUFFICIENT_MEMORY = "own (presentation_spaces_have_a_bound): the program has 16384 presentation spaces"
 
 [WinGetClipPS]
 PMERR_INVALID_HWND = "answers: no such window"
+PMERR_INSUFFICIENT_MEMORY = "own (presentation_spaces_have_a_bound): the program has 16384 presentation spaces"
 PMERR_INVALID_FLAG = "own: a flag PM does not define"
 
 [WinEndPaint, WinReleasePS, WinFillRect, WinInvertRect]

@@ -29,10 +29,11 @@ pub const MAX_ENUMS: usize = 64;
 /// The first `HENUM` handed out.
 const FIRST_HENUM: u32 = 0x00E0_0001;
 
-/// Open enumerations: each a snapshot of windows still to return.
+/// Open enumerations: each a snapshot of windows still to return, with the
+/// thread that began it, whose end ends it.
 #[derive(Debug)]
 pub struct EnumTable {
-    lists: HashMap<u32, VecDeque<u32>>,
+    lists: HashMap<u32, (u32, VecDeque<u32>)>,
     next: u32,
 }
 
@@ -46,12 +47,15 @@ impl EnumTable {
     /// Destroyed windows leave every enumeration still running (ADR-0191
     /// rule 3): a later handle the same is never handed out by them.
     pub fn forget_windows(&mut self, doomed: &[u32]) {
-        for list in self.lists.values_mut() { list.retain(|h| !doomed.contains(h)); }
+        for (_, list) in self.lists.values_mut() { list.retain(|h| !doomed.contains(h)); }
     }
 
-    /// A new enumeration of `windows`: its handle, `None` when
-    /// `MAX_ENUMS` are open.
-    pub fn begin(&mut self, windows: Vec<u32>) -> Option<u32> {
+    /// Thread `tid` ended: what it never ended with `WinEndEnumWindows` goes.
+    pub fn forget_thread(&mut self, tid: u32) { self.lists.retain(|_, l| l.0 != tid); }
+
+    /// A new enumeration of `windows` by thread `tid`: its handle, `None`
+    /// when `MAX_ENUMS` are open.
+    pub fn begin(&mut self, tid: u32, windows: Vec<u32>) -> Option<u32> {
         if self.lists.len() >= MAX_ENUMS {
             return None;
         }
@@ -61,14 +65,14 @@ impl EnumTable {
         }
         let h = self.next;
         self.next = self.next.wrapping_add(1);
-        self.lists.insert(h, windows.into());
+        self.lists.insert(h, (tid, windows.into()));
         Some(h)
     }
 
     /// The next window of enumeration `h` that is still `alive` (0 at the
     /// end), `None` for a handle that is no open enumeration.
     pub fn next(&mut self, h: u32, alive: impl Fn(u32) -> bool) -> Option<u32> {
-        let list = self.lists.get_mut(&h)?;
+        let (_, list) = self.lists.get_mut(&h)?;
         while let Some(w) = list.pop_front() {
             if alive(w) {
                 return Some(w);
@@ -105,7 +109,7 @@ impl Loader {
             v.reverse();
             v
         };
-        match self.shared.window_mgr.lock_or_recover().enums.begin(windows) {
+        match self.shared.window_mgr.lock_or_recover().enums.begin(tid, windows) {
             Some(h) => ApiResult::Normal(h),
             None => self.pm_fail(tid, PMERR_HEAP_OUT_OF_MEMORY),
         }
@@ -144,7 +148,7 @@ mod tests {
     #[test]
     fn an_enumeration_returns_its_snapshot_skipping_the_dead_then_null() {
         let mut t = EnumTable::default();
-        let h = t.begin(vec![3, 2, 1]).unwrap();
+        let h = t.begin(1, vec![3, 2, 1]).unwrap();
         assert_ne!(h, 0);
         assert_eq!(t.next(h, |w| w != 2), Some(3));
         assert_eq!(t.next(h, |w| w != 2), Some(1), "a window gone since is skipped");
@@ -158,10 +162,10 @@ mod tests {
     #[test]
     fn open_enumerations_are_bounded() {
         let mut t = EnumTable::default();
-        let hs: Vec<u32> = (0..MAX_ENUMS).map(|_| t.begin(vec![]).unwrap()).collect();
-        assert_eq!(t.begin(vec![]), None);
+        let hs: Vec<u32> = (0..MAX_ENUMS).map(|_| t.begin(1, vec![]).unwrap()).collect();
+        assert_eq!(t.begin(1, vec![]), None);
         assert!(t.end(hs[5]));
-        let again = t.begin(vec![7]).unwrap();
+        let again = t.begin(1, vec![7]).unwrap();
         assert!(!hs.iter().enumerate().any(|(i, &h)| i != 5 && h == again), "no open handle reused");
     }
 }

@@ -102,7 +102,7 @@ impl super::Loader {
                     let frame = wm.client_to_frame(hwnd);
                     let menu = wm.get_window(hwnd).map(|w| w.menu_hwnd).filter(|&m| m != 0)
                         .or_else(|| wm.get_window(frame).map(|w| w.menu_hwnd)).unwrap_or(0);
-                    wm.get_window(menu).filter(|m| m.window_ulong.get(&super::pm_menubar::OPEN_ITEM_KEY).is_some_and(|&o| o != 0)).map(|_| menu)
+                    wm.get_window(menu).filter(|m| m.control_state.get(&super::pm_menubar::OPEN_ITEM_KEY).is_some_and(|&o| o != 0)).map(|_| menu)
                 };
                 if let Some(menu) = open_menu {
                     self.dispatch_builtin_control(menu, WM_MOUSEMOVE, mp1, 0);
@@ -205,7 +205,7 @@ impl super::Loader {
                     let open_item = {
                         let wm = self.shared.window_mgr.lock_or_recover();
                         wm.get_window(menu_hwnd)
-                            .and_then(|w| w.window_ulong.get(&super::pm_menubar::OPEN_ITEM_KEY)).copied().unwrap_or(0)
+                            .and_then(|w| w.control_state.get(&super::pm_menubar::OPEN_ITEM_KEY)).copied().unwrap_or(0)
                     };
                     if click_y >= menu_y1 || open_item > 0 {
                         return self.dispatch_builtin_control(menu_hwnd, WM_BUTTON1DOWN, mp1, 0);

@@ -46,46 +46,44 @@
 //! the menu bar's handle.
 //!
 //! State: the open pull-down stays where the mouse code keeps it
-//! (`window_ulong[-1]`, 1-based); the keyboard state is in
-//! `window_ulong[-2]` ([`MenuMode::encode`]), which the renderer draws.
+//! (`control_state[-1]`, 1-based); the keyboard state is in
+//! `control_state[-2]` ([`MenuMode::encode`]), which the renderer draws.
 
 use super::constants::*;
 use super::pm_owner::{OwnerCall, OwnerCallKind, OwnerSetup};
 use super::pm_types::{MenuItem, OS2Message, WindowManager};
 use super::{Loader, MutexExt};
 
-/// Where Warpine keeps a window's private state among its `window_ulong`
-/// words: far below `QWL_MIN`, where no guest index reaches (code review
-/// 2026-12-03: the menu's keys were -1 to -7, which WinSetWindowULong
-/// could write and another program read).
+/// The keys of a window's `control_state`, Warpine's private state of a
+/// menu or title bar, go down from here.
 pub const PRIVATE_KEY_BASE: i32 = -0x1000;
 
-/// `window_ulong` key of the open pull-down (1-based item, 0 = none).
+/// `control_state` key of the open pull-down (1-based item, 0 = none).
 pub const OPEN_ITEM_KEY: i32 = PRIVATE_KEY_BASE - 1;
-/// `window_ulong` key of the keyboard menu mode ([`MenuMode::encode`]).
+/// `control_state` key of the keyboard menu mode ([`MenuMode::encode`]).
 pub const MENU_MODE_KEY: i32 = PRIVATE_KEY_BASE - 2;
 
-/// `window_ulong` key of the open cascade ([`Cascade::encode`]): the
+/// `control_state` key of the open cascade ([`Cascade::encode`]): the
 /// first level; deeper levels in [`CASCADE_KEYS`].
 pub const CASCADE_KEY: i32 = PRIVATE_KEY_BASE - 3;
 /// Cascade levels below a pull-down (TODO(unverified): PM's limit, if any;
 /// Warpine's own).
 pub const MAX_CASCADE_DEPTH: usize = 3;
-/// `window_ulong` keys of the open cascades, level by level: level `k + 1`
+/// `control_state` keys of the open cascades, level by level: level `k + 1`
 /// opens from a row of level `k` (level 0 is the pull-down).
 pub const CASCADE_KEYS: [i32; MAX_CASCADE_DEPTH] = [CASCADE_KEY, PRIVATE_KEY_BASE - 5, PRIVATE_KEY_BASE - 6];
 
 /// The open cascades of a menu, from the pull-down down.
-pub fn cascade_chain(ulong: &std::collections::HashMap<i32, u32>) -> Vec<Cascade> {
-    CASCADE_KEYS.iter().map_while(|k| ulong.get(k).copied().and_then(Cascade::decode)).collect()
+pub fn cascade_chain(state: &std::collections::HashMap<i32, u32>) -> Vec<Cascade> {
+    CASCADE_KEYS.iter().map_while(|k| state.get(k).copied().and_then(Cascade::decode)).collect()
 }
 
 /// Store `chain` as a menu's open cascades.
-pub fn set_cascade_chain(ulong: &mut std::collections::HashMap<i32, u32>, chain: &[Cascade]) {
+pub fn set_cascade_chain(state: &mut std::collections::HashMap<i32, u32>, chain: &[Cascade]) {
     for (i, k) in CASCADE_KEYS.iter().enumerate() {
         match chain.get(i) {
-            Some(c) => { ulong.insert(*k, c.encode()); }
-            None => { ulong.remove(k); }
+            Some(c) => { state.insert(*k, c.encode()); }
+            None => { state.remove(k); }
         }
     }
 }
@@ -157,7 +155,7 @@ impl Path {
         self
     }
 }
-/// `window_ulong` key of the pull-down row the pointer highlights
+/// `control_state` key of the pull-down row the pointer highlights
 /// (1-based; [`Loader::mouse_menu_hover`]).
 pub const HOVER_ROW_KEY: i32 = PRIVATE_KEY_BASE - 4;
 
@@ -265,7 +263,7 @@ pub fn cascade_offset(at: (i32, i32), parent: &MenuItem, row: usize, frame: (i32
 const DRAW_BAR_ONLY: u32 = 0x8000_0000;
 
 /// What the renderer draws of a menu bar, from its open pull-down `open`
-/// (`window_ulong[-1]`) and its keyboard menu mode `mode` (`[-2]`): the
+/// (`control_state[-1]`) and its keyboard menu mode `mode` (`[-2]`): the
 /// highlighted item (1-based) in the low word, the highlighted row
 /// (1-based) above it, and [`DRAW_BAR_ONLY`] when no pull-down shows.
 /// Without keyboard menu mode, the row the pointer highlights in the open
@@ -624,9 +622,9 @@ impl Loader {
     /// Close `menu`'s pull-down and its cascade (the mouse's state).
     pub(super) fn close_pulldown(&self, menu: u32) {
         if let Some(w) = self.shared.window_mgr.lock_or_recover().get_window_mut(menu) {
-            w.window_ulong.remove(&OPEN_ITEM_KEY);
-            set_cascade_chain(&mut w.window_ulong, &[]);
-            w.window_ulong.remove(&HOVER_ROW_KEY);
+            w.control_state.remove(&OPEN_ITEM_KEY);
+            set_cascade_chain(&mut w.control_state, &[]);
+            w.control_state.remove(&HOVER_ROW_KEY);
         }
     }
 
@@ -647,9 +645,9 @@ impl Loader {
         let (items, open, hover, chain, (x, y), face) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let Some(w) = wm.get_window(menu) else { return };
-            let ul = |k| w.window_ulong.get(&k).copied().unwrap_or(0);
+            let ul = |k| w.control_state.get(&k).copied().unwrap_or(0);
             let (ax, ay, _, _) = wm.get_abs_rect_in_frame(menu);
-            (w.menu_items.clone(), ul(OPEN_ITEM_KEY), ul(HOVER_ROW_KEY), cascade_chain(&w.window_ulong), (ax, ay),
+            (w.menu_items.clone(), ul(OPEN_ITEM_KEY), ul(HOVER_ROW_KEY), cascade_chain(&w.control_state), (ax, ay),
              wm.menu_face(menu))
         };
         let stop_waiting = || { self.shared.window_mgr.lock_or_recover().menu_hover_wait = None; };
@@ -734,8 +732,8 @@ impl Loader {
         {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let Some(w) = wm.get_window_mut(menu) else { return };
-            if let Some(r) = new_hover { w.window_ulong.insert(HOVER_ROW_KEY, r as u32 + 1); }
-            set_cascade_chain(&mut w.window_ulong, &new_chain);
+            if let Some(r) = new_hover { w.control_state.insert(HOVER_ROW_KEY, r as u32 + 1); }
+            set_cascade_chain(&mut w.control_state, &new_chain);
             let frame = wm.find_frame_for_hwnd(menu);
             wm.mark_dirty(frame);
         }
@@ -781,7 +779,7 @@ impl Loader {
     pub(super) fn mouse_cascade(&self, menu: u32, parent: &MenuItem, depth: usize, row: usize) {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let Some(w) = wm.get_window_mut(menu) else { return };
-        let mut chain = cascade_chain(&w.window_ulong);
+        let mut chain = cascade_chain(&w.control_state);
         let Some(sub) = menu_at(parent, &chain, depth).and_then(|m| m.children.get(row)) else { return };
         let was_open = chain.get(depth).is_some_and(|c| c.row == row);
         chain.truncate(depth);
@@ -789,7 +787,7 @@ impl Loader {
         if !was_open && depth < MAX_CASCADE_DEPTH {
             chain.push(Cascade { row, hilite: None });
         }
-        set_cascade_chain(&mut w.window_ulong, &chain);
+        set_cascade_chain(&mut w.control_state, &chain);
         if !was_open {
             for kind in std::iter::once(OwnerCallKind::MenuInit { id: sub.id }).chain(pulldown_owner_calls(sub)) {
                 wm.queue_owner_call(OwnerCall { control: menu, kind });
@@ -830,8 +828,8 @@ impl Loader {
     pub(super) fn menu_mode(&self, menu: u32) -> Option<MenuMode> {
         let wm = self.shared.window_mgr.lock_or_recover();
         let w = wm.get_window(menu)?;
-        let mode = w.window_ulong.get(&MENU_MODE_KEY).copied().and_then(MenuMode::decode)?;
-        Some(mode.with_chain(&cascade_chain(&w.window_ulong)))
+        let mode = w.control_state.get(&MENU_MODE_KEY).copied().and_then(MenuMode::decode)?;
+        Some(mode.with_chain(&cascade_chain(&w.control_state)))
     }
 
     /// Put `menu` into `mode` (`None`: out of menu mode), with the
@@ -848,18 +846,18 @@ impl Loader {
             let Some(w) = wm.get_window_mut(menu) else { return };
             match mode {
                 Some(m) => {
-                    w.window_ulong.insert(MENU_MODE_KEY, m.encode());
-                    set_cascade_chain(&mut w.window_ulong, &m.chain());
+                    w.control_state.insert(MENU_MODE_KEY, m.encode());
+                    set_cascade_chain(&mut w.control_state, &m.chain());
                     match m.row {
-                        Some(_) => { w.window_ulong.insert(OPEN_ITEM_KEY, m.item as u32 + 1); }
-                        None => { w.window_ulong.remove(&OPEN_ITEM_KEY); }
+                        Some(_) => { w.control_state.insert(OPEN_ITEM_KEY, m.item as u32 + 1); }
+                        None => { w.control_state.remove(&OPEN_ITEM_KEY); }
                     }
                 }
                 None => {
-                    w.window_ulong.remove(&MENU_MODE_KEY);
-                    w.window_ulong.remove(&OPEN_ITEM_KEY);
-                    set_cascade_chain(&mut w.window_ulong, &[]);
-                    w.window_ulong.remove(&HOVER_ROW_KEY);
+                    w.control_state.remove(&MENU_MODE_KEY);
+                    w.control_state.remove(&OPEN_ITEM_KEY);
+                    set_cascade_chain(&mut w.control_state, &[]);
+                    w.control_state.remove(&HOVER_ROW_KEY);
                 }
             }
             let frame = wm.find_frame_for_hwnd(menu);
@@ -951,7 +949,7 @@ impl Loader {
         let ch = if fs & KC_CHAR != 0 { char::from_u32(msg.mp2 & 0xFF) } else { None };
         let (items, style, default) = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            wm.get_window(menu).map(|w| (w.menu_items.clone(), wm.menu_cascade_style(menu), w.window_ulong.get(&super::pm_menuitems::DEFAULT_ITEM_KEY).copied()))
+            wm.get_window(menu).map(|w| (w.menu_items.clone(), wm.menu_cascade_style(menu), w.control_state.get(&super::pm_menuitems::DEFAULT_ITEM_KEY).copied()))
                 .unwrap_or_default()
         };
         let key = conditional_key(&items, mode, vk, ch, |row| super::pm_menuitems::conditional_choice(style, default, row))
@@ -1304,7 +1302,7 @@ mod tests {
         assert_eq!(f.key(VK_DOWN, false).1, WM_NULL);
         assert_eq!(f.mode(), Some(at(0, Some(0))));
         let open = f.l.shared.window_mgr.lock_or_recover().get_window(f.menu)
-            .and_then(|w| w.window_ulong.get(&OPEN_ITEM_KEY).copied());
+            .and_then(|w| w.control_state.get(&OPEN_ITEM_KEY).copied());
         assert_eq!(open, Some(1), "the pull-down is dropped");
         f.key(VK_DOWN, false);
         assert_eq!(f.key(VK_ENTER, false).1, WM_NULL, "the menu takes Enter");
@@ -1320,7 +1318,7 @@ mod tests {
         };
         assert!(posted.contains(&(f.client, WM_COMMAND, 14)), "Exit chosen: {posted:?}");
         let open = f.l.shared.window_mgr.lock_or_recover().get_window(f.menu)
-            .and_then(|w| w.window_ulong.get(&OPEN_ITEM_KEY).copied());
+            .and_then(|w| w.control_state.get(&OPEN_ITEM_KEY).copied());
         assert_eq!(open, None, "and the pull-down closed");
         assert_eq!(f.key(VK_DOWN, false).1, WM_CHAR, "keys go to the client again");
     }
@@ -1414,7 +1412,7 @@ mod tests {
             std::mem::take(&mut wm.owner_calls).into_iter().map(|c| c.kind).collect::<Vec<_>>()
         };
         let hover = || loader.shared.window_mgr.lock_or_recover().get_window(menu).unwrap()
-            .window_ulong.get(&HOVER_ROW_KEY).copied().unwrap_or(0);
+            .control_state.get(&HOVER_ROW_KEY).copied().unwrap_or(0);
         take();
         // Rows of 16 pels below the bar's bottom at 440: About [424, 440), Exit [408, 424).
         loader.dispatch_builtin_control(menu, WM_MOUSEMOVE, 6 | (430 << 16), 0);
@@ -1494,7 +1492,7 @@ mod tests {
         // open_item should now be 1 (1-based index 0)
         let open_item = loader.shared.window_mgr.lock_or_recover()
             .get_window(menu_hwnd).unwrap()
-            .window_ulong.get(&super::super::pm_menubar::OPEN_ITEM_KEY).copied().unwrap_or(0);
+            .control_state.get(&super::super::pm_menubar::OPEN_ITEM_KEY).copied().unwrap_or(0);
         assert_eq!(open_item, 1, "open_item should be 1 after clicking File");
 
         // --- Step 2: click on "Exit" (child index 1) in the dropdown ---
@@ -1507,7 +1505,7 @@ mod tests {
         // Dropdown should be closed
         let open_item = loader.shared.window_mgr.lock_or_recover()
             .get_window(menu_hwnd).unwrap()
-            .window_ulong.get(&super::super::pm_menubar::OPEN_ITEM_KEY).copied().unwrap_or(0);
+            .control_state.get(&super::super::pm_menubar::OPEN_ITEM_KEY).copied().unwrap_or(0);
         let keeps = exit_attr & super::super::constants::MIA_NODISMISS != 0;
         assert_eq!(open_item, u32::from(keeps), "the pull-down closes after Exit unless MIA_NODISMISS");
         // WM_MENUSELECT(TRUE) decides; without a window procedure the

@@ -346,7 +346,7 @@ impl WindowManager {
         let root = self.menu_root(menu);
         let style = self.menu_cascade_style(root);
         let default = (style & MS_CONDITIONALCASCADE != 0)
-            .then(|| self.get_window(root).and_then(|w| w.window_ulong.get(&DEFAULT_ITEM_KEY).copied())).flatten();
+            .then(|| self.get_window(root).and_then(|w| w.control_state.get(&DEFAULT_ITEM_KEY).copied())).flatten();
         let marked = with_default_mark(items, style, default).unwrap_or_else(|| items.clone());
         Some((marked, default))
     }
@@ -550,14 +550,14 @@ impl Loader {
                 let cascade = wm.get_window(menu).is_some_and(|w| w.style & MS_CONDITIONALCASCADE != 0);
                 let Some(w) = wm.get_window_mut(root) else { return ok(false) };
                 if !cascade || item_path(&w.menu_items, mp1 as u16, true).is_none() { return ok(false); }
-                w.window_ulong.insert(DEFAULT_ITEM_KEY, mp1 & 0xFFFF);
+                w.control_state.insert(DEFAULT_ITEM_KEY, mp1 & 0xFFFF);
                 true
             }
             MM_QUERYDEFAULTITEMID => {
                 let wm = self.shared.window_mgr.lock_or_recover();
                 let cascade = wm.get_window(menu).is_some_and(|w| w.style & MS_CONDITIONALCASCADE != 0);
                 let id = wm.get_window(root).filter(|_| cascade)
-                    .and_then(|w| w.window_ulong.get(&DEFAULT_ITEM_KEY).copied()).unwrap_or(0);
+                    .and_then(|w| w.control_state.get(&DEFAULT_ITEM_KEY).copied()).unwrap_or(0);
                 return Some(ApiResult::Normal(id));
             }
             MM_DELETEITEM | MM_REMOVEITEM => {
@@ -1129,7 +1129,7 @@ mod tests {
         let (items, style, default) = {
             let wm = l.shared.window_mgr.lock_or_recover();
             let w = wm.get_window(menu).unwrap();
-            (w.menu_items.clone(), w.style, w.window_ulong.get(&DEFAULT_ITEM_KEY).copied())
+            (w.menu_items.clone(), w.style, w.control_state.get(&DEFAULT_ITEM_KEY).copied())
         };
         let choice = |r: &MenuItem| conditional_choice(style, default, r);
         let on_row = MenuMode { item: 0, row: Some(1), sub: Path::EMPTY };

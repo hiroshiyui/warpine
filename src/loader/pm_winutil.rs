@@ -279,6 +279,7 @@ impl super::Loader {
                 if !self.check_desktop_arg(vcpu_id, read_stack(4)) { return Some(ApiResult::Normal(0)); }
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 let hps = wm.create_ps(HWND_DESKTOP);
+                if hps == 0 { drop(wm); return Some(self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY)); }
                 if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.origin = PsOrigin::Cached; }
                 ApiResult::Normal(hps)
             }
@@ -294,6 +295,7 @@ impl super::Loader {
                 let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return Some(ApiResult::Normal(0)); };
                 if wm.get_window(hwnd).is_none() { return Some(ApiResult::Normal(0)); }
                 let hps = wm.create_ps(hwnd);
+                if hps == 0 { drop(wm); return Some(self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY)); }
                 if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.origin = PsOrigin::Cached; }
                 ApiResult::Normal(hps)
             }

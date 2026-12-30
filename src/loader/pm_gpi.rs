@@ -296,6 +296,7 @@ impl super::Loader {
                 let assoc = opts & GPIA_ASSOC != 0;
                 let hwnd = match dc { Some(DeviceContext::Window(w)) if assoc => w, _ => 0 };
                 let hps = wm.create_ps(hwnd);
+                if hps == 0 { drop(wm); return self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY); }
                 if let Some(ps) = wm.ps_map.get_mut(&hps) {
                     if assoc { ps.hdc = hdc; }
                     ps.coords = super::pm_xform::CoordState::with_page(opts, page);

@@ -262,7 +262,7 @@ impl WindowManager {
     /// else whether the frame is active.
     pub fn title_hilite(&self, frame: u32, active: bool) -> bool {
         let set = self.find_child_by_id(frame, FID_TITLEBAR).and_then(|t| self.get_window(t))
-            .and_then(|t| t.window_ulong.get(&TITLEBAR_HILITE_KEY).copied());
+            .and_then(|t| t.control_state.get(&TITLEBAR_HILITE_KEY).copied());
         match set {
             Some(v) if (v & HILITE_WHEN_ACTIVE != 0) == active => v & HILITE_ON != 0,
             _ => active,
@@ -272,7 +272,7 @@ impl WindowManager {
     /// `TBM_SETHILITE` on title bar `title` of `frame`, the frame being `active`.
     pub fn set_title_hilite(&mut self, title: u32, frame: u32, on: bool, active: bool) {
         if let Some(w) = self.get_window_mut(title) {
-            w.window_ulong.insert(TITLEBAR_HILITE_KEY, (u32::from(on) * HILITE_ON) | (u32::from(active) * HILITE_WHEN_ACTIVE));
+            w.control_state.insert(TITLEBAR_HILITE_KEY, (u32::from(on) * HILITE_ON) | (u32::from(active) * HILITE_WHEN_ACTIVE));
         }
         self.mark_dirty(frame);
     }
@@ -442,6 +442,38 @@ pub struct Swp {
     pub hwnd: u32,
 }
 
+/// What Warpine loaded for a frame of the program's: the accelerator table
+/// `FCF_ACCELTABLE` names and the icon `FCF_ICON` names; 0 for none. The
+/// program never made them, so nobody but the frame's end frees them.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct FrameResources {
+    pub accel: u32,
+    pub icon: u32,
+}
+
+impl WindowManager {
+    /// `frame` has `accel` and `icon` of its own from now on; those it had
+    /// before go.
+    pub(super) fn keep_frame_resources(&mut self, frame: u32, accel: Option<u32>, icon: Option<u32>) {
+        let had = self.frame_resources.get(&frame).copied().unwrap_or_default();
+        let new = FrameResources { accel: accel.unwrap_or(had.accel), icon: icon.unwrap_or(had.icon) };
+        if new == FrameResources::default() { return; }
+        self.frame_resources.insert(frame, new);
+        self.free_frame_resources(FrameResources {
+            accel: if new.accel == had.accel { 0 } else { had.accel },
+            icon: if new.icon == had.icon { 0 } else { had.icon },
+        });
+    }
+
+    /// Free what a frame that is gone had. A table the program has set
+    /// elsewhere meanwhile (`WinQueryAccelTable`, `WinSetAccelTable`) stays.
+    pub(super) fn free_frame_resources(&mut self, r: FrameResources) {
+        let used = self.window_accel.values().chain(self.queue_accel.values()).any(|&h| h == r.accel);
+        if r.accel != 0 && !used { self.destroy_accel_table(r.accel); }
+        if r.icon != 0 { self.pending_pointer_frees.push(r.icon); }
+    }
+}
+
 impl Loader {
     /// Read `SWP` number `i` of the array at `pswp`.
     fn read_swp(&self, pswp: GuestPtr, i: u32) -> Option<Swp> {
@@ -497,11 +529,14 @@ impl Loader {
         let (hmod, id) = (hmod as u32, id as u32);
         let menu_items = if fl & FCF_MENU != 0 { self.load_menu_resource(hmod, id, tid) } else { None };
         let accel = if fl & FCF_ACCELTABLE != 0 { self.load_accel_table(hmod, id) } else { None };
-        let icon = if fl & FCF_ICON != 0 { self.load_frame_icon(hmod, id, tid) } else { None };
-        if let Some(hptr) = icon { self.frame_icon_message(frame, WM_SETICON, hptr); }
+        let icon = if fl & FCF_ICON != 0 { self.load_frame_icon(hmod, id) } else { None };
         {
             // Another thread may have destroyed it meanwhile.
-            let Some(mut wm) = self.checked_hwnd(tid, frame, false) else { return ApiResult::Normal(0) };
+            let Some(mut wm) = self.checked_hwnd(tid, frame, false) else {
+                self.free_unused_resources(accel, icon);
+                return ApiResult::Normal(0);
+            };
+            wm.keep_frame_resources(frame, accel, icon);
             let hmq = wm.get_window(frame).map_or(0, |w| w.hmq);
             if let Some(w) = wm.get_window_mut(frame) {
                 w.frame_flags |= fl;
@@ -524,9 +559,18 @@ impl Loader {
             let top_level = wm.get_window(frame).is_some_and(|w| w.parent == 0 || w.parent == HWND_DESKTOP);
             if top_level && !wm.z_order.contains(&frame) { wm.z_push_top(frame); }
         }
+        if let Some(hptr) = icon { self.frame_icon_message(frame, WM_SETICON, hptr); }
+        self.free_pending_guest_blocks();
         self.relayout_frame(frame);
         self.shared.window_mgr.lock_or_recover().mark_all_dirty();
         ApiResult::Normal(1)
+    }
+
+    /// Free the table and the icon loaded for a frame that was not made.
+    pub(super) fn free_unused_resources(&self, accel: Option<u32>, icon: Option<u32>) {
+        let r = FrameResources { accel: accel.unwrap_or(0), icon: icon.unwrap_or(0) };
+        self.shared.window_mgr.lock_or_recover().free_frame_resources(r);
+        self.free_pending_guest_blocks();
     }
 
     /// Create the frame scroll bars named by `fl` (`FCF_VERTSCROLL`,
@@ -777,13 +821,13 @@ impl Loader {
 
     /// The frame icon `FCF_ICON` names: the `RT_POINTER` resource `id` of
     /// module `hmod` as a new pointer (`None` when there is none).
-    pub(super) fn load_frame_icon(&self, hmod: u32, id: u32, tid: u32) -> Option<u32> {
+    pub(super) fn load_frame_icon(&self, hmod: u32, id: u32) -> Option<u32> {
         let id = u16::try_from(id).ok()?;
         let res = self.shared.resource_mgr.lock_or_recover().find(hmod, crate::lx::header::RT_POINTER, id)?;
         let bytes = self.guest_read_bytes(res.0, res.1 as usize)?;
         let (image, mini) = super::pm_pointer::pointer_from_resource(&bytes)?;
         let shape = crate::gui::pointer::PointerShape::Image(std::sync::Arc::new(image));
-        self.shared.pointers.lock_or_recover().create_with_mini(shape, mini, tid)
+        self.shared.pointers.lock_or_recover().create_with_mini(shape, mini, super::pm_pointer::PROCESS_OWNER)
     }
 
     /// `WinDefWindowProc` for the frame formatting messages of a frame

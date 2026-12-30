@@ -164,7 +164,7 @@ zone = "host"
 label = "PM window manager: PMWIN windows, messages, hooks (ADR-0026), input, painting, presentation parameters, atoms, DDE, dialogs embedded in windows (ADR-0042)"
 modules = [
   "loader/pm_win.rs", "loader/pm_create.rs", "loader/pm_defproc.rs", "loader/pm_msgqueue.rs", "loader/pm_menu.rs", "loader/pm_timer.rs", "loader/pm_sysvalue.rs", "loader/pm_codepage.rs",
-  "loader/pm_answering.rs", "loader/pm_types.rs", "loader/pm_window.rs", "loader/pm_winutil.rs", "loader/pm_track.rs", "loader/track.rs", "loader/pm_input.rs", "loader/im32.rs",
+  "loader/pm_answering.rs", "loader/pm_types.rs", "loader/pm_window.rs", "loader/pm_words.rs", "loader/pm_winutil.rs", "loader/pm_track.rs", "loader/track.rs", "loader/pm_input.rs", "loader/im32.rs",
   "loader/pm_dialog.rs", "loader/res_templates.rs", "loader/res_file.rs", "loader/translate.rs", "loader/pointer_codec.rs", "loader/pm_msgbox.rs", "loader/pm_destroy.rs", "loader/pm_error.rs",
   "loader/pm_pointer.rs", "loader/pm_minmax.rs", "loader/pm_sysmenu.rs", "loader/pm_sysmodal.rs", "loader/pm_menubar.rs", "loader/pm_menuitems.rs", "loader/pm_paint.rs",
   "loader/pm_query.rs", "loader/pm_keystate.rs", "loader/pm_syscolor.rs", "loader/pm_rect.rs",

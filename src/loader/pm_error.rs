@@ -211,14 +211,14 @@ impl super::Loader {
     /// Whether `hwnd` is valid ([`Self::pm_check_hwnd`]) and window-word
     /// `index` of `size` bytes is in range for it ([`window_word_in_range`],
     /// else `PMERR_PARAMETER_OUT_OF_RANGE`), both under one lock.
-    pub(super) fn pm_check_window_word(&self, tid: u32, hwnd: u32, index: i32, size: u32) -> bool {
-        let Some(wm) = self.checked_hwnd(tid, hwnd, false) else { return false };
-        let ok = window_word_in_range(&wm, hwnd, index, size);
+    /// The guard comes back, for the call to use the word under.
+    pub(super) fn checked_window_word(&self, tid: u32, hwnd: u32, index: i32, size: u32)
+        -> Option<super::mutex_ext::OrderedGuard<'_, super::pm_types::WindowManager>> {
+        let wm = self.checked_hwnd(tid, hwnd, false)?;
+        if window_word_in_range(&wm, hwnd, index, size) { return Some(wm); }
         drop(wm);
-        if !ok {
-            self.pm_error(tid, PMERR_PARAMETER_OUT_OF_RANGE);
-        }
-        ok
+        self.pm_error(tid, PMERR_PARAMETER_OUT_OF_RANGE);
+        None
     }
 
     /// Whether thread `tid` has a message queue.
@@ -608,6 +608,7 @@ mod tests {
         assert_eq!(call(&loader, 0, ORD_WIN_QUERY_WINDOW_ULONG, &[hwnd, 4]), 0xCAFE);
         assert_eq!(call(&loader, 0, ORD_WIN_SET_WINDOW_USHORT, &[hwnd, 6, 0xBEEF]), 1);
         assert_eq!(call(&loader, 0, ORD_WIN_QUERY_WINDOW_USHORT, &[hwnd, 6]), 0xBEEF);
+        assert_eq!(call(&loader, 0, ORD_WIN_QUERY_WINDOW_ULONG, &[hwnd, 4]), 0xBEEF_CAFE, "bytes of one area");
         assert_eq!(call(&loader, 0, ORD_WIN_QUERY_WINDOW_ULONG, &[hwnd, QWL_STYLE as u32]), 0);
         assert_eq!(call(&loader, 0, ORD_WIN_QUERY_WINDOW_ULONG, &[hwnd, QWL_MIN as u32]), 0);
         assert_eq!(call(&loader, 0, ORD_WIN_QUERY_WINDOW_USHORT, &[hwnd, QWS_MIN as u32]), 0);
@@ -627,7 +628,7 @@ mod tests {
             assert_eq!(call(&loader, 0, *ordinal, args), 0, "{name} fails");
             assert_eq!(last_error(&loader, 0), err(PMERR_PARAMETER_OUT_OF_RANGE), "{name}");
         }
-        assert_eq!(call(&loader, 0, ORD_WIN_QUERY_WINDOW_ULONG, &[hwnd, 4]), 0xCAFE, "unchanged");
+        assert_eq!(call(&loader, 0, ORD_WIN_QUERY_WINDOW_ULONG, &[hwnd, 4]), 0xBEEF_CAFE, "unchanged");
     }
 
     /// Frames and built-in windows take words without their class's
@@ -657,12 +658,6 @@ mod tests {
             assert_eq!(last_error(&loader, 0), err(PMERR_PARAMETER_OUT_OF_RANGE));
             assert_eq!(call(&loader, 0, ORD_WIN_SET_WINDOW_USHORT, &[hwnd, 0x7FFF_FFFF, 7]), 0);
         }
-        // Setting every index the guest may name adds a bounded number of words.
-        for index in (0..0x4000u32).step_by(4) {
-            call(&loader, 0, ORD_WIN_SET_WINDOW_ULONG, &[control, index, 1]);
-        }
-        let words = loader.shared.window_mgr.lock_or_recover().get_window(control).unwrap().window_ulong.len();
-        assert!(words <= MAX_UNKNOWN_WINDOW_DATA as usize / 4 + 1, "{words} words");
     }
 
     #[test]
@@ -837,7 +832,10 @@ mod tests {
         let m = OS2Message { hwnd: 0, msg: 0x1000, mp1: 0, mp2: 0, time: 0, x: 0, y: 0, wide: None };
         let mut q = mq.lock_or_recover();
         for _ in 0..MAX_POSTED_MESSAGES { assert!(q.post(m.clone())); }
-        assert!(!q.post(m), "past the cap");
+        assert!(!q.post(m.clone()), "past the cap");
         assert_eq!(q.messages.len(), MAX_POSTED_MESSAGES);
+        // A WM_PAINT is asked for once and must come.
+        assert!(q.post(OS2Message { msg: WM_PAINT, ..m.clone() }));
+        q.messages.pop_back();
     }
 }

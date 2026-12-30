@@ -283,7 +283,7 @@ impl Default for PointerManager {
 /// The owner of a created pointer whose thread ended: no thread's id
 /// (owners are vCPU ids, and the main thread's is 0, so 0 made its
 /// pointers any thread's to destroy; code review 2026-12-12).
-const PROCESS_OWNER: u32 = u32::MAX;
+pub(super) const PROCESS_OWNER: u32 = u32::MAX;
 
 impl PointerManager {
     /// The handle of system pointer `sptr` (shared, never destroyed).

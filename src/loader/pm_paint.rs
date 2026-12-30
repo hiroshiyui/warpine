@@ -33,7 +33,7 @@ use super::guest_ptr::GuestPtr;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use crate::gui::region::{RRect, Region, SetOp};
-use super::pm_rect::{Rectl, EMPTY_RECTL};
+use super::pm_rect::{Rectl, EMPTY_RECTL, RECTL_SIZE};
 use super::pm_types::{OS2Message, PsOrigin, WindowManager};
 use super::{ApiResult, Loader};
 use crate::gui::surface::{AreaFill, Pattern};
@@ -518,6 +518,10 @@ impl Loader {
         let (Ok(scroll), Ok(clip)) = (read(prcl_scroll), read(prcl_clip)) else {
             return ApiResult::Normal(RGN_ERROR);
         };
+        // Nothing is scrolled when the caller cannot be told what to paint.
+        if !prcl_update.is_null() && !self.output_ok_at(prcl_update, RECTL_SIZE as usize) {
+            return ApiResult::Normal(RGN_ERROR);
+        }
         if self.scroll_update_region(tid, hrgn).is_err() { return ApiResult::Normal(RGN_ERROR); }
         let (dx, dy) = (dx.clamp(-MAX_SCROLL, MAX_SCROLL), dy.clamp(-MAX_SCROLL, MAX_SCROLL));
 
@@ -679,6 +683,12 @@ impl Loader {
     pub(super) fn win_begin_paint(&self, vcpu_id: u32, hwnd: u32, hps_in: u32, prcl: GuestPtr) -> ApiResult {
         // Checked and the PS made under one lock (ADR-0191 rule 2).
         let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0) };
+        // The update region goes with this call: a rectangle nobody can be
+        // told is refused before (ADR-0193 rule 6).
+        if !prcl.is_null() && !self.output_ok_at(prcl, RECTL_SIZE as usize) {
+            drop(wm);
+            return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
+        }
         // A presentation space given must be one (PM Reference:
         // PMERR_INV_HPS, NULLHANDLE returned).
         if hps_in != 0 && !wm.ps_map.contains_key(&hps_in) {
@@ -690,6 +700,7 @@ impl Loader {
             hps_in
         } else {
             let h = wm.create_ps(hwnd);
+            if h == 0 { drop(wm); return self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY); }
             if let Some(ps) = wm.ps_map.get_mut(&h) { ps.origin = PsOrigin::Paint; }
             h
         };
@@ -833,6 +844,22 @@ mod tests {
         (loader, hmq, win, child)
     }
 
+    /// A rectangle the caller cannot be told is refused before the update
+    /// region is taken or anything scrolled.
+    #[test]
+    fn a_bad_rectangle_costs_neither_the_update_region_nor_a_scroll() {
+        let (loader, _, win, _) = setup();
+        call(&loader, ORD_WIN_INVALIDATE_RECT, &[win, 0, 0]);
+        let before = update(&loader, win);
+        assert!(!before.is_empty());
+        assert_eq!(call(&loader, 703, &[win, 0, 0xFFFF_FFF0]), 0);
+        assert_eq!(loader.shared.pm_errors.take(0), error_id(0x8, PMERR_INVALID_PARAMETERS));
+        assert_eq!(update(&loader, win), before);
+        assert!(loader.shared.window_mgr.lock_or_recover().ps_map.is_empty());
+        assert_eq!(call(&loader, 849, &[win, 5, 0, 0, 0, 0, 0xFFFF_FFF0, SW_INVALIDATERGN]), RGN_ERROR);
+        assert_eq!(update(&loader, win), before);
+    }
+
     fn paints(loader: &Loader, hmq: u32) -> Vec<u32> {
         let wm = loader.shared.window_mgr.lock_or_recover();
         let mq = wm.get_mq(hmq).unwrap();
@@ -846,6 +873,7 @@ mod tests {
 
     const ORD_WIN_FILL_RECT: u32 = 743;
     const ORD_WIN_GET_PS: u32 = 757;
+    const ORD_WIN_GET_CLIP_PS: u32 = 749;
     const ORD_WIN_END_PAINT: u32 = 738;
     const ORD_WIN_SHOW_WINDOW: u32 = 883;
     const ORD_WIN_UPDATE_WINDOW: u32 = 892;
@@ -1500,5 +1528,25 @@ mod tests {
         drop(s);
         drop(wm);
         assert_eq!(call_pmwin(&loader, &mut vcpu, ORD_WIN_FILL_RECT, &[0xDEAD, prcl, 0]), 0, "no such PS");
+    }
+
+    /// Each presentation space keeps memory of Warpine's: a program with
+    /// too many gets no more from any call, and one given back makes room.
+    #[test]
+    fn presentation_spaces_have_a_bound() {
+        let loader = Loader::new_mock();
+        call(&loader, ORD_WIN_CREATE_MSG_QUEUE, &[1, 0]);
+        let mut wm = loader.shared.window_mgr.lock_or_recover();
+        let hwnd = wm.create_window("C".into(), HWND_DESKTOP, 0);
+        let first = wm.create_ps(hwnd);
+        while wm.create_ps(hwnd) != 0 {}
+        assert_eq!(wm.ps_map.len(), crate::loader::MAX_PRESENTATION_SPACES);
+        drop(wm);
+        for (ordinal, args) in [(ORD_WIN_GET_PS, vec![hwnd]), (ORD_WIN_GET_CLIP_PS, vec![hwnd, 0, 0]), (ORD_WIN_BEGIN_PAINT, vec![hwnd, 0, 0])] {
+            assert_eq!(call(&loader, ordinal, &args), 0, "ordinal {ordinal}");
+            assert_eq!(last_error(&loader), error_id(SEVERITY_ERROR, PMERR_INSUFFICIENT_MEMORY), "ordinal {ordinal}");
+        }
+        loader.shared.window_mgr.lock_or_recover().remove_ps(first);
+        assert_ne!(call(&loader, ORD_WIN_GET_PS, &[hwnd]), 0);
     }
 }

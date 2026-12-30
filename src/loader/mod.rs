@@ -45,6 +45,7 @@ mod pm_destroy;
 pub mod pm_pointer;
 mod pm_window;
 mod pm_winutil;
+pub mod pm_words;
 mod session_restore;
 pub mod session_record;
 mod dos_misc;
@@ -1581,7 +1582,7 @@ impl Loader {
             WM_BUTTON1DOWN if class_name == "#Menu" => {
                 // A click ends keyboard menu mode (pm_menubar.rs).
                 if let Some(w) = self.shared.window_mgr.lock_or_recover().get_window_mut(hwnd) {
-                    w.window_ulong.remove(&pm_menubar::MENU_MODE_KEY);
+                    w.control_state.remove(&pm_menubar::MENU_MODE_KEY);
                 }
                 // Hit-test: is click in the menu bar or in an open dropdown?
                 // Coordinates in mp1 are frame-relative OS/2 bottom-left.
@@ -1592,7 +1593,7 @@ impl Loader {
                     let wm = self.shared.window_mgr.lock_or_recover();
                     let win = wm.get_window(hwnd);
                     let it = win.map(|w| w.menu_items.clone()).unwrap_or_default();
-                    let oi = win.and_then(|w| w.window_ulong.get(&pm_menubar::OPEN_ITEM_KEY)).copied().unwrap_or(0);
+                    let oi = win.and_then(|w| w.control_state.get(&pm_menubar::OPEN_ITEM_KEY)).copied().unwrap_or(0);
                     (it, oi, wm.menu_face(hwnd))
                 };
 
@@ -1622,10 +1623,10 @@ impl Loader {
                         {
                             let mut wm = self.shared.window_mgr.lock_or_recover();
                             if let Some(win) = wm.get_window_mut(hwnd) {
-                                pm_menubar::set_cascade_chain(&mut win.window_ulong, &[]);
-                                win.window_ulong.remove(&pm_menubar::HOVER_ROW_KEY);
-                                if new_open == 0 { win.window_ulong.remove(&pm_menubar::OPEN_ITEM_KEY); }
-                                else { win.window_ulong.insert(pm_menubar::OPEN_ITEM_KEY, new_open); }
+                                pm_menubar::set_cascade_chain(&mut win.control_state, &[]);
+                                win.control_state.remove(&pm_menubar::HOVER_ROW_KEY);
+                                if new_open == 0 { win.control_state.remove(&pm_menubar::OPEN_ITEM_KEY); }
+                                else { win.control_state.insert(pm_menubar::OPEN_ITEM_KEY, new_open); }
                             }
                             // Owner-drawn items of the opening pull-down are
                             // drawn by the owner (pm_owner.rs).
@@ -1651,7 +1652,7 @@ impl Loader {
                         let drop_x = self.pulldown_x(&items, idx, x, face);
                         let chain = {
                             let wm = self.shared.window_mgr.lock_or_recover();
-                            wm.get_window(hwnd).map(|w| pm_menubar::cascade_chain(&w.window_ulong)).unwrap_or_default()
+                            wm.get_window(hwnd).map(|w| pm_menubar::cascade_chain(&w.control_state)).unwrap_or_default()
                         };
                         // The deepest open menu under the click (pm_menubar.rs):
                         // a row with a submenu opens or closes it, another
@@ -1662,7 +1663,7 @@ impl Loader {
                             // A conditional cascade's row chooses its default.
                             let (style, default) = {
                                 let wm = self.shared.window_mgr.lock_or_recover();
-                                wm.get_window(hwnd).map_or((0, None), |w| (wm.menu_cascade_style(hwnd), w.window_ulong.get(&pm_menuitems::DEFAULT_ITEM_KEY).copied()))
+                                wm.get_window(hwnd).map_or((0, None), |w| (wm.menu_cascade_style(hwnd), w.control_state.get(&pm_menuitems::DEFAULT_ITEM_KEY).copied()))
                             };
                             if let Some(c) = pm_menuitems::conditional_choice(style, default, child) {
                                 let keep = pm_menubar::keeps_open(&items, c.id);

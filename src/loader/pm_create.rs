@@ -179,6 +179,9 @@ impl super::Loader {
         // A class name is an atom's (NULL and unreadable ones read as "").
         if name.is_empty() || name.len() > super::pm_atom::MAX_ATOM_NAME { return self.pm_fail(vcpu_id, PMERR_INVALID_ATOM_NAME); }
         if !self.pm_check_flags(vcpu_id, style, super::pm_flags::CLASS_STYLES) { return ApiResult::Normal(0); }
+        if cb_window_data > super::pm_words::MAX_CLASS_WINDOW_DATA {
+            return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);
+        }
         let mut wm = self.shared.window_mgr.lock_or_recover();
         wm.register_class(name.clone(), pfn_wp, style);
         wm.set_class_window_data(&name, cb_window_data);
@@ -247,7 +250,7 @@ impl super::Loader {
         let (hmod, id) = (args.hmod, args.id_resources);
         let menu_items = if asks(FCF_MENU) { self.load_menu_resource(hmod, id, vcpu_id) } else { None };
         let accel = if asks(FCF_ACCELTABLE) { self.load_accel_table(hmod, id) } else { None };
-        let icon = if asks(FCF_ICON) { self.load_frame_icon(hmod, id, vcpu_id) } else { None };
+        let icon = if asks(FCF_ICON) { self.load_frame_icon(hmod, id) } else { None };
         let tasklist_title = asks(FCF_TASKLIST)
             .then(|| (super::codepage::cp_encode(&title, codepage), title.clone()));
         StdFrame { class_name, title, flags, menu_items, accel, icon, tasklist_title, codepage }
@@ -258,7 +261,10 @@ impl super::Loader {
     /// `PMERR_INVALID_HWND`, when another thread destroyed its parent
     /// meanwhile.
     fn make_std_window(&self, vcpu_id: u32, args: &StdWindowArgs, frame: &mut StdFrame) -> Option<MadeStdWindow> {
-        let mut wm = self.checked_hwnd(vcpu_id, args.parent, true)?;
+        let Some(mut wm) = self.checked_hwnd(vcpu_id, args.parent, true) else {
+            self.free_unused_resources(frame.accel, frame.icon);
+            return None;
+        };
         let hmq = wm.tid_to_hmq.get(&vcpu_id).copied().unwrap_or(0);
         let h_frame = wm.create_window(frame.class_name.clone(), args.parent, hmq);
         let start = wm.start_options.take();
@@ -268,6 +274,7 @@ impl super::Loader {
         wm.init_std_client(h_client, args.client_style, &frame.class_name);
         if let Some(items) = frame.menu_items.take() { wm.add_std_menu(h_frame, items); }
         if let Some(haccel) = frame.accel { wm.set_window_accel(h_frame, haccel); }
+        wm.keep_frame_resources(h_frame, frame.accel, frame.icon);
         // FCF_VERTSCROLL / FCF_HORZSCROLL (pm_frame.rs).
         Self::add_frame_scroll_bars(&mut wm, h_frame, frame.flags, hmq);
         // The title bar, system menu and min / max controls (ADR-0142).

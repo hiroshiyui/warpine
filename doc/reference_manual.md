@@ -3527,8 +3527,8 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 |---|---|
 | `WinAddAtom`, `WinFindAtom` | `ATOM_NAME_NOT_FOUND`, `INVALID_ATOM_NAME`, `INVALID_HATOMTBL`, `INVALID_INTEGER_ATOM` |
 | `WinAlarm` | `INVALID_HWND`, `INVALID_PARM` |
-| `WinBeginEnumWindows`, `WinCalcFrameRect`, `WinCreateMenu`, `WinDestroyWindow`, `WinDismissDlg`, `WinEnableWindow`, `WinEnableWindowUpdate`, `WinEnumDlgItem`, `WinFlashWindow`, `WinGetKeyState`, `WinGetPS`, `WinGetPhysKeyState`, `WinIsChild`, `WinIsWindow`, `WinIsWindowEnabled`, `WinIsWindowShowing`, `WinIsWindowVisible`, `WinMapWindowPoints`, `WinMultWindowFromIDs`, `WinOpenWindowDC`, `WinPostMsg`, `WinProcessDlg`, `WinQueryAccelTable`, `WinQueryActiveWindow`, `WinQueryAnchorBlock`, `WinQueryCapture`, `WinQueryDlgItemShort`, `WinQueryFocus`, `WinQueryObjectWindow`, `WinQueryPointer`, `WinQueryPointerPos`, `WinQuerySysModalWindow`, `WinQueryUpdateRect`, `WinQueryWindowDC`, `WinQueryWindowPos`, `WinQueryWindowProcess`, `WinQueryWindowTextLength`, `WinRemovePresParam`, `WinSetActiveWindow`, `WinSetCapture`, `WinSetClipbrdOwner`, `WinSetClipbrdViewer`, `WinSetDlgItemShort`, `WinSetDlgItemText`, `WinSetKeyboardStateTable`, `WinSetOwner`, `WinSetParent`, `WinSetPointerPos`, `WinSetPresParam`, `WinSetSysModalWindow`, `WinSetWindowText`, `WinShowPointer`, `WinShowTrackRect`, `WinShowWindow`, `WinStartTimer`, `WinStopTimer`, `WinSubclassWindow`, `WinUpdateWindow`, `WinWindowFromID`, `WinWindowFromPoint` | `INVALID_HWND` |
-| `WinBeginPaint` | `INVALID_HWND`, `INV_HPS` |
+| `WinBeginEnumWindows`, `WinCalcFrameRect`, `WinCreateMenu`, `WinDestroyWindow`, `WinDismissDlg`, `WinEnableWindow`, `WinEnableWindowUpdate`, `WinEnumDlgItem`, `WinFlashWindow`, `WinGetKeyState`, `WinGetPhysKeyState`, `WinIsChild`, `WinIsWindow`, `WinIsWindowEnabled`, `WinIsWindowShowing`, `WinIsWindowVisible`, `WinMapWindowPoints`, `WinMultWindowFromIDs`, `WinOpenWindowDC`, `WinPostMsg`, `WinProcessDlg`, `WinQueryAccelTable`, `WinQueryActiveWindow`, `WinQueryAnchorBlock`, `WinQueryCapture`, `WinQueryDlgItemShort`, `WinQueryFocus`, `WinQueryObjectWindow`, `WinQueryPointer`, `WinQueryPointerPos`, `WinQuerySysModalWindow`, `WinQueryUpdateRect`, `WinQueryWindowDC`, `WinQueryWindowPos`, `WinQueryWindowProcess`, `WinQueryWindowTextLength`, `WinRemovePresParam`, `WinSetActiveWindow`, `WinSetCapture`, `WinSetClipbrdOwner`, `WinSetClipbrdViewer`, `WinSetDlgItemShort`, `WinSetDlgItemText`, `WinSetKeyboardStateTable`, `WinSetOwner`, `WinSetParent`, `WinSetPointerPos`, `WinSetPresParam`, `WinSetSysModalWindow`, `WinSetWindowText`, `WinShowPointer`, `WinShowTrackRect`, `WinShowWindow`, `WinStartTimer`, `WinStopTimer`, `WinSubclassWindow`, `WinUpdateWindow`, `WinWindowFromID`, `WinWindowFromPoint` | `INVALID_HWND` |
+| `WinBeginPaint` | *`INSUFFICIENT_MEMORY`*, `INVALID_HWND`, *`INVALID_PARAMETERS`*, `INV_HPS` |
 | `WinBroadcastMsg` | *`INVALID_FLAG`*, *`INVALID_HWND`* |
 | `WinCallMsgFilter`, `WinQueryMsgPos`, `WinQueryMsgTime`, `WinWaitMsg` | *`NO_MSG_QUEUE`* |
 | `WinCancelShutdown`, `WinQueryQueueInfo` | *`INVALID_HMQ`*, *`NO_MSG_QUEUE`* |
@@ -3564,8 +3564,9 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `WinExcludeUpdateRegion` | `INVALID_HWND`, *`INV_HPS`* |
 | `WinFileDlg`, `WinFontDlg` | *`INVALID_HWND`*, *`INVALID_PARAMETERS`* |
 | `WinFocusChange` | *`CANNOT_SET_FOCUS`*, *`INVALID_FLAG`*, *`INVALID_HWND`* |
-| `WinGetClipPS`, `WinQueryPresParam` | *`INVALID_FLAG`*, `INVALID_HWND` |
+| `WinGetClipPS` | *`INSUFFICIENT_MEMORY`*, *`INVALID_FLAG`*, `INVALID_HWND` |
 | `WinGetDlgMsg`, `WinGetMsg` | `INVALID_HWND`, *`INVALID_PARAMETERS`*, *`NO_MSG_QUEUE`* |
+| `WinGetPS` | *`INSUFFICIENT_MEMORY`*, `INVALID_HWND` |
 | `WinInvalidateRegion`, `WinScrollWindow`, `WinValidateRegion` | `HRGN_BUSY`, `INVALID_FLAG`, `INVALID_HWND`, *`INV_HRGN`* |
 | `WinLoadAccelTable` | *`HEAP_OUT_OF_MEMORY`*, `RESOURCE_NOT_FOUND` |
 | `WinLoadDlg`, `WinLoadPointer` | `INVALID_HWND`, `RESOURCE_NOT_FOUND` |
@@ -3577,10 +3578,11 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `WinQueryClassName` | `INVALID_HWND`, `INVALID_STRING_PARM` |
 | `WinQueryCpList` | *`INVALID_PARAMETERS`* |
 | `WinQueryDesktopWindow` | `INV_HDC` |
+| `WinQueryPresParam` | *`INVALID_FLAG`*, `INVALID_HWND` |
 | `WinQuerySysColor`, `WinQuerySysValue`, `WinQueryWindow`, `WinQueryWindowPtr`, `WinQueryWindowULong`, `WinQueryWindowUShort`, `WinSetSysValue`, `WinSetWindowPtr`, `WinSetWindowULong` | `INVALID_HWND`, `PARAMETER_OUT_OF_RANGE` |
 | `WinQuerySysPointer` | *`HEAP_OUT_OF_MEMORY`*, `INVALID_HWND`, `PARAMETER_OUT_OF_RANGE` |
 | `WinQueryUpdateRegion` | `HRGN_BUSY`, `INVALID_HWND`, *`INV_HRGN`* |
-| `WinRegisterClass` | `INVALID_ATOM_NAME`, `INVALID_FLAG` |
+| `WinRegisterClass` | `INVALID_ATOM_NAME`, `INVALID_FLAG`, *`PARAMETER_OUT_OF_RANGE`* |
 | `WinReleaseHook` | `INVALID_HMQ`, `PARAMETER_OUT_OF_RANGE` |
 | `WinSendDlgItemMsg` | `INVALID_HWND`, the item's own |
 | `WinSendMsg` | `INVALID_HWND`, the window's own |

@@ -306,15 +306,11 @@ impl WindowManager {
     }
 
     fn restore_word(&self, frame: u32, index: i32, default: i32) -> i32 {
-        self.get_window(frame)
-            .and_then(|w| w.window_ushort.get(&index))
-            .map_or(default, |&v| v as i16 as i32)
+        self.word(frame, index).unwrap_or(default)
     }
 
     fn set_restore_word(&mut self, frame: u32, index: i32, value: i32) {
-        if let Some(w) = self.get_window_mut(frame) {
-            w.window_ushort.insert(index, value as i16 as u16);
-        }
+        self.set_word(frame, index, value);
     }
 
     /// Give the VIO frame its switch-list entry, titled with the frame's

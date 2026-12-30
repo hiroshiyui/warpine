@@ -2286,6 +2286,8 @@ pub const QWS_CXRESTORE: i32 = 0x0010;
 pub const QWS_CYRESTORE: i32 = 0x0012;
 pub const QWS_XMINIMIZE: i32 = 0x0014;
 pub const QWS_YMINIMIZE: i32 = 0x0016;
+/// A frame's window to give the focus back to (PM Reference, `WinQueryWindowULong`).
+pub const QWL_HWNDFOCUSSAVE: i32 = 0x0018;
 
 // Button styles (low 16 bits of flStyle for WC_BUTTON windows)
 pub const BS_PUSHBUTTON:     u32 = 0x0000;

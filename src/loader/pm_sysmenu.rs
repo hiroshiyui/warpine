@@ -386,7 +386,7 @@ mod tests {
             menu
         };
         loader.shared.window_mgr.lock_or_recover().get_window_mut(menu).unwrap()
-            .window_ulong.insert(super::super::pm_menuitems::DEFAULT_ITEM_KEY, 31);
+            .control_state.insert(super::super::pm_menuitems::DEFAULT_ITEM_KEY, 31);
         assert_eq!(call(&loader, ORD_WIN_POPUP_MENU, &[HWND_DESKTOP, client, menu, 5, 5, 0, PU_NONE]), 1);
         run_owner_calls(&loader);
         let req = rx.try_iter().find_map(|m| match m { GUIMessage::PopupMenu(r) => Some(r), _ => None }).unwrap();

@@ -131,11 +131,11 @@ impl WindowManager {
         if index == QWS_FLAGS && self.is_frame_window(hwnd) {
             return self.frame_flags_word(hwnd);
         }
-        match w.window_ushort.get(&index) {
-            Some(&v) => v,
+        match w.words.short_if_set(index) {
+            Some(v) => v,
             None if matches!(index, QWS_XMINIMIZE | QWS_YMINIMIZE)
                 && self.frame_to_client.contains_key(&hwnd) => 0xFFFF,
-            None => 0,
+            None => w.words.short(index),
         }
     }
 
@@ -150,7 +150,8 @@ impl WindowManager {
             // The window procedure, as WinQueryWindowPtr gives it (code
             // review 2026-12-03: an unset word was read).
             QWP_PFNWP => w.pfn_wp,
-            _ => w.window_ulong.get(&index).copied().unwrap_or(0),
+            QWL_HWNDFOCUSSAVE if self.is_frame_window(hwnd) => w.focus_saved,
+            _ => w.words.long(index),
         }
     }
 
@@ -200,12 +201,12 @@ impl WindowManager {
 
     /// A signed window word of `frame`, if it was ever set.
     pub(super) fn word(&self, frame: u32, index: i32) -> Option<i32> {
-        self.get_window(frame)?.window_ushort.get(&index).map(|&v| v as i16 as i32)
+        self.get_window(frame)?.words.short_if_set(index).map(|v| v as i16 as i32)
     }
 
     pub(super) fn set_word(&mut self, frame: u32, index: i32, value: i32) {
         if let Some(w) = self.get_window_mut(frame) {
-            w.window_ushort.insert(index, value as i16 as u16);
+            w.words.set_short(index, value as i16 as u16);
         }
     }
 
@@ -789,8 +790,8 @@ mod tests {
         let (mut wm, frame, _) = frame();
         assert!(wm.set_minmax(frame, SWP_MINIMIZE));
         // WinSetWindowUShort alters where the frame is restored to.
-        wm.get_window_mut(frame).unwrap().window_ushort.insert(QWS_CXRESTORE, 300);
-        wm.get_window_mut(frame).unwrap().window_ushort.insert(QWS_XRESTORE, (-20i16) as u16);
+        wm.get_window_mut(frame).unwrap().words.set_short(QWS_CXRESTORE, 300);
+        wm.get_window_mut(frame).unwrap().words.set_short(QWS_XRESTORE, (-20i16) as u16);
         let t = wm.begin_minmax(frame, SWP_RESTORE, None, None).unwrap();
         assert_eq!(t, WinRect { x: -20, y: 200, cx: 300, cy: 480 });
         // SWP_MOVE / SWP_SIZE win over the window words.

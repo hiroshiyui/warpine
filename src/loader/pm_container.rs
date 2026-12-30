@@ -2014,7 +2014,14 @@ impl Loader {
     /// thirty-six).
     pub(crate) fn free_pending_guest_blocks(&self) {
         self.release_kept_by_destroyed();
-        let blocks = std::mem::take(&mut self.shared.window_mgr.lock_or_recover().pending_guest_frees);
+        let (blocks, icons) = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            (std::mem::take(&mut wm.pending_guest_frees), std::mem::take(&mut wm.pending_pointer_frees))
+        };
+        if !icons.is_empty() {
+            let mut pointers = self.shared.pointers.lock_or_recover();
+            for h in icons { pointers.destroy(h, super::pm_pointer::PROCESS_OWNER); }
+        }
         if blocks.is_empty() { return; }
         let mut mm = self.shared.mem_mgr.lock_or_recover();
         for b in blocks { mm.free(b); }

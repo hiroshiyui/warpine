@@ -336,10 +336,9 @@ impl super::Loader {
     /// the call's return address (see [`TrackSession::call`]).
     pub(super) fn win_track_rect(&self, vcpu: u32, ordinal: u32, ret: u32, hwnd: u32, hps: u32, pti: GuestPtr) -> ApiResult {
         let existing = self.shared.window_mgr.lock_or_recover().tracks.get(&vcpu).copied();
-        if let Some(mut s) = existing {
+        if let Some(s) = existing {
             if s.resuming && s.call == (ret, pti) {
-                s.resuming = false;
-                self.shared.window_mgr.lock_or_recover().tracks.insert(vcpu, s);
+                if let Some(t) = self.shared.window_mgr.lock_or_recover().tracks.get_mut(&vcpu) { t.resuming = false; }
                 return self.track_loop(vcpu, ordinal);
             }
             // A second tracking on the thread (unverified error).
@@ -430,12 +429,19 @@ impl super::Loader {
                 Some(m) => Some(Taken::Message(m)),
                 None => self.take_message(vcpu, 0, TRACK_FIRST, TRACK_LAST, PM_REMOVE, true, false, false, false),
             };
-            let Some(mut s) = self.shared.window_mgr.lock_or_recover().tracks.get(&vcpu).copied() else {
-                return ApiResult::Normal(0);
+            let (found, gone) = {
+                let wm = self.shared.window_mgr.lock_or_recover();
+                let s = wm.tracks.get(&vcpu).copied();
+                let window = |s: TrackSession| if s.frame != 0 { s.frame } else { s.hwnd };
+                (s, s.is_some_and(|s| window(s) != HWND_DESKTOP && !wm.is_window(window(s))))
             };
+            let Some(mut s) = found else { return ApiResult::Normal(0) };
+            let before = s.shown;
+            // The window it goes on in was destroyed: nobody can end it.
+            if gone { return self.track_end(vcpu, s, false); }
             let resume = |s: &mut TrackSession| {
                 s.resuming = true;
-                self.shared.window_mgr.lock_or_recover().tracks.insert(vcpu, *s);
+                self.put_track(vcpu, s, before);
             };
             if let Some(Taken::Message(m)) = &taken && !filtered && m.msg != WM_QUIT
                 && let Some(chain) = self.track_filter_chain(vcpu, ordinal, m) {
@@ -498,8 +504,35 @@ impl super::Loader {
                     if let Some(accept) = end {
                         return self.track_end(vcpu, s, accept);
                     }
-                    self.shared.window_mgr.lock_or_recover().tracks.insert(vcpu, s);
+                    self.put_track(vcpu, &s, before);
                 }
+            }
+        }
+    }
+
+    /// Keep what the tracking loop changed in its copy `s`, whose outline was
+    /// `before` when it was taken. What others changed meanwhile stays
+    /// theirs: `WinShowTrackRect`'s count (a thread that draws hides the
+    /// outline around its drawing), the PS a destroyed window took along.
+    ///
+    /// The outline is drawn by inverting, so what is on the screen now is
+    /// `before`, the loop's and the others' changes together, in any order;
+    /// what then is too much or missing is inverted once more.
+    fn put_track(&self, vcpu: u32, s: &TrackSession, before: Option<Rectl>) {
+        let mut inverted = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let Some(t) = wm.tracks.get_mut(&vcpu) else { return };
+            let (hidden, own_ps, by_others) = (t.hidden, t.own_ps, t.shown);
+            // (One that has none, not being hidden, gets none.)
+            let drawn = hidden == 0 && (s.shown.is_some() || s.hidden != 0);
+            *t = TrackSession { hidden, own_ps, shown: drawn.then_some(s.current), ..*s };
+            vec![before, s.shown, by_others, t.shown]
+        };
+        while let Some(r) = inverted.pop() {
+            let Some(r) = r else { continue };
+            match inverted.iter().position(|&o| o == Some(r)) {
+                Some(twice) => { inverted.remove(twice); }
+                None => self.invert_outline(s.on_desktop(), s.hps, r, s.border),
             }
         }
     }
@@ -966,6 +999,41 @@ mod tests {
         }
         assert_eq!(val(l.win_track_rect(0, 890, RET, hwnd, 0, GuestPtr::narrow(PTI))), 0);
         assert!(l.shared.window_mgr.lock_or_recover().tracks.is_empty(), "ended");
+    }
+
+    /// The thread that draws hides the outline around its drawing while the
+    /// tracking loop moves it on its own copy: the count stays the other
+    /// thread's, and what is on the screen is what the table says.
+    #[test]
+    fn an_outline_hidden_while_the_loop_moves_it_is_hidden() {
+        let (l, hwnd) = setup(TF_MOVE, &[]);
+        let at = |x: i32| Rectl { left: x, bottom: 1, right: x + 9, top: 9 };
+        let hps = l.shared.window_mgr.lock_or_recover().create_ps(hwnd);
+        let start = TrackSession {
+            hwnd, call: (RET, GuestPtr::narrow(PTI)), tracker: Tracker::new(TrackInfo::default(), (0, 0)), current: at(1),
+            hps, own_ps: false, border: (1, 1), shown: Some(at(1)), hidden: 0, capture: hwnd,
+            prev_capture: Capture::default(), end_on: 0, resuming: false, frame: 0, ask_block: 0, answered: None,
+        };
+        let surface = l.shared.window_mgr.lock_or_recover().frame_surface(hwnd).unwrap();
+        let blank = surface.lock_or_recover().pel(1, 1);
+        // Each case: the count at the loop's start, what the other thread
+        // does meanwhile, and whether the outline is there in the end.
+        for (hidden, others, there) in [(0, &[false][..], false), (0, &[false, true], true), (1, &[true], true), (1, &[true, false], false), (0, &[], true)] {
+            let mut s = start;
+            (s.hidden, s.shown) = (hidden, (hidden == 0).then_some(at(1)));
+            if let Some(r) = s.shown { l.invert_outline(false, hps, r, s.border); }
+            l.shared.window_mgr.lock_or_recover().tracks.insert(0, s);
+            let before = s.shown;
+            for &show in others { l.win_show_track_rect(0, hwnd, show); }
+            l.move_outline(&mut s, at(40));
+            l.put_track(0, &s, before);
+            let t = l.shared.window_mgr.lock_or_recover().tracks.remove(&0).unwrap();
+            assert_eq!((t.shown, t.current), (there.then_some(at(40)), at(40)), "{hidden} {others:?}");
+            let pels = { let s = surface.lock_or_recover(); (s.pel(1, 1), s.pel(40, 1)) };
+            assert_eq!(pels.0, blank, "{hidden} {others:?}: nothing left where it was");
+            assert_eq!(pels.1 != blank, there, "{hidden} {others:?}");
+            if let Some(r) = t.shown { l.invert_outline(false, hps, r, t.border); }
+        }
     }
 
     /// WinShowTrackRect counts hides; FALSE without a tracking there.

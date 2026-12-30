@@ -538,7 +538,7 @@ impl Loader {
                 wm.std_dialogs.forget_windows(&[hwnd]);
                 return super::ApiResult::Normal(0);
             };
-            w.window_ulong.insert(QWL_USER, pstruct);
+            w.words.set_long(QWL_USER, pstruct);
             wm.z_push_top(hwnd);
             wm.put_active(hwnd);
             wm.focus_new_dialog(focus);
