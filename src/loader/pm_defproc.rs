@@ -40,8 +40,9 @@ impl super::Loader {
         // reaches its dialog, and what is done with the buttons the window
         // that owns the one under the pointer (ADR-0068, 0249).
         // Tab in a window around embedded dialogs moves between its
-        // controls and theirs (ADR-0069).
-        if msg == WM_CHAR && self.tab_around_embedded_dialogs(hwnd, mp1, mp2) {
+        // controls and theirs (ADR-0069); Alt+Up in a notebook's page goes
+        // to the notebook.
+        if msg == WM_CHAR && (self.tab_around_embedded_dialogs(hwnd, mp1, mp2) || self.page_key_to_notebook(hwnd, mp1, mp2)) {
             return ApiResult::Normal(1);
         }
         if let Some(r) = self.accel_default(vcpu_id, hwnd, msg, mp1) { return r; }

@@ -9922,9 +9922,10 @@ const NOTEBOOK_DLG_STEPS: &str = "\
 
 #[test]
 fn gui_pm_notebook_dlg_test_pages_buttons_and_tab() {
-    let steps = format!("{NOTEBOOK_DLG_STEPS}3100 click 160 439\n3400 key home\n3600 key tab\n\
-                         3800 text abc\n4000 key tab\n4300 key enter\n6000 quit\n");
-    assert_scripted_checks_pass("samples/pm_notebook_dlg_test/pm_notebook_dlg_test.exe", "pm_notebook_dlg_test", 35, &steps);
+    let steps = format!("{NOTEBOOK_DLG_STEPS}3100 click 160 439\n3300 key end\n3400 key home\n3500 text c\n3600 text g\n\
+                         3700 key tab\n3800 text abc\n3900 key alt+up\n4000 key alt+down\n4100 key tab\n\
+                         4300 key enter\n6000 quit\n");
+    assert_scripted_checks_pass("samples/pm_notebook_dlg_test/pm_notebook_dlg_test.exe", "pm_notebook_dlg_test", 38, &steps);
 }
 
 /// pm_notebook_dlg_test's picture after the arrows: the tabs "Locked",

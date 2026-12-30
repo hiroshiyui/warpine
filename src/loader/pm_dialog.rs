@@ -720,6 +720,8 @@ impl Loader {
         let Some(vk) = vkey_down(mp1, mp2) else { return DialogKey::Unused };
         let shift = mp1 & KC_SHIFT != 0;
         match vk {
+            // Out of a notebook's page to its tabs.
+            VK_UP if self.page_key_to_notebook(hwnd, mp1, mp2) => DialogKey::Used,
             VK_TAB | VK_BACKTAB => {
                 let backward = vk == VK_BACKTAB || shift;
                 let next = self.shared.window_mgr.lock_or_recover().next_tab_stop(hwnd, backward);

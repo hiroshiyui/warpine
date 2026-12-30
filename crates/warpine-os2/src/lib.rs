@@ -1436,10 +1436,10 @@ pub mod pm {
 
     impl Notebook {
         /// `BKM_INSERTPAGE`: a major tab's page after the last
-        /// (`BKA_LAST`, `BKA_AUTOPAGESIZE`); its id.
+        /// (`BKA_LAST`, `BKA_AUTOPAGESIZE`) with a status line; its id.
         pub fn push_page(self) -> Option<u32> {
             let id = long_from_mp(send(self.0, sys::BKM_INSERTPAGE, core::ptr::null_mut(),
-                                       mp_from_2short((sys::BKA_MAJOR | sys::BKA_AUTOPAGESIZE) as u16, sys::BKA_LAST as u16)));
+                                       mp_from_2short((sys::BKA_MAJOR | sys::BKA_AUTOPAGESIZE | sys::BKA_STATUSTEXTON) as u16, sys::BKA_LAST as u16)));
             (id != 0).then_some(id)
         }
 
@@ -1517,9 +1517,9 @@ pub mod pm {
             send(self.0, sys::BKM_SETPAGEWINDOWHWND, mp_from_long(page), window as usize as sys::MPARAM) as usize != 0
         }
 
-        /// `BKM_QUERYPAGECOUNT` from the first page to the last (0, 0).
+        /// `BKM_QUERYPAGECOUNT` from the first page to the last (0, `BKA_END`).
         pub fn page_count(self) -> u32 {
-            u32::from(short1_from_mp(send(self.0, sys::BKM_QUERYPAGECOUNT, core::ptr::null_mut(), core::ptr::null_mut())))
+            u32::from(short1_from_mp(send(self.0, sys::BKM_QUERYPAGECOUNT, core::ptr::null_mut(), mp_from_2short(sys::BKA_END as u16, 0))))
         }
 
         /// `BKM_TURNTOPAGE`: page `page` shown.

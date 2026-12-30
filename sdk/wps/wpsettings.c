@@ -2299,7 +2299,7 @@ HWND wrp_wps_open_settings( WPObject *obj )
         return( NULLHANDLE );
     }
     WinSetWindowPtr( client, QW_VIEW_OBJ, obj );
-    nb = WinCreateWindow( client, WC_NOTEBOOK, "", WS_VISIBLE | BKS_TABBEDDIALOG, 0, 0, MEASURE_CX, MEASURE_CY, client,
+    nb = WinCreateWindow( client, WC_NOTEBOOK, "", WS_VISIBLE | BKS_TABBEDDIALOG | BKS_BUTTONAREA, 0, 0, MEASURE_CX, MEASURE_CY, client,
                           HWND_TOP, WRP_SETTINGS_NOTEBOOK, NULL, NULL );
     u = (PUSEITEM)_wpAllocMem( obj, sizeof( USEITEM ) + sizeof( VIEWITEM ), NULL );
     if( !nb || !u ) {

@@ -17,16 +17,18 @@
 //! (right by default), minor tabs — those of the top page's major section
 //! — along the bottom (top / bottom major tabs: along the right), the status
 //! line and two page buttons (previous / next) under the page;
-//! `BKS_TABBEDDIALOG` (Warp 4) puts the major tabs in a row on top and has
-//! no minor tabs, status line or page buttons. Tabs that do not fit their
+//! `BKS_TABBEDDIALOG` (Warp 4) puts the major tabs in a row on top, or at
+//! the bottom, and has no minor tabs, status line or page buttons, unless
+//! its pages need them. Tabs that do not fit their
 //! band scroll: two arrows at the band's end move it by one tab, and
 //! turning to a page brings its tab into view. Notebook buttons
-//! (`BKM_SETNOTEBOOKBUTTONS`, Warp 4) are push buttons of kind
+//! (`BKM_SETNOTEBOOKBUTTONS`, Warp 4, with `BKS_BUTTONAREA`) are push buttons of kind
 //! `BS_NOTEBOOKBUTTON` in a row along the notebook's bottom, common to all
 //! pages; their `WM_COMMAND` goes to the top page's window (their owner
 //! follows the top page), else to the notebook's owner. A tab shows its bitmap
 //! (`BKM_SETTABBITMAP`, stretched to the tab) instead of its text, on its
-//! colour (`BKM_SETTABCOLOR`). `BKS_ROUNDEDTABS` / `BKS_POLYGONTABS` cut
+//! colour (`BKM_SETTABCOLOR`); one without either is the owner's to draw
+//! (`WM_DRAWITEM`). `BKS_ROUNDEDTABS` / `BKS_POLYGONTABS` cut
 //! the tabs' outer corners round or straight; `BKS_SPIRALBIND` draws loops
 //! along the page's bound edge; `BKS_BACKPAGES*` puts the back pages at
 //! that corner (and the binding on the other side); a notebook button
@@ -42,26 +44,33 @@
 //! and `BKN_PAGESELECTED` (a `PAGESELECTNOTIFY`) and `BKN_PAGEDELETED` (a
 //! `DELETENOTIFY`) are sent through the owner-call queue (`pm_owner.rs`) —
 //! the owner reads the structure before the call that turned or deleted
-//! the page returns —, and `BKN_NEWPAGESIZE` is posted. A turn asks
+//! the page returns —, `BKN_NEWPAGESIZE` whenever the page area is another
+//! rectangle than before, whatever moved it, and `BKN_HELP`. A turn asks
 //! `BKN_PAGESELECTEDPENDING` first; an owner that sets `ulPageIdNew` to 0
 //! keeps the current page, and `BKN_PAGESELECTED` follows only a turn made.
-//! Keys the notebook does not use go to its owner, so Tab moves from a
-//! notebook in a dialog into its top page (`WindowManager::next_tab_stop`).
+//! The keyboard moves a selection cursor ([`Cursor`]) over the major tabs,
+//! the minor tabs and the page buttons; Enter or Space turns to its tab, and
+//! so does a tab's mnemonic. Keys the notebook does not use go to its owner,
+//! so Tab moves from the last of these in a dialog into the top page
+//! (`WindowManager::next_tab_stop`), as Enter reaches the dialog's default
+//! button while the cursor's page is the top one.
 //!
 //! Unverified (no source): whether inserting the first page or deleting
 //! the top page selects a page with a notification (Warpine selects
-//! silently), whether `BKM_QUERYPAGECOUNT` counts its end pages (Warpine
-//! counts both), whether `BKN_PAGESELECTEDPENDING` is also sent for
+//! silently), `BKM_QUERYPAGECOUNT(BKA_END)` without "the notebook's back
+//! cover" its page counts (Warpine answers the pages, as programs use it),
+//! whether `BKN_PAGESELECTEDPENDING` is also sent for
 //! `BKM_TURNTOPAGE` (it is here, which still returns TRUE when the owner
 //! refuses), the owner of a loaded page dialog (the notebook here), where
-//! the buttons' `WM_COMMAND` goes, `BKA_MAXBUTTONID` as the largest button
-//! id accepted, `BKM_SETTABCOLOR` taking an RGB colour, a tab bitmap
+//! the buttons' `WM_COMMAND` goes, a tab bitmap
 //! replacing the text, and the arrows scrolling without turning a page.
 
 use super::constants::*;
 use super::guest_ptr::GuestPtr;
 use super::pm_structs::wide_offset;
 use super::we_exec::message_pointer;
+use super::pm_dialog::mnemonic_label;
+use super::pm_minmax::pack_size;
 use super::pm_owner::{OwnerCall, OwnerCallKind};
 use super::pm_types::{default_color, WindowManager};
 use super::{ApiResult, Loader, MutexExt, Painter};
@@ -95,6 +104,7 @@ pub const BKM_SETNOTEBOOKBUTTONS: u32 = 0x0375;
 
 pub const BKN_PAGESELECTED: u32 = 130;
 pub const BKN_NEWPAGESIZE: u32 = 131;
+pub const BKN_HELP: u32 = 132;
 pub const BKN_PAGEDELETED: u32 = 133;
 pub const BKN_PAGESELECTEDPENDING: u32 = 134;
 
@@ -113,9 +123,11 @@ pub const BKA_STATUSTEXTON: u16 = 0x0001;
 pub const BKA_MAJOR: u16 = 0x0040;
 pub const BKA_MINOR: u16 = 0x0080;
 pub const BKA_AUTOPAGESIZE: u16 = 0x0100;
-/// `BKM_SETTABCOLOR`: back to the notebook's tab colour.
+/// The bits that give a page a tab.
+const BKA_TABS: u16 = BKA_MAJOR | BKA_MINOR;
+/// `BKM_SETTABCOLOR`: every tab in one of [`AUTO_COLORS`].
 pub const BKA_AUTOCOLOR: u32 = u32::MAX;
-/// The largest notebook button id.
+/// A notebook button's id is less than this.
 pub const BKA_MAXBUTTONID: u32 = 7999;
 
 pub const BKS_MAJORTABRIGHT: u32 = 0x0000_0010;
@@ -133,6 +145,8 @@ pub const BKS_BACKPAGESTR: u32 = 0x0000_0004;
 pub const BKS_BACKPAGESTL: u32 = 0x0000_0008;
 pub const BKS_ROUNDEDTABS: u32 = 0x0000_0100;
 pub const BKS_POLYGONTABS: u32 = 0x0000_0200;
+/// With `BKS_TABBEDDIALOG`, the same bit: room for notebook buttons.
+pub const BKS_BUTTONAREA: u32 = 0x0000_0200;
 pub const BKS_SPIRALBIND: u32 = 0x0000_0400;
 
 /// `BKA_*COLOR[INDEX]` attributes of `BKM_SETNOTEBOOKCOLORS`, in pairs
@@ -141,6 +155,9 @@ pub const BKS_SPIRALBIND: u32 = 0x0000_0400;
 const BKA_BACKGROUNDPAGECOLORINDEX: u32 = 0x0001;
 const BKA_FOREGROUNDMINORCOLOR: u32 = 0x000A;
 const NOTEBOOK_COLORS: usize = 5;
+/// `BKA_AUTOCOLOR`'s tab colours (the PM Reference, `BKM_SETTABCOLOR`).
+const AUTO_COLORS: [u32; 10] = [0x0055_DBFF, 0x0080_DBAA, 0x0080_92FF, 0x00D5_B6AA, 0x00FF_FFAA,
+                                0x00AA_92AA, 0x00FF_9255, 0x00FF_DB55, 0x00FF_B6AA, 0x00FF_DBAA];
 
 /// `BOOKERR_INVALID_PARAMETERS`.
 pub const BOOKERR_INVALID_PARAMETERS: u32 = u32::MAX;
@@ -205,6 +222,11 @@ const DEFAULT_MINOR_TAB: (i32, i32) = (60, 20);
 const DEFAULT_PAGE_BUTTON: (i32, i32) = (21, 21);
 const TAB_TEXT_PAD: i32 = 6;
 const MAX_DIMENSION: i32 = 1024;
+/// The least a tab shown measures: "the minimum width and height for
+/// display is 7 pels".
+const MIN_TAB: i32 = 7;
+/// How far from a tab's edges its content stays.
+const TAB_INSET: i32 = 2;
 /// A tab scroll arrow's short side, and the notebook buttons' height,
 /// least width and text padding.
 const ARROW: i32 = 16;
@@ -293,6 +315,19 @@ pub fn tab_corner_cut(style: u32, k: i32) -> i32 {
 impl Page {
     fn major(&self) -> bool { self.style & BKA_MAJOR != 0 }
     fn minor(&self) -> bool { self.style & BKA_MINOR != 0 && !self.major() }
+    fn has_tab(&self) -> bool { self.style & BKA_TABS != 0 }
+    fn has_status(&self) -> bool { self.style & BKA_STATUSTEXTON != 0 }
+    /// The owner draws the tab's content.
+    fn owner_drawn(&self) -> bool { self.has_tab() && self.bitmap == 0 && self.tab_text.is_empty() }
+}
+
+/// Where the selection cursor is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cursor {
+    /// On the tab of a page (one that shows no tab: on the top page's).
+    Tab(u32),
+    /// On a page button: the one to the next page, or to the previous.
+    Button { forward: bool },
 }
 
 /// A notebook's pages and settings.
@@ -307,8 +342,14 @@ pub struct NotebookState {
     pub page_button: (i32, i32),
     /// `BKM_SETNOTEBOOKCOLORS`, by attribute pair (RGB).
     pub colors: [Option<u32>; NOTEBOOK_COLORS],
+    /// `BKA_AUTOCOLOR`: a tab without a colour of its own takes one of
+    /// [`AUTO_COLORS`].
+    pub auto_colors: bool,
+    pub cursor: Cursor,
     /// The size the page windows were last laid out for.
     pub laid_out: (i32, i32),
+    /// The page area then: another one is told (`BKN_NEWPAGESIZE`).
+    pub page_area: Rect,
     /// The first major / minor tab shown when they do not all fit.
     pub major_first: usize,
     pub minor_first: usize,
@@ -320,7 +361,8 @@ impl Default for NotebookState {
     fn default() -> Self {
         NotebookState {
             pages: Vec::new(), next_id: FIRST_PAGE_ID, top: 0, major_tab: None, minor_tab: None,
-            page_button: DEFAULT_PAGE_BUTTON, colors: [None; NOTEBOOK_COLORS], laid_out: (0, 0),
+            page_button: DEFAULT_PAGE_BUTTON, colors: [None; NOTEBOOK_COLORS], auto_colors: false,
+            cursor: Cursor::Tab(0), laid_out: (0, 0), page_area: (0, 0, 0, 0),
             major_first: 0, minor_first: 0, buttons: Vec::new(),
         }
     }
@@ -364,8 +406,9 @@ impl NotebookState {
     }
 
     /// The pages `BKM_DELETEPAGE` removes for page `id` and `how`
-    /// (`BKA_SINGLE`, `BKA_TAB`: the page and the following ones up to the
-    /// next tab of its level or above, `BKA_ALL`), in order.
+    /// (`BKA_SINGLE`, `BKA_TAB`: the page, which has a tab, and the
+    /// following ones up to the next tab of its level or above,
+    /// `BKA_ALL`), in order.
     pub fn deletion(&self, id: u32, how: u32) -> Option<Vec<usize>> {
         if how & BKA_ALL != 0 {
             return Some((0..self.pages.len()).collect());
@@ -376,6 +419,7 @@ impl NotebookState {
             return Some(vec![i]);
         }
         let p = &self.pages[i];
+        if !p.has_tab() { return None; }
         let ends = |q: &Page| if p.major() { q.major() } else { q.major() || q.minor() };
         let end = self.pages[i + 1..].iter().position(ends).map_or(self.pages.len(), |n| i + 1 + n);
         Some((i..end).collect())
@@ -401,29 +445,37 @@ impl NotebookState {
 
     /// `BKM_QUERYPAGEID`: the page `order` of `reference`, optionally only
     /// pages with `filter` (`BKA_MAJOR` / `BKA_MINOR`) style; `Ok(0)` when
-    /// there is none, `Err` for a bad reference or order.
+    /// there is none, `Err` for a bad reference or order. The search for a
+    /// minor tab ends at a major one.
     pub fn query_id(&self, reference: u32, order: u16, filter: u16) -> Result<u32, ()> {
-        let wanted = |p: &&Page| filter == 0 || p.style & filter != 0;
-        let found = match order {
-            BKA_FIRST => self.pages.iter().find(wanted),
-            BKA_LAST => self.pages.iter().rev().find(wanted),
-            BKA_TOP => return Ok(self.top),
-            BKA_NEXT => { let i = self.index(reference).ok_or(())?; self.pages[i + 1..].iter().find(wanted) }
-            BKA_PREV => { let i = self.index(reference).ok_or(())?; self.pages[..i].iter().rev().find(wanted) }
+        let filter = filter & BKA_TABS;
+        fn first_of<'a>(pages: impl Iterator<Item = &'a Page>, filter: u16) -> u32 {
+            for p in pages {
+                if filter == 0 || p.style & filter != 0 { return p.id; }
+                if filter == BKA_MINOR && p.major() { break; }
+            }
+            0
+        }
+        let at = || self.index(reference).ok_or(());
+        Ok(match order {
+            BKA_FIRST => first_of(self.pages.iter(), filter),
+            BKA_LAST => first_of(self.pages.iter().rev(), filter),
+            BKA_TOP => self.top,
+            BKA_NEXT => first_of(self.pages[at()? + 1..].iter(), filter),
+            BKA_PREV => first_of(self.pages[..at()?].iter().rev(), filter),
             _ => return Err(()),
-        };
-        Ok(found.map_or(0, |p| p.id))
+        })
     }
 
-    /// `BKM_QUERYPAGECOUNT`: pages from `first` to `last` (0 = the first /
-    /// last page), both included; `None` for a bad id.
-    pub fn count(&self, first: u32, last: u32) -> Option<u32> {
-        if self.pages.is_empty() {
-            return Some(0);
-        }
-        let a = if first == 0 { 0 } else { self.index(first)? };
-        let b = if last == 0 { self.pages.len() - 1 } else { self.index(last)? };
-        Some(if b >= a { (b - a + 1) as u32 } else { 0 })
+    /// `BKM_QUERYPAGECOUNT`: the pages from `first` (0: the first page) on,
+    /// up to the next one with a major tab (`end` `BKA_MAJOR`) or a minor
+    /// one (`BKA_MINOR`), which is not counted, else to the last; `None`
+    /// for a bad id.
+    pub fn count(&self, first: u32, end: u16) -> Option<u32> {
+        let at = if first == 0 { 0 } else { self.index(first)? };
+        let stop = end & BKA_TABS;
+        let Some((_, rest)) = self.pages[at..].split_first() else { return Some(0) };
+        Some(1 + rest.iter().take_while(|p| p.style & stop == 0).count() as u32)
     }
 
     /// The index of the major page whose section holds the page at `i`.
@@ -451,6 +503,34 @@ impl NotebookState {
         let major = self.section_start(t);
         let minor = (major.map_or(0, |m| m + 1)..=t).rev().find(|&j| self.pages[j].minor());
         (major, minor)
+    }
+
+    /// Page `id` is on top now. The selection cursor goes to its tab, but
+    /// stays on a page button.
+    fn turned_to(&mut self, id: u32) {
+        self.top = id;
+        if matches!(self.cursor, Cursor::Tab(_)) { self.cursor = Cursor::Tab(id); }
+    }
+
+    /// The page whose tab the selection cursor is on, of the tabs shown
+    /// (`minors`: the minor ones too); none while it is on a page button.
+    pub fn cursor_tab(&self, minors: bool) -> Option<usize> {
+        let Cursor::Tab(id) = self.cursor else { return None };
+        let (major, minor) = self.current_tabs();
+        let (all_major, all_minor) = self.tabs();
+        self.index(id).filter(|i| all_major.contains(i) || (minors && all_minor.contains(i)))
+            .or(major).or(minor.filter(|_| minors))
+    }
+
+    /// The page whose tab, of those `minors` says are shown, has mnemonic
+    /// `ch`: the first one after the top page.
+    fn mnemonic_page(&self, ch: char, minors: bool) -> Option<u32> {
+        let after = self.index(self.top).map_or(0, |t| t + 1).min(self.pages.len());
+        let (before, rest) = self.pages.split_at(after);
+        rest.iter().chain(before).find(|p| {
+            (p.major() || (minors && p.minor()))
+                && super::pm_dialog::mnemonic(&p.tab_text).is_some_and(|m| m.to_lowercase().eq(ch.to_lowercase()))
+        }).map(|p| p.id)
     }
 }
 
@@ -502,6 +582,19 @@ pub struct TabBand {
     pub fit: Option<usize>,
     /// A column (arrows up / down) rather than a row (left / right).
     pub vertical: bool,
+    /// A row whose tabs go from the right to the left.
+    pub reversed: bool,
+}
+
+impl TabBand {
+    /// The row within `left..right` with its tabs going the other way.
+    fn reversed(mut self, left: i32, right: i32) -> TabBand {
+        let mirror = |r: Rect| (left + right - r.0 - r.2, r.1, r.2, r.3);
+        for (_, r) in &mut self.tabs { *r = mirror(*r); }
+        self.arrows = self.arrows.map(|(prev, next)| (mirror(prev), mirror(next)));
+        self.reversed = true;
+        self
+    }
 }
 
 /// Where a notebook's parts lie, in its own coordinates (bottom-left 0, 0).
@@ -521,12 +614,30 @@ pub struct Layout {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Side { Right, Left, Top, Bottom }
 
+/// The side the major tabs are on: the one the style names, else that of
+/// the back pages. A tabbed dialog has them on top or at the bottom.
 fn major_side(style: u32) -> Side {
-    if style & BKS_TABBEDDIALOG != 0 || style & BKS_MAJORTABTOP != 0 { Side::Top }
+    if style & BKS_TABBEDDIALOG != 0 {
+        return if style & (BKS_MAJORTABTOP | BKS_MAJORTABBOTTOM) == BKS_MAJORTABBOTTOM { Side::Bottom } else { Side::Top };
+    }
+    if style & BKS_MAJORTABTOP != 0 { Side::Top }
     else if style & BKS_MAJORTABRIGHT != 0 { Side::Right }
     else if style & BKS_MAJORTABLEFT != 0 { Side::Left }
     else if style & BKS_MAJORTABBOTTOM != 0 { Side::Bottom }
-    else { Side::Right } // the default
+    else {
+        match back_pages(style) {
+            (true, _) => Side::Right,
+            (false, false) => Side::Left,
+            (false, true) => Side::Bottom,
+        }
+    }
+}
+
+/// Whether a tabbed dialog's tabs go from the right to the left: the back
+/// pages' style of its side says so.
+fn tabs_reversed(style: u32) -> bool {
+    style & BKS_TABBEDDIALOG != 0
+        && style & if major_side(style) == Side::Bottom { BKS_BACKPAGESBL } else { BKS_BACKPAGESTL } != 0
 }
 
 /// A column of tabs `size` going down from `top` at `x`, the arrows under
@@ -538,7 +649,7 @@ fn tab_column(idx: &[usize], first: usize, size: (i32, i32), x: i32, bottom: i32
         .map(|(n, &i)| (i, (x, top - (n as i32 + 1) * size.1, size.0, size.1))).collect();
     let half = size.0 / 2;
     let arrows = fit.map(|_| ((x, bottom, half, ARROW), (x + half, bottom, size.0 - half, ARROW)));
-    TabBand { tabs, arrows, first: shown.start, fit, vertical: true }
+    TabBand { tabs, arrows, first: shown.start, fit, vertical: true, reversed: false }
 }
 
 /// A row of tabs `size` going right from `left` at `y`, the arrows at its
@@ -549,24 +660,41 @@ fn tab_row(idx: &[usize], first: usize, size: (i32, i32), y: i32, left: i32, rig
     let tabs = idx[shown.clone()].iter().enumerate()
         .map(|(n, &i)| (i, (left + n as i32 * size.0, y, size.0, size.1))).collect();
     let arrows = fit.map(|_| ((right - 2 * ARROW, y, ARROW, size.1), (right - ARROW, y, ARROW, size.1)));
-    TabBand { tabs, arrows, first: shown.start, fit, vertical: false }
+    TabBand { tabs, arrows, first: shown.start, fit, vertical: false, reversed: false }
+}
+
+/// The status line and the page buttons (previous, next) along the bottom
+/// `b` of a page from `l` to `r`, and the height they take: none when the
+/// buttons are not shown and no page has a status line. The status line's
+/// place stands for both.
+fn page_foot(s: &NotebookState, l: i32, r: i32, b: i32) -> (Option<Rect>, Option<(Rect, Rect)>, i32) {
+    let (bw, bh) = s.page_button;
+    let any_status = s.pages.iter().any(Page::has_status);
+    if bw == 0 && !any_status { return (None, None, 0); }
+    let row = if any_status { bh.max(DEFAULT_PAGE_BUTTON.1) } else { bh };
+    let buttons = (bw != 0).then(|| ((r - MARGIN - 2 * bw - 2, b + MARGIN, bw, bh), (r - MARGIN - bw, b + MARGIN, bw, bh)));
+    let taken = if bw != 0 { 2 * bw + 2 + MARGIN } else { 0 };
+    (Some((l + MARGIN, b + MARGIN, (r - l - 2 * MARGIN - taken).max(0), row)), buttons, row + 2 * MARGIN)
 }
 
 impl Layout {
     /// The layout of notebook state `s` with `style` at size `cx` × `cy`;
     /// `text_w` measures a tab or button text.
     pub fn new(s: &NotebookState, style: u32, cx: i32, cy: i32, text_w: &dyn Fn(&str) -> i32) -> Layout {
-        let (majors, minors) = s.tabs();
+        let (mut majors, mut minors) = s.tabs();
+        // A size of 0: "the tabs are not to be displayed".
+        if s.major_tab == Some((0, 0)) { majors.clear(); }
+        if s.minor_tab == Some((0, 0)) { minors.clear(); }
         let tabbed = style & BKS_TABBEDDIALOG != 0;
         let side = major_side(style);
         let widest = |idx: &[usize], min: i32| idx.iter()
-            .map(|&i| text_w(&s.pages[i].tab_text) + 2 * TAB_TEXT_PAD).max().unwrap_or(0).max(min);
+            .map(|&i| text_w(&mnemonic_label(&s.pages[i].tab_text).0) + 2 * TAB_TEXT_PAD).max().unwrap_or(0).max(min);
         let major = s.major_tab.unwrap_or((widest(&majors, DEFAULT_MAJOR_TAB.0), DEFAULT_MAJOR_TAB.1));
         let minor = s.minor_tab.unwrap_or((widest(&minors, DEFAULT_MINOR_TAB.0), DEFAULT_MINOR_TAB.1));
         let (mut l, mut b, mut r, mut t) = (MARGIN, MARGIN, cx - MARGIN, cy - MARGIN);
         // Notebook buttons: a row along the bottom, below everything.
         let mut buttons = Vec::with_capacity(s.buttons.len());
-        if !s.buttons.is_empty() {
+        if !s.buttons.is_empty() || (tabbed && style & BKS_BUTTONAREA != 0) {
             let mut x = l;
             for button in &s.buttons {
                 let w = (text_w(&button.text) + 2 * BUTTON_PAD).max(BUTTON_MIN_W);
@@ -587,6 +715,7 @@ impl Layout {
                 Side::Top | Side::Bottom => {
                     let y = if side == Side::Top { t - major.1 } else { b };
                     major_band = tab_row(&majors, s.major_first, major, y, l, r);
+                    if tabs_reversed(style) { major_band = major_band.reversed(l, r); }
                     if side == Side::Top { t -= major.1 } else { b += major.1 }
                 }
             }
@@ -596,18 +725,13 @@ impl Layout {
             // status line) are reached by the page buttons at the page's
             // bottom right, beside the status line ("Page 1 of 3"), as in
             // Warp 4's Settings notebooks (Warpine's reading, unverified).
-            if s.pages.iter().any(|p| p.minor() || p.style & BKA_STATUSTEXTON != 0) {
-                let (bw, bh) = s.page_button;
-                let next_button = Some((r - MARGIN - bw, b + MARGIN, bw, bh));
-                let prev_button = Some((r - MARGIN - 2 * bw - 2, b + MARGIN, bw, bh));
-                let status = Some((l + MARGIN, b + MARGIN, (r - l - 3 * MARGIN - 2 * bw - 2).max(0), bh));
-                b += bh + 2 * MARGIN;
-                let page = (l + 1, b, (r - l - 2).max(0), (t - b - 1).max(0));
-                return Layout { page, major: major_band, minor: TabBand::default(), status, prev_button, next_button, buttons };
-            }
-            let page = (l + 1, b + 1, (r - l - 2).max(0), (t - b - 2).max(0));
-            return Layout { page, major: major_band, minor: TabBand::default(), status: None,
-                            prev_button: None, next_button: None, buttons };
+            let (status, page_buttons, foot) =
+                if s.pages.iter().any(|p| p.minor() || p.has_status()) { page_foot(s, l, r, b) } else { (None, None, 0) };
+            // The sheet's outline runs below the foot, or below the page.
+            let below = foot.max(1);
+            let page = (l + 1, b + below, (r - l - 2).max(0), (t - b - below - 1).max(0));
+            return Layout { page, major: major_band, minor: TabBand::default(), status,
+                            prev_button: page_buttons.map(|p| p.0), next_button: page_buttons.map(|p| p.1), buttons };
         }
         // Minor tabs of the current section: along the bottom (the right
         // for top / bottom major tabs).
@@ -626,13 +750,16 @@ impl Layout {
         if right { r -= BACK_PAGES } else { l += BACK_PAGES }
         if bottom { b += BACK_PAGES } else { t -= BACK_PAGES }
         // Status line and page buttons along the page's bottom.
-        let (bw, bh) = s.page_button;
-        let next_button = Some((r - MARGIN - bw, b + MARGIN, bw, bh));
-        let prev_button = Some((r - MARGIN - 2 * bw - 2, b + MARGIN, bw, bh));
-        let status = Some((l + MARGIN, b + MARGIN, (r - l - 3 * MARGIN - 2 * bw - 2).max(0), bh));
-        b += bh + 2 * MARGIN;
-        let page = (l + 1, b, (r - l - 2).max(0), (t - b - 1).max(0));
-        Layout { page, major: major_band, minor: minor_band, status, prev_button, next_button, buttons }
+        let (status, page_buttons, foot) = page_foot(s, l, r, b);
+        let below = foot.max(1);
+        let page = (l + 1, b + below, (r - l - 2).max(0), (t - b - below - 1).max(0));
+        Layout { page, major: major_band, minor: minor_band, status,
+                 prev_button: page_buttons.map(|p| p.0), next_button: page_buttons.map(|p| p.1), buttons }
+    }
+
+    /// The tab of page `i`, when it is shown.
+    fn tab(&self, i: usize) -> Option<Rect> {
+        self.major.tabs.iter().chain(&self.minor.tabs).find(|(at, _)| *at == i).map(|&(_, r)| r)
     }
 
     /// The sheet the page window lies on, whose outline stays outside it:
@@ -677,8 +804,44 @@ impl WindowManager {
     pub fn build_notebook(&mut self, hwnd: u32) {
         if let Some(w) = self.get_window_mut(hwnd)
             && w.class_name == CLASS_NOTEBOOK && w.notebook.is_none() {
-            w.notebook = Some(Box::default());
+            let mut s = NotebookState::default();
+            // An empty notebook has no text to measure.
+            (s.laid_out, s.page_area) = ((w.cx, w.cy), Layout::new(&s, w.style, w.cx, w.cy, &|_| 0).page);
+            w.notebook = Some(Box::new(s));
         }
+    }
+
+    /// Whether `page` may be a page window of notebook `book`: a window, but
+    /// not the notebook or one it lies in.
+    fn page_window_ok(&self, book: u32, page: u32) -> bool {
+        self.is_window(page) && !self.is_same_or_descendant(book, page)
+    }
+
+    /// Hide page windows `gone` of notebook `book`, but those a page of it
+    /// still shows.
+    fn hide_page_windows(&mut self, book: u32, gone: impl IntoIterator<Item = u32>) {
+        for h in gone {
+            let used = self.get_window(book).and_then(|w| w.notebook.as_ref()).is_some_and(|n| n.pages.iter().any(|p| p.hwnd == h));
+            if !used && let Some(w) = self.get_window_mut(h) { w.visible = false; }
+        }
+    }
+
+    /// Whether `hwnd` or a window it lies in is one of `windows`.
+    fn inside_one_of(&self, hwnd: u32, windows: &[u32]) -> bool {
+        windows.iter().any(|&w| self.is_same_or_descendant(hwnd, w))
+    }
+
+    /// The notebook `hwnd` lies in a page window of.
+    fn notebook_of_page(&self, hwnd: u32) -> Option<u32> {
+        let mut at = hwnd;
+        for _ in 0..self.windows().count() {
+            let w = self.get_window(at)?;
+            if w.parent == at || w.parent == 0 { return None; }
+            if let Some(n) = self.get_window(w.parent).and_then(|p| p.notebook.as_ref())
+                && n.pages.iter().any(|p| p.hwnd == at) { return Some(w.parent); }
+            at = w.parent;
+        }
+        None
     }
 }
 
@@ -699,10 +862,14 @@ impl Loader {
         Layout::new(s, style, cx, cy, &|t| crate::gui::font::text_width(t, font))
     }
 
-    /// Show the top page's window (sized to the page when it asks for it;
+    /// What changes where a notebook's parts lie ends here: show the top
+    /// page's window (sized to the page when it asks for it;
     /// a page dialog not loaded yet is loaded first), hide the other pages'
     /// windows, bring the current tabs into view, place the notebook
-    /// buttons (owned by the top page's window), and redraw the notebook.
+    /// buttons (owned by the top page's window; not shown for a page with
+    /// notebook buttons of its own), tell the owner of another page area,
+    /// and redraw the notebook. A page turned away has no focus: the
+    /// notebook takes it.
     fn notebook_place_pages(&self, hwnd: u32) {
         self.notebook_load_top_dialog(hwnd);
         let Some((style, cx, cy, s)) = self.notebook_info(hwnd) else { return };
@@ -714,30 +881,45 @@ impl Loader {
         let minor_first = pos(&minors, cur_minor).map_or(lay.minor.first, |p| reveal_tab(lay.minor.first, p, lay.minor.fit));
         let top_hwnd = s.page(s.top).map_or(0, |p| p.hwnd);
         let mut wm = self.shared.window_mgr.lock_or_recover();
+        let mut away = Vec::new();
         for p in s.pages.iter().filter(|p| p.hwnd != 0) {
             let top = p.id == s.top;
             let Some(w) = wm.get_window_mut(p.hwnd) else { continue };
+            let was = (w.cx, w.cy);
             if top && p.style & BKA_AUTOPAGESIZE != 0 {
                 (w.x, w.y, w.cx, w.cy) = lay.page;
             }
-            w.visible = top;
+            let now = (w.cx, w.cy);
+            // (Two pages may show the same window.)
+            w.visible = p.hwnd == top_hwnd;
+            if !w.visible { away.push(p.hwnd); }
+            if now != was { wm.post_msg(p.hwnd, WM_SIZE, pack_size(was), pack_size(now)); }
             if top {
                 wm.invalidate_window_only(p.hwnd);
             }
         }
+        let own_buttons = top_hwnd != 0 && wm.builtin_control_descendants(top_hwnd).iter().any(|&h| {
+            wm.get_window(h).is_some_and(|w| w.class_name == "WC_BUTTON" && w.style & BS_PRIMARYSTYLES == BS_NOTEBOOKBUTTON)
+        });
         let button_owner = if top_hwnd != 0 && wm.get_window(top_hwnd).is_some() { top_hwnd } else { wm.notify_target(hwnd) };
         for (button, &rect) in s.buttons.iter().zip(&lay.buttons) {
             if let Some(w) = wm.get_window_mut(button.hwnd) {
                 (w.x, w.y, w.cx, w.cy) = rect;
                 w.owner = button_owner;
+                w.visible = !own_buttons;
             }
         }
+        let mut moved = false;
         if let Some(n) = wm.get_window_mut(hwnd).and_then(|w| w.notebook.as_deref_mut()) {
             n.laid_out = (cx, cy);
             n.major_first = major_first;
             n.minor_first = minor_first;
+            moved = std::mem::replace(&mut n.page_area, lay.page) != lay.page;
         }
+        if moved { wm.notify_owner(hwnd, BKN_NEWPAGESIZE, hwnd); }
+        let takes_focus = !away.is_empty() && wm.inside_one_of(wm.focus_hwnd(), &away) && wm.can_take_focus(hwnd);
         drop(wm);
+        if takes_focus { self.set_focus_window(hwnd); }
         self.repaint_control(hwnd);
     }
 
@@ -748,7 +930,22 @@ impl Loader {
             s.page_mut(top).and_then(|p| p.dialog.take()).map(|d| (top, d))
         }).flatten() else { return };
         let dlg = self.notebook_load_dialog(hwnd, dialog);
-        self.update_notebook(hwnd, |s| if let Some(p) = s.page_mut(top) { p.hwnd = dlg; });
+        self.notebook_give_page(hwnd, top, dlg);
+    }
+
+    /// The dialog `dlg` just loaded becomes page `id`'s window; it goes
+    /// again when the page went while it was loaded. Whether the page has
+    /// it. The window the page had is hidden.
+    fn notebook_give_page(&self, hwnd: u32, id: u32, dlg: u32) -> bool {
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let had = wm.get_window_mut(hwnd).and_then(|w| w.notebook.as_deref_mut()).and_then(|s| s.page_mut(id))
+            .map(|p| std::mem::replace(&mut p.hwnd, dlg));
+        match had {
+            Some(had) => wm.hide_page_windows(hwnd, [had]),
+            None if dlg != 0 => { wm.destroy_window(dlg); }
+            None => {}
+        }
+        had.is_some()
     }
 
     /// Load page dialog `d` with notebook `hwnd` as parent and owner; its
@@ -789,7 +986,7 @@ impl Loader {
             return;
         }
         let Some(turned) = self.update_notebook(hwnd, |s| {
-            (s.top == cur && s.index(new).is_some()).then(|| s.top = new).is_some()
+            (s.top == cur && s.index(new).is_some()).then(|| s.turned_to(new)).is_some()
         }) else { return };
         if !turned { return; }
         self.notebook_place_pages(hwnd);
@@ -842,7 +1039,24 @@ impl Loader {
                     }
                     None => None,
                 };
-                if let Some(id) = target { self.notebook_turn(hwnd, id); }
+                if let Some(id) = target {
+                    self.update_notebook(hwnd, |n| if matches!(n.cursor, Cursor::Button { .. }) { n.cursor = Cursor::Tab(0) });
+                    self.notebook_turn(hwnd, id);
+                }
+                ok(true)
+            }
+            WM_SIZE => {
+                self.notebook_place_pages(hwnd);
+                ApiResult::Normal(0)
+            }
+            // Another font: other tabs.
+            super::pm_presparam::WM_PRESPARAMCHANGED => {
+                self.notebook_place_pages(hwnd);
+                ApiResult::Normal(0)
+            }
+            WM_HELP => {
+                let at = s.cursor_tab(style & BKS_TABBEDDIALOG == 0).map_or(s.top, |i| s.pages[i].id);
+                self.shared.window_mgr.lock_or_recover().notify_owner(hwnd, BKN_HELP, at);
                 ok(true)
             }
             WM_CHAR => {
@@ -859,15 +1073,19 @@ impl Loader {
             // mp1 = reference page, mp2 = MPFROM2SHORT(style, order).
             BKM_INSERTPAGE => {
                 let id = self.update_notebook(hwnd, |s| s.insert(mp1, mp2 as u16, (mp2 >> 16) as u16)).flatten();
-                if id.is_some() { self.repaint_control(hwnd); }
+                if id.is_some() { self.notebook_place_pages(hwnd); }
                 ApiResult::Normal(id.unwrap_or(0))
             }
             // mp1 = page, mp2 = BKA_SINGLE / BKA_TAB / BKA_ALL.
             BKM_DELETEPAGE => {
-                let Some(which) = s.deletion(mp1, mp2 & 0xFFFF) else { return Some(ok(false)) };
-                let removed = self.update_notebook(hwnd, |s| s.remove(&which)).unwrap_or_default();
                 {
+                    // Chosen and removed at once: the pages are the program's
+                    // other threads' too.
                     let mut wm = self.shared.window_mgr.lock_or_recover();
+                    let removed = wm.get_window_mut(hwnd).and_then(|w| w.notebook.as_deref_mut())
+                        .and_then(|s| s.deletion(mp1, mp2 & 0xFFFF).map(|which| s.remove(&which)));
+                    let Some(removed) = removed else { return Some(ok(false)) };
+                    wm.hide_page_windows(hwnd, removed.iter().map(|p| p.hwnd));
                     for p in &removed {
                         wm.queue_owner_call(OwnerCall {
                             control: hwnd,
@@ -881,7 +1099,7 @@ impl Loader {
             BKM_TURNTOPAGE => ok(self.notebook_turn(hwnd, mp1)),
             // mp2 = MPFROM2SHORT(order, style filter).
             BKM_QUERYPAGEID => s.query_id(mp1, mp2 as u16, (mp2 >> 16) as u16).map_or(err, ApiResult::Normal),
-            BKM_QUERYPAGECOUNT => s.count(mp1, mp2).map_or(err, ApiResult::Normal),
+            BKM_QUERYPAGECOUNT => s.count(mp1, mp2 as u16).map_or(err, ApiResult::Normal),
             BKM_QUERYPAGESTYLE => s.page(mp1).map_or(err, |p| ApiResult::Normal(p.style as u32)),
             // The program's value, a WE program's pointer-sized and whole
             // both ways (ADR-0214).
@@ -895,26 +1113,31 @@ impl Loader {
             }
             BKM_QUERYPAGEWINDOWHWND => s.page(mp1).map_or(err, |p| ApiResult::Normal(p.hwnd)),
             BKM_SETPAGEWINDOWHWND => {
-                let set = self.update_notebook(hwnd, |s| s.page_mut(mp1).map(|p| p.hwnd = mp2)).flatten().is_some();
+                let taken = mp2 == 0 || self.shared.window_mgr.lock_or_recover().page_window_ok(hwnd, mp2);
+                let set = taken && s.index(mp1).is_some() && self.notebook_set_page_window(hwnd, mp1, mp2);
                 if set { self.notebook_place_pages(hwnd); }
                 ok(set)
             }
+            // A tab's text and bitmap: only of a page with a tab.
             BKM_SETTABTEXT => {
                 let text = self.notebook_text(hwnd, message_pointer(2, mp2));
-                let set = self.update_notebook(hwnd, |s| s.page_mut(mp1).map(|p| p.tab_text = text)).flatten().is_some();
-                if set { self.repaint_control(hwnd); }
+                let set = self.update_notebook(hwnd, |s| s.page_mut(mp1).filter(|p| p.has_tab()).map(|p| p.tab_text = text))
+                    .flatten().is_some();
+                if set { self.notebook_place_pages(hwnd); }
                 ok(set)
             }
             BKM_QUERYTABTEXT => s.page(mp1).map_or(err, |p| ApiResult::Normal(self.notebook_text_out(hwnd, &p.tab_text, mp2))),
             BKM_SETSTATUSLINETEXT => {
                 let text = self.notebook_text(hwnd, message_pointer(2, mp2));
-                let set = self.update_notebook(hwnd, |s| s.page_mut(mp1).map(|p| p.status = text)).flatten().is_some();
+                let set = self.update_notebook(hwnd, |s| s.page_mut(mp1).filter(|p| p.has_status()).map(|p| p.status = text))
+                    .flatten().is_some();
                 if set { self.repaint_control(hwnd); }
                 ok(set)
             }
             BKM_QUERYSTATUSLINETEXT => s.page(mp1).map_or(err, |p| ApiResult::Normal(self.notebook_text_out(hwnd, &p.status, mp2))),
             BKM_SETTABBITMAP => {
-                let set = self.update_notebook(hwnd, |s| s.page_mut(mp1).map(|p| p.bitmap = mp2)).flatten().is_some();
+                let set = self.update_notebook(hwnd, |s| s.page_mut(mp1).filter(|p| p.has_tab()).map(|p| p.bitmap = mp2))
+                    .flatten().is_some();
                 if set { self.repaint_control(hwnd); }
                 ok(set)
             }
@@ -922,7 +1145,10 @@ impl Loader {
             // mp1 = MPFROM2SHORT(width, height), mp2 = BKA_MAJORTAB / BKA_MINORTAB / BKA_PAGEBUTTON.
             BKM_SETDIMENSIONS => {
                 let size = ((mp1 & 0xFFFF) as i32, (mp1 >> 16) as i32);
-                if !(1..=MAX_DIMENSION).contains(&size.0) || !(1..=MAX_DIMENSION).contains(&size.1) {
+                // Both 0: not shown.
+                let least = if mp2 & 0xFFFF == BKA_PAGEBUTTON { 1 } else { MIN_TAB };
+                let fits = |v: i32| (least..=MAX_DIMENSION).contains(&v);
+                if size != (0, 0) && !(fits(size.0) && fits(size.1)) {
                     return Some(ok(false));
                 }
                 let set = self.update_notebook(hwnd, |s| match mp2 & 0xFFFF {
@@ -964,10 +1190,17 @@ impl Loader {
             BKM_INVALIDATETABS => ok(self.repaint_control(hwnd)),
             BKM_SETPAGEINFO => ok(self.notebook_set_page_info(hwnd, mp1, mp2)),
             BKM_QUERYPAGEINFO => ok(self.notebook_query_page_info(hwnd, &s, mp1, mp2)),
-            // mp1 = page, mp2 = RGB colour or BKA_AUTOCOLOR.
+            // mp1 = page (0: every page), mp2 = RGB colour or BKA_AUTOCOLOR
+            // (every page, whatever mp1 is). A tabbed dialog's only.
+            BKM_SETTABCOLOR if style & BKS_TABBEDDIALOG == 0 => ok(false),
             BKM_SETTABCOLOR => {
                 let color = (mp2 != BKA_AUTOCOLOR).then_some(mp2 & 0x00FF_FFFF);
-                let set = self.update_notebook(hwnd, |s| s.page_mut(mp1).map(|p| p.tab_color = color)).flatten().is_some();
+                let set = self.update_notebook(hwnd, |s| {
+                    if mp1 != 0 && color.is_some() { return s.page_mut(mp1).map(|p| p.tab_color = color); }
+                    s.auto_colors = color.is_none();
+                    s.pages.iter_mut().for_each(|p| p.tab_color = color);
+                    Some(())
+                }).flatten().is_some();
                 if set { self.repaint_control(hwnd); }
                 ok(set)
             }
@@ -977,8 +1210,20 @@ impl Loader {
         })
     }
 
+    /// Page `id` shows window `new` (0: none) from now on; the one it had is
+    /// hidden. Whether there is such a page.
+    fn notebook_set_page_window(&self, hwnd: u32, id: u32, new: u32) -> bool {
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let Some(had) = wm.get_window_mut(hwnd).and_then(|w| w.notebook.as_deref_mut()).and_then(|s| s.page_mut(id))
+            .map(|p| { p.dialog = None; std::mem::replace(&mut p.hwnd, new) }) else { return false };
+        wm.hide_page_windows(hwnd, [had]);
+        true
+    }
+
     /// `BKM_SETPAGEINFO` (mp1 = page, mp2 = `PBOOKPAGEINFO`): the fields
-    /// `fl` names; a page dialog (`BFA_PAGEFROMDLGRES` /
+    /// `fl` names, all or none: a text or bitmap for a tab or status line
+    /// the page does not have is refused, as by the message for it alone, and
+    /// so is a page window that cannot be one; a page dialog (`BFA_PAGEFROMDLGRES` /
     /// `BFA_PAGEFROMDLGTEMPLATE`) is loaded now or kept for the first turn
     /// to the page, as `bLoadDlg` says. The structure is read at the
     /// program's width, where the program has it; its strings and
@@ -989,7 +1234,10 @@ impl Loader {
         // A pointer member, as the word Warpine keeps.
         let ptr = |o: u32| self.ptr_word_at(at, self.bpi(o));
         let (Some(fl), false) = (rd(BPI_FL), at.is_null()) else { return false };
-        if self.notebook_info(hwnd).and_then(|(_, _, _, s)| s.index(id)).is_none() {
+        const TAB: u32 = BFA_MAJORTABBITMAP | BFA_MINORTABBITMAP | BFA_MAJORTABTEXT | BFA_MINORTABTEXT;
+        if !self.notebook_info(hwnd).and_then(|(_, _, _, s)| {
+            s.page(id).map(|p| (fl & TAB == 0 || p.has_tab()) && (fl & BFA_STATUSLINE == 0 || p.has_status()))
+        }).unwrap_or(false) {
             return false;
         }
         let field = |flag: u32, o: u32| if fl & flag != 0 { rd(o) } else { None };
@@ -1015,16 +1263,17 @@ impl Loader {
         let dialog = source.map(|source| PageDialog {
             proc_addr: ptr(BPI_PFNDLGPROC).unwrap_or(0), params: ptr(BPI_CREATEPARAMS).unwrap_or(0), source,
         });
+        if let Some(h) = page && h != 0 && !self.shared.window_mgr.lock_or_recover().page_window_ok(hwnd, h) { return false; }
         // bLoadDlg TRUE: the dialog now; FALSE: when the page is turned to.
         let (dialog, loaded) = match dialog {
             Some(d) if rd(BPI_LOADDLG).unwrap_or(0) != 0 => (None, Some(self.notebook_load_dialog(hwnd, d))),
             other => (other, None),
         };
-        let page = loaded.or(page);
+        if let Some(dlg) = loaded && !self.notebook_give_page(hwnd, id, dlg) { return false; }
+        if let Some(h) = page.filter(|_| loaded.is_none()) { self.notebook_set_page_window(hwnd, id, h); }
         let set = self.update_notebook(hwnd, |s| s.page_mut(id).map(|p| {
             if dialog.is_some() { p.dialog = dialog; }
             if let Some(v) = data { p.data = v; }
-            if let Some(v) = page { p.hwnd = v; }
             if let Some(v) = status { p.status = v; }
             if let Some(v) = tab { p.tab_text = v; }
             if let Some(v) = bitmap { p.bitmap = v; }
@@ -1036,9 +1285,12 @@ impl Loader {
     /// `BKM_SETNOTEBOOKBUTTONS` (`count` `NOTEBOOKBUTTON`s at `array`):
     /// replace the notebook buttons by push buttons of kind
     /// `BS_NOTEBOOKBUTTON` with these texts, ids and styles. FALSE for more
-    /// than `MAX_NOTEBOOK_BUTTONS`, an unreadable array or an id above
-    /// `BKA_MAXBUTTONID`. `hImage` is drawn on the button (`paint_button`).
+    /// than `MAX_NOTEBOOK_BUTTONS`, an unreadable array, an id that is not
+    /// below `BKA_MAXBUTTONID`, or a notebook without a button area (a
+    /// tabbed dialog's style). `hImage` is drawn on the button (`paint_button`).
     fn notebook_set_buttons(&self, hwnd: u32, count: u32, array: u32) -> bool {
+        const NEEDED: u32 = BKS_TABBEDDIALOG | BKS_BUTTONAREA;
+        if self.notebook_info(hwnd).is_none_or(|(style, ..)| style & NEEDED != NEEDED) { return false; }
         let array = message_pointer(2, array);
         if count as usize > MAX_NOTEBOOK_BUTTONS || (count != 0 && array.is_null()) {
             return false;
@@ -1052,7 +1304,7 @@ impl Loader {
             let (Some(text), Some(id), Some(image), Some(style)) =
                 (self.ptr_at(at, 0), self.u32_at(at, off(4)), self.u32_at(at, off(8)), self.u32_at(at, off(12)))
                 else { return false };
-            if id > BKA_MAXBUTTONID {
+            if id >= BKA_MAXBUTTONID {
                 return false;
             }
             specs.push((self.notebook_text(hwnd, text), id, image, style));
@@ -1126,47 +1378,195 @@ impl Loader {
         true
     }
 
-    /// Keys for a focused notebook: Alt+PageUp / Alt+PageDown (and
-    /// PageUp / PageDown) turn one page, Left / Up and Right / Down move to
-    /// the previous / next major tab, Home / End to the first / last page.
+    /// Keys for a notebook (`WM_CHAR (in Notebook Controls)`): whether it
+    /// used the key. PageUp and PageDown, also with Alt, turn to the
+    /// previous and next page, also while a page has the focus and passes
+    /// them on, as it does Alt+Up, which gives the notebook the focus. With the
+    /// focus: Home and End turn to the first and last page, Alt+Down goes
+    /// into the page, and the selection cursor moves ([`Self::notebook_tab`],
+    /// [`Self::notebook_arrow`]) and chooses ([`Self::notebook_choose`]). A
+    /// tab's mnemonic turns to its page.
     fn notebook_char(&self, hwnd: u32, style: u32, s: &NotebookState, mp1: u32, mp2: u32) -> bool {
         let fs = mp1 & 0xFFFF;
-        if fs & KC_KEYUP != 0 || fs & KC_VIRTUALKEY == 0 || style & WS_DISABLED != 0 {
+        if fs & KC_KEYUP != 0 || style & WS_DISABLED != 0 {
             return false;
         }
-        let vk = mp2 >> WM_CHAR_VKEY_SHIFT;
+        let vk = if fs & KC_VIRTUALKEY != 0 { mp2 >> WM_CHAR_VKEY_SHIFT } else { 0 };
+        let alt = fs & KC_ALT != 0;
+        let focused = self.shared.window_mgr.lock_or_recover().focus_hwnd() == hwnd;
+        if !focused && alt && vk == VK_UP {
+            let takes = self.shared.window_mgr.lock_or_recover().can_take_focus(hwnd);
+            if takes { self.set_focus_window(hwnd); }
+            return takes;
+        }
         let Some(t) = s.index(s.top) else { return false };
-        let (majors, _) = s.tabs();
-        let target = match vk {
-            VK_PAGEUP => t.checked_sub(1),
-            VK_PAGEDOWN => (t + 1 < s.pages.len()).then_some(t + 1),
-            VK_HOME => Some(0),
-            VK_END => s.pages.len().checked_sub(1),
-            VK_LEFT | VK_UP => majors.iter().rev().copied().find(|&m| m < s.section_start(t).unwrap_or(t)),
-            VK_RIGHT | VK_DOWN => majors.iter().copied().find(|&m| m > t),
-            _ => return false,
+        let page = match vk {
+            VK_PAGEUP => Some(t.checked_sub(1)),
+            VK_PAGEDOWN => Some(Some(t + 1).filter(|&n| n < s.pages.len())),
+            VK_HOME if focused => Some(Some(0)),
+            VK_END if focused => Some(s.pages.len().checked_sub(1)),
+            _ => None,
         };
-        if let Some(i) = target { self.notebook_turn(hwnd, s.pages[i].id); }
+        if let Some(target) = page {
+            self.set_notebook_cursor(hwnd, Cursor::Tab(0));
+            if let Some(i) = target { self.notebook_turn(hwnd, s.pages[i].id); }
+            return true;
+        }
+        if !focused { return false; }
+        let minors = style & BKS_TABBEDDIALOG == 0;
+        match vk {
+            VK_DOWN if alt => return self.notebook_enter_page(s),
+            VK_TAB | VK_BACKTAB => return self.notebook_tab(hwnd, s, vk == VK_BACKTAB || fs & KC_SHIFT != 0),
+            VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN if !alt => { self.notebook_arrow(hwnd, minors, s, vk); return true; }
+            VK_SPACE | VK_NEWLINE | VK_ENTER if !alt => return self.notebook_choose(hwnd, minors, s, vk == VK_SPACE),
+            _ => {}
+        }
+        if fs & (KC_CHAR | KC_CTRL) != KC_CHAR { return false; }
+        let Some((super::pm_edit::EditKey::Char(ch), _)) =
+            super::pm_edit::key_from_wm_char(mp1 & !KC_ALT, mp2, self.window_codepage(hwnd)) else { return false };
+        match s.mnemonic_page(ch, minors) {
+            Some(id) => { self.set_notebook_cursor(hwnd, Cursor::Tab(0)); self.notebook_turn(hwnd, id) }
+            None => false,
+        }
+    }
+
+    /// Alt+Up in window `hwnd`, which lies in a page of a notebook, gives the
+    /// notebook the focus: for the default procedures, whose owner need not
+    /// be the notebook. Whether it did.
+    pub(super) fn page_key_to_notebook(&self, hwnd: u32, mp1: u32, mp2: u32) -> bool {
+        let fs = mp1 & 0xFFFF;
+        if fs & (KC_KEYUP | KC_VIRTUALKEY | KC_ALT) != KC_VIRTUALKEY | KC_ALT || mp2 >> WM_CHAR_VKEY_SHIFT != VK_UP { return false; }
+        let book = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            wm.notebook_of_page(hwnd).filter(|&n| wm.can_take_focus(n))
+        };
+        if let Some(n) = book { self.set_focus_window(n); }
+        book.is_some()
+    }
+
+    /// The selection cursor goes to `cursor`.
+    fn set_notebook_cursor(&self, hwnd: u32, cursor: Cursor) {
+        let moved = self.update_notebook(hwnd, |n| std::mem::replace(&mut n.cursor, cursor) != cursor);
+        if moved == Some(true) { self.repaint_control(hwnd); }
+    }
+
+    /// Alt+Down: the focus goes into the top page.
+    fn notebook_enter_page(&self, s: &NotebookState) -> bool {
+        let into = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            s.page(s.top).map(|p| p.hwnd).filter(|&h| h != 0 && wm.is_window(h))
+                .map(|h| wm.initial_dialog_focus(h, None).unwrap_or(h))
+        };
+        if let Some(h) = into { self.set_focus_window(h); }
+        into.is_some()
+    }
+
+    /// Tab or Shift+Tab: the selection cursor goes on from the major tabs to
+    /// the minor ones and the page buttons, or back; FALSE past the ends,
+    /// where the cursor returns to the current tab for the next time.
+    fn notebook_tab(&self, hwnd: u32, s: &NotebookState, backward: bool) -> bool {
+        let Some((style, cx, cy, _)) = self.notebook_info(hwnd) else { return false };
+        let lay = self.notebook_layout(hwnd, s, style, cx, cy);
+        let (major, minor) = s.current_tabs();
+        let (_, minors) = s.tabs();
+        let mut stops = Vec::with_capacity(3);
+        if !lay.major.tabs.is_empty() { stops.push(Cursor::Tab(major.map_or(0, |i| s.pages[i].id))); }
+        if !lay.minor.tabs.is_empty()
+            && let Some(i) = minor.or(minors.first().copied()) { stops.push(Cursor::Tab(s.pages[i].id)); }
+        if lay.next_button.is_some() { stops.push(Cursor::Button { forward: true }); }
+        let at = stops.iter().position(|stop| match (s.cursor, *stop) {
+            (Cursor::Button { .. }, stop) => matches!(stop, Cursor::Button { .. }),
+            (Cursor::Tab(_), Cursor::Tab(id)) => {
+                let cursor = s.cursor_tab(style & BKS_TABBEDDIALOG == 0).map(|i| s.pages[i].major());
+                cursor == s.page(id).map(Page::major)
+            }
+            _ => false,
+        }).unwrap_or(0);
+        let next = if backward { at.checked_sub(1) } else { Some(at + 1) }.and_then(|n| stops.get(n)).copied();
+        self.set_notebook_cursor(hwnd, next.unwrap_or(Cursor::Tab(0)));
+        next.is_some()
+    }
+
+    /// An arrow key: the selection cursor goes to the next or previous tab of
+    /// its level, or to the other page button; it stays at the ends.
+    fn notebook_arrow(&self, hwnd: u32, minors: bool, s: &NotebookState, vk: u32) {
+        let Some((style, cx, cy, _)) = self.notebook_info(hwnd) else { return };
+        let lay = self.notebook_layout(hwnd, s, style, cx, cy);
+        let forward = match vk {
+            VK_DOWN => true,
+            VK_RIGHT => !lay.major.reversed,
+            VK_LEFT => lay.major.reversed,
+            _ => false,
+        };
+        let Some(at) = s.cursor_tab(minors) else { return self.set_notebook_cursor(hwnd, Cursor::Button { forward }) };
+        let (all_major, all_minor) = s.tabs();
+        let major = s.pages[at].major();
+        let (tabs, band) = if major { (all_major, &lay.major) } else { (all_minor, &lay.minor) };
+        let Some(pos) = tabs.iter().position(|&i| i == at) else { return };
+        let to = if forward { (pos + 1).min(tabs.len() - 1) } else { pos.saturating_sub(1) };
+        let first = reveal_tab(band.first, to, band.fit);
+        self.update_notebook(hwnd, |n| {
+            n.cursor = Cursor::Tab(s.pages[tabs[to]].id);
+            if major { n.major_first = first } else { n.minor_first = first }
+        });
+        self.repaint_control(hwnd);
+    }
+
+    /// Enter or Space: turn to the page of the selection cursor's tab, or as
+    /// its page button does. Enter with the cursor on the top page is not
+    /// used: it is the default button's in a dialog.
+    fn notebook_choose(&self, hwnd: u32, minors: bool, s: &NotebookState, space: bool) -> bool {
+        let target = match s.cursor {
+            Cursor::Button { forward } => {
+                let t = s.index(s.top);
+                if forward { t.map(|t| t + 1) } else { t.and_then(|t| t.checked_sub(1)) }
+            }
+            Cursor::Tab(_) => match s.cursor_tab(minors) {
+                Some(i) if s.pages[i].id != s.top => Some(i),
+                _ => return space,
+            },
+        };
+        if let Some(p) = target.and_then(|i| s.pages.get(i)) { self.notebook_turn(hwnd, p.id); }
         true
+    }
+
+    /// The place of page `page`'s tab content (right and top exclusive) and
+    /// the page's style, for its owner to draw; none when the tab is not
+    /// shown or has a text or bitmap.
+    pub(super) fn notebook_tab_to_draw(&self, hwnd: u32, page: u32) -> Option<((i32, i32, i32, i32), u16)> {
+        let (style, cx, cy, s) = self.notebook_info(hwnd)?;
+        let i = s.index(page).filter(|&i| s.pages[i].owner_drawn())?;
+        let (x, y, w, h) = self.notebook_layout(hwnd, &s, style, cx, cy).tab(i)?;
+        let at = (x + TAB_INSET, y + TAB_INSET, x + w - TAB_INSET, y + h - TAB_INSET);
+        (at.0 < at.2 && at.1 < at.3).then_some((at, s.pages[i].style))
     }
 
     /// Paint notebook `hwnd` at `(x, y, cx, cy)` in its frame's surface;
     /// the top page's window paints itself over the page area afterwards.
     pub(super) fn paint_notebook(&self, p: &Painter, hwnd: u32, (x, y, cx, cy): (i32, i32, i32, i32)) {
         let Some((style, _, _, s)) = self.notebook_info(hwnd) else { return };
-        if s.laid_out != (cx, cy) && s.laid_out != (0, 0) {
-            // Resized: the page windows follow, the owner hears of it.
+        if s.laid_out != (cx, cy) {
+            // Resized without a WM_SIZE.
             self.update_notebook(hwnd, |n| n.laid_out = (cx, cy));
             self.notebook_place_pages(hwnd);
-            self.shared.window_mgr.lock_or_recover().notify_owner(hwnd, BKN_NEWPAGESIZE, hwnd);
             return;
         }
+        let tabbed = style & BKS_TABBEDDIALOG != 0;
+        // How tabs and texts look: an old notebook's styles.
+        let look = if tabbed { 0 } else { style };
+        let (border, status_color, cursor_color) = {
+            use super::pm_presparam::{PP_BORDERCOLOR, PP_FOREGROUNDCOLOR, PP_HILITEBACKGROUNDCOLOR};
+            let wm = self.shared.window_mgr.lock_or_recover();
+            (wm.pres_color(hwnd, PP_BORDERCOLOR, false), wm.pres_color_or(hwnd, PP_FOREGROUNDCOLOR, TEXT_COLOR),
+             wm.pres_color_or(hwnd, PP_HILITEBACKGROUNDCOLOR, FOCUS_COLOR))
+        };
         let lay = self.notebook_layout(hwnd, &s, style, cx, cy);
         let face = p.bg.unwrap_or_else(|| p.face_color());
         let page_bg = s.colors[0].unwrap_or(PAGE_COLOR);
         let at = |(rx, ry, rcx, rcy): (i32, i32, i32, i32)| (x + rx, y + ry, x + rx + rcx - 1, y + ry + rcy - 1);
         let outline = |r: (i32, i32, i32, i32), light: u32, dark: u32| {
             let (l, b, rr, t) = at(r);
+            let (light, dark) = (border.unwrap_or(light), border.unwrap_or(dark));
             p.fill((l, t, rr, t), light);
             p.fill((l, b, l, t), light);
             p.fill((l, b, rr, b), dark);
@@ -1213,27 +1613,40 @@ impl Loader {
             if bitmap != 0 && self.paint_bitmap_handle(p, (l + 2, b + 2, rr - l - 3, t - b - 3), bitmap, true) {
                 return;
             }
-            let text = &s.pages[i].tab_text;
+            let (text, mark) = mnemonic_label(&s.pages[i].tab_text);
+            let text = crate::gui::font::fit_text(&text, r.2 - 2 * TAB_INSET, p.font());
             let w = crate::gui::font::text_width(text, p.font());
-            let tx = if style & BKS_TABTEXTCENTER != 0 { l + (rr - l + 1 - w) / 2 }
-                     else if style & BKS_TABTEXTRIGHT != 0 { rr - TAB_TEXT_PAD - w }
+            let tx = if look & BKS_TABTEXTCENTER != 0 { l + (rr - l + 1 - w) / 2 }
+                     else if look & BKS_TABTEXTRIGHT != 0 { rr - TAB_TEXT_PAD - w }
                      else { l + TAB_TEXT_PAD };
-            p.text(tx, b + (r.3 - 16) / 2, text, color);
+            let ty = b + (r.3 - 16) / 2;
+            p.text(tx, ty, text, color);
+            if let Some((start, ch)) = mark.and_then(|m| text.char_indices().nth(m)) {
+                let x = tx + crate::gui::font::text_width(&text[..start], p.font());
+                let w = crate::gui::font::text_width(&text[start..start + ch.len_utf8()], p.font());
+                let y = ty + super::MNEMONIC_UNDERLINE_Y;
+                p.fill((x, y, x + w - 1, y), color);
+            }
         };
         // Tabs: the current one in the page's colour, the others in their
         // own (BKM_SETTABCOLOR) or the notebook's.
         let major_outer = major_side(style);
         let minor_outer = if matches!(major_outer, Side::Right | Side::Left) { Side::Bottom } else { Side::Right };
+        let majors = s.tabs().0;
+        let auto = |i: usize| s.auto_colors.then(|| majors.iter().position(|&m| m == i)).flatten()
+            .map(|n| AUTO_COLORS[n % AUTO_COLORS.len()]);
+        let mut owners = Vec::new();
         for (band, current, bg, fg, outer) in [(&lay.major, cur_major, s.colors[1], s.colors[3], major_outer),
                                                (&lay.minor, cur_minor, s.colors[2], s.colors[4], minor_outer)] {
             for &(i, r) in &band.tabs {
                 let (l, b, rr, t) = at(r);
-                let own = s.pages[i].tab_color.or(bg).unwrap_or(TAB_COLOR);
+                let own = s.pages[i].tab_color.or_else(|| auto(i)).or(bg).unwrap_or(TAB_COLOR);
+                if s.pages[i].owner_drawn() { owners.push(OwnerCallKind::NotebookTab { page: s.pages[i].id }); }
                 p.fill((l, b, rr, t), if Some(i) == current { page_bg } else { own });
                 outline(r, LIGHT_COLOR, EDGE_COLOR);
                 // Rounded or polygon tabs: the outer corners cut away.
                 for k in 0..TAB_CORNER {
-                    let c = tab_corner_cut(style, k);
+                    let c = tab_corner_cut(look, k);
                     if c == 0 { continue; }
                     let cut = |(x0, y0, x1, y1): (i32, i32, i32, i32), edge: (i32, i32)| {
                         p.fill((x0, y0, x1, y1), face);
@@ -1256,7 +1669,7 @@ impl Loader {
             }
             // Scroll arrows when not all tabs fit.
             if let Some((prev, next)) = band.arrows {
-                let labels = if band.vertical { ["^", "v"] } else { ["<", ">"] };
+                let labels = if band.vertical { ["^", "v"] } else if band.reversed { [">", "<"] } else { ["<", ">"] };
                 for (r, label) in [(prev, labels[0]), (next, labels[1])] {
                     let (l, b, rr, t) = at(r);
                     p.fill((l, b, rr, t), face);
@@ -1268,12 +1681,14 @@ impl Loader {
         }
         // Status line and page buttons.
         if let (Some(st), Some(top)) = (lay.status, s.page(s.top))
-            && top.style & BKA_STATUSTEXTON != 0 {
+            && top.has_status() {
             let (l, b, rr, _) = at(st);
-            let w = crate::gui::font::text_width(&top.status, p.font());
-            let tx = if style & BKS_STATUSTEXTCENTER != 0 { l + (rr - l + 1 - w) / 2 }
-                     else if style & BKS_STATUSTEXTRIGHT != 0 { rr - w } else { l };
-            p.text(tx, b + (st.3 - 16) / 2, &top.status, TEXT_COLOR);
+            // "Only the text that fits in the status area is displayed."
+            let text = crate::gui::font::fit_text(&top.status, st.2, p.font());
+            let w = crate::gui::font::text_width(text, p.font());
+            let tx = if look & BKS_STATUSTEXTCENTER != 0 { l + (rr - l + 1 - w) / 2 }
+                     else if look & BKS_STATUSTEXTRIGHT != 0 { rr - w } else { l };
+            p.text(tx, b + (st.3 - 16) / 2, text, status_color);
         }
         for (button, label) in [(lay.prev_button, "<"), (lay.next_button, ">")] {
             let Some(r) = button else { continue };
@@ -1283,14 +1698,22 @@ impl Loader {
             let w = crate::gui::font::text_width(label, p.font());
             p.text(l + (rr - l + 1 - w) / 2, b + (r.3 - 16) / 2, label, TEXT_COLOR);
         }
-        // The focus: a line under the current major tab.
+        // The selection cursor: a line in its tab or page button.
         let focused = self.shared.window_mgr.lock_or_recover().focus_hwnd() == hwnd;
-        if focused && let Some(&(_, r)) = lay.major.tabs.iter().find(|(i, _)| Some(*i) == cur_major) {
+        let cursor = match s.cursor {
+            Cursor::Button { forward } => if forward { lay.next_button } else { lay.prev_button },
+            Cursor::Tab(_) => s.cursor_tab(!tabbed).and_then(|i| lay.tab(i)),
+        };
+        if focused && let Some(r) = cursor {
             let (l, b, rr, _) = at(r);
-            p.fill((l + 2, b + 2, rr - 2, b + 2), FOCUS_COLOR);
+            p.fill((l + 2, b + 2, rr - 2, b + 2), cursor_color);
         }
         // The top page's window paints over the page again.
         let mut wm = self.shared.window_mgr.lock_or_recover();
+        // Tabs without text and bitmap: the owner draws them.
+        if !owners.is_empty() {
+            wm.queue_owner_draws(hwnd, |k| matches!(k, OwnerCallKind::NotebookTab { .. }), owners);
+        }
         if let Some(top) = s.page(s.top) && top.hwnd != 0 && wm.get_window(top.hwnd).is_some_and(|w| w.visible) {
             wm.invalidate_window_only(top.hwnd);
         }
@@ -1299,10 +1722,6 @@ impl Loader {
             if wm.get_window(b.hwnd).is_some() {
                 wm.invalidate_window_only(b.hwnd);
             }
-        }
-        if s.laid_out == (0, 0)
-            && let Some(n) = wm.get_window_mut(hwnd).and_then(|w| w.notebook.as_deref_mut()) {
-            n.laid_out = (cx, cy);
         }
     }
 }
@@ -1346,14 +1765,19 @@ mod tests {
         assert_eq!(s.query_id(0, BKA_LAST, 0), Ok(p[4]));
         assert_eq!(s.query_id(p[1], BKA_NEXT, 0), Ok(p[2]));
         assert_eq!(s.query_id(p[1], BKA_NEXT, BKA_MAJOR), Ok(p[3]));
-        assert_eq!(s.query_id(p[4], BKA_PREV, BKA_MINOR), Ok(p[1]));
+        assert_eq!(s.query_id(p[3], BKA_PREV, BKA_MINOR), Ok(p[1]));
+        assert_eq!(s.query_id(p[4], BKA_PREV, BKA_MINOR), Ok(0), "none before the major tab");
+        assert_eq!(s.query_id(p[1], BKA_NEXT, BKA_MINOR), Ok(0));
+        assert_eq!(s.query_id(0, BKA_FIRST, BKA_MINOR), Ok(0));
         assert_eq!(s.query_id(p[4], BKA_NEXT, 0), Ok(0));
         assert_eq!(s.query_id(0, BKA_TOP, 0), Ok(p[0]));
         assert_eq!(s.query_id(0xBAD, BKA_NEXT, 0), Err(()));
         assert_eq!(s.count(0, 0), Some(5));
-        assert_eq!(s.count(p[1], p[3]), Some(3));
-        assert_eq!(s.count(p[3], p[1]), Some(0));
+        assert_eq!((s.count(0, 0x0200), s.count(p[2], 0x0200)), (Some(5), Some(3)));
+        assert_eq!((s.count(0, BKA_MAJOR), s.count(p[1], BKA_MAJOR), s.count(p[3], BKA_MAJOR)), (Some(3), Some(2), Some(2)));
+        assert_eq!(s.count(0, BKA_MINOR), Some(1), "the page asked about, up to the minor one");
         assert_eq!(s.count(0xBAD, 0), None);
+        assert_eq!(NotebookState::default().count(0, 0x0200), Some(0));
     }
 
     #[test]
@@ -1363,6 +1787,7 @@ mod tests {
         assert_eq!(s.deletion(p[0], BKA_TAB), Some(vec![0, 1, 2, 3, 4]), "a major tab: up to the next major");
         assert_eq!(s.deletion(p[1], BKA_TAB), Some(vec![1, 2]), "a minor tab: up to the next tab");
         assert_eq!(s.deletion(p[2], BKA_SINGLE), Some(vec![2]));
+        assert_eq!(s.deletion(p[2], BKA_TAB), None, "a page without a tab");
         assert_eq!(s.deletion(0, BKA_ALL).map(|v| v.len()), Some(7));
         assert_eq!(s.deletion(0xBAD, BKA_SINGLE), None);
     }
@@ -1401,8 +1826,8 @@ mod tests {
         assert_eq!(back_pages(BKS_BACKPAGESTL), (false, false));
         let s = book(&[BKA_MAJOR, BKA_MAJOR]);
         let w = |t: &str| 8 * t.len() as i32;
-        let br = Layout::new(&s, 0, 400, 300, &w).page;
-        let tl = Layout::new(&s, BKS_BACKPAGESTL, 400, 300, &w).page;
+        let br = Layout::new(&s, BKS_MAJORTABRIGHT, 400, 300, &w).page;
+        let tl = Layout::new(&s, BKS_BACKPAGESTL | BKS_MAJORTABRIGHT, 400, 300, &w).page;
         assert_eq!(tl.0, br.0 + BACK_PAGES, "room on the left");
         assert_eq!(tl.2, br.2, "the same width");
         assert_eq!(tl.1 + tl.3, br.1 + br.3 - BACK_PAGES, "room on the top");
@@ -1606,6 +2031,8 @@ mod tests {
     fn a_turn_asks_the_owner_first_and_may_be_refused() {
         let fx = fixture(0);
         let (a, b) = (fx.insert(BKA_MAJOR), fx.insert(BKA_MAJOR));
+        fx.tab_text(a, "One");
+        fx.tab_text(b, "Two");
         fx.calls();
         assert_eq!(fx.send(BKM_TURNTOPAGE, b, 0), 1);
         assert_eq!(fx.top(), a, "not turned before the owner answers");
@@ -1645,20 +2072,28 @@ mod tests {
 
     #[test]
     fn tab_colours_and_bitmaps() {
-        let fx = fixture(0);
-        let a = fx.insert(BKA_MAJOR);
+        let fx = fixture(BKS_TABBEDDIALOG);
+        let (a, b) = (fx.insert(BKA_MAJOR), fx.insert(BKA_MAJOR));
+        let colors = || { let s = fx.state(); (s.auto_colors, s.pages.iter().map(|p| p.tab_color).collect::<Vec<_>>()) };
         assert_eq!(fx.send(BKM_SETTABCOLOR, a, 0x0012_3456), 1);
-        assert_eq!(fx.state().page(a).unwrap().tab_color, Some(0x12_3456));
+        assert_eq!(colors(), (false, vec![Some(0x12_3456), None]));
+        assert_eq!(fx.send(BKM_SETTABCOLOR, 0, 0x0065_4321), 1);
+        assert_eq!(colors(), (false, vec![Some(0x65_4321); 2]), "page 0: every page");
         assert_eq!(fx.send(BKM_SETTABCOLOR, a, BKA_AUTOCOLOR), 1);
-        assert_eq!(fx.state().page(a).unwrap().tab_color, None, "BKA_AUTOCOLOR: the notebook's");
+        assert_eq!(colors(), (true, vec![None; 2]), "BKA_AUTOCOLOR: every tab");
+        assert_eq!(fx.send(BKM_SETTABCOLOR, b, 0x0012_3456), 1);
+        assert_eq!(colors(), (true, vec![None, Some(0x12_3456)]), "one tab apart");
         assert_eq!(fx.send(BKM_SETTABCOLOR, 0xBAD, 0), 0);
+        let old = fixture(0);
+        let page = old.insert(BKA_MAJOR);
+        assert_eq!(old.send(BKM_SETTABCOLOR, page, 0), 0, "a tabbed dialog's only");
         assert_eq!(fx.send(BKM_SETTABBITMAP, a, 0x77), 1);
         assert_eq!(fx.send(BKM_QUERYTABBITMAP, a, 0), 0x77);
     }
 
     #[test]
     fn notebook_buttons_are_push_buttons_owned_by_the_top_page() {
-        let fx = fixture(BKS_TABBEDDIALOG);
+        let fx = fixture(BKS_TABBEDDIALOG | BKS_BUTTONAREA);
         let (a, b) = (fx.insert(BKA_MAJOR), fx.insert(BKA_MAJOR));
         let (pa, pb) = {
             let mut wm = fx.loader.shared.window_mgr.lock_or_recover();
@@ -1696,12 +2131,248 @@ mod tests {
         assert_eq!(fx.send(BKM_SETNOTEBOOKBUTTONS, 1, BUF + 16), 1);
         assert!(fx.loader.shared.window_mgr.lock_or_recover().get_window(buttons[0].hwnd).is_none());
         assert_eq!(fx.state().buttons.len(), 1);
-        fx.loader.guest_write::<u32>(BUF + 4, BKA_MAXBUTTONID + 1).unwrap();
-        assert_eq!(fx.send(BKM_SETNOTEBOOKBUTTONS, 1, BUF), 0, "an id above BKA_MAXBUTTONID");
+        fx.loader.guest_write::<u32>(BUF + 4, BKA_MAXBUTTONID).unwrap();
+        assert_eq!(fx.send(BKM_SETNOTEBOOKBUTTONS, 1, BUF), 0, "an id not below BKA_MAXBUTTONID");
         assert_eq!(fx.send(BKM_SETNOTEBOOKBUTTONS, MAX_NOTEBOOK_BUTTONS as u32 + 1, BUF), 0);
         assert_eq!(fx.send(BKM_SETNOTEBOOKBUTTONS, 1, 0), 0);
         assert_eq!(fx.send(BKM_SETNOTEBOOKBUTTONS, 0, 0), 1, "no buttons");
         assert!(fx.state().buttons.is_empty());
+        for style in [0, BKS_BUTTONAREA, BKS_TABBEDDIALOG] {
+            assert_eq!(fixture(style).send(BKM_SETNOTEBOOKBUTTONS, 0, 0), 0, "{style:#x}: no button area");
+        }
+    }
+
+    impl Fx {
+        fn key(&self, vk: u32, flags: u32) -> u32 {
+            self.send(WM_CHAR, KC_VIRTUALKEY | flags, vk << WM_CHAR_VKEY_SHIFT)
+        }
+        fn char(&self, ch: char) -> u32 { self.send(WM_CHAR, KC_CHAR, ch as u32) }
+        fn focus(&self, h: u32) { self.loader.shared.window_mgr.lock_or_recover().put_focus(h); }
+        fn focused(&self) -> u32 { self.loader.shared.window_mgr.lock_or_recover().focus_hwnd() }
+        /// A turn's calls made: the page on top then.
+        fn turned(&self) -> u32 { self.answer(|b| b.to_vec()); self.top() }
+        fn tab_text(&self, page: u32, text: &str) {
+            self.loader.guest_write_bytes(BUF + 0x200, format!("{text}\0").as_bytes()).unwrap();
+            assert_eq!(self.send(BKM_SETTABTEXT, page, BUF + 0x200), 1);
+        }
+        fn child(&self, class: &str, parent: u32) -> u32 {
+            let mut wm = self.loader.shared.window_mgr.lock_or_recover();
+            let h = wm.create_window(class.into(), parent, self.hmq);
+            let w = wm.get_window_mut(h).unwrap();
+            (w.owner, w.visible, w.cx, w.cy) = (parent, true, 20, 20);
+            h
+        }
+        fn sizes_told(&self) -> usize {
+            let n = self.posted().iter().filter(|&&(_, m, mp1, mp2)| m == WM_CONTROL && mp1 >> 16 == BKN_NEWPAGESIZE && mp2 == self.nb).count();
+            let mq = self.loader.shared.window_mgr.lock_or_recover().get_mq(self.hmq).unwrap();
+            mq.lock_or_recover().messages.clear();
+            n
+        }
+    }
+
+    #[test]
+    fn the_owner_hears_of_every_other_page_area() {
+        let fx = fixture(0);
+        fx.sizes_told();
+        let a = fx.insert(BKA_MAJOR);
+        assert_eq!(fx.sizes_told(), 1, "a tab takes its room");
+        let b = fx.insert(BKA_MAJOR);
+        assert_eq!(fx.sizes_told(), 0, "the same room");
+        fx.tab_text(a, "A rather long text for a tab");
+        assert_eq!(fx.sizes_told(), 1, "a wider tab");
+        fx.tab_text(b, "Short");
+        assert_eq!(fx.sizes_told(), 0);
+        fx.send(BKM_SETDIMENSIONS, 40 << 16 | 60, BKA_MAJORTAB);
+        assert_eq!(fx.sizes_told(), 1);
+        fx.loader.shared.window_mgr.lock_or_recover().get_window_mut(fx.nb).unwrap().cx = 300;
+        fx.send(WM_SIZE, pack_size((380, 250)), pack_size((300, 250)));
+        assert_eq!(fx.sizes_told(), 1, "another size");
+        fx.send(WM_SIZE, 0, 0);
+        assert_eq!(fx.sizes_told(), 0);
+        fx.send(BKM_TURNTOPAGE, b, 0);
+        assert_eq!((fx.turned(), fx.sizes_told()), (b, 0), "a turn alone moves nothing");
+    }
+
+    #[test]
+    fn a_size_of_zero_hides_the_part() {
+        let fx = fixture(0);
+        let (a, _) = (fx.insert(BKA_MAJOR), fx.insert(BKA_MINOR));
+        let layout = || fx.loader.notebook_layout(fx.nb, &fx.state(), 0, 380, 250);
+        let before = layout();
+        for (what, size) in [(BKA_MAJORTAB, 7), (BKA_MINORTAB, 7), (BKA_PAGEBUTTON, 1)] {
+            for bad in [size, (size - 1) << 16 | size, size << 16 | (size - 1), 2000 << 16 | size] {
+                if (bad >> 16, bad & 0xFFFF) == (0, 0) { continue; }
+                assert_eq!(fx.send(BKM_SETDIMENSIONS, bad, what), 0, "{what:#x} {bad:#x}");
+            }
+            assert_eq!(fx.send(BKM_SETDIMENSIONS, size << 16 | size, what), 1, "{what:#x}");
+            assert_eq!(fx.send(BKM_SETDIMENSIONS, 0, what), 1, "{what:#x}");
+        }
+        let lay = layout();
+        assert!(lay.major.tabs.is_empty() && lay.minor.tabs.is_empty() && lay.next_button.is_none() && lay.status.is_none());
+        assert!(lay.page.2 > before.page.2 && lay.page.3 > before.page.3, "their room is the page's: {:?} {:?}", before.page, lay.page);
+        assert!(lay.sheet().1 < lay.page.1, "an outline still");
+        // The keyboard finds no tabs to go over.
+        fx.focus(fx.nb);
+        assert_eq!(fx.key(VK_TAB, 0), 0);
+        fx.key(VK_RIGHT, 0);
+        assert_eq!(fx.top(), a);
+    }
+
+    #[test]
+    fn tabs_lie_where_the_styles_say() {
+        let s = book(&[BKA_MAJOR, BKA_MAJOR]);
+        let w = |_: &str| 40;
+        for (style, side) in [(0, Side::Right), (BKS_BACKPAGESTR, Side::Right), (BKS_BACKPAGESBL, Side::Bottom),
+                              (BKS_BACKPAGESTL, Side::Left), (BKS_BACKPAGESBL | BKS_MAJORTABTOP, Side::Top),
+                              (BKS_TABBEDDIALOG, Side::Top), (BKS_TABBEDDIALOG | BKS_MAJORTABRIGHT, Side::Top),
+                              (BKS_TABBEDDIALOG | BKS_MAJORTABBOTTOM, Side::Bottom)] {
+            assert_eq!(major_side(style), side, "{style:#x}");
+        }
+        let row = |style: u32| {
+            let l = Layout::new(&s, style | BKS_TABBEDDIALOG, 400, 300, &w);
+            (l.major.tabs[0].1, l.major.tabs[1].1, l.page)
+        };
+        let ((first, second, page), (r1, r2, _)) = (row(0), row(BKS_BACKPAGESTL));
+        assert!(first.0 < second.0 && first.1 >= page.1 + page.3);
+        assert!(r1.0 > r2.0 && r1.0 + r1.2 == 400 - MARGIN, "from the right: {r1:?} {r2:?}");
+        let (first, second, page) = row(BKS_MAJORTABBOTTOM);
+        assert!(first.0 < second.0 && first.1 + first.3 <= page.1, "below the page");
+        assert!(row(BKS_MAJORTABBOTTOM | BKS_BACKPAGESBL).0.0 > row(BKS_MAJORTABBOTTOM | BKS_BACKPAGESBL).1.0);
+    }
+
+    #[test]
+    fn texts_and_bitmaps_need_their_part_of_the_page() {
+        let fx = fixture(0);
+        let (tab, plain) = (fx.insert(BKA_MAJOR), fx.insert(BKA_STATUSTEXTON));
+        fx.loader.guest_write_bytes(BUF + 0x200, b"Text\0").unwrap();
+        for (msg, wants_tab) in [(BKM_SETTABTEXT, true), (BKM_SETTABBITMAP, true), (BKM_SETSTATUSLINETEXT, false)] {
+            assert_eq!((fx.send(msg, tab, BUF + 0x200), fx.send(msg, plain, BUF + 0x200)), (wants_tab as u32, !wants_tab as u32), "{msg:#x}");
+        }
+        // BKM_SETPAGEINFO: all or nothing.
+        page_info(&fx, BFA_PAGEDATA | BFA_STATUSLINE, false, 0);
+        fx.loader.guest_write::<u32>(BUF + 12, 77).unwrap();
+        assert_eq!((fx.send(BKM_SETPAGEINFO, tab, BUF), fx.send(BKM_QUERYPAGEDATA, tab, 0)), (0, 0));
+        assert_eq!((fx.send(BKM_SETPAGEINFO, plain, BUF), fx.send(BKM_QUERYPAGEDATA, plain, 0)), (1, 77));
+    }
+
+    #[test]
+    fn a_page_window_is_a_window_that_is_not_around_the_notebook() {
+        let fx = fixture(0);
+        let (a, b) = (fx.insert(BKA_MAJOR), fx.insert(BKA_MAJOR));
+        for bad in [fx.nb, fx.client, 0xBAD] {
+            assert_eq!(fx.send(BKM_SETPAGEWINDOWHWND, a, bad), 0, "{bad:#x}");
+        }
+        let (one, two) = (fx.child("App", fx.nb), fx.child("App", fx.nb));
+        let shown = || (fx.window(one).visible, fx.window(two).visible);
+        fx.send(BKM_SETPAGEWINDOWHWND, a, one);
+        fx.send(BKM_SETPAGEWINDOWHWND, a, two);
+        assert_eq!(shown(), (false, true), "the window before is hidden");
+        // One window for both pages stays shown over a turn.
+        fx.send(BKM_SETPAGEWINDOWHWND, b, two);
+        assert_eq!(shown(), (false, true));
+        fx.send(BKM_TURNTOPAGE, b, 0);
+        assert_eq!((fx.turned(), shown()), (b, (false, true)));
+        fx.send(BKM_DELETEPAGE, a, BKA_SINGLE);
+        assert_eq!(shown(), (false, true), "still the other page's");
+        fx.send(BKM_DELETEPAGE, b, BKA_SINGLE);
+        assert_eq!(shown(), (false, false), "a deleted page's window is hidden");
+        assert!(fx.loader.shared.window_mgr.lock_or_recover().is_window(two), "but not destroyed");
+    }
+
+    #[test]
+    fn the_keyboard_moves_a_cursor_and_chooses() {
+        let fx = fixture(0);
+        let p: Vec<u32> = [BKA_MAJOR, BKA_MINOR, BKA_MINOR, BKA_MAJOR].map(|s| fx.insert(s)).to_vec();
+        fx.calls();
+        assert_eq!(fx.key(VK_RIGHT, 0), 0, "not without the focus");
+        fx.focus(fx.nb);
+        let cursor = || fx.state().cursor;
+        // Arrows go over the major tabs without turning; Enter turns.
+        assert_eq!((fx.key(VK_DOWN, 0), cursor()), (1, Cursor::Tab(p[3])));
+        assert_eq!((fx.key(VK_DOWN, 0), cursor()), (1, Cursor::Tab(p[3])), "the last");
+        assert_eq!(fx.top(), p[0]);
+        assert_eq!((fx.key(VK_NEWLINE, 0), fx.turned()), (1, p[3]));
+        assert_eq!(fx.key(VK_NEWLINE, 0), 0, "the top page's: Enter is the dialog's");
+        assert_eq!(fx.key(VK_SPACE, 0), 1);
+        // Home turns; Tab goes on to the minor tabs, the page buttons, and out.
+        assert_eq!((fx.key(VK_HOME, 0), fx.turned()), (1, p[0]));
+        assert_eq!((fx.key(VK_TAB, 0), cursor()), (1, Cursor::Tab(p[1])));
+        assert_eq!((fx.key(VK_RIGHT, 0), cursor()), (1, Cursor::Tab(p[2])), "the next minor tab");
+        assert_eq!((fx.key(VK_TAB, KC_SHIFT), cursor()), (1, Cursor::Tab(p[0])), "back to the major ones");
+        assert_eq!((fx.key(VK_TAB, 0), fx.key(VK_TAB, 0), cursor()), (1, 1, Cursor::Button { forward: true }));
+        assert_eq!((fx.key(VK_SPACE, 0), fx.turned(), cursor()), (1, p[1], Cursor::Button { forward: true }));
+        assert_eq!((fx.key(VK_LEFT, 0), cursor()), (1, Cursor::Button { forward: false }));
+        assert_eq!((fx.key(VK_NEWLINE, 0), fx.turned()), (1, p[0]));
+        assert_eq!((fx.key(VK_TAB, 0), cursor()), (0, Cursor::Tab(0)), "past the last one");
+        assert_eq!(fx.key(VK_BACKTAB, 0), 0, "before the first");
+        // Pages: with and without Alt.
+        assert_eq!((fx.key(VK_PAGEDOWN, KC_ALT), fx.turned()), (1, p[1]));
+        assert_eq!((fx.key(VK_PAGEDOWN, 0), fx.turned(), cursor()), (1, p[2], Cursor::Tab(p[2])));
+        assert_eq!((fx.key(VK_PAGEUP, 0), fx.turned()), (1, p[1]));
+        assert_eq!((fx.key(VK_END, 0), fx.turned()), (1, p[3]));
+        // WM_HELP is told with the cursor's page.
+        fx.key(VK_UP, 0);
+        fx.sizes_told();
+        fx.send(WM_HELP, 0, 0);
+        assert!(fx.posted().contains(&(fx.client, WM_CONTROL, BKN_HELP << 16 | 1, p[0])), "{:?}", fx.posted());
+    }
+
+    #[test]
+    fn a_tabs_mnemonic_turns_to_its_page() {
+        let fx = fixture(BKS_TABBEDDIALOG);
+        let p: Vec<u32> = (0..3).map(|_| fx.insert(BKA_MAJOR)).collect();
+        for (&page, text) in p.iter().zip(["~General", "~View", "~Grid"]) { fx.tab_text(page, text); }
+        fx.calls();
+        fx.focus(fx.nb);
+        assert_eq!((fx.char('g'), fx.turned()), (1, p[2]), "the next one after the top page");
+        assert_eq!((fx.char('G'), fx.turned()), (1, p[0]));
+        assert_eq!((fx.char('v'), fx.turned()), (1, p[1]));
+        assert_eq!(fx.char('x'), 0);
+    }
+
+    #[test]
+    fn the_focus_goes_into_the_page_and_back() {
+        let fx = fixture(0);
+        let (a, b) = (fx.insert(BKA_MAJOR), fx.insert(BKA_MAJOR));
+        let dlg = fx.child(WindowManager::DIALOG_CLASS, fx.nb);
+        let field = fx.child("WC_ENTRYFIELD", dlg);
+        fx.send(BKM_SETPAGEWINDOWHWND, a, dlg);
+        fx.calls();
+        fx.focus(fx.nb);
+        assert_eq!((fx.key(VK_DOWN, KC_ALT), fx.focused()), (1, field));
+        // The page's dialog passes the keys it does not use on.
+        assert_eq!(fx.key(VK_RIGHT, 0), 0, "not a page's arrow");
+        assert_eq!((fx.key(VK_UP, KC_ALT), fx.focused()), (1, fx.nb));
+        fx.focus(field);
+        assert!(fx.loader.page_key_to_notebook(dlg, KC_VIRTUALKEY | KC_ALT, VK_UP << WM_CHAR_VKEY_SHIFT));
+        assert_eq!(fx.focused(), fx.nb, "a page the notebook does not own");
+        assert!(!fx.loader.page_key_to_notebook(fx.client, KC_VIRTUALKEY | KC_ALT, VK_UP << WM_CHAR_VKEY_SHIFT));
+        // A page turned away has no focus.
+        fx.focus(field);
+        assert_eq!((fx.key(VK_PAGEDOWN, 0), fx.turned(), fx.focused()), (1, b, fx.nb));
+    }
+
+    #[test]
+    fn a_tab_with_nothing_on_it_is_the_owners_to_draw() {
+        let fx = fixture(BKS_TABBEDDIALOG);
+        let (a, b) = (fx.insert(BKA_MAJOR), fx.insert(BKA_MAJOR | BKA_STATUSTEXTON));
+        fx.tab_text(a, "Text");
+        fx.calls();
+        let paint = || {
+            let p = Painter::new(&fx.loader, 0, fx.nb);
+            fx.loader.paint_notebook(&p, fx.nb, (0, 0, 380, 250));
+        };
+        paint();
+        paint();
+        assert_eq!(fx.calls(), [OwnerCallKind::NotebookTab { page: b }], "once, and only for the empty tab");
+        let call = OwnerCall { control: fx.nb, kind: OwnerCallKind::NotebookTab { page: b } };
+        let super::super::pm_owner::OwnerSetup::Call { msg, block, .. } = fx.loader.owner_call_setup(&call) else { panic!("asked") };
+        let (_, _, w, h) = fx.loader.notebook_layout(fx.nb, &fx.state(), BKS_TABBEDDIALOG, 380, 250).tab(1).unwrap();
+        assert_eq!(msg, WM_DRAWITEM);
+        assert_eq!((block[0], block[3]), (fx.nb, (BKA_MAJOR | BKA_STATUSTEXTON) as u32));
+        assert_eq!((block[8] - block[6], block[9] - block[7], block[11]), ((w - 2 * TAB_INSET) as u32, (h - 2 * TAB_INSET) as u32, b));
+        fx.tab_text(b, "Now");
+        assert!(matches!(fx.loader.owner_call_setup(&call), super::super::pm_owner::OwnerSetup::Skip), "a text since");
     }
 
     /// A WE program's `BOOKPAGEINFO` and `NOTEBOOKBUTTON`s (round
@@ -1711,7 +2382,7 @@ mod tests {
     #[test]
     fn a_we_programs_page_info_is_read_at_its_width() {
         use crate::loader::guest_ptr::GuestPtr;
-        let fx = fixture(0);
+        let fx = fixture(BKS_TABBEDDIALOG | BKS_BUTTONAREA);
         let l = &fx.loader;
         l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(l.enable_we_pool());
@@ -1962,6 +2633,8 @@ mod tests {
         let tab = KC_VIRTUALKEY;
         assert_eq!(fx.send(WM_CHAR, tab, VK_TAB << WM_CHAR_VKEY_SHIFT), 0);
         assert!(fx.posted().contains(&(fx.client, WM_CHAR, tab, VK_TAB << WM_CHAR_VKEY_SHIFT)));
-        assert_eq!(fx.send(WM_CHAR, tab, VK_END << WM_CHAR_VKEY_SHIFT), 1, "End is the notebook's");
+        assert_eq!(fx.key(VK_END, 0), 0, "End in a page is the page's");
+        fx.focus(fx.nb);
+        assert_eq!(fx.key(VK_END, 0), 1, "the notebook's with the focus on it");
     }
 }

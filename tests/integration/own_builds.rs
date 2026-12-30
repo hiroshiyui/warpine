@@ -1966,7 +1966,7 @@ fn gui_we_program_is_called_by_the_users_input(compiler: &str) {
     let out = Command::new("make").args(["-s", "-C", "samples/we_input_test"]).args(&vars).output().expect("run make");
     assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let exe = dir.path().join("we_input_test.exe");
-    assert_scripted_checks_pass(exe.to_str().unwrap(), "we_input_test", 32, WE_INPUT_STEPS);
+    assert_scripted_checks_pass(exe.to_str().unwrap(), "we_input_test", 33, WE_INPUT_STEPS);
 }
 
 tests! {

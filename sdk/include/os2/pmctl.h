@@ -183,9 +183,18 @@ extern "C" {
 #define BFA_MAJORTABTEXT              0x0080
 #define BFA_MINORTABTEXT              0x0100
 #define BKA_ALL                       0x0001
-#define BKA_BACKGROUNDPAGECOLORINDEX  0x0001
 #define BKA_MAJORTAB                  0x0001
 #define BKA_STATUSTEXTON              0x0001
+#define BKA_BACKGROUNDPAGECOLORINDEX  0x0001
+#define BKA_BACKGROUNDPAGECOLOR       0x0002
+#define BKA_BACKGROUNDMAJORCOLORINDEX 0x0003
+#define BKA_BACKGROUNDMAJORCOLOR      0x0004
+#define BKA_BACKGROUNDMINORCOLORINDEX 0x0005
+#define BKA_BACKGROUNDMINORCOLOR      0x0006
+#define BKA_FOREGROUNDMAJORCOLORINDEX 0x0007
+#define BKA_FOREGROUNDMAJORCOLOR      0x0008
+#define BKA_FOREGROUNDMINORCOLORINDEX 0x0009
+#define BKA_FOREGROUNDMINORCOLOR      0x000A
 #define BKA_LAST                      0x0002
 #define BKA_MINORTAB                  0x0002
 #define BKA_SINGLE                    0x0002
@@ -198,6 +207,10 @@ extern "C" {
 #define BKA_MINOR                     0x0080
 #define BKA_AUTOPAGESIZE              0x0100
 #define BKA_PAGEBUTTON                0x0100
+#define BKA_END                       0x0200
+#define BKA_TEXT                      0x0400
+#define BKA_BITMAP                    0x0800
+#define BKA_AUTOCOLOR                 (-1)
 #define BKA_MAXBUTTONID               0x1F3F
 #define BKM_CALCPAGERECT              0x0353
 #define BKM_DELETEPAGE                0x0354
@@ -225,6 +238,7 @@ extern "C" {
 #define BKM_SETNOTEBOOKBUTTONS        0x0375
 #define BKN_PAGESELECTED              0x0082
 #define BKN_NEWPAGESIZE               0x0083
+#define BKN_HELP                      0x0084
 #define BKN_PAGEDELETED               0x0085
 #define BKN_PAGESELECTEDPENDING       0x0086
 
@@ -938,6 +952,7 @@ typedef struct _MLEOVERFLOW {
 #define BKS_SQUARETABS              0x00000000
 #define BKS_ROUNDEDTABS             0x00000100
 #define BKS_POLYGONTABS             0x00000200
+#define BKS_BUTTONAREA              0x00000200
 #define BKS_SOLIDBIND               0x00000000
 #define BKS_STATUSTEXTLEFT          0x00000000
 #define BKS_TABTEXTLEFT             0x00000000

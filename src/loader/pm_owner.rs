@@ -111,6 +111,9 @@ pub enum OwnerCallKind {
     SliderPart { part: u32 },
     /// `WM_DRAWITEM` for part `part` of a value set (`pm_valueset.rs`).
     ValueSet { part: super::pm_valueset::VsPart },
+    /// `WM_DRAWITEM` for the tab of page `page` of a notebook, which has
+    /// neither a text nor a bitmap (`pm_notebook.rs`).
+    NotebookTab { page: u32 },
     /// `WM_CONTROL(BKN_PAGESELECTEDPENDING)` with a `PAGESELECTNOTIFY`:
     /// the notebook is about to turn from page `cur` to page `new`, which
     /// it does when the owner leaves `ulPageIdNew` non-zero.
@@ -485,6 +488,15 @@ impl Loader {
                 ], handle);
                 OwnerSetup::Call { wnd_proc, owner, msg: WM_DRAWITEM, mp1: id & 0xFFFF, mp2: 0, block, hps }
             }
+            OwnerCallKind::NotebookTab { page } => {
+                let Some(((l, b, r, t), page_style)) = self.notebook_tab_to_draw(call.control, page) else { return OwnerSetup::Skip };
+                let hps = self.owner_ps(call.control);
+                // fsState: the notebook's style flags; fsAttribute: the
+                // page's; hItem: the page.
+                let block = self.owner_item([call.control, hps, style & 0xFFFF, u32::from(page_style), 0, 0,
+                                             l as u32, b as u32, r as u32, t as u32, 0], u64::from(page));
+                OwnerSetup::Call { wnd_proc, owner, msg: WM_DRAWITEM, mp1: id & 0xFFFF, mp2: 0, block, hps }
+            }
             OwnerCallKind::NotebookPending { cur, new } => OwnerSetup::Call {
                 wnd_proc, owner, msg: WM_CONTROL,
                 mp1: (super::pm_notebook::BKN_PAGESELECTEDPENDING << 16) | (id & 0xFFFF), mp2: 0,
@@ -787,6 +799,7 @@ impl Loader {
                 .get_window(call.control).map(|w| (0, 0, w.cx, w.cy)),
             OwnerCallKind::SliderPart { part } if result != 0 => self.slider_part_rect(call.control, part),
             OwnerCallKind::ValueSet { part } if result != 0 => self.valueset_part_rect(call.control, part),
+            OwnerCallKind::NotebookTab { page } if result != 0 => self.notebook_tab_to_draw(call.control, page).map(|(r, _)| r),
             OwnerCallKind::FontPreview if result != 0 => self.shared.window_mgr.lock_or_recover()
                 .get_window(call.control).map(|w| (0, 0, w.cx, w.cy)),
             OwnerCallKind::ContainerDrawItem { rec, fi, part } if result != 0 => {
@@ -848,7 +861,7 @@ impl Loader {
             | OwnerCallKind::ShowPopup | OwnerCallKind::RefreshPopup
             | OwnerCallKind::EraseBackground | OwnerCallKind::SyncPaint
             | OwnerCallKind::NotebookSelected { .. } | OwnerCallKind::NotebookDeleted { .. }
-            | OwnerCallKind::NotebookPending { .. }
+            | OwnerCallKind::NotebookPending { .. } | OwnerCallKind::NotebookTab { .. }
             | OwnerCallKind::ContainerNotify { .. } | OwnerCallKind::ContainerValue { .. }
             | OwnerCallKind::MleOverflow { .. } | OwnerCallKind::FontPreview
             | OwnerCallKind::InitDrag { .. } | OwnerCallKind::ContainerEdit { .. }

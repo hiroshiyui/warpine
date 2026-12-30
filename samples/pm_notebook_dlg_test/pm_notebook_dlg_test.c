@@ -28,9 +28,13 @@
  *   clicks the "Locked" tab      -> refused, P2 stays on top;
  *   clicks the right scroll arrow twice, then the third tab shown -> P5;
  *   clicks the "Memory" tab      -> P4 is loaded from memory;
+ *   presses End                  -> P6;
  *   presses Home                 -> P1 (its tab scrolls back into view);
+ *   presses c, then g            -> P2 and P1 by the letters of their tabs;
  *   presses Tab                  -> the focus moves into P1's entry field;
- *   types "abc", presses Tab     -> the focus leaves the page for Close;
+ *   types "abc"
+ *   presses Alt+Up, Alt+Down     -> the notebook, and into the page again;
+ *   presses Tab                  -> the focus leaves the page for Close;
  *   presses Enter                -> Close: the final checks.
  *
  * Each check is written to stdout:
@@ -61,7 +65,7 @@ static ULONG pending[MAX_LOG], selected[MAX_LOG];
 static int   n_pending = 0, n_selected = 0;
 /* What the page windows received. */
 static ULONG p1_command = 0, p2_command = 0, p2_initdlg = 0;
-static int   name_focus = 0;
+static int   name_focus = 0, n_newsize = 0;
 static HBITMAP hbm_tab = NULLHANDLE;
 
 static char *append_str( char *p, const char *s )
@@ -202,8 +206,8 @@ static void build_book( HWND dlg )
     hbm_tab = red_bitmap();
     check( "a bitmap for a tab", hbm_tab != NULLHANDLE, TRUE );
 
-    set_page( 0, BFA_PAGEFROMDLGRES, TRUE, ID_PAGE1, NULL, 0, "General" );
-    set_page( 1, BFA_PAGEFROMDLGRES, FALSE, ID_PAGE2, NULL, PARAMS, "Colour" );
+    set_page( 0, BFA_PAGEFROMDLGRES, TRUE, ID_PAGE1, NULL, 0, "~General" );
+    set_page( 1, BFA_PAGEFROMDLGRES, FALSE, ID_PAGE2, NULL, PARAMS, "~Colour" );
     set_page( 2, 0, FALSE, 0, NULL, 0, "Locked" );
     set_page( 3, BFA_PAGEFROMDLGTEMPLATE, FALSE, 0, (PDLGTEMPLATE)tmpl, 0, "Memory" );
     set_page( 4, BFA_MAJORTABBITMAP, FALSE, 0, NULL, 0, "Picture" );
@@ -247,7 +251,10 @@ static void final_checks( HWND dlg )
     check( "P4 loaded from memory", WinWindowFromID( page_window( 3 ), ID_MEMLABEL ) != NULLHANDLE, TRUE );
     check( "every turn asked first", n_pending >= n_selected + 1, TRUE );
     check( "back on P1", (LONG)top_page(), (LONG)id[0] );
-    check( "Tab moved into the page", name_focus, 1 );
+    check( "End turned to the last page", logged( selected, n_selected, id[5] ), TRUE );
+    check( "a tab's letter turned to P2", n_selected >= 2 ? (LONG)selected[n_selected - 2] : 0, (LONG)id[1] );
+    check( "Tab moved into the page, Alt+Down again", name_focus, 2 );
+    check( "a new page area was told", n_newsize >= 1, TRUE );
     WinQueryWindowText( entry, sizeof( text ), text );
     check( "the typed text", strcmp( text, "abc" ) == 0, TRUE );
     check( "Tab left the page for Close", WinQueryFocus( HWND_DESKTOP ) == WinWindowFromID( dlg, DID_OK ), TRUE );
@@ -267,6 +274,8 @@ static MRESULT EXPENTRY MainProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
                 if( psn->ulPageIdNew == id[2] ) psn->ulPageIdNew = 0;   /* refuse P3 */
             } else if( SHORT2FROMMP( mp1 ) == BKN_PAGESELECTED && n_selected < MAX_LOG ) {
                 selected[n_selected++] = psn->ulPageIdNew;
+            } else if( SHORT2FROMMP( mp1 ) == BKN_NEWPAGESIZE ) {
+                n_newsize++;
             }
         }
         return 0;

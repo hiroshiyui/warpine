@@ -248,6 +248,8 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
          INPUT, "WM_DRAWITEM for an owner-drawn menu item, its handle of 64 bits whole"),
     made("WM_DRAWITEM of a slider's part", ("pm_owner.rs", "OwnerCallKind::SliderPart"), "an OWNERITEM",
          INPUT, "WM_DRAWITEM for an owner-drawn slider's parts"),
+    made("WM_DRAWITEM of a notebook's tab", ("pm_owner.rs", "OwnerCallKind::NotebookTab"), "an OWNERITEM",
+         INPUT, "WM_DRAWITEM for a notebook's tab"),
     made("WM_DRAWITEM of a value set's part", ("pm_owner.rs", "OwnerCallKind::ValueSet"), "an OWNERITEM",
          INPUT, "WM_DRAWITEM for a value set's item"),
     shared("the font dialog's preview drawn", ("pm_fontdlg.rs", "OwnerCallKind::FontPreview"), "an OWNERITEM",
@@ -363,6 +365,7 @@ pub(crate) fn owner_row(kind: &OwnerCallKind) -> &'static str {
         DrawMenuItem { .. } | MeasureMenuItem { .. } => "WM_DRAWITEM and WM_MEASUREITEM of a menu item",
         SliderPart { .. } => "WM_DRAWITEM of a slider's part",
         ValueSet { .. } => "WM_DRAWITEM of a value set's part",
+        NotebookTab { .. } => "WM_DRAWITEM of a notebook's tab",
         FontPreview => "the font dialog's preview drawn",
         MenuInit { .. } | MenuSelect { .. } | MenuEnd { .. } | ShowPopup | RefreshPopup =>
             "WM_INITMENU, WM_MENUSELECT, WM_MENUEND and a menu shown",
@@ -570,7 +573,7 @@ mod tests {
     #[test]
     fn the_kinds_stand_as_counted() {
         let count = |f: fn(&We) -> bool| CALLS_IN.iter().filter(|r| f(&r.we)).count();
-        assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 87);
+        assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 88);
         assert_eq!(count(|w| matches!(w, We::Made(Check::Shared(_)))), 11);
         assert_eq!(count(|w| matches!(w, We::Refused(_))), 7);
         assert_eq!(count(|w| matches!(w, We::NotReached(_))), 2);

@@ -18,7 +18,7 @@
  *   closes the window                           -> the report.
  *
  * Without input: a dialog template's window of the program's own class
- * gets WM_CREATE; an owner-drawn slider and value set; MLN_OVERFLOW; a
+ * gets WM_CREATE; an owner-drawn slider, value set and notebook tab; MLN_OVERFLOW; a
  * circular slider's background colour; CM_PAINTBACKGROUND;
  * WM_ERASEBACKGROUND. The slider's, value set's and picture button's
  * control data, a menu's template and the drags' DRAGIMAGEs lie in the
@@ -38,6 +38,7 @@
 #define ID_MLE    5
 #define ID_DIAL   6
 #define ID_PICT   7
+#define ID_BOOK   8
 #define IDM_INPUT 100
 #define IDM_PLAIN 101
 #define IDM_OWNER 102
@@ -50,7 +51,8 @@
 #define RT_MENU_ID  3
 
 static HAB  hab;
-static HWND frame, client, cnr, vs, entry, slider, mle, dial, pict;
+static HWND frame, client, cnr, vs, entry, slider, mle, dial, pict, book;
+static ULONG page;
 static int  passed, total;
 static char *area;                      /* AREA_SIZE bytes past 4 GB */
 static PRECORDCORE record;
@@ -80,6 +82,7 @@ static int pointer_calls, pointer_ok;
 static int init_calls, init_ok, select_calls, end_calls, end_ok, command_calls;
 static int measure_calls, measure_ok, menu_draws, menu_draw_ok;
 static int slider_draws, slider_ok, vs_draws, vs_ok;
+static int book_draws, book_ok;
 static int overflow_calls, overflow_ok, dial_calls, back_calls, back_ok, erase_calls, erase_ok;
 static int over_calls, over_ok, drop_calls, drop_ok, initdrag_calls, initdrag_ok;
 static int vinit_calls, vinit_ok, vover_ok, vdrop_calls, vdrop_ok;
@@ -241,6 +244,12 @@ static MRESULT draw_item(ULONG id, POWNERITEM oi)
         }
         return (MRESULT)TRUE;
     }
+    if (id == ID_BOOK) {
+        book_draws++;
+        book_ok = oi != NULL && oi->hwnd == book && oi->hps != NULLHANDLE && (ULONG)oi->hItem == page
+                  && oi->rclItem.xRight > oi->rclItem.xLeft;
+        return (MRESULT)FALSE;
+    }
     if (oi != NULL && oi->idItem == IDM_OWNER) {
         menu_draws++;
         menu_draw_ok = oi->hps != NULLHANDLE && (MPARAM)oi->hItem == ITEM_HANDLE && oi->rclItem.xRight > oi->rclItem.xLeft;
@@ -392,6 +401,7 @@ static void report(void)
     check("WM_DRAWITEM for an owner-drawn menu item, its handle of 64 bits whole", menu_draws >= 1 && menu_draw_ok);
     check("WM_DRAWITEM for an owner-drawn slider's parts", slider_draws >= 1 && slider_ok);
     check("WM_DRAWITEM for a value set's item", vs_draws >= 1 && vs_ok);
+    check("WM_DRAWITEM for a notebook's tab", book_draws >= 1 && book_ok);
     check("MLN_OVERFLOW with its MLEOVERFLOW", overflow_calls >= 1 && overflow_ok);
     check("CSN_QUERYBACKGROUNDCOLOR from a circular slider", dial_calls >= 1);
     check("CM_PAINTBACKGROUND with its OWNERBACKGROUND", back_calls >= 1 && back_ok);
@@ -519,6 +529,10 @@ static void set_up(void)
     mle = WinCreateWindow(client, WC_MLE, (PCSZ)"", WS_VISIBLE | MLS_BORDER, 10, 8, 60, 40, client, HWND_TOP, ID_MLE, NULL, NULL);
     WinRegisterCircularSlider();
     dial = WinCreateWindow(client, WC_CIRCULARSLIDER, (PCSZ)"", WS_VISIBLE, 78, 4, 54, 50, client, HWND_TOP, ID_DIAL, NULL, NULL);
+    /* A page with nothing on its tab: the owner's to draw. */
+    book = WinCreateWindow(client, WC_NOTEBOOK, (PCSZ)"", WS_VISIBLE | BKS_TABBEDDIALOG | BKS_MAJORTABTOP, 100, 90, 90, 30,
+                           client, HWND_TOP, ID_BOOK, NULL, NULL);
+    page = LONGFROMMR(WinSendMsg(book, BKM_INSERTPAGE, NULL, MPFROM2SHORT(BKA_MAJOR, BKA_FIRST)));
     /* Six characters deleted, the limit then three, the deletion undone. */
     WinSendMsg(mle, MLM_INSERT, MPFROMP("sixsix"), 0);
     WinSendMsg(mle, MLM_DELETE, MPFROMLONG(0), MPFROMLONG(6));
