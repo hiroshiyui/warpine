@@ -3606,7 +3606,7 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 
 **Messages and styles** (ADR-0249), by the chapters of the *Presentation Manager Guide and Reference*, from [`targets/pm_messages.toml`](../targets/pm_messages.toml), which also names the test that holds each.
 A *stable* one keeps its behaviour, a *provisional* one works and may still change, a *missing* one is not sent or not acted on.
-The chapters of the controls, dialogs, frames, the clipboard and dragging are not in the tables yet.
+The chapters of the controls, dialogs, dynamic data exchange and dragging are not in the tables yet.
 
 <!-- pm-messages:begin (gen_compat render) -->
 
@@ -3755,21 +3755,16 @@ The chapters of the controls, dialogs, frames, the clipboard and dragging are no
 How they behave:
 - **Strings** use the codepage given (0: the queue's); `WinCompareStrings` uses `DosQueryCollate`'s order.
 - **`WinGetDlgMsg`** returns FALSE once the dialog is dismissed, and for `WM_QUIT`, which stays for the program's own loop.
-- **The clipboard's viewer** is posted `WM_DRAWCLIPBOARD` when the clipboard is closed after a change:
-  its own program's, or another program's that `WinOpenClipbrd` found.
-  Emptying posts `WM_DESTROYCLIPBOARD` to the owner and ends the ownership, and empties the session's clipboard for every program, its text too (and the host's clipboard).
-- **What another program changed** is read at `WinOpenClipbrd`:
-  the desktop server counts the changes of the session's text and metafile (`ClipboardSerials`), and a program reads again only the format whose count moved since it last set or read it.
-  A program's own metafile, text or emptied clipboard is so told from another's, whatever their bytes.
-- **`WinQueryClipbrdData(CF_TEXT)`** gives a program its own handle back while its text is on the clipboard; for text another program or the host put there, a block in the reading program holding it, NUL-terminated in the thread's code page, which the program reads and does not free (Warpine frees it when the next text replaces it, ADR-0108).
-- **`CF_BITMAP` and a program's own formats** stay within the program that set them; only text and metafiles reach another.
-  A bitmap given with `CFI_HANDLE` is the clipboard's, which deletes it when it is emptied or takes another one (not while it is selected into a presentation space).
-  When another program changes the session's clipboard, these formats go from this program's at its next `WinOpenClipbrd`.
-- **`CF_METAFILE`** (ADR-0212 step 4):
-  `WinSetClipbrdData(hab, hmf, CF_METAFILE, CFI_HANDLE)` gives the clipboard a metafile (FALSE with `PMERR_INV_HMF` for a handle that is none).
-  The clipboard owns the handle from then on (`GpiDeleteMetaFile` and `GpiSaveMetaFile` refuse it, `PMERR_METAFILE_IN_USE`) and frees it when another replaces it, when the format is set without a handle, or when `WinEmptyClipbrd` empties it.
-  Its stored form goes to the session, so another program's `WinQueryClipbrdData(CF_METAFILE)`, after its `WinOpenClipbrd`, gives a metafile of its own with the same picture and description, the same handle for as long as the clipboard stays.
-  A metafile stored in more than 96 KB stays with the program that set it, and a reader builds none of more than 1 048 576 pels.
+- **The clipboard belongs to the session** (ADR-0249): the desktop server holds who has it open, its owner, its viewer and its formats. All of that goes when their program ends.
+  - **`WinOpenClipbrd`** waits until the thread that has it open closes it, and runs sent messages meanwhile.
+  - **`WinEmptyClipbrd`** sends `WM_DESTROYCLIPBOARD` to the owner and ends the ownership; the host's clipboard is emptied too.
+  - **`WinCloseClipbrd`** sends `WM_DRAWCLIPBOARD` to the viewer when something changed.
+  - **Every format** reaches every program: text of any length, bitmaps, palettes, metafiles and a program's own formats, at most 64 of them, 256 MB each and 512 MB together. The host gets the text, up to 16 MB.
+  - **Data promised for later** (`WinSetClipbrdData` with 0) is asked for with `WM_RENDERFMT` when it is read, and with `WM_RENDERALLFMTS` before its owner ends. After 10 seconds without an answer there is none.
+  - **What is given is the clipboard's:** memory (the base of an unnamed shared block), a bitmap or a metafile (`CFI_HANDLE`).
+    It frees them when the format is set anew or the clipboard emptied; `GpiDeleteMetaFile` and `GpiSaveMetaFile` refuse such a metafile (`PMERR_METAFILE_IN_USE`).
+  - **What is read** is the program's own handle where it set the data, otherwise a copy in the reading program, which it does not free: text ends with a NUL, in the thread's code page.
+  - **A package** has the clipboard only while it is active.
 - **Pointers** are made from a mask bitmap twice their height: AND above, XOR below, white pels as 1 bits.
   They are stretched to the system's size (32 pels, a mini icon 16), the hot spot with them.
   `WinQueryPointerInfo` gives bitmaps that belong to the pointer: the same ones at each query, deleted with it; `hbmColor` only for a picture with other colours than black and white.

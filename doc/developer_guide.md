@@ -1388,7 +1388,7 @@ The PM programs of a session — each its own Warpine process (ADR-0020) — sha
   It does not end while it waits for programs to come back (below).
   A malformed client message ends that client only; its program finds no slot to return to and ends. The server's log goes to `WARPINE_DESKTOP_LOG`.
 - **A server that dies (ADR-0224).** `Server::keep_state` keeps `desktop.state` in the services directory (`desktop::state::SessionState`:
-  slots with process ID, start time and confinement, stacking, switch list, atoms, strings, colours, locale, scale, desktop size, clipboard serials, the GUI script's start; strictly decoded, fuzzed as `desktop_state`):
+  slots with process ID, start time and confinement, stacking, switch list, atoms, strings, colours, locale, scale, desktop size, the clipboard's serial, the GUI script's start; strictly decoded, fuzzed as `desktop_state`):
   before a call that changes the tables is answered (`keep_before_answer`), when a client comes or goes, else at most each `STATE_PERIOD`.
   Every end on purpose removes it (`begin_quit`, `try_exit`, `shutdown::remove_own_socket`), so one found by `Server::start` means a crash, if one of its programs still runs.
   `start` writes the death into it before anything else, so that servers dying as they start are counted.
@@ -1920,7 +1920,7 @@ Alt+F5 / Alt+F9 / Alt+F10 are in `SYSTEM_ACCELS` beside Alt+F4 (keys from the IB
   when the active frame is minimized or hidden, `activate_next_frame` makes the topmost other visible, enabled, not minimized frame active and raises it, posting `WM_ACTIVATE(FALSE, new)` to the old frame's client and then `WM_ACTIVATE(TRUE, old)` to the new one's (`frame_msg_target`; `WinSetActiveWindow` and clicks post to the client too); with no other frame the minimized one stays active.
   PM documents the hand-over only for a destroyed window (the next Alt+Esc window), so this is unverified.
 - *Size changes*:
-  `WinSetWindowPos(SWP_SIZE)` posts `WM_SIZE` (mp1 old, mp2 new, `MPFROM2SHORT(cx, cy)`) to the window, or for a standard frame to its client with the client's sizes (the frame's own `WM_SIZE` only leads to `WM_FORMATFRAME`, which Warpine does in `layout_frame`), and nothing when the size does not change.
+  `WinSetWindowPos(SWP_SIZE)` sends `WM_SIZE` (mp1 old, mp2 new, `MPFROM2SHORT(cx, cy)`) to the window, or for a standard frame to its client with the client's sizes (the frame's own `WM_SIZE` only leads to `WM_FORMATFRAME`, which Warpine does in `layout_frame`), and nothing when the size does not change.
   A border drag and a menu-bar change use `post_size` too (they reported 0 as the old size).
 - *Query*:
   `WinQueryWindowPos` fills the whole 36-byte `SWP`; `fl` is `SWP_MOVE | SWP_SIZE`, plus `SWP_MINIMIZE` / `SWP_MAXIMIZE` for the state and, for frames, `SWP_ACTIVATE` or `SWP_DEACTIVATE` (`query_swp_flags`; the reference:
@@ -2128,17 +2128,40 @@ The string is read up to `MAX_DRAW_TEXT_CHARS` (4096) bytes.
 
 `GpiPolyLine` (`pm_gpi.rs`, `gpi_poly_line`) draws the current position and the points as one open `DrawOp::Shape`, so a line style runs on across corners and an XOR mix paints shared corners once; at most `MAX_POLYLINE_POINTS` (8192) points, a negative count fails with `PMERR_INV_LENGTH_OR_COUNT`.
 
+### Placing windows
+
+`src/loader/pm_place.rs` (ADR-0249). Everything that moves, sizes, shows or hides a window calls `WindowManager::placing` first, which notes where the window was; when the call ends, the difference is what the window is told.
+So no change goes untold, and two in one call are told as one.
+
+- **Asked first,** by a call that places a window: `WM_ADJUSTWINDOWPOS`, then `WM_CALCVALIDRECTS` unless the class has `CS_SIZEREDRAW`. The valid part of the picture is moved, the rest invalidated.
+- **Told afterwards,** on the calling thread before the call returns: `WM_WINDOWPOSCHANGED`, whose default (`pos_changed_default`) sends `WM_SIZE` and `WM_SHOW`; then `WM_MOVE`, also to descendants with `CS_MOVENOTIFY`.
+- **Another thread's windows** are told on their thread; so is a change by the user or the desktop server (`SentKind::Placed`).
+- **`place_unplaced`** gives the shell's place to a visible frame that was made without `FCF_SHELLPOSITION` and never sized, for programs built before that rule.
+
+### The clipboard
+
+`src/desktop/clipboard.rs` has the rules (who has it open, owner, viewer, formats), the same for the desktop server and for a program without one (ADR-0249).
+`src/gui/desktop_server/clipboard.rs` lets a package in only while it is active, passes the messages on, and keeps the host's text the same.
+`src/loader/pm_clipboard.rs` has the calls: what a program gives becomes bytes in a sealed memfd (`Blob`), which each reader copies into memory or a handle of its own. A bitmap travels in the form of `clip_picture.rs`, which is fuzzed.
+None of these calls runs under the window manager's lock. `WinOpenClipbrd` waits by running itself again (`wait_a_little`, `pm_vislock.rs`), and serves sent messages between.
+
+### System pictures and the lock on the visible regions
+
+- **`pm_sysbitmap.rs`** draws `WinGetSysBitmap`'s pictures with the code that draws the controls, onto a bitmap (`Painter::on_bitmap`).
+- **`pm_pointerinfo.rs`** makes pointers from bitmaps, and the bitmaps of a pointer when they are first asked for; they are deleted with it.
+- **`pm_vislock.rs`**: `WindowManager::vis_lock` holds a thread and its count. `wait_for_vis_regions` stands before PMWIN's calls and holds back another thread's `CHANGING_CALLS`.
+
 ### Update rectangles, WinScrollWindow, WinDrawBorder
 
 `src/loader/pm_paint.rs`. `OS2Window::update` is the window's update rectangle (window coordinates, a `pm_rect::Rectl`; empty = valid).
 PM keeps an update region; Warpine keeps its bounding rectangle, which can only make a window paint more than it must.
 `WindowManager::invalidate(hwnd, rect, include_children)` adds a rectangle, recursing into visible children (offset into their coordinates) when `include_children` or the window is not `WS_CLIPCHILDREN`, and `post_paint` queues one `WM_PAINT` per window unless one is waiting (the queue's ranking in `pm_input.rs` still puts it after posted messages and input).
-`invalidate_window_only` is the system's own invalidation — a window created visible (`WinCreateStdWindow`'s client, `WinCreateWindow`, a dialog after `WM_INITDLG`), a size change (`post_size`), a control losing the focus on a click — and leaves the children out, as the full repaints did before.
+`invalidate_window_only` is the system's own invalidation — a window created visible (`WinCreateStdWindow`'s client, `WinCreateWindow`, a dialog after `WM_INITDLG`), a size change, a control losing the focus on a click — and leaves the children out, as the full repaints did before.
 `validate` subtracts with `Rectl::subtract` (exact for a band off an edge, otherwise the rectangle stays); `begin_paint` (`WinBeginPaint`, and `WinDefWindowProc(WM_PAINT)`) takes the rectangle and empties it; whenever it becomes empty `withdraw_paint` removes the window's waiting `WM_PAINT`, so `WM_PAINT` comes only while there is something to paint.
 A built-in control painting itself (`dispatch_builtin_control(WM_PAINT)`) marks itself valid (`painted`).
 A frame stands for its client (`paint_target`, rectangles offset by the client's position).
 An application's own `WinPostMsg(WM_PAINT)` stays an ordinary message, but validating the window withdraws it too.
-A size change (`post_size`) goes through `invalidate_resized` (`pm_paint_style.rs`):
+A size change goes through `invalidate_resized` (`pm_paint_style.rs`):
 the whole window when its class has `CS_SIZEREDRAW` (built-in controls and dialogs always) or it had no size, otherwise only `rect_difference(new, old)` — what the new size uncovers, nothing when it shrinks.
 Not done: clipping the paint presentation space to the update rectangle, `WinUpdateWindow` sending `WM_PAINT` synchronously.
 
@@ -2261,7 +2284,7 @@ a frame or dialog that becomes a main window enters the Z-order (raised if visib
 a parent that is the window itself or one of its descendants is refused with `PMERR_INVALID_HWND` ("This cannot be a descendant of hwnd").
 `fRedraw` is not needed: the compositor redraws the damage anyway. `WinSetOwner` sets `OS2Window::owner` (NULLHANDLE disowns).
 `WinQueryWindowPtr` / `WinSetWindowPtr` read and write the application's window words — the same storage as `WinQueryWindowULong` — within `cbWindowData - 4`, or the window procedure for `QWP_PFNWP` (setting it replaces the procedure as `WinSubclassWindow` does; unverified); other negative indices fail with `PMERR_PARAMETER_OUT_OF_RANGE`.
-`WinCreateStdWindow` gives the client its `flClientStyle`, so a client is visible only when created with `WS_VISIBLE` (the PM Guide's samples pass it there).
+`WinCreateStdWindow` gives the client its `flClientStyle`; one made with style 0 counts as visible too, as most programs that give 0 draw in it.
 
 `src/loader/pm_frame.rs` lays frames out and adds frame controls.
 `format_frame` is a pure function of a `FrameShape` (size, title-bar and menu-bar heights, border width, which scroll bars exist) giving the menu, `FID_VERTSCROLL`, `FID_HORZSCROLL` and client rectangles and the surface size;
@@ -2282,8 +2305,8 @@ Warpine's own layout never sends those messages to the guest.
 clicks on both frame scroll bars, a slider drag, a click on the client, GpiQueryPel inside and below the client) runs as `gui_pm_frame_scroll_test_takes_the_pointer_on_frame_scroll_bars` / `gui_pm_frame_scroll_test_matches_golden`.
 A frame's messages:
 `WindowManager::message_route` (pm_destroy.rs) decides where a message to a window goes, for `WinSendMsg`, `WinDispatchMsg`, a modal dialog's loop, a send from another program and DDE:
-a standard frame not subclassed takes it in Warpine's frame control (procedure 0, `WinDefWindowProc` for the frame), which passes the messages of `frame_passes_on` (`WM_COMMAND`, `WM_CLOSE`, the action bar's menu messages, the frame controls' notifications, `WM_SAVEAPPLICATION`, DDE's) to its client with the client's handle; a broadcast and `WM_DESTROY` take the frame's own procedure (`own_proc`).
-Before, every message went to the client's class procedure with the frame's handle.
+a standard frame not subclassed takes it in Warpine's frame control (procedure 0, `WinDefWindowProc` for the frame), which passes the messages of `frame_passes_on` (all but what the frame processes itself or what is about one window:
+its making, place, painting and focus) to its client with the client's handle; a broadcast and `WM_DESTROY` take the frame's own procedure (`own_proc`).
 `WinFlashWindow` keeps the frame in `WindowManager::frame_flash` (`FlashState`); the GUI loop's caret timer calls `flash_frames`, which flips the phase and marks the frames dirty, and the compositor draws a flashing frame's title bar with `FlashState::title_active` (active and inactive swapped in one phase).
 
 Window geometry is bounded in one place, `set_window_pos` (`bound_window_geometry`), which `WinSetWindowPos`, `WinSetMultWindowPos`, the remote `SetPos` and `WinRestoreWindowPos`'s profile record all reach;
@@ -4588,7 +4611,7 @@ The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named
 The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is:
 on a busy disk a session waits for it.
 
-The unit tests (5043: 4758 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 21 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (5092: 4807 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 21 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -4627,6 +4650,9 @@ The unit tests (5043: 4758 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 
 | `src/loader/pm_keystate.rs` | Synchronous key state as input is read, buttons, `VK_BACKTAB`, physical state and its press bit, message time / position stamps, `QMSG.ptl`, pointer position set / query / clamping |
 | `src/loader/pm_syscolor.rs` | `SYSCLR_*` slots and defaults, `LCOLF_INDRGB` / `LCOLF_CONSECRGB`, `LCOL_RESET`, validation before change, `WM_SYSCOLORCHANGE` and repaint, `SYSCLR_*` as GPI / `WinFillRect` colours; the title-bar colours in `sdl_renderer.rs` |
 | `src/loader/pm_pointer.rs` | System pointers, set / query / show level, `RT_POINTER` decoding (formats, arrays, hot spot, truncated and hostile data), destroy rules |
+| `src/loader/pm_place.rs` | What is asked and told when a window is placed, shown or resized, valid rectangles, frames never placed |
+| `src/loader/pm_clipboard.rs`, `src/desktop/clipboard.rs` | Who has the clipboard open, waiting, owner and viewer, promised data, every format's way to another program, limits, a program that ends |
+| `src/loader/pm_sysbitmap.rs`, `src/loader/pm_pointerinfo.rs`, `src/loader/pm_vislock.rs` | Each system bitmap, pointers stretched and queried back, the lock's owner, count and end |
 | `src/loader/pm_error.rs` | `ERRORID` layout, per-thread last error reset on read, `PMERR_*` from queue, window, window-word, message and dialog-item calls, window-word bounds, `SV_CURSORRATE` / `SV_FIRSTSCROLLRATE` / `SV_SCROLLRATE` and `WinSetSysValue` |
 | `src/loader/pm_menuitems.rs` | Items found with and without submenus, attributes under their mask, validity, the MM_* replies (text cut to cchMax, positions, MM_QUERYITEM), insert and delete, the system menu's items and a disabled Close |
 | `src/loader/pm_menubar.rs` | Keyboard menu mode: the keys along the bar, in a pull-down and in a cascade (opening, moving, choosing, closing; its placement and owner calls), skipped items, mnemonics, the stored and drawn state, F10 / lone Alt / clicks on a live window manager, WM_INITMENU / WM_MENUSELECT / WM_MENUEND and the reply deciding the post, owner-drawn rows redrawn on a highlight change |
@@ -5099,7 +5125,7 @@ Ordinal-based and name-based export maps. `DllManager` in `SharedState`. `jpos2d
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 5043 unit tests, 704 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 5092 unit tests, 716 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

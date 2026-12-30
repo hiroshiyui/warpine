@@ -35,7 +35,8 @@ ADR-0243 says what 1.0 promises, and `targets/api_marks.toml` marks each call. W
     - `WinFillRect` and `WinInvertRect` with an empty rectangle draw a row of pels;
     - how often a process holds a shared block that it got several times (once, ADR-0049).
   - [ ] **Two answers that differ from the reference:**
-    - `DosResetBuffer` on a named pipe returns at once; it should wait until the other end has read everything. That needs a counter both ends share: a frame that reports it would lie unread in the writer's socket, and a clean close would then look like `ERROR_DISCARDED`.
+    - `DosResetBuffer` on a named pipe returns at once; it should wait until the other end has read everything. That needs a counter both ends share:
+      a frame that reports it would lie unread in the writer's socket, and a clean close would then look like `ERROR_DISCARDED`.
     - another process's queue handle goes by the queue's name: a new queue of the same name is reached through an old handle, instead of `ERROR_QUE_INVALID_HANDLE`.
   - [ ] Stubs a program may count on: `DosDevIOCtl` (no device has any function), `DosQuerySysState`.
   - [ ] **Sessions:** the icon of a text program's window (`IconFile`), tracing (`TraceOpt`, with `DosDebug`).
@@ -194,6 +195,12 @@ The object model is SOM (ADR-0127).
   `WM_TRANSLATEMNEMONIC`, `WM_JOURNALNOTIFY` and `WM_MOUSEMAP`; `WM_TRANSLATEACCEL` in the loops of modal dialogs and menus; an error for a full queue;
   a posted message whose built-in handling minimizes or maximizes a frame is dropped in a modal dialog's loop; a send to another program that a signal interrupts begins again from its start.
   The other messages: `targets/pm_messages.toml`, `open`.
+
+- [ ] **Windows, left by round 7b** (ADR-0249's addendum):
+  - these calls do not know another program's window yet: `WinMapWindowPoints`, `WinIsChild`, `WinInvalidateRect`, `WinInvalidateRegion`, `WinEnableWindow`, `WinFlashWindow`;
+  - `WM_ADJUSTFRAMEPOS`, `WM_OWNERPOSCHANGE`; `WM_NEXTMENU` asked by the menu itself;
+  - `WinTrackRect` and `WinIsWindow` with `HWND_DESKTOP`, `WinGetMaxPosition` leaving room for the Task Bar, `WinQueryClassInfo`'s window words of the built-in classes, an error of `WinCreateStdWindow` without a queue;
+  - drawing through `WinGetScreenPS` shown on the screen.
 
 **Window effects** (the maintainer's request, 2026-12-19; ADR-0216, accepted 2026-12-23: built in four stages by 2026-12-24)
 - [ ] The effects' frames on an actual graphics card compared with the CPU's (the tests run on SDL's software renderer).
@@ -473,7 +480,8 @@ What is left, none of it blocking a program known today:
 - [ ] **Thread-local storage and Servo** (ADR-0248)
   - [ ] Before 1.0, with the WE contract (round 9 of the stable APIs): FS belongs to the compiler's thread-local storage, and the TIB is found by `DosGetInfoBlocks` alone.
     A bit in the WE header tells the new programs; those already built keep the old rule.
-  - [ ] After 1.0, each stage on the maintainer's word: images past 16 MB, thread-local storage and a GOT; a POSIX library and libc++ with threads; Rust's `std`; SpiderMonkey; Servo in a PM window; then its input, packages, JIT and processes.
+  - [ ] After 1.0, each stage on the maintainer's word:
+    images past 16 MB, thread-local storage and a GOT; a POSIX library and libc++ with threads; Rust's `std`; SpiderMonkey; Servo in a PM window; then its input, packages, JIT and processes.
 - [ ] **SOM:** the metrics calls (`somSaveMetrics`, `somWriteMetrics`) no public header declares, so neither the SDK nor WE programs have them.
 - [ ] **Built for both widths when they are built:**
   any further hook kind (PM's *Hooks* item; `we_calls_in.rs`'s test fails until it is decided there), and the messages with pointers not built yet (the help manager's `HM_CREATE_HELP_TABLE` and its like, `LM_INSERTMULTITEMS`).

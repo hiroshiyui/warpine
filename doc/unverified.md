@@ -240,8 +240,6 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   Stacking changes of API calls sent in the `Report` after the call, and a frame announced there placed before it is drawn (ADR-0108, item 7).
   Activation reports (ADR-0108):
   which activations are claims (`WinSetActiveWindow`, a switch, a click, `SWP_ACTIVATE`, the VIO window again), a click on the active frame counted as one, a round trip to the server after an API call that changed the active frame.
-  The clipboard between programs (ADR-0108):
-  a round trip per clipboard call, taking (`ClipboardSet`) and reading (`ClipboardGet`), the host's clipboard read again at each read, the VIO window's own Copy and Paste still by the broadcast.
 - **Icons by `.TYPE`** (ADR-0164):
   the Breeze icon of each of the 18 predefined types (BASIC, COBOL, assembler and resource files as `text-x-generic`, metafiles as `image-x-generic`); a data file's first predefined type winning over its extension; the Text Editor's `accessories-text-editor`.
 - **HiDPI step 2b's design** (ADR-0159, not yet built):
@@ -383,6 +381,34 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - the errors of refused hooks, of `WinDispatchMsg` and of `WinSetAccelTable`; input a program posts is `QS_POSTMSG`; `WM_SEMn` merged keeps the time of the first; `QWL_HMQ` of another program's window also names that program;
   - a frame's procedure that answers FALSE to `WM_TRANSLATEACCEL` ends the search, another window's FALSE goes on to its parent, at most 64 of them; the system's accelerators are part of the frame's default;
   - `WM_MOUSEMOVE` does not follow a `WinSetFocus`; `DDEPM_RETRY` changes nothing; `WM_TRANSLATEACCEL` is not sent in the loops of modal dialogs and menus; a full queue leaves no error.
+- **Painting** (ADR-0249, decision 4):
+  - at most 65536 bytes of window words and 16384 presentation spaces a program; an owner that would close a circle is refused; `WinEnableWindowUpdate(TRUE)` shows a hidden frame;
+  - `WS_PARENTCLIP`, `PSF_PARENTCLIP` and `PSF_LOCKWINDOWUPDATE` change nothing; a child's picture that scrolled away counts as uncovered; the tracking rectangle does not scroll;
+  - `WinLockWindowUpdate` does not wait: a second lock gets FALSE; `WinValidateRect` of what became invalid in the same call has no effect; `WM_ERASEBACKGROUND`'s presentation space is in client coordinates;
+  - a monochrome bitmap keeps no colours of its own: 1 bits are the pels that are not black; `DP_HALFTONED` leaves out every other pel, whatever its colour;
+  - a standard window's client made with style 0 counts as visible.
+- **Placing windows** (ADR-0249, decision 4):
+  - built-in controls, other programs' windows, a frame's client and what the user drags are not asked `WM_ADJUSTWINDOWPOS`; a frame without a procedure of its own is asked and told nothing itself, its client hears `WM_SHOW`; a subclassed frame is not asked `WM_CALCVALIDRECTS`;
+  - `WM_WINDOWPOSCHANGED` comes before `WM_MOVE`; `WM_ADJUSTFRAMEPOS` and `WM_OWNERPOSCHANGE` are not sent; `WM_ADJUSTWINDOWPOS` carries the `SWP` as the caller filled it;
+  - an answer of 0 with rectangles moves the picture from the bottom-left corners; a child's picture under another window is painted again instead of moved;
+  - `WinStartApp`'s place counts also without `FCF_SHELLPOSITION`; a visible frame never sized gets the shell's place (`place_unplaced`).
+- **Making windows, and frames** (ADR-0249, decision 4):
+  - at most 32 built-in windows pass one message on; at the frame stay `WM_CHAR`, buttons, gestures, input methods, `DM_*`, `HM_*`, Warpine's own and the dialogs' messages; the rest goes to the client;
+  - `WM_FORMATFRAME` is asked of a client only for `WM_UPDATEFRAME`; `WM_SETBORDERSIZE` is refused; `FI_OWNERHIDE` means that the frame has an owner; `hwndInsertBehind` 0 is the top;
+  - a window counts as visible during its `WM_CREATE`; a client whose frame has no size hears no `WM_SIZE`, one the shell placed hears it after `WM_CREATE`;
+  - the first `WinShowWindow` of a new frame activates it, `SWP_SHOW` without `SWP_ACTIVATE` only where its program has no active frame;
+  - `QW_NEXTTOP` ends with 0, `QW_FRAMEOWNER` is 0 without one, other programs' frames count as unowned; a class name may be an atom; `WinRegisterClass` refuses PM's own names and `#n`; a frame without a title has an empty entry in the Window List.
+- **The clipboard** (ADR-0249, decision 5):
+  - the thread that opened it closes it, nested opens are not counted; `WinCloseClipbrd` of what is not open is FALSE; reading and setting without opening is allowed while nobody has it open; an open or close by a program that is just rendering does nothing;
+  - `WinEmptyClipbrd` ends the ownership; the viewer hears neither of rendering nor of emptying an empty clipboard; `WM_PAINTCLIPBOARD` and its like are the viewer program's to send;
+  - at most 64 formats, 256 MB each and 512 MB together; numbers of a program's own formats are handed on as they are; the memory given is freed only as the base of an unnamed shared block;
+  - the host gets text only:
+    once closed, rendered, up to 16 MB; the built-in controls wait at most 1 s for it; a copy on the host while a program has it open counts once it is closed; formats other than text are lost when the server dies; a package's inactive program gets FALSE.
+- **System pictures and pointers** (ADR-0249, decision 8):
+  - `WinGetSysBitmap`: the sizes, two colours for the menus' marks, the sheet of `SBMP_CHECKBOXES`, today's pictures for `SBMP_OLD_*`, none for `SBMP_BTNCORNERS`;
+  - `WinLockVisRegions` holds the program's own threads only, for the calls that create, destroy, place, show, hide or re-parent a window; an unlock by another thread is FALSE without an error;
+  - `WinQueryPointerInfo`'s bitmaps are the pointer's; pels that invert the screen come back black; a larger picture is kept beside the 32 pels for sharp displays, at most 128 pels a side; the hot spot is stretched with the picture;
+  - `WinGetScreenPS` shows nothing; `WinDestroyAtomTable(NULLHANDLE)` does nothing, and answers so.
 - **The system-modal window and physical input** (ADR-0249, decision 3):
   - a hidden or minimized one holds nothing until it is shown; the active window stays when it is set; the focus cannot be set outside it; a message box keeps the state against an activation and gives it back; the frame of one that is a child is not moved or closed by the user;
   - another program's window is `PMERR_INVALID_HWND`; NULLHANDLE by a program that holds nothing changes nothing in the session; where the server refuses, the call answers TRUE and the state holds within the program; a capture outside the window counts for nothing;
@@ -1713,8 +1739,6 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   a pattern bit is set where the bitmap's pel is not black, colour bitmaps reduced the same way; only its lower-left 8 × 8 pels, bits past a smaller bitmap's edge clear; a font's identifier refused as a pattern set; a deleted bitmap still tagged falls back to the `PATSYM_*` pattern; tags kept by `GpiResetPS` below `GRES_ALL`, as logical fonts are.
 - **The Window List window** (ADR-0192, `apps/wpshell/taskbar.c`):
   its layout and buttons (Show, Hide, Close, Tile, Cascade), closing after an action but Hide, Tile's grid (columns of the smallest square) and Cascade's three-quarter sizes a title bar apart, minimized frames restored to be arranged.
-- **Another program's clipboard text** (ADR-0108, `pm_remote.rs`):
-  `WinQueryClipbrdData(CF_TEXT)` gives it in a block of the reading process, not a shared giveable object; one block at a time, freed when the next replaces it rather than at `WinEmptyClipbrd`; in the thread's code page without line-end conversion; made at the query.
 - **Subclassed controls repainted, dismissed dialogs hidden** (`pm_controls.rs`, `pm_types.rs`, `pm_dialog.rs`):
   a subclassed built-in control Warpine repaints (its parent's `WinEndPaint`, its dialog's paint, a change of its state) is invalidated, its `WM_PAINT` coming through its queue, rather than painted on the spot; `WrpBuiltinWindowProc(WM_PAINT)` validates the whole control.
   `WinDismissDlg`'s hiding is done when the modal loop ends (and for the standard dialogs as they close); `WinProcessDlg` shows a hidden dialog as its loop starts, not "when the queue is empty", and brings a dialog on the desktop to the top; `FF_DLGDISMISSED` is not reset by it.
@@ -1723,7 +1747,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   the code-page changed hooks are those of the queue `WinSetCp` names, called on the calling thread, `usOld` / `usNew` the low 16 bits;
   a find-word hook is asked only when `DT_WORDBREAK`'s default break falls before the line's end, once per `WinDrawText` call, `ich` the first byte whose prefix is wider than the rectangle, the line then broken before `*pichStart` (drawn and counted up to it;
   `*pichEnd` and `*pichNext` not used), and a start of 0 or past `ich` keeps the default.
-  A sent `BMSG_FRAMEONLY` / `BMSG_DESCENDANTS` broadcast reaches a frame that was not subclassed through Warpine's frame control; posted ones, `WinSendMsg` and `WinDispatchMsg` still give a frame its client's class procedure.
+  A `BMSG_FRAMEONLY` / `BMSG_DESCENDANTS` broadcast reaches a frame that was not subclassed through Warpine's frame control.
 - **A WE procedure's result past 32 bits** (`Loader::we_narrow`):
   taken by Warpine as a pointer into the high-memory window, lowered; any other value past 32 bits keeps its low half, as before (the 64-bit result itself still reaches a WE caller of `ReturnLast`).
 - **A WE hook's `QMSG` and `SMHSTRUCT`** (ADR-0188):
@@ -1911,8 +1935,6 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   a file's unknown markup ends its reading, keeping what came before; at most 256 KB a file, 128 files, 8 levels, 64 directories;
   the directories refused as too wide to grant (`/`, the home or one holding it, `/proc`, `/sys`, `/dev`, `/run`, `/etc`) and a relative `<dir>` without `prefix="relative"` left out;
   `GpiQueryFonts` names a host family's other faces "Family Bold", "Family Italic" and "Family Bold Italic".
-- **The clipboard's changes** (ADR-0108):
-  `WinEmptyClipbrd` empties the session's clipboard and the host's too; a clipboard viewer is posted `WM_DRAWCLIPBOARD` at the close after an open that found another program's change.
 - **What frees a drag's and the clipboard's things** (Warpine's own):
   the `DRAGINFO` given to another program anew before each `DM_DRAGOVER` and `DM_DROP`; a window's `DrgFreeDraginfo` and `DrgDeleteDraginfoStrHandles` on dropped host files without effect before `DM_DROP`; a clipboard bitmap that is selected into a presentation space left to the program; bitmaps and own formats gone from the clipboard once another program changed it.
 - **The input method framework** (ADR-0215; stages 1 to 5 and 7 built, but the text around the caret:

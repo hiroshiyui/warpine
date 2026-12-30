@@ -50,6 +50,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - **`WinSetSysModalWindow`** keeps the user's input to one window; `WinEnablePhysInput` turns it off for the program.
   - **Also new:**
     `WinQuerySysModalWindow`, `WinIsPhysInputEnabled`, `WinSetKeyboardStateTable`, `WinQueryQueueInfo`, `WinCancelShutdown`, `WinQueryObjectWindow`; `WinSetMsgMode` and `WinSetSynchroMode` (provisional); `WinSetErrorInfo` for WE programs.
+- **Windows, painting and the clipboard as PM has them** (round 7b of the stable APIs, ADR-0249):
+  - **The clipboard belongs to the session.** Every format reaches every program: bitmaps, long texts and a program's own formats.
+    One program at a time has it open, and data promised for later is asked for (`WM_RENDERFMT`), also before its owner ends.
+  - **A window is asked and told before the call returns:** `WM_ADJUSTWINDOWPOS` lets it change its new place, `WM_CALCVALIDRECTS` says which part of its picture stays. Owned windows move with their owner.
+  - **What is hidden or destroyed is painted over,** and `WS_CLIPCHILDREN`, `WS_CLIPSIBLINGS` and `WinGetClipPS` keep drawing out of other windows.
+  - **A frame hands on to its client** every message it does not process. `WC_FRAME` can be made with `WinCreateWindow` and `FRAMECDATA`.
+  - **`WinGetSysBitmap`,** with Warpine's own pictures of scroll bars, title-bar buttons, check boxes and files; **`WinWindowFromDC`**; `WinLockVisRegions` (provisional).
+  - **Pointers** are stretched to the system's size and can be asked for their bitmaps, the system's own too.
 - **Lists of the errors PM's calls give, and of PM's messages and styles:** which are kept, which may still change, which are missing (reference manual, *PMWIN*).
 - **A list of the errors each of the kernel's calls gives** (reference manual, *What the kernel's calls answer*), which a test program shows one by one.
 - **The setting `calls.missing`** (`--missing-calls`, `WARPINE_MISSING_CALLS`): with `fail` a missing call answers with an error and the 32-bit program goes on, as before.
@@ -126,6 +134,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   | `WinSetCapture` while another window of the program has the pointer | taken over | refused |
   | `WinGetMsg` without a `QMSG` | ignored | an error |
   | A pointer in a message to another program's control | followed there | refused, unless it is in shared memory |
+  | `WinCreateStdWindow` without `FCF_SHELLPOSITION` | a frame of 640 × 480 | a frame of no size; one that is visible and never sized gets the shell's place |
+  | `WinCreateStdWindow` without a client class | a client | none |
+  | A window of a class nobody registered | made | an error |
+  | `WM_SIZE`, `WM_MOVE`, `WM_SHOW`, `WM_ENABLE` | posted | sent, before the call returns |
+  | `WM_DRAWCLIPBOARD`, `WM_DESTROYCLIPBOARD` | posted | sent, before the call returns |
+  | `WinOpenClipbrd` while another program has it open | done | waits |
+  | `WinSetClipbrdData` of a promise (0) | `TRUE` | `FALSE` |
+  | A `ULONG` and a `USHORT` window word at the same bytes | two values | the same bytes |
+  | `WinDrawPointer` of a system pointer | draws nothing | draws it |
 - **Five calls that no public source describes** are provisional: `DosQueryFileMode16`, `DosRawReadNPipe`, `DosRawWriteNPipe`, `DosFlatToSel` and `DosSelToFlat`.
 - **The SDK's `MUST_HAVE_*`** have the values of the public headers. Programs built with the old ones find nothing when they search for folders only: build them again.
 
@@ -140,6 +157,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - a dialog that ends makes its owner's frame active again;
   - a stopped timer sends nothing more;
   - the opening block of a DDE conversation no longer leaks for each window that takes no part.
+- **Windows and painting** (round 7b):
+  - an accelerator table, an icon and an enumeration that PM made for a window go with it;
+  - `WM_PAINT` is not lost when the queue is full;
+  - a window that owns itself through others is refused; walking along the owners would never end;
+  - the corner between a frame's scroll bars has the frame's colour.
 - **Programs that leave a window procedure or exception handler by `longjmp`** go on working. A dialog left that way stayed on the screen, and after 512 times no window procedure was called any more.
 - **Windows of WE programs** are in the Window List as soon as they are shown. They were missing until the user touched them.
 - **`CMD.EXE` ends when another program asks it to,** also while it waits for a command.

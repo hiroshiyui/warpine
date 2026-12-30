@@ -77,7 +77,7 @@ The code was read as well. Of the behaviour that differs, 28 cases are grave and
 - **Placing a window** sends `WM_ADJUSTWINDOWPOS`, `WM_CALCVALIDRECTS`, `WM_SIZE`, `WM_MOVE`, `WM_SHOW` and `WM_WINDOWPOSCHANGED` before the call returns, at the times their pages give. Owned windows move with their owner.
 - **A frame** passes every message it does not process to its client.
 - **`WinCreateStdWindow`** without `FCF_SHELLPOSITION` makes a frame of no size, as the page says, and without a client class no client. A class nobody registered is an error.
-  Of the 88 programs in this repository that do not ask for a place, 87 set one themselves.
+  Of the 88 programs in this repository that do not ask for a place, 87 set one themselves (wrong: see the addendum of round 7b).
 - **Window words** are bytes of one area, whichever call reads them.
 - **What is hidden or destroyed** is painted over, and `WS_CLIPCHILDREN` keeps a parent's drawing out of its children.
 
@@ -166,3 +166,27 @@ that another program is told of a lost focus instead of waited for, the 10 secon
 
 **Left open** (`doc/unverified.md`, `targets/pm_messages.toml`):
 `WM_TRANSLATEMNEMONIC`, `WM_JOURNALNOTIFY`, `WM_MOUSEMAP`; `WM_TRANSLATEACCEL` in modal dialogs and menus; an error for a full queue; the messages of placing and showing a window, which are round 7b's.
+
+## Addendum 2026-12-30: windows, painting and the clipboard (round 7b)
+
+**Correction.** Decision 4 was accepted with a wrong number in it.
+Counted again, 46 of this repository's 142 programs that make a standard window without `FCF_SHELLPOSITION` never placed it, not 1 of 88; a few more placed only one of several.
+The rule stays, because IBM's page says so and programs written for OS/2 follow it. Those programs ask for the shell's place now.
+For programs already built, `place_unplaced` (`pm_place.rs`) gives the shell's place to a visible frame that was never sized, when its program first looks for messages: without it such a program would show nothing any more (ADR-0243).
+
+**Done:** decisions 4 and 5, and what decision 8 has for this part.
+
+- **Bounds first:** window words as bytes, an end to presentation spaces and enumerations, owners in no circle.
+- **Painting:** what goes is painted over; clipping by the window styles; `WinScrollWindow` and `WinDrawBitmap` as their pages say.
+- **Placing:** asked and told before the call returns, by call chains on the window's thread (`pm_place.rs`).
+- **Making windows:** `WinCreateStdWindow`, `WinCreateWindow` and `WC_FRAME` as their pages say; a frame hands on what it does not process.
+- **The clipboard** (`src/desktop/clipboard.rs`): one state in the desktop server, the data in sealed shared memory. It replaces the counted copies of ADR-0108, whose addenda on the clipboard no longer hold.
+- **Three missing calls:** `WinGetSysBitmap`, `WinWindowFromDC`, and `WinLockVisRegions` (provisional).
+
+**Other than decided:**
+
+- **A change the user makes** (dragging, the title bar's buttons) is told, not asked: `WM_ADJUSTWINDOWPOS` and `WM_CALCVALIDRECTS` come from calls only.
+- **An owner that does not answer for its promised data** has nothing after 10 s, but an owner of the reader's own thread is called at once.
+- **`WinGetScreenPS`** gives a presentation space whose drawing is not shown. It stays provisional.
+
+**Left open:** the calls and messages in `doc/TODOs.md`, *Windows, left by round 7b*; Warpine's own choices: `doc/unverified.md`.
