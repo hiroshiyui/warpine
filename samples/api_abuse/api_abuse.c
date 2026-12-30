@@ -699,6 +699,9 @@ static void keep_own_files(void)
     }
 }
 
+/* Whether several threads make calls. */
+static int several;
+
 /* What a call changes for every later one is set back. */
 static void after(THREAD *t, const CALL *c)
 {
@@ -741,6 +744,9 @@ static void after(THREAD *t, const CALL *c)
                     if (h) { forget(t, kind, h); end_thing(t, kind, h); }
                 }
             }
+            /* The others wait for the clipboard: open for one call more. */
+            if (t->clipboard) WinCloseClipbrd(t->hab);
+            t->clipboard = several && !t->clipboard && !strcmp(c->name, "WinOpenClipbrd");
             end_waiting(t);
             pump(t);
             t->guarded = 0;
@@ -924,6 +930,7 @@ static int from_threads(THREAD *t, ULONG steps)
 {
     TID tid[TOGETHER] = { 0 }, watcher = 0;
     steps_each = steps / TOGETHER;
+    several = 1;
     /* The first place is the main thread's, which only waits. */
     for (int i = 1; i <= TOGETHER; i++) {
         threads[i] = new_thread(t->things, t->seed + (ULONG)i);

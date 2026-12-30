@@ -87,6 +87,7 @@ typedef struct {
     ULONG step, calls, good, raised;
     ULONG_PTR answer;               /* of the last call */
     int pm;
+    int clipboard;                  /* this thread may have it open */
     HAB hab;
     HMQ hmq;
 } THREAD;
