@@ -1747,6 +1747,7 @@ PMERR_INVALID_HWND = "own: no such dialog, or no such item"
 [WinMessageBox, WinMessageBox2]
 PMERR_INVALID_HWND = "answers: no such parent or owner"
 PMERR_INVALID_FLAG = "answers: a style PM does not define, or two of one group"
+PMERR_NO_MSG_QUEUE = "own (without_a_message_queue_it_fails): a thread without a message queue"
 
 [WinLoadString]
 PMERR_RESOURCE_NOT_FOUND = "answers: the module has no such string"

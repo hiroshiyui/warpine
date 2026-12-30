@@ -6809,6 +6809,12 @@ fn gui_pm_menus_test_runs_as_a_we_program() {
     assert_make_we_passes("pm_menus_test", 61, MENUS_STEPS);
 }
 
+/// ADR-0249: pm_boxes_test as a WE program.
+#[test]
+fn gui_pm_boxes_test_runs_as_a_we_program() {
+    assert_make_we_passes("pm_boxes_test", 27, "15000 quit\n");
+}
+
 /// ADR-0249: pm_sysbitmap_test as a WE program.
 #[test]
 fn gui_pm_sysbitmap_test_runs_as_a_we_program() {

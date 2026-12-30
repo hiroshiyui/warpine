@@ -407,6 +407,8 @@ typedef struct _MB2INFO {
 #define CMDSRC_PUSHBUTTON   1
 #define CMDSRC_MENU         2
 #define CMDSRC_ACCELERATOR  3
+#define CMDSRC_FONTDLG      4
+#define CMDSRC_FILEDLG      5
 
 /* System commands */
 #define SC_SIZE         0x8000

@@ -98,6 +98,10 @@ pub enum StdTag {
     /// A message whose answer the dialog does not use (the
     /// `FNTM_*CHANGED` notifications).
     Notify,
+    /// The family chosen or the size, which the procedure may change
+    /// (`FNTM_FACENAMECHANGED`, `FNTM_POINTSIZECHANGED`): as it was sent.
+    FontName(String),
+    FontSize(String),
 }
 
 /// A message parameter of a [`StdSend`].
@@ -106,6 +110,8 @@ pub enum StdArg {
     Value(u32),
     /// A string, passed as a pointer to it in the dialog's codepage.
     Text(String),
+    /// A string the procedure may change, in a buffer of so many bytes.
+    Field(String, usize),
     /// A structure, passed as a pointer to a copy of it.
     Block(Vec<u8>),
 }
@@ -131,7 +137,8 @@ pub struct StdDialogs {
     /// Messages to send to each dialog's procedure.
     pending: HashMap<u32, Vec<StdSend>>,
     /// What the messages being sent to each dialog's procedure are for.
-    in_flight: HashMap<u32, Vec<StdTag>>,
+    /// and where each one's first parameter lies (0: a value).
+    in_flight: HashMap<u32, Vec<(StdTag, u32)>>,
     /// What the call showing each modal dialog returns should the program
     /// destroy the dialog under it.
     if_lost: HashMap<u32, u32>,
@@ -337,6 +344,11 @@ impl Loader {
                 b.push(0);
                 Some(b)
             }
+            StdArg::Field(t, size) => {
+                let (mut b, _) = fit_encoded(t, cp, *size);
+                b.resize(*size, 0);
+                Some(b)
+            }
             StdArg::Block(b) => Some(b.clone()),
         };
         let mut data: Vec<u8> = Vec::new();
@@ -380,7 +392,8 @@ impl Loader {
         let steps: Vec<CallStep> = sends.iter().zip(&offsets)
             .map(|(s, &(o1, o2))| CallStep::send(pfn, hwnd, s.msg, value(&s.mp1, o1), value(&s.mp2, o2)))
             .collect();
-        let tags: Vec<StdTag> = sends.into_iter().map(|s| s.tag).collect();
+        let tags: Vec<(StdTag, u32)> = sends.into_iter().zip(&offsets)
+            .map(|(s, (o1, _))| (s.tag, o1.map_or(0, |o| buf + o as u32))).collect();
         self.shared.window_mgr.lock_or_recover().std_dialogs.in_flight.insert(hwnd, tags);
         self.start_chain(CallChain::new(tid, steps, false, ChainThen::StdDialog { hwnd, buf, ret }))
     }
@@ -389,16 +402,24 @@ impl Loader {
     /// answered with `results`: free their strings at `buf` and act on the
     /// answers.
     pub(crate) fn std_chain_done(&self, hwnd: u32, buf: u32, results: &[u32]) {
+        let tags = self.shared.window_mgr.lock_or_recover().std_dialogs.in_flight.remove(&hwnd);
+        // What the procedure made of the strings it may change.
+        let cp = self.window_codepage(hwnd);
+        let changed: Vec<(StdTag, String)> = tags.iter().flatten().filter_map(|(tag, at)| {
+            let (StdTag::FontName(old) | StdTag::FontSize(old)) = tag else { return None };
+            let b = self.guest_read_bytes(*at, super::pm_fontdlg::FACESIZE).filter(|_| *at != 0)?;
+            let now = super::codepage::cp_decode(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())], cp);
+            (now != *old).then(|| (tag.clone(), now))
+        }).collect();
         if buf != 0 {
             self.shared.mem_mgr.lock_or_recover().free(buf);
         }
-        let tags = self.shared.window_mgr.lock_or_recover().std_dialogs.in_flight.remove(&hwnd);
         // A call skipped (the dialog destroyed meanwhile): nothing to act on.
         let Some(tags) = tags.filter(|t| t.len() == results.len()) else { return };
         let mut refused_files = Vec::new();
         let mut validated: Option<bool> = None;
         let mut refused_items: Vec<(u32, String)> = Vec::new();
-        for (tag, &r) in tags.into_iter().zip(results) {
+        for ((tag, _), &r) in tags.into_iter().zip(results) {
             match tag {
                 StdTag::FileFilter(name) if r == 0 => refused_files.push(name),
                 StdTag::FileValidate => validated = Some(validated.unwrap_or(true) && r != 0),
@@ -415,6 +436,9 @@ impl Loader {
         }
         if !refused_items.is_empty() {
             self.font_dlg_drop_items(hwnd, &refused_items);
+        }
+        for (tag, now) in changed {
+            self.font_dlg_corrected(hwnd, matches!(tag, StdTag::FontName(_)), &now);
         }
     }
 
@@ -590,18 +614,19 @@ impl Loader {
         if dialogs.get(hwnd).is_some() { 1 } else { lost.unwrap_or(result) }
     }
 
-    /// Take a dismissed modeless standard dialog off the screen.
-    pub(super) fn std_hide_modeless(&self, hwnd: u32) {
-        let mut wm = self.shared.window_mgr.lock_or_recover();
-        let modeless = wm.get_window(hwnd).is_some_and(|w| !w.destroy_on_dismiss);
-        if modeless {
+    /// Take a dismissed modeless standard dialog off the screen and tell its
+    /// owner: "the owner … will receive a WM_COMMAND message" with the
+    /// dialog's identity and `source` (`CMDSRC_FILEDLG`, `CMDSRC_FONTDLG`).
+    pub(super) fn std_hide_modeless(&self, hwnd: u32, source: u32) {
+        let (owner, id) = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let Some((owner, id)) = wm.get_window(hwnd).filter(|w| !w.destroy_on_dismiss).map(|w| (w.owner, w.id)) else { return };
             wm.close_dialog(hwnd);
             wm.give_focus_back();
-            if let Some(w) = wm.get_window_mut(hwnd) {
-                w.visible = false;
-            }
             wm.mark_all_dirty();
-        }
+            (owner, id)
+        };
+        if owner != 0 { self.post_to_window(owner, WM_COMMAND, id & 0xFFFF, source); }
     }
 
     /// Encode `text` in codepage `cp` and write it NUL-terminated into the

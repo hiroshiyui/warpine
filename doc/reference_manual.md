@@ -3538,9 +3538,9 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `WinCpTranslateChar` | `INVALID_DST_CODEPAGE`, `INVALID_SRC_CODEPAGE` |
 | `WinCpTranslateString` | `INVALID_DST_CODEPAGE`, `INVALID_SRC_CODEPAGE`, `INVALID_STRING_PARM`, `PARAMETER_OUT_OF_RANGE` |
 | `WinCreateAccelTable` | *`HEAP_OUT_OF_MEMORY`* |
-| `WinCreateCursor` | `INVALID_FLAG`, `INVALID_HWND`, *`NO_MSG_QUEUE`* |
+| `WinCreateCursor`, `WinMessageBox`, `WinMessageBox2` | `INVALID_FLAG`, `INVALID_HWND`, *`NO_MSG_QUEUE`* |
 | `WinCreateDlg` | `ATOM_NAME_NOT_FOUND`, `INVALID_HWND`, `INVALID_INTEGER_ATOM`, *`INVALID_PARAMETERS`* |
-| `WinCreateFrameControls`, `WinInvalidateRect`, `WinMessageBox`, `WinMessageBox2`, `WinSetMultWindowPos`, `WinSetWindowPos`, `WinValidateRect` | `INVALID_FLAG`, `INVALID_HWND` |
+| `WinCreateFrameControls`, `WinInvalidateRect`, `WinSetMultWindowPos`, `WinSetWindowPos`, `WinValidateRect` | `INVALID_FLAG`, `INVALID_HWND` |
 | `WinCreateMenu`, `WinMapDlgPoints`, `WinQueryDlgItemShort`, `WinQueryDlgItemText`, `WinQueryWindowRect`, `WinQueryWindowText`, `WinSubstituteStrings` | `INVALID_HWND`, *`INVALID_PARAMETERS`* |
 | `WinCreateMsgQueue` | `MSG_QUEUE_ALREADY_EXISTS` |
 | `WinCreatePointer`, `WinCreatePointerIndirect` | `INVALID_HWND`, *`INVALID_PARAMETERS`*, *`INV_HBITMAP`* |

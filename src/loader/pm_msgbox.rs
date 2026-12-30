@@ -266,6 +266,7 @@ impl Loader {
     /// and run it (`ApiResult::DlgRunLoop`; the result is the `MBID_*` of
     /// the button pressed). `MBID_ERROR` when the thread has no message
     /// queue.
+    #[cfg(test)]
     pub(super) fn message_box(&self, vcpu_id: u32, owner: u32, caption: String, text: &str,
                               style: u32) -> ApiResult {
         self.message_box_spec(vcpu_id, owner, caption, text, BoxSpec::from_style(style, 0))
@@ -288,6 +289,8 @@ impl Loader {
                 return ApiResult::Normal(MBID_ERROR);
             };
             let Some(hmq) = wm.thread_queue(vcpu_id) else {
+                drop(wm);
+                self.pm_error(vcpu_id, PMERR_NO_MSG_QUEUE);
                 return ApiResult::Normal(MBID_ERROR);
             };
             let h = wm.create_window(super::pm_types::WindowManager::DIALOG_CLASS.to_string(), HWND_DESKTOP, hmq);
@@ -385,7 +388,7 @@ impl Loader {
         }
         let cp = self.thread_codepage(vcpu_id);
         let mut buttons = Vec::new();
-        let mut default = 0;
+        let mut default = None;
         for i in 0..count {
             let Some((b, bytes)) = info.checked_add(u64::from(MB2INFO_MB2D + i * MB2D_SIZE))
                 .and_then(|b| Some((b, self.read_bytes_at(b, MAX_MBDTEXT as usize + 1)?))) else {
@@ -395,16 +398,16 @@ impl Loader {
             let label = super::codepage::cp_decode(&bytes[..end], cp);
             let (Some(idb), Some(bs)) = (self.u32_at(b, u64::from(MB2D_IDBUTTON)), self.u32_at(b, u64::from(MB2D_FLSTYLE)))
                 else { return err(PMERR_PARAMETER_OUT_OF_RANGE) };
-            if bs & BS_DEFAULT != 0 && default == 0 { default = i as usize; }
+            if bs & BS_DEFAULT != 0 { default = default.or(Some(i as usize)); }
             buttons.push((idb, label));
         }
         let custom = style & MB_ICON_MASK == MB_CUSTOMICON;
         let spec = BoxSpec {
             style, icon: if custom { 0 } else { icon(style) }, hicon: if custom { hicon } else { 0 },
-            buttons, default, id_window, notify,
+            buttons, default: default.unwrap_or(0), id_window, notify,
         };
         let text = self.string_cp_at(text_ptr, cp);
-        let title = if title_ptr.is_null() { "Error".to_string() } else { self.string_cp_at(title_ptr, cp) };
+        let title = self.box_title(title_ptr, cp);
         if self.shared.window_mgr.lock_or_recover().gui_tx.is_none() {
             // A program without a PM desktop: the default button at once.
             return ApiResult::Normal(spec.buttons[spec.default].0);
@@ -412,20 +415,25 @@ impl Loader {
         self.message_box_spec(vcpu_id, owner, title, &text, spec)
     }
 
-    /// A non-modal box `hwnd` ends with `id`: hidden, its owner told
+    /// A message box's title at `title`; "Error", as documented, for NULL.
+    fn box_title(&self, title: GuestPtr, cp: u32) -> String {
+        if title.is_null() { "Error".to_string() } else { self.string_cp_at(title, cp) }
+    }
+
+    /// A non-modal box `hwnd` ends with `id`: closed as any dialog, the
+    /// activation and the focus given back, but not destroyed; its owner told
     /// (`WM_MSGBOXDISMISS`). Returns false for a modal box.
     fn dismiss_nonmodal_box(&self, hwnd: u32, id: u32) -> bool {
-        let notify = {
+        let (notify, focus) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            let Some(w) = wm.get_window_mut(hwnd) else { return false };
-            if w.msgbox_notify == 0 { return false; }
-            w.visible = false;
-            w.style &= !WS_VISIBLE;
-            let n = w.msgbox_notify;
-            let frame = wm.find_frame_for_hwnd(hwnd);
-            wm.mark_dirty(frame);
-            n
+            let notify = wm.get_window(hwnd).map_or(0, |w| w.msgbox_notify);
+            if notify == 0 { return false; }
+            wm.close_dialog(hwnd);
+            wm.give_focus_back();
+            wm.mark_all_dirty();
+            (notify, wm.focus_hwnd())
         };
+        self.repaint_control(focus);
         self.post_to_window(notify, WM_MSGBOXDISMISS, hwnd, id);
         true
     }
@@ -546,9 +554,10 @@ impl Loader {
 impl Loader {
     /// WinMessageBox: a modal PM dialog (pm_msgbox.rs) run by the dialog loop;
     /// other windows keep running. A program without a PM desktop (a text-mode
-    /// program) gets MBID_OK at once.
+    /// program) gets its default button's value at once.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn win_message_box(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, psz_text_ptr: GuestPtr,
-                       psz_caption_ptr: GuestPtr, style: u32) -> ApiResult {
+                       psz_caption_ptr: GuestPtr, id_window: u32, style: u32) -> ApiResult {
         // A parent or owner that is no window: MBID_ERROR
         // (PMERR_INVALID_HWND; round three's PMWIN table).
         // check only: keeps the error order; the owner is checked again
@@ -563,13 +572,14 @@ impl Loader {
 
         let cp      = self.thread_codepage(vcpu_id);
         let text    = self.string_cp_at(psz_text_ptr, cp);
-        let caption = self.string_cp_at(psz_caption_ptr, cp);
+        let caption = self.box_title(psz_caption_ptr, cp);
         info!("  [VCPU {}] WinMessageBox '{}' : '{}'", vcpu_id, caption, text);
         let has_desktop = self.shared.window_mgr.lock_or_recover().gui_tx.is_some();
+        let spec = BoxSpec::from_style(style, id_window);
         if !has_desktop {
-            return ApiResult::Normal(MBID_OK);
+            return ApiResult::Normal(spec.buttons[spec.default].0);
         }
-        self.message_box(vcpu_id, hwnd_owner, caption, &text, style)
+        self.message_box_spec(vcpu_id, hwnd_owner, caption, &text, spec)
     }
 }
 
@@ -922,6 +932,7 @@ mod tests {
         let loader = Loader::new_mock();
         assert!(matches!(loader.message_box(0, 0, String::new(), "x", MB_OK),
                          ApiResult::Normal(MBID_ERROR)));
+        assert_eq!(loader.shared.pm_errors.take(0) & 0xFFFF, PMERR_NO_MSG_QUEUE);
     }
 
     #[test]
@@ -1007,8 +1018,38 @@ mod tests {
         loader.procless_dialog_message(dlg, WM_COMMAND, 1, 0);
         let wm = loader.shared.window_mgr.lock_or_recover();
         assert!(wm.is_window(dlg) && !wm.get_window(dlg).unwrap().visible, "hidden, left to the owner to destroy");
+        assert_eq!(wm.focused_hwnd(), frame, "the owner is active again");
+        assert!(!wm.is_same_or_descendant(wm.focus_hwnd(), dlg), "no focus in what is gone");
         drop(wm);
         assert!(take_messages(&loader).contains(&(client, WM_MSGBOXDISMISS, dlg, 1)));
+    }
+
+    /// The first button with BS_DEFAULT is the default, the first of all too.
+    #[test]
+    fn message_box2_takes_the_first_default_button() {
+        let (loader, frame) = with_owner();
+        for (first, want) in [(BS_DEFAULT, 1), (0, 2)] {
+            write_mb2info(&loader, INFO, 0, 0, 0, &[("A", 1, first), ("B", 2, BS_DEFAULT), ("C", 3, BS_DEFAULT)]);
+            // (Without a desktop: the default button at once.)
+            let r = loader.win_message_box2(0, frame, GuestPtr::narrow(0), GuestPtr::narrow(0), 0, GuestPtr::narrow(INFO));
+            assert!(matches!(r, ApiResult::Normal(v) if v == want), "{r:?}");
+        }
+    }
+
+    /// WinMessageBox: idWindow for the help hook, "Error" for no title, the
+    /// default button's value where no box can be shown.
+    #[test]
+    fn a_plain_message_box_has_an_identity_and_a_title() {
+        let (loader, frame) = with_owner();
+        let null = || GuestPtr::narrow(0);
+        let r = loader.win_message_box(0, HWND_DESKTOP, frame, null(), null(), 77, MB_YESNO | MB_DEFBUTTON2);
+        assert!(matches!(r, ApiResult::Normal(MBID_NO)), "{r:?}");
+        let _gui = with_desktop(&loader);
+        let r = loader.win_message_box(0, HWND_DESKTOP, frame, null(), null(), 77, MB_OK);
+        let ApiResult::DlgRunLoop { hwnd_dlg, .. } = r else { panic!("{r:?}") };
+        let wm = loader.shared.window_mgr.lock_or_recover();
+        let w = wm.get_window(hwnd_dlg).unwrap();
+        assert_eq!((w.id, w.text.as_str()), (77, "Error"));
     }
 
     #[test]

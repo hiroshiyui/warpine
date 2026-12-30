@@ -2380,6 +2380,8 @@ pub const FS_SIZEBORDER: u32 = 0x0000_0800;
 pub const CMDSRC_OTHER:       u32 = 0;
 pub const CMDSRC_PUSHBUTTON:  u32 = 1;
 pub const CMDSRC_MENU:        u32 = 2;
+pub const CMDSRC_FONTDLG:    u32 = 4;
+pub const CMDSRC_FILEDLG:    u32 = 5;
 pub const CMDSRC_ACCELERATOR: u32 = 3;
 
 // WinPeekMsg flags (fl)

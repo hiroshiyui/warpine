@@ -332,7 +332,7 @@ impl super::Loader {
             789 => {
                 // WinMessageBox(HWND hwndParent, HWND hwndOwner, PCSZ pszText,
                 //               PCSZ pszCaption, ULONG idWindow, ULONG flStyle)
-                self.win_message_box(vcpu_id, read_stack(4), read_stack(8), ptr(2), ptr(3), read_stack(24))
+                self.win_message_box(vcpu_id, read_stack(4), read_stack(8), ptr(2), ptr(3), read_stack(20), read_stack(24))
             }
             1015 => {
                 // WinMessageBox2(hwndParent, hwndOwner, pszText, pszTitle,

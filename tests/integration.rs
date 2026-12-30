@@ -9291,6 +9291,13 @@ fn gui_pm_menus_test_builds_and_works_menus() {
     assert_scripted_checks_pass("samples/pm_menus_test/pm_menus_test.exe", "pm_menus_test", 61, MENUS_STEPS);
 }
 
+/// pm_boxes_test (ADR-0249): what message boxes and the standard dialogs
+/// tell the program, and the program them.
+#[test]
+fn gui_pm_boxes_test_hears_what_boxes_tell() {
+    assert_scripted_checks_pass("samples/pm_boxes_test/pm_boxes_test.exe", "pm_boxes_test", 27, "15000 quit\n");
+}
+
 /// pm_sysbitmap_test (ADR-0249): the system's bitmaps, the window behind a
 /// device context, what pointers are made of, and the lock on the visible
 /// regions.

@@ -61,8 +61,9 @@
 //! * Save As: OK over an existing file asks whether to replace it (Yes
 //!   ends the dialog with the file, No keeps it; `WM_MSGBOXDISMISS`).
 //! * Not supported: `FDS_INCLUDE_EAS` / `FDS_PRELOAD_VOLINFO` /
-//!   `FDS_FILTERUNION` / `FDS_NATIONAL_LANGUAGE` are accepted and ignored,
-//!   and the Help button does nothing (no help viewer).
+//!   `FDS_FILTERUNION` / `FDS_NATIONAL_LANGUAGE` are accepted and ignored.
+//!   The Help button's `WM_HELP` goes the default way: to the program's
+//!   `HK_HELP` hooks and the Help Manager.
 //! * The read-only check box (`DID_READ_ONLY`): `<pmstddlg.h>` names the
 //!   control, nothing public says when it is there or how its state is
 //!   told. Warpine's own design (ADR-0218, unverified): a program that heeds
@@ -115,6 +116,8 @@ pub const DID_READ_ONLY: u32 = 269;
 pub const FDM_FILTER: u32 = WM_USER + 40;
 pub const FDM_VALIDATE: u32 = WM_USER + 41;
 pub const FDM_ERROR: u32 = WM_USER + 42;
+/// The dialog itself (`<pmstddlg.h>`).
+pub const DID_FILE_DIALOG: u32 = 256;
 pub const FDS_ERR_INVALID_DRIVE: u32 = 4;
 pub const FDS_ERR_INVALID_PATHFILE: u32 = 6;
 
@@ -630,7 +633,9 @@ impl Loader {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let area = parent_area(&wm, hwnd_p);
             let pos = place(fd.fl & FDS_CENTER != 0, area, (fd.x as i32, fd.y as i32), size);
-            create_std_dialog(&mut wm, hmq, hwnd_o, fd.pfn_dlg_proc, &title, pos, size, &controls)
+            let h = create_std_dialog(&mut wm, hmq, hwnd_o, fd.pfn_dlg_proc, &title, pos, size, &controls);
+            if let Some(w) = wm.get_window_mut(h) { w.id = DID_FILE_DIALOG; }
+            h
         };
         if fd.fl & FDS_CUSTOM != 0 {
             self.std_center_custom(hwnd, hwnd_p, fd.fl & FDS_CENTER != 0);
@@ -811,8 +816,6 @@ impl Loader {
                 self.dismiss_dialog(hwnd, DID_CANCEL);
                 ApiResult::Normal(0)
             }
-            // No help viewer (helpmgr.rs).
-            WM_HELP => ApiResult::Normal(0),
             // Every file is listed and every name valid; the default error
             // message (0) — Warpine shows none.
             FDM_FILTER | FDM_VALIDATE => ApiResult::Normal(1),
@@ -1074,7 +1077,7 @@ impl Loader {
         if result != DID_CANCEL { self.file_dlg_write_read_only(hwnd, &s); }
         self.file_dlg_write(&s, result, &files);
         if s.modeless {
-            self.std_hide_modeless(hwnd);
+            self.std_hide_modeless(hwnd, CMDSRC_FILEDLG);
         }
     }
 

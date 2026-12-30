@@ -24,7 +24,8 @@
 //!   included;
 //! * OK / Cancel and, with `FNTS_RESETBUTTON` / `FNTS_APPLYBUTTON` /
 //!   `FNTS_HELPBUTTON`, Reset (back to the initial choice), Apply (writes
-//!   the structure without closing — unverified) and Help (does nothing).
+//!   the structure without closing — unverified) and Help (`WM_HELP`,
+//!   which goes to the `HK_HELP` hooks and the Help Manager).
 //!
 //! The initial choice comes from `fAttrs` with `FNTS_INITFROMFATTRS`, else
 //! from `pszFamilyname`, `flStyle` and `fxPointSize`. OK writes back the
@@ -107,6 +108,8 @@ pub const FNTS_ERR_DIALOG_LOAD_ERROR: u32 = 12;
 pub const FNTF_SCREENFONTSELECTED: u32 = 4;
 
 pub const DID_NAME: u32 = 301;
+/// The dialog itself.
+pub const DID_FONT_DIALOG: u32 = 300;
 pub const DID_STYLE: u32 = 302;
 pub const DID_SIZE: u32 = 305;
 pub const DID_SAMPLE: u32 = 306;
@@ -502,14 +505,14 @@ pub fn change_notifications(old: &FontChoice, new: &FontChoice) -> Vec<StdSend> 
     let mut out = Vec::new();
     if new.family != old.family {
         out.push(StdSend {
-            msg: FNTM_FACENAMECHANGED, mp1: StdArg::Text(family_name(new.family).to_string()),
-            mp2: StdArg::Value(0), tag: StdTag::Notify,
+            msg: FNTM_FACENAMECHANGED, mp1: StdArg::Field(family_name(new.family), FACESIZE),
+            mp2: StdArg::Value(0), tag: StdTag::FontName(family_name(new.family)),
         });
     }
     if new.points != old.points {
         out.push(StdSend {
-            msg: FNTM_POINTSIZECHANGED, mp1: StdArg::Text(new.points.to_string()),
-            mp2: StdArg::Value(new.points << 16), tag: StdTag::Notify,
+            msg: FNTM_POINTSIZECHANGED, mp1: StdArg::Field(new.points.to_string(), FACESIZE),
+            mp2: StdArg::Value(new.points << 16), tag: StdTag::FontSize(new.points.to_string()),
         });
     }
     if (new.bold, new.italic, new.emphasis) != (old.bold, old.italic, old.emphasis) {
@@ -630,7 +633,9 @@ impl Loader {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let area = parent_area(&wm, hwnd_p);
             let pos = place(fd.fl & FNTS_CENTER != 0, area, (fd.x as i32, fd.y as i32), size);
-            create_std_dialog(&mut wm, hmq, hwnd_o, fd.pfn_dlg_proc, &title, pos, size, &controls)
+            let h = create_std_dialog(&mut wm, hmq, hwnd_o, fd.pfn_dlg_proc, &title, pos, size, &controls);
+            if let Some(w) = wm.get_window_mut(h) { w.id = DID_FONT_DIALOG; }
+            h
         };
         let state = FontDlgState {
             pfontdlg: pfntd, program, fl: fd.fl, cp, families: offered.clone(), styles: (0..STYLES.len()).collect(),
@@ -778,6 +783,25 @@ impl Loader {
         if changed {
             self.font_dlg_preview(hwnd);
         }
+    }
+
+    /// The dialog procedure changed the family's name or the size it was
+    /// told of to `now`: that is the choice, when it is one the dialog has
+    /// (the procedure's way to limit what the user picks).
+    pub(super) fn font_dlg_corrected(&self, hwnd: u32, family: bool, now: &str) {
+        let choice = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let Some(s) = wm.std_dialogs.font_mut(hwnd) else { return };
+            if family {
+                let Some(&f) = s.families.iter().find(|&&f| family_name(f).eq_ignore_ascii_case(now)) else { return };
+                s.choice.family = f;
+            } else {
+                let Some(points) = parse_points(now) else { return };
+                s.choice.points = points;
+            }
+            s.choice
+        };
+        self.font_dlg_show(hwnd, &choice);
     }
 
     /// The font dialog whose sample `hwnd` is.
@@ -932,7 +956,6 @@ impl Loader {
                 self.dismiss_dialog(hwnd, DID_CANCEL);
                 ApiResult::Normal(0)
             }
-            WM_HELP => ApiResult::Normal(0),
             // Every family and size is listed; the notifications need
             // nothing.
             FNTM_FILTERLIST => ApiResult::Normal(1),
@@ -952,7 +975,7 @@ impl Loader {
         };
         self.font_dlg_write(hwnd, &s, result);
         if s.modeless {
-            self.std_hide_modeless(hwnd);
+            self.std_hide_modeless(hwnd, CMDSRC_FONTDLG);
         }
     }
 
@@ -1426,9 +1449,24 @@ mod tests {
         answer(&l, chain, &[0, 0]);
         // A typed size: FNTM_POINTSIZECHANGED with the text and the FIXED size.
         l.std_set_item_text(dlg, DID_SIZE, "17");
-        let (_, s) = sends(l.font_dlg_message(dlg, WM_CONTROL, (CBN_EFCHANGE << 16) | DID_SIZE, 0));
+        let (chain, s) = sends(l.font_dlg_message(dlg, WM_CONTROL, (CBN_EFCHANGE << 16) | DID_SIZE, 0));
         assert_eq!((s[0][1], s[0][3]), (FNTM_POINTSIZECHANGED, 17 << 16));
         assert_eq!(l.read_guest_string(s[0][2]), "17");
+        // It allows no more than 14 points, and no Serif.
+        l.guest_write_bytes(s[0][2], b"14\0").unwrap();
+        answer(&l, chain, &[0, 0]);
+        assert_eq!(choice(&l, dlg).points, 14);
+        assert_eq!(l.std_item_text(dlg, DID_SIZE), "14");
+        l.std_select_item(dlg, DID_NAME, 0);
+        let (chain, _) = sends(l.font_dlg_message(dlg, WM_CONTROL, (CBN_LBSELECT << 16) | DID_NAME, 0));
+        answer(&l, chain, &[0, 0]);
+        l.std_select_item(dlg, DID_NAME, 1);
+        let (chain, s) = sends(l.font_dlg_message(dlg, WM_CONTROL, (CBN_LBSELECT << 16) | DID_NAME, 0));
+        let before = l.guest_read_bytes(s[0][2], FACESIZE).unwrap();
+        assert!(before[14..].iter().all(|&b| b == 0), "FACESIZE bytes of its own");
+        l.guest_write_bytes(s[0][2], b"IBM Plex Sans\0").unwrap();
+        answer(&l, chain, &[0, 0]);
+        assert_eq!((choice(&l, dlg).family, l.std_item_text(dlg, DID_NAME)), (FontFamily::Sans, "IBM Plex Sans".into()));
         // The default procedure's answers.
         assert!(matches!(l.font_dlg_message(dlg, FNTM_FILTERLIST, 0, 0), ApiResult::Normal(1)));
     }
@@ -1577,6 +1615,10 @@ mod tests {
         assert_eq!(choice(&l, dlg).points, DEFAULT_POINTS);
         l.std_dialog_procless(dlg, WM_CLOSE, 0, 0).unwrap();
         assert_eq!(l.guest_read::<u32>(FD + FN_LRETURN), Some(DID_CANCEL));
-        assert!(!l.shared.window_mgr.lock_or_recover().get_window(dlg).unwrap().visible);
+        let wm = l.shared.window_mgr.lock_or_recover();
+        assert!(!wm.get_window(dlg).unwrap().visible);
+        let told: Vec<_> = wm.find_hmq_for_hwnd(frame).and_then(|q| wm.get_mq(q)).unwrap().lock_or_recover().messages.iter()
+            .filter(|m| m.msg == WM_COMMAND).map(|m| (m.hwnd, m.mp1, m.mp2)).collect();
+        assert_eq!(told, [(frame, DID_FONT_DIALOG, CMDSRC_FONTDLG)], "its owner hears of it");
     }
 }

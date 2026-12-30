@@ -1308,6 +1308,7 @@ typedef struct _BTNCDATA {
 #define CBM_SHOWLIST               0x0170
 #define CBM_HILITE                 0x0171
 #define CBM_ISLISTSHOWING          0x0172
+#define DID_FILE_DIALOG            0x0100
 #define DID_FILENAME_TXT           0x0101
 #define DID_FILENAME_ED            0x0102
 #define DID_DRIVE_TXT              0x0103
@@ -1321,6 +1322,7 @@ typedef struct _BTNCDATA {
 #define DID_HELP_PB                0x010B
 #define DID_APPLY_PB               0x010C
 #define DID_READ_ONLY              0x010D
+#define DID_FONT_DIALOG            0x012C
 #define DID_NAME                   0x012D
 #define DID_STYLE                  0x012E
 #define DID_SIZE                   0x0131
