@@ -51,7 +51,7 @@ pub enum OwnSent {
 }
 
 /// The answer to a send.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnAnswer {
     /// Whether the message was taken: not when its window or thread was gone.
     pub taken: bool,
@@ -60,12 +60,14 @@ pub struct OwnAnswer {
     pub value: u32,
     /// The ERRORID the sender's thread gets (0: none).
     pub error: u32,
+    /// What the procedure left in its step's block, when it is asked for.
+    pub block: Vec<u32>,
 }
 
 impl OwnAnswer {
     /// The window, or the thread it belongs to, is gone.
     pub fn gone() -> Self {
-        OwnAnswer { taken: false, wide: 0, value: 0, error: error_id(SEVERITY_ERROR, PMERR_INVALID_HWND) }
+        OwnAnswer { taken: false, wide: 0, value: 0, error: error_id(SEVERITY_ERROR, PMERR_INVALID_HWND), block: Vec::new() }
     }
 }
 
@@ -135,7 +137,7 @@ impl CallStep {
         match self {
             CallStep::Guest { window, .. } => *window,
             CallStep::Builtin { hwnd, .. } | CallStep::BuiltinWhole { hwnd, .. } | CallStep::Message { hwnd, .. } => *hwnd,
-            CallStep::Await { .. } | CallStep::Focus(_) => 0,
+            CallStep::Await { .. } | CallStep::Focus(_) | CallStep::Place(_) => 0,
         }
     }
 
@@ -272,6 +274,7 @@ impl Loader {
                 let hwnd = step.window();
                 let mut chain = CallChain::new(tid, vec![*step], false, answered(send, hwnd, after, 1));
                 chain.inter_thread_send = true;
+                chain.keeps_blocks = true;
                 self.start_chain(chain)
             }
             Some(OwnSent::Message { hwnd, msg, mp1, mp2 }) => {
@@ -301,7 +304,7 @@ impl Loader {
         super::we_exec::drop_whole_result();
         let own = self.shared.pm_errors.lend(tid);
         let result = self.send_here(tid, (hwnd, msg), (mp1, mp2));
-        let result = self.send_owed_focus(tid, result, super::we_exec::take_whole_result);
+        let result = self.send_owed(tid, result, super::we_exec::take_whole_result);
         super::interrupt::end_call();
         let error = self.shared.pm_errors.give_back(tid, own);
         self.shared.window_mgr.lock_or_recover().hooks.leave_send(tid);
@@ -341,7 +344,7 @@ impl Loader {
         super::we_exec::drop_whole_result();
         // check only: as in `win_send_msg`, whose hooks may have ended it.
         let result = if self.pm_check_hwnd(tid, hwnd, false) { self.send_here(tid, (hwnd, msg), (mp1, mp2)) } else { ApiResult::Normal(0) };
-        let result = self.send_owed_focus(tid, result, super::we_exec::take_whole_result);
+        let result = self.send_owed(tid, result, super::we_exec::take_whole_result);
         super::interrupt::end_call();
         let mut chain = self.result_chain(tid, result);
         chain.owner_calls = true;
@@ -495,7 +498,7 @@ mod tests {
         run.returned_wide(0x1_0000_0077, 0x77, false);
         assert_eq!(l.finish_chain(&run), ChainEnd::Rerun(ORD_WAIT_MSG));
         assert!(matches!(l.win_in_send_msg(HERE), ApiResult::Normal(0)));
-        assert_eq!(answer(&l, send), OwnAnswer { taken: true, wide: 0x77, value: 0x77, error: 0 }, "a 32-bit program's MRESULT");
+        assert_eq!(answer(&l, send), OwnAnswer { taken: true, wide: 0x77, value: 0x77, error: 0, block: Vec::new() }, "a 32-bit program's MRESULT");
     }
 
     /// The send hooks of the window's queue run on its thread too, told of
@@ -531,7 +534,7 @@ mod tests {
         let run = chain(l.win_wait_msg(HERE, 0, 0));
         assert!(run.steps.is_empty() && run.owner_calls);
         assert_eq!(l.finish_chain(&run), ChainEnd::Rerun(ORD_WAIT_MSG));
-        assert_eq!(answer(&l, send), OwnAnswer { taken: true, wide: 0, value: 0, error: 0 });
+        assert_eq!(answer(&l, send), OwnAnswer { taken: true, wide: 0, value: 0, error: 0, block: Vec::new() });
         assert_eq!(l.shared.pm_errors.take(HERE) & 0xFFFF, PMERR_INVALID_FLAG, "its own error kept");
         assert_eq!(l.shared.pm_errors.sets(HERE), recorded, "kept, not recorded again");
         let mut c = chain(l.win_send_msg(THERE, list, WM_USER, 0x1_0000_0000_0000, 0));

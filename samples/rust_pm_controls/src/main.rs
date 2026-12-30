@@ -291,7 +291,7 @@ pub extern "C" fn os2_main() -> u32 {
     let Some(queue) = pm::Queue::new(&anchor) else { report("WinCreateMsgQueue", false); return 1 };
     report("WinRegisterClass", anchor.register_class(c"RustPmControls", client_proc, sys::CS_SIZEREDRAW));
     let Some((frame, client)) = pm::create_std_window_from(c"RustPmControls", c"Rust PM controls",
-                                                            sys::FCF_TITLEBAR | sys::FCF_SYSMENU | sys::FCF_SIZEBORDER
+                                                            sys::FCF_TITLEBAR | sys::FCF_SHELLPOSITION | sys::FCF_SYSMENU | sys::FCF_SIZEBORDER
                                                                 | sys::FCF_MENU, ID_MAIN)
     else { report("WinCreateStdWindow", false); return 1 };
     let button = pm::create_child(client, Class::BuiltIn(sys::WC_BUTTON), c"Click", sys::BS_PUSHBUTTON | sys::WS_VISIBLE,

@@ -3615,14 +3615,14 @@ The chapters of the controls, dialogs, frames, the clipboard and dragging are no
 |---|---|---|
 | `PL_ALTERED` | stable | the profile changed: posted to every queue |
 | `WM_ACTIVATE` | stable | sent to a frame made active or not, between the focus messages |
-| `WM_ADJUSTWINDOWPOS` | missing | a window is placed without being asked |
+| `WM_ADJUSTWINDOWPOS` | stable | a window is to be moved or sized by a call: it may change where to |
 | `WM_APPTERMINATENOTIFY` | stable | a program started by WinStartApp ended |
 | `WM_BEGINDRAG`, `WM_ENDDRAG`, `WM_CONTEXTMENU`, `WM_SINGLESELECT`, `WM_BEGINSELECT`, `WM_ENDSELECT`, `WM_OPEN`, `WM_TEXTEDIT` | stable | asked for by the mouse or a key, as the system values assign them |
 | `WM_BUTTON1CLICK`, `WM_BUTTON2CLICK`, `WM_BUTTON1DBLCLK`, `WM_BUTTON2DBLCLK`, `WM_BUTTON1DOWN`, `WM_BUTTON2DOWN`, `WM_BUTTON1UP`, `WM_BUTTON2UP` | stable | a button of the mouse |
 | `WM_BUTTON1MOTIONSTART`, `WM_BUTTON1MOTIONEND`, `WM_BUTTON2MOTIONSTART`, `WM_BUTTON2MOTIONEND`, `WM_CHORD` | stable | made from the buttons and moves before them |
 | `WM_BUTTON3CLICK`, `WM_BUTTON3DBLCLK`, `WM_BUTTON3DOWN`, `WM_BUTTON3UP`, `WM_BUTTON3MOTIONSTART`, `WM_BUTTON3MOTIONEND` | stable | as those of the other buttons |
 | `WM_CALCFRAMERECT` | stable | the client rectangle of a frame, or the frame of a client |
-| `WM_CALCVALIDRECTS` | missing | what stays of a sized window is decided without asking it |
+| `WM_CALCVALIDRECTS` | stable | a window is to be sized by a call: what of its picture stays |
 | `WM_CHAR` | stable | a key and its character, in one message |
 | `WM_CLOSE` | stable | the default posts WM_QUIT |
 | `WM_COMMAND` | stable | a menu item, push button or accelerator |
@@ -3646,8 +3646,8 @@ The chapters of the controls, dialogs, frames, the clipboard and dragging are no
 | `WM_MINMAXFRAME` | stable | TRUE keeps the frame as it is |
 | `WM_MOUSEMAP` | missing | the buttons are swapped by SV_SWAPBUTTON only |
 | `WM_MOUSEMOVE` | stable | several moves waiting are one |
-| `WM_MOVE` | provisional | posted, where its page has it sent |
-| `WM_SIZE` | provisional | posted, where its page has it sent |
+| `WM_MOVE` | stable | a window moved within its parent, and those in it with CS_MOVENOTIFY |
+| `WM_SIZE` | stable | sent by the default handling of WM_WINDOWPOSCHANGED |
 | `WM_MSGBOXINIT`, `WM_MSGBOXDISMISS` | stable | to the owner of a box of WinMessageBox2 that is not modal |
 | `WM_NEXTMENU` | missing | the menu bar goes from menu to menu without asking |
 | `WM_NULL` | stable | does nothing |
@@ -3664,7 +3664,7 @@ The chapters of the controls, dialogs, frames, the clipboard and dragging are no
 | `WM_REALIZEPALETTE` | missing | the desktop has all colours |
 | `WM_SAVEAPPLICATION` | provisional | at Shut down, to the programs of the Window List |
 | `WM_SEM1`, `WM_SEM2`, `WM_SEM3`, `WM_SEM4` | stable | one of a kind waits, at its place |
-| `WM_SHOW` | missing | a window is shown and hidden without being told |
+| `WM_SHOW` | stable | sent by the default handling of WM_WINDOWPOSCHANGED |
 | `WM_SUBSTITUTESTRING` | missing | no text of a dialog is replaced |
 | `WM_SYSCOLORCHANGE` | stable | posted, to every program |
 | `WM_SYSCOMMAND` | provisional | a frame does not act on every SC_ value |
@@ -3673,7 +3673,7 @@ The chapters of the controls, dialogs, frames, the clipboard and dragging are no
 | `WM_TRANSLATEMNEMONIC` | missing | a frame looks its mnemonics up itself |
 | `WM_UPDATEFRAME` | provisional | the client is not asked first |
 | `WM_VRNDISABLED`, `WM_VRNENABLED` | missing | WinSetVisibleRegionNotify is missing |
-| `WM_WINDOWPOSCHANGED` | missing | a window placed gets WM_SIZE and WM_MOVE |
+| `WM_WINDOWPOSCHANGED` | stable | a window was moved, sized, shown, hidden or put elsewhere among the others |
 
 **Window class styles**
 
@@ -3681,7 +3681,7 @@ The chapters of the controls, dialogs, frames, the clipboard and dragging are no
 |---|---|---|
 | `CS_SIZEREDRAW` | stable | a sized window is painted whole |
 | `CS_SYNCPAINT`, `CS_CLIPCHILDREN`, `CS_CLIPSIBLINGS`, `CS_PARENTCLIP`, `CS_SAVEBITS` | stable | its windows get the WS_ style of the name |
-| `CS_MOVENOTIFY` | provisional | only the moved window is told, not its children |
+| `CS_MOVENOTIFY` | stable | a window hears WM_MOVE when one it is in moves |
 | `CS_PUBLIC` | provisional | accepted, the class is the program's own |
 | `CS_HITTEST` | stable | its windows get WM_HITTEST |
 | `CS_FRAME` | provisional | accepted, a class for frames is not told apart |
@@ -3692,8 +3692,8 @@ The chapters of the controls, dialogs, frames, the clipboard and dragging are no
 |---|---|---|
 | `WS_SYNCPAINT` | stable | painted before the call returns |
 | `WS_ANIMATE` | missing | the setting of the effects holds for every window |
-| `WS_CLIPCHILDREN` | provisional | kept; a parent may still draw over its children |
-| `WS_CLIPSIBLINGS` | provisional | kept; what is drawn is not clipped by it |
+| `WS_CLIPCHILDREN` | stable | what a window draws stays out of its children |
+| `WS_CLIPSIBLINGS` | stable | what a window draws stays out of those before it |
 | `WS_PARENTCLIP` | provisional | kept; a window never draws outside its rectangle |
 | `WS_SAVEBITS` | provisional | kept; the desktop has every frame's picture |
 | `WS_VISIBLE` | stable | the window is shown |

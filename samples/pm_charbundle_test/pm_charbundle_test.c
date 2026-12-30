@@ -162,7 +162,7 @@ int main( void )
     HMQ   hmq;
     HWND  frame, client;
     HPS   hps;
-    ULONG fl = FCF_TITLEBAR;
+    ULONG fl = FCF_TITLEBAR | FCF_SHELLPOSITION;
     char  line[64], *p;
 
     hab = WinInitialize( 0 );

@@ -119,17 +119,24 @@ struct MadeStdWindow {
 
 impl WindowManager {
     /// Set up a new standard frame: its place, identity, style and title.
-    /// The place is the default one (a cascade from the desktop's top-left
-    /// corner, so that successive windows do not stack exactly on top of
-    /// each other), or the one WinStartApp gave.
+    /// "Created with zero width and depth and positioned at the bottom left",
+    /// or with `FCF_SHELLPOSITION` at the default place (a cascade from the
+    /// desktop's top-left corner, so that successive windows do not stack
+    /// exactly on top of each other), or where WinStartApp said. (One still
+    /// without a size when the program waits for messages:
+    /// `place_unplaced`, pm_place.rs.)
     fn init_std_frame(&mut self, h_frame: u32, args: &StdWindowArgs, frame: &StdFrame, start: Option<&StartOptions>) {
-        // The default size, so that WinQueryWindowRect returns correct
-        // dimensions before the first resize.
-        let (cx, cy) = (FRAME_DEFAULT_CX, FRAME_DEFAULT_CY);
-        let (x, y) = default_frame_pos(self.frame_to_client.len() - 1, cx, cy, self.work_area());
         let place = match start.and_then(|s| s.swp) {
             Some((_, x, y, cx, cy)) if cx > 0 && cy > 0 => (x, y, cx, cy),
-            _ => (x, y, cx, cy),
+            _ if frame.flags & FCF_SHELLPOSITION != 0 => {
+                let (cx, cy) = (FRAME_DEFAULT_CX, FRAME_DEFAULT_CY);
+                let (x, y) = default_frame_pos(self.frame_to_client.len() - 1, cx, cy, self.work_area());
+                (x, y, cx, cy)
+            }
+            _ => {
+                self.made_without_place(h_frame, self.frame_to_client.len() - 1);
+                (0, 0, 0, 0)
+            }
         };
         let Some(win) = self.get_window_mut(h_frame) else { return };
         (win.x, win.y, win.cx, win.cy) = place;
@@ -301,6 +308,7 @@ impl super::Loader {
         }
         // The frame is composited once it has a surface.
         wm.frame_surface(h_frame);
+        wm.fill_bars_corner(h_frame);
         // The new client is invalid: it paints on creation, the frame having
         // it erase its background first.
         wm.invalidate(h_client, None, false);
@@ -521,7 +529,7 @@ mod tests {
     #[test]
     fn test_win_create_std_window_fcf_menu_loads_menu_resource() {
         use super::super::mutex_ext::MutexExt;
-        use super::super::constants::{FCF_TITLEBAR, FCF_MENU, menu_bar_height, chrome_title_height};
+        use super::super::constants::{FCF_TITLEBAR, FCF_MENU, FCF_SHELLPOSITION, menu_bar_height, chrome_title_height};
         let loader = Loader::new_mock();
         {
             let mut wm = loader.shared.window_mgr.lock_or_recover();
@@ -544,7 +552,7 @@ mod tests {
         for (i, &b) in b"MenuTest\0".iter().enumerate() {
             loader.guest_write::<u8>(p_class + i as u32, b).unwrap();
         }
-        loader.guest_write::<u32>(p_flags, FCF_TITLEBAR | FCF_MENU).unwrap();
+        loader.guest_write::<u32>(p_flags, FCF_TITLEBAR | FCF_MENU | FCF_SHELLPOSITION).unwrap();
 
         let create = |id_resources: u32| {
             let mut vcpu = MockVcpu::new();
@@ -555,6 +563,20 @@ mod tests {
             loader.guest_read::<u32>(p_client).unwrap()
         };
 
+        // "Created with zero width and depth": the shell gives it no place.
+        loader.guest_write::<u32>(p_flags + 4, FCF_TITLEBAR).unwrap();
+        {
+            let mut vcpu = MockVcpu::new();
+            vcpu.regs.rsp = 0x1000;
+            write_stack(&loader, 0x1000, &[0, 0, p_flags + 4, p_class, 0, 0, 0, 0, p_client]);
+            loader.handle_pmwin_call(&mut vcpu, 0, 908);
+            let client = loader.guest_read::<u32>(p_client).unwrap();
+            let wm = loader.shared.window_mgr.lock_or_recover();
+            for h in [wm.client_to_frame(client), client] {
+                let w = wm.get_window(h).unwrap();
+                assert_eq!((w.x, w.y, w.cx, w.cy), (0, 0, 0, 0), "without FCF_SHELLPOSITION");
+            }
+        }
         let client = create(7);
         {
             let wm = loader.shared.window_mgr.lock_or_recover();

@@ -199,7 +199,7 @@ int main( void )
     HMQ   hmq;
     HWND  client;
     QMSG  qmsg;
-    ULONG flags = FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER;
+    ULONG flags = FCF_TITLEBAR | FCF_SHELLPOSITION | FCF_SYSMENU | FCF_SIZEBORDER;
     char  line[64], *p;
 
     hab = WinInitialize( 0 );

@@ -1387,8 +1387,6 @@ enum PopupOwner {
 struct FrameTrack {
     frame: u32,
     track: super::frame_track::KeyTrack,
-    /// The client's size when tracking started (for `WM_SIZE` at the end).
-    client: (i32, i32),
     /// Where the pointer was last seen during the tracking (PM
     /// coordinates), for the pointer taking it over; `None` until it moves.
     pointer: Option<(i32, i32)>,
@@ -1988,11 +1986,10 @@ impl SdlRenderer {
         let Some(f) = wm.get_window(frame) else { return };
         if !can_track(f.frame_flags, f.style & (WS_MINIMIZED | WS_MAXIMIZED), size) { return; }
         let orig = WinRect { x: f.x, y: f.y, cx: f.cx, cy: f.cy };
-        let client = wm.get_window(wm.frame_msg_target(frame)).map_or((0, 0), |c| (c.cx, c.cy));
         // Composited again: its text cursor hides while it is tracked.
         wm.mark_dirty(frame);
         let step = super::frame_track::FRAME_TRACK_STEP;
-        self.frame_track = Some(FrameTrack { frame, track: KeyTrack::new(orig, size, (step, step)), client, pointer: None });
+        self.frame_track = Some(FrameTrack { frame, track: KeyTrack::new(orig, size, (step, step)), pointer: None });
     }
 
     /// Work the keyboard move or size with `key`.
@@ -2042,9 +2039,6 @@ impl SdlRenderer {
         let Some(ft) = self.frame_track.take() else { return };
         let mut wm = shared.window_mgr.lock_or_recover();
         wm.mark_dirty(ft.frame);
-        let client = wm.frame_msg_target(ft.frame);
-        let now = wm.get_window(client).map_or(ft.client, |c| (c.cx, c.cy));
-        if now != ft.client { wm.post_size(client, ft.client, now); }
     }
 
     /// Button `button` went down at screen `(x, y)` while a pop-up menu is
@@ -2768,25 +2762,13 @@ impl SdlRenderer {
 
     /// Give frame `hwnd` the rectangle `rect` with everything that goes
     /// with it: its menu bar and client laid out, its surface resized and
-    /// `WM_SIZE` posted, so the program repaints. The frame is then shown
+    /// the client told, so the program repaints. The frame is then shown
     /// only once it has repainted, or after [`RESIZE_SYNC_TIMEOUT`]: frame
     /// and content change together, as on Mac OS X.
     fn apply_resize(&mut self, shared: &Arc<SharedState>, hwnd: u32, rect: (i32, i32, i32, i32)) {
         let mut wm = shared.window_mgr.lock_or_recover();
-        if let Some(win) = wm.get_window_mut(hwnd) {
-            (win.x, win.y, win.cx, win.cy) = rect;
-        }
-        wm.mark_dirty(hwnd); // VDR-B4
-        // Re-lay out the menu bar and client for the new frame size; the
-        // surface covers the frame below its title and menu bars.
-        let client = wm.frame_msg_target(hwnd);
-        let old = wm.get_window(client).map_or((0, 0), |w| (w.cx, w.cy));
-        let surface = wm.layout_frame(hwnd);
-        wm.resize_surface(hwnd, surface.0, surface.1);
-        // The client is the surface less any frame scroll bars.
-        let new = wm.get_window(client).map_or(surface, |w| (w.cx, w.cy));
-        // Notify the app (old and new size) so it repaints.
-        if old != new { wm.post_size(client, old, new); }
+        let (x, y, cx, cy) = rect;
+        wm.put_frame(hwnd, WinRect { x, y, cx, cy }, None);
         self.resize_sync = Some((hwnd, Instant::now()));
     }
 
@@ -2984,8 +2966,8 @@ impl SdlRenderer {
             let chrome = &mut self.chrome;
             wm.z_order.iter().filter_map(|&hwnd| {
                 let w = wm.get_window(hwnd)?;
-                // Frames are shown once they have a surface.
-                let surface = wm.surfaces.get(&hwnd).filter(|_| w.visible)?.clone();
+                // Frames are shown once they have a surface and a size.
+                let surface = wm.surfaces.get(&hwnd).filter(|_| w.visible && w.cx > 0 && w.cy > 0)?.clone();
                 // A minimized frame shows neither its own chrome nor its menu.
                 let state = w.style & (WS_MINIMIZED | WS_MAXIMIZED);
                 let frame_flags = display_flags(w.frame_flags, state);
@@ -3459,18 +3441,12 @@ impl SdlRenderer {
                 if let Some(rs) = self.resize_state.as_mut() { rs.target = Some(rect); }
                 return true;
             }
-            wm.mark_dirty(hwnd); // VDR-B4
-            if let Some(win) = wm.get_window_mut(hwnd) {
-                (win.x, win.y, win.cx, win.cy) = rect;
-            }
-            if is_vio {
-                // Lay the VIO window out at once: its view and
-                // scroll bars follow the drag.
-                let (scx, scy) = wm.layout_frame(hwnd);
-                wm.resize_surface(hwnd, scx, scy);
-                drop(wm);
-                if let Some(vio) = self.vio.as_mut() { vio.update(shared); }
-            }
+            // The VIO window is laid out at once: its view and scroll bars
+            // follow the drag.
+            let (x, y, cx, cy) = rect;
+            wm.put_frame(hwnd, WinRect { x, y, cx, cy }, None);
+            drop(wm);
+            if let Some(vio) = self.vio.as_mut() { vio.update(shared); }
         // VDR-D3: if a drag is active, move the window.
         } else if let Some(ds) = self.drag_state.as_mut() {
             ds.moved = true;
@@ -4400,10 +4376,7 @@ fn track_key_of(kc: Keycode) -> Option<TrackKey> {
 /// Give PM frame `frame` the position and size `r` (a keyboard size): its
 /// menu bar, client and surface are laid out again at once.
 fn set_frame_rect(wm: &mut WindowManager, frame: u32, r: WinRect) {
-    let Some(w) = wm.get_window_mut(frame) else { return };
-    (w.x, w.y, w.cx, w.cy) = (r.x, r.y, r.cx, r.cy);
-    let (cx, cy) = wm.layout_frame(frame);
-    wm.resize_surface(frame, cx, cy);
+    wm.put_frame(frame, r, None);
 }
 
 /// The user event the wake hook pushes: zero-sized, so pushing it

@@ -260,7 +260,7 @@ static int run_listener( void )
 {
     HAB   hab = WinInitialize( 0 );
     HMQ   hmq = WinCreateMsgQueue( hab, 0 );
-    ULONG fl = FCF_TITLEBAR | FCF_TASKLIST;
+    ULONG fl = FCF_TITLEBAR | FCF_SHELLPOSITION | FCF_TASKLIST;
     HWND  client, frame;
     QMSG  qmsg;
 

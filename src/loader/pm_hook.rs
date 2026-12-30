@@ -348,6 +348,9 @@ pub(crate) enum CallStep {
         /// word holds (the reservation area), given to its procedure as
         /// it is (ADR-0213 stage 5b); `args[i]` is 0.
         whole: Vec<(u8, u64)>,
+        /// The argument after `block_arg` points this many bytes into the
+        /// block; 0: it does not.
+        second: u8,
     },
     /// A message for a window without a guest procedure: handled on the
     /// host (`dispatch_builtin_control`).
@@ -364,6 +367,9 @@ pub(crate) enum CallStep {
     /// A message a change of the focus owes, made when its turn comes, if
     /// it still holds then (`pm_focus.rs`).
     Focus(super::pm_focus::FocusNote),
+    /// A message a change of place owes a window (`pm_place.rs`), as
+    /// [`Self::Focus`].
+    Place(super::pm_place::PlaceNote),
     /// Wait for the answer to `send`, a step handed to the thread window
     /// `window` belongs to; `stops`: it was a `stop_on_true` one.
     Await { send: u64, window: u32, stops: bool },
@@ -373,7 +379,7 @@ impl CallStep {
     /// A hook call of `proc_addr` with `args` (which stop the chain on TRUE
     /// when `stop_on_true`).
     pub fn hook(proc_addr: u32, args: Vec<u32>, stop_on_true: bool) -> Self {
-        CallStep::Guest { proc_addr, args, block: Vec::new(), block_arg: 0, stop_on_true, window: 0, wide: None, raised: 0, qmsg: None, whole: Vec::new() }
+        CallStep::Guest { proc_addr, args, block: Vec::new(), block_arg: 0, stop_on_true, window: 0, wide: None, raised: 0, qmsg: None, whole: Vec::new(), second: 0 }
     }
 
     /// [`Self::hook`] whose argument `at` points to a 32-bit `QMSG`, given
@@ -422,7 +428,7 @@ impl CallStep {
     /// A hook call passing `block` as argument `block_arg`.
     pub fn hook_with_block(proc_addr: u32, args: Vec<u32>, block: Vec<u32>, block_arg: usize,
                            stop_on_true: bool) -> Self {
-        CallStep::Guest { proc_addr, args, block, block_arg, stop_on_true, window: 0, wide: None, raised: 0, qmsg: None, whole: Vec::new() }
+        CallStep::Guest { proc_addr, args, block, block_arg, stop_on_true, window: 0, wide: None, raised: 0, qmsg: None, whole: Vec::new(), second: 0 }
     }
 
     /// Message `msg` sent to `hwnd`: its procedure `wnd_proc`, or the
@@ -433,7 +439,7 @@ impl CallStep {
         } else {
             CallStep::Guest {
                 proc_addr: wnd_proc, args: vec![hwnd, msg, mp1, mp2], block: Vec::new(),
-                block_arg: 0, stop_on_true: false, window: hwnd, wide: None, raised: 0, qmsg: None, whole: Vec::new(),
+                block_arg: 0, stop_on_true: false, window: hwnd, wide: None, raised: 0, qmsg: None, whole: Vec::new(), second: 0,
             }
         }
     }
@@ -445,7 +451,23 @@ impl CallStep {
     /// procedure (code review of round twelve).
     pub fn send_block(wnd_proc: u32, hwnd: u32, msg: u32, mp1: u32, block: Vec<u32>) -> Self {
         CallStep::Guest { proc_addr: wnd_proc, args: vec![hwnd, msg, mp1, 0], block, block_arg: 3,
-                          stop_on_true: false, window: hwnd, wide: None, raised: 1 << 2, qmsg: None, whole: Vec::new() }
+                          stop_on_true: false, window: hwnd, wide: None, raised: 1 << 2, qmsg: None, whole: Vec::new(), second: 0 }
+    }
+
+    /// Message `msg` for `hwnd`'s procedure `wnd_proc` with Warpine's `block`
+    /// as its mp1, and, unless 0, mp2 `second` bytes into it. What the
+    /// procedure leaves there is read back ([`CallChain::keeps_blocks`]).
+    pub fn ask_block(wnd_proc: u32, hwnd: u32, msg: u32, block: Vec<u32>, second: u8) -> Self {
+        CallStep::Guest { proc_addr: wnd_proc, args: vec![hwnd, msg, 0, 0], block, block_arg: 2,
+                          stop_on_true: false, window: hwnd, wide: None, raised: 0, qmsg: None, whole: Vec::new(), second }
+    }
+
+    /// Message `msg` for `hwnd`'s procedure `wnd_proc` with `block` as its
+    /// mp1, and `mp2`.
+    pub fn tell_block(wnd_proc: u32, hwnd: u32, msg: u32, block: Vec<u32>, mp2: u32) -> Self {
+        let mut step = Self::ask_block(wnd_proc, hwnd, msg, block, 0);
+        if let CallStep::Guest { args, .. } = &mut step { args[3] = mp2; }
+        step
     }
 
     /// [`Self::send`] with a WE program's message parameters of 64 bits:
@@ -488,6 +510,11 @@ pub(crate) enum ChainThen {
     /// maximizes or restores (`WM_MINMAXFRAME`): make the changes whose
     /// client answered FALSE, then return TRUE.
     MultMinMax,
+    /// The windows of [`CallChain::place`] answered `WM_ADJUSTWINDOWPOS`
+    /// (`pm_place.rs`): go on with the places they made of theirs.
+    PlaceAdjusted,
+    /// They answered `WM_CALCVALIDRECTS`: place them.
+    PlaceMeasured,
     /// `WinSetMsgInterest` / `WinSetClassMsgInterest` asked the
     /// message-control hooks: `fSuccess` at `buf` says whether the interest
     /// changes (`pm_interest.rs`).
@@ -780,6 +807,16 @@ pub(crate) struct CallChain {
     /// The chain is a built-in window's answer to a message a dialog's
     /// modal loop dispatched: the loop goes on after it (round fifty-one).
     pub modal: Option<ModalRef>,
+    /// The windows a `WinSetWindowPos` places, while they are asked.
+    pub place: Option<Box<super::pm_place::PlaceJob>>,
+    /// What each call left in its step's block is kept in [`Self::blocks`],
+    /// paired with [`Self::results`]; empty when the call was not made.
+    pub keeps_blocks: bool,
+    pub blocks: Vec<Vec<u32>>,
+    /// The block of the call being made, its address and its words.
+    pub block_at: Option<(u32, usize)>,
+    /// What the call that returned left in it.
+    pub block_back: Vec<u32>,
 }
 
 /// The modal loop of dialog `hwnd_dlg` (procedure `dlg_proc`), taking
@@ -820,7 +857,8 @@ pub(crate) const ORD_WIN_SEND_MSG: u32 = 920;
 
 impl CallChain {
     pub fn new(tid: u32, steps: Vec<CallStep>, hooks: bool, then: ChainThen) -> Self {
-        CallChain { tid, steps: steps.into(), last: 0, last_wide: 0, results: Vec::new(), stopped: false, calling: 0, answered: 0, hooks, inter_thread_send: false, changes_focus: false, then, we_args: None, skips_recorded: false, we_kept: Vec::new(), qmsg_back: None, qmsg_whole: None, stand_ins: None, inits: 0, modal: None, answers: None, owner_calls: false, interrupted: false }
+        CallChain { tid, steps: steps.into(), last: 0, last_wide: 0, results: Vec::new(), stopped: false, calling: 0, answered: 0, hooks, inter_thread_send: false, changes_focus: false, then, we_args: None, skips_recorded: false, we_kept: Vec::new(), qmsg_back: None, qmsg_whole: None, stand_ins: None, inits: 0, modal: None, answers: None, owner_calls: false, interrupted: false,
+                    place: None, keeps_blocks: false, blocks: Vec::new(), block_at: None, block_back: Vec::new() }
     }
 
     /// The chain with a result for every step, skipped ones too
@@ -843,13 +881,25 @@ impl CallChain {
         let result = narrow;
         self.last_wide = rax;
         self.last = result;
-        self.results.push(result);
+        self.note_result(result);
         if stops && result != 0 {
             self.stopped = true;
             self.answered = self.calling;
             self.steps.clear();
         }
         if result == 0 && self.results.len() <= self.inits as usize { self.steps.clear(); }
+    }
+
+    /// `result` of a step, and with it what is in its block.
+    fn note_result(&mut self, result: u32) {
+        self.results.push(result);
+        if self.keeps_blocks { self.blocks.push(std::mem::take(&mut self.block_back)); }
+    }
+
+    /// A step's call was not made, its window being gone: with
+    /// [`Self::skips_recorded`] it answered 0.
+    pub fn skipped(&mut self) {
+        if self.skips_recorded { self.note_result(0); }
     }
 
     /// How many of the chain's `_DLL_InitTerm`s returned TRUE
@@ -885,7 +935,7 @@ impl Loader {
         // Another thread's sent message: answered with the chain's result,
         // then on with what the thread was doing.
         if let Some(a) = chain.answers {
-            let answer = |wide: u64, value: u32| super::pm_send::OwnAnswer { taken: true, wide, value, error: a.error };
+            let answer = |wide: u64, value: u32| super::pm_send::OwnAnswer { taken: true, wide, value, error: a.error, block: Vec::new() };
             match &mut end {
                 ChainEnd::Next(next) => {
                     next.answers = chain.answers;
@@ -962,6 +1012,18 @@ impl Loader {
         if chain.changes_focus { wm.focus_changer(chain.tid, false); }
     }
 
+    /// How the call of thread `tid` that places windows goes on.
+    fn placed_end(&self, tid: u32, r: ApiResult) -> ChainEnd {
+        match r {
+            // Its client asked in a chain of its own.
+            ApiResult::MinMaxFrame { wnd_proc, client, frame, op, target, ret } => {
+                let step = super::pm_send::minmax_step(wnd_proc, client, frame, op, target);
+                ChainEnd::Next(Box::new(CallChain::new(tid, vec![step], false, ChainThen::MinMaxAsked { frame, op, target, ret })))
+            }
+            r => super::helpmgr::chain_end(r),
+        }
+    }
+
     fn finish_chain_inner(&self, chain: &CallChain) -> ChainEnd {
         self.end_chain_state(chain);
         // A window the chain acts on, gone while its calls ran: nothing to
@@ -1001,6 +1063,8 @@ impl Loader {
                 }
                 ChainEnd::Return(1)
             }
+            ChainThen::PlaceAdjusted => self.placed_end(chain.tid, self.place_adjusted(chain)),
+            ChainThen::PlaceMeasured => self.placed_end(chain.tid, self.place_answered(chain)),
             ChainThen::ReturnLast => ChainEnd::Return(chain.last),
             ChainThen::WindowParams { block, ask } => ChainEnd::Return(self.window_params_done(block, ask, chain.last)),
             ChainThen::ReturnStopped => ChainEnd::Return(chain.stopped as u32),

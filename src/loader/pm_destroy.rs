@@ -478,9 +478,10 @@ pub(crate) fn frame_passes_on(msg: u32, mp1: u32) -> bool {
     use super::constants::{FID_SYSMENU, WM_CLOSE, WM_COMMAND, WM_CONTROL, WM_CONTROLPOINTER, WM_DRAWITEM, WM_HELP,
                            WM_HSCROLL, WM_INITMENU, WM_MEASUREITEM, WM_MENUEND, WM_MENUSELECT, WM_SAVEAPPLICATION,
                            WM_VSCROLL};
+    use super::pm_place::WM_SHOW;
     match msg {
         WM_COMMAND | WM_CLOSE | WM_CONTROL | WM_HELP | WM_VSCROLL | WM_HSCROLL | WM_CONTROLPOINTER
-        | WM_SAVEAPPLICATION | WM_MENUSELECT | WM_MENUEND => true,
+        | WM_SAVEAPPLICATION | WM_MENUSELECT | WM_MENUEND | WM_SHOW => true,
         // Dynamic data exchange: the program's conversation.
         m if (super::pm_dde::WM_DDE_FIRST..=super::pm_dde::WM_DDE_LAST).contains(&m) => true,
         // The system menu's own are the frame's (mp1, the menu's ID).

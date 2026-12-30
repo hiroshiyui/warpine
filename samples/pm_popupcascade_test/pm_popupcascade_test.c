@@ -148,7 +148,7 @@ int main( void )
     QMSG     qmsg;
     HWND     frame, client;
     MENUITEM mi;
-    ULONG    flags = FCF_TITLEBAR | FCF_SYSMENU | FCF_BORDER;
+    ULONG    flags = FCF_TITLEBAR | FCF_SHELLPOSITION | FCF_SYSMENU | FCF_BORDER;
     char     line[64], *p;
 
     hab = WinInitialize( 0 );

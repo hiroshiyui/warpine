@@ -190,7 +190,7 @@ static int child_main( const char *args )
     {
         HAB   chab = WinInitialize( 0 );
         HMQ   cmq = WinCreateMsgQueue( chab, 0 );
-        ULONG fl = FCF_TITLEBAR | FCF_TASKLIST;
+        ULONG fl = FCF_TITLEBAR | FCF_SHELLPOSITION | FCF_TASKLIST;
         HWND  cclient, cframe;
         SWP   swp;
         char  title[64];
@@ -525,8 +525,8 @@ int main( void )
 {
     HMQ         hmq;
     HWND        frame, server_frame;
-    ULONG       flags = FCF_TITLEBAR | FCF_SYSMENU | FCF_TASKLIST;
-    ULONG       server_flags = FCF_TITLEBAR;
+    ULONG       flags = FCF_TITLEBAR | FCF_SHELLPOSITION | FCF_SYSMENU | FCF_TASKLIST;
+    ULONG       server_flags = FCF_TITLEBAR | FCF_SHELLPOSITION;
     QMSG        qmsg;
     PTIB        ptib;
     PPIB        ppib;

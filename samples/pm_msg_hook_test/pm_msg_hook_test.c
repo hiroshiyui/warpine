@@ -328,7 +328,7 @@ static BOOL EXPENTRY WindowDCHook( HAB h, HDC hdc, HWND hwnd, BOOL flAssociate )
 
 int main( void )
 {
-    ULONG   flags = FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER;
+    ULONG   flags = FCF_TITLEBAR | FCF_SHELLPOSITION | FCF_SYSMENU | FCF_SIZEBORDER;
     QMSG    qmsg;
     TID     tid;
     HMTX    mtx;

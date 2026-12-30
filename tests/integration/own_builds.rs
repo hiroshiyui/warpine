@@ -1291,7 +1291,7 @@ fn we_program_is_called_with_its_structures_at_64_bits(compiler: &str) {
     assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let exe = dir.path().join("we_callin_test.exe");
     let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-    assert!(!out.contains("FAIL") && out.contains("we_callin_test: done 29/29"), "{compiler} (exit {code:?}):\n{out}");
+    assert!(!out.contains("FAIL") && out.contains("we_callin_test: done 33/33"), "{compiler} (exit {code:?}):\n{out}");
 }
 
 tests! {
@@ -6782,6 +6782,12 @@ fn gui_pm_extras_test_runs_as_a_we_program() {
 #[test]
 fn gui_pm_over_test_runs_as_a_we_program() {
     assert_make_we_passes("pm_over_test", 27, "15000 quit\n");
+}
+
+/// ADR-0249: pm_place_test as a WE program.
+#[test]
+fn gui_pm_place_test_runs_as_a_we_program() {
+    assert_make_we_passes("pm_place_test", 31, "15000 quit\n");
 }
 
 /// ADR-0249: pm_focus_test as a WE program (its dialog is made by

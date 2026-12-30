@@ -698,7 +698,7 @@ static int sliders_ok(char *m)
  * button among them takes its array from where the program has it. */
 static int broadcast_ok(char *m)
 {
-    ULONG flags = FCF_TITLEBAR;
+    ULONG flags = FCF_TITLEBAR | FCF_SHELLPOSITION;
     HWND client = NULLHANDLE;
     HWND frame = WinCreateStdWindow(HWND_DESKTOP, 0, &flags, WC_STATIC, "before", 0, NULLHANDLE, 46, &client);
     HWND spin = WinCreateWindow(frame, WC_SPINBUTTON, "", SPBS_MASTER | SPBS_READONLY, 0, 0, 100, 24, NULLHANDLE, HWND_TOP, 47, NULL, NULL);
@@ -758,7 +758,7 @@ static void far_string_checks(HAB hab)
     far_inner_rect = (PRECTL)(f + 0x3010);
     swp = (PSWP)(f + 0x3100);
     r = (PRECTL)(f + 0x4FF8);                  /* across two pages */
-    *flags = FCF_TITLEBAR;
+    *flags = FCF_TITLEBAR | FCF_SHELLPOSITION;
     *client = NULLHANDLE;
     check("WinRegisterClass with its name past 4 GB", WinRegisterClass(hab, f, far_proc, 0, 0));
     hwnd = WinCreateWindow(HWND_DESKTOP, f, f + 0xFFA, 0, 0, 0, 10, 10, HWND_DESKTOP, HWND_TOP, 77, NULL, NULL);
@@ -1092,7 +1092,7 @@ int main(void)
 {
     HAB hab = WinInitialize(0);
     HMQ hmq = WinCreateMsgQueue(hab, 0);
-    ULONG flags = FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER;
+    ULONG flags = FCF_TITLEBAR | FCF_SHELLPOSITION | FCF_SYSMENU | FCF_SIZEBORDER;
     HWND client = NULLHANDLE, frame;
     QMSG qmsg;
     MRESULT r;

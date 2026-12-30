@@ -213,7 +213,7 @@ static MRESULT EXPENTRY find_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 
 
 HWND wrp_wps_find_dialog( WPFolder *folder )
 {
-    ULONG fl = FCF_TITLEBAR | FCF_SYSMENU | FCF_DLGBORDER;
+    ULONG fl = FCF_TITLEBAR | FCF_SYSMENU | FCF_DLGBORDER | FCF_SHELLPOSITION;
     HWND  frame, client, field;
     RECTL r;
     LONG  y;

@@ -116,7 +116,7 @@ impl super::Loader {
         };
 
         // What the windows are owed for a focus change this call made.
-        let result = self.send_owed_focus(vcpu_id, result, u64::from);
+        let result = self.send_owed(vcpu_id, result, u64::from);
 
         let ret_val = match &result {
             ApiResult::Normal(v)               => { debug!(ret = v, "return"); *v }

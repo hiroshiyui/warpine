@@ -681,16 +681,20 @@ impl Surface {
     /// left columns when the width changes. Areas the old surface did not
     /// cover are blank until the application repaints them; without this, an
     /// interactive resize would show a blank window until then.
-    pub fn resize(&mut self, width: u32, height: u32) {
+    pub fn resize(&mut self, width: u32, height: u32) { self.resize_moved(width, height, 0, 0); }
+
+    /// [`Self::resize`] with the old content `(dx, dy)` further right and up
+    /// (PM coordinates): one that keeps to the top edge goes up with it.
+    pub fn resize_moved(&mut self, width: u32, height: u32, dx: i32, dy: i32) {
         let (width, height) = (width.min(MAX_SURFACE_DIM), height.min(MAX_SURFACE_DIM));
         if (width, height) == (self.width, self.height) { return; }
         let mut next = vec![SURFACE_BLANK; width as usize * height as usize];
         let (ow, oh) = (self.width as i32, self.height as i32);
         // Old row r (from the top) holds PM y = oh-1-r; that y is new row
         // r + (height - oh).
-        let shift = height as i32 - oh;
+        let shift = (height as i32 - oh).saturating_sub(dy);
         super::damage::blit_clipped(&mut next, width as usize, &self.buffer, ow.max(1) as usize,
-                                    0, shift, ow, oh, Rect::at(0, 0, width as i32, height as i32));
+                                    dx, shift, ow, oh, Rect::at(0, 0, width as i32, height as i32));
         self.buffer = next;
         self.width = width;
         self.height = height;

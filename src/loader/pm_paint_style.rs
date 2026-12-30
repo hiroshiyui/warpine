@@ -146,8 +146,7 @@ pub const WS_SAVEBITS: u32 = 0x0400_0000;
 pub const WS_SYNCPAINT: u32 = 0x0200_0000;
 
 /// Not a window style: the class's windows are told of moves (`WM_MOVE`,
-/// `WindowManager::notify_moved`).
-#[cfg_attr(not(test), allow(dead_code))]
+/// `pm_place.rs`).
 pub const CS_MOVENOTIFY: u32 = 0x0000_0001;
 pub const CS_SIZEREDRAW: u32 = 0x0000_0004;
 pub const CS_SYNCPAINT: u32 = 0x0200_0000;
@@ -169,28 +168,26 @@ impl WindowManager {
     }
 
     /// Whether `hwnd` repaints as a whole when its size changes.
-    fn size_redraw(&self, hwnd: u32) -> bool {
+    pub(super) fn size_redraw(&self, hwnd: u32) -> bool {
         let Some(w) = self.get_window(hwnd) else { return false };
         w.pfn_wp == 0 || self.is_dialog(hwnd)
             || self.get_class(&w.class_name).is_some_and(|c| c.style & CS_SIZEREDRAW != 0)
     }
 
-    /// `hwnd` changed size from `old` to `new`: invalidate all of it
-    /// (`CS_SIZEREDRAW`, or it had no size) or what the new size uncovers.
-    /// A frame's client also gets `WM_ERASEBACKGROUND` (the frame repaints).
-    pub fn invalidate_resized(&mut self, hwnd: u32, old: (i32, i32), new: (i32, i32)) {
-        let target = self.frame_to_client.get(&hwnd).copied().unwrap_or(hwnd);
-        if self.size_redraw(target) || old.0 <= 0 || old.1 <= 0 {
-            self.invalidate_window_only(target);
+    /// `hwnd` has size `new` now, of which `kept` is valid: the rest is
+    /// painted again. A frame's client also gets `WM_ERASEBACKGROUND` (the
+    /// frame repaints).
+    pub(super) fn invalidate_resized(&mut self, hwnd: u32, new: (i32, i32), kept: Rectl) {
+        if kept.is_empty() {
+            self.invalidate_window_only(hwnd);
         } else {
-            let (o, n) = (Rectl::new(0, 0, old.0, old.1), Rectl::new(0, 0, new.0, new.1));
-            for part in rect_difference(&n, &o) {
-                self.invalidate(target, Some(part), false);
+            for part in rect_difference(&Rectl::new(0, 0, new.0, new.1), &kept) {
+                self.invalidate(hwnd, Some(part), false);
             }
         }
-        let frame = self.client_to_frame(target);
-        if frame != target && self.is_frame(frame) {
-            self.queue_erase_background(target);
+        let frame = self.client_to_frame(hwnd);
+        if frame != hwnd && self.is_frame(frame) {
+            self.queue_erase_background(hwnd);
         }
     }
 
@@ -254,7 +251,7 @@ impl WindowManager {
 }
 
 /// How far `is_update_disabled` walks up (a window tree is never deeper).
-const MAX_ANCESTORS: usize = 256;
+pub(super) const MAX_ANCESTORS: usize = 256;
 
 impl Loader {
     /// WinEnableWindowUpdate(HWND hwnd, BOOL fEnable) -> BOOL: with FALSE,
@@ -269,12 +266,15 @@ impl Loader {
         // Checked and acted on under one lock (ADR-0191 rule 2).
         let Some(mut wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0); };
         if wm.get_window(hwnd).is_none() { return ApiResult::Normal(1); }
+        // "WM_SHOW is sent" if WS_VISIBLE changed.
+        wm.placing(hwnd);
         if enable {
             wm.update_disabled.remove(&hwnd);
             if let Some(w) = wm.get_window_mut(hwnd) { w.visible = true; }
         } else {
             wm.update_disabled.insert(hwnd);
         }
+        wm.place_waits(tid);
         ApiResult::Normal(1)
     }
 
@@ -451,7 +451,8 @@ mod tests {
             let resize = |old: (i32, i32), new: (i32, i32)| {
                 let mut wm = loader.shared.window_mgr.lock_or_recover();
                 wm.get_window_mut(client).unwrap().cx = new.0;
-                wm.post_size(client, old, new);
+                let kept = wm.kept_by(client, old, new, None);
+                wm.resized(client, old, new, kept);
             };
             clear(&loader, hmq, client);
             resize((200, 100), (300, 100));

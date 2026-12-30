@@ -97,6 +97,8 @@ typedef struct _SIZEL  { LONG cx; LONG cy; } SIZEL, *PSIZEL;
 #define WM_SHOW                0x0005
 #define WM_MOVE                0x0006
 #define WM_SIZE                0x0007
+#define WM_ADJUSTWINDOWPOS     0x0008
+#define WM_CALCVALIDRECTS      0x0009
 #define WM_SETWINDOWPARAMS     0x000A
 #define WM_QUERYWINDOWPARAMS   0x000B
 #define WM_HITTEST             0x000C
@@ -138,6 +140,7 @@ typedef struct _SIZEL  { LONG cx; LONG cy; } SIZEL, *PSIZEL;
 #define WM_QUERYTRACKINFO      0x004C
 #define WM_ERASEBACKGROUND     0x004F
 #define WM_CALCFRAMERECT       0x0053
+#define WM_WINDOWPOSCHANGED    0x0055
 #define WM_QUERYFRAMECTLCOUNT  0x0059
 #define WM_SETICON             0x0047
 #define WM_QUERYICON           0x0048
@@ -215,6 +218,7 @@ typedef struct _SIZEL  { LONG cx; LONG cy; } SIZEL, *PSIZEL;
 #define FCF_SHELLPOSITION  0x00000400
 #define FCF_TASKLIST       0x00000800
 #define FCF_NOBYTEALIGN    0x00001000
+#define FCF_NOMOVEWITHOWNER 0x00002000
 #define FCF_ICON           0x00004000
 #define FCF_ACCELTABLE     0x00008000
 #define FCF_SYSMODAL       0x00010000
@@ -252,6 +256,19 @@ typedef struct _SIZEL  { LONG cx; LONG cy; } SIZEL, *PSIZEL;
 #define SWP_MINIMIZE    0x0400
 #define SWP_MAXIMIZE    0x0800
 #define SWP_RESTORE     0x1000
+
+/* The answer to WM_CALCVALIDRECTS: what of the picture stays, and where */
+#define CVR_ALIGNLEFT   0x0001
+#define CVR_ALIGNBOTTOM 0x0002
+#define CVR_ALIGNRIGHT  0x0004
+#define CVR_ALIGNTOP    0x0008
+#define CVR_REDRAW      0x0010
+/* WM_WINDOWPOSCHANGED's mp2: what became of a frame */
+#define AWP_MINIMIZED   0x00010000
+#define AWP_MAXIMIZED   0x00020000
+#define AWP_RESTORED    0x00040000
+#define AWP_ACTIVATE    0x00080000
+#define AWP_DEACTIVATE  0x00100000
 
 /* Special windows */
 #define HWND_DESKTOP        ((HWND)1)

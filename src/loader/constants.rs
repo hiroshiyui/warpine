@@ -1009,6 +1009,8 @@ pub const SWP_DEACTIVATE: u32 = 0x0100;
 pub const SWP_MINIMIZE: u32 = 0x0400;
 pub const SWP_MAXIMIZE: u32 = 0x0800;
 pub const SWP_RESTORE: u32 = 0x1000;
+/// A frame that stays where it is when its owner moves.
+pub const FCF_NOMOVEWITHOWNER: u32 = 0x0000_2000;
 
 // Pseudo window handles (<pmwin.h>): HWND_TOP / HWND_BOTTOM are the Z-order
 // sentinels used with SWP_ZORDER in WinSetWindowPos.

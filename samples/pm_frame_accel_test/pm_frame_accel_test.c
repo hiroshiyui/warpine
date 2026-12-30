@@ -103,7 +103,7 @@ int main( void )
     HAB    hab;
     HMQ    hmq;
     HWND   frame, client, vbar, wcframe, wcclient, hbar, field;
-    ULONG  flags = FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER | FCF_VERTSCROLL;
+    ULONG  flags = FCF_TITLEBAR | FCF_SHELLPOSITION | FCF_SYSMENU | FCF_SIZEBORDER | FCF_VERTSCROLL;
     RECTL  r, rc;
     SWP    swp[8], pos;
     FRAMECDATA fcd;

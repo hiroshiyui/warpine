@@ -268,7 +268,7 @@ int main( void )
     HAB   hab = WinInitialize( 0 );
     HMQ   hmq = WinCreateMsgQueue( hab, 0 );
     HWND  w, frame, client;
-    ULONG fcf = FCF_TITLEBAR;
+    ULONG fcf = FCF_TITLEBAR | FCF_SHELLPOSITION;
     char  line[48];
 
     WinRegisterClass( hab, "CreateCls", CreateProc, 0, 0 );

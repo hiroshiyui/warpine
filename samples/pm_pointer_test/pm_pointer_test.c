@@ -110,9 +110,9 @@ int main( void )
     HAB      hab;
     HMQ      hmq;
     HWND     frame, client;
-    ULONG    flags = FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER;
+    ULONG    flags = FCF_TITLEBAR | FCF_SHELLPOSITION | FCF_SYSMENU | FCF_SIZEBORDER;
     HWND     entry, button, iconic, iclient;
-    ULONG    iflags = FCF_TITLEBAR | FCF_SYSMENU | FCF_ICON;
+    ULONG    iflags = FCF_TITLEBAR | FCF_SHELLPOSITION | FCF_SYSMENU | FCF_ICON;
     HPOINTER arrow, text, wait, copy, cross, cross2, array;
     char     line[64], *p;
 

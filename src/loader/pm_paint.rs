@@ -492,6 +492,12 @@ impl WindowManager {
         out
     }
 
+    /// The picture of `hwnd` went `(dx, dy)` further in it: so did what of
+    /// it is to be painted.
+    pub(super) fn shift_update_region(&mut self, hwnd: u32, dx: i32, dy: i32) {
+        if let Some(w) = self.get_window_mut(hwnd) { w.update.offset(dx, dy); }
+    }
+
     /// The whole of `hwnd` was painted without `WinBeginPaint` (a built-in
     /// control, `WinDefWindowProc`): it is valid now.
     pub fn painted(&mut self, hwnd: u32) {

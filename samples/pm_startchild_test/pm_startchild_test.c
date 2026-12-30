@@ -133,7 +133,7 @@ static int frame_main( void )
 {
     HAB   hab = WinInitialize( 0 );
     HMQ   hmq = WinCreateMsgQueue( hab, 0 );
-    ULONG fl = FCF_TITLEBAR | FCF_SYSMENU;
+    ULONG fl = FCF_TITLEBAR | FCF_SHELLPOSITION | FCF_SYSMENU;
     HWND  client, frame;
     int   rc;
     WinRegisterClass( hab, "StartChild", WinDefWindowProc, 0, 0 );

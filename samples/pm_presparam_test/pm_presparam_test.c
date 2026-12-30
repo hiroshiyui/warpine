@@ -418,7 +418,7 @@ int main( void )
 {
     HMQ   hmq;
     QMSG  qmsg;
-    ULONG fl = FCF_TITLEBAR | FCF_SYSMENU;
+    ULONG fl = FCF_TITLEBAR | FCF_SHELLPOSITION | FCF_SYSMENU;
 
     hab = WinInitialize( 0 );
     hmq = WinCreateMsgQueue( hab, 0 );

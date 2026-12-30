@@ -159,6 +159,9 @@ pub enum SentKind {
     LazyDrag { stage: u8, pdinfo: u32, x: i32, y: i32, op: u16 },
     /// What another thread of this program sent (`pm_send.rs`).
     Own { send: u64 },
+    /// The window was moved, sized, shown or hidden in no call of its
+    /// thread: it is told what changed since (`pm_place.rs`).
+    Placed,
 }
 
 /// Another program's message parameters for window `hwnd` of this one
@@ -649,6 +652,7 @@ impl Loader {
     pub(super) fn run_sent(&self, tid: u32, s: SentMessage, after: AfterSent) -> ApiResult {
         let (steps, finish) = match s.kind {
             SentKind::Own { send } => return self.run_own_sent(tid, send, after),
+            SentKind::Placed => (self.placed_steps(s.hwnd), SentFinish::Refused),
             SentKind::Message { msg, mp1, mp2 } => {
                 // A frame not subclassed: its frame control, or the
                 // client it passes the message to (round nine P2).
@@ -730,7 +734,7 @@ impl Loader {
         if let SentFinish::Own { send } = finish {
             use super::pm_send::OwnAnswer;
             self.answer_own(send, if complete && calls > 0 {
-                OwnAnswer { taken: true, wide: chain.last_wide, value: chain.last, error: 0 }
+                OwnAnswer { taken: true, wide: chain.last_wide, value: chain.last, error: 0, block: chain.blocks.last().cloned().unwrap_or_default() }
             } else { OwnAnswer::gone() });
             return self.after_sent(chain.tid, after);
         }
@@ -1774,6 +1778,7 @@ mod tests {
             wm.layout_frame(frame);
             if let Some(c) = wm.get_window_mut(client) { (c.visible, c.pfn_wp) = (true, PROC); }
             wm.z_push_top(frame);
+            super::super::pm_place::tests::settled(&mut wm);
             wm.window_origin(client).unwrap()
         };
         // The window under a point of the frame, with this process's id.

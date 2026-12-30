@@ -342,7 +342,7 @@ fn clipboard_checks(anchor: &pm::Anchor) {
 
 /// The second program: a window that takes what the first one drags to it.
 fn target_program(anchor: &pm::Anchor, queue: &pm::Queue) -> u32 {
-    let Some((frame, client)) = pm::create_std_window(c"RustPmData", c"The target", sys::FCF_TITLEBAR | sys::FCF_SIZEBORDER)
+    let Some((frame, client)) = pm::create_std_window(c"RustPmData", c"The target", sys::FCF_TITLEBAR | sys::FCF_SHELLPOSITION | sys::FCF_SIZEBORDER)
     else { report("the target's WinCreateStdWindow", false); return 1 };
     // SAFETY: plain values; the windows are this program's.
     unsafe {
@@ -363,7 +363,7 @@ pub extern "C" fn os2_main() -> u32 {
     let Some(queue) = pm::Queue::new(anchor) else { report("WinCreateMsgQueue", false); return 1 };
     report("WinRegisterClass", anchor.register_class(c"RustPmData", client_proc, sys::CS_SIZEREDRAW));
     if is_target() { return target_program(anchor, &queue); }
-    let Some((frame, client)) = pm::create_std_window(c"RustPmData", c"Rows, trees and pictures from Rust", sys::FCF_TITLEBAR | sys::FCF_SYSMENU | sys::FCF_SIZEBORDER)
+    let Some((frame, client)) = pm::create_std_window(c"RustPmData", c"Rows, trees and pictures from Rust", sys::FCF_TITLEBAR | sys::FCF_SHELLPOSITION | sys::FCF_SYSMENU | sys::FCF_SIZEBORDER)
     else { report("WinCreateStdWindow", false); return 1 };
     drawing_checks(anchor);
     details_checks(client);

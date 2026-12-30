@@ -125,7 +125,7 @@ int main( void )
 {
     HAB   hab = WinInitialize( 0 );
     HMQ   hmq = WinCreateMsgQueue( hab, 0 );
-    ULONG flags = FCF_TITLEBAR | FCF_SIZEBORDER;
+    ULONG flags = FCF_TITLEBAR | FCF_SHELLPOSITION | FCF_SIZEBORDER;
     HWND  client, frame, one, three;
     char  line[48];
 

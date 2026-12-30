@@ -100,7 +100,7 @@ static MRESULT EXPENTRY note_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM
 
 SOM_Scope HWND SOMLINK note_wpOpen( Note *somSelf, HWND hwndCnr, ULONG ulView, ULONG param )
 {
-    ULONG     fl = FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER;
+    ULONG     fl = FCF_TITLEBAR | FCF_SHELLPOSITION | FCF_SYSMENU | FCF_SIZEBORDER;
     HWND      frame, client;
     PUSEITEM  u;
     PVIEWITEM v;

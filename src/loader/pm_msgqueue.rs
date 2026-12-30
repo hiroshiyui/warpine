@@ -320,8 +320,9 @@ impl super::Loader {
     pub(super) fn take_message(&self, vcpu_id: u32, hwnd_filter: u32, first: u32, last: u32,
                     fl: u32, wait: bool, translate: bool, check: bool, asks: bool) -> Option<Taken> {
         let (hmq, mq_arc) = {
-            let wm = self.shared.window_mgr.lock_or_recover();
+            let mut wm = self.shared.window_mgr.lock_or_recover();
             let hmq = wm.tid_to_hmq.get(&vcpu_id).copied().unwrap_or(0);
+            wm.place_unplaced(vcpu_id, hmq);
             (hmq, wm.get_mq(hmq)?)
         };
         let (cond, wait_lock) = {
@@ -381,7 +382,7 @@ impl super::Loader {
             // program's came: before a wait, or a peek's empty answer.
             if self.shared.window_mgr.lock_or_recover().has_sent(hmq) { continue; }
             // A click read here that no message came of moved the focus.
-            if self.post_owed_focus_of(vcpu_id) { continue; }
+            if self.defer_owed_of(vcpu_id) { continue; }
             if !wait { done(); return None; }
             if asks && self.shared.window_mgr.lock_or_recover().takes_look(vcpu_id) { return Some(Taken::LookAgain); }
             // Block on the queue's condvar instead of spinning.

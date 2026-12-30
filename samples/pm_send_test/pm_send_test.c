@@ -413,7 +413,7 @@ static void end_checks( void )
 int main( void )
 {
     HMQ   hmq;
-    ULONG fl = FCF_TITLEBAR | FCF_BORDER;
+    ULONG fl = FCF_TITLEBAR | FCF_SHELLPOSITION | FCF_BORDER;
     char  line[80];
 
     hab = WinInitialize( 0 );

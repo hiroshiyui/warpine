@@ -142,8 +142,31 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
 
 /* A child of the program's own class: its presentation parameters'
  * change, and a message sent to it by its identifier. */
+static int adjust_ok, valid_ok, changed_ok, sized_ok;
+
 static MRESULT EXPENTRY child_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
 {
+    /* The child is asked and told where it goes, by structures below the
+       caller's stack. */
+    if (msg == WM_ADJUSTWINDOWPOS) {
+        PSWP swp = (PSWP)PVOIDFROMMP(mp1);
+        adjust_ok = swp->hwnd == hwnd && swp->x == 5 && swp->y == 6 && swp->cx == 40 && swp->cy == 30
+                    && swp->fl == (SWP_SIZE | SWP_MOVE);
+        swp->cx = 50;
+        return (MRESULT)0;
+    }
+    if (msg == WM_CALCVALIDRECTS) {
+        PRECTL r = (PRECTL)PVOIDFROMMP(mp1);
+        PSWP   swp = (PSWP)PVOIDFROMMP(mp2);
+        valid_ok = r[0].xRight == 10 && r[0].yTop == 10 && r[1].xLeft == 5 && r[1].yBottom == 6
+                   && r[1].xRight == 55 && r[1].yTop == 36 && swp->hwnd == hwnd && swp->cx == 50;
+    }
+    if (msg == WM_WINDOWPOSCHANGED) {
+        PSWP swp = (PSWP)PVOIDFROMMP(mp1);
+        changed_ok = swp[0].hwnd == hwnd && swp[0].fl == (SWP_SIZE | SWP_MOVE) && swp[0].cx == 50 && swp[1].cx == 10
+                     && swp[1].x == 0;
+    }
+    if (msg == WM_SIZE) sized_ok = LONGFROMMP(mp1) == 0x000A000AUL && LONGFROMMP(mp2) == 0x001E0032UL;
     if (msg == WM_PRESPARAMCHANGED) {
         pres_calls++;
         pres_id = LONGFROMMP(mp1);
@@ -257,6 +280,12 @@ static void window_checks(void)
     check("WinSetPresParam tells the window: WM_PRESPARAMCHANGED with the parameter's id",
           child != NULLHANDLE && WinSetPresParam(child, PP_FOREGROUNDCOLOR, sizeof colour, &colour) && pres_calls == 1
           && pres_id == PP_FOREGROUNDCOLOR);
+    WinSetWindowPos(child, NULLHANDLE, 5, 6, 40, 30, SWP_SIZE | SWP_MOVE);
+    WinQueryWindowPos(child, &swp);
+    check("WM_ADJUSTWINDOWPOS: the procedure's SWP is the window's place", adjust_ok && swp.cx == 50 && swp.x == 5);
+    check("WM_CALCVALIDRECTS: the old and the new rectangle and the SWP", valid_ok);
+    check("WM_WINDOWPOSCHANGED: the new and the old SWP", changed_ok);
+    check("... whose default handling sends WM_SIZE", sized_ok);
     r = WinSendDlgItemMsg(client, ID_CHILD, WM_USER + 40, WIDE_MP1, MPFROMLONG(0x4040));
     check("WinSendDlgItemMsg: MPARAMs of 64 bits in, the MRESULT whole back", dlg_item_ok && r == (MRESULT)0x1234567890ULL);
 }

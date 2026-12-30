@@ -95,7 +95,7 @@ int main( void )
     HMQ   hmq;
     HWND  frame, client;
     HPS   hps;
-    ULONG flags = FCF_TITLEBAR | FCF_SYSMENU;
+    ULONG flags = FCF_TITLEBAR | FCF_SHELLPOSITION | FCF_SYSMENU;
     ULONG cps[MAX_CPS];
     ULONG n, process_cp, cb;
     /* "Br" + breve + "ve" in CP1004 (0x05 = U+02D8 BREVE). */

@@ -67,6 +67,7 @@ pub(crate) mod pm_menubar;
 pub(crate) mod pm_menuitems;
 mod pm_rect;
 mod pm_drawtext;
+mod pm_place;
 mod pm_paint;
 mod pm_presparam;
 mod pm_records;
@@ -636,6 +637,9 @@ pub struct SharedState {
     /// Whose call owes the windows word of a change of the focus, read at
     /// the end of every call (`pm_focus.rs`).
     pub focus_moved: Arc<std::sync::atomic::AtomicU32>,
+    /// How many windows a call is to tell of their new place, read there
+    /// too (`pm_place.rs`).
+    pub places_to_tell: Arc<std::sync::atomic::AtomicU32>,
     /// Decoded wallpapers and their layouts (ADR-0208, `pm_wallpaper.rs`):
     /// a leaf lock, never held while another is taken.
     pub wallpapers: Mutex<pm_wallpaper::WallpaperCache>,
@@ -944,7 +948,7 @@ impl Loader {
         }
         (window_mgr.switch_list.own_process, window_mgr.switch_list.own_session) = (startup.process_id(), startup.process_id());
 
-        let focus_moved = window_mgr.focus_moved();
+        let (focus_moved, places_to_tell) = (window_mgr.focus_moved(), window_mgr.places_to_tell());
         let shared = Arc::new(SharedState {
             mem_mgr: Mutex::new(mem_mgr),
             handle_mgr: mutex_ext::Ordered::new(handle_mgr, LOCK_LEVEL_HANDLE_MGR, "handle_mgr"),
@@ -967,6 +971,7 @@ impl Loader {
             opengl: Mutex::default(),
             process_mgr: Mutex::new(process_mgr),
             focus_moved,
+            places_to_tell,
             wallpapers: Mutex::default(),
             user_presparams: Mutex::default(),
             sem_mgr: mutex_ext::Ordered::new(sem_mgr, LOCK_LEVEL_SEM_MGR, "sem_mgr"),
@@ -1122,7 +1127,7 @@ impl Loader {
         let drive_mgr = DriveManager::with_drive_c(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(MOCK_DRIVE_C));
         let codepage = drive_mgr.codepage();
         let window_mgr = WindowManager::new();
-        let focus_moved = window_mgr.focus_moved();
+        let (focus_moved, places_to_tell) = (window_mgr.focus_moved(), window_mgr.places_to_tell());
         let shared = Arc::new(SharedState {
             mem_mgr:      Mutex::new(mem_mgr),
             handle_mgr:   mutex_ext::Ordered::new(HandleManager::new(), LOCK_LEVEL_HANDLE_MGR, "handle_mgr"),
@@ -1139,6 +1144,7 @@ impl Loader {
             opengl: Mutex::default(),
             process_mgr:  Mutex::new(ProcessManager::new()),
             focus_moved,
+            places_to_tell,
             wallpapers: Mutex::default(),
             user_presparams: Mutex::default(),
             sem_mgr:      mutex_ext::Ordered::new(SemaphoreManager::new(), LOCK_LEVEL_SEM_MGR, "sem_mgr"),
@@ -1263,6 +1269,9 @@ impl Loader {
         if let Some(r) = self.palette_drop_message(hwnd, msg, mp1) { return r; }
         // Posted ones are taken in WinDispatchMsg; this is a send's.
         if let Some(r) = self.palette_apply_message(hwnd, msg, mp1, mp2) { return r; }
+        // What the default does with its place (pm_place.rs), for a subclass
+        // that hands these on.
+        if let Some(r) = self.place_default(interrupt::current_vcpu().unwrap_or(0), hwnd, msg, mp1) { return r; }
         // Its text through its parameters (ADR-0209).
         if let Some(r) = self.window_params_default(hwnd, msg, mp1) { return ApiResult::Normal(r); }
         // A window of DrgAcceptDroppedFiles: its file drops (pm_drag.rs).

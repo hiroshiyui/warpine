@@ -95,7 +95,7 @@ int main( void )
     HAB   hab;
     HMQ   hmq;
     HWND  frame, client, frame2, client2, label, hidden;
-    ULONG flags = FCF_TITLEBAR | FCF_SYSMENU;
+    ULONG flags = FCF_TITLEBAR | FCF_SHELLPOSITION | FCF_SYSMENU;
     char  line[64], *p;
 
     hab = WinInitialize( 0 );

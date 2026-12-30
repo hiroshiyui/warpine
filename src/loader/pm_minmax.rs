@@ -289,18 +289,16 @@ impl WindowManager {
     /// Second step (unless the client answered `WM_MINMAXFRAME` with TRUE):
     /// set the state style, move and size `frame` to `target`, hide the
     /// frames it (or its client) owns when minimizing and show them again
-    /// when it leaves the minimized state, and post `WM_SIZE` (old and new
-    /// client size) and `WM_PAINT` to the client. A minimized frame that
+    /// when it leaves the minimized state, and have the client
+    /// told and painted. A minimized frame that
     /// was the active window passes activation on ([`Self::activate_next_frame`]).
     pub fn finish_minmax(&mut self, frame: u32, op: u32, target: WinRect) {
         if !self.is_frame(frame) { return; }
-        // A dialog, without a client, is told of its own size.
-        let client = self.frame_msg_target(frame);
-        let old = self.get_window(client).map_or((0, 0), |w| (w.cx, w.cy));
+        self.placing_state(frame, op);
         let Some(w) = self.get_window_mut(frame) else { return };
+        let was = (w.cx, w.cy);
         w.style = (w.style & !(WS_MINIMIZED | WS_MAXIMIZED)) | state_style(op);
         (w.x, w.y, w.cx, w.cy) = (target.x, target.y, target.cx, target.cy);
-        let surface = self.layout_frame(frame);
         // The picture the last composite showed, before the first change
         // since: a later one finds the surface enlarged and not painted yet.
         if self.keep_minimized && !self.minimized_surfaces.contains_key(&frame) && self.get_window(frame).is_some_and(|w| w.visible)
@@ -308,12 +306,9 @@ impl WindowManager {
             let whole = s.lock_or_recover().clone();
             self.minimized_surfaces.insert(frame, std::sync::Arc::new(std::sync::Mutex::new(whole)));
         }
-        self.resize_surface(frame, surface.0, surface.1);
-        // The client's size: the surface less any frame scroll bars.
-        let new = self.get_window(client).map_or(surface, |w| (w.cx, w.cy));
+        self.frame_laid_out(frame, was, None);
         self.sync_owned_frames(frame);
         self.mark_all_dirty();
-        self.post_size(client, old, new);
         if op == SWP_MINIMIZE {
             self.activate_next_frame(frame);
         }
@@ -350,30 +345,6 @@ impl WindowManager {
         mq_arc.lock_or_recover().post(OS2Message { hwnd, msg, mp1, mp2, time: 0, x: 0, y: 0, wide })
     }
 
-    /// Tell `hwnd` it changed size from `old` to `new` (`WM_SIZE`: mp1 the
-    /// old, mp2 the new size, `MPFROM2SHORT(cx, cy)`) and have it repaint
-    /// (`WM_PAINT`). PM sends `WM_SIZE`; Warpine posts it, like every frame
-    /// size change, so that it reaches the window procedure on its own thread.
-    pub fn post_size(&mut self, hwnd: u32, old: (i32, i32), new: (i32, i32)) {
-        self.post_msg(hwnd, WM_SIZE, pack_size(old), pack_size(new));
-        // All of it, or what the new size uncovers (CS_SIZEREDRAW, pm_paint.rs).
-        self.invalidate_resized(hwnd, old, new);
-    }
-
-    /// `hwnd` moved: `WM_MOVE` (mp1 = mp2 = 0) to it when its class has
-    /// `CS_MOVENOTIFY` and it has a procedure of its own (PM Reference,
-    /// `CS_MOVENOTIFY`). A standard frame's goes to its client, which moves
-    /// with it on the screen and whose procedure the frame's messages reach
-    /// in Warpine (as `WM_SIZE`). Warpine posts it, as `WM_SIZE`.
-    pub fn notify_moved(&mut self, hwnd: u32) {
-        use super::pm_paint_style::CS_MOVENOTIFY;
-        let h = self.frame_msg_target(hwnd);
-        let wants = self.get_window(h).filter(|w| w.pfn_wp != 0)
-            .and_then(|w| self.get_class(&w.class_name))
-            .is_some_and(|c| c.style & CS_MOVENOTIFY != 0);
-        if wants { self.post_msg(h, WM_MOVE, 0, 0); }
-    }
-
     /// The session's switch list changed (`ServerMsg::SwitchChanged`): the
     /// Task Bar's window hears `WM_WRPSWITCHCHANGED`, posted, unless one is
     /// waiting already (ADR-0192).
@@ -406,9 +377,8 @@ impl WindowManager {
             let Some(n) = slot else { continue };
             let (x, y) = default_frame_pos(n, w.cx, w.cy, area);
             if (x, y) == (w.x, w.y) { continue; }
-            if let Some(w) = self.get_window_mut(frame) { (w.x, w.y) = (x, y); }
-            self.layout_frame(frame);
-            self.post_msg(self.frame_msg_target(frame), WM_MOVE, 0, 0);
+            let at = WinRect { x, y, cx: w.cx, cy: w.cy };
+            self.put_frame(frame, at, None);
             moved = true;
         }
         if moved { self.mark_all_dirty(); }
@@ -430,16 +400,11 @@ impl WindowManager {
         let (_, old_h) = self.screen_size();
         self.session_desktop = Some((w, h));
         let frame = self.desktop_frame;
-        let Some(client) = self.frame_to_client.get(&frame).copied() else { return };
-        let old = self.get_window(client).map_or((0, 0), |c| (c.cx, c.cy));
-        let Some(win) = self.get_window_mut(frame) else { return };
+        if !self.frame_to_client.contains_key(&frame) { return; }
+        let Some(win) = self.get_window(frame) else { return };
         let inset = (old_h as i32 - (win.y + win.cy)).max(0);
-        (win.x, win.y, win.cx, win.cy) = (0, 0, w as i32, (h as i32 - inset).max(1));
-        let surface = self.layout_frame(frame);
-        self.resize_surface(frame, surface.0, surface.1);
-        let new = self.get_window(client).map_or(surface, |c| (c.cx, c.cy));
+        self.put_frame(frame, WinRect { x: 0, y: 0, cx: w as i32, cy: (h as i32 - inset).max(1) }, None);
         self.mark_all_dirty();
-        self.post_size(client, old, new);
     }
 
     /// The session's work area in OS/2 desktop coordinates (bottom-left
@@ -499,6 +464,7 @@ impl WindowManager {
         if shown {
             if let Some(owned) = self.hidden_with_owner.remove(&frame) {
                 for h in owned {
+                    self.placing(h);
                     if let Some(w) = self.get_window_mut(h) { w.visible = true; }
                 }
                 self.mark_all_dirty();
@@ -513,6 +479,7 @@ impl WindowManager {
             .collect();
         if owned.is_empty() { return; }
         for &h in &owned {
+            self.placing(h);
             if let Some(w) = self.get_window_mut(h) { w.visible = false; }
         }
         self.hidden_with_owner.entry(frame).or_default().extend(owned);
@@ -604,6 +571,7 @@ impl WindowManager {
     /// it owns are hidden with it and, if it was the active window, another
     /// frame becomes active. Returns whether it was visible.
     pub fn hide_frame(&mut self, frame: u32) -> bool {
+        self.placing(frame);
         let Some(w) = self.get_window_mut(frame) else { return false };
         let was_visible = std::mem::replace(&mut w.visible, false);
         self.mark_all_dirty();
@@ -709,10 +677,11 @@ mod tests {
     }
 
     /// The messages queued for `client`, removed from the queue.
-    fn drain(wm: &WindowManager, client: u32) -> Vec<(u32, u32, u32)> {
+    fn drain(wm: &mut WindowManager, client: u32) -> Vec<(u32, u32, u32)> {
+        let told = super::super::pm_place::tests::told(wm).into_iter().filter(|t| t.0 == client).map(|t| (t.1, t.2, t.3));
         let mq = wm.get_mq(wm.find_hmq_for_hwnd(client).unwrap()).unwrap();
         let mut mq = mq.lock_or_recover();
-        mq.messages.drain(..).filter(|m| m.hwnd == client).map(|m| (m.msg, m.mp1, m.mp2)).collect()
+        told.chain(mq.messages.drain(..).filter(|m| m.hwnd == client).map(|m| (m.msg, m.mp1, m.mp2))).collect()
     }
 
     /// The picture kept for a window's way to its icon is the one the last
@@ -750,7 +719,7 @@ mod tests {
     #[test]
     fn maximize_covers_the_desktop_with_the_border_outside() {
         let (mut wm, frame, client) = frame();
-        drain(&wm, client);
+        drain(&mut wm, client);
         let (dw, dh) = desktop_size();
         let b = CHROME_BORDER_W;
         let target = wm.begin_minmax(frame, SWP_MAXIMIZE, None, None).unwrap();
@@ -765,7 +734,7 @@ mod tests {
         let client_size = (target.cx, target.cy - chrome_title_height());
         assert_eq!((rect(&wm, client).cx, rect(&wm, client).cy), client_size);
         let size = |(cx, cy): (i32, i32)| cx as u32 | ((cy as u32) << 16);
-        assert_eq!(drain(&wm, client), vec![(WM_SIZE, size((640, 460)), size(client_size)), (WM_PAINT, 0, 0)]);
+        assert_eq!(drain(&mut wm, client), vec![(WM_SIZE, size((640, 460)), size(client_size)), (WM_PAINT, 0, 0)]);
         let s = wm.surfaces[&frame].lock_or_recover();
         assert_eq!((s.width as i32, s.height as i32), client_size);
         drop(s);
@@ -778,11 +747,11 @@ mod tests {
         let (mut wm, frame, client) = frame();
         assert!(!wm.set_minmax(frame, SWP_RESTORE), "a normal frame is not restored");
         assert!(wm.set_minmax(frame, SWP_MAXIMIZE));
-        drain(&wm, client);
+        drain(&mut wm, client);
         assert!(wm.set_minmax(frame, SWP_RESTORE));
         assert_eq!(wm.minmax_state(frame), 0);
         assert_eq!(rect(&wm, frame), WinRect { x: 100, y: 200, cx: 640, cy: 480 });
-        assert_eq!(drain(&wm, client)[0].0, WM_SIZE);
+        assert_eq!(drain(&mut wm, client)[0].0, WM_SIZE);
     }
 
     #[test]
@@ -884,14 +853,14 @@ mod tests {
         wm.layout_frame(desk);
         wm.frame_surface(desk);
         wm.set_desktop_frame(desk);
-        drain(&wm, client);
+        drain(&mut wm, client);
         wm.session_resized(1280, 900);
         assert_eq!(wm.screen_size(), (1280, 900));
         assert_eq!(wm.sys_value(SV_CXSCREEN), 1280);
         assert_eq!(wm.sys_value(SV_CYSCREEN), 900);
         let d = rect(&wm, desk);
         assert_eq!((d.x, d.y, d.cx, d.cy), (0, 0, 1280, 900 - 28), "the whole screen but its top strip");
-        assert!(drain(&wm, client).iter().any(|m| m.0 == WM_SIZE), "its client is told");
+        assert!(drain(&mut wm, client).iter().any(|m| m.0 == WM_SIZE), "its client is told");
         assert_eq!((rect(&wm, other).x, rect(&wm, other).y), (100, 200), "other frames stay");
     }
 
@@ -994,7 +963,7 @@ mod tests {
         wm.start_active(frame);
         // Z-order bottom to top: f3, f2, frame. f2 is disabled, so f3 is next.
         wm.get_window_mut(f2).unwrap().style |= WS_DISABLED;
-        drain(&wm, client);
+        drain(&mut wm, client);
         assert!(wm.set_minmax(frame, SWP_MINIMIZE));
         assert_eq!(wm.focused_hwnd(), f3);
         assert_eq!(wm.z_order.last(), Some(&f3), "raised");
@@ -1034,11 +1003,11 @@ mod tests {
         assert_eq!(wm.activation_report(), Activation { frame, seq: 2 });
         wm.deactivate_frame(frame, 0x20_1000, 1);
         assert_eq!(wm.focused_hwnd(), frame, "stale: it answers report 1");
-        assert!(drain(&wm, client).iter().all(|m| m.0 != WM_ACTIVATE || m.1 != 0), "no WM_ACTIVATE FALSE");
+        assert!(drain(&mut wm, client).iter().all(|m| m.0 != WM_ACTIVATE || m.1 != 0), "no WM_ACTIVATE FALSE");
         // The Deactivate for the newest report is taken.
         wm.deactivate_frame(frame, 0x20_1000, 2);
         assert_eq!(wm.focused_hwnd(), 0);
-        assert_eq!(drain(&wm, client), vec![(WM_ACTIVATE, 0, frame)]);
+        assert_eq!(drain(&mut wm, client), vec![(WM_ACTIVATE, 0, frame)]);
         assert_eq!(wm.activation_report(), Activation { frame: 0, seq: 3 });
         // Numbers wrap around.
         wm.activation_sent.seq = u32::MAX;
@@ -1054,7 +1023,7 @@ mod tests {
         let hmq = wm.find_hmq_for_hwnd(client).unwrap();
         let dlg = wm.create_window(WindowManager::DIALOG_CLASS.into(), 1, hmq);
         let w = wm.get_window_mut(dlg).unwrap();
-        (w.x, w.y, w.cx, w.cy, w.visible) = (50, 60, 200, 100, true);
+        (w.x, w.y, w.cx, w.cy, w.visible, w.pfn_wp) = (50, 60, 200, 100, true, 0x7000);
         wm.frame_surface(dlg);
         assert_eq!(wm.frame_msg_target(dlg), dlg);
         let t = wm.begin_minmax(dlg, SWP_MINIMIZE, None, None).expect("a dialog can be minimized");
@@ -1063,8 +1032,7 @@ mod tests {
         assert!(w.style & WS_MINIMIZED != 0);
         assert_eq!((w.cx, w.cy), (MINIMIZED_CX, MINIMIZED_CY));
         assert_eq!(wm.query_window_ushort(dlg, QWS_XRESTORE), 50);
-        let sizes: Vec<_> = wm.get_mq(hmq).unwrap().lock_or_recover().messages.iter()
-            .filter(|m| m.hwnd == dlg && m.msg == WM_SIZE).map(|m| m.mp2).collect();
+        let sizes: Vec<_> = drain(&mut wm, dlg).iter().filter(|m| m.0 == WM_SIZE).map(|m| m.2).collect();
         assert_eq!(sizes, [pack_size((MINIMIZED_CX, MINIMIZED_CY))], "WM_SIZE to the dialog itself");
         assert!(wm.set_minmax(dlg, SWP_MAXIMIZE));
         assert!(wm.get_window(dlg).unwrap().style & WS_MAXIMIZED != 0);

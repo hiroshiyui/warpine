@@ -743,6 +743,9 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   WinQuerySysValue, WinSetSysValue, WinDefWindowProc, WM_CHAR, WM_BUTTON1CLICK, WM_CHORD, WM_BUTTON1MOTIONSTART
 - **pm_over_test** — Which windows paint over which (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
   a hidden or destroyed child is painted over, `WS_CLIPCHILDREN`, `WS_CLIPSIBLINGS` and `WinGetClipPS` keep drawing out, empty rectangles, a presentation space given to `WinBeginPaint`, `WinScrollWindow` and `WinDrawBitmap`'s flags, all read back with `GpiQueryPel`.
+- **pm_place_test** — What windows are asked and told when they are placed (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
+  every message about places goes into one log, compared with what the messages' pages say: `WM_ADJUSTWINDOWPOS` and `WM_CALCVALIDRECTS` before, `WM_WINDOWPOSCHANGED`, `WM_SIZE`, `WM_SHOW` and `WM_MOVE` before the call returns;
+  what each `CVR_` answer keeps of the picture, a subclassed frame maximized and restored, and owned frames that move with their owner.
 - **pm_focus_test** — What the windows are told when the focus or the active window changes (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
   the same messages in the order of WinFocusChange's page for `WinFocusChange`, `WinSetFocus`, `WinSetActiveWindow`, `SWP_ACTIVATE`, a new and a destroyed frame, a click and a dialog;
   each `FC_` flag, a frame that gives the focus back, a focus moved on while its messages are sent, and a dialog that goes activating its owner;

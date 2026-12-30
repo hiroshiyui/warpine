@@ -137,28 +137,7 @@ impl super::Loader {
     /// bar; when its size changes the FrameBuffer is resized and the client is
     /// told via WM_SIZE + WM_PAINT so it redraws at the new size.
     pub(super) fn attach_menu_to_frame(&self, hwnd_frame: u32, hwnd_menu: u32) -> u32 {
-        let mut wm = self.shared.window_mgr.lock_or_recover();
-        let client = wm.frame_to_client.get(&hwnd_frame).copied();
-        let old_size = client.and_then(|c| wm.get_window(c)).map(|w| (w.cx, w.cy));
-        let prev = wm.attach_menu(hwnd_frame, hwnd_menu);
-        // A dialog has no client: its surface (below its title and menu
-        // bars) follows the menu bar coming or going.
-        if client.is_none() && prev != hwnd_menu && wm.surfaces.contains_key(&hwnd_frame) {
-            let surface = wm.layout_frame(hwnd_frame);
-            wm.resize_surface(hwnd_frame, surface.0, surface.1);
-            wm.mark_dirty(hwnd_frame);
-            return prev;
-        }
-        let new_size = client.and_then(|c| wm.get_window(c)).map(|w| (w.cx, w.cy));
-        if let (Some(client), Some(old), Some(new)) = (client, old_size, new_size)
-            && old != new
-        {
-            // The surface is the frame below its title and menu bars.
-            let surface = wm.layout_frame(hwnd_frame);
-            wm.resize_surface(hwnd_frame, surface.0, surface.1);
-            wm.post_size(client, old, new);
-        }
-        prev
+        self.shared.window_mgr.lock_or_recover().attach_menu(hwnd_frame, hwnd_menu)
     }
 }
 

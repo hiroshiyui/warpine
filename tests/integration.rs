@@ -9256,6 +9256,13 @@ fn gui_pm_over_test_paints_over_what_is_gone() {
     assert_scripted_checks_pass("samples/pm_over_test/pm_over_test.exe", "pm_over_test", 27, "15000 quit\n");
 }
 
+/// pm_place_test (ADR-0249): what windows are asked before they are placed
+/// and told before the call returns, and what stays of their picture.
+#[test]
+fn gui_pm_place_test_asks_and_tells_the_windows() {
+    assert_scripted_checks_pass("samples/pm_place_test/pm_place_test.exe", "pm_place_test", 31, "15000 quit\n");
+}
+
 /// The click pm_focus_test waits for, on its second frame's client.
 const FOCUS_TEST_SCRIPT: &str = "4000 click 500 600\n6000 click 500 600\n8000 click 500 600\n30000 quit\n";
 

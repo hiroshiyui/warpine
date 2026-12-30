@@ -344,6 +344,7 @@ impl super::Loader {
                 if show { self.apply_user_presparams_on_show(hwnd, true); }
                 let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0); };
                 wm.show_window(hwnd, show);
+                wm.place_waits(vcpu_id);
                 ApiResult::Normal(1)
             }
             840 => {
@@ -709,9 +710,10 @@ impl super::Loader {
             }
             875 => {
                 // WinSetWindowPos(HWND hwnd, HWND hwndInsertBehind, LONG x, LONG y, LONG cx, LONG cy, ULONG fl)
-                self.win_set_window_pos(vcpu_id, read_stack(4), read_stack(8),
-                                        (read_stack(12) as i32, read_stack(16) as i32, read_stack(20) as i32, read_stack(24) as i32),
-                                        read_stack(28))
+                self.win_set_window_pos(vcpu_id, super::pm_frame::Swp {
+                    hwnd: read_stack(4), behind: read_stack(8), x: read_stack(12) as i32, y: read_stack(16) as i32,
+                    cx: read_stack(20) as i32, cy: read_stack(24) as i32, fl: read_stack(28),
+                })
             }
             863 => {
                 // WinSetMultWindowPos(HAB hab, PSWP pswp, ULONG cswp) (pm_frame.rs)
@@ -1149,7 +1151,9 @@ pub(super) mod tests {
         let esp: u32 = 0x1000;
         vcpu.regs.rsp = esp as u64;
         write_stack(loader, esp, args);
-        match loader.handle_pmwin_call(vcpu, tid, ordinal) {
+        // The windows it places answer as by default.
+        let result = loader.handle_pmwin_call(vcpu, tid, ordinal);
+        match super::super::pm_place::tests::answered(loader, result, super::super::pm_place::tests::by_default) {
             ApiResult::Normal(v) => v,
             other => panic!("PMWIN ordinal {} returned {:?}", ordinal, other),
         }
@@ -1361,12 +1365,15 @@ pub(super) mod tests {
         (frame, client)
     }
 
-    /// The messages queued on thread 0's queue, removed from it.
+    /// The messages queued on thread 0's queue, removed from it, after what
+    /// the windows are to be told of their places.
     pub(crate) fn drain_queue(loader: &Loader) -> Vec<(u32, u32, u32, u32)> {
-        let wm = loader.shared.window_mgr.lock_or_recover();
+        let mut wm = loader.shared.window_mgr.lock_or_recover();
+        let mut all = super::super::pm_place::tests::told(&mut wm);
         let mq = wm.get_mq(wm.tid_to_hmq[&0]).unwrap();
         let mut mq = mq.lock_or_recover();
-        mq.messages.drain(..).map(|m| (m.hwnd, m.msg, m.mp1, m.mp2)).collect()
+        all.extend(mq.messages.drain(..).map(|m| (m.hwnd, m.msg, m.mp1, m.mp2)));
+        all
     }
 
     pub(crate) const ORD_WIN_QUERY_WINDOW_POS: u32 = 837;

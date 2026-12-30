@@ -70,7 +70,7 @@ pub extern "C" fn os2_main() -> u32 {
     report("WinRegisterClass", anchor.register_class(c"RustPmHello", client_proc, sys::CS_SIZEREDRAW));
     let title = c"Rust on PM";
     let Some((frame, client)) = pm::create_std_window(c"RustPmHello", title,
-                                                       sys::FCF_TITLEBAR | sys::FCF_SYSMENU | sys::FCF_SIZEBORDER | sys::FCF_TASKLIST)
+                                                       sys::FCF_TITLEBAR | sys::FCF_SHELLPOSITION | sys::FCF_SYSMENU | sys::FCF_SIZEBORDER | sys::FCF_TASKLIST)
     else { report("WinCreateStdWindow", false); return 1 };
     report("WinCreateStdWindow", client != 0);
     let mut text = [0u8; 32];

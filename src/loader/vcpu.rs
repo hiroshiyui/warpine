@@ -1336,7 +1336,7 @@ impl super::Loader {
                                         // it is there.
                                         self.shared.window_mgr.lock_or_recover().held_focus_due(vcpu_id);
                                         vcpu.set_regs(&regs).unwrap();
-                                        tell_focus(&mut *vcpu, self, callback_stack, frame.saved_rip, frame.saved_rsp);
+                                        tell_owed(&mut *vcpu, self, callback_stack, frame.saved_rip, frame.saved_rsp);
                                         continue;
                                     }
                                     FrameKind::MinMaxFrame { frame: minimized, op, target, ret } => {
@@ -1347,7 +1347,7 @@ impl super::Loader {
                                         }
                                         regs.rax = ret as u64;
                                         vcpu.set_regs(&regs).unwrap();
-                                        tell_focus(&mut *vcpu, self, callback_stack, frame.saved_rip, frame.saved_rsp);
+                                        tell_owed(&mut *vcpu, self, callback_stack, frame.saved_rip, frame.saved_rsp);
                                         continue;
                                     }
                                     FrameKind::DlgRunLoop { dlg_proc, hwnd_dlg, hmq } => {
@@ -1410,6 +1410,12 @@ impl super::Loader {
                                         // A 64-bit QMSG the hook may have
                                         // changed, back in the 32-bit one
                                         // (round nine W3).
+                                        // What the procedure left in the block it was
+                                        // asked with, before the stack is used again.
+                                        if let Some((at, words)) = chain.block_at.take() {
+                                            chain.block_back = (0..words as u32)
+                                                .map_while(|i| self.guest_read::<u32>(at.wrapping_add(4 * i))).collect();
+                                        }
                                         if let Some((at64, at32)) = chain.qmsg_back.take() {
                                             self.narrow_hook_qmsg(&mut chain, at64, at32);
                                         }
@@ -2467,7 +2473,7 @@ fn modal_loop_steps(
         }
         // The windows are told of a change of the focus before the next
         // message is read.
-        if let Some(mut told) = owner.and_then(|v| loader.focus_chain(v, || super::pm_hook::ChainThen::Return(0))) {
+        if let Some(mut told) = owner.and_then(|v| loader.owed_chain(v, || super::pm_hook::ChainThen::Return(0))) {
             told.modal = Some(super::pm_hook::ModalRef { dlg_proc, hwnd_dlg, hmq });
             return GoOn::Chain(told);
         }
@@ -2634,7 +2640,7 @@ fn dispatch_dlg_message(
             let result = loader.with_builtin_message(msg.hwnd, msg.msg, w1, w2, |mp1, mp2| loader.dispatch_builtin_control(msg.hwnd, msg.msg, mp1, mp2))
                 .unwrap_or_else(|| loader.dispatch_builtin_control(msg.hwnd, msg.msg, msg.mp1, msg.mp2));
             // What its focus changes owe, sent as at a call's end.
-            let result = match owner { Some(v) => loader.send_owed_focus(v, result, u64::from), None => result };
+            let result = match owner { Some(v) => loader.send_owed(v, result, u64::from), None => result };
             super::interrupt::end_call();
             // A posted message's result goes nowhere.
             super::we_exec::drop_whole_result();
@@ -2742,15 +2748,15 @@ fn finish_dlg_loop(
             regs.rsp = saved_rsp;
             regs.rax = result as u64;
             vcpu.set_regs(&regs).unwrap();
-            tell_focus(vcpu, loader, callback_stack, saved_rip, saved_rsp);
+            tell_owed(vcpu, loader, callback_stack, saved_rip, saved_rsp);
         }
     }
 }
 
 /// The API call that returns to `saved_rip` / `saved_rsp` now, its result in
-/// the registers: the windows are told of a change of the focus first
-/// (`pm_focus.rs`).
-fn tell_focus(
+/// the registers: the windows are told first of what it changed
+/// (`pm_place.rs`, `pm_focus.rs`).
+fn tell_owed(
     vcpu: &mut dyn super::vm_backend::VcpuBackend,
     loader: &super::Loader,
     callback_stack: &mut Vec<CallbackFrame>,
@@ -2759,7 +2765,7 @@ fn tell_focus(
 ) {
     let Some(tid) = super::interrupt::own_vcpu() else { return };
     let result = vcpu.get_regs().map_or(0, |r| r.rax);
-    if let Some(chain) = loader.focus_chain(tid, || super::pm_hook::ChainThen::ReturnWide(result)) {
+    if let Some(chain) = loader.owed_chain(tid, || super::pm_hook::ChainThen::ReturnWide(result)) {
         continue_call_chain(vcpu, loader, callback_stack, chain, saved_rip, saved_rsp);
     }
 }
@@ -2800,7 +2806,7 @@ fn continue_destroy(
             regs.rsp = saved_rsp;
             regs.rax = chain.result as u64;
             vcpu.set_regs(&regs).unwrap();
-            tell_focus(vcpu, loader, callback_stack, saved_rip, saved_rsp);
+            tell_owed(vcpu, loader, callback_stack, saved_rip, saved_rsp);
         }
     }
 }
@@ -3008,6 +3014,10 @@ fn call_chain_steps(
                 Some(step) => step,
                 None => continue,
             },
+            CallStep::Place(note) => match loader.place_step(note) {
+                Some(step) => step,
+                None => continue,
+            },
             step => step,
         };
         let step = match loader.step_elsewhere(chain.tid, step) {
@@ -3022,8 +3032,9 @@ fn call_chain_steps(
                         if a.error != 0 { loader.shared.pm_errors.set_id(chain.tid, a.error); }
                         if a.taken {
                             chain.calling = window;
+                            chain.block_back = a.block;
                             chain.returned_wide(a.wide, a.value, stops);
-                        } else if chain.skips_recorded { chain.results.push(0); }
+                        } else { chain.skipped(); }
                     }
                     Awaited::Run(sent) => {
                         let tid = chain.tid;
@@ -3055,7 +3066,7 @@ fn call_chain_steps(
                 }
             }
             // Made a message above.
-            CallStep::Focus(_) => {}
+            CallStep::Focus(_) | CallStep::Place(_) => {}
             // Its window has no thread of its own to run it.
             CallStep::Message { hwnd, msg, .. } => debug!("call chain: message {msg:#x} for {hwnd:#x} belongs to no other thread"),
             CallStep::Builtin { hwnd, msg, mp1, mp2 } => {
@@ -3082,10 +3093,10 @@ fn call_chain_steps(
                     other => debug!("call chain: built-in result {:?} of msg 0x{:X} for {} dropped", other, msg, hwnd),
                 }
             }
-            CallStep::Guest { proc_addr, mut args, block, block_arg, stop_on_true, window, wide, raised, qmsg, whole } => {
+            CallStep::Guest { proc_addr, mut args, block, block_arg, stop_on_true, window, wide, raised, qmsg, whole, second } => {
                 if window != 0 && !loader.shared.window_mgr.lock_or_recover().is_window(window) {
                     // Destroyed by an earlier call.
-                    if chain.skips_recorded { chain.results.push(0); }
+                    chain.skipped();
                     continue;
                 }
                 args.truncate(MAX_CHAIN_ARGS);
@@ -3115,6 +3126,8 @@ fn call_chain_steps(
                 }
                 if words > 0 && block_arg < args.len() {
                     args[block_arg] = block_at;
+                    if second != 0 && let Some(a) = args.get_mut(block_arg + 1) { *a = block_at + u32::from(second); }
+                    if chain.keeps_blocks { chain.block_at = Some((block_at, words)); }
                 }
                 // A WE procedure's QMSG at 64 bits, in the block's place
                 // (round nine W3); one it was given by address is narrowed
@@ -3165,7 +3178,7 @@ fn call_chain_steps(
     }
     let end = loader.finish_chain(&chain);
     // The windows are told of a change of the focus before the call returns.
-    if let Some(told) = loader.focus_after_chain(&chain, &end) { return GoOn::Chain(told); }
+    if let Some(told) = loader.owed_after_chain(&chain, &end) { return GoOn::Chain(told); }
     let mut regs = vcpu.get_regs().unwrap();
     match end {
         ChainEnd::Return(v) => {
@@ -3881,7 +3894,7 @@ pub(super) mod tests {
         let mut stack = Vec::new();
         let qmsg = vec![9, 0x1001, 0x2345_6789, 0x42, 500, 10, 20, 0];
         let step = CallStep::Guest { proc_addr: 0x7000, args: vec![1, 0, 8], block: qmsg, block_arg: 1,
-                                     stop_on_true: true, window: 0, wide: None, raised: 0, qmsg: Some(1), whole: Vec::new() };
+                                     stop_on_true: true, window: 0, wide: None, raised: 0, qmsg: Some(1), whole: Vec::new(), second: 0 };
         let mut chain = Box::new(CallChain::new(0, vec![step], true, ChainThen::ReturnStopped));
         chain.qmsg_whole = Some((QMSG_WHOLE_IN_BLOCK, [0x1_2345_6789, 0x7_0000_0042]));
         continue_call_chain(&mut vcpu, &loader, &mut stack, chain, 0x4000, 0x8_0000);
@@ -3894,7 +3907,7 @@ pub(super) mod tests {
         assert_eq!(chain.qmsg_back, None, "the block is the QMSG: nothing to narrow into");
         // Without whole parameters (a 32-bit program's message): the low halves.
         let step = CallStep::Guest { proc_addr: 0x7000, args: vec![1, 0, 8], block: vec![9, 0x1001, 5, 6, 0, 0, 0, 0],
-                                     block_arg: 1, stop_on_true: true, window: 0, wide: None, raised: 0, qmsg: Some(1), whole: Vec::new() };
+                                     block_arg: 1, stop_on_true: true, window: 0, wide: None, raised: 0, qmsg: Some(1), whole: Vec::new(), second: 0 };
         let chain = Box::new(CallChain::new(0, vec![step], true, ChainThen::ReturnStopped));
         continue_call_chain(&mut vcpu, &loader, &mut stack, chain, 0x4000, 0x8_0000);
         let at64 = vcpu.get_regs().unwrap().rsi as u32;

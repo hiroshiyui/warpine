@@ -1558,7 +1558,7 @@ impl super::Loader {
         let kept = KEPT_RESULT.with(std::cell::Cell::take);
         let rax = |v: u32| kept.filter(|&w| w as u32 == v).unwrap_or_else(|| result_kind.rax(self, v));
         // What the windows are owed for a focus change this call made.
-        let result = self.send_owed_focus(vcpu_id, result, rax);
+        let result = self.send_owed(vcpu_id, result, rax);
         match result {
             ApiResult::Normal(v) => {
                 self.we_return_raw(vcpu, vcpu_id, ordinal, rax(v))

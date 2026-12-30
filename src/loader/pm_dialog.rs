@@ -918,6 +918,7 @@ impl Loader {
         // A dialog's title through its parameters, as WinDefWindowProc's
         // (ADR-0209).
         if let Some(r) = self.window_params_default(hwnd, msg, mp1) { return ApiResult::Normal(r); }
+        if let Some(r) = self.place_default(super::interrupt::current_vcpu().unwrap_or(0), hwnd, msg, mp1) { return r; }
         match msg {
             // FALSE: the focus chosen when the dialog was created stays.
             WM_INITDLG => ApiResult::Normal(0),

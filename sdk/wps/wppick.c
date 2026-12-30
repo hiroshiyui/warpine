@@ -251,7 +251,7 @@ static BOOL drive_roots( HWND tree )
 
 HWND wrp_wps_pick_folders( WPObject **objs, ULONG n, ULONG action )
 {
-    ULONG           fl = FCF_TITLEBAR | FCF_SYSMENU | FCF_DLGBORDER;
+    ULONG           fl = FCF_TITLEBAR | FCF_SYSMENU | FCF_DLGBORDER | FCF_SHELLPOSITION;
     HWND            frame, client, tree, name;
     const char     *title;
     PickSet        *set;

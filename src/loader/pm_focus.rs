@@ -561,6 +561,12 @@ impl Loader {
         ApiResult::Normal(1)
     }
 
+    /// Whether thread `tid`'s call is to tell windows something: of a change
+    /// of the focus, its own or one made in no call, or of their places.
+    fn owes(&self, tid: u32) -> bool {
+        self.focus_owed_to(tid) || self.shared.places_to_tell.load(Ordering::Relaxed) != 0
+    }
+
     /// Whether thread `tid` is to tell the windows of a change of the focus:
     /// its own call's, or one made in no call.
     fn focus_owed_to(&self, tid: u32) -> bool {
@@ -570,38 +576,45 @@ impl Loader {
 
     /// A chain that tells the windows what they are owed and ends as `then`;
     /// `None` when nothing is owed.
-    pub(crate) fn focus_chain(&self, tid: u32, then: impl FnOnce() -> ChainThen) -> Option<Box<CallChain>> {
-        if !self.focus_owed_to(tid) { return None; }
-        let notes = self.shared.window_mgr.lock_or_recover().owed_focus();
-        if notes.is_empty() { return None; }
-        let mut chain = CallChain::new(tid, notes.into_iter().map(CallStep::Focus).collect(), false, then());
-        chain.changes_focus = true;
+    pub(crate) fn owed_chain(&self, tid: u32, then: impl FnOnce() -> ChainThen) -> Option<Box<CallChain>> {
+        if !self.owes(tid) { return None; }
+        let (places, focus) = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            (wm.owed_places(tid), if self.focus_owed_to(tid) { wm.owed_focus() } else { Vec::new() })
+        };
+        if places.is_empty() && focus.is_empty() { return None; }
+        let changes_focus = !focus.is_empty();
+        let steps = places.into_iter().map(CallStep::Place).chain(focus.into_iter().map(CallStep::Focus)).collect();
+        let mut chain = CallChain::new(tid, steps, false, then());
+        chain.changes_focus = changes_focus;
         match self.start_chain(chain) {
             ApiResult::CallChain(c) => Some(c),
             _ => None,
         }
     }
 
-    /// The API call of thread `tid` returns `result`: what it owes for
-    /// focus changes it made is sent first. A chain of calls does that at
-    /// its end ([`Self::focus_after_chain`]), as a window's making, ending or
+    /// The API call of thread `tid` returns `result`: what it owes for the
+    /// places and the focus it changed is sent first. A chain of calls does that at
+    /// its end ([`Self::owed_after_chain`]), as a window's making, ending or
     /// minimizing and a modal loop do; before another result it is posted. `whole` is what the program gets for a value.
-    pub(crate) fn send_owed_focus(&self, tid: u32, result: ApiResult, whole: impl FnOnce(u32) -> u64) -> ApiResult {
-        if !self.focus_owed_to(tid) { return result; }
+    pub(crate) fn send_owed(&self, tid: u32, result: ApiResult, whole: impl FnOnce(u32) -> u64) -> ApiResult {
+        if !self.owes(tid) { return result; }
         match result {
-            ApiResult::Normal(v) => match self.focus_chain(tid, || ChainThen::ReturnWide(whole(v))) {
+            ApiResult::Normal(v) => match self.owed_chain(tid, || ChainThen::ReturnWide(whole(v))) {
                 Some(chain) => ApiResult::CallChain(chain),
                 None => ApiResult::Normal(v),
             },
             // A new window's: told once WM_CREATE has returned.
-            ApiResult::WmCreateCallback { .. } => {
-                self.shared.window_mgr.lock_or_recover().hold_focus();
+            ApiResult::WmCreateCallback { hwnd, h_frame, .. } => {
+                let mut wm = self.shared.window_mgr.lock_or_recover();
+                if self.focus_owed_to(tid) { wm.hold_focus(); }
+                for h in [hwnd, h_frame] { wm.place_is_new(h); }
                 result
             }
-            // Told as these end (`vcpu.rs`, `tell_focus` and the modal loop).
+            // Told as these end (`vcpu.rs`, `tell_owed` and the modal loop).
             ApiResult::CallChain(_) | ApiResult::DestroyWindows { .. } | ApiResult::MinMaxFrame { .. } | ApiResult::DlgRunLoop { .. } => result,
             other => {
-                self.shared.window_mgr.lock_or_recover().post_owed_focus();
+                self.defer_owed_of(tid);
                 other
             }
         }
@@ -609,15 +622,15 @@ impl Loader {
 
     /// What follows `chain`, which ended as `end` and changed the focus (or
     /// the call it belongs to did): the windows told, then that end.
-    pub(crate) fn focus_after_chain(&self, chain: &CallChain, end: &ChainEnd) -> Option<Box<CallChain>> {
-        if !self.focus_owed_to(chain.tid) || matches!(chain.then, ChainThen::StartProcess) { return None; }
+    pub(crate) fn owed_after_chain(&self, chain: &CallChain, end: &ChainEnd) -> Option<Box<CallChain>> {
+        if !self.owes(chain.tid) || matches!(chain.then, ChainThen::StartProcess) { return None; }
         let then = match *end {
             ChainEnd::Return(v) => ChainThen::ReturnWide(self.whole_result(chain, v)),
             ChainEnd::Rerun(ordinal) => ChainThen::Again { ordinal },
             // A modal loop tells them before it reads the next message.
             _ => return None,
         };
-        let mut next = self.focus_chain(chain.tid, || then)?;
+        let mut next = self.owed_chain(chain.tid, || then)?;
         next.we_args = chain.we_args;
         next.stand_ins = chain.stand_ins.clone();
         Some(next)
@@ -644,8 +657,11 @@ impl Loader {
     /// Thread `tid` is about to wait for a message, or looks for one: what
     /// is owed is posted, so that it does not wait on it.
     /// Whether anything was.
-    pub(super) fn post_owed_focus_of(&self, tid: u32) -> bool {
-        self.focus_owed_to(tid) && self.shared.window_mgr.lock_or_recover().post_owed_focus()
+    pub(super) fn defer_owed_of(&self, tid: u32) -> bool {
+        if !self.owes(tid) { return false; }
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let places = wm.defer_places(tid);
+        (self.focus_owed_to(tid) && wm.post_owed_focus()) || places
     }
 
     /// The default handling of `WM_FOCUSCHANGE`: "sends this message to the
@@ -722,7 +738,7 @@ mod tests {
         fn told(&self, call: impl FnOnce(&Loader) -> ApiResult) -> (Vec<Message>, u32) {
             begin_call(MAIN_TID, false);
             let result = call(&self.loader);
-            let result = self.loader.send_owed_focus(TID, result, u64::from);
+            let result = self.loader.send_owed(TID, result, u64::from);
             let told = match result {
                 ApiResult::Normal(v) => (Vec::new(), v),
                 ApiResult::CallChain(c) => {
@@ -825,7 +841,7 @@ mod tests {
         let t = two();
         begin_call(MAIN_TID, false);
         let result = t.loader.win_focus_change(TID, t.client[1], 0);
-        let ApiResult::CallChain(c) = t.loader.send_owed_focus(TID, result, u64::from) else { panic!() };
+        let ApiResult::CallChain(c) = t.loader.send_owed(TID, result, u64::from) else { panic!() };
         let steps: Vec<_> = c.steps.iter().cloned().collect();
         let step = |i: usize| { let CallStep::Focus(n) = steps[i] else { panic!() }; t.loader.focus_step(n) };
         for i in 0..6 { assert!(step(i).is_some(), "step {i}"); }

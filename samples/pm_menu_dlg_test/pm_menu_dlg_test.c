@@ -100,7 +100,7 @@ int main(void)
     HWND  hwndFrame, hwndClient;
     HWND  hwndMenu, hwndOld;
     QMSG  qmsg;
-    ULONG flFrameFlags = FCF_TITLEBAR | FCF_SYSMENU | FCF_MENU;
+    ULONG flFrameFlags = FCF_TITLEBAR | FCF_SHELLPOSITION | FCF_SYSMENU | FCF_MENU;
     int   pass = 0, fail = 0;
 
     print("PM Menu + Dialog System Test\r\n");

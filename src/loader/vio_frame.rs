@@ -245,10 +245,7 @@ impl WindowManager {
     /// Move and size the VIO frame to `r` and lay it out again.
     pub fn set_vio_rect(&mut self, r: WinRect) {
         let frame = self.vio_frame;
-        let Some(w) = self.get_window_mut(frame) else { return };
-        (w.x, w.y, w.cx, w.cy) = (r.x, r.y, r.cx, r.cy);
-        let (scx, scy) = self.layout_frame(frame);
-        self.resize_surface(frame, scx, scy);
+        self.put_frame(frame, r, None);
         self.mark_all_dirty();
     }
 

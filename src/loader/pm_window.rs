@@ -141,6 +141,7 @@ impl WindowManager {
     /// `WinEnableWindowUpdate`), what it covered when it is hidden. Returns
     /// whether `WS_VISIBLE` changed.
     pub fn set_shown(&mut self, hwnd: u32, show: bool, redraw: bool) -> bool {
+        self.placing(hwnd);
         let was = self.ws_visible(hwnd);
         let seen = self.seen_in_parent(hwnd);
         self.update_disabled.remove(&hwnd);

@@ -888,6 +888,9 @@ pub struct WindowManager {
     /// about, `(frame, client, op, target)`, finished as its chain ends
     /// (`ChainThen::MultMinMax`).
     pub mult_minmax: HashMap<u32, Vec<Vec<AskedMinMax>>>,
+    /// The windows that changed their place and are to be told of it
+    /// (`pm_place.rs`).
+    pub place: super::pm_place::PlaceState,
     /// What `WinSetMsgInterest` / `WinSetClassMsgInterest` set
     /// (`pm_interest.rs`).
     pub msg_interest: super::pm_interest::InterestTable,
@@ -1266,6 +1269,7 @@ impl WindowManager {
             capture: Default::default(),
             track_held: HashMap::new(),
             mult_minmax: HashMap::new(),
+            place: Default::default(),
             msg_interest: Default::default(),
             message_input: Default::default(),
             filter_checks: Default::default(),
@@ -1582,6 +1586,7 @@ impl WindowManager {
         self.focus_thread_gone(vcpu);
         self.track_held.remove(&vcpu);
         self.mult_minmax.remove(&vcpu);
+        self.defer_places(vcpu);
         self.interest_asked.remove(&vcpu);
         self.enums.forget_thread(vcpu);
         self.find_word.remove(&vcpu);
@@ -2448,6 +2453,7 @@ impl WindowManager {
     /// bars), which is the client's size when it has no scroll bars.
     pub fn layout_frame(&mut self, frame: u32) -> (i32, i32) {
         let Some(shape) = self.frame_shape(frame) else { return (0, 0) };
+        if let Some(&client) = self.frame_to_client.get(&frame) { self.placing(client); }
         let layout = super::pm_frame::format_frame(&shape);
         let menu_hwnd = self.windows.get(&frame).map_or(0, |w| w.menu_hwnd);
         if let Some(r) = layout.menu && let Some(menu) = self.windows.get_mut(&menu_hwnd) {
@@ -2490,10 +2496,9 @@ impl WindowManager {
     /// relative to it and move with it unchanged.
     pub fn move_frame(&mut self, frame: u32, x: i32, y: i32) {
         use super::constants::FRAME_MIN_VISIBLE_W;
-        let Some(win) = self.windows.get_mut(&frame) else { return };
-        win.x = x.max(-(win.cx - FRAME_MIN_VISIBLE_W));
-        win.y = y.max(0);
-        self.mark_dirty(frame);
+        let Some(win) = self.windows.get(&frame) else { return };
+        let at = super::pm_minmax::WinRect { x: x.max(-(win.cx - FRAME_MIN_VISIBLE_W)), y: y.max(0), cx: win.cx, cy: win.cy };
+        self.put_frame(frame, at, None);
     }
 
     /// Attach `menu` as the menu bar of `frame` (0 detaches) and re-layout the
@@ -2503,7 +2508,8 @@ impl WindowManager {
         let Some(win) = self.windows.get_mut(&frame) else { return 0 };
         let prev = win.menu_hwnd;
         win.menu_hwnd = menu;
-        self.layout_frame(frame);
+        let size = (win.cx, win.cy);
+        self.frame_laid_out(frame, size, Some(super::pm_place::Valid::NONE));
         prev
     }
 
@@ -3014,6 +3020,7 @@ impl WindowManager {
         self.enums.forget_windows(doomed);
         self.drag.forget_windows(doomed);
         self.apps.forget_windows(doomed);
+        self.places_gone(&|h| gone(h));
         self.track_held.retain(|_, m| !gone(&m.hwnd));
         for &h in doomed { self.msg_interest.forget_window(h); }
         self.interest_asked.retain(|_, a| !matches!(a, super::pm_interest::Asked::Interest(super::pm_interest::InterestTarget::Window(h), ..) if gone(h)));
@@ -3395,7 +3402,7 @@ mod tests {
         let WindowManager {
             // Window handles: cleared at a window's destruction.
             windows: _, frame_to_client: _, ps_map: _, timers: _, clipboard_owner: _, clipboard_viewer: _,
-            capture: _, tracks: _, desktop_outline: _, desktop_outline_changed: _, track_held: _, mult_minmax: _, msg_interest: _, filter_checks: _, message_input: _, interest_asked: _, find_word: _, window_accel: _, frame_flash: _, z_order: _,
+            capture: _, tracks: _, desktop_outline: _, desktop_outline_changed: _, track_held: _, mult_minmax: _, place: _, msg_interest: _, filter_checks: _, message_input: _, interest_asked: _, find_word: _, window_accel: _, frame_flash: _, z_order: _,
             focus: _, pressed_control: _, dialog_drag: _, dialog_key_move: _,
             menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, minimized_surfaces: _, dcs: _, print_jobs: _, spool_handles: _, metafiles: _, hit_ask: _,
             raised_frames: _, lowered_frames: _, taskbar_frame: _, taskbar_strip: _, taskbar_buttons: _, session_taskbar: _,

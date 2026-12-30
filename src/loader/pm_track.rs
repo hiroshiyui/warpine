@@ -552,7 +552,7 @@ impl super::Loader {
         let qmsg = vec![m.hwnd, m.msg, m.mp1, m.mp2, m.time, m.x as u32, m.y as u32, 0];
         let steps = procs.into_iter().map(|p| CallStep::Guest {
             proc_addr: p, args: vec![super::constants::MOCK_HAB, 0, MSGF_TRACK], block: qmsg.clone(),
-            block_arg: 1, stop_on_true: true, window: 0, wide: None, raised: 0, qmsg: Some(1), whole: Vec::new(),
+            block_arg: 1, stop_on_true: true, window: 0, wide: None, raised: 0, qmsg: Some(1), whole: Vec::new(), second: 0,
         }).collect();
         self.shared.window_mgr.lock_or_recover().track_held.insert(vcpu, m.clone());
         let mut chain = CallChain::new(vcpu, steps, true, ChainThen::TrackFilter { ordinal });
@@ -664,6 +664,16 @@ mod tests {
     }
     const RET: u32 = 0x1_2345;
 
+    /// WM_TRACKFRAME answered by `frame`: what its windows are told while it
+    /// is tracked is sent in between, and the call goes on.
+    fn tracked(l: &Loader, frame: u32, flags: u32) -> u32 {
+        loop {
+            let mut c = match l.frame_track(0, frame, flags) { ApiResult::CallChain(c) => c, r => return val(r) };
+            c.steps.clear();
+            assert_eq!(l.finish_chain(&c), super::super::pm_hook::ChainEnd::Rerun(ORD_WIN_DEF_WINDOW_PROC));
+        }
+    }
+
     /// A loader with a window on thread 0's queue, `msgs` queued for it,
     /// and a TRACKINFO at `PTI` (rectangle 10,10 – 60,40, keyboard step 5).
     fn setup(fs: u32, msgs: &[(u32, u32, u32)]) -> (Loader, u32) {
@@ -746,7 +756,7 @@ mod tests {
                 q.messages.push_back(OS2Message { hwnd: frame, msg, mp1, mp2: 0, time: 0, x: 0, y: 0, wide: None });
             }
         }
-        assert_eq!(val(l.frame_track(0, frame, flags)), 1, "accepted by the release");
+        assert_eq!(tracked(&l, frame, flags), 1, "accepted by the release");
         let w = l.shared.window_mgr.lock_or_recover().get_window(frame).map(|w| (w.x, w.y, w.cx, w.cy)).unwrap();
         assert_eq!(w, (100, 250, 300, 250), "held to the answered minimum, its top-left corner kept");
         assert!(l.shared.window_mgr.lock_or_recover().tracks.is_empty(), "the session ended");
@@ -810,13 +820,13 @@ mod tests {
         let many: Vec<u32> = [VK_LEFT].into_iter().chain(std::iter::repeat_n(VK_RIGHT, 40))
             .chain([VK_DOWN]).chain(std::iter::repeat_n(VK_UP, 40)).chain([VK_NEWLINE]).collect();
         push(&many);
-        assert_eq!(val(l.frame_track(0, frame, flags)), 1, "accepted by Enter");
+        assert_eq!(tracked(&l, frame, flags), 1, "accepted by Enter");
         let size = |l: &Loader| l.shared.window_mgr.lock_or_recover().get_window(frame).map(|w| (w.x, w.y, w.cx, w.cy)).unwrap();
         assert_eq!(size(&l), (200, 250, 300, 250), "held to the answered minimum, its top-right corner kept");
         // Esc puts it back.
         answer(&l);
         push(&[VK_RIGHT, VK_RIGHT, VK_ESC]);
-        assert_eq!(val(l.frame_track(0, frame, flags)), 0, "cancelled by Esc");
+        assert_eq!(tracked(&l, frame, flags), 0, "cancelled by Esc");
         assert_eq!(size(&l), (200, 250, 300, 250), "back where it was");
     }
 

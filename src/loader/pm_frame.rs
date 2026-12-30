@@ -442,6 +442,21 @@ pub struct Swp {
     pub hwnd: u32,
 }
 
+/// Words of an `SWP`.
+pub const SWP_WORDS: usize = (SWP_SIZE_BYTES / 4) as usize;
+
+/// `swp` as its words lie in memory, the reserved ones 0.
+pub fn swp_words(swp: &Swp) -> [u32; SWP_WORDS] {
+    [swp.fl, swp.cy as u32, swp.cx as u32, swp.y as u32, swp.x as u32, swp.behind, swp.hwnd, 0, 0]
+}
+
+impl Swp {
+    /// The `SWP` whose words are `w`.
+    pub fn from_words(w: &[u32; SWP_WORDS]) -> Swp {
+        Swp { fl: w[0], cy: w[1] as i32, cx: w[2] as i32, y: w[3] as i32, x: w[4] as i32, behind: w[5], hwnd: w[6] }
+    }
+}
+
 /// What Warpine loaded for a frame of the program's: the accelerator table
 /// `FCF_ACCELTABLE` names and the icon `FCF_ICON` names; 0 for none. The
 /// program never made them, so nobody but the frame's end frees them.
@@ -476,7 +491,7 @@ impl WindowManager {
 
 impl Loader {
     /// Read `SWP` number `i` of the array at `pswp`.
-    fn read_swp(&self, pswp: GuestPtr, i: u32) -> Option<Swp> {
+    pub(super) fn read_swp(&self, pswp: GuestPtr, i: u32) -> Option<Swp> {
         let base = pswp.checked_add(u64::from(i.checked_mul(SWP_SIZE_BYTES)?))?;
         let at = |off: u32| self.u32_at(base, u64::from(off));
         Some(Swp {
@@ -656,18 +671,13 @@ impl Loader {
     /// and the client is told its new size.
     pub(super) fn relayout_frame(&self, frame: u32) {
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        let client = wm.frame_to_client.get(&frame).copied();
-        let old = client.and_then(|c| wm.get_window(c)).map(|w| (w.cx, w.cy));
-        let surface = wm.layout_frame(frame);
-        if wm.surfaces.contains_key(&frame) {
-            wm.resize_surface(frame, surface.0, surface.1);
-        } else if client.is_some() || wm.z_order.contains(&frame) {
+        let has_client = wm.frame_to_client.contains_key(&frame);
+        let size = wm.get_window(frame).map_or((0, 0), |w| (w.cx, w.cy));
+        // The controls around the client changed: it is painted again.
+        wm.frame_laid_out(frame, size, Some(super::pm_place::Valid::NONE));
+        if !wm.surfaces.contains_key(&frame) && (has_client || wm.z_order.contains(&frame)) {
             // A frame is composited once it has a surface.
             wm.frame_surface(frame);
-        }
-        let new = client.and_then(|c| wm.get_window(c)).map(|w| (w.cx, w.cy));
-        if let (Some(client), Some(old), Some(new)) = (client, old, new) && old != new {
-            wm.post_size(client, old, new);
         }
     }
 
@@ -771,24 +781,19 @@ impl Loader {
         let filled = result.min(u32::from(n)) as usize;
         let swps = block.get(FORMAT_RECTL_BYTES as usize / 4..).unwrap_or(&[]);
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        let client = wm.frame_to_client.get(&frame).copied();
         for words in swps.as_chunks::<{ (SWP_SIZE_BYTES / 4) as usize }>().0.iter().take(filled) {
             let w = |off: u32| words[(off / 4) as usize];
             let (fl, hwnd) = (w(SWP_FL), w(SWP_HWND));
             if wm.get_window(hwnd).is_none_or(|c| c.parent != frame) { continue; }
-            let old = wm.get_window(hwnd).map(|c| (c.cx, c.cy));
+            wm.placing(hwnd);
             let Some(c) = wm.get_window_mut(hwnd) else { continue };
             let clamp = |v: u32| (v as i32).clamp(-MAX_WINDOW_COORD, MAX_WINDOW_COORD);
             if fl & SWP_MOVE != 0 { (c.x, c.y) = (clamp(w(SWP_X)), clamp(w(SWP_Y))); }
             if fl & SWP_SIZE != 0 { (c.cx, c.cy) = (clamp(w(SWP_CX)).max(0), clamp(w(SWP_CY)).max(0)); }
             if fl & SWP_HIDE != 0 { c.visible = false; }
             if fl & SWP_SHOW != 0 { c.visible = true; }
-            let new = (c.cx, c.cy);
             // SWP_ZORDER among the frame's controls (round seven P2).
             if fl & SWP_ZORDER != 0 { wm.restack_child(hwnd, w(SWP_HWND_INSERT_BEHIND)); }
-            if Some(hwnd) == client && let Some(old) = old && old != new {
-                wm.post_size(hwnd, old, new);
-            }
             wm.invalidate(hwnd, None, true);
         }
         wm.mark_dirty(frame);
@@ -877,122 +882,17 @@ impl Loader {
         ApiResult::Normal(1)
     }
 
-    /// `WinSetWindowPos` without the `WM_MINMAXFRAME` round trip: change
-    /// `hwnd` as `fl` says. The geometry is bounded here, once for every
-    /// caller (`bound_window_geometry`; code review 2026-12-08: a profile's
-    /// `WinRestoreWindowPos` record overflowed `x + cx`). Returns the state
-    /// change still to be made, with its target, for a frame that is
+    /// `WinSetWindowPos` without asking anybody: change `hwnd` as `fl`
+    /// says ([`super::pm_types::WindowManager::put_window`]). Returns the
+    /// state change still to be made, with its target, for a frame that is
     /// minimized, maximized or restored.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn set_window_pos(&self, hwnd: u32, hwnd_behind: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32)
+    pub(super) fn set_window_pos(&self, hwnd: u32, behind: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32)
                                  -> Option<(u32, WinRect)> {
-        let (x, y, cx, cy) = super::pm_create::bound_window_geometry(x, y, cx, cy);
-        let mut wm = self.shared.window_mgr.lock_or_recover();
-
-        // SWP_MINIMIZE / SWP_MAXIMIZE / SWP_RESTORE of a standard
-        // frame: its position comes from the state change, which is
-        // made after the rest, once the client has been asked.
-        let state_op = super::pm_minmax::state_change(fl);
-        let minmax = state_op.and_then(|op| {
-            let pos = (fl & SWP_MOVE != 0).then_some((x, y));
-            let size = (fl & SWP_SIZE != 0).then_some((cx, cy));
-            wm.begin_minmax(hwnd, op, pos, size).map(|t| (op, t))
-        });
-        let fl = if minmax.is_some() { fl & !(SWP_MOVE | SWP_SIZE) } else { fl };
-
-        // WM_SIZE goes to the window, and for a standard frame to its
-        // client, whose size follows the frame's (WM_FORMATFRAME).
-        let is_std_frame = wm.frame_to_client.contains_key(&hwnd);
-        let size_target = wm.frame_msg_target(hwnd);
-        let old_size = wm.get_window(size_target).map(|w| (w.cx, w.cy));
-        // A window drawn into its frame's surface (not a frame, not on the
-        // desktop) that moves: where it was and where it goes repaint.
-        let moved_child = (fl & SWP_MOVE != 0 && !wm.is_frame_window(hwnd)).then(|| wm.get_window(hwnd)).flatten()
-            .filter(|w| w.parent != HWND_DESKTOP && w.parent != 0 && (w.x, w.y) != (x, y))
-            .map(|w| (w.parent, Rectl::new(w.x, w.y, w.x + w.cx, w.y + w.cy)));
-
-        // CS_MOVENOTIFY: told of a move (below).
-        let old_pos = wm.get_window(hwnd).map(|w| (w.x, w.y));
-        // Update the OS2Window position/size state.
-        if let Some(win) = wm.get_window_mut(hwnd) {
-            if fl & SWP_MOVE != 0 {
-                win.x = x;
-                win.y = y;
-            }
-            if fl & SWP_SIZE != 0 {
-                win.cx = cx;
-                win.cy = cy;
-            }
-        }
-        if fl & (SWP_SHOW | SWP_HIDE) != 0 {
-            wm.set_shown(hwnd, fl & SWP_HIDE == 0, fl & SWP_NOREDRAW == 0);
-        }
-        // Combination boxes and spin buttons place their parts.
-        if fl & SWP_SIZE != 0 {
-            wm.layout_combo(hwnd);
-            wm.layout_spin(hwnd);
-            wm.layout_mle_bars(hwnd);
-        }
-
-        // VDR-B2: SWP_ZORDER — update the Z-order stack.
-        if fl & SWP_ZORDER != 0 && wm.frame_to_client.contains_key(&hwnd) {
-            match hwnd_behind {
-                HWND_TOP              => wm.z_push_top(hwnd),
-                HWND_BOTTOM           => wm.z_push_bottom(hwnd),
-                0                     => {} // no-op
-                behind                => wm.z_insert_behind(hwnd, behind),
-            }
-        } else if fl & SWP_ZORDER != 0 && hwnd_behind != 0
-            && wm.get_window(hwnd).is_some_and(|w| w.parent != HWND_DESKTOP && w.parent != 0) {
-            // A child among its siblings (round seven P2).
-            wm.restack_child(hwnd, hwnd_behind);
-        }
-
-        // VDR-E1: SWP_ACTIVATE — update focused_hwnd.
-        if fl & SWP_ACTIVATE != 0 && wm.frame_to_client.contains_key(&hwnd) {
-            wm.activate_frame(hwnd, true);
-        }
-
-        // VDR-B4: any geometry/visibility/z-order/activation change → dirty.
-        if fl & (SWP_MOVE | SWP_SIZE | SWP_SHOW | SWP_HIDE | SWP_ACTIVATE) != 0 {
-            wm.mark_dirty(hwnd);
-        }
-        // (SWP_ZORDER dirtiness is handled transitively via z_push_top/bottom/insert_behind)
-
-        // A resized frame re-lays out its menu bar, frame controls and
-        // client; its surface covers the frame below the title and menu bars.
-        let (fb_cx, fb_cy) = if fl & SWP_SIZE != 0 && wm.is_frame_window(hwnd) {
-            wm.layout_frame(hwnd)
-        } else { (cx, cy) };
-
-        // Position and visibility are read by the compositor from
-        // the window; only the surface has to follow a size change.
-        if fl & SWP_SIZE != 0 {
-            wm.resize_surface(hwnd, fb_cx, fb_cy);
-            let new_size = if is_std_frame {
-                wm.get_window(size_target).map_or((fb_cx, fb_cy), |w| (w.cx, w.cy))
-            } else { (cx, cy) };
-            if let Some(old) = old_size && old != new_size {
-                wm.post_size(size_target, old, new_size);
-            }
-        }
-        if fl & (SWP_SHOW | SWP_HIDE) != 0 {
-            wm.frame_visibility_changed(hwnd);
-        }
-        if fl & SWP_MOVE != 0 && old_pos.is_some_and(|p| p != (x, y)) {
-            wm.notify_moved(hwnd);
-        }
-        // What a move uncovers repaints, as WinSetWindowPos does: the
-        // parent (with its other children) where the window was, and the
-        // window with its children where it now is.
-        if let Some((parent, old)) = moved_child && wm.is_window_visible(hwnd) {
-            wm.invalidate(parent, Some(old), true);
-            wm.invalidate(hwnd, None, true);
-        }
-        minmax
+        self.shared.window_mgr.lock_or_recover().put_window(&Swp { fl, x, y, cx, cy, behind, hwnd }, 0, None)
     }
 
-    /// `WinSetMultWindowPos(hab, pswp, cswp)`: apply each `SWP` in turn.
+    /// `WinSetMultWindowPos(hab, pswp, cswp)`: each `SWP` in turn.
     pub(super) fn win_set_mult_window_pos(&self, tid: u32, pswp: GuestPtr, cswp: u32) -> ApiResult {
         if cswp > MAX_MULT_SWP { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE); }
         if cswp == 0 { return ApiResult::Normal(1); }
@@ -1000,58 +900,47 @@ impl Loader {
             .filter(|_| !pswp.is_null()) else {
             return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
         };
-        // check only: set_window_pos takes the lock in steps, sending
-        // messages between them, and looks each window up each time.
+        self.win_place(tid, swps, true)
+    }
+
+    /// `WinSetWindowPos`.
+    pub(super) fn win_set_window_pos(&self, tid: u32, swp: Swp) -> ApiResult {
+        debug!("  [VCPU {tid}] WinSetWindowPos {swp:x?}");
+        self.win_place(tid, vec![swp], false)
+    }
+
+    /// `WinSetWindowPos` / `WinSetMultWindowPos` for `swps`: nothing is done
+    /// when one of them is wrong.
+    fn win_place(&self, tid: u32, swps: Vec<Swp>, together: bool) -> ApiResult {
+        // check only: the windows are asked with the lock released, and
+        // each is looked up again when it is placed.
         if !swps.iter().all(|s| self.pm_check_hwnd(tid, s.hwnd, false)) { return ApiResult::Normal(0); }
         if !swps.iter().all(|s| super::pm_flags::is_place(s.fl)) { return self.pm_fail(tid, PMERR_INVALID_FLAG); }
-        // Shown windows: the user's kept choices again (ADR-0208).
+        // Shown windows: the user's kept choices (ADR-0208).
         for s in swps.iter().filter(|s| s.fl & SWP_SHOW != 0) { self.apply_user_presparams_on_show(s.hwnd, true); }
-        // A state change asks the frame's client first, as WinSetWindowPos
-        // does (round seven P2): the positions are made in order, and the
-        // state changes once each client has answered `WM_MINMAXFRAME`
-        // (Warpine's own order, unverified).
+        self.place_windows(tid, swps, together)
+    }
+
+    /// Ask the clients of the frames `changes` names, `(frame, op, target)`,
+    /// about their change of state, which each can stop (`WM_MINMAXFRAME`):
+    /// made once all have answered (Warpine's own order, unverified). TRUE.
+    pub(super) fn ask_minmax(&self, tid: u32, changes: Vec<(u32, u32, WinRect)>) -> ApiResult {
         let (mut steps, mut asked) = (Vec::new(), Vec::new());
-        for s in swps {
-            let Some((op, target)) = self.set_window_pos(s.hwnd, s.behind, s.x, s.y, s.cx, s.cy, s.fl) else { continue };
-            let mut wm = self.shared.window_mgr.lock_or_recover();
-            let client = wm.frame_msg_target(s.hwnd);
-            let proc_addr = wm.get_window(client).map_or(0, |w| w.pfn_wp);
-            if proc_addr == 0 {
-                wm.finish_minmax(s.hwnd, op, target);
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        for (frame, op, target) in changes {
+            let client = wm.frame_msg_target(frame);
+            let pfn = wm.get_window(client).map_or(0, |w| w.pfn_wp);
+            if pfn == 0 {
+                wm.finish_minmax(frame, op, target);
                 continue;
             }
-            steps.push(super::pm_hook::CallStep::Guest {
-                proc_addr, args: vec![client, WM_MINMAXFRAME, 0, 0],
-                block: super::pm_minmax::minmax_swp(s.hwnd, op, target).to_vec(), block_arg: 2,
-                stop_on_true: false, window: client, wide: None, raised: 0, qmsg: None, whole: Vec::new(),
-            });
-            asked.push((s.hwnd, client, op, target));
+            steps.push(super::pm_send::minmax_step(pfn, client, frame, op, target));
+            asked.push((frame, client, op, target));
         }
         if steps.is_empty() { return ApiResult::Normal(1); }
-        self.shared.window_mgr.lock_or_recover().mult_minmax.entry(tid).or_default().push(asked);
+        wm.mult_minmax.entry(tid).or_default().push(asked);
+        drop(wm);
         self.start_chain(super::pm_hook::CallChain::new(tid, steps, false, super::pm_hook::ChainThen::MultMinMax).positional())
-    }
-}
-
-impl Loader {
-    /// WinSetWindowPos: `place` is the new (x, y, cx, cy), bounded in
-    /// set_window_pos (pm_frame.rs).
-    pub(super) fn win_set_window_pos(&self, vcpu_id: u32, hwnd: u32, hwnd_behind: u32, place: (i32, i32, i32, i32),
-                          fl: u32) -> ApiResult {
-        let (x, y, cx, cy) = place;
-        debug!("  [VCPU {}] WinSetWindowPos hwnd={} behind={} x={} y={} cx={} cy={} fl=0x{:04X}",
-               vcpu_id, hwnd, hwnd_behind, x, y, cx, cy, fl);
-        // check only: set_window_pos takes the lock in steps, sending
-        // messages between them, and looks the window up each time.
-        if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
-        if !super::pm_flags::is_place(fl) { return self.pm_fail(vcpu_id, PMERR_INVALID_FLAG); }
-        // The user's kept backgrounds at a first show (ADR-0208).
-        if fl & SWP_SHOW != 0 { self.apply_user_presparams_on_show(hwnd, true); }
-        // pm_frame.rs; a state change asks the client first.
-        if let Some((op, target)) = self.set_window_pos(hwnd, hwnd_behind, x, y, cx, cy, fl) {
-            return self.send_minmax(hwnd, op, target, 1);
-        }
-        ApiResult::Normal(1)
     }
 }
 
@@ -1116,11 +1005,12 @@ mod tests {
         std::array::from_fn(|i| loader.guest_read::<i32>(at + 4 * i as u32).unwrap())
     }
 
-    /// A child window moved with `WinSetWindowPos` repaints: its parent
-    /// where it was (the uncovered area), and itself where it now is. A
-    /// move to where it already is repaints nothing.
+    /// A child window moved with `WinSetWindowPos`: its parent repaints
+    /// where it was (the uncovered area), and its picture goes along, unless
+    /// another window lies over it. A move to where it already is repaints
+    /// nothing.
     #[test]
-    fn a_moved_child_window_repaints_where_it_was_and_where_it_is() {
+    fn a_moved_child_window_uncovers_its_parent_and_takes_its_picture() {
         let loader = Loader::new_mock();
         let (_, client) = std_frame(&loader, FCF_TITLEBAR);
         let child = {
@@ -1143,7 +1033,26 @@ mod tests {
         loader.set_window_pos(child, 0, 100, 60, 0, 0, SWP_MOVE);
         let (c, w) = updates();
         assert!(c.contains(20, 20), "the parent repaints where the child was");
-        assert!(w.contains(5, 5), "the child repaints where it is");
+        assert!(w.is_empty(), "the child's picture went along");
+        // Partly outside its parent: that part was not seen, and is painted
+        // when it comes in.
+        loader.set_window_pos(child, 0, -20, 60, 0, 0, SWP_MOVE);
+        assert!(!updates().1.contains(25, 5), "what is seen went along");
+        loader.set_window_pos(child, 0, 30, 60, 0, 0, SWP_MOVE);
+        let w = updates().1;
+        assert!(w.contains(5, 5) && !w.contains(25, 5), "what was cut off is painted");
+        // Under another window its picture is not its own.
+        {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.tid_to_hmq[&0];
+            let over = wm.create_window("App".into(), client, hmq);
+            let w = wm.get_window_mut(over).unwrap();
+            (w.x, w.y, w.cx, w.cy, w.visible) = (60, 60, 20, 20, true);
+            wm.get_window_mut(child).unwrap().update = crate::gui::region::Region::empty();
+        }
+        loader.set_window_pos(child, 0, 150, 60, 0, 0, SWP_MOVE);
+        let w = updates().1;
+        assert!(w.contains(5, 5) && w.contains(45, 25), "the child repaints where it is");
     }
 
     #[test]

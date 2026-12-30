@@ -309,7 +309,7 @@ int main( void )
     HMQ   hmq;
     HWND  hwndFrame, hwndClient;
     QMSG  qmsg;
-    ULONG flFrameFlags = FCF_TITLEBAR | FCF_SIZEBORDER | FCF_MINMAX |
+    ULONG flFrameFlags = FCF_TITLEBAR | FCF_SHELLPOSITION | FCF_SIZEBORDER | FCF_MINMAX |
                          FCF_SYSMENU | FCF_TASKLIST;
 
     hab = WinInitialize( 0 );

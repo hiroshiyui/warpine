@@ -261,7 +261,7 @@ int main(void)
 {
     HAB hab = WinInitialize(0);
     HMQ hmq = WinCreateMsgQueue(hab, 0);
-    ULONG flags = FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER | FCF_MENU;
+    ULONG flags = FCF_TITLEBAR | FCF_SHELLPOSITION | FCF_SYSMENU | FCF_SIZEBORDER | FCF_MENU;
     HWND client = NULLHANDLE, frame, menu;
     CLASSINFO ci;
     MENUITEM mi;

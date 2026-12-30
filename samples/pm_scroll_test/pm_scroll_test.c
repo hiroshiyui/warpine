@@ -296,7 +296,7 @@ int main( void )
 {
     HMQ     hmq;
     QMSG    qmsg;
-    ULONG   flags = FCF_TITLEBAR | FCF_SYSMENU | FCF_BORDER;
+    ULONG   flags = FCF_TITLEBAR | FCF_SHELLPOSITION | FCF_SYSMENU | FCF_BORDER;
     SBCDATA sbc;
     CURSORINFO ci;
     char    line[64], *p;

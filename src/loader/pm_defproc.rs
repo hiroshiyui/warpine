@@ -54,6 +54,7 @@ impl super::Loader {
                 _ => ApiResult::Normal(self.frame_query_track_info(hwnd, mp1, mp2)),
             };
         }
+        if let Some(r) = self.place_default(vcpu_id, hwnd, msg, mp1) { return r; }
         // Frame formatting messages of frame windows (pm_frame.rs).
         if let Some(r) = self.frame_default_message(hwnd, msg, mp1, mp2) {
             return ApiResult::Normal(r);
