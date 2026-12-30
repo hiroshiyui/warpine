@@ -702,7 +702,7 @@ impl Loader {
     fn gpi_offset_clip_region(&self, tid: u32, hps: u32, pptl: u32) -> u32 {
         if !self.check_hps(tid, hps) { return RGN_ERROR; }
         let Some((dx, dy)) = self.read_pointl(pptl) else {
-            self.pm_error(tid, PMERR_COORDINATE_OVERFLOW);
+            self.pm_error(tid, PMERR_INV_COORDINATE);
             return RGN_ERROR;
         };
         // A world offset: the device displacement of the mapped vector.
@@ -740,7 +740,7 @@ impl Loader {
             xform.inverse_bounds((b.x_left, b.y_bottom), (b.x_right, b.y_top))
                 .map_or(b, |(x0, y0, x1, y1)| Rectl::new(x0, y0, x1, y1))
         };
-        if !self.write_rectl(prcl, b) { self.pm_error(tid, PMERR_COORDINATE_OVERFLOW); return RGN_ERROR; }
+        if !self.write_rectl(prcl, b) { self.pm_error(tid, PMERR_INV_COORDINATE); return RGN_ERROR; }
         rgn_value(clip.complexity())
     }
 
@@ -925,11 +925,15 @@ pub(super) mod testing {
         (r.x_left, r.y_bottom, r.x_right, r.y_top)
     }
 
-    /// GpiQueryPel at `(x, y)`.
+    /// The colour of the pel at `(x, y)` as `GpiQueryPel` tells it, also
+    /// where the space clips it away.
     pub fn pel(loader: &Loader, hps: u32, x: i32, y: i32) -> u32 {
-        const AT: u32 = 0x1F00;
-        put_points(loader, AT, &[(x, y)]);
-        gpi(loader, 476, &[hps, AT])
+        let t = loader.ps_target(hps).unwrap();
+        let (x, y) = t.dev((x, y));
+        let mut wm = loader.shared.window_mgr.lock_or_recover();
+        let ((ox, oy), _) = wm.target_view(t.target);
+        let rgb = wm.target_surface(t.target).unwrap().lock_or_recover().pel(x + ox, y + oy).unwrap();
+        wm.ps_map[&hps].value_of_pel(rgb)
     }
 
     /// GpiMove to `p`.

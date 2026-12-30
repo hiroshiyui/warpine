@@ -228,7 +228,7 @@ static void run_checks( HPS hps )
 
     check( "memory PS draws into its bitmap", pel_at( hpsMem, 5, 5 ), CLR_BLUE );
     check( "GpiSetPel in the bitmap", pel_at( hpsMem, 3, 3 ), CLR_RED );
-    check( "outside the bitmap", pel_at( hpsMem, MEM_CX, 0 ), CLR_NOINDEX );
+    check( "outside the bitmap", pel_at( hpsMem, MEM_CX, 0 ), GPI_ALTERROR );
 
     check( "GpiBitBlt copies to the window", pel_at( hps, BLIT_X + 5, BLIT_Y + 5 ), CLR_BLUE );
     check( "GpiBitBlt copies the red pel", pel_at( hps, BLIT_X + 3, BLIT_Y + 3 ), CLR_RED );

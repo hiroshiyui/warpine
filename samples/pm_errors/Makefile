@@ -6,7 +6,9 @@ include ../../sdk/os2.mk
 
 BUILD ?= .
 CFLAGS_BOTH = -std=gnu11 -Wall -Wextra
-PARTS = pm_errors windows messages drawing names dialogs
+PARTS = pm_errors windows messages drawing names dialogs gpi gpi_spaces gpi_bitmaps \
+        gpi_colors gpi_attributes gpi_figures gpi_text gpi_regions gpi_segments \
+        gpi_transforms gpi_metafiles
 
 ifeq ($(wildcard $(LX_LINK)),)
 all lx we:
@@ -17,7 +19,7 @@ lx: $(BUILD)/pm_errors.exe
 we: $(BUILD)/pm_errors_we.exe
 endif
 
-DEPS = pm_errors.h $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
+DEPS = pm_errors.h gpi.h $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
 
 $(BUILD)/%.o: %.c $(DEPS)
 	$(CC) $(OS2_CFLAGS) $(CFLAGS_BOTH) -c $< -o $@

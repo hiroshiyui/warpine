@@ -37,6 +37,7 @@ extern HWND frame, client;
 void windows(void);
 void messages(void);
 void drawing(void);
+void graphics(void);
 void names(void);
 void dialogs(void);
 /* The calls that need a queue, on a thread without one. */

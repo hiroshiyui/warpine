@@ -2690,7 +2690,7 @@ pub fn normalize_rel_path(rel_path: &str) -> Option<String> {
 // ── Tests ──
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -2782,8 +2782,9 @@ mod tests {
 
     // ── Mock backend for DriveManager tests ──
 
-    /// Minimal mock backend that tracks open/close calls.
-    struct MockBackend;
+    /// Minimal mock backend: every file is there, and takes no byte written
+    /// to it, as on a full disk.
+    pub(in crate::loader) struct MockBackend;
 
     impl VfsBackend for MockBackend {
         fn open(&self, _path: &str, _mode: OpenMode, _sharing: SharingMode,

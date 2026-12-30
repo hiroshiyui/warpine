@@ -219,6 +219,16 @@ mod tests {
     const LIST_OF_ERRORS: &str = "# x\n[every call]\nERROR_E = \"own: any\"\n[A]\nERROR_X = \"answers: then\"\nERROR_Y = \"never: not here\"\n\
                           [B]\nlike = \"A\"\nERROR_Y = \"own (a_test): there\"\n";
 
+    /// The calls on printers have their tables with those of PMSPL and PMSHAPI.
+    const FOR_PRINTING: [&str; 3] = ["DevEscape", "DevPostDeviceModes", "DevQueryHardcopyCaps"];
+
+    #[test]
+    fn gpis_calls_have_their_own_errors_for_all() {
+        let list = CallErrors::parse("[every PM call]\nPMERR_E = \"own: any\"\n[A]\n[every GPI call]\nPMERR_G = \"own: any\"\n[B]\n").unwrap();
+        let has = |call, error| list.entry(call, error).is_some();
+        assert_eq!([has("A", "PMERR_E"), has("A", "PMERR_G"), has("B", "PMERR_E"), has("B", "PMERR_G")], [true, false, true, true]);
+    }
+
     #[test]
     fn a_table_is_for_all_the_calls_it_names() {
         let list = CallErrors::parse("[every PM call]\nPMERR_E = \"own: any\"\n[A, B]\nPMERR_X = \"answers: then\"\n[C, D]\nany = \"its window's\"\n").unwrap();
@@ -272,8 +282,9 @@ mod tests {
             .map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
         let registered = |module, name| super::super::api_registry::find_by_module_and_name(module, name).is_some();
         let pmwin = pm_dispatched("PMWIN").expect("the PMWIN table");
+        let gpi = pm_dispatched("PMGPI").expect("the PMGPI table");
         for (&name, call) in list.calls.iter().filter(|(n, _)| !is_for_all(n)) {
-            let known = if call.pm { registered("PMCTLS", name) || pmwin.iter().any(|(n, _)| *n == name) }
+            let known = if call.gpi { gpi.iter().any(|(n, _)| *n == name) } else if call.pm { registered("PMCTLS", name) || pmwin.iter().any(|(n, _)| *n == name) }
                         else { ["DOSCALLS", "SESMGR", "QUECALLS", "NLS", "MSG"].into_iter().any(|m| registered(m, name)) };
             assert!(known, "{name} is no call");
         }
@@ -283,10 +294,11 @@ mod tests {
             let Some(test) = entry.test else { continue };
             assert!(sources.iter().any(|s| s.contains(&format!("    #[test]\n    fn {test}()"))), "{name} {error}: no test {test}");
         }
-        // Every call of the kernel and of PM's windows a program may count on has its table.
+        // Every call of the kernel, of PM's windows and of GPI a program may count on has its table.
         let marks = super::super::api_marks::parse(super::super::api_marks::MARKS).unwrap();
         let without: Vec<&str> = super::super::api_registry::all().iter()
             .filter(|e| super::is_kernel_call(e.ordinal) || e.module == "PMCTLS").map(|e| (e.module, e.name)).chain(pmwin.iter().map(|(n, _)| ("PMWIN", *n)))
+            .chain(gpi.iter().map(|(n, _)| ("PMGPI", *n)).filter(|(_, n)| !FOR_PRINTING.contains(n)))
             .filter(|(module, name)| marks.iter().find(|t| t.name == *module).and_then(|t| t.of(name)).is_some_and(|(m, _)| m == Mark::Stable))
             .map(|(_, n)| n).filter(|n| !list.calls.contains_key(n)).collect();
         assert_eq!(without, [""; 0], "stable, and not in {}", super::super::call_errors::LIST);

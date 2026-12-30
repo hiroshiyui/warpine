@@ -1771,3 +1771,937 @@ PMERR_INVALID_HWND = "own: no such parent or owner"
 PMERR_INVALID_PARAMETERS = "own: no structure for the dialog"
 
 [WinDefFileDlgProc, WinDefFontDlgProc, WinFreeFileDlgList, WinRegisterCircularSlider]
+
+# GPI's calls (ADR-0250), as the Graphics Programming Interface Programming
+# Reference lists their errors. The same sample shows them.
+[every GPI call]
+PMERR_INV_HPS = "answers (every_gpi_call_on_a_missing_ps_records_an_error): no such presentation space"
+PMERR_PS_BUSY = "answers (a_space_in_use_by_another_thread_is_busy): another thread is drawing the space's segments; only `GpiSetStopDraw` is let through"
+PMERR_INV_MICROPS_FUNCTION = "answers (calls_are_refused_where_the_context_table_says): a micro presentation space, and a call it does not take (*GPI Function Context*)"
+PMERR_INV_IN_RETAIN_MODE = "answers (calls_are_refused_where_the_context_table_says): a segment that only keeps is open, and what the call asks for is known when it is drawn"
+PMERR_INV_IN_AREA = "answers (calls_are_refused_where_the_context_table_says): an area is being built, and the call has no place in one"
+PMERR_INV_IN_PATH = "answers (calls_are_refused_where_the_context_table_says): a path is being built, and the call has no place in one"
+PMERR_INV_DC_TYPE = "never: a device context of type `OD_METAFILE_NOQUERY` answers queries as any other"
+PMERR_INVALID_PARAMETERS = "own (nothing_is_at_null): a pointer the program has no memory at, where the page lists no error for it"
+PMERR_SEG_STORE_LIMIT_EXCEEDED = "own (segments_and_their_bytes_are_bounded): more segments than a space may have, or more bytes in them than it or the process may keep"
+PMERR_SEG_CALL_STACK_FULL = "own (preserved_values_are_bounded): more preserved values than a space may have, or segments that call one another more than 64 deep"
+
+# Calls with none of their own.
+[GpiErase, GpiQueryArcParams, GpiQueryAttrMode, GpiQueryBackColor, GpiQueryBackMix, GpiQueryCharAngle, GpiQueryCharBox]
+[GpiQueryCharBreakExtra, GpiQueryCharDirection, GpiQueryCharExtra, GpiQueryCharMode, GpiQueryCharSet, GpiQueryCharShear]
+[GpiQueryClipRegion, GpiQueryColor, GpiQueryCp, GpiQueryCurrentPosition, GpiQueryDefArcParams, GpiQueryDefCharBox]
+[GpiQueryDrawingMode, GpiQueryLineEnd, GpiQueryLineJoin, GpiQueryLineType, GpiQueryLineWidth, GpiQueryLineWidthGeom]
+[GpiQueryMarker, GpiQueryMarkerBox, GpiQueryMarkerSet, GpiQueryMix, GpiQueryNumberSetIds, GpiQueryPS, GpiQueryPalette]
+[GpiQueryPattern, GpiQueryPatternRefPoint, GpiQueryPatternSet, GpiQueryStopDraw, GpiQueryTextAlignment]
+[GpiResetBoundaryData, GpiSetCharBreakExtra, GpiSetCharExtra]
+
+# Device contexts and presentation spaces.
+[DevCloseDC]
+PMERR_INV_HDC = "own: no such device context"
+PMERR_DC_IS_ASSOCIATED = "own: a space draws on it"
+PMERR_NOT_CREATED_BY_DEVOPENDC = "own: a window's, or the one of a space that `WinGetPS` gave"
+
+[DevOpenDC]
+PMERR_INV_LENGTH_OR_COUNT = "own: a negative number of fields"
+PMERR_INV_HDC = "own: no such device context to be compatible with"
+PMERR_INV_DRIVER_NAME = "own: no such driver"
+PMERR_SPL_QUEUE_NOT_FOUND = "own: no such queue to print to"
+PMERR_TOO_MANY_METAFILES_IN_USE = "own (a_metafile_device_context_records_a_picture): more metafiles than a process may have"
+PMERR_INV_DRIVER_DATA = "own (other_drivers_and_their_data_open_no_printer): another driver's job properties"
+PMERR_INV_DC_TYPE = "answers: a device type PM does not define"
+
+[DevQueryCaps]
+PMERR_INV_HDC = "own: no such device context"
+PMERR_INV_QUERY_ELEMENT_NO = "own: no such capability to start with"
+PMERR_INV_LENGTH_OR_COUNT = "own: a negative number of them"
+
+[DevQueryDeviceNames]
+PMERR_INV_LENGTH_OR_COUNT = "own: a negative number of names"
+PMERR_DRIVER_NOT_FOUND = "own: no such driver"
+
+[GpiAssociate]
+PMERR_INV_HDC = "answers: no such device context"
+PMERR_DC_IS_ASSOCIATED = "answers: another space draws on it"
+PMERR_PS_IS_ASSOCIATED = "answers: the space draws on another one"
+PMERR_AREA_INCOMPLETE = "answers: a warning: an open area was given up"
+PMERR_PATH_INCOMPLETE = "answers: a warning: an open path was given up"
+PMERR_REALIZE_NOT_SUPPORTED = "never: every device shows every colour as it is"
+
+[GpiCreatePS]
+PMERR_INV_OR_INCOMPAT_OPTIONS = "answers: no units, a format PM does not define, or a micro space without a device context or with a format"
+PMERR_INV_HDC = "answers: no such device context to draw on"
+PMERR_DC_IS_ASSOCIATED = "answers: another space draws on it"
+PMERR_INV_PS_SIZE = "answers: a negative size, or none without a device context"
+
+[GpiDestroyPS]
+PMERR_PS_IS_ASSOCIATED = "unsaid: the association ends with the space"
+
+[GpiQueryDevice]
+PMERR_INV_HDC = "never: a space knows its device context"
+
+[GpiResetPS]
+PMERR_INV_RESET_OPTIONS = "answers: an option PM does not define"
+
+[GpiRestorePS]
+PMERR_INV_ID = "answers: no such state was saved"
+PMERR_NOT_IN_DRAW_MODE = "answers: the space keeps what is drawn"
+
+[GpiSavePS]
+PMERR_NOT_IN_DRAW_MODE = "answers: the space keeps what is drawn"
+
+[GpiSetCp]
+PMERR_INV_CODEPAGE = "answers: a code page PM does not know"
+
+[GpiSetPS]
+PMERR_INV_OR_INCOMPAT_OPTIONS = "answers: no units, or a format PM does not define"
+PMERR_INV_PS_SIZE = "answers: a negative size"
+PMERR_INV_FOR_THIS_DC_TYPE = "answers: a space that prints or records a metafile"
+PMERR_INV_HDC = "never: a space knows its device context"
+
+# Segments, drawing and the draw controls.
+[GpiCallSegmentMatrix]
+any = "an element's"
+PMERR_INV_SEG_NAME = "answers: 0, or a negative number"
+PMERR_INV_LENGTH_OR_COUNT = "answers: more than 9 elements, or a negative number"
+PMERR_INV_MATRIX_ELEMENT = "answers: a third column other than 0, 0, 1"
+PMERR_INV_TRANSFORM_TYPE = "answers: a way to combine them PM does not define"
+PMERR_CALLED_SEG_NOT_FOUND = "answers: no such segment"
+PMERR_CALLED_SEG_IS_CHAINED = "answers: the segment is in the chain"
+PMERR_CALLED_SEG_IS_CURRENT = "answers: the segment is the open one"
+PMERR_SEG_CALL_RECURSIVE = "own: the segment calls itself, also by way of others"
+PMERR_SEG_CALL_STACK_EMPTY = "answers: the called segment brings back more values than it preserved"
+PMERR_COORDINATE_OVERFLOW = "own: the combined transform has numbers past those there are"
+
+[GpiCloseSegment]
+PMERR_NOT_IN_SEG = "answers: no segment is open"
+PMERR_AREA_INCOMPLETE = "answers: a warning: an open area was given up"
+PMERR_PATH_INCOMPLETE = "answers: a warning: an open path was given up"
+
+[GpiDeleteSegment]
+PMERR_INV_SEG_NAME = "answers: 0, or a negative number, or no such segment"
+
+[GpiDeleteSegments]
+PMERR_INV_SEG_NAME = "answers: 0, or a negative number"
+
+[GpiDrawChain]
+any = "an element's"
+PMERR_STOP_DRAW_OCCURRED = "own: a warning: `GpiSetStopDraw` ended the drawing"
+
+[GpiDrawFrom]
+any = "an element's"
+PMERR_INV_SEG_NAME = "answers: 0, or a negative number"
+PMERR_SEG_NOT_FOUND = "answers: no such segment to start with"
+PMERR_SEG_NOT_CHAINED = "answers: the first one is not in the chain"
+PMERR_STOP_DRAW_OCCURRED = "own: a warning: `GpiSetStopDraw` ended the drawing"
+
+[GpiDrawSegment]
+any = "an element's"
+PMERR_INV_SEG_NAME = "answers: 0, or a negative number"
+PMERR_SEG_NOT_FOUND = "answers: no such segment"
+PMERR_STOP_DRAW_OCCURRED = "own: a warning: `GpiSetStopDraw` ended the drawing"
+PMERR_SEG_CALL_RECURSIVE = "own: a segment it draws calls itself, also by way of others"
+
+[GpiOpenSegment]
+PMERR_INV_SEG_NAME = "answers: a negative number"
+PMERR_DYNAMIC_SEG_ZERO_INV = "answers: a dynamic segment without a number"
+PMERR_INV_MODE_FOR_OPEN_DYN = "answers: a dynamic segment while the mode is not `DM_RETAIN`"
+PMERR_UNCHAINED_SEG_ZERO_INV = "answers: a segment outside the chain without a number"
+PMERR_INV_MODE_FOR_REOPEN_SEG = "answers: the segment is there, and the mode is not `DM_RETAIN`"
+PMERR_AREA_INCOMPLETE = "answers: a warning: an open area was given up"
+PMERR_ALREADY_IN_SEG = "answers: a segment is open"
+PMERR_PATH_INCOMPLETE = "answers: a warning: an open path was given up"
+
+[GpiQueryBoundaryData]
+PMERR_COORDINATE_OVERFLOW = "never: what lies past the numbers there are is cut at the last one"
+
+[GpiQueryDrawControl]
+PMERR_INV_DRAW_CONTROL = "answers: a control PM does not define"
+PMERR_INV_MICROPS_DRAW_CONTROL = "answers: erasing or dynamic segments, for a micro space"
+
+[GpiQueryInitialSegmentAttrs]
+PMERR_INV_SEG_ATTR = "answers: an attribute PM does not define"
+
+[GpiQuerySegmentAttrs]
+PMERR_INV_SEG_NAME = "answers: 0, or a negative number"
+PMERR_INV_SEG_ATTR = "answers: an attribute PM does not define"
+PMERR_SEG_NOT_FOUND = "answers: no such segment"
+
+[GpiQuerySegmentNames]
+PMERR_INV_SEG_NAME = "answers: 0, or a negative number"
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative count"
+
+[GpiQuerySegmentPriority]
+PMERR_INV_SEG_NAME = "answers: a negative number"
+PMERR_INV_ORDERING_PARM = "answers: neither `LOWER_PRI` nor `HIGHER_PRI`"
+PMERR_SEG_NOT_FOUND = "answers: no such segment"
+PMERR_SEG_NOT_CHAINED = "answers: the segment is not in the chain"
+
+[GpiQuerySegmentTransformMatrix]
+PMERR_INV_SEG_NAME = "answers: 0, or a negative number"
+PMERR_INV_LENGTH_OR_COUNT = "answers: more than 9 elements, or a negative number"
+PMERR_SEG_NOT_FOUND = "answers: no such segment"
+
+[GpiSetDrawControl]
+PMERR_INV_IN_SEG = "answers: a segment is open"
+PMERR_INV_DRAW_CONTROL = "answers: a control PM does not define"
+PMERR_INV_DRAW_VALUE = "answers: neither `DCTL_ON` nor `DCTL_OFF`"
+PMERR_INV_MICROPS_DRAW_CONTROL = "answers: erasing or dynamic segments, for a micro space"
+PMERR_INV_IN_ELEMENT = "never: no program can begin an element yet (ADR-0245)"
+
+[GpiSetDrawingMode]
+PMERR_INV_DRAWING_MODE = "answers: a mode PM does not define"
+PMERR_INV_IN_SEG = "answers: a segment is open"
+PMERR_INV_IN_ELEMENT = "never: no program can begin an element yet (ADR-0245)"
+
+[GpiSetInitialSegmentAttrs]
+PMERR_INV_SEG_ATTR = "answers: an attribute PM does not define"
+PMERR_INV_SEG_ATTR_VALUE = "answers: neither `ATTR_ON` nor `ATTR_OFF`"
+
+[GpiSetSegmentAttrs]
+PMERR_INV_SEG_NAME = "answers: 0, or a negative number"
+PMERR_INV_SEG_ATTR = "answers: an attribute PM does not define"
+PMERR_INV_SEG_ATTR_VALUE = "answers: neither `ATTR_ON` nor `ATTR_OFF`"
+PMERR_SEG_NOT_FOUND = "answers: no such segment"
+
+[GpiSetSegmentPriority]
+PMERR_INV_SEG_NAME = "answers: 0, or a negative number"
+PMERR_INV_ORDERING_PARM = "answers: neither `LOWER_PRI` nor `HIGHER_PRI`"
+PMERR_SEG_AND_REFSEG_ARE_SAME = "answers: one segment, twice"
+PMERR_SEG_NOT_FOUND = "answers: no such segment, or the other one is not in the chain"
+
+[GpiSetSegmentTransformMatrix]
+PMERR_INV_SEG_NAME = "answers: 0, or a negative number"
+PMERR_INV_LENGTH_OR_COUNT = "answers: more than 9 elements, or a negative number"
+PMERR_INV_MATRIX_ELEMENT = "answers: a third column other than 0, 0, 1"
+PMERR_INV_TRANSFORM_TYPE = "answers: a way to combine them PM does not define"
+PMERR_COORDINATE_OVERFLOW = "own: the combined transform has numbers past those there are"
+PMERR_INV_IN_SEG = "own: the segment is the open one"
+PMERR_SEG_NOT_FOUND = "answers: no such segment"
+
+[GpiSetStopDraw]
+PMERR_INV_STOP_DRAW_VALUE = "answers: neither `SDW_ON` nor `SDW_OFF`"
+
+# Attributes.
+[GpiPop]
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative count"
+PMERR_SEG_CALL_STACK_EMPTY = "answers: fewer values were preserved than are to come back"
+
+[GpiQueryAttrs, GpiQueryDefAttrs]
+PMERR_INV_PRIMITIVE_TYPE = "answers: a primitive PM does not define"
+PMERR_UNSUPPORTED_ATTR = "answers: an attribute the primitive lacks"
+
+[GpiSetArcParams, GpiSetDefArcParams]
+PMERR_INV_COORDINATE = "answers: no memory at the parameters"
+
+[GpiSetAttrMode]
+PMERR_INV_ATTR_MODE = "answers: a mode PM does not define"
+
+[GpiSetBackColor]
+PMERR_INV_BACKGROUND_COL_ATTR = "answers: a colour PM does not define"
+
+[GpiSetBackMix]
+PMERR_INV_BACKGROUND_MIX_ATTR = "own: a mix PM does not define"
+PMERR_INV_BACKGROUND_COL_ATTR = "never: the call sets no colour"
+
+[GpiSetCharAngle]
+PMERR_INV_COORDINATE = "own: no memory at the angle"
+
+[GpiSetCharBox, GpiSetMarkerBox]
+PMERR_INV_COORDINATE = "own: no memory at the box"
+
+[GpiSetCharDirection]
+PMERR_INV_CHAR_DIRECTION_ATTR = "answers: a direction PM does not define"
+
+[GpiSetCharMode]
+PMERR_INV_CHAR_MODE_ATTR = "answers: a mode PM does not define"
+
+[GpiSetCharSet]
+PMERR_INV_CHAR_SET_ATTR = "answers: an identifier that is none, or nobody's"
+PMERR_HUGE_FONTS_NOT_SUPPORTED = "never: a font of any size is one"
+
+[GpiSetCharShear]
+PMERR_INV_COORDINATE = "answers: no memory at the shear"
+PMERR_INV_CHAR_SHEAR_ATTR = "answers: a shear along the base line: no height, but a width"
+
+[GpiSetColor]
+PMERR_INV_COLOR_ATTR = "answers: a colour PM does not define"
+
+[GpiSetCurrentPosition]
+PMERR_INV_COORDINATE = "answers: no memory at the position"
+
+[GpiSetDefAttrs]
+PMERR_INV_PRIMITIVE_TYPE = "answers: a primitive PM does not define"
+PMERR_UNSUPPORTED_ATTR = "answers: an attribute the primitive lacks"
+PMERR_INV_COORDINATE = "answers: no memory at the bundle"
+PMERR_INV_COLOR_ATTR = "answers: a colour PM does not define"
+PMERR_INV_BACKGROUND_COL_ATTR = "answers: a colour PM does not define"
+PMERR_INV_MIX_ATTR = "answers: a mix PM does not define"
+PMERR_INV_BACKGROUND_MIX_ATTR = "own: a mix PM does not define"
+PMERR_INV_LINE_WIDTH_ATTR = "answers: a negative width"
+PMERR_INV_GEOM_LINE_WIDTH_ATTR = "answers: a negative width"
+PMERR_INV_LINE_TYPE_ATTR = "answers: a type PM does not define"
+PMERR_INV_LINE_END_ATTR = "answers: an end PM does not define"
+PMERR_INV_LINE_JOIN_ATTR = "answers: a join PM does not define"
+PMERR_INV_CHAR_SET_ATTR = "answers: an identifier that is none, or nobody's"
+PMERR_INV_CHAR_MODE_ATTR = "answers: a mode PM does not define"
+PMERR_INV_CHAR_DIRECTION_ATTR = "answers: a direction PM does not define"
+PMERR_INV_CHAR_ANGLE_ATTR = "answers: 0, 0, which only `GpiSetCharAngle` takes as the default"
+PMERR_INV_CHAR_SHEAR_ATTR = "answers: a shear along the base line: no height, but a width"
+PMERR_INV_CHAR_ALIGN_ATTR = "own: an alignment PM does not define"
+PMERR_INV_MARKER_SET_ATTR = "answers: an identifier that is none, or nobody's"
+PMERR_INV_MARKER_SYMBOL_ATTR = "answers: a symbol past 255"
+PMERR_INV_PATTERN_SET_ATTR = "answers: an identifier that is none, or nobody's"
+PMERR_INV_PATTERN_ATTR = "answers: a pattern past 255"
+PMERR_UNSUPPORTED_ATTR_VALUE = "never: every value PM defines is drawn"
+PMERR_INV_PATTERN_SET_FONT = "never: every font of Warpine's can shade"
+PMERR_HUGE_FONTS_NOT_SUPPORTED = "never: a font of any size is one"
+
+[GpiSetLineEnd]
+PMERR_INV_LINE_END_ATTR = "answers: an end PM does not define"
+
+[GpiSetLineJoin]
+PMERR_INV_LINE_JOIN_ATTR = "answers: a join PM does not define"
+
+[GpiSetLineType]
+PMERR_INV_LINE_TYPE_ATTR = "answers: a type PM does not define"
+
+[GpiSetLineWidth]
+PMERR_INV_LINE_WIDTH_ATTR = "answers: a negative width"
+PMERR_UNSUPPORTED_ATTR_VALUE = "never: every value PM defines is drawn"
+
+[GpiSetLineWidthGeom]
+PMERR_INV_GEOM_LINE_WIDTH_ATTR = "answers: a negative width"
+
+[GpiSetMarker]
+PMERR_INV_MARKER_SYMBOL_ATTR = "answers: a symbol past 255"
+
+[GpiSetMarkerSet]
+PMERR_INV_MARKER_SET_ATTR = "answers: an identifier that is none, or nobody's"
+PMERR_HUGE_FONTS_NOT_SUPPORTED = "never: a font of any size is one"
+
+[GpiSetMix]
+PMERR_INV_MIX_ATTR = "answers: a mix PM does not define"
+
+[GpiSetPatternRefPoint]
+PMERR_INV_COORDINATE = "answers: no memory at the point"
+
+[GpiSetPatternSet]
+PMERR_INV_PATTERN_SET_ATTR = "answers: an identifier that is none, or nobody's"
+PMERR_INV_PATTERN_SET_FONT = "never: every font of Warpine's can shade"
+PMERR_HUGE_FONTS_NOT_SUPPORTED = "never: a font of any size is one"
+
+[GpiSetTextAlignment]
+PMERR_INV_CHAR_ALIGN_ATTR = "answers: an alignment PM does not define"
+
+# Lines, arcs, areas and paths.
+[GpiBeginArea]
+PMERR_INV_AREA_CONTROL = "answers: an option PM does not define"
+PMERR_ALREADY_IN_AREA = "answers: an area is open"
+
+[GpiBeginPath]
+PMERR_INV_PATH_ID = "answers: a path other than 1"
+PMERR_ALREADY_IN_PATH = "answers: a path is open"
+
+[GpiBox]
+PMERR_INV_BOX_CONTROL = "answers: a control PM does not define"
+PMERR_INV_COORDINATE = "answers: no memory at the corner"
+PMERR_INV_BOX_ROUNDING_PARM = "answers: a negative rounding"
+PMERR_INV_LENGTH_OR_COUNT = "own (exact_points_count_toward_a_brackets_points): more points than an area or path holds"
+
+[GpiCharString]
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative length, or no memory at the string"
+PMERR_FONT_AND_MODE_MISMATCH = "never: every font is drawn in every mode"
+
+[GpiCloseFigure]
+PMERR_NOT_IN_PATH = "own: no path is open"
+
+[GpiEndArea]
+PMERR_NOT_IN_AREA = "answers: no area is open"
+PMERR_COORDINATE_OVERFLOW = "never: what lies past the numbers there are is cut at the last one"
+
+[GpiEndPath]
+PMERR_NOT_IN_PATH = "answers: no path is open"
+
+[GpiFillPath]
+PMERR_PATH_UNKNOWN = "answers: no path is defined"
+PMERR_INV_PATH_ID = "answers: a path other than 1"
+PMERR_INV_FILL_PATH_OPTIONS = "answers: an option PM does not define"
+
+[GpiFloodFill]
+PMERR_INV_FLOOD_FILL_OPTIONS = "answers: neither `FF_BOUNDARY` nor `FF_SURFACE`"
+PMERR_INV_COLOR_ATTR = "answers: an index the colour table lacks"
+PMERR_NO_FILL = "answers: the first point has the boundary's colour, or not the surface's"
+PMERR_START_POINT_CLIPPED = "answers: the first point is clipped away"
+PMERR_FUNCTION_NOT_SUPPORTED = "never: every device fills"
+
+[GpiFullArc]
+PMERR_INV_ARC_CONTROL = "answers: a control PM does not define"
+PMERR_INV_MULTIPLIER = "answers: a negative multiplier, or one of 256 and more"
+PMERR_INV_LENGTH_OR_COUNT = "own (exact_points_count_toward_a_brackets_points): more points than an area or path holds"
+
+[GpiLine]
+PMERR_INV_COORDINATE = "answers: no memory at the point"
+PMERR_INV_NESTED_FIGURES = "never: a figure that is not closed is, before the next"
+PMERR_INV_LENGTH_OR_COUNT = "own (exact_points_count_toward_a_brackets_points): more points than an area or path holds"
+
+[GpiMarker, GpiMove]
+PMERR_INV_COORDINATE = "answers: no memory at the point"
+
+[GpiModifyPath]
+PMERR_PATH_UNKNOWN = "answers: no path is defined"
+PMERR_INV_PATH_ID = "answers: a path other than 1"
+PMERR_INV_MODIFY_PATH_MODE = "answers: a mode PM does not define"
+PMERR_COORDINATE_OVERFLOW = "never: what lies past the numbers there are is cut at the last one"
+
+[GpiOutlinePath, GpiStrokePath]
+PMERR_PATH_UNKNOWN = "answers: no path is defined"
+PMERR_INV_PATH_ID = "answers: a path other than 1"
+PMERR_INV_RESERVED_FIELD = "answers: options other than 0"
+
+[GpiPartialArc]
+PMERR_INV_COORDINATE = "answers: no memory at the centre"
+PMERR_INV_MULTIPLIER = "answers: a negative multiplier, or one of 256 and more"
+PMERR_INV_ANGLE_PARM = "answers: a negative angle"
+PMERR_INV_NESTED_FIGURES = "never: a figure that is not closed is, before the next"
+PMERR_INV_LENGTH_OR_COUNT = "own (exact_points_count_toward_a_brackets_points): more points than an area or path holds"
+
+[GpiPathToRegion]
+PMERR_PATH_UNKNOWN = "answers: no path is defined"
+PMERR_INV_PATH_ID = "answers: a path other than 1"
+PMERR_INV_FILL_PATH_OPTIONS = "own: an option PM does not define"
+
+[GpiPointArc]
+PMERR_INV_COORDINATE = "answers: no memory at the points"
+PMERR_INV_NESTED_FIGURES = "never: a figure that is not closed is, before the next"
+PMERR_INV_LENGTH_OR_COUNT = "own (exact_points_count_toward_a_brackets_points): more points than an area or path holds"
+
+[GpiPolyFillet, GpiPolyLine]
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative count"
+PMERR_INV_COORDINATE = "answers: no memory at the points"
+PMERR_INV_NESTED_FIGURES = "never: a figure that is not closed is, before the next"
+
+[GpiPolyFilletSharp]
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative or odd count"
+PMERR_INV_COORDINATE = "answers: no memory at the points"
+PMERR_INV_SHARPNESS_PARM = "answers: a negative sharpness, or no memory at them"
+PMERR_INV_NESTED_FIGURES = "never: a figure that is not closed is, before the next"
+
+[GpiPolyLineDisjoint]
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative or odd count"
+PMERR_INV_COORDINATE = "answers: no memory at the points"
+PMERR_INV_NESTED_FIGURES = "never: a figure that is not closed is, before the next"
+
+[GpiPolyMarker]
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative count"
+PMERR_INV_COORDINATE = "answers: no memory at the points"
+
+[GpiPolySpline]
+PMERR_INV_LENGTH_OR_COUNT = "answers: a count that is negative or no multiple of 3"
+PMERR_INV_COORDINATE = "answers: no memory at the points"
+PMERR_INV_NESTED_FIGURES = "never: a figure that is not closed is, before the next"
+
+[GpiPolygons]
+PMERR_INV_AREA_CONTROL = "answers: an option PM does not define"
+PMERR_INV_LENGTH_OR_COUNT = "own: more than 4096 polygons, or more points than one shape holds"
+PMERR_INV_COORDINATE = "own: no memory at the polygons or their points"
+PMERR_ALREADY_IN_AREA = "answers: an area is open"
+
+[GpiSetAttrs]
+PMERR_INV_PRIMITIVE_TYPE = "answers: a primitive PM does not define"
+PMERR_UNSUPPORTED_ATTR = "answers: an attribute the primitive lacks"
+PMERR_INV_COORDINATE = "answers: no memory at the bundle"
+PMERR_INV_COLOR_ATTR = "answers: a colour PM does not define"
+PMERR_INV_BACKGROUND_COL_ATTR = "answers: a colour PM does not define"
+PMERR_INV_MIX_ATTR = "answers: a mix PM does not define"
+PMERR_INV_BACKGROUND_MIX_ATTR = "own: a mix PM does not define"
+PMERR_INV_LINE_WIDTH_ATTR = "answers: a negative width"
+PMERR_INV_GEOM_LINE_WIDTH_ATTR = "answers: a negative width"
+PMERR_INV_LINE_TYPE_ATTR = "answers: a type PM does not define"
+PMERR_INV_LINE_END_ATTR = "answers: an end PM does not define"
+PMERR_INV_LINE_JOIN_ATTR = "answers: a join PM does not define"
+PMERR_INV_CHAR_SET_ATTR = "answers: an identifier that is none, or nobody's"
+PMERR_INV_CHAR_MODE_ATTR = "answers: a mode PM does not define"
+PMERR_INV_CHAR_DIRECTION_ATTR = "answers: a direction PM does not define"
+PMERR_INV_CHAR_ANGLE_ATTR = "answers: 0, 0, which only `GpiSetCharAngle` takes as the default"
+PMERR_INV_CHAR_SHEAR_ATTR = "answers: a shear along the base line: no height, but a width"
+PMERR_INV_CHAR_ALIGN_ATTR = "own: an alignment PM does not define"
+PMERR_INV_MARKER_SET_ATTR = "answers: an identifier that is none, or nobody's"
+PMERR_INV_MARKER_SYMBOL_ATTR = "answers: a symbol past 255"
+PMERR_INV_PATTERN_SET_ATTR = "answers: an identifier that is none, or nobody's"
+PMERR_INV_PATTERN_ATTR = "answers: a pattern past 255"
+PMERR_UNSUPPORTED_ATTR_VALUE = "never: every value PM defines is drawn"
+PMERR_INV_PATTERN_SET_FONT = "never: every font of Warpine's can shade"
+PMERR_HUGE_FONTS_NOT_SUPPORTED = "never: a font of any size is one"
+
+[GpiSetClipPath]
+PMERR_PATH_UNKNOWN = "answers: no path is defined"
+PMERR_INV_PATH_ID = "answers: a path other than 0 and 1"
+PMERR_INV_CLIP_PATH_OPTIONS = "answers: an option PM does not define"
+
+[GpiSetPattern]
+PMERR_INV_PATTERN_ATTR = "answers: a pattern past 255"
+
+# Text, fonts and markers.
+[GpiCharStringAt]
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative length, or no memory at the string"
+PMERR_INV_COORDINATE = "answers: no memory at the point"
+PMERR_FONT_AND_MODE_MISMATCH = "never: every font is drawn in every mode"
+
+[GpiCharStringPos]
+PMERR_INV_CHAR_POS_OPTIONS = "answers: an option PM does not define"
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative length, or no memory at the string"
+PMERR_INV_RECT = "answers: no memory at the rectangle it needs"
+PMERR_FONT_AND_MODE_MISMATCH = "never: every font is drawn in every mode"
+
+[GpiCharStringPosAt]
+PMERR_INV_CHAR_POS_OPTIONS = "answers: an option PM does not define"
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative length, or no memory at the string"
+PMERR_INV_RECT = "answers: no memory at the rectangle it needs"
+PMERR_INV_COORDINATE = "answers: no memory at the point"
+PMERR_FONT_AND_MODE_MISMATCH = "never: every font is drawn in every mode"
+
+[GpiCreateLogFont]
+PMERR_INV_SETID = "answers: an identifier other than 0 to 254"
+PMERR_INV_FONT_ATTRS = "answers: no attributes, or no memory at them"
+PMERR_SETID_IN_USE = "answers: the identifier is a bitmap's, or the marker or pattern set"
+PMERR_FONT_NOT_LOADED = "never: a font Warpine lacks gets the closest one"
+PMERR_KERNING_NOT_SUPPORTED = "never: no font has kerning pairs"
+
+[GpiDeleteSetId]
+PMERR_INV_SETID = "answers: an identifier other than -1 to 254"
+PMERR_SETID_NOT_FOUND = "answers: the identifier is nobody's"
+PMERR_SETID_IN_USE = "answers: it is the character, marker or pattern set"
+
+[GpiQueryCharStringPos]
+PMERR_INV_CHAR_POS_OPTIONS = "answers: an option PM does not define"
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative length, or no memory at the string"
+PMERR_INV_COORDINATE = "never: the call has no point; the rectangle is not used"
+PMERR_COORDINATE_OVERFLOW = "never: what lies past the numbers there are is cut at the last one"
+
+[GpiQueryCharStringPosAt]
+PMERR_INV_CHAR_POS_OPTIONS = "answers: an option PM does not define"
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative length, or no memory at the string"
+PMERR_INV_COORDINATE = "answers: no memory at the point"
+PMERR_COORDINATE_OVERFLOW = "never: what lies past the numbers there are is cut at the last one"
+
+[GpiQueryFontMetrics]
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative length"
+PMERR_COORDINATE_OVERFLOW = "never: what lies past the numbers there are is cut at the last one"
+
+[GpiQueryFonts]
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative number of fonts, or length of their metrics"
+PMERR_COORDINATE_OVERFLOW = "never: what lies past the numbers there are is cut at the last one"
+
+[GpiQueryKerningPairs]
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative count"
+PMERR_COORDINATE_OVERFLOW = "never: what lies past the numbers there are is cut at the last one"
+
+[GpiQueryLogicalFont]
+PMERR_INV_SETID = "answers: an identifier other than 0 to 254, or nobody's"
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative length"
+PMERR_SETID_IN_USE = "answers: the identifier is a bitmap's"
+
+[GpiQuerySetIds]
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative count"
+
+[GpiQueryTextBox]
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative length, no memory at the string, or a negative number of points"
+PMERR_COORDINATE_OVERFLOW = "never: what lies past the numbers there are is cut at the last one"
+
+[GpiQueryWidthTable]
+PMERR_INV_FIRST_CHAR = "answers: a negative or too large first character"
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative count"
+PMERR_COORDINATE_OVERFLOW = "never: what lies past the numbers there are is cut at the last one"
+
+# Bitmaps and pels.
+[GpiBitBlt]
+PMERR_INV_LENGTH_OR_COUNT = "answers: fewer than 2 points, or more than 4"
+PMERR_INV_BITBLT_MIX = "answers: a mix past 8 bits"
+PMERR_INV_BITBLT_STYLE = "answers: an option PM does not define"
+PMERR_INV_COORDINATE = "answers: no memory at the points"
+PMERR_NO_BITMAP_SELECTED = "answers: a memory device context without a bitmap, on either side"
+PMERR_INCORRECT_DC_TYPE = "answers: a device context for information only"
+PMERR_BITMAP_NOT_FOUND = "never: a space without a bitmap gives `PMERR_NO_BITMAP_SELECTED`"
+PMERR_INV_RECT = "never: any two corners name a rectangle"
+PMERR_INCOMPATIBLE_BITMAP = "never: every bitmap can be drawn in every space"
+
+[GpiCreateBitmap]
+PMERR_INV_INFO_TABLE = "answers: a header PM does not know, or a number of bits other than 1, 4, 8 and 24"
+PMERR_INV_USAGE_PARM = "answers: an option PM does not define"
+
+[GpiDeleteBitmap]
+PMERR_INV_HBITMAP = "answers: no such bitmap"
+PMERR_BITMAP_IS_SELECTED = "answers: it is selected into a space"
+PMERR_HBITMAP_BUSY = "never: a thread waits while another uses it"
+
+[GpiDrawBits]
+PMERR_INV_LENGTH_OR_COUNT = "answers: fewer than 3 points, or more than 4"
+PMERR_INV_BITBLT_MIX = "answers: a mix past 8 bits"
+PMERR_INV_BITBLT_STYLE = "answers: an option PM does not define"
+PMERR_INV_COORDINATE = "answers: no memory at the points"
+PMERR_INV_INFO_TABLE = "own: a format PM does not know"
+PMERR_NO_BITMAP_SELECTED = "own: a memory device context without a bitmap to draw on"
+PMERR_INCORRECT_DC_TYPE = "answers: a device context for information only"
+PMERR_INV_RECT = "never: any two corners name a rectangle"
+
+[GpiImage]
+PMERR_INV_IMAGE_FORMAT = "answers: a format other than 0"
+PMERR_INV_IMAGE_DIMENSION = "answers: a negative size, or more than 2040 pels in a row"
+PMERR_INV_IMAGE_DATA_LENGTH = "answers: a length that is not the size's"
+
+[GpiLoadBitmap]
+PMERR_BITMAP_NOT_FOUND = "answers: no such resource, or one that is no bitmap"
+PMERR_INV_BITMAP_DIMENSION = "answers: a negative size"
+
+[GpiQueryBitmapBits, GpiSetBitmapBits]
+PMERR_INCORRECT_DC_TYPE = "answers: the space's device context is not a memory one"
+PMERR_NO_BITMAP_SELECTED = "answers: no bitmap is selected"
+PMERR_INV_SCAN_START = "answers: a negative line to start with"
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative number of lines"
+PMERR_INV_INFO_TABLE = "answers: a format PM does not know"
+
+[GpiQueryBitmapDimension, GpiQueryBitmapInfoHeader, GpiQueryBitmapParameters, GpiSetBitmapDimension]
+PMERR_INV_HBITMAP = "answers: no such bitmap"
+PMERR_HBITMAP_BUSY = "never: a thread waits while another uses it"
+
+[GpiQueryBitmapHandle]
+PMERR_INV_SETID = "answers: an identifier other than 1 to 254"
+PMERR_ID_HAS_NO_BITMAP = "answers: the identifier is no bitmap's"
+
+[GpiQueryDeviceBitmapFormats]
+PMERR_INV_LENGTH_OR_COUNT = "answers: an odd or no number of elements"
+
+[GpiQueryPel]
+PMERR_INV_COORDINATE = "answers: no memory at the point"
+PMERR_PEL_NOT_AVAILABLE = "answers: a point outside the bitmap"
+PMERR_NO_BITMAP_SELECTED = "answers: no bitmap is selected"
+PMERR_PEL_IS_CLIPPED = "answers: a point outside the window, or clipped away"
+
+[GpiSetBitmap]
+PMERR_INV_HBITMAP = "answers: no such bitmap"
+PMERR_BITMAP_IN_USE = "answers: it is selected already, or has a local identifier"
+PMERR_INCORRECT_DC_TYPE = "own: the space's device context is not a memory one"
+PMERR_INCOMPATIBLE_BITMAP = "never: every bitmap can be drawn in every space"
+PMERR_HBITMAP_BUSY = "never: a thread waits while another uses it"
+
+[GpiSetBitmapId]
+PMERR_INV_SETID = "answers: an identifier other than 1 to 254"
+PMERR_INV_HBITMAP = "answers: no such bitmap"
+PMERR_BITMAP_IN_USE = "answers: it is selected into a space"
+PMERR_SETID_IN_USE = "answers: the identifier is a font's, or the pattern set"
+PMERR_HBITMAP_BUSY = "never: a thread waits while another uses it"
+
+[GpiSetPel]
+PMERR_INV_COORDINATE = "answers: no memory at the point"
+
+[GpiWCBitBlt]
+PMERR_INV_LENGTH_OR_COUNT = "answers: fewer than 3 points, or more than 4"
+PMERR_INV_BITBLT_MIX = "answers: a mix past 8 bits"
+PMERR_INV_BITBLT_STYLE = "answers: an option PM does not define"
+PMERR_INV_COORDINATE = "answers: no memory at the points"
+PMERR_INV_HBITMAP = "answers: no such bitmap"
+PMERR_NO_BITMAP_SELECTED = "answers: a memory device context without a bitmap to draw on"
+PMERR_INCORRECT_DC_TYPE = "answers: a device context for information only"
+PMERR_BITMAP_NOT_FOUND = "never: an unknown bitmap gives `PMERR_INV_HBITMAP`"
+PMERR_INV_RECT = "never: any two corners name a rectangle"
+PMERR_INCOMPATIBLE_BITMAP = "never: every bitmap can be drawn in every space"
+PMERR_HBITMAP_BUSY = "never: a thread waits while another uses it"
+
+# Colours and palettes.
+[GpiAnimatePalette, GpiSetPaletteEntries]
+PMERR_INV_HPAL = "answers: no such palette"
+PMERR_INV_COLOR_FORMAT = "answers: a format other than `LCOLF_CONSECRGB`"
+PMERR_INV_COLOR_START_INDEX = "answers: an index past the palette's end"
+PMERR_INV_LENGTH_OR_COUNT = "answers: more entries than the palette has from there"
+PMERR_INV_COLOR_DATA = "answers: an entry with a flag PM does not define"
+PMERR_PALETTE_BUSY = "never: a thread waits while another uses it"
+
+[GpiCreateLogColorTable]
+PMERR_INV_COLOR_OPTIONS = "answers: an option PM does not define"
+PMERR_INV_COLOR_FORMAT = "answers: a format PM does not define"
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative count, or an odd one of index and colour pairs"
+PMERR_INV_COLOR_START_INDEX = "answers: a negative index to start with"
+PMERR_INV_COLOR_DATA = "answers: a colour with its high byte set, or no memory at the table"
+PMERR_PALETTE_SELECTED = "answers: the space has a palette instead"
+PMERR_REALIZE_NOT_SUPPORTED = "never: every device shows every colour as it is"
+
+[GpiCreatePalette]
+PMERR_INV_COLOR_OPTIONS = "answers: an option PM does not define"
+PMERR_INV_COLOR_FORMAT = "answers: a format other than `LCOLF_CONSECRGB`"
+PMERR_INV_LENGTH_OR_COUNT = "answers: no entries, or more than 4096"
+PMERR_INV_COLOR_DATA = "answers: an entry with a flag PM does not define"
+PMERR_INV_COLOR_START_INDEX = "never: the call has no index to start with"
+
+[GpiDeletePalette]
+PMERR_INV_HPAL = "answers: no such palette"
+PMERR_PALETTE_SELECTED = "answers: it is selected into a space"
+PMERR_PALETTE_BUSY = "never: a thread waits while another uses it"
+
+[GpiQueryColorData]
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative count"
+
+[GpiQueryColorIndex, GpiQueryNearestColor]
+PMERR_INV_COLOR_OPTIONS = "answers: an option PM does not define"
+PMERR_INV_RGBCOLOR = "answers: a colour with its high byte set"
+
+[GpiQueryLogColorTable]
+PMERR_INV_COLOR_OPTIONS = "answers: an option PM does not define"
+PMERR_INV_COLOR_START_INDEX = "answers: a negative index to start with"
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative count"
+PMERR_PALETTE_SELECTED = "answers: the space has a palette instead"
+
+[GpiQueryNearestPaletteIndex]
+PMERR_INV_HPAL = "own: no such palette"
+
+[GpiQueryPaletteInfo]
+PMERR_INV_HPAL = "answers: no such palette"
+PMERR_INV_COLOR_OPTIONS = "answers: an option PM does not define"
+PMERR_INV_COLOR_START_INDEX = "answers: an index past the palette's end"
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative count"
+PMERR_PALETTE_BUSY = "never: a thread waits while another uses it"
+
+[GpiQueryRGBColor]
+PMERR_INV_COLOR_OPTIONS = "answers: an option PM does not define"
+PMERR_INV_COLOR_INDEX = "answers: a negative index that is no `CLR_*`, or `CLR_DEFAULT`; one the table lacks is taken as a colour"
+
+[GpiQueryRealColors]
+PMERR_INV_COLOR_OPTIONS = "answers: an option PM does not define"
+PMERR_INV_COLOR_START_INDEX = "answers: a negative index to start with, or one past the last"
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative count"
+
+[GpiResizePalette]
+PMERR_INV_HPAL = "own: no such palette"
+PMERR_INV_LENGTH_OR_COUNT = "own: no entries, or more than 4096"
+
+[GpiSelectPalette]
+PMERR_INV_HPAL = "answers: no such palette"
+PMERR_PALETTE_BUSY = "never: a thread waits while another uses it"
+
+# Regions and clipping.
+[GpiCombineRegion]
+PMERR_INV_REGION_MIX_MODE = "answers: a way to combine them PM does not define"
+PMERR_INV_HRGN = "answers: no such region"
+PMERR_REGION_IS_CLIP_REGION = "answers: it clips a space"
+PMERR_HRGN_BUSY = "never: a thread waits while another uses it"
+
+[GpiCreateEllipticRegion]
+PMERR_INV_RECT = "own: a rectangle the wrong way round"
+PMERR_INV_COORDINATE = "own: no memory at the rectangle"
+
+[GpiCreatePolygonRegion]
+PMERR_INV_LENGTH_OR_COUNT = "own: more than 4096 polygons, or more points than one shape holds"
+PMERR_INV_COORDINATE = "own: no memory at the polygons or their points"
+PMERR_INV_AREA_CONTROL = "own: an option PM does not define"
+
+[GpiCreateRegion]
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative count"
+PMERR_INV_COORDINATE = "answers: no memory at the rectangles"
+PMERR_INV_RECT = "answers: a rectangle the wrong way round"
+
+[GpiCreateRoundRectRegion]
+PMERR_INV_COORDINATE = "own: no memory at the corner"
+PMERR_INV_BOX_ROUNDING_PARM = "own: a negative rounding"
+
+[GpiDestroyRegion, GpiEqualRegion, GpiPaintRegion]
+PMERR_INV_HRGN = "answers: no such region"
+PMERR_REGION_IS_CLIP_REGION = "answers: it clips a space"
+PMERR_HRGN_BUSY = "never: a thread waits while another uses it"
+
+[GpiExcludeClipRectangle, GpiIntersectClipRectangle, GpiRectVisible]
+PMERR_INV_COORDINATE = "answers: no memory at the rectangle"
+PMERR_INV_RECT = "answers: a rectangle the wrong way round"
+
+[GpiFrameRegion]
+PMERR_INV_HRGN = "answers: no such region"
+PMERR_REGION_IS_CLIP_REGION = "answers: it clips a space"
+PMERR_INV_COORDINATE = "own: no memory at the thickness, or a negative one"
+PMERR_HRGN_BUSY = "never: a thread waits while another uses it"
+
+[GpiOffsetClipRegion]
+PMERR_INV_COORDINATE = "own: no memory at the distance"
+PMERR_COORDINATE_OVERFLOW = "never: what lies past the numbers there are is cut at the last one"
+
+[GpiOffsetRegion]
+PMERR_INV_COORDINATE = "answers: no memory at the distance"
+PMERR_INV_HRGN = "answers: no such region"
+PMERR_REGION_IS_CLIP_REGION = "answers: it clips a space"
+PMERR_HRGN_BUSY = "never: a thread waits while another uses it"
+
+[GpiPtInRegion]
+PMERR_INV_COORDINATE = "answers: no memory at the point"
+PMERR_INV_HRGN = "answers: no such region"
+PMERR_REGION_IS_CLIP_REGION = "answers: it clips a space"
+PMERR_HRGN_BUSY = "never: a thread waits while another uses it"
+
+[GpiPtVisible]
+PMERR_INV_COORDINATE = "answers: no memory at the point"
+
+[GpiQueryClipBox]
+PMERR_INV_COORDINATE = "own: no memory for the box"
+PMERR_COORDINATE_OVERFLOW = "never: what lies past the numbers there are is cut at the last one"
+
+[GpiQueryRegionBox]
+PMERR_INV_COORDINATE = "own: no memory for the box"
+PMERR_INV_HRGN = "answers: no such region"
+PMERR_REGION_IS_CLIP_REGION = "answers: it clips a space"
+PMERR_HRGN_BUSY = "never: a thread waits while another uses it"
+
+[GpiQueryRegionRects]
+PMERR_INV_REGION_CONTROL = "answers: a rectangle to start with of 0, no room, or an order PM does not define"
+PMERR_INV_COORDINATE = "answers: bounds past 28 bits, no memory at them, or none for the rectangles"
+PMERR_INV_RECT = "answers: bounds the wrong way round"
+PMERR_INV_HRGN = "answers: no such region"
+PMERR_REGION_IS_CLIP_REGION = "answers: it clips a space"
+PMERR_HRGN_BUSY = "never: a thread waits while another uses it"
+
+[GpiRectInRegion]
+PMERR_INV_COORDINATE = "answers: no memory at the rectangle"
+PMERR_INV_RECT = "answers: a rectangle the wrong way round"
+PMERR_INV_HRGN = "answers: no such region"
+PMERR_REGION_IS_CLIP_REGION = "answers: it clips a space"
+PMERR_HRGN_BUSY = "never: a thread waits while another uses it"
+
+[GpiSetClipRegion]
+PMERR_HRGN_BUSY = "answers: it clips another space"
+PMERR_INV_HRGN = "answers: no such region"
+
+[GpiSetRegion]
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative count"
+PMERR_INV_COORDINATE = "answers: no memory at the rectangles"
+PMERR_INV_RECT = "answers: a rectangle the wrong way round"
+PMERR_INV_HRGN = "answers: no such region"
+PMERR_REGION_IS_CLIP_REGION = "answers: it clips a space"
+PMERR_HRGN_BUSY = "never: a thread waits while another uses it"
+
+# Transforms and coordinates.
+[GpiConvert]
+PMERR_INV_COORD_SPACE = "answers: a space PM does not define"
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative count"
+PMERR_INV_COORDINATE = "answers: no memory at the points"
+PMERR_COORDINATE_OVERFLOW = "answers: a point that lies past 32 bits then"
+
+[GpiConvertWithMatrix]
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative number of points, or more than 9 elements"
+PMERR_INV_COORDINATE = "answers: no memory at the points"
+PMERR_COORDINATE_OVERFLOW = "answers: a point that lies past 32 bits then"
+
+[GpiQueryDefViewingLimits, GpiQueryGraphicsField, GpiQueryPageViewport, GpiQueryViewingLimits]
+PMERR_INV_COORDINATE = "own: no memory for the rectangle"
+
+[GpiQueryDefaultViewMatrix, GpiQueryModelTransformMatrix, GpiQueryViewingTransformMatrix]
+PMERR_INV_LENGTH_OR_COUNT = "answers: more than 9 elements, or a negative number"
+PMERR_INV_MATRIX_ELEMENT = "own: no memory for the elements"
+
+[GpiRotate]
+PMERR_INV_TRANSFORM_TYPE = "answers: a way to combine them PM does not define"
+PMERR_INV_COORDINATE = "own: no memory at the centre"
+PMERR_INV_MATRIX_ELEMENT = "own: a third column other than 0, 0, 1, or no memory at the elements"
+PMERR_COORDINATE_OVERFLOW = "own: the combined transform has numbers past those there are"
+
+[GpiScale]
+PMERR_INV_TRANSFORM_TYPE = "answers: a way to combine them PM does not define"
+PMERR_INV_COORDINATE = "own: no memory at the factors or the centre"
+PMERR_INV_MATRIX_ELEMENT = "own: a third column other than 0, 0, 1, or no memory at the elements"
+PMERR_COORDINATE_OVERFLOW = "own: the combined transform has numbers past those there are"
+
+[GpiSetDefViewingLimits]
+PMERR_INV_VIEWING_LIMITS = "own: the wrong way round, or past 28 bits"
+PMERR_INV_COORDINATE = "answers: no memory at the rectangle"
+
+[GpiSetDefaultViewMatrix, GpiSetModelTransformMatrix]
+PMERR_INV_LENGTH_OR_COUNT = "answers: more than 9 elements, or a negative number"
+PMERR_INV_MATRIX_ELEMENT = "answers: a third column other than 0, 0, 1, or no memory at the elements"
+PMERR_INV_TRANSFORM_TYPE = "answers: a way to combine them PM does not define"
+PMERR_COORDINATE_OVERFLOW = "own: the combined transform has numbers past those there are"
+
+[GpiSetGraphicsField]
+PMERR_INV_COORDINATE = "answers: a rectangle past 28 bits, or no memory at it"
+PMERR_INV_GRAPHICS_FIELD = "answers: a rectangle the wrong way round"
+
+[GpiSetPageViewport]
+PMERR_INV_COORDINATE = "answers: no memory at the rectangle"
+PMERR_INV_PAGE_VIEWPORT = "answers: a rectangle the wrong way round"
+
+[GpiSetViewingLimits]
+PMERR_INV_COORDINATE = "answers: no memory at the rectangle"
+
+[GpiSetViewingTransformMatrix]
+PMERR_INV_LENGTH_OR_COUNT = "answers: more than 9 elements, or a negative number"
+PMERR_INV_MATRIX_ELEMENT = "answers: a third column other than 0, 0, 1, or no memory at the elements"
+PMERR_INV_TRANSFORM_TYPE = "answers: a way to combine them PM does not define"
+PMERR_INV_IN_SEG = "answers: a segment is open"
+PMERR_NOT_IN_RETAIN_MODE = "unsaid: it holds for the segments opened next, in every mode"
+
+[GpiTranslate]
+PMERR_INV_TRANSFORM_TYPE = "answers: a way to combine them PM does not define"
+PMERR_INV_COORDINATE = "own: no memory at the distance"
+PMERR_INV_MATRIX_ELEMENT = "own: a third column other than 0, 0, 1, or no memory at the elements"
+PMERR_COORDINATE_OVERFLOW = "own: the combined transform has numbers past those there are"
+
+# Metafiles.
+[GpiCopyMetaFile]
+PMERR_INV_HMF = "answers: no such metafile"
+PMERR_METAFILE_IN_USE = "never: a metafile has its handle once it is recorded"
+PMERR_TOO_MANY_METAFILES_IN_USE = "answers (a_metafile_device_context_records_a_picture): more metafiles than a process may have"
+
+[GpiDeleteMetaFile]
+PMERR_INV_HMF = "answers: no such metafile"
+PMERR_METAFILE_IN_USE = "answers (the_clipboard_owns_its_metafile): it is the clipboard's"
+PMERR_TOO_MANY_METAFILES_IN_USE = "never: the call makes no metafile"
+
+[GpiDrawDynamics]
+any = "an element's"
+PMERR_INV_FOR_THIS_DC_TYPE = "answers: a space that records a metafile"
+
+[GpiLoadMetaFile]
+PMERR_DOSOPEN_FAILURE = "answers: the file cannot be opened"
+PMERR_INV_METAFILE = "own: the file is no metafile"
+PMERR_DOSREAD_FAILURE = "never: a file that cannot be read gives `PMERR_DOSOPEN_FAILURE`"
+PMERR_METAFILE_LIMIT_EXCEEDED = "own (a_metafiles_bits_are_read_and_set): no room for its picture"
+PMERR_TOO_MANY_METAFILES_IN_USE = "answers (a_metafile_device_context_records_a_picture): more metafiles than a process may have"
+
+[GpiPlayMetaFile]
+PMERR_STOP_DRAW_OCCURRED = "answers: a warning: `GpiSetStopDraw` ended the drawing"
+PMERR_INV_HMF = "answers: no such metafile"
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative number of options, or a negative length"
+PMERR_INV_PLAY_METAFILE_OPTION = "answers: an option PM does not define"
+PMERR_INV_IN_SEG = "own: a segment is open"
+PMERR_INV_METAFILE = "answers: its bits are no metafile's any more"
+PMERR_INCOMPATIBLE_METAFILE = "never: a metafile is a recorded picture, without orders (ADR-0212)"
+PMERR_INV_MICROPS_ORDER = "never: a metafile is a recorded picture, without orders (ADR-0212)"
+PMERR_INV_OUTSIDE_DRAW_MODE = "never: a metafile is a recorded picture, without orders (ADR-0212)"
+PMERR_INV_ELEMENT_POINTER = "never: a metafile is a recorded picture, without orders (ADR-0212)"
+PMERR_INV_IN_CURRENT_EDIT_MODE = "never: a metafile is a recorded picture, without orders (ADR-0212)"
+PMERR_PROLOG_ERROR = "never: a metafile is a recorded picture, without orders (ADR-0212)"
+PMERR_DUP_SEG = "never: a metafile is a recorded picture, without orders (ADR-0212)"
+
+[GpiQueryMetaFileBits]
+PMERR_INV_HMF = "answers: no such metafile"
+PMERR_INV_METAFILE_LENGTH = "answers: a negative length, or more than there are; no memory for them"
+PMERR_INV_METAFILE_OFFSET = "answers: a negative place, or one past the end"
+PMERR_METAFILE_IN_USE = "never: a metafile has its handle once it is recorded"
+PMERR_TOO_MANY_METAFILES_IN_USE = "never: the call makes no metafile"
+
+[GpiQueryMetaFileLength]
+PMERR_INV_HMF = "answers: no such metafile"
+PMERR_TOO_MANY_METAFILES_IN_USE = "never: the call makes no metafile"
+
+[GpiRemoveDynamics]
+any = "an element's"
+PMERR_INV_SEG_NAME = "answers: 0, or a negative number"
+PMERR_INV_FOR_THIS_DC_TYPE = "answers: a space that records a metafile"
+
+[GpiSaveMetaFile]
+PMERR_INV_HMF = "answers: no such metafile"
+PMERR_INV_METAFILE = "own: its bits are no metafile's any more"
+PMERR_DOSOPEN_FAILURE = "answers: the file is there already, or cannot be made"
+PMERR_INSUFFICIENT_DISK_SPACE = "answers (a_metafile_that_does_not_fit_leaves_no_file): not every byte could be written"
+PMERR_METAFILE_IN_USE = "answers (the_clipboard_owns_its_metafile): it is the clipboard's"
+PMERR_TOO_MANY_METAFILES_IN_USE = "never: the call makes no metafile"
+
+[GpiSetMetaFileBits]
+PMERR_INV_HMF = "answers: no such metafile"
+PMERR_INV_METAFILE_LENGTH = "answers: a negative length; no memory at them"
+PMERR_INV_METAFILE_OFFSET = "answers: a negative place, or one past the end"
+PMERR_METAFILE_IN_USE = "never: a metafile has its handle once it is recorded"
+PMERR_METAFILE_LIMIT_EXCEEDED = "own (a_metafiles_bits_are_read_and_set): more bytes than a process may keep half set, or a picture there is no room for"

@@ -232,7 +232,7 @@ static void check_log( void )
     pt.x = 100; pt.y = 100;
     check( "GpiQueryPel inside: pale grey", GpiQueryPel( hps, &pt ), CLR_PALEGRAY );
     pt.x = 5; pt.y = -5;
-    check( "GpiQueryPel below the client (the bar): none", GpiQueryPel( hps, &pt ), CLR_NOINDEX );
+    check( "GpiQueryPel below the client (the bar): none", GpiQueryPel( hps, &pt ), GPI_ALTERROR );
     WinReleasePS( hps );
 }
 

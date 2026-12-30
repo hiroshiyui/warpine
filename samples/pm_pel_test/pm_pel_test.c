@@ -152,7 +152,7 @@ static void run_checks( HPS hps )
     check( "GpiSetMix rejects 3", GpiSetMix( hps, 3 ), FALSE );
     GpiSetMix( hps, FM_OVERPAINT );
 
-    check( "outside the window", pel_at( hps, -1, -1 ), CLR_NOINDEX );
+    check( "outside the window", pel_at( hps, -1, -1 ), GPI_ALTERROR );
 }
 
 static void draw_results( HPS hps, PRECTL prcl )

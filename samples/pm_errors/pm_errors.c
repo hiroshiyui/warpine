@@ -61,6 +61,7 @@ int main(void)
     windows();
     messages();
     drawing();
+    graphics();
     names();
     dialogs();
     needs("a thread", DosCreateThread(&tid, without_queue, 0, 0, 65536) == NO_ERROR);

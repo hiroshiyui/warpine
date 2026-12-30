@@ -157,6 +157,7 @@ impl Loader {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let ps = wm.ps_map.get_mut(&hps).ok_or(PMERR_INV_HPS)?;
             let modes = ps.segments.modes();
+            if modes == (true, false) { ps.segments.follow_bracket(&e)?; }
             if modes.0 { ps.segments.reserve(bytes)?; }
             modes
         };

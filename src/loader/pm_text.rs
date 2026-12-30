@@ -702,7 +702,7 @@ impl super::Loader {
             .flat_map(|(u, &o)| std::iter::repeat_n(frame.to_world(start, o), u.bytes as usize))
             .chain(std::iter::once(frame.to_world(start, lay.concat)))
             .collect();
-        if !self.put_points(aptl, &points) { return self.text_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE); }
+        if !self.put_points(aptl, &points) { return self.text_fail(tid, PMERR_INVALID_PARAMETERS); }
         GPI_OK
     }
 
@@ -729,7 +729,7 @@ impl super::Loader {
             pts[TXTBOX_CONCAT as usize].0 = w;
         }
         if !self.put_points(aptl, &pts[..npoints.clamp(0, TXTBOX_COUNT as i32) as usize]) {
-            return self.text_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
+            return self.text_fail(tid, PMERR_INVALID_PARAMETERS);
         }
         GPI_OK
     }
@@ -748,7 +748,7 @@ impl super::Loader {
             return self.text_fail(tid, PMERR_INV_LENGTH_OR_COUNT);
         }
         if count > 0 && (data == 0 || self.guest_slice_mut(data, count as usize * LONG_SIZE as usize).is_none()) {
-            return self.text_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
+            return self.text_fail(tid, PMERR_INVALID_PARAMETERS);
         }
         let cp = self.ps_codepage(hps);
         let font = FontSpec { cjk: CjkRegion::from_codepage(cp), ..self.ps_font(hps) };
@@ -771,7 +771,7 @@ impl super::Loader {
             });
             // In guest memory: the whole table was checked above.
             if !self.put_long(data.wrapping_add(i.wrapping_mul(LONG_SIZE)), width) {
-                return self.text_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
+                return self.text_fail(tid, PMERR_INVALID_PARAMETERS);
             }
         }
         GPI_OK
@@ -1094,7 +1094,7 @@ mod api_tests {
         assert_eq!(gpi(&loader, SET_ANGLE, &[hps, BAD]), GPI_ERROR);
         assert_eq!(gpi(&loader, QUERY_ANGLE, &[hps, BAD]), GPI_ERROR);
         // NULL pointers are refused, never read or written at address 0.
-        loader.guest_write::<u32>(0, 0xA5A5_A5A5).unwrap();
+        loader.system_write::<u32>(0, 0xA5A5_A5A5).unwrap();
         assert_eq!(gpi(&loader, SET_ANGLE, &[hps, 0]), GPI_ERROR);
         assert_eq!(gpi(&loader, QUERY_ANGLE, &[hps, 0]), GPI_ERROR);
         assert_eq!(gpi(&loader, QUERY_EXTRA, &[hps, 0]), GPI_ERROR);
@@ -1103,7 +1103,7 @@ mod api_tests {
         assert_eq!(gpi(&loader, QUERY_POS, &[hps, 0, 0, TEXT, 0, 0]), GPI_ERROR);
         assert_eq!(gpi(&loader, QUERY_WIDTH_TABLE, &[hps, 0x41, 1, 0]), GPI_ERROR);
         assert_eq!(gpi(&loader, CHAR_STRING_POS, &[hps, 0, CHS_VECTOR, 1, TEXT, 0]), GPI_ERROR);
-        assert_eq!(loader.guest_read::<u32>(0).unwrap(), 0xA5A5_A5A5);
+        assert_eq!(loader.system_read::<u32>(0).unwrap(), 0xA5A5_A5A5);
         assert_eq!(gpi(&loader, QUERY_DIRECTION, &[0xDEAD]), CHDIRN_ERROR as u32);
         assert_eq!(last_error(&loader), PMERR_INV_HPS);
         assert_eq!(gpi(&loader, QUERY_MODE, &[0xDEAD]), CM_ERROR as u32);
@@ -1286,7 +1286,7 @@ mod api_tests {
         assert_eq!(last_error(&loader), PMERR_INV_LENGTH_OR_COUNT);
         assert_eq!(gpi(&loader, QUERY_WIDTH_TABLE, &[hps, 0, (-1i32) as u32, OUT]), GPI_ERROR);
         assert_eq!(gpi(&loader, QUERY_WIDTH_TABLE, &[hps, 0, 256, BAD]), GPI_ERROR);
-        assert_eq!(last_error(&loader), PMERR_PARAMETER_OUT_OF_RANGE);
+        assert_eq!(last_error(&loader), PMERR_INVALID_PARAMETERS);
         assert_eq!(gpi(&loader, QUERY_WIDTH_TABLE, &[hps, 0, 0, BAD]), GPI_OK, "nothing to write");
     }
 

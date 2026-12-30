@@ -57,6 +57,12 @@ use crate::gui::surface::{DrawOp, SharedSurface};
 const BLT_COORD_LIMIT: i64 = 1 << 24;
 /// Points per call: target rectangle, then source lower-left / rectangle.
 const BLT_MAX_POINTS: u32 = 4;
+/// Transfer options: the bits the reference defines (`BBO_*`), and those
+/// that are not a device's own.
+const BBO_DEFINED: u32 = 0x0F;
+const BBO_GENERAL: u32 = 0xFFFF;
+/// `GpiCreateBitmap`'s options that are not a device's own.
+const CBM_GENERAL: u32 = 0xFFFF;
 /// Pels per metre at the 96-dpi resolution Warpine reports.
 pub(super) const PELS_PER_METRE_96DPI: u32 = 3780;
 /// Colours of the 24-bit true-colour device.
@@ -137,6 +143,46 @@ impl super::pm_types::WindowManager {
         Ok(known.unwrap_or_else(|| self.open_dc(its)))
     }
 
+    /// GpiAssociate: `hps` draws on `hdc`, or on nothing with 0. Its
+    /// attributes and brackets are reset, and its viewport, clip region,
+    /// path, bounds and saved states go; the warning for a bracket given up.
+    fn associate(&mut self, hps: u32, hdc: u32) -> Result<Option<u32>, u32> {
+        let ps = self.ps_map.get(&hps).ok_or(PMERR_INV_HPS)?;
+        let window = match self.dcs.get(&hdc) {
+            _ if hdc == 0 => 0,
+            None | Some(DeviceContext::OfPs(_)) => return Err(PMERR_INV_HDC),
+            Some(&DeviceContext::Window(w)) => w,
+            Some(_) => 0,
+        };
+        if hdc != 0 {
+            if ps.hdc != 0 { return Err(PMERR_PS_IS_ASSOCIATED); }
+            if self.ps_map.values().any(|ps| ps.hdc == hdc) { return Err(PMERR_DC_IS_ASSOCIATED); }
+        }
+        let ps = self.ps_map.get_mut(&hps).ok_or(PMERR_INV_HPS)?;
+        let warning = ps.end_brackets();
+        super::pm_psstate::reset_ps(self, hps, GRES_ATTRS);
+        let Some(ps) = self.ps_map.get_mut(&hps) else { return Err(PMERR_INV_HPS) };
+        let regions: Vec<u32> = ps.saved.drain(..).map(|s| s.ps.clip_region).chain([std::mem::take(&mut ps.clip_region)]).collect();
+        ps.path = None;
+        ps.coords.viewport = None;
+        ps.draw.reset_bounds();
+        ps.segments.forget_drawn();
+        (ps.bitmap, ps.hdc, ps.hwnd) = (0, hdc, window);
+        self.drop_unused_clip_regions(hps, &regions);
+        Ok(warning)
+    }
+
+    /// Whether bits can be moved to and from what `hps` draws on: a memory
+    /// device context needs a bitmap, and one for information has no pels.
+    fn takes_blits(&self, hps: u32) -> Result<(), u32> {
+        let ps = self.ps_map.get(&hps).ok_or(PMERR_INV_HPS)?;
+        match self.dcs.get(&ps.hdc) {
+            Some(DeviceContext::Memory) if ps.bitmap == 0 => Err(PMERR_NO_BITMAP_SELECTED),
+            Some(DeviceContext::Info | DeviceContext::PrinterInfo(_)) => Err(PMERR_INCORRECT_DC_TYPE),
+            _ => Ok(()),
+        }
+    }
+
     /// Delete bitmap `hbm`, with its set ids, so that GpiQueryBitmapHandle
     /// never gives a deleted bitmap (code review 2026-12-16). FALSE for one
     /// that is selected into a presentation space, or is none.
@@ -189,8 +235,13 @@ impl super::Loader {
     /// `count` fields of the `DEVOPENSTRUC` at `pdop`), and metafile DCs
     /// (`OD_METAFILE`, `OD_METAFILE_NOQUERY`: ADR-0212, `pm_metafile.rs`).
     /// The rest (`PMERR_INV_DC_TYPE`) fail with `DEV_ERROR`.
-    pub(super) fn dev_open_dc(&self, tid: u32, kind: u32, count: u32, pdop: u32) -> u32 {
+    pub(super) fn dev_open_dc(&self, tid: u32, kind: u32, count: u32, pdop: u32, like: u32) -> u32 {
         use super::pmspl::{OD_DIRECT, OD_QUEUED, PMERR_INV_DC_TYPE};
+        if (count as i32) < 0 { return self.pm_fail_value(tid, PMERR_INV_LENGTH_OR_COUNT, DEV_ERROR); }
+        // The one to be compatible with, which here every one is.
+        if like != 0 && !self.shared.window_mgr.lock_or_recover().dcs.contains_key(&like) {
+            return self.pm_fail_value(tid, PMERR_INV_HDC, DEV_ERROR);
+        }
         let dc = match kind {
             OD_MEMORY => DeviceContext::Memory,
             OD_INFO => match self.info_dc(tid, count, pdop) { Some(dc) => dc, None => return DEV_ERROR },
@@ -205,23 +256,23 @@ impl super::Loader {
         self.shared.window_mgr.lock_or_recover().open_dc(dc)
     }
 
-    /// DevCloseDC: presentation spaces still associated with it lose the
-    /// association (and their bitmap). A metafile device context's answer
-    /// is its metafile's handle (ADR-0212).
-    pub(super) fn dev_close_dc(&self, hdc: u32) -> u32 {
+    /// DevCloseDC of a device context no presentation space is associated
+    /// with. A metafile device context's answer is its metafile's handle
+    /// (ADR-0212).
+    pub(super) fn dev_close_dc(&self, tid: u32, hdc: u32) -> u32 {
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        // PM's own goes with its presentation space.
-        if matches!(wm.dcs.get(&hdc), Some(DeviceContext::OfPs(_))) { return DEV_ERROR; }
+        let wrong = match wm.dcs.get(&hdc) {
+            None => Some(PMERR_INV_HDC),
+            // PM's own goes with its presentation space, a window's with it.
+            Some(DeviceContext::OfPs(_) | DeviceContext::Window(_)) => Some(PMERR_NOT_CREATED_BY_DEVOPENDC),
+            Some(_) => wm.ps_map.values().any(|ps| ps.hdc == hdc).then_some(PMERR_DC_IS_ASSOCIATED),
+        };
+        if let Some(error) = wrong { drop(wm); return self.pm_fail_value(tid, error, DEV_ERROR); }
         let Some(dc) = wm.dcs.remove(&hdc) else { return DEV_ERROR };
         // A printer's page goes with it, and its job unfinished (ADR-0202).
         if let DeviceContext::Printer(page, _) = dc {
             wm.print_jobs.remove(&hdc);
             wm.remove_bitmap(page);
-        }
-        for ps in wm.ps_map.values_mut().filter(|ps| ps.hdc == hdc) {
-            ps.hdc = 0;
-            ps.bitmap = 0;
-            if matches!(dc, DeviceContext::Window(_)) { ps.hwnd = 0; }
         }
         if let DeviceContext::Metafile(page) = dc { return Self::close_metafile_dc(&mut wm, hdc, page); }
         DEV_OK
@@ -260,48 +311,43 @@ impl super::Loader {
     }
 
     /// DevQueryCaps: `count` CAPS_* values from index `start` into `array`.
-    pub(super) fn dev_query_caps(&self, hdc: u32, start: u32, count: u32, array: u32) -> u32 {
-        let Some(dc) = self.shared.window_mgr.lock_or_recover().dcs.get(&hdc).copied() else { return GPI_ERROR };
+    pub(super) fn dev_query_caps(&self, hdc: u32, start: u32, count: u32, array: u32) -> Result<(), u32> {
+        let dc = self.shared.window_mgr.lock_or_recover().dcs.get(&hdc).copied().ok_or(PMERR_INV_HDC)?;
+        if start >= CAPS_COUNT { return Err(PMERR_INV_QUERY_ELEMENT_NO); }
+        if (count as i32) < 0 { return Err(PMERR_INV_LENGTH_OR_COUNT); }
         let printer = match dc { DeviceContext::Printer(_, props) | DeviceContext::PrinterInfo(props) => Some(props), _ => None };
-        for i in 0..count.min(CAPS_COUNT) {
-            let at = array.wrapping_add(4 * i);
-            let index = start.wrapping_add(i);
-            let value = printer.map_or_else(|| self.device_cap(index), |props| super::pmspl::printer_cap(&props, index));
-            if self.guest_write::<u32>(at, value).is_none() {
-                return GPI_ERROR;
-            }
-        }
-        GPI_OK
+        let values: Vec<u8> = (start..start.saturating_add(count.min(CAPS_COUNT)))
+            .map(|index| printer.map_or_else(|| self.device_cap(index), |props| super::pmspl::printer_cap(&props, index)))
+            .flat_map(u32::to_le_bytes).collect();
+        self.tell_all(array, &values)
+    }
+
+    /// Write `bytes` at `at`: all of them, or none.
+    fn tell_all(&self, at: u32, bytes: &[u8]) -> Result<(), u32> {
+        if bytes.is_empty() { return Ok(()); }
+        if at == 0 { return Err(PMERR_INVALID_PARAMETERS); }
+        self.guest_write_bytes(at, bytes).ok_or(PMERR_INVALID_PARAMETERS)
     }
 
     /// GpiQueryDeviceBitmapFormats: up to `count` LONGs of (planes, bits per
     /// pel) pairs, the device's preferred format first.
-    pub(super) fn gpi_query_device_bitmap_formats(&self, hps: u32, count: u32, array: u32) -> u32 {
-        if (count as i32) < 0 || !self.shared.window_mgr.lock_or_recover().ps_map.contains_key(&hps) {
-            return GPI_ERROR;
-        }
-        let values = DEVICE_BITMAP_FORMATS.iter().flat_map(|&(planes, bits)| [planes, bits]);
-        for (i, v) in values.take(count as usize).enumerate() {
-            if self.guest_write::<u32>(array.wrapping_add(4 * i as u32), v).is_none() { return GPI_ERROR; }
-        }
-        GPI_OK
+    pub(super) fn gpi_query_device_bitmap_formats(&self, hps: u32, count: u32, array: u32) -> Result<(), u32> {
+        if !self.shared.window_mgr.lock_or_recover().ps_map.contains_key(&hps) { return Err(PMERR_INV_HPS); }
+        if count as i32 <= 0 || !count.is_multiple_of(2) { return Err(PMERR_INV_LENGTH_OR_COUNT); }
+        // Unused elements are 0.
+        let len = count as usize * 4;
+        if array == 0 || !self.guest_output_ok(array, len) { return Err(PMERR_INVALID_PARAMETERS); }
+        let mut bytes: Vec<u8> = DEVICE_BITMAP_FORMATS.iter().flat_map(|&(planes, bits)| [planes, bits]).flat_map(u32::to_le_bytes).collect();
+        bytes.resize(len, 0);
+        self.tell_all(array, &bytes)
     }
 
     /// GpiAssociate: associate `hps` with `hdc`, or (hdc 0) dissociate it.
-    pub(super) fn gpi_associate(&self, hps: u32, hdc: u32) -> u32 {
+    pub(super) fn gpi_associate(&self, tid: u32, hps: u32, hdc: u32) -> u32 {
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        let dc = match hdc {
-            0 => None,
-            h => match wm.dcs.get(&h) { Some(&DeviceContext::OfPs(_)) | None => return GPI_ERROR, Some(&dc) => Some(dc) },
-        };
-        let Some(old_hdc) = wm.ps_map.get(&hps).map(|ps| ps.hdc) else { return GPI_ERROR };
-        let old = wm.dcs.get(&old_hdc).copied();
-        let Some(ps) = wm.ps_map.get_mut(&hps) else { return GPI_ERROR };
-        if matches!(old, Some(DeviceContext::Window(_))) { ps.hwnd = 0; }
-        ps.bitmap = 0;
-        ps.hdc = hdc;
-        if let Some(DeviceContext::Window(w)) = dc { ps.hwnd = w; }
-        GPI_OK
+        let done = wm.associate(hps, hdc);
+        drop(wm);
+        self.brackets_ended(tid, hps, done)
     }
 
     // ── Bitmaps ──────────────────────────────────────────────────────────────
@@ -321,123 +367,137 @@ impl super::Loader {
 
     /// GpiCreateBitmap: a bitmap of the size and format in the header at
     /// `pbmp`, with `CBM_INIT` initialised from `init` in the format at `pbmi`.
-    pub(super) fn gpi_create_bitmap(&self, pbmp: u32, opts: u32, init: GuestPtr, pbmi: u32) -> u32 {
-        let Some(fmt) = self.read_format(pbmp, false) else { return GPI_ERROR };
-        if fmt.cx == 0 || fmt.cy == 0 { return GPI_ERROR; }
-        if !self.shared.window_mgr.lock_or_recover().bitmap_room(fmt.cx, fmt.cy) { return GPI_ERROR; }
+    pub(super) fn gpi_create_bitmap(&self, (hps, pbmp): (u32, u32), opts: u32, init: GuestPtr, pbmi: u32) -> Result<u32, u32> {
+        if !self.shared.window_mgr.lock_or_recover().ps_map.contains_key(&hps) { return Err(PMERR_INV_HPS); }
+        let fmt = self.read_format(pbmp, false).filter(|f| f.cx != 0 && f.cy != 0).ok_or(PMERR_INV_INFO_TABLE)?;
+        // The high bits are the device's.
+        if opts & CBM_GENERAL & !CBM_INIT != 0 { return Err(PMERR_INV_USAGE_PARM); }
+        if !self.shared.window_mgr.lock_or_recover().bitmap_room(fmt.cx, fmt.cy) { return Err(PMERR_INSUFFICIENT_MEMORY); }
         let mut surface = Surface::new(fmt.cx, fmt.cy);
         if opts & CBM_INIT != 0 && !init.is_null() {
-            let Some(src_fmt) = self.read_format(pbmi, true) else { return GPI_ERROR };
-            let Some(len) = src_fmt.data_len(src_fmt.cy) else { return GPI_ERROR };
-            let Some(data) = self.read_bytes_at(init, len) else { return GPI_ERROR };
+            let src_fmt = self.read_format(pbmi, true).ok_or(PMERR_INV_INFO_TABLE)?;
+            let len = src_fmt.data_len(src_fmt.cy).ok_or(PMERR_INV_INFO_TABLE)?;
+            let data = self.read_bytes_at(init, len).ok_or(PMERR_INVALID_PARAMETERS)?;
             decode_into(&mut surface, 0, &src_fmt, &data, src_fmt.cy.min(fmt.cy));
         }
-        self.shared.window_mgr.lock_or_recover().create_bitmap(surface, fmt.bit_count, fmt.planes)
+        Ok(self.shared.window_mgr.lock_or_recover().create_bitmap(surface, fmt.bit_count, fmt.planes))
     }
 
     /// GpiLoadBitmap: the RT_BITMAP resource `id` of module `hmod` (0 = the
     /// executable, else a loaded DLL), stretched to `cx` × `cy` when both are
     /// non-zero.
-    pub(super) fn gpi_load_bitmap(&self, hmod: u32, id: u32, cx: i32, cy: i32) -> u32 {
-        let Ok(id) = u16::try_from(id) else { return GPI_ERROR };
+    pub(super) fn gpi_load_bitmap(&self, hps: u32, hmod: u32, id: u32, (cx, cy): (i32, i32)) -> Result<u32, u32> {
+        if !self.shared.window_mgr.lock_or_recover().ps_map.contains_key(&hps) { return Err(PMERR_INV_HPS); }
+        self.load_bitmap(hmod, id, (cx, cy))
+    }
+
+    /// The bitmap of resource `id` in module `hmod`, stretched to `cx` × `cy`.
+    pub(super) fn load_bitmap(&self, hmod: u32, id: u32, (cx, cy): (i32, i32)) -> Result<u32, u32> {
+        let (Ok(cx), Ok(cy)) = (u32::try_from(cx), u32::try_from(cy)) else { return Err(PMERR_INV_BITMAP_DIMENSION) };
+        let id = u16::try_from(id).map_err(|_| PMERR_BITMAP_NOT_FOUND)?;
         let res = self.shared.resource_mgr.lock_or_recover().find(hmod, crate::lx::header::RT_BITMAP, id);
-        let Some((addr, size)) = res else { return GPI_ERROR };
-        let Some(bytes) = self.guest_read_bytes(addr, size as usize) else { return GPI_ERROR };
-        let Some((fmt, mut surface)) = parse_bitmap_resource(&bytes) else { return GPI_ERROR };
-        let (w, h) = if cx > 0 && cy > 0 { (cx as u32, cy as u32) } else { (fmt.cx, fmt.cy) };
-        if !self.shared.window_mgr.lock_or_recover().bitmap_room(w, h) { return GPI_ERROR; }
-        if cx > 0 && cy > 0 && (cx as u32, cy as u32) != (fmt.cx, fmt.cy) {
-            surface = stretched(&surface, cx as u32, cy as u32);
-        }
-        self.shared.window_mgr.lock_or_recover().create_bitmap(surface, fmt.bit_count, fmt.planes)
+        let bytes = res.and_then(|(addr, size)| self.guest_read_bytes(addr, size as usize)).ok_or(PMERR_BITMAP_NOT_FOUND)?;
+        let (fmt, mut surface) = parse_bitmap_resource(&bytes).ok_or(PMERR_BITMAP_NOT_FOUND)?;
+        // 0: not stretched in that direction.
+        let (w, h) = (if cx == 0 { fmt.cx } else { cx }, if cy == 0 { fmt.cy } else { cy });
+        if !self.shared.window_mgr.lock_or_recover().bitmap_room(w, h) { return Err(PMERR_INSUFFICIENT_MEMORY); }
+        if (w, h) != (fmt.cx, fmt.cy) { surface = stretched(&surface, w, h); }
+        Ok(self.shared.window_mgr.lock_or_recover().create_bitmap(surface, fmt.bit_count, fmt.planes))
     }
 
     /// GpiDeleteBitmap: fails while the bitmap is selected into a PS.
-    pub(super) fn gpi_delete_bitmap(&self, hbm: u32) -> u32 {
-        if self.shared.window_mgr.lock_or_recover().delete_bitmap(hbm) { GPI_OK } else { GPI_ERROR }
+    pub(super) fn gpi_delete_bitmap(&self, hbm: u32) -> Result<(), u32> {
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        if !wm.bitmaps.contains_key(&hbm) || wm.is_own_page(hbm) { return Err(PMERR_INV_HBITMAP); }
+        if wm.delete_bitmap(hbm) { Ok(()) } else { Err(PMERR_BITMAP_IS_SELECTED) }
     }
 
     /// GpiSetBitmap: select `hbm` (0 deselects) into a PS associated with a
     /// memory DC; returns the previously selected bitmap. A bitmap can be
     /// selected into one PS at a time.
-    pub(super) fn gpi_set_bitmap(&self, hps: u32, hbm: u32) -> u32 {
+    pub(super) fn gpi_set_bitmap(&self, hps: u32, hbm: u32) -> Result<u32, u32> {
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        let Some(hdc) = wm.ps_map.get(&hps).map(|ps| ps.hdc) else { return HBM_ERROR };
-        if wm.dcs.get(&hdc) != Some(&DeviceContext::Memory) { return HBM_ERROR; }
+        let hdc = wm.ps_map.get(&hps).ok_or(PMERR_INV_HPS)?.hdc;
+        if wm.dcs.get(&hdc) != Some(&DeviceContext::Memory) { return Err(PMERR_INCORRECT_DC_TYPE); }
         if hbm != 0 {
-            if !wm.bitmaps.contains_key(&hbm) || wm.is_own_page(hbm) { return HBM_ERROR; }
-            if wm.bitmap_owner(hbm).is_some_and(|o| o != hps) { return HBM_ERROR; }
+            if !wm.bitmaps.contains_key(&hbm) || wm.is_own_page(hbm) { return Err(PMERR_INV_HBITMAP); }
+            // Selected into a device context, or tagged to shade areas.
+            if wm.bitmap_owner(hbm).is_some() || wm.ps_map.values().any(|ps| ps.bitmap_ids.values().any(|&b| b == hbm)) {
+                return Err(PMERR_BITMAP_IN_USE);
+            }
         }
-        let Some(ps) = wm.ps_map.get_mut(&hps) else { return HBM_ERROR };
-        std::mem::replace(&mut ps.bitmap, hbm)
+        let ps = wm.ps_map.get_mut(&hps).ok_or(PMERR_INV_HPS)?;
+        Ok(std::mem::replace(&mut ps.bitmap, hbm))
     }
 
     /// GpiQueryBitmapInfoHeader (`old` = false) / GpiQueryBitmapParameters
     /// (`old` = true, the 12-byte BITMAPINFOHEADER).
-    pub(super) fn query_bitmap_header(&self, hbm: u32, pbmp: u32, old: bool) -> u32 {
-        let info = {
+    pub(super) fn query_bitmap_header(&self, hbm: u32, pbmp: u32, old: bool) -> Result<(), u32> {
+        let (size, planes, bits) = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            wm.bitmaps.get(&hbm).map(|b| {
-                let s = b.surface.lock_or_recover();
-                ((s.width, s.height), b.planes, b.bit_count)
-            })
+            let b = wm.bitmaps.get(&hbm).ok_or(PMERR_INV_HBITMAP)?;
+            let s = b.surface.lock_or_recover();
+            ((s.width, s.height), b.planes, b.bit_count)
         };
-        let Some((size, planes, bits)) = info else { return GPI_ERROR };
         let len = if old {
             OLD_HEADER_LEN
         } else {
-            match self.guest_read::<u32>(pbmp).and_then(header_len) { Some(l) => l, None => return GPI_ERROR }
+            self.guest_read::<u32>(pbmp).and_then(header_len).ok_or(PMERR_INVALID_PARAMETERS)?
         };
-        if old && self.guest_write::<u32>(pbmp, OLD_HEADER_LEN).is_none() { return GPI_ERROR; }
-        self.write_header(pbmp, len, size, planes, bits).map_or(GPI_ERROR, |_| GPI_OK)
+        if pbmp == 0 || !self.guest_output_ok(pbmp, len as usize) { return Err(PMERR_INVALID_PARAMETERS); }
+        if old { self.guest_write::<u32>(pbmp, OLD_HEADER_LEN).ok_or(PMERR_INVALID_PARAMETERS)?; }
+        self.write_header(pbmp, len, size, planes, bits).ok_or(PMERR_INVALID_PARAMETERS)
+    }
+
+    /// The bitmap selected in `hps`, whose device context must be a memory
+    /// one.
+    fn selected_bitmap(&self, hps: u32) -> Result<SharedSurface, u32> {
+        let wm = self.shared.window_mgr.lock_or_recover();
+        let ps = wm.ps_map.get(&hps).ok_or(PMERR_INV_HPS)?;
+        if wm.dcs.get(&ps.hdc) != Some(&DeviceContext::Memory) { return Err(PMERR_INCORRECT_DC_TYPE); }
+        wm.bitmaps.get(&ps.bitmap).map(|b| b.surface.clone()).ok_or(PMERR_NO_BITMAP_SELECTED)
     }
 
     /// GpiSetBitmapBits (`set`) / GpiQueryBitmapBits: copy `scans` rows from
     /// row `start` between the bitmap selected into `hps` and `buf`, in the
     /// format described at `pbmi`. A query fills in that header's size and
     /// colour table. Returns the rows copied, or `BMB_ERROR`.
-    pub(super) fn bitmap_bits(&self, hps: u32, start: u32, scans: u32, buf: GuestPtr, pbmi: u32, set: bool) -> u32 {
-        let err = BMB_ERROR as u32;
-        let surface = {
-            let wm = self.shared.window_mgr.lock_or_recover();
-            let Some(hbm) = wm.ps_map.get(&hps).map(|ps| ps.bitmap) else { return err };
-            match wm.bitmaps.get(&hbm) { Some(b) => b.surface.clone(), None => return err }
-        };
+    pub(super) fn bitmap_bits(&self, hps: u32, start: u32, scans: u32, buf: GuestPtr, pbmi: u32, set: bool) -> Result<u32, u32> {
+        let surface = self.selected_bitmap(hps)?;
         let (bw, bh) = { let s = surface.lock_or_recover(); (s.width, s.height) };
-        let (Ok(start_i), Ok(_)) = (i32::try_from(start), i32::try_from(scans)) else { return err };
+        let start_i = i32::try_from(start).map_err(|_| PMERR_INV_SCAN_START)?;
+        if (scans as i32) < 0 { return Err(PMERR_INV_LENGTH_OR_COUNT); }
         let n = scans.min(bh.saturating_sub(start));
         let fmt = if set {
-            match self.read_format(pbmi, true) { Some(f) => f, None => return err }
+            self.read_format(pbmi, true).ok_or(PMERR_INV_INFO_TABLE)?
         } else {
-            let Some(len) = self.guest_read::<u32>(pbmi).and_then(header_len) else { return err };
+            let len = self.guest_read::<u32>(pbmi).and_then(header_len).ok_or(PMERR_INV_INFO_TABLE)?;
             let bits_at = if len == OLD_HEADER_LEN { 10 } else { 14 };
-            let Some(bits) = self.guest_read::<u16>(pbmi.wrapping_add(bits_at)) else { return err };
-            if !matches!(bits, 1 | 4 | 8 | 24 | 32) { return err; }
+            let bits = self.guest_read::<u16>(pbmi.wrapping_add(bits_at)).filter(|bits| matches!(bits, 1 | 4 | 8 | 24 | 32));
+            let bits = bits.ok_or(PMERR_INV_INFO_TABLE)?;
             BitmapFormat::uncompressed(bw, bh, bits, len, standard_palette(bits))
         };
         if set {
-            let Some(len) = fmt.data_len(n) else { return err };
-            let Some(data) = self.read_bytes_at(buf, len) else { return err };
+            let len = fmt.data_len(n).ok_or(PMERR_INV_INFO_TABLE)?;
+            let data = self.read_bytes_at(buf, len).ok_or(PMERR_INVALID_PARAMETERS)?;
             decode_into(&mut surface.lock_or_recover(), start_i, &fmt, &data, n);
         } else {
-            // Always returned uncompressed; the header says so (BCA_UNCOMP).
-            if self.write_header(pbmi, fmt.header_len, (bw, bh), 1, fmt.bit_count).is_none() { return err; }
+            let out: Vec<u8> = if buf.is_null() { Vec::new() } else {
+                let s = surface.lock_or_recover();
+                (0..n as i32).flat_map(|i| encode_row(&fmt, &s.row_pels(start_i + i).unwrap_or_default())).collect()
+            };
             let el = fmt.entry_len();
-            let mut table = Vec::with_capacity(fmt.palette.len() * el);
-            for &c in &fmt.palette {
-                table.extend_from_slice(&[c as u8, (c >> 8) as u8, (c >> 16) as u8, 0][..el]);
-            }
-            if self.guest_write_bytes(pbmi.wrapping_add(fmt.header_len), &table).is_none() { return err; }
-            if !buf.is_null() {
-                let out: Vec<u8> = {
-                    let s = surface.lock_or_recover();
-                    (0..n as i32).flat_map(|i| encode_row(&fmt, &s.row_pels(start_i + i).unwrap_or_default()))
-                        .collect()
-                };
-                if self.write_bytes_at(buf, &out).is_none() { return err; }
-            }
+            let table: Vec<u8> = fmt.palette.iter()
+                .flat_map(|&c| [c as u8, (c >> 8) as u8, (c >> 16) as u8, 0].into_iter().take(el)).collect();
+            // All of it has a place before any is written (ADR-0193 rule 6).
+            if !self.guest_output_ok(pbmi, fmt.header_len as usize + table.len()) { return Err(PMERR_INV_INFO_TABLE); }
+            if !out.is_empty() && !self.output_ok_at(buf, out.len()) { return Err(PMERR_INVALID_PARAMETERS); }
+            // Always returned uncompressed; the header says so (BCA_UNCOMP).
+            self.write_header(pbmi, fmt.header_len, (bw, bh), 1, fmt.bit_count).ok_or(PMERR_INV_INFO_TABLE)?;
+            self.guest_write_bytes(pbmi.wrapping_add(fmt.header_len), &table).ok_or(PMERR_INV_INFO_TABLE)?;
+            if !out.is_empty() { self.write_bytes_at(buf, &out).ok_or(PMERR_INVALID_PARAMETERS)?; }
         }
-        n
+        Ok(n)
     }
 
     // ── Bit-block transfers ──────────────────────────────────────────────────
@@ -545,12 +605,13 @@ impl super::Loader {
     /// 3 (plus the source's lower-left corner, same size) or 4 (plus the
     /// source rectangle; stretched). Device coordinates, rectangles
     /// exclusive at the top and right.
-    pub(super) fn gpi_bit_blt(&self, tid: u32, hps_t: u32, hps_s: u32, count: u32, aptl: u32, rop: u32) -> u32 {
-        self.gpi_done(tid, self.bit_blt(hps_t, hps_s, count, aptl, rop))
+    pub(super) fn gpi_bit_blt(&self, tid: u32, hps_t: u32, hps_s: u32, count: u32, aptl: u32, how: (u32, u32)) -> u32 {
+        self.gpi_done(tid, self.bit_blt(hps_t, hps_s, count, aptl, how))
     }
 
-    fn bit_blt(&self, hps_t: u32, hps_s: u32, count: u32, aptl: u32, rop: u32) -> Result<(), u32> {
-        let (p, rop) = self.read_blt(count, 2, aptl, rop)?;
+    fn bit_blt(&self, hps_t: u32, hps_s: u32, count: u32, aptl: u32, how: (u32, u32)) -> Result<(), u32> {
+        let (p, rop) = self.read_blt(count, 2, aptl, how)?;
+        self.shared.window_mgr.lock_or_recover().takes_blits(hps_t)?;
         let target = normalized((p[0].0, p[0].1, p[1].0, p[1].1));
         let src_rect = match count {
             2 => target,
@@ -561,8 +622,9 @@ impl super::Loader {
             BlitSource::None
         } else {
             let mut wm = self.shared.window_mgr.lock_or_recover();
+            wm.takes_blits(hps_s)?;
             let t = wm.ps_draw_target(hps_s).ok_or(PMERR_INV_HPS)?;
-            let surface = Some(t).filter(|&t| t != DrawTarget::None).and_then(|t| wm.target_surface(t)).ok_or(PMERR_NO_BITMAP_SELECTED)?;
+            let surface = Some(t).filter(|&t| t != DrawTarget::None).and_then(|t| wm.target_surface(t)).ok_or(PMERR_INCORRECT_DC_TYPE)?;
             let (ox, oy) = wm.target_view(t).0;
             BlitSource::Shared(surface, (ox as i64, oy as i64))
         };
@@ -570,23 +632,31 @@ impl super::Loader {
     }
 
     /// A transfer's points (`least` to 4 of them) and raster operation.
-    fn read_blt(&self, count: u32, least: u32, aptl: u32, rop: u32) -> Result<(Vec<(i64, i64)>, u8), u32> {
+    fn read_blt(&self, count: u32, least: u32, aptl: u32, (rop, options): (u32, u32)) -> Result<(Vec<(i64, i64)>, u8), u32> {
         if !(least..=BLT_MAX_POINTS).contains(&count) { return Err(PMERR_INV_LENGTH_OR_COUNT); }
         let rop = u8::try_from(rop).map_err(|_| PMERR_INV_BITBLT_MIX)?;
+        // The high bits are the device's.
+        if options & BBO_GENERAL & !BBO_DEFINED != 0 { return Err(PMERR_INV_BITBLT_STYLE); }
         Ok((self.read_points(aptl, count).ok_or(PMERR_INV_COORDINATE)?, rop))
     }
 
     /// GpiWCBitBlt: like GpiBitBlt from bitmap `hbm`, but the target
     /// rectangle is in world coordinates and inclusive.
-    pub(super) fn gpi_wc_bit_blt(&self, tid: u32, hps: u32, hbm: u32, count: u32, aptl: u32, rop: u32) -> u32 {
-        let (points, rop) = match self.read_blt(count, 3, aptl, rop) { Ok(p) => p, Err(e) => return self.pm_fail_value(tid, e, GPI_ERROR) };
-        if self.bitmap_surface(hbm).is_none() { return self.pm_fail_value(tid, PMERR_INV_HBITMAP, GPI_ERROR); }
-        self.element(tid, hps, Element::Bitmap { bitmap: hbm, points, rop })
+    pub(super) fn gpi_wc_bit_blt(&self, tid: u32, hps: u32, hbm: u32, count: u32, aptl: u32, how: (u32, u32)) -> u32 {
+        let checked = self.read_blt(count, 3, aptl, how).and_then(|read| {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            if !wm.bitmaps.contains_key(&hbm) { return Err(PMERR_INV_HBITMAP); }
+            wm.takes_blits(hps).map(|()| read)
+        });
+        match checked {
+            Ok((points, rop)) => self.element(tid, hps, Element::Bitmap { bitmap: hbm, points, rop }),
+            Err(code) => self.pm_fail_value(tid, code, GPI_ERROR),
+        }
     }
 
     /// The bitmap of a `GpiWCBitBlt`, as it is now.
     pub(super) fn draw_kept_bitmap(&self, hps: u32, hbm: u32, points: &[(i64, i64)], rop: u8) -> Result<(), u32> {
-        let surface = self.bitmap_surface(hbm).ok_or(PMERR_BITMAP_NOT_FOUND)?;
+        let surface = self.bitmap_surface(hbm).ok_or(PMERR_INV_HBITMAP)?;
         let (target, src_rect) = self.world_blt(hps, points)?;
         self.blit(hps, target, BlitSource::Shared(surface, (0, 0)), src_rect, rop)
     }
@@ -604,12 +674,13 @@ impl super::Loader {
     /// GpiDrawBits: draw bitmap data at `bits` (format at `pbmi`) like
     /// GpiWCBitBlt — target inclusive, source exclusive.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn gpi_draw_bits(&self, tid: u32, hps: u32, bits: GuestPtr, pbmi: u32, count: u32, aptl: u32, rop: u32) -> u32 {
+    pub(super) fn gpi_draw_bits(&self, tid: u32, hps: u32, bits: GuestPtr, pbmi: u32, count: u32, aptl: u32, how: (u32, u32)) -> u32 {
         let read = || {
-            let (points, rop) = self.read_blt(count, 3, aptl, rop)?;
+            let (points, rop) = self.read_blt(count, 3, aptl, how)?;
             let fmt = self.read_format(pbmi, true).ok_or(PMERR_INV_INFO_TABLE)?;
             let len = fmt.data_len(fmt.cy).ok_or(PMERR_INV_INFO_TABLE)?;
             let data = self.read_bytes_at(bits, len).ok_or(PMERR_INVALID_PARAMETERS)?;
+            self.shared.window_mgr.lock_or_recover().takes_blits(hps)?;
             Ok(Element::Bits { image: Arc::new(decode_surface(&fmt, &data)), points, rop })
         };
         match read() {
@@ -668,6 +739,7 @@ impl super::Loader {
             })
         };
         let Some(mono) = found else { return self.pm_fail(vcpu_id, PMERR_INV_HPS) };
+        if self.bitmap_surface(hbm).is_none() { return self.pm_fail(vcpu_id, PMERR_INV_HBITMAP); }
         let halftone = fl & DBM_HALFTONE != 0;
         let change = (mono.is_some() || halftone).then_some(PelChange { mono, halftone });
         if !self.pm_check_flags(vcpu_id, fl, super::pm_flags::BITMAP_FLAGS) { return ApiResult::Normal(0); }
@@ -676,7 +748,7 @@ impl super::Loader {
             Some((v(0)?, v(1)?, v(2)?, v(3)?))
         };
         let src = if !psrc.is_null() {
-            match rect(psrc) { Some(r) => Some(r), None => return ApiResult::Normal(0) }
+            match rect(psrc) { Some(r) => Some(r), None => return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS) }
         } else { None };
         let dst = if fl & DBM_STRETCH != 0 {
             rect(pdst)
@@ -693,7 +765,7 @@ impl super::Loader {
                 _ => None,
             }
         };
-        let Some(dst) = dst else { return ApiResult::Normal(0) };
+        let Some(dst) = dst else { return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS) };
         let rop = if fl & DBM_INVERT != 0 { ROP_NOTSRCCOPY }
             else if fl & DBM_XOR != 0 { ROP_SRCINVERT } else { ROP_SRCCOPY };
         ApiResult::Normal(self.gpi_done(vcpu_id, self.draw_bitmap(hps, hbm, src, dst, rop as u8, change)))
@@ -992,7 +1064,7 @@ mod api_tests {
     fn memory_ps(l: &Loader) -> (u32, u32, u32) {
         let hdc = gpi(l, 610, &[0, OD_MEMORY, 0, 0, 0, 0]);
         assert_ne!(hdc, DEV_ERROR);
-        let hps = gpi(l, 369, &[0, hdc, 0, GPIA_ASSOC]);
+        let hps = gpi(l, 369, &[0, hdc, 0, PU_PELS | GPIA_ASSOC]);
         assert_ne!(hps, 0);
         let hbm = gpi(l, 598, &[hps, header(l, 8, 4, 24), 0, 0, 0]);
         assert_ne!(hbm, 0);
@@ -1003,6 +1075,9 @@ mod api_tests {
     fn pel(l: &Loader, hps: u32, x: i32, y: i32) -> u32 {
         gpi(l, 476, &[hps, points(l, &[(x, y)])])
     }
+
+    /// The code of the last error, which it takes.
+    fn last_error(l: &Loader) -> u32 { l.shared.pm_errors.take(0) & 0xFFFF }
 
     fn fill(l: &Loader, hps: u32, color: u32, (x1, y1, x2, y2): (i32, i32, i32, i32)) {
         gpi(l, 517, &[hps, color]);
@@ -1021,11 +1096,12 @@ mod api_tests {
         let l = Loader::new_mock();
         let side = 4096;
         let fit = MAX_PROCESS_BITMAP_PELS / (side * side);
-        let hbms: Vec<u32> = (0..fit).map(|_| l.gpi_create_bitmap(header(&l, side as u32, side as u32, 24), 0, super::GuestPtr::narrow(0), 0)).collect();
-        assert!(hbms.iter().all(|&h| h != GPI_ERROR), "{hbms:?}");
-        assert_eq!(l.gpi_create_bitmap(header(&l, side as u32, side as u32, 24), 0, super::GuestPtr::narrow(0), 0), GPI_ERROR, "full");
-        assert_eq!(l.gpi_delete_bitmap(hbms[0]), GPI_OK);
-        assert_ne!(l.gpi_create_bitmap(header(&l, side as u32, side as u32, 24), 0, super::GuestPtr::narrow(0), 0), GPI_ERROR, "room again");
+        let (_, hps) = window_ps(&l);
+        let create = || l.gpi_create_bitmap((hps, header(&l, side as u32, side as u32, 24)), 0, super::GuestPtr::narrow(0), 0);
+        let hbms: Result<Vec<u32>, u32> = (0..fit).map(|_| create()).collect();
+        assert_eq!(create(), Err(PMERR_INSUFFICIENT_MEMORY), "full");
+        assert_eq!(l.gpi_delete_bitmap(hbms.unwrap()[0]), Ok(()));
+        assert!(create().is_ok(), "room again");
     }
 
     /// Drawing through a memory PS lands in its bitmap, GpiBitBlt copies it
@@ -1038,7 +1114,8 @@ mod api_tests {
         fill(&l, mps, CLR_BLUE, (0, 0, 3, 1));
         assert_eq!(pel(&l, mps, 1, 1), CLR_BLUE);
         assert_eq!(pel(&l, mps, 5, 2), CLR_RED);
-        assert_eq!(pel(&l, mps, 8, 0), CLR_NOINDEX as u32, "outside the 8×4 bitmap");
+        assert_eq!(pel(&l, mps, 8, 0), GPI_ALTERROR as u32, "outside the 8×4 bitmap");
+        assert_eq!(last_error(&l), PMERR_PEL_NOT_AVAILABLE);
 
         // Copy the bitmap to window (10, 10) with three points.
         let (hwnd, wps) = window_ps(&l);
@@ -1082,16 +1159,28 @@ mod api_tests {
         let (hdc, mps, hbm) = memory_ps(&l);
         let (_, wps) = window_ps(&l);
         assert_eq!(gpi(&l, 506, &[wps, hbm]), HBM_ERROR, "window PS has no memory DC");
-        let other = gpi(&l, 369, &[0, hdc, 0, GPIA_ASSOC]);
+        assert_eq!(last_error(&l), PMERR_INCORRECT_DC_TYPE);
+        assert_eq!(gpi(&l, 369, &[0, hdc, 0, PU_PELS | GPIA_ASSOC]), 0, "one space a device context");
+        assert_eq!(last_error(&l), PMERR_DC_IS_ASSOCIATED);
+        let (_, other, _) = memory_ps(&l);
         assert_eq!(gpi(&l, 506, &[other, hbm]), HBM_ERROR, "already selected elsewhere");
+        assert_eq!(last_error(&l), PMERR_BITMAP_IN_USE);
         assert_eq!(gpi(&l, 506, &[mps, 0xBAD]), HBM_ERROR, "unknown bitmap");
+        assert_eq!(last_error(&l), PMERR_INV_HBITMAP);
         assert_eq!(gpi(&l, 371, &[hbm]), GPI_ERROR, "cannot delete a selected bitmap");
+        assert_eq!(last_error(&l), PMERR_BITMAP_IS_SELECTED);
         assert_eq!(gpi(&l, 506, &[mps, 0]), hbm, "deselect returns it");
         assert_eq!(gpi(&l, 371, &[hbm]), GPI_OK);
         assert_eq!(gpi(&l, 371, &[hbm]), GPI_ERROR, "already deleted");
-        assert_eq!(gpi(&l, 369, &[0, 0xBAD, 0, GPIA_ASSOC]), 0, "unknown DC");
+        assert_eq!(gpi(&l, 369, &[0, 0xBAD, 0, PU_PELS | GPIA_ASSOC]), 0, "unknown DC");
+        assert_eq!(gpi(&l, 604, &[hdc]), DEV_ERROR, "a space draws on it");
+        assert_eq!(last_error(&l), PMERR_DC_IS_ASSOCIATED);
+        assert_eq!(gpi(&l, 351, &[mps, hdc]), GPI_ERROR);
+        assert_eq!(last_error(&l), PMERR_PS_IS_ASSOCIATED);
+        assert_eq!(gpi(&l, 351, &[mps, 0]), GPI_OK);
         assert_eq!(gpi(&l, 604, &[hdc]), DEV_OK);
         assert_eq!(gpi(&l, 604, &[hdc]), DEV_ERROR);
+        assert_eq!(last_error(&l), PMERR_INV_HDC);
         // The PDF printer (ADR-0202): no open data, or its queue named.
         let printer = gpi(&l, 610, &[0, 2 /* OD_QUEUED */, 0, 0, 0, 0]);
         assert_ne!(printer, DEV_ERROR, "the PDF printer");
@@ -1109,8 +1198,8 @@ mod api_tests {
         assert_eq!(gpi(&l, 610, &[0, 3 /* OD_INFO's neighbour, no type */, 0, 0, 0, 0]), DEV_ERROR);
         assert_eq!(l.shared.pm_errors.take(0) & 0xFFFF, super::super::pmspl::PMERR_INV_DC_TYPE);
         // Unsupported formats are refused.
-        assert_eq!(gpi(&l, 598, &[0, header(&l, 4, 4, 16), 0, 0, 0]), 0);
-        assert_eq!(gpi(&l, 598, &[0, header(&l, 0, 4, 24), 0, 0, 0]), 0);
+        assert_eq!(gpi(&l, 598, &[wps, header(&l, 4, 4, 16), 0, 0, 0]), 0);
+        assert_eq!(gpi(&l, 598, &[wps, header(&l, 0, 4, 24), 0, 0, 0]), 0);
     }
 
     /// ADR-0212 step 1: a metafile device context records what its
@@ -1129,7 +1218,7 @@ mod api_tests {
         l.guest_write_bytes(DESCRIPTION, b"A drawing\0").unwrap();
         let hdc = gpi(&l, 610, &[0, OD_METAFILE, 0, 5, OPEN_DATA, 0]);
         assert_ne!(hdc, DEV_ERROR);
-        let hps = gpi(&l, 369, &[0, hdc, 0, GPIA_ASSOC]);
+        let hps = gpi(&l, 369, &[0, hdc, 0, PU_PELS | GPIA_ASSOC]);
         assert_ne!(hps, 0, "a presentation space on it");
         gpi(&l, 517, &[hps, 0x0000_0001 /* CLR_BLUE */]);
         gpi(&l, 404, &[hps, points(&l, &[(10, 10)])]);
@@ -1142,6 +1231,7 @@ mod api_tests {
         let (_, mps, _) = memory_ps(&l);
         assert_eq!(gpi(&l, 506, &[mps, page]), HBM_ERROR);
         assert_eq!(gpi(&l, 371, &[page]), GPI_ERROR);
+        assert_eq!(gpi(&l, 351, &[hps, 0]), GPI_OK);
         let hmf = gpi(&l, 604, &[hdc]);
         assert!(hmf != DEV_ERROR && hmf != DEV_OK, "DevCloseDC gives the metafile: {hmf:#x}");
         assert_eq!(gpi(&l, 604, &[hdc]), DEV_ERROR, "the device context is gone");
@@ -1154,7 +1244,6 @@ mod api_tests {
             // Drawn where the program drew; white elsewhere.
             assert_eq!(s.pel(15, 15), Some(0x0000_00FF));
             assert_eq!(s.pel(40, 40), Some(0x00FF_FFFF));
-            assert_eq!(wm.ps_map[&hps].hdc, 0, "its presentation space lost the device context");
         }
         assert_eq!(gpi(&l, 506, &[mps, page]), HBM_ERROR, "a metafile's picture stays Warpine's");
         assert_eq!(gpi(&l, 371, &[page]), GPI_ERROR);
@@ -1201,8 +1290,9 @@ mod api_tests {
         use super::super::pm_metafile::{OD_METAFILE, PMERR_INV_HMF, PMERR_INV_PLAY_METAFILE_OPTION};
         let l = Loader::new_mock();
         let hdc = gpi(&l, 610, &[0, OD_METAFILE, 0, 0, 0, 0]);
-        let rec = gpi(&l, 369, &[0, hdc, 0, GPIA_ASSOC]);
+        let rec = gpi(&l, 369, &[0, hdc, 0, PU_PELS | GPIA_ASSOC]);
         fill(&l, rec, CLR_RED, (1, 1, 2, 2));
+        gpi(&l, 351, &[rec, 0]);
         let hmf = gpi(&l, 604, &[hdc]);
         let (_, mps, _) = memory_ps(&l);
         fill(&l, mps, CLR_BLUE, (0, 0, 3, 3));
@@ -1261,6 +1351,22 @@ mod api_tests {
         assert_ne!(color(mps), red);
     }
 
+    /// A metafile of which not every byte could be written is still there,
+    /// and no file of it.
+    #[test]
+    fn a_metafile_that_does_not_fit_leaves_no_file() {
+        use super::super::vfs::tests::MockBackend;
+        const NAME: u32 = 0x6100;
+        let l = Loader::new_mock();
+        l.shared.drive_mgr.lock().unwrap().mount(2, Box::new(MockBackend));
+        l.guest_write_bytes(NAME, b"C:\\FULL.MET\0").unwrap();
+        let hdc = gpi(&l, 610, &[0, super::super::pm_metafile::OD_METAFILE, 0, 0, 0, 0]);
+        let hmf = gpi(&l, 604, &[hdc]);
+        last_error(&l);
+        assert_eq!((gpi(&l, 500, &[hmf, NAME]), last_error(&l)), (GPI_ERROR, super::super::pm_metafile::PMERR_INSUFFICIENT_DISK_SPACE));
+        assert_eq!(gpi(&l, 375, &[hmf]), GPI_OK, "it is still there");
+    }
+
     /// ADR-0212 step 3: a metafile's stored bits are read whole or in
     /// parts, and set into another metafile they become its picture once
     /// they are whole; until then that metafile keeps its own.
@@ -1273,8 +1379,9 @@ mod api_tests {
         let error = || l.shared.pm_errors.take(0) & 0xFFFF;
         let record = |color: u32| {
             let hdc = gpi(&l, 610, &[0, OD_METAFILE, 0, 0, 0, 0]);
-            let hps = gpi(&l, 369, &[0, hdc, 0, GPIA_ASSOC]);
+            let hps = gpi(&l, 369, &[0, hdc, 0, PU_PELS | GPIA_ASSOC]);
             fill(&l, hps, color, (1, 1, 2, 2));
+            gpi(&l, 351, &[hps, 0]);
             gpi(&l, 604, &[hdc])
         };
         let (red, blue) = (record(CLR_RED), record(CLR_BLUE));
@@ -1299,17 +1406,18 @@ mod api_tests {
         assert_eq!(gpi(&l, 466, &[0xBAD]), GPI_ALTERROR as u32);
         assert_eq!(error(), PMERR_INV_HMF);
         assert_eq!(gpi(&l, 465, &[0xBAD, 0, 1, BITS]), GPI_ERROR);
-        // Set into the blue metafile in two parts: after the first its
-        // picture is still blue, and its bits read back as they were set.
+        // Set into the blue metafile in two parts: after the first it is
+        // none, and its bits read back as they were set.
         l.guest_write_bytes(BITS, &bits).unwrap();
         let half = len / 2;
         let (_, mps, _) = memory_ps(&l);
         let shows = |hmf: u32| { fill(&l, mps, CLR_GREEN_INDEX, (0, 0, 3, 3)); gpi(&l, 411, &[mps, hmf, 0, 0, 0, 0, 0]); pel(&l, mps, 1, 1) };
-        // Bytes that are no metafile first: the picture stays.
+        // Bytes that are no metafile first.
         l.guest_write_bytes(BITS + 0x4000, b"junk").unwrap();
         assert_eq!(gpi(&l, 536, &[blue, 0, 4, BITS + 0x4000]), GPI_OK);
         assert!(!l.shared.window_mgr.lock().unwrap().metafiles.get(blue).unwrap().whole);
-        assert_eq!(shows(blue), CLR_BLUE, "the picture stays until the bits are whole");
+        error();
+        assert_eq!((shows(blue), error()), (CLR_GREEN_INDEX, crate::loader::pm_metafile::PMERR_INV_METAFILE), "nothing is drawn until the bits are whole");
         // Then the red one's bits in two parts, the second written into
         // the bytes the first left, not into a picture encoded anew.
         assert_eq!(gpi(&l, 536, &[blue, 0, half, BITS]), GPI_OK);
@@ -1321,14 +1429,14 @@ mod api_tests {
         }
         assert_eq!(shows(blue), CLR_RED, "the bits became the picture");
         assert_eq!(gpi(&l, 466, &[blue]), len, "and read back the same");
-        // Bits that are no metafile are kept, and read back; the picture
-        // stays, and a copy is of the picture.
+        // Bits that are no metafile are kept, and read back; nothing is
+        // played, and a copy is of the picture.
         l.guest_write_bytes(BITS, b"not a metafile").unwrap();
         assert_eq!(gpi(&l, 536, &[red, 0, 14, BITS]), GPI_OK);
         assert_eq!(gpi(&l, 466, &[red]), len);
         assert_eq!(gpi(&l, 465, &[red, 0, 3, BITS + 0x100]), GPI_OK);
         assert_eq!(l.guest_read_bytes(BITS + 0x100, 3).unwrap(), b"not");
-        assert_eq!(shows(red), CLR_RED);
+        assert_eq!(shows(red), CLR_GREEN_INDEX);
         let copy = gpi(&l, 365, &[red]);
         assert!(l.shared.window_mgr.lock().unwrap().metafiles.get(copy).unwrap().pending.is_none());
         assert!(!l.shared.window_mgr.lock().unwrap().metafiles.get(red).unwrap().whole);
@@ -1343,13 +1451,13 @@ mod api_tests {
         // A process's bits being set are bounded over all its metafiles
         // (round ten K2), at two of the longest stored form: red's grow to
         // one, so a second as long, beside blue's bits, is refused, and
-        // that metafile keeps its picture; deleted, blue's bits free the
+        // that metafile keeps what it has; deleted, blue's bits free the
         // room.
         assert_eq!(gpi(&l, 536, &[red, MAX_STORED_LEN as u32 - 1, 1, BITS]), GPI_OK);
         assert_eq!(gpi(&l, 536, &[copy, 0, 14, BITS]), GPI_OK);
         assert_eq!(gpi(&l, 536, &[copy, MAX_STORED_LEN as u32 - 1, 1, BITS]), GPI_ERROR);
         assert_eq!(error(), PMERR_METAFILE_LIMIT_EXCEEDED);
-        assert_eq!(shows(copy), CLR_RED, "refused, it keeps its picture");
+        assert_eq!(gpi(&l, 466, &[copy]), len, "refused, it keeps what it has");
         assert_eq!(gpi(&l, 375, &[blue]), GPI_OK);
         assert_eq!(gpi(&l, 536, &[copy, MAX_STORED_LEN as u32 - 1, 1, BITS]), GPI_OK);
     }
@@ -1406,7 +1514,7 @@ mod api_tests {
         header(&l, 2, 2, 1);
         l.guest_write_bytes(HDR + 16, &[0; 8]).unwrap();
         l.guest_write_bytes(DATA, &[0xC0, 0, 0, 0, 0xC0, 0, 0, 0]).unwrap();
-        let hbm = gpi(&l, 598, &[0, HDR, CBM_INIT, DATA, HDR]);
+        let hbm = gpi(&l, 598, &[wps, HDR, CBM_INIT, DATA, HDR]);
         // Model transform: scale ×2, move by (10, 0).
         let m: [i32; 9] = [2 << 16, 0, 0, 0, 2 << 16, 0, 10, 0, 1];
         for (i, v) in m.iter().enumerate() { l.guest_write::<i32>(TBL + 4 * i as u32, *v).unwrap(); }
@@ -1438,7 +1546,7 @@ mod api_tests {
         header(&l, 2, 2, 1);
         l.guest_write_bytes(HDR + 16, &[0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0]).unwrap();
         l.guest_write_bytes(DATA, &[0x80, 0, 0, 0, 0x40, 0, 0, 0]).unwrap();
-        let hbm = gpi(&l, 598, &[0, HDR, CBM_INIT, DATA, HDR]);
+        let hbm = gpi(&l, 598, &[wps, HDR, CBM_INIT, DATA, HDR]);
         assert_ne!(hbm, 0);
 
         // GpiDrawBits the same data, scaled ×4 into (0,0)–(7,7) inclusive.
@@ -1592,7 +1700,7 @@ mod api_tests {
         assert_ne!(hdc, 0);
         assert_eq!(win(&l, 794, &[hwnd]), hdc, "one DC per window");
         assert_eq!(win(&l, 835, &[hwnd]), hdc);
-        let hps = gpi(&l, 369, &[0, hdc, 0, GPIA_ASSOC]);
+        let hps = gpi(&l, 369, &[0, hdc, 0, PU_PELS | GPIA_ASSOC]);
         fill(&l, hps, CLR_RED, (0, 0, 3, 3));
         let surface = l.shared.window_mgr.lock_or_recover().frame_surface(hwnd).unwrap();
         assert_eq!(surface.lock().unwrap().pel(1, 1), Some(0x00FF_0000));
@@ -1652,7 +1760,7 @@ mod api_tests {
         assert_eq!(v, [1, 24, 1, 1]);
         l.guest_write::<u32>(TBL + 40, 0xDEAD).unwrap();
         assert_eq!(gpi(&l, 445, &[hps, 100, TBL]), GPI_OK, "more than there are");
-        assert_eq!(l.guest_read::<u32>(TBL + 40).unwrap(), 0xDEAD, "only 5 pairs written");
+        assert_eq!(l.guest_read::<u32>(TBL + 40).unwrap(), 0, "unused elements are 0");
         assert_eq!(gpi(&l, 445, &[hps, -1i32 as u32, TBL]), GPI_ERROR);
         assert_eq!(gpi(&l, 445, &[0xBAD, 2, TBL]), GPI_ERROR);
         let hdc = gpi(&l, 610, &[0, OD_INFO, 0, 0, 0, 0]);

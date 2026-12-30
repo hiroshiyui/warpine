@@ -15,6 +15,9 @@ pub const EVERY_CALL: &str = "every call";
 /// The table whose errors are every PM call's. The calls after it are PM's:
 /// their errors are those `WinGetLastError` gives.
 pub const EVERY_PM_CALL: &str = "every PM call";
+/// The table whose errors are every GPI call's, besides every PM call's. The
+/// calls after it are GPI's.
+pub const EVERY_GPI_CALL: &str = "every GPI call";
 /// The key that names the call whose errors a call has too.
 const LIKE: &str = "like";
 
@@ -59,6 +62,8 @@ pub struct Call<'a> {
     pub any: Option<&'a str>,
     /// Whether it is a call of PM's.
     pub pm: bool,
+    /// Whether it is one of GPI's.
+    pub gpi: bool,
     pub errors: BTreeMap<&'a str, Entry<'a>>,
 }
 
@@ -79,9 +84,10 @@ impl<'a> CallErrors<'a> {
             if let Some(name) = line.strip_prefix('[') {
                 let name = name.strip_suffix(']').ok_or_else(|| bad("no closing bracket"))?;
                 let pm = name == EVERY_PM_CALL || calls.contains_key(EVERY_PM_CALL);
+                let gpi = name == EVERY_GPI_CALL || calls.contains_key(EVERY_GPI_CALL);
                 current = name.split(", ").collect();
                 for &name in &current {
-                    if calls.insert(name, Call { pm, ..Call::default() }).is_some() { return Err(bad("a call twice")); }
+                    if calls.insert(name, Call { pm, gpi, ..Call::default() }).is_some() { return Err(bad("a call twice")); }
                 }
                 continue;
             }
@@ -118,17 +124,18 @@ impl<'a> CallErrors<'a> {
     }
 
     /// What the list says of `error` for `call`: the call's own line, that
-    /// of the one it is like, or every call's.
+    /// of the one it is like, every GPI call's or every call's.
     pub fn entry(&self, call: &str, error: &str) -> Option<Entry<'a>> {
         let own = self.calls.get(call)?;
         let like = own.like.and_then(|l| self.calls.get(l));
         let every = self.calls.get(if own.pm { EVERY_PM_CALL } else { EVERY_CALL });
-        [Some(own), like, every].into_iter().flatten().find_map(|c| c.errors.get(error)).copied()
+        let every_gpi = self.calls.get(EVERY_GPI_CALL).filter(|_| own.gpi);
+        [Some(own), like, every_gpi, every].into_iter().flatten().find_map(|c| c.errors.get(error)).copied()
     }
 }
 
 /// Whether the table `name` is one for all calls, instead of a call's.
-pub fn is_for_all(name: &str) -> bool { name == EVERY_CALL || name == EVERY_PM_CALL }
+pub fn is_for_all(name: &str) -> bool { [EVERY_CALL, EVERY_PM_CALL, EVERY_GPI_CALL].contains(&name) }
 
 /// The names and numbers of the errors (`ERROR_*`, `PMERR_*`) in a header of
 /// the SDK.

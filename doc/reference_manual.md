@@ -5195,35 +5195,168 @@ A key and the character it typed are one `WM_CHAR`, with `KC_CHAR`, the scan cod
 
 Samples: `pm_send_test`, `pm_focus_test`, `pm_input_test`, `pm_queue_test`, `pm_sysmodal_test`.
 
-### PMGPI (190 APIs: 187 implemented, 3 stub)
+### PMGPI (238 APIs: 235 implemented, 3 stub)
+
+**Errors** (ADR-0250): what `WinGetLastError` gives after a call that failed, written as [PMWIN's](#pmwin-236-apis) are; *in italics*, those not on the call's page in the *Graphics Programming Interface Programming Reference*.
+"an element's" is the error of a call kept in a segment, met when the segment is drawn.
+
+<!-- gpi-errors:begin (gen_compat render) -->
+
+| Calls | Errors |
+|---|---|
+| `DevCloseDC` | *`DC_IS_ASSOCIATED`*, *`INV_HDC`*, *`NOT_CREATED_BY_DEVOPENDC`* |
+| `DevOpenDC` | `INV_DC_TYPE`, *`INV_DRIVER_DATA`*, *`INV_DRIVER_NAME`*, *`INV_HDC`*, *`INV_LENGTH_OR_COUNT`*, *`SPL_QUEUE_NOT_FOUND`*, *`TOO_MANY_METAFILES_IN_USE`* |
+| `DevQueryCaps` | *`INV_HDC`*, *`INV_LENGTH_OR_COUNT`*, *`INV_QUERY_ELEMENT_NO`* |
+| `DevQueryDeviceNames` | *`DRIVER_NOT_FOUND`*, *`INV_LENGTH_OR_COUNT`* |
+| `GpiAnimatePalette`, `GpiSetPaletteEntries` | `INV_COLOR_DATA`, `INV_COLOR_FORMAT`, `INV_COLOR_START_INDEX`, `INV_HPAL`, `INV_LENGTH_OR_COUNT` |
+| `GpiAssociate` | `AREA_INCOMPLETE`, `DC_IS_ASSOCIATED`, `INV_HDC`, `PATH_INCOMPLETE`, `PS_IS_ASSOCIATED` |
+| `GpiBeginArea` | `ALREADY_IN_AREA`, `INV_AREA_CONTROL` |
+| `GpiBeginPath` | `ALREADY_IN_PATH`, `INV_PATH_ID` |
+| `GpiBitBlt` | `INCORRECT_DC_TYPE`, `INV_BITBLT_MIX`, `INV_BITBLT_STYLE`, `INV_COORDINATE`, `INV_LENGTH_OR_COUNT`, `NO_BITMAP_SELECTED` |
+| `GpiBox` | `INV_BOX_CONTROL`, `INV_BOX_ROUNDING_PARM`, `INV_COORDINATE`, *`INV_LENGTH_OR_COUNT`* |
+| `GpiCallSegmentMatrix` | `CALLED_SEG_IS_CHAINED`, `CALLED_SEG_IS_CURRENT`, `CALLED_SEG_NOT_FOUND`, *`COORDINATE_OVERFLOW`*, `INV_LENGTH_OR_COUNT`, `INV_MATRIX_ELEMENT`, `INV_SEG_NAME`, `INV_TRANSFORM_TYPE`, *`SEG_CALL_RECURSIVE`*, `SEG_CALL_STACK_EMPTY`, an element's |
+| `GpiCharString`, `GpiQueryColorData`, `GpiQueryDeviceBitmapFormats`, `GpiQueryFontMetrics`, `GpiQueryFonts`, `GpiQueryKerningPairs`, `GpiQuerySetIds`, `GpiQueryTextBox` | `INV_LENGTH_OR_COUNT` |
+| `GpiCharStringAt`, `GpiPolyFillet`, `GpiPolyLine`, `GpiPolyLineDisjoint`, `GpiPolyMarker`, `GpiPolySpline` | `INV_COORDINATE`, `INV_LENGTH_OR_COUNT` |
+| `GpiCharStringPos` | `INV_CHAR_POS_OPTIONS`, `INV_LENGTH_OR_COUNT`, `INV_RECT` |
+| `GpiCharStringPosAt` | `INV_CHAR_POS_OPTIONS`, `INV_COORDINATE`, `INV_LENGTH_OR_COUNT`, `INV_RECT` |
+| `GpiCloseFigure` | *`NOT_IN_PATH`* |
+| `GpiCloseSegment` | `AREA_INCOMPLETE`, `NOT_IN_SEG`, `PATH_INCOMPLETE` |
+| `GpiCombineRegion` | `INV_HRGN`, `INV_REGION_MIX_MODE`, `REGION_IS_CLIP_REGION` |
+| `GpiConvert` | `COORDINATE_OVERFLOW`, `INV_COORDINATE`, `INV_COORD_SPACE`, `INV_LENGTH_OR_COUNT` |
+| `GpiConvertWithMatrix` | `COORDINATE_OVERFLOW`, `INV_COORDINATE`, `INV_LENGTH_OR_COUNT` |
+| `GpiCopyMetaFile` | `INV_HMF`, `TOO_MANY_METAFILES_IN_USE` |
+| `GpiCreateBitmap` | `INV_INFO_TABLE`, `INV_USAGE_PARM` |
+| `GpiCreateEllipticRegion` | *`INV_COORDINATE`*, *`INV_RECT`* |
+| `GpiCreateLogColorTable` | `INV_COLOR_DATA`, `INV_COLOR_FORMAT`, `INV_COLOR_OPTIONS`, `INV_COLOR_START_INDEX`, `INV_LENGTH_OR_COUNT`, `PALETTE_SELECTED` |
+| `GpiCreateLogFont` | `INV_FONT_ATTRS`, `INV_SETID`, `SETID_IN_USE` |
+| `GpiCreatePS` | `DC_IS_ASSOCIATED`, `INV_HDC`, `INV_OR_INCOMPAT_OPTIONS`, `INV_PS_SIZE` |
+| `GpiCreatePalette` | `INV_COLOR_DATA`, `INV_COLOR_FORMAT`, `INV_COLOR_OPTIONS`, `INV_LENGTH_OR_COUNT` |
+| `GpiCreatePolygonRegion` | *`INV_AREA_CONTROL`*, *`INV_COORDINATE`*, *`INV_LENGTH_OR_COUNT`* |
+| `GpiCreateRegion` | `INV_COORDINATE`, `INV_LENGTH_OR_COUNT`, `INV_RECT` |
+| `GpiCreateRoundRectRegion` | *`INV_BOX_ROUNDING_PARM`*, *`INV_COORDINATE`* |
+| `GpiDeleteBitmap` | `BITMAP_IS_SELECTED`, `INV_HBITMAP` |
+| `GpiDeleteMetaFile` | `INV_HMF`, `METAFILE_IN_USE` |
+| `GpiDeletePalette` | `INV_HPAL`, `PALETTE_SELECTED` |
+| `GpiDeleteSegment`, `GpiDeleteSegments` | `INV_SEG_NAME` |
+| `GpiDeleteSetId` | `INV_SETID`, `SETID_IN_USE`, `SETID_NOT_FOUND` |
+| `GpiDestroyPS`, `GpiErase`, `GpiQueryArcParams`, `GpiQueryAttrMode`, `GpiQueryBackColor`, `GpiQueryBackMix`, `GpiQueryBoundaryData`, `GpiQueryCharAngle`, `GpiQueryCharBox`, `GpiQueryCharBreakExtra`, `GpiQueryCharDirection`, `GpiQueryCharExtra`, `GpiQueryCharMode`, `GpiQueryCharSet`, `GpiQueryCharShear`, `GpiQueryClipRegion`, `GpiQueryColor`, `GpiQueryCp`, `GpiQueryCurrentPosition`, `GpiQueryDefArcParams`, `GpiQueryDefCharBox`, `GpiQueryDevice`, `GpiQueryDrawingMode`, `GpiQueryLineEnd`, `GpiQueryLineJoin`, `GpiQueryLineType`, `GpiQueryLineWidth`, `GpiQueryLineWidthGeom`, `GpiQueryMarker`, `GpiQueryMarkerBox`, `GpiQueryMarkerSet`, `GpiQueryMix`, `GpiQueryNumberSetIds`, `GpiQueryPS`, `GpiQueryPalette`, `GpiQueryPattern`, `GpiQueryPatternRefPoint`, `GpiQueryPatternSet`, `GpiQueryStopDraw`, `GpiQueryTextAlignment`, `GpiResetBoundaryData`, `GpiSetCharBreakExtra`, `GpiSetCharExtra` | none |
+| `GpiDestroyRegion`, `GpiEqualRegion`, `GpiPaintRegion` | `INV_HRGN`, `REGION_IS_CLIP_REGION` |
+| `GpiDrawBits` | `INCORRECT_DC_TYPE`, `INV_BITBLT_MIX`, `INV_BITBLT_STYLE`, `INV_COORDINATE`, *`INV_INFO_TABLE`*, `INV_LENGTH_OR_COUNT`, *`NO_BITMAP_SELECTED`* |
+| `GpiDrawChain` | *`STOP_DRAW_OCCURRED`*, an element's |
+| `GpiDrawDynamics` | `INV_FOR_THIS_DC_TYPE`, an element's |
+| `GpiDrawFrom` | `INV_SEG_NAME`, `SEG_NOT_CHAINED`, `SEG_NOT_FOUND`, *`STOP_DRAW_OCCURRED`*, an element's |
+| `GpiDrawSegment` | `INV_SEG_NAME`, *`SEG_CALL_RECURSIVE`*, `SEG_NOT_FOUND`, *`STOP_DRAW_OCCURRED`*, an element's |
+| `GpiEndArea` | `NOT_IN_AREA` |
+| `GpiEndPath` | `NOT_IN_PATH` |
+| `GpiExcludeClipRectangle`, `GpiIntersectClipRectangle`, `GpiRectVisible` | `INV_COORDINATE`, `INV_RECT` |
+| `GpiFillPath` | `INV_FILL_PATH_OPTIONS`, `INV_PATH_ID`, `PATH_UNKNOWN` |
+| `GpiFloodFill` | `INV_COLOR_ATTR`, `INV_FLOOD_FILL_OPTIONS`, `NO_FILL`, `START_POINT_CLIPPED` |
+| `GpiFrameRegion`, `GpiQueryRegionBox` | *`INV_COORDINATE`*, `INV_HRGN`, `REGION_IS_CLIP_REGION` |
+| `GpiFullArc` | `INV_ARC_CONTROL`, *`INV_LENGTH_OR_COUNT`*, `INV_MULTIPLIER` |
+| `GpiImage` | `INV_IMAGE_DATA_LENGTH`, `INV_IMAGE_DIMENSION`, `INV_IMAGE_FORMAT` |
+| `GpiLine`, `GpiPointArc` | `INV_COORDINATE`, *`INV_LENGTH_OR_COUNT`* |
+| `GpiLoadBitmap` | `BITMAP_NOT_FOUND`, `INV_BITMAP_DIMENSION` |
+| `GpiLoadMetaFile` | `DOSOPEN_FAILURE`, *`INV_METAFILE`*, *`METAFILE_LIMIT_EXCEEDED`*, `TOO_MANY_METAFILES_IN_USE` |
+| `GpiMarker`, `GpiMove`, `GpiPtVisible`, `GpiSetArcParams`, `GpiSetCurrentPosition`, `GpiSetDefArcParams`, `GpiSetPatternRefPoint`, `GpiSetPel`, `GpiSetViewingLimits` | `INV_COORDINATE` |
+| `GpiModifyPath` | `INV_MODIFY_PATH_MODE`, `INV_PATH_ID`, `PATH_UNKNOWN` |
+| `GpiOffsetClipRegion`, `GpiQueryClipBox`, `GpiQueryDefViewingLimits`, `GpiQueryGraphicsField`, `GpiQueryPageViewport`, `GpiQueryViewingLimits`, `GpiSetCharAngle`, `GpiSetCharBox`, `GpiSetMarkerBox` | *`INV_COORDINATE`* |
+| `GpiOffsetRegion`, `GpiPtInRegion` | `INV_COORDINATE`, `INV_HRGN`, `REGION_IS_CLIP_REGION` |
+| `GpiOpenSegment` | `ALREADY_IN_SEG`, `AREA_INCOMPLETE`, `DYNAMIC_SEG_ZERO_INV`, `INV_MODE_FOR_OPEN_DYN`, `INV_MODE_FOR_REOPEN_SEG`, `INV_SEG_NAME`, `PATH_INCOMPLETE`, `UNCHAINED_SEG_ZERO_INV` |
+| `GpiOutlinePath`, `GpiStrokePath` | `INV_PATH_ID`, `INV_RESERVED_FIELD`, `PATH_UNKNOWN` |
+| `GpiPartialArc` | `INV_ANGLE_PARM`, `INV_COORDINATE`, *`INV_LENGTH_OR_COUNT`*, `INV_MULTIPLIER` |
+| `GpiPathToRegion` | *`INV_FILL_PATH_OPTIONS`*, `INV_PATH_ID`, `PATH_UNKNOWN` |
+| `GpiPlayMetaFile` | `INV_HMF`, *`INV_IN_SEG`*, `INV_LENGTH_OR_COUNT`, `INV_METAFILE`, `INV_PLAY_METAFILE_OPTION`, `STOP_DRAW_OCCURRED` |
+| `GpiPolyFilletSharp` | `INV_COORDINATE`, `INV_LENGTH_OR_COUNT`, `INV_SHARPNESS_PARM` |
+| `GpiPolygons` | `ALREADY_IN_AREA`, `INV_AREA_CONTROL`, *`INV_COORDINATE`*, *`INV_LENGTH_OR_COUNT`* |
+| `GpiPop` | `INV_LENGTH_OR_COUNT`, `SEG_CALL_STACK_EMPTY` |
+| `GpiQueryAttrs`, `GpiQueryDefAttrs` | `INV_PRIMITIVE_TYPE`, `UNSUPPORTED_ATTR` |
+| `GpiQueryBitmapBits`, `GpiSetBitmapBits` | `INCORRECT_DC_TYPE`, `INV_INFO_TABLE`, `INV_LENGTH_OR_COUNT`, `INV_SCAN_START`, `NO_BITMAP_SELECTED` |
+| `GpiQueryBitmapDimension`, `GpiQueryBitmapInfoHeader`, `GpiQueryBitmapParameters`, `GpiSetBitmapDimension` | `INV_HBITMAP` |
+| `GpiQueryBitmapHandle` | `ID_HAS_NO_BITMAP`, `INV_SETID` |
+| `GpiQueryCharStringPos` | `INV_CHAR_POS_OPTIONS`, `INV_LENGTH_OR_COUNT` |
+| `GpiQueryCharStringPosAt` | `INV_CHAR_POS_OPTIONS`, `INV_COORDINATE`, `INV_LENGTH_OR_COUNT` |
+| `GpiQueryColorIndex`, `GpiQueryNearestColor` | `INV_COLOR_OPTIONS`, `INV_RGBCOLOR` |
+| `GpiQueryDefaultViewMatrix`, `GpiQueryModelTransformMatrix`, `GpiQueryViewingTransformMatrix` | `INV_LENGTH_OR_COUNT`, *`INV_MATRIX_ELEMENT`* |
+| `GpiQueryDrawControl` | `INV_DRAW_CONTROL`, `INV_MICROPS_DRAW_CONTROL` |
+| `GpiQueryInitialSegmentAttrs` | `INV_SEG_ATTR` |
+| `GpiQueryLogColorTable` | `INV_COLOR_OPTIONS`, `INV_COLOR_START_INDEX`, `INV_LENGTH_OR_COUNT`, `PALETTE_SELECTED` |
+| `GpiQueryLogicalFont` | `INV_LENGTH_OR_COUNT`, `INV_SETID`, `SETID_IN_USE` |
+| `GpiQueryMetaFileBits` | `INV_HMF`, `INV_METAFILE_LENGTH`, `INV_METAFILE_OFFSET` |
+| `GpiQueryMetaFileLength` | `INV_HMF` |
+| `GpiQueryNearestPaletteIndex` | *`INV_HPAL`* |
+| `GpiQueryPaletteInfo` | `INV_COLOR_OPTIONS`, `INV_COLOR_START_INDEX`, `INV_HPAL`, `INV_LENGTH_OR_COUNT` |
+| `GpiQueryPel` | `INV_COORDINATE`, `NO_BITMAP_SELECTED`, `PEL_IS_CLIPPED`, `PEL_NOT_AVAILABLE` |
+| `GpiQueryRGBColor` | `INV_COLOR_INDEX`, `INV_COLOR_OPTIONS` |
+| `GpiQueryRealColors` | `INV_COLOR_OPTIONS`, `INV_COLOR_START_INDEX`, `INV_LENGTH_OR_COUNT` |
+| `GpiQueryRegionRects` | `INV_COORDINATE`, `INV_HRGN`, `INV_RECT`, `INV_REGION_CONTROL`, `REGION_IS_CLIP_REGION` |
+| `GpiQuerySegmentAttrs` | `INV_SEG_ATTR`, `INV_SEG_NAME`, `SEG_NOT_FOUND` |
+| `GpiQuerySegmentNames` | `INV_LENGTH_OR_COUNT`, `INV_SEG_NAME` |
+| `GpiQuerySegmentPriority` | `INV_ORDERING_PARM`, `INV_SEG_NAME`, `SEG_NOT_CHAINED`, `SEG_NOT_FOUND` |
+| `GpiQuerySegmentTransformMatrix` | `INV_LENGTH_OR_COUNT`, `INV_SEG_NAME`, `SEG_NOT_FOUND` |
+| `GpiQueryWidthTable` | `INV_FIRST_CHAR`, `INV_LENGTH_OR_COUNT` |
+| `GpiRectInRegion` | `INV_COORDINATE`, `INV_HRGN`, `INV_RECT`, `REGION_IS_CLIP_REGION` |
+| `GpiRemoveDynamics` | `INV_FOR_THIS_DC_TYPE`, `INV_SEG_NAME`, an element's |
+| `GpiResetPS` | `INV_RESET_OPTIONS` |
+| `GpiResizePalette` | *`INV_HPAL`*, *`INV_LENGTH_OR_COUNT`* |
+| `GpiRestorePS` | `INV_ID`, `NOT_IN_DRAW_MODE` |
+| `GpiRotate`, `GpiScale`, `GpiTranslate` | *`COORDINATE_OVERFLOW`*, *`INV_COORDINATE`*, *`INV_MATRIX_ELEMENT`*, `INV_TRANSFORM_TYPE` |
+| `GpiSaveMetaFile` | `DOSOPEN_FAILURE`, `INSUFFICIENT_DISK_SPACE`, `INV_HMF`, *`INV_METAFILE`*, `METAFILE_IN_USE` |
+| `GpiSavePS` | `NOT_IN_DRAW_MODE` |
+| `GpiSelectPalette` | `INV_HPAL` |
+| `GpiSetAttrMode` | `INV_ATTR_MODE` |
+| `GpiSetAttrs`, `GpiSetDefAttrs` | `INV_BACKGROUND_COL_ATTR`, *`INV_BACKGROUND_MIX_ATTR`*, *`INV_CHAR_ALIGN_ATTR`*, `INV_CHAR_ANGLE_ATTR`, `INV_CHAR_DIRECTION_ATTR`, `INV_CHAR_MODE_ATTR`, `INV_CHAR_SET_ATTR`, `INV_CHAR_SHEAR_ATTR`, `INV_COLOR_ATTR`, `INV_COORDINATE`, `INV_GEOM_LINE_WIDTH_ATTR`, `INV_LINE_END_ATTR`, `INV_LINE_JOIN_ATTR`, `INV_LINE_TYPE_ATTR`, `INV_LINE_WIDTH_ATTR`, `INV_MARKER_SET_ATTR`, `INV_MARKER_SYMBOL_ATTR`, `INV_MIX_ATTR`, `INV_PATTERN_ATTR`, `INV_PATTERN_SET_ATTR`, `INV_PRIMITIVE_TYPE`, `UNSUPPORTED_ATTR` |
+| `GpiSetBackColor` | `INV_BACKGROUND_COL_ATTR` |
+| `GpiSetBackMix` | *`INV_BACKGROUND_MIX_ATTR`* |
+| `GpiSetBitmap` | `BITMAP_IN_USE`, *`INCORRECT_DC_TYPE`*, `INV_HBITMAP` |
+| `GpiSetBitmapId` | `BITMAP_IN_USE`, `INV_HBITMAP`, `INV_SETID`, `SETID_IN_USE` |
+| `GpiSetCharDirection` | `INV_CHAR_DIRECTION_ATTR` |
+| `GpiSetCharMode` | `INV_CHAR_MODE_ATTR` |
+| `GpiSetCharSet` | `INV_CHAR_SET_ATTR` |
+| `GpiSetCharShear` | `INV_CHAR_SHEAR_ATTR`, `INV_COORDINATE` |
+| `GpiSetClipPath` | `INV_CLIP_PATH_OPTIONS`, `INV_PATH_ID`, `PATH_UNKNOWN` |
+| `GpiSetClipRegion` | `HRGN_BUSY`, `INV_HRGN` |
+| `GpiSetColor` | `INV_COLOR_ATTR` |
+| `GpiSetCp` | `INV_CODEPAGE` |
+| `GpiSetDefViewingLimits` | `INV_COORDINATE`, *`INV_VIEWING_LIMITS`* |
+| `GpiSetDefaultViewMatrix`, `GpiSetModelTransformMatrix` | *`COORDINATE_OVERFLOW`*, `INV_LENGTH_OR_COUNT`, `INV_MATRIX_ELEMENT`, `INV_TRANSFORM_TYPE` |
+| `GpiSetDrawControl` | `INV_DRAW_CONTROL`, `INV_DRAW_VALUE`, `INV_IN_SEG`, `INV_MICROPS_DRAW_CONTROL` |
+| `GpiSetDrawingMode` | `INV_DRAWING_MODE`, `INV_IN_SEG` |
+| `GpiSetGraphicsField` | `INV_COORDINATE`, `INV_GRAPHICS_FIELD` |
+| `GpiSetInitialSegmentAttrs` | `INV_SEG_ATTR`, `INV_SEG_ATTR_VALUE` |
+| `GpiSetLineEnd` | `INV_LINE_END_ATTR` |
+| `GpiSetLineJoin` | `INV_LINE_JOIN_ATTR` |
+| `GpiSetLineType` | `INV_LINE_TYPE_ATTR` |
+| `GpiSetLineWidth` | `INV_LINE_WIDTH_ATTR` |
+| `GpiSetLineWidthGeom` | `INV_GEOM_LINE_WIDTH_ATTR` |
+| `GpiSetMarker` | `INV_MARKER_SYMBOL_ATTR` |
+| `GpiSetMarkerSet` | `INV_MARKER_SET_ATTR` |
+| `GpiSetMetaFileBits` | `INV_HMF`, `INV_METAFILE_LENGTH`, `INV_METAFILE_OFFSET`, *`METAFILE_LIMIT_EXCEEDED`* |
+| `GpiSetMix` | `INV_MIX_ATTR` |
+| `GpiSetPS` | `INV_FOR_THIS_DC_TYPE`, `INV_OR_INCOMPAT_OPTIONS`, `INV_PS_SIZE` |
+| `GpiSetPageViewport` | `INV_COORDINATE`, `INV_PAGE_VIEWPORT` |
+| `GpiSetPattern` | `INV_PATTERN_ATTR` |
+| `GpiSetPatternSet` | `INV_PATTERN_SET_ATTR` |
+| `GpiSetRegion` | `INV_COORDINATE`, `INV_HRGN`, `INV_LENGTH_OR_COUNT`, `INV_RECT`, `REGION_IS_CLIP_REGION` |
+| `GpiSetSegmentAttrs` | `INV_SEG_ATTR`, `INV_SEG_ATTR_VALUE`, `INV_SEG_NAME`, `SEG_NOT_FOUND` |
+| `GpiSetSegmentPriority` | `INV_ORDERING_PARM`, `INV_SEG_NAME`, `SEG_AND_REFSEG_ARE_SAME`, `SEG_NOT_FOUND` |
+| `GpiSetSegmentTransformMatrix` | *`COORDINATE_OVERFLOW`*, *`INV_IN_SEG`*, `INV_LENGTH_OR_COUNT`, `INV_MATRIX_ELEMENT`, `INV_SEG_NAME`, `INV_TRANSFORM_TYPE`, `SEG_NOT_FOUND` |
+| `GpiSetStopDraw` | `INV_STOP_DRAW_VALUE` |
+| `GpiSetTextAlignment` | `INV_CHAR_ALIGN_ATTR` |
+| `GpiSetViewingTransformMatrix` | `INV_IN_SEG`, `INV_LENGTH_OR_COUNT`, `INV_MATRIX_ELEMENT`, `INV_TRANSFORM_TYPE` |
+| `GpiWCBitBlt` | `INCORRECT_DC_TYPE`, `INV_BITBLT_MIX`, `INV_BITBLT_STYLE`, `INV_COORDINATE`, `INV_HBITMAP`, `INV_LENGTH_OR_COUNT`, `NO_BITMAP_SELECTED` |
+| every call | *`INVALID_PARAMETERS`*, `INV_HPS`, `INV_IN_AREA`, `INV_IN_PATH`, `INV_IN_RETAIN_MODE`, `INV_MICROPS_FUNCTION`, `PS_BUSY`, *`SEG_CALL_STACK_FULL`*, *`SEG_STORE_LIMIT_EXCEEDED`* |
+
+<!-- gpi-errors:end -->
+
+**Where a call may be made:** what the *GPI Reference* (*GPI Function Context*) forbids inside an area or a path, in a micro space or while a segment is only kept is refused before it does anything (`pm_gpi_rules.rs`).
 
 Drawing primitives (incl.
 arcs, area patterns and line widths), fonts, mix modes and read-back, colour tables, line types, memory device contexts, bitmaps (uncompressed 1/4/8/24/32-bit or RLE4 / RLE8 / RLE24) and bit-block transfers (the `Dev*` entry points are exported by PMGPI too).
 Resource calls — `GpiLoadBitmap`, `WinLoadString`, `WinLoadMenu`, `WinLoadAccelTable`, `WinDlgBox` / `WinLoadDlg`, `WinCreateStdWindow(FCF_MENU)`, `DosGetResource`, `DosQueryResourceSize` — load from the module their `hmod` names:
 `NULLHANDLE` for the executable, else a DLL loaded with `DosLoadModule` (or imported). **Pattern sets**:
-`GpiSetBitmapId` tags a bitmap with a local identifier (1–254, not one a logical font or another bitmap holds:
-`PMERR_SETID_IN_USE`), `GpiQueryBitmapHandle` gives it back, and `GpiSetPatternSet` with it makes the bitmap's lower-left 8 × 8 pels the area pattern (black pels clear, the others in the foreground colour, repeated from the reference point); `LCID_DEFAULT` brings the `PATSYM_*` symbols back, as `GpiDeleteSetId` of the identifier does; a font's identifier is refused (`PMERR_INV_PATTERN_SET_ATTR`).
-
-**Implemented:**
-DevCloseDC (604), DevEscape (605), DevOpenDC (610), DevPostDeviceModes (609), DevQueryCaps (606), DevQueryHardcopyCaps (608), GpiAssociate (351), GpiBeginArea (352), GpiBeginPath (354), GpiBitBlt (355), GpiBox (356), GpiCharString (358),
-GpiCharStringAt (359), GpiCharStringPos (580), GpiCharStringPosAt (581), GpiCloseFigure (360), GpiCloseSegment (361), GpiCombineRegion (362), GpiConvert (364), GpiCopyMetaFile (365), GpiConvertWithMatrix (618), GpiCreateBitmap (598),
-GpiCreateLogColorTable (592), GpiCreateLogFont (368), GpiCreatePS (369), GpiCreateEllipticRegion (662), GpiCreatePolygonRegion (663), GpiCreateRegion (370), GpiCreateRoundRectRegion (661), GpiDeleteBitmap (371), GpiDeleteMetaFile (375),
-GpiDeleteSegment (376), GpiDeleteSegments (377), GpiDeleteSetId (378), GpiDestroyPS (379), GpiDestroyRegion (611), GpiDrawBits (603), GpiDrawChain (380), GpiDrawSegment (383), GpiEndArea (385), GpiEndPath (387), GpiEqualRegion (388),
-GpiErase (389), GpiExcludeClipRectangle (391), GpiFillPath (392), GpiFrameRegion (617), GpiFullArc (393), GpiIntersectClipRectangle (396), GpiLine (398), GpiLoadBitmap (399), GpiLoadMetaFile (401), GpiModifyPath (403), GpiMove (404),
-GpiOffsetClipRegion (405), GpiOffsetRegion (407), GpiOpenSegment (408), GpiOutlinePath (563), GpiPaintRegion (409), GpiPlayMetaFile (411), GpiPartialArc (612), GpiPathToRegion (559), GpiPointArc (412), GpiPolyFillet (413),
-GpiPolyFilletSharp (414), GpiPolygons (650), GpiPolyLine (415), GpiPolySpline (417), GpiPtInRegion (419), GpiQueryArcParams (422), GpiQueryAttrs (583), GpiQueryBackColor (424), GpiQueryBackMix (425), GpiQueryBitmapBits (599),
-GpiQueryBitmapHandle (427), GpiQueryBitmapInfoHeader (601), GpiQueryBitmapParameters (573), GpiQueryCharAngle (429), GpiQueryCharBox (430), GpiQueryCharBreakExtra (615), GpiQueryCharDirection (431), GpiQueryCharExtra (613),
-GpiQueryCharMode (432), GpiQueryCharShear (434), GpiQueryCharStringPos (584), GpiQueryCharStringPosAt (585), GpiQueryClipBox (435), GpiQueryClipRegion (436), GpiQueryColor (437), GpiQueryColorIndex (439), GpiQueryCp (440),
-GpiQueryCurrentPosition (441), GpiQueryDefArcParams (567), GpiQueryDefAttrs (590), GpiQueryDefaultViewMatrix (443), GpiQueryDefViewingLimits (569), GpiQueryDeviceBitmapFormats (445), GpiQueryDrawingMode (447), GpiQueryFontMetrics (453),
-GpiQueryFonts (586), GpiQueryGraphicsField (454), GpiQueryLineEnd (457), GpiQueryLineJoin (458), GpiQueryLineType (459), GpiQueryLineWidth (460), GpiQueryLineWidthGeom (461), GpiQueryMetaFileBits (465), GpiQueryMetaFileLength (466),
-GpiQueryLogColorTable (593), GpiQueryMix (467), GpiQueryModelTransformMatrix (468), GpiQueryPageViewport (472), GpiQueryPattern (473), GpiQueryPatternRefPoint (474), GpiQueryPatternSet (475), GpiQueryPel (476), GpiQueryPS (471),
-GpiQueryRegionBox (481), GpiQueryRegionRects (587), GpiQueryRGBColor (479), GpiQuerySegmentNames (483), GpiQueryTextAlignment (648), GpiQueryTextBox (489), GpiQueryViewingLimits (490), GpiQueryViewingTransformMatrix (491),
-GpiQueryWidthTable (492), GpiRectInRegion (494), GpiResetPS (498), GpiRestorePS (499), GpiSaveMetaFile (500), GpiRotate (566), GpiSavePS (501), GpiScale (565), GpiSetArcParams (502), GpiSetAttrs (588), GpiSetBackColor (504),
-GpiSetBackMix (505), GpiSetBitmap (506), GpiSetBitmapBits (602), GpiSetBitmapId (508), GpiSetCharAngle (509), GpiSetCharBox (510), GpiSetCharBreakExtra (616), GpiSetCharDirection (511), GpiSetCharExtra (614), GpiSetCharMode (512),
-GpiSetCharSet (513), GpiSetCharShear (514), GpiSetClipPath (515), GpiSetClipRegion (516), GpiSetColor (517), GpiSetCp (518), GpiSetDefArcParams (570), GpiSetDefAttrs (591), GpiSetDefaultViewMatrix (520), GpiSetDefViewingLimits (572),
-GpiSetDrawingMode (522), GpiSetGraphicsField (526), GpiSetLineEnd (528), GpiSetLineJoin (529), GpiSetLineType (530), GpiSetLineWidth (531), GpiSetLineWidthGeom (532), GpiSetMetaFileBits (536), GpiSetMix (537),
-GpiSetModelTransformMatrix (538), GpiSetPageViewport (540), GpiSetPattern (541), GpiSetPatternRefPoint (542), GpiSetPatternSet (543), GpiSetPel (544), GpiSetPS (539), GpiSetRegion (546), GpiSetTextAlignment (649), GpiSetViewingLimits (552),
-GpiSetViewingTransformMatrix (553), GpiStrokePath (554), GpiTranslate (564), GpiWCBitBlt (557)
+`GpiSetBitmapId` tags a bitmap that is in no device context with a local identifier (1–254, not one a logical font or another bitmap holds:
+`PMERR_SETID_IN_USE`), `GpiQueryBitmapHandle` gives it back, and `GpiSetPatternSet` with it makes the bitmap's lower-left 8 × 8 pels the area pattern (black pels clear, the others in the foreground colour, repeated from the reference point);
+`LCID_DEFAULT` brings the `PATSYM_*` symbols back; an identifier that is selected cannot be deleted (`PMERR_SETID_IN_USE`); a font's identifier is refused (`PMERR_INV_PATTERN_SET_ATTR`).
 
 `GpiPolyLine` draws lines from the current position through the given points (one figure:
 a line style continues around corners, and XOR corners are drawn once) and leaves the current position at the last point; zero points draw nothing, a negative count fails with `PMERR_INV_LENGTH_OR_COUNT`.
@@ -5253,7 +5386,8 @@ the destination may be a source), `GpiQueryRegionBox` (a null region gives left 
 `GpiSetClipRegion` selects a clip region and returns the old one, which is the application's to destroy; while selected only the clip calls may change it (`PMERR_REGION_IS_CLIP_REGION`, another PS:
 `PMERR_HRGN_BUSY`) and it is destroyed with the presentation space.
 `GpiIntersectClipRectangle` / `GpiExcludeClipRectangle` take an inclusive rectangle and create a clip region when there is none, `GpiOffsetClipRegion` moves it, `GpiQueryClipBox` reports the inclusive bounds of everything that clips (right < left when nothing is left).
-Every drawing call through the presentation space — GPI primitives, text, areas, paths, `GpiBitBlt` / `WinDrawBitmap`, `WinFillRect`, `WinDrawText`, `WinDrawBorder` — keeps only the pels inside its clip region and clip path; `GpiQueryPel` is not clipped.
+Every drawing call through the presentation space — GPI primitives, text, areas, paths, `GpiBitBlt` / `WinDrawBitmap`, `WinFillRect`, `WinDrawText`, `WinDrawBorder` — keeps only the pels inside its clip region and clip path; `GpiQueryPel` tells no pel outside them (`GPI_ALTERROR`, `PMERR_PEL_IS_CLIPPED`).
+`GpiPtVisible` and `GpiRectVisible` say whether a point or rectangle in world coordinates lies inside them.
 At most 16384 rectangles per region (more fails with `PMERR_INSUFFICIENT_MEMORY`), 16384 regions, coordinates within ±2²⁷.
 **Regions of a shape** hold the pels the shape paints (ADR-0218, unverified):
 `GpiCreateEllipticRegion` the ellipse that fills a region's rectangle, `GpiCreateRoundRectRegion` the box `GpiBox` fills from the current position to the point, with its rounding (a negative one is `PMERR_INV_BOX_ROUNDING_PARM`), `GpiCreatePolygonRegion` the polygons `GpiPolygons` fills with the same options.
@@ -5279,7 +5413,7 @@ Of the options (at most 13, else `PMERR_INV_LENGTH_OR_COUNT`), `PMF_RESET` = `RE
 The stored form is Warpine's own (`metafile_codec.rs`, ADR-0212):
 the signature `WRPMETA` and `0x1A`, a version, the description's length, the picture's width and height in pels, its units and its deflated length (28 bytes), then the description in UTF-8 and the picture deflated, rows from the top, three bytes a pel; at most 4096 pels a side and 4 194 304 in all.
 `GpiQueryMetaFileLength` gives its length (`GPI_ALTERROR` for a handle that is none) and `GpiQueryMetaFileBits` a part of it (`PMERR_INV_METAFILE_OFFSET`, `PMERR_INV_METAFILE_LENGTH` outside it).
-`GpiSetMetaFileBits` writes into it, growing it; the bits are kept and read back as written (a transfer in parts), and whenever they are a whole metafile from their start they become the picture and description; until then the picture stays.
+`GpiSetMetaFileBits` writes into it, growing it; the bits are kept and read back as written (a transfer in parts), and whenever they are a whole metafile from their start they become the picture and description; until then nothing plays (`PMERR_INV_METAFILE`).
 `GpiSaveMetaFile` writes a new file, never replacing one (`PMERR_DOSOPEN_FAILURE`), and then deletes the handle (bits that are no whole metafile:
 `PMERR_INV_METAFILE`; the clipboard's metafile:
 `PMERR_METAFILE_IN_USE`, as for `GpiDeleteMetaFile`); `GpiLoadMetaFile` reads one (`PMERR_DOSOPEN_FAILURE` without the file, `PMERR_INV_METAFILE` for another format:
@@ -5303,21 +5437,42 @@ Errors follow the reference:
 A geometric line width (`GpiSetLineWidthGeom`) is in world coordinates:
 `GpiStrokePath` and `GpiModifyPath` scale it with the transform as they do the path.
 
-**Segments** (ADR-0201, `pm_segment.rs`).
-In a presentation space made by `GpiCreatePS` (not `GPIT_MICRO`; the cached PSs of `WinGetPS` and `WinBeginPaint` refuse segments with `PMERR_INV_MICROPS_FUNCTION`), `GpiOpenSegment(id)` … `GpiCloseSegment` keeps what the primitives between them draw when `GpiSetDrawingMode` retains:
-`DM_RETAIN` keeps without drawing, `DM_DRAWANDRETAIN` keeps and draws, `DM_DRAW` (the default) only draws; outside a segment primitives are drawn in every mode.
-`GpiDrawSegment` draws a kept segment again into the PS's current target and clip, `GpiDrawChain` every segment in the order they were first opened; `GpiDeleteSegment(s)` deletes them, `GpiQuerySegmentNames` lists their names.
-What is kept is the drawing as it came out, so later changes of transform or attributes do not change a kept segment.
-Opening a segment again empties it in place; at most 4096 segments and 65 536 kept operations a PS.
+**Markers** (`GpiMarker`, `GpiPolyMarker`): the ten `MARKSYM_*` in Warpine's own drawing, in a box of 9 pels unless `GpiSetMarkerBox` gives another. With `GpiSetMarkerSet` the symbol is a character of a logical font, scaled to the box.
+
+**Images and flood fills.**
+`GpiImage` draws one bit a pel, the top row first, at the current position: the ones in the image's colour, the zeros in its background colour. The pels are not scaled by the transforms.
+`GpiFloodFill` fills from the current position with the area's pattern, up to a boundary colour (`FF_BOUNDARY`) or as far as the colour reaches (`FF_SURFACE`), over pels that touch side by side.
+
+**Segments** (ADR-0250; `pm_segment.rs`, `pm_segstore.rs`, `pm_element.rs`, `pm_drawctl.rs`).
+A segment keeps the calls made between `GpiOpenSegment` and `GpiCloseSegment` as *elements*, and carries them out by the same code each time it is drawn: with the transforms, the target and the clip region of that moment.
+- **Which calls are kept:** those that make drawing orders in the *GPI Reference*. The others are carried out at once, in every mode. `GpiDrawBits` keeps a copy of its bits, `GpiWCBitBlt` the bitmap's handle.
+- **When:** `GpiSetDrawingMode` holds for chained segments: `DM_RETAIN` keeps, `DM_DRAWANDRETAIN` keeps and draws, `DM_DRAW` draws only. An unchained segment is always kept. Outside a segment, calls draw at once.
+- **A micro presentation space** (`GPIT_MICRO`, `WinGetPS`, `WinBeginPaint`) has no segments (`PMERR_INV_MICROPS_FUNCTION`).
+- **Opening one that is there** goes only in `DM_RETAIN`; the new elements then stand before the old ones. `GpiDeleteSegment` first makes it anew.
+- **Attributes of a segment** (`GpiSetInitialSegmentAttrs` for the next ones, `GpiSetSegmentAttrs`): visible, chained, dynamic, fast chaining, and those kept for later calls (detectable, propagation).
+- **Drawing:** `GpiDrawChain`, `GpiDrawFrom` by the order of the chain (`GpiSetSegmentPriority`), `GpiDrawSegment` one alone. Attributes and position start at their defaults, unless the segment has `ATTR_FASTCHAIN`.
+- **`GpiCallSegmentMatrix`** draws an unchained segment inside another drawing, with the caller's attributes, at most 64 deep.
+- **Transforms:** a segment drawn from the chain starts with its segment transform (`GpiSetSegmentTransformMatrix`) as the model transform; with `ATTR_FASTCHAIN` that of the drawing call comes first.
+  A called segment starts with the caller's model transform, the call's own combined with it as the call says, and then its segment transform; the caller's comes back afterwards.
+  After the model transform come the viewing transform, which is the one set when the segment was first opened (`GpiSetViewingTransformMatrix` holds for nothing outside segments), and the default view matrix.
+- **`AM_PRESERVE`** (`GpiSetAttrMode`) keeps the value an attribute call replaces; `GpiPop` brings it back, and a segment's end what it left.
+- **Dynamic segments** are drawn over a picture with exclusive-or by `GpiDrawDynamics`, and taken away again by `GpiRemoveDynamics`.
+- **`GpiSetDrawControl`:**
+  `DCTL_DISPLAY` off draws nothing, `DCTL_BOUNDARY` collects the bounds for `GpiQueryBoundaryData` (in model space), `DCTL_ERASE` erases before segments are drawn, `DCTL_DYNAMIC` draws the dynamic ones with the others.
+  `DCTL_CORRELATE` is only stored.
+- **`GpiSetStopDraw`** from another thread ends a drawing with the warning `PMERR_STOP_DRAW_OCCURRED`. Every other call on a space that is drawing in another thread is `PMERR_PS_BUSY`.
+- **Limits:** 16 378 segments and 64 MB a presentation space, 256 MB a process.
 
 **Palettes** (the palette manager, `pm_palette.rs`):
 GpiCreatePalette (594), GpiDeletePalette (577), GpiSelectPalette (578), GpiQueryPalette (579), GpiSetPaletteEntries (596), GpiAnimatePalette (595), GpiResizePalette (666), GpiQueryPaletteInfo (597), GpiQueryNearestPaletteIndex (667), and PMWIN's WinRealizePalette (941).
 - While a palette is selected into a presentation space, colour index *i* draws in its entry *i*. Selecting `NULLHANDLE` takes it out.
   A change of its entries counts at once in every presentation space it is selected in; what is drawn already keeps its colours.
 - `WinRealizePalette` has nothing to realize, as Warpine's surfaces hold true colour: 0 colours changed.
-- `GpiAnimatePalette` returns how many entries changed. A palette still selected cannot be deleted (`PMERR_PALETTE_SELECTED`). The nearest entry is the one with the least sum of squared differences of red, green and blue.
+- `GpiAnimatePalette` changes only entries that have `PC_RESERVED`, and returns how many.
+- `GpiQueryPaletteInfo` with `hpal` 0 gives the default colours, with `LCOLOPT_INDEX` each colour after its index.
+- A palette still selected cannot be deleted (`PMERR_PALETTE_SELECTED`). The nearest entry is the one with the least sum of squared differences of red, green and blue.
 - Warpine's own choices (unverified, ADR-0191):
-  at most 4096 entries a palette and 256 palettes a process; only `LCOLF_CONSECRGB` tables (`PMERR_INV_COLOR_FORMAT`); an index past the palette's end draws in its default colour; the flags in an entry's high byte are kept and ignored; `GpiQueryPaletteInfo` with a count of 0 gives the palette's size, and with `hpal` 0 it asks about the one selected in `hps`.
+  at most 4096 entries a palette and 256 palettes a process; only `LCOLF_CONSECRGB` tables (`PMERR_INV_COLOR_FORMAT`); an index past the palette's end draws in its default colour; `PC_EXPLICIT` in an entry's high byte is kept and ignored; `GpiQueryPaletteInfo` with a count of 0 gives how many elements there are.
 
 **Presentation-space state.**
 `GpiSavePS` saves the whole state of a presentation space — attributes, current position, transforms, page viewport, viewing limits, graphics field, clip path, the selected clip region (handle and contents), colour table, logical fonts — and returns its level (1 = the first save; at most 256 levels, then `PMERR_INSUFFICIENT_MEMORY`).
@@ -5325,14 +5480,12 @@ GpiCreatePalette (594), GpiDeletePalette (577), GpiSelectPalette (578), GpiQuery
 the levels above are discarded, their clip regions destroyed, and a clip region selected since the save is destroyed too (Warpine's choice), while the saved clip region gets its saved contents back, so Save → `GpiIntersectClipRectangle` → draw → Restore returns the old clip (in a new region when the old one was destroyed or is now selected into another presentation space).
 A logical colour table holds at most 4096 entries (`GpiCreateLogColorTable` fails with `PMERR_INSUFFICIENT_MEMORY` beyond), and `GpiCreateLogFont` takes local identifiers 1–254 (`PMERR_INV_SETID` otherwise).
 0 or a missing level fails with `PMERR_INV_ID`. Not saved: the window, device context, bitmap and open area / path brackets. `GpiResetPS`:
-`GRES_ATTRS` resets the attributes, the model transform, the current position, the clip path and viewing limits and ends open brackets; `GRES_SEGMENTS` also releases the clip region (deselected, not destroyed) and resets the viewing transform, default view matrix and graphics field; `GRES_ALL` also deletes the logical fonts and resets the colour table.
-Every level restores the presentation space's defaults, which it keeps:
-the default arc parameters (`GpiSetDefArcParams` / `GpiQueryDefArcParams`; a unit circle at first) and attributes (`GpiSetDefAttrs` / `GpiQueryDefAttrs`, the bundles and masks of `GpiSetAttrs`; an invalid value changes none;
-`GpiSetAttrs`' default mask and `GpiQueryAttrs`' default report use them) and viewing limits (`GpiSetDefViewingLimits` / `GpiQueryDefViewingLimits`; none at first, `GpiSetPS` keeps them).
-Setting a default changes a current value that equals the old default ("currently set to the default value", the PM Reference), never one set otherwise.
-`GpiSetAttrs` / `GpiQueryAttrs` take `LINEBUNDLE`, `CHARBUNDLE`, `MARKERBUNDLE`, `AREABUNDLE`, `IMAGEBUNDLE` with the `LBB_*` / `CBB_*` / `MBB_*` / `ABB_*` / `IBB_*` masks (a default mask resets attributes, the query returns which are default);
-colour, background colour, mix and background mix are one value for all primitive types in Warpine, the `CHARBUNDLE`'s mode (`usPrecision`), angle, shear, direction, text alignment (`usTextAlign`:
-horizontal `TA_*` | vertical `TA_*`), extra and break extra are the attributes of `GpiSetCharMode` … `GpiSetCharBreakExtra`, checked the same way (an invalid value fails the call with the same `PMERR_INV_CHAR_*` and changes nothing), and the attributes it does not model (marker attributes, pattern set) are accepted and reported as default.
+`GRES_ATTRS` closes an open segment, area or path, and resets attributes, position, model transform, clip path and viewing limits to their defaults; `GRES_SEGMENTS` also deletes the segments, destroys the clip region and resets the other transforms, the graphics field, the modes, the draw controls and the defaults themselves; `GRES_ALL` also the logical fonts and the colour table.
+**Attributes** (`pm_attrs.rs`).
+Lines, characters, markers, areas and images have a colour, a background colour and mixes of their own: `GpiSetAttrs` sets one kind's, `GpiSetColor` and its kin all of them, and `GpiQueryColor` tells the characters'.
+A presentation space keeps a default for each attribute (`GpiSetDefAttrs`, `GpiSetDefArcParams`, `GpiSetDefViewingLimits`). A current value that is the default follows it.
+A single call takes the `*_DEFAULT` value for the default, and its query then tells that value. In a bundle such a value is an error: the default mask of `GpiSetAttrs` selects defaults.
+
 `GpiQueryPS` returns the creation options (`PU_*`, `GPIF_*`, `GPIT_*`, `GPIA_*`) and the page size; `GpiSetPS` changes units, format and size and resets the presentation space (`GRES_ALL`, `GRES_SEGMENTS` with `PS_NORESET`).
 
 **Coordinate spaces.**

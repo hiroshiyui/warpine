@@ -21,6 +21,10 @@ use super::pm_xform::Xform;
 /// GpiCharStringAt read from the guest (bounds the host allocation).
 const MAX_TEXT_BOX_CHARS: i32 = 4096;
 
+/// The first multiplier of `GpiFullArc` and `GpiPartialArc`, FIXED, that is
+/// none: 255 is "the implementation limit"; a negative one is none either.
+const MAX_ARC_MULTIPLIER: u32 = 256 << 16;
+
 const DEVICE_RES: i16 = 96; // device resolution (DPI) reported to apps
 
 /// Most points GpiPolyLine takes in one call. The reference makes the limit
@@ -192,7 +196,7 @@ fn first_arg_is_not_hps(name: &str) -> bool {
 
 /// Whether PMGPI `ordinal` takes a presentation space first (ADR-0191
 /// rule 6's check in `pmgpi_with`).
-fn takes_hps_first(ordinal: u32) -> bool {
+pub(super) fn takes_hps_first(ordinal: u32) -> bool {
     static SET: std::sync::OnceLock<std::collections::HashSet<u32>> = std::sync::OnceLock::new();
     SET.get_or_init(|| super::descriptors::pm_dispatched("PMGPI").unwrap_or_default().iter()
         .filter(|&&(name, _)| !first_arg_is_not_hps(name)).map(|&(_, o)| o).collect()).contains(&ordinal)
@@ -224,22 +228,28 @@ impl super::Loader {
     /// is set: an earlier one left unread does not count.
     pub(crate) fn pmgpi_with(&self, vcpu_id: u32, ordinal: u32, read_stack: &dyn Fn(u64) -> u32) -> ApiResult {
         let hps = read_stack(4);
-        let (missing, busy) = if takes_hps_first(ordinal) {
+        let (missing, refusal) = if takes_hps_first(ordinal) {
             let wm = self.shared.window_mgr.lock_or_recover();
             let ps = wm.ps_map.get(&hps);
-            (ps.is_none(), ps.is_some_and(|ps| ps.draw.is_busy_for(vcpu_id)))
+            (ps.is_none(), ps.and_then(|ps| {
+                let busy = ps.draw.is_busy_for(vcpu_id) && !super::pm_drawctl::STOP_DRAW_CALLS.contains(&ordinal);
+                if busy { Some(PMERR_PS_BUSY) } else { super::pm_gpi_rules::refusal(ordinal, ps) }
+            }))
         } else {
-            (false, false)
+            (false, None)
         };
-        if busy && !super::pm_drawctl::STOP_DRAW_CALLS.contains(&ordinal) {
-            return ApiResult::Normal(self.pm_fail_value(vcpu_id, PMERR_PS_BUSY, super::pm_gpi_rules::failure_value(ordinal)));
+        if let Some(code) = refusal {
+            return ApiResult::Normal(self.pm_fail_value(vcpu_id, code, super::pm_gpi_rules::failure_value(ordinal)));
         }
-        let before = self.shared.pm_errors.sets(vcpu_id);
-        let result = self.pmgpi_call(vcpu_id, ordinal, read_stack);
-        if missing && self.shared.pm_errors.sets(vcpu_id) == before {
-            self.pm_error(vcpu_id, PMERR_INV_HPS);
-        }
-        result
+        let name = || super::descriptors::pm_dispatched("PMGPI")?.iter().find(|&&(_, o)| o == ordinal).map(|&(name, _)| name);
+        self.pm_checked(vcpu_id, name, || {
+            let before = self.shared.pm_errors.sets(vcpu_id);
+            let result = self.pmgpi_call(vcpu_id, ordinal, read_stack);
+            if missing && self.shared.pm_errors.sets(vcpu_id) == before {
+                self.pm_error(vcpu_id, PMERR_INV_HPS);
+            }
+            result
+        })
     }
 
     fn pmgpi_call(&self, vcpu_id: u32, ordinal: u32, read_stack: &dyn Fn(u64) -> u32) -> ApiResult {
@@ -262,6 +272,9 @@ impl super::Loader {
         {
             return ApiResult::Normal(r);
         }
+        // What a call gives, or its failure value with the error.
+        let gave = |given: Result<u32, u32>| ApiResult::Normal(given.unwrap_or_else(|code|
+            self.pm_fail_value(vcpu_id, code, super::pm_gpi_rules::failure_value(ordinal))));
         match ordinal {
             369 => {
                 // GpiCreatePS(HAB hab, HDC hdc, PSIZEL pszl, ULONG flOptions)
@@ -278,16 +291,19 @@ impl super::Loader {
                     self.pm_error(vcpu_id, PMERR_INV_PS_SIZE);
                     return ApiResult::Normal(GPI_ERROR);
                 };
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                let dc = match hdc {
-                    0 => None,
-                    h => match wm.dcs.get(&h) {
-                        Some(&dc) => Some(dc),
-                        None => return ApiResult::Normal(GPI_ERROR),
-                    },
-                };
                 let assoc = opts & GPIA_ASSOC != 0;
-                let hwnd = match dc { Some(DeviceContext::Window(w)) if assoc => w, _ => 0 };
+                if !super::pm_psstate::ps_options_ok(opts) { return self.pm_fail(vcpu_id, PMERR_INV_OR_INCOMPAT_OPTIONS); }
+                // Without a device there is no size to default to.
+                if !assoc && (page.0 == 0 || page.1 == 0) { return self.pm_fail(vcpu_id, PMERR_INV_PS_SIZE); }
+                let mut wm = self.shared.window_mgr.lock_or_recover();
+                // The device context counts only for one to be associated.
+                let hwnd = match wm.dcs.get(&hdc) {
+                    _ if !assoc => 0,
+                    None | Some(DeviceContext::OfPs(_)) => { drop(wm); return self.pm_fail(vcpu_id, PMERR_INV_HDC); }
+                    Some(_) if wm.ps_map.values().any(|ps| ps.hdc == hdc) => { drop(wm); return self.pm_fail(vcpu_id, PMERR_DC_IS_ASSOCIATED); }
+                    Some(&DeviceContext::Window(w)) => w,
+                    Some(_) => 0,
+                };
                 let hps = wm.create_ps(hwnd);
                 if hps == 0 { drop(wm); return self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY); }
                 if let Some(ps) = wm.ps_map.get_mut(&hps) {
@@ -309,11 +325,12 @@ impl super::Loader {
                 // GpiSetCp(HPS hps, ULONG ulCodePage) -> BOOL: the codepage of
                 // the PS's text; one a message queue can use.
                 let (hps, cp) = (read_stack(4), read_stack(8));
-                if !super::stubs::is_pm_codepage(cp) { return ApiResult::Normal(0); }
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                let Some(ps) = wm.ps_map.get_mut(&hps) else { return ApiResult::Normal(0) };
-                ps.codepage = cp;
-                ApiResult::Normal(1)
+                let known = super::stubs::is_pm_codepage(cp);
+                ApiResult::Normal(self.with_ps(vcpu_id, hps, |ps| {
+                    if !known { return Err(PMERR_INV_CODEPAGE); }
+                    ps.codepage = cp;
+                    Ok(GPI_OK)
+                }))
             }
             440 => {
                 // GpiQueryCp(HPS hps) -> ULONG (GPI_ERROR for an unknown PS)
@@ -404,42 +421,19 @@ impl super::Loader {
                 // GpiQueryPel(HPS hps, PPOINTL pptl) → LONG lColor
                 // Reads back what has been drawn, as a colour value of the
                 // PS's colour table (`PresentationSpace::value_of_pel`).
-                let hps = read_stack(4);
-                let pptl = read_stack(8);
-                let (Some(x), Some(y)) = (self.guest_read::<i32>(pptl), self.guest_read::<i32>(pptl.wrapping_add(4)))
-                    else { return ApiResult::Normal(CLR_NOINDEX as u32) };
-                // The point is in world coordinates.
-                let pel = self.ps_target(hps)
-                    .and_then(|t| {
-                        let (x, y) = t.dev((x, y));
-                        let mut wm = self.shared.window_mgr.lock_or_recover();
-                        let s = wm.target_surface(t.target)?;
-                        // A client's pels lie at its place in the frame.
-                        let ((ox, oy), extent) = wm.target_view(t.target);
-                        drop(wm);
-                        if extent.is_some_and(|(cx, cy)| !(0..cx).contains(&x) || !(0..cy).contains(&y)) {
-                            return None;
-                        }
-                        s.lock_or_recover().pel(x.checked_add(ox)?, y.checked_add(oy)?)
-                    });
-                let value = pel.and_then(|rgb| self.shared.window_mgr.lock_or_recover()
-                    .ps_map.get(&hps).map(|ps| ps.value_of_pel(rgb)));
-                ApiResult::Normal(value.unwrap_or(CLR_NOINDEX as u32))
+                let pel = self.query_pel(read_stack(4), read_stack(8));
+                ApiResult::Normal(pel.unwrap_or_else(|code| self.pm_fail_value(vcpu_id, code, super::pm_gpi_rules::failure_value(ordinal))))
             }
 
             441 => {
                 // GpiQueryCurrentPosition(HPS hps, PPOINTL pptl) → BOOL
                 let hps = read_stack(4);
                 let pptl = read_stack(8);
-                let pos = self.shared.window_mgr.lock_or_recover()
-                    .ps_map.get(&hps).map(|ps| ps.current_pos).unwrap_or((0, 0));
-                if pptl != 0 {
-                    let pt: Vec<u8> = [pos.0, pos.1].iter().flat_map(|v| v.to_le_bytes()).collect();
-                    if self.guest_write_bytes(pptl, &pt).is_none() {
-                        return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
-                    }
-                }
-                ApiResult::Normal(1) // TRUE
+                let pos = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map(|ps| ps.current_pos);
+                let Some((x, y)) = pos else { return self.pm_fail(vcpu_id, PMERR_INV_HPS) };
+                let pt: Vec<u8> = [x, y].iter().flat_map(|v| v.to_le_bytes()).collect();
+                if pptl == 0 || self.guest_write_bytes(pptl, &pt).is_none() { return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS); }
+                ApiResult::Normal(GPI_OK)
             }
 
 
@@ -463,12 +457,12 @@ impl super::Loader {
                 let cb = read_stack(8); // byte length caller wants filled
                 let pfm = read_stack(12);
                 debug!("  GpiQueryFontMetrics(hps={}, cb={}, pfm=0x{:08X})", hps, cb, pfm);
-                if pfm != 0 {
-                    let font = self.ps_font(hps);
-                    let lines = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map_or(0, |ps| ps.font_lines());
-                    if !self.write_font_metrics(pfm, cb, LogFont { spec: font, lines }) {
-                        return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
-                    }
+                if (cb as i32) < 0 { return self.pm_fail(vcpu_id, PMERR_INV_LENGTH_OR_COUNT); }
+                let font = self.ps_font(hps);
+                let Some(lines) = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map(|ps| ps.font_lines())
+                    else { return self.pm_fail(vcpu_id, PMERR_INV_HPS) };
+                if pfm == 0 || !self.write_font_metrics(pfm, cb, LogFont { spec: font, lines }) {
+                    return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
                 }
                 ApiResult::Normal(1) // TRUE
             }
@@ -496,7 +490,10 @@ impl super::Loader {
                 if pl_req == 0 || !self.guest_output_ok(pl_req, 4) {
                     return ApiResult::Normal(self.pm_fail_value(vcpu_id, PMERR_INVALID_PARAMETERS, GPI_ALTERROR as u32));
                 }
-                let wanted = self.guest_read::<i32>(pl_req).unwrap_or(0).max(0) as usize;
+                let wanted = self.guest_read::<i32>(pl_req).and_then(|n| usize::try_from(n).ok()).filter(|_| cb as i32 >= 0);
+                let Some(wanted) = wanted else {
+                    return ApiResult::Normal(self.pm_fail_value(vcpu_id, PMERR_INV_LENGTH_OR_COUNT, GPI_ALTERROR as u32));
+                };
                 let n = wanted.min(fonts.len());
                 let record = cb.min(FM_SIZE) as usize;
                 // Every record checked before any is written (ADR-0193 rule 6).
@@ -525,7 +522,7 @@ impl super::Loader {
                 // GpiFullArc(HPS hps, LONG lControl, FIXED fxMultiplier) → LONG
                 let (control, multiplier) = (read_stack(8), read_stack(12));
                 if !(DRO_FILL..=DRO_OUTLINEFILL).contains(&control) { return self.pm_fail(vcpu_id, PMERR_INV_ARC_CONTROL); }
-                if (multiplier as i32) < 0 { return self.pm_fail(vcpu_id, PMERR_INV_MULTIPLIER); }
+                if multiplier >= MAX_ARC_MULTIPLIER { return self.pm_fail(vcpu_id, PMERR_INV_MULTIPLIER); }
                 ApiResult::Normal(self.element(vcpu_id, read_stack(4), Element::FullArc { control, multiplier }))
             }
             612 => {
@@ -533,8 +530,8 @@ impl super::Loader {
                 //               FIXED fxStartAngle, FIXED fxSweepAngle) → LONG
                 let Some(center) = self.read_pointl(read_stack(8)) else { return self.pm_fail(vcpu_id, PMERR_INV_COORDINATE) };
                 let (multiplier, start, sweep) = (read_stack(12), read_stack(16), read_stack(20));
-                if (multiplier as i32) < 0 { return self.pm_fail(vcpu_id, PMERR_INV_MULTIPLIER); }
-                if (sweep as i32) < 0 { return self.pm_fail(vcpu_id, PMERR_INV_ANGLE_PARM); }
+                if multiplier >= MAX_ARC_MULTIPLIER { return self.pm_fail(vcpu_id, PMERR_INV_MULTIPLIER); }
+                if (start as i32) < 0 || (sweep as i32) < 0 { return self.pm_fail(vcpu_id, PMERR_INV_ANGLE_PARM); }
                 ApiResult::Normal(self.element(vcpu_id, read_stack(4), Element::PartialArc { center, multiplier, start, sweep }))
             }
             412 => {
@@ -562,7 +559,7 @@ impl super::Loader {
             610 => {
                 // DevOpenDC(HAB hab, LONG lType, PSZ pszToken, LONG lCount,
                 //           PDEVOPENDATA pdopData, HDC hdcComp) → HDC
-                ApiResult::Normal(self.dev_open_dc(vcpu_id, read_stack(8), read_stack(16), read_stack(20)))
+                ApiResult::Normal(self.dev_open_dc(vcpu_id, read_stack(8), read_stack(16), read_stack(20), read_stack(24)))
             }
             // ── Metafiles (pm_metafile.rs, ADR-0212) ─────────────────────────
             365 => {
@@ -601,41 +598,44 @@ impl super::Loader {
             }
             604 => {
                 // DevCloseDC(HDC hdc) → HMF
-                ApiResult::Normal(self.dev_close_dc(read_stack(4)))
+                ApiResult::Normal(self.dev_close_dc(vcpu_id, read_stack(4)))
             }
             606 => {
                 // DevQueryCaps(HDC hdc, LONG lStart, LONG lCount, PLONG alArray) → BOOL
-                ApiResult::Normal(self.dev_query_caps(read_stack(4), read_stack(8), read_stack(12), read_stack(16)))
+                let done = self.dev_query_caps(read_stack(4), read_stack(8), read_stack(12), read_stack(16));
+                ApiResult::Normal(self.gpi_done(vcpu_id, done))
             }
             351 => {
                 // GpiAssociate(HPS hps, HDC hdc) → BOOL
-                ApiResult::Normal(self.gpi_associate(read_stack(4), read_stack(8)))
+                ApiResult::Normal(self.gpi_associate(vcpu_id, read_stack(4), read_stack(8)))
             }
             598 => {
                 // GpiCreateBitmap(HPS hps, PBITMAPINFOHEADER2 pbmpNew, ULONG flOptions,
                 //                 PBYTE pbInitData, PBITMAPINFO2 pbmiInfoTable) → HBITMAP
-                ApiResult::Normal(self.gpi_create_bitmap(
-                    read_stack(8), read_stack(12), super::we_exec::pointer(3, read_stack(16)), read_stack(20)))
+                gave(self.gpi_create_bitmap((read_stack(4), read_stack(8)), read_stack(12), super::we_exec::pointer(3, read_stack(16)), read_stack(20)))
             }
             399 => {
                 // GpiLoadBitmap(HPS hps, HMODULE hmod, ULONG idBitmap, LONG cx, LONG cy) → HBITMAP
-                ApiResult::Normal(self.gpi_load_bitmap(read_stack(8), read_stack(12), read_stack(16) as i32, read_stack(20) as i32))
+                gave(self.gpi_load_bitmap(read_stack(4), read_stack(8), read_stack(12), (read_stack(16) as i32, read_stack(20) as i32)))
             }
             371 => {
                 // GpiDeleteBitmap(HBITMAP hbm) → BOOL
-                ApiResult::Normal(self.gpi_delete_bitmap(read_stack(4)))
+                let done = self.gpi_delete_bitmap(read_stack(4));
+                ApiResult::Normal(self.gpi_done(vcpu_id, done))
             }
             506 => {
                 // GpiSetBitmap(HPS hps, HBITMAP hbm) → HBITMAP (previous)
-                ApiResult::Normal(self.gpi_set_bitmap(read_stack(4), read_stack(8)))
+                gave(self.gpi_set_bitmap(read_stack(4), read_stack(8)))
             }
             445 => {
                 // GpiQueryDeviceBitmapFormats(HPS hps, LONG lCount, PLONG alArray) → BOOL
-                ApiResult::Normal(self.gpi_query_device_bitmap_formats(read_stack(4), read_stack(8), read_stack(12)))
+                let done = self.gpi_query_device_bitmap_formats(read_stack(4), read_stack(8), read_stack(12));
+                ApiResult::Normal(self.gpi_done(vcpu_id, done))
             }
             601 => {
                 // GpiQueryBitmapInfoHeader(HBITMAP hbm, PBITMAPINFOHEADER2 pbmp) → BOOL
-                ApiResult::Normal(self.query_bitmap_header(read_stack(4), read_stack(8), false))
+                let done = self.query_bitmap_header(read_stack(4), read_stack(8), false);
+                ApiResult::Normal(self.gpi_done(vcpu_id, done))
             }
             507 => {
                 // GpiSetBitmapDimension(HBITMAP hbm, PSIZEL psizlBitmapDimension) → BOOL
@@ -654,37 +654,36 @@ impl super::Loader {
             }
             573 => {
                 // GpiQueryBitmapParameters(HBITMAP hbm, PBITMAPINFOHEADER pbmp) → BOOL
-                ApiResult::Normal(self.query_bitmap_header(read_stack(4), read_stack(8), true))
+                let done = self.query_bitmap_header(read_stack(4), read_stack(8), true);
+                ApiResult::Normal(self.gpi_done(vcpu_id, done))
             }
             602 => {
                 // GpiSetBitmapBits(HPS hps, LONG lScanStart, LONG lScans,
                 //                  PBYTE pbBuffer, PBITMAPINFO2 pbmiInfoTable) → LONG
-                ApiResult::Normal(self.bitmap_bits(read_stack(4), read_stack(8), read_stack(12),
-                                                   super::we_exec::pointer(3, read_stack(16)), read_stack(20), true))
+                gave(self.bitmap_bits(read_stack(4), read_stack(8), read_stack(12), super::we_exec::pointer(3, read_stack(16)), read_stack(20), true))
             }
             599 => {
                 // GpiQueryBitmapBits(HPS hps, LONG lScanStart, LONG lScans,
                 //                    PBYTE pbBuffer, PBITMAPINFO2 pbmiInfoTable) → LONG
-                ApiResult::Normal(self.bitmap_bits(read_stack(4), read_stack(8), read_stack(12),
-                                                   super::we_exec::pointer(3, read_stack(16)), read_stack(20), false))
+                gave(self.bitmap_bits(read_stack(4), read_stack(8), read_stack(12), super::we_exec::pointer(3, read_stack(16)), read_stack(20), false))
             }
             355 => {
                 // GpiBitBlt(HPS hpsTarget, HPS hpsSource, LONG lCount,
                 //           PPOINTL aptlPoints, LONG lRop, ULONG flOptions) → LONG
                 ApiResult::Normal(self.gpi_bit_blt(vcpu_id, read_stack(4), read_stack(8), read_stack(12),
-                                                   read_stack(16), read_stack(20)))
+                                                   read_stack(16), (read_stack(20), read_stack(24))))
             }
             557 => {
                 // GpiWCBitBlt(HPS hpsTarget, HBITMAP hbmSource, LONG lCount,
                 //             PPOINTL aptlPoints, LONG lRop, ULONG flOptions) → LONG
                 ApiResult::Normal(self.gpi_wc_bit_blt(vcpu_id, read_stack(4), read_stack(8), read_stack(12),
-                                                      read_stack(16), read_stack(20)))
+                                                      read_stack(16), (read_stack(20), read_stack(24))))
             }
             603 => {
                 // GpiDrawBits(HPS hps, PVOID pBits, PBITMAPINFO2 pbmiInfoTable,
                 //             LONG lCount, PPOINTL aptlPoints, LONG lRop, ULONG flOptions) → LONG
                 ApiResult::Normal(self.gpi_draw_bits(vcpu_id, read_stack(4), super::we_exec::pointer(1, read_stack(8)), read_stack(12),
-                                                     read_stack(16), read_stack(20), read_stack(24)))
+                                                     read_stack(16), read_stack(20), (read_stack(24), read_stack(28))))
             }
 
             _ => {
@@ -692,6 +691,30 @@ impl super::Loader {
                 ApiResult::Normal(0)
             }
         }
+    }
+
+    /// GpiQueryPel: the colour value of the pel at the world point at
+    /// `pptl`, for the presentation space's colour table.
+    fn query_pel(&self, hps: u32, pptl: u32) -> Result<u32, u32> {
+        let at = self.read_pointl(pptl).ok_or(PMERR_INV_COORDINATE)?;
+        let t = self.ps_target(hps).ok_or(PMERR_INV_HPS)?;
+        let (x, y) = t.dev(at);
+        // What lies outside a window's surface is clipped, not missing.
+        let mut off_surface = PMERR_PEL_NOT_AVAILABLE;
+        let (surface, (ox, oy), extent) = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let ps = wm.ps_map.get(&hps).ok_or(PMERR_INV_HPS)?;
+            let memory = wm.dcs.get(&ps.hdc) == Some(&DeviceContext::Memory);
+            if ps.hwnd != 0 { off_surface = PMERR_PEL_IS_CLIPPED; }
+            let surface = wm.target_surface(t.target).ok_or(if memory { PMERR_NO_BITMAP_SELECTED } else { PMERR_PEL_NOT_AVAILABLE })?;
+            // A client's pels lie at its place in the frame.
+            let (origin, extent) = wm.target_view(t.target);
+            (surface, origin, extent)
+        };
+        let outside = extent.is_some_and(|(cx, cy)| !(0..cx).contains(&x) || !(0..cy).contains(&y));
+        if outside || t.clip.as_ref().is_some_and(|clip| !clip.contains(x, y)) { return Err(PMERR_PEL_IS_CLIPPED); }
+        let rgb = x.checked_add(ox).zip(y.checked_add(oy)).and_then(|(x, y)| surface.lock_or_recover().pel(x, y)).ok_or(off_surface)?;
+        self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map(|ps| ps.value_of_pel(rgb)).ok_or(PMERR_INV_HPS)
     }
 
     /// [`Self::ps_target`] for a call that draws: a PS that is gone
@@ -1050,10 +1073,10 @@ mod tests {
 
     /// Drawing happens on the calling thread: GpiQueryPel reads back what
     /// GpiSetPel, GpiBox and GpiLine just drew, as a default colour-table
-    /// index, and outside the window reports CLR_NOINDEX.
+    /// index, and outside the window is an error.
     #[test]
     fn test_gpi_query_pel_reads_back_what_was_drawn() {
-        use super::super::constants::CLR_NOINDEX;
+        use super::super::constants::{GPI_ALTERROR, PMERR_PEL_IS_CLIPPED};
         const CLR_RED: u32 = 2;
         const CLR_BLUE: u32 = 1;
         let loader = Loader::new_mock();
@@ -1085,9 +1108,10 @@ mod tests {
         assert_eq!(call_gpi(&loader, 398, &[hps, ppt]), GPI_OK);
         assert_eq!(query((30, 40)), CLR_BLUE);
 
-        assert_eq!(query((200, 5)), CLR_NOINDEX as u32, "right of the window");
-        assert_eq!(query((-1, 5)), CLR_NOINDEX as u32);
-        assert_eq!(call_gpi(&loader, 476, &[0xBAD, ppt]), CLR_NOINDEX as u32, "unknown HPS");
+        assert_eq!(query((200, 5)), GPI_ALTERROR as u32, "right of the window");
+        assert_eq!(loader.shared.pm_errors.take(0) & 0xFFFF, PMERR_PEL_IS_CLIPPED);
+        assert_eq!(query((-1, 5)), GPI_ALTERROR as u32);
+        assert_eq!(call_gpi(&loader, 476, &[0xBAD, ppt]), GPI_ALTERROR as u32, "unknown HPS");
     }
 
     /// A window PS plus helpers: move to a point, read a pel as RGB.

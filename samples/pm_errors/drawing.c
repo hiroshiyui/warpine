@@ -51,6 +51,7 @@ static void pictures(HPS hps)
     needs("a bitmap", hbm != NULLHANDLE);
 
     P(WinDrawBitmap, PMERR_INVALID_FLAG, "a flag PM does not define", !WinDrawBitmap(hps, hbm, NULL, &pt, 0, 0, 0x4000));
+    P(WinDrawBitmap, PMERR_INV_HBITMAP, "no such bitmap", !WinDrawBitmap(hps, (HBITMAP)BAD, NULL, &pt, 0, 0, DBM_NORMAL));
     P(WinDrawBitmap, PMERR_INV_HPS, "no such space", !WinDrawBitmap(BAD_HPS, hbm, NULL, &pt, 0, 0, DBM_NORMAL));
     P(WinDrawBorder, PMERR_INVALID_FLAG, "a flag PM does not define", !WinDrawBorder(hps, &rcl, 1, 1, 0, 0, 0x40000000UL));
     P(WinDrawBorder, PMERR_INV_DRAW_BORDER_OPTION, "raised and depressed", !WinDrawBorder(hps, &rcl, 1, 1, 0, 0, DB_RAISED | DB_DEPRESSED));

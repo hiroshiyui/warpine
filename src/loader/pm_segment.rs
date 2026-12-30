@@ -31,7 +31,7 @@ impl PresentationSpace {
     }
 
     /// Give up an area or path that is being built; the error that says so.
-    fn end_brackets(&mut self) -> Option<u32> {
+    pub(super) fn end_brackets(&mut self) -> Option<u32> {
         let area = self.area.take().map(|_| PMERR_AREA_INCOMPLETE);
         let open = matches!(self.path, Some(PathState::Open(_)));
         if open { self.path = None; }
@@ -262,11 +262,17 @@ impl Loader {
     }
 
     /// GpiCloseSegment, or `f` deleting segments, the open one perhaps
-    /// (then it answers `true`). An area or path open in one that was drawn
-    /// is given up with a warning.
+    /// (then it answers `true`). An area or path open in it is given up
+    /// with a warning.
     fn gpi_close_segment(&self, tid: u32, hps: u32, f: impl FnOnce(&mut Segments) -> Result<bool, u32>) -> u32 {
         let closed = self.normal_ps(hps, |ps| {
-            if !f(&mut ps.segments)? { return Ok(None); }
+            let kept = ps.segments.kept_bracket();
+            if !f(&mut ps.segments)? {
+                return Ok(kept.filter(|_| !ps.segments.is_open()).map(|b| match b {
+                    super::pm_segstore::Bracket::Area => PMERR_AREA_INCOMPLETE,
+                    super::pm_segstore::Bracket::Path => PMERR_PATH_INCOMPLETE,
+                }));
+            }
             // Only one that is drawn as it comes was entered.
             ps.leave_segment();
             ps.coords.viewing = MatrixLf::IDENTITY;
@@ -275,7 +281,7 @@ impl Loader {
         self.brackets_ended(tid, hps, closed)
     }
 
-    fn brackets_ended(&self, tid: u32, hps: u32, done: Result<Option<u32>, u32>) -> u32 {
+    pub(super) fn brackets_ended(&self, tid: u32, hps: u32, done: Result<Option<u32>, u32>) -> u32 {
         match done {
             Ok(warning) => {
                 self.shared.window_mgr.lock_or_recover().refresh_clip(hps);

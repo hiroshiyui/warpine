@@ -59,6 +59,16 @@ pub struct SavedPs {
     pub clip_region: Option<Arc<Region>>,
 }
 
+/// Whether `options` are ones `GpiCreatePS` takes: units, a format that is
+/// (a micro presentation space has the default one alone), no mode, and a
+/// micro presentation space associated.
+pub(super) fn ps_options_ok(options: u32) -> bool {
+    let micro = options & PS_TYPE == GPIT_MICRO;
+    let format = options & PS_FORMAT;
+    pels_per_unit(options & PS_UNITS).is_some() && matches!(format, GPIF_DEFAULT | GPIF_SHORT | GPIF_LONG) && options & PS_MODE == 0
+        && !(micro && (options & PS_ASSOCIATE == 0 || format != GPIF_DEFAULT))
+}
+
 /// The reset level of `GpiResetPS` options (`GRES_*`, one of them).
 fn reset_level(options: u32) -> Option<u32> {
     match options {
@@ -70,7 +80,7 @@ fn reset_level(options: u32) -> Option<u32> {
 impl WindowManager {
     /// Destroy the regions in `candidates` that `hps` no longer selects or
     /// keeps on its save stack.
-    fn drop_unused_clip_regions(&mut self, hps: u32, candidates: &[u32]) {
+    pub(super) fn drop_unused_clip_regions(&mut self, hps: u32, candidates: &[u32]) {
         let Some(ps) = self.ps_map.get(&hps) else { return };
         let in_use: Vec<u32> = std::iter::once(ps.clip_region)
             .chain(ps.saved.iter().map(|s| s.ps.clip_region)).collect();
@@ -113,7 +123,7 @@ impl Loader {
                 if psizl != 0 && (self.guest_write::<i32>(psizl, size.0).is_none()
                     || self.guest_write::<i32>(psizl.wrapping_add(4), size.1).is_none())
                 {
-                    return Some(self.state_fail(tid, PMERR_INV_PS_SIZE));
+                    return Some(self.state_fail(tid, PMERR_INVALID_PARAMETERS));
                 }
                 options
             }
@@ -133,6 +143,7 @@ impl Loader {
     fn gpi_save_ps(&self, tid: u32, hps: u32) -> u32 {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let Some(ps) = wm.ps_map.get(&hps) else { drop(wm); return self.state_fail(tid, PMERR_INV_HPS) };
+        if !ps.segments.draws_alone() { drop(wm); return self.state_fail(tid, PMERR_NOT_IN_DRAW_MODE); }
         if ps.saved.len() >= MAX_SAVED_PS { drop(wm); return self.state_fail(tid, PMERR_INSUFFICIENT_MEMORY); }
         let clip_region = (ps.clip_region != 0).then(|| wm.regions.get(ps.clip_region).cloned()).flatten();
         let Some(ps) = wm.ps_map.get_mut(&hps) else { drop(wm); return self.state_fail(tid, PMERR_INV_HPS) };
@@ -152,6 +163,7 @@ impl Loader {
     fn gpi_restore_ps(&self, tid: u32, hps: u32, id: i32) -> u32 {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let Some(ps) = wm.ps_map.get_mut(&hps) else { drop(wm); return self.state_fail(tid, PMERR_INV_HPS) };
+        if !ps.segments.draws_alone() { drop(wm); return self.state_fail(tid, PMERR_NOT_IN_DRAW_MODE); }
         let depth = ps.saved.len() as i64;
         let level = match id {
             0 => None,
@@ -215,6 +227,9 @@ impl Loader {
         let process_cp = self.shared.active_codepage.load(Ordering::Relaxed);
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let Some(ps) = wm.ps_map.get(&hps) else { drop(wm); return self.state_fail(tid, PMERR_INV_HPS) };
+        if ps.is_micro() && format != GPIF_DEFAULT { drop(wm); return self.state_fail(tid, PMERR_INV_OR_INCOMPAT_OPTIONS); }
+        let printing = matches!(wm.dcs.get(&ps.hdc), Some(super::pm_types::DeviceContext::Printer(..) | super::pm_types::DeviceContext::Metafile(_)));
+        if printing { drop(wm); return self.state_fail(tid, PMERR_INV_FOR_THIS_DC_TYPE); }
         // Type, mode and association stay; units and format change.
         let kept = ps.coords.options & (PS_TYPE | PS_MODE | PS_ASSOCIATE);
         reset_ps(&mut wm, hps, if options & PS_NORESET != 0 { GRES_SEGMENTS } else { GRES_ALL });

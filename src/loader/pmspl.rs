@@ -944,7 +944,7 @@ mod tests {
     fn a_printer_dc_has_the_paper_of_its_job_properties() {
         let l = Loader::new_mock();
         let caps = |hdc: u32| {
-            assert_eq!(l.dev_query_caps(hdc, CAPS_WIDTH, 2, BUF + 0x800), GPI_OK);
+            assert_eq!(l.dev_query_caps(hdc, CAPS_WIDTH, 2, BUF + 0x800), Ok(()));
             (l.guest_read::<u32>(BUF + 0x800).unwrap(), l.guest_read::<u32>(BUF + 0x804).unwrap())
         };
         let a5 = props("A5", true).to_bytes();
@@ -961,16 +961,16 @@ mod tests {
             drop(surface);
             drop(wm);
             if queue.is_empty() { continue; }
-            let info = l.dev_open_dc(0, OD_INFO, 3, pdop);
+            let info = l.dev_open_dc(0, OD_INFO, 3, pdop, 0);
             assert_eq!(caps(info), size, "OD_INFO");
         }
         // Fields past the count are not the program's word.
         let pdop = open_data(&l, "PDF", "PSCRIPT", b"\x30\0\0\0junk");
         assert_eq!(caps(l.open_printer_dc(0, 1, pdop)), (816, 1056));
         let desktop = desktop_size();
-        assert_eq!(caps(l.dev_open_dc(0, OD_INFO, 0, 0)), desktop, "the display's");
+        assert_eq!(caps(l.dev_open_dc(0, OD_INFO, 0, 0, 0)), desktop, "the display's");
         let pdop = open_data(&l, "LPT1", "DISPLAY", &[]);
-        assert_eq!(caps(l.dev_open_dc(0, OD_INFO, 3, pdop)), desktop);
+        assert_eq!(caps(l.dev_open_dc(0, OD_INFO, 3, pdop, 0)), desktop);
     }
 
     /// A page the job has no room for is kept as one picture, and a process
@@ -1011,7 +1011,7 @@ mod tests {
         for (driver, data, error) in [("PSCRIPT", &[][..], PMERR_INV_DRIVER_NAME), ("PDF", &b"\x30\0\0\0another driver's"[..], PMERR_INV_DRIVER_DATA)] {
             let pdop = open_data(&l, "PDF", driver, data);
             assert_eq!((l.open_printer_dc(0, 3, pdop), last_error(&l)), (DEV_ERROR, error), "{driver}");
-            assert_eq!((l.dev_open_dc(0, OD_INFO, 3, pdop), last_error(&l)), (DEV_ERROR, error), "OD_INFO, {driver}");
+            assert_eq!((l.dev_open_dc(0, OD_INFO, 3, pdop, 0), last_error(&l)), (DEV_ERROR, error), "OD_INFO, {driver}");
         }
         let pdop = open_data(&l, "PDF", "PDF", &[]);
         l.guest_write::<u32>(pdop + 8, 0xFFFF_FFF0).unwrap();
@@ -1022,7 +1022,7 @@ mod tests {
     fn hardcopy_caps_tell_the_papers() {
         let l = Loader::new_mock();
         let data = props("Legal", true).to_bytes();
-        let hdc = l.dev_open_dc(0, OD_INFO, 3, open_data(&l, "PDF", "PDF", &data));
+        let hdc = l.dev_open_dc(0, OD_INFO, 3, open_data(&l, "PDF", "PDF", &data), 0);
         let ask = |hdc: u32, start: i32, count: i32, at: u32| l.dev_query_hardcopy_caps(0, hdc, start as u32, count as u32, at);
         const INFO: u32 = BUF + 0x800;
         assert_eq!(ask(hdc, 0, 0, 0), 7);

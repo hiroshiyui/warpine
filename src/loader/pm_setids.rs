@@ -41,7 +41,6 @@ const LCIDT_BITMAP: u32 = 7;
 const PMERR_INV_FONT_ATTRS: u32 = 0x2072;
 const PMERR_SETID_NOT_FOUND: u32 = 0x2103;
 const PMERR_ID_HAS_NO_BITMAP: u32 = 0x2036;
-const PMERR_BITMAP_IN_USE: u32 = 0x2008;
 
 /// The sets that name an identifier.
 const SETS: [Attr; 3] = [Attr::CharSet, Attr::MarkerSet, Attr::PatternSet];

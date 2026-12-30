@@ -39,6 +39,8 @@ pub const PMERR_INV_HMF: u32 = 0x207E;
 pub const PMERR_TOO_MANY_METAFILES_IN_USE: u32 = 0x2106;
 pub const PMERR_INV_PLAY_METAFILE_OPTION: u32 = 0x20B8;
 pub const PMERR_DOSOPEN_FAILURE: u32 = 0x2024;
+/// Not every byte could be written.
+pub const PMERR_INSUFFICIENT_DISK_SPACE: u32 = 0x203D;
 pub const PMERR_INV_METAFILE: u32 = 0x209D;
 pub const PMERR_INV_METAFILE_LENGTH: u32 = 0x209E;
 pub const PMERR_INV_METAFILE_OFFSET: u32 = 0x209F;
@@ -106,7 +108,7 @@ pub struct Metafile {
     /// wrote them so that a transfer in parts writes into its own bytes
     /// (code review 2026-12-19: written into the picture encoded anew,
     /// the parts of one stream met another's). While they are no whole
-    /// metafile the picture stays as it was.
+    /// metafile it plays nothing (`PMERR_INV_METAFILE`, ADR-0250).
     pub pending: Option<Vec<u8>>,
     /// Whether `pending` is a whole metafile: the picture's.
     pub whole: bool,
@@ -289,6 +291,7 @@ impl super::Loader {
             let wm = self.shared.window_mgr.lock_or_recover();
             let Some(codepage) = wm.ps_map.get(&hps).map(|ps| ps.codepage) else { drop(wm); return fail(PMERR_INV_HPS) };
             let Some(file) = wm.metafiles.get(hmf) else { drop(wm); return fail(PMERR_INV_HMF) };
+            if file.pending.is_some() && !file.whole { drop(wm); return fail(PMERR_INV_METAFILE); }
             let room = if desc == 0 { 0 } else { desc_len as usize };
             (file.bitmap, cut_description(&file.description, codepage, room))
         };
@@ -368,7 +371,7 @@ impl super::Loader {
     /// kept as written from the first call on (a transfer in parts),
     /// bounded per metafile and per process; whenever they are a whole
     /// metafile from their start, they become the picture and the
-    /// description, and until then the picture stays. The buffer is read
+    /// description, and until then it plays nothing. The buffer is read
     /// where the program has it (round thirty-six).
     pub(super) fn gpi_set_metafile_bits(&self, tid: u32, hmf: u32, offset: u32, length: u32, buffer: GuestPtr) -> u32 {
         use super::metafile_codec::{decode, stored_len, MAX_STORED_LEN};
@@ -461,7 +464,7 @@ impl super::Loader {
             if !written {
                 let _ = dm.delete_file(&name);
                 drop(dm);
-                return fail(PMERR_DOSOPEN_FAILURE);
+                return fail(PMERR_INSUFFICIENT_DISK_SPACE);
             }
         }
         let mut wm = self.shared.window_mgr.lock_or_recover();

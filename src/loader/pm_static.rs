@@ -496,7 +496,7 @@ impl Loader {
         let kind = if resource == RT_BITMAP { StaticKind::Bitmap } else { StaticKind::Icon };
         if let Some(h) = kept && self.shown_picture(kind, h).is_some() { return Some(h); }
         let handle = if resource == RT_BITMAP {
-            self.gpi_load_bitmap(module, u32::from(id), 0, 0)
+            self.load_bitmap(module, u32::from(id), (0, 0)).unwrap_or(0)
         } else {
             self.load_named_pointer(super::interrupt::current_vcpu().unwrap_or(0), module, id).unwrap_or(0)
         };
@@ -721,7 +721,7 @@ mod tests {
         let named = send(&l, h, SM_QUERYHANDLE, 0);
         assert_ne!(named, 0, "the text's bitmap has a handle");
         assert_eq!(send(&l, h, SM_QUERYHANDLE, 0), named, "the same one again");
-        let other = l.gpi_load_bitmap(EXE_RESOURCE_MODULE, 6, 0, 0);
+        let other = l.load_bitmap(EXE_RESOURCE_MODULE, 6, (0, 0)).unwrap();
         assert_eq!(send(&l, h, SM_SETHANDLE, other), other);
         assert_eq!(send(&l, h, SM_QUERYHANDLE, 0), other);
         assert_eq!(place(&l, h).2, 8, "its size");
@@ -731,7 +731,7 @@ mod tests {
         assert_eq!(send(&l, h, SM_QUERYHANDLE, 0), other);
         // A bitmap deleted since is drawn no more; NULLHANDLE and a new text
         // go back to the text's.
-        assert_eq!(l.gpi_delete_bitmap(other), 1);
+        assert_eq!(l.gpi_delete_bitmap(other), Ok(()));
         send(&l, h, WM_PAINT, 0);
         assert_eq!((send(&l, h, SM_SETHANDLE, 0), send(&l, h, SM_QUERYHANDLE, 0)), (0, named));
         l.set_window_text(h, "#6".into());

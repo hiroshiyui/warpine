@@ -78,13 +78,17 @@ fn tlm_translate(offset: u32, len: usize) -> u32 {
 /// uses the `*_system` ones. The address is the one given, before the
 /// thread-local page is translated: `TLM_PAGE` stays writable, its backing
 /// page in the arena does not.
+///
+/// The first page counts as protected: the low 64 KB are no program's
+/// (`paging.rs`), so a NULL pointer, or a field of a structure at NULL, has no
+/// memory at it. No bytes at NULL (a count of 0) are no access.
 pub fn protected(offset: u32, len: usize) -> bool {
-    use super::constants::{MAGIC_API_BASE, PAGING_HIGH_BASE, SHARED_ARENA_BASE, STUB_AREA_SIZE, SYSTEM_AREA_BASE, TIB_BASE};
+    use super::constants::{MAGIC_API_BASE, PAGE_SIZE, PAGING_HIGH_BASE, SHARED_ARENA_BASE, STUB_AREA_SIZE, SYSTEM_AREA_BASE, TIB_BASE};
     use super::paging::{PAGING_ARENA_BASE, PAGING_ARENA_END, PAGING_EXTRA_END, PROCESS_TABLES};
     let start = u64::from(offset);
     let end = start + len.max(1) as u64;
     let overlaps = |lo: u32, hi: u32| start < u64::from(hi) && end > u64::from(lo);
-    overlaps(SYSTEM_AREA_BASE, TIB_BASE) || overlaps(PAGING_ARENA_BASE, PAGING_ARENA_END)
+    (len > 0 && offset < PAGE_SIZE) || overlaps(SYSTEM_AREA_BASE, TIB_BASE) || overlaps(PAGING_ARENA_BASE, PAGING_ARENA_END)
         || overlaps(MAGIC_API_BASE as u32, MAGIC_API_BASE as u32 + STUB_AREA_SIZE)
         || overlaps(PROCESS_TABLES, PAGING_EXTRA_END) || overlaps(PAGING_HIGH_BASE, SHARED_ARENA_BASE)
         // A WE process's pool tables (ADR-0187) and those of its memory
@@ -1149,8 +1153,8 @@ mod tests {
         assert_eq!(gm.read_phys::<u32>(HIGH + REGION_ALIGN - 2), None, "past the region's end");
         assert_eq!(gm.read_phys::<u32>(2 * HIGH), None, "no region there");
         // Below 4 GB: the low memory through the u32 forms.
-        assert_eq!(gm.write_phys::<u32>(0x100, 7), Some(()));
-        assert_eq!((gm.read::<u32>(0x100), gm.read_phys::<u32>(0x100)), (Some(7), Some(7)));
+        assert_eq!(gm.write_phys::<u32>(0x1100, 7), Some(()));
+        assert_eq!((gm.read::<u32>(0x1100), gm.read_phys::<u32>(0x1100)), (Some(7), Some(7)));
         let guarded = super::super::constants::SYSTEM_AREA_BASE;
         assert!(protected(guarded, 4));
         assert_eq!(gm.write_phys::<u32>(GuestPhys::from(guarded), 1), None, "protected memory stays refused");
@@ -1251,26 +1255,26 @@ mod tests {
     #[test]
     fn test_mock_guest_read_write_u32() {
         let loader = Loader::new_mock();
-        loader.guest_write::<u32>(0x100, 0xDEAD_BEEF).unwrap();
-        assert_eq!(loader.guest_read::<u32>(0x100), Some(0xDEAD_BEEF));
+        loader.guest_write::<u32>(0x1100, 0xDEAD_BEEF).unwrap();
+        assert_eq!(loader.guest_read::<u32>(0x1100), Some(0xDEAD_BEEF));
     }
 
     #[test]
     fn test_mock_guest_read_write_u8_u16() {
         let loader = Loader::new_mock();
-        loader.guest_write::<u8>(0x200, 0x42).unwrap();
-        loader.guest_write::<u16>(0x202, 0x1234).unwrap();
-        assert_eq!(loader.guest_read::<u8>(0x200), Some(0x42));
-        assert_eq!(loader.guest_read::<u16>(0x202), Some(0x1234));
+        loader.guest_write::<u8>(0x1200, 0x42).unwrap();
+        loader.guest_write::<u16>(0x1202, 0x1234).unwrap();
+        assert_eq!(loader.guest_read::<u8>(0x1200), Some(0x42));
+        assert_eq!(loader.guest_read::<u16>(0x1202), Some(0x1234));
     }
 
     #[test]
     fn test_mock_guest_write_bytes_and_read_back() {
         let loader = Loader::new_mock();
         let data = b"Hello, OS/2!";
-        loader.guest_write_bytes(0x300, data).unwrap();
+        loader.guest_write_bytes(0x1300, data).unwrap();
         for (i, &b) in data.iter().enumerate() {
-            assert_eq!(loader.guest_read::<u8>(0x300 + i as u32), Some(b));
+            assert_eq!(loader.guest_read::<u8>(0x1300 + i as u32), Some(b));
         }
     }
 
@@ -1278,11 +1282,11 @@ mod tests {
     fn test_mock_guest_slice_mut() {
         let loader = Loader::new_mock();
         {
-            let mut s = loader.guest_slice_mut(0x400, 4).unwrap();
+            let mut s = loader.guest_slice_mut(0x1400, 4).unwrap();
             s.copy_from_slice(&[0x01, 0x02, 0x03, 0x04]);
         }
         // Little-endian: bytes [01 02 03 04] → u32 0x04030201
-        assert_eq!(loader.guest_read::<u32>(0x400), Some(0x0403_0201));
+        assert_eq!(loader.guest_read::<u32>(0x1400), Some(0x0403_0201));
     }
 
     /// Two writable views of the same bytes may live at once (code review
@@ -1291,8 +1295,8 @@ mod tests {
     #[test]
     fn overlapping_guest_slices_copy_in_and_out() {
         let loader = Loader::new_mock();
-        let mut a = loader.guest_slice_mut(0x500, 8).unwrap();
-        let mut b = loader.guest_slice_mut(0x504, 8).unwrap();
+        let mut a = loader.guest_slice_mut(0x1500, 8).unwrap();
+        let mut b = loader.guest_slice_mut(0x1504, 8).unwrap();
         a.fill(0x11);
         b.copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         assert_eq!(a.to_vec(), [0x11, 0x11, 0x11, 0x11, 1, 2, 3, 4]);
@@ -1302,6 +1306,21 @@ mod tests {
         assert_eq!(b.to_vec(), [9, 9, 9, 9, 5, 6, 7, 8]);
         let mut short: &[u8] = &[1, 2];
         assert!(a.read_exact_from(&mut short).is_err(), "too few bytes");
+    }
+
+    /// A NULL pointer, or a field of a structure at NULL, has no memory at
+    /// it, at any accessor; no bytes there are no access.
+    #[test]
+    fn nothing_is_at_null() {
+        let l = Loader::new_mock();
+        for at in [0, 4, 0xFFF] {
+            assert_eq!((l.guest_read::<u32>(at), l.guest_read_bytes(at, 2)), (None, None), "{at:#x}");
+            assert_eq!((l.guest_write::<u32>(at, 1), l.guest_write_bytes(at, b"ab")), (None, None), "{at:#x}");
+            assert!(l.guest_slice_mut(at, 4).is_none() && !l.guest_output_ok(at, 4), "{at:#x}");
+        }
+        assert_eq!(l.guest_read_bytes(0, 0), Some(Vec::new()));
+        assert_eq!(l.guest_write_bytes(0, b""), Some(()));
+        assert_eq!(l.guest_read::<u32>(super::super::constants::PAGE_SIZE), Some(0));
     }
 
     #[test]
@@ -1317,8 +1336,8 @@ mod tests {
     #[test]
     fn test_mock_read_guest_string_null_terminated() {
         let loader = Loader::new_mock();
-        loader.guest_write_bytes(0x500, b"OS/2 Warp\0extra").unwrap();
-        assert_eq!(loader.read_guest_string(0x500), "OS/2 Warp");
+        loader.guest_write_bytes(0x1500, b"OS/2 Warp\0extra").unwrap();
+        assert_eq!(loader.read_guest_string(0x1500), "OS/2 Warp");
     }
 
     #[test]
@@ -1340,9 +1359,9 @@ mod tests {
         assert_eq!(loader.guest_cstr(at, 1 << 20).as_deref(), Some(&b"hello"[..]));
         loader.guest_write_bytes(at, b"hellos").unwrap();
         assert_eq!(loader.guest_cstr(at, 1 << 20), None, "no NUL before it");
-        loader.guest_write_bytes(0x500, b"abcdef\0").unwrap();
-        assert_eq!(loader.guest_cstr(0x500, 5), None, "longer than the limit");
-        assert_eq!(loader.guest_cstr(0x500, 6).as_deref(), Some(&b"abcdef"[..]));
+        loader.guest_write_bytes(0x1500, b"abcdef\0").unwrap();
+        assert_eq!(loader.guest_cstr(0x1500, 5), None, "longer than the limit");
+        assert_eq!(loader.guest_cstr(0x1500, 6).as_deref(), Some(&b"abcdef"[..]));
     }
 
     #[test]

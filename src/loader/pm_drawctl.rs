@@ -370,6 +370,27 @@ impl Drop for Drawing<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::loader::pm_region::testing::{gpi, setup};
+
+    /// *GpiSetStopDraw*: while a thread draws a space's segments, another's
+    /// calls on the space fail, that one and its query excepted.
+    #[test]
+    fn a_space_in_use_by_another_thread_is_busy() {
+        const SET_MIX: u32 = 537;
+        let (l, _, hps) = setup();
+        let error = || l.shared.pm_errors.take(0) & 0xFFFF;
+        l.shared.window_mgr.lock_or_recover().ps_map.get_mut(&hps).unwrap().origin = crate::loader::pm_types::PsOrigin::Created;
+        let by = |tid| l.shared.window_mgr.lock_or_recover().ps_map.get_mut(&hps).unwrap().draw.busy = Some(tid);
+        by(7);
+        error();
+        assert_eq!((gpi(&l, SET_MIX, &[hps, 1]), error()), (GPI_ERROR, PMERR_PS_BUSY));
+        for call in STOP_DRAW_CALLS {
+            gpi(&l, call, &[hps, SDW_ON]);
+            assert_eq!(error(), 0, "{call}");
+        }
+        by(0);
+        assert_eq!((gpi(&l, SET_MIX, &[hps, 1]), error()), (GPI_OK, 0), "the thread that draws");
+    }
 
     #[test]
     fn preserved_values_are_bounded() {

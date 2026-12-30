@@ -221,15 +221,15 @@ mod tests {
         assert_eq!(l.far16_arg_bytes((VIOCALLS_BASE + 19) as u16), 8, "VioWrtTTY: PCH, USHORT, HVIO");
     }
 
-    /// A vCPU at a 16-bit call: SS:SP at 0:0x200, the return address there
+    /// A vCPU at a 16-bit call: SS:SP at 0:0x1200, the return address there
     /// and `args` above it.
     fn at_a_call(l: &Loader, args: &[u16]) -> super::super::vm_backend::mock::MockVcpu {
         use super::super::vm_backend::{GuestRegs, GuestSegment, GuestSregs};
         for (i, w) in args.iter().enumerate() {
-            l.guest_write::<u16>(0x204 + 2 * i as u32, *w).unwrap();
+            l.guest_write::<u16>(0x1204 + 2 * i as u32, *w).unwrap();
         }
         let mut vcpu = super::super::vm_backend::mock::MockVcpu::new();
-        vcpu.regs = GuestRegs { rsp: 0x200, ..Default::default() };
+        vcpu.regs = GuestRegs { rsp: 0x1200, ..Default::default() };
         vcpu.sregs = GuestSregs {
             ss: GuestSegment { limit: 0xFFFF, selector: 0x30, type_: 3, present: 1, s: 1, ..Default::default() },
             ..Default::default()

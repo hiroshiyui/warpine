@@ -238,13 +238,14 @@ static void clip_checks( HPS hps )
     check( "clip box right (inclusive)", rc.xRight, 39 );
     box( hps, DRO_FILL, 0, 0, 99, 99 );
     check( "clipped in", pel_at( hps, 39, 39 ), CLR_RED );
-    check( "clipped out", pel_at( hps, 40, 30 ), CLR_BACKGROUND );
-    check( "clipped hole", pel_at( hps, 27, 27 ), CLR_BACKGROUND );
+    check( "a clipped pel is not told", pel_at( hps, 40, 30 ), GPI_ALTERROR );
     check( "clip region busy",
            GpiQueryRegionBox( hps, GpiQueryClipRegion( hps ), &rc ), RGN_ERROR );
     GpiSetClipRegion( hps, NULLHANDLE, &old );
     check( "old clip returned", old != NULLHANDLE, 1 );
     check( "old clip freed", GpiDestroyRegion( hps, old ), TRUE );
+    check( "clipped out", pel_at( hps, 40, 30 ), CLR_BACKGROUND );
+    check( "clipped hole", pel_at( hps, 27, 27 ), CLR_BACKGROUND );
     box( hps, DRO_FILL, 0, 0, 99, 99 );
     check( "unclipped again", pel_at( hps, 50, 50 ), CLR_RED );
 
@@ -255,8 +256,8 @@ static void clip_checks( HPS hps )
     GpiSetColor( hps, CLR_GREEN );
     box( hps, DRO_FILL, 0, 0, 99, 99 );
     check( "clip path in", pel_at( hps, 40, 20 ), CLR_GREEN );
-    check( "clip path out", pel_at( hps, 20, 40 ), CLR_BACKGROUND );
     GpiSetClipPath( hps, 0, SCP_RESET );
+    check( "clip path out", pel_at( hps, 20, 40 ), CLR_BACKGROUND );
 }
 
 static void area_path_checks( HPS hps )

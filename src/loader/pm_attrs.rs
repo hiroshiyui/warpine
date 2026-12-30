@@ -792,8 +792,14 @@ impl Loader {
             Some((attr, Some(self.read_field(field, bundle.wrapping_add(off))?)))
         }).collect();
         let Some(changes) = read else { return self.attr_fail(tid, PMERR_INV_COORDINATE) };
-        let checked = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map_or(Err(PMERR_INV_HPS), |ps|
-            changes.iter().try_for_each(|&(attr, value)| value.map_or(Ok(()), |v| ps.check_attr(attr, v))).map(|()| ps.preserved(Push::Each)));
+        // In an area (*GpiBeginArea*): what lines have, and of the others
+        // the colour and mix they are drawn in.
+        let in_areas = prim == PRIM_LINE || fields.iter().all(|(_, attr, ..)| matches!(attr, Attr::Color(_) | Attr::Mix(_)));
+        let checked = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map_or(Err(PMERR_INV_HPS), |ps| {
+            if ps.in_area() && !in_areas { return Err(PMERR_INV_IN_AREA); }
+            changes.iter().try_for_each(|&(attr, value)| value.map_or(Ok(()), |v| ps.check_attr(attr, v)))?;
+            Ok(ps.preserved(Push::Each))
+        });
         match checked {
             Ok(push) => self.element(tid, hps, Element::Attrs { changes, push }),
             Err(code) => self.attr_fail(tid, code),

@@ -67,7 +67,6 @@ const PMERR_MSGID_TOO_SMALL: u32 = 0x104F;
 const PMERR_DATATYPE_TOO_SMALL: u32 = 0x1048;
 const PMERR_DATATYPE_NOT_UNIQUE: u32 = 0x1046;
 const PMERR_ARRAY_TOO_SMALL: u32 = 0x103E;
-const PMERR_INV_CODEPAGE: u32 = 0x2052;
 const PMERR_INVALID_SRC_CODEPAGE: u32 = 0x101D;
 const PMERR_INVALID_DST_CODEPAGE: u32 = 0x101E;
 /// What `WinCpTranslateChar` and `WinCpTranslateString` give for a character

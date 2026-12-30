@@ -11,16 +11,16 @@
 //!
 //! Warpine's choices (unverified, ADR-0191): at most `MAX_PALETTE_ENTRIES`
 //! entries a palette and `MAX_PALETTES` palettes a process; an index past
-//! a selected palette's end draws in the default colour of that index; the
-//! entries' flag byte (`PC_RESERVED` …) is kept and ignored; only
-//! `LCOLF_CONSECRGB` tables are taken; `GpiQueryPaletteInfo` with a count
-//! of 0 answers the palette's size, and with `hpal` 0 asks about the one
-//! selected in `hps`.
+//! a selected palette's end draws in the default colour of that index; an
+//! entry's `PC_EXPLICIT` is kept and ignored; `GpiAnimatePalette` counts
+//! the animating entries it changed, as if each had a place in the
+//! hardware's palette.
 
 use super::guest_ptr::GuestPtr;
 use std::collections::HashMap;
 
-use super::constants::{LCOLF_CONSECRGB, PMERR_INV_HPS, PMERR_INV_LENGTH_OR_COUNT};
+use super::constants::{LCOLF_CONSECRGB, LCOLOPT_INDEX, LCOL_PURECOLOR, PMERR_INSUFFICIENT_MEMORY, PMERR_INVALID_PARAMETERS,
+    PMERR_INV_COLOR_DATA, PMERR_INV_COLOR_OPTIONS, PMERR_INV_COLOR_START_INDEX, PMERR_INV_HPS, PMERR_INV_LENGTH_OR_COUNT};
 use super::mutex_ext::MutexExt;
 
 /// The most entries a palette holds (Warpine's bound).
@@ -38,6 +38,15 @@ pub const PMERR_PALETTE_SELECTED: u32 = 0x210F;
 const PMERR_NO_PALETTE_SELECTED: u32 = 0x2110;
 /// `PMERR_INV_COLOR_FORMAT` (`pmerr.h`).
 pub const PMERR_INV_COLOR_FORMAT: u32 = 0x2055;
+/// `LCOL_OVERRIDE_DEFAULT_COLORS` (`pmgpi.h`): use the whole hardware
+/// palette.
+const LCOL_OVERRIDE_DEFAULT_COLORS: u32 = 8;
+/// The flags of an entry (`pmgpi.h`), in its high byte: it animates; it
+/// names an entry of the hardware's palette.
+const PC_RESERVED: u32 = 1;
+const PC_EXPLICIT: u32 = 2;
+/// Where the flags stand.
+const FLAG_SHIFT: u32 = 24;
 /// First palette handle; handles count up from it.
 const FIRST_HPAL: u32 = 0x5A00_0001;
 
@@ -88,7 +97,7 @@ impl super::Loader {
         Some(match ordinal {
             594 => {
                 // GpiCreatePalette(HAB hab, ULONG flOptions, ULONG ulFormat, ULONG ulCount, PULONG aulTable) → HPAL
-                self.gpi_create_palette(tid, arg(12), arg(16), arg(20))
+                self.gpi_create_palette(arg(8), arg(12), arg(16), arg(20)).unwrap_or_else(|code| self.pm_fail_value(tid, code, 0))
             }
             577 => {
                 // GpiDeletePalette(HPAL hpal) → BOOL
@@ -108,18 +117,18 @@ impl super::Loader {
             }
             596 => {
                 // GpiSetPaletteEntries(HPAL hpal, ULONG ulFormat, ULONG ulStart, ULONG ulCount, PULONG aulTable) → BOOL
-                match self.gpi_change_palette(tid, arg(4), arg(8), arg(12), arg(16), arg(20)) {
-                    Some(_) => 1,
-                    None => 0,
-                }
+                let done = self.gpi_change_palette((arg(4), arg(8)), arg(12), arg(16), arg(20), false);
+                done.map_or_else(|code| self.pm_fail_value(tid, code, 0), |_| 1)
             }
             595 => {
                 // GpiAnimatePalette(HPAL hpal, ULONG ulFormat, ULONG ulStart, ULONG ulCount, PULONG aulTable) → LONG
-                self.gpi_change_palette(tid, arg(4), arg(8), arg(12), arg(16), arg(20)).unwrap_or(PAL_ERROR)
+                self.gpi_change_palette((arg(4), arg(8)), arg(12), arg(16), arg(20), true)
+                    .unwrap_or_else(|code| self.pm_fail_value(tid, code, PAL_ERROR))
             }
             597 => {
                 // GpiQueryPaletteInfo(HPAL hpal, HPS hps, ULONG flOptions, ULONG ulStart, ULONG ulCount, PULONG aulArray) → LONG
-                self.gpi_query_palette_info(tid, arg(4), arg(8), arg(16), arg(20), arg(24))
+                self.gpi_query_palette_info((arg(4), arg(8)), arg(12), arg(16), arg(20), arg(24))
+                    .unwrap_or_else(|code| self.pm_fail_value(tid, code, PAL_ERROR))
             }
             666 => {
                 // GpiResizePalette(HPAL hpal, ULONG newsize) → ULONG
@@ -141,17 +150,18 @@ impl super::Loader {
     /// they cannot be.
     fn palette_entries(&self, format: u32, count: u32, table: u32) -> Result<Vec<u32>, u32> {
         if format != LCOLF_CONSECRGB { return Err(PMERR_INV_COLOR_FORMAT); }
-        if count == 0 || count > MAX_PALETTE_ENTRIES { return Err(PMERR_INV_LENGTH_OR_COUNT); }
-        (0..count).map(|i| self.guest_read::<u32>(table.wrapping_add(4 * i)).ok_or(PMERR_INV_LENGTH_OR_COUNT)).collect()
+        if count > MAX_PALETTE_ENTRIES { return Err(PMERR_INV_LENGTH_OR_COUNT); }
+        (0..count).map(|i| {
+            let entry = self.guest_read::<u32>(table.wrapping_add(4 * i)).ok_or(PMERR_INVALID_PARAMETERS)?;
+            if (entry >> FLAG_SHIFT) & !(PC_RESERVED | PC_EXPLICIT) != 0 { Err(PMERR_INV_COLOR_DATA) } else { Ok(entry) }
+        }).collect()
     }
 
-    fn gpi_create_palette(&self, tid: u32, format: u32, count: u32, table: u32) -> u32 {
-        let entries = match self.palette_entries(format, count, table) {
-            Ok(e) => e,
-            Err(code) => return self.pm_fail_value(tid, code, 0),
-        };
-        let made = self.shared.window_mgr.lock_or_recover().palettes.create(entries);
-        made.unwrap_or_else(|| self.pm_fail_value(tid, super::constants::PMERR_INSUFFICIENT_MEMORY, 0))
+    fn gpi_create_palette(&self, options: u32, format: u32, count: u32, table: u32) -> Result<u32, u32> {
+        if options & !(LCOL_PURECOLOR | LCOL_OVERRIDE_DEFAULT_COLORS) != 0 { return Err(PMERR_INV_COLOR_OPTIONS); }
+        let entries = self.palette_entries(format, count, table)?;
+        if entries.is_empty() { return Err(PMERR_INV_LENGTH_OR_COUNT); }
+        self.shared.window_mgr.lock_or_recover().palettes.create(entries).ok_or(PMERR_INSUFFICIENT_MEMORY)
     }
 
     fn gpi_delete_palette(&self, tid: u32, hpal: u32) -> u32 {
@@ -179,43 +189,62 @@ impl super::Loader {
     }
 
     /// Entries `start..start + count` of palette `hpal` replaced from
-    /// `table`: how many changed, or `None` (the error recorded). The
-    /// presentation spaces it is selected in draw with the new ones.
-    fn gpi_change_palette(&self, tid: u32, hpal: u32, format: u32, start: u32, count: u32, table: u32) -> Option<u32> {
-        let entries = match self.palette_entries(format, count, table) {
-            Ok(e) => e,
-            Err(code) => { self.pm_error(tid, code); return None; }
-        };
+    /// `table`: how many changed. The presentation spaces it is selected in
+    /// draw with the new ones. To `animate`, only the entries that are
+    /// animating ones there and in the table are.
+    fn gpi_change_palette(&self, (hpal, format): (u32, u32), start: u32, count: u32, table: u32, animate: bool) -> Result<u32, u32> {
+        let entries = self.palette_entries(format, count, table)?;
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        let Some(pal) = wm.palettes.get_mut(hpal) else { drop(wm); self.pm_error(tid, PMERR_INV_HPAL); return None };
-        let end = start.checked_add(count).filter(|&e| e as usize <= pal.len());
-        let Some(end) = end else { drop(wm); self.pm_error(tid, PMERR_INV_LENGTH_OR_COUNT); return None };
-        let slot = &mut pal[start as usize..end as usize];
-        let changed = slot.iter().zip(&entries).filter(|(a, b)| a != b).count() as u32;
-        slot.copy_from_slice(&entries);
+        let wm = &mut *wm;
+        let pal = wm.palettes.get_mut(hpal).ok_or(PMERR_INV_HPAL)?;
+        // "It is an error if a palette is selected into a presentation space
+        // that is within an area or path definition".
+        for ps in wm.ps_map.values().filter(|ps| ps.palette == hpal) { ps.outside_brackets()?; }
+        let rest = pal.get_mut(start as usize..).ok_or(PMERR_INV_COLOR_START_INDEX)?;
+        let slot = rest.get_mut(..count as usize).ok_or(PMERR_INV_LENGTH_OR_COUNT)?;
+        let mut changed = 0;
+        for (old, new) in slot.iter_mut().zip(entries) {
+            if *old == new || animate && (*old & new) >> FLAG_SHIFT & PC_RESERVED == 0 { continue; }
+            *old = new;
+            changed += 1;
+        }
         let colors = pal.clone();
         for ps in wm.ps_map.values_mut().filter(|ps| ps.palette == hpal) {
             ps.palette_colors = colors.clone();
         }
-        Some(changed)
+        Ok(changed)
     }
 
-    fn gpi_query_palette_info(&self, tid: u32, hpal: u32, hps: u32, start: u32, count: u32, array: u32) -> u32 {
+    /// GpiQueryPaletteInfo: the entries from `start` on, with their indices
+    /// for `LCOLOPT_INDEX`; without a palette the default colours. `count`
+    /// 0 asks how many elements there are.
+    fn gpi_query_palette_info(&self, (hpal, hps): (u32, u32), options: u32, start: u32, count: u32, array: u32) -> Result<u32, u32> {
         let entries = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            let hpal = if hpal == 0 { wm.ps_map.get(&hps).map_or(0, |ps| ps.palette) } else { hpal };
-            wm.palettes.get(hpal).cloned()
-        };
-        let Some(entries) = entries else { return self.pm_fail_value(tid, PMERR_INV_HPAL, PAL_ERROR) };
-        if count == 0 { return entries.len() as u32; }
-        let Some(from) = entries.get(start as usize..) else { return self.pm_fail_value(tid, PMERR_INV_LENGTH_OR_COUNT, PAL_ERROR) };
-        let n = from.len().min(count as usize);
-        for (i, &e) in from[..n].iter().enumerate() {
-            if self.guest_write::<u32>(array.wrapping_add(4 * i as u32), e).is_none() {
-                return self.pm_fail_value(tid, PMERR_INV_LENGTH_OR_COUNT, PAL_ERROR);
+            if hpal != 0 {
+                wm.palettes.get(hpal).cloned().ok_or(PMERR_INV_HPAL)?
+            } else if wm.ps_map.contains_key(&hps) {
+                use super::pm_types::{default_color, MAX_DEFAULT_COLOR_INDEX};
+                (0..=MAX_DEFAULT_COLOR_INDEX).map(default_color).collect()
+            } else {
+                return Err(PMERR_INV_HPS);
             }
-        }
-        n as u32
+        };
+        if options & !LCOLOPT_INDEX != 0 { return Err(PMERR_INV_COLOR_OPTIONS); }
+        if (count as i32) < 0 { return Err(PMERR_INV_LENGTH_OR_COUNT); }
+        let from = entries.get(start as usize..).ok_or(PMERR_INV_COLOR_START_INDEX)?;
+        let elements: Vec<u32> = if options & LCOLOPT_INDEX != 0 {
+            (start..).zip(from).flat_map(|(i, &rgb)| [i, rgb]).collect()
+        } else {
+            from.to_vec()
+        };
+        if count == 0 { return Ok(elements.len() as u32); }
+        // An index comes with its colour.
+        let room = if options & LCOLOPT_INDEX != 0 { count & !1 } else { count };
+        let n = elements.len().min(room as usize);
+        let bytes: Vec<u8> = elements[..n].iter().flat_map(|e| e.to_le_bytes()).collect();
+        if n > 0 && (array == 0 || self.guest_write_bytes(array, &bytes).is_none()) { return Err(PMERR_INVALID_PARAMETERS); }
+        Ok(n as u32)
     }
 
     fn gpi_resize_palette(&self, tid: u32, hpal: u32, size: u32) -> u32 {
@@ -239,7 +268,7 @@ impl super::Loader {
         let Some(wm) = self.checked_hwnd(tid, hwnd, false) else { return PAL_ERROR };
         let wrong = match wm.ps_map.get(&hps) {
             None => Some(super::constants::PMERR_INV_HDC),
-            Some(ps) if ps.area.is_some() => Some(super::constants::PMERR_INV_IN_AREA),
+            Some(ps) if ps.in_area() => Some(super::constants::PMERR_INV_IN_AREA),
             Some(ps) => (ps.palette == 0).then_some(PMERR_NO_PALETTE_SELECTED),
         };
         drop(wm);
@@ -281,15 +310,24 @@ mod tests {
         assert_eq!(gpi(&l, 578, &[hps, hpal]), 0, "none selected before");
         assert_eq!(gpi(&l, 579, &[hps]), hpal);
         assert_eq!(l.shared.window_mgr.lock_or_recover().ps_map[&hps].resolve_color(1), 0x0000_FF00);
-        // Changed while selected: the space follows.
-        put(&l, TABLE, &[0x0012_3456]);
+        // Only an animating entry animates; one that is set is changed, and
+        // the space it is selected in follows.
+        put(&l, TABLE, &[0x0112_3456]);
+        assert_eq!(gpi(&l, 595, &[hpal, LCOLF_CONSECRGB, 1, 1, TABLE]), 0, "none that animates");
+        put(&l, TABLE, &[0x0100_FF00]);
+        assert_eq!(gpi(&l, 596, &[hpal, LCOLF_CONSECRGB, 1, 1, TABLE]), 1);
+        put(&l, TABLE, &[0x0112_3456]);
         assert_eq!(gpi(&l, 595, &[hpal, LCOLF_CONSECRGB, 1, 1, TABLE]), 1, "one entry changed");
         assert_eq!(l.shared.window_mgr.lock_or_recover().ps_map[&hps].resolve_color(1), 0x0012_3456);
         assert_eq!(gpi(&l, 596, &[hpal, LCOLF_CONSECRGB, 3, 1, TABLE]), 0, "past its end");
         // Asked about.
         assert_eq!(gpi(&l, 597, &[hpal, 0, 0, 0, 0, OUT]), 3, "its size");
-        assert_eq!(gpi(&l, 597, &[0, hps, 0, 1, 5, OUT]), 2, "from 1, through the space's");
-        assert_eq!((l.guest_read::<u32>(OUT), l.guest_read::<u32>(OUT + 4)), (Some(0x0012_3456), Some(0x0000_00FF)));
+        assert_eq!(gpi(&l, 597, &[hpal, 0, 0, 1, 5, OUT]), 2, "from 1");
+        assert_eq!((l.guest_read::<u32>(OUT), l.guest_read::<u32>(OUT + 4)), (Some(0x0112_3456), Some(0x0000_00FF)));
+        assert_eq!(gpi(&l, 597, &[hpal, 0, LCOLOPT_INDEX, 1, 3, OUT]), 2, "an index comes with its colour");
+        assert_eq!((l.guest_read::<u32>(OUT), l.guest_read::<u32>(OUT + 4)), (Some(1), Some(0x0112_3456)));
+        assert_eq!(gpi(&l, 597, &[0, hps, 0, 1, 1, OUT]), 1, "the default colours");
+        assert_eq!(l.guest_read::<u32>(OUT), Some(super::super::pm_types::default_color(1)));
         assert_eq!(gpi(&l, 667, &[hpal, 0x0000_00F0]), 2, "nearest to near-blue");
         assert_eq!(gpi(&l, 666, &[hpal, 5]), 1);
         assert_eq!(gpi(&l, 597, &[hpal, 0, 0, 0, 0, OUT]), 5);

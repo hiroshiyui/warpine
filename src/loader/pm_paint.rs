@@ -1204,7 +1204,7 @@ mod tests {
         assert_eq!(pel(&loader, frame, 5, 5), before, "the rest is left alone");
         // GpiQueryPel reads the child's own coordinates.
         assert_eq!(query_pel(&loader, hps, 0, 0), 2, "red, as its colour-table index (CLR_RED)");
-        assert_eq!(query_pel(&loader, hps, 40, 0), CLR_NOINDEX as u32, "outside the child");
+        assert_eq!(query_pel(&loader, hps, 40, 0), GPI_ALTERROR as u32, "outside the child");
     }
 
     /// A child window's own presentation spaces have its lower-left corner
@@ -1222,7 +1222,7 @@ mod tests {
             for (i, &a) in args.iter().enumerate() { loader.guest_write::<u32>(0x1004 + 4 * i as u32, a).unwrap(); }
             match loader.handle_pmgpi_call(&mut vcpu, 0, ord) { ApiResult::Normal(v) => v, other => panic!("{other:?}") }
         };
-        let assoc = gpi(369, &[0, hdc, 0, GPIA_ASSOC]);
+        let assoc = gpi(369, &[0, hdc, 0, PU_PELS | GPIA_ASSOC]);
         assert_ne!(assoc, 0);
         let before = pel(&loader, frame, 24, 39);
         fill(&loader, assoc, Rectl::new(0, 0, 2, 2), RED);

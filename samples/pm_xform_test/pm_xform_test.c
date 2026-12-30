@@ -323,8 +323,8 @@ static void space_checks( HPS hps )
     GpiSetColor( hps, CLR_RED );
     box( hps, DRO_FILL, 0, 0, 30, 30 );
     check( "viewing limits keep (5,5)", pel_at( hps, 5, 5 ), CLR_RED );
-    check( "viewing limits clip (15,15)", pel_at( hps, 15, 15 ), CLR_BACKGROUND );
     GpiResetPS( hps, GRES_ATTRS );
+    check( "viewing limits clip (15,15)", pel_at( hps, 15, 15 ), CLR_BACKGROUND );
 
     /* A PU_LOENGLISH presentation space: 100 units = 1 inch = 96 pels. */
     hdc = WinOpenWindowDC( hwndClient );

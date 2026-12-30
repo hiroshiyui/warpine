@@ -139,7 +139,7 @@ impl Loader {
             540 => {
                 // GpiSetPageViewport(HPS hps, PRECTL prclViewport) → BOOL
                 let (hps, prcl) = (arg(4), arg(8));
-                let Some(r) = self.read_rectl(prcl) else { return Some(self.coords_fail(tid, PMERR_INV_PAGE_VIEWPORT)) };
+                let Some(r) = self.read_rectl(prcl) else { return Some(self.coords_fail(tid, PMERR_INV_COORDINATE)) };
                 if !rect_in_range(r) { return Some(self.coords_fail(tid, PMERR_INV_COORDINATE)); }
                 if r.x_right <= r.x_left || r.y_top <= r.y_bottom {
                     return Some(self.coords_fail(tid, PMERR_INV_PAGE_VIEWPORT));
@@ -189,8 +189,9 @@ impl Loader {
                 // GpiSetGraphicsField(HPS hps, PRECTL prclField) → BOOL
                 let (hps, prcl) = (arg(4), arg(8));
                 let field = if prcl == 0 { None } else {
-                    let Some(r) = self.read_rectl(prcl) else { return Some(self.coords_fail(tid, PMERR_INV_GRAPHICS_FIELD)) };
-                    if !rect_in_range(r) || r.x_right < r.x_left || r.y_top < r.y_bottom {
+                    let Some(r) = self.read_rectl(prcl) else { return Some(self.coords_fail(tid, PMERR_INV_COORDINATE)) };
+                    if !rect_in_range(r) { return Some(self.coords_fail(tid, PMERR_INV_COORDINATE)); }
+                    if r.x_right < r.x_left || r.y_top < r.y_bottom {
                         return Some(self.coords_fail(tid, PMERR_INV_GRAPHICS_FIELD));
                     }
                     Some(r)
@@ -554,7 +555,7 @@ mod tests {
         assert_eq!(gpi(&l, SET_VIEWING_LIMITS, &[hps, RC]), 0);
         assert_eq!(last_error(&l), PMERR_INV_COORDINATE);
         assert_eq!(gpi(&l, SET_GRAPHICS_FIELD, &[hps, RC]), 0);
-        assert_eq!(last_error(&l), PMERR_INV_GRAPHICS_FIELD);
+        assert_eq!(last_error(&l), PMERR_INV_COORDINATE);
     }
 
     #[test]
@@ -849,7 +850,7 @@ mod tests {
         gpi(&l, 404, &[hps, PTS]); // GpiMove
         put_points(&l, PTS, &[(50, 50)]);
         gpi(&l, 356, &[hps, DRO_FILL, PTS, 0, 0]); // GpiBox
-        let pel = |x, y| { put_points(&l, PTS, &[(x, y)]); gpi(&l, 476, &[hps, PTS]) };
+        let pel = |x, y| super::super::pm_region::testing::pel(&l, hps, x, y);
         assert_eq!(pel(15, 15), CLR_RED);
         assert_eq!(pel(19, 19), CLR_RED, "the limits are inclusive");
         assert_eq!(pel(20, 15), 0);

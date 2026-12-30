@@ -33,10 +33,7 @@ const LCOLOPT_REALIZED: u32 = 1;
 /// `GpiQueryColorData`: a palette is selected.
 const LCOLF_PALETTE: u32 = 4;
 /// `PMERR_*` of these calls alone.
-const PMERR_INV_COLOR_DATA: u32 = 0x2054;
 const PMERR_INV_COLOR_INDEX: u32 = 0x2056;
-const PMERR_INV_COLOR_OPTIONS: u32 = 0x2057;
-const PMERR_INV_COLOR_START_INDEX: u32 = 0x2058;
 const PMERR_INV_RGBCOLOR: u32 = 0x20C3;
 
 /// `v`, a LONG of a count, as a length.

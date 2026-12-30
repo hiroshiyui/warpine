@@ -169,10 +169,12 @@ static void segment_checks( HPS hps )
     /* An error is that of the drawing. */
     GpiSetDrawingMode( hps, DM_RETAIN );
     GpiOpenSegment( hps, 3 );
-    check( "GpiEndArea kept", GpiEndArea( hps ), GPI_OK );
+    check( "GpiEndArea without an area", GpiEndArea( hps ), GPI_ERROR );
+    check( "... PMERR_NOT_IN_AREA", error(), PMERR_NOT_IN_AREA );
+    check( "GpiStrokePath kept without a path", GpiStrokePath( hps, 1, 0 ), GPI_OK );
     GpiCloseSegment( hps );
     check( "... drawn", GpiDrawSegment( hps, 3 ), FALSE );
-    check( "... PMERR_NOT_IN_AREA", error(), PMERR_NOT_IN_AREA );
+    check( "... PMERR_PATH_UNKNOWN", error(), PMERR_PATH_UNKNOWN );
 
     check( "GpiQuerySegmentNames", GpiQuerySegmentNames( hps, 2, 9, 4, names ), 2 );
     check( "... in the order of the names", names[0] == 2 && names[1] == 3, TRUE );

@@ -123,6 +123,10 @@ pub fn checked_attr(attr: u32) -> Result<u32, u32> {
 const INITIAL_ATTRS: u32 = attr_bit(ATTR_VISIBLE) | attr_bit(ATTR_CHAINED) | attr_bit(ATTR_FASTCHAIN)
     | attr_bit(ATTR_PROP_DETECTABLE) | attr_bit(ATTR_PROP_VISIBLE);
 
+/// What is being built from figures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bracket { Area, Path }
+
 /// The open segment.
 #[derive(Clone, Copy, Debug)]
 struct Open {
@@ -132,6 +136,9 @@ struct Open {
     draw: bool,
     /// Where the next element goes.
     at: usize,
+    /// The area or path begun in it, when it only keeps: one that is drawn
+    /// is the presentation space's.
+    bracket: Option<Bracket>,
 }
 
 /// What `GpiOpenSegment` opened.
@@ -193,6 +200,31 @@ impl Segments {
 
     pub fn is_open(&self) -> bool { self.open.is_some() }
 
+    /// The area or path begun in a segment that only keeps.
+    pub fn kept_bracket(&self) -> Option<Bracket> { self.open?.bracket }
+
+    /// `e` is only kept: whether it may stand where it would, and the area
+    /// or path that is open after it.
+    pub fn follow_bracket(&mut self, e: &Element) -> Result<(), u32> {
+        let Some(open) = &mut self.open else { return Ok(()) };
+        open.bracket = match (e, open.bracket) {
+            (Element::BeginArea(_), None) => Some(Bracket::Area),
+            (Element::BeginArea(_), Some(Bracket::Area)) => return Err(PMERR_ALREADY_IN_AREA),
+            (Element::BeginArea(_), Some(Bracket::Path)) => return Err(PMERR_INV_IN_PATH),
+            (Element::BeginPath, None) => Some(Bracket::Path),
+            (Element::BeginPath, Some(Bracket::Path)) => return Err(PMERR_ALREADY_IN_PATH),
+            (Element::BeginPath | Element::CloseFigure, Some(Bracket::Area)) => return Err(PMERR_INV_IN_AREA),
+            (Element::EndArea, Some(Bracket::Area)) | (Element::EndPath, Some(Bracket::Path)) => None,
+            (Element::EndArea, _) => return Err(PMERR_NOT_IN_AREA),
+            (Element::EndPath, _) | (Element::CloseFigure, None) => return Err(PMERR_NOT_IN_PATH),
+            (_, bracket) => bracket,
+        };
+        Ok(())
+    }
+
+    /// Whether what a call makes is drawn and not kept.
+    pub fn draws_alone(&self) -> bool { self.modes() == (false, true) }
+
     /// The segment that is open and kept.
     pub fn open_key(&self) -> Option<Key> { self.open?.key }
 
@@ -247,7 +279,7 @@ impl Segments {
         // A nonretained segment: no kept one's name is looked at.
         if chained && self.mode == DM_DRAW {
             if dynamic { return Err(PMERR_INV_MODE_FOR_OPEN_DYN); }
-            self.open = Some(Open { key: None, draw: true, at: 0 });
+            self.open = Some(Open { key: None, draw: true, at: 0, bracket: None });
             return Ok(Opened { draw: true, key: None, attrs, viewing });
         }
         if let Some(&key) = self.names.get(&id) {
@@ -255,7 +287,7 @@ impl Segments {
             if s.has(ATTR_CHAINED) && self.mode != DM_RETAIN { return Err(PMERR_INV_MODE_FOR_REOPEN_SEG); }
             // What is put into it goes before what it has ("the element
             // pointer set to 0").
-            self.open = Some(Open { key: Some(key), draw: false, at: 0 });
+            self.open = Some(Open { key: Some(key), draw: false, at: 0, bracket: None });
             return Ok(Opened { draw: false, key: Some(key), attrs: s.attrs, viewing: s.viewing });
         }
         let draw = chained && self.mode == DM_DRAWANDRETAIN;
@@ -266,7 +298,7 @@ impl Segments {
         self.all.insert(key, Segment { id, attrs, viewing, ..Default::default() });
         if id != 0 { self.names.insert(id, key); }
         if chained { self.chain.push(key); }
-        self.open = Some(Open { key: Some(key), draw, at: 0 });
+        self.open = Some(Open { key: Some(key), draw, at: 0, bracket: None });
         Ok(Opened { draw, key: Some(key), attrs, viewing })
     }
 

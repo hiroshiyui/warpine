@@ -6372,7 +6372,7 @@ fn gui_pm_drawing_test_draws_by_the_reference() {
     let sample = "samples/pm_drawing_test/pm_drawing_test.exe";
     if !can_run(sample) { return; }
     let (out, code) = run_sample_env(sample, 30, &[("WARPINE_DESKTOP", "local"), ("SDL_VIDEODRIVER", "dummy"), ("SDL_AUDIODRIVER", "dummy")]);
-    assert!(!out.contains("FAIL") && out.contains("pm_drawing_test: done 188/188"), "{out}");
+    assert!(!out.contains("FAIL") && out.contains("pm_drawing_test: done 190/190"), "{out}");
     assert_eq!(code, 0, "{out}");
 }
 

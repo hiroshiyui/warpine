@@ -448,10 +448,15 @@ impl PresentationSpace {
     /// `PMERR_INV_IN_AREA` or `PMERR_INV_IN_PATH` inside an area or path
     /// bracket.
     pub fn outside_brackets(&self) -> Result<(), u32> {
-        if self.area.is_some() { return Err(PMERR_INV_IN_AREA); }
-        if matches!(self.path, Some(PathState::Open(_))) { return Err(PMERR_INV_IN_PATH); }
+        use super::pm_segstore::Bracket;
+        let kept = self.segments.kept_bracket();
+        if self.area.is_some() || kept == Some(Bracket::Area) { return Err(PMERR_INV_IN_AREA); }
+        if matches!(self.path, Some(PathState::Open(_))) || kept == Some(Bracket::Path) { return Err(PMERR_INV_IN_PATH); }
         Ok(())
     }
+
+    /// Whether an area is being built, drawn or only kept.
+    pub fn in_area(&self) -> bool { self.outside_brackets() == Err(PMERR_INV_IN_AREA) }
 }
 
 impl Loader {
@@ -777,7 +782,7 @@ impl Loader {
         if options & !(POLYGON_BOUNDARY | POLYGON_WINDING) != 0 || model & !(POLYGON_EXCL | POLYGON_NOFILL) != 0 {
             return self.gpi_fail(tid, PMERR_INV_AREA_CONTROL);
         }
-        let Some(polygons) = self.read_polygons(count, ptr) else { return self.gpi_fail(tid, PMERR_INV_LENGTH_OR_COUNT) };
+        let polygons = match self.read_polygons(count, ptr) { Ok(p) => p, Err(code) => return self.gpi_fail(tid, code) };
         self.element(tid, hps, Element::Polygons { polygons, options, model })
     }
 
@@ -801,16 +806,17 @@ impl Loader {
     /// The points of `count` POLYGONs at `ptr`; `None` for more than
     /// [`MAX_POLYGONS`] of them or `MAX_SHAPE_POINTS` points in all, or
     /// memory that cannot be read.
-    fn read_polygons(&self, count: u32, ptr: u32) -> Option<Vec<Vec<Pt>>> {
-        if count > MAX_POLYGONS { return None; }
+    fn read_polygons(&self, count: u32, ptr: u32) -> Result<Vec<Vec<Pt>>, u32> {
+        if count > MAX_POLYGONS { return Err(PMERR_INV_LENGTH_OR_COUNT); }
         // The first polygon also has the current position.
         let mut total = 1usize;
         (0..count).map(|i| {
             let at = ptr.wrapping_add(i * POLYGON_SIZE);
-            let (n, points) = (self.guest_read::<u32>(at)?, self.guest_read::<u32>(at.wrapping_add(4))?);
+            let polygon = self.guest_read::<u32>(at).zip(self.guest_read::<u32>(at.wrapping_add(4)));
+            let (n, points) = polygon.ok_or(PMERR_INV_COORDINATE)?;
             total += n as usize;
-            if total > MAX_SHAPE_POINTS { return None; }
-            self.read_pointls(n, points)
+            if total > MAX_SHAPE_POINTS { return Err(PMERR_INV_LENGTH_OR_COUNT); }
+            self.read_pointls(n, points).ok_or(PMERR_INV_COORDINATE)
         }).collect()
     }
 
@@ -822,7 +828,7 @@ impl Loader {
     pub(super) fn gpi_create_polygon_region(&self, tid: u32, hps: u32, count: u32, ptr: u32, options: u32) -> u32 {
         let Some(t) = self.ps_target(hps) else { return self.gpi_fail(tid, PMERR_INV_HPS) };
         if options & !(POLYGON_BOUNDARY | POLYGON_WINDING) != 0 { return self.gpi_fail(tid, PMERR_INV_AREA_CONTROL); }
-        let Some(polygons) = self.read_polygons(count, ptr) else { return self.gpi_fail(tid, PMERR_INV_LENGTH_OR_COUNT) };
+        let polygons = match self.read_polygons(count, ptr) { Ok(p) => p, Err(code) => return self.gpi_fail(tid, code) };
         let figures = polygon_figures(&t, &polygons);
         let figures: Vec<&[(i32, i32)]> = figures.iter().map(|(p, _)| p.as_slice()).collect();
         self.create_shape_region(tid, &figures, rule(options & POLYGON_WINDING != 0), true)
@@ -1318,7 +1324,7 @@ mod tests {
         assert_eq!(gpi(&l, BEGIN_AREA, &[hps, 0]), 0);
         assert_eq!(last_error(&l), PMERR_INV_IN_PATH);
         assert_eq!(gpi(&l, FILL_PATH, &[hps, 1, 0]), GPI_ERROR, "still open");
-        assert_eq!(last_error(&l), PMERR_PATH_UNKNOWN);
+        assert_eq!(last_error(&l), PMERR_INV_IN_PATH);
     }
 
     #[test]
