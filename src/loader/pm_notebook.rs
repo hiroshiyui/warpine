@@ -1975,6 +1975,65 @@ mod tests {
         Fx { loader, hmq, client, nb }
     }
 
+    /// How an old notebook's texts and tabs stand, by its styles; one with
+    /// `BKS_TABBEDDIALOG` takes no notice of them.
+    #[test]
+    fn old_styles_place_the_texts_and_shape_the_book() {
+        use crate::gui::surface::DrawOp;
+        const BKS_STATUSTEXTLEFT: u32 = 0;
+        const BKS_TABTEXTLEFT: u32 = 0;
+        const BKS_SQUARETABS: u32 = 0;
+        const BKS_SOLIDBIND: u32 = 0;
+        let show = |style: u32| {
+            let fx = fixture(style | BKS_MAJORTABRIGHT);
+            let page = fx.insert(BKA_MAJOR | BKA_STATUSTEXTON);
+            fx.send(BKM_SETDIMENSIONS, 100 | 24 << 16, BKA_MAJORTAB);
+            fx.loader.guest_write_bytes(0x3000, b"Tab\0Line\0").unwrap();
+            assert_eq!(fx.send(BKM_SETTABTEXT, page, 0x3000), 1);
+            assert_eq!(fx.send(BKM_SETSTATUSLINETEXT, page, 0x3004), 1);
+            // Asked for with a BOOKTEXT.
+            fx.loader.guest_write::<u32>(0x3040, 0x3060).unwrap();
+            fx.loader.guest_write::<u32>(0x3044, 16).unwrap();
+            assert_eq!(fx.send(BKM_QUERYSTATUSLINETEXT, page, 0x3040), 4);
+            assert_eq!(fx.loader.guest_read_bytes(0x3060, 5).unwrap(), b"Line\0");
+            assert_eq!(fx.send(BKM_INVALIDATETABS, 0, 0), 1);
+            let texts = fx.loader.painted_texts(fx.nb);
+            let x = |t: &str| texts.iter().find(|p| p.2 == t).unwrap().0;
+            let boxes = fx.loader.painted(fx.nb).iter().filter(|o| matches!(o, DrawOp::Box { .. })).count();
+            (x("Tab"), x("Line"), boxes)
+        };
+        let plain = show(BKS_TABTEXTLEFT | BKS_STATUSTEXTLEFT | BKS_SQUARETABS | BKS_SOLIDBIND);
+        assert_eq!(plain, show(0));
+        let (middle, right) = (show(BKS_TABTEXTCENTER | BKS_STATUSTEXTCENTER), show(BKS_TABTEXTRIGHT | BKS_STATUSTEXTRIGHT));
+        assert!((plain.0 + right.0 - 2 * middle.0).abs() <= 1 && plain.0 < middle.0, "{plain:?} {middle:?} {right:?}");
+        assert!((plain.1 + right.1 - 2 * middle.1).abs() <= 1 && plain.1 < middle.1, "{plain:?} {middle:?} {right:?}");
+        for style in [BKS_ROUNDEDTABS, BKS_POLYGONTABS, BKS_SPIRALBIND] {
+            let other = show(style);
+            assert_eq!((other.0, other.1), (plain.0, plain.1));
+            assert!(other.2 > plain.2, "{style:#x}: corners cut, or loops");
+        }
+        let new = show(BKS_TABBEDDIALOG);
+        assert_eq!(show(BKS_TABBEDDIALOG | BKS_TABTEXTRIGHT | BKS_STATUSTEXTRIGHT), new);
+    }
+
+    /// `BKM_SETNOTEBOOKCOLORS`: a colour or its index, for each part.
+    #[test]
+    fn the_program_sets_the_books_colours() {
+        use crate::gui::surface::DrawOp;
+        const INDEX_RED: u32 = 2;
+        let fx = fixture(BKS_MAJORTABRIGHT);
+        fx.insert(BKA_MAJOR);
+        fx.insert(BKA_MAJOR);
+        let filled = |c: u32| fx.loader.painted(fx.nb).iter().any(|o| matches!(o, DrawOp::Box { color, fill: true, .. } if *color == c));
+        assert!(!filled(0x0012_3456) && !filled(default_color(INDEX_RED)));
+        const BKA_BACKGROUNDPAGECOLOR: u32 = 2;
+        const BKA_BACKGROUNDMAJORCOLORINDEX: u32 = 3;
+        assert_eq!(fx.send(BKM_SETNOTEBOOKCOLORS, 0x0012_3456, BKA_BACKGROUNDPAGECOLOR), 1);
+        assert_eq!(fx.send(BKM_SETNOTEBOOKCOLORS, INDEX_RED, BKA_BACKGROUNDMAJORCOLORINDEX), 1);
+        assert!(filled(0x0012_3456) && filled(default_color(INDEX_RED)));
+        for part in [0, BKA_FOREGROUNDMINORCOLOR + 1] { assert_eq!(fx.send(BKM_SETNOTEBOOKCOLORS, 0, part), 0); }
+    }
+
     impl Fx {
         fn send(&self, msg: u32, mp1: u32, mp2: u32) -> u32 {
             match self.loader.dispatch_builtin_control(self.nb, msg, mp1, mp2) {

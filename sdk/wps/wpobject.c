@@ -2777,7 +2777,7 @@ SOM_Scope ULONG SOMLINK wpobjM_wpclsQueryDetailsInfo( M_WPObject *somSelf, PCLAS
     PCLASSFIELDINFO  object_fields = t ? t->object : NULL;
     (void)somSelf;
     if( !object_fields ) return( 0 );
-    field( &object_fields[0], CFA_BITMAPORICON, CFA_CENTER, "Icon", offsetof( WrpObjectDetails, icon ), sizeof( HPOINTER ),
+    field( &object_fields[0], CFA_BITMAPORICON | CFA_CENTER, CFA_CENTER, "Icon", offsetof( WrpObjectDetails, icon ), sizeof( HPOINTER ),
            &object_fields[1] );
     field( &object_fields[1], CFA_STRING, CFA_LEFT, "Title", offsetof( WrpObjectDetails, title ), sizeof( PSZ ),
            &object_fields[2] );

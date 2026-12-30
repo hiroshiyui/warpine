@@ -3053,6 +3053,11 @@ mod tests {
         let pd = ok(l.drg_alloc_draginfo(0, 1));
         l.shared.drag_channel.arm(DRAG_BUTTON, (ox + 50, oy + 40));
         l.shared.drag_channel.released(DRAG_BUTTON, (ox + 50, oy + 40));
+        // The pointer leaves it: VN_DRAGLEAVE, with no item.
+        match l.drag_step(vs, DM_DRAGLEAVE, pd, (ox + 50, oy + 40), (50, 40), false) {
+            Some(CallStep::Guest { args, block, .. }) => assert_eq!((args[1], args[2], block), (WM_CONTROL, VN_DRAGLEAVE << 16 | 7, vec![pd, 0])),
+            other => panic!("{other:?}"),
+        }
         let (calls, target) = run(&l, l.drg_drag(0, frame, pd, 0, 0, VK_ENDDRAG), &|c| {
             if c[2] >> 16 == VN_DRAGOVER { DOR_DROP } else { 0 }
         });

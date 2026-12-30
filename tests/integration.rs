@@ -9101,7 +9101,7 @@ fn gui_a_killed_starter_takes_its_child_applications_with_it() {
 #[test]
 fn gui_pm_switch_dde_test_checks_switch_list_atoms_dde_and_start_app() {
     assert_scripted_checks_pass("samples/pm_switch_dde_test/pm_switch_dde_test.exe", "pm_switch_dde_test",
-                                98, "20000 quit\n");
+                                107, "20000 quit\n");
 }
 
 /// pm_window_test: WinIsWindowVisible (the window and all its parents),

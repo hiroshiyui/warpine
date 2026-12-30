@@ -3717,11 +3717,15 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `WM_DESTROYCLIPBOARD` | stable | WinEmptyClipbrd, to the owner |
 | `WM_DRAWCLIPBOARD` | stable | the clipboard is closed after a change, to the viewer |
 | `WM_PAINTCLIPBOARD`, `WM_SIZECLIPBOARD`, `WM_HSCROLLCLIPBOARD`, `WM_VSCROLLCLIPBOARD` | missing | for a viewer to send to the owner of a CFI_OWNERDISPLAY format, which its page asks of it |
+| `WM_DDE_INITIATE`, `WM_DDE_INITIATEACK`, `WM_DDE_TERMINATE` | stable | sent by WinDdeInitiate and WinDdeRespond; the talk's end |
+| `WM_DDE_REQUEST`, `WM_DDE_DATA`, `WM_DDE_ADVISE`, `WM_DDE_UNADVISE`, `WM_DDE_POKE`, `WM_DDE_EXECUTE`, `WM_DDE_ACK` | stable | posted by WinDdePostMsg, with a DDESTRUCT the receiver frees |
+| `WM_DDE_FIRST`, `WM_DDE_LAST` | stable | WinDdePostMsg posts nothing outside these |
 | `WM_QUERYBORDERSIZE`, `WM_QUERYFRAMEINFO` | stable | a frame tells the size of its border and what it is |
 | `WM_SETBORDERSIZE` | missing | a border has the size of its kind |
 | `WM_ERASEBACKGROUND` | stable | to the client before it paints: TRUE has the frame fill it |
 | `WM_QUERYFRAMECTLCOUNT` | stable | how many controls a frame places |
 | `WM_QUERYICON`, `WM_SETICON` | stable | the icon of a frame |
+| `WM_PICKUP` | stable | asked for by the mouse: DrgLazyDrag may follow |
 
 **Dialogs**
 
@@ -3915,6 +3919,139 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `SPBS_NOBORDER` | provisional | drawn as with one |
 | `SPBS_JUSTLEFT`, `SPBS_JUSTRIGHT`, `SPBS_JUSTCENTER` | stable | its field's text |
 | `SPBS_FASTSPIN` | provisional | further at a time the longer the arrow is held, at Warpine's own rate |
+
+**Containers**
+
+| Names | | What |
+|---|---|---|
+| `CM_ALLOCRECORD`, `CM_FREERECORD` | stable | records, with room for the program's data; one in use is not freed |
+| `CM_INSERTRECORD`, `CM_REMOVERECORD`, `CM_QUERYRECORD` | stable | the records and their order; one record may be in several containers |
+| `CM_INSERTRECORDARRAY` | stable | records the program lists |
+| `CM_INVALIDATERECORD`, `CM_QUERYRECORDINFO` | stable | what the program wrote in a record counts; how a record stands in this container |
+| `CM_ERASERECORD`, `CM_MOVETREE` | stable | a record gone from the view and not from the container; a branch under another parent |
+| `CM_SETRECORDEMPHASIS`, `CM_QUERYRECORDEMPHASIS` | stable | how records look and are chosen |
+| `CM_QUERYRECORDFROMRECT`, `CM_QUERYRECORDRECT`, `CM_QUERYVIEWPORTRECT`, `CM_SCROLLWINDOW` | stable | where records are, and what is seen |
+| `CM_SORTRECORD`, `CM_COLLAPSETREE`, `CM_EXPANDTREE` | stable | the program's comparison; branches closed and opened |
+| `CM_FILTER` | stable | the program says which records are shown |
+| `CM_SEARCHSTRING` | stable | the next record with the text |
+| `CM_SETCNRINFO`, `CM_QUERYCNRINFO` | stable | the CNRINFO, by the fields asked for |
+| `CM_ALLOCDETAILFIELDINFO`, `CM_FREEDETAILFIELDINFO`, `CM_INSERTDETAILFIELDINFO`, `CM_REMOVEDETAILFIELDINFO`, `CM_QUERYDETAILFIELDINFO` | stable | the columns of the details view |
+| `CM_INVALIDATEDETAILFIELDINFO` | stable | the columns changed |
+| `CM_HORZSCROLLSPLITWINDOW` | stable | one of the two parts of a split view |
+| `CM_OPENEDIT`, `CM_CLOSEEDIT` | stable | a text is edited where it stands |
+| `CM_ARRANGE` | provisional | the standard arrangement and the patterns of the grid; CMA_ARRANGESELECTED, where the user points at the place, is refused |
+| `CM_SETGRIDINFO`, `CM_QUERYGRIDINFO`, `CM_SNAPTOGRID`, `CV_GRID` | stable | the squares icons keep to |
+| `CM_SETTEXTVISIBILITY` | stable | no texts beside the pictures |
+| `CM_QUERYDRAGIMAGE` | stable | the picture of a record, for a drag |
+| `CM_PAINTBACKGROUND` | stable | with CA_OWNERPAINTBACKGROUND, to the container itself, for the procedure of a subclass |
+| `CN_BEGINEDIT`, `CN_ENDEDIT`, `CN_REALLOCPSZ` | stable | an edit begins, needs room for the text, ends |
+| `CN_EXPANDTREE`, `CN_COLLAPSETREE` | stable | a branch opened or closed |
+| `CN_EMPHASIS`, `CN_ENTER` | stable | a record chosen or left; Enter or a double click |
+| `CN_CONTEXTMENU`, `CN_HELP` | stable | asked for on a record, by pointer or key |
+| `CN_SCROLL`, `CN_QUERYDELTA` | stable | the view scrolled; more records are wanted soon |
+| `CN_SETFOCUS`, `CN_KILLFOCUS` | stable | the focus |
+| `CN_GRIDRESIZED` | stable | the squares changed with the window |
+| `CN_INITDRAG`, `CN_DRAGAFTER`, `CN_DROP` | stable | a drag begins; is over a place between records; ends |
+| `CN_DRAGOVER`, `CN_PICKUP`, `CN_DROPNOTIFY` | stable | a drag is over a record; records picked up, and dropped later |
+| `CN_DRAGLEAVE` | stable | a drag left |
+| `CN_DROPHELP` | stable | F1 during a drag |
+| `CCS_AUTOPOSITION` | stable | icons are placed anew when needed |
+| `CCS_MINIRECORDCORE` | stable | small records |
+| `CCS_READONLY` | stable | no text is edited |
+| `CCS_EXTENDSEL`, `CCS_MULTIPLESEL` | stable | several records chosen |
+| `CCS_SINGLESEL` | stable | one record chosen |
+| `CCS_VERIFYPOINTERS` | stable | records are looked for in the container, also without it |
+| `CV_ICON`, `CV_NAME`, `CV_TREE`, `CV_TEXT` | stable | the views |
+| `CV_MINI` | stable | small pictures |
+| `CV_FLOW` | stable | rows in columns side by side |
+| `CV_DETAIL` | stable | the details in columns |
+| `CV_EXACTLENGTH` | stable | in SEARCHSTRING, the whole text and no more |
+| `CA_CONTAINERTITLE`, `CA_TITLELEFT`, `CA_TITLECENTER`, `CA_TITLERIGHT` | stable | the container's title |
+| `CA_TITLESEPARATOR`, `CA_DETAILSVIEWTITLES` | stable | a line below the title; headings above the columns |
+| `CA_TITLEREADONLY` | stable | the title is not edited |
+| `CA_DRAWBITMAP`, `CA_DRAWICON` | stable | which of a record's pictures is drawn |
+| `CA_TREELINE` | stable | lines from parent to child |
+| `CA_ORDEREDTARGETEMPH`, `CA_MIXEDTARGETEMPH` | stable | a drop goes between records, or also on them |
+| `CA_OWNERDRAW`, `CFA_OWNER` | stable | the owner draws records, or the cells of a column; not a column's heading |
+| `CA_OWNERPAINTBACKGROUND` | stable | the procedure of a subclass paints the background |
+| `CFA_LEFT`, `CFA_HORZSEPARATOR`, `CFA_STRING` | stable | text on the left; a line below the headings |
+| `CFA_RIGHT`, `CFA_CENTER`, `CFA_TOP`, `CFA_VCENTER`, `CFA_BOTTOM`, `CFA_ULONG`, `CFA_DATE`, `CFA_TIME`, `CFA_BITMAPORICON` | stable | what a column has and where it stands; numbers, dates and times as the locale has them |
+| `CFA_SEPARATOR` | stable | a line after the column |
+| `CFA_INVISIBLE` | stable | a column not shown |
+| `CFA_FIREADONLY` | stable | the texts of the column are not edited |
+| `CFA_FITITLEREADONLY` | stable | its heading is not edited |
+| `CRA_SELECTED`, `CRA_CURSORED` | stable | chosen; the cursor's record |
+| `CRA_DISABLED`, `CRA_TARGET` | stable | grey, and never opened; under a drag |
+| `CRA_INUSE`, `CRA_SOURCE` | stable | open; dragged or asked about |
+| `CRA_FILTERED` | stable | hidden by the filter |
+| `CRA_COLLAPSED`, `CRA_EXPANDED` | stable | a closed or open branch |
+| `CRA_PICKED` | stable | picked up |
+| `CRA_RECORDREADONLY` | stable | its texts are not edited |
+| `CRA_DROPONABLE` | provisional | kept with the record; the owner says in CN_DRAGOVER what may be dropped |
+
+**Notebooks**
+
+| Names | | What |
+|---|---|---|
+| `BKM_INSERTPAGE`, `BKM_DELETEPAGE`, `BKM_QUERYPAGECOUNT`, `BKM_QUERYPAGEID`, `BKM_QUERYPAGESTYLE`, `BKM_TURNTOPAGE` | stable | the pages, their order and the one on top |
+| `BKM_SETPAGEWINDOWHWND`, `BKM_QUERYPAGEWINDOWHWND`, `BKM_SETPAGEDATA`, `BKM_QUERYPAGEDATA`, `BKM_CALCPAGERECT` | stable | the window of a page, a word of the program's, and the room for it |
+| `BKM_SETTABTEXT`, `BKM_QUERYTABTEXT`, `BKM_SETSTATUSLINETEXT` | stable | the texts of a page |
+| `BKM_QUERYSTATUSLINETEXT` | stable | the text beside the page buttons |
+| `BKM_SETTABBITMAP`, `BKM_QUERYTABBITMAP`, `BKM_SETTABCOLOR` | stable | a picture instead of a tab's text; its colour |
+| `BKM_SETPAGEINFO`, `BKM_QUERYPAGEINFO` | stable | all of a page at once, its dialog too |
+| `BKM_SETNOTEBOOKBUTTONS`, `BKS_BUTTONAREA` | stable | buttons below the pages |
+| `BKM_SETNOTEBOOKCOLORS` | stable | the colours of the pages and tabs |
+| `BKM_SETDIMENSIONS`, `BKM_INVALIDATETABS` | stable | the size of tabs and page buttons; tabs are drawn again |
+| `BKN_PAGESELECTED`, `BKN_PAGEDELETED` | stable | the page on top; a page gone, with its word |
+| `BKN_PAGESELECTEDPENDING`, `BKN_NEWPAGESIZE` | stable | a page is to come to the top, which the owner may refuse; the room for pages changed |
+| `BKN_HELP` | stable | F1 on a tab |
+| `BKS_BACKPAGESBR`, `BKS_BACKPAGESBL`, `BKS_BACKPAGESTR`, `BKS_MAJORTABLEFT` | stable | where the pages below show, and the tabs with them |
+| `BKS_BACKPAGESTL` | stable | the same, for the last corner |
+| `BKS_MAJORTABRIGHT`, `BKS_MAJORTABTOP`, `BKS_MAJORTABBOTTOM` | stable | the side of the major tabs |
+| `BKS_SQUARETABS`, `BKS_ROUNDEDTABS`, `BKS_POLYGONTABS`, `BKS_SOLIDBIND`, `BKS_SPIRALBIND` | stable | the shape of tabs and binding; not with BKS_TABBEDDIALOG |
+| `BKS_STATUSTEXTLEFT`, `BKS_STATUSTEXTCENTER`, `BKS_STATUSTEXTRIGHT`, `BKS_TABTEXTLEFT`, `BKS_TABTEXTCENTER`, `BKS_TABTEXTRIGHT` | stable | where the texts stand; not with BKS_TABBEDDIALOG |
+| `BKS_TABBEDDIALOG` | provisional | the notebook of Warp 4; the list of all its pages, by button 2, is missing |
+
+**Sliders**
+
+| Names | | What |
+|---|---|---|
+| `SLM_ADDDETENT`, `SLM_QUERYDETENTPOS`, `SLM_REMOVEDETENT` | stable | marks the arm stops at |
+| `SLM_SETSCALETEXT`, `SLM_QUERYSCALETEXT`, `SLM_SETTICKSIZE`, `SLM_QUERYTICKSIZE`, `SLM_QUERYTICKPOS` | stable | the scale's texts and ticks |
+| `SLM_SETSLIDERINFO`, `SLM_QUERYSLIDERINFO` | stable | the arm's place and size, the shaft's place and breadth |
+| `SLN_CHANGE`, `SLN_SLIDERTRACK`, `SLN_SETFOCUS`, `SLN_KILLFOCUS` | stable | the arm moved, or is being moved; the focus |
+| `SLS_HORIZONTAL`, `SLS_VERTICAL`, `SLS_CENTER`, `SLS_BOTTOM`, `SLS_TOP`, `SLS_LEFT`, `SLS_RIGHT` | stable | how it lies in its window |
+| `SLS_HOMELEFT`, `SLS_HOMERIGHT`, `SLS_HOMEBOTTOM`, `SLS_HOMETOP`, `SLS_PRIMARYSCALE1`, `SLS_PRIMARYSCALE2` | stable | where the scale begins, and which one counts |
+| `SLS_BUTTONSLEFT`, `SLS_BUTTONSRIGHT`, `SLS_BUTTONSBOTTOM`, `SLS_BUTTONSTOP` | stable | buttons for a step |
+| `SLS_OWNERDRAW`, `SLS_RIBBONSTRIP` | stable | the owner draws; the shaft filled up to the arm |
+| `SLS_READONLY`, `SLS_SNAPTOINCREMENT` | stable | the program alone moves the arm; it stops at a tick |
+
+**Circular sliders**
+
+| Names | | What |
+|---|---|---|
+| `CSM_SETRANGE`, `CSM_QUERYRANGE`, `CSM_SETVALUE`, `CSM_QUERYVALUE`, `CSM_SETINCREMENT`, `CSM_QUERYINCREMENT`, `CSM_QUERYRADIUS`, `CSM_SETBITMAPDATA` | stable | the values, the steps and ticks, the size, the pictures of the buttons |
+| `CSN_CHANGED`, `CSN_TRACKING`, `CSN_SETFOCUS` | stable | the value changed, or is being changed; the focus |
+| `CSN_QUERYBACKGROUNDCOLOR` | stable | the owner says the colour behind the dial |
+| `CSS_NOBUTTON`, `CSS_NOTEXT` | stable | no buttons; no title |
+| `CSS_NONUMBER`, `CSS_NOTICKS`, `CSS_PROPORTIONALTICKS`, `CSS_MIDPOINT` | stable | the value and the ticks |
+| `CSS_POINTSELECT`, `CSS_CIRCULARVALUE`, `CSS_360` | stable | a click sets the value at once; a dot for the hand; the dial goes all round |
+
+**Value sets**
+
+| Names | | What |
+|---|---|---|
+| `VM_SETITEM`, `VM_QUERYITEM`, `VM_SETITEMATTR`, `VM_QUERYITEMATTR` | stable | what an item is and how it stands |
+| `VM_SELECTITEM`, `VM_QUERYSELECTEDITEM`, `VM_SETMETRICS`, `VM_QUERYMETRICS` | stable | the item chosen; the size of items and the space between them |
+| `VN_SELECT`, `VN_ENTER` | stable | an item chosen; Enter or a double click |
+| `VN_SETFOCUS`, `VN_KILLFOCUS` | stable | the focus |
+| `VN_HELP` | stable | F1 on an item |
+| `VN_INITDRAG`, `VN_DRAGOVER`, `VN_DROP`, `VN_DROPHELP`, `VIA_DRAGGABLE`, `VIA_DROPONABLE` | stable | drags from and to the items that take part |
+| `VN_DRAGLEAVE` | stable | a drag left |
+| `VS_BITMAP`, `VIA_BITMAP`, `VS_ICON`, `VIA_ICON`, `VS_SCALEBITMAPS` | stable | pictures; bit maps as large as their items |
+| `VS_TEXT`, `VIA_TEXT`, `VS_RGB`, `VIA_RGB`, `VS_COLORINDEX`, `VIA_COLORINDEX` | stable | texts and colours |
+| `VS_BORDER`, `VS_ITEMBORDER`, `VS_RIGHTTOLEFT` | stable | borders; the columns from the right |
+| `VS_OWNERDRAW`, `VIA_OWNERDRAW`, `VIA_DISABLED` | stable | the owner draws; an item not to be chosen |
 
 **Title bars**
 

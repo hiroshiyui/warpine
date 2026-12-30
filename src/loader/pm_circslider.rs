@@ -616,6 +616,46 @@ mod tests {
         assert!(matches!(send(CSM_SETBITMAPDATA, far + 0x10_0000, 0), Some(ApiResult::Normal(0))));
     }
 
+    /// What the styles leave out of the dial, or make larger.
+    #[test]
+    fn a_dial_shows_what_its_styles_say() {
+        use crate::gui::surface::{DrawOp, SmoothShape};
+        let show = |style: u32| {
+            let l = Loader::new_mock();
+            let h = {
+                let mut wm = l.shared.window_mgr.lock_or_recover();
+                let hmq = wm.create_mq(437);
+                let frame = wm.create_window("App".into(), super::super::constants::HWND_DESKTOP, hmq);
+                let h = wm.create_window(CLASS_CIRCSLIDER.into(), frame, hmq);
+                for h in [frame, h] {
+                    let w = wm.get_window_mut(h).unwrap();
+                    (w.cx, w.cy, w.visible) = (120, 100 + CONTROL_LINE_H, true);
+                }
+                wm.get_window_mut(h).unwrap().style = style;
+                h
+            };
+            l.circslider_message(h, CSM_SETRANGE, 0, 100);
+            l.circslider_message(h, CSM_SETVALUE, 42, 0);
+            let ops = l.painted(h);
+            // Ticks: outside the face, 1.2 pels wide.
+            let ticks: Vec<f32> = ops.iter().filter_map(|o| match o {
+                DrawOp::Smooth { shape: SmoothShape::Stroke { x1, y1, x2, y2, width }, .. } if *width < 2.0 => Some((x2 - x1).hypot(y2 - y1)),
+                _ => None,
+            }).collect();
+            (l.painted_texts(h).iter().any(|t| t.2 == "42"), ticks)
+        };
+        let (number, ticks) = show(0);
+        assert!(number && ticks.len() > 2);
+        let long = |t: &[f32]| t.iter().copied().fold(0.0, f32::max);
+        assert!(!show(CSS_NONUMBER).0);
+        assert_eq!(show(CSS_NONUMBER).1, ticks);
+        assert_eq!(show(CSS_NOTICKS), (true, Vec::new()));
+        let (_, proportional) = show(CSS_PROPORTIONALTICKS);
+        assert!(proportional.len() == ticks.len() && long(&proportional) > long(&ticks), "{proportional:?}");
+        let (_, middle) = show(CSS_MIDPOINT);
+        assert_eq!(middle.iter().filter(|&&t| t > long(&ticks) + 1.0).count(), 1, "the middle's is longer");
+    }
+
     #[test]
     fn a_held_button_repeats_while_the_pointer_is_on_it() {
         let l = Loader::new_mock();

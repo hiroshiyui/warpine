@@ -474,6 +474,29 @@ impl Loader {
     /// eight P3); any other is painted on the spot
     /// ([`Self::paint_builtin_control`]). Returns `false` (doing nothing)
     /// when `hwnd` is not a built-in `WC_*` control.
+    /// What painting built-in control `hwnd` draws in its frame.
+    #[cfg(test)]
+    pub(super) fn painted(&self, hwnd: u32) -> Vec<DrawOp> {
+        let surface = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let frame = wm.find_frame_for_hwnd(hwnd);
+            wm.frame_surface(frame).unwrap()
+        };
+        surface.lock_or_recover().record = Some(Vec::new());
+        self.dispatch_builtin_control(hwnd, WM_PAINT, 0, 0);
+        surface.lock_or_recover().record.take().unwrap()
+    }
+
+    /// The texts among what painting `hwnd` draws: where, what and in which
+    /// colour.
+    #[cfg(test)]
+    pub(super) fn painted_texts(&self, hwnd: u32) -> Vec<(i32, i32, String, u32)> {
+        self.painted(hwnd).into_iter().filter_map(|o| match o {
+            DrawOp::Text { x, y, text, color, .. } | DrawOp::TextFont { x, y, text, color, .. } => Some((x, y, text, color)),
+            _ => None,
+        }).collect()
+    }
+
     pub(crate) fn repaint_control(&self, hwnd: u32) -> bool {
         {
             let mut wm = self.shared.window_mgr.lock_or_recover();
@@ -3372,6 +3395,16 @@ bbbb");
                                 (c, control_msg(ID_LIST, LN_SETFOCUS), list)]);
         fx.loader.set_focus_window(0);
         assert_eq!(notes(&fx), [(c, control_msg(ID_LIST, LN_KILLFOCUS), list)]);
+
+        // So do a container and a value set (WM_CONTROL is sent to them by
+        // the queue's thread, as to the others).
+        use super::super::pm_container::{CN_KILLFOCUS, CN_SETFOCUS};
+        for (class, id, gets, loses) in [("WC_CONTAINER", 8, CN_SETFOCUS, CN_KILLFOCUS), ("WC_VALUESET", 9, VN_SETFOCUS, VN_KILLFOCUS)] {
+            let h = fx.add(class, id, (10, 200, 80, 60), "");
+            fx.loader.set_focus_window(h);
+            fx.loader.set_focus_window(0);
+            assert_eq!(notes(&fx), [(c, control_msg(id, gets), h), (c, control_msg(id, loses), h)], "{class}");
+        }
 
         // Windows other than these controls have no focus notifications.
         let button = fx.add("WC_BUTTON", 7, (300, 10, 80, 30), "OK");

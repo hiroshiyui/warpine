@@ -21,8 +21,10 @@
  *     WinDdeRespond (WM_DDE_INITIATEACK arrives before WinDdeInitiate
  *     returns)
  *   - WM_DDE_REQUEST -> WM_DDE_DATA, WM_DDE_EXECUTE -> WM_DDE_ACK,
- *     WM_DDE_TERMINATE both ways, DDESTRUCTs in giveable shared memory
- *     freed by their receivers; WinDdePostMsg rejects a non-DDE message
+ *     WM_DDE_ADVISE -> WM_DDE_ACK and an update by WM_DDE_DATA, WM_DDE_POKE
+ *     and WM_DDE_UNADVISE -> WM_DDE_ACK, WM_DDE_TERMINATE both ways,
+ *     DDESTRUCTs in giveable shared memory freed by their receivers;
+ *     WinDdePostMsg rejects a message outside WM_DDE_FIRST..WM_DDE_LAST
  *
  * Applications:
  *   - WinQuerySessionTitle / WinQueryTaskTitle / WinQueryTaskSizePos for
@@ -86,6 +88,8 @@ static int  n_passed = 0;
 static HAB  hab;
 static HWND client, server_client;
 static HWND dde_server = NULLHANDLE;
+/* What the client's next WM_DDE_ACK answers. */
+static enum { ACK_EXECUTE, ACK_ADVISE, ACK_POKE, ACK_UNADVISE } dde_step = ACK_EXECUTE;
 static HAPP happ_child = NULLHANDLE, happ_sleeper = NULLHANDLE;
 static char exe_path[CCHMAXPATH];
 
@@ -288,6 +292,24 @@ static MRESULT EXPENTRY ServerWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
         DosFreeMem( p );
         WinDdePostMsg( HWNDFROMMP( mp1 ), hwnd, WM_DDE_ACK, make_dde( "", 0, NULL, 0, DDE_FACK ), 0 );
         return 0;
+    case WM_DDE_ADVISE:
+        check( "server: WM_DDE_ADVISE names the item and asks for acknowledgements",
+               strcmp( DDES_PSZITEMNAME( p ), ITEM ) == 0 && ( p->fsStatus & DDE_FACKREQ ), TRUE );
+        DosFreeMem( p );
+        WinDdePostMsg( HWNDFROMMP( mp1 ), hwnd, WM_DDE_ACK, make_dde( ITEM, 0, NULL, 0, DDE_FACK ), 0 );
+        WinDdePostMsg( HWNDFROMMP( mp1 ), hwnd, WM_DDE_DATA, make_dde( ITEM, DDEFMT_TEXT, "43", 3, DDE_FACKREQ ), 0 );
+        return 0;
+    case WM_DDE_POKE:
+        check( "server: WM_DDE_POKE brings an item's data",
+               strcmp( DDES_PSZITEMNAME( p ), ITEM ) == 0 && p->cbData == 3 && same( DDES_PABDATA( p ), "44", 3 ), TRUE );
+        DosFreeMem( p );
+        WinDdePostMsg( HWNDFROMMP( mp1 ), hwnd, WM_DDE_ACK, make_dde( ITEM, 0, NULL, 0, DDE_FACK ), 0 );
+        return 0;
+    case WM_DDE_UNADVISE:
+        check( "server: WM_DDE_UNADVISE for all items", DDES_PSZITEMNAME( p )[0], '\0' );
+        DosFreeMem( p );
+        WinDdePostMsg( HWNDFROMMP( mp1 ), hwnd, WM_DDE_ACK, make_dde( "", 0, NULL, 0, DDE_FACK ), 0 );
+        return 0;
     case WM_DDE_TERMINATE:
         if( p ) DosFreeMem( p );
         WinDdePostMsg( HWNDFROMMP( mp1 ), hwnd, WM_DDE_TERMINATE, make_dde( "", 0, NULL, 0, 0 ), 0 );
@@ -313,6 +335,14 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
         return (MRESULT)TRUE;
     }
     case WM_DDE_DATA:
+        if( dde_step == ACK_POKE ) {
+            check( "client: WM_DDE_DATA updates the item, not as a response",
+                   strcmp( DDES_PSZITEMNAME( p ), ITEM ) == 0 && p->fsStatus == DDE_FACKREQ
+                   && same( DDES_PABDATA( p ), "43", 3 ), TRUE );
+            DosFreeMem( p );
+            WinDdePostMsg( dde_server, hwnd, WM_DDE_POKE, make_dde( ITEM, DDEFMT_TEXT, "44", 3, 0 ), 0 );
+            return 0;
+        }
         check( "client: WM_DDE_DATA from the server", HWNDFROMMP( mp1 ) == dde_server, TRUE );
         check( "client: the item, format, status and data",
                strcmp( DDES_PSZITEMNAME( p ), ITEM ) == 0 && p->usFormat == DDEFMT_TEXT
@@ -325,7 +355,22 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
     case WM_DDE_ACK:
         check( "client: WM_DDE_ACK is positive", ( p->fsStatus & DDE_FACK ) != 0, TRUE );
         DosFreeMem( p );
-        WinDdePostMsg( dde_server, hwnd, WM_DDE_TERMINATE, make_dde( "", 0, NULL, 0, 0 ), 0 );
+        switch( dde_step ) {
+        case ACK_EXECUTE:
+            dde_step = ACK_ADVISE;
+            WinDdePostMsg( dde_server, hwnd, WM_DDE_ADVISE, make_dde( ITEM, DDEFMT_TEXT, NULL, 0, DDE_FACKREQ ), 0 );
+            break;
+        case ACK_ADVISE:
+            dde_step = ACK_POKE;            /* the update comes first */
+            break;
+        case ACK_POKE:
+            dde_step = ACK_UNADVISE;
+            WinDdePostMsg( dde_server, hwnd, WM_DDE_UNADVISE, make_dde( "", 0, NULL, 0, 0 ), 0 );
+            break;
+        case ACK_UNADVISE:
+            WinDdePostMsg( dde_server, hwnd, WM_DDE_TERMINATE, make_dde( "", 0, NULL, 0, 0 ), 0 );
+            break;
+        }
         return 0;
     case WM_DDE_TERMINATE:
         check( "client: the server terminates too", HWNDFROMMP( mp1 ) == dde_server, TRUE );
@@ -563,6 +608,10 @@ int main( void )
     req = make_dde( ITEM, DDEFMT_TEXT, NULL, 0, 0 );
     check( "WinDdePostMsg rejects a non-DDE message",
            WinDdePostMsg( dde_server, client, WM_USER, req, 0 ), FALSE );
+    check( "WinDdePostMsg rejects one before WM_DDE_FIRST",
+           WinDdePostMsg( dde_server, client, WM_DDE_FIRST - 1, req, 0 ), FALSE );
+    check( "WinDdePostMsg rejects one after WM_DDE_LAST",
+           WinDdePostMsg( dde_server, client, WM_DDE_LAST + 1, req, 0 ), FALSE );
     check( "WinDdePostMsg(WM_DDE_REQUEST)",
            WinDdePostMsg( dde_server, client, WM_DDE_REQUEST, req, DDEPM_RETRY ), TRUE );
     check( "WinTerminateApp of a bad handle fails", WinTerminateApp( (HAPP)0x1234 ), FALSE );

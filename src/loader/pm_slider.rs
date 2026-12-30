@@ -1179,6 +1179,40 @@ mod tests {
         assert_eq!(Geometry::new(&s, SLS_PRIMARYSCALE2, 300, 60).tick_base().1, -1);
     }
 
+    /// The styles with the value 0 are what a slider is without any other,
+    /// and those of a vertical one have the values of a horizontal one's.
+    #[test]
+    fn a_vertical_sliders_styles_mirror_a_horizontal_ones() {
+        const SLS_CENTER: u32 = 0;
+        const SLS_HORIZONTAL: u32 = 0;
+        const SLS_HOMELEFT: u32 = 0;
+        const SLS_HOMEBOTTOM: u32 = 0;
+        const SLS_PRIMARYSCALE1: u32 = 0;
+        const SLS_HOMETOP: u32 = SLS_HOMERIGHT;
+        const SLS_LEFT: u32 = SLS_BOTTOM;
+        const SLS_RIGHT: u32 = SLS_TOP;
+        const SLS_BUTTONSBOTTOM: u32 = SLS_BUTTONSLEFT;
+        const SLS_BUTTONSTOP: u32 = SLS_BUTTONSRIGHT;
+        let s = state(6, 20, 0);
+        let across = |style: u32| Geometry::new(&s, SLS_HORIZONTAL | style, 300, 60);
+        let up = |style: u32| Geometry::new(&s, SLS_VERTICAL | style, 60, 300);
+        let half = DEFAULT_ARM_BREADTH / 2;
+        for (at, flat, upright) in [(60 / 2, SLS_CENTER, SLS_CENTER), (half, SLS_BOTTOM, SLS_LEFT), (60 - (DEFAULT_ARM_BREADTH + 1) / 2, SLS_TOP, SLS_RIGHT)] {
+            assert_eq!((across(flat).mid_c, up(upright).mid_c), (at, at));
+        }
+        for (flat, upright, far) in [(SLS_HOMELEFT, SLS_HOMEBOTTOM, false), (SLS_HOMERIGHT, SLS_HOMETOP, true)] {
+            for g in [across(flat), up(upright)] { assert_eq!(g.arm_t(0) - g.shaft_t, if far { g.range } else { 0 }); }
+        }
+        for (flat, upright, first) in [(SLS_BUTTONSLEFT, SLS_BUTTONSBOTTOM, true), (SLS_BUTTONSRIGHT, SLS_BUTTONSTOP, false)] {
+            for g in [across(flat), up(upright)] {
+                assert_eq!(g.button(Dir::Low).unwrap().0 < g.shaft_t, first);
+                assert!(g.button(Dir::Low).unwrap().0 < g.button(Dir::High).unwrap().0);
+            }
+        }
+        for g in [across(SLS_PRIMARYSCALE1), up(SLS_PRIMARYSCALE1)] { assert_eq!(g.tick_base().1, 1); }
+        for g in [across(SLS_PRIMARYSCALE2), up(SLS_PRIMARYSCALE2)] { assert_eq!(g.tick_base().1, -1); }
+    }
+
     #[test]
     fn hits_arm_shaft_buttons_and_detents() {
         let mut s = state(6, 20, 0);

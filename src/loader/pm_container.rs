@@ -149,6 +149,11 @@ pub const CA_OWNERPAINTBACKGROUND: u32 = 0x0010_0000;
 
 pub const CFA_RIGHT: u32 = 0x0000_0002;
 pub const CFA_CENTER: u32 = 0x0000_0004;
+pub const CFA_TOP: u32 = 0x0000_0008;
+/// Data in the middle of its row, up and down: the default.
+#[cfg(test)]
+pub const CFA_VCENTER: u32 = 0x0000_0010;
+pub const CFA_BOTTOM: u32 = 0x0000_0020;
 pub const CFA_INVISIBLE: u32 = 0x0000_0040;
 pub const CFA_BITMAPORICON: u32 = 0x0000_0100;
 pub const CFA_SEPARATOR: u32 = 0x0000_0200;
@@ -1808,6 +1813,23 @@ impl CnrCall {
     }
 }
 
+/// `v` in groups of three digits.
+fn grouped(v: u32, separator: char) -> String {
+    let digits = v.to_string();
+    let mut out = String::new();
+    for (i, d) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) { out.push(separator); }
+        out.push(d);
+    }
+    out
+}
+
+/// Where in a row from `b`, `row_h` high, data `h` high stands, as its
+/// column says (`CFA_TOP`, `CFA_VCENTER`, `CFA_BOTTOM`).
+fn upright(b: i32, row_h: i32, h: i32, fl: u32) -> i32 {
+    if fl & CFA_TOP != 0 { b + row_h - ROW_PAD - h } else if fl & CFA_BOTTOM != 0 { b + ROW_PAD } else { b + (row_h - h) / 2 }
+}
+
 /// `pels` in rows `row_h` high, away from 0: a view of rows moves by whole
 /// ones, by one at least.
 fn rows_for(pels: i64, row_h: i64) -> i64 {
@@ -2051,7 +2073,7 @@ impl Loader {
         if fl_data & CFA_STRING != 0 {
             self.cnr_text_in(hwnd, at)
         } else if fl_data & CFA_ULONG != 0 {
-            self.guest_read::<u32>(at).map_or(String::new(), |v| v.to_string())
+            self.guest_read::<u32>(at).map_or(String::new(), |v| grouped(v, char::from(loc.numbers.thousands_sep)))
         } else if fl_data & CFA_DATE != 0 {
             let (d, m, y) = (self.guest_read::<u8>(at).unwrap_or(0), self.guest_read::<u8>(at.wrapping_add(1)).unwrap_or(0),
                              self.guest_read::<u16>(at.wrapping_add(2)).unwrap_or(0));
@@ -2086,7 +2108,7 @@ impl Loader {
                 let title = if fl_title & CFA_BITMAPORICON == 0 {
                     self.cnr_text_in(hwnd, fi.wrapping_add(self.fio(FI_TITLE)))
                 } else { String::new() };
-                let w = crate::gui::font::text_width(&title, font);
+                let w = crate::gui::font::text_width(&title, font).max(if fl_title & CFA_BITMAPORICON != 0 { LINE_H } else { 0 });
                 w.max(self.column_data_width(hwnd, snap, font, fi, fl_data))
             } + 2 * CELL_PAD;
             let adv = w + if fl_data & CFA_SEPARATOR != 0 { 1 } else { 0 };
@@ -4309,6 +4331,8 @@ impl Loader {
             if sep != 0 { p.fill((l, b, r, b), separator); }
         }
         let focused = self.shared.window_mgr.lock_or_recover().focus_hwnd() == hwnd;
+        // Whether handles of the details view are of bit maps.
+        let bitmaps = attr & CA_DRAWBITMAP != 0 && attr & CA_DRAWICON == 0;
         let columns = if view == View::Detail { snap.columns() } else { Vec::new() };
         let panes = if view == View::Detail { snap.panes() } else { Vec::new() };
         // A column's cell from `l` to `r` (surface x), cut to its pane;
@@ -4324,11 +4348,17 @@ impl Loader {
             for c in &columns {
                 let (cl, cr) = (x + c.x, x + c.x + c.w - 1);
                 let Some((vl, vr)) = in_pane(c, cl, cr + 1) else { continue };
-                let title = if c.fl_title & CFA_BITMAPORICON == 0 {
-                    self.cnr_text_in(hwnd, c.fi.wrapping_add(self.fio(FI_TITLE)))
-                } else { String::new() };
                 let cp = p.clone_clipped((vl, b, (vr.min(cr) - vl + 1).max(0), hd.3));
-                cp.text(aligned(cl, cr, crate::gui::font::text_width(&title, font), c.fl_title), b + 1 + ROW_PAD, &title, fg);
+                let title = c.fi.wrapping_add(self.fio(FI_TITLE));
+                // Over the separator, as high as a line of text: every
+                // vertical justification is the same.
+                if c.fl_title & CFA_BITMAPORICON == 0 {
+                    let title = self.cnr_text_in(hwnd, title);
+                    cp.text(aligned(cl, cr, crate::gui::font::text_width(&title, font), c.fl_title), b + 1 + ROW_PAD, &title, fg);
+                } else if let Some(h) = self.guest_read::<u32>(title).filter(|&h| h != 0) {
+                    let side = LINE_H.min(c.w);
+                    self.paint_picture(&cp, h, bitmaps, (aligned(cl, cr, side, c.fl_title), b + 1 + ROW_PAD, side, side));
+                }
                 if c.fl_data & CFA_SEPARATOR != 0 && vr > cr { p.fill((cr + 1, y + f.rows.1, cr + 1, b + hd.3 - 1), separator); }
             }
             if columns.iter().any(|c| (c.fl_title | c.fl_data) & CFA_HORZSEPARATOR != 0) || !columns.is_empty() {
@@ -4427,15 +4457,16 @@ impl Loader {
                         if let Some(h) = self.field_handle(rec, size, c.fi) {
                             let cp = rp.clone_clipped(cell);
                             let side = LINE_H.min(c.w);
-                            let pic = (cl + (c.w - side) / 2, b + (r.3 - side) / 2, side, side);
+                            let pic = (aligned(cl, cr, side, c.fl_data), upright(b, r.3, side, c.fl_data), side, side);
                             if a & CRA_INUSE != 0 && c.fi == object { paint_in_use(&cp, pic); }
-                            self.paint_picture(&cp, h, attr & CA_DRAWBITMAP != 0 && attr & CA_DRAWICON == 0, pic);
+                            self.paint_picture(&cp, h, bitmaps, pic);
                         }
                         continue;
                     }
                     let v = self.field_value(hwnd, rec, size, c.fi, c.fl_data);
                     let cp = rp.clone_clipped(cell);
-                    cp.text(aligned(cl, cr, crate::gui::font::text_width(&v, font), c.fl_data), b + ROW_PAD, &v, color);
+                    cp.text(aligned(cl, cr, crate::gui::font::text_width(&v, font), c.fl_data),
+                            upright(b, r.3, snap.line_h, c.fl_data), &v, color);
                 }
                 if full && focused && a & CRA_CURSORED != 0 { super::pm_button::focus_mark(&rp, (l, b, right, t), color); }
             } else {
@@ -5535,7 +5566,7 @@ mod tests {
         let size = RECORDCORE_SIZE + 12;
         f.wr(fi + FI_OFFSTRUCT, RECORDCORE_SIZE);
         f.wr(r + RECORDCORE_SIZE, 4096);
-        assert_eq!(f.loader.field_value(f.cnr, r, size, fi, CFA_ULONG), "4096");
+        assert_eq!(f.loader.field_value(f.cnr, r, size, fi, CFA_ULONG), "4,096");
         f.wr(fi + FI_OFFSTRUCT, RECORDCORE_SIZE + 4);
         f.loader.guest_write_bytes(r + RECORDCORE_SIZE + 4, &[9, 3, 0xEA, 0x07]).unwrap();
         assert_eq!(f.loader.field_value(f.cnr, r, size, fi, CFA_DATE).len(), 10);
@@ -5822,16 +5853,7 @@ mod tests {
 
     impl Fx {
         /// The drawing operations of one paint of the container.
-        fn paint_ops(&self) -> Vec<crate::gui::surface::DrawOp> {
-            let s = {
-                let mut wm = self.loader.shared.window_mgr.lock_or_recover();
-                let frame = wm.find_frame_for_hwnd(self.cnr);
-                wm.frame_surface(frame).unwrap()
-            };
-            s.lock_or_recover().record = Some(Vec::new());
-            self.loader.dispatch_builtin_control(self.cnr, WM_PAINT, 0, 0);
-            s.lock_or_recover().record.take().unwrap()
-        }
+        fn paint_ops(&self) -> Vec<crate::gui::surface::DrawOp> { self.loader.painted(self.cnr) }
         fn blits(&self) -> Vec<(i32, i32, u32, u32)> {
             self.paint_ops().into_iter().filter_map(|o| match o {
                 crate::gui::surface::DrawOp::Blit { x, y, w, h, src: Some(_), .. }
@@ -6794,6 +6816,128 @@ mod tests {
         f.insert(recs[0], n, CMA_END, 0);
         f.set_view(CV_DETAIL | attr);
         fis
+    }
+
+    /// A column's data stand in the row, and its heading in its place, as
+    /// the field's flags say; numbers, dates and times in the form of the
+    /// session's locale.
+    #[test]
+    fn columns_place_and_form_their_data_as_their_flags_say() {
+        const SPACE: i32 = 30;
+        let f = fixture(0);
+        let fis = detail(&f, [90, 90, 90], CA_DETAILSVIEWTITLES, 1);
+        let rec = f.send(CM_QUERYRECORD, 0, CMA_FIRST);
+        f.loader.with_cnr(f.cnr, |s, _| s.info.line_spacing = SPACE as u32);
+        f.wr(rec + RECORDCORE_SIZE, 1_234_567);
+        f.wr(rec + RECORDCORE_SIZE + 4, 31 | 12 << 8 | 2026 << 16);
+        f.wr(rec + RECORDCORE_SIZE + 8, 9 | 5 << 8 | 7 << 16);
+        let place = |flags: [u32; 3], titles: [u32; 3]| {
+            for k in 0..3 {
+                f.wr(fis[k] + FI_FLDATA, flags[k]);
+                f.wr(fis[k] + FI_FLTITLE, titles[k]);
+            }
+            assert_eq!(f.send(CM_INVALIDATEDETAILFIELDINFO, 0, 0), 1);
+            f.loader.painted_texts(f.cnr)
+        };
+        const LEFT: u32 = 1;
+        let loc = f.loader.shared.locale();
+        let (sep, dot, colon) = (loc.numbers.thousands_sep as char, loc.time.date_sep as char, loc.time.time_sep as char);
+        let a = place([CFA_ULONG | CFA_TOP | LEFT, CFA_DATE | CFA_VCENTER | LEFT, CFA_TIME | CFA_BOTTOM | LEFT], [LEFT, LEFT, LEFT]);
+        let (heads, data) = a.split_at(3);
+        assert_eq!(heads.iter().map(|t| t.2.as_str()).collect::<Vec<_>>(), ["A", "B", "C"]);
+        assert_eq!(data[0].2, format!("1{sep}234{sep}567"));
+        assert_eq!(data[1].2, format_date(31, 12, 2026, loc.time.date_fmt, dot));
+        assert!(data[1].2.contains("2026") && data[1].2.contains("31"), "{}", data[1].2);
+        assert_eq!(data[2].2, format_time(9, 5, 7, loc.time.time_fmt, colon));
+        assert!(data[2].2.contains(&format!("9{colon}05{colon}07")), "{}", data[2].2);
+        assert_eq!((data[0].1 - data[2].1, data[1].1 - data[2].1), (SPACE, SPACE / 2), "at the top, in the middle, at the bottom");
+        assert!((0..3).all(|k| data[k].0 == heads[k].0), "both on the left");
+        // Across: in the middle and on the right, and again where nothing is said.
+        let b = place([CFA_ULONG | CFA_RIGHT, CFA_DATE | CFA_CENTER, CFA_TIME], [CFA_CENTER, CFA_RIGHT, CFA_CENTER | CFA_VCENTER]);
+        let font = Painter::new(&f.loader, 0, f.cnr).font();
+        let w = |t: &str| crate::gui::font::text_width(t, font);
+        let room = 90 + 2 * CELL_PAD;
+        let shift = |k: usize| b[k].0 - a[k].0;
+        // The room less the pads, and a pel before the right one.
+        let inner = room - 2 * CELL_PAD - 1;
+        assert_eq!([shift(0), shift(1), shift(2)],
+                   [(room - w("A")) / 2 - CELL_PAD, inner - w("B"), (room - w("C")) / 2 - CELL_PAD]);
+        assert_eq!([shift(3), shift(4), shift(5)],
+                   [inner - w(&b[3].2), (room - w(&b[4].2)) / 2 - CELL_PAD, 0]);
+        assert!(b[3..].iter().all(|t| t.1 == data[1].1), "in the middle, unless said");
+        // A picture as the heading.
+        f.wr(fis[1] + FI_FLTITLE, CFA_BITMAPORICON | CFA_RIGHT);
+        f.wr(fis[1] + FI_TITLE, FOLDER);
+        assert_eq!(f.send(CM_INVALIDATEDETAILFIELDINFO, 0, 0), 1);
+        let pictures = f.blits();
+        assert_eq!(pictures.len(), 1);
+        assert_eq!((pictures[0].0, pictures[0].1), (a[1].0 + inner - LINE_H, a[1].1), "where the text would be");
+        assert_eq!(f.loader.painted_texts(f.cnr).iter().map(|t| t.2.as_str()).filter(|t| t.len() == 1).collect::<Vec<_>>(), ["A", "C"]);
+    }
+
+    /// Where the title stands, and how records look that are not to be
+    /// chosen or are a drag's target.
+    #[test]
+    fn titles_and_emphasis_show_as_asked() {
+        use crate::gui::surface::DrawOp;
+        const CA_TITLECENTER: u32 = 0x2000;
+        let f = fixture(0);
+        let r = f.named(&["one", "two"], 0);
+        f.loader.guest_write_bytes(BUF + 0xC00, b"Title\0").unwrap();
+        f.loader.with_cnr(f.cnr, |s, _| s.info.title = BUF + 0xC00);
+        let x = |attr: u32| {
+            f.set_view(CV_TEXT | CA_CONTAINERTITLE | attr);
+            f.loader.painted_texts(f.cnr).iter().find(|t| t.2 == "Title").unwrap().0
+        };
+        let (left, middle, right) = (x(CA_TITLELEFT), x(CA_TITLECENTER), x(CA_TITLERIGHT));
+        assert!((left + right - 2 * middle).abs() <= 1 && left < middle, "{left} {middle} {right}");
+        assert_eq!(middle, x(0), "in the middle, unless said");
+        let color = |i: usize| f.loader.painted_texts(f.cnr).iter().find(|t| t.2 == ["one", "two"][i]).unwrap().3;
+        assert_eq!(color(0), color(1));
+        f.send(CM_SETRECORDEMPHASIS, r[0], 1 | CRA_DISABLED << 16);
+        assert_eq!(color(0), DISABLED_TEXT_COLOR);
+        assert_ne!(color(1), DISABLED_TEXT_COLOR);
+        let outlined = || f.paint_ops().iter().filter(|o| matches!(o, DrawOp::Box { color: TARGET_COLOR, .. })).count();
+        assert_eq!(outlined(), 0);
+        f.send(CM_SETRECORDEMPHASIS, r[1], 1 | CRA_TARGET << 16);
+        assert_eq!(outlined(), 4, "a line on each side");
+        f.send(CM_SETRECORDEMPHASIS, r[1], CRA_TARGET << 16);
+        assert_eq!(outlined(), 0);
+    }
+
+    /// `CA_MIXEDTARGETEMPH`: a drop on a record or between two; the other
+    /// kinds know only one of these.
+    #[test]
+    fn mixed_target_emphasis_is_on_or_between_records() {
+        let f = fixture(0);
+        let r = f.named(&["one", "two"], 0);
+        let at = |attr: u32| {
+            f.set_view(CV_TEXT | attr);
+            let snap = f.loader.snapshot(f.cnr).unwrap();
+            let h = snap.frame().row_h;
+            let second = snap.frame().rows.1 + snap.frame().rows.3 - 2 * h;
+            [1, h / 2, h - 2].map(|y| f.loader.container_drag_target(f.cnr, (20, second + y)))
+        };
+        let on = (CN_DRAGOVER, r[1], TargetEmph::Record(r[1]));
+        let after = |i: usize| (CN_DRAGAFTER, r[i], TargetEmph::After(r[i]));
+        assert_eq!(at(CA_MIXEDTARGETEMPH), [after(1), on, after(0)]);
+        assert_eq!(at(0), [on, on, on]);
+        assert!(at(CA_ORDEREDTARGETEMPH).iter().all(|t| t.0 == CN_DRAGAFTER));
+    }
+
+    /// Records a program names are looked for, with `CCS_VERIFYPOINTERS`
+    /// or without.
+    #[test]
+    fn records_are_checked_with_ccs_verifypointers_or_without() {
+        const CCS_VERIFYPOINTERS: u32 = 0x10;
+        for style in [0, CCS_VERIFYPOINTERS] {
+            let f = fixture(style);
+            let r = f.named(&["one"], 0);
+            assert_eq!(f.send(CM_SETRECORDEMPHASIS, r[0], 1 | CRA_SELECTED << 16), 1);
+            for bad in [r[0] + 4, 0xFFFF_0000] {
+                assert_eq!(f.loader.message_failure(|| f.send(CM_SETRECORDEMPHASIS, bad, 1 | CRA_SELECTED << 16)), (0, PMERR_INVALID_PARAMETERS));
+            }
+        }
     }
 
     fn scroll_notes(f: &Fx) -> Vec<[u32; 3]> {

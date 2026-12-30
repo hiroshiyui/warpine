@@ -12,7 +12,7 @@
 //! `VIA_COLORINDEX` —, taken at creation from the `VS_*` type style, plus the
 //! flags `VIA_OWNERDRAW`, `VIA_DISABLED` (unavailable-state emphasis, cannot
 //! be selected though the cursor reaches it), `VIA_DRAGGABLE`,
-//! `VIA_DROPONABLE` (stored only: Warpine has no direct manipulation).
+//! `VIA_DROPONABLE` (whether it takes part in drags, `pm_drag.rs`).
 //! Each item fills a cell of the window divided by rows and columns until
 //! `VM_SETMETRICS(VMA_ITEMSIZE)` fixes its size; the spacing between items
 //! is 0 until `VMA_ITEMSPACING` sets it. Around each item the control keeps
@@ -1162,6 +1162,33 @@ mod tests {
         fn at(x: i32, y: i32) -> u32 {
             (x as u32 & 0xFFFF) | ((y as u32 & 0xFFFF) << 16)
         }
+    }
+
+    /// `VS_BITMAP` and `VS_ICON`: pictures in the middle of their items, a
+    /// bit map stretched to its item with `VS_SCALEBITMAPS`.
+    #[test]
+    fn pictures_show_as_the_style_says() {
+        use super::super::constants::SYS_HPOINTER_BASE;
+        let place = |style: u32, value: fn(&Fx) -> u32| {
+            let f = fixture(style);
+            let v = value(&f);
+            assert_eq!(f.send(VM_SETITEM, rc((1, 1)), v), 1);
+            let kind = f.send(VM_QUERYITEMATTR, rc((1, 1)), 0) as u16;
+            let mut at: Vec<_> = f.loader.painted(f.vs).into_iter().filter_map(|o| match o {
+                DrawOp::Blit { x, y, w, h, .. } | DrawOp::BlitAlpha { x, y, w, h, .. } => Some((x, y, w, h)),
+                _ => None,
+            }).collect();
+            assert_eq!(at.len(), 1);
+            (kind, at.remove(0))
+        };
+        let bitmap = |f: &Fx| f.loader.shared.window_mgr.lock_or_recover().create_bitmap(crate::gui::surface::Surface::new(8, 6), 24, 1);
+        let (kind, (x, y, w, h)) = place(VS_BITMAP, bitmap);
+        assert_eq!((kind, w, h), (VIA_BITMAP, 8, 6), "as large as it is");
+        let (kind, (sx, sy, sw, sh)) = place(VS_BITMAP | VS_SCALEBITMAPS, bitmap);
+        assert_eq!((kind, sw, sh), (VIA_BITMAP, 42, 42), "as large as the item");
+        assert_eq!((x - sx, y - sy), ((42 - 8) / 2, (42 - 6) / 2), "in the middle");
+        let (kind, (_, _, w, h)) = place(VS_ICON, |_| SYS_HPOINTER_BASE + SPTR_FOLDER);
+        assert_eq!((kind, w, h), (VIA_ICON, 32, 32));
     }
 
     #[test]
