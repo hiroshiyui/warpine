@@ -1264,6 +1264,11 @@ The menu delays (`pm_menubar.rs`) read the same values and count only while `VK_
 `WindowManager::focus_hwnd` is the PM focus window (`WinSetFocus` / `WinQueryFocus`); `key_target()` sends keys to it, falling back to the active frame's client.
 When a pointer event is read (`pm_input.rs`), `WindowManager::window_under_pointer()` delivers it to the deepest window under the pointer — a built-in control, a child window of any class — otherwise to the client (ADR-0058).
 `pm_controls.rs` handles those messages for `WC_ENTRYFIELD`, `WC_MLE` and `WC_LISTBOX` — click-to-focus, caret, typing, Backspace/Delete/arrows/Home/End, Enter and Up/Down in the MLE, list-box selection and scrolling — and notifies the owner with `WM_CONTROL` (`EN_CHANGE`, `MLN_CHANGE`, `LN_SELECT`).
+What belongs to one kind only is in `pm_entry.rs` (entry fields), `pm_listbox.rs` and `pm_mle.rs`.
+**Notifications** (`pm_notice.rs`, ADR-0249):
+`WindowManager::notify_owner(hwnd, code, data)` only notes them; they are sent as calls of the guest at the end of the API call or call chain that caused them (`send_owed`, `owed_after_chain`), and before another thread's sent message is answered.
+Never post a `WM_CONTROL` from a handler.
+**A dialog's texts** with `%0` to `%9` are put together in `pm_subst.rs`, asked for step by step while `pm_dlgbuild.rs` makes the items.
 The editing itself is pure logic in `pm_edit.rs` (caret positions in characters, CRLF as one unit, click-x → caret index via `font::text_width`), which keeps it unit-testable without a window;
 its cached line wraps and widths (`WRAP_CACHE`, `WIDTH_CACHE`) are keyed by `MeasureKey { face, stop }`, kept whole, the face's `CjkRegion::Auto` resolved by the active codepage (`gui::font::resolved_region`).
 **Selection and clipboard.** An `EditBuffer` holds an anchor besides the caret (`OS2Window::edit_anchor`); the selection runs between them.
@@ -1934,7 +1939,7 @@ Buttons with a check state live in `src/loader/pm_button.rs` (`has_check_state(s
 `BM_QUERYCHECK` reads the state, `BM_QUERYCHECKINDEX` gives the index of the checked button among the radio buttons of the group (-1 if none or not a radio button).
 A group is a run of sibling windows from one `WS_GROUP` sibling to the next (`WindowManager::button_group` / `radio_group`).
 A selection — mouse release over the button, Space, a mnemonic, or a dialog arrow key onto an auto-radio button — goes through `WindowManager::select_button` (called by `Loader::click_button` before it notifies):
-an auto check box toggles, an auto three-state button cycles 0 → 1 → 2 → 0, an auto-radio button is checked and the other auto-radio buttons of its group unchecked; plain styles are left to their owner; every check box and radio button then posts `WM_CONTROL(id, BN_CLICKED)` (mp2 = the button).
+an auto check box toggles, an auto three-state button cycles 0 → 1 → 2 → 0, an auto-radio button is checked and the other auto-radio buttons of its group unchecked; plain styles are left to their owner; every check box and radio button then sends `WM_CONTROL(id, BN_CLICKED)` (mp2 = the button).
 In a dialog the arrow keys move within the group, wrapping, and check the auto-radio button they move to unless it has `BS_NOCURSORSELECT`.
 `paint_check_button` draws Warpine's own 13-px indicator — a box with a tick or a grey indeterminate square, a ring with a dot — the label with its mnemonic, and a dashed focus mark.
 Unverified (no source):
@@ -1987,10 +1992,10 @@ To lie over the controls below it, `builtin_control_descendants` puts a dropped 
 While the list is closed the box is transparent to the pointer below its entry row (`control_at`), and closing it invalidates the list's area in the parent (with children), which repaints what lay under it.
 
 Behaviour: the parts notify the box (`WM_CONTROL` to their owner, dispatched to the built-in box), which notifies its owner with mp2 = the box:
-`EN_CHANGE` → `CBN_EFCHANGE`, `EN_SCROLL` → `CBN_EFSCROLL`, `EN_MEMERROR` → `CBN_MEMERROR`, `LN_SELECT` → the field takes the selected item's text (all selected; `combo_take_selection`) + `CBN_LBSELECT`, `LN_ENTER` → close + `CBN_ENTER`, `EN_KILLFOCUS` (the focus left the box) → close.
+`EN_CHANGE` → `CBN_EFCHANGE`, `EN_SCROLL` → `CBN_EFSCROLL`, `EN_MEMERROR` → `CBN_MEMERROR`, `LN_SELECT` → the field takes the selected item's text (all selected; `combo_take_selection`) + `CBN_LBSELECT`, `LN_ENTER` → close, then `CBN_ENTER`, `EN_KILLFOCUS` (the focus left the box) → close.
 `CBN_SHOWLIST` is sent before the list drops. Keys the field does not use reach the box:
-Alt+Down / F4 toggle the list, Up / Down / PageUp / PageDown go to the list (and the field follows at once), Enter sends `CBN_ENTER` and closes an open list (with the list closed it goes on to the owner, so a dialog's default button still works — unverified), Esc closes an open list, anything else goes on to the box's owner.
-A press on the arrow, or on the read-only field of a `CBS_DROPDOWNLIST` (`combo_part_pressed`), toggles the list; releasing button 1 on a dropped list's item closes it (`combo_part_released`).
+Alt+Down / F4 toggle the list, Up / Down / PageUp / PageDown go to the list (and the field follows at once), Enter closes an open list and sends `CBN_ENTER` (with the list closed it goes on to the owner, so a dialog's default button still works — unverified), Esc closes an open list, anything else goes on to the box's owner.
+A press on the arrow, or on the read-only field of a `CBS_DROPDOWNLIST` (`combo_part_pressed`), toggles the list; releasing button 1 closes a dropped list, with `CBN_ENTER` when it was on an item (`combo_part_released`); what is typed at the field's end is completed from the list.
 `CBM_SHOWLIST` (TRUE when the state changed; no effect on `CBS_SIMPLE`), `CBM_HILITE` (the field's text drawn selected), `CBM_ISLISTSHOWING` (always TRUE for `CBS_SIMPLE`); `LM_*` go to the list (`LM_SELECTITEM` also fills the field at once), `EM_*` to the field.
 `WindowManager::text_window` makes the field hold the box's window text (`WinQuery/SetWindowText`, `WinQuery/SetDlgItemText`, `WinQueryWindowTextLength`) and `focus_window_for` gives the field the box's focus (`set_focus`, the template's focus item; the list never takes the focus).
 
@@ -1999,10 +2004,10 @@ A press on the arrow, or on the read-only field of a `CBS_DROPDOWNLIST` (`combo_
 `align_offset` shifts text that fits, in painting and in click mapping); a master (`SPBS_MASTER`) has up and down arrows right of it (`spin_layout`, `SPIN_ARROW_W`).
 `OS2Window::spin` is a `SpinState`:
 `SpinValues::Range` (`SPBM_SETLIMITS` / `OVERRIDESETLIMITS`, FALSE when upper < lower; the current value becomes the field's if valid, else the nearest limit) or `Array` (`SPBM_SETARRAY`:
-at most `MAX_SPIN_ITEMS` strings of up to 256 bytes, FALSE for 0 or a NULL array), the current value / index, the master, `auto` (cleared by `SPBM_SETMASTER(NULLHANDLE)`:
+at most `MAX_SPIN_ITEMS` strings of up to 256 bytes, FALSE for 0 or a NULL array), the current value / index (`SPBCDATA` gives them at the creation, `set_spin_data`), the master, `auto` (cleared by `SPBM_SETMASTER(NULLHANDLE)`:
 notifications only), the group member last focused, the held arrow. `spun` wraps round at the ends (unverified).
 `SPBM_SETCURRENTVALUE` (FALSE out of range), `SPBM_SPINUP` / `SPINDOWN` (FALSE without values), `SPBM_QUERYLIMITS`, `SPBM_SETTEXTLIMIT` (the field's `EM_SETTEXTLIMIT`, also the `SPBS_PADWITHZEROS` width), `SPBM_QUERYVALUE` (mp2 = `MPFROM2SHORT(size, SPBQ_*)`:
-a number in range or an array item, compared without case — unverified — is valid; `UPDATEIFVALID` / `ALWAYSUPDATE` take it, `ALWAYSUPDATE` also puts the last valid value back into an invalid field; size 0 writes a LONG, else the text).
+a number in range or an array item, compared without case — unverified — is valid; `UPDATEIFVALID` / `ALWAYSUPDATE` take it, `ALWAYSUPDATE` also puts the last valid value, or the limit nearer to it, back into an invalid field; size 0 writes a LONG, else the text; one that cannot be written changes nothing).
 An arrow press spins the group member that last had the focus (`spin_target`) once, then `WM_TIMER(TID_SCROLL)` (`post_drag_scroll` knows spin buttons) repeats it while the pointer stays on the arrow, doubling the step every `FAST_SPIN_REPEATS` with `SPBS_FASTSPIN` (Warpine's own rate); release sends `SPBN_ENDSPIN`.
 Up / Down in the field spin it through its master. `SPBS_NUMERICONLY` fields take digits and a leading minus (`spin_refuses_char`). Notifications:
 `SPBN_UPARROW` / `DOWNARROW` / `ENDSPIN` from the master with mp2 = the member spun, `SPBN_CHANGE` (mp2 = the spin button) when the field's text changes, `SPBN_SETFOCUS` (mp2 = the spin button), `SPBN_KILLFOCUS` (mp2 = NULLHANDLE), all from the EDM2 `WM_CONTROL` page.
@@ -4611,7 +4616,7 @@ The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named
 The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is:
 on a busy disk a session waits for it.
 
-The unit tests (5092: 4807 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 21 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (5158: 4873 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 21 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -5125,7 +5130,7 @@ Ordinal-based and name-based export maps. `DllManager` in `SharedState`. `jpos2d
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 5092 unit tests, 716 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 5158 unit tests, 726 integration tests, compatibility report (`warpine --compat`).
 
 ---
 
@@ -5202,6 +5207,7 @@ It also reads `targets/missing_calls.toml` (ADR-0245), the answer for each publi
 a missing call without an answer fails the check, as does an answer to a call that is there, and `render` writes the counts into the reference manual (*Calls That Are Missing*).
 `targets/call_errors.toml` (ADR-0247) gives the manual's list of the kernel calls' errors.
 `targets/pm_messages.toml` (ADR-0249) gives its tables of PM's messages and styles; `check` also holds the tests it names, and every `WM_`, `CS_` and `WS_` name of the SDK's headers to be in it.
+A test named for a message has the message's name in its own text, or runs a sample or app that has it.
 In `missing_calls.toml` the table `[WE]` is held against the loader by `loader/missing.rs`'s `what_is_there_is_what_the_def_lists`, and `gen-abuse` leaves those calls out of the WE half of `samples/api_abuse`.
 
 The test `layer_map_matches_src_and_the_committed_diagram` runs the validation and the comparison, so adding, renaming or removing a module fails `cargo test` until `layers.toml` places it and `render` has been run.

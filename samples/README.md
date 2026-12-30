@@ -762,6 +762,17 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   each `FC_` flag, a frame that gives the focus back, a focus moved on while its messages are sent, and a dialog that goes activating its owner;
   ok/FAIL line per check *Calls:*
   WinFocusChange, WinSetFocus, WinSetActiveWindow, WinSetWindowPos, WM_FOCUSCHANGE, WM_SETFOCUS, WM_SETSELECTION, WM_ACTIVATE
+- **pm_notice_test** — What controls tell their owner (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
+  `WM_CONTROL` heard before the call that caused it returns, also by an owner in another thread; an owner that changes another control or destroys the one that tells it.
+- **pm_dlgloop_test** — The life of a dialog (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
+  a dialog hidden until its loop runs, its owner found and disabled, dismissed and run again, the program's own loop with `WinGetDlgMsg`;
+  `WM_SUBSTITUTESTRING` for `WinSubstituteStrings` and for the items' texts, `WinCreateDlg` from a template in memory; what fails.
+- **pm_menus_test** — Menus a program builds and works itself (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
+  submenus put in, filled at `WM_INITMENU`, taken out and deleted; commands on the menu bar by mouse and by Alt with a letter; who selected what; the test clicks and types.
+- **pm_boxes_test** — What message boxes and the standard dialogs tell the program (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
+  titles, default buttons, help hooks, non-modal boxes that give the activation back, `WM_COMMAND` of modeless file and font dialogs, a font dialog's procedure that corrects the choice.
+- **pm_ctls_test** — What the messages of the simple controls answer (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
+  buttons, static controls, entry fields, list and combination boxes, multiple-line entry fields, spin buttons and scroll bars, right and wrong input alike.
 - **pm_xproc_test** — Calls on another program's windows (ADR-0053, ADR-0054, ADR-0055):
   the program starts itself again as a child, whose frame B ("Program B", client class `XProcTest`, `QWL_USER` = 'WARK') publishes its handles and process id in named shared memory.
   The parent takes activation back from B, then queries B (`WinIsWindow`, `WinQueryWindowProcess`, text and its length, position, client rectangle, visibility, enabled state, class name, `QWL_USER`, `QWS_ID`, `QW_PARENT`),

@@ -58,6 +58,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - **A frame hands on to its client** every message it does not process. `WC_FRAME` can be made with `WinCreateWindow` and `FRAMECDATA`.
   - **`WinGetSysBitmap`,** with Warpine's own pictures of scroll bars, title-bar buttons, check boxes and files; **`WinWindowFromDC`**; `WinLockVisRegions` (provisional).
   - **Pointers** are stretched to the system's size and can be asked for their bitmaps, the system's own too.
+- **Dialogs, menus and controls as PM has them** (round 7c of the stable APIs, ADR-0249):
+  - **A control's owner hears of a change before the call returns,** and no notification is lost.
+  - **`WinSubstituteStrings` and `WinCreateDlg`;** a dialog's own texts can have the markers `%0` to `%9`.
+    A dialog without `WS_VISIBLE` is shown once nothing typed waits for it.
+  - **A menu given as a submenu is that submenu:** what the program changes in it later shows. `MM_REMOVEITEM` gives it back.
+    Alt with a letter opens a pull-down of the menu bar, and a pull-down opened by the pointer takes the keys.
+  - **Entry fields** tell of a full field (`EN_OVERFLOW`) and of scrolling, go on by themselves (`ES_AUTOTAB`), take their size from their text, and say whether they changed.
+  - **Combination boxes** complete what is typed from their list. List boxes search, insert many items and take heights as documented.
+  - **MLEs:** search round the end, a double click selects a word, Page Up and Page Down, Ctrl+Delete, exports and imports in parts.
+  - **Buttons and static controls** size themselves to their contents; a static control's picture can be changed (`SM_SETHANDLE`).
+  - **Spin buttons** take `SPBCDATA`, go on from what was typed, and fill up with zeros.
 - **Lists of the errors PM's calls give, and of PM's messages and styles:** which are kept, which may still change, which are missing (reference manual, *PMWIN*).
 - **A list of the errors each of the kernel's calls gives** (reference manual, *What the kernel's calls answer*), which a test program shows one by one.
 - **The setting `calls.missing`** (`--missing-calls`, `WARPINE_MISSING_CALLS`): with `fail` a missing call answers with an error and the 32-bit program goes on, as before.
@@ -143,6 +154,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   | `WinSetClipbrdData` of a promise (0) | `TRUE` | `FALSE` |
   | A `ULONG` and a `USHORT` window word at the same bytes | two values | the same bytes |
   | `WinDrawPointer` of a system pointer | draws nothing | draws it |
+  | `WM_CONTROL` | posted | sent, once the control has handled the message |
+  | `WinDismissDlg` | the dialog is hidden when its loop ends | hidden, and its owner enabled, at once |
+  | A dialog whose template or class is not there | made without it | an error |
+  | A menu given as `hwndSubMenu` | copied | the submenu itself |
+  | A read-only entry field, MLE or spin button | refuses the program too | refuses its user only |
+  | A text set past an entry field's limit | taken whole | cut |
+  | `MLM_INSERT` past the limit | inserts nothing, silently | and sends `MLN_OVERFLOW` |
+  | `MLM_SETTEXTLIMIT` below the text | taken | refused, with the characters over it |
+  | `MLM_QUERYSELTEXT` | without the NUL | the NUL counted |
+  | `MLM_SEARCH` from the text's end, or with the stop not after the start | nothing found | goes on from the beginning: a loop that counts matches stops at the first one before its start |
+  | `LM_INSERTITEM` past the end | taken as the end | `LIT_ERROR` |
+  | A radio or user button clicked twice | `BN_CLICKED` twice | then `BN_DBLCLICKED` |
 - **Five calls that no public source describes** are provisional: `DosQueryFileMode16`, `DosRawReadNPipe`, `DosRawWriteNPipe`, `DosFlatToSel` and `DosSelToFlat`.
 - **The SDK's `MUST_HAVE_*`** have the values of the public headers. Programs built with the old ones find nothing when they search for folders only: build them again.
 
@@ -162,6 +185,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - `WM_PAINT` is not lost when the queue is full;
   - a window that owns itself through others is refused; walking along the owners would never end;
   - the corner between a frame's scroll bars has the frame's colour.
+- **Dialogs, menus and controls** (round 7c):
+  - a dialog whose program reads its messages itself (`WinGetDlgMsg`) disables its owner, and enables it at the end;
+  - a key that a dialog or message box does not use reaches its owner;
+  - long lines in a field are drawn and clicked in without a wait.
 - **Programs that leave a window procedure or exception handler by `longjmp`** go on working. A dialog left that way stayed on the screen, and after 512 times no window procedure was called any more.
 - **Windows of WE programs** are in the Window List as soon as they are shown. They were missing until the user touched them.
 - **`CMD.EXE` ends when another program asks it to,** also while it waits for a command.

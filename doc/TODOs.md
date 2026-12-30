@@ -202,6 +202,14 @@ The object model is SOM (ADR-0127).
   - `WinTrackRect` and `WinIsWindow` with `HWND_DESKTOP`, `WinGetMaxPosition` leaving room for the Task Bar, `WinQueryClassInfo`'s window words of the built-in classes, an error of `WinCreateStdWindow` without a queue;
   - drawing through `WinGetScreenPS` shown on the screen.
 
+- [ ] **Dialogs, menus and controls, left by round 7c** (ADR-0249's addendum):
+  - list boxes that scroll sideways (`LS_HORZSCROLL`, `LM_SETITEMWIDTH`, `LN_SCROLL`), `CBN_LBSCROLL`, `LS_NOADJUSTPOS`;
+  - overtyping (`EM_SETINSERTMODE`, `EN_INSERTMODETOGGLE`), `ES_SBCS` / `ES_DBCS` / `ES_MIXED`, `ES_COMMAND`, `WM_QUERYCONVERTPOS` of the fields;
+  - in an MLE: a line break as one character, `MLN_MARGIN`, `MLN_SEARCHPAUSE`, what `MLM_QUERYUNDO` names, the wait pointer while drawing is off;
+  - in menus: pictures (`MIS_BITMAP`), several columns (`MIS_BREAK*`), `MIS_BUTTONSEPARATOR`, `MIA_FRAMED`, `MS_VERTICALFLIP`, `MS_TITLEBUTTON`, items of the bar and of pop-up menus drawn by their owner;
+  - a control's data asked for with `WM_QUERYWINDOWPARAMS`;
+  - `SPBS_NOBORDER` drawn without a border.
+
 **Window effects** (the maintainer's request, 2026-12-19; ADR-0216, accepted 2026-12-23: built in four stages by 2026-12-24)
 - [ ] The effects' frames on an actual graphics card compared with the CPU's (the tests run on SDL's software renderer).
 - [ ] The host's reduced-motion preference changed while a desktop runs (the portal's `SettingChanged`): today it counts from the next desktop.
@@ -478,10 +486,11 @@ What is left, none of it blocking a program known today:
     `DRAGITEM.ulItemID`, `REQUESTDATA.ulData` and `SEMRECORD.ulUser` stay 32 bits by decision (shared between programs of both widths, or returned through a `PULONG`).
   - [ ] A drag's polygon image (`DRG_POLYGON`) names its points in `DRAGIMAGE.hImage`, an `LHANDLE` of 32 bits, so a WE program must have them below 4 GB.
 - [ ] **Thread-local storage and Servo** (ADR-0248)
-  - [ ] Before 1.0, with the WE contract (round 9 of the stable APIs): FS belongs to the compiler's thread-local storage, and the TIB is found by `DosGetInfoBlocks` alone.
-    A bit in the WE header tells the new programs; those already built keep the old rule.
+  - [ ] Before 1.0, with the WE contract (round 9b of the stable APIs): FS belongs to the compiler's thread-local storage, and the TIB is found by `DosGetInfoBlocks` alone.
+    Version 2 of the WE extension tells the new programs; those already built keep the old rule.
+    `lx-link`, the loader and each thread's start give a program its thread-local variables, in DLLs loaded later too.
   - [ ] After 1.0, each stage on the maintainer's word:
-    images past 16 MB, thread-local storage and a GOT; a POSIX library and libc++ with threads; Rust's `std`; SpiderMonkey; Servo in a PM window; then its input, packages, JIT and processes.
+    images past 16 MB and a GOT; a POSIX library and libc++ with threads; Rust's `std`; SpiderMonkey; Servo in a PM window; then its input, packages, JIT and processes.
 - [ ] **SOM:** the metrics calls (`somSaveMetrics`, `somWriteMetrics`) no public header declares, so neither the SDK nor WE programs have them.
 - [ ] **Built for both widths when they are built:**
   any further hook kind (PM's *Hooks* item; `we_calls_in.rs`'s test fails until it is decided there), and the messages with pointers not built yet (the help manager's `HM_CREATE_HELP_TABLE` and its like, `LM_INSERTMULTITEMS`).

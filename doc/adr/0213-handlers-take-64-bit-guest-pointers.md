@@ -1339,3 +1339,5 @@ A `LONGLONG` by value is one register, which the generated table's 32-bit rows c
 ## Addendum 2026-12-30: windows and input (ADR-0249)
 
 `REACH_COUNTS`: `Values` 355 (346), `Whole` 731 (728): `WinFocusChange` and the calls about the system-modal window, physical input and queues; `WinSetErrorInfo`, of which only the named arguments pass the boundary.
+
+Rounds 7b and 7c make it `Values` 358, `Whole` 733: `WinGetSysBitmap`, `WinWindowFromDC`, `WinLockVisRegions`; `WinSubstituteStrings` and `WinCreateDlg`, whose template is read where it is.

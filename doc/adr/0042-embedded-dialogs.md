@@ -31,6 +31,8 @@ A dialog meant to be part of a window floated over it instead, did not follow th
 - **Repainting order.** After a window paints (`WinEndPaint`), and after a dialog paints its face, the dialogs embedded in it are invalidated, so they paint over it again.
 - **A modal dialog embedded in a window whose frame `WinDlgBox` disables cannot be clicked,** as in PM, where a disabled window's children get no input. Programs pass `HWND_DESKTOP` for modal dialogs.
 
+  *(Amended by ADR-0249, 2026-12-30: the owner disabled is the frame that the window given lies in, searched for as the PM Reference says; it is enabled again when the dialog is dismissed or destroyed.)*
+
 ## Consequences
 
 - Dialogs in client windows and, next, notebook pages behave as in PM. They move with their frame and are clipped to their parent.

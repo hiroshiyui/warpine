@@ -20,10 +20,10 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   from the top), what `CSS_POINTSELECT`, `CSS_MIDPOINT`, `CSS_PROPORTIONALTICKS` and `CSS_CIRCULARVALUE` do, the keys, `CSN_CHANGED` / `CSN_TRACKING` carrying the value as a SHORT (also for `CSM_SETVALUE`), `CSN_SETFOCUS` with TRUE / FALSE, and the refusals of an empty range, a step of 0 and a value outside the range;
   `CSN_QUERYBACKGROUNDCOLOR` asked on every paint, an answer of 0 keeping the default background.
 - **Menu cascades** (`pm_menubar.rs`):
-  where a cascade opens (beside its row, overlapping the pull-down by 2 pels, to the left without room on the right, moved up to stay inside the frame), Right / Enter / a mnemonic opening it and Left / Esc closing it, Right inside it moving along the bar, a click (not the pointer resting) opening it, one level only, and `WM_INITMENU` with the row's item id before it opens.
+  where a cascade opens (beside its row, overlapping the pull-down by 2 pels, to the left without room on the right, moved up to stay inside the frame), Right / Enter / a mnemonic opening it and Left / Esc closing it, Right inside it moving along the bar, and `WM_INITMENU` with the row's item id before it opens.
 - **Menu `WM_MEASUREITEM`**: sent when an owner-drawn item's pull-down first drops (the reference: when the menu control is created); a reply of 0 taking `rclItem.yTop`; rows at most 256 pels.
 - **Menu items** (`pm_menuitems.rs`):
-  `MM_QUERYITEM`'s `hwndSubMenu` a pull-down handle made on demand, never drawn, answering for its item at any depth of its menu and empty once the item is gone (ADR-0155), `MM_INSERTITEM` copying a `hwndSubMenu`'s items, the check mark at the right of a pull-down row;
+  `MM_QUERYITEM`'s `hwndSubMenu` a pull-down handle made on demand, never drawn, answering for its item at any depth of its menu and empty once the item is gone (ADR-0155), the check mark at the right of a pull-down row;
   the `FID_SYSMENU` window made on demand with the renderer's system commands under one `SC_SYSMENU` item (the reference does not describe the system menu's items), and a disabled Close also refusing the close button.
 - **Message boxes**:
   a box without `MB_MOVEABLE` keeping its title bar (and the close button); `MB_SYSTEMMODAL` across programs only through the desktop server, and not for a package's process; a non-modal `WinMessageBox2` returning its handle;
@@ -100,9 +100,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **Dialogs and `WM_DESTROY`**:
   - owned windows destroyed before the frame's children;
   - the focus of a destroyed window going to no window; that of a closed dialog going back to the window that had it;
-  - Esc's `CMDSRC_OTHER`;
   - IBM `rc` frame control data;
-  - a push-button mnemonic not moving the focus;
   - the `msgFirst > msgLast` bounds in `WinGetMsg`.
 - **Message boxes**:
   - Esc without a Cancel button doing nothing;
@@ -116,7 +114,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - the minimized look (a 96 × 73 icon at the bottom left: the frame's icon or `SPTR_PROGRAM` at 32 pels, the title below on up to two lines, wrapped at a word and the rest shortened, on the title colours while active);
   - activation moving on minimize / hide;
   - `SWP_ACTIVATE` / `SWP_DEACTIVATE` for frames only;
-  - `WM_SIZE` posted, and none for an unchanged size;
+  - no `WM_SIZE` for an unchanged size;
   - the hide button replacing the minimize button;
   - `SC_HIDE` without a hide button.
 - **Static controls' pictures**: `SS_ICON` / `SS_BITMAP` from the module of the nearest dialog holding the control that was loaded from one (`WinLoadDlg`'s `hmod`), else the executable; PM's lookup is not described.
@@ -166,7 +164,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
     `WinQueryWindowText`'s result the string's length in the program's buffer;
     the window-parameter messages not sent to another program's window, nor to a built-in one not subclassed (another thread's window gets them as a send across threads since round thirteen P2, its procedure run on the calling thread as every in-process send);
     a spin button's or combination box's own field changes sent through the field's subclass only from an API call of the program (not from a modal dialog's loop, nor a timer's spin),
-    one change per message handled (an earlier one set directly), the owner's `SPBN_CHANGE` / `CBN_EFCHANGE` posted after the subclass answered and only when it took the change (a refusal leaves a spin button's value changed and its field not);
+    one change per message handled (an earlier one set directly), the owner's `SPBN_CHANGE` / `CBN_EFCHANGE` told after the subclass answered and only when it took the change (a refusal leaves a spin button's value changed and its field not);
     the window-parameter sends run no send hooks; control data refused when set;
     a WE program's `WNDPARAMS` and `CREATESTRUCT` at the offsets clang gives `<os2/pm.h>`'s packed structures for x86-64, a `pszText` past 4 GB in a `WNDPARAMS` a built-in window answers not reached (FALSE).
 - **Menu cascades**: three levels below a pull-down at most; a cascade opening as soon as the pointer rests on its row (no delay); moving to another row closing the levels below it.
@@ -287,7 +285,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **The container's lazy drag** (ADR-0045): `CN_DROPNOTIFY` in place of `CN_DROP` (not after it); its `hwndTarget` the container itself; `CRA_PICKED` kept but not drawn; `WM_PICKUP` to a container answered TRUE.
 - **`ERRINFO`'s message** (2026-12-09): the first-level message `WRPnnnns` — the product identifier `WRP`, the `PMERR_*` code in four hex digits, `E` for a severity the high word does not name; no binary data (`offBinaryData` 0).
 - **Picture push buttons** (2026-12-09):
-  where a `BS_ICON` / `BS_MINIICON` / `BS_BITMAP` picture sits (centred, 4 pels in; above the text with `BS_TEXT`), its sizes (32 and 16 pels, a bit map its own), a larger picture shrunk and a smaller one not enlarged, the picture stippled when disabled; `BS_NOBORDER`'s face darker while held down; no "#id" resource text for buttons, no way to change the picture later.
+  where a `BS_ICON` / `BS_MINIICON` / `BS_BITMAP` picture sits (centred, 4 pels in; above the text with `BS_TEXT`), its sizes (32 and 16 pels, a bit map its own), a larger picture shrunk and a smaller one not enlarged, the picture stippled when disabled; `BS_NOBORDER`'s face darker while held down.
 - **The MLE's undo history** (ADR-0174, 2026-12-09, Warpine's own):
   the messages `MLM_WRPSETUNDOLEVELS` … `MLM_WRPQUERYREDO` at 0x0FB2–0x0FB5, 1 to 1000 levels, 64 MiB of text, whole-text snapshots, the oldest dropped first; OS/2's single level the default.
 - **`so_cancel` and the socket list** (ADR-0173): a call that does not wait leaves `so_cancel`'s mark for a later one; `addsockettolist` / `removesocketfromlist` only record the calls (a socket stays its process's).
@@ -323,20 +321,20 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   Control data is kept up to 16 KB per item (`MAX_DLG_CTL_DATA`).
 - **MLE overflow for messages** (`pm_mle.rs` `mle_change_fits`, `mle_undo`, `pm_controls.rs` `edit_clipboard`, 2026-12-08, Warpine's own):
   the PM Reference's `MLN_OVERFLOW` page names the messages and says a font, tab stop or word-wrap change "is rejected", not when the owner hears or what a text change does:
-  Warpine refuses a text change too (the message returns 0, FALSE or the old tab interval) and tells the owner afterwards, a queued `WM_CONTROL` rather than one sent within the message;
+  Warpine refuses a text change too, and tells the owner before the message returns;
   a change is refused only when the text passes a limited dimension further than before; `MLM_CLEAR` counted with `MLM_CUT`;
-  `MLM_INSERT` and `MLM_SEARCH`'s change-all not checked against the rectangle (the page does not name them) and refused silently at the text limit; `nBytesOver` and `MLN_TEXTOVERFLOW`'s count in characters, like the text limit;
+  `MLM_INSERT` and `MLM_SEARCH`'s change-all not checked against the rectangle (the page does not name them), the second refused silently at the text limit; `nBytesOver` and `MLN_TEXTOVERFLOW`'s count in characters, like the text limit;
   the refused undo keeping its step; `MLFEFR_RESIZE` never sent (a rectangle following the window has no limits in Warpine).
 - **MLE tabs, fonts and colours** (`pm_mle.rs`, `pm_controls.rs`, 2026-12-08, Warpine's own):
   the Tab key typing a tab into an MLE without `MLS_IGNORETAB` (the PM guide says only that with it the MLE passes the key to its owner); tab stops counted from each row's start;
   `MLM_SETFONT` and the colour messages kept as the MLE's presentation parameters, without `WM_PRESPARAMCHANGED`; `MLM_SETFONT`'s size as the one whose line is nearest `lMaxBaselineExt`;
   `MLM_QUERYFONT`'s system font as IBM Plex Sans at 10 points; an RGB colour answered in `MLE_INDEX` mode as the `CLR_*` index of the same colour, else `CLR_DEFAULT`;
   rows as high as a larger font's line plus the system font's leading, a smaller font keeping the system rows;
-  `MLN_PIXVERTOVERFLOW` / `MLN_PIXHORZOVERFLOW` for typing, Shift+Del and Shift+Ins (`MLN_OVERFLOW` for messages), a key retried once after the owner's TRUE (refused without another notification should it overflow again) and the notification posted when the owner has no procedure;
+  `MLN_PIXVERTOVERFLOW` / `MLN_PIXHORZOVERFLOW` for typing, Shift+Del and Shift+Ins (`MLN_OVERFLOW` for messages), a key retried once after the owner's TRUE (refused without another notification should it overflow again);
   the caret's pel left out of a line's width.
 - **The MLE's transfers and formats** (`pm_mle.rs`, 2026-12-07, Warpine's own reading of the PM Reference):
   `MLM_EXPORT`'s and the `MLM_QUERYFORMAT*` counts in bytes of the window's codepage (positions stay in characters); line ends kept as imported (CR LF or LF), soft breaks marked only in `MLFIE_WINFMT`;
-  `MLM_IMPORT` keeping the selection on its text and returning the byte count it was given; `MLM_QUERYSELTEXT` writing a NUL; the default tab interval (64 pels); `MLM_DISABLEREFRESH` as `WinEnableWindowUpdate(FALSE)` on the MLE, not counted;
+  `MLM_IMPORT` keeping the selection on its text; the default tab interval (64 pels); `MLM_DISABLEREFRESH` as `WinEnableWindowUpdate(FALSE)` on the MLE, not counted;
   `MLM_QUERYFORMATRECT` giving the text area and `MLFFMTRECT_MATCHWINDOW` when no rectangle was set; `MLFFMTRECT_LIMITVERT` not enforced.
 - **Warp 3 controls** (ADR-0149):
   the pressed look of push, check and radio buttons; a coloured (`PP_BORDERCOLOR`) group box drawn as one line, not etched; containers', entry fields' and MLEs' selections in the list box's dark grey; the stipple's phase (a checkerboard fixed to the surface); spin-button and slider arrows kept as triangles; the title's 11-pel gap and the drop-down symbol measured from one screenshot each.
@@ -409,6 +407,48 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - `WinLockVisRegions` holds the program's own threads only, for the calls that create, destroy, place, show, hide or re-parent a window; an unlock by another thread is FALSE without an error;
   - `WinQueryPointerInfo`'s bitmaps are the pointer's; pels that invert the screen come back black; a larger picture is kept beside the 32 pels for sharp displays, at most 128 pels a side; the hot spot is stretched with the picture;
   - `WinGetScreenPS` shows nothing; `WinDestroyAtomTable(NULLHANDLE)` does nothing, and answers so.
+- **What controls tell** (ADR-0249, decision 7):
+  - the owner hears it once the message is handled, not in its middle; an owner in another thread is waited for, but for gains and losses of the focus, which are posted;
+  - what nobody's call caused, or an owner without a procedure, is posted, as is what goes past 4096 at once; combination boxes and spin buttons hear their own parts at once;
+  - a text the program sets is told once, and only when it is another one.
+- **Dialogs** (ADR-0249, decision 6):
+  - a hidden dialog becomes active when it is first shown, and a focus set in it before is kept until then; a dialog with an item of an unknown class is not made;
+  - `WinDeleteProcedure` is TRUE only for what `WinLoadProcedure` gave; a template's control data is the 32-bit one for every program;
+  - substitution: once the result is full nothing more is asked, a cut never splits a two-byte character, another program's window is refused, an item's text is at most 256 characters then and is asked for before the item is made.
+- **Menus** (ADR-0249, decision 6):
+  - a menu given as a submenu is taken itself only when it stands alone and its item's id is unique in the menu, else copied; `MIS_SUBMENU` with no menu's handle is `MIT_ERROR`;
+  - of two items with one id, the one that is left keeps the submenu's window;
+  - an empty menu for `WinCreateMenu(NULL)`; `PMERR_RESOURCE_NOT_FOUND` for a menu id past 16 bits; `MIS_STATIC` cannot be selected; a byte 0x08 in a text sets the rest to the right, as a tab does;
+  - Alt with a letter is tried after the frame's and the queue's accelerators and before the system's; in a pull-down opened by the pointer the first Down, Up or Enter only shows where the keys are;
+  - `MM_SELECTITEM` with the dismiss flag chooses only an enabled command; a command on the bar tells `WM_INITMENU`, `WM_MENUSELECT`, `WM_MENUEND`; after `MM_ENDMENUMODE` with FALSE the pull-down stays for the pointer or `usresumemenu`;
+  - `PU_MOUSEBUTTON2DOWN` and `3DOWN` mean the button that chooses; a double click on a menu is a press.
+- **Boxes and standard dialogs** (ADR-0249, decision 6):
+  - `PMERR_NO_MSG_QUEUE` for a message box without a queue, the default button where no box can be shown;
+  - the ids 256 and 300 are set on the built-in dialogs, a `FDS_CUSTOM` / `FNTS_CUSTOM` one keeps its template's; the end of a modeless one is posted;
+  - a changed family name counts only when it is offered, a changed size only when it is a size.
+- **Buttons and static controls** (ADR-0249, decision 7):
+  - `BN_DBLCLICKED` comes at the second release, from user and radio buttons only; a check box is clicked twice, a push button commands twice;
+  - `BM_SETCHECK` with 2 on a button of two states checks it; a user button keeps its state, `BM_QUERYCHECK` is 0 all the same;
+  - the margins of an autosized button; a button and an entry field keep their bottom-left corner as they change size, a static control its top-left one;
+  - `SM_SETHANDLE` answers the handle now shown, and leaves the picture for a wrong one (`PMERR_INVALID_HPTR`, `PMERR_INV_HBITMAP`); a new text beats its picture; a resource has one handle however often it is named;
+  - a picture's number given as bytes is kept as "#n" in the text; "#n" of a resource that is not there is drawn as text on a button.
+- **Entry fields** (ADR-0249, decision 7):
+  - `EM_COPY` and `EM_CUT` with nothing selected, or of a password, are FALSE, `EM_CLEAR` is TRUE; `EM_PASTE` of an empty clipboard is FALSE and leaves the selection;
+  - a limit of 0 or below is none; a text set is cut at it, one given at the creation is not; `EN_OVERFLOW` comes once a try, for `EM_PASTE` too;
+  - reading the text (`WinQueryWindowText`, its length, the calls on dialog items) also clears what `EM_QUERYCHANGED` tells;
+  - what `EM_SETFIRSTCHAR` shows stays until the caret or the text moves; without `ES_AUTOSCROLL` the field still follows the caret, just far enough;
+  - `ES_AUTOTAB` gives the owner a Tab key when the limit is reached at the end of the text.
+- **List and combination boxes** (ADR-0249, decision 7):
+  - an item put at the place after the last is appended, past it is `LIT_ERROR`; NULL is an empty text; items equal in the collating order go behind those there; `LM_INSERTMULTITEMS` stops at the first text it cannot read; a search in an empty list is `LIT_NONE`;
+  - `LM_SELECTITEM` to a combination box does not drop its list, against its page;
+  - a field is completed to the first item that begins so, whatever its case, never past the limit, and the list's selection stays; `CBN_ENTER` comes after the list closed; when the item shown is deleted, the list's top item takes its place;
+  - `WM_MEASUREITEM` is sent once for many items put in together.
+- **MLEs and spin buttons** (ADR-0249, decision 7):
+  - points and limits count characters, a line break as two; `MLM_FORMAT` with a wrong format answers the one that stays; tab stops from 1 to 32767; `MLM_INSERT` past the limit inserts nothing;
+  - `MLM_SEARCH` with a stop not after the start goes round the end, a match across it is not found; change all writes the end into `iptStart` and leaves the caret at its text;
+  - Page Up and Page Down move the caret too; a word is what stands between spaces, Chinese and Japanese too; a double click ends the drag; while drawing is off, keys and clicks beep (`WA_WARNING`) and are dropped;
+  - a spin button's limit of 0 is 255; zeros fill it up to its limit, at most 11; a string twice in its array keeps the index; letters pasted into a numeric one are dropped; its limits at the creation count only when low is below high, and nobody is told of them then;
+  - `SPBS_FASTSPIN`'s rate; `SBS_THUMBSIZE` and `SBS_AUTOSIZE` change nothing; the parts of a disabled combination box or spin button are disabled.
 - **The system-modal window and physical input** (ADR-0249, decision 3):
   - a hidden or minimized one holds nothing until it is shown; the active window stays when it is set; the focus cannot be set outside it; a message box keeps the state against an activation and gives it back; the frame of one that is a child is not moved or closed by the user;
   - another program's window is `PMERR_INVALID_HWND`; NULLHANDLE by a program that holds nothing changes nothing in the session; where the server refuses, the call answers TRUE and the state holds within the program; a capture outside the window counts for nothing;
@@ -1741,7 +1781,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   its layout and buttons (Show, Hide, Close, Tile, Cascade), closing after an action but Hide, Tile's grid (columns of the smallest square) and Cascade's three-quarter sizes a title bar apart, minimized frames restored to be arranged.
 - **Subclassed controls repainted, dismissed dialogs hidden** (`pm_controls.rs`, `pm_types.rs`, `pm_dialog.rs`):
   a subclassed built-in control Warpine repaints (its parent's `WinEndPaint`, its dialog's paint, a change of its state) is invalidated, its `WM_PAINT` coming through its queue, rather than painted on the spot; `WrpBuiltinWindowProc(WM_PAINT)` validates the whole control.
-  `WinDismissDlg`'s hiding is done when the modal loop ends (and for the standard dialogs as they close); `WinProcessDlg` shows a hidden dialog as its loop starts, not "when the queue is empty", and brings a dialog on the desktop to the top; `FF_DLGDISMISSED` is not reset by it.
+  `WinProcessDlg` shows a hidden dialog once no key and no command waits for it, and brings a dialog on the desktop to the top.
 - **The destroy-window, code-page changed and find-word hooks** (`pm_destroy.rs`, `pm_codepage.rs`, `pm_drawtext.rs`):
   the destroy-window hooks are called once every `WM_DESTROY` of a destruction has returned, one call per window sent it (built-in controls too), in that order, each its own queue's hooks, and their result is not looked at;
   the code-page changed hooks are those of the queue `WinSetCp` names, called on the calling thread, `usOld` / `usNew` the low 16 bits;

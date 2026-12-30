@@ -190,3 +190,23 @@ For programs already built, `place_unplaced` (`pm_place.rs`) gives the shell's p
 - **`WinGetScreenPS`** gives a presentation space whose drawing is not shown. It stays provisional.
 
 **Left open:** the calls and messages in `doc/TODOs.md`, *Windows, left by round 7b*; Warpine's own choices: `doc/unverified.md`.
+
+## Addendum 2026-12-30: dialogs, menus and simple controls (round 7c)
+
+**Done:** decisions 6 and 7 for the message boxes, the standard dialogs, buttons, static controls, entry fields, list and combination boxes, MLEs, spin buttons and scroll bars.
+
+- **`src/loader/pm_notice.rs`:** what a control tells its owner is noted while Warpine works on it, and sent at the end of the call, on the owner's thread.
+- **Dialogs:** `pm_dlgbuild.rs` asks for the markers in the texts (`pm_subst.rs`) while it makes a dialog; the loop shows a hidden dialog, ends for `WM_QUIT`, and posts it again.
+- **Menus:** the menu a program gives is the submenu itself (ADR-0155, addendum). The selection is one, whoever made it.
+- **Controls:** their messages answer as their pages say, wrong input included.
+- **The list of messages** has these chapters too. `gen_compat check` now wants every test it names to use the message itself.
+
+**Other than decided:**
+
+- **A notification comes when the control has handled the message,** not in its middle. `CBN_SHOWLIST`, "about to", is told just after.
+- **`EN_OVERFLOW`, `MLN_OVERFLOW` and their like** are asked before the change is given up: a TRUE has it tried again.
+- **`LM_SELECTITEM` to a combination box** does not drop its list, though its page says so: programs choose the first item that way before the box is seen.
+
+**Provisional besides decision 8:** the messages and styles marked so in `targets/pm_messages.toml`.
+
+**Left open:** `doc/TODOs.md`, *Dialogs, menus and controls, left by round 7c*; Warpine's own choices: `doc/unverified.md`.

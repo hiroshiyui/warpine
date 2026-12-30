@@ -2681,7 +2681,8 @@ WinFontDlg (2), WinDefFontDlgProc (3), WinFileDlg (4), WinDefFileDlgProc (5), Wi
   FALSE keeps the dialog open) and `FDM_ERROR` for a name it cannot use (mp1 `FDS_ERR_INVALID_DRIVE` or `FDS_ERR_INVALID_PATHFILE`); `WinDefFileDlgProc` answers TRUE, TRUE and 0;
   when `FDM_ERROR` is answered 0, or there is no dialog procedure, the dialog shows its own message in a box over it and stays.
   OK in a Save As dialog over an existing file asks whether to replace it (Yes ends the dialog with the file, No keeps it open). Not supported:
-  `FDS_INCLUDE_EAS` / `FDS_PRELOAD_VOLINFO` / `FDS_FILTERUNION` are ignored, Help shows nothing.
+  `FDS_INCLUDE_EAS` / `FDS_PRELOAD_VOLINFO` / `FDS_FILTERUNION` are ignored.
+  A dialog with `FDS_MODELESS` posts its owner `WM_COMMAND` when it ends (mp1 `DID_OK` or `DID_CANCEL`, `CMDSRC_FILEDLG`). Help goes to the help hook and the Help Manager.
   **A read-only check box** (`DID_READ_ONLY`, "Open as read-only") is Warpine's own (ADR-0218, unverified):
   an Open dialog has it when `fl` has `WRP_FDS_READONLYBOX` (0x20000000, `<os2/warpine.h>`); `WRP_FDS_READONLY` (0x10000000) in `fl` is its state, read when the dialog opens and written back by OK and Apply.
   The program opens the file accordingly; the dialog opens nothing. With `FDS_CUSTOM` a check box 269 of the template is it.
@@ -2690,9 +2691,10 @@ WinFontDlg (2), WinDefFontDlgProc (3), WinFileDlg (4), WinDefFileDlgProc (5), Wi
   Name (IBM Plex Mono / Sans / Serif, then the host's families, ADR-0205; `FNTS_FIXEDWIDTHONLY` / `FNTS_PROPORTIONALONLY` filter them), style (Normal, Italic, Bold, Bold Italic), size (`pszPtSizeList` or a default list;
   any size can be typed), emphasis (outline, underscore, strikeout) and a sample (`pszPreview`, `clrFore` / `clrBack`) drawn in the chosen font; Reset / Apply / Help with `FNTS_RESETBUTTON` / `FNTS_APPLYBUTTON` / `FNTS_HELPBUTTON`.
   It starts from `fAttrs` (`FNTS_INITFROMFATTRS`) or `pszFamilyname` / `flStyle` / `fxPointSize`, and OK writes back the family name, `fxPointSize`, `sNominalPointSize`, `flStyle`, `flType`, `usWeight` / `usWidth`, the em / x heights and an `fAttrs` that `GpiCreateLogFont` turns into the same font.
-  `FNTS_CENTER`, `FNTS_MODELESS`, `pfnDlgProc` with `WinDefFontDlgProc` and `FNTS_CUSTOM` templates work as for the file dialog.
+  `FNTS_CENTER`, `FNTS_MODELESS` (`CMDSRC_FONTDLG`), `pfnDlgProc` with `WinDefFontDlgProc` and `FNTS_CUSTOM` templates work as for the file dialog.
   A dialog procedure is sent, through `WinDefFontDlgProc`, `FNTM_FILTERLIST` for each family, style and size listed (mp1 the text, mp2 `MPFROM2SHORT(FNTI_FAMILYNAME / FNTI_STYLENAME / FNTI_POINTSIZE, the font type)` as the PM Reference gives it;
   FALSE leaves it out, a refused chosen family or style gives way to the first one left) and, when the choice changes, `FNTM_FACENAMECHANGED` (the family name), `FNTM_POINTSIZECHANGED` (the size as text and as FIXED), `FNTM_STYLECHANGED` (a `STYLECHANGE`) and `FNTM_UPDATEPREVIEW` (mp1 the sample static, before it is drawn again).
+  What the procedure writes into the name or the size is taken when the dialog offers that name, or it is a size.
   The sample shows underscore and strikeout (`PP_FONTNAMESIZE`'s `.Underscore` / `.Strikeout`, which every static draws), not outline.
   With `FNTS_OWNERDRAWPREVIEW` the dialog's owner is sent `WM_DRAWITEM` (mp1 `DID_SAMPLE`, `OWNERITEM.hwnd` the sample, `rclItem` its rectangle) whenever the sample is drawn and keeps what it drew by answering TRUE;
   the emphasis check boxes are three-state, those `flStyleMask` leaves out starting indeterminate, and OK writes back in `flStyleMask` the emphasis the user set or cleared (and the style list's bold and italic);
@@ -4108,16 +4110,16 @@ Holding the pointer still past the edge of a control while selecting keeps it sc
 `MLM_QUERYCHANGED` / `MLM_SETCHANGED` (the changed flag, set by every change; `MLM_SETCHANGED` returns the old one); `MLM_QUERYUNDO` / `MLM_UNDO` / `MLM_RESETUNDO` (one level:
 undo puts back the text and selection before the last change, undoing again redoes; characters typed in a row are one change; with Warpine's own `MLM_WRPSETUNDOLEVELS` (`<os2/warpine.h>`, ADR-0174; mp1 1 to 1000, returns the levels before;
 `MLM_WRPQUERYUNDOLEVELS` gives them) `MLM_UNDO` steps back one change at a time instead, `MLM_WRPREDO` steps forward again, `MLM_WRPQUERYREDO` tells whether it can, a new change ends redo, and the histories keep at most 64 MiB of text, the oldest going first);
-`MLM_QUERYTEXTLENGTH` (bytes in the window's codepage); `MLM_SETTEXTLIMIT` / `MLM_QUERYTEXTLIMIT` (characters, 0 none; typing and inserting stop at it); `MLM_INSERT` (mp1 a string, replacing the selection; bytes inserted);
+`MLM_QUERYTEXTLENGTH` (bytes in the window's codepage); `MLM_SETTEXTLIMIT` / `MLM_QUERYTEXTLIMIT` (characters, 0 none; a limit below the text is refused with the number of characters over it, 0 is success); `MLM_INSERT` (mp1 a string, replacing the selection; bytes inserted);
 `MLM_DELETE` (mp1 the insertion point, mp2 the count); `MLM_SEARCH` (mp1 `MLFSEARCH_*`, mp2 `MLE_SEARCHDATA`:
-found from `iptStart` up to `iptStop`, -1 the end, case ignored unless `MLFSEARCH_CASESENSITIVE`; `iptStart` and `cchFound` set, the match selected with `MLFSEARCH_SELECTMATCH`, every match replaced with `MLFSEARCH_CHANGEALL`).
+found from `iptStart` up to `iptStop`, -1 the end, or round the end of the text when the stop is not after the start; case ignored unless `MLFSEARCH_CASESENSITIVE`; `iptStart` and `cchFound` set, the match selected with `MLFSEARCH_SELECTMATCH`, every match replaced with `MLFSEARCH_CHANGEALL`).
 Transfers:
 `MLM_SETIMPORTEXPORT` / `MLM_QUERYIMPORTEXPORT` (the transfer buffer, at most 64 KB); `MLM_FORMAT` (`MLFIE_CFTEXT` CR LF, the default; `MLFIE_NOTRANS` LF; `MLFIE_WINFMT` CR LF with CR CR LF at word wrap's soft breaks; `MLFIE_RTF` refused);
 `MLM_IMPORT` (mp1 a `PIPT`, mp2 bytes from the buffer inserted there, `*mp1` moved past them; a soft break dropped in `MLFIE_WINFMT`); `MLM_EXPORT` (mp1 a `PIPT`, mp2 a `PULONG` byte count:
 whole characters and line ends from `*mp1` into the buffer in the format, `*mp1` moved and `*mp2` decreased; bytes written); `MLM_QUERYFORMATTEXTLENGTH` (mp1 an insertion point, mp2 characters:
-their bytes exported) and `MLM_QUERYFORMATLINELENGTH` (from mp1 to its line's end, the line end included); `MLM_QUERYSELTEXT` (the selection at mp1 in the format, with a NUL; its bytes).
-`MLM_SETTABSTOP` / `MLM_QUERYTABSTOP` (the interval in pels, 64 at first; tab characters are not yet drawn at the stops);
-`MLM_DISABLEREFRESH` / `MLM_ENABLEREFRESH` (drawing stops, the MLE staying on the screen as it is, and starts again with a repaint);
+their bytes exported) and `MLM_QUERYFORMATLINELENGTH` (from mp1 to its line's end, the line end included); `MLM_QUERYSELTEXT` (the selection at mp1 as `CF_TEXT`; its bytes, the NUL counted).
+`MLM_SETTABSTOP` / `MLM_QUERYTABSTOP` (the interval in pels, 64 at first; below 0 for one that is not possible);
+`MLM_DISABLEREFRESH` / `MLM_ENABLEREFRESH` (drawing stops, the MLE staying on the screen as it is and beeping at keys and clicks, and starts again with a repaint);
 `MLM_SETFORMATRECT` / `MLM_QUERYFORMATRECT` (mp1 a `POINTL`, the format rectangle's width and height, a negative one or a NULL pointer standing for the window's, mp2 the `MLFFMTRECT_*` flags:
 with `MLFFMTRECT_LIMITHORZ` word wrap breaks at its width;
 with `MLFFMTRECT_LIMITVERT` typing that would take the text below its height is refused and the owner is sent `MLN_PIXVERTOVERFLOW` (mp2 the pels over), with `MLFFMTRECT_LIMITHORZ` and no word wrap a line past its width `MLN_PIXHORZOVERFLOW`;
@@ -4125,24 +4127,25 @@ an owner answering TRUE, having made room, has the key typed again; a rectangle 
 the query gives the text area when none was set).
 Messages that would take the text past the rectangle's limits are refused and the owner is sent `MLN_OVERFLOW` (mp2 → an `MLEOVERFLOW`:
 `afErrInd`, `nBytesOver`, `pixHorzOver`, `pixVertOver`):
-`MLM_SETFONT` (`MLFEFR_FONT`), `MLM_SETTABSTOP` (`MLFEFR_TABSTOP`, the old interval returned), `MLM_SETWRAP` (`MLFEFR_WORDWRAP`), `MLM_IMPORT`, `MLM_DELETE`, `MLM_CUT`, `MLM_CLEAR`, `MLM_PASTE` and `MLM_UNDO` (`MLFEFR_TEXT`); `MLM_IMPORT`, `MLM_PASTE` and `MLM_UNDO` past the text limit with `MLFETL_TEXTBYTES` and the bytes over.
+`MLM_SETFONT` (`MLFEFR_FONT`), `MLM_SETTABSTOP` (`MLFEFR_TABSTOP`), `MLM_SETWRAP` (`MLFEFR_WORDWRAP`), `MLM_IMPORT`, `MLM_DELETE`, `MLM_CUT`, `MLM_CLEAR`, `MLM_PASTE` and `MLM_UNDO` (`MLFEFR_TEXT`); `MLM_IMPORT`, `MLM_PASTE` and `MLM_UNDO` past the text limit with `MLFETL_TEXTBYTES` and the bytes over.
 A key past the text limit (a character, or Shift+Ins pasting) is refused and the owner sent `MLN_TEXTOVERFLOW` (mp2 the bytes over); TRUE, having made room, has it typed again.
 Shift+Del and Shift+Ins past the rectangle send `MLN_PIXVERTOVERFLOW` / `MLN_PIXHORZOVERFLOW` as typing does.
-An entry field refuses a paste past its text limit.
+`MLM_INSERT` past the text limit inserts nothing and sends `MLN_OVERFLOW`.
+`MLM_SETREADONLY` and `MLS_READONLY` bind the user; the program changes the text all the same.
 Tab characters are drawn at the tab stops, and the Tab key types one unless the MLE has `MLS_IGNORETAB` (then the owner gets the key).
 `MLM_SETFONT` / `MLM_QUERYFONT` (mp1 a `FATTRS`; the font is the MLE's own `PP_FONTNAMESIZE`, NULL the system font, for which the query answers TRUE;
 rows grow with a larger font), `MLM_SETTEXTCOLOR` / `MLM_SETBACKCOLOR` (mp1 the colour, mp2 `MLE_INDEX` or `MLE_RGB`; the MLE's `PP_FOREGROUNDCOLOR` / `PP_BACKGROUNDCOLOR`;
 the previous colour back) and `MLM_QUERYTEXTCOLOR` / `MLM_QUERYBACKCOLOR` (mp1 the mode).
-Each change posts `MLN_CHANGE` to the owner (`samples/pm_mle_test`, `samples/pm_mlefont_test`).
+Each change sends `MLN_CHANGE` to the owner (`samples/pm_mle_test`, `samples/pm_mlefont_test`).
 
 **MLE scroll bars and lines** (ADR-0148).
 `MLS_VSCROLL` / `MLS_HSCROLL` give the MLE scroll bars of its own (children it owns, ids `FID_VERTSCROLL` / `FID_HORZSCROLL`, `MLE_SCROLLBAR_W` wide), beside and below its text.
-Their `WM_VSCROLL` / `WM_HSCROLL`, and the wheel's, scroll the view — a line or the rows in view, eight pels or the view's width, or to the slider's position (the top line; pels) — and leave the caret where it is; the owner is posted `MLN_VSCROLL` / `MLN_HSCROLL`.
+Their `WM_VSCROLL` / `WM_HSCROLL`, and the wheel's, scroll the view — a line or the rows in view, eight pels or the view's width, or to the slider's position (the top line; pels) — and leave the caret where it is; the owner is sent `MLN_VSCROLL` / `MLN_HSCROLL`.
 Once the selection or the text changes, the view follows the caret again. The whole view scrolls sideways together.
 The last line can scroll up to the top of the view; with `MLS_LIMITVSCROLL` only to its bottom. Lines are rows as shown:
 with word wrap a long paragraph is several.
 `MLM_QUERYLINECOUNT` counts them; `MLM_CHARFROMLINE` (mp1 the line, -1 the cursor's; past the last, the last) gives the insertion point of a line's first character; `MLM_LINEFROMCHAR` (mp1 an insertion point, -1 the cursor) its line;
-`MLM_QUERYLINELENGTH` (the same mp1) the characters of its line, the line break included; `MLM_QUERYFIRSTCHAR` the first character in view; `MLM_SETFIRSTCHAR` (mp1 an insertion point) scrolls its line to the top.
+`MLM_QUERYLINELENGTH` (the same mp1) the characters from there to its line's end, the line break included; `MLM_QUERYFIRSTCHAR` the first character in view; `MLM_SETFIRSTCHAR` (mp1 an insertion point) scrolls it to the upper left corner.
 `WinSetWindowText` takes texts up to 1 MB (`samples/pm_mle_scroll_test`).
 
 **Codepages.** PM text follows the codepage of the message queue (`WinSetCp`), not the process codepage:
@@ -4168,15 +4171,25 @@ from the dialog through `WinDefDlgProc`, from the client's controls through the 
 
 **Closing.** `WinDefWindowProc` on a frame sends `WM_CLOSE` to its client (`FID_CLIENT`), whose own default posts `WM_QUIT`; a frame without a client, or any other window, posts `WM_QUIT` (PM Reference, "WM_CLOSE (in Frame Controls)").
 
+**Making and ending a dialog** (ADR-0249).
+- **What cannot be made is not made:** without the template the call fails with `PMERR_RESOURCE_NOT_FOUND`, with an item of a class nobody registered with that class's error.
+- **The owner** is the frame that the window given lies in. It is disabled while a modal dialog runs, and enabled when the dialog is dismissed or destroyed.
+- **The loop** (`WinDlgBox`, `WinProcessDlg`) shows a hidden dialog once nothing typed or chosen waits for it.
+  It ends at once for a dialog dismissed before. `WM_QUIT` ends it with `DID_CANCEL` and is posted again for the program's own loop.
+- **A dialog's texts** can have markers:
+  `%0` to `%9` in the title and the items are replaced while the dialog is made by what its procedure gives for `WM_SUBSTITUTESTRING` (mp1 the digit; the answer a string), `%%` by a percent sign.
+  `WinSubstituteStrings` (PMWIN.886) does that for any text and window of the program; the result is cut at the buffer's size, never within a two-byte character, and its length returned.
+- **`WinCreateDlg`** (PMWIN.922) takes a template in memory, for WE programs too.
+
 **Dialogs and the keyboard.** A dialog runs on the thread that made it: `WinProcessDlg` from another one fails (`PMERR_INVALID_HWND`, `DID_CANCEL`).
 Dialog templates are read as `<pmwin.h>` lays them out (chrome from the template's `FCF_*` / `FS_*` flags, texts in the template's codepage); their entry fields, list boxes and buttons work like those in client windows.
 The first `WS_TABSTOP` control (or the template's focus item) has the focus when `WM_INITDLG` arrives;
 `WinDlgBox`, `WinLoadDlg` and `WinCreateDlg` send it through the dialog procedure before they return (a notebook's page dialogs and the standard dialogs still have it queued), and an answer of TRUE says the procedure set the focus itself, so the focus control's notification (`EN_SETFOCUS` …) is not sent.
-`WinDefDlgProc` moves the focus with Tab / Shift+Tab, presses the focused or default (`BS_DEFAULT`) push button on Enter, posts `WM_COMMAND(DID_CANCEL)` on Esc, and ends the dialog on any `WM_COMMAND` with the command value.
+`WinDefDlgProc` moves the focus with Tab / Shift+Tab, presses the focused or default (`BS_DEFAULT`) push button on Enter, posts `WM_COMMAND(DID_CANCEL)` with `CMDSRC_PUSHBUTTON` on Esc, and ends the dialog on any `WM_COMMAND` with the command value.
 Push buttons post `WM_COMMAND` with `CMDSRC_PUSHBUTTON`; other buttons send `WM_CONTROL(BN_CLICKED)`.
 Accelerator tables (`WinLoadAccelTable`, `FCF_ACCELTABLE`, `WinSetAccelTable`, `WinTranslateAccel`) are applied by `WinGetMsg` and inside modal dialogs:
 the active frame's table, then the queue's, then the system table, where Alt+F4 is `WM_SYSCOMMAND(SC_CLOSE)`; `WinDefWindowProc` turns that into `WM_CLOSE`.
-Arrow keys move the focus within a group of controls (from one `WS_GROUP` control to the next); a mnemonic (the letter after `~` in a control's text, shown underlined) typed with Alt — or plainly while a button has the focus — clicks that button or, for a label, focuses the control after it.
+Arrow keys move the focus within a group of controls (from one `WS_GROUP` control to the next); a mnemonic (the letter after `~` in a control's text, shown underlined) typed with Alt — or plainly while a button has the focus — gives that button the focus and clicks it or, for a label, focuses the control after it.
 While a modal dialog runs (`WinDlgBox`, `WinProcessDlg`) its owner's frame is disabled and takes no clicks; `WinDlgBox` destroys the dialog before it returns, while `WinProcessDlg` shows a hidden dialog as its loop starts and, once `WinDismissDlg` ends it, leaves the dialog hidden for the caller's `WinDestroyWindow` (the PM Reference's `WinDismissDlg` remarks).
 `WinGetMsg` and `WinPeekMsg` (`PM_REMOVE` / `PM_NOREMOVE`) honour the window filter (the window and its descendants) and the message range; `WM_QUIT` passes every filter.
 `WinDestroyWindow` removes a window and its descendants; `WinIsWindow` reports whether a handle is still a window.
@@ -4184,10 +4197,13 @@ While a modal dialog runs (`WinDlgBox`, `WinProcessDlg`) its owner's frame is di
 **Menus, message boxes and message queues.**
 `WinLoadMenu` and `WinCreateMenu` create the menu as the frame's `FID_MENU` window (`WinCreateWindow` with `WC_MENU` makes the same menu, from the template its `pCtlData` points to, or empty for NULL, with the id it is given);
 the frame shows it once the application sends it `WM_UPDATEFRAME` with `FCF_MENU` (a menu loaded through `FCF_MENU` at creation is shown at once), so a menu bar is replaced by destroying the old `FID_MENU` window, loading the new one and sending `WM_UPDATEFRAME`.
+`WinLoadMenu` without the resource fails with `PMERR_RESOURCE_NOT_FOUND`; `WinCreateMenu` with NULL makes an empty menu, and fails with `PMERR_INVALID_PARAMETERS` for a template it cannot read.
 A dialog takes a menu bar the same way:
 `WinLoadMenu` with the dialog as frame (or `WinSetParent` of a menu to it) in `WM_INITDLG`, then `WM_UPDATEFRAME(FCF_MENU)`;
 `WinDefDlgProc` shows it below the title bar, passes clicks and pointer moves to it, starts keyboard menu mode on F10 or a lone Alt (`SC_APPMENU`), and answers `WM_MENUSELECT` TRUE, so a chosen item posts `WM_COMMAND` to the dialog (or to the menu's owner after `WinSetOwner`).
+An item without a submenu is a command wherever it is, on the menu bar too. An empty submenu opens all the same, after `WM_INITMENU` let its owner fill it.
 The menu bar works from the keyboard:
+Alt with the mnemonic of a bar item opens its pull-down (after the program's accelerator tables, before the system's), and a pull-down opened by the pointer takes the keys;
 F10, or Alt pressed and released alone, sends `WM_SYSCOMMAND(SC_APPMENU)`, and `WinDefWindowProc` highlights the bar's first item (as does `MM_STARTMENUMODE` sent to the `FID_MENU` window; `MM_ENDMENUMODE` ends it).
 Left / Right move along the bar, Down or Enter drops the pull-down, Up / Down / Home / End move in it (skipping separators and disabled items), Enter or an item's mnemonic letter chooses it (an `MIA_NODISMISS` item, chosen by key or click, posts its command and leaves the menu open);
 the pointer over an open pull-down highlights the row under it, redrawing owner-drawn items (`WM_DRAWITEM` with `MIA_HILITED`) and sending `WM_MENUSELECT` as the keyboard highlight does — `WM_COMMAND` (`WM_SYSCOMMAND` / `WM_HELP` for `MIS_SYSCOMMAND` / `MIS_HELP` items) with `MPFROM2SHORT(CMDSRC_MENU, FALSE)` — and Esc closes the pull-down, then leaves;
@@ -4207,13 +4223,15 @@ An `MIS_OWNERDRAW` pull-down item gets `WM_DRAWITEM` again when the keyboard hig
 A disabled item cannot be chosen with the mouse either. A menu window takes the item messages:
 `MM_QUERYITEMCOUNT`, `MM_QUERYITEMATTR` / `MM_SETITEMATTR` (so `WinCheckMenuItem`, `WinEnableMenuItem`, `WinIsMenuItemChecked`, `WinIsMenuItemEnabled` work), `MM_ISITEMVALID` (enabled, and so is its bar item),
 `MM_QUERYITEMTEXT` / `MM_QUERYITEMTEXTLENGTH` / `MM_SETITEMTEXT` (`WinSetMenuItemText`), `MM_ITEMPOSITIONFROMID` / `MM_ITEMIDFROMPOSITION`, `MM_QUERYITEM` (with the item's `hItem`), `MM_INSERTITEM`, `MM_DELETEITEM` / `MM_REMOVEITEM`,
+`MM_REMOVEITEM` leaves a submenu's window to the program, `MM_DELETEITEM` destroys it;
 `MM_SETITEM` (an item, found by its id, takes the `MENUITEM`'s style, attributes, handle and submenu;
 its position and text stay), `MM_SETITEMHANDLE` (the handle of an `MIS_BITMAP` / `MIS_OWNERDRAW` item), `MM_SELECTITEM` (highlights an item as keyboard menu mode does; `MIT_NONE` deselects;
-with the dismiss flag the item's command is posted to the owner and the menu dismissed) and `MM_QUERYSELITEMID` (the highlighted item, `MIT_NONE` for none), `MM_QUERYITEMRECT` (in the menu window's coordinates:
+with the dismiss flag the item's command is posted to the owner and the menu dismissed) and `MM_QUERYSELITEMID` (the highlighted item, `MIT_NONE` for none, whether keys, the pointer or a pop-up menu highlight it), `MM_QUERYITEMRECT` (in the menu window's coordinates:
 a bar item's place on the bar, a pull-down row below it, a cascade's row where the cascade opens), and a conditional cascade menu's (`MS_CONDITIONALCASCADE`) `MM_SETDEFAULTITEMID` / `MM_QUERYDEFAULTITEMID` (0 for any other menu;
 a pull-down row whose cascade holds the default chooses it when clicked or on Enter or its mnemonic, while Right or the resting pointer opens the cascade; the default is drawn with a check mark, its attributes unchanged);
 with `fIncludeSubmenus` they search the pull-downs too.
-Disabled items are drawn greyed and checked ones with a mark. `MM_QUERYITEM` gives an item with a submenu its pull-down's handle as `hwndSubMenu` (ADR-0155):
+Disabled items are drawn greyed and checked ones with a mark.
+A menu given as `hwndSubMenu` to `MM_INSERTITEM` or `MM_SETITEM` is the submenu from then on: what the program changes in it shows. `MM_QUERYITEM` gives it back, and a handle for a submenu that came from a template (ADR-0155):
 the item messages sent to it act on that pull-down's items (`MM_INSERTITEM` and `MM_DELETEITEM` there, its count and positions), `MM_SELECTITEM` / `MM_QUERYITEMRECT` on its menu, and `MS_CONDITIONALCASCADE` set on it makes the menu's cascades conditional.
 `WinWindowFromID(frame, FID_SYSMENU)` gives a frame's system menu window, made when first asked for; what a program disables or checks there shows in the system menu, and with Close disabled `SC_CLOSE` does nothing — from the menu, Alt+F4 or the close button.
 `WinMessageBox` shows a modal PM dialog with the caption, the text, an icon for the `MB_ICON*` / `MB_ERROR` / `MB_WARNING` / `MB_INFORMATION` / `MB_QUERY` styles (Warpine's own pictures:
@@ -4224,11 +4242,14 @@ Only a box with `MB_MOVEABLE` has a system menu and can be moved;
 `MB_SYSTEMMODAL` makes the box the [system-modal window](#who-gets-the-input):
 the program's other frames get no input, without being disabled, and with the session's desktop server neither do other programs while the box is drawn (other programs' clicks are dropped, a button held before the box comes up let go of, keys go to it;
 not for a package's process); Ctrl+Alt+Esc lets go of that hold, the box staying modal within its own program.
+A thread without a message queue gets `MBID_ERROR` and `PMERR_NO_MSG_QUEUE`. Where no box can be shown, the call answers the default button.
 The Help button's `WM_HELP` calls the queue's `HK_HELP` hooks with `HLPM_WINDOW` and the box's `idWindow` as topic and subtopic, then, unless a hook returns TRUE, the Help Manager shows the panel of that id in the active window's subtable.
 `WinMessageBox2` takes an `MB2INFO`: its own buttons (`MB2D`:
 label with an optional `~` mnemonic, the id it returns, `BS_DEFAULT` for the default button; at most 16), an application icon (`MB_CUSTOMICON` with `hIcon`:
 a system icon or a loaded pointer) and `MB_NONMODAL`:
 such a box returns its window handle at once and leaves its owner enabled; `hwndNotify` (else the owner) gets `WM_MSGBOXINIT` (mp1 = the box, mp2 = `ulWindow`) when it opens and `WM_MSGBOXDISMISS` (mp1 = the box, mp2 = the button's id) when a button ends it, which hides it — destroying it is the owner's job.
+It gives back the activation and the focus.
+Several buttons with `BS_DEFAULT`: the first is the default.
 A NULL title shows "Error"; an unknown style flag fails with `MBID_ERROR` and `PMERR_INVALID_FLAG`. A thread has at most one message queue:
 a second `WinCreateMsgQueue` returns `NULLHANDLE`, and `WinDestroyMsgQueue` destroys only the calling thread's own queue, after which the thread may create a new one.
 The second press of a double click arrives as `WM_BUTTONnDBLCLK`. Dragging a window by its title bar moves its controls with it.
@@ -4274,7 +4295,6 @@ Restore, Move, Size, Minimize, Maximize, Hide, Close and Window list, greyed by 
 A choice is posted as `WM_SYSCOMMAND(SC_*)` with `CMDSRC_MENU` to the client, which may handle it; `WinDefWindowProc` / `WinDefDlgProc` carry it out.
 Move and Size (also Alt+F7 / Alt+F8; no Size without `FCF_SIZEBORDER` or outside the normal state, no Move when maximized) take the arrow keys — sizing first picks an edge or corner — then Enter keeps and Esc restores.
 While a frame is moved or sized, by the keyboard or by dragging its title bar or sizing border, its text controls draw no caret and its text cursor (`WinCreateCursor`) is hidden.
-Programs cannot yet change the system menu's items (there is no `FID_SYSMENU` window), and `WinTrackRect` / `WM_TRACKFRAME` are not available.
 `WinPopupMenu` shows a loaded menu's items at a point in the parent window (`PU_POSITIONONITEM`, `PU_SELECTITEM`) and posts `WM_COMMAND` to the owner (`WM_SYSCOMMAND` / `WM_HELP` for `MIS_SYSCOMMAND` / `MIS_HELP` items).
 A submenu opens as a cascade beside its row, up to three levels deep:
 Right, Enter or the item's mnemonic open it, and so does the pointer resting on the row; Left or Esc closes one level.
@@ -4345,13 +4365,16 @@ the icon or bit map handle in `BTNCDATA.hImage` of `WinCreateWindow`'s control d
 `BS_ICON` draws the icon at the system icon size (32 pels), `BS_MINIICON` at half of it (16), `BS_BITMAP` the bit map at its own size, centred and clipped to the button's inside; with `BS_TEXT` the picture sits above the text.
 Held down, the picture moves as a label does; a disabled button's picture is stippled.
 `BS_NOBORDER` draws a push button without its border (the face alone, darker while held down). Warpine's choices (unverified):
-the placement, sizes and insets; a picture smaller than its place is not enlarged, a larger one shrinks to fit; a button's text "#id" does not name a resource; a picture cannot be changed after the button is made.
+the placement, sizes and insets; a picture smaller than its place is not enlarged, a larger one shrinks to fit; a picture whose resource is not there leaves the button its text.
+The text `#300` names the picture of the resource 300; with `BS_TEXT` a tab and a label may follow. A new text changes the picture.
 Sample `pm_picbutton_test`.
 
 **Check boxes and radio buttons.**
 `BM_SETCHECK` (mp1 0 unchecked, 1 checked, 2 indeterminate) returns the previous state; for radio buttons it also sets `WS_TABSTOP` when checked and clears it otherwise, so Tab enters a radio group on its checked button.
 `BM_QUERYCHECK` returns the state, `BM_QUERYCHECKINDEX` the index of the checked radio button of the group (-1 if none).
 Selecting an auto check box toggles it, an auto three-state button cycles unchecked → checked → indeterminate, an auto-radio button is checked and the other auto-radio buttons of its group unchecked; all check boxes and radio buttons send `WM_CONTROL(id, BN_CLICKED)`.
+A radio or user button sends `BN_DBLCLICKED` in place of the second `BN_CLICKED` of a double click. With `BS_HELP` and `BS_SYSCOMMAND` a push button posts `WM_HELP`.
+`BM_AUTOSIZE` gives a button the size its contents need, and `BS_AUTOSIZE` does where a width or height of -1 was given.
 In a dialog the arrow keys move within the group, wrapping around, and check an auto-radio button they move to unless it has `BS_NOCURSORSELECT`.
 Every button takes `BM_CLICK` (mp1 TRUE clicks it as the mouse would; FALSE only highlights it), `BM_SETHILITE` (returns the previous highlight; a highlighted push button is drawn pressed) and `BM_QUERYHILITE` (push buttons only; FALSE for other styles); `BM_SETDEFAULT` makes a push button the default button (Enter in a dialog) or not, and returns FALSE for other styles.
 
@@ -4529,6 +4552,8 @@ with `DT_WORDBREAK` the text breaks into lines at the spaces after the last word
 `SS_FGNDRECT` / `SS_BKGNDRECT` / `SS_HALFTONERECT` fill the control with the foreground colour (`PP_FOREGROUNDCOLOR`, else `SYSCLR_WINDOWFRAME`), the background colour (`PP_BACKGROUNDCOLOR`, else the dialog face or a client's white) or a 50 % halftone of the two; `SS_FGNDFRAME` / `SS_BKGNDFRAME` / `SS_HALFTONEFRAME` draw a one-pel frame in them.
 `SS_ICON` ("#id": an `RT_POINTER` resource), `SS_SYSICON` ("#id": a system pointer; the `SPTR_ICON*` icons have pictures) and `SS_BITMAP` ("#id":
 an `RT_BITMAP` resource) draw the picture at the control's top-left corner, clipped to it; with `SS_AUTOSIZE`, or a control of no size, the control takes the picture's size, its top-left corner staying.
+`SS_AUTOSIZE` sizes a text too, when the control is made or its contents change, not while it is painted.
+`SM_SETHANDLE` shows another picture and answers the handle now shown (0 goes back to the text's), `SM_QUERYHANDLE` asks for it. The id may also be the bytes 0xFF, low, high.
 Resources come from the module the control's dialog was loaded from (`WinLoadDlg` / `WinDlgBox`'s `hmod`, the nearest such dialog holding it), else the executable (`samples/pm_dlgres_test`).
 Unverified choices: the default colours, where pictures are placed and anchored, the dialog's module as where the pictures come from.
 
@@ -4570,16 +4595,31 @@ Holding an arrow or the shaft first repeats after `SV_FIRSTSCROLLRATE` milliseco
 With `SBS_AUTOTRACK` the slider itself follows a drag; without it the slider stays and an outline follows the pointer. A focused scroll bar takes the keyboard:
 the arrow keys along its axis send the line commands, Page Up / Page Down the page commands, and the key's release `SB_ENDSCROLL`; other keys go to its owner.
 
+**Notifications** (ADR-0249). A control sends `WM_CONTROL`, so its owner hears it before the call that caused it returns, and none is lost.
+It comes once the control has handled the message, on the owner's thread; a change of the focus is posted to an owner in another thread.
+A text the program sets on an entry field, MLE, combination box or spin button is a change too. Sample `pm_notice_test`.
+
+**Entry fields.**
+- **The limit** (`EM_SETTEXTLIMIT`, `ENTRYFDATA.cchEditLimit`; 0 none) holds for what is typed, pasted and set. Past it the owner is sent `EN_OVERFLOW`; TRUE, having made room, has the key or paste tried again.
+- **`EM_CUT`, `EM_COPY`, `EM_CLEAR`, `EM_PASTE`** answer whether they moved something. A read-only field obeys its program, not its user.
+- **`EM_QUERYCHANGED`** tells whether the text changed since it was last asked, or since the text was last read.
+- **`EM_SETFIRSTCHAR` / `EM_QUERYFIRSTCHAR`** set and tell the first character seen; the owner is sent `EN_SCROLL` when the text moves in the field.
+- **`ES_AUTOTAB`** goes on to the next field with the last character that fits; `ES_AUTOSIZE` gives a width or height of -1 the size of the text; `ES_CENTER` and `ES_RIGHT` place it. Ctrl+Delete deletes to the end.
+
+Sample `pm_ctls_test`, for the other controls too.
+
 **Combination boxes.** A `WC_COMBOBOX` window is an entry field (`CBID_EDIT`) above a list box (`CBID_LIST`); its height includes the list.
 `CBS_SIMPLE` always shows the list; `CBS_DROPDOWN` drops it below the field when the arrow button is clicked or Alt+Down / F4 is pressed; `CBS_DROPDOWNLIST` does the same with a read-only field showing the selected item, and a click on the field drops the list too.
 The dropped list lies over the controls below it but stays inside the parent window.
-Picking an item puts its text into the field and closes the list; Up / Down change the selection from the field; Enter sends `CBN_ENTER` and closes the list; Esc closes it.
+Picking an item puts its text into the field and closes the list; Up / Down change the selection from the field; Enter closes the list and sends `CBN_ENTER`; Esc closes it.
+A character typed at the end of the field of a `CBS_DROPDOWN` or `CBS_SIMPLE` box is completed to the first item that begins so, the added part selected.
 `CBM_SHOWLIST`, `CBM_HILITE` and `CBM_ISLISTSHOWING` are supported, `LM_*` messages go to the list and `EM_*` messages to the field, and the box's window text is the field's.
-The owner gets `WM_CONTROL` with `CBN_EFCHANGE`, `CBN_EFSCROLL`, `CBN_MEMERROR`, `CBN_LBSELECT`, `CBN_SHOWLIST` and `CBN_ENTER` (mp2 = the combination box).
+The owner gets `WM_CONTROL` with `CBN_EFCHANGE`, `CBN_EFSCROLL`, `CBN_LBSELECT`, `CBN_SHOWLIST` and `CBN_ENTER` (mp2 = the combination box).
 
 **Spin buttons.**
 A `WC_SPINBUTTON` is a spin field with up and down arrows (`SPBS_MASTER`) or without (a servant, joined to a master with `SPBM_SETMASTER`; the master's arrows spin the member that last had the focus).
-Values are a numeric range (`SPBM_SETLIMITS`, `SPBM_OVERRIDESETLIMITS`, `SPBM_QUERYLIMITS`) or an array of strings (`SPBM_SETARRAY`); `SPBM_SETCURRENTVALUE`, `SPBM_SPINUP` / `SPBM_SPINDOWN` (wrapping round at the ends), `SPBM_QUERYVALUE` with `SPBQ_UPDATEIFVALID` / `SPBQ_ALWAYSUPDATE` / `SPBQ_DONOTUPDATE`, `SPBM_SETTEXTLIMIT`.
+Values are a numeric range (`SPBM_SETLIMITS`, `SPBM_OVERRIDESETLIMITS`, `SPBM_QUERYLIMITS`) or an array of strings (`SPBM_SETARRAY`); `SPBM_SETCURRENTVALUE`, `SPBM_SPINUP` / `SPBM_SPINDOWN` (wrapping round at the ends), `SPBM_QUERYVALUE` with `SPBQ_UPDATEIFVALID` / `SPBQ_ALWAYSUPDATE` / `SPBQ_DONOTUPDATE`, `SPBM_SETTEXTLIMIT` (255 at most).
+Spinning goes on from the number or string just typed.
 Holding an arrow repeats (faster with `SPBS_FASTSPIN`); Up / Down in the field spin it.
 `SPBS_NUMERICONLY`, `SPBS_READONLY`, `SPBS_JUSTLEFT` / `JUSTRIGHT` / `JUSTCENTER` and `SPBS_PADWITHZEROS` are honoured. Notifications:
 `SPBN_UPARROW`, `SPBN_DOWNARROW`, `SPBN_ENDSPIN`, `SPBN_CHANGE`, `SPBN_SETFOCUS`, `SPBN_KILLFOCUS`.
@@ -4602,7 +4642,7 @@ the item's rectangle relative to the list box, index, handle, `fsState` TRUE whe
 Pull-down menu items with `MIS_OWNERDRAW` are drawn by the owner with `WM_DRAWITEM` into a picture of the item when the pull-down opens.
 A `BS_USERBUTTON` button is painted by its owner on `WM_CONTROL(BN_PAINT)` with a `USERBUTTON` (`BDS_HILITED`, `BDS_DISABLED`, `BDS_DEFAULT`).
 These messages are sent synchronously, before the call that caused the painting returns.
-List boxes also take `LM_QUERYITEMTEXT`, `LM_QUERYITEMTEXTLENGTH`, `LM_SETITEMTEXT`, `LM_SETITEMHANDLE`, `LM_QUERYITEMHANDLE`, `LM_SEARCHSTRING`, `LM_SETTOPINDEX`, `LM_QUERYTOPINDEX`, `LM_SETITEMHEIGHT` and sorted insertion (`LIT_SORTASCENDING` / `LIT_SORTDESCENDING`); entry fields take `EM_SETTEXTLIMIT` and align their text with `ES_CENTER` / `ES_RIGHT`.
+List boxes also take `LM_QUERYITEMTEXT`, `LM_QUERYITEMTEXTLENGTH`, `LM_SETITEMTEXT`, `LM_SETITEMHANDLE`, `LM_QUERYITEMHANDLE`, `LM_SEARCHSTRING`, `LM_SETTOPINDEX`, `LM_QUERYTOPINDEX`, `LM_SETITEMHEIGHT` and sorted insertion (`LIT_SORTASCENDING` / `LIT_SORTDESCENDING`); a place past the end is `LIT_ERROR`, and a search goes from an item round to it.
 Sliders (`SLS_OWNERDRAW`) and value sets (`VIA_OWNERDRAW` items, `VS_OWNERDRAW` background) are owner-drawn the same way (see below).
 Menus measure their `MIS_OWNERDRAW` items with `WM_MEASUREITEM` too (see "Menus, message boxes and message queues").
 

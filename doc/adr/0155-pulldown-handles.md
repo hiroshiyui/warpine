@@ -52,3 +52,11 @@ Now:
 
 **Unverified:** the limits.
 
+## Addendum 2026-12-30: a menu given is the submenu (ADR-0249)
+
+Decision 5 no longer holds in general: a menu window given as `hwndSubMenu` is not copied, it becomes the submenu.
+- What the program changes in it later shows. `MM_QUERYITEM` gives its handle back, `MM_REMOVEITEM` leaves it to the program, `MM_DELETEITEM` destroys it.
+- A submenu stays while its item does, also empty, so that `WM_INITMENU` can fill it.
+- An item without a submenu is a command, on the menu bar too.
+
+**Still copied (unverified):** a menu that is another item's submenu already, and one for an item whose id occurs twice in the menu.
