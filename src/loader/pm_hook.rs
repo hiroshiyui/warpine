@@ -1249,14 +1249,15 @@ impl Loader {
         }
         // A hook of a kind Warpine calls for no program is refused, not
         // taken and never called (ADR-0249; `we_calls_in.rs` holds the
-        // list to the kinds called). The error code is unverified.
+        // list to the kinds called). The error code is Warpine's own, and
+        // kept: a WE program of v0.7.0 looks at it.
         if !called_hook_kind(kind) {
             // Once a process: a program may ask again and again.
             static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 tracing::warn!("WinSetHook: hook kind {kind} is refused: Warpine calls it for no program");
             }
-            return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
+            return self.pm_fail(tid, PMERR_INVALID_PARAMETERS);
         }
         {
             let mut wm = self.shared.window_mgr.lock_or_recover();

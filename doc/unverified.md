@@ -1121,7 +1121,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   which arguments a handler takes at the program's width (`PM_WHOLE`); a string in memory that is none read as empty at both widths (`WinSetWindowText` sets an empty text); a menu template in the reservation area read as far as it is the program's memory; `HK_FINDWORD`'s hooks not called for a text there; a `DDESTRUCT` or an error-information block named outside memory below 4 GB failing the call.
 - **Calls into a WE program** (ADR-0188, Warpine's own):
   a `DDEINIT` given to another program is written at the sender's width, with room for the wider layout (so a 32-bit program's names lie 8 bytes past its 16-byte structure there, not directly after it), and rewritten in place at the receiver's when its message arrives, told by its `cb` (16 or 24);
-  `WinSetHook` refuses a WE program the hook kinds Warpine calls for no program (`PMERR_INVALID_PARAMETERS`), where a 32-bit program's is stored and never called.
+  `WinSetHook` refuses the hook kinds Warpine calls for no program (`PMERR_INVALID_PARAMETERS`).
 - **Stand-ins released with their memory, and the last calls' pointers** (ADR-0213, Warpine's own):
   a stand-in is released when `DosFreeMem` frees the object of the area its address lies in, and a word still holding it names no memory; a released step is given out again only once none is left that was never used, and from then on a stale word may name other memory of the program's own.
   `ICONINFO`'s pointees are its file name as a string and its icon bytes by `cbIconData`; the standard dialogs follow stand-ins for the strings and lists their structure names; `DrgSendTransferMsg`'s message parameters are values of 32 bits, as a `DRAGTRANSFER` is memory only Warpine gives, below 4 GB.
@@ -1689,7 +1689,6 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   the staging, and the `u32` accessors kept for 32-bit and 16-bit code; stage 2's region table:
   at most 8 regions besides the low memory, 2 MB aligned; stage 3's accessors:
   no region past 4 GB holds Warpine's protected structures, the shared arena or the thread-local page, so past 4 GB only the region's bounds are checked.
-- **WE hooks** (ADR-0188): the hook kinds given a 32-bit `QMSG` / `SMHSTRUCT` refused to WE programs with `PMERR_INVALID_PARAMETERS`.
 - **The PDF printer's queue and job properties** (ADR-0238, `print_forms.rs`, `pm_jobdlg.rs`, `spl_records.rs`, `pmspl.rs`):
   the names (queue, printer, port and driver `PDF`, device `Warpine PDF Printer`), the comment, the priority and the empty separator and parameter strings of the records; no jobs at levels 4 and 7, as a job is printed at its end;
   `NERR_BufTooSmall` for no room for the records and `ERROR_MORE_DATA` for none for their strings, nothing returned in either case, though the reference lists both codes without telling them apart;

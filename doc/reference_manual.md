@@ -3581,7 +3581,7 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `WinQuerySysPointer` | *`HEAP_OUT_OF_MEMORY`*, `INVALID_HWND`, `PARAMETER_OUT_OF_RANGE` |
 | `WinQueryUpdateRegion` | `HRGN_BUSY`, `INVALID_HWND`, *`INV_HRGN`* |
 | `WinRegisterClass` | `INVALID_ATOM_NAME`, `INVALID_FLAG` |
-| `WinReleaseHook`, `WinSetHook` | `INVALID_HMQ`, `PARAMETER_OUT_OF_RANGE` |
+| `WinReleaseHook` | `INVALID_HMQ`, `PARAMETER_OUT_OF_RANGE` |
 | `WinSendDlgItemMsg` | `INVALID_HWND`, the item's own |
 | `WinSendMsg` | `INVALID_HWND`, the window's own |
 | `WinSetAccelTable` | `INVALID_HACCEL`, `INVALID_HWND`, *`NO_MSG_QUEUE`* |
@@ -3589,6 +3589,7 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `WinSetCp` | `INVALID_HMQ`, `RESOURCE_NOT_FOUND` |
 | `WinSetErrorInfo` | the one it is given |
 | `WinSetFocus` | `CANNOT_SET_FOCUS`, `INVALID_HWND` |
+| `WinSetHook` | `INVALID_HMQ`, *`INVALID_PARAMETERS`*, `PARAMETER_OUT_OF_RANGE` |
 | `WinSetMsgMode`, `WinSetSynchroMode` | *`INVALID_PARAMETERS`*, *`NO_MSG_QUEUE`* |
 | `WinSetPointer` | `INVALID_HPTR`, `INVALID_HWND` |
 | `WinSetSysColors` | `INVALID_FLAG`, `INVALID_HWND`, `PARAMETER_OUT_OF_RANGE` |
@@ -4016,7 +4017,7 @@ TRUE stops the chain) and change the interest only when they leave `*fSuccess` T
 `SMI_NOINTEREST` drops the window's (class's) messages of that class where `WinGetMsg` / `WinPeekMsg` would return them; `SMI_AUTODISPATCH` sends them to the window procedure there, and the call goes on; `SMI_INTEREST` is the default;
 `SMI_RESET` (windows only) returns to the class's setting; `SMIM_ALL` is every message, but `WM_QUIT` keeps its interest for `SMI_NOINTEREST` / `SMI_AUTODISPATCH`, and replaces the settings made message by message.
 A window's setting for the message comes first, then its `SMIM_ALL`, then its class's.
-Other hook types are accepted and never called (`HK_LOADER`, whose `LHK_*` contexts have no public values; `HK_REGISTERUSERMSG`, whose arguments its page leaves unclear;
+Other hook types are refused with `PMERR_INVALID_PARAMETERS`, as Warpine never calls them (`HK_LOADER`, whose `LHK_*` contexts have no public values; `HK_REGISTERUSERMSG`, whose arguments its page leaves unclear;
 `HK_PLIST_ENTRY` and `HK_PLIST_EXIT`, whose packets have no public layout; `HK_CALLHOOK`, of which only the number is public; `HK_LOCKUP` and `HK_FLUSHBUF`, as Warpine has no lock-up and no restart from the keyboard);
 an unknown type or a null procedure fails (`PMERR_PARAMETER_OUT_OF_RANGE`), as does releasing a hook that is not set.
 No hooks are called for what a hook procedure does. Warpine's own choices where the reference is silent are listed in the developer guide.
@@ -5148,7 +5149,7 @@ a WE program keeps an index or a token there (ADR-0214 gives each one's reason).
   send-message and journal (record and playback) hooks, which get their `QMSG` at its 40-byte layout (a copy below the stack, what the hook changes there going back into the message) and their `SMHSTRUCT` at its 28-byte one, `MPARAM`s whole.
   These thirteen are every kind Warpine calls for any program.
   The other seven (`HK_LOADER`, `HK_REGISTERUSERMSG`, `HK_PLIST_ENTRY`, `HK_PLIST_EXIT`, `HK_CALLHOOK`, `HK_LOCKUP`, `HK_FLUSHBUF`) it calls for none:
-  a 32-bit program's is stored and never called, a WE program's is refused (`PMERR_INVALID_PARAMETERS`, with a line in the log), so that a hook that would stay silent is not taken for one that works.
+  they are refused (`PMERR_INVALID_PARAMETERS`, with a line in the log), so that a hook that would stay silent is not taken for one that works.
 - **Drag transfers and object classes** (ADR-0188):
   `DrgAllocDragtransfer` makes a WE program's `DRAGTRANSFER`s at their 32-byte layout (`cb` 32;
   `DrgPostTransferMsg` / `DrgSendTransferMsg` clear `fsReply` at 30, `DrgFreeDragtransfer` takes them back), `WinEnumObjectClasses` writes its chain of 24-byte `OBJCLASS` with the program's own pointers (raised with a buffer above 4 GB), and `DrgDragFiles` reads its tables of 8-byte `PSZ`s, as many as its count.

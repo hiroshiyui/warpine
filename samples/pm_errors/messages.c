@@ -37,6 +37,7 @@ static void sent(void)
     P(WinStartTimer, PMERR_INVALID_HWND, "no such window", WinStartTimer(hab, BAD_HWND, 1, 100) == 0);
     P(WinStopTimer, PMERR_INVALID_HWND, "no such window", !WinStopTimer(hab, BAD_HWND, 1));
     P(WinSetHook, PMERR_INVALID_HMQ, "no such queue", !WinSetHook(hab, (HMQ)BAD, HK_INPUT, (PFN)forget, NULLHANDLE));
+    P(WinSetHook, PMERR_INVALID_PARAMETERS, "a hook never called", !WinSetHook(hab, HMQ_CURRENT, HK_LOADER, (PFN)forget, NULLHANDLE));
     P(WinSetHook, PMERR_PARAMETER_OUT_OF_RANGE, "no such hook", !WinSetHook(hab, HMQ_CURRENT, 999, (PFN)forget, NULLHANDLE));
     P(WinReleaseHook, PMERR_INVALID_HMQ, "no such queue", !WinReleaseHook(hab, (HMQ)BAD, HK_INPUT, (PFN)forget, NULLHANDLE));
     P(WinReleaseHook, PMERR_PARAMETER_OUT_OF_RANGE, "it is not set", !WinReleaseHook(hab, HMQ_CURRENT, HK_INPUT, (PFN)forget, NULLHANDLE));

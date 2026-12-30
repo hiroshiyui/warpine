@@ -1431,7 +1431,8 @@ any = "the window's own"
 
 [WinSetHook]
 PMERR_INVALID_HMQ = "answers: no such queue"
-PMERR_PARAMETER_OUT_OF_RANGE = "answers: a hook PM does not define or Warpine never calls, no procedure, or more than 64 of a kind"
+PMERR_PARAMETER_OUT_OF_RANGE = "answers: a hook PM does not define, no procedure, or more than 64 of a kind"
+PMERR_INVALID_PARAMETERS = "own: a hook Warpine never calls"
 
 [WinReleaseHook]
 PMERR_INVALID_HMQ = "answers: no such queue"
