@@ -5,7 +5,10 @@
  *
  *   - every kind of primitive has its own colours and mixes: GpiSetColor
  *     and its like set them all, GpiSetAttrs those of one, and the single
- *     queries tell the character's; the values that stand for the defaults.
+ *     queries tell the character's; the values that stand for the defaults;
+ *   - a segment keeps the calls made while it is open, and they are carried
+ *     out when it is drawn: under the transforms of then, with their errors
+ *     then; what a chained segment starts with.
  *
  * Each check prints "pm_drawing_test: <name>: ok" or ": FAIL ...", then
  * "pm_drawing_test: done <passed>/<total>".
@@ -81,6 +84,90 @@ static void attribute_checks( HPS hps )
     GpiSetColor( hps, CLR_DEFAULT );
 }
 
+static BOOL red( HPS hps, LONG x, LONG y )
+{
+    return( pel_at( hps, x, y ) == CLR_RED );
+}
+
+static BOOL move_model( HPS hps, LONG dx, LONG dy )
+{
+    MATRIXLF m;
+    memset( &m, 0, sizeof( m ) );
+    m.fxM11 = m.fxM22 = 0x10000;
+    m.lM31 = dx; m.lM32 = dy; m.lM33 = 1;
+    return( GpiSetModelTransformMatrix( hps, 9, &m, TRANSFORM_REPLACE ) );
+}
+
+static void segment_checks( HPS hps )
+{
+    LONG  names[4];
+    RECTL r;
+
+    GpiErase( hps );
+    GpiSetDrawingMode( hps, DM_RETAIN );
+    check( "a segment", GpiOpenSegment( hps, 1 ), TRUE );
+    GpiSetColor( hps, CLR_RED );
+    box( hps, DRO_FILL, 0, 0, 9, 9 );
+    GpiSetColor( hps, CLR_BLUE );
+    check( "GpiSetDrawingMode in one", GpiSetDrawingMode( hps, DM_DRAW ), FALSE );
+    check( "... PMERR_INV_IN_SEG", error(), PMERR_INV_IN_SEG );
+    check( "drawn while it is open", GpiDrawChain( hps ), TRUE );
+    check( "... in its colour", red( hps, 5, 5 ), TRUE );
+    GpiCloseSegment( hps );
+    move_model( hps, 40, 30 );
+    check( "drawn again elsewhere", GpiDrawSegment( hps, 1 ), TRUE );
+    check( "... and again", GpiDrawSegment( hps, 1 ), TRUE );
+    /* GpiQueryPel takes world coordinates too. */
+    move_model( hps, 0, 0 );
+    check( "... by the transform of now", red( hps, 45, 35 ) && !red( hps, 85, 65 ), TRUE );
+
+    /* Opened again: what comes goes before what is there. */
+    GpiErase( hps );
+    GpiOpenSegment( hps, 1 );
+    GpiSetColor( hps, CLR_BLUE );
+    box( hps, DRO_FILL, 5, 0, 19, 9 );
+    GpiCloseSegment( hps );
+    GpiDrawChain( hps );
+    check( "put before what is there", red( hps, 7, 5 ) && pel_at( hps, 15, 5 ) == CLR_BLUE, TRUE );
+    GpiSetDrawingMode( hps, DM_DRAWANDRETAIN );
+    check( "opened again in DM_DRAWANDRETAIN", GpiOpenSegment( hps, 1 ), FALSE );
+    check( "... PMERR_INV_MODE_FOR_REOPEN_SEG", error(), PMERR_INV_MODE_FOR_REOPEN_SEG );
+
+    /* An area left open. */
+    check( "drawn and kept", GpiOpenSegment( hps, 2 ) && GpiBeginArea( hps, BA_BOUNDARY ), TRUE );
+    check( "closed in an area", GpiCloseSegment( hps ), TRUE );
+    check( "... PMERR_AREA_INCOMPLETE", error(), PMERR_AREA_INCOMPLETE );
+    check( "drawn with it", GpiDrawSegment( hps, 2 ), FALSE );
+    check( "... PMERR_AREA_INCOMPLETE", error(), PMERR_AREA_INCOMPLETE );
+
+    /* An error is that of the drawing. */
+    GpiSetDrawingMode( hps, DM_RETAIN );
+    GpiOpenSegment( hps, 3 );
+    check( "GpiEndArea kept", GpiEndArea( hps ), GPI_OK );
+    GpiCloseSegment( hps );
+    check( "... drawn", GpiDrawSegment( hps, 3 ), FALSE );
+    check( "... PMERR_NOT_IN_AREA", error(), PMERR_NOT_IN_AREA );
+
+    check( "GpiQuerySegmentNames", GpiQuerySegmentNames( hps, 2, 9, 4, names ), 2 );
+    check( "... in the order of the names", names[0] == 2 && names[1] == 3, TRUE );
+    check( "GpiDeleteSegments", GpiDeleteSegments( hps, 1, 3 ), TRUE );
+    check( "... all of them", GpiQuerySegmentNames( hps, 1, 9, 4, names ), 0 );
+    check( "GpiDrawSegment of none", GpiDrawSegment( hps, 1 ), FALSE );
+    check( "... PMERR_SEG_NOT_FOUND", error(), PMERR_SEG_NOT_FOUND );
+    GpiSetDrawingMode( hps, DM_DRAW );
+
+    /* Viewing limits the wrong way round clip everything. */
+    GpiErase( hps );
+    GpiSetColor( hps, CLR_RED );
+    r.xLeft = 1; r.xRight = 0; r.yBottom = 0; r.yTop = 99;
+    check( "GpiSetViewingLimits to nothing", GpiSetViewingLimits( hps, &r ), TRUE );
+    box( hps, DRO_FILL, 0, 0, 9, 9 );
+    r.xLeft = 0; r.xRight = 99;
+    GpiSetViewingLimits( hps, &r );
+    check( "... draws nothing", red( hps, 0, 5 ) || red( hps, 1, 5 ), FALSE );
+    GpiSetColor( hps, CLR_DEFAULT );
+}
+
 int main( void )
 {
     HMQ     hmq;
@@ -104,6 +191,7 @@ int main( void )
     GpiErase( hps );
 
     attribute_checks( hps );
+    segment_checks( hps );
 
     GpiSetBitmap( hps, NULLHANDLE );
     GpiDeleteBitmap( hbm );

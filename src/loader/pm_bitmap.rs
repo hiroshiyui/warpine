@@ -7,7 +7,9 @@
 // bounds-checked helpers.
 
 pub use super::bitmap_codec::*;
+use std::sync::Arc;
 use super::pm_attrs::Prim;
+use super::pm_element::Element;
 use super::constants;
 use crate::gui::surface::Surface;
 
@@ -412,13 +414,12 @@ impl super::Loader {
     /// `rop`; the pattern is the PS's area pattern (`GpiSetPattern`) in its
     /// foreground and background colours. Different sizes are
     /// stretched or compressed by nearest-pel sampling.
-    fn blit(&self, hps: u32, target: Rect64, src: BlitSource, src_rect: Rect64, rop: u32) -> u32 {
-        let Ok(rop) = u8::try_from(rop) else { return GPI_ERROR };
-        let Some(pt) = self.ps_target_checked(hps) else { return GPI_ERROR };
-        if matches!(src, BlitSource::None) && rop_uses_source(rop) { return GPI_ERROR; }
+    fn blit(&self, hps: u32, target: Rect64, src: BlitSource, src_rect: Rect64, rop: u8) -> Result<(), u32> {
+        let pt = self.ps_target(hps).ok_or(PMERR_INV_HPS)?;
+        if matches!(src, BlitSource::None) && rop_uses_source(rop) { return Err(PMERR_INV_LENGTH_OR_COUNT); }
         let (surface, extent) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            let Some(surface) = wm.target_surface(pt.target) else { return GPI_OK };
+            let Some(surface) = wm.target_surface(pt.target) else { return Ok(()) };
             (surface, wm.target_view(pt.target).1)
         };
         // A client's own extent (its place in the frame is applied when
@@ -431,7 +432,7 @@ impl super::Loader {
         let (sx0, sy0, sx1, sy1) = normalized(src_rect);
         let (tw, th, sw, sh) = (tx1 - tx0, ty1 - ty0, sx1 - sx0, sy1 - sy0);
         let (cx0, cy0, cx1, cy1) = (tx0.max(0), ty0.max(0), tx1.min(w), ty1.min(h));
-        if tw <= 0 || th <= 0 || cx0 >= cx1 || cy0 >= cy1 { return GPI_OK; }
+        if tw <= 0 || th <= 0 || cx0 >= cx1 || cy0 >= cy1 { return Ok(()); }
         let sample = |s: &Surface, (ox, oy): (i64, i64)| -> Vec<Option<u32>> {
             (cy0..cy1).flat_map(|y| (cx0..cx1).map(move |x| (x, y))).map(|(x, y)| {
                 let sx = sx0 + (x - tx0) * sw / tw + ox;
@@ -473,7 +474,7 @@ impl super::Loader {
             x: cx0 as i32, y: cy0 as i32, w: (cx1 - cx0) as u32, h: (cy1 - cy0) as u32,
             src: pels, rop, pattern: pt.pattern, hi_src,
         });
-        GPI_OK
+        Ok(())
     }
 
     /// The inclusive device rectangle of an inclusive world target
@@ -495,11 +496,11 @@ impl super::Loader {
     /// presentation space's transforms place and scale it, and a picture
     /// recorded in pels plays pel for pel where they are the defaults.
     /// Pels of the page's own colour, `page`, are not drawn.
-    pub(super) fn play_picture(&self, hps: u32, hbm: u32, page: u32) -> u32 {
-        let Some(surface) = self.bitmap_surface(hbm) else { return GPI_ERROR };
+    pub(super) fn play_picture(&self, hps: u32, hbm: u32, page: u32) -> Result<(), u32> {
+        let surface = self.bitmap_surface(hbm).ok_or(PMERR_INV_HBITMAP)?;
         let (w, h) = { let s = surface.lock_or_recover(); (s.width as i64, s.height as i64) };
         let (x0, y0, x1, y1) = self.world_target(hps, (0, 0, w - 1, h - 1));
-        self.blit(hps, (x0, y0, x1 + 1, y1 + 1), BlitSource::Keyed(surface, page), (0, 0, w, h), ROP_SRCCOPY)
+        self.blit(hps, (x0, y0, x1 + 1, y1 + 1), BlitSource::Keyed(surface, page), (0, 0, w, h), ROP_SRCCOPY as u8)
     }
 
     /// The surface of bitmap `hbm`.
@@ -511,9 +512,12 @@ impl super::Loader {
     /// 3 (plus the source's lower-left corner, same size) or 4 (plus the
     /// source rectangle; stretched). Device coordinates, rectangles
     /// exclusive at the top and right.
-    pub(super) fn gpi_bit_blt(&self, hps_t: u32, hps_s: u32, count: u32, aptl: u32, rop: u32) -> u32 {
-        if !(2..=BLT_MAX_POINTS).contains(&count) { return GPI_ERROR; }
-        let Some(p) = self.read_points(aptl, count) else { return GPI_ERROR };
+    pub(super) fn gpi_bit_blt(&self, tid: u32, hps_t: u32, hps_s: u32, count: u32, aptl: u32, rop: u32) -> u32 {
+        self.gpi_done(tid, self.bit_blt(hps_t, hps_s, count, aptl, rop))
+    }
+
+    fn bit_blt(&self, hps_t: u32, hps_s: u32, count: u32, aptl: u32, rop: u32) -> Result<(), u32> {
+        let (p, rop) = self.read_blt(count, 2, aptl, rop)?;
         let target = normalized((p[0].0, p[0].1, p[1].0, p[1].1));
         let src_rect = match count {
             2 => target,
@@ -524,60 +528,74 @@ impl super::Loader {
             BlitSource::None
         } else {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            match wm.ps_draw_target(hps_s) {
-                Some(t) if t != DrawTarget::None => match wm.target_surface(t) {
-                    Some(s) => {
-                        let (ox, oy) = wm.target_view(t).0;
-                        BlitSource::Shared(s, (ox as i64, oy as i64))
-                    }
-                    None => return GPI_ERROR,
-                },
-                _ => return GPI_ERROR,
-            }
+            let t = wm.ps_draw_target(hps_s).ok_or(PMERR_INV_HPS)?;
+            let surface = Some(t).filter(|&t| t != DrawTarget::None).and_then(|t| wm.target_surface(t)).ok_or(PMERR_NO_BITMAP_SELECTED)?;
+            let (ox, oy) = wm.target_view(t).0;
+            BlitSource::Shared(surface, (ox as i64, oy as i64))
         };
         self.blit(hps_t, target, src, src_rect, rop)
     }
 
+    /// A transfer's points (`least` to 4 of them) and raster operation.
+    fn read_blt(&self, count: u32, least: u32, aptl: u32, rop: u32) -> Result<(Vec<(i64, i64)>, u8), u32> {
+        if !(least..=BLT_MAX_POINTS).contains(&count) { return Err(PMERR_INV_LENGTH_OR_COUNT); }
+        let rop = u8::try_from(rop).map_err(|_| PMERR_INV_BITBLT_MIX)?;
+        Ok((self.read_points(aptl, count).ok_or(PMERR_INV_COORDINATE)?, rop))
+    }
+
     /// GpiWCBitBlt: like GpiBitBlt from bitmap `hbm`, but the target
     /// rectangle is in world coordinates and inclusive.
-    pub(super) fn gpi_wc_bit_blt(&self, hps: u32, hbm: u32, count: u32, aptl: u32, rop: u32) -> u32 {
-        if !(3..=BLT_MAX_POINTS).contains(&count) { return GPI_ERROR; }
-        let Some(p) = self.read_points(aptl, count) else { return GPI_ERROR };
-        let Some(surface) = self.bitmap_surface(hbm) else { return GPI_ERROR };
-        let (x0, y0, x1, y1) = self.world_target(hps, (p[0].0, p[0].1, p[1].0, p[1].1));
-        let target = (x0, y0, x1 + 1, y1 + 1);
-        let src_rect = if count == 3 {
-            (p[2].0, p[2].1, p[2].0 + target.2 - x0, p[2].1 + target.3 - y0)
-        } else {
-            (p[2].0, p[2].1, p[3].0, p[3].1)
-        };
+    pub(super) fn gpi_wc_bit_blt(&self, tid: u32, hps: u32, hbm: u32, count: u32, aptl: u32, rop: u32) -> u32 {
+        let (points, rop) = match self.read_blt(count, 3, aptl, rop) { Ok(p) => p, Err(e) => return self.pm_fail_value(tid, e, GPI_ERROR) };
+        if self.bitmap_surface(hbm).is_none() { return self.pm_fail_value(tid, PMERR_INV_HBITMAP, GPI_ERROR); }
+        self.element(tid, hps, Element::Bitmap { bitmap: hbm, points, rop })
+    }
+
+    /// The bitmap of a `GpiWCBitBlt`, as it is now.
+    pub(super) fn draw_kept_bitmap(&self, hps: u32, hbm: u32, points: &[(i64, i64)], rop: u8) -> Result<(), u32> {
+        let surface = self.bitmap_surface(hbm).ok_or(PMERR_BITMAP_NOT_FOUND)?;
+        let (target, src_rect) = self.world_blt(hps, points)?;
         self.blit(hps, target, BlitSource::Shared(surface, (0, 0)), src_rect, rop)
+    }
+
+    /// The target in device pels, exclusive, and the source of a transfer
+    /// whose target is in world coordinates and inclusive.
+    fn world_blt(&self, hps: u32, points: &[(i64, i64)]) -> Result<(Rect64, Rect64), u32> {
+        let (&[a, b, from], end) = points.split_first_chunk::<3>().ok_or(PMERR_INV_LENGTH_OR_COUNT)?;
+        let (x0, y0, x1, y1) = self.world_target(hps, (a.0, a.1, b.0, b.1));
+        let target = (x0, y0, x1 + 1, y1 + 1);
+        let to = end.first().copied().unwrap_or((from.0 + target.2 - x0, from.1 + target.3 - y0));
+        Ok((target, (from.0, from.1, to.0, to.1)))
     }
 
     /// GpiDrawBits: draw bitmap data at `bits` (format at `pbmi`) like
     /// GpiWCBitBlt — target inclusive, source exclusive.
-    pub(super) fn gpi_draw_bits(&self, hps: u32, bits: GuestPtr, pbmi: u32, count: u32, aptl: u32, rop: u32) -> u32 {
-        if !(3..=BLT_MAX_POINTS).contains(&count) { return GPI_ERROR; }
-        let Some(p) = self.read_points(aptl, count) else { return GPI_ERROR };
-        let Some(fmt) = self.read_format(pbmi, true) else { return GPI_ERROR };
-        let Some(len) = fmt.data_len(fmt.cy) else { return GPI_ERROR };
-        let Some(data) = self.read_bytes_at(bits, len) else { return GPI_ERROR };
-        let image = decode_surface(&fmt, &data);
-        let (x0, y0, x1, y1) = self.world_target(hps, (p[0].0, p[0].1, p[1].0, p[1].1));
-        let target = (x0, y0, x1 + 1, y1 + 1);
-        let src_rect = if count == 3 {
-            (p[2].0, p[2].1, p[2].0 + target.2 - x0, p[2].1 + target.3 - y0)
-        } else {
-            (p[2].0, p[2].1, p[3].0, p[3].1)
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn gpi_draw_bits(&self, tid: u32, hps: u32, bits: GuestPtr, pbmi: u32, count: u32, aptl: u32, rop: u32) -> u32 {
+        let read = || {
+            let (points, rop) = self.read_blt(count, 3, aptl, rop)?;
+            let fmt = self.read_format(pbmi, true).ok_or(PMERR_INV_INFO_TABLE)?;
+            let len = fmt.data_len(fmt.cy).ok_or(PMERR_INV_INFO_TABLE)?;
+            let data = self.read_bytes_at(bits, len).ok_or(PMERR_INVALID_PARAMETERS)?;
+            Ok(Element::Bits { image: Arc::new(decode_surface(&fmt, &data)), points, rop })
         };
-        self.blit(hps, target, BlitSource::Local(&image), src_rect, rop)
+        match read() {
+            Ok(e) => self.element(tid, hps, e),
+            Err(code) => self.pm_fail_value(tid, code, GPI_ERROR),
+        }
+    }
+
+    /// The bits of a `GpiDrawBits`.
+    pub(super) fn draw_kept_bits(&self, hps: u32, image: &Surface, points: &[(i64, i64)], rop: u8) -> Result<(), u32> {
+        let (target, src_rect) = self.world_blt(hps, points)?;
+        self.blit(hps, target, BlitSource::Local(image), src_rect, rop)
     }
 
     /// Draw `src` of bitmap `hbm` (the whole bitmap when `None`) at `dst`;
     /// both exclusive, its pels changed on the way as `change` says. Returns
     /// TRUE / FALSE.
-    fn draw_bitmap(&self, hps: u32, hbm: u32, src: Option<Rect64>, dst: Rect64, rop: u32, change: Option<PelChange>) -> u32 {
-        let Some(surface) = self.bitmap_surface(hbm) else { return GPI_ERROR };
+    fn draw_bitmap(&self, hps: u32, hbm: u32, src: Option<Rect64>, dst: Rect64, rop: u8, change: Option<PelChange>) -> Result<(), u32> {
+        let surface = self.bitmap_surface(hbm).ok_or(PMERR_INV_HBITMAP)?;
         let (w, h) = { let s = surface.lock_or_recover(); (s.width as i64, s.height as i64) };
         let src = src.unwrap_or((0, 0, w, h));
         let from = match change {
@@ -645,7 +663,7 @@ impl super::Loader {
         let Some(dst) = dst else { return ApiResult::Normal(0) };
         let rop = if fl & DBM_INVERT != 0 { ROP_NOTSRCCOPY }
             else if fl & DBM_XOR != 0 { ROP_SRCINVERT } else { ROP_SRCCOPY };
-        ApiResult::Normal(self.draw_bitmap(hps, hbm, src, dst, rop, change))
+        ApiResult::Normal(self.gpi_done(vcpu_id, self.draw_bitmap(hps, hbm, src, dst, rop as u8, change)))
     }
 }
 

@@ -299,7 +299,7 @@ impl super::Loader {
             super::pm_psstate::reset_ps(&mut self.shared.window_mgr.lock_or_recover(), hps, GRES_ALL);
         }
         if given[PMF_SUPPRESS] == SUP_SUPPRESS { return GPI_OK; }
-        self.play_picture(hps, picture, PAGE_WHITE)
+        self.gpi_done(tid, self.play_picture(hps, picture, PAGE_WHITE))
     }
 
     /// Metafile `hmf` in its stored form (`metafile_codec`): the bits a

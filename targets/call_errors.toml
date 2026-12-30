@@ -1570,6 +1570,7 @@ PMERR_INV_HRGN = "own: no such region"
 [WinDrawBitmap]
 PMERR_INVALID_FLAG = "answers: a flag PM does not define"
 PMERR_HBITMAP_BUSY = "never: a thread waits while another draws"
+PMERR_INV_HBITMAP = "own: no such bitmap"
 PMERR_INV_HPS = "own: no such presentation space"
 
 [WinDrawBorder]

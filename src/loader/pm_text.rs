@@ -30,6 +30,7 @@
 //! marked "unverified" where they are made.
 
 use super::pm_attrs::Prim;
+use super::pm_element::Element;
 use super::constants::*;
 use super::locale::is_dbcs_lead_byte;
 use super::mutex_ext::MutexExt;
@@ -415,13 +416,17 @@ fn unit_increments(units: &[Unit], per_byte: &[i32]) -> Vec<f32> {
     }).collect()
 }
 
-/// How a string is drawn by `draw_string`.
-struct StringCall {
-    at: Option<(i32, i32)>,
+/// A string as a `GpiCharString*` call gave it.
+#[derive(Clone, Debug)]
+pub struct StringCall {
+    /// In the presentation space's codepage.
+    pub bytes: Vec<u8>,
+    /// Where it starts; `None` for the current position.
+    pub at: Option<(i32, i32)>,
     /// `RECTL` of `GpiCharStringPos` (`x_left, y_bottom, x_right, y_top`).
-    rect: Option<(i32, i32, i32, i32)>,
-    options: u32,
-    increments: Option<Vec<i32>>,
+    pub rect: Option<(i32, i32, i32, i32)>,
+    pub options: u32,
+    pub increments: Option<Vec<i32>>,
 }
 
 impl super::Loader {
@@ -437,7 +442,7 @@ impl super::Loader {
             581 => {
                 // GpiCharStringPosAt(HPS hps, PPOINTL pptlStart, PRECTL prclRect, ULONG flOptions,
                 //                    LONG lCount, PCH pchString, PLONG alAdx) → LONG
-                let Some(at) = self.get_pointl(arg(8)) else { return Some(self.text_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE)) };
+                let Some(at) = self.get_pointl(arg(8)) else { return Some(self.text_fail(tid, PMERR_INV_COORDINATE)) };
                 self.char_string_pos(tid, arg(4), Some(at), arg(12), arg(16), arg(20) as i32, arg(24), arg(28))
             }
             584 => {
@@ -448,7 +453,7 @@ impl super::Loader {
             585 => {
                 // GpiQueryCharStringPosAt(HPS hps, PPOINTL pptlStart, ULONG flOptions, LONG lCount,
                 //                         PCH pchString, PLONG alXincrements, PPOINTL aptlPositions) → BOOL
-                let Some(at) = self.get_pointl(arg(8)) else { return Some(self.text_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE)) };
+                let Some(at) = self.get_pointl(arg(8)) else { return Some(self.text_fail(tid, PMERR_INV_COORDINATE)) };
                 self.query_char_string_pos(tid, arg(4), Some(at), arg(12), arg(16) as i32, arg(20), arg(24), arg(28))
             }
             492 => {
@@ -519,19 +524,18 @@ impl super::Loader {
         (0..count as u32).map(|i| self.guest_read::<i32>(ptr.checked_add(i.checked_mul(LONG_SIZE)?)?)).collect()
     }
 
-    /// GpiCharString / GpiCharStringAt: draw `bytes` at `at` (or the current
-    /// position) and move the current position to the concatenation point.
-    pub(super) fn char_string(&self, hps: u32, at: Option<(i32, i32)>, bytes: &[u8]) -> u32 {
-        self.draw_string(hps, bytes, StringCall { at, rect: None, options: 0, increments: None })
+    /// GpiCharString / GpiCharStringAt: `count` bytes at `pch`.
+    pub(super) fn char_string(&self, tid: u32, hps: u32, at: Option<(i32, i32)>, count: i32, pch: u32) -> u32 {
+        match self.gpi_string_bytes(count, pch) {
+            Some(bytes) => self.element(tid, hps, Element::Text(StringCall { bytes, at, rect: None, options: 0, increments: None })),
+            None => self.text_fail(tid, PMERR_INV_LENGTH_OR_COUNT),
+        }
     }
 
     /// GpiCharStringPos / GpiCharStringPosAt.
     #[allow(clippy::too_many_arguments)]
     fn char_string_pos(&self, tid: u32, hps: u32, at: Option<(i32, i32)>, prcl: u32, options: u32,
                        count: i32, pch: u32, adx: u32) -> u32 {
-        if !self.shared.window_mgr.lock_or_recover().ps_map.contains_key(&hps) {
-            return self.text_fail(tid, PMERR_INV_HPS);
-        }
         if options & !CHS_VALID != 0 { return self.text_fail(tid, PMERR_INV_CHAR_POS_OPTIONS); }
         let Some(bytes) = self.gpi_string_bytes(count, pch) else {
             return self.text_fail(tid, PMERR_INV_LENGTH_OR_COUNT);
@@ -553,15 +557,17 @@ impl super::Loader {
         } else {
             None
         };
-        self.draw_string(hps, &bytes, StringCall { at, rect, options, increments })
+        self.element(tid, hps, Element::Text(StringCall { bytes, at, rect, options, increments }))
     }
 
-    fn draw_string(&self, hps: u32, bytes: &[u8], call: StringCall) -> u32 {
-        let Some(t) = self.ps_target_checked(hps) else { return GPI_ERROR };
+    /// Draw a string and move the current position to the concatenation
+    /// point (not with `CHS_LEAVEPOS`).
+    pub(super) fn draw_string(&self, hps: u32, call: &StringCall) -> Result<(), u32> {
+        let t = self.ps_target(hps).ok_or(PMERR_INV_HPS)?;
         let (attrs, lines) = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map(|ps| (ps.text(), ps.font_lines())).unwrap_or_default();
         let chars = t.of(Prim::Char);
         let start = call.at.unwrap_or(t.pos);
-        let (units, font) = self.text_units(hps, bytes);
+        let (units, font) = self.text_units(hps, &call.bytes);
         let fb = FontBox::from(font::metrics(font));
         let incs = call.increments.as_ref().map(|v| unit_increments(&units, v));
         let lay = layout(&units, incs.as_deref(), &attrs, fb);
@@ -597,8 +603,7 @@ impl super::Loader {
         // In an area or path bracket text is not drawn (outline-font text
         // in paths is not supported); the position still moves.
         if self.in_bracket(hps) {
-            self.set_current_pos(hps, end);
-            return GPI_OK;
+            return self.set_current_pos(hps, end);
         }
         // The rectangle: exclusive at the right and top (unverified).
         let clip_rect = rect.filter(|_| call.options & CHS_CLIP != 0)
@@ -609,7 +614,6 @@ impl super::Loader {
                 color: chars.back_color, fill: true, mix: crate::gui::surface::Mix::Overpaint,
             });
         }
-        // Kept in an open segment, and drawn, as every primitive (ADR-0201).
         let draw = |op: DrawOp| self.draw_ps_in(&t, op, clip_rect);
         let plain = plain(&attrs, incs.is_some());
         let world = |p: (f32, f32)| frame.to_world(start, p);
@@ -657,8 +661,7 @@ impl super::Loader {
                 }
             }
         }
-        self.set_current_pos(hps, end);
-        GPI_OK
+        self.set_current_pos(hps, end)
     }
 
     /// GpiQueryCharStringPos / GpiQueryCharStringPosAt: the world position
@@ -1338,18 +1341,15 @@ mod api_tests {
         assert_eq!(gpi(&loader, 408, &[hps, 1]), 1); // GpiOpenSegment
         assert_eq!(gpi(&loader, CHAR_STRING_AT, &[hps, PT, 2, TEXT]), GPI_OK);
         assert!(recorded(&s).is_empty(), "DM_RETAIN draws nothing");
+        gpi(&loader, 361, &[hps]); // GpiCloseSegment
         gpi(&loader, 522, &[hps, DM_DRAWANDRETAIN]);
+        assert_eq!(gpi(&loader, 408, &[hps, 2]), 1);
         put_rects(&loader, RECT, &[(0, 0, 15, 60)]);
         assert_eq!(gpi(&loader, CHAR_STRING_POS, &[hps, RECT, CHS_CLIP, 2, TEXT, 0]), GPI_OK);
         let drawn = recorded(&s);
         assert_eq!(drawn.len(), 1, "{drawn:?}");
         assert_eq!(gpi(&loader, 361, &[hps]), 1); // GpiCloseSegment
-        let rects: Vec<_> = {
-            let wm = loader.shared.window_mgr.lock_or_recover();
-            wm.ps_map[&hps].segments.list[0].ops.iter().map(|k| k.rect).collect()
-        };
-        assert!(matches!(rects[..], [None, Some(_)]), "{rects:?}");
-        assert_eq!(gpi(&loader, 383, &[hps, 1]), GPI_OK); // GpiDrawSegment
+        assert_eq!(gpi(&loader, 380, &[hps]), GPI_OK); // GpiDrawChain
         assert_eq!(recorded(&s).len(), 2, "both replayed");
     }
 }

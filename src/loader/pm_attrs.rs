@@ -20,6 +20,7 @@
 use std::collections::BTreeMap;
 
 use super::constants::*;
+use super::pm_element::{Element, Push};
 use super::mutex_ext::MutexExt;
 use super::pm_shapes::ArcParams;
 use super::pm_text::{
@@ -259,17 +260,26 @@ impl PresentationSpace {
             (Attr::CharAlign, Value::One(v)) => align_parts(v).is_some(),
             // The vertical strokes cannot run horizontally.
             (Attr::CharShear, Value::Two(_, y)) => y != 0,
-            // TODO(unverified): one no font has is taken, and the system
-            // font drawn with.
-            (Attr::CharSet, Value::One(v)) => v <= LCID_LAST,
-            (Attr::MarkerSet, Value::One(v)) => v <= LCID_LAST && self.log_fonts.contains_key(&v),
+            (Attr::CharSet | Attr::MarkerSet | Attr::PatternSet, Value::One(v)) => v <= LCID_LAST,
             (Attr::MarkerSymbol, Value::One(v)) => v <= MAX_SYMBOL,
-            // A font's characters are no pattern yet.
-            (Attr::PatternSet, Value::One(v)) => self.bitmap_ids.contains_key(&v),
             (Attr::Pattern, Value::One(v)) => super::pm_shapes::pattern_rows(v).is_some(),
             _ => true,
         };
         if fits { Ok(()) } else { Err(invalid(attr)) }
+    }
+
+    /// Whether the set of symbols `value` names for `attr` is there, when
+    /// it is drawn with (a segment may be built before its fonts are).
+    fn check_set(&self, attr: Attr, value: Value) -> Result<(), u32> {
+        let there = match (attr, value) {
+            (Attr::MarkerSet, Value::One(v)) => self.log_fonts.contains_key(&v),
+            // A font's characters are no pattern yet.
+            (Attr::PatternSet, Value::One(v)) => self.bitmap_ids.contains_key(&v),
+            // TODO(unverified): a character set no font has is taken, and
+            // the system font drawn with.
+            _ => true,
+        };
+        if there { Ok(()) } else { Err(invalid(attr)) }
     }
 
     /// The change a `GpiSet*` call asks for with `value`.
@@ -666,11 +676,24 @@ impl Loader {
 
     /// A `GpiSet*` call that gives `attrs` the one `value`.
     fn ask_attrs(&self, tid: u32, hps: u32, attrs: &[Attr], value: Value) -> u32 {
-        self.with_ps(tid, hps, |ps| {
-            let changes = attrs.iter().map(|&a| ps.asked(a, value)).collect::<Result<Vec<_>, _>>()?;
-            for c in changes { ps.attrs.change(c); }
-            Ok(GPI_OK)
-        })
+        let changes = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map_or(Err(PMERR_INV_HPS), |ps|
+            attrs.iter().map(|&a| ps.asked(a, value)).collect::<Result<Vec<_>, _>>());
+        match changes {
+            Ok(changes) => self.element(tid, hps, Element::Attrs { changes, push: Push::Together }),
+            Err(code) => self.attr_fail(tid, code),
+        }
+    }
+
+    /// Change attributes: all of them, or none when a set of symbols is
+    /// not there.
+    pub(super) fn change_attrs(&self, hps: u32, changes: &[Change]) -> Result<(), u32> {
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let ps = wm.ps_map.get_mut(&hps).ok_or(PMERR_INV_HPS)?;
+        for &(attr, value) in changes {
+            if let Some(v) = value { ps.check_set(attr, v)?; }
+        }
+        for &c in changes { ps.attrs.change(c); }
+        Ok(())
     }
 
     /// What a query of `attr` tells; an unknown presentation space is
@@ -725,13 +748,12 @@ impl Loader {
             Some((attr, Some(self.read_field(field, bundle.wrapping_add(off))?)))
         }).collect();
         let Some(changes) = read else { return self.attr_fail(tid, PMERR_INV_COORDINATE) };
-        self.with_ps(tid, hps, |ps| {
-            for &(attr, value) in &changes {
-                if let Some(v) = value { ps.check_attr(attr, v)?; }
-            }
-            for c in changes { ps.attrs.change(c); }
-            Ok(GPI_OK)
-        })
+        let checked = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map_or(Err(PMERR_INV_HPS), |ps|
+            changes.iter().try_for_each(|&(attr, value)| value.map_or(Ok(()), |v| ps.check_attr(attr, v))));
+        match checked {
+            Ok(()) => self.element(tid, hps, Element::Attrs { changes, push: Push::Each }),
+            Err(code) => self.attr_fail(tid, code),
+        }
     }
 
     /// GpiSetDefAttrs: an attribute at its default follows at once.
@@ -741,7 +763,7 @@ impl Loader {
             .map(|&(_, attr, off, field)| Some((attr, self.read_field(field, bundle.wrapping_add(off))?))).collect();
         let Some(values) = read else { return self.attr_fail(tid, PMERR_INV_COORDINATE) };
         self.with_ps(tid, hps, |ps| {
-            for &(attr, v) in &values { ps.check_attr(attr, v)?; }
+            for &(attr, v) in &values { ps.check_attr(attr, v)?; ps.check_set(attr, v)?; }
             for (attr, v) in values { ps.attrs.set_default(attr, v); }
             Ok(GPI_OK)
         })

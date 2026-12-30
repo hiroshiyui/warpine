@@ -43,9 +43,11 @@
 use std::sync::Arc;
 
 use super::pm_attrs::Attr;
+use super::pm_element::{Element, Pt};
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_gpi::PsTarget;
+use super::pm_types::PresentationSpace;
 use super::Loader;
 use crate::gui::region::{FillRule, Region, SetOp};
 use crate::gui::surface::{AreaFill, MAX_BOUNDARY_WIDTH, MAX_SHAPE_POINTS};
@@ -436,19 +438,34 @@ fn stroke_op((figures, how, exact): StrokedPath, fill: AreaFill) -> DrawOp {
     }, exact)
 }
 
+impl PresentationSpace {
+    /// [`Self::outside_brackets`], and `PMERR_INV_IN_SEG` in a segment.
+    pub fn outside_segment(&self) -> Result<(), u32> {
+        if self.segments.is_open() { return Err(PMERR_INV_IN_SEG); }
+        self.outside_brackets()
+    }
+
+    /// `PMERR_INV_IN_AREA` or `PMERR_INV_IN_PATH` inside an area or path
+    /// bracket.
+    pub fn outside_brackets(&self) -> Result<(), u32> {
+        if self.area.is_some() { return Err(PMERR_INV_IN_AREA); }
+        if matches!(self.path, Some(PathState::Open(_))) { return Err(PMERR_INV_IN_PATH); }
+        Ok(())
+    }
+}
+
 impl Loader {
     /// Whether `hps` is inside an area or path bracket (text and region
     /// painting then draw nothing).
     pub(super) fn in_bracket(&self, hps: u32) -> bool {
         self.shared.window_mgr.lock_or_recover().ps_map.get(&hps)
-            .is_some_and(|ps| ps.area.is_some() || matches!(ps.path, Some(PathState::Open(_))))
+            .is_some_and(|ps| ps.outside_brackets().is_err())
     }
 
-    /// If `hps` is building an area or a path, add `part` to its figures and
-    /// return the call's result (`GPI_OK`, or `GPI_ERROR` with
-    /// `PMERR_INV_LENGTH_OR_COUNT` when the bracket would hold too many
+    /// If `hps` is building an area or a path, add `part` to its figures
+    /// (`PMERR_INV_LENGTH_OR_COUNT` when the bracket would hold too many
     /// points); `None` when the PS draws.
-    pub(super) fn figure_part(&self, tid: u32, hps: u32, part: Part) -> Option<u32> {
+    pub(super) fn figure_part(&self, hps: u32, part: Part) -> Option<Result<(), u32>> {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let ps = wm.ps_map.get_mut(&hps)?;
         let from_world = ps.current_pos;
@@ -458,17 +475,14 @@ impl Loader {
             (None, Some(PathState::Open(f))) => f,
             _ => return None,
         };
-        let ok = match part {
+        let fits = match part {
             Part::To(pts) => figures.line_to(from, from_world, &pts),
             Part::Closed(pts) => figures.closed_figure(pts),
             Part::ArcTo(pts, exact) => figures.line_to_exact(from, from_world, &pts, Some(&exact)),
             Part::ArcClosed(pts, exact) => figures.closed_figure_exact(pts, Some(exact)),
             Part::Move => { figures.move_to(); true }
         };
-        drop(wm);
-        if ok { return Some(GPI_OK); }
-        self.pm_error(tid, PMERR_INV_LENGTH_OR_COUNT);
-        Some(GPI_ERROR)
+        Some(if fits { Ok(()) } else { Err(PMERR_INV_LENGTH_OR_COUNT) })
     }
 
     /// The PMGPI area, path, polygon and curve calls by ordinal; `None` for
@@ -477,23 +491,25 @@ impl Loader {
         Some(match ordinal {
             352 => {
                 // GpiBeginArea(HPS hps, ULONG flOptions) → BOOL
-                self.gpi_begin_area(tid, arg(4), arg(8))
+                let options = arg(8);
+                if options & !(BA_BOUNDARY | BA_WINDING | BA_EXCL) != 0 { return Some(self.gpi_fail(tid, PMERR_INV_AREA_CONTROL)); }
+                self.element(tid, arg(4), Element::BeginArea(options))
             }
             385 => {
                 // GpiEndArea(HPS hps) → LONG
-                self.gpi_end_area(tid, arg(4))
+                self.element(tid, arg(4), Element::EndArea)
             }
             354 => {
                 // GpiBeginPath(HPS hps, LONG lPath) → BOOL
-                self.gpi_begin_path(tid, arg(4), arg(8))
+                self.path_element(tid, arg(4), arg(8), Element::BeginPath)
             }
             387 => {
                 // GpiEndPath(HPS hps) → BOOL
-                self.gpi_end_path(tid, arg(4))
+                self.element(tid, arg(4), Element::EndPath)
             }
             360 => {
                 // GpiCloseFigure(HPS hps) → BOOL
-                self.gpi_close_figure(tid, arg(4))
+                self.element(tid, arg(4), Element::CloseFigure)
             }
             392 => {
                 // GpiFillPath(HPS hps, LONG lPath, LONG lOptions) → LONG
@@ -509,7 +525,8 @@ impl Loader {
             }
             403 => {
                 // GpiModifyPath(HPS hps, LONG lPath, LONG lMode) → BOOL
-                self.gpi_modify_path(tid, arg(4), arg(8), arg(12))
+                if arg(12) != MPATH_STROKE { return Some(self.gpi_fail(tid, PMERR_INV_MODIFY_PATH_MODE)); }
+                self.path_element(tid, arg(4), arg(8), Element::ModifyPath)
             }
             515 => {
                 // GpiSetClipPath(HPS hps, LONG lPath, LONG lOptions) → BOOL
@@ -525,50 +542,43 @@ impl Loader {
             }
             413 => {
                 // GpiPolyFillet(HPS hps, LONG lCount, PPOINTL aptlPoints) → LONG
-                self.gpi_curve(tid, arg(4), arg(8) as i32, arg(12), Curve::Fillet)
+                self.gpi_curve(tid, arg(4), arg(8) as i32, arg(12), 1, |_| Ok(Curve::Fillet))
             }
             414 => {
                 // GpiPolyFilletSharp(HPS hps, LONG lCount, PPOINTL aptlPoints, PFIXED afxPoints) → LONG
-                self.gpi_curve(tid, arg(4), arg(8) as i32, arg(12), Curve::Sharp(arg(16)))
+                self.gpi_curve(tid, arg(4), arg(8) as i32, arg(12), 2, |n| self.read_sharpness(n, arg(16)).map(Curve::Sharp))
             }
             417 => {
                 // GpiPolySpline(HPS hps, LONG lCount, PPOINTL aptlPoints) → LONG
-                self.gpi_curve(tid, arg(4), arg(8) as i32, arg(12), Curve::Spline)
+                self.gpi_curve(tid, arg(4), arg(8) as i32, arg(12), 3, |_| Ok(Curve::Spline))
             }
             _ => return None,
         })
     }
 
-    fn gpi_begin_area(&self, tid: u32, hps: u32, options: u32) -> u32 {
-        let Some(t) = self.ps_target(hps) else { return self.gpi_fail(tid, PMERR_INV_HPS) };
-        if options & !(BA_BOUNDARY | BA_WINDING | BA_EXCL) != 0 { return self.gpi_fail(tid, PMERR_INV_AREA_CONTROL); }
-        let mut wm = self.shared.window_mgr.lock_or_recover();
-        // Gone since `ps_target` looked (another thread's GpiDestroyPS).
-        let Some(ps) = wm.ps_map.get_mut(&hps) else { drop(wm); return self.gpi_fail(tid, PMERR_INV_HPS) };
-        let err = if ps.area.is_some() {
-            PMERR_ALREADY_IN_AREA
-        } else if matches!(ps.path, Some(PathState::Open(_))) {
-            PMERR_INV_IN_PATH
-        } else {
-            ps.area = Some(AreaBracket { options, figures: Figures::default(), fill: t.fill() });
-            return 1;
-        };
-        drop(wm);
-        self.gpi_fail(tid, err)
+    /// An element that works on path `id`, which must be 1.
+    fn path_element(&self, tid: u32, hps: u32, id: u32, e: Element) -> u32 {
+        if id != 1 { return self.gpi_fail(tid, PMERR_INV_PATH_ID); }
+        self.element(tid, hps, e)
     }
 
-    fn gpi_end_area(&self, tid: u32, hps: u32) -> u32 {
-        let Some(t) = self.ps_target(hps) else { return self.gpi_fail(tid, PMERR_INV_HPS) };
+    /// GpiBeginArea: the area takes the area attributes of now.
+    pub(super) fn begin_area(&self, hps: u32, options: u32) -> Result<(), u32> {
+        let fill = self.ps_target(hps).ok_or(PMERR_INV_HPS)?.fill();
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let ps = wm.ps_map.get_mut(&hps).ok_or(PMERR_INV_HPS)?;
+        ps.outside_brackets().map_err(|e| if e == PMERR_INV_IN_AREA { PMERR_ALREADY_IN_AREA } else { e })?;
+        ps.area = Some(AreaBracket { options, figures: Figures::default(), fill });
+        Ok(())
+    }
+
+    /// GpiEndArea: close the figures and draw them.
+    pub(super) fn end_area(&self, hps: u32) -> Result<(), u32> {
+        let t = self.ps_target(hps).ok_or(PMERR_INV_HPS)?;
         let area = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            let Some(ps) = wm.ps_map.get_mut(&hps) else {
-                drop(wm);
-                return self.gpi_fail(tid, PMERR_INV_HPS);
-            };
-            let Some(area) = ps.area.take() else {
-                drop(wm);
-                return self.gpi_fail(tid, PMERR_NOT_IN_AREA);
-            };
+            let ps = wm.ps_map.get_mut(&hps).ok_or(PMERR_INV_HPS)?;
+            let area = ps.area.take().ok_or(PMERR_NOT_IN_AREA)?;
             // A closing line ends on the start of the last figure.
             if let Some(start) = area.figures.open_start() { ps.current_pos = start; }
             area
@@ -585,60 +595,42 @@ impl Loader {
                 stroke: if o & BA_BOUNDARY != 0 { t.stroke() } else { None },
             }, exact));
         }
-        GPI_OK
+        Ok(())
     }
 
-    fn gpi_begin_path(&self, tid: u32, hps: u32, id: u32) -> u32 {
+    /// GpiBeginPath: a path defined before is given up.
+    pub(super) fn begin_path(&self, hps: u32) -> Result<(), u32> {
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        let err = match wm.ps_map.get_mut(&hps) {
-            None => PMERR_INV_HPS,
-            Some(_) if id != 1 => PMERR_INV_PATH_ID,
-            Some(ps) if ps.area.is_some() => PMERR_INV_IN_AREA,
-            Some(ps) if matches!(ps.path, Some(PathState::Open(_))) => PMERR_ALREADY_IN_PATH,
-            Some(ps) => {
-                ps.path = Some(PathState::Open(Figures::default()));
-                return 1;
+        let ps = wm.ps_map.get_mut(&hps).ok_or(PMERR_INV_HPS)?;
+        ps.outside_brackets().map_err(|e| if e == PMERR_INV_IN_PATH { PMERR_ALREADY_IN_PATH } else { e })?;
+        ps.path = Some(PathState::Open(Figures::default()));
+        Ok(())
+    }
+
+    /// GpiEndPath.
+    pub(super) fn end_path(&self, hps: u32) -> Result<(), u32> {
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let ps = wm.ps_map.get_mut(&hps).ok_or(PMERR_INV_HPS)?;
+        match ps.path.take() {
+            Some(PathState::Open(f)) => {
+                let (figures, exact) = f.finish_exact();
+                ps.path = Some(PathState::Defined(figures, exact));
+                Ok(())
             }
-        };
-        drop(wm);
-        self.gpi_fail(tid, err)
-    }
-
-    fn gpi_end_path(&self, tid: u32, hps: u32) -> u32 {
-        let mut wm = self.shared.window_mgr.lock_or_recover();
-        let err = match wm.ps_map.get_mut(&hps) {
-            None => PMERR_INV_HPS,
-            Some(ps) => match ps.path.take() {
-                Some(PathState::Open(f)) => {
-                    let (figures, exact) = f.finish_exact();
-                    ps.path = Some(PathState::Defined(figures, exact));
-                    return 1;
-                }
-                other => { ps.path = other; PMERR_NOT_IN_PATH }
-            },
-        };
-        drop(wm);
-        self.gpi_fail(tid, err)
+            other => { ps.path = other; Err(PMERR_NOT_IN_PATH) }
+        }
     }
 
     /// GpiCloseFigure: only in a path (outside one `PMERR_NOT_IN_PATH`, in
     /// an area `PMERR_INV_IN_AREA` — the reference forbids both without
     /// naming the error, these are Warpine's choice).
-    fn gpi_close_figure(&self, tid: u32, hps: u32) -> u32 {
+    pub(super) fn close_figure(&self, hps: u32) -> Result<(), u32> {
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        let err = match wm.ps_map.get_mut(&hps) {
-            None => PMERR_INV_HPS,
-            Some(ps) if ps.area.is_some() => PMERR_INV_IN_AREA,
-            Some(ps) => match &mut ps.path {
-                Some(PathState::Open(f)) => {
-                    if let Some(start) = f.close() { ps.current_pos = start; }
-                    return 1;
-                }
-                _ => PMERR_NOT_IN_PATH,
-            },
-        };
-        drop(wm);
-        self.gpi_fail(tid, err)
+        let ps = wm.ps_map.get_mut(&hps).ok_or(PMERR_INV_HPS)?;
+        if ps.area.is_some() { return Err(PMERR_INV_IN_AREA); }
+        let Some(PathState::Open(f)) = &mut ps.path else { return Err(PMERR_NOT_IN_PATH) };
+        if let Some(start) = f.close() { ps.current_pos = start; }
+        Ok(())
     }
 
     /// Record `code` and return `GPI_ERROR` (also FALSE, `RGN_ERROR`).
@@ -646,12 +638,10 @@ impl Loader {
         self.pm_fail_value(tid, code, GPI_ERROR)
     }
 
-    /// Take the defined path of `hps` (lPath must be 1): `Err` with the
-    /// error code when it cannot be used.
-    fn take_path(&self, hps: u32, id: u32) -> Result<PathState, u32> {
+    /// Take the defined path of `hps`.
+    fn take_path(&self, hps: u32) -> Result<PathState, u32> {
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        let Some(ps) = wm.ps_map.get_mut(&hps) else { return Err(PMERR_INV_HPS) };
-        if id != 1 { return Err(PMERR_INV_PATH_ID); }
+        let ps = wm.ps_map.get_mut(&hps).ok_or(PMERR_INV_HPS)?;
         match ps.path.take() {
             Some(p @ (PathState::Defined(..) | PathState::Stroked(..))) => Ok(p),
             other => { ps.path = other; Err(PMERR_PATH_UNKNOWN) }
@@ -659,20 +649,20 @@ impl Loader {
     }
 
     fn gpi_use_path(&self, tid: u32, hps: u32, id: u32, options: u32, how: PathUse) -> u32 {
-        let Some(t) = self.ps_target(hps) else { return self.gpi_fail(tid, PMERR_INV_HPS) };
-        let valid = match how {
-            PathUse::Fill => options & !(FPATH_WINDING | FPATH_EXCL) == 0,
-            PathUse::Stroke | PathUse::Outline => options == 0,
+        let bad = match how {
+            PathUse::Fill => (options & !(FPATH_WINDING | FPATH_EXCL) != 0).then_some(PMERR_INV_FILL_PATH_OPTIONS),
+            PathUse::Stroke | PathUse::Outline => (options != 0).then_some(PMERR_INV_RESERVED_FIELD),
         };
-        if !valid {
-            let code = if how == PathUse::Fill { PMERR_INV_FILL_PATH_OPTIONS } else { PMERR_INV_RESERVED_FIELD };
-            return self.gpi_fail(tid, code);
+        match bad {
+            Some(code) => self.gpi_fail(tid, code),
+            None => self.path_element(tid, hps, id, Element::UsePath { how, options }),
         }
-        let path = match self.take_path(hps, id) {
-            Ok(p) => p,
-            Err(e) => return self.gpi_fail(tid, e),
-        };
-        let op = match (how, path) {
+    }
+
+    /// GpiFillPath, GpiStrokePath, GpiOutlinePath.
+    pub(super) fn use_path(&self, hps: u32, how: PathUse, options: u32) -> Result<(), u32> {
+        let t = self.ps_target(hps).ok_or(PMERR_INV_HPS)?;
+        let op = match (how, self.take_path(hps)?) {
             (PathUse::Fill, PathState::Defined(f, exact)) => with_exact_figures(DrawOp::Figures {
                 figures: all_closed(&f),
                 rule: Some(rule(options & FPATH_WINDING != 0)),
@@ -686,37 +676,30 @@ impl Loader {
                 figures: f, rule: None, boundary: 0, fill: None, stroke: t.stroke(),
             }, exact),
             // A modified path can only be filled or made a clip path or region.
-            (_, PathState::Stroked(..)) => return self.gpi_fail(tid, PMERR_PATH_UNKNOWN),
+            (_, PathState::Stroked(..)) => return Err(PMERR_PATH_UNKNOWN),
             (_, PathState::Open(_)) => unreachable!("take_path returns defined paths"),
         };
         self.draw_ps(&t, op);
-        GPI_OK
+        Ok(())
     }
 
-    fn gpi_modify_path(&self, tid: u32, hps: u32, id: u32, mode: u32) -> u32 {
-        if !self.check_hps(tid, hps) { return 0; }
-        if mode != MPATH_STROKE { return self.gpi_fail(tid, PMERR_INV_MODIFY_PATH_MODE); }
+    /// GpiModifyPath(MPATH_STROKE): the path becomes its wide line.
+    pub(super) fn modify_path(&self, hps: u32) -> Result<(), u32> {
         let (width, end, join) = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            let Some(ps) = wm.ps_map.get(&hps) else { drop(wm); return self.gpi_fail(tid, PMERR_INV_HPS) };
+            let ps = wm.ps_map.get(&hps).ok_or(PMERR_INV_HPS)?;
             (geom_width(ps.coords.world_to_device().width(ps.attr(Attr::GeomWidth) as i32)), ps.attr(Attr::LineEnd), ps.attr(Attr::LineJoin))
         };
-        match self.take_path(hps, id) {
-            Ok(PathState::Defined(f, exact)) => {
+        let (path, done) = match self.take_path(hps)? {
+            PathState::Defined(f, exact) => {
                 let (f, how, exact) = stroked(f, exact, width, end, join);
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.path = Some(PathState::Stroked(f, how, exact)); }
-                1
+                (PathState::Stroked(f, how, exact), Ok(()))
             }
-            Ok(other) => {
-                // Already modified: put it back, it cannot be modified again.
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.path = Some(other); }
-                drop(wm);
-                self.gpi_fail(tid, PMERR_PATH_UNKNOWN)
-            }
-            Err(e) => self.gpi_fail(tid, e),
-        }
+            // Already modified: put back, it cannot be modified again.
+            other => (other, Err(PMERR_PATH_UNKNOWN)),
+        };
+        self.shared.window_mgr.lock_or_recover().ps_map.get_mut(&hps).ok_or(PMERR_INV_HPS)?.path = Some(path);
+        done
     }
 
     /// The pels of a path as a region: open figures closed, the inside by
@@ -742,46 +725,40 @@ impl Loader {
     /// GpiSetClipPath: lPath 0 resets the clip path (no `SCP_AND`); lPath 1
     /// (with `SCP_AND`) intersects the current clip path with the path.
     fn gpi_set_clip_path(&self, tid: u32, hps: u32, id: u32, options: u32) -> u32 {
-        if !self.check_hps(tid, hps) { return 0; }
-        if options & !(SCP_WINDING | SCP_AND | SCP_EXCL) != 0 {
+        if id > 1 { return self.gpi_fail(tid, PMERR_INV_PATH_ID); }
+        if options & !(SCP_WINDING | SCP_AND | SCP_EXCL) != 0 || (options & SCP_AND != 0) != (id == 1) {
             return self.gpi_fail(tid, PMERR_INV_CLIP_PATH_OPTIONS);
         }
-        let clip = match id {
-            0 => {
-                if options & SCP_AND != 0 { return self.gpi_fail(tid, PMERR_INV_CLIP_PATH_OPTIONS); }
-                None
-            }
-            1 => {
-                if options & SCP_AND == 0 { return self.gpi_fail(tid, PMERR_INV_CLIP_PATH_OPTIONS); }
-                let path = match self.take_path(hps, 1) {
-                    Ok(p) => p,
-                    Err(e) => return self.gpi_fail(tid, e),
-                };
-                let Some(region) = Self::path_region(path, options & SCP_WINDING != 0, options & SCP_EXCL != 0)
-                    else { return self.gpi_fail(tid, PMERR_INSUFFICIENT_MEMORY) };
-                let current = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map(|ps| ps.clip_path.clone());
-                let Some(current) = current else { return self.gpi_fail(tid, PMERR_INV_HPS) };
-                let region = match current {
-                    Some(c) => match Region::combine(&c, &region, SetOp::And) {
-                        Some(r) => r,
-                        None => return self.gpi_fail(tid, PMERR_INSUFFICIENT_MEMORY),
-                    },
+        self.element(tid, hps, Element::ClipPath((id == 1).then_some(options)))
+    }
+
+    /// The path, with its `SCP_*` options, into the clip path, or no clip
+    /// path any more.
+    pub(super) fn set_clip_path(&self, hps: u32, options: Option<u32>) -> Result<(), u32> {
+        let clip = match options {
+            None => None,
+            Some(options) => {
+                let path = self.take_path(hps)?;
+                let region = Self::path_region(path, options & SCP_WINDING != 0, options & SCP_EXCL != 0)
+                    .ok_or(PMERR_INSUFFICIENT_MEMORY)?;
+                let current = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).ok_or(PMERR_INV_HPS)?.clip_path.clone();
+                Some(Arc::new(match current {
+                    Some(c) => Region::combine(&c, &region, SetOp::And).ok_or(PMERR_INSUFFICIENT_MEMORY)?,
                     None => region,
-                };
-                Some(Arc::new(region))
+                }))
             }
-            _ => return self.gpi_fail(tid, PMERR_INV_PATH_ID),
         };
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.clip_path = clip; }
+        wm.ps_map.get_mut(&hps).ok_or(PMERR_INV_HPS)?.clip_path = clip;
         wm.refresh_clip(hps);
-        1
+        Ok(())
     }
 
     fn gpi_path_to_region(&self, tid: u32, hps: u32, id: u32, options: u32) -> u32 {
         if !self.check_hps(tid, hps) { return RGN_ERROR; }
         if options & !(FPATH_WINDING | FPATH_EXCL) != 0 { return self.gpi_fail(tid, PMERR_INV_FILL_PATH_OPTIONS); }
-        let path = match self.take_path(hps, id) {
+        if id != 1 { return self.gpi_fail(tid, PMERR_INV_PATH_ID); }
+        let path = match self.take_path(hps) {
             Ok(p) => p,
             Err(e) => return self.gpi_fail(tid, e),
         };
@@ -797,51 +774,44 @@ impl Loader {
     /// at the current position. The current position is left alone (the
     /// reference does not say; unverified).
     fn gpi_polygons(&self, tid: u32, hps: u32, count: u32, ptr: u32, options: u32, model: u32) -> u32 {
-        let Some(t) = self.ps_target(hps) else { return self.gpi_fail(tid, PMERR_INV_HPS) };
         if options & !(POLYGON_BOUNDARY | POLYGON_WINDING) != 0 || model & !(POLYGON_EXCL | POLYGON_NOFILL) != 0 {
             return self.gpi_fail(tid, PMERR_INV_AREA_CONTROL);
         }
-        {
-            let wm = self.shared.window_mgr.lock_or_recover();
-            let Some(ps) = wm.ps_map.get(&hps) else { drop(wm); return self.gpi_fail(tid, PMERR_INV_HPS) };
-            let err = if ps.area.is_some() { Some(PMERR_ALREADY_IN_AREA) }
-                else if matches!(ps.path, Some(PathState::Open(_))) { Some(PMERR_INV_IN_PATH) }
-                else { None };
-            drop(wm);
-            if let Some(e) = err { return self.gpi_fail(tid, e); }
-        }
-        let Some(figures) = self.read_polygons(&t, count, ptr) else { return self.gpi_fail(tid, PMERR_INV_LENGTH_OR_COUNT) };
+        let Some(polygons) = self.read_polygons(count, ptr) else { return self.gpi_fail(tid, PMERR_INV_LENGTH_OR_COUNT) };
+        self.element(tid, hps, Element::Polygons { polygons, options, model })
+    }
+
+    pub(super) fn draw_polygons(&self, hps: u32, polygons: &[Vec<Pt>], options: u32, model: u32) -> Result<(), u32> {
+        let t = self.ps_target(hps).ok_or(PMERR_INV_HPS)?;
+        self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).ok_or(PMERR_INV_HPS)?.outside_brackets()
+            .map_err(|e| if e == PMERR_INV_IN_AREA { PMERR_ALREADY_IN_AREA } else { e })?;
         let fill = (model & POLYGON_NOFILL == 0).then(|| t.fill());
         let stroke = if options & POLYGON_BOUNDARY != 0 { t.stroke() } else { None };
-        if !figures.is_empty() && (fill.is_some() || stroke.is_some()) {
+        if !polygons.is_empty() && (fill.is_some() || stroke.is_some()) {
             self.draw_ps(&t, DrawOp::Figures {
-                figures,
+                figures: polygon_figures(&t, polygons),
                 rule: Some(rule(options & POLYGON_WINDING != 0)),
                 boundary: u32::from(model & POLYGON_EXCL == 0),
                 fill, stroke,
             });
         }
-        GPI_OK
+        Ok(())
     }
 
-    /// `count` POLYGONs at `ptr` as closed figures in device pels, the first
-    /// starting at the current position; `None` for more than
+    /// The points of `count` POLYGONs at `ptr`; `None` for more than
     /// [`MAX_POLYGONS`] of them or `MAX_SHAPE_POINTS` points in all, or
     /// memory that cannot be read.
-    fn read_polygons(&self, t: &PsTarget, count: u32, ptr: u32) -> Option<Vec<Figure>> {
+    fn read_polygons(&self, count: u32, ptr: u32) -> Option<Vec<Vec<Pt>>> {
         if count > MAX_POLYGONS { return None; }
-        let mut figures: Vec<Figure> = Vec::new();
-        let mut total = 0usize;
-        for i in 0..count {
+        // The first polygon also has the current position.
+        let mut total = 1usize;
+        (0..count).map(|i| {
             let at = ptr.wrapping_add(i * POLYGON_SIZE);
             let (n, points) = (self.guest_read::<u32>(at)?, self.guest_read::<u32>(at.wrapping_add(4))?);
-            total += n as usize + usize::from(i == 0);
+            total += n as usize;
             if total > MAX_SHAPE_POINTS { return None; }
-            let mut pts = self.read_pointls(n, points)?;
-            if i == 0 { pts.insert(0, t.pos); }
-            figures.push((t.xform.pts(&pts), true));
-        }
-        Some(figures)
+            self.read_pointls(n, points)
+        }).collect()
     }
 
     /// GpiCreatePolygonRegion: the region `GpiPolygons` fills for the same
@@ -852,7 +822,8 @@ impl Loader {
     pub(super) fn gpi_create_polygon_region(&self, tid: u32, hps: u32, count: u32, ptr: u32, options: u32) -> u32 {
         let Some(t) = self.ps_target(hps) else { return self.gpi_fail(tid, PMERR_INV_HPS) };
         if options & !(POLYGON_BOUNDARY | POLYGON_WINDING) != 0 { return self.gpi_fail(tid, PMERR_INV_AREA_CONTROL); }
-        let Some(figures) = self.read_polygons(&t, count, ptr) else { return self.gpi_fail(tid, PMERR_INV_LENGTH_OR_COUNT) };
+        let Some(polygons) = self.read_polygons(count, ptr) else { return self.gpi_fail(tid, PMERR_INV_LENGTH_OR_COUNT) };
+        let figures = polygon_figures(&t, &polygons);
         let figures: Vec<&[(i32, i32)]> = figures.iter().map(|(p, _)| p.as_slice()).collect();
         self.create_shape_region(tid, &figures, rule(options & POLYGON_WINDING != 0), true)
     }
@@ -862,64 +833,49 @@ impl Loader {
         (0..n).map(|i| self.read_pointl(ptr.wrapping_add(i * 8))).collect()
     }
 
-    /// GpiPolyFillet / GpiPolyFilletSharp / GpiPolySpline: the curve from
-    /// the current position, drawn with the line attributes (or added to
-    /// the bracket's figure); the current position ends at the last point.
-    fn gpi_curve(&self, tid: u32, hps: u32, count: i32, ptr: u32, curve: Curve) -> u32 {
-        if !self.check_hps(tid, hps) { return GPI_ERROR; }
-        let multiple = match curve { Curve::Fillet => 1, Curve::Sharp(_) => 2, Curve::Spline => 3 };
+    /// GpiPolyFillet / GpiPolyFilletSharp / GpiPolySpline: `count` points at
+    /// `ptr`, and for sharp fillets their sharpness values at `sharpness`.
+    fn gpi_curve(&self, tid: u32, hps: u32, count: i32, ptr: u32, multiple: i32, curve: impl FnOnce(u32) -> Result<Curve, u32>) -> u32 {
         if !(0..=MAX_CURVE_INPUT).contains(&count) || count % multiple != 0 {
             return self.gpi_fail(tid, PMERR_INV_LENGTH_OR_COUNT);
         }
-        if count == 0 { return GPI_OK; }
-        let Some(world_pts) = self.read_pointls(count as u32, ptr) else { return self.gpi_fail(tid, PMERR_INV_COORDINATE) };
-        // Curves are affine invariant: flatten them in device pels from the
+        let Some(points) = self.read_pointls(count as u32, ptr) else { return self.gpi_fail(tid, PMERR_INV_COORDINATE) };
+        match curve((count / multiple) as u32) {
+            Ok(curve) => self.element(tid, hps, Element::Curve { curve, points }),
+            Err(code) => self.gpi_fail(tid, code),
+        }
+    }
+
+    /// `n` FIXED sharpness values at `ptr`, none negative.
+    fn read_sharpness(&self, n: u32, ptr: u32) -> Result<Vec<u32>, u32> {
+        (0..n).map(|i| self.guest_read::<u32>(ptr.wrapping_add(4 * i)).filter(|&v| v as i32 >= 0)).collect::<Option<_>>()
+            .ok_or(PMERR_INV_SHARPNESS_PARM)
+    }
+
+    /// The curve from the current position, drawn with the line attributes
+    /// (or added to the bracket's figure); the current position ends at the
+    /// last point.
+    pub(super) fn draw_curve(&self, hps: u32, curve: &Curve, points: &[Pt]) -> Result<(), u32> {
+        let Some(&last) = points.last() else { return Ok(()) };
+        let t = self.ps_target(hps).ok_or(PMERR_INV_HPS)?;
+        // Curves are affine invariant: flattened in device pels from the
         // mapped control points.
-        let (xform, from) = {
-            let wm = self.shared.window_mgr.lock_or_recover();
-            let Some(ps) = wm.ps_map.get(&hps) else { drop(wm); return self.gpi_fail(tid, PMERR_INV_HPS) };
-            (ps.coords.world_to_device(), ps.current_pos)
-        };
-        let (pts, from) = (xform.pts(&world_pts), xform.pt(from));
-        let path: Vec<(i32, i32)> = match curve {
+        let (pts, from) = (t.xform.pts(points), t.dev(t.pos));
+        let mut start = from;
+        let path: Vec<Pt> = match curve {
             Curve::Fillet => super::pm_shapes::poly_fillet(from, &pts),
-            Curve::Spline => {
-                let mut out = Vec::new();
-                let mut start = from;
-                for c in pts.as_chunks::<3>().0 {
-                    out.extend(super::pm_shapes::cubic(start, c[0], c[1], c[2]));
-                    start = c[2];
-                }
-                out
-            }
-            Curve::Sharp(pfx) => {
-                let mut out = Vec::new();
-                let mut start = from;
-                for (k, c) in pts.as_chunks::<2>().0.iter().enumerate() {
-                    let Some(fx) = self.guest_read::<u32>(pfx.wrapping_add(4 * k as u32))
-                        else { return self.gpi_fail(tid, PMERR_INV_SHARPNESS_PARM) };
-                    let w = super::pm_shapes::fixed(fx);
-                    if w < 0.0 { return self.gpi_fail(tid, PMERR_INV_SHARPNESS_PARM); }
-                    out.extend(super::pm_shapes::conic(start, c[0], c[1], w));
-                    start = c[1];
-                }
-                out
-            }
+            Curve::Spline => pts.as_chunks::<3>().0.iter().flat_map(|c| {
+                super::pm_shapes::cubic(std::mem::replace(&mut start, c[2]), c[0], c[1], c[2])
+            }).collect(),
+            Curve::Sharp(sharpness) => pts.as_chunks::<2>().0.iter().zip(sharpness).flat_map(|(c, &s)| {
+                super::pm_shapes::conic(std::mem::replace(&mut start, c[1]), c[0], c[1], super::pm_shapes::fixed(s))
+            }).collect(),
         };
-        let last = world_pts[world_pts.len() - 1];
-        let result = match self.figure_part(tid, hps, Part::To(path.clone())) {
-            Some(r) => r,
-            None => {
-                let Some(t) = self.ps_target_checked(hps) else { return GPI_ERROR };
-                let mut line = Vec::with_capacity(path.len() + 1);
-                line.push(t.dev(t.pos));
-                line.extend(path);
-                self.draw_path(&t, line);
-                GPI_OK
-            }
-        };
-        if result == GPI_OK { self.set_current_pos(hps, last); }
-        result
+        match self.figure_part(hps, Part::To(path.clone())) {
+            Some(added) => added?,
+            None => self.draw_path(&t, std::iter::once(from).chain(path).collect()),
+        }
+        self.set_current_pos(hps, last)
     }
 
     /// Draw `op` through presentation space target `t`, clipped to its clip
@@ -930,33 +886,46 @@ impl Loader {
 
     /// [`Self::draw_ps`] inside `rect` alone (a `CHS_CLIP` string).
     pub(super) fn draw_ps_in(&self, t: &PsTarget, op: DrawOp, rect: Option<crate::gui::region::RRect>) {
-        // Retained drawing (ADR-0201): an open segment keeps the operation.
-        if t.retain {
-            let mut wm = self.shared.window_mgr.lock_or_recover();
-            if let Some(ps) = wm.ps_map.get_mut(&t.hps) { ps.segments.keep(&op, rect); }
-        }
-        if t.draw {
-            let clip = match rect {
-                Some(r) => super::pm_segment::clip_to(r, t.clip.as_deref()),
-                None => t.clip.clone(),
-            };
-            self.draw_clipped(t.target, op, clip.as_deref());
-        }
+        let clip = match rect {
+            Some(r) => clip_to(r, t.clip.as_deref()),
+            None => t.clip.clone(),
+        };
+        self.draw_clipped(t.target, op, clip.as_deref());
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PathUse {
+/// The part of `clip` (all, without one) inside `rect`.
+fn clip_to(rect: crate::gui::region::RRect, clip: Option<&Region>) -> Option<Arc<Region>> {
+    let r = Region::rect(rect);
+    Some(Arc::new(match clip {
+        Some(c) => Region::combine(&r, c, SetOp::And).unwrap_or_else(Region::empty),
+        None => r,
+    }))
+}
+
+/// `polygons` as closed figures in device pels, the first starting at the
+/// current position.
+fn polygon_figures(t: &PsTarget, polygons: &[Vec<Pt>]) -> Vec<Figure> {
+    polygons.iter().enumerate().map(|(i, points)| {
+        let from = (i == 0).then_some(t.pos);
+        (from.iter().chain(points).map(|&p| t.dev(p)).collect(), true)
+    }).collect()
+}
+
+/// What a path is used for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathUse {
     Fill,
     Stroke,
     Outline,
 }
 
-#[derive(Clone, Copy)]
-enum Curve {
+/// A curve call.
+#[derive(Clone, Debug)]
+pub enum Curve {
     Fillet,
-    /// With the address of the FIXED sharpness values.
-    Sharp(u32),
+    /// With the FIXED sharpness of each fillet.
+    Sharp(Vec<u32>),
     Spline,
 }
 

@@ -9,11 +9,12 @@ use log::{debug, warn};
 use super::mutex_ext::MutexExt;
 use super::ApiResult;
 use super::pm_attrs::{Attr, Prim};
+use super::pm_element::Element;
 use super::constants::*;
 use super::pm_fontdlg::{FATTR_SEL_STRIKEOUT, FATTR_SEL_UNDERSCORE};
 use super::pm_types::{DeviceContext, DrawTarget, LogFont};
 use crate::gui::font::{self, FontFamily, FontSpec};
-use crate::gui::surface::{AreaFill, DrawOp, Mix, Pattern, Stroke, MAX_STROKE_WIDTH, SOLID_LINE};
+use crate::gui::surface::{AreaFill, DrawOp, Mix, Pattern, Stroke, MAX_STROKE_WIDTH};
 use super::pm_shapes::{self, ArcParams};
 use super::pm_xform::Xform;
 
@@ -46,11 +47,6 @@ const POINTL_SIZE: u32 = 8;
 /// What drawing through a presentation space needs: where it draws and the
 /// current attributes.
 pub(super) struct PsTarget {
-    pub hps: u32,
-    /// Whether its drawing is kept in the open segment, and whether it
-    /// is drawn (ADR-0201: `DM_RETAIN` keeps without drawing).
-    pub retain: bool,
-    pub draw: bool,
     pub target: DrawTarget,
     /// The colours and mixes of each kind of primitive ([`PsTarget::of`]).
     paints: [Paint; Prim::ALL.len()],
@@ -131,7 +127,7 @@ fn cosmetic_pels(width: u32) -> u32 {
 /// Pel mask (16 pels, MSB first) for a `LINETYPE_*`; `None` draws nothing.
 /// The dash lengths are Warpine's choice: the PM reference names the styles
 /// but does not give pel patterns.
-fn line_style(line_type: u32) -> Option<u16> {
+pub(super) fn line_style(line_type: u32) -> Option<u16> {
     Some(match line_type {
         LINETYPE_DOT | LINETYPE_ALTERNATE => 0xAAAA,
         LINETYPE_SHORTDASH     => 0xF0F0,
@@ -186,15 +182,6 @@ const QF_PUBLIC: u32 = 0x0001;
 /// FamilyNameAtom, FaceNameAtom and a 12-byte PANOSE, which Warpine leaves
 /// zero (no atoms, no PANOSE classification).
 const FM_SIZE:               u32 = 228;
-
-/// `shape` with its exact points (an arc's) when there are some
-/// ([`DrawOp::Fine`]).
-fn with_exact(shape: DrawOp, exact: Option<Vec<(f32, f32)>>) -> DrawOp {
-    match exact {
-        Some(points) => DrawOp::Fine { shape: Box::new(shape), points: vec![points] },
-        None => shape,
-    }
-}
 
 /// The GPI calls whose first parameter is no presentation space, as
 /// `os2/pm.h` declares them (an anchor block, a bitmap or a palette;
@@ -344,92 +331,35 @@ impl super::Loader {
                 ApiResult::Normal(1)
             }
             404 => {
-                // GpiMove(HPS hps, PPOINTL pptl)
-                let hps = read_stack(4);
-                let pptl = read_stack(8);
-                // An unreadable point is GPI_ERROR, not (0, 0) (PM Reference;
-                // code review 2026-12-03).
-                let Some((x, y)) = self.read_pointl(pptl) else { return self.pm_fail(vcpu_id, PMERR_INV_COORDINATE) };
-                // In an area or path bracket a move starts a new figure.
-                self.figure_part(vcpu_id, hps, super::pm_area::Part::Move);
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                if let Some(ps) = wm.ps_map.get_mut(&hps) {
-                    ps.current_pos = (x, y);
-                }
-                ApiResult::Normal(1)
+                // GpiMove(HPS hps, PPOINTL pptl) → BOOL
+                // An unreadable point is an error, not (0, 0).
+                let Some(to) = self.read_pointl(read_stack(8)) else { return self.pm_fail(vcpu_id, PMERR_INV_COORDINATE) };
+                ApiResult::Normal(self.element(vcpu_id, read_stack(4), Element::Move(to)))
             }
             356 => {
-                // GpiBox(HPS hps, LONG lControl, PPOINTL pptl, LONG lHRound, LONG lVRound)
-                let hps = read_stack(4);
-                let control = read_stack(8);
-                let pptl = read_stack(12);
-                let (h_round, v_round) = (read_stack(16) as i32, read_stack(20) as i32);
-                if h_round < 0 || v_round < 0 { return self.pm_fail(vcpu_id, PMERR_INV_BOX_ROUNDING_PARM); }
-                let Some((x2, y2)) = self.read_pointl(pptl) else { return self.pm_fail(vcpu_id, PMERR_INV_COORDINATE) };
-                let Some(t) = self.ps_target_checked(hps) else { return ApiResult::Normal(GPI_ERROR) };
-                let (x1, y1) = t.pos;
-                // Rounded corners: quarter ellipses of these full axes
-                // (the PM Reference); none when either is 0.
-                if h_round > 0 && v_round > 0 {
-                    let outline = t.xform.pts(&pm_shapes::rounded_box((x1, y1), (x2, y2), h_round, v_round));
-                    if let Some(r) = self.figure_part(vcpu_id, hps, super::pm_area::Part::Closed(outline.clone())) {
-                        return ApiResult::Normal(r);
-                    }
-                    self.draw_area(&t, outline, control);
-                    return ApiResult::Normal(GPI_OK);
-                }
-                // Corners in device pels: a rotated or sheared box is a
-                // general quadrilateral.
-                let corners = t.xform.pts(&[(x1, y1), (x2, y1), (x2, y2), (x1, y2)]);
-                if let Some(r) = self.figure_part(vcpu_id, hps, super::pm_area::Part::Closed(corners.clone())) {
-                    return ApiResult::Normal(r);
-                }
-                if t.xform.axis_aligned() {
-                    let ((dx1, dy1), (dx2, dy2)) = (corners[0], corners[2]);
-                    self.draw_box(&t, (dx1, dy1, dx2, dy2), control);
-                } else {
-                    self.draw_area(&t, corners, control);
-                }
-                ApiResult::Normal(GPI_OK)
+                // GpiBox(HPS hps, LONG lControl, PPOINTL pptl, LONG lHRound, LONG lVRound) → LONG
+                let (control, round) = (read_stack(8), (read_stack(16) as i32, read_stack(20) as i32));
+                if !(DRO_FILL..=DRO_OUTLINEFILL).contains(&control) { return self.pm_fail(vcpu_id, PMERR_INV_BOX_CONTROL); }
+                if round.0 < 0 || round.1 < 0 { return self.pm_fail(vcpu_id, PMERR_INV_BOX_ROUNDING_PARM); }
+                let Some(to) = self.read_pointl(read_stack(12)) else { return self.pm_fail(vcpu_id, PMERR_INV_COORDINATE) };
+                ApiResult::Normal(self.element(vcpu_id, read_stack(4), Element::Box { control, to, round }))
             }
             398 => {
-                // GpiLine(HPS hps, PPOINTL pptl)
-                let hps = read_stack(4);
-                let pptl = read_stack(8);
-                let Some((x2, y2)) = self.read_pointl(pptl) else { return self.pm_fail(vcpu_id, PMERR_INV_COORDINATE) };
-                let Some(t) = self.ps_target_checked(hps) else { return ApiResult::Normal(GPI_ERROR) };
-                if let Some(r) = self.figure_part(vcpu_id, hps, super::pm_area::Part::To(vec![t.dev((x2, y2))])) {
-                    if r == GPI_OK { self.set_current_pos(hps, (x2, y2)); }
-                    return ApiResult::Normal(r);
-                }
-                let world_end = (x2, y2);
-                let ((x1, y1), (x2, y2)) = (t.dev(t.pos), t.dev(world_end));
-                match t.stroke() {
-                    Some(s) if s.width == 1 =>
-                        self.draw_ps(&t, DrawOp::Line { x1, y1, x2, y2, color: s.color, mix: s.mix, style: s.style }),
-                    Some(s) => self.draw_ps(&t, DrawOp::Shape {
-                        points: vec![(x1, y1), (x2, y2)], closed: false, fill: None, stroke: Some(s),
-                    }),
-                    None => {}
-                }
-                self.set_current_pos(hps, world_end);
-                ApiResult::Normal(GPI_OK)
+                // GpiLine(HPS hps, PPOINTL pptl) → LONG
+                let Some(to) = self.read_pointl(read_stack(8)) else { return self.pm_fail(vcpu_id, PMERR_INV_COORDINATE) };
+                ApiResult::Normal(self.element(vcpu_id, read_stack(4), Element::Line(to)))
             }
             415 => {
-                // GpiPolyLine(HPS hps, LONG lCount, PPOINTL aptlPoints)
-                ApiResult::Normal(self.gpi_poly_line(vcpu_id, read_stack(4), read_stack(8) as i32, read_stack(12)))
+                // GpiPolyLine(HPS hps, LONG lCount, PPOINTL aptlPoints) → LONG
+                ApiResult::Normal(match self.read_counted_points(read_stack(8) as i32, read_stack(12)) {
+                    Ok(points) => self.element(vcpu_id, read_stack(4), Element::PolyLine(points)),
+                    Err(code) => self.pm_fail_value(vcpu_id, code, GPI_ERROR),
+                })
             }
             359 => {
-                // GpiCharStringAt(HPS hps, PPOINTL pptl, LONG lCount, PCH pchString)
-                let hps = read_stack(4);
-                let pptl = read_stack(8);
-                let count = read_stack(12) as i32;
-                let pch = read_stack(16);
-                // An unreadable point fails, as in GpiMove (code review
-                // 2026-12-04: it drew at (0, 0) and reported success).
-                let Some((x, y)) = self.read_pointl(pptl) else { return self.pm_fail(vcpu_id, PMERR_INV_COORDINATE) };
-                let Some(text) = self.gpi_string_bytes(count, pch) else { return ApiResult::Normal(GPI_ERROR) };
-                ApiResult::Normal(self.char_string(hps, Some((x, y)), &text))
+                // GpiCharStringAt(HPS hps, PPOINTL pptl, LONG lCount, PCH pchString) → LONG
+                let Some(at) = self.read_pointl(read_stack(8)) else { return self.pm_fail(vcpu_id, PMERR_INV_COORDINATE) };
+                ApiResult::Normal(self.char_string(vcpu_id, read_stack(4), Some(at), read_stack(12) as i32, read_stack(16)))
             }
             389 => {
                 // GpiErase(HPS hps)
@@ -440,24 +370,17 @@ impl super::Loader {
             }
 
             358 => {
-                // GpiCharString(HPS hps, LONG lCount, PCH pchString)
-                // Draw text at current position; advance current_pos.
-                let hps = read_stack(4);
-                let count = read_stack(8) as i32;
-                let pch = read_stack(12);
-                let Some(text) = self.gpi_string_bytes(count, pch) else { return ApiResult::Normal(GPI_ERROR) };
-                ApiResult::Normal(self.char_string(hps, None, &text))
+                // GpiCharString(HPS hps, LONG lCount, PCH pchString) → LONG
+                ApiResult::Normal(self.char_string(vcpu_id, read_stack(4), None, read_stack(8) as i32, read_stack(12)))
             }
 
             544 => {
                 // GpiSetPel(HPS hps, PPOINTL pptl) → LONG
-                // Sets one pel to the current colour with the current mix.
-                let hps = read_stack(4);
-                let pptl = read_stack(8);
-                let (Some(x), Some(y)) = (self.guest_read::<i32>(pptl), self.guest_read::<i32>(pptl.wrapping_add(4)))
-                    else { return ApiResult::Normal(GPI_ERROR) };
-                let Some(t) = self.ps_target_checked(hps) else { return ApiResult::Normal(GPI_ERROR) };
-                let (x, y) = t.dev((x, y)); // world coordinates
+                // Sets one pel to the line's colour with its mix; no element
+                // of a segment.
+                let Some(at) = self.read_pointl(read_stack(8)) else { return self.pm_fail(vcpu_id, PMERR_INV_COORDINATE) };
+                let Some(t) = self.ps_target_checked(read_stack(4)) else { return ApiResult::Normal(GPI_ERROR) };
+                let (x, y) = t.dev(at);
                 let line = t.of(Prim::Line);
                 self.draw_ps(&t, DrawOp::Pel { x, y, color: line.color, mix: line.mix });
                 ApiResult::Normal(GPI_OK)
@@ -680,91 +603,26 @@ impl super::Loader {
 
             393 => {
                 // GpiFullArc(HPS hps, LONG lControl, FIXED fxMultiplier) → LONG
-                // The full ellipse of the arc parameters scaled by the
-                // multiplier, centred on the current position (which does
-                // not move); outlined, filled or both (`DRO_*`).
-                let (hps, control, mult) = (read_stack(4), read_stack(8), pm_shapes::fixed(read_stack(12)));
-                if !(DRO_FILL..=DRO_OUTLINEFILL).contains(&control) || mult < 0.0 {
-                    return ApiResult::Normal(GPI_ERROR);
-                }
-                let Some(t) = self.ps_target_checked(hps) else { return ApiResult::Normal(GPI_ERROR) };
-                let points = if t.xform.identity {
-                    pm_shapes::full_arc(t.pos, t.arc_params, mult)
-                } else {
-                    pm_shapes::full_arc_mapped(&t.xform.m, t.pos, t.arc_params, mult)
-                };
-                let m = (!t.xform.identity).then_some(&t.xform.m);
-                let exact = pm_shapes::full_arc_exact(m, t.pos, t.arc_params, mult);
-                if let Some(r) = self.figure_part(vcpu_id, hps, super::pm_area::Part::ArcClosed(points.clone(), exact.clone())) {
-                    return ApiResult::Normal(r);
-                }
-                self.draw_area_exact(&t, points, control, Some(exact));
-                ApiResult::Normal(GPI_OK)
+                let (control, multiplier) = (read_stack(8), read_stack(12));
+                if !(DRO_FILL..=DRO_OUTLINEFILL).contains(&control) { return self.pm_fail(vcpu_id, PMERR_INV_ARC_CONTROL); }
+                if (multiplier as i32) < 0 { return self.pm_fail(vcpu_id, PMERR_INV_MULTIPLIER); }
+                ApiResult::Normal(self.element(vcpu_id, read_stack(4), Element::FullArc { control, multiplier }))
             }
             612 => {
                 // GpiPartialArc(HPS hps, PPOINTL pptlCenter, FIXED fxMultiplier,
                 //               FIXED fxStartAngle, FIXED fxSweepAngle) → LONG
-                // A line from the current position to the start of the arc,
-                // then the arc (degrees, counter-clockwise); the current
-                // position ends at the end of the arc.
-                let hps = read_stack(4);
-                let Some(center) = self.read_pointl(read_stack(8)) else { return ApiResult::Normal(GPI_ERROR) };
-                let (mult, start, sweep) = (pm_shapes::fixed(read_stack(12)), pm_shapes::fixed(read_stack(16)),
-                                            pm_shapes::fixed(read_stack(20)));
-                if mult < 0.0 || sweep < 0.0 { return ApiResult::Normal(GPI_ERROR); }
-                let Some(t) = self.ps_target_checked(hps) else { return ApiResult::Normal(GPI_ERROR) };
-                let world = pm_shapes::partial_arc(center, t.arc_params, mult, start, sweep);
-                let end = *world.last().unwrap_or(&t.pos);
-                // The arc in device pels, generated there (not mapped point
-                // by point) so a scaled-up arc stays smooth.
-                let arc = if t.xform.identity {
-                    world
-                } else {
-                    pm_shapes::partial_arc_mapped(&t.xform.m, center, t.arc_params, mult, start, sweep)
-                };
-                let m = (!t.xform.identity).then_some(&t.xform.m);
-                let arc_exact = pm_shapes::partial_arc_exact(m, center, t.arc_params, mult, start, sweep);
-                if let Some(r) = self.figure_part(vcpu_id, hps, super::pm_area::Part::ArcTo(arc.clone(), arc_exact.clone())) {
-                    if r == GPI_OK { self.set_current_pos(hps, end); }
-                    return ApiResult::Normal(r);
-                }
-                let mut points = vec![t.dev(t.pos)];
-                points.extend(arc);
-                let from = t.dev(t.pos);
-                let mut exact = vec![(from.0 as f32, from.1 as f32)];
-                exact.extend(arc_exact);
-                self.draw_path_exact(&t, points, Some(exact));
-                self.set_current_pos(hps, end);
-                ApiResult::Normal(GPI_OK)
+                let Some(center) = self.read_pointl(read_stack(8)) else { return self.pm_fail(vcpu_id, PMERR_INV_COORDINATE) };
+                let (multiplier, start, sweep) = (read_stack(12), read_stack(16), read_stack(20));
+                if (multiplier as i32) < 0 { return self.pm_fail(vcpu_id, PMERR_INV_MULTIPLIER); }
+                if (sweep as i32) < 0 { return self.pm_fail(vcpu_id, PMERR_INV_ANGLE_PARM); }
+                ApiResult::Normal(self.element(vcpu_id, read_stack(4), Element::PartialArc { center, multiplier, start, sweep }))
             }
             412 => {
                 // GpiPointArc(HPS hps, PPOINTL pptl2) → LONG
-                // The arc from the current position through pptl2[0] to
-                // pptl2[1]; the current position ends at pptl2[1].
-                let (hps, pptl) = (read_stack(4), read_stack(8));
-                let (Some(p1), Some(p2)) = (self.read_pointl(pptl), self.read_pointl(pptl.wrapping_add(8)))
-                    else { return ApiResult::Normal(GPI_ERROR) };
-                let Some(t) = self.ps_target_checked(hps) else { return ApiResult::Normal(GPI_ERROR) };
-                let path = if t.xform.identity {
-                    pm_shapes::point_arc(t.pos, p1, p2, t.arc_params)
-                } else {
-                    pm_shapes::point_arc_mapped(&t.xform.m, t.dev(t.pos), t.dev(p1), t.dev(p2), t.arc_params)
-                };
-                let exact = if t.xform.identity {
-                    pm_shapes::point_arc_exact(None, t.pos, p1, p2, t.arc_params)
-                } else {
-                    pm_shapes::point_arc_exact(Some(&t.xform.m), t.dev(t.pos), t.dev(p1), t.dev(p2), t.arc_params)
-                };
-                // The figure builder adds the arc from the current position:
-                // its points after the first.
-                let rest: Vec<(f32, f32)> = exact.iter().skip(1).copied().collect();
-                if let Some(r) = self.figure_part(vcpu_id, hps, super::pm_area::Part::ArcTo(path.clone(), rest)) {
-                    if r == GPI_OK { self.set_current_pos(hps, p2); }
-                    return ApiResult::Normal(r);
-                }
-                self.draw_path_exact(&t, path, Some(exact));
-                self.set_current_pos(hps, p2);
-                ApiResult::Normal(GPI_OK)
+                let pptl = read_stack(8);
+                let (Some(p1), Some(p2)) = (self.read_pointl(pptl), self.read_pointl(pptl.wrapping_add(POINTL_SIZE)))
+                    else { return self.pm_fail(vcpu_id, PMERR_INV_COORDINATE) };
+                ApiResult::Normal(self.element(vcpu_id, read_stack(4), Element::PointArc(p1, p2)))
             }
 
 
@@ -902,19 +760,19 @@ impl super::Loader {
             355 => {
                 // GpiBitBlt(HPS hpsTarget, HPS hpsSource, LONG lCount,
                 //           PPOINTL aptlPoints, LONG lRop, ULONG flOptions) → LONG
-                ApiResult::Normal(self.gpi_bit_blt(read_stack(4), read_stack(8), read_stack(12),
+                ApiResult::Normal(self.gpi_bit_blt(vcpu_id, read_stack(4), read_stack(8), read_stack(12),
                                                    read_stack(16), read_stack(20)))
             }
             557 => {
                 // GpiWCBitBlt(HPS hpsTarget, HBITMAP hbmSource, LONG lCount,
                 //             PPOINTL aptlPoints, LONG lRop, ULONG flOptions) → LONG
-                ApiResult::Normal(self.gpi_wc_bit_blt(read_stack(4), read_stack(8), read_stack(12),
+                ApiResult::Normal(self.gpi_wc_bit_blt(vcpu_id, read_stack(4), read_stack(8), read_stack(12),
                                                       read_stack(16), read_stack(20)))
             }
             603 => {
                 // GpiDrawBits(HPS hps, PVOID pBits, PBITMAPINFO2 pbmiInfoTable,
                 //             LONG lCount, PPOINTL aptlPoints, LONG lRop, ULONG flOptions) → LONG
-                ApiResult::Normal(self.gpi_draw_bits(read_stack(4), super::we_exec::pointer(1, read_stack(8)), read_stack(12),
+                ApiResult::Normal(self.gpi_draw_bits(vcpu_id, read_stack(4), super::we_exec::pointer(1, read_stack(8)), read_stack(12),
                                                      read_stack(16), read_stack(20), read_stack(24)))
             }
 
@@ -946,11 +804,7 @@ impl super::Loader {
         let target = wm.ps_draw_target(hps)?;
         let ps = wm.ps_map.get(&hps)?;
         let xform = ps.coords.world_to_device();
-        let (retain, draw) = ps.segments.modes();
         Some(PsTarget {
-            hps,
-            retain,
-            draw,
             target,
             paints: Prim::ALL.map(|prim| Paint {
                 color: ps.color(prim), back_color: ps.back_color(prim), mix: ps.mix(prim), back_mix: ps.back_mix(prim),
@@ -998,37 +852,6 @@ impl super::Loader {
     pub(super) fn write_pointl_at(&self, p: super::guest_ptr::GuestPtr, (x, y): (i32, i32)) -> bool {
         let bytes: Vec<u8> = [x, y].iter().flat_map(|v| v.to_le_bytes()).collect();
         self.write_bytes_at(p, &bytes).is_some()
-    }
-
-    /// Draw an open path (arcs) with the current line attributes.
-    pub(super) fn draw_path(&self, t: &PsTarget, points: Vec<(i32, i32)>) {
-        self.draw_path_exact(t, points, None);
-    }
-
-    /// [`Self::draw_path`] with the path's points before they were rounded
-    /// to pels (an arc's), for a surface at a display scale (ADR-0159
-    /// addendum).
-    fn draw_path_exact(&self, t: &PsTarget, points: Vec<(i32, i32)>, exact: Option<Vec<(f32, f32)>>) {
-        if let Some(stroke) = t.stroke() {
-            self.draw_ps(t, with_exact(DrawOp::Shape { points, closed: false, fill: None, stroke: Some(stroke) }, exact));
-        }
-    }
-
-    /// Draw a closed area (box, full arc): `control` is `DRO_FILL`,
-    /// `DRO_OUTLINE` or `DRO_OUTLINEFILL`; the inside takes the area
-    /// pattern, the outline the line attributes.
-    fn draw_area(&self, t: &PsTarget, points: Vec<(i32, i32)>, control: u32) {
-        self.draw_area_exact(t, points, control, None);
-    }
-
-    /// [`Self::draw_area`] with the area's exact points (see
-    /// [`Self::draw_path_exact`]).
-    fn draw_area_exact(&self, t: &PsTarget, points: Vec<(i32, i32)>, control: u32, exact: Option<Vec<(f32, f32)>>) {
-        let fill = (control == DRO_FILL || control == DRO_OUTLINEFILL).then(|| t.fill());
-        let stroke = if control == DRO_OUTLINE || control == DRO_OUTLINEFILL { t.stroke() } else { None };
-        if fill.is_some() || stroke.is_some() {
-            self.draw_ps(t, with_exact(DrawOp::Shape { points, closed: true, fill, stroke }, exact));
-        }
     }
 
     /// GpiCreateLogColorTable: `LCOLF_RGB` switches to RGB colour values,
@@ -1094,43 +917,6 @@ impl super::Loader {
         values.len() as u32
     }
 
-    /// GpiPolyLine: lines from the current position through `count` points
-    /// at `points`, drawn as one figure (a line style runs on across the
-    /// corners and each pel is painted once, so XOR corners stay drawn); the
-    /// current position ends at the last point. A negative or too large
-    /// count fails with `PMERR_INV_LENGTH_OR_COUNT`, zero draws nothing.
-    fn gpi_poly_line(&self, tid: u32, hps: u32, count: i32, points: u32) -> u32 {
-        if !self.shared.window_mgr.lock_or_recover().ps_map.contains_key(&hps) {
-            self.pm_error(tid, PMERR_INV_HPS);
-            return GPI_ERROR;
-        }
-        if !(0..=MAX_POLYLINE_POINTS).contains(&count) {
-            self.pm_error(tid, PMERR_INV_LENGTH_OR_COUNT);
-            return GPI_ERROR;
-        }
-        if count == 0 { return GPI_OK; }
-        let Some(pts) = (0..count as u32)
-            .map(|i| self.read_pointl(points.wrapping_add(i * POINTL_SIZE)))
-            .collect::<Option<Vec<_>>>()
-        else {
-            self.pm_error(tid, PMERR_INV_LENGTH_OR_COUNT);
-            return GPI_ERROR;
-        };
-        let last = pts[pts.len() - 1];
-        let Some(t) = self.ps_target_checked(hps) else { return GPI_ERROR };
-        let pts = t.xform.pts(&pts);
-        if let Some(r) = self.figure_part(tid, hps, super::pm_area::Part::To(pts.clone())) {
-            if r == GPI_OK { self.set_current_pos(hps, last); }
-            return r;
-        }
-        let mut path = Vec::with_capacity(pts.len() + 1);
-        path.push(t.dev(t.pos));
-        path.extend(pts);
-        self.draw_path(&t, path);
-        self.set_current_pos(hps, last);
-        GPI_OK
-    }
-
     /// The string of GpiCharString / GpiCharStringAt: `count` bytes at
     /// `pch`, at most `MAX_TEXT_BOX_CHARS` (a longer string is cut there);
     /// `None` for a negative count or a string outside guest memory.
@@ -1141,29 +927,17 @@ impl super::Loader {
             .collect()
     }
 
-    pub(super) fn set_current_pos(&self, hps: u32, pos: (i32, i32)) {
-        if let Some(ps) = self.shared.window_mgr.lock_or_recover().ps_map.get_mut(&hps) {
-            ps.current_pos = pos;
-        }
+    /// `count` (0 – [`MAX_POLYLINE_POINTS`]) POINTLs at `ptr`.
+    fn read_counted_points(&self, count: i32, ptr: u32) -> Result<Vec<(i32, i32)>, u32> {
+        if !(0..=MAX_POLYLINE_POINTS).contains(&count) { return Err(PMERR_INV_LENGTH_OR_COUNT); }
+        (0..count as u32).map(|i| self.read_pointl(ptr.wrapping_add(i * POINTL_SIZE))).collect::<Option<_>>()
+            .ok_or(PMERR_INV_COORDINATE)
     }
 
-    /// Draw a GpiBox-style rectangle: `control` is `DRO_FILL`,
-    /// `DRO_OUTLINE` or `DRO_OUTLINEFILL`.
-    fn draw_box(&self, t: &PsTarget, (x1, y1, x2, y2): (i32, i32, i32, i32), control: u32) {
-        // Patterned fills and wide or styled outlines go through the shape
-        // rasteriser; plain boxes keep the cheaper box primitive.
-        let plain_outline = t.line_width == 1 && line_style(t.line_type) == Some(SOLID_LINE);
-        if !t.pattern.is_solid() || !plain_outline {
-            self.draw_area(t, vec![(x1, y1), (x2, y1), (x2, y2), (x1, y2)], control);
-            return;
-        }
-        let mut parts = Vec::with_capacity(2);
-        if control == DRO_FILL || control == DRO_OUTLINEFILL { parts.push(true); }
-        if control == DRO_OUTLINE || control == DRO_OUTLINEFILL { parts.push(false); }
-        for fill in parts {
-            let Paint { color, mix, .. } = t.of(if fill { Prim::Area } else { Prim::Line });
-            self.draw_ps(t, DrawOp::Box { x1, y1, x2, y2, color, fill, mix });
-        }
+    pub(super) fn set_current_pos(&self, hps: u32, pos: (i32, i32)) -> Result<(), u32> {
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        wm.ps_map.get_mut(&hps).ok_or(PMERR_INV_HPS)?.current_pos = pos;
+        Ok(())
     }
 
     /// The codepage text of presentation space `hps` is in (`GpiSetCp`): the

@@ -3558,9 +3558,10 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `WinDestroyPointer`, `WinQueryPointerInfo` | `INVALID_HPTR` |
 | `WinDispatchMsg` | *`PARAMETER_OUT_OF_RANGE`*, the window's own |
 | `WinDlgBox` | `ATOM_NAME_NOT_FOUND`, `INVALID_HWND`, `INVALID_INTEGER_ATOM`, *`INVALID_PARAMETERS`*, `RESOURCE_NOT_FOUND` |
-| `WinDrawBitmap`, `WinDrawText` | `INVALID_FLAG`, *`INV_HPS`* |
+| `WinDrawBitmap` | `INVALID_FLAG`, *`INV_HBITMAP`*, *`INV_HPS`* |
 | `WinDrawBorder` | `INVALID_FLAG`, `INV_DRAW_BORDER_OPTION`, *`INV_HPS`* |
 | `WinDrawPointer` | `INVALID_FLAG`, `INVALID_HPTR`, *`INV_HPS`* |
+| `WinDrawText` | `INVALID_FLAG`, *`INV_HPS`* |
 | `WinEnablePhysInput`, `WinGetMaxPosition`, `WinGetMinPosition`, `WinIsPhysInputEnabled`, `WinLockWindowUpdate`, `WinPopupMenu`, `WinQueryDlgItemTextLength` | *`INVALID_HWND`* |
 | `WinEndEnumWindows`, `WinGetNextWindow` | `INVALID_HENUM` |
 | `WinEndPaint`, `WinReleasePS` | *`INV_HPS`* |

@@ -356,7 +356,11 @@ pub struct CoordState {
     /// `None` = the default viewport.
     pub viewport: Option<Rectl>,
     pub model: MatrixLf,
+    /// The viewing transform in force: the open or drawn segment's, unity
+    /// outside segments.
     pub viewing: MatrixLf,
+    /// `GpiSetViewingTransformMatrix`: that of the segments opened next.
+    pub next_viewing: MatrixLf,
     pub default_view: MatrixLf,
     /// `GpiSetViewingLimits` (model space, inclusive); `None` = widest.
     pub viewing_limits: Option<Rectl>,
@@ -376,6 +380,7 @@ impl Default for CoordState {
             viewport: None,
             model: MatrixLf::IDENTITY,
             viewing: MatrixLf::IDENTITY,
+            next_viewing: MatrixLf::IDENTITY,
             default_view: MatrixLf::IDENTITY,
             viewing_limits: None,
             default_viewing_limits: None,
@@ -481,6 +486,9 @@ impl CoordState {
     /// and top; `None` when neither is set. A rotated limit is replaced by
     /// its bounding box (Warpine's approximation).
     pub fn device_limits(&self) -> Option<RRect> {
+        // Limits the wrong way round are a null rectangle: all is clipped.
+        let null = |r: &Option<Rectl>| r.is_some_and(|r| r.x_left > r.x_right || r.y_bottom > r.y_top);
+        if null(&self.viewing_limits) || null(&self.graphics_field) { return Some(RRect::new(0, 0, 0, 0)); }
         let mut out: Option<RRect> = None;
         let mut limit = |r: Rectl, from: u32| {
             let Ok(m) = self.convert(from, CVTC_DEVICE) else { return };

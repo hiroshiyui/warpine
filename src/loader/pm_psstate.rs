@@ -255,6 +255,7 @@ pub(super) fn reset_ps(wm: &mut WindowManager, hps: u32, level: u32) {
         ps.clip_region = old.clip_region;
         ps.coords.default_view = old.coords.default_view;
         ps.coords.viewing = old.coords.viewing;
+        ps.coords.next_viewing = old.coords.next_viewing;
         ps.coords.graphics_field = old.coords.graphics_field;
     }
     if level != GRES_ALL {
@@ -483,7 +484,7 @@ mod tests {
         let kept = |l: &super::Loader| {
             let wm = l.shared.window_mgr.lock_or_recover();
             let s = &wm.ps_map[&hps].segments;
-            (s.kept, s.list.len(), s.mode)
+            (s.bytes(), s.chain().len(), s.mode)
         };
         let draw_into = |id: u32| {
             assert_eq!(gpi(&l, OPEN_SEGMENT, &[hps, id]), 1);
@@ -500,7 +501,7 @@ mod tests {
         {
             let wm = l.shared.window_mgr.lock_or_recover();
             let saved = &wm.ps_map[&hps].saved[0].ps.segments;
-            assert!(saved.list.is_empty() && saved.kept_bytes.get() == 0, "no copy in the saved level");
+            assert!(saved.chain().is_empty() && saved.bytes() == 0, "no copy in the saved level");
         }
         draw_into(2);
         assert_eq!(gpi(&l, RESTORE_PS, &[hps, 1]), 1);

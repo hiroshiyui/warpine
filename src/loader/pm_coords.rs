@@ -33,6 +33,8 @@
 
 use super::constants::*;
 use super::mutex_ext::MutexExt;
+use super::pm_area::Part;
+use super::pm_element::Element;
 use super::pm_rect::Rectl;
 use super::pm_xform::{self, Affine, CoordState, MatrixLf, Xform, MATRIX_ELEMENTS};
 use super::Loader;
@@ -51,14 +53,6 @@ enum Which {
     Model,
     Viewing,
     DefaultView,
-}
-
-fn matrix_of(c: &mut CoordState, which: Which) -> &mut MatrixLf {
-    match which {
-        Which::Model => &mut c.model,
-        Which::Viewing => &mut c.viewing,
-        Which::DefaultView => &mut c.default_view,
-    }
 }
 
 impl Loader {
@@ -158,12 +152,12 @@ impl Loader {
             552 => {
                 // GpiSetViewingLimits(HPS hps, PRECTL prclLimits) → BOOL
                 let (hps, prcl) = (arg(4), arg(8));
-                let Some(r) = self.read_rectl(prcl) else { return Some(self.coords_fail(tid, PMERR_INV_VIEWING_LIMITS)) };
-                if !rect_in_range(r) || r.x_right < r.x_left || r.y_top < r.y_bottom {
-                    return Some(self.coords_fail(tid, PMERR_INV_VIEWING_LIMITS));
-                }
+                // The wrong way round they are a null rectangle.
+                let Some(r) = self.read_rectl(prcl).filter(|&r| rect_in_range(r)) else {
+                    return Some(self.coords_fail(tid, PMERR_INV_COORDINATE));
+                };
                 let limits = (r != pm_xform::WIDEST_LIMITS).then_some(r);
-                self.update_coords(tid, hps, |c| { c.viewing_limits = limits; Ok(()) })
+                self.element(tid, hps, Element::ViewingLimits(limits))
             }
             572 => {
                 // GpiSetDefViewingLimits(HPS hps, PRECTL prclLimits) → BOOL:
@@ -217,18 +211,27 @@ impl Loader {
     }
 
     /// Change the coordinate state of `hps` with `f` and refresh its clip
-    /// (limits follow the transforms); TRUE, or FALSE with the error.
-    fn update_coords(&self, tid: u32, hps: u32, f: impl FnOnce(&mut CoordState) -> Result<(), u32>) -> u32 {
+    /// (limits follow the transforms); nothing changes on an error.
+    pub(super) fn change_coords(&self, hps: u32, f: impl FnOnce(&mut CoordState) -> Result<(), u32>) -> Result<(), u32> {
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        let Some(ps) = wm.ps_map.get_mut(&hps) else { drop(wm); return self.coords_fail(tid, PMERR_INV_HPS) };
+        let ps = wm.ps_map.get_mut(&hps).ok_or(PMERR_INV_HPS)?;
         let mut next = ps.coords.clone();
-        if let Err(e) = f(&mut next) {
-            drop(wm);
-            return self.coords_fail(tid, e);
-        }
+        f(&mut next)?;
         ps.coords = next;
         wm.refresh_clip(hps);
-        1
+        Ok(())
+    }
+
+    /// [`Self::change_coords`] as a call: TRUE, or FALSE with the error.
+    fn update_coords(&self, tid: u32, hps: u32, f: impl FnOnce(&mut CoordState) -> Result<(), u32>) -> u32 {
+        self.gpi_done(tid, self.change_coords(hps, f))
+    }
+
+    /// GpiSetModelTransformMatrix; in an area or path bracket it starts a
+    /// new figure.
+    pub(super) fn change_model(&self, hps: u32, matrix: &MatrixLf, option: u32) -> Result<(), u32> {
+        self.change_coords(hps, |c| { c.model = c.model.combine(&matrix.affine(), option)?; Ok(()) })?;
+        self.figure_part(hps, Part::Move).unwrap_or(Ok(()))
     }
 
     fn query_rect(&self, tid: u32, hps: u32, prcl: u32, f: impl FnOnce(&CoordState) -> Rectl) -> u32 {
@@ -257,35 +260,39 @@ impl Loader {
     }
 
     fn set_matrix(&self, tid: u32, hps: u32, count: i32, ptr: u32, opts: u32, which: Which) -> u32 {
-        if !self.check_hps(tid, hps) { return GPI_ERROR; }
         if opts > TRANSFORM_PREEMPT { return self.coords_fail(tid, PMERR_INV_TRANSFORM_TYPE); }
-        if let Which::DefaultView = which {
-            // "cannot be called inside a path or area bracket".
-            let wm = self.shared.window_mgr.lock_or_recover();
-            let Some(ps) = wm.ps_map.get(&hps) else { drop(wm); return self.coords_fail(tid, PMERR_INV_HPS) };
-            let err = if ps.area.is_some() { Some(PMERR_INV_IN_AREA) }
-                else if matches!(ps.path, Some(super::pm_area::PathState::Open(_))) { Some(PMERR_INV_IN_PATH) }
-                else { None };
-            drop(wm);
-            if let Some(e) = err { return self.coords_fail(tid, e); }
+        let matrix = match self.read_matrix(count, ptr) { Ok(m) => m, Err(e) => return self.coords_fail(tid, e) };
+        match which {
+            Which::Model => self.element(tid, hps, Element::Model { matrix, option: opts }),
+            Which::Viewing if opts != TRANSFORM_REPLACE => self.coords_fail(tid, PMERR_INV_TRANSFORM_TYPE),
+            // It holds for the segments opened next, and for nothing outside
+            // a segment.
+            Which::Viewing => self.with_normal_ps(tid, hps, GPI_ERROR, |ps| {
+                ps.outside_segment()?;
+                ps.coords.next_viewing = matrix;
+                Ok(GPI_OK)
+            }),
+            Which::DefaultView => {
+                // "cannot be called inside a path or area bracket".
+                let outside = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map_or(Err(PMERR_INV_HPS), |ps| ps.outside_brackets());
+                self.gpi_done(tid, outside.and_then(|()| self.change_coords(hps, |c| {
+                    c.default_view = c.default_view.combine(&matrix.affine(), opts)?;
+                    Ok(())
+                })))
+            }
         }
-        let new = match self.read_matrix(count, ptr) {
-            Ok(m) => m.affine(),
-            Err(e) => return self.coords_fail(tid, e),
-        };
-        self.update_coords(tid, hps, |c| {
-            let m = matrix_of(c, which);
-            *m = m.combine(&new, opts)?;
-            Ok(())
-        })
     }
 
     fn query_matrix(&self, tid: u32, hps: u32, count: i32, ptr: u32, which: Which) -> u32 {
         if !(0..=MATRIX_ELEMENTS as i32).contains(&count) { return self.coords_fail(tid, PMERR_INV_LENGTH_OR_COUNT); }
         let m = {
-            let mut wm = self.shared.window_mgr.lock_or_recover();
-            let Some(ps) = wm.ps_map.get_mut(&hps) else { drop(wm); return self.coords_fail(tid, PMERR_INV_HPS) };
-            *matrix_of(&mut ps.coords, which)
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let Some(ps) = wm.ps_map.get(&hps) else { drop(wm); return self.coords_fail(tid, PMERR_INV_HPS) };
+            match which {
+                Which::Model => ps.coords.model,
+                Which::Viewing => ps.coords.next_viewing,
+                Which::DefaultView => ps.coords.default_view,
+            }
         };
         if self.write_matrix(&m, count as usize, ptr) { 1 } else { self.coords_fail(tid, PMERR_INV_MATRIX_ELEMENT) }
     }
@@ -336,6 +343,7 @@ fn rect_in_range(r: Rectl) -> bool {
 #[cfg(test)]
 mod tests {
     use super::super::constants::*;
+    use super::super::mutex_ext::MutexExt;
     use super::super::pm_region::testing::*;
 
     // PMGPI ordinals (doc/os2_ordinals.md).
@@ -356,6 +364,8 @@ mod tests {
     const QUERY_VIEWING_LIMITS: u32 = 490;
     const SET_GRAPHICS_FIELD: u32 = 526;
     const QUERY_GRAPHICS_FIELD: u32 = 454;
+    const OPEN_SEGMENT: u32 = 408;
+    const CLOSE_SEGMENT: u32 = 361;
     const BEGIN_AREA: u32 = 352;
 
     const MAT: u32 = 0x5000;
@@ -424,6 +434,11 @@ mod tests {
     fn viewing_and_default_view_matrices() {
         let (l, _, hps) = setup();
         put_matrix(&l, &[ONE, 0, 0, 0, ONE, 0, 3, 4, 1]);
+        let options = |v| l.shared.window_mgr.lock_or_recover().ps_map.get_mut(&hps).unwrap().coords.options = v;
+        options(GPIT_MICRO);
+        assert_eq!(gpi(&l, SET_VIEWING, &[hps, 9, MAT, TRANSFORM_REPLACE]), 0, "a micro PS has no segments");
+        assert_eq!(last_error(&l), PMERR_INV_MICROPS_FUNCTION);
+        options(GPIT_NORMAL);
         assert_eq!(gpi(&l, SET_VIEWING, &[hps, 9, MAT, TRANSFORM_REPLACE]), 1);
         put_matrix(&l, &[ONE / 2, 0, 0, 0, ONE / 2, 0, 0, 0, 1]);
         assert_eq!(gpi(&l, SET_DEFAULT_VIEW, &[hps, 9, MAT, TRANSFORM_REPLACE]), 1);
@@ -431,10 +446,21 @@ mod tests {
         assert_eq!(get_matrix(&l)[6..8], [3, 4]);
         gpi(&l, QUERY_DEFAULT_VIEW, &[hps, 9, MAT]);
         assert_eq!(get_matrix(&l)[0], ONE / 2);
-        // World (10, 20) → model (10, 20) → default page (13, 24) → page (6.5, 12) → device.
-        put_points(&l, PTS, &[(10, 20)]);
-        assert_eq!(gpi(&l, CONVERT, &[hps, CVTC_WORLD, CVTC_DEVICE, 1, PTS]), 1);
-        assert_eq!(get_points(&l, 1), [(7, 12)]);
+        // World (10, 20) → model (10, 20) → default page (13, 24) → page
+        // (6.5, 12) → device in a segment; outside there is no viewing
+        // transform.
+        let convert = || {
+            put_points(&l, PTS, &[(10, 20)]);
+            assert_eq!(gpi(&l, CONVERT, &[hps, CVTC_WORLD, CVTC_DEVICE, 1, PTS]), 1);
+            get_points(&l, 1)[0]
+        };
+        assert_eq!(convert(), (5, 10));
+        assert_eq!(gpi(&l, OPEN_SEGMENT, &[hps, 1]), 1);
+        assert_eq!(convert(), (7, 12));
+        assert_eq!(gpi(&l, SET_VIEWING, &[hps, 9, MAT, TRANSFORM_REPLACE]), 0);
+        assert_eq!(last_error(&l), PMERR_INV_IN_SEG);
+        assert_eq!(gpi(&l, CLOSE_SEGMENT, &[hps]), 1);
+        assert_eq!(convert(), (5, 10));
         // Not inside an area bracket.
         assert_eq!(gpi(&l, BEGIN_AREA, &[hps, 0]), 1);
         assert_eq!(gpi(&l, SET_DEFAULT_VIEW, &[hps, 0, 0, TRANSFORM_REPLACE]), 0);
@@ -515,7 +541,7 @@ mod tests {
         assert_eq!(last_error(&l), PMERR_INV_COORDINATE);
         put_rects(&l, RC, &[(0, i32::MIN, 10, 10)]);
         assert_eq!(gpi(&l, SET_VIEWING_LIMITS, &[hps, RC]), 0);
-        assert_eq!(last_error(&l), PMERR_INV_VIEWING_LIMITS);
+        assert_eq!(last_error(&l), PMERR_INV_COORDINATE);
         assert_eq!(gpi(&l, SET_GRAPHICS_FIELD, &[hps, RC]), 0);
         assert_eq!(last_error(&l), PMERR_INV_GRAPHICS_FIELD);
     }
@@ -540,8 +566,9 @@ mod tests {
         let w = super::pm_xform::COORD_LIMIT;
         assert_eq!(get_rect(&l, RC), (-w, -w, w, w), "widest");
         put_rects(&l, RC, &[(5, 5, 1, 9)]);
-        assert_eq!(gpi(&l, SET_VIEWING_LIMITS, &[hps, RC]), 0);
-        assert_eq!(last_error(&l), PMERR_INV_VIEWING_LIMITS);
+        assert_eq!(gpi(&l, SET_VIEWING_LIMITS, &[hps, RC]), 1, "a null rectangle");
+        assert_eq!(l.shared.window_mgr.lock_or_recover().ps_map[&hps].coords.device_limits(),
+                   Some(crate::gui::region::RRect::new(0, 0, 0, 0)), "clips everything");
         put_rects(&l, RC, &[(1, 2, 3, 4)]);
         assert_eq!(gpi(&l, SET_VIEWING_LIMITS, &[hps, RC]), 1);
         put_rects(&l, RC, &[(0, 0, 0, 0)]);
