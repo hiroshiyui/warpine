@@ -21,9 +21,11 @@
 //!   the paper its job properties name (`DEVOPENSTRUC.pdriv`, ADR-0238,
 //!   `print_forms.rs`), which `DevQueryCaps` and `DevQueryHardcopyCaps`
 //!   tell. `OD_INFO` naming the printer gives its values without a page.
-//! * `DevEscape` on Warpine's other device contexts (memory, information,
-//!   window) implements no escape: `DEVESC_NOTIMPLEMENTED`; on an unknown
-//!   one `DEVESC_ERROR` with `PMERR_INV_HDC`.
+//! * `DevEscape` with a code nothing implements is `DEVESC_NOTIMPLEMENTED`,
+//!   with `PMERR_ESC_CODE_NOT_SUPPORTED` left; so is every one on Warpine's
+//!   other device contexts (memory, information, window), but that the
+//!   printer's information one tells which the printer has. A code outside
+//!   the published ranges is `PMERR_INV_ESC_CODE`.
 //! * `DevPostDeviceModes` (the driver's job properties and their dialog) is
 //!   `pm_jobdlg.rs`'s.
 //!
@@ -92,6 +94,12 @@ pub const DEVESC_ENDDOC: u32 = 8151;
 pub const DEVESC_ABORTDOC: u32 = 8153;
 pub const DEVESC_NEWFRAME: u32 = 16300;
 pub const DEVESC_RAWDATA: u32 = 16303;
+/// The last code a driver may have an escape for (its own begin at 32768).
+const LAST_ESCAPE: u32 = 65535;
+/// The errors of `DevEscape` (`<pmerr.h>`).
+const PMERR_ESC_CODE_NOT_SUPPORTED: u32 = 0x202B;
+const PMERR_INV_ESC_CODE: u32 = 0x206D;
+const PMERR_INV_ESCAPE_DATA: u32 = 0x206E;
 /// `DEV_OK` (`<pmdev.h>`): an escape that worked.
 pub const DEV_OK_ESC: i32 = 1;
 /// Where its jobs go: OS/2's spool path.
@@ -353,7 +361,7 @@ impl Loader {
     pub fn spl_qm_open(&self, tid: u32, count: u32, pqmdop: u32) -> u32 {
         use super::mutex_ext::MutexExt;
         if (count as i32) <= 0 { return self.spl_fail(tid, PMERR_SPL_INV_LENGTH_OR_COUNT); }
-        let Some(data) = self.open_data(count, pqmdop) else { return self.spl_fail(tid, PMERR_INVALID_PARM) };
+        let Some(data) = self.open_data(count, pqmdop).filter(|_| pqmdop != 0) else { return self.spl_fail(tid, PMERR_INVALID_PARM) };
         if !data.queue.is_empty() && !data.queue.eq_ignore_ascii_case(PDF_QUEUE) { return self.spl_fail(tid, PMERR_SPL_QUEUE_NOT_FOUND); }
         if !data.driver.is_empty() && !print_forms::is_driver(&data.driver) { return self.spl_fail(tid, PMERR_INV_DRIVER_NAME); }
         if matches!(data.given, Given::Foreign) { return self.spl_fail(tid, PMERR_INV_DRIVER_DATA); }
@@ -374,6 +382,7 @@ impl Loader {
 
     /// `SplQmStartDoc(hspl, pszDocName)`.
     pub fn spl_qm_start_doc(&self, tid: u32, hspl: u32, name: u32) -> u32 {
+        if name != 0 && self.guest_read::<u8>(name).is_none() { return self.spl_fail(tid, PMERR_INVALID_PARM); }
         let doc: String = if name == 0 { String::new() } else { self.read_guest_string(name).chars().take(MAX_DOC_NAME).collect() };
         self.with_spool_job(tid, hspl, |job| {
             if job.doc.is_some() { return Err(PMERR_ENDDOC_NOT_ISSUED); }
@@ -459,23 +468,30 @@ impl Loader {
     #[allow(clippy::too_many_arguments)]
     fn dev_escape(&self, tid: u32, hdc: u32, code: u32, in_count: u32, in_data: GuestPtr, pout_count: u32, out_data: u32) -> i32 {
         use super::mutex_ext::MutexExt;
+        let fail = |error: u32| { self.pm_error(tid, error); DEVESC_ERROR };
         let dc = self.shared.window_mgr.lock_or_recover().dcs.get(&hdc).copied();
+        if dc.is_none() { return fail(PMERR_INV_HDC); }
+        if code > LAST_ESCAPE { return fail(PMERR_INV_ESC_CODE); }
         let page = match dc {
-            None => { self.pm_error(tid, PMERR_INV_HDC); return DEVESC_ERROR; }
             Some(DeviceContext::Printer(page, _)) => page,
-            Some(_) => return DEVESC_NOTIMPLEMENTED,
+            // What the printer can do may be asked without one.
+            Some(DeviceContext::PrinterInfo(_)) if code == DEVESC_QUERYESCSUPPORT => 0,
+            _ => { self.pm_error(tid, PMERR_ESC_CODE_NOT_SUPPORTED); return DEVESC_NOTIMPLEMENTED; }
         };
         match code {
             DEVESC_QUERYESCSUPPORT => {
-                let asked = if in_count >= 4 { self.read_at::<u32>(in_data) } else { None };
-                match asked {
+                if (in_count as i32) < 4 { return fail(PMERR_INV_LENGTH_OR_COUNT); }
+                match self.read_at::<u32>(in_data) {
+                    None => fail(PMERR_INV_ESCAPE_DATA),
                     Some(DEVESC_QUERYESCSUPPORT | DEVESC_STARTDOC | DEVESC_ENDDOC | DEVESC_ABORTDOC | DEVESC_NEWFRAME | DEVESC_RAWDATA) => DEV_OK_ESC,
                     _ => DEVESC_NOTIMPLEMENTED,
                 }
             }
             DEVESC_STARTDOC => {
-                let n = (in_count as usize).min(MAX_DOC_NAME);
-                let bytes = if in_data.is_null() || n == 0 { Vec::new() } else { self.read_bytes_at(in_data, n).unwrap_or_default() };
+                let Ok(n) = usize::try_from(in_count as i32) else { return fail(PMERR_INV_LENGTH_OR_COUNT) };
+                let n = n.min(MAX_DOC_NAME);
+                let bytes = if in_data.is_null() || n == 0 { Some(Vec::new()) } else { self.read_bytes_at(in_data, n) };
+                let Some(bytes) = bytes else { return fail(PMERR_INV_ESCAPE_DATA) };
                 let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
                 let doc = super::codepage::cp_decode(&bytes[..end], self.thread_codepage(tid));
                 let mut wm = self.shared.window_mgr.lock_or_recover();
@@ -484,11 +500,11 @@ impl Loader {
                 clear_page(&mut wm, page);
                 DEV_OK_ESC
             }
-            DEVESC_NEWFRAME => if self.finish_page(hdc, page) { DEV_OK_ESC } else { DEVESC_ERROR },
+            DEVESC_NEWFRAME => if self.finish_page(hdc, page) { DEV_OK_ESC } else { fail(PMERR_SPL_NO_DISK_SPACE) },
             DEVESC_RAWDATA => {
                 let len = in_count as usize;
-                if in_count as i32 <= 0 || len > MAX_JOB_BYTES { self.pm_error(tid, PMERR_INV_LENGTH_OR_COUNT); return DEVESC_ERROR; }
-                let Some(data) = self.read_bytes_at(in_data, len) else { self.pm_error(tid, PMERR_INVALID_PARAMETERS); return DEVESC_ERROR };
+                if in_count as i32 <= 0 || len > MAX_JOB_BYTES { return fail(PMERR_INV_LENGTH_OR_COUNT); }
+                let Some(data) = self.read_bytes_at(in_data, len) else { return fail(PMERR_INV_ESCAPE_DATA) };
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 let held = held_bytes(&wm);
                 match wm.print_jobs.get_mut(&hdc) {
@@ -496,8 +512,7 @@ impl Loader {
                     _ => {}
                 }
                 drop(wm);
-                self.pm_error(tid, PMERR_SPL_NO_DISK_SPACE);
-                DEVESC_ERROR
+                fail(PMERR_SPL_NO_DISK_SPACE)
             }
             DEVESC_ABORTDOC => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
@@ -512,9 +527,9 @@ impl Loader {
                     .map_or((false, false), |j| (!j.pages.is_empty(), !j.raw.is_empty()));
                 let blank = some && page_surface(&self.shared.window_mgr, page)
                     .is_none_or(|s| s.lock_or_recover().buffer.iter().all(|p| p & PAGE_WHITE == PAGE_WHITE));
-                if !raw && !blank && !self.finish_page(hdc, page) { return DEVESC_ERROR; }
+                if !raw && !blank && !self.finish_page(hdc, page) { return fail(PMERR_SPL_NO_DISK_SPACE); }
                 let job = self.shared.window_mgr.lock_or_recover().print_jobs.insert(hdc, PrintJob::default()).unwrap_or_default();
-                let Some(id) = self.write_spool_file(&job) else { return DEVESC_ERROR };
+                let Some(id) = self.write_spool_file(&job) else { return fail(PMERR_SPL_NO_DISK_SPACE) };
                 // The job's number, a USHORT, when the program left room.
                 if pout_count != 0 && self.guest_read::<i32>(pout_count).is_some_and(|n| n >= 2)
                     && out_data != 0 && self.guest_write::<u16>(out_data, id).is_some()
@@ -525,7 +540,7 @@ impl Loader {
                 }
                 DEV_OK_ESC
             }
-            _ => DEVESC_NOTIMPLEMENTED,
+            _ => { self.pm_error(tid, PMERR_ESC_CODE_NOT_SUPPORTED); DEVESC_NOTIMPLEMENTED }
         }
     }
 
@@ -853,7 +868,7 @@ mod tests {
         }
         let foreign = open_data(&l, "PDF", "PDF", b"\x30\0\0\0another driver's");
         assert_eq!((spl(&l, 301, &[0, 3, foreign]), last_error(&l)), (SPL_ERROR, PMERR_INV_DRIVER_DATA));
-        assert_eq!((spl(&l, 301, &[0, 1, 0xFFFF_FFF0]), last_error(&l)), (SPL_ERROR, PMERR_INVALID_PARM));
+        for data in [0, 0xFFFF_FFF0] { assert_eq!((spl(&l, 301, &[0, 1, data]), last_error(&l)), (SPL_ERROR, PMERR_INVALID_PARM)); }
         for (ord, args) in [(302, vec![1, 0]), (303, vec![1]), (304, vec![1, 4, BUF]), (305, vec![1]), (306, vec![1]), (308, vec![1])] {
             assert_eq!((spl(&l, ord, &args), last_error(&l)), (SPL_ERROR, PMERR_SPL_INV_HSPL), "ordinal {ord}");
         }
@@ -875,6 +890,16 @@ mod tests {
         fails(302, &[hspl, 0], PMERR_SPL_INV_HSPL);
         let given: Vec<u32> = (0..=MAX_SPOOL_HANDLES).map(|_| spl(&l, 301, &[0, 1, name])).collect();
         assert_eq!(given.iter().filter(|&&h| h != SPL_ERROR).count(), MAX_SPOOL_HANDLES);
+    }
+
+    #[test]
+    fn a_job_that_cannot_be_written_is_told() {
+        let (l, dir) = with_drive();
+        std::fs::write(dir.path().join("SPOOL"), b"no folder").unwrap();
+        let hspl = spl(&l, 301, &[0, 1, open_data(&l, "", "", &[])]);
+        assert_eq!((spl(&l, 302, &[hspl, 0]), spl(&l, 304, &[hspl, 1, BUF])), (1, 1));
+        assert_eq!((spl(&l, 303, &[hspl]), last_error(&l)), (SPL_ERROR, PMERR_SPL_NO_DISK_SPACE));
+        assert_eq!((spl(&l, 302, &[hspl, 0xFFFF_FFF0]), last_error(&l)), (SPL_ERROR, PMERR_INVALID_PARM), "a name that is no memory");
     }
 
     /// Jobs are bounded, one alone and a process's together.
@@ -917,9 +942,19 @@ mod tests {
         assert_eq!(held(&l), (0, MAX_JOB_PAGES + 1));
         l.shared.window_mgr.lock_or_recover().print_jobs.insert(0x6000, PrintJob { bytes: MAX_PROCESS_JOB_BYTES, ..Default::default() });
         assert_eq!((escape(DEVESC_RAWDATA, 1, BUF), last_error(&l)), (DEVESC_ERROR, PMERR_SPL_NO_DISK_SPACE));
-        for (count, data, error) in [(0, BUF, PMERR_INV_LENGTH_OR_COUNT), (u32::MAX, BUF, PMERR_INV_LENGTH_OR_COUNT), (16, 0xFFFF_FFF8, PMERR_INVALID_PARAMETERS)] {
+        for (count, data, error) in [(0, BUF, PMERR_INV_LENGTH_OR_COUNT), (u32::MAX, BUF, PMERR_INV_LENGTH_OR_COUNT), (16, 0xFFFF_FFF8, PMERR_INV_ESCAPE_DATA)] {
             assert_eq!((escape(DEVESC_RAWDATA, count, data), last_error(&l)), (DEVESC_ERROR, error));
         }
+        for (code, count, data, error) in [(DEVESC_QUERYESCSUPPORT, 3, BUF, PMERR_INV_LENGTH_OR_COUNT), (DEVESC_QUERYESCSUPPORT, 4, 0xFFFF_FFF8, PMERR_INV_ESCAPE_DATA),
+                                           (DEVESC_STARTDOC, u32::MAX, BUF, PMERR_INV_LENGTH_OR_COUNT), (DEVESC_STARTDOC, 8, 0xFFFF_FFF8, PMERR_INV_ESCAPE_DATA),
+                                           (LAST_ESCAPE + 1, 0, 0, PMERR_INV_ESC_CODE), (u32::MAX, 0, 0, PMERR_INV_ESC_CODE)] {
+            assert_eq!((escape(code, count, data), last_error(&l)), (DEVESC_ERROR, error), "{code} {count}");
+        }
+        assert_eq!((escape(8159, 0, 0), last_error(&l)), (DEVESC_NOTIMPLEMENTED, PMERR_ESC_CODE_NOT_SUPPORTED));
+        // A job that is too large for one more page, or for its file.
+        assert_eq!(escape(DEVESC_STARTDOC, 0, 0), DEV_OK_ESC);
+        l.shared.window_mgr.lock_or_recover().print_jobs.get_mut(&hdc).unwrap().bytes = usize::MAX;
+        for code in [DEVESC_NEWFRAME, DEVESC_ENDDOC] { assert_eq!((escape(code, 0, 0), last_error(&l)), (DEVESC_ERROR, PMERR_SPL_NO_DISK_SPACE), "{code}"); }
     }
 
     /// A `DEVOPENSTRUC` at `BUF` with these fields, strings and data after it.
@@ -1043,6 +1078,11 @@ mod tests {
     fn other_devices_have_no_escapes() {
         let l = Loader::new_mock();
         let hdc = l.shared.window_mgr.lock_or_recover().open_dc(crate::loader::pm_types::DeviceContext::Memory);
+        let printer = l.dev_open_dc(0, OD_INFO, 3, open_data(&l, "PDF", "PDF", &[]), 0);
+        l.guest_write::<u32>(BUF, DEVESC_STARTDOC).unwrap();
+        for (hdc, code, result) in [(hdc, DEVESC_QUERYESCSUPPORT, DEVESC_NOTIMPLEMENTED), (printer, DEVESC_QUERYESCSUPPORT, DEV_OK_ESC), (printer, DEVESC_STARTDOC, DEVESC_NOTIMPLEMENTED)] {
+            assert_eq!(l.dev_escape(0, hdc, code, 4, GuestPtr::narrow(BUF), 0, 0), result);
+        }
         let arg = |args: [u32; 6]| move |off: u64| args[(off / 4) as usize - 1];
         assert_eq!(l.handle_print_call(0, 605, &arg([hdc, 8150, 0, 0, 0, 0])), Some(DEVESC_NOTIMPLEMENTED as u32));
         assert_eq!(l.handle_print_call(0, 605, &arg([0xBAD, 8150, 0, 0, 0, 0])), Some(DEVESC_ERROR as u32));

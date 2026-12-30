@@ -3538,6 +3538,19 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `PrfQueryProgramTitles` | *`BUFFER_TOO_SMALL`*, *`INVALID_INI_FILE_HANDLE`*, *`INVALID_PARM`* |
 | `PrfReset` | *`INI_FILE_IS_SYS_OR_USER`*, *`INVALID_PARM`*, `OPENING_INI_FILE` |
 | `PrfWriteProfileData`, `PrfWriteProfileString` | *`INI_FILE_CORRUPT`*, *`INI_WRITE_FAIL`*, *`INVALID_INI_FILE_HANDLE`*, `INVALID_PARM`, *`OPENING_INI_FILE`* |
+| `SplEnumDevice` | `INVALID_LEVEL`, `INVALID_PARAMETER`, `MORE_DATA`, *`NERR_BufTooSmall`*, `NERR_InvalidComputer` |
+| `SplEnumDriver`, `SplEnumQueueProcessor` | `INVALID_LEVEL`, `INVALID_PARAMETER`, `NERR_BufTooSmall`, `NERR_InvalidComputer` |
+| `SplEnumPort`, `SplEnumQueue` | `INVALID_LEVEL`, `INVALID_PARAMETER`, `MORE_DATA`, `NERR_BufTooSmall`, `NERR_InvalidComputer` |
+| `SplEnumPrinter` | `INVALID_LEVEL`, `INVALID_PARAMETER`, `MORE_DATA`, `NERR_BufTooSmall`, *`NERR_InvalidComputer`* |
+| `SplQmAbort` | `SPL_INV_HSPL` |
+| `SplQmAbortDoc` | `SPL_INV_HSPL`, `STARTDOC_NOT_ISSUED` |
+| `SplQmClose` | `ENDDOC_NOT_ISSUED`, `SPL_INV_HSPL` |
+| `SplQmEndDoc` | `SPL_INV_HSPL`, `SPL_NO_DATA`, *`SPL_NO_DISK_SPACE`*, *`STARTDOC_NOT_ISSUED`* |
+| `SplQmOpen` | `INVALID_PARM`, *`INV_DRIVER_DATA`*, *`INV_DRIVER_NAME`*, *`SPL_INV_DATATYPE`*, `SPL_INV_LENGTH_OR_COUNT`, `SPL_QUEUE_NOT_FOUND` |
+| `SplQmStartDoc` | `ENDDOC_NOT_ISSUED`, `INVALID_PARM`, `SPL_INV_HSPL` |
+| `SplQmWrite` | `INVALID_PARM`, `SPL_INV_HSPL`, `SPL_INV_LENGTH_OR_COUNT`, `SPL_NO_DISK_SPACE`, `STARTDOC_NOT_ISSUED` |
+| `SplQueryDevice` | `INVALID_LEVEL`, `INVALID_PARAMETER`, `MORE_DATA`, `NERR_BufTooSmall`, `NERR_DestNotFound`, `NERR_InvalidComputer` |
+| `SplQueryQueue` | `INVALID_LEVEL`, `INVALID_PARAMETER`, `MORE_DATA`, `NERR_BufTooSmall`, `NERR_InvalidComputer`, `NERR_QNotFound` |
 | `WinAddAtom`, `WinFindAtom` | `ATOM_NAME_NOT_FOUND`, `INVALID_ATOM_NAME`, `INVALID_HATOMTBL`, `INVALID_INTEGER_ATOM` |
 | `WinAddSwitchEntry`, `WinCreateSwitchEntry` | *`INVALID_PARM`*, `INVALID_SESSION_ID`, `INVALID_WINDOW`, `NO_SPACE` |
 | `WinAlarm` | `INVALID_HWND`, `INVALID_PARM` |
@@ -5227,9 +5240,12 @@ Samples: `pm_send_test`, `pm_focus_test`, `pm_input_test`, `pm_queue_test`, `pm_
 | Calls | Errors |
 |---|---|
 | `DevCloseDC` | *`DC_IS_ASSOCIATED`*, *`INV_HDC`*, *`NOT_CREATED_BY_DEVOPENDC`* |
+| `DevEscape` | `ESC_CODE_NOT_SUPPORTED`, `INV_ESCAPE_DATA`, `INV_ESC_CODE`, `INV_HDC`, `INV_LENGTH_OR_COUNT`, *`SPL_NO_DISK_SPACE`* |
 | `DevOpenDC` | `INV_DC_TYPE`, *`INV_DRIVER_DATA`*, *`INV_DRIVER_NAME`*, *`INV_HDC`*, *`INV_LENGTH_OR_COUNT`*, *`SPL_QUEUE_NOT_FOUND`*, *`TOO_MANY_METAFILES_IN_USE`* |
+| `DevPostDeviceModes` | `DRIVER_NOT_FOUND`, *`INVALID_PARAMETERS`*, `INV_DEVICE_NAME`, `INV_DRIVER_DATA`, *`NO_MSG_QUEUE`* |
 | `DevQueryCaps` | *`INV_HDC`*, *`INV_LENGTH_OR_COUNT`*, *`INV_QUERY_ELEMENT_NO`* |
 | `DevQueryDeviceNames` | *`DRIVER_NOT_FOUND`*, *`INV_LENGTH_OR_COUNT`* |
+| `DevQueryHardcopyCaps` | `INV_FORMS_CODE`, `INV_HDC`, `INV_LENGTH_OR_COUNT` |
 | `GpiAnimatePalette`, `GpiSetPaletteEntries` | `INV_COLOR_DATA`, `INV_COLOR_FORMAT`, `INV_COLOR_START_INDEX`, `INV_HPAL`, `INV_LENGTH_OR_COUNT` |
 | `GpiAssociate` | `AREA_INCOMPLETE`, `DC_IS_ASSOCIATED`, `INV_HDC`, `PATH_INCOMPLETE`, `PS_IS_ASSOCIATED` |
 | `GpiBeginArea` | `ALREADY_IN_AREA`, `INV_AREA_CONTROL` |

@@ -1797,6 +1797,7 @@ typedef struct _BTNCDATA {
 #define PM_MODEL_1X                0
 #define PM_MODEL_2X                1
 #define NERR_BASE                  2100
+#define NERR_NetNotStarted         (NERR_BASE + 2)
 #define NERR_BufTooSmall           (NERR_BASE + 23)
 #define NERR_QNotFound             (NERR_BASE + 50)
 #define NERR_DestNotFound          (NERR_BASE + 52)

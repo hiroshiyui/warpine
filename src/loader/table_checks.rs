@@ -252,10 +252,8 @@ mod tests {
     const LIST_OF_ERRORS: &str = "# x\n[every call]\nERROR_E = \"own: any\"\n[A]\nERROR_X = \"answers: then\"\nERROR_Y = \"never: not here\"\n\
                           [B]\nlike = \"A\"\nERROR_Y = \"own (a_test): there\"\n";
 
-    /// The calls on printers have their tables with those of PMSPL and PMSHAPI.
     /// PM's modules in the registry whose stable calls have their tables.
-    const COVERED: [&str; 2] = ["PMCTLS", "PMSHAPI"];
-    const FOR_PRINTING: [&str; 3] = ["DevEscape", "DevPostDeviceModes", "DevQueryHardcopyCaps"];
+    const COVERED: [&str; 3] = ["PMCTLS", "PMSHAPI", "PMSPL"];
 
     #[test]
     fn gpis_calls_have_their_own_errors_for_all() {
@@ -333,7 +331,7 @@ mod tests {
         let marks = super::super::api_marks::parse(super::super::api_marks::MARKS).unwrap();
         let without: Vec<&str> = super::super::api_registry::all().iter()
             .filter(|e| super::is_kernel_call(e.ordinal) || COVERED.contains(&e.module)).map(|e| (e.module, e.name)).chain(pmwin.iter().map(|(n, _)| ("PMWIN", *n)))
-            .chain(gpi.iter().map(|(n, _)| ("PMGPI", *n)).filter(|(_, n)| !FOR_PRINTING.contains(n)))
+            .chain(gpi.iter().map(|(n, _)| ("PMGPI", *n)))
             .filter(|(module, name)| marks.iter().find(|t| t.name == *module).and_then(|t| t.of(name)).is_some_and(|(m, _)| m == Mark::Stable))
             .map(|(_, n)| n).filter(|n| !list.calls.contains_key(n)).collect();
         assert_eq!(without, [""; 0], "stable, and not in {}", super::super::call_errors::LIST);

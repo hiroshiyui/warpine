@@ -17,6 +17,9 @@
 #define P(call, error, when, fails) (forget(), gives(#call, #error, error, (fails) != 0, (when)))
 void forget(void);
 void gives(const char *call, const char *name, ULONG want, BOOL failed, const char *when);
+/* The same of a call that answers its error. */
+#define R(call, error, when, answer) answers(#call, #error, error, (answer), (when))
+void answers(const char *call, const char *name, ULONG want, ULONG got, const char *when);
 /* What has to work for the next errors to be provoked. */
 void needs(const char *what, BOOL worked);
 
@@ -41,9 +44,11 @@ void graphics(void);
 void names(void);
 void dialogs(void);
 void shell(void);
+void printing(void);
 /* The calls that need a queue, on a thread without one. */
 void windows_without_queue(void);
 void messages_without_queue(void);
 void drawing_without_queue(void);
+void printing_without_queue(void);
 
 #endif

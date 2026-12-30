@@ -18,6 +18,7 @@ const MINUS_255: u32 = -255i32 as u32;
 /// The calls that fail with -1 (all others with 0: FALSE, `GPI_ERROR`,
 /// `RGN_ERROR` …).
 const FAIL_WITH_MINUS_ONE: &[&str] = &[
+    "DevEscape", "DevPostDeviceModes", "DevQueryHardcopyCaps",
     "GpiAnimatePalette", "GpiQueryAttrMode", "GpiQueryAttrs", "GpiQueryBackMix", "GpiQueryBitmapBits", "GpiQueryCharDirection",
     "GpiQueryCharMode", "GpiQueryCharSet", "GpiQueryClipRegion", "GpiQueryColorIndex", "GpiQueryDevice", "GpiQueryDrawControl",
     "GpiQueryFonts", "GpiQueryInitialSegmentAttrs", "GpiQueryKerningPairs",

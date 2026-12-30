@@ -37,6 +37,7 @@
 #define ERROR_CODE_PAGE_MISMATCHED     37
 #define ERROR_HANDLE_EOF               38
 #define ERROR_NOT_SUPPORTED            50
+#define ERROR_BAD_NETPATH              53
 #define ERROR_DUP_NAME                 52
 #define ERROR_FILE_EXISTS              80
 #define ERROR_CANNOT_MAKE              82

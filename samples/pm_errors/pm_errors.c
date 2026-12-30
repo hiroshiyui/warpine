@@ -24,6 +24,13 @@ void gives(const char *call, const char *name, ULONG want, BOOL answered, const 
     printf("FAIL %s %s: %s: %s, error 0x%04lX\n", call, name, when, answered ? "it failed" : "it did not fail", (unsigned long)got);
 }
 
+void answers(const char *call, const char *name, ULONG want, ULONG got, const char *when)
+{
+    if (got == want) { shown++; printf("ok   %s %s: %s\n", call, name, when); return; }
+    failed++;
+    printf("FAIL %s %s: %s: it answered %lu\n", call, name, when, (unsigned long)got);
+}
+
 void needs(const char *what, BOOL worked)
 {
     if (worked) return;
@@ -37,6 +44,7 @@ static VOID APIENTRY without_queue(ULONG_PTR arg)
     windows_without_queue();
     messages_without_queue();
     drawing_without_queue();
+    printing_without_queue();
 }
 
 static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
@@ -65,6 +73,7 @@ int main(void)
     names();
     dialogs();
     shell();
+    printing();
     needs("a thread", DosCreateThread(&tid, without_queue, 0, 0, 65536) == NO_ERROR);
     DosWaitThread(&tid, DCWW_WAIT);
 

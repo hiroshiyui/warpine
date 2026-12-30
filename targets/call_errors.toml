@@ -1899,6 +1899,118 @@ PMERR_NO_HANDLE = "own (a_list_the_desktop_does_not_give_is_no_handle): the desk
 PMERR_INVALID_SESSION_ID = "own: no such session"
 PMERR_INVALID_PARAMETERS = "own: no structure"
 
+# Printing (PMSPL). The queries answer their error, and leave none.
+[SplQmOpen]
+PMERR_INVALID_PARM = "answers: no open data"
+PMERR_SPL_INV_LENGTH_OR_COUNT = "answers: open data of no fields, or of a negative number"
+PMERR_SPL_QUEUE_NOT_FOUND = "answers: no such queue"
+PMERR_BASE_ERROR = "never: opening a queue makes no call that may fail"
+PMERR_INV_DRIVER_NAME = "own: no such driver"
+PMERR_INV_DRIVER_DATA = "own: another driver's job properties"
+PMERR_SPL_INV_DATATYPE = "own: the spooler's own format, which is not published"
+
+[SplQmStartDoc]
+PMERR_INVALID_PARM = "answers (a_job_that_cannot_be_written_is_told): a name that cannot be read"
+PMERR_SPL_QUEUE_ERROR = "never: the one queue is always there"
+PMERR_ENDDOC_NOT_ISSUED = "answers: a document has begun"
+PMERR_SPL_INV_HSPL = "answers: no such spooler handle"
+
+[SplQmEndDoc]
+PMERR_SPL_QUEUE_ERROR = "never: the one queue is always there"
+PMERR_SPL_NO_DATA = "answers: nothing was written"
+PMERR_SPL_INV_HSPL = "answers: no such spooler handle"
+PMERR_STARTDOC_NOT_ISSUED = "own: no document has begun"
+PMERR_SPL_NO_DISK_SPACE = "own (a_job_that_cannot_be_written_is_told): the file cannot be written"
+
+[SplQmWrite]
+PMERR_INVALID_PARM = "answers: data that cannot be read"
+PMERR_BASE_ERROR = "never: the file is written when the document ends"
+PMERR_SPL_INV_LENGTH_OR_COUNT = "answers: no data, or more than 65535 bytes at once"
+PMERR_SPL_QUEUE_ERROR = "never: the one queue is always there"
+PMERR_SPL_PRINT_ABORT = "never: nobody but the program ends its job"
+PMERR_STARTDOC_NOT_ISSUED = "answers: no document has begun"
+PMERR_SPL_CANNOT_OPEN_FILE = "never: the file is written when the document ends"
+PMERR_SPL_INV_HSPL = "answers: no such spooler handle"
+PMERR_SPL_NO_DISK_SPACE = "answers (jobs_are_bounded): a job past its bounds"
+
+[SplQmAbortDoc]
+PMERR_SPL_QUEUE_ERROR = "never: the one queue is always there"
+PMERR_STARTDOC_NOT_ISSUED = "answers: no document has begun"
+PMERR_SPL_INV_HSPL = "answers: no such spooler handle"
+
+[SplQmClose]
+PMERR_SPL_QUEUE_ERROR = "never: the one queue is always there"
+PMERR_ENDDOC_NOT_ISSUED = "answers: a document has begun"
+PMERR_SPL_INV_HSPL = "answers: no such spooler handle"
+
+[SplQmAbort]
+PMERR_SPL_QUEUE_ERROR = "never: the one queue is always there"
+PMERR_SPL_INV_HSPL = "answers: no such spooler handle"
+
+[SplEnumPort, SplEnumQueue]
+ERROR_INVALID_LEVEL = "answers: no such level"
+ERROR_INVALID_PARAMETER = "answers: no memory for the answer"
+ERROR_MORE_DATA = "answers: too little room; the counts are given"
+ERROR_ACCESS_DENIED = "never: every program may ask"
+ERROR_NOT_SUPPORTED = "never: no network's spooler is asked"
+ERROR_BAD_NETPATH = "never: no network's spooler is asked"
+NERR_NetNotStarted = "never: no network's spooler is asked"
+NERR_BufTooSmall = "answers: no room for a record; the counts are given"
+NERR_InvalidComputer = "answers: another computer"
+
+[SplEnumDriver, SplEnumQueueProcessor]
+ERROR_INVALID_LEVEL = "answers: no such level"
+ERROR_INVALID_PARAMETER = "answers: no memory for the answer"
+ERROR_MORE_DATA = "never: a record is of one length, and has no room at all"
+ERROR_ACCESS_DENIED = "never: every program may ask"
+ERROR_NOT_SUPPORTED = "never: no network's spooler is asked"
+ERROR_BAD_NETPATH = "never: no network's spooler is asked"
+NERR_NetNotStarted = "never: no network's spooler is asked"
+NERR_BufTooSmall = "answers: no room for a record; the counts are given"
+NERR_InvalidComputer = "answers: another computer"
+
+[SplEnumDevice]
+ERROR_INVALID_LEVEL = "answers: no such level"
+ERROR_INVALID_PARAMETER = "answers: no memory for the answer"
+ERROR_MORE_DATA = "answers: too little room; the counts are given"
+ERROR_NOT_SUPPORTED = "never: no network's spooler is asked"
+ERROR_BAD_NETPATH = "never: no network's spooler is asked"
+NERR_NetNotStarted = "never: no network's spooler is asked"
+NERR_BufTooSmall = "own: no room for a record; the counts are given"
+NERR_InvalidComputer = "answers: another computer"
+
+[SplEnumPrinter]
+ERROR_INVALID_LEVEL = "answers: no such level"
+ERROR_INVALID_PARAMETER = "answers: no memory for the answer"
+ERROR_MORE_DATA = "answers: too little room; the counts are given"
+ERROR_NOT_SUPPORTED = "never: no network's spooler is asked"
+NERR_NetNotStarted = "never: no network's spooler is asked"
+NERR_BufTooSmall = "answers: no room for a record; the counts are given"
+NERR_InvalidComputer = "own: another computer"
+
+[SplQueryDevice]
+ERROR_INVALID_LEVEL = "answers: no such level"
+ERROR_INVALID_PARAMETER = "answers: no memory for the answer"
+ERROR_MORE_DATA = "answers: too little room; the length needed is given"
+ERROR_NOT_SUPPORTED = "never: no network's spooler is asked"
+ERROR_BAD_NETPATH = "never: no network's spooler is asked"
+NERR_NetNotStarted = "never: no network's spooler is asked"
+NERR_BufTooSmall = "answers: no room for a record; the length needed is given"
+NERR_DestNotFound = "answers: no such device"
+NERR_InvalidComputer = "answers: another computer"
+
+[SplQueryQueue]
+ERROR_INVALID_LEVEL = "answers: no such level"
+ERROR_INVALID_PARAMETER = "answers: no memory for the answer"
+ERROR_MORE_DATA = "answers: too little room; the length needed is given"
+ERROR_ACCESS_DENIED = "never: every program may ask"
+ERROR_NOT_SUPPORTED = "never: no network's spooler is asked"
+ERROR_BAD_NETPATH = "never: no network's spooler is asked"
+NERR_NetNotStarted = "never: no network's spooler is asked"
+NERR_BufTooSmall = "answers: no room for a record; the length needed is given"
+NERR_QNotFound = "answers: no such queue"
+NERR_InvalidComputer = "answers: another computer"
+
 # GPI's calls (ADR-0250), as the Graphics Programming Interface Programming
 # Reference lists their errors. The same sample shows them.
 [every GPI call]
@@ -1941,6 +2053,27 @@ PMERR_INV_DC_TYPE = "answers: a device type PM does not define"
 PMERR_INV_HDC = "own: no such device context"
 PMERR_INV_QUERY_ELEMENT_NO = "own: no such capability to start with"
 PMERR_INV_LENGTH_OR_COUNT = "own: a negative number of them"
+
+[DevEscape]
+PMERR_INV_ESC_CODE = "answers: a code past 65535, where a driver's own end"
+PMERR_INV_HDC = "answers: no such device context"
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative count, or one too small for the escape"
+PMERR_ESC_CODE_NOT_SUPPORTED = "answers: an escape the device does not have; DEVESC_NOTIMPLEMENTED is returned"
+PMERR_INV_ESCAPE_DATA = "answers: data that cannot be read"
+PMERR_SPL_NO_DISK_SPACE = "own (raw_data_of_a_printer_dc_is_its_job): a job past its bounds, or one that cannot be written"
+
+[DevPostDeviceModes]
+PMERR_INV_DRIVER_DATA = "answers: another driver's job properties"
+PMERR_DRIVER_NOT_FOUND = "answers: no such driver"
+PMERR_INV_DEVICE_NAME = "answers: no such device of the driver's"
+PMERR_INV_LOGICAL_ADDRESS = "unsaid: the printer's name is not looked at"
+PMERR_INVALID_PARAMETERS = "own: no such option"
+PMERR_NO_MSG_QUEUE = "own: the dialog on a thread without a queue"
+
+[DevQueryHardcopyCaps]
+PMERR_INV_HDC = "answers: no printer's device context"
+PMERR_INV_FORMS_CODE = "answers: no such form"
+PMERR_INV_LENGTH_OR_COUNT = "answers: a negative number of forms"
 
 [DevQueryDeviceNames]
 PMERR_INV_LENGTH_OR_COUNT = "own: a negative number of names"
