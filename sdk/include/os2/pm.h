@@ -129,6 +129,7 @@ typedef struct _SIZEL  { LONG cx; LONG cy; } SIZEL, *PSIZEL;
 #define WM_MEASUREITEM         0x0037
 #define WM_CONTROLPOINTER      0x0038
 #define WM_QUERYDLGCODE        0x003A
+#define WM_SUBSTITUTESTRING    0x003C
 #define WM_INITDLG             0x003B
 #define WM_MATCHMNEMONIC       0x003D
 #define WM_SAVEAPPLICATION     0x003E
@@ -1088,7 +1089,35 @@ struct _COMMANDMSG { USHORT cmd; USHORT unused; USHORT source; USHORT fMouse; };
 struct _MOUSEMSG { SHORT x; SHORT y; USHORT codeHitTest; USHORT fsInp; };
 
 /* A dialog template (from a resource or built in memory). */
-typedef struct _DLGTEMPLATE *PDLGTEMPLATE;
+/* A dialog template, in memory as in a resource: offsets from its start, and
+   at 64 bits too the control data that 32-bit programs have. */
+typedef struct _DLGTITEM {
+    USHORT fsItemStatus;
+    USHORT cChildren;
+    USHORT cchClassName;
+    USHORT offClassName;
+    USHORT cchText;
+    USHORT offText;
+    ULONG  flStyle;
+    SHORT  x;
+    SHORT  y;
+    SHORT  cx;
+    SHORT  cy;
+    USHORT id;
+    USHORT offPresParams;
+    USHORT offCtlData;
+} DLGTITEM, *PDLGTITEM;
+
+typedef struct _DLGTEMPLATE {
+    USHORT   cbTemplate;
+    USHORT   type;
+    USHORT   codepage;
+    USHORT   offadlgti;
+    USHORT   fsTemplateStatus;
+    USHORT   iItemFocus;
+    USHORT   coffPresParams;
+    DLGTITEM adlgti[1];
+} DLGTEMPLATE, *PDLGTEMPLATE;
 
 /* Start-up, queues and messages */
 HAB     APIENTRY WinInitialize(ULONG flOptions);
@@ -1257,6 +1286,7 @@ HWND    APIENTRY WinLoadDlg(HWND hwndParent, HWND hwndOwner, PFNWP pfnDlgProc, H
                             PVOID pCreateParams);
 HWND    APIENTRY WinCreateDlg(HWND hwndParent, HWND hwndOwner, PFNWP pfnDlgProc, PDLGTEMPLATE pdlgt,
                               PVOID pCreateParams);
+LONG    APIENTRY WinSubstituteStrings(HWND hwnd, PCSZ pszSrc, LONG lDestMax, PSZ pszDest);
 ULONG   APIENTRY WinProcessDlg(HWND hwndDlg);
 BOOL    APIENTRY WinDismissDlg(HWND hwndDlg, ULONG usResult);
 MRESULT EXPENTRY WinDefDlgProc(HWND hwndDlg, ULONG msg, MPARAM mp1, MPARAM mp2);

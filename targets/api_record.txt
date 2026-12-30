@@ -1637,6 +1637,7 @@ PMWIN.882 WinShowTrackRect
 PMWIN.883 WinShowWindow
 PMWIN.884 WinStartTimer
 PMWIN.885 WinStopTimer
+PMWIN.886 WinSubstituteStrings
 PMWIN.887 WinSubtractRect
 PMWIN.888 WinTerminate
 PMWIN.890 WinTrackRect
@@ -3214,6 +3215,7 @@ mark PMWIN.WinShowWindow = stable
 mark PMWIN.WinStartTimer = stable
 mark PMWIN.WinStopTimer = stable
 mark PMWIN.WinSubclassWindow = stable
+mark PMWIN.WinSubstituteStrings = stable
 mark PMWIN.WinSubtractRect = stable
 mark PMWIN.WinTerminate = stable
 mark PMWIN.WinTrackRect = stable
@@ -4377,6 +4379,7 @@ call WinStartApp = (u32, *struct _PROGDETAILS, *const char, *void, u32) -> u32
 call WinStartTimer = (u32, u32, u32, u32) -> u32
 call WinStopTimer = (u32, u32, u32) -> u32
 call WinSubclassWindow = (u32, *(u32, u32, *void, *void) -> *void) -> *(u32, u32, *void, *void) -> *void
+call WinSubstituteStrings = (u32, *const char, i32, *char) -> i32
 call WinSubtractRect = (u32, *struct _RECTL, *struct _RECTL, *struct _RECTL) -> u32
 call WinSwitchToProgram = (u32) -> u32
 call WinTerminate = (u32) -> u32
@@ -4995,6 +4998,8 @@ type DDESTRUCT = struct _DDESTRUCT
 type DELETENOTIFY = struct _DELETENOTIFY
 type DENA2 = struct _FEA2
 type DEVOPENSTRUC = struct _DEVOPENSTRUC
+type DLGTEMPLATE = struct _DLGTEMPLATE
+type DLGTITEM = struct _DLGTITEM
 type DRAGIMAGE = struct _DRAGIMAGE
 type DRAGINFO = struct _DRAGINFO
 type DRAGITEM = struct _DRAGITEM
@@ -5168,6 +5173,7 @@ type PDENA2 = *struct _FEA2
 type PDEVOPENDATA = **char
 type PDEVOPENSTRUC = *struct _DEVOPENSTRUC
 type PDLGTEMPLATE = *struct _DLGTEMPLATE
+type PDLGTITEM = *struct _DLGTITEM
 type PDRAGIMAGE = *struct _DRAGIMAGE
 type PDRAGINFO = *struct _DRAGINFO
 type PDRAGITEM = *struct _DRAGITEM
@@ -5573,6 +5579,8 @@ struct _DDEINIT = 32: 16 bytes, aligned to 2 | 64: 24 bytes, aligned to 2
 struct _DDESTRUCT = 12 bytes, aligned to 2
 struct _DELETENOTIFY = 32: 16 bytes, aligned to 2 | 64: 20 bytes, aligned to 2
 struct _DEVOPENSTRUC = 32: 36 bytes, aligned to 2 | 64: 72 bytes, aligned to 2
+struct _DLGTEMPLATE = 44 bytes, aligned to 2
+struct _DLGTITEM = 30 bytes, aligned to 2
 struct _DRAGIMAGE = 24 bytes, aligned to 2
 struct _DRAGINFO = 20 bytes, aligned to 2
 struct _DRAGITEM = 36 bytes, aligned to 2
@@ -6086,6 +6094,28 @@ field _DEVOPENSTRUC.pszNetworkParams = 32: at 32: *char | 64: at 64: *char
 field _DEVOPENSTRUC.pszQueueProcName = 32: at 20: *char | 64: at 40: *char
 field _DEVOPENSTRUC.pszQueueProcParams = 32: at 24: *char | 64: at 48: *char
 field _DEVOPENSTRUC.pszSpoolerParams = 32: at 28: *char | 64: at 56: *char
+field _DLGTEMPLATE.adlgti = at 14: [struct _DLGTITEM; 1]
+field _DLGTEMPLATE.cbTemplate = at 0: u16
+field _DLGTEMPLATE.codepage = at 4: u16
+field _DLGTEMPLATE.coffPresParams = at 12: u16
+field _DLGTEMPLATE.fsTemplateStatus = at 8: u16
+field _DLGTEMPLATE.iItemFocus = at 10: u16
+field _DLGTEMPLATE.offadlgti = at 6: u16
+field _DLGTEMPLATE.type = at 2: u16
+field _DLGTITEM.cChildren = at 2: u16
+field _DLGTITEM.cchClassName = at 4: u16
+field _DLGTITEM.cchText = at 8: u16
+field _DLGTITEM.cx = at 20: i16
+field _DLGTITEM.cy = at 22: i16
+field _DLGTITEM.flStyle = at 12: u32
+field _DLGTITEM.fsItemStatus = at 0: u16
+field _DLGTITEM.id = at 24: u16
+field _DLGTITEM.offClassName = at 6: u16
+field _DLGTITEM.offCtlData = at 28: u16
+field _DLGTITEM.offPresParams = at 26: u16
+field _DLGTITEM.offText = at 10: u16
+field _DLGTITEM.x = at 16: i16
+field _DLGTITEM.y = at 18: i16
 field _DRAGIMAGE.cb = at 0: u16
 field _DRAGIMAGE.cptl = at 2: u16
 field _DRAGIMAGE.cxOffset = at 20: i16
@@ -10436,6 +10466,7 @@ const WM_SHOW = 5 i32
 const WM_SINGLESELECT = 1058 i32
 const WM_SIZE = 7 i32
 const WM_SIZECLIPBOARD = 100 i32
+const WM_SUBSTITUTESTRING = 60 i32
 const WM_SYSCOLORCHANGE = 43 i32
 const WM_SYSCOMMAND = 33 i32
 const WM_TEXTEDIT = 1062 i32

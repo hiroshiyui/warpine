@@ -178,13 +178,19 @@ impl super::Loader {
                 // WinCreateDlg(HWND hwndParent, HWND hwndOwner, PFNWP pfnDlgProc,
                 // PDLGTEMPLATE pdlgt, PVOID pCreateParams) -> HWND: a modeless dialog from a
                 // template in memory.
-                let pdlgt = read_stack(16);
-                if pdlgt == 0 { return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS)); }
+                let pdlgt = ptr(3);
+                if pdlgt.is_null() { return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS)); }
                 let pfn_dlg_proc = read_stack(12);
-                let made = self.make_dialog_template(vcpu_id, read_stack(4), read_stack(8), pfn_dlg_proc, pdlgt);
+                let owner = self.shared.window_mgr.lock_or_recover().dialog_owner(read_stack(4), read_stack(8));
+                let made = self.make_dialog_template(vcpu_id, read_stack(4), owner, pfn_dlg_proc, pdlgt);
                 if made.0 == 0 { return Some(ApiResult::Normal(0)); }
                 // WM_INITDLG sent before WinCreateDlg returns (round eight R3).
                 self.start_dialog(vcpu_id, made, pfn_dlg_proc, self.mparam_of(ptr(4)), false)
+            }
+            886 => {
+                // WinSubstituteStrings(HWND hwnd, PCSZ pszSrc, LONG lDestMax, PSZ pszDest) -> LONG
+                // (pm_subst.rs)
+                self.win_substitute_strings(vcpu_id, read_stack(4), ptr(1), read_stack(12) as i32, ptr(3))
             }
             787 => {
                 // WinMapDlgPoints(HWND hwndDlg, PPOINTL prgwptl, ULONG cwpt, BOOL fCalcWindowCoords)
@@ -238,6 +244,7 @@ impl super::Loader {
                 let dismissed = self.shared.window_mgr.lock_or_recover().get_window(hwnd).is_none_or(|w| w.dialog_dismissed);
                 if dismissed { return Some(ApiResult::Normal(0)); }
                 if !self.qmsg_out_ok(pqmsg) { return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS)); }
+                self.shared.window_mgr.lock_or_recover().own_dialog_loop(hwnd);
                 match self.next_message(vcpu_id, pqmsg, 0, 0, 0, PM_REMOVE, true, true) {
                     Some(Got::Sent(s)) => self.run_sent(vcpu_id, s, super::pm_remote::AfterSent::Rerun(ordinal)),
                     Some(Got::HitTest(a)) => self.hit_test_chain(vcpu_id, a, super::pm_remote::AfterSent::Rerun(ordinal)),
@@ -485,6 +492,7 @@ impl super::Loader {
                                               |p| self.dos_query_proc_addr(read_stack(8), 0, p[0], scratch));
                 let pfn = if rc == 0 { self.guest_read::<u32>(scratch).unwrap_or(0) } else { 0 };
                 self.shared.mem_mgr.lock_or_recover().free(scratch);
+                if pfn != 0 { self.shared.window_mgr.lock_or_recover().loaded_procedures.insert(pfn); }
                 ApiResult::Normal(pfn)
             }
             722 => {
@@ -500,8 +508,9 @@ impl super::Loader {
                 }
             }
             987 => {
-                // WinDeleteProcedure(HAB hab, PFNWP wndproc) -> BOOL: nothing to free.
-                ApiResult::Normal((read_stack(8) != 0) as u32)
+                // WinDeleteProcedure(HAB hab, PFNWP wndproc) -> BOOL: nothing to free,
+                // but only a procedure WinLoadProcedure gave is one.
+                ApiResult::Normal(u32::from(self.shared.window_mgr.lock_or_recover().loaded_procedures.contains(&read_stack(8))))
             }
             846 => {
                 // WinRegisterUserMsg(HAB hab, ULONG msgid, LONG datatype1, LONG dir1,

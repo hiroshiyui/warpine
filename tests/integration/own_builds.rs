@@ -6754,7 +6754,8 @@ fn assert_make_we_passes(name: &str, count: u32, script: &str) {
     let dir = tempfile::tempdir().expect("tempdir");
     let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
                 format!("BUILD={}", dir.path().display()),
-                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
     let out = Command::new("make").args(["-s", "-C", &format!("samples/{name}"), "we"]).args(&vars).output().expect("run make");
     assert!(out.status.success(), "make we ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let steps = dir.path().join("session.script");
@@ -6794,6 +6795,12 @@ fn gui_pm_place_test_runs_as_a_we_program() {
 #[test]
 fn gui_pm_notice_test_runs_as_a_we_program() {
     assert_make_we_passes("pm_notice_test", 16, "9000 quit\n");
+}
+
+/// ADR-0249: pm_dlgloop_test as a WE program.
+#[test]
+fn gui_pm_dlgloop_test_runs_as_a_we_program() {
+    assert_make_we_passes("pm_dlgloop_test", 55, "9000 quit\n");
 }
 
 /// ADR-0249: pm_sysbitmap_test as a WE program.

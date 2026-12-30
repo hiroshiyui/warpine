@@ -85,7 +85,7 @@ fn leave_of_chain(then: &ChainThen) -> Leave {
         // typed after the answer: nothing was begun.
         ChainThen::Return(_) | ChainThen::ReturnRaised(_) | ChainThen::ReturnWide(_) | ChainThen::ReturnLast
         | ChainThen::ReturnStopped | ChainThen::Again { .. } | ChainThen::SendHooked { .. } | ChainThen::MinMaxAsked { .. } | ChainThen::FrameAsked { .. } | ChainThen::PlaceAdjusted | ChainThen::PlaceMeasured | ChainThen::Message { .. }
-        | ChainThen::Accelerator { .. }
+        | ChainThen::Accelerator { .. } | ChainThen::Substituted { .. }
         | ChainThen::DialogMnemonic { .. } | ChainThen::MleOverflow { .. } | ChainThen::SomStoreLast { .. }
         | ChainThen::SomFindClassNamed { .. } | ChainThen::SomFindInFile { .. }
         | ChainThen::SomIrRepository { .. } | ChainThen::HelpSubitemNotFound { .. } | ChainThen::HelpKeys { .. }
@@ -276,7 +276,7 @@ impl Loader {
         let free = |block: u32| if block != 0 { self.shared.mem_mgr.lock_or_recover().free(block); };
         match chain.then {
             ChainThen::Return(_) | ChainThen::ReturnRaised(_) | ChainThen::ReturnWide(_) | ChainThen::ReturnLast
-            | ChainThen::ReturnStopped | ChainThen::Again { .. } | ChainThen::SendHooked { .. } | ChainThen::MinMaxAsked { .. } | ChainThen::FrameAsked { .. } | ChainThen::PlaceAdjusted | ChainThen::PlaceMeasured | ChainThen::Message { .. } | ChainThen::Accelerator { .. }
+            | ChainThen::ReturnStopped | ChainThen::Again { .. } | ChainThen::SendHooked { .. } | ChainThen::MinMaxAsked { .. } | ChainThen::FrameAsked { .. } | ChainThen::PlaceAdjusted | ChainThen::PlaceMeasured | ChainThen::Message { .. } | ChainThen::Accelerator { .. } | ChainThen::Substituted { .. }
             | ChainThen::DialogMnemonic { .. } | ChainThen::MleOverflow { .. } | ChainThen::SomStoreLast { .. }
             | ChainThen::SomFindClassNamed { .. } | ChainThen::SomFindInFile { .. }
             | ChainThen::SomIrRepository { .. } | ChainThen::HelpSubitemNotFound { .. } | ChainThen::HelpKeys { .. }
@@ -667,12 +667,12 @@ pub(super) mod tests {
         assert!(!disabled(&l, owner));
         assert!(!l.shared.window_mgr.lock_or_recover().is_window(dlg));
 
-        // One its WM_INITDLG destroyed before it threw: the owner it had
-        // disabled is enabled all the same (code review).
+        // One its WM_INITDLG destroyed before it threw: that enabled its
+        // owner, and leaving finds nothing to end.
         let l = Loader::new_mock();
         let (owner, dlg) = modal_dialog(&l, true);
         l.shared.window_mgr.lock_or_recover().destroy_window(dlg);
-        assert!(disabled(&l, owner), "the destruction alone does not enable it");
+        assert!(!disabled(&l, owner));
         l.let_go(chain_frame(0, ChainThen::DialogStarted { hwnd_dlg: dlg, hmq: 1, dlg_proc: 0x1234, modal: true, owner }));
         assert!(!disabled(&l, owner));
     }

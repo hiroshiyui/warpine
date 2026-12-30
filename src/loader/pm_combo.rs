@@ -591,13 +591,13 @@ mod tests {
         let (mp1, block, ask) = chain_of(fx.loader.dispatch_builtin_control(h, LM_SELECTITEM, 1, 1));
         let psz = fx.loader.guest_read::<u32>(mp1 + 8).unwrap();
         assert_eq!(fx.loader.read_guest_string(psz), "Pear");
-        assert_eq!(fx.loader.window_params_done(block, ask, 0), 1, "LM_SELECTITEM's own TRUE");
+        assert_eq!(fx.loader.window_params_done(0, block, ask, 0), 1, "LM_SELECTITEM's own TRUE");
         assert_eq!(fx.text(h), "");
         assert_eq!(ef_changes(&fx), 0);
         // Passed on: the built-in field takes it, all of it selected.
         let (mp1, block, ask) = chain_of(fx.loader.dispatch_builtin_control(h, LM_SELECTITEM, 0, 1));
         fx.loader.dispatch_builtin_at_once(c.entry, WM_SETWINDOWPARAMS, mp1, 0);
-        assert_eq!(fx.loader.window_params_done(block, ask, 1), 1);
+        assert_eq!(fx.loader.window_params_done(0, block, ask, 1), 1);
         assert_eq!(fx.text(h), "Apple");
         let sel = fx.loader.shared.window_mgr.lock_or_recover().get_window(c.entry).map(|e| (e.edit_anchor, e.edit_caret)).unwrap();
         assert_eq!(sel, (0, 5), "selected whole");

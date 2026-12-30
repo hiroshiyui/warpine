@@ -497,6 +497,13 @@ impl WindowManager {
     /// in is made active.
     pub fn change_focus(&mut self, hwnd: u32, flags: u32) {
         let frame = self.find_frame_for_hwnd(hwnd);
+        // A dialog's that is not to be seen yet, in its WM_INITDLG for one:
+        // the window has the focus from the moment the dialog is shown.
+        if self.focus.unseen.contains(&frame) {
+            let to = self.focus_window_for(hwnd);
+            if let Some(f) = self.get_window_mut(frame) { f.focus_saved = to; }
+            return;
+        }
         let shown = self.get_window(frame).is_some_and(|w| w.visible);
         if hwnd != 0 && shown && self.is_frame(frame) && !self.frame_disabled(frame) && self.focus.frame != frame {
             self.claim_activation(frame);

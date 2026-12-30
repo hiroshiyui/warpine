@@ -587,30 +587,51 @@ impl Loader {
         }
     }
 
-    /// Mark dialog `hwnd` dismissed with `result` and wake its modal loop.
+    /// Dismiss dialog `hwnd` with `result`: it is hidden, "and re-enables
+    /// any windows that were disabled by WinProcessDlg or WinGetDlgMsg"
+    /// (`WinDismissDlg`), then its modal loop, if it has one, ends.
     /// A standard file / font dialog writes its structure back first.
     pub(super) fn dismiss_dialog(&self, hwnd: u32, result: u32) {
         self.std_dialog_dismissed(hwnd, result);
-        let mut wm = self.shared.window_mgr.lock_or_recover();
-        if let Some(win) = wm.get_window_mut(hwnd) {
-            win.dialog_dismissed = true;
-            win.dialog_result = result;
-        }
-        if let Some(mq_arc) = wm.find_hmq_for_hwnd(hwnd).and_then(|hmq| wm.get_mq(hmq)) {
-            mq_arc.lock_or_recover().cond.notify_one();
-        }
+        let focus = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            if let Some(win) = wm.get_window_mut(hwnd) {
+                win.dialog_dismissed = true;
+                win.dialog_result = result;
+            }
+            wm.end_modal_dialog(hwnd);
+            if let Some(mq_arc) = wm.find_hmq_for_hwnd(hwnd).and_then(|hmq| wm.get_mq(hmq)) {
+                mq_arc.lock_or_recover().cond.notify_one();
+            }
+            wm.focus_hwnd()
+        };
+        self.repaint_control(focus);
+    }
+
+    /// `WinDismissDlg(hwndDlg, usResult)`: FALSE for a window that is
+    /// neither a dialog nor another frame `WinProcessDlg` may run.
+    pub(super) fn win_dismiss_dlg(&self, tid: u32, hwnd: u32, result: u32) -> ApiResult {
+        let dialog = {
+            let Some(wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
+            wm.is_dialog(hwnd) || wm.is_frame(hwnd)
+        };
+        if !dialog { return self.pm_fail(tid, PMERR_INVALID_HWND); }
+        self.dismiss_dialog(hwnd, result);
+        ApiResult::Normal(1)
     }
 
     /// `WinDefDlgProc(WM_CHAR)`: [`Self::dialog_char`], and a mnemonic no
     /// built-in control has asked of the application's own controls
     /// (`WM_MATCHMNEMONIC`, a call chain stopping at the first TRUE).
-    fn dialog_char_result(&self, hwnd: u32, mp1: u32, mp2: u32) -> ApiResult {
+    /// "In other instances, if an owner exists the message is sent to the
+    /// owner, otherwise rc is set to FALSE."
+    fn dialog_char_result(&self, tid: u32, hwnd: u32, mp1: u32, mp2: u32) -> ApiResult {
+        let to_owner = || self.send_to_owner(tid, hwnd, WM_CHAR, mp1, mp2);
         match self.dialog_char(hwnd, mp1, mp2) {
             DialogKey::Used => return ApiResult::Normal(1),
             // A subclassed button is pressed through its procedure, as
             // `BM_CLICK` (round nine P3).
             DialogKey::Press { button, pfn } => {
-                let tid = super::interrupt::current_vcpu().unwrap_or(0);
                 let step = CallStep::send(pfn, button, BM_CLICK, 1, 0);
                 return self.start_chain(CallChain::new(tid, vec![step], false, ChainThen::Return(1)));
             }
@@ -618,15 +639,14 @@ impl Loader {
         }
         let fs = mp1 & 0xFFFF;
         let Some(ch) = char::from_u32(mp2 & 0xFF).filter(|c| c.is_ascii_alphanumeric())
-            .filter(|_| fs & KC_KEYUP == 0 && fs & KC_CHAR != 0 && fs & KC_CTRL == 0) else { return ApiResult::Normal(0) };
+            .filter(|_| fs & KC_KEYUP == 0 && fs & KC_CHAR != 0 && fs & KC_CTRL == 0) else { return to_owner() };
         let controls = self.mnemonic_candidates(hwnd);
-        if controls.is_empty() { return ApiResult::Normal(0); }
+        if controls.is_empty() { return to_owner(); }
         let steps = controls.iter().map(|&(h, pfn)| {
             let mut s = CallStep::send(pfn, h, WM_MATCHMNEMONIC, ch as u32, 0);
             if let CallStep::Guest { stop_on_true, .. } = &mut s { *stop_on_true = true; }
             s
         }).collect();
-        let tid = super::interrupt::current_vcpu().unwrap_or(0);
         self.start_chain(CallChain::new(tid, steps, false, ChainThen::DialogMnemonic { dlg: hwnd }))
     }
 
@@ -727,12 +747,20 @@ impl Loader {
                 button.map_or(DialogKey::Unused, |button| self.press_dialog_button(button))
             }
             VK_ESC => {
-                // TODO(unverified): the CMDSRC_* code PM reports for Esc.
-                self.post_to_window(hwnd, WM_COMMAND, DID_CANCEL, command_mp2(CMDSRC_OTHER, false));
+                self.post_to_window(hwnd, WM_COMMAND, DID_CANCEL, command_mp2(CMDSRC_PUSHBUTTON, false));
                 DialogKey::Used
             }
             _ => DialogKey::Unused,
         }
+    }
+
+    /// The mnemonic of `button` was typed: it takes the focus and is
+    /// pressed. (The page of `WM_CHAR` in dialogs presses it only when it
+    /// has the focus already, so with the second key; unverified.)
+    fn mnemonic_presses(&self, button: u32) -> DialogKey {
+        let takes = self.shared.window_mgr.lock_or_recover().can_take_focus(button);
+        if takes { self.set_focus_window(button); }
+        self.press_dialog_button(button)
     }
 
     /// A dialog's key presses `button`: at once for Warpine's own, or,
@@ -771,7 +799,7 @@ impl Loader {
             }
         };
         match target {
-            Some(button) if is_button => return self.press_dialog_button(button),
+            Some(button) if is_button => return self.mnemonic_presses(button),
             Some(control) => { self.set_focus_window(control); }
             None => {}
         }
@@ -923,14 +951,15 @@ impl Loader {
         // A dialog's title through its parameters, as WinDefWindowProc's
         // (ADR-0209).
         if let Some(r) = self.window_params_default(hwnd, msg, mp1) { return ApiResult::Normal(r); }
-        if let Some(r) = self.place_default(super::interrupt::current_vcpu().unwrap_or(0), hwnd, msg, mp1) { return r; }
+        let tid = super::interrupt::current_vcpu().unwrap_or(0);
+        if let Some(r) = self.place_default(tid, hwnd, msg, mp1) { return r; }
         match msg {
             // FALSE: the focus chosen when the dialog was created stays.
             WM_INITDLG => ApiResult::Normal(0),
             WM_PAINT => self.dispatch_builtin_control(hwnd, WM_PAINT, 0, 0),
             // A keyboard move of an embedded dialog takes the keys first.
             WM_CHAR if self.embedded_key_move_char(hwnd, mp1, mp2) => ApiResult::Normal(1),
-            WM_CHAR => self.dialog_char_result(hwnd, mp1, mp2),
+            WM_CHAR => self.dialog_char_result(tid, hwnd, mp1, mp2),
             // An embedded dialog's title bar moves it (ADR-0069 addendum).
             WM_BUTTON1DOWN | WM_MOUSEMOVE | WM_BUTTON1UP if self.embedded_title_drag(hwnd, msg, mp1) => ApiResult::Normal(1),
             // Any command ends the dialog with the command value as result.
@@ -977,17 +1006,11 @@ impl Loader {
                 self.dismiss_dialog(hwnd, DID_CANCEL);
                 ApiResult::Normal(0)
             }
-            // A dialog's menu bar (WinLoadMenu / WinSetParent, then
-            // WM_UPDATEFRAME): shown, clicked and hovered as a standard
-            // frame's, by the window procedure's defaults (pm_defproc.rs), which
-            // need no caller vCPU for these.
-            WM_UPDATEFRAME | WM_BUTTON1DOWN | WM_BUTTON1DBLCLK | WM_MOUSEMOVE => {
-                self.def_window_proc(0, hwnd, msg, mp1, mp2)
-            }
-            // TRUE, as WinDefWindowProc answers: a chosen item of the
-            // dialog's menu posts its command (pm_menubar.rs).
-            WM_MENUSELECT => ApiResult::Normal(1),
-            _ => ApiResult::Normal(0),
+            // "For WM_* messages other than those specified in this section
+            // the Default Dialog Procedure takes the same action … as in
+            // Frame Control Window Processing": its menu bar, help, its
+            // borders, icon and tracking.
+            _ => self.def_window_proc(tid, hwnd, msg, mp1, mp2),
         }
     }
 }
@@ -1001,6 +1024,7 @@ impl Loader {
             self.pm_error(vcpu_id, PMERR_INVALID_PARAMETERS);
             return ApiResult::Normal(DID_ERROR);
         }
+        let hwnd_owner = self.shared.window_mgr.lock_or_recover().dialog_owner(hwnd_parent, hwnd_owner);
         let made = self.make_dialog(vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, hmod, id_dlg);
         // No dialog made (a parent or owner that is gone): no loop.
         if made.0 == 0 { return ApiResult::Normal(DID_ERROR); }
@@ -1025,16 +1049,9 @@ impl Loader {
             self.pm_error(vcpu_id, PMERR_INVALID_HWND);
             return ApiResult::Normal(DID_CANCEL);
         }
-        // "This function shows the window, if it is hidden" (the PM
-        // Reference; here as the loop starts, round eight P3): a
-        // dialog loaded without WS_VISIBLE, or dismissed and run
-        // again.
-        if !wm.get_window(hwnd_dlg).is_some_and(|w| w.visible) {
-            wm.show_window(hwnd_dlg, true);
-            if wm.is_top_dialog(hwnd_dlg) { wm.z_push_top(hwnd_dlg); }
-        }
         // Modal until dismissed; the dialog stays for WinDestroyWindow.
         wm.begin_modal_dialog(hwnd_dlg, false);
+        wm.dialog_loop_begins(hwnd_dlg);
         drop(wm);
         ApiResult::DlgRunLoop { dlg_proc: pfn_wp, hwnd_dlg, hmq }
     }
@@ -1667,7 +1684,7 @@ pub(super) mod tests {
     fn escape_cancels() {
         let d = dialog();
         assert_eq!(d.vkey(d.dlg, VK_ESC, 0), 1);
-        assert_eq!(command(&d.take_messages()), Some((d.dlg, DID_CANCEL, CMDSRC_OTHER)));
+        assert_eq!(command(&d.take_messages()), Some((d.dlg, DID_CANCEL, command_mp2(CMDSRC_PUSHBUTTON, false))));
     }
 
     /// A dialog takes a menu bar (WinLoadMenu with it as frame, then
@@ -2094,7 +2111,7 @@ pub(super) mod tests {
         assert_eq!(d.focus(), d.entry, "a label passes the focus to the next control");
         assert_eq!(chr(&d, 'C', 0), 1, "plain letters too, without case");
         assert_eq!(command(&d.take_messages()), Some((d.dlg, DID_CANCEL, command_mp2(CMDSRC_PUSHBUTTON, false))));
-        assert_eq!(d.focus(), d.entry, "clicking by mnemonic leaves the focus");
+        assert_eq!(d.focus(), d.cancel, "the button pressed by its mnemonic has the focus");
         assert_eq!(chr(&d, 'z', KC_ALT), 0, "no control has it");
         assert_eq!(chr(&d, 'c', KC_CTRL), 0, "Ctrl chords are not mnemonics");
         let (m1, m2) = key(KC_CHAR | KC_KEYUP, b'c' as u32, 0, 0);

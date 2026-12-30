@@ -403,6 +403,7 @@ PMWIN.882     WinShowTrackRect
 PMWIN.883     WinShowWindow
 PMWIN.884     WinStartTimer
 PMWIN.885     WinStopTimer
+PMWIN.886     WinSubstituteStrings
 PMWIN.887     WinSubtractRect
 PMWIN.888     WinTerminate
 PMWIN.890     WinTrackRect

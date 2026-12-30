@@ -73,7 +73,6 @@ VioGlobalReg = "never: replaces the text console for all programs: answers with 
 answer = "never: replaces the keyboard calls for all programs: answers with the error of a call only the system makes"
 
 [PMWIN]
-WinSubstituteStrings = "before 1.0: ordinary programs use it (round 7c)"
 WinQueryWindowModel = "later: described publicly, changes no other call"
 WinSetDesktopBkgnd = "later: described publicly, changes no other call"
 WinQueryDesktopBkgnd = "later: described publicly, changes no other call"
@@ -284,7 +283,6 @@ answer = "later: direct video; needs its own plan"
 answer = "never: without a public description, or for screens with palettes"
 
 [WE]
-PMWIN.WinCreateDlg = "before 1.0: the last PM calls of 32-bit programs only (round 7)"
 UCONV.UniQueryUconvObject = "before 1.0: the rest of the module (round 9)"
 UCONV.UniSetUconvObject = "before 1.0: the rest of the module (round 9)"
 UCONV.UniMapCpToUcsCp = "before 1.0: the rest of the module (round 9)"

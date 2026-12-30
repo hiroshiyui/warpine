@@ -7,6 +7,7 @@
 static void boxes(void)
 {
     MB2INFO info = { 0 };
+    CHAR room[20];
 
     P(WinLoadDlg, PMERR_INVALID_HWND, "no such parent", WinLoadDlg(BAD_HWND, NULLHANDLE, WinDefDlgProc, NULLHANDLE, 1, NULL) == NULLHANDLE);
     P(WinLoadDlg, PMERR_INVALID_HWND, "no such owner", WinLoadDlg(HWND_DESKTOP, BAD_HWND, WinDefDlgProc, NULLHANDLE, 1, NULL) == NULLHANDLE);
@@ -14,11 +15,13 @@ static void boxes(void)
     P(WinDlgBox, PMERR_INVALID_HWND, "no such parent", WinDlgBox(BAD_HWND, frame, WinDefDlgProc, NULLHANDLE, 1, NULL) == (ULONG)DID_ERROR);
     P(WinDlgBox, PMERR_INVALID_PARAMETERS, "no dialog procedure", WinDlgBox(HWND_DESKTOP, frame, NULL, NULLHANDLE, 1, NULL) == (ULONG)DID_ERROR);
     P(WinDlgBox, PMERR_RESOURCE_NOT_FOUND, "no such template", WinDlgBox(HWND_DESKTOP, frame, WinDefDlgProc, NULLHANDLE, 999, NULL) == (ULONG)DID_ERROR);
-#ifndef __x86_64__ /* no call of a WE program's yet (targets/missing_calls.toml) */
     P(WinCreateDlg, PMERR_INVALID_HWND, "no such parent", WinCreateDlg(BAD_HWND, frame, WinDefDlgProc, nothing, NULL) == NULLHANDLE);
     P(WinCreateDlg, PMERR_INVALID_PARAMETERS, "no template", WinCreateDlg(HWND_DESKTOP, frame, WinDefDlgProc, NULL, NULL) == NULLHANDLE);
-#endif
+    P(WinSubstituteStrings, PMERR_INVALID_HWND, "no such window", WinSubstituteStrings(BAD_HWND, (PCSZ)"%1", sizeof room, (PSZ)room) == 0);
+    P(WinSubstituteStrings, PMERR_INVALID_PARAMETERS, "no room", WinSubstituteStrings(frame, (PCSZ)"%1", 0, (PSZ)room) == 0);
+    P(WinSubstituteStrings, PMERR_INVALID_PARAMETERS, "no source", WinSubstituteStrings(frame, NULL, sizeof room, (PSZ)room) == 0);
     P(WinDismissDlg, PMERR_INVALID_HWND, "no such dialog", !WinDismissDlg(BAD_HWND, 1));
+    P(WinDismissDlg, PMERR_INVALID_HWND, "no dialog", !WinDismissDlg(WinWindowFromID(frame, FID_TITLEBAR), 1));
     P(WinProcessDlg, PMERR_INVALID_HWND, "no such dialog", WinProcessDlg(BAD_HWND) == DID_CANCEL);
 
     P(WinMessageBox, PMERR_INVALID_HWND, "no such parent", WinMessageBox(BAD_HWND, frame, (PCSZ)"text", NULL, 0, MB_OK) == (ULONG)MBID_ERROR);
@@ -44,6 +47,8 @@ static void items(void)
     P(WinMapDlgPoints, PMERR_INVALID_PARAMETERS, "no memory at the points", !WinMapDlgPoints(frame, nothing, 1, TRUE));
     P(WinQueryDlgItemShort, PMERR_INVALID_HWND, "no such dialog", !WinQueryDlgItemShort(BAD_HWND, 1, &number, TRUE));
     P(WinQueryDlgItemShort, PMERR_INVALID_HWND, "no such item", !WinQueryDlgItemShort(frame, 77, &number, TRUE));
+    WinSetDlgItemText(frame, FID_TITLEBAR, (PCSZ)"5");
+    P(WinQueryDlgItemShort, PMERR_INVALID_PARAMETERS, "no memory for it", !WinQueryDlgItemShort(frame, FID_TITLEBAR, (PSHORT)nothing, TRUE));
     P(WinSetDlgItemShort, PMERR_INVALID_HWND, "no such dialog", !WinSetDlgItemShort(BAD_HWND, 1, 5, TRUE));
     P(WinSetDlgItemShort, PMERR_INVALID_HWND, "no such item", !WinSetDlgItemShort(frame, 77, 5, TRUE));
     P(WinSetDlgItemText, PMERR_INVALID_HWND, "no such dialog", !WinSetDlgItemText(BAD_HWND, 1, (PCSZ)"text"));

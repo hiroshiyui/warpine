@@ -2336,6 +2336,8 @@ pub const BTNCDATA_SIZE: u32 = 10;
 // Dialog codes (`<pmwin.h>`): what `WM_QUERYDLGCODE` answers.
 pub const WM_SETFOCUS:       u32 = 0x000F;
 pub const WM_QUERYDLGCODE:   u32 = 0x003A;
+/// A dialog, or `WinSubstituteStrings`, asks for the text of a marker.
+pub const WM_SUBSTITUTESTRING: u32 = 0x003C;
 pub const WM_MATCHMNEMONIC:  u32 = 0x003D;
 pub const DLGC_ENTRYFIELD:   u32 = 0x0001;
 pub const DLGC_BUTTON:       u32 = 0x0002;

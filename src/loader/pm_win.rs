@@ -425,11 +425,7 @@ impl super::Loader {
                 let hwnd   = read_stack(4);
                 let result = read_stack(8);
                 debug!("  [VCPU {}] WinDismissDlg hwnd={} result={}", vcpu_id, hwnd, result);
-                // check only: dismiss_dialog takes the lock itself and does
-                // nothing for a window gone.
-                if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
-                self.dismiss_dialog(hwnd, result);
-                ApiResult::Normal(1)
+                self.win_dismiss_dlg(vcpu_id, hwnd, result)
             }
             923 => {
                 // WinDlgBox(hwndParent, hwndOwner, pfnDlgProc, hmod, idDlg, pCreateParams)
@@ -494,7 +490,8 @@ impl super::Loader {
             924 => {
                 // WinLoadDlg(hwndParent, hwndOwner, pfnDlgProc, hmod, idDlg, pCreateParams)
                 let pfn_dlg_proc = read_stack(12);
-                let made = self.make_dialog(vcpu_id, read_stack(4), read_stack(8),
+                let owner = self.shared.window_mgr.lock_or_recover().dialog_owner(read_stack(4), read_stack(8));
+                let made = self.make_dialog(vcpu_id, read_stack(4), owner,
                     pfn_dlg_proc, read_stack(16), read_stack(20));
                 if made.0 == 0 { return ApiResult::Normal(0); }
                 // WM_INITDLG sent before WinLoadDlg returns (round eight R3).

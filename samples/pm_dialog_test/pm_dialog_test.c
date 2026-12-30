@@ -51,7 +51,7 @@ static BOOL saw_sc_close = FALSE;  /* WM_SYSCOMMAND(SC_CLOSE) reached the client
 static HWND frame;                 /* the main window's frame */
 static HWND dialog;                /* the dialog of the current round */
 static USHORT cancel_source;       /* CMDSRC_* of the last DID_CANCEL */
-static BOOL cancel_in_entry;       /* the entry field had the focus at DID_CANCEL */
+static BOOL cancel_on_button;      /* ~Cancel had the focus at DID_CANCEL */
 static char focus_log[16];         /* focus notifications of round 1: E/e = entry
                                       field set/kill focus, L/l = list box */
 static BOOL focus_mp2_ok = TRUE;   /* every notification's mp2 was its control */
@@ -169,7 +169,7 @@ MRESULT EXPENTRY NameDlgProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         }
         if( SHORT1FROMMP( mp1 ) == DID_CANCEL ) {
             cancel_source = SHORT1FROMMP( mp2 );
-            cancel_in_entry = WinQueryFocus( HWND_DESKTOP ) == WinWindowFromID( hwnd, ID_NAME );
+            cancel_on_button = WinQueryFocus( HWND_DESKTOP ) == WinWindowFromID( hwnd, DID_CANCEL );
             WinQueryDlgItemText( hwnd, ID_NAME, sizeof( name ), name );
         }
         break;   /* DID_CANCEL: WinDefDlgProc dismisses the dialog with it */
@@ -202,7 +202,7 @@ static void run_dialog( HWND hwnd, MPARAM mp2 )
         check( "Cancel was a push button", cancel_source, CMDSRC_PUSHBUTTON );
     } else if( round_no == 4 ) {
         check( "Alt+C presses ~Cancel", result, DID_CANCEL );
-        check( "Alt+N moved the focus to the entry field", cancel_in_entry, TRUE );
+        check( "Alt+C gave the button the focus", cancel_on_button, TRUE );
         check( "text typed after Alt+N went to the entry field", strcmp( name, "Zz" ), 0 );
     } else if( round_no == 5 ) {
         check( "selected text was replaced, copied and pasted", strcmp( name, "Help!Help!" ), 0 );

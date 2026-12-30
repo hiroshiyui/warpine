@@ -95,7 +95,9 @@ static void strings(void)
     P(WinCpTranslateString, PMERR_INVALID_STRING_PARM, "a string that cannot be read", !WinCpTranslateString(hab, 850, NOWHERE, 437, sizeof text, (PSZ)text));
     P(WinCpTranslateString, PMERR_PARAMETER_OUT_OF_RANGE, "too little room", !WinCpTranslateString(hab, 850, here, 437, 2, (PSZ)text));
     P(WinLoadString, PMERR_RESOURCE_NOT_FOUND, "no such resource", WinLoadString(hab, NULLHANDLE, 999, sizeof text, (PSZ)text) == 0);
+    P(WinLoadString, PMERR_INVALID_PARAMETERS, "no memory for it", WinLoadString(hab, NULLHANDLE, 999, sizeof text, nothing) == 0);
     P(WinLoadMessage, PMERR_RESOURCE_NOT_FOUND, "no such resource", WinLoadMessage(hab, NULLHANDLE, 999, sizeof text, (PSZ)text) == 0);
+    P(WinLoadMessage, PMERR_INVALID_PARAMETERS, "no memory for it", WinLoadMessage(hab, NULLHANDLE, 999, sizeof text, nothing) == 0);
 }
 
 static void clipboard(void)

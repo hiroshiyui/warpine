@@ -545,6 +545,9 @@ pub(crate) enum ChainThen {
     /// A window's parameters sent through its procedure (ADR-0209):
     /// `block` (Warpine's `WNDPARAMS`) freed, the API's result from it.
     WindowParams { block: u32, ask: ParamsAsk },
+    /// `WinSubstituteStrings`: the procedure of `hwnd` gave the text for a
+    /// marker of the chain's `text` (`pm_subst.rs`), which goes to `out`.
+    Substituted { hwnd: u32, out: super::guest_ptr::GuestPtr },
     /// Return TRUE when a `stop_on_true` call returned TRUE.
     ReturnStopped,
     /// A `WinSendMsg` after its send hooks: the message now goes to its
@@ -713,6 +716,8 @@ pub(crate) enum ParamsAsk {
     /// subclass (round thirteen P2): settled as
     /// `Loader::field_text_settled`, then `result`, the control's handling's.
     Field { entry: u32, control: u32, code: u32, select_all: bool, result: u32 },
+    /// `WinQueryDlgItemShort`: the number the text behind the block is.
+    Short { out: super::guest_ptr::GuestPtr, signed: bool },
 }
 
 impl ChainThen {
@@ -823,6 +828,8 @@ pub(crate) struct CallChain {
     pub block_at: Option<(u32, usize)>,
     /// What the call that returned left in it.
     pub block_back: Vec<u32>,
+    /// The text whose markers the calls give ([`ChainThen::Substituted`]).
+    pub text: Option<Box<super::pm_subst::Substitution>>,
 }
 
 /// The modal loop of dialog `hwnd_dlg` (procedure `dlg_proc`), taking
@@ -864,7 +871,7 @@ pub(crate) const ORD_WIN_SEND_MSG: u32 = 920;
 impl CallChain {
     pub fn new(tid: u32, steps: Vec<CallStep>, hooks: bool, then: ChainThen) -> Self {
         CallChain { tid, steps: steps.into(), last: 0, last_wide: 0, results: Vec::new(), stopped: false, calling: 0, answered: 0, hooks, inter_thread_send: false, changes_focus: false, then, we_args: None, skips_recorded: false, we_kept: Vec::new(), qmsg_back: None, qmsg_whole: None, stand_ins: None, inits: 0, modal: None, answers: None, owner_calls: false, interrupted: false,
-                    place: None, keeps_blocks: false, blocks: Vec::new(), block_at: None, block_back: Vec::new() }
+                    place: None, keeps_blocks: false, blocks: Vec::new(), block_at: None, block_back: Vec::new(), text: None }
     }
 
     /// The chain with a result for every step, skipped ones too
@@ -1074,7 +1081,8 @@ impl Loader {
             ChainThen::FrameAsked { frame, msg, mp1, mp2 } =>
                 super::helpmgr::chain_end(self.frame_asked_done(chain.tid, frame, msg, (mp1, mp2), chain.last)),
             ChainThen::ReturnLast => ChainEnd::Return(chain.last),
-            ChainThen::WindowParams { block, ask } => ChainEnd::Return(self.window_params_done(block, ask, chain.last)),
+            ChainThen::WindowParams { block, ask } => ChainEnd::Return(self.window_params_done(chain.tid, block, ask, chain.last)),
+            ChainThen::Substituted { hwnd, out } => self.substituted(chain, hwnd, out),
             ChainThen::ReturnStopped => ChainEnd::Return(chain.stopped as u32),
             ChainThen::SendHooked { hwnd, msg, mp1, mp2 } => self.send_hooked(chain.tid, hwnd, msg, (mp1, mp2)),
             ChainThen::OwnSentHooked { send, after } =>
@@ -1106,7 +1114,7 @@ impl Loader {
             ChainThen::DialogStarted { hwnd_dlg, hmq, dlg_proc, modal, owner } =>
                 self.dialog_started(chain.tid, hwnd_dlg, hmq, dlg_proc, modal, owner, chain.last),
             ChainThen::DialogItemCreated { hwnd_dlg, hmq, dlg_proc, modal, params } =>
-                self.dialog_item_created(chain.tid, (hwnd_dlg, hmq), dlg_proc, params, modal, chain.last),
+                self.dialog_item_created(chain.tid, (hwnd_dlg, hmq), dlg_proc, params, modal, self.whole_answer(chain)),
             ChainThen::MleOverflow { hwnd, mp1, mp2 } => self.mle_overflow_done(hwnd, (mp1, mp2), chain.last),
             ChainThen::TrackFrameInfo { ordinal } => {
                 self.track_frame_info_done(chain.tid, chain.last);

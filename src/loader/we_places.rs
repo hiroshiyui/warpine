@@ -296,6 +296,10 @@ static HINTS: &[Hint] = &[
     Hint { name: "WinQueryWindowPos", values: &[(0, Setup("FRAME"))], ..H },
     Hint { name: "WinQueryWindowRect", values: &[(0, Setup("HWND"))], ..H },
     Hint { name: "WinQueryWindowProcess", values: &[(0, Setup("HWND"))], ..H },
+    // (The smallest template: a frame without items.)
+    Hint { name: "WinCreateDlg", values: &[(0, Lit(1)), (2, Setup("PROC"))], sizes: &[(4, 8)], result: Res::Volatile,
+           pokes: &[(3, 0, Lit(44)), (3, 4, Lit(437 | 14 << 16)), (3, 12, Lit(0xFFFF)), (3, 20, Lit(1)), (3, 40, Lit(0xFFFF_FFFF))], ..H },
+    Hint { name: "WinSubstituteStrings", values: &[(0, Setup("FRAME")), (2, Lit(64))], strings: &[(1, "three %% places %x")], sizes: &[(3, 64)], ..H },
     Hint { name: "WinSetWindowText", values: &[(0, Setup("FRAME"))], strings: &[(1, "three places")], ..H },
     Hint { name: "WinQueryUpdateRect", values: &[(0, Setup("HWND"))], ..H },
     Hint { name: "WinInvalidateRect", values: &[(0, Setup("HWND"))], pokes: &[(1, 8, Lit(10)), (1, 12, Lit(10))], ..H },

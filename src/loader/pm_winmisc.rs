@@ -40,6 +40,13 @@ pub fn bundle_of(id: u32) -> (u16, usize) {
     ((id / STRINGS_PER_BUNDLE + 1) as u16, (id % STRINGS_PER_BUNDLE) as usize)
 }
 
+/// The largest identity of a resource, a string's or message's too.
+const MAX_RESOURCE_ID: u32 = 0xFFFF;
+
+/// The most bytes of an item's text `WinQueryDlgItemShort` looks at, its
+/// NUL included, when the item's own procedure gives it.
+pub const MAX_SHORT_TEXT: usize = 32;
+
 /// The text `WinSetDlgItemShort` puts in a dialog item.
 pub fn short_text(value: u16, signed: bool) -> String {
     if signed { (value as i16).to_string() } else { value.to_string() }
@@ -125,6 +132,9 @@ impl Loader {
 
     /// `WinLoadString` (`RT_STRING`) / `WinLoadMessage` (`RT_MESSAGE`).
     pub(super) fn win_load_bundle_string(&self, tid: u32, rt: u16, hmod: u32, id: u32, cch_max: i32, buf: GuestPtr) -> ApiResult {
+        if id > MAX_RESOURCE_ID { return self.pm_fail(tid, PMERR_RESOURCE_NOT_FOUND); }
+        // A buffer the program may not write is not a missing string.
+        if cch_max > 0 && !buf.is_null() && !self.output_ok_at(buf, 1) { return self.pm_fail(tid, PMERR_INVALID_PARAMETERS); }
         match self.load_bundle_string(hmod, rt, id, cch_max, buf) {
             Some(n) => ApiResult::Normal(n),
             None => self.pm_fail(tid, PMERR_RESOURCE_NOT_FOUND),
@@ -182,18 +192,24 @@ impl Loader {
 
     /// `WinQueryDlgItemShort(hwndDlg, idItem, psResult, fSigned)`.
     pub(super) fn win_query_dlg_item_short(&self, tid: u32, hwnd_dlg: u32, id: u32, presult: GuestPtr, signed: bool) -> ApiResult {
-        let text = {
+        let (child, text) = {
             let Some(wm) = self.checked_hwnd(tid, hwnd_dlg, false) else { return ApiResult::Normal(0) };
             let Some(child) = wm.find_child_by_id(hwnd_dlg, id) else {
                 drop(wm);
                 return self.pm_fail(tid, PMERR_INVALID_HWND);
             };
-            wm.get_window(wm.text_window(child)).map(|w| w.text.clone()).unwrap_or_default()
+            (child, wm.get_window(wm.text_window(child)).map(|w| w.text.clone()).unwrap_or_default())
         };
-        match parse_short(&text, signed) {
-            Some(v) if !presult.is_null() && self.write_at::<u16>(presult, v).is_some() => ApiResult::Normal(1),
-            _ => ApiResult::Normal(0),
-        }
+        // As WinQueryWindowText asks (ADR-0209).
+        if let Some(r) = self.query_short_through_proc(tid, child, presult, signed) { return r; }
+        ApiResult::Normal(self.write_dlg_item_short(tid, &text, presult, signed))
+    }
+
+    /// The number `text` is, written to `out`: FALSE for no number.
+    pub(super) fn write_dlg_item_short(&self, tid: u32, text: &str, out: GuestPtr, signed: bool) -> u32 {
+        let Some(v) = parse_short(text, signed) else { return 0 };
+        let written = !out.is_null() && self.write_at::<u16>(out, v).is_some();
+        u32::from(self.pm_check(tid, written, PMERR_INVALID_PARAMETERS))
     }
 }
 

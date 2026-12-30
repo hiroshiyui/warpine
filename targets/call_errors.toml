@@ -1690,27 +1690,34 @@ PMERR_INVALID_HWND = "answers: no such window"
 [WinLoadDlg]
 PMERR_INVALID_HWND = "answers: no such parent or owner"
 PMERR_RESOURCE_NOT_FOUND = "answers: the module has no such template"
-PMERR_INVALID_INTEGER_ATOM = "unsaid: an item of a class nobody knows is made, and draws nothing"
-PMERR_INVALID_ATOM_NAME = "unsaid: an item of a class nobody knows is made, and draws nothing"
-PMERR_ATOM_NAME_NOT_FOUND = "unsaid: an item of a class nobody knows is made, and draws nothing"
+PMERR_INVALID_INTEGER_ATOM = "answers (an_item_without_a_class_makes_no_dialog): an item of a system class by a number no class has"
+PMERR_INVALID_ATOM_NAME = "unsaid: any other name is `PMERR_ATOM_NAME_NOT_FOUND`"
+PMERR_ATOM_NAME_NOT_FOUND = "answers (an_item_without_a_class_makes_no_dialog): an item of a class nobody registered"
 
 [WinDlgBox]
 PMERR_INVALID_HWND = "answers: no such parent or owner"
 PMERR_RESOURCE_NOT_FOUND = "answers: the module has no such template"
-PMERR_INVALID_INTEGER_ATOM = "unsaid: an item of a class nobody knows is made, and draws nothing"
-PMERR_INVALID_ATOM_NAME = "unsaid: an item of a class nobody knows is made, and draws nothing"
-PMERR_ATOM_NAME_NOT_FOUND = "unsaid: an item of a class nobody knows is made, and draws nothing"
+PMERR_INVALID_INTEGER_ATOM = "answers (an_item_without_a_class_makes_no_dialog): an item of a system class by a number no class has"
+PMERR_INVALID_ATOM_NAME = "unsaid: any other name is `PMERR_ATOM_NAME_NOT_FOUND`"
+PMERR_ATOM_NAME_NOT_FOUND = "answers (an_item_without_a_class_makes_no_dialog): an item of a class nobody registered"
 PMERR_INVALID_PARAMETERS = "own: no dialog procedure"
 
 [WinCreateDlg]
 PMERR_INVALID_HWND = "answers: no such parent or owner"
 PMERR_INVALID_PARAMETERS = "own: no template, or one that makes no dialog"
-PMERR_INVALID_INTEGER_ATOM = "unsaid: an item of a class nobody knows is made, and draws nothing"
-PMERR_INVALID_ATOM_NAME = "unsaid: an item of a class nobody knows is made, and draws nothing"
-PMERR_ATOM_NAME_NOT_FOUND = "unsaid: an item of a class nobody knows is made, and draws nothing"
+PMERR_INVALID_INTEGER_ATOM = "answers (an_item_without_a_class_makes_no_dialog): an item of a system class by a number no class has"
+PMERR_INVALID_ATOM_NAME = "unsaid: any other name is `PMERR_ATOM_NAME_NOT_FOUND`"
+PMERR_ATOM_NAME_NOT_FOUND = "answers (an_item_without_a_class_makes_no_dialog): an item of a class nobody registered"
 
-[WinCreateMenu, WinDismissDlg, WinEnumDlgItem]
+[WinCreateMenu, WinEnumDlgItem]
 PMERR_INVALID_HWND = "answers: no such window"
+
+[WinSubstituteStrings]
+PMERR_INVALID_HWND = "answers: no such window, or another program's"
+PMERR_INVALID_PARAMETERS = "own: no source, or no room for the result"
+
+[WinDismissDlg]
+PMERR_INVALID_HWND = "answers: no such window, or one that is no dialog"
 
 [WinProcessDlg]
 PMERR_INVALID_HWND = "answers: no such dialog, or another thread's"
@@ -1719,8 +1726,12 @@ PMERR_INVALID_HWND = "answers: no such dialog, or another thread's"
 PMERR_INVALID_HWND = "answers: no such dialog"
 PMERR_INVALID_PARAMETERS = "own: no memory at the points, or more than 65536"
 
-[WinQueryDlgItemShort, WinSetDlgItemShort, WinSetDlgItemText]
+[WinSetDlgItemShort, WinSetDlgItemText]
 PMERR_INVALID_HWND = "answers: no such dialog, or no such item"
+
+[WinQueryDlgItemShort]
+PMERR_INVALID_HWND = "answers: no such dialog, or no such item"
+PMERR_INVALID_PARAMETERS = "own: no memory for the number"
 
 [WinQueryDlgItemText]
 PMERR_INVALID_HWND = "answers: no such dialog, or no such item"
@@ -1735,9 +1746,11 @@ PMERR_INVALID_FLAG = "answers: a style PM does not define, or two of one group"
 
 [WinLoadString]
 PMERR_RESOURCE_NOT_FOUND = "answers: the module has no such string"
+PMERR_INVALID_PARAMETERS = "own: no memory for the string"
 
 [WinLoadMessage]
 PMERR_RESOURCE_NOT_FOUND = "own: the module has no such string"
+PMERR_INVALID_PARAMETERS = "own: no memory for the string"
 
 [WinLoadMenu, WinPopupMenu]
 PMERR_INVALID_HWND = "own: no such window"

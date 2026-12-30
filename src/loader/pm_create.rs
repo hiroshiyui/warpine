@@ -26,7 +26,7 @@ pub(super) fn bound_window_geometry(x: i32, y: i32, cx: i32, cy: i32) -> (i32, i
 const MAKEINTATOM: u32 = 0xFFFF_0000;
 
 /// What the name of a class PM does not have begins with.
-const UNKNOWN_CLASS: &str = "WC_ATOM_";
+pub(super) const UNKNOWN_CLASS: &str = "WC_ATOM_";
 
 /// Resolve a WinCreateWindow `pszClass` argument.
 ///

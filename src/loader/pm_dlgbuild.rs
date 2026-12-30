@@ -27,11 +27,13 @@ use std::sync::Arc;
 use log::{debug, warn};
 
 use super::constants::*;
+use super::guest_ptr::GuestPtr;
 use super::mutex_ext::MutexExt;
 use super::pm_dialog::DlgTemplate;
 use super::pm_hook::{CallChain, CallStep, ChainEnd, ChainThen};
 use super::pm_owner::OwnerSetup;
 use super::pm_structs::CreateStruct;
+use super::pm_subst::Substitution;
 use super::res_templates::DlgItem;
 use super::pm_types::{OS2Message, WindowManager};
 use super::{ApiResult, Loader};
@@ -44,6 +46,32 @@ pub struct DialogCreate {
     pub hwnd: u32,
     pub wnd_proc: u32,
     pub create: CreateStruct,
+    /// Its text is not the template's.
+    pub own_text: bool,
+}
+
+/// Most characters of an item's text that the dialog's procedure has a part
+/// in ("the string has a maximum length of 256 characters").
+const MAX_ITEM_TEXT: usize = 256;
+
+impl DialogBuild {
+    /// What it keeps in the program's memory.
+    pub(super) fn kept_text(&self) -> Option<u32> { self.text_at }
+
+    /// Whether the procedure's next answer is a text, not a `WM_CREATE`'s.
+    fn waits_for_text(&self) -> bool { self.text.is_some() }
+
+    /// The next marker of the text of `item`, the next to be made, that the
+    /// dialog's procedure is asked for; `None` once the text is ready (in
+    /// `text`), or when it needs nothing. Warpine's own dialogs, without a
+    /// template of the program's, have none.
+    fn next_marker(&mut self, item: &DlgItem) -> Option<u8> {
+        if self.text.is_none() && self.at.is_some() && self.proc != 0 && Substitution::wanted(&item.text) {
+            let bytes = super::codepage::cp_encode(&item.text, self.codepage);
+            self.text = Some(Substitution::new(bytes, MAX_ITEM_TEXT, self.codepage));
+        }
+        self.text.as_mut()?.next_marker()
+    }
 }
 
 /// Where the program has the template: its address, the bytes read, and
@@ -70,6 +98,15 @@ pub struct DialogBuild {
     controls: Vec<u32>,
     /// The item asked `WM_CREATE` now.
     asked: Option<DialogCreate>,
+    /// The next item's text, while the dialog's procedure `proc` gives what
+    /// is put into it (`WM_SUBSTITUTESTRING`).
+    text: Option<Substitution>,
+    /// The marker of it that is asked for now.
+    digit: u8,
+    proc: u32,
+    codepage: u32,
+    /// That text where the asked item's `CREATESTRUCT` can point to it.
+    text_at: Option<u32>,
     /// A notebook's page: its creation parameters.
     page: Option<u64>,
 }
@@ -79,6 +116,9 @@ pub struct DialogBuild {
 pub(super) enum DialogStep {
     /// Send this item its `WM_CREATE`.
     Ask(DialogCreate),
+    /// Ask the dialog's procedure `proc` for the text of this marker of the
+    /// next item's text.
+    Text { proc: u32, digit: u8 },
     /// All is made: the control given the focus (0: none).
     Done { focus: u32 },
     /// The dialog was destroyed meanwhile.
@@ -96,7 +136,15 @@ impl WindowManager {
             let parent = item.parent.map_or(dialog, |i| build.controls[i]);
             // Its parent refused its WM_CREATE, or was destroyed since.
             if !self.is_window(parent) { build.controls.push(0); continue; }
-            let (hwnd, ask) = self.make_dialog_item(dialog, parent, item, &build, codepage);
+            // Its text first, so that it is made with it.
+            if let Some(digit) = build.next_marker(item) {
+                let proc = build.proc;
+                build.digit = digit;
+                self.dialog_builds.insert(dialog, build);
+                return DialogStep::Text { proc, digit };
+            }
+            let given = build.text.take().map(|t| super::codepage::cp_decode(&t.finish(), build.codepage));
+            let (hwnd, ask) = self.make_dialog_item(dialog, parent, item, given, &build, codepage);
             build.controls.push(hwnd);
             if let Some(create) = ask {
                 build.asked = Some(create);
@@ -109,7 +157,8 @@ impl WindowManager {
 
     /// Make item `item` of dialog `dialog`, a child of `parent`: its window,
     /// and its `WM_CREATE` when it is of the program's own class.
-    fn make_dialog_item(&mut self, dialog: u32, parent: u32, item: &DlgItem, build: &DialogBuild,
+    /// `given`: its text, when the dialog's procedure had a part in it.
+    fn make_dialog_item(&mut self, dialog: u32, parent: u32, item: &DlgItem, given: Option<String>, build: &DialogBuild,
                         codepage: u32) -> (u32, Option<DialogCreate>) {
         use super::res_templates::ItemOffsets;
         use super::constants::{dlg_units_to_px_x as px_x, dlg_units_to_px_y as px_y};
@@ -124,7 +173,7 @@ impl WindowManager {
                 cwin.menu_items = super::res_templates::parse_menu_template(
                     &item.ctl_data, codepage, &super::codepage::cp_decode);
             }
-            cwin.text = item.text.clone();
+            cwin.text = given.as_ref().unwrap_or(&item.text).clone();
             cwin.x = px_x(item.x);
             cwin.y = px_y(item.y);
             cwin.cx = px_x(item.cx);
@@ -164,7 +213,7 @@ impl WindowManager {
                 class_wide: if o.class_is_atom { 0 } else { wide(o.class, 1) },
                 parent,
             };
-            create_call = Some(DialogCreate { hwnd: ch, wnd_proc: w.pfn_wp, create });
+            create_call = Some(DialogCreate { hwnd: ch, wnd_proc: w.pfn_wp, create, own_text: given.is_some() });
         }
         (ch, create_call)
     }
@@ -183,13 +232,20 @@ impl WindowManager {
         Loader::add_frame_title_controls(self, dialog, build.frame_flags, build.hmq);
         self.z_push_top(dialog);
         // A new dialog is the active window; z_remove hands activation back
-        // to the window underneath when it is dismissed.
-        self.put_active(dialog);
+        // to the window underneath when it is dismissed. One that is not to
+        // be seen yet becomes active when it is shown.
+        let shown = self.get_window(dialog).is_some_and(|w| w.visible);
+        if shown { self.put_active(dialog); }
         let preferred = build.focus.map(|i| build.controls[i]).filter(|&h| self.is_window(h));
         // An item that took the focus in its WM_CREATE keeps it.
         let taken = Some(self.focus_hwnd()).filter(|&h| h != dialog && self.is_same_or_descendant(h, dialog) && self.can_take_focus(h));
         let focus = taken.or_else(|| self.initial_dialog_focus(dialog, preferred)).unwrap_or(0);
-        self.focus_new_dialog(focus);
+        if shown {
+            self.focus_new_dialog(focus);
+        } else {
+            if let Some(w) = self.get_window_mut(dialog) { w.focus_saved = focus; }
+            self.frame_unseen(dialog);
+        }
         // The compositor reads position and size from the window; the
         // surface is allocated on the first draw (sized from cx × cy).
         focus
@@ -211,11 +267,11 @@ impl Loader {
     }
 
     /// [`Self::load_dialog`] from the `DLGTEMPLATE` at `addr` in guest
-    /// memory (its first USHORT is its size, read up to `MAX_DLG_TEMPLATE`
+    /// memory, or the stand-in of one in the reservation area (its first USHORT is its size, read up to `MAX_DLG_TEMPLATE`
     /// bytes).
     pub(super) fn load_dialog_template(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, pfn_dlg_proc: u32,
                                        addr: u32, p_create_params: u64) -> u32 {
-        let (hwnd_dlg, _) = self.make_dialog_template(vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, addr);
+        let (hwnd_dlg, _) = self.make_dialog_template(vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, self.alias_ptr(addr));
         self.load_page_dialog(hwnd_dlg, p_create_params);
         hwnd_dlg
     }
@@ -237,7 +293,7 @@ impl Loader {
         };
         loop {
             match self.next_dialog_step(dialog) {
-                DialogStep::Ask(_) => {
+                DialogStep::Ask(_) | DialogStep::Text { .. } => {
                     if self.shared.window_mgr.lock_or_recover().queue_dialog_item(dialog) { return; }
                     warn!("notebook page {dialog:#x}: too many calls wait, an item gets no WM_CREATE");
                     self.dialog_item_answered(dialog, 0);
@@ -250,7 +306,13 @@ impl Loader {
 
     /// The owner call of page dialog `dialog`: WM_CREATE to its item.
     pub(super) fn dialog_item_setup(&self, dialog: u32) -> OwnerSetup {
-        let asked = self.shared.window_mgr.lock_or_recover().dialog_builds.get(&dialog).and_then(|b| b.asked);
+        let asked = match self.shared.window_mgr.lock_or_recover().dialog_builds.get(&dialog) {
+            Some(b) if b.waits_for_text() => return OwnerSetup::Call {
+                wnd_proc: b.proc, owner: dialog, msg: WM_SUBSTITUTESTRING, mp1: b.digit.into(), mp2: 0, block: Vec::new(), hps: 0 },
+            Some(b) => b.asked,
+            None => None,
+        };
+        let asked = asked.map(|c| self.with_own_text(dialog, c));
         match asked.filter(|c| self.shared.window_mgr.lock_or_recover().is_window(c.hwnd)) {
             Some(c) => OwnerSetup::Call { wnd_proc: c.wnd_proc, owner: c.hwnd, msg: WM_CREATE, mp1: c.create.ctl_data, mp2: 0,
                                           block: self.create_words(&c.create), hps: 0 },
@@ -258,15 +320,39 @@ impl Loader {
         }
     }
 
+    /// `asked`'s `WM_CREATE` with its text, when that is not the template's,
+    /// where the program can read it until the item has answered.
+    fn with_own_text(&self, dialog: u32, mut asked: DialogCreate) -> DialogCreate {
+        if !asked.own_text { return asked; }
+        let bytes = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let Some((w, b)) = wm.get_window(asked.hwnd).zip(wm.dialog_builds.get(&dialog)) else { return asked };
+            let mut bytes = super::codepage::cp_encode(&w.text, b.codepage);
+            bytes.push(0);
+            bytes
+        };
+        // Without memory for it: no text, rather than the template's.
+        (asked.create.text, asked.create.text_wide) = (0, 0);
+        let Some(at) = self.shared.mem_mgr.lock_or_recover().alloc(bytes.len() as u32) else { return asked };
+        let kept = self.guest_write_bytes(at, &bytes).is_some()
+            && self.shared.window_mgr.lock_or_recover().dialog_builds.get_mut(&dialog).map(|b| b.text_at = Some(at)).is_some();
+        if kept { asked.create.text = at; } else { self.shared.mem_mgr.lock_or_recover().free(at); }
+        asked
+    }
+
     /// mp1 of [`Self::dialog_item_setup`]'s call as a WE program's
     /// procedure gets it: its control data's own address.
     pub(super) fn dialog_item_ctl_data(&self, dialog: u32) -> u64 {
-        let asked = self.shared.window_mgr.lock_or_recover().dialog_builds.get(&dialog).and_then(|b| b.asked);
+        let asked = match self.shared.window_mgr.lock_or_recover().dialog_builds.get(&dialog) {
+            Some(b) if b.waits_for_text() => return b.digit.into(),
+            Some(b) => b.asked,
+            None => None,
+        };
         asked.map_or(0, |c| if c.create.ctl_data_wide != 0 { c.create.ctl_data_wide } else { self.we_raise(c.create.ctl_data) })
     }
 
     /// The item of page dialog `dialog` answered (the owner call's end).
-    pub(super) fn page_item_answered(&self, dialog: u32, answer: u32) {
+    pub(super) fn page_item_answered(&self, dialog: u32, answer: u64) {
         self.dialog_item_answered(dialog, answer);
         self.page_step(dialog);
     }
@@ -291,10 +377,12 @@ impl Loader {
             return (0, 0);
         }
         let codepage = self.thread_codepage(vcpu_id);
-        let res = self.shared.resource_mgr.lock_or_recover().find(hmod, RT_DIALOG, id_dlg as u16);
+        // An identity of more than 16 bits names no resource.
+        let res = u16::try_from(id_dlg).ok()
+            .and_then(|id| self.shared.resource_mgr.lock_or_recover().find(hmod, RT_DIALOG, id));
         let read = res
             .and_then(|(addr, size)| self.guest_read_bytes(addr, (size as usize).min(MAX_DLG_TEMPLATE)).map(|d| (addr, d)));
-        let at = read.as_ref().map(|(addr, data)| (*addr, data.len()));
+        let at = read.as_ref().map(|(addr, data)| (GuestPtr::narrow(*addr), data.len()));
         // No dialog without its template: an empty window, which WinDlgBox
         // would wait for with its owner disabled, helps nobody.
         let Some(template) = read.and_then(|(_, data)| super::pm_dialog::parse_dlg_template(&data, codepage)) else {
@@ -302,6 +390,10 @@ impl Loader {
             self.pm_error(vcpu_id, PMERR_RESOURCE_NOT_FOUND);
             return (0, 0);
         };
+        if let Err(code) = self.check_item_classes(&template) {
+            self.pm_error(vcpu_id, code);
+            return (0, 0);
+        }
         let (hwnd_dlg, hmq) = self.begin_dialog(
             vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, Some(template), at);
         // Its statics' pictures come from the same module (round seven P5).
@@ -311,9 +403,9 @@ impl Loader {
         (hwnd_dlg, hmq)
     }
 
-    /// [`Self::make_dialog`] from the `DLGTEMPLATE` at `addr`.
+    /// [`Self::make_dialog`] from the `DLGTEMPLATE` at `place`.
     pub(super) fn make_dialog_template(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, pfn_dlg_proc: u32,
-                                       addr: u32) -> (u32, u32) {
+                                       place: GuestPtr) -> (u32, u32) {
         // As make_dialog: no dialog under a parent or owner that is gone.
         // check only: keeps the error order; both are checked again under
         // the lock the dialog is made under (begin_dialog).
@@ -321,18 +413,31 @@ impl Loader {
             return (0, 0);
         }
         let codepage = self.thread_codepage(vcpu_id);
-        // Where the program has it: `addr` may stand in for a template in
-        // the reservation area (a notebook page's, round thirty-four).
-        let place = self.alias_ptr(addr);
         let read = self.read_at::<u16>(place)
             .and_then(|cb| self.read_bytes_at(place, (cb as usize).min(MAX_DLG_TEMPLATE)));
-        let at = read.as_ref().map(|data| (addr, data.len()));
+        let at = read.as_ref().map(|data| (place, data.len()));
         let Some(template) = read.and_then(|data| super::pm_dialog::parse_dlg_template(&data, codepage)) else {
-            warn!("  [VCPU {}] dialog template at 0x{:08X} not usable", vcpu_id, addr);
+            warn!("  [VCPU {}] dialog template at {:?} not usable", vcpu_id, place);
             self.pm_error(vcpu_id, PMERR_INVALID_PARAMETERS);
             return (0, 0);
         };
+        if let Err(code) = self.check_item_classes(&template) {
+            self.pm_error(vcpu_id, code);
+            return (0, 0);
+        }
         self.begin_dialog(vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, Some(template), at)
+    }
+
+    /// Whether there is a class for each item of `template`: a dialog
+    /// without one of its controls is not made (`PMERR_INVALID_INTEGER_ATOM`,
+    /// `PMERR_ATOM_NAME_NOT_FOUND`, as the pages of these calls list them).
+    fn check_item_classes(&self, template: &DlgTemplate) -> Result<(), u32> {
+        let wm = self.shared.window_mgr.lock_or_recover();
+        template.items.iter().try_for_each(|i| match i.class_name.as_str() {
+            name if name.starts_with(super::pm_create::UNKNOWN_CLASS) => Err(PMERR_INVALID_INTEGER_ATOM),
+            name if name.starts_with("WC_") || wm.get_class(name).is_some() => Ok(()),
+            _ => Err(PMERR_ATOM_NAME_NOT_FOUND),
+        })
     }
 
     /// `WinDlgBox` / `WinLoadDlg` / `WinCreateDlg`: send the new dialog
@@ -359,7 +464,14 @@ impl Loader {
     fn dialog_chain(&self, tid: u32, made: (u32, u32), dlg_proc: u32, params: u64, modal: bool) -> Option<CallChain> {
         let (hwnd_dlg, hmq) = made;
         match self.next_dialog_step(hwnd_dlg) {
-            DialogStep::Ask(c) => Some(self.dialog_item_chain(tid, &c, ChainThen::DialogItemCreated { hwnd_dlg, hmq, dlg_proc, modal, params })),
+            DialogStep::Ask(c) => {
+                let c = self.with_own_text(hwnd_dlg, c);
+                Some(self.dialog_item_chain(tid, &c, ChainThen::DialogItemCreated { hwnd_dlg, hmq, dlg_proc, modal, params }))
+            }
+            DialogStep::Text { proc, digit } => {
+                let step = CallStep::send(proc, hwnd_dlg, WM_SUBSTITUTESTRING, digit.into(), 0);
+                Some(CallChain::new(tid, vec![step], false, ChainThen::DialogItemCreated { hwnd_dlg, hmq, dlg_proc, modal, params }))
+            }
             DialogStep::Done { focus } => Some(self.dialog_init_chain(tid, (hwnd_dlg, hmq, focus), dlg_proc, params, modal)),
             DialogStep::Gone => None,
         }
@@ -381,7 +493,7 @@ impl Loader {
     /// ([`ChainThen::DialogItemCreated`]): on with the dialog. One a
     /// procedure destroyed gets no WM_INITDLG, as [`Self::dialog_started`]
     /// ends one destroyed by it.
-    pub(super) fn dialog_item_created(&self, tid: u32, made: (u32, u32), dlg_proc: u32, params: u64, modal: bool, answer: u32) -> ChainEnd {
+    pub(super) fn dialog_item_created(&self, tid: u32, made: (u32, u32), dlg_proc: u32, params: u64, modal: bool, answer: u64) -> ChainEnd {
         self.dialog_item_answered(made.0, answer);
         match self.dialog_chain(tid, made, dlg_proc, params, modal) {
             Some(next) => ChainEnd::Next(Box::new(next)),
@@ -400,9 +512,26 @@ impl Loader {
     }
 
     /// The item dialog `dialog` asks answered: TRUE discards it with its
-    /// children, no more calls into them.
-    fn dialog_item_answered(&self, dialog: u32, answer: u32) {
-        let item = self.shared.window_mgr.lock_or_recover().dialog_builds.get_mut(&dialog).and_then(|b| b.asked.take());
+    /// children, no more calls into them. Or the dialog's procedure gave the
+    /// text for a marker.
+    fn dialog_item_answered(&self, dialog: u32, answer: u64) {
+        let room = self.shared.window_mgr.lock_or_recover().dialog_builds.get(&dialog)
+            .filter(|b| b.waits_for_text()).and_then(|b| b.text.as_ref()).map(Substitution::room);
+        if let Some(room) = room {
+            // Read before the next is asked, without the lock.
+            let given = self.substitution_text(answer, room);
+            if let Some(t) = self.shared.window_mgr.lock_or_recover().dialog_builds.get_mut(&dialog).and_then(|b| b.text.as_mut()) {
+                t.put(&given);
+            }
+            return;
+        }
+        let (item, text_at) = match self.shared.window_mgr.lock_or_recover().dialog_builds.get_mut(&dialog) {
+            Some(b) => (b.asked.take(), b.text_at.take()),
+            None => (None, None),
+        };
+        if let Some(at) = text_at { self.shared.mem_mgr.lock_or_recover().free(at); }
+        // (A BOOL: the low half counts.)
+        let answer = answer as u32;
         if answer != 0 && let Some(c) = item {
             warn!("dialog {dialog:#x}: item {:#x} answered WM_CREATE TRUE, left out of the dialog", c.hwnd);
             self.discard_created_window(c.hwnd);
@@ -455,6 +584,7 @@ impl Loader {
         if !modal { return ChainEnd::Return(hwnd_dlg); }
         // Modal (its owner disabled by start_dialog): WinDlgBox destroys
         // the dialog before it returns.
+        wm.dialog_loop_begins(hwnd_dlg);
         ChainEnd::ModalLoop { dlg_proc, hwnd_dlg, hmq, msg: None }
     }
 
@@ -501,12 +631,16 @@ impl Loader {
     /// pointers of the items' CREATESTRUCTs go; without it no item gets
     /// one.
     fn begin_dialog(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, pfn_dlg_proc: u32,
-                    template: Option<DlgTemplate>, at: Option<(u32, usize)>) -> (u32, u32) {
+                    template: Option<DlgTemplate>, at: Option<(GuestPtr, usize)>) -> (u32, u32) {
         use super::constants::{dlg_units_to_px_x as px_x, dlg_units_to_px_y as px_y};
         for (id, v) in template.iter().flat_map(|t| t.dialog.pres_params.iter().chain(t.items.iter().flat_map(|i| &i.pres_params))) {
             super::pm_presparam::warm_font(*id, v);
         }
-        let at = at.map(|(base, size)| Place { base, size, far: self.alias_address(base) });
+        let at = at.map(|(place, size)| match self.low_of(place) {
+            Some(base) => Place { base, size, far: None },
+            None => Place { base: 0, size, far: Some(self.mparam_of(place)) },
+        });
+        let codepage = self.thread_codepage(vcpu_id);
         // Another thread may have destroyed them since the caller looked.
         let Some(mut wm) = self.checked_hwnds(vcpu_id, &[(hwnd_parent, true), (hwnd_owner, true)]) else { return (0, 0) };
         let hmq = wm.tid_to_hmq.get(&vcpu_id).copied().unwrap_or(0);
@@ -521,11 +655,15 @@ impl Loader {
         } else {
             (0, 0)
         };
+        let from_program = at.is_some();
         let h = wm.create_window(super::pm_types::WindowManager::DIALOG_CLASS.to_string(), hwnd_parent, hmq);
         if let Some(win) = wm.get_window_mut(h) {
             win.pfn_wp = pfn_dlg_proc;
             win.owner = hwnd_owner;
-            win.visible = true; // dialogs are shown when created
+            // "Unless window style WS_VISIBLE is specified … the dialog
+            // window is created as an invisible window"; Warpine's own are
+            // to be seen.
+            win.visible = true;
             if let Some(t) = &template {
                 // The compositor draws the chrome the template asks for.
                 win.frame_flags = t.frame_flags;
@@ -537,9 +675,7 @@ impl Loader {
                 win.cx = px_x(t.dialog.cx);
                 win.cy = px_y(t.dialog.cy);
                 for (id, v) in &t.dialog.pres_params { win.pres_params.set(*id, v); }
-                // An embedded dialog is shown when its template says so
-                // (a notebook page is shown by the notebook).
-                if embedded {
+                if embedded || from_program {
                     win.visible = t.dialog.style & WS_VISIBLE != 0;
                 }
             }
@@ -547,6 +683,7 @@ impl Loader {
         let (items, frame_flags, focus) = template.map_or((Vec::new(), 0, None), |t| (t.items, t.frame_flags, t.focus));
         wm.dialog_builds.insert(h, DialogBuild {
             items: items.into(), frame_flags, focus, at, hmq, embedded, controls: Vec::new(), asked: None, page: None,
+            text: None, digit: 0, proc: pfn_dlg_proc, codepage, text_at: None,
         });
         (h, hmq)
     }
@@ -589,6 +726,69 @@ mod tests {
         assert_eq!(wm.check_invariants(), Ok(()));
     }
 
+    /// Every item needs a class: a system one by its number, or a name the
+    /// program registered.
+    #[test]
+    fn an_item_without_a_class_makes_no_dialog() {
+        let l = Loader::new_mock();
+        let mut t = super::super::pm_dialog::parse_dlg_template(ABOUT_DIALOG, 437).unwrap();
+        assert_eq!(l.check_item_classes(&t), Ok(()));
+        t.items[0].class_name = super::super::pm_create::resolve_class_atom(99, String::new());
+        assert_eq!(l.check_item_classes(&t), Err(PMERR_INVALID_INTEGER_ATOM));
+        t.items[0].class_name = "Own".into();
+        assert_eq!(l.check_item_classes(&t), Err(PMERR_ATOM_NAME_NOT_FOUND));
+        l.shared.window_mgr.lock_or_recover().register_class("Own".into(), KEEPS, 0);
+        assert_eq!(l.check_item_classes(&t), Ok(()));
+    }
+
+    /// The owner of a dialog is a sibling of it: the first window up from
+    /// the one named whose parent is the dialog's.
+    #[test]
+    fn a_dialogs_owner_is_searched_for() {
+        let mut wm = WindowManager::new();
+        let frame = wm.create_window("App".into(), HWND_DESKTOP, 0);
+        let client = wm.create_window("App".into(), frame, 0);
+        let child = wm.create_window("App".into(), client, 0);
+        assert_eq!(wm.dialog_owner(HWND_DESKTOP, child), frame);
+        assert_eq!(wm.dialog_owner(0, frame), frame);
+        assert_eq!(wm.dialog_owner(client, child), child);
+        assert_eq!(wm.dialog_owner(client, frame), 0, "nothing above the parent");
+        assert_eq!(wm.dialog_owner(HWND_DESKTOP, 0), 0);
+        assert_eq!(wm.dialog_owner(HWND_DESKTOP, 0xDEAD), 0xDEAD, "to be refused");
+    }
+
+    /// A dialog without `WS_VISIBLE`: active with its loop, shown when
+    /// nothing typed waits, hidden again as it is dismissed, its owner
+    /// enabled then.
+    #[test]
+    fn a_hidden_dialog_is_shown_once_nothing_typed_waits() {
+        use super::super::constants::{WM_CHAR, WS_DISABLED, WS_VISIBLE};
+        let (l, dlg) = made(|t| t.dialog.style &= !WS_VISIBLE);
+        let mut wm = l.shared.window_mgr.lock_or_recover();
+        let hmq = wm.create_mq(437);
+        wm.tid_to_hmq.insert(0, hmq);
+        wm.get_window_mut(dlg).unwrap().hmq = hmq;
+        let owner = wm.create_window("App".into(), HWND_DESKTOP, hmq);
+        wm.get_window_mut(dlg).unwrap().owner = owner;
+        assert!(!wm.get_window(dlg).unwrap().visible);
+        wm.begin_modal_dialog(dlg, false);
+        wm.dialog_loop_begins(dlg);
+        wm.post_msg(dlg, WM_CHAR, 0, 0);
+        assert!(!wm.show_idle_dialog(dlg, hmq), "a key waits");
+        wm.get_mq(hmq).unwrap().lock_or_recover().messages.clear();
+        assert!(wm.show_idle_dialog(dlg, hmq) && !wm.show_idle_dialog(dlg, hmq), "once");
+        assert!(wm.get_window(dlg).unwrap().visible && wm.focused_hwnd() == dlg);
+        assert!(wm.get_window(owner).unwrap().style & WS_DISABLED != 0);
+        drop(wm);
+        l.dismiss_dialog(dlg, 9);
+        let mut wm = l.shared.window_mgr.lock_or_recover();
+        assert!(!wm.get_window(dlg).unwrap().visible && wm.get_window(owner).unwrap().style & WS_DISABLED == 0);
+        // What the program does with it since then stays.
+        wm.get_window_mut(owner).unwrap().style |= WS_DISABLED;
+        assert_eq!(wm.end_modal_dialog(dlg), (9, false));
+        assert!(wm.get_window(owner).unwrap().style & WS_DISABLED != 0);
+    }
+
     /// A loader whose template is the About dialog's, `change`d; every item
     /// of class `Own` is of the program's.
     fn made(change: impl Fn(&mut DlgTemplate)) -> (Loader, u32) {
@@ -597,7 +797,7 @@ mod tests {
         l.shared.window_mgr.lock_or_recover().register_class("Own".into(), KEEPS, 0);
         let mut t = super::super::pm_dialog::parse_dlg_template(ABOUT_DIALOG, 437).unwrap();
         change(&mut t);
-        let (dlg, _) = l.begin_dialog(0, HWND_DESKTOP, 0, 0x6000, Some(t), Some((TEMPLATE, ABOUT_DIALOG.len())));
+        let (dlg, _) = l.begin_dialog(0, HWND_DESKTOP, 0, 0x6000, Some(t), Some((GuestPtr::narrow(TEMPLATE), ABOUT_DIALOG.len())));
         (l, dlg)
     }
 

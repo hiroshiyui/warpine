@@ -268,6 +268,7 @@ H(UconvObject)
     { "WinShowWindow", F(WinShowWindow), M_PMWIN, R_VALUE, T_NONE, 2, { { K_HANDLE, T_HWND, 0, "hwnd" }, { K_FLAGS, T_NONE, 0, "fShow" }, } },
     { "WinStartTimer", F(WinStartTimer), M_PMWIN, R_VALUE, T_NONE, 4, { { K_HANDLE, T_HAB, 0, "hab" }, { K_HANDLE, T_HWND, 0, "hwnd" }, { K_VALUE, T_NONE, 0, "idTimer" }, { K_TIME, T_NONE, 0, "dtTimeout" }, } },
     { "WinStopTimer", F(WinStopTimer), M_PMWIN, R_VALUE, T_NONE, 3, { { K_HANDLE, T_HAB, 0, "hab" }, { K_HANDLE, T_HWND, 0, "hwnd" }, { K_TIME, T_NONE, 0, "ulTimer" }, } },
+    { "WinSubstituteStrings", F(WinSubstituteStrings), M_PMWIN, R_VALUE, T_NONE, 4, { { K_HANDLE, T_HWND, 0, "hwnd" }, { K_TEXT, T_NONE, 0, "pszSrc" }, { K_VALUE, T_NONE, 0, "lDestMax" }, { K_TEXT, T_NONE, 0, "pszDest" }, } },
     { "WinSubtractRect", F(WinSubtractRect), M_PMWIN, R_VALUE, T_NONE, 4, { { K_HANDLE, T_HAB, 0, "hab" }, { K_DATA, T_NONE, sizeof(*(PRECTL)0), "prclDst" }, { K_DATA, T_NONE, sizeof(*(PRECTL)0), "prclSrc1" }, { K_DATA, T_NONE, sizeof(*(PRECTL)0), "prclSrc2" }, } },
     { "WinTerminate", F(WinTerminate), M_PMWIN, R_VALUE, T_NONE, 1, { { K_HANDLE, T_HAB, 0, "hab" }, } },
     { "WinTrackRect", F(WinTrackRect), M_PMWIN, R_VALUE, T_NONE, 3, { { K_HANDLE, T_HWND, 0, "hwnd" }, { K_HANDLE, T_HPS, 0, "hps" }, { K_DATA, T_NONE, sizeof(*(PTRACKINFO)0), "pti" }, } },
@@ -301,9 +302,7 @@ H(UconvObject)
     { "WinPostMsg", F(WinPostMsg), M_PMWIN, R_VALUE, T_NONE, 4, { { K_HANDLE, T_HWND, 0, "hwnd" }, { K_VALUE, T_NONE, 0, "msg" }, { K_DATA, T_NONE, 0, "mp1" }, { K_DATA, T_NONE, 0, "mp2" }, } },
     { "WinSendMsg", F(WinSendMsg), M_PMWIN, R_POINTER, T_NONE, 4, { { K_HANDLE, T_HWND, 0, "hwnd" }, { K_VALUE, T_NONE, 0, "msg" }, { K_DATA, T_NONE, 0, "mp1" }, { K_DATA, T_NONE, 0, "mp2" }, } },
     { "WinSetKeyboardStateTable", F(WinSetKeyboardStateTable), M_PMWIN, R_VALUE, T_NONE, 3, { { K_HANDLE, T_HWND, 0, "hwndDesktop" }, { K_DATA, T_NONE, 0, "pKeyStateTable" }, { K_FLAGS, T_NONE, 0, "fSet" }, } },
-#ifndef __x86_64__
-    { "WinCreateDlg", F(WinCreateDlg), M_PMWIN, R_HANDLE, T_HWND, 5, { { K_HANDLE, T_HWND, 0, "hwndParent" }, { K_HANDLE, T_HWND, 0, "hwndOwner" }, { K_FUNCTION, T_NONE, 0, "pfnDlgProc" }, { K_DATA, T_NONE, 0, "pdlgt" }, { K_DATA, T_NONE, 0, "pCreateParams" }, } },
-#endif
+    { "WinCreateDlg", F(WinCreateDlg), M_PMWIN, R_HANDLE, T_HWND, 5, { { K_HANDLE, T_HWND, 0, "hwndParent" }, { K_HANDLE, T_HWND, 0, "hwndOwner" }, { K_FUNCTION, T_NONE, 0, "pfnDlgProc" }, { K_DATA, T_NONE, sizeof(*(PDLGTEMPLATE)0), "pdlgt" }, { K_DATA, T_NONE, 0, "pCreateParams" }, } },
     { "WinDlgBox", F(WinDlgBox), M_PMWIN, R_VALUE, T_NONE, 6, { { K_HANDLE, T_HWND, 0, "hwndParent" }, { K_HANDLE, T_HWND, 0, "hwndOwner" }, { K_FUNCTION, T_NONE, 0, "pfnDlgProc" }, { K_HANDLE, T_HMODULE, 0, "hmod" }, { K_VALUE, T_NONE, 0, "idDlg" }, { K_DATA, T_NONE, 0, "pCreateParams" }, } },
     { "WinLoadDlg", F(WinLoadDlg), M_PMWIN, R_HANDLE, T_HWND, 6, { { K_HANDLE, T_HWND, 0, "hwndParent" }, { K_HANDLE, T_HWND, 0, "hwndOwner" }, { K_FUNCTION, T_NONE, 0, "pfnDlgProc" }, { K_HANDLE, T_HMODULE, 0, "hmod" }, { K_VALUE, T_NONE, 0, "idDlg" }, { K_DATA, T_NONE, 0, "pCreateParams" }, } },
     { "WinQueryClassInfo", F(WinQueryClassInfo), M_PMWIN, R_VALUE, T_NONE, 3, { { K_HANDLE, T_HAB, 0, "hab" }, { K_TEXT, T_NONE, 0, "pszClassName" }, { K_DATA, T_NONE, sizeof(*(PCLASSINFO)0), "pClassInfo" }, } },

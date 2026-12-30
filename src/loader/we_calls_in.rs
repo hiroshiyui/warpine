@@ -142,6 +142,10 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
          "as WM_CREATE", INPUT, "WM_CREATE for a dialog item of the program's class, its 64-bit CREATESTRUCT"),
     made("WM_CREATE for a notebook page dialog's item of the program's class", ("pm_dlgbuild.rs", "fn dialog_item_setup"),
          "as WM_CREATE", CALLIN, "a notebook page's item gets WM_CREATE: its 64-bit CREATESTRUCT and control data"),
+    made("WM_SUBSTITUTESTRING for WinSubstituteStrings", ("pm_subst.rs", "CallStep::send"), "values; the string's address whole back",
+         "pm_dlgloop_test/pm_dlgloop_test.c", "WinSubstituteStrings gives the length"),
+    made("WM_SUBSTITUTESTRING for a dialog template's texts", ("pm_dlgbuild.rs", "WM_SUBSTITUTESTRING, digit.into()"), "as for the call",
+         "pm_dlgloop_test/pm_dlgloop_test.c", "an item's text has the procedure's parts"),
     made("WM_MINMAXFRAME", ("pm_minmax.rs", "fn send_minmax"), "mp1 an SWP below the caller's stack",
          CALLIN, "WinSetWindowPos(SWP_MAXIMIZE) asks the client: WM_MINMAXFRAME with its SWP"),
     made("WM_MINMAXFRAME from WinSetMultWindowPos", ("pm_frame.rs", "ChainThen::MultMinMax"), "as WM_MINMAXFRAME, in a chain",
@@ -566,7 +570,7 @@ mod tests {
     #[test]
     fn the_kinds_stand_as_counted() {
         let count = |f: fn(&We) -> bool| CALLS_IN.iter().filter(|r| f(&r.we)).count();
-        assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 85);
+        assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 87);
         assert_eq!(count(|w| matches!(w, We::Made(Check::Shared(_)))), 11);
         assert_eq!(count(|w| matches!(w, We::Refused(_))), 7);
         assert_eq!(count(|w| matches!(w, We::NotReached(_))), 2);

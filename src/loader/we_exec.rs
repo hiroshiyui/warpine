@@ -580,7 +580,7 @@ const PARTLY: &[(&str, &str, &str)] = &[];
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages brought down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 358), (Reach::Whole, 731)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 358), (Reach::Whole, 733)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and the
 /// tables that say which of its pointers are taken where they are.
@@ -2763,7 +2763,7 @@ mod tests {
         assert_eq!(get(buf, 1), [0], "emptied first");
         // The procedure writes its text; the call's end bounds it.
         put(buf, b"procedure's");
-        assert_eq!(l.window_params_done(block, ask, 1), 7);
+        assert_eq!(l.window_params_done(0, block, ask, 1), 7);
         assert_eq!(get(buf, 12), b"procedu\0e's\xEE");
     }
 

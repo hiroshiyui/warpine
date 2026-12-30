@@ -328,14 +328,30 @@ impl super::Loader {
         self.ask_params_through_proc(tid, hwnd, WM_QUERYWINDOWPARAMS, ParamsRequest { status: WPM_TEXT, cch, psz: Some(buf) }, &[])
     }
 
+    /// `WinQueryDlgItemShort` on an item with a procedure of the program's:
+    /// its text asked for as `WinQueryWindowText` asks, into the block.
+    pub(crate) fn query_short_through_proc(&self, tid: u32, hwnd: u32, out: GuestPtr, signed: bool) -> Option<ApiResult> {
+        self.params_proc(hwnd)?;
+        let r = self.ask_params_through_proc(tid, hwnd, WM_QUERYWINDOWPARAMS,
+            ParamsRequest { status: WPM_TEXT, cch: super::pm_winmisc::MAX_SHORT_TEXT as u32, psz: None }, &[0; super::pm_winmisc::MAX_SHORT_TEXT])?;
+        let ApiResult::CallChain(mut chain) = r else { return Some(r) };
+        if let super::pm_hook::ChainThen::WindowParams { block, .. } = chain.then {
+            chain.then = super::pm_hook::ChainThen::WindowParams { block, ask: super::pm_hook::ParamsAsk::Short { out, signed } };
+        }
+        Some(ApiResult::CallChain(chain))
+    }
+
     /// The end of [`Self::ask_params_through_proc`]'s chain: the block
     /// freed; `WinSetWindowText`'s BOOL the procedure's answer,
     /// `WinQueryWindowText`'s the length of the string in the buffer (made
     /// NUL-terminated within it), `WinQueryWindowTextLength`'s the
     /// `cchText` the procedure gave (TODO(unverified): ADR-0209).
-    pub(crate) fn window_params_done(&self, block: u32, ask: super::pm_hook::ParamsAsk, answer: u32) -> u32 {
+    pub(crate) fn window_params_done(&self, tid: u32, block: u32, ask: super::pm_hook::ParamsAsk, answer: u32) -> u32 {
         use super::pm_hook::ParamsAsk;
         let cch = self.guest_read::<u32>(block + self.wndparams_layout().cch_text).unwrap_or(0);
+        // (Behind the block, freed with it.)
+        let short = matches!(ask, ParamsAsk::Short { .. })
+            .then(|| self.text_bytes_at(GuestPtr::narrow(block + self.wndparams_layout().size), super::pm_winmisc::MAX_SHORT_TEXT));
         self.shared.mem_mgr.lock_or_recover().free(block);
         match ask {
             ParamsAsk::Set => (answer != 0) as u32,
@@ -344,6 +360,10 @@ impl super::Loader {
             ParamsAsk::Field { entry, control, code, select_all, result } => {
                 if answer != 0 { self.field_text_settled(entry, control, code, select_all); }
                 result
+            }
+            ParamsAsk::Short { out, signed } => {
+                let text = String::from_utf8_lossy(&short.unwrap_or_default()).into_owned();
+                self.write_dlg_item_short(tid, &text, out, signed)
             }
             ParamsAsk::Length => cch,
             ParamsAsk::Text { buf, max } => {
@@ -716,9 +736,11 @@ impl super::Loader {
         let wm_is_frame = wm.is_frame_window(hwnd);
         if let Some(win) = wm.get_window_mut(hwnd) {
             // QWS_ID changes the window's identity; a frame's
-            // QWS_FLAGS is its state, not changed by a write
-            // (Warpine's own, unverified).
+            // QWS_FLAGS is its state, not changed by a write (Warpine's
+            // own, unverified) but for FF_DLGDISMISSED, which "must be
+            // reset" before a dismissed dialog runs again (WinDismissDlg).
             if index == QWS_ID { win.id = value as u32; }
+            else if index == QWS_FLAGS && wm_is_frame { win.dialog_dismissed = value & FF_DLGDISMISSED != 0; }
             else if index != QWS_FLAGS || !wm_is_frame { win.words.set_short(index, value); }
         }
         ApiResult::Normal(1)

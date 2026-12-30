@@ -1,0 +1,43 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* pm_dlgloop_test.rc - a dialog that is not to be seen until its loop
+   runs, one that is, and one with an item of a class nobody has */
+#define INCL_WIN
+#include <os2.h>
+#include "pm_dlgloop_test.h"
+
+DLGTEMPLATE ID_HIDDEN LOADONCALL MOVEABLE DISCARDABLE
+BEGIN
+    DIALOG "Hidden at first", ID_HIDDEN, 20, 20, 160, 70, NOT WS_VISIBLE, FCF_TITLEBAR | FCF_SYSMENU
+    BEGIN
+        ENTRYFIELD "7", ID_NUMBER, 10, 40, 60, 10, ES_MARGIN | WS_TABSTOP
+        ENTRYFIELD "", ID_FIELD, 80, 40, 60, 10, ES_MARGIN | WS_TABSTOP
+        DEFPUSHBUTTON "OK", DID_OK, 10, 8, 40, 14
+    END
+END
+
+DLGTEMPLATE ID_SHOWN LOADONCALL MOVEABLE DISCARDABLE
+BEGIN
+    DIALOG "To be seen", ID_SHOWN, 60, 60, 160, 70, WS_VISIBLE, FCF_TITLEBAR | FCF_SYSMENU
+    BEGIN
+        DEFPUSHBUTTON "OK", DID_OK, 10, 8, 40, 14
+    END
+END
+
+/* Texts the dialog's procedure has a part in. */
+DLGTEMPLATE ID_TEXTS LOADONCALL MOVEABLE DISCARDABLE
+BEGIN
+    DIALOG "Texts", ID_TEXTS, 60, 60, 160, 70, NOT WS_VISIBLE, FCF_TITLEBAR
+    BEGIN
+        LTEXT "%1 of %2: 100%%", ID_NUMBER, 10, 40, 100, 10
+        CONTROL "<%3>", ID_OWN, 10, 20, 60, 14, "DlgOwn", WS_VISIBLE
+        LTEXT "50% off", ID_PLAIN, 10, 8, 60, 10
+    END
+END
+
+DLGTEMPLATE ID_NOCLASS LOADONCALL MOVEABLE DISCARDABLE
+BEGIN
+    DIALOG "No such class", ID_NOCLASS, 60, 60, 160, 70, WS_VISIBLE, FCF_TITLEBAR
+    BEGIN
+        CONTROL "item", 5, 10, 8, 40, 14, "NoSuchClass", WS_VISIBLE
+    END
+END

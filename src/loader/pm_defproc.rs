@@ -254,7 +254,7 @@ impl super::Loader {
 
     /// Send `msg`, which window `hwnd` left to the default, to its owner if
     /// it has one; FALSE without.
-    fn send_to_owner(&self, vcpu_id: u32, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> ApiResult {
+    pub(super) fn send_to_owner(&self, vcpu_id: u32, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> ApiResult {
         let owner = {
             let wm = self.shared.window_mgr.lock_or_recover();
             wm.get_window(hwnd).map(|w| w.owner).filter(|&o| o != hwnd && wm.is_window(o))

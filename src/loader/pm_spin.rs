@@ -727,7 +727,7 @@ mod tests {
         // settles it and tells the owner.
         fx.loader.dispatch_builtin_at_once(e, WM_SETWINDOWPARAMS, block, 0);
         let ChainThen::WindowParams { block, ask } = chain.then else { unreachable!() };
-        assert_eq!(fx.loader.window_params_done(block, ask, 1), 1);
+        assert_eq!(fx.loader.window_params_done(0, block, ask, 1), 1);
         assert_eq!(fx.text(s), "7");
         assert_eq!(fx.notes(), vec![(1, SPBN_CHANGE, s)]);
         // A chain's built-in step sets it at once.

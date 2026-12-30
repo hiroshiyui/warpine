@@ -198,6 +198,7 @@
     { "WinSetSysColors", F(WinSetSysColors), 6, 1, B_NONE, R_SAME, { VALUE(0), VALUE(0), VALUE(0), VALUE(0), VALUE(0), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WinSetWindowPtr", F(WinSetWindowPtr), 3, 1, B_NONE, R_SAME, { SETUP(S_FRAME), VALUE(0x0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WinSetWindowText", F(WinSetWindowText), 2, 1, B_NONE, R_SAME, { SETUP(S_FRAME), STRING("three places", 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "WinSubstituteStrings", F(WinSubstituteStrings), 4, 1, B_NONE, R_SAME, { SETUP(S_FRAME), STRING("three %% places %x", 0), VALUE(0x40), DATA(64, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WinSubtractRect", F(WinSubtractRect), 4, 1, B_NONE, R_SAME, { SETUP(S_HAB), DATA(16, 0), DATA(16, 0), DATA(16, 0) }, 4, { { 2, 8, 0, 0xA }, { 2, 12, 0, 0xA }, { 3, 8, 0, 0x5 }, { 3, 12, 0, 0x14 } } },
     /* WinTrackRect: not made, it waits for the user. */
     { "WinUnionRect", F(WinUnionRect), 4, 1, B_NONE, R_SAME, { SETUP(S_HAB), DATA(16, 0), DATA(16, 0), DATA(16, 0) }, 4, { { 2, 8, 0, 0xA }, { 2, 12, 0, 0xA }, { 3, 8, 0, 0x5 }, { 3, 12, 0, 0x14 } } },
@@ -224,6 +225,7 @@
     /* WinPostMsg: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
     /* WinSendMsg: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
     { "WinSetKeyboardStateTable", F(WinSetKeyboardStateTable), 3, 1, B_NONE, R_SAME, { VALUE(0x1), DATA(256, 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
+    { "WinCreateDlg", F(WinCreateDlg), 5, 1, B_NONE, R_VOLATILE, { VALUE(0x1), VALUE(0), SETUP(S_PROC), DATA(44, 0), DATA(8, 0) }, 5, { { 3, 0, 0, 0x2C }, { 3, 4, 0, 0xE01B5 }, { 3, 12, 0, 0xFFFF }, { 3, 20, 0, 0x1 }, { 3, 40, 0, 0xFFFFFFFF } } },
     /* WinDlgBox: not made, it waits for the user. */
     /* WinLoadDlg: not made, it needs a dialog template of the program's. */
     /* WinQueryClassInfo: not made, its structure is laid out by the program: we_pm_test makes it past 4 GB. */

@@ -1392,7 +1392,11 @@ impl super::Loader {
                                         let block: Vec<u32> = (0..block_len)
                                             .map(|i| self.guest_read::<u32>(block_at.wrapping_add(i.wrapping_mul(4))).unwrap_or(0))
                                             .collect();
-                                        self.owner_call_finish(&call, hps, result, &block);
+                                        match call.kind {
+                                            // A text's address, whole.
+                                            super::pm_owner::OwnerCallKind::DialogItem if self.is_we() => self.page_item_answered(call.control, regs.rax),
+                                            _ => self.owner_call_finish(&call, hps, result, &block),
+                                        }
                                         continue_owner_draw(
                                             &mut *vcpu, self, callback_stack,
                                             chain, frame.saved_rip, frame.saved_rsp,
@@ -2496,6 +2500,9 @@ fn modal_loop_steps(
                 super::pm_remote::AfterSent::ModalLoop { dlg_proc, hwnd_dlg, hmq }) {
             return GoOn::Chain(chain);
         }
+
+        // One hidden until now is shown before the loop waits.
+        if loader.shared.window_mgr.lock_or_recover().show_idle_dialog(hwnd_dlg, hmq) { continue; }
 
         // The next message in PM's order, as WinGetMsg takes it.
         let msg_opt = loader.shared.window_mgr.lock_or_recover().next_queued(hmq, true, |_, _| true);

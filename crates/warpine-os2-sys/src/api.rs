@@ -4528,6 +4528,74 @@ const _: () = {
     assert!(offset_of!(_MOUSEMSG, fsInp) == 6);
 };
 
+#[repr(C, packed(2))]
+#[derive(Clone, Copy)]
+pub struct _DLGTITEM {
+    pub fsItemStatus: USHORT,
+    pub cChildren: USHORT,
+    pub cchClassName: USHORT,
+    pub offClassName: USHORT,
+    pub cchText: USHORT,
+    pub offText: USHORT,
+    pub flStyle: ULONG,
+    pub x: SHORT,
+    pub y: SHORT,
+    pub cx: SHORT,
+    pub cy: SHORT,
+    pub id: USHORT,
+    pub offPresParams: USHORT,
+    pub offCtlData: USHORT,
+}
+const _: () = {
+    assert!(size_of::<_DLGTITEM>() == 30);
+    assert!(align_of::<_DLGTITEM>() == 2);
+    assert!(offset_of!(_DLGTITEM, fsItemStatus) == 0);
+    assert!(offset_of!(_DLGTITEM, cChildren) == 2);
+    assert!(offset_of!(_DLGTITEM, cchClassName) == 4);
+    assert!(offset_of!(_DLGTITEM, offClassName) == 6);
+    assert!(offset_of!(_DLGTITEM, cchText) == 8);
+    assert!(offset_of!(_DLGTITEM, offText) == 10);
+    assert!(offset_of!(_DLGTITEM, flStyle) == 12);
+    assert!(offset_of!(_DLGTITEM, x) == 16);
+    assert!(offset_of!(_DLGTITEM, y) == 18);
+    assert!(offset_of!(_DLGTITEM, cx) == 20);
+    assert!(offset_of!(_DLGTITEM, cy) == 22);
+    assert!(offset_of!(_DLGTITEM, id) == 24);
+    assert!(offset_of!(_DLGTITEM, offPresParams) == 26);
+    assert!(offset_of!(_DLGTITEM, offCtlData) == 28);
+};
+
+pub type DLGTITEM = _DLGTITEM;
+
+pub type PDLGTITEM = *mut _DLGTITEM;
+
+#[repr(C, packed(2))]
+#[derive(Clone, Copy)]
+pub struct _DLGTEMPLATE {
+    pub cbTemplate: USHORT,
+    pub r#type: USHORT,
+    pub codepage: USHORT,
+    pub offadlgti: USHORT,
+    pub fsTemplateStatus: USHORT,
+    pub iItemFocus: USHORT,
+    pub coffPresParams: USHORT,
+    pub adlgti: [DLGTITEM; 1],
+}
+const _: () = {
+    assert!(size_of::<_DLGTEMPLATE>() == 44);
+    assert!(align_of::<_DLGTEMPLATE>() == 2);
+    assert!(offset_of!(_DLGTEMPLATE, cbTemplate) == 0);
+    assert!(offset_of!(_DLGTEMPLATE, r#type) == 2);
+    assert!(offset_of!(_DLGTEMPLATE, codepage) == 4);
+    assert!(offset_of!(_DLGTEMPLATE, offadlgti) == 6);
+    assert!(offset_of!(_DLGTEMPLATE, fsTemplateStatus) == 8);
+    assert!(offset_of!(_DLGTEMPLATE, iItemFocus) == 10);
+    assert!(offset_of!(_DLGTEMPLATE, coffPresParams) == 12);
+    assert!(offset_of!(_DLGTEMPLATE, adlgti) == 14);
+};
+
+pub type DLGTEMPLATE = _DLGTEMPLATE;
+
 pub type PDLGTEMPLATE = *mut _DLGTEMPLATE;
 
 unsafe extern "C" {
@@ -5061,6 +5129,10 @@ unsafe extern "C" {
 
 unsafe extern "C" {
     pub fn WinCreateDlg(hwndParent: HWND, hwndOwner: HWND, pfnDlgProc: PFNWP, pdlgt: PDLGTEMPLATE, pCreateParams: PVOID) -> HWND;
+}
+
+unsafe extern "C" {
+    pub fn WinSubstituteStrings(hwnd: HWND, pszSrc: PCSZ, lDestMax: LONG, pszDest: PSZ) -> LONG;
 }
 
 unsafe extern "C" {
@@ -11882,10 +11954,6 @@ pub type PWRPBACKGROUND = *mut _WRPBACKGROUND;
 
 /// Opaque: the headers declare it without its members.
 #[repr(C)]
-pub struct _DLGTEMPLATE { _private: [u8; 0] }
-
-/// Opaque: the headers declare it without its members.
-#[repr(C)]
 pub struct any { _private: [u8; 0] }
 
 /// `KbdCharIn` in its documented order, through its import `_os2p_KbdCharIn`
@@ -13488,6 +13556,7 @@ pub const WM_DRAWITEM: ULONG = 0x36;
 pub const WM_MEASUREITEM: ULONG = 0x37;
 pub const WM_CONTROLPOINTER: ULONG = 0x38;
 pub const WM_QUERYDLGCODE: ULONG = 0x3a;
+pub const WM_SUBSTITUTESTRING: ULONG = 0x3c;
 pub const WM_INITDLG: ULONG = 0x3b;
 pub const WM_MATCHMNEMONIC: ULONG = 0x3d;
 pub const WM_SAVEAPPLICATION: ULONG = 0x3e;

@@ -9270,6 +9270,13 @@ fn gui_pm_notice_test_hears_controls_at_once() {
     assert_scripted_checks_pass("samples/pm_notice_test/pm_notice_test.exe", "pm_notice_test", 16, "9000 quit\n");
 }
 
+/// pm_dlgloop_test (ADR-0249): when a dialog is seen, whose window it
+/// disables, how its loop ends, and what its default procedure does.
+#[test]
+fn gui_pm_dlgloop_test_shows_and_ends_dialogs() {
+    assert_scripted_checks_pass("samples/pm_dlgloop_test/pm_dlgloop_test.exe", "pm_dlgloop_test", 55, "9000 quit\n");
+}
+
 /// pm_sysbitmap_test (ADR-0249): the system's bitmaps, the window behind a
 /// device context, what pointers are made of, and the lock on the visible
 /// regions.

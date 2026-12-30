@@ -741,7 +741,7 @@ impl Loader {
                 return self.erase_background_finish(call.control, hps, result, block);
             }
             OwnerCallKind::SyncPaint => return,
-            OwnerCallKind::DialogItem => return self.page_item_answered(call.control, result),
+            OwnerCallKind::DialogItem => return self.page_item_answered(call.control, u64::from(result)),
             OwnerCallKind::ControlPointer { hptr } => return self.control_pointer_answered(hptr, result),
             OwnerCallKind::FrameFormat { count } => return self.frame_format_finish(call.control, count, result, block),
             // The owner's answer decides whether the page turns.

@@ -208,6 +208,11 @@ pub struct OS2Window {
     /// While a modal dialog runs: the owner frame it disabled (0 = none),
     /// enabled again when the dialog ends.
     pub modal_owner: u32,
+    /// A hidden dialog run by a modal loop: shown once nothing typed waits.
+    pub show_when_idle: bool,
+    /// The program runs the dialog's loop itself (`WinGetDlgMsg`), its
+    /// owner disabled since the first message.
+    pub own_loop: bool,
     /// A frame or dialog: the window in it that had the focus when it went
     /// to another frame's, which gets it back when that one closes.
     pub focus_saved: u32,
@@ -884,6 +889,8 @@ pub struct WindowManager {
     pub place: super::pm_place::PlaceState,
     /// What controls are to tell their owners (`pm_notice.rs`).
     pub notices: super::pm_notice::Notices,
+    /// Procedures `WinLoadProcedure` gave, which `WinDeleteProcedure` knows.
+    pub loaded_procedures: std::collections::HashSet<u32>,
     /// What `WinSetMsgInterest` / `WinSetClassMsgInterest` set
     /// (`pm_interest.rs`).
     pub msg_interest: super::pm_interest::InterestTable,
@@ -1248,6 +1255,7 @@ impl WindowManager {
             mult_minmax: HashMap::new(),
             place: Default::default(),
             notices: Default::default(),
+            loaded_procedures: Default::default(),
             msg_interest: Default::default(),
             message_input: Default::default(),
             filter_checks: Default::default(),
@@ -1403,6 +1411,8 @@ impl WindowManager {
             dialog_dismissed: false,
             dialog_result: 0,
             modal_owner: 0,
+            show_when_idle: false,
+            own_loop: false,
             focus_saved: 0,
             destroy_on_dismiss: false,
             frame_flags: 0,
@@ -2852,6 +2862,12 @@ impl WindowManager {
                 if !gone.is_empty() { c.remove(&gone); }
             }
         }
+        // A modal dialog destroyed in its loop: its owner is enabled again,
+        // before a window is chosen to be active.
+        for &h in &doomed {
+            let owner = self.windows.get(&h).map_or(0, |w| w.modal_owner);
+            if !doomed.contains(&owner) && let Some(o) = self.windows.get_mut(&owner) { o.style &= !super::constants::WS_DISABLED; }
+        }
         for &h in &doomed {
             if let Some(c) = self.windows.get_mut(&h).and_then(|w| w.container.as_deref_mut()) {
                 let arenas = c.heap.take_all();
@@ -2871,7 +2887,8 @@ impl WindowManager {
             self.hidden_with_owner.remove(&h);
             self.update_disabled.remove(&h);
             self.refresh_disabled.remove(&h);
-            self.dialog_builds.remove(&h);
+            let kept = self.dialog_builds.remove(&h).and_then(|b| b.kept_text());
+            self.pending_guest_frees.extend(kept);
             if self.start_given.as_ref().is_some_and(|(f, _)| *f == h) { self.start_given = None; }
             // The active frame too: with no other frame to activate it was
             // left naming a window that no longer exists.
@@ -3134,21 +3151,88 @@ impl WindowManager {
     /// `WM_DESTROY` (`pm_destroy.rs`).
     pub fn end_modal_dialog(&mut self, dialog: u32) -> (u32, bool) {
         use super::constants::{DID_CANCEL, WS_DISABLED};
-        let Some((result, owner, destroy, dismissed)) = self.windows.get(&dialog)
-            .map(|w| (w.dialog_result, w.modal_owner, w.destroy_on_dismiss, w.dialog_dismissed))
+        let Some((result, owner, destroy, dismissed, shown)) = self.windows.get(&dialog)
+            .map(|w| (w.dialog_result, w.modal_owner, w.destroy_on_dismiss, w.dialog_dismissed, w.visible))
             else { return (DID_CANCEL, false) };
+        let answer = (if dismissed { result } else { DID_CANCEL }, destroy);
+        // Closed as it was dismissed: what happened since stays.
+        if dismissed && owner == 0 && !shown && !self.z_order.contains(&dialog) { return answer; }
         // First: a disabled owner would not be made active again.
         if owner != 0 && let Some(f) = self.windows.get_mut(&owner) {
             f.style &= !WS_DISABLED;
         }
-        if let Some(d) = self.windows.get_mut(&dialog) { d.modal_owner = 0; }
+        if let Some(d) = self.windows.get_mut(&dialog) { (d.modal_owner, d.show_when_idle, d.own_loop) = (0, false, false); }
         // A message box: before its owner becomes active, which it would
         // keep from that.
         if self.system_modal_box(dialog) { self.system_modal_leaves(dialog); }
         self.close_dialog(dialog);
         // Its owner is enabled: the focus may go back into it.
         self.give_focus_back();
-        (if dismissed { result } else { DID_CANCEL }, destroy)
+        answer
+    }
+
+    /// The owner of a dialog whose parent is `parent` and for which the
+    /// program named `owner`: "a search is made up the parent hierarchy,
+    /// starting at the window specified by the hwndOwner parameter, until a
+    /// child of the window specified by the hwndParent is found"; without
+    /// one, none (`WinLoadDlg`). A handle that is no window is given back,
+    /// to be refused.
+    pub(super) fn dialog_owner(&self, parent: u32, owner: u32) -> u32 {
+        use super::constants::HWND_DESKTOP;
+        let of = |h: u32| if h == 0 { HWND_DESKTOP } else { h };
+        let mut h = owner;
+        // As deep as there are windows: a tree has no way back.
+        for _ in 0..=self.windows.len() {
+            match self.windows.get(&h) {
+                Some(w) if of(w.parent) == of(parent) => return h,
+                Some(w) => h = w.parent,
+                None if h == owner => return owner,
+                None => return 0,
+            }
+        }
+        0
+    }
+
+    /// The modal loop of `dialog` begins. A hidden one becomes active, so
+    /// that it gets what is typed, and is shown when nothing typed is left
+    /// ([`Self::show_idle_dialog`]).
+    pub(super) fn dialog_loop_begins(&mut self, dialog: u32) {
+        match self.windows.get_mut(&dialog) {
+            Some(w) if !w.visible && !w.dialog_dismissed => w.show_when_idle = true,
+            _ => return,
+        }
+        if self.is_frame(dialog) {
+            self.first_seen(dialog);
+            self.activate_frame(dialog, true);
+        }
+    }
+
+    /// Show the dialog of a modal loop that was hidden as the loop began,
+    /// "when the queue is empty. It is therefore possible for the
+    /// experienced user to type ahead" (`WinProcessDlg`): no key and no
+    /// command waits. (Other messages do not keep it back: a dialog that
+    /// posts itself one after the other would never be seen. Unverified.)
+    pub(super) fn show_idle_dialog(&mut self, dialog: u32, hmq: u32) -> bool {
+        use super::constants::{WM_CHAR, WM_COMMAND};
+        if !self.windows.get(&dialog).is_some_and(|w| w.show_when_idle) { return false; }
+        let typed = self.get_mq(hmq)
+            .is_some_and(|mq| mq.lock_or_recover().messages.iter().any(|m| matches!(m.msg, WM_CHAR | WM_COMMAND)));
+        if typed { return false; }
+        let Some(w) = self.windows.get_mut(&dialog) else { return false };
+        w.show_when_idle = false;
+        if w.visible { return false; }
+        self.show_window(dialog, true);
+        true
+    }
+
+    /// `WinGetDlgMsg`: "the first time that this function is issued, the
+    /// owner of the window specified by hwndDlg is disabled".
+    pub(super) fn own_dialog_loop(&mut self, dialog: u32) {
+        match self.windows.get_mut(&dialog) {
+            Some(w) if !w.own_loop => w.own_loop = true,
+            _ => return,
+        }
+        self.begin_modal_dialog(dialog, false);
     }
 
     /// Take a dismissed dialog off the screen: out of the Z-order (its
@@ -3167,10 +3251,11 @@ impl WindowManager {
         self.z_remove(dialog);
         // Raised after the dialog has left: its closing is drawn over it.
         if to_owner && self.z_order.last() != Some(&owner) { self.z_push_top(owner); }
-        if self.find_frame_for_hwnd(self.focus_hwnd()) == dialog {
+        // (In an embedded dialog, too.)
+        if self.is_same_or_descendant(self.focus_hwnd(), dialog) {
             self.put_focus(0);
         }
-        if self.find_frame_for_hwnd(self.pressed_control) == dialog {
+        if self.is_same_or_descendant(self.pressed_control, dialog) {
             self.pressed_control = 0;
         }
     }
@@ -3386,7 +3471,7 @@ mod tests {
             input_seq: _, session_work_area: _, handle_slot: _, activation_claimed: _, remote_sends: _, own_sends: _,
             session_link: _, input_tag: _, input_tag_used: _, input_ack: _, handling: _, vio_screen: _, vio_cell: _, vio_screen_cell_h: _,
             session_scale: _, system_modal: _, sys_colors: _, key_state: _, pending_guest_frees: _, pending_pointer_frees: _, frame_resources: _, destroyed: _, owner_drawing: _,
-            hooks: _, atoms: _, vis_lock: _, start_options: _, start_given: _, playback: _, queue_accel: _, dde_inits: _,
+            loaded_procedures: _, hooks: _, atoms: _, vis_lock: _, start_options: _, start_given: _, playback: _, queue_accel: _, dde_inits: _,
         } = &wm;
     }
 
