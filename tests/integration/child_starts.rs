@@ -213,7 +213,11 @@ fn start_begins_a_session_of_its_own() {
     const DETACHED: &str = "WARPINE_DETACHED";
     if !can_run(CMD_TOOL) { return; }
     let names = ["RUN.EXE", "DETACHED.EXE", "STARTED.EXE"];
-    let seen = children_of("RUN cwd & DETACH DETACHED cwd & START /N STARTED cwd", &[(DETACHED, "1")], &names, |_| false, |_| {});
+    // Each writes on until all were seen, and the shell waits for the last:
+    // a short one that START began was missed once its shell had ended
+    // (CI, 2026-12-30), as it is no longer the shell's child then.
+    let all = |seen: &Seen| names.iter().all(|n| seen.values().any(|(p, _)| p == n));
+    let seen = children_of("DETACH DETACHED yes & START /N STARTED yes & RUN yes", &[(DETACHED, "1")], &names, all, |_| {});
     let [run, detached, started] = names.map(|n| variables_of(&seen, n));
     assert!(run.contains_key(DETACHED) && detached.contains_key(DETACHED), "the shell's own stay detached with it");
     assert!(!started.contains_key(DETACHED), "START");
