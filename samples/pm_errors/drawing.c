@@ -81,6 +81,8 @@ static void spaces(HPS hps)
     P(WinEndPaint, PMERR_INV_HPS, "no such space", !WinEndPaint(BAD_HPS));
     P(WinReleasePS, PMERR_INV_HPS, "no such space", !WinReleasePS(BAD_HPS));
     P(WinOpenWindowDC, PMERR_INVALID_HWND, "no such window", WinOpenWindowDC(BAD_HWND) == NULLHANDLE);
+    P(WinWindowFromDC, PMERR_INV_HDC, "no such device context", WinWindowFromDC((HDC)BAD) == NULLHANDLE);
+    P(WinLockVisRegions, PMERR_INVALID_HWND, "no such desktop", !WinLockVisRegions(BAD_HWND, TRUE));
     P(WinInvalidateRect, PMERR_INVALID_HWND, "no such window", !WinInvalidateRect(BAD_HWND, &rcl, FALSE));
     P(WinInvalidateRect, PMERR_INVALID_FLAG, "neither TRUE nor FALSE", !WinInvalidateRect(client, &rcl, 2));
     P(WinValidateRect, PMERR_INVALID_HWND, "no such window", !WinValidateRect(BAD_HWND, &rcl, FALSE));

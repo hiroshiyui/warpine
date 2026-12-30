@@ -29,7 +29,7 @@ pub(super) const CHECK_INDETERMINATE: u32 = 2;
 const NO_CHECK_INDEX: u32 = -1i32 as u32;
 
 /// Side of the check box square and diameter of the radio button circle.
-const INDICATOR_SIZE: i32 = 13;
+pub(super) const INDICATOR_SIZE: i32 = 13;
 /// Gap between the indicator and the label.
 const INDICATOR_GAP: i32 = 5;
 /// Radius of the dot in a checked radio button.
@@ -387,58 +387,8 @@ impl Loader {
             (w.style, w.check_state, wm.button_highlighted(hwnd), wm.focus_hwnd() == hwnd)
         };
         self.fill_background(p, hwnd, (x, y, x + cx, y + cy), self.control_background(hwnd), false);
-        // Raised in the button face, as OS/2 Warp 3 draws them (ADR-0149
-        // addendum): a dark outline, lit at the top left inside it and
-        // shadowed at the bottom right.
-        let face = if pressed { CONTROL_PRESSED_COLOR } else { p.face_color() };
-        let (dark, light) = (p.sys_color(SYSCLR_BUTTONDARK), p.sys_color(SYSCLR_BUTTONLIGHT));
         let (ix, iy) = (x, y + (cy - INDICATOR_SIZE) / 2);
-        if is_radio(style) {
-            let r = INDICATOR_SIZE / 2;
-            let (ox, oy) = (ix + r, iy + r);
-            // Anti-aliased discs (ADR-0140 addendum): the outline, the
-            // light moved up and left, the face moved down and right, so a
-            // lit arc shows at the top left and a two-pel shadow at the
-            // bottom right (y grows upwards).
-            super::smooth_disc(p, (ox, oy), r as f32, dark);
-            let (fx, fy) = (ox as f32 + 0.5, oy as f32 + 0.5);
-            let disc = |dx: f32, dy: f32, rr: f32, color| super::smooth(p,
-                crate::gui::surface::SmoothShape::Disc { cx: fx + dx, cy: fy + dy, r: rr }, color);
-            disc(-0.5, 0.5, r as f32 - 0.5, light);
-            disc(0.5, -0.5, r as f32 - 1.5, face);
-            if state != CHECK_OFF {
-                super::smooth_disc(p, (ox, oy), RADIO_DOT_RADIUS as f32, CONTROL_TEXT_COLOR);
-            }
-        } else {
-            let last = INDICATOR_SIZE - 1;
-            p.fill((ix, iy, ix + last, iy + last), face);
-            p.op(DrawOp::Box { x1: ix, y1: iy, x2: ix + last, y2: iy + last,
-                               color: dark, fill: false, mix: Mix::Overpaint });
-            // The inner ring; its top-right and bottom-left corners stay
-            // in the face, as in Warp 3.
-            let (l, r, b, t) = (ix + 1, ix + last - 1, iy + 1, iy + last - 1);
-            line(p, (l, t), (r - 1, t), light, crate::gui::surface::SOLID_LINE);
-            line(p, (l, b + 1), (l, t), light, crate::gui::surface::SOLID_LINE);
-            line(p, (l + 1, b), (r, b), dark, crate::gui::surface::SOLID_LINE);
-            line(p, (r, b), (r, t - 1), dark, crate::gui::surface::SOLID_LINE);
-            match state {
-                CHECK_OFF => {}
-                CHECK_ON => {
-                    // A smooth tick two pels thick: down from the left, up
-                    // to the right.
-                    use crate::gui::surface::SmoothShape::Stroke;
-                    let (fx, fy) = (ix as f32 + 0.5, iy as f32 + 1.0);
-                    for (a, b) in [((3.0, 6.0), (5.0, 4.0)), ((5.0, 4.0), (9.0, 8.0))] {
-                        super::smooth(p, Stroke { x1: fx + a.0, y1: fy + a.1, x2: fx + b.0, y2: fy + b.1, width: 2.0 },
-                                      CONTROL_TEXT_COLOR);
-                    }
-                }
-                _ => {
-                    let i = INDETERMINATE_INSET;
-                    p.fill((ix + i, iy + i, ix + last - i, iy + last - i), INDETERMINATE_COLOR);
-                }
-            }
-        }
+        draw_indicator(p, (ix, iy), is_radio(style), state, pressed);
         let lx = ix + INDICATOR_SIZE + INDICATOR_GAP;
         let ly = y + (cy - CONTROL_LINE_H) / 2;
         // A disabled label is stippled over what lies behind the button.
@@ -447,6 +397,62 @@ impl Loader {
         if focused {
             let g = FOCUS_MARK_GAP;
             focus_mark(p, (lx - g, ly, lx + w + g - 1, ly + CONTROL_LINE_H - 1), CONTROL_EMPHASIS_COLOR);
+        }
+    }
+}
+
+/// A check box's or `radio` button's indicator with its bottom left at
+/// `(ix, iy)`, in check `state`, shaded while `pressed`.
+pub(super) fn draw_indicator(p: &Painter, (ix, iy): (i32, i32), radio: bool, state: u32, pressed: bool) {
+    // Raised in the button face, as OS/2 Warp 3 draws them (ADR-0149
+    // addendum): a dark outline, lit at the top left inside it and
+    // shadowed at the bottom right.
+    let face = if pressed { CONTROL_PRESSED_COLOR } else { p.face_color() };
+    let (dark, light) = (p.sys_color(SYSCLR_BUTTONDARK), p.sys_color(SYSCLR_BUTTONLIGHT));
+    if radio {
+        let r = INDICATOR_SIZE / 2;
+        let (ox, oy) = (ix + r, iy + r);
+        // Anti-aliased discs (ADR-0140 addendum): the outline, the
+        // light moved up and left, the face moved down and right, so a
+        // lit arc shows at the top left and a two-pel shadow at the
+        // bottom right (y grows upwards).
+        super::smooth_disc(p, (ox, oy), r as f32, dark);
+        let (fx, fy) = (ox as f32 + 0.5, oy as f32 + 0.5);
+        let disc = |dx: f32, dy: f32, rr: f32, color| super::smooth(p,
+            crate::gui::surface::SmoothShape::Disc { cx: fx + dx, cy: fy + dy, r: rr }, color);
+        disc(-0.5, 0.5, r as f32 - 0.5, light);
+        disc(0.5, -0.5, r as f32 - 1.5, face);
+        if state != CHECK_OFF {
+            super::smooth_disc(p, (ox, oy), RADIO_DOT_RADIUS as f32, CONTROL_TEXT_COLOR);
+        }
+    } else {
+        let last = INDICATOR_SIZE - 1;
+        p.fill((ix, iy, ix + last, iy + last), face);
+        p.op(DrawOp::Box { x1: ix, y1: iy, x2: ix + last, y2: iy + last,
+                           color: dark, fill: false, mix: Mix::Overpaint });
+        // The inner ring; its top-right and bottom-left corners stay
+        // in the face, as in Warp 3.
+        let (l, r, b, t) = (ix + 1, ix + last - 1, iy + 1, iy + last - 1);
+        line(p, (l, t), (r - 1, t), light, crate::gui::surface::SOLID_LINE);
+        line(p, (l, b + 1), (l, t), light, crate::gui::surface::SOLID_LINE);
+        line(p, (l + 1, b), (r, b), dark, crate::gui::surface::SOLID_LINE);
+        line(p, (r, b), (r, t - 1), dark, crate::gui::surface::SOLID_LINE);
+        match state {
+            CHECK_OFF => {}
+            CHECK_ON => {
+                // A smooth tick two pels thick: down from the left, up
+                // to the right.
+                use crate::gui::surface::SmoothShape::Stroke;
+                let (fx, fy) = (ix as f32 + 0.5, iy as f32 + 1.0);
+                for (a, b) in [((3.0, 6.0), (5.0, 4.0)), ((5.0, 4.0), (9.0, 8.0))] {
+                    super::smooth(p, Stroke { x1: fx + a.0, y1: fy + a.1, x2: fx + b.0, y2: fy + b.1, width: 2.0 },
+                                  CONTROL_TEXT_COLOR);
+                }
+            }
+            _ => {
+                let i = INDETERMINATE_INSET;
+                p.fill((ix + i, iy + i, ix + last - i, iy + last - i), INDETERMINATE_COLOR);
+            }
         }
     }
 }

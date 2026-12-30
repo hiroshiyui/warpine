@@ -113,6 +113,9 @@ impl Default for AtomTable {
     }
 }
 
+/// The length `WinQueryAtomLength` gives for an integer atom.
+const INTEGER_ATOM_LENGTH: u32 = 6;
+
 /// Why an atom call failed: the `PMERR_*` code.
 pub type AtomResult<T> = Result<T, u32>;
 
@@ -270,6 +273,8 @@ impl AtomTables {
 
     /// `WinDestroyAtomTable`: the system table cannot be destroyed.
     pub fn destroy(&mut self, h: u32) -> AtomResult<()> {
+        // "If NULL then this function does nothing."
+        if h == 0 { return Ok(()); }
         if h == SYSTEM_ATOM_TABLE { return Err(PMERR_INVALID_HATOMTBL); }
         self.tables.remove(&h).map(|_| ()).ok_or(PMERR_INVALID_HATOMTBL)
     }
@@ -448,9 +453,11 @@ impl super::Loader {
     }
 
     /// `WinQueryAtomLength(hAtomTbl, atom)` → the name's length in bytes,
-    /// without the NUL (0 on error).
+    /// without the NUL (0 on error); 6 for every integer atom, the longest
+    /// such name.
     pub(super) fn win_query_atom_length(&self, tid: u32, h: u32, atom: u32) -> ApiResult {
-        let r = self.atom_name_bytes(tid, h, atom).map(|n| n.len() as u32);
+        let integer = atom <= MAX_INTEGER_ATOM;
+        let r = self.atom_name_bytes(tid, h, atom).map(|n| if integer { INTEGER_ATOM_LENGTH } else { n.len() as u32 });
         self.atom_result(tid, r)
     }
 

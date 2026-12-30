@@ -73,10 +73,7 @@ VioGlobalReg = "never: replaces the text console for all programs: answers with 
 answer = "never: replaces the keyboard calls for all programs: answers with the error of a call only the system makes"
 
 [PMWIN]
-WinGetSysBitmap = "before 1.0: ordinary programs use it (round 7)"
-WinLockVisRegions = "before 1.0: ordinary programs use it (round 7)"
-WinSubstituteStrings = "before 1.0: ordinary programs use it (round 7)"
-WinWindowFromDC = "before 1.0: ordinary programs use it (round 7)"
+WinSubstituteStrings = "before 1.0: ordinary programs use it (round 7c)"
 WinQueryWindowModel = "later: described publicly, changes no other call"
 WinSetDesktopBkgnd = "later: described publicly, changes no other call"
 WinQueryDesktopBkgnd = "later: described publicly, changes no other call"

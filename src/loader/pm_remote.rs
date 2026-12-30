@@ -104,6 +104,8 @@ const ORD_QUERY_WINDOW_TEXT: u32 = 841;
 const ORD_QUERY_WINDOW_TEXT_LENGTH: u32 = 842;
 const ORD_IS_WINDOW_VISIBLE: u32 = 775;
 const ORD_IS_WINDOW_ENABLED: u32 = 773;
+/// `WinIsWindowShowing(hwnd)`.
+const ORD_IS_WINDOW_SHOWING: u32 = 774;
 const ORD_QUERY_WINDOW_ULONG: u32 = 843;
 const ORD_QUERY_WINDOW_USHORT: u32 = 844;
 const ORD_QUERY_WINDOW: u32 = 834;
@@ -128,10 +130,10 @@ const SEND_WAIT_SLICE: Duration = Duration::from_millis(100);
 
 /// The PMWIN calls made on another program's window, with the stack offset
 /// of their window handle.
-const REMOTE_CALLS: [(u32, u64); 18] = [
+const REMOTE_CALLS: [(u32, u64); 19] = [
     (ORD_POST_MSG, 4), (ORD_IS_WINDOW, 8), (ORD_QUERY_WINDOW_PROCESS, 4), (ORD_QUERY_WINDOW_POS, 4),
     (ORD_QUERY_WINDOW_RECT, 4), (ORD_QUERY_WINDOW_TEXT, 4), (ORD_QUERY_WINDOW_TEXT_LENGTH, 4),
-    (ORD_IS_WINDOW_VISIBLE, 4), (ORD_IS_WINDOW_ENABLED, 4), (ORD_QUERY_WINDOW_ULONG, 4),
+    (ORD_IS_WINDOW_VISIBLE, 4), (ORD_IS_WINDOW_SHOWING, 4), (ORD_IS_WINDOW_ENABLED, 4), (ORD_QUERY_WINDOW_ULONG, 4),
     (ORD_QUERY_WINDOW_USHORT, 4), (ORD_QUERY_WINDOW, 4), (ORD_QUERY_CLASS_NAME, 4), (ORD_SET_WINDOW_POS, 4),
     (ORD_SHOW_WINDOW, 4), (ORD_SET_ACTIVE_WINDOW, 8), (ORD_SET_WINDOW_TEXT, 4), (ORD_SEND_MSG, 4),
 ];
@@ -391,6 +393,11 @@ impl Loader {
                 self.pm_error(tid, PMERR_INVALID_HWND);
                 None
             }
+            // The window is there, but not what was asked of it.
+            Some(WinReply::Error(code)) => {
+                self.pm_error(tid, code);
+                None
+            }
             r => r,
         }
     }
@@ -500,6 +507,7 @@ impl Loader {
                 ApiResult::Normal(super::codepage::cp_encode(&i.text, self.thread_codepage(tid)).len() as u32)
             }
             ORD_IS_WINDOW_VISIBLE => done(self.describe_remote(tid, hwnd).is_some_and(|i| i.showing)),
+            ORD_IS_WINDOW_SHOWING => done(self.describe_remote(tid, hwnd).is_some_and(|i| i.showing && i.style & (WS_DISABLED | WS_MINIMIZED) == 0)),
             ORD_IS_WINDOW_ENABLED => done(self.describe_remote(tid, hwnd).is_some_and(|i| i.style & WS_DISABLED == 0)),
             ORD_QUERY_WINDOW_ULONG => {
                 let index = arg(8) as i32;
@@ -1211,7 +1219,7 @@ impl Loader {
             WinCall::Word { index, size } => {
                 let wm = self.shared.window_mgr.lock_or_recover();
                 if !window_word_in_range(&wm, hwnd, index, size as u32) {
-                    return WinReply::Failed;
+                    return WinReply::Error(PMERR_PARAMETER_OUT_OF_RANGE);
                 }
                 WinReply::Value(if size == 2 {
                     wm.query_window_ushort(hwnd, index) as u32
@@ -1229,7 +1237,9 @@ impl Loader {
                 self.shared.window_mgr.lock_or_recover().show_window(hwnd, show);
                 WinReply::Value(1)
             }
-            WinCall::Activate => value(self.shared.window_mgr.lock_or_recover().set_active_window(hwnd)),
+            // FALSE without an error for one that cannot be active, as in its
+            // own program.
+            WinCall::Activate => WinReply::Value(self.shared.window_mgr.lock_or_recover().set_active_window(hwnd) as u32),
             WinCall::SetText { ref text } => {
                 self.set_window_text(hwnd, text.clone());
                 WinReply::Value(1)

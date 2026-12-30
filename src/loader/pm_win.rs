@@ -15,11 +15,13 @@ use super::vm_backend::VcpuBackend;
 use super::ApiResult;
 use crate::lx::header::{RT_MESSAGE, RT_STRING};
 
+/// `WinGetScreenPS`.
+const ORD_WIN_GET_SCREEN_PS: u32 = 759;
 /// PMWIN calls that make windows: WinLoadMenu (778), WinMessageBox (789),
 /// WinCreateFrameControls (906), WinCreateMenu (907), WinCreateStdWindow (908), WinCreateWindow (909),
 /// WinCreateDlg (922), WinDlgBox (923), WinLoadDlg (924), WinMessageBox2
 /// (1015).
-const WINDOW_MAKING_CALLS: [u32; 10] = [778, 789, 906, 907, 908, 909, 922, 923, 924, 1015];
+pub(super) const WINDOW_MAKING_CALLS: [u32; 10] = [778, 789, 906, 907, 908, 909, 922, 923, 924, 1015];
 
 impl super::Loader {
     pub(crate) fn handle_pmwin_call(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32) -> ApiResult {
@@ -73,6 +75,10 @@ impl super::Loader {
             && self.shared.window_mgr.lock_or_recover().window_count() >= super::pm_types::MAX_WINDOWS {
             return self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY);
         }
+
+        // While another thread holds the visible regions, what would change
+        // them waits (pm_vislock.rs).
+        if let Some(r) = self.wait_for_vis_regions(vcpu_id, ordinal) { return r; }
 
         match ordinal {
             763 => {
@@ -273,8 +279,10 @@ impl super::Loader {
                 self.win_end_paint(vcpu_id, read_stack(4))
             }
             757 => {
-                // WinGetPS(HWND hwnd) → HPS (freed by WinReleasePS)
+                // WinGetPS(HWND hwnd) → HPS (freed by WinReleasePS); on the desktop
+                // what WinGetScreenPS gives
                 let hwnd = read_stack(4);
+                if hwnd == HWND_DESKTOP && let Some(r) = self.pmwin_util_call(vcpu_id, ORD_WIN_GET_SCREEN_PS, read_stack) { return r; }
                 // Checked and acted on under one lock (ADR-0191 rule 2).
                 let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0); };
                 if wm.get_window(hwnd).is_none() { return ApiResult::Normal(0); }

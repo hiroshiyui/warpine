@@ -41,6 +41,9 @@ static void pointers(void)
     P(WinQuerySysPointer, PMERR_PARAMETER_OUT_OF_RANGE, "no such pointer", WinQuerySysPointer(HWND_DESKTOP, 999, FALSE) == NULLHANDLE);
     P(WinSetPointer, PMERR_INVALID_HWND, "no such desktop", !WinSetPointer(BAD_HWND, WinQuerySysPointer(HWND_DESKTOP, SPTR_ARROW, FALSE)));
     P(WinSetPointer, PMERR_INVALID_HPTR, "no such pointer", !WinSetPointer(HWND_DESKTOP, (HPOINTER)BAD));
+    P(WinGetSysBitmap, PMERR_INVALID_HWND, "no such desktop", WinGetSysBitmap(BAD_HWND, SBMP_FILE) == NULLHANDLE);
+    P(WinGetSysBitmap, PMERR_PARAMETER_OUT_OF_RANGE, "no such picture", WinGetSysBitmap(HWND_DESKTOP, 999) == NULLHANDLE);
+    P(WinGetSysBitmap, PMERR_RESOURCE_NOT_FOUND, "Warpine has none", WinGetSysBitmap(HWND_DESKTOP, SBMP_BTNCORNERS) == NULLHANDLE);
     GpiDeleteBitmap(odd);
 }
 

@@ -287,24 +287,23 @@ static void pointer_checks( HWND hwndClient )
     hptr = WinCreatePointer( HWND_DESKTOP, hbm, TRUE, 3, 4 );
     check( "WinCreatePointer", hptr != NULLHANDLE, TRUE );
     check( "WinQueryPointerInfo", WinQueryPointerInfo( hptr, &pi ), TRUE );
-    check( "WinQueryPointerInfo hot spot", pi.xHotspot == 3 && pi.yHotspot == 4 && pi.hbmPointer == hbm, TRUE );
+    check( "WinQueryPointerInfo hot spot", pi.xHotspot == 6 && pi.yHotspot == 8 && pi.hbmPointer != NULLHANDLE, TRUE );
 
     hps = WinGetPS( hwndClient );
     GpiCreateLogColorTable( hps, 0, LCOLF_RGB, 0, 0, NULL );
     fill( hps, 100, 100, 140, 140, 0xFFFFFF );
     check( "WinDrawPointer", WinDrawPointer( hps, 100, 100, hptr, DP_NORMAL ), TRUE );
-    check( "WinDrawPointer opaque", pel_rgb( hps, 110, 105 ), 0 );
-    check( "WinDrawPointer transparent", pel_rgb( hps, 105, 105 ), 0xFFFFFF );
+    /* (Stretched to the system's 32 pels.) */
+    check( "WinDrawPointer opaque", pel_rgb( hps, 120, 110 ), 0 );
+    check( "WinDrawPointer transparent", pel_rgb( hps, 111, 110 ), 0xFFFFFF );
     fill( hps, 200, 100, 240, 140, 0 );
     WinDrawPointer( hps, 200, 100, hptr, DP_INVERTED );
-    check( "WinDrawPointer inverted", pel_rgb( hps, 210, 105 ), 0xFFFFFF );
+    check( "WinDrawPointer inverted", pel_rgb( hps, 220, 110 ), 0xFFFFFF );
     system_icon_drawn( hps, "WinDrawPointer SPTR_PROGRAM", SPTR_PROGRAM );
     system_icon_drawn( hps, "WinDrawPointer SPTR_FILE", SPTR_FILE );
     system_icon_drawn( hps, "WinDrawPointer SPTR_FOLDER", SPTR_FOLDER );
     system_icon_drawn( hps, "WinDrawPointer SPTR_ICONINFORMATION", SPTR_ICONINFORMATION );
-    fill( hps, 100, 100, 140, 140, 0xFFFFFF );
-    WinDrawPointer( hps, 102, 102, WinQuerySysPointer( HWND_DESKTOP, SPTR_ARROW, FALSE ), DP_NORMAL );
-    check( "WinDrawPointer SPTR_ARROW draws nothing", drawn_pels( hps, 102, 102 ), 0 );
+    system_icon_drawn( hps, "WinDrawPointer SPTR_ARROW", SPTR_ARROW );
     WinReleasePS( hps );
 
     check( "WinDestroyPointer", WinDestroyPointer( hptr ), TRUE );

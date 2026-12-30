@@ -333,7 +333,7 @@ const H_LINE: i32 = 16;
 /// Tree indentation per level when `cxTreeIndent` is not set.
 const TREE_INDENT: i32 = 16;
 /// Side of a tree view's expander box.
-const EXPANDER: i32 = 9;
+pub(super) const EXPANDER: i32 = 9;
 /// The expander when it is a picture (`TREEITEMDESC`, `CNRINFO`'s
 /// expanded / collapsed handles).
 const TREE_PICTURE: i32 = 16;
@@ -2021,6 +2021,10 @@ impl Loader {
         if !icons.is_empty() {
             let mut pointers = self.shared.pointers.lock_or_recover();
             for h in icons { pointers.destroy(h, super::pm_pointer::PROCESS_OWNER); }
+            // (With the bitmaps WinQueryPointerInfo made of them.)
+            let orphans = pointers.take_orphans();
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            for hbm in orphans { wm.delete_bitmap(hbm); }
         }
         if blocks.is_empty() { return; }
         let mut mm = self.shared.mem_mgr.lock_or_recover();
@@ -3838,13 +3842,7 @@ impl Loader {
                 } else if full && view == View::Tree && snap.tree[i].1 {
                     // The expander: a box with a minus, or a plus when closed.
                     let ex = row_l + snap.expander_x(i) + (ew - EXPANDER) / 2;
-                    let (eb, et) = (b + (r.3 - EXPANDER) / 2, b + (r.3 - EXPANDER) / 2 + EXPANDER - 1);
-                    let (er, mid_x, mid_y) = (ex + EXPANDER - 1, ex + EXPANDER / 2, eb + EXPANDER / 2);
-                    for edge in [(ex, eb, er, eb), (ex, et, er, et), (ex, eb, ex, et), (er, eb, er, et)] {
-                        rp.fill(edge, SEPARATOR_COLOR);
-                    }
-                    rp.fill((ex + 2, mid_y, er - 2, mid_y), fg);
-                    if a & CRA_EXPANDED == 0 { rp.fill((mid_x, eb + 2, mid_x, et - 2), fg); }
+                    draw_expander(&rp, (ex, b + (r.3 - EXPANDER) / 2), a & CRA_EXPANDED != 0, fg);
                 }
                 let w = crate::gui::font::text_width(&text, font) + 2 * CELL_PAD;
                 let right = (l + w - 1).min(rr);
@@ -3945,6 +3943,18 @@ impl Loader {
 fn sat32(v: i64) -> i32 {
     v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
+/// A tree's expander, [`EXPANDER`] pels a side, with its bottom left at
+/// `(x, y)`: a box with a minus when `open`, else with a plus.
+pub(super) fn draw_expander(p: &Painter, (x, y): (i32, i32), open: bool, fg: u32) {
+    let (right, top) = (x + EXPANDER - 1, y + EXPANDER - 1);
+    let (mid_x, mid_y) = (x + EXPANDER / 2, y + EXPANDER / 2);
+    for edge in [(x, y, right, y), (x, top, right, top), (x, y, x, top), (right, y, right, top)] {
+        p.fill(edge, SEPARATOR_COLOR);
+    }
+    p.fill((x + 2, mid_y, right - 2, mid_y), fg);
+    if !open { p.fill((mid_x, y + 2, mid_x, top - 2), fg); }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -20,16 +20,12 @@ const MAX_HELPER_STRING: u32 = 64 * 1024;
 const MAX_DLG_POINTS: u32 = 64 * 1024;
 /// `sizeof(POINTL)`.
 const POINTL_SIZE: u32 = 8;
-/// The largest pointer WinCreatePointer makes, in pels each way.
-const MAX_POINTER_SIZE: u32 = 256;
 /// The most user messages and user data types registered.
 const MAX_USER_TYPES: usize = 4096;
 /// The most fields of one user data type.
 const MAX_USER_TYPE_FIELDS: i32 = 256;
 /// The fixed part of an ERRINFO (five ULONGs).
 const ERRINFO_SIZE: u32 = 20;
-/// White, as a pel of a bitmap's surface.
-const RGB_WHITE: u32 = 0x00FF_FFFF;
 /// `<pmwin.h>`: WinDrawPointer options, the first user data type.
 const DP_HALFTONED: u32 = 0x0001;
 const DP_INVERTED: u32 = 0x0002;
@@ -283,6 +279,23 @@ impl super::Loader {
                 if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.origin = PsOrigin::Cached; }
                 ApiResult::Normal(hps)
             }
+            760 => {
+                // WinGetSysBitmap(HWND hwndDesktop, ULONG ibm) -> HBITMAP (pm_sysbitmap.rs)
+                self.win_get_sys_bitmap(vcpu_id, read_stack(4), read_stack(8))
+            }
+            782 => {
+                // WinLockVisRegions(HWND hwndDesktop, BOOL fLock) -> BOOL (pm_vislock.rs)
+                self.win_lock_vis_regions(vcpu_id, read_stack(4), read_stack(8) != 0)
+            }
+            898 => {
+                // WinWindowFromDC(HDC hdc) -> HWND: the window whose device context
+                // WinOpenWindowDC gave.
+                let dc = self.shared.window_mgr.lock_or_recover().dcs.get(&read_stack(4)).copied();
+                match dc {
+                    Some(super::pm_types::DeviceContext::Window(hwnd)) => ApiResult::Normal(hwnd),
+                    _ => self.pm_fail(vcpu_id, PMERR_INV_HDC),
+                }
+            }
             749 => {
                 // WinGetClipPS(HWND hwnd, HWND hwndClip, ULONG fl) -> HPS: as WinGetPS,
                 // leaving out the windows the flags name (WindowManager::style_clip).
@@ -401,46 +414,24 @@ impl super::Loader {
                 self.create_pointer_from(vcpu_id, info)
             }
             822 => {
-                // WinQueryPointerInfo(HPOINTER hptr, PPOINTERINFO pptri) -> BOOL: what it was
-                // made from; for other pointers fPointer and the hot spot, no bitmaps.
-                let (hptr, p) = (read_stack(4), ptr(1));
-                let mgr = self.shared.pointers.lock_or_recover();
-                let info = match (mgr.info(hptr), mgr.shape(hptr)) {
-                    (Some(i), _) => i,
-                    (None, Some(crate::gui::pointer::PointerShape::Image(img))) => {
-                        [1, img.hot_x as u32, (img.height as i32 - 1 - img.hot_y) as u32, 0, 0, 0, 0]
-                    }
-                    (None, Some(_)) => [1, 0, 0, 0, 0, 0, 0],
-                    (None, None) => { drop(mgr); return Some(self.pm_fail(vcpu_id, PMERR_INVALID_HPTR)); }
-                };
-                drop(mgr);
-                let bytes: Vec<u8> = info.iter().flat_map(|v| v.to_le_bytes()).collect();
-                ApiResult::Normal(self.write_bytes_at(p, &bytes).is_some() as u32)
+                // WinQueryPointerInfo(HPOINTER hptr, PPOINTERINFO pptri) -> BOOL
+                self.win_query_pointer_info(vcpu_id, read_stack(4), ptr(1))
             }
             732 => {
                 // WinDrawPointer(HPS hps, LONG x, LONG y, HPOINTER hptr, ULONG fs) -> BOOL:
                 // its image with its lower-left corner at (x, y); DP_HALFTONED every other
-                // pel, DP_INVERTED the colours inverted, DP_MINI its mini icon. A system
-                // icon (SPTR_FILE, SPTR_PROGRAM …, the Workplace classes' class icons, by
-                // their handles) draws its picture; a system pointer draws nothing.
+                // pel, DP_INVERTED the colours inverted, DP_MINI its mini icon.
                 let (hps, x, y, hptr, fs) = (read_stack(4), read_stack(8) as i32, read_stack(12) as i32, read_stack(16), read_stack(20));
                 // Its arguments in their order, the PS first (round four:
                 // a missing PS failed with no error, after the pointer's).
                 let Some(t) = self.ps_target(hps) else { return Some(self.pm_fail(vcpu_id, PMERR_INV_HPS)) };
                 let (shape, mini) = {
                     let mgr = self.shared.pointers.lock_or_recover();
-                    (mgr.shape(hptr), mgr.mini(hptr))
+                    (mgr.drawn_shape(hptr), mgr.mini(hptr))
                 };
                 let Some(shape) = shape else { return Some(self.pm_fail(vcpu_id, PMERR_INVALID_HPTR)) };
                 if !self.pm_check_flags(vcpu_id, fs, DP_HALFTONED | DP_INVERTED | DP_MINI) { return Some(ApiResult::Normal(0)); }
-                let image = match shape {
-                    crate::gui::pointer::PointerShape::Image(img) => Some(img),
-                    crate::gui::pointer::PointerShape::System(_) => hptr
-                        .checked_sub(super::pm_pointer::PointerManager::system_handle(0))
-                        .and_then(super::pm_pointer::icon_image)
-                        .map(std::sync::Arc::new),
-                };
-                if let Some(img) = image {
+                if let Some(img) = super::pm_pointerinfo::shape_image(&shape) {
                     let (w, h, top, hi) = drawn_pointer(&img, mini.as_deref(), fs);
                     let argb = top.chunks(w.max(1) as usize).rev().enumerate().flat_map(|(r, row)| {
                         // Rows from the bottom here; the halftone counts
@@ -669,85 +660,6 @@ impl super::Loader {
         let words = [fl, r.cy as u32, r.cx as u32, r.y as u32, r.x as u32, 0, hwnd, 0, 0];
         let bytes: Vec<u8> = words.iter().flat_map(|v| v.to_le_bytes()).collect();
         !pswp.is_null() && self.write_bytes_at(pswp, &bytes).is_some()
-    }
-
-    /// A pointer from POINTERINFO `info` (fPointer, xHotspot, yHotspot,
-    /// hbmPointer, hbmColor, …): the masks' bitmap (white pels are 1 bits,
-    /// unverified) and, when given, the colour bitmap of the same width
-    /// and half the height.
-    fn create_pointer_from(&self, vcpu_id: u32, info: [u32; 7]) -> ApiResult {
-        let image = match self.pointer_from_bitmaps(info[3], info[4], (info[1], info[2])) {
-            Ok(image) => image,
-            Err(e) => return self.pm_fail(vcpu_id, e),
-        };
-        // The mini icon from hbmMiniPointer / hbmMiniColor, when given
-        // (POINTERINFO; drawn by WinDrawPointer's DP_MINI). The hot spot is
-        // the pointer's, scaled to it (unverified: POINTERINFO has one).
-        let mini = match info[5] {
-            0 => None,
-            hbm => {
-                let (w, h) = (image.width.max(1), image.height.max(1));
-                let half = |v: u32, n: u32| v.saturating_mul(crate::loader::pointer_codec::MINI_SIZE) / n;
-                match self.pointer_from_bitmaps(hbm, info[6], (half(info[1], w), half(info[2], h))) {
-                    Ok(m) => Some(m),
-                    Err(e) => return self.pm_fail(vcpu_id, e),
-                }
-            }
-        };
-        let mut mgr = self.shared.pointers.lock_or_recover();
-        let shape = crate::gui::pointer::PointerShape::Image(std::sync::Arc::new(image));
-        let Some(hptr) = mgr.create_with_mini(shape, mini, vcpu_id) else {
-            drop(mgr);
-            return self.pm_fail(vcpu_id, PMERR_HEAP_OUT_OF_MEMORY);
-        };
-        mgr.set_info(hptr, info);
-        ApiResult::Normal(hptr)
-    }
-
-    /// A pointer image from mask bitmap `mask_hbm` (the AND mask above the
-    /// XOR mask, twice the picture's height) and colour bitmap `color_hbm`
-    /// (0 for none), hot spot `(hx, hy)` from the bottom-left; the PM error
-    /// when a bitmap is missing or its size does not fit.
-    fn pointer_from_bitmaps(&self, mask_hbm: u32, color_hbm: u32, (hx, hy): (u32, u32))
-        -> Result<crate::gui::pointer::PointerImage, u32> {
-        let pels = |hbm: u32| -> Option<(u32, u32, Vec<u32>)> {
-            let wm = self.shared.window_mgr.lock_or_recover();
-            let s = wm.bitmaps.get(&hbm)?.surface.lock_or_recover();
-            Some((s.width, s.height, s.buffer.clone()))
-        };
-        let (w, h2, mask) = pels(mask_hbm).ok_or(PMERR_INV_HBITMAP)?;
-        let h = h2 / 2;
-        if w == 0 || h == 0 || h2 % 2 != 0 || w > MAX_POINTER_SIZE || h > MAX_POINTER_SIZE {
-            return Err(PMERR_INVALID_PARAMETERS);
-        }
-        let color = match color_hbm {
-            0 => None,
-            hbm => match pels(hbm) {
-                Some((cw, ch, c)) if (cw, ch) == (w, h) => Some(c),
-                _ => return Err(PMERR_INV_HBITMAP),
-            },
-        };
-        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-        for row in 0..h {
-            for col in 0..w {
-                let at = |r: u32| (r * w + col) as usize;
-                let (and, xor) = (mask[at(row)] & RGB_WHITE != 0, mask[at(h + row)] & RGB_WHITE != 0);
-                let px: [u8; 4] = match (and, xor) {
-                    (true, false) => [0, 0, 0, 0],
-                    // An inverted pel: black (a host cursor cannot invert).
-                    (true, true) => [0, 0, 0, 0xFF],
-                    (false, _) => {
-                        let c = match &color { Some(c) => c[at(row)], None if xor => RGB_WHITE, None => 0 };
-                        [(c >> 16) as u8, (c >> 8) as u8, c as u8, 0xFF]
-                    }
-                };
-                rgba.extend(px);
-            }
-        }
-        // The hot spot counts from the bottom-left pel, the image from the top.
-        let hot_x = (hx as i32).clamp(0, w as i32 - 1);
-        let hot_y = (h as i32 - 1).saturating_sub(hy as i32).clamp(0, h as i32 - 1);
-        Ok(crate::gui::pointer::PointerImage { width: w, height: h, hot_x, hot_y, rgba, hi: None })
     }
 
     /// An ERRINFO block in new memory for error `id`, given to thread
@@ -1120,16 +1032,16 @@ mod tests {
         assert_eq!(call(&l, 732, &[hps, 10, 10, hptr, DP_MINI]), 1);
         let red = pel(&l, hps, 10, 10);
         assert_ne!(red, bg, "the mini icon is drawn");
-        assert_eq!(pel(&l, hps, 11, 11), red);
-        assert_eq!(pel(&l, hps, 12, 10), bg, "two pels wide, the mini icon's size");
+        assert_eq!(pel(&l, hps, 25, 25), red);
+        assert_eq!(pel(&l, hps, 26, 10), bg, "stretched to 16 pels, a mini icon's size");
         assert_eq!(call(&l, 732, &[hps, 40, 10, hptr, 0]), 1);
-        let black = pel(&l, hps, 43, 13);
-        assert_ne!(black, red, "without DP_MINI the picture itself, four pels wide");
+        let black = pel(&l, hps, 71, 41);
+        assert_ne!(black, red, "without DP_MINI the picture itself, 32 pels wide");
         // Without a mini icon: a 32-pel picture drawn 16 pels wide.
         let big = call(&l, 717, &[HWND_DESKTOP, bitmap(32, 64, 0), 1, 0, 0]);
-        assert_eq!(call(&l, 732, &[hps, 60, 10, big, DP_MINI]), 1);
-        assert_eq!(pel(&l, hps, 75, 25), black);
-        assert_eq!((pel(&l, hps, 76, 10), pel(&l, hps, 60, 26)), (bg, bg), "16 pels, not 32");
+        assert_eq!(call(&l, 732, &[hps, 100, 10, big, DP_MINI]), 1);
+        assert_eq!(pel(&l, hps, 115, 25), black);
+        assert_eq!((pel(&l, hps, 116, 10), pel(&l, hps, 100, 26)), (bg, bg), "16 pels, not 32");
         // A mini bitmap that is none fails the call.
         put_info([1, 0, 0, mask, 0, 0xDEAD, 0]);
         assert_eq!(call(&l, 942, &[HWND_DESKTOP, INFO]), 0);
@@ -1137,7 +1049,7 @@ mod tests {
 
     /// WinDrawPointer of a system icon by its handle (no copy), as the
     /// Workplace classes draw their class icons: the object icons draw
-    /// their pictures, a system pointer nothing (a program object without
+    /// their pictures (a program object without
     /// an icon of its own was a blank LaunchPad button, 2026-12-14).
     #[test]
     fn system_object_icons_draw_by_their_handles() {
@@ -1158,7 +1070,9 @@ mod tests {
         for sptr in [SPTR_PROGRAM, SPTR_FILE, SPTR_FOLDER, SPTR_MULTFILE, SPTR_APPICON] {
             assert!(drawn(sptr) > 0, "SPTR {sptr} draws its picture");
         }
-        assert_eq!(drawn(SPTR_ARROW), 0, "a system pointer draws nothing");
+        for sptr in [SPTR_ARROW, SPTR_TEXT, SPTR_WAIT, SPTR_ILLEGAL] {
+            assert!(drawn(sptr) > 0, "SPTR {sptr}: a pointer draws its picture too");
+        }
     }
 
     /// HiDPI step 5: WinDrawPointer of a system icon carries its 64-pel

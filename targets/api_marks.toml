@@ -64,7 +64,8 @@ WinSetMsgInterest = "provisional: no message is held back for it"
 WinSetClassMsgInterest = "provisional: no message is held back for it"
 WinSetMsgMode = "provisional: no message is held back for it"
 WinSetSynchroMode = "provisional: no message is held back for it"
-WinGetScreenPS = "provisional: what it draws lasts until the next picture"
+WinGetScreenPS = "provisional: what is drawn through it is not shown"
+WinLockVisRegions = "provisional: it holds within the program"
 WinRealizePalette = "provisional: every screen has 16 million colours"
 
 [PMGPI]

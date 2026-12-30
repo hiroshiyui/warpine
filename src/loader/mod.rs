@@ -83,6 +83,9 @@ mod pm_remote;
 mod pm_send;
 mod pm_enum;
 pub mod pm_keystate;
+mod pm_pointerinfo;
+mod pm_sysbitmap;
+mod pm_vislock;
 pub mod pm_syscolor;
 pub mod queue_remote;
 pub mod vfs;
@@ -1948,10 +1951,12 @@ const CONTROL_LINE_H: i32 = font::SYSTEM_FONT_PX as i32;
 #[cfg(test)]
 const CONTROL_SCROLLBAR_COLOR: u32 = 0x0080_8080;
 
-/// Draws into one frame's surface (see [`Loader::draw`]).
+/// Draws into one frame's surface, or a bitmap (see [`Loader::draw_to`]).
 pub(crate) struct Painter<'a> {
     pub loader: &'a Loader,
     pub frame: u32,
+    /// What is drawn into: `frame`'s surface, or a bitmap.
+    into: pm_types::DrawTarget,
     /// The regional face of CJK text: that of the painted window's queue
     /// codepage, so a window whose queue is set to CP949 (`WinSetCp`) shows
     /// Hangul and hanja in the Korean face whatever the process codepage.
@@ -2015,7 +2020,7 @@ impl<'a> Painter<'a> {
         let bg = disabled_bg(false).or_else(|| wm.pres_color(hwnd, pm_presparam::PP_BACKGROUNDCOLOR, false));
         let fg_explicit = own_disabled.is_some() || wm.pres_color(hwnd, pm_presparam::PP_FOREGROUNDCOLOR, false).is_some();
         Painter {
-            loader, frame, cjk, fg, disabled_fg, stipple, text_bg: None,
+            loader, frame, into: pm_types::DrawTarget::Frame(frame), cjk, fg, disabled_fg, stipple, text_bg: None,
             bg,
             own_bg: disabled_bg(true).or_else(|| wm.pres_color(hwnd, pm_presparam::PP_BACKGROUNDCOLOR, true)),
             face: wm.pres_font(hwnd),
@@ -2028,6 +2033,18 @@ impl<'a> Painter<'a> {
             readable: bg.is_some()
                 || wm.query_pres_param(hwnd, pm_wallpaper::WRP_PP_BACKGROUNDIMAGE, 0, 0).is_some(),
             fg_explicit,
+        }
+    }
+
+    /// A painter that draws into bitmap `hbm`, in the system's colours: the
+    /// controls' own pictures for a program (`pm_sysbitmap.rs`).
+    pub fn on_bitmap(loader: &'a Loader, hbm: u32) -> Self {
+        let sys = std::sync::Arc::clone(&loader.shared.window_mgr.lock_or_recover().sys_colors);
+        Painter {
+            loader, frame: 0, into: pm_types::DrawTarget::Bitmap(hbm), cjk: CjkRegion::from_codepage(loader.process_codepage()),
+            fg: CONTROL_TEXT_COLOR, disabled_fg: CONTROL_DISABLED_TEXT_COLOR, stipple: false, text_bg: None,
+            bg: None, own_bg: None, face: None, hilite_bg: CONTROL_HILITE_COLOR, hilite_fg: CONTROL_HILITE_TEXT_COLOR,
+            clip: None, sys, readable: false, fg_explicit: false,
         }
     }
 
@@ -2050,7 +2067,7 @@ impl<'a> Painter<'a> {
             let hole = Region::rect(RRect::new(x, y, x.saturating_add(cx), y.saturating_add(cy)));
             clip = Region::combine(&clip, &hole, SetOp::Diff).unwrap_or(clip);
         }
-        Painter { loader: self.loader, frame: self.frame, cjk: self.cjk, fg: self.fg, disabled_fg: self.disabled_fg,
+        Painter { loader: self.loader, frame: self.frame, into: self.into, cjk: self.cjk, fg: self.fg, disabled_fg: self.disabled_fg,
                   stipple: self.stipple, text_bg: self.text_bg, bg: self.bg,
                   own_bg: self.own_bg, face: self.face, hilite_bg: self.hilite_bg, hilite_fg: self.hilite_fg,
                   clip: Some(clip), sys: std::sync::Arc::clone(&self.sys), readable: self.readable,
@@ -2066,17 +2083,14 @@ impl<'a> Painter<'a> {
             None => Some(cell),
             Some(c) => Some(Region::combine(c, &cell, SetOp::And).unwrap_or_else(Region::empty)),
         };
-        Painter { loader: self.loader, frame: self.frame, cjk: self.cjk, fg: self.fg, disabled_fg: self.disabled_fg,
+        Painter { loader: self.loader, frame: self.frame, into: self.into, cjk: self.cjk, fg: self.fg, disabled_fg: self.disabled_fg,
                   stipple: self.stipple, text_bg: self.text_bg, bg: self.bg,
                   own_bg: self.own_bg, face: self.face, hilite_bg: self.hilite_bg, hilite_fg: self.hilite_fg, clip,
                   sys: std::sync::Arc::clone(&self.sys), readable: self.readable, fg_explicit: self.fg_explicit }
     }
 
     pub fn op(&self, op: DrawOp) {
-        match &self.clip {
-            None => self.loader.draw(self.frame, op),
-            Some(clip) => self.loader.draw_clipped(pm_types::DrawTarget::Frame(self.frame), op, Some(clip)),
-        }
+        self.loader.draw_clipped(self.into, op, self.clip.as_ref());
     }
 
     /// System colour `clr` (`SYSCLR_*`) as it is now.
@@ -2163,17 +2177,12 @@ impl<'a> Painter<'a> {
 }
 
 impl Loader {
-    /// Apply `op` to the surface of `frame` and mark the frame dirty.
+    /// Apply `op` to the surface behind `target`: a frame or a bitmap (not
+    /// on screen, nothing to mark).
     ///
-    /// The drawing happens here, on the calling thread. The frame is marked
+    /// The drawing happens here, on the calling thread. A frame is marked
     /// dirty while its surface is locked, so a composite that picks up the
     /// dirty mark waits for the drawing to finish before reading the pixels.
-    pub(crate) fn draw(&self, frame: u32, op: DrawOp) {
-        self.draw_to(pm_types::DrawTarget::Frame(frame), op);
-    }
-
-    /// Apply `op` to the surface behind `target`: a frame (marked dirty as
-    /// in [`Loader::draw`]) or a bitmap (not on screen, nothing to mark).
     pub(crate) fn draw_to(&self, target: pm_types::DrawTarget, op: DrawOp) {
         self.draw_clipped(target, op, None);
     }

@@ -1142,6 +1142,9 @@ pub struct WindowManager {
     /// Hooks (`WinSetHook`) and the per-thread state of hook and send
     /// calls (`pm_hook.rs`).
     pub hooks: super::pm_hook::HookTable,
+    /// `WinLockVisRegions`: the thread that holds the visible regions, and
+    /// how many times (`pm_vislock.rs`).
+    pub(super) vis_lock: Option<(u32, u32)>,
     /// The window `WinLockWindowUpdate` locked (0 = none; `pm_paint.rs`).
     pub update_locked: u32,
     /// The thread that locked it: its end unlocks it.
@@ -1341,6 +1344,7 @@ impl WindowManager {
             destroyed: Vec::new(),
             owner_drawing: HashSet::new(),
             hooks: Default::default(),
+            vis_lock: None,
             update_locked: 0,
             update_locker: 0,
             update_disabled: std::collections::HashSet::new(),
@@ -1566,6 +1570,7 @@ impl WindowManager {
         self.filter_checks.remove(&vcpu);
         // Nobody else would unlock what it locked.
         if self.update_locked != 0 && self.update_locker == vcpu { self.unlock_updates(); }
+        if self.vis_lock.is_some_and(|(t, _)| t == vcpu) { self.vis_lock = None; }
         self.message_input.forget_thread(vcpu);
         self.own_sends.forget_thread(vcpu);
     }
@@ -3393,7 +3398,7 @@ mod tests {
             input_seq: _, session_work_area: _, handle_slot: _, activation_claimed: _, remote_sends: _, own_sends: _,
             session_link: _, input_tag: _, input_tag_used: _, input_ack: _, handling: _, vio_screen: _, vio_cell: _, vio_screen_cell_h: _,
             session_scale: _, system_modal: _, sys_colors: _, key_state: _, pending_guest_frees: _, pending_pointer_frees: _, frame_resources: _, destroyed: _, owner_drawing: _,
-            hooks: _, atoms: _, start_options: _, start_given: _, playback: _, queue_accel: _, dde_inits: _,
+            hooks: _, atoms: _, vis_lock: _, start_options: _, start_given: _, playback: _, queue_accel: _, dde_inits: _,
         } = &wm;
     }
 

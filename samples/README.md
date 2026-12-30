@@ -751,6 +751,9 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
 - **pm_clipshare_test** — The clipboard belongs to the session (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
   the program starts itself a second time; a text of 100000 characters, a bitmap and a format of its own reach the other program;
   data promised for later (`WM_RENDERFMT`, `WM_RENDERALLFMTS`), `WinOpenClipbrd` waiting for the other, `WM_DESTROYCLIPBOARD` to the owner and `WM_DRAWCLIPBOARD` to the viewer before the call returns.
+- **pm_sysbitmap_test** — The system's own pictures and what belongs to them (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
+  every bitmap of `WinGetSysBitmap` drawn in the window, `WinWindowFromDC`, `WinCreatePointerIndirect` with the bitmaps `WinQueryPointerInfo` gives back;
+  `WinLockVisRegions` against another thread that would hide its window, and still answers what is sent to it.
 - **pm_newwin_test** — How windows are made and go, and what a frame does with its messages (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
   `WM_ADJUSTWINDOWPOS` after `WM_CREATE`, the place among the siblings, classes nobody registered, frames without a client, of no size or made invisible, `FRAMECDATA`;
   what a frame passes to its client, `WM_UPDATEFRAME`, `WM_FLASHWINDOW`, `WM_QUERYFRAMEINFO` and `WM_QUERYBORDERSIZE`, `WM_ENABLE`, owned windows, `QW_NEXTTOP`, `QW_FRAMEOWNER` and the desktop's place.

@@ -4932,6 +4932,10 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    pub fn WinLockVisRegions(hwndDesktop: HWND, fLock: BOOL) -> BOOL;
+}
+
+unsafe extern "C" {
     pub fn WinReleasePS(hps: HPS) -> BOOL;
 }
 
@@ -4941,6 +4945,10 @@ unsafe extern "C" {
 
 unsafe extern "C" {
     pub fn WinQueryWindowDC(hwnd: HWND) -> HDC;
+}
+
+unsafe extern "C" {
+    pub fn WinWindowFromDC(hdc: HDC) -> HWND;
 }
 
 unsafe extern "C" {
@@ -5161,6 +5169,10 @@ unsafe extern "C" {
 
 unsafe extern "C" {
     pub fn WinDestroyPointer(hptr: HPOINTER) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn WinGetSysBitmap(hwndDesktop: HWND, ibm: ULONG) -> HBITMAP;
 }
 
 unsafe extern "C" {
@@ -14244,6 +14256,54 @@ pub const FC_NOLOSESELECTION: ULONG = 0x20;
 pub const WA_WARNING: ULONG = 0;
 pub const WA_NOTE: ULONG = 1;
 pub const WA_ERROR: ULONG = 2;
+pub const SBMP_OLD_SYSMENU: ULONG = 1;
+pub const SBMP_OLD_SBUPARROW: ULONG = 2;
+pub const SBMP_OLD_SBDNARROW: ULONG = 3;
+pub const SBMP_OLD_SBRGARROW: ULONG = 4;
+pub const SBMP_OLD_SBLFARROW: ULONG = 5;
+pub const SBMP_MENUCHECK: ULONG = 6;
+pub const SBMP_OLD_CHECKBOXES: ULONG = 7;
+pub const SBMP_BTNCORNERS: ULONG = 8;
+pub const SBMP_OLD_MINBUTTON: ULONG = 9;
+pub const SBMP_OLD_MAXBUTTON: ULONG = 10;
+pub const SBMP_OLD_RESTOREBUTTON: ULONG = 11;
+pub const SBMP_OLD_CHILDSYSMENU: ULONG = 12;
+pub const SBMP_DRIVE: ULONG = 15;
+pub const SBMP_FILE: ULONG = 16;
+pub const SBMP_FOLDER: ULONG = 17;
+pub const SBMP_TREEPLUS: ULONG = 18;
+pub const SBMP_TREEMINUS: ULONG = 19;
+pub const SBMP_PROGRAM: ULONG = 22;
+pub const SBMP_MENUATTACHED: ULONG = 23;
+pub const SBMP_SIZEBOX: ULONG = 24;
+pub const SBMP_SYSMENU: ULONG = 25;
+pub const SBMP_MINBUTTON: ULONG = 26;
+pub const SBMP_MAXBUTTON: ULONG = 27;
+pub const SBMP_RESTOREBUTTON: ULONG = 28;
+pub const SBMP_CHILDSYSMENU: ULONG = 29;
+pub const SBMP_SYSMENUDEP: ULONG = 30;
+pub const SBMP_MINBUTTONDEP: ULONG = 31;
+pub const SBMP_MAXBUTTONDEP: ULONG = 32;
+pub const SBMP_RESTOREBUTTONDEP: ULONG = 33;
+pub const SBMP_CHILDSYSMENUDEP: ULONG = 34;
+pub const SBMP_SBUPARROW: ULONG = 35;
+pub const SBMP_SBDNARROW: ULONG = 36;
+pub const SBMP_SBLFARROW: ULONG = 37;
+pub const SBMP_SBRGARROW: ULONG = 38;
+pub const SBMP_SBUPARROWDEP: ULONG = 39;
+pub const SBMP_SBDNARROWDEP: ULONG = 40;
+pub const SBMP_SBLFARROWDEP: ULONG = 41;
+pub const SBMP_SBRGARROWDEP: ULONG = 42;
+pub const SBMP_SBUPARROWDIS: ULONG = 43;
+pub const SBMP_SBDNARROWDIS: ULONG = 44;
+pub const SBMP_SBLFARROWDIS: ULONG = 45;
+pub const SBMP_SBRGARROWDIS: ULONG = 46;
+pub const SBMP_COMBODOWN: ULONG = 47;
+pub const SBMP_CHECKBOXES: ULONG = 48;
+pub const SBMP_HIDE: ULONG = 50;
+pub const SBMP_HIDEDEP: ULONG = 51;
+pub const SBMP_CLOSE: ULONG = 52;
+pub const SBMP_CLOSEDEP: ULONG = 53;
 pub const WM_SETACCELTABLE: ULONG = 0x49;
 pub const WM_QUERYACCELTABLE: ULONG = 0x4a;
 pub const WM_TRANSLATEACCEL: ULONG = 0x4b;

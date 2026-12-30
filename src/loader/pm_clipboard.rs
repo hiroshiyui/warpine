@@ -15,14 +15,13 @@
 //! No call of these runs under the window manager's lock.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::constants::*;
 use super::pm_hook::{CallChain, CallStep, ChainThen};
 use super::pm_metafile::PMERR_INV_HMF;
 use super::pm_palette::PMERR_INV_HPAL;
-use super::pm_remote::{AfterSent, SentMessage};
+use super::pm_remote::SentMessage;
 use super::pm_types::WindowManager;
 use super::guest_ptr::GuestPtr;
 use super::{clip_picture, ApiResult, Loader, MutexExt};
@@ -176,21 +175,7 @@ impl Loader {
                 Some((ClipReply::Busy, _)) => {}
                 _ => return ApiResult::Normal(0),
             }
-            let (sent, wait) = {
-                let wm = self.shared.window_mgr.lock_or_recover();
-                let hmq = wm.thread_queue(tid);
-                let wait = hmq.and_then(|h| wm.get_mq(h)).map(|mq| {
-                    let q = mq.lock_or_recover();
-                    (Arc::clone(&q.cond), Arc::clone(&q.lock))
-                });
-                (hmq.and_then(|h| wm.take_sent(h)), wait)
-            };
-            if let Some(s) = sent { return self.run_sent(tid, s, AfterSent::Rerun(ORD_WIN_OPEN_CLIPBRD)); }
-            if self.stop_or_restart() { return ApiResult::Normal(0); }
-            match wait {
-                Some((cond, lock)) => { let _ = cond.wait_timeout(lock.lock_or_recover(), OPEN_WAIT); }
-                None => std::thread::sleep(OPEN_WAIT),
-            }
+            if let Some(r) = self.wait_a_little(tid, ORD_WIN_OPEN_CLIPBRD, OPEN_WAIT) { return r; }
         }
     }
 
@@ -583,6 +568,7 @@ mod tests {
     use super::super::pm_win::tests::{call_pmwin_on, call_pmwin_raw};
     use super::super::vm_backend::mock::MockVcpu;
     use super::*;
+    use std::sync::Arc;
 
     const PFN: u32 = 0x2_0400;
     const OWN_FORMAT: u32 = 0xC123;

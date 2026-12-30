@@ -446,13 +446,6 @@ impl Loader {
         } else {
             (x + t0, y, t1 - t0, cy)
         };
-        // A raised button over `(rx, ry, w, h)`; `control_box` corners are
-        // inclusive.
-        let button = |(rx, ry, w, h): (i32, i32, i32, i32), pressed: bool| {
-            if w > 0 && h > 0 {
-                super::raised_box(p, (rx, ry, w - 1, h - 1), p.face_color(), pressed);
-            }
-        };
         // The shaft: a checkerboard of SYSCLR_SCROLLBAR and
         // SYSCLR_BUTTONLIGHT, as OS/2 Warp 3 draws it (ADR-0149 addendum).
         if cx > 0 && cy > 0 {
@@ -466,14 +459,11 @@ impl Loader {
                                  stroke: None });
         }
         let pressed = |part: Part| s.held.is_some_and(|h| h.part == part && h.over);
-        let glyph = if s.enabled() { CONTROL_TEXT_COLOR } else { DISABLED_ARROW_COLOR };
         for (part, t0) in [(Part::LineUp, 0), (Part::LineDown, len - g.arrow)] {
-            let r = span(t0, t0 + g.arrow);
-            button(r, pressed(part));
-            draw_chevron(p, r, vertical, part == Part::LineUp, glyph);
+            draw_arrow_button(p, span(t0, t0 + g.arrow), (vertical, part == Part::LineUp), pressed(part), s.enabled());
         }
         if g.thumb > 0 {
-            button(span(g.thumb_at, g.thumb_at + g.thumb), false);
+            draw_button(p, span(g.thumb_at, g.thumb_at + g.thumb), false);
         }
         // The tracking outline of a slider dragged without SBS_AUTOTRACK.
         if let Some(track) = track.filter(|_| !autotrack && g.thumb > 0) {
@@ -485,6 +475,18 @@ impl Loader {
             }
         }
     }
+}
+
+/// A raised button over `(x, y, w, h)`, or one held down.
+pub(super) fn draw_button(p: &Painter, (x, y, w, h): (i32, i32, i32, i32), pressed: bool) {
+    // `raised_box` corners are inclusive.
+    if w > 0 && h > 0 { super::raised_box(p, (x, y, w - 1, h - 1), p.face_color(), pressed); }
+}
+
+/// A scroll bar's arrow button in `r`, pointing as [`draw_chevron`] says.
+pub(super) fn draw_arrow_button(p: &Painter, r: (i32, i32, i32, i32), (vertical, first): (bool, bool), pressed: bool, enabled: bool) {
+    draw_button(p, r, pressed);
+    draw_chevron(p, r, vertical, first, if enabled { CONTROL_TEXT_COLOR } else { DISABLED_ARROW_COLOR });
 }
 
 /// The `SB_*` command key `vk` sends on a vertical or horizontal bar.

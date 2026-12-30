@@ -1211,9 +1211,11 @@ BOOL    APIENTRY WinEndPaint(HPS hps);
 HPS     APIENTRY WinGetPS(HWND hwnd);
 HPS     APIENTRY WinGetClipPS(HWND hwnd, HWND hwndClip, ULONG fl);
 HPS     APIENTRY WinGetScreenPS(HWND hwndDesktop);
+BOOL    APIENTRY WinLockVisRegions(HWND hwndDesktop, BOOL fLock);
 BOOL    APIENTRY WinReleasePS(HPS hps);
 HDC     APIENTRY WinOpenWindowDC(HWND hwnd);
 HDC     APIENTRY WinQueryWindowDC(HWND hwnd);
+HWND    APIENTRY WinWindowFromDC(HDC hdc);
 BOOL    APIENTRY WinInvalidateRect(HWND hwnd, PRECTL prcl, BOOL fIncludeChildren);
 BOOL    APIENTRY WinInvalidateRegion(HWND hwnd, HRGN hrgn, BOOL fIncludeChildren);
 BOOL    APIENTRY WinValidateRect(HWND hwnd, PRECTL prcl, BOOL fIncludeChildren);
@@ -1290,6 +1292,56 @@ BOOL     APIENTRY WinAlarm(HWND hwndDesktop, ULONG rgfType);
 HPOINTER APIENTRY WinQuerySysPointer(HWND hwndDesktop, LONG iptr, BOOL fLoad);
 HPOINTER APIENTRY WinLoadPointer(HWND hwndDesktop, HMODULE hmod, ULONG idres);
 BOOL     APIENTRY WinDestroyPointer(HPOINTER hptr);
+HBITMAP  APIENTRY WinGetSysBitmap(HWND hwndDesktop, ULONG ibm);
+/* WinGetSysBitmap: the pictures of the system's own controls. */
+#define SBMP_OLD_SYSMENU        1
+#define SBMP_OLD_SBUPARROW      2
+#define SBMP_OLD_SBDNARROW      3
+#define SBMP_OLD_SBRGARROW      4
+#define SBMP_OLD_SBLFARROW      5
+#define SBMP_MENUCHECK          6
+#define SBMP_OLD_CHECKBOXES     7
+#define SBMP_BTNCORNERS         8
+#define SBMP_OLD_MINBUTTON      9
+#define SBMP_OLD_MAXBUTTON      10
+#define SBMP_OLD_RESTOREBUTTON  11
+#define SBMP_OLD_CHILDSYSMENU   12
+#define SBMP_DRIVE              15
+#define SBMP_FILE               16
+#define SBMP_FOLDER             17
+#define SBMP_TREEPLUS           18
+#define SBMP_TREEMINUS          19
+#define SBMP_PROGRAM            22
+#define SBMP_MENUATTACHED       23
+#define SBMP_SIZEBOX            24
+#define SBMP_SYSMENU            25
+#define SBMP_MINBUTTON          26
+#define SBMP_MAXBUTTON          27
+#define SBMP_RESTOREBUTTON      28
+#define SBMP_CHILDSYSMENU       29
+#define SBMP_SYSMENUDEP         30
+#define SBMP_MINBUTTONDEP       31
+#define SBMP_MAXBUTTONDEP       32
+#define SBMP_RESTOREBUTTONDEP   33
+#define SBMP_CHILDSYSMENUDEP    34
+#define SBMP_SBUPARROW          35
+#define SBMP_SBDNARROW          36
+#define SBMP_SBLFARROW          37
+#define SBMP_SBRGARROW          38
+#define SBMP_SBUPARROWDEP       39
+#define SBMP_SBDNARROWDEP       40
+#define SBMP_SBLFARROWDEP       41
+#define SBMP_SBRGARROWDEP       42
+#define SBMP_SBUPARROWDIS       43
+#define SBMP_SBDNARROWDIS       44
+#define SBMP_SBLFARROWDIS       45
+#define SBMP_SBRGARROWDIS       46
+#define SBMP_COMBODOWN          47
+#define SBMP_CHECKBOXES         48
+#define SBMP_HIDE               50
+#define SBMP_HIDEDEP            51
+#define SBMP_CLOSE              52
+#define SBMP_CLOSEDEP           53
 BOOL     APIENTRY WinSetPointer(HWND hwndDesktop, HPOINTER hptrNew);
 HPOINTER APIENTRY WinQueryPointer(HWND hwndDesktop);
 BOOL     APIENTRY WinQueryPointerPos(HWND hwndDesktop, PPOINTL pptl);

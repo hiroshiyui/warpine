@@ -1233,7 +1233,7 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 | VIOCALLS | 50 | stable |  |
 | KBDCALLS | 18 | stable |  |
 | MOUCALLS | 27 | stable |  |
-| PMWIN | 232 | stable | **provisional**, the types it registers are not used: `WinRegisterUserMsg`, `WinRegisterUserDatatype`; **provisional**, no message is held back for it: `WinSetMsgInterest`, `WinSetClassMsgInterest`, `WinSetMsgMode`, `WinSetSynchroMode`; **provisional**, what it draws lasts until the next picture: `WinGetScreenPS`; **provisional**, every screen has 16 million colours: `WinRealizePalette` |
+| PMWIN | 235 | stable | **provisional**, the types it registers are not used: `WinRegisterUserMsg`, `WinRegisterUserDatatype`; **provisional**, no message is held back for it: `WinSetMsgInterest`, `WinSetClassMsgInterest`, `WinSetMsgMode`, `WinSetSynchroMode`; **provisional**, what is drawn through it is not shown: `WinGetScreenPS`; **provisional**, it holds within the program: `WinLockVisRegions`; **provisional**, every screen has 16 million colours: `WinRealizePalette` |
 | PMGPI | 190 | stable | **provisional**, a stub: `GpiLoadFonts`, `GpiLoadPublicFonts`, `GpiUnloadPublicFonts` |
 | PMSHAPI | 29 | stable |  |
 | PMCTLS | 6 | stable |  |
@@ -1257,7 +1257,7 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 | VULKAN | 217 | provisional |  |
 | WARPINE | 56 | provisional | **stable**, time: `WrpTime64`, `WrpGetDateTime64`, `WrpLocalTime64`, `WrpMakeTime64`; **stable**, memory: `WrpAllocMem`, `WrpSetMem`, `WrpQueryMem`; **stable**, the user's locale: `WrpQueryLocale`, `WrpQueryLanguages`; **stable**, which Warpine a program runs on: `WrpQueryVersion`; **stable**, asynchronous I/O: `WrpIoOpenQueue`, `WrpIoStart`, `WrpIoCollect`, `WrpIoCloseQueue`; **stable**, a notification on the host's desktop: `WrpNotifyHost`; **stable**, what a window takes of the input method: `WrpSetWindowInputType`; **stable**, for language runtimes only: `WrpRegisterUnwindTables`, `WrpDeregisterUnwindTables`, `WrpQueryUnwindTables`, `WrpQueryRuntimeBlock`, `WrpQueryCallbackCaller`, `WrpLeaveCallback`; **private**, the Workplace Shell's: `WrpSetTaskbarWindow`, `WrpSetTaskbarButtonRect`, `WrpQueryPipeClient`, `WrpGrantFile`; **private**, System Setup's: `WrpSetSessionLocale`, `WrpQueryLocaleInfo`, `WrpQueryHostLocale`, `WrpApplyInputMethods`, `WrpClearEngineData`, `WrpQueryEngineLanguages`, `WrpQueryPackageGrants`; **private**, programs get its address from PM: `WrpBuiltinWindowProc`; **retired**, WrpQueryPackage: `WrpQueryPackageInfo`; **retired**, WrpBusGetMessage: `WrpBusReceive`; **retired**, WrpSetSessionLocale: `WrpSetSessionCountry`; **retired**, WrpNotifyHost: `WrpShowHostNotification`, `WrpShowHostNotificationIcon`, `WrpShowHostNotificationEx`; **retired**, WrpIoStart: `WrpIoSubmit`, `WrpIoSubmit2`; **retired**, WrpIoCollect: `WrpIoWait` |
 
-In all 2,471 calls: 1,040 stable, 1,419 provisional, 12 private. Retired: 9.
+In all 2,474 calls: 1,042 stable, 1,420 provisional, 12 private. Retired: 9.
 
 Headers:
 
@@ -1313,13 +1313,13 @@ Each public call of OS/2 up to Warp 4 that is missing, or is a stub, has an answ
 | PMGPI | 48 | 38 | 17 |
 | PMSHAPI |  |  | 1 |
 | PMSPL |  | 18 | 15 |
-| PMWIN | 4 | 10 | 12 |
+| PMWIN | 1 | 10 | 12 |
 | PMWP |  | 6 | 9 |
 | REXXAPI |  | 7 | 5 |
 | SOM |  | 9 | 2 |
 | TCP32DLL |  | 1 | 6 |
 | VIOCALLS |  | 4 | 3 |
-| **All** | 53 | 259 | 124 |
+| **All** | 50 | 259 | 124 |
 
 <!-- missing-calls:end -->
 
@@ -3516,7 +3516,7 @@ For the time calls a null pointer, or a time whose year is outside 1–9999, is 
 
 Ordinals 7–10 serve the SDK's run-time libraries, which import them directly (`os2/warpine.h`); sample: `cxx_test` with `cxxdll.dll`.
 
-### PMWIN (232 APIs)
+### PMWIN (235 APIs)
 
 **Errors** (ADR-0249): what `WinGetLastError` gives after a call that failed, without `PMERR_`, from [`targets/call_errors.toml`](../targets/call_errors.toml).
 The sample `pm_errors` shows them at both widths; those *in italics* are not on the call's page in the *Presentation Manager Programming Reference*.
@@ -3527,7 +3527,7 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 |---|---|
 | `WinAddAtom`, `WinFindAtom` | `ATOM_NAME_NOT_FOUND`, `INVALID_ATOM_NAME`, `INVALID_HATOMTBL`, `INVALID_INTEGER_ATOM` |
 | `WinAlarm` | `INVALID_HWND`, `INVALID_PARM` |
-| `WinBeginEnumWindows`, `WinCalcFrameRect`, `WinCreateMenu`, `WinDestroyWindow`, `WinDismissDlg`, `WinEnableWindow`, `WinEnableWindowUpdate`, `WinEnumDlgItem`, `WinFlashWindow`, `WinGetKeyState`, `WinGetPhysKeyState`, `WinIsChild`, `WinIsWindow`, `WinIsWindowEnabled`, `WinIsWindowShowing`, `WinIsWindowVisible`, `WinMapWindowPoints`, `WinMultWindowFromIDs`, `WinOpenWindowDC`, `WinPostMsg`, `WinProcessDlg`, `WinQueryAccelTable`, `WinQueryActiveWindow`, `WinQueryAnchorBlock`, `WinQueryCapture`, `WinQueryDlgItemShort`, `WinQueryFocus`, `WinQueryObjectWindow`, `WinQueryPointer`, `WinQueryPointerPos`, `WinQuerySysModalWindow`, `WinQueryUpdateRect`, `WinQueryWindowDC`, `WinQueryWindowPos`, `WinQueryWindowProcess`, `WinQueryWindowTextLength`, `WinRemovePresParam`, `WinSetActiveWindow`, `WinSetCapture`, `WinSetClipbrdOwner`, `WinSetClipbrdViewer`, `WinSetDlgItemShort`, `WinSetDlgItemText`, `WinSetKeyboardStateTable`, `WinSetOwner`, `WinSetParent`, `WinSetPointerPos`, `WinSetPresParam`, `WinSetSysModalWindow`, `WinSetWindowText`, `WinShowPointer`, `WinShowTrackRect`, `WinShowWindow`, `WinStartTimer`, `WinStopTimer`, `WinSubclassWindow`, `WinUpdateWindow`, `WinWindowFromID`, `WinWindowFromPoint` | `INVALID_HWND` |
+| `WinBeginEnumWindows`, `WinCalcFrameRect`, `WinCreateMenu`, `WinDestroyWindow`, `WinDismissDlg`, `WinEnableWindow`, `WinEnableWindowUpdate`, `WinEnumDlgItem`, `WinFlashWindow`, `WinGetKeyState`, `WinGetPhysKeyState`, `WinIsChild`, `WinIsWindow`, `WinIsWindowEnabled`, `WinIsWindowShowing`, `WinIsWindowVisible`, `WinLockVisRegions`, `WinMapWindowPoints`, `WinMultWindowFromIDs`, `WinOpenWindowDC`, `WinPostMsg`, `WinProcessDlg`, `WinQueryAccelTable`, `WinQueryActiveWindow`, `WinQueryAnchorBlock`, `WinQueryCapture`, `WinQueryDlgItemShort`, `WinQueryFocus`, `WinQueryObjectWindow`, `WinQueryPointer`, `WinQueryPointerPos`, `WinQuerySysModalWindow`, `WinQueryUpdateRect`, `WinQueryWindowDC`, `WinQueryWindowPos`, `WinQueryWindowProcess`, `WinQueryWindowTextLength`, `WinRemovePresParam`, `WinSetActiveWindow`, `WinSetCapture`, `WinSetClipbrdOwner`, `WinSetClipbrdViewer`, `WinSetDlgItemShort`, `WinSetDlgItemText`, `WinSetKeyboardStateTable`, `WinSetOwner`, `WinSetParent`, `WinSetPointerPos`, `WinSetPresParam`, `WinSetSysModalWindow`, `WinSetWindowText`, `WinShowPointer`, `WinShowTrackRect`, `WinShowWindow`, `WinStartTimer`, `WinStopTimer`, `WinSubclassWindow`, `WinUpdateWindow`, `WinWindowFromID`, `WinWindowFromPoint` | `INVALID_HWND` |
 | `WinBeginPaint` | *`INSUFFICIENT_MEMORY`*, `INVALID_HWND`, *`INVALID_PARAMETERS`*, `INV_HPS` |
 | `WinBroadcastMsg` | *`INVALID_FLAG`*, *`INVALID_HWND`* |
 | `WinCallMsgFilter`, `WinQueryMsgPos`, `WinQueryMsgTime`, `WinWaitMsg` | *`NO_MSG_QUEUE`* |
@@ -3568,6 +3568,7 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `WinGetClipPS` | *`INSUFFICIENT_MEMORY`*, *`INVALID_FLAG`*, `INVALID_HWND` |
 | `WinGetDlgMsg`, `WinGetMsg` | `INVALID_HWND`, *`INVALID_PARAMETERS`*, *`NO_MSG_QUEUE`* |
 | `WinGetPS` | *`INSUFFICIENT_MEMORY`*, `INVALID_HWND` |
+| `WinGetSysBitmap` | *`INSUFFICIENT_MEMORY`*, `INVALID_HWND`, `PARAMETER_OUT_OF_RANGE`, `RESOURCE_NOT_FOUND` |
 | `WinInvalidateRegion`, `WinScrollWindow`, `WinValidateRegion` | `HRGN_BUSY`, `INVALID_FLAG`, `INVALID_HWND`, *`INV_HRGN`* |
 | `WinLoadAccelTable` | *`HEAP_OUT_OF_MEMORY`*, `RESOURCE_NOT_FOUND` |
 | `WinLoadDlg`, `WinLoadPointer` | `INVALID_HWND`, `RESOURCE_NOT_FOUND` |
@@ -3578,7 +3579,7 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `WinQueryClassInfo` | `ATOM_NAME_NOT_FOUND`, `INVALID_ATOM_NAME`, `INVALID_INTEGER_ATOM` |
 | `WinQueryClassName` | `INVALID_HWND`, `INVALID_STRING_PARM` |
 | `WinQueryCpList` | *`INVALID_PARAMETERS`* |
-| `WinQueryDesktopWindow` | `INV_HDC` |
+| `WinQueryDesktopWindow`, `WinWindowFromDC` | `INV_HDC` |
 | `WinQueryPresParam` | *`INVALID_FLAG`*, `INVALID_HWND` |
 | `WinQuerySysColor`, `WinQuerySysValue`, `WinQueryWindow`, `WinQueryWindowPtr`, `WinQueryWindowULong`, `WinQueryWindowUShort`, `WinSetSysValue`, `WinSetWindowPtr`, `WinSetWindowULong` | `INVALID_HWND`, `PARAMETER_OUT_OF_RANGE` |
 | `WinQuerySysPointer` | *`HEAP_OUT_OF_MEMORY`*, `INVALID_HWND`, `PARAMETER_OUT_OF_RANGE` |
@@ -3740,7 +3741,7 @@ The chapters of the controls, dialogs, frames, the clipboard and dragging are no
 **Utility calls (ADR-0086, `pm_winutil.rs`):**
 - **Strings:** WinUpper (893), WinUpperChar (894), WinNextChar (791), WinPrevChar (795), WinCompareStrings (708), WinCpTranslateChar (711), WinCpTranslateString (712), WinGetCurrentTime (750).
 - **Dialogs:** WinCreateDlg (922), WinMapDlgPoints (787), WinQueryDlgItemTextLength (816), WinGetDlgMsg (914).
-- **Painting:** WinGetScreenPS (759), WinGetClipPS (749), WinInvertRect (767), WinMakeRect (786), WinMakePoints (785), WinIsWindowShowing (774).
+- **Painting:** WinGetScreenPS (759), WinGetClipPS (749), WinLockVisRegions (782), WinWindowFromDC (898), WinGetSysBitmap (760), WinInvertRect (767), WinMakeRect (786), WinMakePoints (785), WinIsWindowShowing (774).
 - **Clipboard:** WinSetClipbrdOwner (855), WinQueryClipbrdOwner (808), WinSetClipbrdViewer (856), WinQueryClipbrdViewer (809), WinEnumClipbrdFmts (739), WinQueryClipbrdFmtInfo (807).
 - **Waits:** WinWaitMuxWaitSem (980), WinCheckInput (998), WinIsThreadActive (771).
 - **Pointers:** WinCreatePointer (717), WinCreatePointerIndirect (942; its mini bitmaps kept), WinQueryPointerInfo (822), WinDrawPointer (732; `DP_HALFTONED`, `DP_INVERTED`, `DP_MINI`: the mini icon, or the picture reduced to 16 pels).
@@ -3770,6 +3771,15 @@ How they behave:
   Its stored form goes to the session, so another program's `WinQueryClipbrdData(CF_METAFILE)`, after its `WinOpenClipbrd`, gives a metafile of its own with the same picture and description, the same handle for as long as the clipboard stays.
   A metafile stored in more than 96 KB stays with the program that set it, and a reader builds none of more than 1 048 576 pels.
 - **Pointers** are made from a mask bitmap twice their height: AND above, XOR below, white pels as 1 bits.
+  They are stretched to the system's size (32 pels, a mini icon 16), the hot spot with them.
+  `WinQueryPointerInfo` gives bitmaps that belong to the pointer: the same ones at each query, deleted with it; `hbmColor` only for a picture with other colours than black and white.
+  Any system pointer has them, and `WinDrawPointer` draws any.
+- **`WinGetSysBitmap`** gives a new bitmap at each call, the program's to delete: Warpine's own pictures in today's system colours.
+  The menus' check mark and arrow have two colours, so that `WinDrawBitmap` colours them; `SBMP_CHECKBOXES` is a sheet of 4 × 3.
+  `SBMP_BTNCORNERS` fails with `PMERR_RESOURCE_NOT_FOUND`.
+- **`WinLockVisRegions`** (provisional): while a thread holds the lock, the program's other threads wait where they would create, destroy, move, show or hide a window, and still run what is sent to them.
+  It counts, and ends with its thread. Other programs and the user's own dragging go on.
+- **`WinGetScreenPS`** and `WinGetPS(HWND_DESKTOP)` (provisional) give a presentation space for the screen's measures; what is drawn through it is not shown.
 - **`WinGetErrorInfo`** returns NULL when the thread has no error, else takes the error (as `WinGetLastError` does) and returns an `ERRINFO` in the Warp 4.5 Toolkit's layout (ULONG fields) in one private block:
   one level of detail, its 16-bit offset pointing to the first-level message in the PM Reference's form `xxxnnnns` — Warpine's product identifier `WRP`, the `PMERR_*` code in four hex digits and the severity letter (`W`, `E`, `S`, `U`), e.g.
   `WRP1001E` (Warpine's own text and numbering: IBM's messages are not public); no binary data (`offBinaryData` 0).
@@ -4960,7 +4970,7 @@ VIOCALLS and KBDCALLS by the refused register calls, WARPINE by the thunk progra
 | REXX (the REXX API) | registry | 5 | 0 | 5 |
 | REXXAPI (registrations, queues; no macro space) | registry | 17 | 7 | 24 |
 | PMWP (window positions, Workplace objects and classes) | registry | 19 | 0 | 19 |
-| PMWIN | sub-dispatcher | 232 | 0 | 232 |
+| PMWIN | sub-dispatcher | 235 | 0 | 235 |
 | PMGPI | sub-dispatcher | 187 | 3 | 190 |
 | TCPIP32 (TCP/IP 4.21's socket module) | registry | 16 | 0 | 16 |
 | TCPIP64 (WE programs' sockets) | registry | 28 | 0 | 28 |
@@ -4970,7 +4980,7 @@ VIOCALLS and KBDCALLS by the refused register calls, WARPINE by the thunk progra
 | EGL (WE programs' EGL 1.5) | registry | 44 | 0 | 44 |
 | GLESV2 (WE programs' OpenGL ES) | registry | 358 | 0 | 358 |
 | LIBUNI (locales, characters, strings) | registry | 69 | 0 | 69 |
-| **Total** | | **2367** | **31** | **2398** |
+| **Total** | | **2370** | **31** | **2401** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 

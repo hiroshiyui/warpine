@@ -208,15 +208,12 @@ pub fn system_shape(sptr: u32) -> PointerShape {
         SPTR_SIZEWE => SystemPointer::SizeWe,
         SPTR_SIZENS => SystemPointer::SizeNs,
         SPTR_ILLEGAL => SystemPointer::Illegal,
-        SPTR_ICONINFORMATION | SPTR_ICONQUESTION | SPTR_ICONERROR | SPTR_ICONWARNING => {
-            if let Some(img) = icon_image(sptr) {
-                return PointerShape::Image(Arc::new(img));
-            }
-            SystemPointer::Arrow
-        }
-        // The arrow, and the icons and pen pointers Warpine has no
-        // picture of.
-        _ => SystemPointer::Arrow,
+        // The icons with a picture; the arrow, and what Warpine has no
+        // picture of (the pen's pointers).
+        _ => match icon_image(sptr) {
+            Some(img) => return PointerShape::Image(Arc::new(img)),
+            None => SystemPointer::Arrow,
+        },
     };
     PointerShape::System(sys)
 }
@@ -247,6 +244,8 @@ struct Created {
     shape: PointerShape,
     /// Thread that created it: only it may destroy it.
     owner: u32,
+    /// Made as an icon, not as a pointer (`POINTERINFO.fPointer`).
+    icon: bool,
 }
 
 /// The process's pointers and the one PM shows.
@@ -256,9 +255,11 @@ struct Created {
 #[derive(Debug)]
 pub struct PointerManager {
     created: HashMap<u32, Created>,
-    /// The POINTERINFO of pointers made from bitmaps (WinCreatePointer,
-    /// WinCreatePointerIndirect): fPointer, the hot spot and the bitmaps.
-    infos: HashMap<u32, [u32; 7]>,
+    /// The bitmaps `WinQueryPointerInfo` gave out for a pointer: its masks,
+    /// its colours, and the mini icon's.
+    bitmaps: HashMap<u32, [u32; 4]>,
+    /// Such bitmaps of pointers that are gone, to be deleted.
+    orphans: Vec<u32>,
     /// The mini icons of pointers that have one (a bitmap array's mini
     /// entry, or `WinCreatePointerIndirect`'s mini bitmaps): what
     /// `WinDrawPointer`'s `DP_MINI` draws.
@@ -275,7 +276,7 @@ pub struct PointerManager {
 impl Default for PointerManager {
     fn default() -> Self {
         let arrow = SYS_HPOINTER_BASE + SPTR_ARROW;
-        PointerManager { created: HashMap::new(), infos: HashMap::new(), minis: HashMap::new(), next: FIRST_CREATED_HPOINTER,
+        PointerManager { created: HashMap::new(), bitmaps: HashMap::new(), orphans: Vec::new(), minis: HashMap::new(), next: FIRST_CREATED_HPOINTER,
                          current: arrow, level: 0, shown: Some(arrow) }
     }
 }
@@ -289,8 +290,18 @@ impl PointerManager {
     /// The handle of system pointer `sptr` (shared, never destroyed).
     pub fn system_handle(sptr: u32) -> u32 { SYS_HPOINTER_BASE + sptr }
 
-    /// The shape of `hptr`, if it is a pointer.
+    /// The shape of `hptr` for a control that draws it, if it is a pointer.
     pub fn shape(&self, hptr: u32) -> Option<PointerShape> {
+        // The controls draw those icons themselves, with soft edges.
+        let own = hptr.checked_sub(SYS_HPOINTER_BASE).is_some_and(|s| icon_image(s).is_some())
+            && !(SPTR_ICONINFORMATION..=SPTR_ICONWARNING).contains(&hptr.wrapping_sub(SYS_HPOINTER_BASE))
+            && !self.created.contains_key(&hptr);
+        if own { Some(PointerShape::System(SystemPointer::Arrow)) } else { self.drawn_shape(hptr) }
+    }
+
+    /// The shape of `hptr` as it is shown, drawn and queried: a system
+    /// icon's is its picture.
+    pub fn drawn_shape(&self, hptr: u32) -> Option<PointerShape> {
         if let Some(c) = self.created.get(&hptr) {
             return Some(c.shape.clone());
         }
@@ -307,7 +318,7 @@ impl PointerManager {
         if self.created.len() >= MAX_CREATED_POINTERS { return None; }
         let created = &self.created;
         let h = super::pm_types::next_free_handle(&mut self.next, FIRST_CREATED_HPOINTER, |h| created.contains_key(&h));
-        self.created.insert(h, Created { shape, owner });
+        self.created.insert(h, Created { shape, owner, icon: false });
         Some(h)
     }
 
@@ -330,7 +341,7 @@ impl PointerManager {
     pub fn destroy(&mut self, hptr: u32, tid: u32) -> bool {
         if self.created.get(&hptr).is_none_or(|c| c.owner != tid && c.owner != PROCESS_OWNER) { return false; }
         self.created.remove(&hptr);
-        self.infos.remove(&hptr);
+        self.orphans.extend(self.bitmaps.remove(&hptr).into_iter().flatten().filter(|&b| b != 0));
         self.minis.remove(&hptr);
         if self.current == hptr {
             self.current = Self::system_handle(SPTR_ARROW);
@@ -338,11 +349,26 @@ impl PointerManager {
         true
     }
 
-    /// Record the POINTERINFO pointer `hptr` was made from.
-    pub fn set_info(&mut self, hptr: u32, info: [u32; 7]) { self.infos.insert(hptr, info); }
+    /// Created pointer `hptr` is an icon.
+    pub fn mark_icon(&mut self, hptr: u32) {
+        if let Some(c) = self.created.get_mut(&hptr) { c.icon = true; }
+    }
 
-    /// The POINTERINFO pointer `hptr` was made from, if it was.
-    pub fn info(&self, hptr: u32) -> Option<[u32; 7]> { self.infos.get(&hptr).copied() }
+    /// Whether `hptr` is an icon: marked as one, or the system's.
+    pub fn is_icon(&self, hptr: u32) -> bool {
+        match self.created.get(&hptr) {
+            Some(c) => c.icon,
+            None => hptr.checked_sub(SYS_HPOINTER_BASE).is_some_and(|s| icon_image(s).is_some()),
+        }
+    }
+
+    /// The bitmaps given out for pointer `hptr`.
+    pub fn bitmaps(&self, hptr: u32) -> Option<[u32; 4]> { self.bitmaps.get(&hptr).copied() }
+
+    pub fn set_bitmaps(&mut self, hptr: u32, bitmaps: [u32; 4]) { self.bitmaps.insert(hptr, bitmaps); }
+
+    /// The bitmaps of the pointers destroyed since the last call.
+    pub fn take_orphans(&mut self) -> Vec<u32> { std::mem::take(&mut self.orphans) }
 
     /// Record the mini icon of created pointer `hptr`.
     pub fn set_mini(&mut self, hptr: u32, mini: PointerImage) {
@@ -380,7 +406,7 @@ impl PointerManager {
         let visible = self.visible();
         if visible == self.shown { return None; }
         self.shown = visible;
-        Some(visible.and_then(|h| self.shape(h)))
+        Some(visible.and_then(|h| self.drawn_shape(h)))
     }
 }
 
@@ -426,7 +452,13 @@ impl super::Loader {
         if !valid_sptr(iptr) { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE); }
         let h = PointerManager::system_handle(iptr);
         if !copy { return ApiResult::Normal(h); }
-        let h = self.shared.pointers.lock_or_recover().create(system_shape(iptr), tid);
+        let h = {
+            let mut mgr = self.shared.pointers.lock_or_recover();
+            let icon = mgr.is_icon(PointerManager::system_handle(iptr));
+            let h = mgr.create(system_shape(iptr), tid);
+            if let Some(h) = h && icon { mgr.mark_icon(h); }
+            h
+        };
         match h {
             Some(h) => ApiResult::Normal(h),
             None => self.pm_fail(tid, PMERR_HEAP_OUT_OF_MEMORY),
@@ -466,12 +498,17 @@ impl super::Loader {
         if !self.pointer_desktop_ok(tid, hwnd) { return ApiResult::Normal(0); }
         let Ok(id) = u16::try_from(id) else { return self.pm_fail(tid, PMERR_RESOURCE_NOT_FOUND) };
         let res = self.shared.resource_mgr.lock_or_recover().find(hmod, crate::lx::header::RT_POINTER, id);
-        let decoded = res
-            .and_then(|(addr, size)| self.guest_read_bytes(addr, size as usize))
-            .and_then(|bytes| pointer_from_resource(&bytes));
+        let bytes = res.and_then(|(addr, size)| self.guest_read_bytes(addr, size as usize));
+        let icon = bytes.as_deref().is_some_and(super::pointer_codec::is_icon_resource);
+        let decoded = bytes.and_then(|bytes| pointer_from_resource(&bytes));
         // A resource that is not a pointer counts as missing (unverified).
         let Some((image, mini)) = decoded else { return self.pm_fail(tid, PMERR_RESOURCE_NOT_FOUND) };
-        let h = self.shared.pointers.lock_or_recover().create_with_mini(PointerShape::Image(Arc::new(image)), mini, tid);
+        let h = {
+            let mut mgr = self.shared.pointers.lock_or_recover();
+            let h = mgr.create_with_mini(PointerShape::Image(Arc::new(image)), mini, tid);
+            if let Some(h) = h && icon { mgr.mark_icon(h); }
+            h
+        };
         match h {
             Some(h) => ApiResult::Normal(h),
             None => self.pm_fail(tid, PMERR_HEAP_OUT_OF_MEMORY),
@@ -506,16 +543,22 @@ impl super::Loader {
         } else {
             (DATA_FILE_ICON, SPTR_FILE)
         };
-        let shape = match image {
-            Some((image, mini)) => {
-                let h = self.shared.pointers.lock_or_recover().create_with_mini(PointerShape::Image(Arc::new(image)), mini, tid);
-                return match h { Some(h) => ApiResult::Normal(h), None => self.pm_fail(tid, PMERR_HEAP_OUT_OF_MEMORY) };
-            }
-            None => crate::gui::icon_library::icon(library, POINTER_SIZE)
+        let (shape, mini) = match image {
+            Some((image, mini)) => (PointerShape::Image(Arc::new(image)), mini),
+            None => (crate::gui::icon_library::icon(library, POINTER_SIZE)
                 .map(|i| PointerShape::Image(Arc::new(crate::gui::icon_library::pointer_image(library, i))))
-                .unwrap_or_else(|| system_shape(sptr)),
+                .unwrap_or_else(|| system_shape(sptr)), None),
         };
-        match self.shared.pointers.lock_or_recover().create(shape, tid) {
+        self.new_icon(tid, shape, mini)
+    }
+
+    /// A new icon for thread `tid`, 0 when there is no room.
+    fn new_icon(&self, tid: u32, shape: PointerShape, mini: Option<PointerImage>) -> ApiResult {
+        let mut mgr = self.shared.pointers.lock_or_recover();
+        let h = mgr.create_with_mini(shape, mini, tid);
+        if let Some(h) = h { mgr.mark_icon(h); }
+        drop(mgr);
+        match h {
             Some(h) => ApiResult::Normal(h),
             None => self.pm_fail(tid, PMERR_HEAP_OUT_OF_MEMORY),
         }
@@ -578,10 +621,7 @@ impl super::Loader {
         let name = self.read_guest_string(psz);
         let image = u16::try_from(id).ok().and_then(|id| self.module_icon(&name, id));
         let Some((image, mini)) = image else { return self.pm_fail(tid, PMERR_RESOURCE_NOT_FOUND) };
-        match self.shared.pointers.lock_or_recover().create_with_mini(PointerShape::Image(Arc::new(image)), mini, tid) {
-            Some(h) => ApiResult::Normal(h),
-            None => self.pm_fail(tid, PMERR_HEAP_OUT_OF_MEMORY),
-        }
+        self.new_icon(tid, PointerShape::Image(Arc::new(image)), mini)
     }
 
     /// Icon resource `id` of module `name`, its first for 0 (see
@@ -667,6 +707,9 @@ impl super::Loader {
             return self.pm_fail(tid, PMERR_INVALID_HPTR);
         }
         self.update_host_pointer(&mut mgr);
+        let orphans = mgr.take_orphans();
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        for hbm in orphans { wm.delete_bitmap(hbm); }
         ApiResult::Normal(1)
     }
 
@@ -1455,7 +1498,8 @@ pub(crate) mod tests {
         }
         assert_eq!(system_shape(SPTR_SIZEWE), PointerShape::System(SystemPointer::SizeWe));
         assert_eq!(system_shape(SPTR_ILLEGAL), PointerShape::System(SystemPointer::Illegal));
-        assert_eq!(system_shape(SPTR_FILE), PointerShape::System(SystemPointer::Arrow));
+        assert!(matches!(system_shape(SPTR_FILE), PointerShape::Image(_)), "an icon is its picture");
+        assert_eq!(system_shape(SPTR_CPTR), PointerShape::System(SystemPointer::Arrow));
     }
 
     #[test]

@@ -496,7 +496,7 @@ mod tests {
     fn erase_false_leaves_the_pels() {
         let (loader, hmq, frame, client) = setup(0);
         clear(&loader, hmq, client);
-        loader.draw(frame, DrawOp::Box { x1: 0, y1: 0, x2: 199, y2: 99, color: 0x123456, fill: true,
+        loader.draw_to(super::super::pm_types::DrawTarget::Frame(frame), DrawOp::Box { x1: 0, y1: 0, x2: 199, y2: 99, color: 0x123456, fill: true,
                                          mix: crate::gui::Mix::Overpaint });
         loader.erase_background_finish(client, 0, 0, &[0, 0, 200, 100]);
         let s = loader.shared.window_mgr.lock_or_recover().surfaces.get(&frame).unwrap().clone();
@@ -536,7 +536,7 @@ mod tests {
             f2
         };
         clear(&loader, hmq, client);
-        let fill = |f: u32, color: u32| loader.draw(f, DrawOp::Box { x1: 0, y1: 0, x2: 9, y2: 9, color,
+        let fill = |f: u32, color: u32| loader.draw_to(super::super::pm_types::DrawTarget::Frame(f), DrawOp::Box { x1: 0, y1: 0, x2: 9, y2: 9, color,
                                                                     fill: true, mix: crate::gui::Mix::Overpaint });
         fill(frame, 0x0000FF);
         assert_eq!(call(&loader, ORD_WIN_LOCK_WINDOW_UPDATE, &[HWND_DESKTOP, client]), 1);

@@ -233,8 +233,8 @@ impl ChromeColors {
 }
 
 /// Which pictogram a title-bar button carries.
-#[derive(Clone, Copy)]
-enum ButtonGlyph { Close, Maximize, Restore, Minimize, Hide, SysMenu }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonGlyph { Close, Maximize, Restore, Minimize, Hide, SysMenu }
 
 /// The input method's area (round eight D4): an active VIO window's cursor
 /// cell (`vio`: `Some` while one is active, its cell `None` while the
@@ -288,7 +288,7 @@ fn draw_outline(cv: &mut Canvas, x0: i32, y0: i32, x1: i32, y1: i32, ink: u32) {
 /// and the system menu as a flat mini-icon. `(x, y)` is the control's
 /// top-left corner; it is `CHROME_BTN_W` wide and `h` tall.
 fn draw_chrome_button(cv: &mut Canvas, x: i32, y: i32, h: i32, glyph: ButtonGlyph,
-                      icon: Option<&super::pointer::PointerImage>) {
+                      pressed: bool, icon: Option<&super::pointer::PointerImage>) {
     let w = CHROME_BTN_W;
     let ink = CHROME_DARK_COLOR;
     if let ButtonGlyph::SysMenu = glyph {
@@ -305,8 +305,10 @@ fn draw_chrome_button(cv: &mut Canvas, x: i32, y: i32, h: i32, glyph: ButtonGlyp
         cv.fill_rect(x0 + 1, y0 + 1, x1 - 1, y0 + 4, CHROME_SHADOW_COLOR);
         return;
     }
-    draw_raised_box(cv, x, y, x + w, y + h,
-                    CHROME_FACE_COLOR, CHROME_LIGHT_COLOR, CHROME_SHADOW_COLOR);
+    let (light, shadow) = if pressed { (CHROME_SHADOW_COLOR, CHROME_LIGHT_COLOR) } else { (CHROME_LIGHT_COLOR, CHROME_SHADOW_COLOR) };
+    draw_raised_box(cv, x, y, x + w, y + h, CHROME_FACE_COLOR, light, shadow);
+    // Held down, its pictogram moves with it.
+    let (x, y) = if pressed { (x + 1, y + 1) } else { (x, y) };
     // Pictogram box: the button interior minus a 4-px margin.
     let (gx0, gy0, gx1, gy1) = (x + 4, y + 4, x + w - 4, y + h - 4);
     let (cx, cy) = ((gx0 + gx1) / 2, (gy0 + gy1) / 2);
@@ -335,6 +337,22 @@ fn draw_chrome_button(cv: &mut Canvas, x: i32, y: i32, h: i32, glyph: ButtonGlyp
         }
         ButtonGlyph::SysMenu => unreachable!("drawn above"),
     }
+}
+
+/// The height of the buttons in a title bar `title_h` pels tall.
+fn title_button_height(title_h: i32) -> i32 { title_h - 2 * CHROME_BTN_INSET_Y - 1 }
+
+/// A title-bar button as a picture of its own at `dp` host pixels a pel,
+/// and its size in pels; the system menu's on the colour of a button.
+pub fn title_button_picture(glyph: ButtonGlyph, pressed: bool, dp: f32) -> ((i32, i32), super::surface::HostImage) {
+    let (w, h) = (CHROME_BTN_W, title_button_height(chrome_title_height()));
+    let (hw, hh) = super::scale::to_host(w as u32, h as u32, dp);
+    let mut argb = vec![0; hw as usize * hh as usize];
+    let mut cv = Canvas::new(&mut argb, hw as usize, f64::from(dp));
+    cv.fill_rect(0, 0, w, h, if pressed { CHROME_SHADOW_COLOR } else { CHROME_FACE_COLOR });
+    draw_chrome_button(&mut cv, 0, 0, h, glyph, pressed, None);
+    argb.iter_mut().for_each(|p| *p |= 0xFF00_0000);
+    ((w, h), super::surface::HostImage { w: hw, h: hh, argb })
 }
 
 /// Pels between the system-menu button and the title text: OS/2 Warp 3
@@ -450,24 +468,24 @@ fn draw_title_bar(cv: &mut Canvas, c: &FrameChrome) {
             return;
         }
         let btn_y = c.top + CHROME_BTN_INSET_Y;
-        let btn_h = title_h - 2 * CHROME_BTN_INSET_Y - 1;
+        let btn_h = title_button_height(title_h);
         let mut text_left = c.x + 4;
         if c.frame_flags & FCF_SYSMENU != 0 {
-            draw_chrome_button(cv, c.x + SYSMENU_ICON_X, btn_y, btn_h, ButtonGlyph::SysMenu, c.icon);
+            draw_chrome_button(cv, c.x + SYSMENU_ICON_X, btn_y, btn_h, ButtonGlyph::SysMenu, false, c.icon);
             text_left = c.x + SYSMENU_ICON_X + CHROME_BTN_W + TITLE_TEXT_GAP;
         }
 
         // Right-side buttons: close, then maximise and minimise when present.
         let mut btn_x = c.x + c.cx - CHROME_BTN_MARGIN - CHROME_BTN_W;
-        draw_chrome_button(cv, btn_x, btn_y, btn_h, ButtonGlyph::Close, None);
+        draw_chrome_button(cv, btn_x, btn_y, btn_h, ButtonGlyph::Close, false, None);
         if c.frame_flags & FCF_MAXBUTTON != 0 {
             btn_x -= CHROME_BTN_W + CHROME_BTN_GAP;
             let glyph = if c.state & WS_MAXIMIZED != 0 { ButtonGlyph::Restore } else { ButtonGlyph::Maximize };
-            draw_chrome_button(cv, btn_x, btn_y, btn_h, glyph, None);
+            draw_chrome_button(cv, btn_x, btn_y, btn_h, glyph, false, None);
         }
         if let Some(glyph) = min_slot_glyph(c.frame_flags) {
             btn_x -= CHROME_BTN_W + CHROME_BTN_GAP;
-            draw_chrome_button(cv, btn_x, btn_y, btn_h, glyph, None);
+            draw_chrome_button(cv, btn_x, btn_y, btn_h, glyph, false, None);
         }
 
         // Title text at the left, after the system-menu button, as OS/2

@@ -1517,6 +1517,19 @@ PMERR_INSUFFICIENT_MEMORY = "own (presentation_spaces_have_a_bound): the program
 PMERR_INVALID_HWND = "answers: no such window"
 PMERR_INSUFFICIENT_MEMORY = "own (presentation_spaces_have_a_bound): the program has 16384 presentation spaces"
 
+[WinGetSysBitmap]
+PMERR_INVALID_HWND = "answers: no such window as the desktop"
+PMERR_PARAMETER_OUT_OF_RANGE = "answers: no such picture"
+PMERR_RESOURCE_NOT_FOUND = "answers: Warpine has none: SBMP_BTNCORNERS"
+PMERR_INSUFFICIENT_MEMORY = "own (a_full_process_has_no_room_for_a_system_bitmap): the program's bitmaps have no room for another"
+
+[WinWindowFromDC]
+PMERR_INV_HDC = "answers: no device context, or not one of WinOpenWindowDC"
+PMERR_INV_HPS = "never: the call takes no presentation space"
+
+[WinLockVisRegions]
+PMERR_INVALID_HWND = "answers: no such window as the desktop"
+
 [WinGetClipPS]
 PMERR_INVALID_HWND = "answers: no such window"
 PMERR_INSUFFICIENT_MEMORY = "own (presentation_spaces_have_a_bound): the program has 16384 presentation spaces"

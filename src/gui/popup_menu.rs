@@ -699,6 +699,24 @@ pub(super) fn draw_submenu_arrow(cv: &mut Canvas, x: i32, mid_y: i32, color: u32
     cv.smooth(&super::surface::SmoothShape::Polygon(vec![(x, y - h), (x, y + h), (x + h, y)]), color);
 }
 
+/// The side of [`menu_mark`]'s pictures, in pels.
+pub const MENU_MARK_SIDE: i32 = 10;
+
+/// A menu's check mark, or the arrow of a row that opens a cascade
+/// (`cascade`), as a picture of two colours at `dp` host pixels a pel: the
+/// mark white on black.
+pub fn menu_mark(cascade: bool, dp: f32) -> super::surface::HostImage {
+    const WHITE: u32 = 0x00FF_FFFF;
+    let (w, h) = super::scale::to_host(MENU_MARK_SIDE as u32, MENU_MARK_SIDE as u32, dp);
+    let mut argb = vec![0; w as usize * h as usize];
+    let mut cv = Canvas::new(&mut argb, w as usize, f64::from(dp));
+    let mid = MENU_MARK_SIDE / 2;
+    if cascade { draw_submenu_arrow(&mut cv, SUBMENU_ARROW_HALF, mid, WHITE); } else { draw_check(&mut cv, 0, mid, WHITE); }
+    // Two colours: a pel half covered or more is the mark's.
+    argb.iter_mut().for_each(|p| *p = 0xFF00_0000 | if *p & 0xFF >= 0x80 { WHITE } else { 0 });
+    super::surface::HostImage { w, h, argb }
+}
+
 /// A check mark 8 pels wide whose middle left is at `(x, y)`.
 pub(super) fn draw_check(cv: &mut Canvas, x: i32, y: i32, color: u32) {
     // An anti-aliased tick two pels thick (ADR-0140 addendum), along the

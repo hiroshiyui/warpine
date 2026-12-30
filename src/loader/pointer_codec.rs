@@ -36,6 +36,13 @@ pub(crate) fn u32_at(b: &[u8], off: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(off..off.checked_add(4)?)?.try_into().ok()?))
 }
 
+/// Whether RT_POINTER resource `res` holds an icon, not a pointer: the
+/// type in its (first) file header.
+pub fn is_icon_resource(res: &[u8]) -> bool {
+    let at = if u16_at(res, 0) == Some(BFT_BITMAPARRAY) { AH_FILE_HEADER } else { 0 };
+    matches!(u16_at(res, at), Some(BFT_ICON | BFT_COLORICON))
+}
+
 /// One decoded pointer of a resource.
 #[derive(Debug)]
 struct Candidate {

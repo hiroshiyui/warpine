@@ -9263,6 +9263,22 @@ fn gui_pm_place_test_asks_and_tells_the_windows() {
     assert_scripted_checks_pass("samples/pm_place_test/pm_place_test.exe", "pm_place_test", 31, "15000 quit\n");
 }
 
+/// pm_sysbitmap_test (ADR-0249): the system's bitmaps, the window behind a
+/// device context, what pointers are made of, and the lock on the visible
+/// regions.
+#[test]
+fn gui_pm_sysbitmap_test_gives_the_systems_pictures() {
+    assert_scripted_checks_pass("samples/pm_sysbitmap_test/pm_sysbitmap_test.exe", "pm_sysbitmap_test", 34, "4000 quit\n");
+}
+
+/// Every one of the system's bitmaps, and two of its pointers, drawn in
+/// the window.
+#[test]
+fn gui_pm_sysbitmap_test_matches_golden() {
+    check_gui_golden("pm_sysbitmap_test", "samples/pm_sysbitmap_test/pm_sysbitmap_test.exe",
+        "3500 dump {dump}\n3600 quit\n");
+}
+
 /// pm_clipshare_test (ADR-0249): the clipboard is the session's: every
 /// format reaches every program, promised data is asked for, opening waits,
 /// and what a program promised is there after its end.

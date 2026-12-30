@@ -459,7 +459,7 @@ const DROPDOWN_GLYPH: [&str; 7] = ["##.##", ".###.", "..#..", ".....", ".###.", 
 
 /// The drop-down symbol centred in the button `(x, y, w, h)` (y grows
 /// upwards).
-fn draw_dropdown_glyph(p: &Painter, (x, y, w, h): (i32, i32, i32, i32), color: u32) {
+pub(super) fn draw_dropdown_glyph(p: &Painter, (x, y, w, h): (i32, i32, i32, i32), color: u32) {
     let (gw, gh) = (DROPDOWN_GLYPH[0].len() as i32, DROPDOWN_GLYPH.len() as i32);
     let (left, top) = (x + (w - gw) / 2, y + (h + gh) / 2 - 1);
     for (row, marks) in DROPDOWN_GLYPH.iter().enumerate() {

@@ -281,6 +281,7 @@ PMWIN.756     WinGetNextWindow
 PMWIN.757     WinGetPS
 PMWIN.758     WinGetPhysKeyState
 PMWIN.759     WinGetScreenPS
+PMWIN.760     WinGetSysBitmap
 PMWIN.761     WinInSendMsg
 PMWIN.762     WinInflateRect
 PMWIN.763     WinInitialize
@@ -302,6 +303,7 @@ PMWIN.778     WinLoadMenu
 PMWIN.779     WinLoadMessage
 PMWIN.780     WinLoadPointer
 PMWIN.781     WinLoadString
+PMWIN.782     WinLockVisRegions
 PMWIN.784     WinLockWindowUpdate
 PMWIN.785     WinMakePoints
 PMWIN.786     WinMakeRect
@@ -411,6 +413,7 @@ PMWIN.894     WinUpperChar
 PMWIN.895     WinValidateRect
 PMWIN.896     WinValidateRegion
 PMWIN.897     WinWaitMsg
+PMWIN.898     WinWindowFromDC
 PMWIN.899     WinWindowFromID
 PMWIN.900     WinWindowFromPoint
 PMWIN.901     WinBroadcastMsg
