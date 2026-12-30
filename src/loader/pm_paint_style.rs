@@ -406,7 +406,7 @@ mod tests {
     }
 
     fn calls(loader: &Loader) -> Vec<OwnerCall> {
-        loader.shared.window_mgr.lock_or_recover().owner_calls.clone()
+        loader.shared.window_mgr.lock_or_recover().owner_calls.iter().copied().collect()
     }
 
     #[test]

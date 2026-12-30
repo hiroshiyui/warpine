@@ -1150,7 +1150,7 @@ pub struct WindowManager {
     pub key_state: super::pm_keystate::InputState,
     /// Owner-draw requests waiting to be sent to the owners of controls
     /// (`pm_owner.rs`): `WM_MEASUREITEM`, `WM_DRAWITEM`, `BN_PAINT`.
-    pub owner_calls: Vec<super::pm_owner::OwnerCall>,
+    pub owner_calls: VecDeque<super::pm_owner::OwnerCall>,
     /// `WinPopupMenu` requests waiting for their owner's `WM_INITMENU`
     /// (`pm_sysmenu.rs`), by menu window.
     pub pending_popups: HashMap<u32, crate::gui::message::PopupRequest>,
@@ -1368,7 +1368,7 @@ impl WindowManager {
             tracked_frame: None,
             sys_colors: Default::default(),
             key_state: Default::default(),
-            owner_calls: Vec::new(),
+            owner_calls: VecDeque::new(),
             pending_popups: HashMap::new(),
             drag: Default::default(),
             pending_guest_frees: Vec::new(),
@@ -2879,7 +2879,8 @@ impl WindowManager {
             if doomed.contains(h) { continue; }
             if let Some(c) = w.container.as_deref_mut() {
                 let gone: Vec<u32> = c.shared_in.iter().filter(|(_, o)| doomed.contains(o)).map(|(&r, _)| r).collect();
-                if !gone.is_empty() { c.remove(&gone); }
+                // With what this container put under them.
+                if !gone.is_empty() && let Ok(all) = c.removal(&gone) { c.remove(&all); }
             }
         }
         // A modal dialog destroyed in its loop: its owner is enabled again,
@@ -3507,7 +3508,7 @@ mod tests {
         wm.reported_raised.push(doomed);
         wm.reported_lowered.push(doomed);
         (wm.session_active, wm.vio_frame, wm.activation_sent.frame) = (doomed, doomed, doomed);
-        wm.owner_calls.push(super::super::pm_owner::OwnerCall { control: doomed, kind: super::super::pm_owner::OwnerCallKind::MenuEnd { id: 1 } });
+        wm.owner_calls.push_back(super::super::pm_owner::OwnerCall { control: doomed, kind: super::super::pm_owner::OwnerCallKind::MenuEnd { id: 1 } });
         wm.track_held.insert(3, super::OS2Message { hwnd: doomed, msg: 2, mp1: 0, mp2: 0, time: 0, x: 0, y: 0, wide: None });
         let r = super::super::pm_minmax::WinRect { x: 0, y: 0, cx: 1, cy: 1 };
         wm.mult_minmax.insert(3, vec![vec![(doomed, 77, 0, r), (78, 79, 0, r)]]);

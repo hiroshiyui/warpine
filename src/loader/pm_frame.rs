@@ -1710,7 +1710,7 @@ mod tests {
         }
         // Too many SWPs are capped.
         loader.frame_format_finish(frame, None, 1000, &[]);
-        let capped = loader.shared.window_mgr.lock_or_recover().owner_calls.last().copied();
+        let capped = loader.shared.window_mgr.lock_or_recover().owner_calls.back().copied();
         assert_eq!(capped, Some(OwnerCall { control: frame, kind: OwnerCallKind::FrameFormat { count: Some(MAX_FRAME_SWPS as u16) } }));
     }
 

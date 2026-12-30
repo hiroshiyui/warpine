@@ -3128,8 +3128,8 @@ mod tests {
         l.guest_write::<i16>(pd.wrapping_add(DI_Y_DROP), (oy + 20) as i16).unwrap();
         l.shared.window_mgr.lock_or_recover().owner_calls.clear();
         assert_eq!(ok(l.dispatch_builtin_control(cnr, DM_DROPHELP, pd, 0)), 0);
-        let calls = l.shared.window_mgr.lock_or_recover().owner_calls.clone();
-        let [call] = calls[..] else { panic!("{calls:?}") };
+        let mut calls = l.shared.window_mgr.lock_or_recover().owner_calls.clone();
+        let [call] = calls.make_contiguous()[..] else { panic!("{calls:?}") };
         assert_eq!(call.kind, super::super::pm_owner::OwnerCallKind::DropHelp { code: CN_DROPHELP, block: [pd, 0] });
         let super::super::pm_owner::OwnerSetup::Call { msg, mp1, .. } = l.owner_call_setup(&call) else { panic!() };
         assert_eq!((msg, mp1), (WM_CONTROL, (CN_DROPHELP << 16) | 5));

@@ -622,6 +622,9 @@ impl Loader {
             p.op(DrawOp::Box { x1: x, y1: y, x2: x + cx - 1, y2: y + cy - 1, color: border,
                                fill: false, mix: Mix::Overpaint });
         }
+        // Every part is drawn anew: what waited to be drawn does not.
+        self.shared.window_mgr.lock_or_recover()
+            .queue_owner_draws(hwnd, |k| matches!(k, super::pm_owner::OwnerCallKind::ValueSet { .. }), []);
         if style & VS_OWNERDRAW != 0 {
             let lay = Layout::new(&s, style, wcx, wcy);
             let mut parts: Vec<VsPart> = [SURROUNDING_TOP, SURROUNDING_RIGHT].into_iter()
@@ -636,11 +639,12 @@ impl Loader {
         }
     }
 
-    /// Queue owner calls for `parts` of value set `hwnd`.
+    /// Queue owner calls for `parts` of value set `hwnd`, which is being
+    /// painted whole: none of them waits already.
     fn queue_valueset_parts(&self, hwnd: u32, parts: impl IntoIterator<Item = VsPart>) {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         for part in parts {
-            wm.queue_owner_call(super::pm_owner::OwnerCall {
+            wm.push_owner_call(super::pm_owner::OwnerCall {
                 control: hwnd, kind: super::pm_owner::OwnerCallKind::ValueSet { part },
             });
         }

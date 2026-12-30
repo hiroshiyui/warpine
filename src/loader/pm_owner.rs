@@ -59,9 +59,11 @@ use crate::gui::surface::{Surface, MAX_SURFACE_DIM};
 use super::{Loader, MutexExt, Painter};
 use crate::gui::surface::{DrawOp, Mix};
 
-/// Most owner calls waiting at once (a guest that keeps invalidating
-/// owner-drawn controls cannot grow the queue without bound).
-pub(crate) const MAX_OWNER_CALLS: usize = 1024;
+/// Most owner calls waiting at once, so that a program whose owner's
+/// thread never runs cannot grow the queue without bound: more than twice
+/// what clearing the selection of a container's most records, or deleting
+/// a notebook's most pages, tells at once.
+pub(crate) const MAX_OWNER_CALLS: usize = 1 << 18;
 /// Bytes reserved on the guest stack for the structure a call passes.
 pub(crate) const OWNER_BLOCK_BYTES: u32 = 64;
 /// The largest structure an owner call passes (a `WM_FORMATFRAME`'s
@@ -168,6 +170,17 @@ pub enum OwnerCallKind {
     DialogItem,
 }
 
+impl OwnerCallKind {
+    /// A notification: each one is a thing that happened, so two alike are
+    /// both told. The other calls ask for a state to be shown or answered,
+    /// and one waiting call does for every request.
+    fn is_notification(self) -> bool {
+        matches!(self, Self::NotebookSelected { .. } | Self::NotebookDeleted { .. } | Self::ContainerNotify { .. }
+                     | Self::ContainerValue { .. } | Self::ContainerEdit { .. } | Self::MleOverflow { .. }
+                     | Self::InitDrag { .. } | Self::DropHelp { .. })
+    }
+}
+
 /// The words of an `OWNERITEM` before `hItem`: `hwnd`, `hps`, the four
 /// state words, `rclItem` and `idItem`.
 pub(crate) const OWNERITEM_HEAD_WORDS: usize = 11;
@@ -242,14 +255,32 @@ pub(crate) struct OwnerChain {
 }
 
 impl WindowManager {
-    /// Queue `call` unless the same call is waiting already. Returns whether
-    /// it was queued.
+    /// Queue `call`, unless it is no notification and the same call is
+    /// waiting already. Returns whether it was queued.
     pub(crate) fn queue_owner_call(&mut self, call: OwnerCall) -> bool {
-        if self.owner_calls.contains(&call) || self.owner_calls.len() >= MAX_OWNER_CALLS {
+        if !call.kind.is_notification() && self.owner_calls.contains(&call) { return false; }
+        self.push_owner_call(call)
+    }
+
+    /// Queue `call` without a look for the same one: a notification, or a
+    /// drawing whose waiting calls were taken out.
+    pub(crate) fn push_owner_call(&mut self, call: OwnerCall) -> bool {
+        if self.owner_calls.len() >= MAX_OWNER_CALLS {
+            tracing::warn!("owner calls: {MAX_OWNER_CALLS} wait already, one of window {:#x} is lost", call.control);
             return false;
         }
-        self.owner_calls.push(call);
+        self.owner_calls.push_back(call);
         true
+    }
+
+    /// Queue the drawing calls `kinds` of `control` in place of those of the
+    /// same sort (`same`) still waiting: a repaint draws every part anew.
+    pub(crate) fn queue_owner_draws(&mut self, control: u32, same: fn(&OwnerCallKind) -> bool,
+                                    kinds: impl IntoIterator<Item = OwnerCallKind>) {
+        self.owner_calls.retain(|c| c.control != control || !same(&c.kind));
+        for kind in kinds {
+            if !self.push_owner_call(OwnerCall { control, kind }) { break; }
+        }
     }
 
     /// Queue a page dialog's next item before every other call, so the page
@@ -257,7 +288,7 @@ impl WindowManager {
     pub(crate) fn queue_dialog_item(&mut self, dialog: u32) -> bool {
         let call = OwnerCall { control: dialog, kind: OwnerCallKind::DialogItem };
         if self.owner_calls.contains(&call) || self.owner_calls.len() >= MAX_OWNER_CALLS { return false; }
-        self.owner_calls.insert(0, call);
+        self.owner_calls.push_front(call);
         true
     }
 
@@ -270,23 +301,23 @@ impl WindowManager {
     /// Take the next owner call for the thread of queue `hmq`; calls of
     /// controls that are gone are dropped.
     pub(crate) fn next_owner_call(&mut self, hmq: u32) -> Option<OwnerCall> {
-        let mut calls = std::mem::take(&mut self.owner_calls);
-        calls.retain(|c| self.windows_contain(c.control));
-        self.owner_calls = calls;
-        let at = self.owner_calls.iter().position(|c| self.owner_queue(c.control) == Some(hmq))?;
-        Some(self.owner_calls.remove(at))
+        while self.owner_calls.front().is_some_and(|c| !self.is_window(c.control)) { self.owner_calls.pop_front(); }
+        let at = self.owner_calls.iter().position(|c| self.is_window(c.control) && self.owner_queue(c.control) == Some(hmq))?;
+        self.owner_calls.remove(at)
     }
 
     /// The next call of owner chain `chain`.
     pub(crate) fn next_call_of(&mut self, chain: &OwnerChain) -> Option<OwnerCall> {
         if !chain.items_only { return self.next_owner_call(chain.hmq); }
         let at = self.dialog_item_waiting(chain.hmq)?;
-        Some(self.owner_calls.remove(at))
+        self.owner_calls.remove(at)
     }
 
+    /// Where a page dialog's item waits for queue `hmq`: they stand before
+    /// every other call ([`Self::queue_dialog_item`]).
     fn dialog_item_waiting(&self, hmq: u32) -> Option<usize> {
-        self.owner_calls.iter().position(|c| c.kind == OwnerCallKind::DialogItem && self.is_window(c.control)
-                                             && self.owner_queue(c.control) == Some(hmq))
+        self.owner_calls.iter().take_while(|c| c.kind == OwnerCallKind::DialogItem)
+            .position(|c| self.is_window(c.control) && self.owner_queue(c.control) == Some(hmq))
     }
 
     /// Start an owner chain for queue `hmq` that ends with `then`, if calls
@@ -302,10 +333,6 @@ impl WindowManager {
     /// Owner chain `chain` has ended.
     pub(crate) fn owner_chain_ended(&mut self, chain: &OwnerChain) {
         if !chain.items_only { self.end_owner_chain(chain.hmq); }
-    }
-
-    fn windows_contain(&self, hwnd: u32) -> bool {
-        self.is_window(hwnd)
     }
 
     /// Start an owner-draw chain on the thread of queue `hmq` if calls are
@@ -337,11 +364,9 @@ impl Loader {
     /// Queue a `WM_DRAWITEM` for each item of list box `hwnd` in `items`,
     /// replacing those still waiting for it (a repaint draws them anew).
     pub(super) fn queue_list_item_draws(&self, hwnd: u32, items: std::ops::Range<usize>) {
-        let mut wm = self.shared.window_mgr.lock_or_recover();
-        wm.owner_calls.retain(|c| !(c.control == hwnd && matches!(c.kind, OwnerCallKind::DrawListItem { .. })));
-        for index in items {
-            wm.queue_owner_call(OwnerCall { control: hwnd, kind: OwnerCallKind::DrawListItem { index } });
-        }
+        self.shared.window_mgr.lock_or_recover()
+            .queue_owner_draws(hwnd, |k| matches!(k, OwnerCallKind::DrawListItem { .. }),
+                               items.map(|index| OwnerCallKind::DrawListItem { index }));
     }
 
     /// A presentation space for an owner call on control `hwnd`: on a
@@ -841,8 +866,7 @@ impl Loader {
         loop {
             let call = {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
-                if wm.owner_calls.is_empty() { break; }
-                wm.owner_calls.remove(0)
+                match wm.owner_calls.pop_front() { Some(call) => call, None => break }
             };
             match self.owner_call_setup(&call) {
                 OwnerSetup::Call { owner, msg, mp1, mp2, block, hps, .. } => {
@@ -1099,10 +1123,18 @@ mod tests {
         // The same call is queued once; the queue is bounded.
         let call = OwnerCall { control: button, kind: OwnerCallKind::UserButton };
         assert!(!wm.queue_owner_call(call));
-        for i in 0..MAX_OWNER_CALLS + 10 {
-            wm.queue_owner_call(OwnerCall { control: button, kind: OwnerCallKind::DrawListItem { index: i } });
-        }
+        // A notification is told each time.
+        let told = OwnerCall { control: button, kind: OwnerCallKind::ContainerValue { code: 1, mp2: 2 } };
+        let before = wm.owner_calls.len();
+        assert!(wm.queue_owner_call(told) && wm.queue_owner_call(told));
+        assert_eq!(wm.owner_calls.len(), before + 2);
+        wm.queue_owner_draws(button, |k| matches!(k, OwnerCallKind::DrawListItem { .. }),
+                             (0..MAX_OWNER_CALLS + 10).map(|index| OwnerCallKind::DrawListItem { index }));
         assert_eq!(wm.owner_calls.len(), MAX_OWNER_CALLS);
+        assert!(!wm.queue_owner_call(told), "a full queue says so");
+        // Drawn again: in place of what waited.
+        wm.queue_owner_draws(button, |k| matches!(k, OwnerCallKind::DrawListItem { .. }), [OwnerCallKind::DrawListItem { index: 7 }]);
+        assert_eq!(wm.owner_calls.len(), before + 3);
     }
 
     #[test]
