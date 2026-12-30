@@ -42,6 +42,7 @@
 
 use std::sync::Arc;
 
+use super::pm_attrs::Attr;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_gpi::PsTarget;
@@ -498,22 +499,6 @@ impl Loader {
                 // GpiFillPath(HPS hps, LONG lPath, LONG lOptions) → LONG
                 self.gpi_use_path(tid, arg(4), arg(8), arg(12), PathUse::Fill)
             }
-            528 => {
-                // GpiSetLineEnd(HPS hps, LONG lLineEnd) → BOOL
-                self.gpi_set_line_style(tid, arg(4), arg(8), true)
-            }
-            529 => {
-                // GpiSetLineJoin(HPS hps, LONG lLineJoin) → BOOL
-                self.gpi_set_line_style(tid, arg(4), arg(8), false)
-            }
-            457 => {
-                // GpiQueryLineEnd(HPS hps) → LONG
-                self.gpi_query_line_style(tid, arg(4), true)
-            }
-            458 => {
-                // GpiQueryLineJoin(HPS hps) → LONG
-                self.gpi_query_line_style(tid, arg(4), false)
-            }
             554 => {
                 // GpiStrokePath(HPS hps, LONG lPath, ULONG flOptions) → LONG
                 self.gpi_use_path(tid, arg(4), arg(8), arg(12), PathUse::Stroke)
@@ -656,33 +641,6 @@ impl Loader {
         self.gpi_fail(tid, err)
     }
 
-    /// `GpiSetLineEnd` (`end`) or `GpiSetLineJoin`: the ends or joins of
-    /// GpiStrokePath / GpiModifyPath lines.
-    fn gpi_set_line_style(&self, tid: u32, hps: u32, v: u32, end: bool) -> u32 {
-        if !self.check_hps(tid, hps) { return 0; }
-        if v > if end { LINEEND_ROUND } else { LINEJOIN_MITRE } {
-            return self.gpi_fail(tid, if end { PMERR_INV_LINE_END_ATTR } else { PMERR_INV_LINE_JOIN_ATTR });
-        }
-        let mut wm = self.shared.window_mgr.lock_or_recover();
-        if let Some(ps) = wm.ps_map.get_mut(&hps) {
-            if end { ps.line_end = v } else { ps.line_join = v }
-        }
-        GPI_OK
-    }
-
-    /// `GpiQueryLineEnd` (`end`) or `GpiQueryLineJoin`.
-    fn gpi_query_line_style(&self, tid: u32, hps: u32, end: bool) -> u32 {
-        let wm = self.shared.window_mgr.lock_or_recover();
-        match wm.ps_map.get(&hps) {
-            Some(ps) => if end { ps.line_end } else { ps.line_join },
-            None => {
-                drop(wm);
-                self.pm_error(tid, PMERR_INV_HPS);
-                if end { LINEEND_ERROR as u32 } else { LINEJOIN_ERROR as u32 }
-            }
-        }
-    }
-
     /// Record `code` and return `GPI_ERROR` (also FALSE, `RGN_ERROR`).
     fn gpi_fail(&self, tid: u32, code: u32) -> u32 {
         self.pm_fail_value(tid, code, GPI_ERROR)
@@ -741,7 +699,7 @@ impl Loader {
         let (width, end, join) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let Some(ps) = wm.ps_map.get(&hps) else { drop(wm); return self.gpi_fail(tid, PMERR_INV_HPS) };
-            (geom_width(ps.coords.world_to_device().width(ps.line_width_geom)), ps.line_end, ps.line_join)
+            (geom_width(ps.coords.world_to_device().width(ps.attr(Attr::GeomWidth) as i32)), ps.attr(Attr::LineEnd), ps.attr(Attr::LineJoin))
         };
         match self.take_path(hps, id) {
             Ok(PathState::Defined(f, exact)) => {

@@ -175,6 +175,7 @@ pub mod pm_shapes;
 pub mod pm_xform;
 mod pm_coords;
 pub mod pm_psstate;
+pub mod pm_attrs;
 pub(crate) mod stubs;
 pub mod clock;
 pub mod infoseg;

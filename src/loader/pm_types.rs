@@ -453,43 +453,13 @@ pub struct LogFont {
 pub struct PresentationSpace {
     pub hps: u32,
     pub hwnd: u32,
-    /// Foreground (pen/text) colour, resolved to 0x00RRGGBB.
-    pub color: u32,
-    /// Background colour, resolved to 0x00RRGGBB.
-    pub back_color: u32,
-    /// The colour values as set (`GpiSetColor` / `GpiSetBackColor`): an
-    /// index, a `CLR_*` special or an RGB value, reported back by the query
-    /// functions and re-resolved when the colour table changes.
-    pub color_attr: u32,
-    pub back_color_attr: u32,
+    /// The attributes of its primitives, with their defaults (`pm_attrs.rs`).
+    pub attrs: super::pm_attrs::Attrs,
     /// `GpiCreateLogColorTable(LCOLF_RGB)`: colour values are RGB.
     pub rgb_mode: bool,
     /// Logical colour table entries loaded with `LCOLF_CONSECRGB` /
     /// `LCOLF_INDRGB`, overriding the default table (index → RGB).
     pub color_table: std::collections::BTreeMap<u32, u32>,
-    /// `LINETYPE_*` set by `GpiSetLineType`.
-    pub line_type: u32,
-    /// Cosmetic line width (FIXED multiple of one pel; `LINEWIDTH_DEFAULT`
-    /// = normal), set by `GpiSetLineWidth`.
-    pub line_width: u32,
-    /// Geometric line width (`GpiSetLineWidthGeom`), in world units (pels):
-    /// the width of `GpiStrokePath` / `GpiModifyPath` lines.
-    pub line_width_geom: i32,
-    /// `LINEEND_*` and `LINEJOIN_*` of geometric lines (`GpiSetLineEnd`,
-    /// `GpiSetLineJoin`).
-    pub line_end: u32,
-    pub line_join: u32,
-    /// Arc parameters (`GpiSetArcParams`).
-    pub arc_params: super::pm_shapes::ArcParams,
-    /// Their default (`GpiSetDefArcParams`), which `GpiResetPS` restores.
-    pub default_arc: super::pm_shapes::ArcParams,
-    /// Attribute defaults `GpiSetDefAttrs` set (the others are the initial
-    /// ones), which `GpiResetPS` and `GpiSetAttrs`' default mask use.
-    pub default_attrs: Vec<(super::pm_psstate::Attr, super::pm_psstate::Value)>,
-    /// Area pattern symbol (`PATSYM_*`, `GpiSetPattern`).
-    pub pattern: u32,
-    /// Pattern reference point (`GpiSetPatternRefPoint`).
-    pub pattern_ref: (i32, i32),
     /// Associated device context (0 = none).
     pub hdc: u32,
     /// Bitmap selected with `GpiSetBitmap` (0 = none).
@@ -507,25 +477,11 @@ pub struct PresentationSpace {
     /// `WinGetClipPS`: the flags and the window it was asked with, in place
     /// of the window's own `WS_CLIPSIBLINGS` and `WS_CLIPCHILDREN`.
     pub clip_out: Option<(u32, u32)>,
-    /// Foreground mix mode (`FM_*`, set by `GpiSetMix`).
-    pub mix_mode: u32,
-    /// Background mix mode (`BM_*`, set by `GpiSetBackMix`).
-    pub back_mix: u32,
-    /// Current logical character set (LCID) selected via GpiSetCharSet.
-    pub char_set: u32,
-    /// Character box in world units (cx, cy); 0 means use default font metrics.
-    pub char_box: (i32, i32),
-    /// `GpiSetCharBox`'s box as given (FIXED 16.16 width and height), for
-    /// `GpiQueryCharBox`; `None` until it is set.
-    pub char_box_fx: Option<(i32, i32)>,
     /// Logical fonts created by `GpiCreateLogFont`, keyed by LCID.
     pub log_fonts: HashMap<u32, LogFont>,
     /// Bitmaps tagged with a local identifier (`GpiSetBitmapId`), keyed by
     /// LCID; a pattern set may name one (round eight P7).
     pub bitmap_ids: HashMap<u32, u32>,
-    /// The area pattern set (`GpiSetPatternSet`): `LCID_DEFAULT` (0), the
-    /// `PATSYM_*` symbols, or the LCID of a tagged bitmap.
-    pub pattern_set: u32,
     pub current_pos: (i32, i32),
     /// Codepage of the text this PS draws (`GpiSetCp` / `GpiQueryCp`):
     /// its window's message-queue codepage when created, 0 = not known
@@ -553,9 +509,6 @@ pub struct PresentationSpace {
     /// Retained drawing (ADR-0201, `pm_segment.rs`): the drawing mode
     /// (`DM_*`), the segments in chain order and the one open.
     pub segments: super::pm_segment::Segments,
-    /// Character attributes of GPI text: angle, shear, direction, extra
-    /// spacing, alignment, mode (`pm_text.rs`).
-    pub text: super::pm_text::TextAttrs,
     /// The palette selected (`GpiSelectPalette`, 0: none) and a copy of its
     /// entries, which colour indices then stand for (`pm_palette.rs`).
     pub palette: u32,
@@ -575,36 +528,17 @@ impl PresentationSpace {
         PresentationSpace {
             hps,
             hwnd,
-            color: default_color(super::constants::CLR_DEFAULT as u32),
-            back_color: default_color(super::constants::CLR_BACKGROUND),
-            color_attr: super::constants::CLR_DEFAULT as u32,
-            back_color_attr: super::constants::CLR_BACKGROUND,
+            attrs: super::pm_attrs::Attrs::default(),
             rgb_mode: false,
             color_table: std::collections::BTreeMap::new(),
-            line_type: super::constants::LINETYPE_DEFAULT,
-            line_width: super::constants::LINEWIDTH_DEFAULT,
-            line_width_geom: 0,
-            line_end: 0,
-            line_join: 0,
-            arc_params: super::pm_shapes::ArcParams::default(),
-            default_arc: super::pm_shapes::ArcParams::default(),
-            default_attrs: Vec::new(),
-            pattern: super::constants::PATSYM_DEFAULT,
-            pattern_ref: (0, 0),
             hdc: 0,
             bitmap: 0,
             origin: PsOrigin::Created,
             painting: None,
             paint_outer: Vec::new(),
             clip_out: None,
-            mix_mode: super::constants::FM_OVERPAINT,
-            back_mix: super::constants::BM_LEAVEALONE,
-            char_set: 0,
-            char_box: (0, 0),
-            char_box_fx: None,
             log_fonts: HashMap::new(),
             bitmap_ids: HashMap::new(),
-            pattern_set: 0,
             current_pos: (0, 0),
             codepage,
             sys_colors,
@@ -617,7 +551,6 @@ impl PresentationSpace {
             segments: super::pm_segment::Segments::default(),
             coords: super::pm_xform::CoordState::default(),
             saved: Vec::new(),
-            text: super::pm_text::TextAttrs::default(),
             palette: 0,
             palette_colors: Vec::new(),
         }
@@ -637,24 +570,6 @@ impl PresentationSpace {
         } else {
             self.color_table.get(&value).copied().unwrap_or_else(|| default_color(value))
         }
-    }
-
-    /// Set the foreground colour value and resolve it.
-    pub fn set_color(&mut self, value: u32) {
-        self.color_attr = value;
-        self.color = self.resolve_color(value);
-    }
-
-    /// Set the background colour value and resolve it.
-    pub fn set_back_color(&mut self, value: u32) {
-        self.back_color_attr = value;
-        self.back_color = self.resolve_color(value);
-    }
-
-    /// Re-resolve the current colours after the colour table changed.
-    pub fn refresh_colors(&mut self) {
-        self.set_color(self.color_attr);
-        self.set_back_color(self.back_color_attr);
     }
 
     /// The entries of the colour table in force, lowest index first: the
@@ -697,9 +612,10 @@ impl PresentationSpace {
     /// selected by `GpiSetCharSet` (the system font for LCID 0 or an unknown
     /// LCID), resized by a `GpiSetCharBox` character box when one is set.
     pub fn current_font(&self) -> FontSpec {
-        let mut spec = self.log_fonts.get(&self.char_set).map_or(FontSpec::system(), |f| f.spec);
-        if self.char_box.1 > 0 {
-            spec.px = crate::gui::font::clamp_px(self.char_box.1 as u32);
+        let mut spec = self.logical_font().map_or(FontSpec::system(), |f| f.spec);
+        let height = self.char_box().1;
+        if height > 0 {
+            spec.px = crate::gui::font::clamp_px(height as u32);
         }
         spec
     }
@@ -707,7 +623,11 @@ impl PresentationSpace {
     /// The lines of the selected logical font: `FATTR_SEL_UNDERSCORE` and
     /// `FATTR_SEL_STRIKEOUT`.
     pub fn font_lines(&self) -> u16 {
-        self.log_fonts.get(&self.char_set).map_or(0, |f| f.lines)
+        self.logical_font().map_or(0, |f| f.lines)
+    }
+
+    fn logical_font(&self) -> Option<&LogFont> {
+        self.log_fonts.get(&self.attr(super::pm_attrs::Attr::CharSet))
     }
 }
 

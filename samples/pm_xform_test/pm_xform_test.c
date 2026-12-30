@@ -262,7 +262,9 @@ static void state_checks( HPS hps )
     lb.lColor = CLR_BLUE;
     lb.usType = LINETYPE_DOT;
     check( "GpiSetAttrs(PRIM_LINE)", GpiSetAttrs( hps, PRIM_LINE, LBB_COLOR | LBB_TYPE, 0, &lb ), TRUE );
-    check( "GpiSetAttrs set the colour", GpiQueryColor( hps ), CLR_BLUE );
+    lb.lColor = 0;
+    GpiQueryAttrs( hps, PRIM_LINE, LBB_COLOR, &lb );
+    check( "GpiSetAttrs set the colour", lb.lColor, CLR_BLUE );
     check( "GpiSetAttrs set the line type", GpiQueryLineType( hps ), LINETYPE_DOT );
     memset( &lb, 0, sizeof( lb ) );
     check( "GpiQueryAttrs default mask",

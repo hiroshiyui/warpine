@@ -54,6 +54,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::pm_attrs::Prim;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_rect::{Rectl, EMPTY_RECTL};
@@ -566,7 +567,7 @@ impl Loader {
         };
         let Some(t) = self.ps_target(hps) else { return GPI_ERROR };
         if self.in_bracket(hps) { return GPI_OK; }
-        let fill = AreaFill { back_mix: Some(t.mix), ..t.fill() };
+        let fill = AreaFill { back_mix: Some(t.of(Prim::Area).mix), ..t.fill() };
         self.paint_region(&t, &region, fill);
         GPI_OK
     }

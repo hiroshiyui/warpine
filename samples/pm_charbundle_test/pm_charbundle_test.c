@@ -153,7 +153,7 @@ static void run( HPS hps )
     /* The default mask resets them without reading the bundle. */
     check( "GpiSetAttrs with every default", GpiSetAttrs( hps, PRIM_CHAR, TEXT_BITS, TEXT_BITS, NULL ), TRUE );
     check( "  all default again", GpiQueryAttrs( hps, PRIM_CHAR, TEXT_BITS, &cb ), TEXT_BITS );
-    check( "  direction", GpiQueryCharDirection( hps ), CHDIRN_LEFTRIGHT );
+    check( "  direction", GpiQueryCharDirection( hps ), CHDIRN_DEFAULT );
 }
 
 int main( void )

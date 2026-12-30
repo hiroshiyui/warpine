@@ -29,6 +29,7 @@
 //! The PM reference leaves several details open; Warpine's choices are
 //! marked "unverified" where they are made.
 
+use super::pm_attrs::Prim;
 use super::constants::*;
 use super::locale::is_dbcs_lead_byte;
 use super::mutex_ext::MutexExt;
@@ -454,88 +455,6 @@ impl super::Loader {
                 // GpiQueryWidthTable(HPS hps, LONG lFirstChar, LONG lCount, PLONG alData) → BOOL
                 self.query_width_table(tid, arg(4), arg(8) as i32, arg(12) as i32, arg(16))
             }
-            509 => {
-                // GpiSetCharAngle(HPS hps, PGRADIENTL pgradlAngle) → BOOL
-                let Some(angle) = self.get_pointl(arg(8)) else { return Some(self.text_fail(tid, PMERR_INV_CHAR_ANGLE_ATTR)) };
-                // (0, 0) selects the default angle (unverified).
-                let angle = if angle == (0, 0) { TextAttrs::default().angle } else { angle };
-                self.set_text_attr(tid, arg(4), |a| a.angle = angle)
-            }
-            429 => {
-                // GpiQueryCharAngle(HPS hps, PGRADIENTL pgradlAngle) → BOOL
-                self.query_text_point(tid, arg(4), arg(8), |a| a.angle)
-            }
-            514 => {
-                // GpiSetCharShear(HPS hps, PPOINTL pptlShear) → BOOL
-                match self.get_pointl(arg(8)) {
-                    Some(shear) if shear.1 != 0 => self.set_text_attr(tid, arg(4), |a| a.shear = shear),
-                    _ => self.text_fail(tid, PMERR_INV_CHAR_SHEAR_ATTR),
-                }
-            }
-            434 => {
-                // GpiQueryCharShear(HPS hps, PPOINTL pptlShear) → BOOL
-                self.query_text_point(tid, arg(4), arg(8), |a| a.shear)
-            }
-            511 => {
-                // GpiSetCharDirection(HPS hps, LONG lDirection) → BOOL
-                let dir = match arg(8) {
-                    CHDIRN_DEFAULT => CHDIRN_LEFTRIGHT,
-                    d @ CHDIRN_LEFTRIGHT..=CHDIRN_BOTTOMTOP => d,
-                    _ => return Some(self.text_fail(tid, PMERR_INV_CHAR_DIRECTION_ATTR)),
-                };
-                self.set_text_attr(tid, arg(4), |a| a.direction = dir)
-            }
-            431 => {
-                // GpiQueryCharDirection(HPS hps) → LONG
-                self.text_attrs(tid, arg(4)).map_or(CHDIRN_ERROR as u32, |a| a.direction)
-            }
-            512 => {
-                // GpiSetCharMode(HPS hps, LONG lMode) → BOOL
-                let mode = match arg(8) {
-                    CM_DEFAULT => CM_MODE1,
-                    m @ CM_MODE1..=CM_MODE3 => m,
-                    _ => return Some(self.text_fail(tid, PMERR_INV_CHAR_MODE_ATTR)),
-                };
-                self.set_text_attr(tid, arg(4), |a| a.mode = mode)
-            }
-            432 => {
-                // GpiQueryCharMode(HPS hps) → LONG
-                self.text_attrs(tid, arg(4)).map_or(CM_ERROR as u32, |a| a.mode)
-            }
-            614 => {
-                // GpiSetCharExtra(HPS hps, FIXED fxExtra) → BOOL
-                let extra = arg(8) as i32;
-                self.set_text_attr(tid, arg(4), |a| a.char_extra = extra)
-            }
-            613 => {
-                // GpiQueryCharExtra(HPS hps, PFIXED pfxExtra) → BOOL
-                self.query_text_long(tid, arg(4), arg(8), |a| a.char_extra)
-            }
-            616 => {
-                // GpiSetCharBreakExtra(HPS hps, FIXED fxBreakExtra) → BOOL
-                let extra = arg(8) as i32;
-                self.set_text_attr(tid, arg(4), |a| a.break_extra = extra)
-            }
-            615 => {
-                // GpiQueryCharBreakExtra(HPS hps, PFIXED pfxBreakExtra) → BOOL
-                self.query_text_long(tid, arg(4), arg(8), |a| a.break_extra)
-            }
-            649 => {
-                // GpiSetTextAlignment(HPS hps, LONG lHoriz, LONG lVert) → BOOL
-                let (h, v) = (arg(8), arg(12));
-                if !(TA_NORMAL_HORIZ..=TA_STANDARD_HORIZ).contains(&h)
-                    || !(TA_NORMAL_VERT..=TA_STANDARD_VERT).contains(&v) || v & 0xFF != 0
-                {
-                    return Some(self.text_fail(tid, PMERR_INV_CHAR_ALIGN_ATTR));
-                }
-                self.set_text_attr(tid, arg(4), |a| a.align = (h, v))
-            }
-            648 => {
-                // GpiQueryTextAlignment(HPS hps, PLONG plHoriz, PLONG plVert) → BOOL
-                let Some(a) = self.text_attrs(tid, arg(4)) else { return Some(GPI_ERROR) };
-                let ok = self.put_long(arg(8), a.align.0 as i32) && self.put_long(arg(12), a.align.1 as i32);
-                if ok { GPI_OK } else { self.text_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE) }
-            }
             _ => return None,
         })
     }
@@ -571,30 +490,9 @@ impl super::Loader {
     /// The character attributes of `hps`; `None` (with
     /// `PMERR_INV_HPS`) for an unknown presentation space.
     fn text_attrs(&self, tid: u32, hps: u32) -> Option<TextAttrs> {
-        let a = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map(|ps| ps.text);
+        let a = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map(|ps| ps.text());
         if a.is_none() { self.pm_error(tid, PMERR_INV_HPS); }
         a
-    }
-
-    fn set_text_attr(&self, tid: u32, hps: u32, f: impl FnOnce(&mut TextAttrs)) -> u32 {
-        let mut wm = self.shared.window_mgr.lock_or_recover();
-        let Some(ps) = wm.ps_map.get_mut(&hps) else {
-            drop(wm);
-            return self.text_fail(tid, PMERR_INV_HPS);
-        };
-        f(&mut ps.text);
-        GPI_OK
-    }
-
-    fn query_text_point(&self, tid: u32, hps: u32, ptr: u32, f: impl FnOnce(&TextAttrs) -> (i32, i32)) -> u32 {
-        let Some(a) = self.text_attrs(tid, hps) else { return GPI_ERROR };
-        let (x, y) = f(&a);
-        if self.put_points(ptr, &[(x, y)]) { GPI_OK } else { self.text_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE) }
-    }
-
-    fn query_text_long(&self, tid: u32, hps: u32, ptr: u32, f: impl FnOnce(&TextAttrs) -> i32) -> u32 {
-        let Some(a) = self.text_attrs(tid, hps) else { return GPI_ERROR };
-        if self.put_long(ptr, f(&a)) { GPI_OK } else { self.text_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE) }
     }
 
     /// The characters of `bytes` in the PS's codepage with their advances,
@@ -612,7 +510,7 @@ impl super::Loader {
 
     /// The character box's width scale of `hps` (1.0 for none).
     fn ps_width_scale(&self, hps: u32) -> f32 {
-        self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map_or(1.0, |ps| ps.text.width_scale())
+        self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map_or(1.0, |ps| ps.text().width_scale())
     }
 
     /// Read `count` increments (LONGs) at `ptr`; `None` outside guest memory.
@@ -660,7 +558,8 @@ impl super::Loader {
 
     fn draw_string(&self, hps: u32, bytes: &[u8], call: StringCall) -> u32 {
         let Some(t) = self.ps_target_checked(hps) else { return GPI_ERROR };
-        let (attrs, lines) = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map(|ps| (ps.text, ps.font_lines())).unwrap_or_default();
+        let (attrs, lines) = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map(|ps| (ps.text(), ps.font_lines())).unwrap_or_default();
+        let chars = t.of(Prim::Char);
         let start = call.at.unwrap_or(t.pos);
         let (units, font) = self.text_units(hps, bytes);
         let fb = FontBox::from(font::metrics(font));
@@ -707,7 +606,7 @@ impl super::Loader {
         if call.options & CHS_OPAQUE != 0 && let Some((l, b, r, tp)) = rect && l != r && b != tp {
             self.draw_ps(&t, DrawOp::Box {
                 x1: l.min(r), y1: b.min(tp), x2: l.max(r) - 1, y2: b.max(tp) - 1,
-                color: t.back_color, fill: true, mix: crate::gui::surface::Mix::Overpaint,
+                color: chars.back_color, fill: true, mix: crate::gui::surface::Mix::Overpaint,
             });
         }
         // Kept in an open segment, and drawn, as every primitive (ADR-0201).
@@ -715,7 +614,7 @@ impl super::Loader {
         let plain = plain(&attrs, incs.is_some());
         let world = |p: (f32, f32)| frame.to_world(start, p);
         // The background mix applies to the string's text box.
-        if let Some(mix) = t.back_mix && !units.is_empty() {
+        if let Some(mix) = chars.back_mix && !units.is_empty() {
             if plain {
                 let advance = lay.concat.0.round() as i32;
                 let (x, y) = start;
@@ -725,34 +624,34 @@ impl super::Loader {
                         // review 2026-12-04: near i32::MAX it overflowed).
                         x1: x, y1: y.saturating_sub(fb.descent as i32), x2: x.saturating_add(advance - 1),
                         y2: y.saturating_add(fb.ascent as i32 - 1),
-                        color: t.back_color, fill: true, mix,
+                        color: chars.back_color, fill: true, mix,
                     });
                 }
             } else {
                 let [tl, bl, tr, br] = lay.corners;
                 draw(DrawOp::Shape {
                     points: vec![world(bl), world(br), world(tr), world(tl)], closed: true,
-                    fill: Some(AreaFill { pattern: Pattern::solid(t.back_color), mix, back_mix: None }),
+                    fill: Some(AreaFill { pattern: Pattern::solid(chars.back_color), mix, back_mix: None }),
                     stroke: None,
                 });
             }
         }
         if plain {
             let text: String = units.iter().map(|u| u.ch).collect();
-            draw(DrawOp::TextFont { x: start.0, y: start.1, text, color: t.color, font, mix: t.mix });
+            draw(DrawOp::TextFont { x: start.0, y: start.1, text, color: chars.color, font, mix: chars.mix });
         } else if !units.is_empty() {
             let glyphs = units.iter().zip(&lay.origins).map(|(u, &o)| {
                 let (x, y) = world(o);
                 (u.ch, x, y)
             }).collect();
-            draw(DrawOp::GlyphRun { glyphs, color: t.color, font, mix: t.mix, matrix: attrs.glyph_matrix() });
+            draw(DrawOp::GlyphRun { glyphs, color: chars.color, font, mix: chars.mix, matrix: attrs.glyph_matrix() });
         }
         for (flag, of_font, which) in [(CHS_UNDERSCORE, FATTR_SEL_UNDERSCORE, Decoration::Underscore), (CHS_STRIKEOUT, FATTR_SEL_STRIKEOUT, Decoration::Strikeout)] {
             if call.options & flag != 0 || lines & of_font != 0 {
                 for band in decoration_bands(&units, &lay, &attrs, font, which) {
                     draw(DrawOp::Shape {
                         points: band.iter().map(|&p| world(p)).collect(), closed: true,
-                        fill: Some(AreaFill { pattern: Pattern::solid(t.color), mix: t.mix, back_mix: None }),
+                        fill: Some(AreaFill { pattern: Pattern::solid(chars.color), mix: chars.mix, back_mix: None }),
                         stroke: None,
                     });
                 }
@@ -1139,13 +1038,13 @@ mod api_tests {
     #[test]
     fn attributes_set_query_and_reject() {
         let (loader, _, hps) = setup();
-        // Defaults.
+        // Defaults, by the values that stand for them.
         assert_eq!(gpi(&loader, QUERY_ANGLE, &[hps, OUT]), GPI_OK);
-        assert_eq!(points(&loader, OUT, 1), [(1, 0)]);
+        assert_eq!(points(&loader, OUT, 1), [(0, 0)]);
         assert_eq!(gpi(&loader, QUERY_SHEAR, &[hps, OUT]), GPI_OK);
         assert_eq!(points(&loader, OUT, 1), [(0, 1)]);
-        assert_eq!(gpi(&loader, QUERY_DIRECTION, &[hps]), CHDIRN_LEFTRIGHT);
-        assert_eq!(gpi(&loader, QUERY_MODE, &[hps]), CM_MODE1);
+        assert_eq!(gpi(&loader, QUERY_DIRECTION, &[hps]), CHDIRN_DEFAULT);
+        assert_eq!(gpi(&loader, QUERY_MODE, &[hps]), CM_DEFAULT);
         assert_eq!(gpi(&loader, QUERY_ALIGN, &[hps, OUT, OUT + 4]), GPI_OK);
         assert_eq!(points(&loader, OUT, 1), [(TA_NORMAL_HORIZ as i32, TA_NORMAL_VERT as i32)]);
         // Round trips.
@@ -1159,7 +1058,7 @@ mod api_tests {
         assert_eq!(gpi(&loader, SET_DIRECTION, &[hps, CHDIRN_BOTTOMTOP]), GPI_OK);
         assert_eq!(gpi(&loader, QUERY_DIRECTION, &[hps]), CHDIRN_BOTTOMTOP);
         assert_eq!(gpi(&loader, SET_DIRECTION, &[hps, CHDIRN_DEFAULT]), GPI_OK);
-        assert_eq!(gpi(&loader, QUERY_DIRECTION, &[hps]), CHDIRN_LEFTRIGHT);
+        assert_eq!(gpi(&loader, QUERY_DIRECTION, &[hps]), CHDIRN_DEFAULT);
         assert_eq!(gpi(&loader, SET_MODE, &[hps, CM_MODE3]), GPI_OK);
         assert_eq!(gpi(&loader, QUERY_MODE, &[hps]), CM_MODE3);
         assert_eq!(gpi(&loader, SET_EXTRA, &[hps, 0x0002_8000]), GPI_OK);
@@ -1204,7 +1103,8 @@ mod api_tests {
         put_points(&loader, PT, &[(0, 0)]);
         assert_eq!(gpi(&loader, SET_ANGLE, &[hps, PT]), GPI_OK);
         gpi(&loader, QUERY_ANGLE, &[hps, OUT]);
-        assert_eq!(points(&loader, OUT, 1), [(1, 0)]);
+        assert_eq!(points(&loader, OUT, 1), [(0, 0)]);
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().ps_map[&hps].text().angle, (1, 0));
     }
 
     /// Default attributes keep the one-op upright path; anything else is a

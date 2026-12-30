@@ -1086,6 +1086,9 @@ pub const CLR_PALEGRAY: i32 = 15;
 pub const GPI_ALTERROR: i32 = -1;
 /// Default colour value (`GpiSetColor`), and the default background index.
 pub const CLR_DEFAULT: i32 = -3;
+/// Every colour plane one, and zero.
+pub const CLR_TRUE: i32 = -4;
+pub const CLR_FALSE: i32 = -5;
 pub const CLR_BACKGROUND: u32 = 0;
 /// `GpiSetBitmap` / `GpiLoadBitmap` error handle.
 pub const HBM_ERROR: u32 = 0xFFFF_FFFF;
@@ -1163,6 +1166,19 @@ pub const PATSYM_HALFTONE:  u32 = 17;
 pub const PATSYM_HATCH:     u32 = 18;
 pub const PATSYM_DIAGHATCH: u32 = 19;
 pub const PATSYM_BLANK:     u32 = 64;
+/// The highest symbol of a pattern or marker set.
+pub const MAX_SYMBOL:       u32 = 255;
+
+// ── MARKSYM_* (GpiSetMarker), <pmgpi.h> ──────────────────────────────────────
+pub const MARKSYM_DEFAULT: u32 = 0;
+pub const MARKSYM_CROSS:   u32 = 1;
+
+// ── Local identifiers of fonts and bitmaps, <pmgpi.h> ────────────────────────
+pub const LCID_DEFAULT: u32 = 0;
+pub const LCID_FIRST:   u32 = 1;
+pub const LCID_LAST:    u32 = 254;
+/// `GpiDeleteSetId` deletes every one.
+pub const LCID_ALL:     u32 = u32::MAX;
 
 // ── Line widths (GpiSetLineWidth / GpiSetLineWidthGeom), <pmgpi.h> ───────────
 /// Cosmetic widths are FIXED multiples of the normal width (one pel here).
@@ -1287,11 +1303,17 @@ pub const PMERR_INV_RESET_OPTIONS:       u32 = 0x20C2;
 pub const PMERR_INV_TRANSFORM_TYPE:      u32 = 0x20D0;
 pub const PMERR_INV_VIEWING_LIMITS:      u32 = 0x20D2;
 pub const PMERR_UNSUPPORTED_ATTR:        u32 = 0x2109;
+pub const PMERR_INV_BACKGROUND_COL_ATTR: u32 = 0x2044;
 pub const PMERR_INV_BACKGROUND_MIX_ATTR: u32 = 0x2045;
+pub const PMERR_INV_CHAR_SET_ATTR:       u32 = 0x204F;
+pub const PMERR_INV_COLOR_ATTR:          u32 = 0x2053;
+pub const PMERR_INV_GEOM_LINE_WIDTH_ATTR: u32 = 0x2078;
 pub const PMERR_INV_LINE_END_ATTR:       u32 = 0x2093;
 pub const PMERR_INV_LINE_JOIN_ATTR:      u32 = 0x2094;
 pub const PMERR_INV_LINE_TYPE_ATTR:      u32 = 0x2095;
 pub const PMERR_INV_LINE_WIDTH_ATTR:     u32 = 0x2096;
+pub const PMERR_INV_MARKER_SET_ATTR:     u32 = 0x2099;
+pub const PMERR_INV_MARKER_SYMBOL_ATTR:  u32 = 0x209A;
 pub const PMERR_INV_MIX_ATTR:            u32 = 0x20A3;
 pub const PMERR_INV_PATTERN_ATTR:        u32 = 0x20B0;
 
@@ -1347,6 +1369,7 @@ pub const FM_ONE:         u32 = 17; // all ones (white)
 
 // ── BM_* background mix modes (GpiSetBackMix), <pmgpi.h> ─────────────────────
 // BM_DEFAULT..BM_ONE share the FM_* values; two more are background-only.
+pub const BM_DEFAULT:         u32 = 0;
 pub const BM_LEAVEALONE:      u32 = 5;
 pub const BM_ONE:             u32 = 17;
 pub const BM_SRCTRANSPARENT:  u32 = 18;

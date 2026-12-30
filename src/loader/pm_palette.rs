@@ -175,7 +175,6 @@ impl super::Loader {
         let Some(ps) = wm.ps_map.get_mut(&hps) else { drop(wm); return self.pm_fail_value(tid, PMERR_INV_HPS, PAL_ERROR) };
         let old = std::mem::replace(&mut ps.palette, hpal);
         ps.palette_colors = colors;
-        ps.refresh_colors();
         old
     }
 
@@ -197,7 +196,6 @@ impl super::Loader {
         let colors = pal.clone();
         for ps in wm.ps_map.values_mut().filter(|ps| ps.palette == hpal) {
             ps.palette_colors = colors.clone();
-            ps.refresh_colors();
         }
         Some(changed)
     }
@@ -228,7 +226,6 @@ impl super::Loader {
         let colors = pal.clone();
         for ps in wm.ps_map.values_mut().filter(|ps| ps.palette == hpal) {
             ps.palette_colors = colors.clone();
-            ps.refresh_colors();
         }
         1
     }

@@ -6365,6 +6365,17 @@ fn gpi_box_rounded_corners() {
     assert_eq!(code, 0, "{out}");
 }
 
+/// pm_drawing_test: the GPI's drawing model on a memory bitmap: colours and
+/// mixes of each kind of primitive (ADR-0250).
+#[test]
+fn gui_pm_drawing_test_draws_by_the_reference() {
+    let sample = "samples/pm_drawing_test/pm_drawing_test.exe";
+    if !can_run(sample) { return; }
+    let (out, code) = run_sample_env(sample, 30, &[("WARPINE_DESKTOP", "local"), ("SDL_VIDEODRIVER", "dummy"), ("SDL_AUDIODRIVER", "dummy")]);
+    assert!(!out.contains("FAIL") && out.contains("pm_drawing_test: done 13/13"), "{out}");
+    assert_eq!(code, 0, "{out}");
+}
+
 /// pm_psdefault_test: a presentation space's defaults (GpiSetDef*): a
 /// current value at the default follows a new one, a set one stays, and
 /// GpiResetPS restores the defaults, which it keeps.

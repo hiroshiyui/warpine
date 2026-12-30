@@ -3259,7 +3259,7 @@ mod tests {
         let gpi = dispatched_ordinals(&[include_str!("pm_gpi.rs"), include_str!("pm_region.rs"),
                                         include_str!("pm_area.rs"), include_str!("pm_text.rs"),
                                         include_str!("pmspl.rs"), include_str!("pm_coords.rs"),
-                                        include_str!("pm_psstate.rs"), include_str!("pm_palette.rs"),
+                                        include_str!("pm_psstate.rs"), include_str!("pm_attrs.rs"), include_str!("pm_palette.rs"),
                                         include_str!("pm_segment.rs")]);
         assert_eq!(gpi.len() as u32, super::PMGPI_ORDINALS, "PMGPI_ORDINALS is stale");
         // build.rs's name tables (DosQueryProcAddr by name) list the same calls.

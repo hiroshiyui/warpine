@@ -31,6 +31,7 @@
 
 use super::guest_ptr::GuestPtr;
 use super::ApiResult;
+use super::pm_attrs::Prim;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_fontdlg::{FATTR_SEL_STRIKEOUT, FATTR_SEL_UNDERSCORE};
@@ -213,8 +214,9 @@ impl super::Loader {
         }
 
         let Some(t) = self.ps_target_checked(hps) else { return ApiResult::Normal(0) };
+        let chars = t.of(Prim::Char);
         let (fg, bg) = if flags & DT_TEXTATTRS != 0 {
-            (t.color, t.back_color)
+            (chars.color, chars.back_color)
         } else {
             let wm = self.shared.window_mgr.lock_or_recover();
             // The PS may have been destroyed by another thread since it was
@@ -231,18 +233,18 @@ impl super::Loader {
             self.draw_ps(&t, box_op(rc.x_left, rc.y_bottom, rc.x_right, rc.y_top, bg, Mix::Overpaint));
         }
         if text_w > 0 {
-            if let Some(mix) = t.back_mix {
+            if let Some(mix) = chars.back_mix {
                 self.draw_ps(&t, box_op(x, bottom, x + text_w - 1, y + m.ascent - 1, bg, mix));
             }
-            self.draw_ps(&t, DrawOp::TextFont { x, y, text: text.clone(), color: fg, font, mix: t.mix });
+            self.draw_ps(&t, DrawOp::TextFont { x, y, text: text.clone(), color: fg, font, mix: chars.mix });
             let lines = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map_or(0, |ps| ps.font_lines());
             if flags & DT_UNDERSCORE != 0 || lines & FATTR_SEL_UNDERSCORE != 0 {
                 let uy = bottom + UNDERLINE_RISE;
-                self.draw_ps(&t, box_op(x, uy, x + text_w - 1, uy, fg, t.mix));
+                self.draw_ps(&t, box_op(x, uy, x + text_w - 1, uy, fg, chars.mix));
             }
             if flags & DT_STRIKEOUT != 0 || lines & FATTR_SEL_STRIKEOUT != 0 {
                 let sy = y + m.x_height / 2;
-                self.draw_ps(&t, box_op(x, sy, x + text_w - 1, sy, fg, t.mix));
+                self.draw_ps(&t, box_op(x, sy, x + text_w - 1, sy, fg, chars.mix));
             }
             if let Some(mark) = mark
                 && let Some((start, ch)) = text.char_indices().nth(mark)
@@ -250,7 +252,7 @@ impl super::Loader {
                 let x1 = x + font::text_width(&text[..start], font);
                 let w = font::text_width(&text[start..start + ch.len_utf8()], font);
                 let uy = bottom + UNDERLINE_RISE;
-                self.draw_ps(&t, box_op(x1, uy, x1 + w - 1, uy, fg, t.mix));
+                self.draw_ps(&t, box_op(x1, uy, x1 + w - 1, uy, fg, chars.mix));
             }
         }
         ApiResult::Normal(layout.count as u32)
@@ -335,6 +337,7 @@ impl super::Loader {
 
 #[cfg(test)]
 mod tests {
+    use super::super::pm_attrs::{Attr, Prim, Value};
     use super::*;
 
     /// 10 pels per byte.
@@ -503,7 +506,8 @@ mod tests {
     fn text_attrs_mnemonic_and_erase() {
         let loader = Loader::new_mock();
         let (hps, surface) = window_ps(&loader);
-        loader.shared.window_mgr.lock_or_recover().ps_map.get_mut(&hps).unwrap().set_color(CLR_BLUE_VALUE);
+        loader.shared.window_mgr.lock_or_recover().ps_map.get_mut(&hps).unwrap()
+            .attrs.change((Attr::Color(Prim::Char), Some(Value::One(CLR_BLUE_VALUE))));
         put_text(&loader, b"~File");
         assert!(loader.write_rectl(RC, Rectl::new(0, 0, 199, 99)));
         assert_eq!(draw(&loader, hps, -1, DT_TEXTATTRS | DT_MNEMONIC | DT_ERASERECT), 5);
@@ -524,7 +528,7 @@ mod tests {
             let (hps, surface) = window_ps(&loader);
             if let Some(ps) = loader.shared.window_mgr.lock_or_recover().ps_map.get_mut(&hps) {
                 ps.log_fonts.insert(1, super::super::pm_types::LogFont { spec: FontSpec::system(), lines });
-                ps.char_set = 1;
+                ps.attrs.change((Attr::CharSet, Some(Value::One(1))));
             }
             put_text(&loader, b"File");
             assert!(loader.write_rectl(RC, Rectl::new(0, 0, 199, 99)));

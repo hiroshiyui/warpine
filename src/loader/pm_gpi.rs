@@ -8,6 +8,7 @@ use log::{debug, warn};
 
 use super::mutex_ext::MutexExt;
 use super::ApiResult;
+use super::pm_attrs::{Attr, Prim};
 use super::constants::*;
 use super::pm_fontdlg::{FATTR_SEL_STRIKEOUT, FATTR_SEL_UNDERSCORE};
 use super::pm_types::{DeviceContext, DrawTarget, LogFont};
@@ -19,12 +20,6 @@ use super::pm_xform::Xform;
 // ── GpiCreateLogFont return values ────────────────────────────────────────────
 const FONT_DEFAULT: u32 = 1; // no FATTRS given: the system default font was used
 const FONT_MATCH:   u32 = 2; // a font matching the FATTRS was selected
-/// The local identifiers a logical font may take (`GpiCreateLogFont`).
-const LCID_FIRST: u32 = 1;
-const LCID_LAST:  u32 = 254;
-/// `LCID_ALL` (-1, `<pmgpi.h>`): `GpiDeleteSetId` deletes every set id.
-const LCID_ALL: u32 = u32::MAX;
-
 // FATTRS byte offsets (OS/2 Warp 4 pmgpi.h)
 const FATTRS_OFF_SELECTION:      u32 = 2;  // USHORT fsSelection
 const FATTRS_OFF_FACENAME:       u32 = 8;  // CHAR szFacename[FACESIZE]
@@ -57,11 +52,8 @@ pub(super) struct PsTarget {
     pub retain: bool,
     pub draw: bool,
     pub target: DrawTarget,
-    pub color: u32,
-    pub back_color: u32,
-    pub mix: Mix,
-    /// Mix for the background of text; `None` leaves it alone.
-    pub back_mix: Option<Mix>,
+    /// The colours and mixes of each kind of primitive ([`PsTarget::of`]).
+    paints: [Paint; Prim::ALL.len()],
     pub pos: (i32, i32),
     pub line_type: u32,
     /// Cosmetic line width in pels (at least 1).
@@ -82,7 +74,22 @@ pub(super) struct PsTarget {
     pub xform: Xform,
 }
 
+/// The colours and mixes of one kind of primitive.
+#[derive(Clone, Copy)]
+pub(super) struct Paint {
+    pub color: u32,
+    pub back_color: u32,
+    pub mix: Mix,
+    /// `None` leaves what is under the background alone.
+    pub back_mix: Option<Mix>,
+}
+
 impl PsTarget {
+    /// The colours and mixes `prim` is drawn with.
+    pub(super) fn of(&self, prim: Prim) -> Paint {
+        self.paints[prim as usize]
+    }
+
     /// A world point in device pels.
     pub(super) fn dev(&self, p: (i32, i32)) -> (i32, i32) {
         self.xform.pt(p)
@@ -91,13 +98,14 @@ impl PsTarget {
     /// The outline stroke for lines, box and arc boundaries; `None` for
     /// `LINETYPE_INVISIBLE`.
     pub(super) fn stroke(&self) -> Option<Stroke> {
-        line_style(self.line_type)
-            .map(|style| Stroke { color: self.color, mix: self.mix, style, width: self.line_width })
+        let Paint { color, mix, .. } = self.of(Prim::Line);
+        line_style(self.line_type).map(|style| Stroke { color, mix, style, width: self.line_width })
     }
 
     /// The area fill for box and arc interiors.
     pub(super) fn fill(&self) -> AreaFill {
-        AreaFill { pattern: self.pattern, mix: self.mix, back_mix: self.back_mix }
+        let Paint { mix, back_mix, .. } = self.of(Prim::Area);
+        AreaFill { pattern: self.pattern, mix, back_mix }
     }
 }
 
@@ -134,15 +142,6 @@ fn line_style(line_type: u32) -> Option<u16> {
         LINETYPE_INVISIBLE     => return None,
         _ => crate::gui::surface::SOLID_LINE, // LINETYPE_DEFAULT, LINETYPE_SOLID
     })
-}
-
-/// The mix a `BM_*` background mix applies to the text background; `None`
-/// for the modes that leave it alone (the default).
-fn background_mix(bm: u32) -> Option<Mix> {
-    match bm {
-        FM_DEFAULT | BM_LEAVEALONE | BM_SRCTRANSPARENT | BM_DESTTRANSPARENT => None,
-        m => Mix::from_fm(m),
-    }
 }
 
 // FONTMETRICS byte offsets (OS/2 Warp 4 pmgpi.h, packed struct, no alignment padding)
@@ -263,6 +262,7 @@ impl super::Loader {
             .or_else(|| self.handle_text_call(vcpu_id, ordinal, &arg))
             .or_else(|| self.handle_print_call(vcpu_id, ordinal, &arg))
             .or_else(|| self.handle_coords_call(vcpu_id, ordinal, &arg))
+            .or_else(|| self.handle_attr_call(vcpu_id, ordinal, &arg))
             .or_else(|| self.handle_psstate_call(vcpu_id, ordinal, &arg))
             .or_else(|| self.handle_palette_call(vcpu_id, ordinal, &arg))
             .or_else(|| self.handle_segment_call(vcpu_id, ordinal, &arg))
@@ -342,15 +342,6 @@ impl super::Loader {
                 }
                 wm.remove_ps(hps);
                 ApiResult::Normal(1)
-            }
-            517 => {
-                // GpiSetColor(HPS hps, LONG lColor)
-                let hps = read_stack(4);
-                let color = read_stack(8);
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                let Some(ps) = wm.ps_map.get_mut(&hps) else { return ApiResult::Normal(GPI_ERROR) };
-                ps.set_color(color);
-                ApiResult::Normal(GPI_OK)
             }
             404 => {
                 // GpiMove(HPS hps, PPOINTL pptl)
@@ -458,66 +449,6 @@ impl super::Loader {
                 ApiResult::Normal(self.char_string(hps, None, &text))
             }
 
-            504 => {
-                // GpiSetBackColor(HPS hps, LONG lColor)
-                let hps = read_stack(4);
-                let color = read_stack(8);
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                let Some(ps) = wm.ps_map.get_mut(&hps) else { return ApiResult::Normal(GPI_ERROR) };
-                ps.set_back_color(color);
-                ApiResult::Normal(GPI_OK)
-            }
-            437 => {
-                // GpiQueryColor(HPS hps) → LONG lColor (the value as set)
-                let hps = read_stack(4);
-                let color = self.shared.window_mgr.lock_or_recover()
-                    .ps_map.get(&hps).map_or(CLR_ERROR as u32, |ps| ps.color_attr);
-                ApiResult::Normal(color)
-            }
-            424 => {
-                // GpiQueryBackColor(HPS hps) → LONG lColor (the value as set)
-                let hps = read_stack(4);
-                let color = self.shared.window_mgr.lock_or_recover()
-                    .ps_map.get(&hps).map_or(CLR_ERROR as u32, |ps| ps.back_color_attr);
-                ApiResult::Normal(color)
-            }
-            537 => {
-                // GpiSetMix(HPS hps, LONG lMixMode)
-                let hps = read_stack(4);
-                let mode = read_stack(8);
-                if Mix::from_fm(mode).is_none() { return ApiResult::Normal(GPI_ERROR); }
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                let Some(ps) = wm.ps_map.get_mut(&hps) else { return ApiResult::Normal(GPI_ERROR) };
-                ps.mix_mode = mode;
-                ApiResult::Normal(GPI_OK)
-            }
-            505 => {
-                // GpiSetBackMix(HPS hps, LONG lMixMode)
-                // Applies to the background box of character strings.
-                let hps = read_stack(4);
-                let mode = read_stack(8);
-                let valid = Mix::from_fm(mode).is_some()
-                    || mode == BM_SRCTRANSPARENT || mode == BM_DESTTRANSPARENT;
-                if !valid { return ApiResult::Normal(GPI_ERROR); }
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                let Some(ps) = wm.ps_map.get_mut(&hps) else { return ApiResult::Normal(GPI_ERROR) };
-                ps.back_mix = mode;
-                ApiResult::Normal(GPI_OK)
-            }
-            467 => {
-                // GpiQueryMix(HPS hps) → LONG lMixMode
-                let hps = read_stack(4);
-                let mode = self.shared.window_mgr.lock_or_recover()
-                    .ps_map.get(&hps).map_or(-1i32 as u32, |ps| ps.mix_mode); // FM_ERROR
-                ApiResult::Normal(mode)
-            }
-            425 => {
-                // GpiQueryBackMix(HPS hps) → LONG lMixMode
-                let hps = read_stack(4);
-                let mode = self.shared.window_mgr.lock_or_recover()
-                    .ps_map.get(&hps).map_or(-1i32 as u32, |ps| ps.back_mix); // BM_ERROR
-                ApiResult::Normal(mode)
-            }
             544 => {
                 // GpiSetPel(HPS hps, PPOINTL pptl) → LONG
                 // Sets one pel to the current colour with the current mix.
@@ -527,7 +458,8 @@ impl super::Loader {
                     else { return ApiResult::Normal(GPI_ERROR) };
                 let Some(t) = self.ps_target_checked(hps) else { return ApiResult::Normal(GPI_ERROR) };
                 let (x, y) = t.dev((x, y)); // world coordinates
-                self.draw_ps(&t, DrawOp::Pel { x, y, color: t.color, mix: t.mix });
+                let line = t.of(Prim::Line);
+                self.draw_ps(&t, DrawOp::Pel { x, y, color: line.color, mix: line.mix });
                 ApiResult::Normal(GPI_OK)
             }
             476 => {
@@ -572,34 +504,6 @@ impl super::Loader {
                 ApiResult::Normal(1) // TRUE
             }
 
-            513 => {
-                // GpiSetCharSet(HPS hps, LONG lcid) → BOOL
-                let hps = read_stack(4);
-                let lcid = read_stack(8);
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.char_set = lcid; }
-                ApiResult::Normal(1)
-            }
-            510 => {
-                // GpiSetCharBox(HPS hps, PSIZEF psizfxBox) → BOOL
-                // SIZEF = { FIXED cx; FIXED cy } where FIXED is 16.16 fixed-point.
-                let hps = read_stack(4);
-                let psizf = read_stack(8);
-                if psizf != 0 {
-                    let cx_fixed = self.guest_read::<i32>(psizf).unwrap_or(0);
-                    let cy_fixed = self.guest_read::<i32>(psizf.wrapping_add(4)).unwrap_or(0);
-                    let mut wm = self.shared.window_mgr.lock_or_recover();
-                    if let Some(ps) = wm.ps_map.get_mut(&hps) {
-                        // Convert 16.16 fixed-point to integer world units.
-                        ps.char_box = (cx_fixed >> 16, cy_fixed >> 16);
-                        ps.char_box_fx = Some((cx_fixed, cy_fixed));
-                        // Its width against its height widens or narrows
-                        // the glyphs (round nine P7).
-                        ps.text.width_milli = super::pm_text::char_box_width_milli(cx_fixed, cy_fixed);
-                    }
-                }
-                ApiResult::Normal(1)
-            }
 
             368 => {
                 // GpiCreateLogFont(HPS hps, PSTR8 pszLocalID, LONG lcid, PFATTRS pfatfs) → LONG
@@ -660,77 +564,14 @@ impl super::Loader {
                         ps.log_fonts.remove(&lcid);
                         ps.bitmap_ids.remove(&lcid);
                     }
-                    if lcid == LCID_ALL || ps.char_set == lcid { ps.char_set = 0; }
-                    if lcid == LCID_ALL || ps.pattern_set == lcid { ps.pattern_set = 0; }
+                    for set in [Attr::CharSet, Attr::MarkerSet, Attr::PatternSet] {
+                        if lcid == LCID_ALL || ps.attr(set) == lcid { ps.attrs.change((set, None)); }
+                    }
                 }
                 ApiResult::Normal(1)
             }
 
-            530 => {
-                // GpiSetLineType(HPS hps, LONG lLineType) → BOOL
-                // Applies to GpiLine (see `line_style`).
-                let hps = read_stack(4);
-                let lt = read_stack(8);
-                if lt > LINETYPE_ALTERNATE { return ApiResult::Normal(GPI_ERROR); }
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                let Some(ps) = wm.ps_map.get_mut(&hps) else { return ApiResult::Normal(GPI_ERROR) };
-                ps.line_type = lt;
-                ApiResult::Normal(GPI_OK)
-            }
-            459 => {
-                // GpiQueryLineType(HPS hps) → LONG
-                let hps = read_stack(4);
-                let lt = self.shared.window_mgr.lock_or_recover()
-                    .ps_map.get(&hps).map_or(LINETYPE_ERROR as u32, |ps| ps.line_type);
-                ApiResult::Normal(lt)
-            }
-            531 => {
-                // GpiSetLineWidth(HPS hps, FIXED fxLineWidth) → BOOL
-                // Cosmetic width: a multiple of the normal (one-pel) width
-                // (`LINEWIDTH_NORMAL`, `LINEWIDTH_THICK`); applies to lines,
-                // box outlines and arcs (see `cosmetic_pels`).
-                let (hps, width) = (read_stack(4), read_stack(8));
-                if (width as i32) < 0 { return ApiResult::Normal(GPI_ERROR); }
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                let Some(ps) = wm.ps_map.get_mut(&hps) else { return ApiResult::Normal(GPI_ERROR) };
-                ps.line_width = width;
-                ApiResult::Normal(GPI_OK)
-            }
-            460 => {
-                // GpiQueryLineWidth(HPS hps) → FIXED
-                let hps = read_stack(4);
-                let w = self.shared.window_mgr.lock_or_recover()
-                    .ps_map.get(&hps).map_or(LINEWIDTH_ERROR as u32, |ps| ps.line_width);
-                ApiResult::Normal(w)
-            }
-            532 => {
-                // GpiSetLineWidthGeom(HPS hps, LONG lLineWidth) → BOOL
-                // The width of stroked paths (GpiStrokePath / GpiModifyPath).
-                let (hps, width) = (read_stack(4), read_stack(8) as i32);
-                if width < 0 { return ApiResult::Normal(GPI_ERROR); }
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                let Some(ps) = wm.ps_map.get_mut(&hps) else { return ApiResult::Normal(GPI_ERROR) };
-                ps.line_width_geom = width;
-                ApiResult::Normal(GPI_OK)
-            }
-            461 => {
-                // GpiQueryLineWidthGeom(HPS hps) → LONG
-                let hps = read_stack(4);
-                let w = self.shared.window_mgr.lock_or_recover()
-                    .ps_map.get(&hps).map_or(LINEWIDTHGEOM_ERROR, |ps| ps.line_width_geom);
-                ApiResult::Normal(w as u32)
-            }
 
-            541 => {
-                // GpiSetPattern(HPS hps, LONG lPatternSymbol) → BOOL
-                // Fills of boxes and arcs and the pattern of GpiBitBlt use it.
-                let (hps, symbol) = (read_stack(4), read_stack(8));
-                if pm_shapes::pattern_rows(symbol).is_none() { return ApiResult::Normal(GPI_ERROR); }
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                let Some(ps) = wm.ps_map.get_mut(&hps) else { return ApiResult::Normal(GPI_ERROR) };
-                ps.pattern = symbol;
-                ApiResult::Normal(GPI_OK)
-            }
             508 => {
                 // GpiSetBitmapId(HPS hps, HBITMAP hbm, LONG lcid) → BOOL
                 // Tags a bitmap with a local identifier, for a pattern set
@@ -758,52 +599,6 @@ impl super::Loader {
                     .ps_map.get(&hps).and_then(|ps| ps.bitmap_ids.get(&lcid).copied()).unwrap_or(0);
                 ApiResult::Normal(h)
             }
-            543 => {
-                // GpiSetPatternSet(HPS hps, LONG lcid) → BOOL
-                // LCID_DEFAULT (the PATSYM_* symbols) or a tagged bitmap,
-                // whose lower-left 8 × 8 pels become the pattern; a font's
-                // local identifier is refused (not drawn yet).
-                let (hps, lcid) = (read_stack(4), read_stack(8));
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                let Some(ps) = wm.ps_map.get_mut(&hps) else { return ApiResult::Normal(GPI_ERROR) };
-                if lcid != 0 && !ps.bitmap_ids.contains_key(&lcid) {
-                    drop(wm);
-                    self.pm_error(vcpu_id, PMERR_INV_PATTERN_SET_ATTR);
-                    return ApiResult::Normal(GPI_ERROR);
-                }
-                ps.pattern_set = lcid;
-                ApiResult::Normal(GPI_OK)
-            }
-            475 => {
-                // GpiQueryPatternSet(HPS hps) → LONG
-                let hps = read_stack(4);
-                let p = self.shared.window_mgr.lock_or_recover()
-                    .ps_map.get(&hps).map_or(GPI_ALTERROR as u32, |ps| ps.pattern_set);
-                ApiResult::Normal(p)
-            }
-            473 => {
-                // GpiQueryPattern(HPS hps) → LONG
-                let hps = read_stack(4);
-                let p = self.shared.window_mgr.lock_or_recover()
-                    .ps_map.get(&hps).map_or(PATSYM_ERROR as u32, |ps| ps.pattern);
-                ApiResult::Normal(p)
-            }
-            542 => {
-                // GpiSetPatternRefPoint(HPS hps, PPOINTL pptlRefPoint) → BOOL
-                let hps = read_stack(4);
-                let Some(pt) = self.read_pointl(read_stack(8)) else { return ApiResult::Normal(GPI_ERROR) };
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                let Some(ps) = wm.ps_map.get_mut(&hps) else { return ApiResult::Normal(GPI_ERROR) };
-                ps.pattern_ref = pt;
-                ApiResult::Normal(GPI_OK)
-            }
-            474 => {
-                // GpiQueryPatternRefPoint(HPS hps, PPOINTL pptlRefPoint) → BOOL
-                let (hps, pptl) = (read_stack(4), read_stack(8));
-                let Some(pt) = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map(|ps| ps.pattern_ref)
-                    else { return ApiResult::Normal(GPI_ERROR) };
-                ApiResult::Normal(self.write_pointl(pptl, pt))
-            }
 
             400 => {
                 // GpiLoadFonts(HAB hab, PSZ pszFilename) → BOOL  (stub)
@@ -818,26 +613,6 @@ impl super::Loader {
                 ApiResult::Normal(1)
             }
 
-            430 => {
-                // GpiQueryCharBox(HPS hps, PSIZEF psizfxSize) → BOOL: the box
-                // GpiSetCharBox set, as given; before one is set, the current
-                // font's lEmInc × lEmHeight, which the PM Reference makes equal
-                // to the character box (GpiSetCharBox's remarks; unverified as
-                // the default). FALSE with PMERR_INV_HPS for no PS.
-                let hps = read_stack(4);
-                let psizf = read_stack(8);
-                let Some(set) = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map(|ps| ps.char_box_fx) else {
-                    return self.pm_fail(vcpu_id, PMERR_INV_HPS);
-                };
-                let (cx, cy) = set.unwrap_or_else(|| {
-                    let m = font::metrics(self.ps_font(hps));
-                    (m.max_char_width << 16, m.line_height << 16)
-                });
-                if self.guest_write::<i32>(psizf, cx).is_none() || self.guest_write::<i32>(psizf.wrapping_add(4), cy).is_none() {
-                    return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
-                }
-                ApiResult::Normal(1)
-            }
 
             453 => {
                 // GpiQueryFontMetrics(HPS hps, LONG lMetricsLength, PFONTMETRICS pfmMetrics) → BOOL
@@ -992,60 +767,6 @@ impl super::Loader {
                 ApiResult::Normal(GPI_OK)
             }
 
-            502 => {
-                // GpiSetArcParams(HPS hps, PARCPARAMS parcpArcParams) → BOOL
-                // ARCPARAMS: LONG lP, lQ, lR, lS.
-                let (hps, ptr) = (read_stack(4), read_stack(8));
-                let read = |i: u32| self.guest_read::<i32>(ptr.wrapping_add(4 * i));
-                let (Some(p), Some(q), Some(r), Some(s)) = (read(0), read(1), read(2), read(3))
-                    else { return ApiResult::Normal(GPI_ERROR) };
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                let Some(ps) = wm.ps_map.get_mut(&hps) else { return ApiResult::Normal(GPI_ERROR) };
-                ps.arc_params = ArcParams { p, q, r, s };
-                ApiResult::Normal(GPI_OK)
-            }
-            570 => {
-                // GpiSetDefArcParams(HPS hps, PARCPARAMS parcpArcParams) → BOOL:
-                // the default; current arc parameters at the old default
-                // follow it (the PM Reference: "if these are currently set
-                // to the default value"; TODO(unverified): equal to it).
-                let (hps, ptr) = (read_stack(4), read_stack(8));
-                let read = |i: u32| self.guest_read::<i32>(ptr.wrapping_add(4 * i));
-                let (Some(p), Some(q), Some(r), Some(s)) = (read(0), read(1), read(2), read(3)) else {
-                    self.pm_error(vcpu_id, PMERR_INV_COORDINATE);
-                    return ApiResult::Normal(GPI_ERROR);
-                };
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                let Some(ps) = wm.ps_map.get_mut(&hps) else {
-                    drop(wm);
-                    self.pm_error(vcpu_id, PMERR_INV_HPS);
-                    return ApiResult::Normal(GPI_ERROR);
-                };
-                let new = ArcParams { p, q, r, s };
-                if ps.arc_params == ps.default_arc { ps.arc_params = new; }
-                ps.default_arc = new;
-                ApiResult::Normal(GPI_OK)
-            }
-            567 => {
-                // GpiQueryDefArcParams(HPS hps, PARCPARAMS parcpArcParams) → BOOL
-                let (hps, ptr) = (read_stack(4), read_stack(8));
-                let Some(a) = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map(|ps| ps.default_arc) else {
-                    self.pm_error(vcpu_id, PMERR_INV_HPS);
-                    return ApiResult::Normal(GPI_ERROR);
-                };
-                let ok = [a.p, a.q, a.r, a.s].iter().enumerate()
-                    .all(|(i, &v)| self.guest_write::<i32>(ptr.wrapping_add(4 * i as u32), v).is_some());
-                ApiResult::Normal(if ok { GPI_OK } else { GPI_ERROR })
-            }
-            422 => {
-                // GpiQueryArcParams(HPS hps, PARCPARAMS parcpArcParams) → BOOL
-                let (hps, ptr) = (read_stack(4), read_stack(8));
-                let Some(a) = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map(|ps| ps.arc_params)
-                    else { return ApiResult::Normal(GPI_ERROR) };
-                let ok = [a.p, a.q, a.r, a.s].iter().enumerate()
-                    .all(|(i, &v)| self.guest_write::<i32>(ptr.wrapping_add(4 * i as u32), v).is_some());
-                ApiResult::Normal(if ok { GPI_OK } else { GPI_ERROR })
-            }
 
             // ── Logical colour tables ────────────────────────────────────────
             592 => {
@@ -1231,27 +952,26 @@ impl super::Loader {
             retain,
             draw,
             target,
-            color: ps.color,
-            back_color: ps.back_color,
-            mix: Mix::from_fm(ps.mix_mode).unwrap_or(Mix::Overpaint),
-            back_mix: background_mix(ps.back_mix),
+            paints: Prim::ALL.map(|prim| Paint {
+                color: ps.color(prim), back_color: ps.back_color(prim), mix: ps.mix(prim), back_mix: ps.back_mix(prim),
+            }),
             pos: ps.current_pos,
-            line_type: ps.line_type,
-            line_width: cosmetic_pels(ps.line_width),
+            line_type: ps.attr(Attr::LineType),
+            line_width: cosmetic_pels(ps.attr(Attr::LineWidth)),
             pattern: Pattern {
-                rows: ps.bitmap_ids.get(&ps.pattern_set).and_then(|h| wm.bitmaps.get(h))
+                rows: ps.bitmap_ids.get(&ps.attr(Attr::PatternSet)).and_then(|h| wm.bitmaps.get(h))
                     .map(|b| bitmap_pattern_rows(&b.surface.lock_or_recover()))
-                    .or_else(|| pm_shapes::pattern_rows(ps.pattern)).unwrap_or(Pattern::SOLID_ROWS),
-                fg: ps.color,
-                bg: ps.back_color,
+                    .or_else(|| pm_shapes::pattern_rows(ps.attr(Attr::Pattern))).unwrap_or(Pattern::SOLID_ROWS),
+                fg: ps.color(Prim::Area),
+                bg: ps.back_color(Prim::Area),
                 // The reference point is in world coordinates.
-                origin: xform.pt(ps.pattern_ref),
+                origin: xform.pt(ps.attr_pair(Attr::RefPoint)),
             },
-            arc_params: ps.arc_params,
+            arc_params: ps.arc_params(),
             // In world coordinates: the path is in device pels.
-            line_width_geom: xform.width(ps.line_width_geom),
-            line_end: ps.line_end,
-            line_join: ps.line_join,
+            line_width_geom: xform.width(ps.attr(Attr::GeomWidth) as i32),
+            line_end: ps.attr(Attr::LineEnd),
+            line_join: ps.attr(Attr::LineJoin),
             clip: match (wm.style_clip(ps.hwnd, ps.clip_out).filter(|_| ps.bitmap == 0), &ps.clip) {
                 (None, clip) => clip.clone(),
                 (Some(own), None) => Some(std::sync::Arc::new(own)),
@@ -1278,13 +998,6 @@ impl super::Loader {
     pub(super) fn write_pointl_at(&self, p: super::guest_ptr::GuestPtr, (x, y): (i32, i32)) -> bool {
         let bytes: Vec<u8> = [x, y].iter().flat_map(|v| v.to_le_bytes()).collect();
         self.write_bytes_at(p, &bytes).is_some()
-    }
-
-    /// Write a POINTL to guest memory; `GPI_OK` or `GPI_ERROR`.
-    fn write_pointl(&self, ptr: u32, (x, y): (i32, i32)) -> u32 {
-        let ok = self.guest_write::<i32>(ptr, x).is_some()
-            && self.guest_write::<i32>(ptr.wrapping_add(4), y).is_some();
-        if ok { GPI_OK } else { GPI_ERROR }
     }
 
     /// Draw an open path (arcs) with the current line attributes.
@@ -1353,7 +1066,6 @@ impl super::Loader {
         }
         ps.rgb_mode = format == LCOLF_RGB;
         ps.color_table.extend(entries);
-        ps.refresh_colors();
         GPI_OK
     }
 
@@ -1449,7 +1161,8 @@ impl super::Loader {
         if control == DRO_FILL || control == DRO_OUTLINEFILL { parts.push(true); }
         if control == DRO_OUTLINE || control == DRO_OUTLINEFILL { parts.push(false); }
         for fill in parts {
-            self.draw_ps(t, DrawOp::Box { x1, y1, x2, y2, color: t.color, fill, mix: t.mix });
+            let Paint { color, mix, .. } = t.of(if fill { Prim::Area } else { Prim::Line });
+            self.draw_ps(t, DrawOp::Box { x1, y1, x2, y2, color, fill, mix });
         }
     }
 
@@ -2090,11 +1803,11 @@ mod tests {
     /// rejected.
     #[test]
     fn test_gpi_mix_modes_combine_with_the_destination() {
-        use super::super::constants::{BM_LEAVEALONE, BM_SRCTRANSPARENT, FM_INVERT, FM_OVERPAINT, FM_XOR};
+        use super::super::constants::{BM_DEFAULT, BM_SRCTRANSPARENT, FM_DEFAULT, FM_INVERT, FM_XOR};
         let loader = Loader::new_mock();
         let (hwnd, hps, surface) = window_ps(&loader);
-        assert_eq!(call_gpi(&loader, 467, &[hps]), FM_OVERPAINT, "default foreground mix");
-        assert_eq!(call_gpi(&loader, 425, &[hps]), BM_LEAVEALONE, "default background mix");
+        assert_eq!(call_gpi(&loader, 467, &[hps]), FM_DEFAULT, "default foreground mix");
+        assert_eq!(call_gpi(&loader, 425, &[hps]), BM_DEFAULT, "default background mix");
 
         let ppt: u32 = 0x4000;
         let pel = |x, y| surface.lock().unwrap().pel(x, y).unwrap();
@@ -2306,6 +2019,7 @@ mod tests {
     /// A GpiSetCharBox character box resizes the current font.
     #[test]
     fn test_char_box_sets_font_size() {
+        use super::super::pm_attrs::Attr;
         use super::super::pm_types::WindowManager;
         use crate::gui::font::FontSpec;
         let mut wm = WindowManager::new();
@@ -2313,7 +2027,7 @@ mod tests {
         let hps = wm.create_ps(hwnd);
         let ps = wm.ps_map.get_mut(&hps).unwrap();
         assert_eq!(ps.current_font(), FontSpec::system());
-        ps.char_box = (0, 32);
+        ps.attrs.change((Attr::CharBox, Some(super::super::pm_attrs::Value::Two(0, 32 << 16))));
         assert_eq!(ps.current_font(), FontSpec { px: 32, ..FontSpec::system() });
     }
 
@@ -2399,7 +2113,7 @@ mod tests {
         let sources = [include_str!("pm_gpi.rs"), include_str!("pm_region.rs"), include_str!("pm_area.rs"),
                        include_str!("pm_text.rs"),
                        include_str!("pmspl.rs"), include_str!("pm_coords.rs"),
-                       include_str!("pm_psstate.rs"), include_str!("pm_palette.rs"), include_str!("pm_segment.rs")].concat();
+                       include_str!("pm_psstate.rs"), include_str!("pm_attrs.rs"), include_str!("pm_palette.rs"), include_str!("pm_segment.rs")].concat();
         assert_arms_match_ordinal_table(&sources, "Gpi", &[]);
     }
 

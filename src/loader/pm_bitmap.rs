@@ -7,6 +7,7 @@
 // bounds-checked helpers.
 
 pub use super::bitmap_codec::*;
+use super::pm_attrs::Prim;
 use super::constants;
 use crate::gui::surface::Surface;
 
@@ -611,7 +612,7 @@ impl super::Loader {
             let wm = self.shared.window_mgr.lock_or_recover();
             wm.ps_map.get(&hps).map(|ps| {
                 let mono = wm.bitmaps.get(&hbm).is_some_and(|b| b.bit_count == 1 && b.planes == 1);
-                mono.then(|| if fl & DBM_IMAGEATTRS != 0 { (ps.color, ps.back_color) }
+                mono.then(|| if fl & DBM_IMAGEATTRS != 0 { (ps.color(Prim::Image), ps.back_color(Prim::Image)) }
                     else { (ps.resolve_color(colors.0), ps.resolve_color(colors.1)) })
             })
         };
@@ -1192,15 +1193,15 @@ mod api_tests {
         assert_eq!(gpi(&l, 411, &[0xBAD, hmf, 0, 0, 0, 0, 0]), GPI_ERROR);
         assert_eq!(error(), PMERR_INV_HPS);
         gpi(&l, 517, &[mps, CLR_RED]);
-        let kept = l.shared.window_mgr.lock().unwrap().ps_map[&mps].color;
+        let kept = l.shared.window_mgr.lock().unwrap().ps_map[&mps].color(super::super::pm_attrs::Prim::Char);
         l.guest_write::<u32>(OPTIONS + 4 * 4, 2 /* RES_RESET */).unwrap();
         assert_eq!(gpi(&l, 411, &[mps, hmf, 9, OPTIONS, 0, 4, 0xFFFF_FFF0]), GPI_ERROR, "a description nowhere");
         assert_eq!(error(), PMERR_INVALID_PARAMETERS);
-        assert_eq!(l.shared.window_mgr.lock().unwrap().ps_map[&mps].color, kept, "a call that fails resets nothing");
+        assert_eq!(l.shared.window_mgr.lock().unwrap().ps_map[&mps].color(super::super::pm_attrs::Prim::Char), kept, "a call that fails resets nothing");
         l.guest_write::<u32>(OPTIONS + 4 * 4, 0).unwrap();
         // A reset: the presentation space's colour is the default again.
         gpi(&l, 517, &[mps, CLR_RED]);
-        let color = |hps: u32| l.shared.window_mgr.lock().unwrap().ps_map[&hps].color;
+        let color = |hps: u32| l.shared.window_mgr.lock().unwrap().ps_map[&hps].color(super::super::pm_attrs::Prim::Char);
         let red = color(mps);
         assert_eq!(play(9, OPTIONS), GPI_OK);
         assert_eq!(color(mps), red, "no reset unless asked");

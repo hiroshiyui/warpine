@@ -64,23 +64,32 @@ static void arc_checks( HPS hps )
     check( "and keeps it", a.lP, 3 );
 }
 
+/* The colour lines are drawn in: the bundle holds the default too. */
+static LONG line_color( HPS hps )
+{
+    LINEBUNDLE lb;
+    lb.lColor = CLR_ERROR;
+    GpiQueryAttrs( hps, PRIM_LINE, LBB_COLOR, &lb );
+    return( lb.lColor );
+}
+
 static void attr_checks( HPS hps )
 {
     LINEBUNDLE lb;
     lb.lColor = CLR_BLUE;
     check( "GpiSetDefAttrs: the line colour", GpiSetDefAttrs( hps, PRIM_LINE, LBB_COLOR, &lb ), TRUE );
-    check( "the current colour at the default follows it", GpiQueryColor( hps ), CLR_BLUE );
+    check( "the current colour at the default follows it", line_color( hps ), CLR_BLUE );
     GpiSetColor( hps, CLR_RED );
     lb.lColor = CLR_GREEN;
     GpiSetDefAttrs( hps, PRIM_LINE, LBB_COLOR, &lb );
-    check( "a set colour stays", GpiQueryColor( hps ), CLR_RED );
+    check( "a set colour stays", line_color( hps ), CLR_RED );
     lb.lColor = 0;
     check( "GpiQueryDefAttrs", GpiQueryDefAttrs( hps, PRIM_LINE, LBB_COLOR, &lb ) && lb.lColor == CLR_GREEN, TRUE );
     GpiSetAttrs( hps, PRIM_LINE, LBB_COLOR, LBB_COLOR, &lb );
-    check( "GpiSetAttrs' default mask takes it", GpiQueryColor( hps ), CLR_GREEN );
+    check( "GpiSetAttrs' default mask takes it", line_color( hps ), CLR_GREEN );
     GpiSetColor( hps, CLR_RED );
     GpiResetPS( hps, GRES_ATTRS );
-    check( "GpiResetPS takes it", GpiQueryColor( hps ), CLR_GREEN );
+    check( "GpiResetPS takes it", line_color( hps ), CLR_GREEN );
     lb.lColor = CLR_PINK;
     lb.usType = 99;
     check( "an invalid line type refused", GpiSetDefAttrs( hps, PRIM_LINE, LBB_COLOR | LBB_TYPE, &lb ), FALSE );

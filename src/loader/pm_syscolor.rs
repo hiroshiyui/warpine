@@ -312,6 +312,7 @@ mod tests {
         assert!(colors_from_text("").is_none());
     }
 
+    use super::super::pm_attrs::{Attr, Prim, Value};
     use super::*;
     use super::super::pm_error::error_id;
     use super::super::pm_types::OS2Message;
@@ -508,8 +509,8 @@ mod tests {
         let mut wm = loader.shared.window_mgr.lock_or_recover();
         let hps = wm.create_ps(0);
         let ps = wm.ps_map.get_mut(&hps).unwrap();
-        ps.set_back_color(SYSCLR_WINDOW as u32);
-        assert_eq!(ps.back_color, 0x0000_FF00);
-        assert_eq!(ps.back_color_attr, SYSCLR_WINDOW as u32, "the value as set is kept");
+        ps.attrs.change((Attr::BackColor(Prim::Area), Some(Value::One(SYSCLR_WINDOW as u32))));
+        assert_eq!(ps.back_color(Prim::Area), 0x0000_FF00);
+        assert_eq!(ps.attr(Attr::BackColor(Prim::Area)), SYSCLR_WINDOW as u32, "the value as set is kept");
     }
 }

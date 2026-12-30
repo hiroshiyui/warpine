@@ -30,6 +30,7 @@
 //! raster operation.
 
 use super::guest_ptr::GuestPtr;
+use super::pm_attrs::Prim;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use crate::gui::region::{RRect, RectOrder, Region, SetOp};
@@ -748,7 +749,7 @@ impl Loader {
             let color = if rop == DB_PATINVERT { DLG_BORDER_INACTIVE_COLOR } else { DLG_BORDER_ACTIVE_COLOR };
             (Pattern::solid(color), Pattern::solid(back), Mix::Overpaint)
         } else {
-            let Some(mix) = border_mix(rop, t.mix) else { return self.pm_fail(tid, PMERR_INV_DRAW_BORDER_OPTION) };
+            let Some(mix) = border_mix(rop, t.of(Prim::Area).mix) else { return self.pm_fail(tid, PMERR_INV_DRAW_BORDER_OPTION) };
             if fl & DB_AREAATTRS != 0 {
                 let p = t.pattern;
                 (p, Pattern { fg: p.bg, bg: p.fg, ..p }, mix)
@@ -878,6 +879,7 @@ impl Loader {
 
 #[cfg(test)]
 mod tests {
+    use super::super::pm_attrs::{Attr, Prim, Value};
     use super::super::pm_win::tests::call_pmwin;
     use super::*;
     use crate::loader::vm_backend::mock::MockVcpu;
@@ -1659,9 +1661,10 @@ mod tests {
         {
             let mut wm = loader.shared.window_mgr.lock_or_recover();
             let ps = wm.ps_map.get_mut(&hps).unwrap();
-            ps.color = 0x00FF00;
-            ps.back_color = 0x000000;
-            ps.mix_mode = FM_XOR;
+            for change in [(Attr::Color(Prim::Area), 0x00FF00), (Attr::BackColor(Prim::Area), CLR_BLACK as u32),
+                           (Attr::Mix(Prim::Area), FM_XOR)] {
+                ps.attrs.change((change.0, Some(Value::One(change.1))));
+            }
         }
         put_rect(&loader, RC, Rectl::new(0, 0, 10, 10));
         call(&loader, WIN_DRAW_BORDER, &[hps, RC, 1, 1, CLR_RED, CLR_BLUE, DB_AREAATTRS | DB_INTERIOR]);

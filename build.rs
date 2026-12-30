@@ -73,6 +73,7 @@ const PMGPI_SOURCES: &[&str] = &[
     "src/loader/pm_gpi.rs", "src/loader/pm_region.rs", "src/loader/pm_area.rs",
     "src/loader/pm_text.rs", "src/loader/pmspl.rs", "src/loader/pm_coords.rs",
     "src/loader/pm_psstate.rs",
+    "src/loader/pm_attrs.rs",
     "src/loader/pm_palette.rs",
     "src/loader/pm_segment.rs",
 ];
