@@ -610,9 +610,9 @@ pub(crate) enum ChainThen {
     /// A frame answered `WM_QUERYTRACKINFO` (ADR-0089 phase 2): its answer
     /// noted, the `WM_TRACKFRAME` call made again to start the tracking.
     TrackFrameInfo { ordinal: u32 },
-    /// An MLE's owner answered its overflow notification (`pm_controls.rs`):
-    /// TRUE types the refused key `(mp1, mp2)` again.
-    MleOverflow { hwnd: u32, mp1: u32, mp2: u32 },
+    /// The owner of an MLE or entry field answered its overflow notification
+    /// (`pm_controls.rs`): TRUE does the refused message again.
+    EditOverflow { hwnd: u32, msg: u32, mp1: u32, mp2: u32 },
     /// Messages of `DrgDrag`'s conversation (`pm_drag.rs`): go on with the
     /// step's next messages, or record the `DM_DRAGOVER` reply and wait
     /// for the next input, or end.
@@ -731,7 +731,7 @@ impl ChainThen {
     pub(crate) fn acting_window(&self) -> Option<u32> {
         match *self {
             ChainThen::ContainerSort { hwnd, .. } | ChainThen::ContainerFilter { hwnd, .. }
-            | ChainThen::MleOverflow { hwnd, .. } | ChainThen::HelpAfterHooks { hwnd, .. } => Some(hwnd),
+            | ChainThen::EditOverflow { hwnd, .. } | ChainThen::HelpAfterHooks { hwnd, .. } => Some(hwnd),
             ChainThen::DialogMnemonic { dlg } => Some(dlg),
             _ => None,
         }
@@ -1115,7 +1115,7 @@ impl Loader {
                 self.dialog_started(chain.tid, hwnd_dlg, hmq, dlg_proc, modal, owner, chain.last),
             ChainThen::DialogItemCreated { hwnd_dlg, hmq, dlg_proc, modal, params } =>
                 self.dialog_item_created(chain.tid, (hwnd_dlg, hmq), dlg_proc, params, modal, self.whole_answer(chain)),
-            ChainThen::MleOverflow { hwnd, mp1, mp2 } => self.mle_overflow_done(hwnd, (mp1, mp2), chain.last),
+            ChainThen::EditOverflow { hwnd, msg, mp1, mp2 } => self.overflow_answered(hwnd, msg, (mp1, mp2), chain.last),
             ChainThen::TrackFrameInfo { ordinal } => {
                 self.track_frame_info_done(chain.tid, chain.last);
                 ChainEnd::Rerun(ordinal)
@@ -1570,7 +1570,7 @@ mod tests {
         for then in [ChainThen::ContainerSort { hwnd: GONE, job: 1, ret: 0, keep: false },
                      ChainThen::ContainerFilter { hwnd: GONE, job: 1 },
                      ChainThen::DialogMnemonic { dlg: GONE },
-                     ChainThen::MleOverflow { hwnd: GONE, mp1: 0, mp2: 0 },
+                     ChainThen::EditOverflow { hwnd: GONE, msg: 0, mp1: 0, mp2: 0 },
                      ChainThen::HelpAfterHooks { hwnd: GONE, mode: 0, topic: 0, sub: 0 }] {
             assert_eq!(then.acting_window(), Some(GONE));
             let chain = CallChain::new(0, Vec::new(), false, then);

@@ -86,7 +86,7 @@ fn leave_of_chain(then: &ChainThen) -> Leave {
         ChainThen::Return(_) | ChainThen::ReturnRaised(_) | ChainThen::ReturnWide(_) | ChainThen::ReturnLast
         | ChainThen::ReturnStopped | ChainThen::Again { .. } | ChainThen::SendHooked { .. } | ChainThen::MinMaxAsked { .. } | ChainThen::FrameAsked { .. } | ChainThen::PlaceAdjusted | ChainThen::PlaceMeasured | ChainThen::Message { .. }
         | ChainThen::Accelerator { .. } | ChainThen::Substituted { .. }
-        | ChainThen::DialogMnemonic { .. } | ChainThen::MleOverflow { .. } | ChainThen::SomStoreLast { .. }
+        | ChainThen::DialogMnemonic { .. } | ChainThen::EditOverflow { .. } | ChainThen::SomStoreLast { .. }
         | ChainThen::SomFindClassNamed { .. } | ChainThen::SomFindInFile { .. }
         | ChainThen::SomIrRepository { .. } | ChainThen::HelpSubitemNotFound { .. } | ChainThen::HelpKeys { .. }
         | ChainThen::HelpAfterHooks { .. } => Leave::Nothing,
@@ -277,7 +277,7 @@ impl Loader {
         match chain.then {
             ChainThen::Return(_) | ChainThen::ReturnRaised(_) | ChainThen::ReturnWide(_) | ChainThen::ReturnLast
             | ChainThen::ReturnStopped | ChainThen::Again { .. } | ChainThen::SendHooked { .. } | ChainThen::MinMaxAsked { .. } | ChainThen::FrameAsked { .. } | ChainThen::PlaceAdjusted | ChainThen::PlaceMeasured | ChainThen::Message { .. } | ChainThen::Accelerator { .. } | ChainThen::Substituted { .. }
-            | ChainThen::DialogMnemonic { .. } | ChainThen::MleOverflow { .. } | ChainThen::SomStoreLast { .. }
+            | ChainThen::DialogMnemonic { .. } | ChainThen::EditOverflow { .. } | ChainThen::SomStoreLast { .. }
             | ChainThen::SomFindClassNamed { .. } | ChainThen::SomFindInFile { .. }
             | ChainThen::SomIrRepository { .. } | ChainThen::HelpSubitemNotFound { .. } | ChainThen::HelpKeys { .. }
             | ChainThen::HelpAfterHooks { .. } | ChainThen::StartProcess => {}

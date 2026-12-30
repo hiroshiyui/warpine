@@ -163,6 +163,26 @@ fn template_string(data: &[u8], off: u16, cch: u16, codepage: u32, decode: Decod
     decode(bytes, codepage)
 }
 
+/// The style bits of a static control's kind, and the kinds showing a
+/// picture (`SS_ICON`, `SS_BITMAP`, `SS_SYSICON` of `<pmwin.h>`).
+const SS_KIND_MASK: u32 = 0x003F;
+const SS_PICTURE_KINDS: [u32; 3] = [0x0003, 0x0004, 0x000B];
+/// The first byte of a picture's name given as a number: its id follows,
+/// the low byte first (PM Reference, `SS_ICON`).
+const PICTURE_ID_MARK: u8 = 0xFF;
+
+/// The id `raw`, the start of a text, gives as a number: `0xFF`, low byte,
+/// high byte.
+pub fn numbered_picture(raw: &[u8]) -> Option<u16> {
+    match raw { [PICTURE_ID_MARK, lo, hi, ..] => Some(u16::from_le_bytes([*lo, *hi])), _ => None }
+}
+
+/// Whether a control of `class` and `style` is a static one whose text
+/// names a picture.
+pub fn shows_named_picture(class: &str, style: u32) -> bool {
+    class == "WC_STATIC" && SS_PICTURE_KINDS.contains(&(style & SS_KIND_MASK))
+}
+
 /// Take `cost` bytes of `budget` for `value`, or nothing (`T::default()`)
 /// when it does not fit.
 fn within_budget<T: Default>(value: T, cost: usize, budget: &mut usize) -> T {
@@ -183,7 +203,14 @@ fn read_item(data: &[u8], off: usize, codepage: u32, decode: Decode, class_atom:
         0 => class_atom(w(DI_OFF_CLASS)),
         cch => template_string(data, w(DI_OFF_CLASS), cch, codepage, decode, budget),
     };
-    let text = template_string(data, w(DI_OFF_TEXT), w(DI_CCH_TEXT), codepage, decode, budget);
+    let style = u32_at(item, DI_STYLE).unwrap_or(0);
+    let numbered = data.get(w(DI_OFF_TEXT) as usize..).and_then(numbered_picture)
+        .filter(|_| shows_named_picture(&class_name, style));
+    let text = match numbered {
+        // Kept in the other form the page has, as a text can hold it.
+        Some(id) => format!("#{id}"),
+        None => template_string(data, w(DI_OFF_TEXT), w(DI_CCH_TEXT), codepage, decode, budget),
+    };
     let pres_params = match w(DI_OFF_PRESPARAMS) {
         NO_OFFSET => Vec::new(),
         off => data.get(off as usize..).map_or_else(Vec::new, parse_presparams),
@@ -201,7 +228,7 @@ fn read_item(data: &[u8], off: usize, codepage: u32, decode: Decode, class_atom:
         cx: w(DI_CX) as i16,
         cy: w(DI_CY) as i16,
         id: w(DI_ID),
-        style: u32_at(item, DI_STYLE).unwrap_or(0),
+        style,
         parent: None,
         pres_params,
         ctl_data,

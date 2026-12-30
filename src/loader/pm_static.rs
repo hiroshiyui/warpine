@@ -22,21 +22,26 @@
 //!   `PP_FOREGROUNDCOLOR`, else `SYSCLR_WINDOWFRAME`; the background is
 //!   `PP_BACKGROUNDCOLOR`, else what is behind the control (the dialog face
 //!   or a client's white). Unverified: PM's exact default colours.
-//! * `SS_ICON`: the text "#id" names an `RT_POINTER` resource of the
-//!   executable; `SS_SYSICON`: "#id" names a system pointer (`SPTR_ICON*`
-//!   have pictures). `SS_BITMAP`: "#id" names an `RT_BITMAP` resource. The
-//!   picture is drawn at the control's top-left corner, clipped to the
-//!   control; with `SS_AUTOSIZE`, or when the control has no size, the
-//!   control first takes the picture's size, its top-left corner staying
-//!   (unverified: where PM anchors it, and whether it centres an icon).
+//! * `SS_ICON`: the text "#id", or the bytes 0xFF, id low, id high, names
+//!   an `RT_POINTER` resource of the executable; `SS_SYSICON`: a system
+//!   pointer (`SPTR_ICON*` have pictures); `SS_BITMAP`: an `RT_BITMAP`
+//!   resource. `SM_SETHANDLE` shows another picture. It is drawn at the
+//!   control's top-left corner, clipped to the control. The control takes
+//!   an icon's size, and with `SS_AUTOSIZE`, or when it was made without a
+//!   size, a bit map's, its top-left corner staying (unverified: where PM
+//!   anchors it).
 //!   Resources come from the module the control's dialog was loaded from
 //!   (`WinLoadDlg`'s `hmod`), else the executable (round seven P5).
 
 use super::constants::*;
 use super::managers::EXE_RESOURCE_MODULE;
 use super::mutex_ext::MutexExt;
+use super::guest_ptr::GuestPtr;
+use super::pm_pointer::PointerManager;
+use crate::gui::pointer::PointerShape;
 use super::pm_presparam::{PP_BACKGROUNDCOLOR, PP_FOREGROUNDCOLOR};
-use super::{control_label, Loader, Painter, CONTROL_BORDER_COLOR, CONTROL_LINE_H, CONTROL_TEXT_INSET};
+use crate::lx::header::{RT_BITMAP, RT_POINTER};
+use super::{control_label, ApiResult, Loader, Painter, CONTROL_BORDER_COLOR, CONTROL_LINE_H, CONTROL_TEXT_INSET};
 use crate::gui::surface::{AreaFill, DrawOp, Mix, Pattern};
 
 // ── <pmwin.h> ────────────────────────────────────────────────────────────────
@@ -62,6 +67,10 @@ const SS_KIND_MASK: u32 = 0x003F;
 const HALFTONE_TEXT_COLOR: u32 = 0x0080_8080;
 /// The 50 % checkerboard of the halftone styles.
 const HALFTONE_ROWS: [u8; 8] = [0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55];
+/// A width or height at a control's creation that asks for its contents'.
+pub(super) const FIT_CONTENTS: i32 = -1;
+/// The bytes of a picture's name given as a number.
+const NUMBERED_PICTURE_LEN: usize = 3;
 /// Largest picture a static control draws (pels per side).
 const MAX_PICTURE_DIM: u32 = 1024;
 
@@ -143,14 +152,41 @@ pub fn wrapped_rows(text: &str, width: i32, measure: &dyn Fn(&str) -> i32) -> Ve
     out
 }
 
+/// Whether a static control of `kind` shows a picture.
+fn shows_a_picture(kind: StaticKind) -> bool {
+    matches!(kind, StaticKind::Icon | StaticKind::SysIcon | StaticKind::Bitmap)
+}
+
+/// Whether a static control of `style` has the size of its contents:
+/// `SS_AUTOSIZE`, an icon ("resized to the size of the icon"), and a
+/// picture's when it was made with none.
+fn fits_its_contents(style: u32, no_size: bool) -> bool {
+    let kind = static_kind(style);
+    style & SS_AUTOSIZE != 0 || matches!(kind, StaticKind::Icon | StaticKind::SysIcon) || no_size && shows_a_picture(kind)
+}
+
+/// The pels of bit map `s`, at most [`MAX_PICTURE_DIM`] either way.
+fn bitmap_picture(s: &crate::gui::surface::Surface) -> Option<Picture> {
+    let (w, h) = (s.width.min(MAX_PICTURE_DIM), s.height.min(MAX_PICTURE_DIM));
+    let mut pels = Vec::with_capacity((w * h) as usize);
+    for row in (0..h as i32).rev() {
+        pels.extend(s.row_pels(row)?.get(..w as usize)?.iter().map(|&c| 0xFF00_0000 | c));
+    }
+    Some(Picture { w, h, pels, hi: None })
+}
+
 /// A picture's pels, top row first (`None` = transparent).
-struct Picture {
+pub(super) struct Picture {
     w: u32,
     h: u32,
     /// ARGB, top row first (alpha in the high byte; 0 transparent).
     pels: Vec<u32>,
     /// The same picture larger, for a surface at a scale (HiDPI step 5).
     hi: Option<std::sync::Arc<crate::gui::surface::HostImage>>,
+}
+
+impl Picture {
+    pub(super) fn size(&self) -> (i32, i32) { (self.w as i32, self.h as i32) }
 }
 
 impl Loader {
@@ -240,14 +276,11 @@ impl Loader {
                 }
             }
             kind @ (StaticKind::Icon | StaticKind::SysIcon | StaticKind::Bitmap) => {
-                let module = self.picture_module(hwnd);
-                let picture = resource_id(text).and_then(|id| self.static_picture(kind, module, id));
-                let Some(pic) = picture else {
+                let handle = self.shared.window_mgr.lock_or_recover().get_window(hwnd).map_or(0, |w| w.picture);
+                let Some(pic) = self.picture_of(hwnd, kind, handle, text) else {
                     self.fill_background(p, hwnd, (x, y, x + cx, y + cy), bg, false);
                     return;
                 };
-                let rect = self.autosize_static(hwnd, style, rect, (pic.w as i32, pic.h as i32));
-                let (x, y, cx, cy) = rect;
                 // Behind the picture's transparent pels, a wallpaper too.
                 self.fill_background(p, hwnd, (x, y, x + cx - 1, y + cy - 1), bg, false);
                 // Top-left corner, clipped to the control.
@@ -312,20 +345,180 @@ impl Loader {
         control_label(p, tx, line_y, text, max_w);
     }
 
-    /// With `SS_AUTOSIZE`, or when the control has no size, it takes the
-    /// picture's size `(w, h)` with its top-left corner in place. Returns
-    /// the rectangle to paint.
-    fn autosize_static(&self, hwnd: u32, style: u32, (x, y, cx, cy): (i32, i32, i32, i32), (w, h): (i32, i32))
-        -> (i32, i32, i32, i32) {
-        if style & SS_AUTOSIZE == 0 && cx > 0 && cy > 0 || (cx, cy) == (w, h) {
-            return (x, y, cx, cy);
+    /// What WinCreateWindow was asked for a new control's width and height:
+    /// a static control showing a picture takes the picture's size, as
+    /// `SS_ICON` says and with `SS_AUTOSIZE`, or when it was given none; one
+    /// with a text its text's, with `SS_AUTOSIZE`; a button of
+    /// `BS_AUTOSIZE` or entry field of `ES_AUTOSIZE` its contents' where it
+    /// was given -1.
+    pub(super) fn fit_new_control(&self, hwnd: u32, (cx, cy): (i32, i32)) {
+        let Some((class, style)) = self.shared.window_mgr.lock_or_recover().get_window(hwnd)
+            .map(|w| (w.class_name.clone(), w.style)) else { return };
+        match class.as_str() {
+            "WC_STATIC" if fits_its_contents(style, cx <= 0 || cy <= 0) => { self.fit_control(hwnd, true, true); }
+            "WC_BUTTON" if style & BS_AUTOSIZE != 0 => {
+                let (w, h) = (cx == FIT_CONTENTS, cy == FIT_CONTENTS);
+                if w || h { self.fit_control(hwnd, w, h); }
+            }
+            "WC_ENTRYFIELD" if style & ES_AUTOSIZE != 0 => {
+                let (w, h) = (cx == FIT_CONTENTS, cy == FIT_CONTENTS);
+                if w || h { self.fit_control(hwnd, w, h); }
+            }
+            _ => {}
         }
-        let mut wm = self.shared.window_mgr.lock_or_recover();
-        if let Some(win) = wm.get_window_mut(hwnd) {
-            win.y += win.cy - h;
-            (win.cx, win.cy) = (w, h);
+        // A size of -1 is one only for what is above.
+        if let Some(w) = self.shared.window_mgr.lock_or_recover().get_window_mut(hwnd) {
+            (w.cx, w.cy) = (w.cx.max(0), w.cy.max(0));
         }
-        (x, y + cy - h, w, h)
+    }
+
+    /// [`Self::fit_new_control`] for the items dialog `dialog` was made with.
+    pub(super) fn fit_dialog_controls(&self, dialog: u32) {
+        let controls: Vec<(u32, (i32, i32))> = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let mut found = vec![dialog];
+            let mut i = 0;
+            while i < found.len() {
+                if let Some(w) = wm.get_window(found[i]) { found.extend(w.children.iter().copied()); }
+                i += 1;
+            }
+            found[1..].iter().filter_map(|&h| {
+                let w = wm.get_window(h)?;
+                (w.class_name.starts_with("WC_")).then_some((h, (w.cx, w.cy)))
+            }).collect()
+        };
+        for (h, size) in controls { self.fit_new_control(h, size); }
+    }
+
+    /// Give static control or button `hwnd` the width and / or height its
+    /// contents take. A static control's top left corner stays (Warpine's
+    /// own, unverified), a button's or entry field's bottom left. FALSE where the contents
+    /// have no size.
+    pub(super) fn fit_control(&self, hwnd: u32, width: bool, height: bool) -> bool {
+        let Some((x, y, cx, cy, class)) = self.shared.window_mgr.lock_or_recover().get_window(hwnd)
+            .map(|w| (w.x, w.y, w.cx, w.cy, w.class_name.clone())) else { return false };
+        let contents = match class.as_str() {
+            "WC_BUTTON" => self.button_contents_size(hwnd),
+            "WC_ENTRYFIELD" => self.entry_contents_size(hwnd),
+            _ => self.static_contents_size(hwnd),
+        };
+        let Some((w, h)) = contents else { return false };
+        let to = (if width { w } else { cx }, if height { h } else { cy });
+        if to == (cx, cy) { return true; }
+        let y = if class != "WC_STATIC" { y } else { y.saturating_add(cy.max(0)).saturating_sub(to.1) };
+        self.set_window_pos(hwnd, 0, x, y, to.0, to.1, SWP_SIZE | SWP_MOVE);
+        true
+    }
+
+    /// The size of static control `hwnd`'s picture, or text: its lines, as
+    /// they are broken with `DT_WORDBREAK` in the width it has.
+    fn static_contents_size(&self, hwnd: u32) -> Option<(i32, i32)> {
+        let (style, text, cx, handle, font) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let w = wm.get_window(hwnd)?;
+            (w.style, w.text.clone(), w.cx, w.picture, self.control_face(&wm, hwnd))
+        };
+        let kind = static_kind(style);
+        if shows_a_picture(kind) { return self.picture_of(hwnd, kind, handle, &text).map(|p| p.size()); }
+        if kind != StaticKind::Text { return None; }
+        let shown_w = |s: &str| crate::gui::font::text_width(&super::pm_dialog::mnemonic_label(s).0, font);
+        if style & DT_WORDBREAK == 0 { return Some((shown_w(&text), CONTROL_LINE_H)); }
+        let rows = wrapped_rows(&text, if cx > 0 { cx } else { i32::MAX }, &shown_w);
+        let widest = rows.iter().map(|r| shown_w(r)).max().unwrap_or(0);
+        Some((if cx > 0 { cx } else { widest }, i32::try_from(rows.len()).ok()?.saturating_mul(CONTROL_LINE_H)))
+    }
+
+    /// Static control `hwnd` was given a text: what it names is its picture
+    /// now, whatever `SM_SETHANDLE` gave it, and its size follows.
+    pub(super) fn static_text_changed(&self, hwnd: u32) {
+        let style = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let Some(w) = wm.get_window_mut(hwnd).filter(|w| w.class_name == "WC_STATIC") else { return };
+            w.picture = 0;
+            w.style
+        };
+        if fits_its_contents(style, false) { self.fit_control(hwnd, true, true); }
+    }
+
+    /// `SM_SETHANDLE` / `SM_QUERYHANDLE` to static control `hwnd`: the icon
+    /// or bit map it shows. Both answer its handle, NULLHANDLE for a control
+    /// of another style, without a picture, or for a handle that is none.
+    /// `SM_SETHANDLE` with NULLHANDLE goes back to what the text names
+    /// (Warpine's own, unverified).
+    pub(super) fn static_message(&self, hwnd: u32, msg: u32, handle: u32) -> ApiResult {
+        let Some((style, text, shown)) = self.shared.window_mgr.lock_or_recover().get_window(hwnd)
+            .map(|w| (w.style, w.text.clone(), w.picture)) else { return ApiResult::Normal(0) };
+        let kind = static_kind(style);
+        if !shows_a_picture(kind) { return ApiResult::Normal(0); }
+        if msg == SM_QUERYHANDLE {
+            if shown != 0 { return ApiResult::Normal(shown); }
+            let named = resource_id(&text).and_then(|id| match kind {
+                StaticKind::Bitmap => self.named_picture(RT_BITMAP, self.picture_module(hwnd), id),
+                StaticKind::Icon => self.named_picture(RT_POINTER, self.picture_module(hwnd), id),
+                _ => crate::gui::assets::icon_argb(u32::from(id)).map(|_| PointerManager::system_handle(u32::from(id))),
+            });
+            return ApiResult::Normal(named.unwrap_or(0));
+        }
+        if handle != 0 && self.shown_picture(kind, handle).is_none() {
+            let error = if kind == StaticKind::Bitmap { PMERR_INV_HBITMAP } else { PMERR_INVALID_HPTR };
+            return self.pm_fail(super::interrupt::current_vcpu().unwrap_or(0), error);
+        }
+        if let Some(w) = self.shared.window_mgr.lock_or_recover().get_window_mut(hwnd) { w.picture = handle; }
+        if fits_its_contents(style, false) { self.fit_control(hwnd, true, true); }
+        self.repaint_control(hwnd);
+        ApiResult::Normal(handle)
+    }
+
+    /// A text a program gives a control of `class` and `style`: the number
+    /// naming a static control's picture (`0xFF`, low byte, high byte) as
+    /// `#n`.
+    pub(super) fn control_text_at(&self, class: &str, style: u32, p: GuestPtr, codepage: u32) -> String {
+        if !p.is_null() && super::res_templates::shows_named_picture(class, style)
+            && let Some(id) = self.read_bytes_at(p, NUMBERED_PICTURE_LEN).as_deref().and_then(super::res_templates::numbered_picture) {
+            return format!("#{id}");
+        }
+        self.window_text_at(p, codepage)
+    }
+
+    /// The handle of the picture `id` of `module`, an `RT_BITMAP` or
+    /// `RT_POINTER` resource, loaded when it is first asked for. It is kept,
+    /// one for each resource, unless the program destroys it.
+    pub(super) fn named_picture(&self, resource: u16, module: u32, id: u16) -> Option<u32> {
+        let key = (resource, module, id);
+        let kept = self.shared.window_mgr.lock_or_recover().named_pictures.get(&key).copied();
+        let kind = if resource == RT_BITMAP { StaticKind::Bitmap } else { StaticKind::Icon };
+        if let Some(h) = kept && self.shown_picture(kind, h).is_some() { return Some(h); }
+        let handle = if resource == RT_BITMAP {
+            self.gpi_load_bitmap(module, u32::from(id), 0, 0)
+        } else {
+            self.load_named_pointer(super::interrupt::current_vcpu().unwrap_or(0), module, id).unwrap_or(0)
+        };
+        if handle == 0 { return None; }
+        self.shared.window_mgr.lock_or_recover().named_pictures.insert(key, handle);
+        Some(handle)
+    }
+
+    /// The picture static control `hwnd` of `kind` shows: `handle`'s, or
+    /// the one its `text` names.
+    fn picture_of(&self, hwnd: u32, kind: StaticKind, handle: u32, text: &str) -> Option<Picture> {
+        if handle != 0 { return self.shown_picture(kind, handle); }
+        self.static_picture(kind, self.picture_module(hwnd), resource_id(text)?)
+    }
+
+    /// The pels of bit map or icon `handle`; `None` when it is none.
+    pub(super) fn shown_picture(&self, kind: StaticKind, handle: u32) -> Option<Picture> {
+        if kind == StaticKind::Bitmap {
+            let surface = self.shared.window_mgr.lock_or_recover().bitmaps.get(&handle).map(|b| b.surface.clone())?;
+            let s = surface.lock_or_recover();
+            return bitmap_picture(&s);
+        }
+        let shape = self.shared.pointers.lock_or_recover().shape(handle)?;
+        match shape {
+            PointerShape::Image(img) => Some(Picture { w: img.width, h: img.height,
+                pels: crate::gui::assets::rgba_to_argb(&img.rgba), hi: img.hi.clone() }),
+            PointerShape::System(_) => self.static_picture(StaticKind::SysIcon, EXE_RESOURCE_MODULE,
+                u16::try_from(handle.wrapping_sub(PointerManager::system_handle(0))).ok()?),
+        }
     }
 
     /// The module a static control `hwnd`'s picture comes from: that of
@@ -369,13 +562,7 @@ impl Loader {
                     .find(module, crate::lx::header::RT_BITMAP, id)?;
                 let bytes = self.guest_read_bytes(res.0, res.1 as usize)?;
                 let (_, s) = super::pm_bitmap::parse_bitmap_resource(&bytes)?;
-                let (w, h) = (s.width.min(MAX_PICTURE_DIM), s.height.min(MAX_PICTURE_DIM));
-                let mut pels = Vec::with_capacity((w * h) as usize);
-                for row in (0..h as i32).rev() {
-                    let r = s.row_pels(row)?;
-                    pels.extend(r[..w as usize].iter().map(|&c| 0xFF00_0000 | c));
-                }
-                Some(Picture { w, h, pels, hi: None })
+                bitmap_picture(&s)
             }
             _ => None,
         }
@@ -444,10 +631,123 @@ mod tests {
             (frame, ctl)
         };
         let s = loader.shared.window_mgr.lock_or_recover().frame_surface(frame).unwrap();
+        loader.fit_new_control(ctl, (50, cy));
         s.lock_or_recover().record = Some(Vec::new());
         loader.dispatch_builtin_control(ctl, WM_PAINT, 0, 0);
         let ops = s.lock_or_recover().record.take().unwrap();
         (ops, ctl)
+    }
+
+    /// A static control of `style` and `text` at (10, 10), 50 × 30 pels, in
+    /// a dialog; the module's bitmap 5 is 24 × 16 pels, its bitmap 6 8 × 8.
+    fn a_static(style: u32, text: &str) -> (Loader, u32) {
+        const AT: u32 = 0x0300_0000;
+        let loader = Loader::new_mock();
+        for (at, id, b) in [(AT, 5, one_bit_bitmap(24, 16)), (AT + 0x1000, 6, one_bit_bitmap(8, 8))] {
+            loader.guest_write_bytes(at, &b).unwrap();
+            loader.shared.resource_mgr.lock_or_recover().add(EXE_RESOURCE_MODULE, RT_BITMAP, id, at, b.len() as u32);
+        }
+        let ctl = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let dlg = wm.create_window(super::super::pm_types::WindowManager::DIALOG_CLASS.into(), 0, 0);
+            let w = wm.get_window_mut(dlg).unwrap();
+            (w.cx, w.cy, w.visible) = (200, 100, true);
+            let ctl = wm.create_window("WC_STATIC".into(), dlg, 0);
+            let w = wm.get_window_mut(ctl).unwrap();
+            (w.x, w.y, w.cx, w.cy, w.style, w.text, w.visible) = (10, 10, 50, 30, style, text.into(), true);
+            ctl
+        };
+        (loader, ctl)
+    }
+
+    fn place(l: &Loader, h: u32) -> (i32, i32, i32, i32) {
+        let wm = l.shared.window_mgr.lock_or_recover();
+        let w = wm.get_window(h).unwrap();
+        (w.x, w.y, w.cx, w.cy)
+    }
+
+    fn send(l: &Loader, h: u32, msg: u32, mp1: u32) -> u32 {
+        match l.dispatch_builtin_control(h, msg, mp1, 0) { ApiResult::Normal(v) => v, _ => panic!("answered at once") }
+    }
+
+    /// PM Reference, `SS_AUTOSIZE` and `SS_ICON`: the control takes the size
+    /// of its contents, when it is made and when they change, its top left
+    /// corner staying; painting changes nothing.
+    #[test]
+    fn a_static_takes_the_size_of_its_contents() {
+        let font = super::super::pm_controls::system_font(437);
+        let w = |s: &str| crate::gui::font::text_width(s, font);
+        let (l, h) = a_static(SS_TEXT | SS_AUTOSIZE, "Some text");
+        l.fit_new_control(h, (50, 30));
+        assert_eq!(place(&l, h), (10, 40 - CONTROL_LINE_H, w("Some text"), CONTROL_LINE_H));
+        l.set_window_text(h, "A longer text than that".into());
+        assert_eq!(place(&l, h), (10, 40 - CONTROL_LINE_H, w("A longer text than that"), CONTROL_LINE_H));
+        // Without the style it keeps the size it was made with.
+        let (l, h) = a_static(SS_TEXT, "Some text");
+        l.fit_new_control(h, (50, 30));
+        assert_eq!(place(&l, h), (10, 10, 50, 30));
+        // An icon's size always, a bit map's with SS_AUTOSIZE.
+        let n = super::super::pm_msgbox::MSGBOX_ICON_SIZE;
+        let (l, h) = a_static(SS_SYSICON, &format!("#{SPTR_ICONINFORMATION}"));
+        l.fit_new_control(h, (50, 30));
+        assert_eq!(place(&l, h), (10, 40 - n, n, n));
+        for (style, asked, size) in [(SS_BITMAP, 30, (10, 10, 50, 30)), (SS_BITMAP, 0, (10, 24, 24, 16)),
+                                     (SS_BITMAP | SS_AUTOSIZE, 30, (10, 24, 24, 16))] {
+            let (l, h) = a_static(style, "#5");
+            l.fit_new_control(h, (50, asked));
+            send(&l, h, WM_PAINT, 0);
+            assert_eq!(place(&l, h), size, "{style:#x}, {asked} high");
+        }
+    }
+
+    /// PM Reference, `SM_SETHANDLE` and `SM_QUERYHANDLE`: the handle of the
+    /// icon or bit map shown; NULLHANDLE for a control of another style, no
+    /// picture, or a handle of another kind.
+    #[test]
+    fn a_statics_picture_is_set_and_asked_by_handle() {
+        let (l, h) = a_static(SS_BITMAP | SS_AUTOSIZE, "#5");
+        let named = send(&l, h, SM_QUERYHANDLE, 0);
+        assert_ne!(named, 0, "the text's bitmap has a handle");
+        assert_eq!(send(&l, h, SM_QUERYHANDLE, 0), named, "the same one again");
+        let other = l.gpi_load_bitmap(EXE_RESOURCE_MODULE, 6, 0, 0);
+        assert_eq!(send(&l, h, SM_SETHANDLE, other), other);
+        assert_eq!(send(&l, h, SM_QUERYHANDLE, 0), other);
+        assert_eq!(place(&l, h).2, 8, "its size");
+        // No bitmap: nothing changes.
+        assert_eq!(send(&l, h, SM_SETHANDLE, PointerManager::system_handle(SPTR_ICONINFORMATION)), 0);
+        assert_eq!(l.shared.pm_errors.take(0) & 0xFFFF, PMERR_INV_HBITMAP);
+        assert_eq!(send(&l, h, SM_QUERYHANDLE, 0), other);
+        // A bitmap deleted since is drawn no more; NULLHANDLE and a new text
+        // go back to the text's.
+        assert_eq!(l.gpi_delete_bitmap(other), 1);
+        send(&l, h, WM_PAINT, 0);
+        assert_eq!((send(&l, h, SM_SETHANDLE, 0), send(&l, h, SM_QUERYHANDLE, 0)), (0, named));
+        l.set_window_text(h, "#6".into());
+        assert_eq!(place(&l, h).2, 8);
+        assert_ne!(send(&l, h, SM_QUERYHANDLE, 0), named);
+        // An icon's handle for an icon, no other.
+        let (l, h) = a_static(SS_SYSICON, "#999");
+        assert_eq!(send(&l, h, SM_QUERYHANDLE, 0), 0, "no picture");
+        let icon = PointerManager::system_handle(SPTR_ICONWARNING);
+        assert_eq!((send(&l, h, SM_SETHANDLE, icon), send(&l, h, SM_QUERYHANDLE, 0)), (icon, icon));
+        assert_eq!(send(&l, h, SM_SETHANDLE, 77), 0);
+        assert_eq!(l.shared.pm_errors.take(0) & 0xFFFF, PMERR_INVALID_HPTR);
+        let (l, h) = a_static(SS_TEXT, "#5");
+        assert_eq!((send(&l, h, SM_SETHANDLE, icon), send(&l, h, SM_QUERYHANDLE, 0)), (0, 0), "a text shows none");
+    }
+
+    /// PM Reference, `SS_ICON`: the picture's id as the bytes 0xFF, low,
+    /// high, for the styles that show one.
+    #[test]
+    fn a_pictures_id_can_be_a_number() {
+        let l = Loader::new_mock();
+        l.guest_write_bytes(0x2000, &[0xFF, 0x2C, 0x01, 0]).unwrap();
+        l.guest_write_bytes(0x2010, &[0xFF, 0x05, 0x00, b'x']).unwrap();
+        let read = |style: u32, at: u32| l.control_text_at("WC_STATIC", style, GuestPtr::narrow(at), 437);
+        assert_eq!(read(SS_ICON, 0x2000), "#300");
+        assert_eq!(read(SS_BITMAP | SS_AUTOSIZE, 0x2010), "#5");
+        assert_ne!(read(SS_TEXT, 0x2010), "#5", "a text is a text");
+        assert_eq!(read(SS_ICON, 0), "");
     }
 
     /// An OS/2 1.x 1-bit bitmap resource `w` × `h`, all pels 0.

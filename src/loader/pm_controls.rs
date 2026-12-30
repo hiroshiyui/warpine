@@ -391,7 +391,7 @@ fn align_offset(win: &super::pm_types::OS2Window, face: FontSpec, view_w: i32) -
 /// What entry field `win` shows of its characters `chars`: an asterisk for
 /// each with `ES_UNREADABLE` (a password), so they are drawn, scrolled and
 /// hit by the pointer as asterisks; the characters themselves otherwise.
-fn shown_chars(win: &super::pm_types::OS2Window, chars: &[char]) -> Vec<char> {
+pub(super) fn shown_chars(win: &super::pm_types::OS2Window, chars: &[char]) -> Vec<char> {
     if unreadable(win) { vec![UNREADABLE_CHAR; chars.len()] } else { chars.to_vec() }
 }
 
@@ -404,7 +404,7 @@ pub(super) fn unreadable(win: &super::pm_types::OS2Window) -> bool {
 const UNREADABLE_CHAR: char = '*';
 
 /// Inset of a notebook button's picture from its edges.
-const BUTTON_IMAGE_INSET: i32 = 4;
+pub(super) const BUTTON_IMAGE_INSET: i32 = 4;
 
 /// The character index of an edit control under the pointer at
 /// `(local_x, local_y)` (relative to the control, `cy` high): the row under
@@ -578,7 +578,7 @@ impl Loader {
                                (x, y, cx, cy): (i32, i32, i32, i32), text: &str) {
         let (push, pressed, default, focused, style, picture) = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            let (style, picture) = wm.get_window(hwnd).map_or((0, 0), |w| (w.style, w.button_image));
+            let (style, picture) = wm.get_window(hwnd).map_or((0, 0), |w| (w.style, w.picture));
             (wm.is_push_button(hwnd), wm.button_highlighted(hwnd),
              style & BS_DEFAULT != 0, wm.focus_hwnd() == hwnd, style, picture)
         };
@@ -595,7 +595,7 @@ impl Loader {
         let shift = if push(pressed) { BUTTON_PRESSED_SHIFT } else { 0 };
         // A picture push button (BS_ICON / BS_MINIICON / BS_BITMAP): the
         // picture in place of the text, or above it with BS_TEXT.
-        if let Some(kind) = super::pm_button::picture_kind(style).filter(|_| picture != 0) {
+        if let Some((kind, picture, text)) = self.button_picture(hwnd, style, picture, text) {
             self.paint_button_picture(p, (x, y, cx, cy), kind, picture, style & BS_TEXT != 0, shift, text);
             if push(focused) {
                 let i = BUTTON_FOCUS_INSET;
@@ -639,10 +639,8 @@ impl Loader {
             let Some(win) = wm.get_window_mut(hwnd) else { return };
             let buf = edit_buffer(win, false, p.font());
             let shown = shown_chars(win, buf.chars());
-            let first = pm_edit::scroll_to_caret(
-                &shown, buf.caret(), win.edit_scroll, view_w - CARET_W, &measure_in(p.font()));
+            let first = super::pm_entry::follow_caret(win, &buf, view_w - CARET_W, p.font());
             store_selection(win, &buf);
-            win.edit_scroll = first;
             let shift = align_offset(win, p.font(), view_w);
             let caret_on = focused && !win.caret_off;
             let caret_on = caret_on && !wm.in_tracked_frame(hwnd);
@@ -654,9 +652,12 @@ impl Loader {
         } else if focused { relative(buf.selection(), first) } else { 0..0 };
         self.sunken_field(p, hwnd, (x, y, cx, cy), p.own_bg.unwrap_or_else(|| p.field_color()));
         let line_y = y + (cy - CONTROL_LINE_H) / 2;
+        // Out of the view an EM_SETFIRSTCHAR gave, the caret is not seen.
+        let caret = buf.caret().checked_sub(first).filter(|&n| focused
+            && measure_in(p.font())(&shown[first..first + n].iter().collect::<String>()) <= view_w - CARET_W);
         let caret_x = draw_edit_line(p, (x + CONTROL_TEXT_INSET + shift, line_y),
                                      view_w, &shown[first..], selected,
-                                     focused.then(|| buf.caret() - first), caret_on, (y + 1, y + cy - 1),
+                                     caret, caret_on, (y + 1, y + cy - 1),
                                      (0, CONTROL_LINE_H));
         self.note_text_caret(p, hwnd, (x, line_y, cx, CONTROL_LINE_H), caret_x);
     }
@@ -888,6 +889,8 @@ impl Loader {
                         win.edit_scroll = 0;
                     }
                 }
+                drop(wm);
+                self.field_moved(hwnd);
             }
         }
         // Held until released: dragging extends the selection.
@@ -963,6 +966,7 @@ impl Loader {
             buf.caret() != before
         };
         if changed {
+            self.field_moved(hwnd);
             self.repaint_control(hwnd);
         }
         ApiResult::Normal(1)
@@ -1001,8 +1005,8 @@ impl Loader {
 
     /// WM_BUTTON1DOWN on a button: hold it down and take the focus (unless
     /// `BS_NOPOINTERFOCUS`). The release comes back to it even when the
-    /// pointer has left it.
-    pub(super) fn button_down(&self, hwnd: u32) -> ApiResult {
+    /// pointer has left it. `twice`: the second press of a double click.
+    pub(super) fn button_down(&self, hwnd: u32, twice: bool) -> ApiResult {
         let take_focus = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let Some(style) = wm.get_window(hwnd).map(|w| w.style) else { return ApiResult::Normal(0) };
@@ -1010,6 +1014,12 @@ impl Loader {
                 return ApiResult::Normal(0);
             }
             wm.pressed_control = hwnd;
+            if let Some(w) = wm.get_window_mut(hwnd) {
+                w.control_state.remove(&super::pm_button::PRESSED_TWICE_KEY);
+                if twice && super::pm_button::hears_double_clicks(style) {
+                    w.control_state.insert(super::pm_button::PRESSED_TWICE_KEY, 1);
+                }
+            }
             style & BS_NOPOINTERFOCUS == 0
         };
         if take_focus {
@@ -1022,17 +1032,19 @@ impl Loader {
     /// WM_BUTTON1UP on a button: pop it up; released over the button (`mp1`
     /// = pointer position relative to it) it is clicked.
     pub(super) fn button_up(&self, hwnd: u32, cx: i32, cy: i32, mp1: u32) -> ApiResult {
-        let was_down = {
+        {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            std::mem::replace(&mut wm.pressed_control, 0) == hwnd
-        };
-        if !was_down {
-            return ApiResult::Normal(0);
+            // Another control held down stays so.
+            if wm.pressed_control != hwnd { return ApiResult::Normal(0); }
+            wm.pressed_control = 0;
         }
         self.repaint_control(hwnd);
         let (lx, ly) = mouse_pos(mp1);
         if (0..cx).contains(&lx) && (0..cy).contains(&ly) {
             return self.click_button_result(hwnd, true, 1);
+        }
+        if let Some(w) = self.shared.window_mgr.lock_or_recover().get_window_mut(hwnd) {
+            w.control_state.remove(&super::pm_button::PRESSED_TWICE_KEY);
         }
         ApiResult::Normal(1)
     }
@@ -1090,23 +1102,25 @@ impl Loader {
             None => String::new(),
         };
         let handled = self.control_char_once(hwnd, class, (mp1, mp2), &paste);
-        match self.take_mle_overflow(hwnd) {
-            Some((code, pels)) => self.mle_overflow_notice(hwnd, (code, pels), (mp1, mp2)),
+        match self.take_overflow(hwnd) {
+            Some(over) => self.overflow_notice(hwnd, over, WM_CHAR, (mp1, mp2)),
             None => ApiResult::Normal(handled as u32),
         }
     }
 
-    /// The overflow the last key typed into MLE `hwnd` was refused for.
-    fn take_mle_overflow(&self, hwnd: u32) -> Option<(u32, u32)> {
+    /// The overflow the last key or paste into field `hwnd` was refused for.
+    pub(super) fn take_overflow(&self, hwnd: u32) -> Option<(u32, u32)> {
         self.shared.window_mgr.lock_or_recover().get_window_mut(hwnd).and_then(|w| w.mle.overflow.take())
     }
 
-    /// Tell MLE `hwnd`'s owner that the key `(mp1, mp2)` was refused for
-    /// overflowing its format rectangle (`code`, by `pels`): sent to its
-    /// procedure, and when it answers TRUE (having made room, the PM
-    /// Reference) the key is typed again (`mle_overflow_done`). An owner
-    /// without a procedure, or a call from no guest thread, has it posted.
-    fn mle_overflow_notice(&self, hwnd: u32, (code, pels): (u32, u32), (mp1, mp2): (u32, u32)) -> ApiResult {
+    /// Tell the owner of MLE or entry field `hwnd` that the message `msg`
+    /// (a key, `EM_PASTE`) was refused for overflowing its format rectangle
+    /// or text limit (`code`, and mp2 `pels`): sent to its procedure, and
+    /// when it answers TRUE (having made room, the PM Reference) the
+    /// message is done again (`overflow_answered`). An owner without a
+    /// procedure, a call from no guest thread, or a message that is a step
+    /// of a chain already has it told without that.
+    pub(super) fn overflow_notice(&self, hwnd: u32, (code, pels): (u32, u32), msg: u32, (mp1, mp2): (u32, u32)) -> ApiResult {
         use super::pm_hook::{CallChain, CallStep, ChainThen};
         let target = {
             let wm = self.shared.window_mgr.lock_or_recover();
@@ -1115,32 +1129,38 @@ impl Loader {
             wm.get_window(owner).filter(|_| owner != hwnd).map(|o| (owner, o.pfn_wp, id))
         };
         match (target, super::interrupt::current_vcpu()) {
-            (Some((owner, pfn, id)), Some(tid)) if pfn != 0 => {
+            (Some((owner, pfn, id)), Some(tid)) if pfn != 0 && !super::pm_dialog::in_builtin_step() => {
                 let step = CallStep::send(pfn, owner, WM_CONTROL, (code << 16) | (id & 0xFFFF), pels);
-                self.start_chain(CallChain::new(tid, vec![step], false, ChainThen::MleOverflow { hwnd, mp1, mp2 }))
+                self.start_chain(CallChain::new(tid, vec![step], false, ChainThen::EditOverflow { hwnd, msg, mp1, mp2 }))
             }
             _ => {
                 self.notify_owner(hwnd, code, pels);
-                ApiResult::Normal(1)
+                ApiResult::Normal(u32::from(msg == WM_CHAR))
             }
         }
     }
 
-    /// The owner of MLE `hwnd` answered an overflow notification (`last`):
-    /// TRUE types the key `(mp1, mp2)` again; should it overflow once
+    /// The owner of field `hwnd` answered an overflow notification (`last`):
+    /// TRUE does the refused message again; should it overflow once
     /// more, it is refused without another notification.
-    pub(crate) fn mle_overflow_done(&self, hwnd: u32, (mp1, mp2): (u32, u32), last: u32) -> super::pm_hook::ChainEnd {
-        if last != 0 {
-            if self.shared.window_mgr.lock_or_recover().is_window(hwnd) {
-                let paste = match clipboard_key(CLASS_MLE, mp1, mp2).map(|_| self.clip_paste()) {
-                    Some(Paste::Text(text)) => text,
-                    _ => String::new(),
-                };
-                self.control_char_once(hwnd, CLASS_MLE, (mp1, mp2), &paste);
+    pub(crate) fn overflow_answered(&self, hwnd: u32, msg: u32, (mp1, mp2): (u32, u32), last: u32) -> super::pm_hook::ChainEnd {
+        let mut result = u32::from(msg == WM_CHAR);
+        let class = self.shared.window_mgr.lock_or_recover().get_window(hwnd).map(|w| w.class_name.clone())
+            .filter(|c| is_edit_control(c));
+        if let Some(class) = class.filter(|_| last != 0) {
+            let pastes = msg != WM_CHAR || clipboard_key(&class, mp1, mp2) == Some(ClipboardCmd::Paste);
+            let paste = match pastes.then(|| self.clip_paste()) {
+                Some(Paste::Text(text)) => text,
+                _ => String::new(),
+            };
+            if msg == WM_CHAR {
+                self.control_char_once(hwnd, &class, (mp1, mp2), &paste);
+            } else {
+                result = self.edit_clipboard(hwnd, class == CLASS_MLE, ClipboardCmd::Paste, false, &paste).is_some() as u32;
             }
-            self.take_mle_overflow(hwnd);
+            self.take_overflow(hwnd);
         }
-        super::pm_hook::ChainEnd::Return(1)
+        super::pm_hook::ChainEnd::Return(result)
     }
 
     /// [`Self::control_char`] without the overflow notification: whether
@@ -1218,23 +1238,27 @@ impl Loader {
 
     /// Cut, copy, paste or clear in an entry field / MLE. Copied text goes to
     /// the PM clipboard (`CF_TEXT`) and the host clipboard; pasted text comes
-    /// from it (`paste`). The owner is notified when the text changed. Returns whether
-    /// the text changed.
-    pub(super) fn edit_clipboard(&self, hwnd: u32, multiline: bool, cmd: ClipboardCmd, by_key: bool, paste: &str) -> bool {
+    /// from it (`paste`). The owner is notified when the text changed. Returns
+    /// the text copied, deleted or put in; `None` when nothing was done. A
+    /// read-only control refuses its user (`by_key`), not the program (the
+    /// PM Reference: "the insertion interface is still functional").
+    pub(super) fn edit_clipboard(&self, hwnd: u32, multiline: bool, cmd: ClipboardCmd, by_key: bool, paste: &str) -> Option<String> {
+        // An empty clipboard replaces nothing.
+        if cmd == ClipboardCmd::Paste && paste.is_empty() { return None; }
         let (saved, before) = if multiline { self.mle_before_change(hwnd) } else { (None, (0, 0)) };
         let mut over_limit = 0;
-        let copied_out;
+        let (copied_out, moved);
         let changed = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let face = self.control_face(&wm, hwnd);
-            let Some(win) = wm.get_window_mut(hwnd) else { return false };
-            // A read-only control only copies.
-            let cmd = if is_read_only(win) && cmd != ClipboardCmd::Copy { return false } else { cmd };
+            let win = wm.get_window_mut(hwnd)?;
+            if by_key && is_read_only(win) && cmd != ClipboardCmd::Copy { return None; }
             let mut buf = edit_buffer(win, multiline, face);
             // A password's characters do not leave it (Warpine's choice):
             // Cut deletes them, Copy does nothing.
+            let selected = buf.selected_text();
             let copied = (!unreadable(win) && matches!(cmd, ClipboardCmd::Cut | ClipboardCmd::Copy))
-                .then(|| buf.selected_text()).filter(|t| !t.is_empty());
+                .then(|| selected.clone()).filter(|t| !t.is_empty());
             let before = super::pm_mle::Snapshot::of(win);
             let mut changed = match cmd {
                 ClipboardCmd::Cut | ClipboardCmd::Clear => buf.delete_selection(),
@@ -1243,7 +1267,7 @@ impl Loader {
             };
             // The text limit holds for pasting too: an MLE's owner hears
             // by how much (MLN_TEXTOVERFLOW for Shift+Ins, MLN_OVERFLOW for
-            // MLM_PASTE), an entry field refuses it.
+            // MLM_PASTE), an entry field's EN_OVERFLOW.
             let (len, old) = (buf.chars().len(), win.text.chars().count());
             if changed && win.text_limit > 0 && len > win.text_limit && len > old {
                 over_limit = len - win.text_limit;
@@ -1255,15 +1279,22 @@ impl Loader {
                 win.mle.changed(before, false);
             }
             store_selection(win, &buf);
+            moved = match cmd {
+                ClipboardCmd::Copy => copied.clone(),
+                ClipboardCmd::Cut => changed.then_some(selected),
+                // Nothing selected is nothing left of it.
+                ClipboardCmd::Clear => Some(selected),
+                ClipboardCmd::Paste => (over_limit == 0).then(|| paste.to_string()),
+            };
             copied_out = copied;
             changed
         };
         // Taken by the desktop server outside the window manager's lock.
         if let Some(text) = copied_out { self.clip_copy(&text); }
-        if multiline && over_limit > 0 {
-            if by_key {
+        if over_limit > 0 {
+            if by_key || !multiline {
                 if let Some(w) = self.shared.window_mgr.lock_or_recover().get_window_mut(hwnd) {
-                    w.mle.overflow = Some((MLN_TEXTOVERFLOW, over_limit as u32));
+                    w.mle.overflow = Some(if multiline { (MLN_TEXTOVERFLOW, over_limit as u32) } else { (EN_OVERFLOW, hwnd) });
                 }
             } else {
                 self.mle_overflow_message(hwnd, MLFETL_TEXTBYTES, over_limit as u32, (0, 0));
@@ -1281,13 +1312,14 @@ impl Loader {
                         saved.restore(w);
                         w.mle.overflow = Some((over.0, over.1 as u32));
                     }
-                    return true;
+                    return moved;
                 }
             } else if !self.mle_change_fits(hwnd, saved, before, MLFEFR_TEXT) {
-                return false;
+                return None;
             }
         }
         if changed {
+            self.field_moved(hwnd);
             self.repaint_control(hwnd);
             if multiline {
                 self.notify_owner(hwnd, MLN_CHANGE, 0);
@@ -1295,7 +1327,7 @@ impl Loader {
                 self.notify_owner(hwnd, EN_CHANGE, hwnd);
             }
         }
-        changed
+        moved
     }
 
     /// EM_SETSEL (mp1 = MPFROM2SHORT(first, last)) / MLM_SETSEL (mp1 =
@@ -1310,6 +1342,7 @@ impl Loader {
             buf.set_selection(anchor, caret);
             store_selection(win, &buf);
         }
+        self.field_moved(hwnd);
         self.repaint_control(hwnd);
         ApiResult::Normal(1)
     }
@@ -1327,7 +1360,7 @@ impl Loader {
     /// Apply an editing key to an entry field / MLE. Returns whether the key
     /// belongs to the control (its key-up is then swallowed too).
     fn edit_key(&self, hwnd: u32, multiline: bool, key: EditKey, extend: bool, key_up: bool) -> bool {
-        let changed = {
+        let (changed, filled) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let face = self.control_face(&wm, hwnd);
             let Some(win) = wm.get_window_mut(hwnd) else { return false };
@@ -1354,15 +1387,16 @@ impl Loader {
             if changed && is_read_only(win) {
                 return true;
             }
-            // EM_SETTEXTLIMIT: typing stops at the limit; an MLE's owner
-            // hears by how much (MLN_TEXTOVERFLOW, control_char).
+            // EM_SETTEXTLIMIT: typing stops at the limit, and the owner
+            // hears it, an MLE's by how much (control_char).
             if changed && win.text_limit > 0 && buf.chars().len() > win.text_limit
                 && buf.chars().len() > win.text.chars().count() {
-                if multiline {
-                    win.mle.overflow = Some((MLN_TEXTOVERFLOW, (buf.chars().len() - win.text_limit) as u32));
-                }
+                win.mle.overflow = Some(if multiline {
+                    (MLN_TEXTOVERFLOW, (buf.chars().len() - win.text_limit) as u32)
+                } else { (EN_OVERFLOW, hwnd) });
                 return true;
             }
+            let filled = !multiline && changed && super::pm_entry::fills_the_field(win, &buf, key);
             if changed {
                 let before = super::pm_mle::Snapshot::of(win);
                 win.text = buf.text();
@@ -1381,8 +1415,9 @@ impl Loader {
                     win.top_row.saturating_sub(line_before - line_after)
                 };
             }
-            changed
+            (changed, filled)
         };
+        self.field_moved(hwnd);
         self.repaint_control(hwnd);
         if changed {
             if multiline {
@@ -1391,6 +1426,7 @@ impl Loader {
                 self.notify_owner(hwnd, EN_CHANGE, hwnd);
             }
         }
+        if filled { self.tab_on(hwnd); }
         true
     }
 
@@ -1737,7 +1773,7 @@ impl Loader {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     const FRAME_CX: i32 = 640;
@@ -1750,9 +1786,9 @@ mod tests {
         measure_in(system_font(FIXTURE_CP))(s)
     }
 
-    struct Fixture {
-        loader: Loader,
-        client: u32,
+    pub(in crate::loader) struct Fixture {
+        pub(in crate::loader) loader: Loader,
+        pub(in crate::loader) client: u32,
         hmq: u32,
         frame: u32,
     }
@@ -1782,7 +1818,7 @@ mod tests {
 
     /// A std window (frame + client with a guest window procedure) whose
     /// surface records what the controls draw.
-    fn fixture() -> Fixture {
+    pub(in crate::loader) fn fixture() -> Fixture {
         let loader = Loader::new_mock();
         let (client, hmq, frame) = {
             let mut wm = loader.shared.window_mgr.lock_or_recover();
@@ -1804,7 +1840,7 @@ mod tests {
     }
 
     impl Fixture {
-        fn add(&self, class: &str, id: u32, rect: (i32, i32, i32, i32), text: &str) -> u32 {
+        pub(in crate::loader) fn add(&self, class: &str, id: u32, rect: (i32, i32, i32, i32), text: &str) -> u32 {
             let mut wm = self.loader.shared.window_mgr.lock_or_recover();
             let h = wm.create_window(class.into(), self.client, self.hmq);
             let w = wm.get_window_mut(h).unwrap();
@@ -1813,31 +1849,31 @@ mod tests {
             h
         }
 
-        fn with<R>(&self, hwnd: u32, f: impl FnOnce(&mut super::super::pm_types::OS2Window) -> R) -> R {
+        pub(in crate::loader) fn with<R>(&self, hwnd: u32, f: impl FnOnce(&mut super::super::pm_types::OS2Window) -> R) -> R {
             f(self.loader.shared.window_mgr.lock_or_recover().get_window_mut(hwnd).unwrap())
         }
 
-        fn text(&self, hwnd: u32) -> String { self.with(hwnd, |w| w.text.clone()) }
-        fn caret(&self, hwnd: u32) -> usize { self.with(hwnd, |w| w.edit_caret) }
-        fn focus(&self) -> u32 { self.loader.shared.window_mgr.lock_or_recover().focus_hwnd() }
+        pub(in crate::loader) fn text(&self, hwnd: u32) -> String { self.with(hwnd, |w| w.text.clone()) }
+        pub(in crate::loader) fn caret(&self, hwnd: u32) -> usize { self.with(hwnd, |w| w.edit_caret) }
+        pub(in crate::loader) fn focus(&self) -> u32 { self.loader.shared.window_mgr.lock_or_recover().focus_hwnd() }
 
-        fn send(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
+        pub(in crate::loader) fn send(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
             match self.loader.dispatch_builtin_control(hwnd, msg, mp1, mp2) {
                 ApiResult::Normal(v) => v,
                 _ => panic!("built-in controls answer synchronously"),
             }
         }
 
-        fn click(&self, hwnd: u32, x: i32, y: i32) -> u32 {
+        pub(in crate::loader) fn click(&self, hwnd: u32, x: i32, y: i32) -> u32 {
             self.send(hwnd, WM_BUTTON1DOWN, (x as u32 & 0xFFFF) | ((y as u32 & 0xFFFF) << 16), 0)
         }
 
-        fn vkey(&self, hwnd: u32, vk: u32) -> u32 {
+        pub(in crate::loader) fn vkey(&self, hwnd: u32, vk: u32) -> u32 {
             self.send(hwnd, WM_CHAR, KC_VIRTUALKEY | KC_SCANCODE, vk << WM_CHAR_VKEY_SHIFT)
         }
 
         /// Type `text` as WM_CHAR messages in the codepage of the queue.
-        fn type_text(&self, hwnd: u32, text: &str) {
+        pub(in crate::loader) fn type_text(&self, hwnd: u32, text: &str) {
             let cp = self.loader.window_codepage(hwnd);
             for ch in text.chars() {
                 let bytes = super::super::codepage::cp_encode(&ch.to_string(), cp);
@@ -1847,14 +1883,14 @@ mod tests {
         }
 
         /// Drain the message queue, returning `(hwnd, msg, mp1, mp2)` tuples.
-        fn posted(&self) -> Vec<(u32, u32, u32, u32)> {
+        pub(in crate::loader) fn posted(&self) -> Vec<(u32, u32, u32, u32)> {
             let mq = self.loader.shared.window_mgr.lock_or_recover().get_mq(self.hmq).unwrap();
             mq.lock_or_recover().messages.drain(..).map(|m| (m.hwnd, m.msg, m.mp1, m.mp2)).collect()
         }
 
         /// Repaint `hwnd` and return the operations drawn into its frame's
         /// surface.
-        fn paint(&self, hwnd: u32) -> Vec<DrawOp> {
+        pub(in crate::loader) fn paint(&self, hwnd: u32) -> Vec<DrawOp> {
             let surface = self.loader.shared.window_mgr.lock_or_recover()
                 .frame_surface(self.frame).unwrap();
             surface.lock_or_recover().record = Some(Vec::new());
@@ -1862,7 +1898,7 @@ mod tests {
             surface.lock_or_recover().record.take().unwrap()
         }
 
-        fn drawn_texts(&self, hwnd: u32) -> Vec<(i32, i32, String, u32)> {
+        pub(in crate::loader) fn drawn_texts(&self, hwnd: u32) -> Vec<(i32, i32, String, u32)> {
             self.paint(hwnd).into_iter().filter_map(|m| match m {
                 DrawOp::Text { x, y, text, color, .. } => Some((x, y, text, color)),
                 _ => None,
@@ -1870,7 +1906,7 @@ mod tests {
         }
 
         /// Filled boxes of `color`: `(x1, y1, x2, y2)`.
-        fn drawn_fills(&self, hwnd: u32, color: u32) -> Vec<(i32, i32, i32, i32)> {
+        pub(in crate::loader) fn drawn_fills(&self, hwnd: u32, color: u32) -> Vec<(i32, i32, i32, i32)> {
             self.paint(hwnd).into_iter().filter_map(|m| match m {
                 DrawOp::Box { x1, y1, x2, y2, color: c, fill: true, .. } if c == color => {
                     Some((x1, y1, x2, y2))
@@ -1881,7 +1917,7 @@ mod tests {
 
         /// The caret bar of an edit control: fills of the caret colour that
         /// are exactly `CARET_W` wide.
-        fn caret_bars(&self, hwnd: u32) -> Vec<(i32, i32, i32, i32)> {
+        pub(in crate::loader) fn caret_bars(&self, hwnd: u32) -> Vec<(i32, i32, i32, i32)> {
             self.drawn_fills(hwnd, CONTROL_CARET_COLOR).into_iter()
                 .filter(|&(x1, _, x2, _)| x2 - x1 == CARET_W - 1).collect()
         }
@@ -2364,11 +2400,11 @@ mod tests {
         assert!(fx.posted().contains(&(fx.client, WM_CONTROL, control_msg(ID_MLE, MLN_PIXHORZOVERFLOW), over)));
         // The owner widened the rectangle and answered TRUE.
         fx.with(mle, |win| win.mle.format_rect = Some((w + 100, 0, MLFFMTRECT_LIMITHORZ)));
-        fx.loader.mle_overflow_done(mle, (KC_CHAR | KC_SCANCODE, b'c' as u32), 1);
+        fx.loader.overflow_answered(mle, WM_CHAR, (KC_CHAR | KC_SCANCODE, b'c' as u32), 1);
         assert_eq!(fx.text(mle), "abc", "typed again");
         // FALSE: the key stays refused.
         fx.with(mle, |win| win.mle.format_rect = Some((w, 0, MLFFMTRECT_LIMITHORZ)));
-        fx.loader.mle_overflow_done(mle, (KC_CHAR | KC_SCANCODE, b'd' as u32), 0);
+        fx.loader.overflow_answered(mle, WM_CHAR, (KC_CHAR | KC_SCANCODE, b'd' as u32), 0);
         assert_eq!(fx.text(mle), "abc");
         // MLM_SETFORMATRECT with a height the two rows pass: FALSE, the
         // height replaced by the overflow, the old rectangle kept.
@@ -2424,7 +2460,7 @@ mod tests {
         assert!(fx.posted().contains(&(fx.client, WM_CONTROL, control_msg(ID_MLE, MLN_TEXTOVERFLOW), 1)));
         // The owner raised the limit and answered TRUE.
         fx.send(mle, MLM_SETTEXTLIMIT, 4, 0);
-        fx.loader.mle_overflow_done(mle, (KC_CHAR | KC_SCANCODE, b'd' as u32), 1);
+        fx.loader.overflow_answered(mle, WM_CHAR, (KC_CHAR | KC_SCANCODE, b'd' as u32), 1);
         assert_eq!(fx.text(mle), "abcd");
         // Shift+Ins pasting three characters past the limit.
         fx.loader.shared.window_mgr.lock_or_recover().local_clip_text("xyz");
@@ -3241,7 +3277,7 @@ bbbb");
         // The same through messages; EM_SETSEL / EM_QUERYSEL.
         assert_eq!(fx.send(entry, EM_SETSEL, 1 | (3 << 16), 0), 1);
         assert_eq!(fx.send(entry, EM_QUERYSEL, 0, 0), 1 | (3 << 16));
-        assert_eq!(fx.send(entry, EM_COPY, 0, 0), 0, "copying does not change the text");
+        assert_eq!(fx.send(entry, EM_COPY, 0, 0), 1, "copied");
         assert_eq!(clip(), "me");
         assert_eq!(fx.send(entry, EM_CLEAR, 0, 0), 1);
         assert_eq!(fx.text(entry), " copy");
@@ -3415,12 +3451,10 @@ bbbb");
         assert_eq!(sel(&fx, entry), (0, 3), "selection still works");
         fx.vkey(entry, VK_BACKSPACE);
         assert_eq!((fx.text(entry), sel(&fx, entry)), ("Fixed".to_string(), (0, 3)));
-        assert_eq!(fx.send(entry, EM_COPY, 0, 0), 0, "copy changes no text");
+        assert_eq!(fx.send(entry, EM_COPY, 0, 0), 1);
         assert_eq!(fx.loader.shared.window_mgr.lock_or_recover().clip.text, "Fix");
-        assert_eq!(fx.send(entry, EM_CUT, 0, 0), 0);
-        assert_eq!(fx.send(entry, EM_PASTE, 0, 0), 0);
-        assert_eq!(fx.send(entry, EM_CLEAR, 0, 0), 0);
-        assert_eq!(fx.text(entry), "Fixed");
+        for vk in [VK_INSERT, VK_DELETE] { shift_vkey(&fx, entry, vk); }
+        assert_eq!(fx.text(entry), "Fixed", "nor do the clipboard's keys");
         assert!(fx.posted().iter().all(|m| m.1 != WM_CONTROL), "no EN_CHANGE");
 
         // EM_SETREADONLY returns the previous state; EM_QUERYREADONLY reports it.

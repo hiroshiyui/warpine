@@ -497,22 +497,25 @@ impl super::Loader {
     pub(super) fn win_load_pointer(&self, tid: u32, hwnd: u32, hmod: u32, id: u32) -> ApiResult {
         if !self.pointer_desktop_ok(tid, hwnd) { return ApiResult::Normal(0); }
         let Ok(id) = u16::try_from(id) else { return self.pm_fail(tid, PMERR_RESOURCE_NOT_FOUND) };
+        match self.load_named_pointer(tid, hmod, id) {
+            Ok(h) => ApiResult::Normal(h),
+            Err(e) => self.pm_fail(tid, e),
+        }
+    }
+
+    /// A new pointer of thread `tid` from the `RT_POINTER` resource `id` of
+    /// module `hmod`, or the error of it.
+    pub(super) fn load_named_pointer(&self, tid: u32, hmod: u32, id: u16) -> Result<u32, u32> {
         let res = self.shared.resource_mgr.lock_or_recover().find(hmod, crate::lx::header::RT_POINTER, id);
         let bytes = res.and_then(|(addr, size)| self.guest_read_bytes(addr, size as usize));
         let icon = bytes.as_deref().is_some_and(super::pointer_codec::is_icon_resource);
         let decoded = bytes.and_then(|bytes| pointer_from_resource(&bytes));
         // A resource that is not a pointer counts as missing (unverified).
-        let Some((image, mini)) = decoded else { return self.pm_fail(tid, PMERR_RESOURCE_NOT_FOUND) };
-        let h = {
-            let mut mgr = self.shared.pointers.lock_or_recover();
-            let h = mgr.create_with_mini(PointerShape::Image(Arc::new(image)), mini, tid);
-            if let Some(h) = h && icon { mgr.mark_icon(h); }
-            h
-        };
-        match h {
-            Some(h) => ApiResult::Normal(h),
-            None => self.pm_fail(tid, PMERR_HEAP_OUT_OF_MEMORY),
-        }
+        let (image, mini) = decoded.ok_or(PMERR_RESOURCE_NOT_FOUND)?;
+        let mut mgr = self.shared.pointers.lock_or_recover();
+        let h = mgr.create_with_mini(PointerShape::Image(Arc::new(image)), mini, tid).ok_or(PMERR_HEAP_OUT_OF_MEMORY)?;
+        if icon { mgr.mark_icon(h); }
+        Ok(h)
     }
 
     /// `WinLoadFileIcon(PSZ pszFileName, BOOL fPrivate)` (PMWP.209) -> HPOINTER:

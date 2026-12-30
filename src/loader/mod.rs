@@ -18,6 +18,7 @@ pub mod translations;
 pub mod pointer_codec;
 pub mod wav;
 mod pm_error;
+mod pm_entry;
 mod pm_button;
 mod pm_owner;
 pub(crate) use pm_owner::{OwnerCall, OwnerCallKind};
@@ -1421,6 +1422,7 @@ impl Loader {
             if class_name == pm_controls::CLASS_LISTBOX {
                 return self.listbox_double_click(hwnd, cy, mp1, mp2);
             }
+            if class_name == "WC_BUTTON" { return self.button_down(hwnd, true); }
             return self.dispatch_builtin_control(hwnd, WM_BUTTON1DOWN, mp1, mp2);
         }
 
@@ -1569,16 +1571,18 @@ impl Loader {
                 ApiResult::Normal(0)
             }
 
-            WM_BUTTON1DOWN if class_name == "WC_BUTTON" => self.button_down(hwnd),
+            WM_BUTTON1DOWN if class_name == "WC_BUTTON" => self.button_down(hwnd, false),
 
             WM_BUTTON1UP if class_name == "WC_BUTTON" => self.button_up(hwnd, cx, cy, mp1),
 
             WM_CHAR if class_name == "WC_BUTTON" => self.button_char(hwnd, mp1, mp2),
 
             BM_SETCHECK | BM_QUERYCHECK | BM_QUERYCHECKINDEX | BM_CLICK | BM_QUERYHILITE
-            | BM_SETHILITE | BM_SETDEFAULT if class_name == "WC_BUTTON" => {
+            | BM_SETHILITE | BM_SETDEFAULT | BM_AUTOSIZE if class_name == "WC_BUTTON" => {
                 self.button_message(hwnd, msg, mp1)
             }
+
+            SM_SETHANDLE | SM_QUERYHANDLE if class_name == "WC_STATIC" => self.static_message(hwnd, msg, mp1),
 
             MM_INSERTITEM..=MM_QUERYITEMRECT | MM_QUERYDEFAULTITEMID | MM_SETDEFAULTITEMID if class_name == "#Menu"
                 && let Some(r) = self.menu_item_message(hwnd, msg, mp1, mp2) => r,
@@ -1784,8 +1788,11 @@ impl Loader {
                     },
                     _ => String::new(),
                 };
-                let changed = self.edit_clipboard(hwnd, class_name == pm_controls::CLASS_MLE, cmd, false, &paste);
-                ApiResult::Normal(changed as u32)
+                let multiline = class_name == pm_controls::CLASS_MLE;
+                let moved = self.edit_clipboard(hwnd, multiline, cmd, false, &paste);
+                // Past an entry field's limit: its owner may make room.
+                if let Some(over) = self.take_overflow(hwnd) { return self.overflow_notice(hwnd, over, msg, (mp1, mp2)); }
+                ApiResult::Normal(moved.is_some() as u32)
             }
 
             // EM_SETSEL: mp1 = MPFROM2SHORT(first, last); the caret ends at last.
@@ -1926,12 +1933,8 @@ impl Loader {
                 self.listbox_message(hwnd, msg, mp1, mp2)
             }
 
-            EM_SETTEXTLIMIT if class_name == pm_controls::CLASS_ENTRYFIELD => {
-                if let Some(w) = self.shared.window_mgr.lock_or_recover().get_window_mut(hwnd) {
-                    w.text_limit = (mp1 & 0xFFFF) as usize;
-                }
-                ApiResult::Normal(1)
-            }
+            EM_SETTEXTLIMIT | EM_QUERYCHANGED | EM_QUERYFIRSTCHAR | EM_SETFIRSTCHAR
+                if class_name == pm_controls::CLASS_ENTRYFIELD => ApiResult::Normal(self.entry_message(hwnd, msg, mp1)),
 
             LM_QUERYITEMCOUNT => {
                 let wm = self.shared.window_mgr.lock_or_recover();

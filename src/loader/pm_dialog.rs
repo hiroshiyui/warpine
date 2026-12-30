@@ -327,6 +327,10 @@ thread_local! {
     static PENDING_FIELD: std::cell::RefCell<Option<FieldText>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Whether a built-in step of a chain is running, which can start no chain
+/// of its own ([`Loader::dispatch_builtin_at_once`]).
+pub(super) fn in_builtin_step() -> bool { BUILTIN_STEP.with(std::cell::Cell::get) }
+
 /// A spin button's or combination box's new field text (round thirteen
 /// P2): `text` for field `entry` of control `control`, whose owner is then
 /// told `code` (`SPBN_CHANGE` / `CBN_EFCHANGE`); `select_all` shows it
@@ -885,6 +889,7 @@ impl Loader {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let Some(e) = wm.get_window_mut(field.entry) else { return };
             e.text = field.text;
+            e.mle.changed = true;
         }
         self.field_text_settled(field.entry, field.control, field.code, field.select_all);
     }
@@ -918,11 +923,14 @@ impl Loader {
     /// buttons whose state it changes are returned to be sent `BM_SETCHECK`
     /// (see [`Self::click_button_result`]), else changed at once.
     fn click(&self, hwnd: u32, pointer: bool, through_subclasses: bool) -> Vec<(u32, u32, u32)> {
-        let (owner, id, style) = {
-            let wm = self.shared.window_mgr.lock_or_recover();
-            let Some(w) = wm.get_window(hwnd) else { return Vec::new() };
+        let (owner, id, style, twice) = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let owner = wm.notify_target(hwnd);
+            let Some(w) = wm.get_window_mut(hwnd) else { return Vec::new() };
+            // The second of a double click ended here, whatever comes of it.
+            let twice = w.control_state.remove(&super::pm_button::PRESSED_TWICE_KEY).is_some();
             if w.style & WS_DISABLED != 0 { return Vec::new(); }
-            (wm.notify_target(hwnd), w.id & 0xFFFF, w.style)
+            (owner, w.id & 0xFFFF, w.style, twice)
         };
         // Auto check boxes and radio buttons change their state themselves.
         let sends = if through_subclasses {
@@ -935,16 +943,17 @@ impl Loader {
             return sends;
         }
         if super::pm_button::is_push_kind(style) {
-            let msg = if style & BS_SYSCOMMAND != 0 {
-                WM_SYSCOMMAND
-            } else if style & BS_HELP != 0 {
+            // "BS_HELP takes precedence" (PM Reference).
+            let msg = if style & BS_HELP != 0 {
                 WM_HELP
+            } else if style & BS_SYSCOMMAND != 0 {
+                WM_SYSCOMMAND
             } else {
                 WM_COMMAND
             };
             self.post_to_window(owner, msg, id, command_mp2(CMDSRC_PUSHBUTTON, pointer));
         } else {
-            self.shared.window_mgr.lock_or_recover().notify_owner(hwnd, BN_CLICKED, hwnd);
+            self.shared.window_mgr.lock_or_recover().notify_owner(hwnd, if twice { BN_DBLCLICKED } else { BN_CLICKED }, hwnd);
         }
         sends
     }
@@ -1063,12 +1072,10 @@ impl Loader {
     pub(super) fn win_query_dlg_item_text(&self, vcpu_id: u32, hwnd_dlg: u32, id_item: u32, cch_max: usize,
                                buffer_ptr: GuestPtr) -> ApiResult {
         let process_cp = self.process_codepage();
-        let Some(wm) = self.checked_hwnd(vcpu_id, hwnd_dlg, false) else { return ApiResult::Normal(0) };
+        let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd_dlg, false) else { return ApiResult::Normal(0) };
         let cp = wm.queue_codepage(hwnd_dlg).unwrap_or(process_cp);
         let item = wm.find_child_by_id(hwnd_dlg, id_item);
-        let text = item.and_then(|h| wm.get_window(wm.text_window(h)))
-            .map(|w| w.text.clone())
-            .unwrap_or_default();
+        let text = item.map(|h| wm.text_asked(h)).unwrap_or_default();
         drop(wm);
         // An item the dialog does not have is an invalid window
         // (PM Reference: PMERR_INVALID_HWND); the buffer gets an

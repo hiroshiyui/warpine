@@ -439,6 +439,7 @@ impl super::Loader {
         if ![x, y, cx, cy].into_iter().all(is_short) || id > u32::from(u16::MAX) {
             return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
         }
+        let asked_size = (cx, cy);
         let (x, y, cx, cy) = bound_window_geometry(x, y, cx, cy);
         // (Its page has no error of its own for the class.)
         if self.check_class(class_ptr).is_err() { return self.pm_fail(vcpu_id, PMERR_INVALID_PARM); }
@@ -452,7 +453,7 @@ impl super::Loader {
                 Err(_) => return self.pm_fail(vcpu_id, PMERR_INVALID_PARM),
             }
         } else { None };
-        let text = if !name_ptr.is_null() { self.window_text_at(name_ptr, self.thread_codepage(vcpu_id)) } else { String::new() };
+        let text = if !name_ptr.is_null() { self.control_text_at(&class_name, fl_style, name_ptr, self.thread_codepage(vcpu_id)) } else { String::new() };
         debug!("  [VCPU {}] WinCreateWindow class='{}' text='{}' parent={} ({},{}) {}x{} id={} style=0x{:08X}",
                vcpu_id, class_name, text, hwnd_parent, x, y, cx, cy, id, fl_style);
 
@@ -491,6 +492,7 @@ impl super::Loader {
         self.apply_guest_presparams(hwnd, pres_ptr);
         self.apply_user_presparams_on_create(hwnd);
         self.init_new_control(hwnd, &class_name, ctl_ptr);
+        self.fit_new_control(hwnd, asked_size);
         if let Some(c) = frame_controls { self.add_frame_controls(vcpu_id, hwnd, &c, None); }
         self.shared.window_mgr.lock_or_recover().stack_new_frame(hwnd, insert_behind);
 
@@ -553,6 +555,8 @@ impl super::Loader {
         self.init_slider_or_valueset(hwnd, ctl_ptr);
         // A picture push button's BTNCDATA.hImage.
         self.init_picture_button(hwnd, ctl_ptr);
+        // An entry field's limit and selection (ENTRYFDATA).
+        self.init_entry_field(hwnd, ctl_ptr);
         self.shared.window_mgr.lock_or_recover().build_notebook(hwnd);
         self.shared.window_mgr.lock_or_recover().build_container(hwnd);
         // The parts of a combination box / spin button.

@@ -53,6 +53,8 @@ pub enum EditKey {
     /// A tab character typed into an MLE without `MLS_IGNORETAB`
     /// (multi-line only).
     Tab,
+    /// Ctrl+Delete: what follows the caret on its line of the text.
+    DeleteToEnd,
 }
 
 /// Decode a WM_CHAR message (`mp1` = flags/repeat/scan code, `mp2` =
@@ -67,11 +69,12 @@ pub fn key_from_wm_char(mp1: u32, mp2: u32, codepage: u32) -> Option<(EditKey, b
     let flags = mp1 & WORD_MASK;
     let key_up = flags & KC_KEYUP != 0;
     // Ctrl+Home / Ctrl+End go to the start / end of the text (the PM
-    // Reference's MLE keys); other Ctrl and Alt chords are not editing keys.
+    // Reference's MLE keys), Ctrl+Delete deletes to the end; other Ctrl and Alt chords are not editing keys.
     if flags & KC_CTRL != 0 && flags & KC_ALT == 0 && flags & KC_VIRTUALKEY != 0 {
         match mp2 >> WM_CHAR_VKEY_SHIFT {
             VK_HOME => return Some((EditKey::TextStart, key_up)),
             VK_END => return Some((EditKey::TextEnd, key_up)),
+            VK_DELETE => return Some((EditKey::DeleteToEnd, key_up)),
             _ => {}
         }
     }
@@ -525,9 +528,15 @@ impl EditBuffer {
                 true
             }
             EditKey::Backspace if selected => self.delete_selection(),
-            EditKey::Delete if selected => self.delete_selection(),
+            EditKey::Delete | EditKey::DeleteToEnd if selected => self.delete_selection(),
             EditKey::Backspace => self.backspace(),
             EditKey::Delete => self.delete(),
+            EditKey::DeleteToEnd => {
+                let end = (self.caret..self.chars.len()).find(|&i| self.break_len_at(i) > 0).unwrap_or(self.chars.len());
+                let some = end > self.caret;
+                self.chars.drain(self.caret..end);
+                some
+            }
             EditKey::Left | EditKey::Right if selected && !extend => {
                 let sel = self.selection();
                 self.caret = if key == EditKey::Left { sel.start } else { sel.end };
@@ -545,7 +554,7 @@ impl EditBuffer {
             EditKey::PageDown => { self.move_vertical(self.page_lines as i32, width); false }
         };
         let moved = !matches!(key, EditKey::Char(_) | EditKey::Enter | EditKey::Tab
-                                   | EditKey::Backspace | EditKey::Delete);
+                                   | EditKey::Backspace | EditKey::Delete | EditKey::DeleteToEnd);
         self.anchor = if moved && extend { anchor } else { self.caret };
         Some(changed)
     }
@@ -758,6 +767,23 @@ pub fn scroll_to_caret(chars: &[char], caret: usize, first: usize, view_w: i32,
     }
     while first < caret && span(first) > view_w {
         first += 1;
+    }
+    first
+}
+
+/// [`scroll_to_caret`] of a field that scrolls by a third of its view
+/// (`ES_AUTOSCROLL`): once the caret leaves the view, it comes back in a
+/// third from the side it left by.
+pub fn scroll_a_third(chars: &[char], caret: usize, first: usize, view_w: i32,
+                      width: &dyn Fn(&str) -> i32) -> usize {
+    let caret = caret.min(chars.len());
+    let span = |from: usize| width(&chars[from..caret].iter().collect::<String>());
+    let mut first = first.min(chars.len());
+    if caret <= first {
+        first = caret;
+        while first > 0 && span(first - 1) <= view_w / 3 { first -= 1; }
+    } else if span(first) > view_w {
+        while first < caret && span(first) > view_w - view_w / 3 { first += 1; }
     }
     first
 }

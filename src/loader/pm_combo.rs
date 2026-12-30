@@ -206,6 +206,7 @@ impl Loader {
             let n = w.text.chars().count();
             (w.edit_anchor, w.edit_caret, w.edit_scroll) = (n, n, 0);
         }
+        self.field_moved(field);
         self.repaint_control(field);
     }
 

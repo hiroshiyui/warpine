@@ -217,9 +217,9 @@ impl super::Loader {
             return r;
         }
         let process_cp = self.process_codepage();
-        let Some(wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
+        let Some(mut wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
         let cp = wm.queue_codepage(hwnd).unwrap_or(process_cp);
-        let text = wm.get_window(wm.text_window(hwnd)).map(|w| w.text.clone()).unwrap_or_default();
+        let text = wm.text_asked(hwnd);
         drop(wm);
         ApiResult::Normal(super::codepage::cp_encode(&text, cp).len() as u32)
     }
@@ -444,8 +444,7 @@ impl super::Loader {
             return Some(1);
         }
         let text = {
-            let wm = self.shared.window_mgr.lock_or_recover();
-            wm.get_window(wm.text_window(hwnd)).map(|w| w.text.clone()).unwrap_or_default()
+            self.shared.window_mgr.lock_or_recover().text_asked(hwnd)
         };
         let encoded = super::codepage::cp_encode(&text, cp);
         let mut left = status;
@@ -652,8 +651,7 @@ impl super::Loader {
         // A window that is none gets the error and an empty string.
         let process_cp = self.process_codepage();
         let (cp, text) = match self.checked_hwnd(vcpu_id, hwnd, false) {
-            Some(wm) => (wm.queue_codepage(hwnd).unwrap_or(process_cp),
-                         wm.get_window(wm.text_window(hwnd)).map(|w| w.text.clone()).unwrap_or_default()),
+            Some(mut wm) => (wm.queue_codepage(hwnd).unwrap_or(process_cp), wm.text_asked(hwnd)),
             None => (process_cp, String::new()),
         };
         // A window with a procedure of the program's gives its text
@@ -670,7 +668,9 @@ impl super::Loader {
         // check only: the text is read from guest memory first;
         // set_window_text looks the window up again under its lock.
         if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
-        let text = self.window_text_at(psz_text, self.window_codepage(hwnd));
+        let (class, style) = self.shared.window_mgr.lock_or_recover().get_window(hwnd)
+            .map_or_else(Default::default, |w| (w.class_name.clone(), w.style));
+        let text = self.control_text_at(&class, style, psz_text, self.window_codepage(hwnd));
         // Through the window's procedure, when it has one of the
         // program's (ADR-0209); else set here.
         if let Some(r) = self.set_text_through_proc(vcpu_id, hwnd, &text) { return r; }
@@ -685,6 +685,7 @@ impl super::Loader {
         let process_cp = self.process_codepage();
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let target = wm.text_window(hwnd);
+        let text = wm.get_window(target).map_or_else(|| text.clone(), |w| super::pm_entry::within_limit(w, &text));
         // A FCF_TASKLIST frame's switch entry follows its title (PM Guide:
         // the Window List shows the frame's title; round five P2).
         // The frame named, not its title bar the text goes to.
@@ -698,6 +699,7 @@ impl super::Loader {
         if let Some(win) = wm.get_window_mut(target) {
             win.text = text;
             entry_field = win.class_name == "WC_ENTRYFIELD";
+            if entry_field { win.mle.changed = true; }
             shows_it = win.visible && matches!(win.class_name.as_str(), "WC_STATIC" | "WC_BUTTON");
         }
         // Text and buttons draw themselves again: a dialog's status line
@@ -707,6 +709,7 @@ impl super::Loader {
         wm.mark_dirty(hwnd); // VDR-B4: title bar text changed
         if target != hwnd { wm.mark_dirty(target); }
         drop(wm);
+        self.static_text_changed(target);
         // The field of a combination box / spin button shows it, and so
         // does an entry field of its own: its caret and scroll position
         // were the old text's, and it painted that until its next input

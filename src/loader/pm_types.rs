@@ -187,6 +187,9 @@ pub struct OS2Window {
     /// Horizontal scroll of a WC_ENTRYFIELD / WC_MLE: the first visible
     /// character column of the caret's line.
     pub edit_scroll: usize,
+    /// Where `EM_SETFIRSTCHAR` put the view of an entry field: the caret
+    /// and the text's length then. While they stay, so does the view.
+    pub view_set: Option<(usize, usize)>,
     /// Vertical scroll: first visible line (WC_MLE) or item (WC_LISTBOX).
     pub top_row: usize,
     /// Items parsed from a MENUTEMPLATE binary resource (WC_MENU windows only).
@@ -267,8 +270,9 @@ pub struct OS2Window {
     /// The `BDS_*` state a user button was last painted in (`fsStateOld`).
     pub drawn_state: u32,
     /// A picture push button's icon or bit map (`BTNCDATA.hImage`, with
-    /// `BS_ICON` / `BS_MINIICON` / `BS_BITMAP`); 0 for none.
-    pub button_image: u32,
+    /// `BS_ICON` / `BS_MINIICON` / `BS_BITMAP`) or a static control's
+    /// (`SM_SETHANDLE`); 0 for none: then the text may name one.
+    pub picture: u32,
     /// A combination box's parts and state (`pm_combo.rs`).
     pub combo: Option<super::pm_combo::ComboState>,
     /// A spin button's values and state (`pm_spin.rs`).
@@ -999,6 +1003,10 @@ pub struct WindowManager {
     /// Bitmaps (`GpiCreateBitmap`, `GpiLoadBitmap`) by handle; made with
     /// `create_bitmap`, gone with `remove_bitmap`.
     pub bitmaps: HashMap<u32, Bitmap>,
+    /// The bitmaps and pointers loaded for controls whose text names them,
+    /// by resource type, module and id: one for each resource
+    /// (`pm_static.rs`).
+    pub named_pictures: HashMap<(u16, u32, u16), u32>,
     /// The pels of `bitmaps`, at most [`MAX_PROCESS_BITMAP_PELS`] when
     /// made by the guest (`bitmap_room`).
     bitmap_pels: u64,
@@ -1307,6 +1315,7 @@ impl WindowManager {
             keep_minimized: false,
             minimized_surfaces: HashMap::new(),
             bitmaps: HashMap::new(),
+            named_pictures: HashMap::new(),
             bitmap_pels: 0,
             bitmap_host_px: 0,
             regions: Default::default(),
@@ -1413,6 +1422,7 @@ impl WindowManager {
             caret_off: false,
             scrollbar: Default::default(),
             edit_scroll: 0,
+            view_set: None,
             top_row: 0,
             menu_items: Vec::new(),
             pulldown_of: None,
@@ -1441,7 +1451,7 @@ impl WindowManager {
             text_limit: 0,
             mle: Default::default(),
             drawn_state: 0,
-            button_image: 0,
+            picture: 0,
             combo: None,
             spin: None,
             pres_params: Default::default(),
@@ -3477,7 +3487,7 @@ mod tests {
             accel_tables: _, accel_codepages: _,
             keep_minimized: _, next_hwnd: _, next_hps: _, next_hmq: _, next_haccel: _, drag_pointer: _, cursor_rate_ms: _,
             first_scroll_rate_ms: _, scroll_rate_ms: _, sys_values: _, alt_alone: _, cursor_blink_off: _,
-            bitmaps: _, bitmap_pels: _, bitmap_host_px: _, regions: _, palettes: _, next_hbm: _, next_hdc: _, input: _,
+            bitmaps: _, named_pictures: _, bitmap_pels: _, bitmap_host_px: _, regions: _, palettes: _, next_hbm: _, next_hdc: _, input: _,
             input_seq: _, session_work_area: _, handle_slot: _, activation_claimed: _, remote_sends: _, own_sends: _,
             session_link: _, input_tag: _, input_tag_used: _, input_ack: _, handling: _, vio_screen: _, vio_cell: _, vio_screen_cell_h: _,
             session_scale: _, system_modal: _, sys_colors: _, key_state: _, pending_guest_frees: _, pending_pointer_frees: _, frame_resources: _, destroyed: _, owner_drawing: _,

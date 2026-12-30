@@ -161,6 +161,7 @@ impl WindowManager {
     fn make_dialog_item(&mut self, dialog: u32, parent: u32, item: &DlgItem, given: Option<String>, build: &DialogBuild,
                         codepage: u32) -> (u32, Option<DialogCreate>) {
         use super::res_templates::ItemOffsets;
+        use super::pm_static::FIT_CONTENTS;
         use super::constants::{dlg_units_to_px_x as px_x, dlg_units_to_px_y as px_y};
         let mut create_call = None;
         // A WC_MENU item is a menu, from the template in its
@@ -176,8 +177,9 @@ impl WindowManager {
             cwin.text = given.as_ref().unwrap_or(&item.text).clone();
             cwin.x = px_x(item.x);
             cwin.y = px_y(item.y);
-            cwin.cx = px_x(item.cx);
-            cwin.cy = px_y(item.cy);
+            // A size of -1 is no number of dialog units: see fit_new_control.
+            cwin.cx = if i32::from(item.cx) == FIT_CONTENTS { FIT_CONTENTS } else { px_x(item.cx) };
+            cwin.cy = if i32::from(item.cy) == FIT_CONTENTS { FIT_CONTENTS } else { px_y(item.cy) };
             cwin.id = item.id as u32;
             cwin.style = item.style;
             cwin.visible = item.style & WS_VISIBLE != 0;
@@ -190,6 +192,7 @@ impl WindowManager {
         self.build_combo_or_spin(ch);
         self.build_slider_or_valueset(ch, &item.ctl_data);
         self.build_picture_button(ch, &item.ctl_data);
+        self.build_entry_field(ch, &item.ctl_data);
         self.build_notebook(ch);
         self.build_container(ch);
         // An item of the program's own class: WM_CREATE before the
@@ -507,7 +510,10 @@ impl Loader {
     fn next_dialog_step(&self, dialog: u32) -> DialogStep {
         let codepage = self.process_codepage();
         let step = self.shared.window_mgr.lock_or_recover().make_dialog_items(dialog, codepage);
-        if matches!(step, DialogStep::Done { .. }) { self.apply_user_presparams_on_create(dialog); }
+        if matches!(step, DialogStep::Done { .. }) {
+            self.apply_user_presparams_on_create(dialog);
+            self.fit_dialog_controls(dialog);
+        }
         step
     }
 

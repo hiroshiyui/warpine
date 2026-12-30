@@ -501,6 +501,8 @@ pub const EN_KILLFOCUS: u32 = 0x0002;
 pub const EN_CHANGE:    u32 = 0x0004;
 pub const EN_SCROLL:    u32 = 0x0008;
 pub const EN_MEMERROR:  u32 = 0x0010;
+/// The text limit refuses what was typed or pasted; TRUE tries it again.
+pub const EN_OVERFLOW:  u32 = 0x0020;
 
 /// Entry field style: the text can be selected and copied but not changed.
 pub const ES_READONLY: u32 = 0x0000_0020;
@@ -508,6 +510,11 @@ pub const ES_READONLY: u32 = 0x0000_0020;
 /// margin round the text.
 pub const ES_AUTOSCROLL: u32 = 0x0000_0004;
 pub const ES_MARGIN: u32 = 0x0000_0008;
+/// Entry field style: a character that fills the field at its end acts as
+/// the Tab key too.
+pub const ES_AUTOTAB: u32 = 0x0000_0010;
+/// Entry field style: made as large as its text takes where its size was -1.
+pub const ES_AUTOSIZE: u32 = 0x0000_0200;
 /// Entry field style: an asterisk is shown for each character (a password;
 /// *PM Reference*, `WC_ENTRYFIELD`), and the host's input method is told
 /// so (ADR-0197 addendum 2026-12-16).
@@ -534,6 +541,9 @@ pub const EM_CUT:      u32 = 0x0144;
 pub const EM_COPY:     u32 = 0x0145;
 pub const EM_CLEAR:    u32 = 0x0146;
 pub const EM_PASTE:    u32 = 0x0147;
+/// The first character shown: asked, and set (mp1 = its offset, a SHORT).
+pub const EM_QUERYFIRSTCHAR: u32 = 0x0148;
+pub const EM_SETFIRSTCHAR:   u32 = 0x0149;
 /// Returns TRUE when the field is read-only.
 pub const EM_QUERYREADONLY: u32 = 0x014a;
 /// mp1 = TRUE for read-only; returns the previous state.
@@ -583,6 +593,7 @@ pub const WM_DRAWITEM:    u32 = 0x0036;
 pub const WM_MEASUREITEM: u32 = 0x0037;
 /// `WM_CONTROL` code of a `BS_USERBUTTON` that needs painting; mp2 =
 /// `PUSERBUTTON`.
+pub const BN_DBLCLICKED: u32 = 2;
 pub const BN_PAINT:     u32 = 3;
 /// `USERBUTTON.fsState` bits.
 pub const BDS_HILITED:  u32 = 0x0100;
@@ -1923,7 +1934,6 @@ pub const WM_CONTROL: u32 = 0x0030;
 
 // Button notification codes (high word of WM_CONTROL mp1)
 pub const BN_CLICKED: u32 = 1;
-pub const BN_DBLCLICKED: u32 = 2;
 
 // Dialog units → pixels. OS/2 defines one horizontal dialog unit as 1/4 of the
 // system font's average character width and one vertical unit as 1/8 of its
@@ -2327,6 +2337,9 @@ pub const BS_DEFAULT:        u32 = 0x0400; // default push button (Enter in a di
 pub const BS_TEXT:           u32 = 0x0010;
 pub const BS_MINIICON:       u32 = 0x0020;
 pub const BS_BITMAP:         u32 = 0x0040;
+/// Button style: a width or height of -1 at its creation is what its
+/// contents take.
+pub const BS_AUTOSIZE:       u32 = 0x4000;
 pub const BS_ICON:           u32 = 0x0080;
 /// A push button drawn without a border around it.
 pub const BS_NOBORDER:       u32 = 0x1000;
@@ -2366,6 +2379,13 @@ pub const BM_QUERYCHECK:      u32 = 0x0124;
 pub const BM_SETCHECK:        u32 = 0x0125;
 /// mp1 = usDefault; TRUE for a push / user button, FALSE for other styles.
 pub const BM_SETDEFAULT:      u32 = 0x0126;
+/// A notebook button takes the size of its contents.
+pub const BM_AUTOSIZE:        u32 = 0x0128;
+
+// Static control messages (SM_*, <pmwin.h>)
+/// mp1 = the icon or bit map to show; returns the one shown.
+pub const SM_SETHANDLE:       u32 = 0x0100;
+pub const SM_QUERYHANDLE:     u32 = 0x0101;
 
 // Static control styles (low bits of flStyle for WC_STATIC windows)
 pub const SS_TEXT:     u32 = 0x0001;

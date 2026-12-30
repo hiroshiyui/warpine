@@ -167,19 +167,8 @@ impl Loader {
     /// missing item is no error.
     /// False when the dialog has no item `id`.
     pub(super) fn set_dlg_item_text(&self, hwnd_dlg: u32, id: u32, text: String) -> bool {
-        let target = {
-            let mut wm = self.shared.window_mgr.lock_or_recover();
-            let Some(child) = wm.find_child_by_id(hwnd_dlg, id) else { return false };
-            let target = wm.text_window(child);
-            if let Some(win) = wm.get_window_mut(target) {
-                win.text = text;
-            }
-            (target != child).then_some(target)
-        };
-        // The field of a combination box / spin button shows it.
-        if let Some(field) = target {
-            self.set_field_text_done(field);
-        }
+        let Some(child) = self.shared.window_mgr.lock_or_recover().find_child_by_id(hwnd_dlg, id) else { return false };
+        self.set_window_text(child, text);
         true
     }
 
@@ -193,12 +182,12 @@ impl Loader {
     /// `WinQueryDlgItemShort(hwndDlg, idItem, psResult, fSigned)`.
     pub(super) fn win_query_dlg_item_short(&self, tid: u32, hwnd_dlg: u32, id: u32, presult: GuestPtr, signed: bool) -> ApiResult {
         let (child, text) = {
-            let Some(wm) = self.checked_hwnd(tid, hwnd_dlg, false) else { return ApiResult::Normal(0) };
+            let Some(mut wm) = self.checked_hwnd(tid, hwnd_dlg, false) else { return ApiResult::Normal(0) };
             let Some(child) = wm.find_child_by_id(hwnd_dlg, id) else {
                 drop(wm);
                 return self.pm_fail(tid, PMERR_INVALID_HWND);
             };
-            (child, wm.get_window(wm.text_window(child)).map(|w| w.text.clone()).unwrap_or_default())
+            (child, wm.text_asked(child))
         };
         // As WinQueryWindowText asks (ADR-0209).
         if let Some(r) = self.query_short_through_proc(tid, child, presult, signed) { return r; }

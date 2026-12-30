@@ -734,6 +734,7 @@ typedef struct _MB2INFO {
 #define BS_MINIICON         0x0020
 #define BS_BITMAP           0x0040
 #define BS_ICON             0x0080
+#define BS_AUTOSIZE         0x4000
 #define BS_DEFAULT          0x0400
 #define BS_NOPOINTERFOCUS   0x0800
 #define BS_NOBORDER         0x1000
@@ -745,6 +746,7 @@ typedef struct _MB2INFO {
 #define BM_QUERYCHECK       0x0124
 #define BM_SETCHECK         0x0125
 #define BM_SETDEFAULT       0x0126
+#define BM_AUTOSIZE         0x0128
 #define BN_CLICKED          0x0001
 #define BN_DBLCLICKED       0x0002
 #define BN_PAINT            0x0003
@@ -757,6 +759,13 @@ typedef struct _MB2INFO {
 #define ES_AUTOSCROLL     0x0004
 #define ES_UNREADABLE     0x0080
 #define ES_MARGIN         0x0008
+#define ES_AUTOTAB        0x0010
+#define ES_COMMAND        0x0040
+#define ES_AUTOSIZE       0x0200
+#define ES_ANY            0x0000
+#define ES_SBCS           0x1000
+#define ES_DBCS           0x2000
+#define ES_MIXED          0x3000
 #define EM_QUERYCHANGED   0x0140
 #define EM_QUERYSEL       0x0141
 #define EM_SETSEL         0x0142
@@ -765,6 +774,8 @@ typedef struct _MB2INFO {
 #define EM_COPY           0x0145
 #define EM_CLEAR          0x0146
 #define EM_PASTE          0x0147
+#define EM_QUERYFIRSTCHAR 0x0148
+#define EM_SETFIRSTCHAR   0x0149
 #define EM_QUERYREADONLY  0x014A
 #define EM_SETREADONLY    0x014B
 #define EM_SETINSERTMODE  0x014C
@@ -773,6 +784,8 @@ typedef struct _MB2INFO {
 #define EN_CHANGE         0x0004
 #define EN_SCROLL         0x0008
 #define EN_MEMERROR       0x0010
+#define EN_OVERFLOW       0x0020
+#define EN_INSERTMODETOGGLE 0x0040
 
 /* Static controls */
 #define SS_TEXT           0x0001
@@ -787,6 +800,8 @@ typedef struct _MB2INFO {
 #define SS_BKGNDFRAME     0x000A
 #define SS_SYSICON        0x000B
 #define SS_AUTOSIZE       0x0040
+#define SM_SETHANDLE      0x0100
+#define SM_QUERYHANDLE    0x0101
 
 /* List boxes */
 #define LS_MULTIPLESEL          0x0001

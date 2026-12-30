@@ -28,6 +28,10 @@ pub(super) const CHECK_INDETERMINATE: u32 = 2;
 /// `BM_QUERYCHECKINDEX` when no radio button of the group is checked.
 const NO_CHECK_INDEX: u32 = -1i32 as u32;
 
+/// `OS2Window::control_state` key of a button pressed by the second press
+/// of a double click.
+pub(super) const PRESSED_TWICE_KEY: i32 = super::pm_menubar::PRIVATE_KEY_BASE - 21;
+
 /// Side of the check box square and diameter of the radio button circle.
 pub(super) const INDICATOR_SIZE: i32 = 13;
 /// Gap between the indicator and the label.
@@ -97,6 +101,14 @@ pub(super) fn cursor_selects(style: u32) -> bool {
     kind(style) == BS_AUTORADIOBUTTON && style & BS_NOCURSORSELECT == 0
 }
 
+/// Whether the owner of a button of `style` hears of a double click as
+/// one (`BN_DBLCLICKED`, for its second click). The boxes that change with
+/// each click are clicked twice instead (Warpine's own, unverified: the
+/// reference names no style).
+pub(super) fn hears_double_clicks(style: u32) -> bool {
+    is_radio(style) || kind(style) == BS_USERBUTTON
+}
+
 /// The state an auto check box or auto three-state button takes when the
 /// user selects it in `state`: a check box toggles, a three-state button
 /// goes unchecked → checked → indeterminate → unchecked. `None` for every
@@ -113,15 +125,15 @@ pub(super) fn toggled(style: u32, state: u32) -> Option<u32> {
     }
 }
 
-/// `BM_SETCHECK` mp1 as a state: 0 and 2 as given, anything else checked.
-fn check_state_from(mp1: u32) -> u32 {
+/// `BM_SETCHECK` mp1 as a state of a button of `style`: 0 unchecked, 2
+/// indeterminate for one of three states, anything else checked.
+fn check_state_from(style: u32, mp1: u32) -> u32 {
     match mp1 & 0xFFFF {
         0 => CHECK_OFF,
-        2 => CHECK_INDETERMINATE,
+        2 if !matches!(kind(style), BS_CHECKBOX | BS_AUTOCHECKBOX | BS_RADIOBUTTON | BS_AUTORADIOBUTTON) => CHECK_INDETERMINATE,
         _ => CHECK_ON,
     }
 }
-
 
 impl WindowManager {
     /// A picture push button (`BS_ICON`, `BS_MINIICON`, `BS_BITMAP`) takes
@@ -130,7 +142,7 @@ impl WindowManager {
     pub fn build_picture_button(&mut self, hwnd: u32, ctl: &[u8]) {
         let Some(w) = self.get_window_mut(hwnd) else { return };
         if w.class_name == "WC_BUTTON" && picture_kind(w.style).is_some() {
-            w.button_image = btncdata_image(ctl);
+            w.picture = btncdata_image(ctl);
         }
     }
 
@@ -138,6 +150,14 @@ impl WindowManager {
     fn check_button_style(&self, hwnd: u32) -> Option<u32> {
         self.get_window(hwnd)
             .filter(|w| w.class_name == "WC_BUTTON" && has_check_state(w.style))
+            .map(|w| w.style)
+    }
+
+    /// The style of `hwnd` if `BM_SETCHECK` gives it a state: a button with a
+    /// check state, or a user button, which is painted for it.
+    fn settable_button_style(&self, hwnd: u32) -> Option<u32> {
+        self.get_window(hwnd)
+            .filter(|w| w.class_name == "WC_BUTTON" && (has_check_state(w.style) || kind(w.style) == BS_USERBUTTON))
             .map(|w| w.style)
     }
 
@@ -167,7 +187,7 @@ impl WindowManager {
     /// being one when not. Returns the previous state, `None` (nothing
     /// changed) when `hwnd` has no check state.
     pub fn set_button_check(&mut self, hwnd: u32, state: u32) -> Option<u32> {
-        let style = self.check_button_style(hwnd)?;
+        let style = self.settable_button_style(hwnd)?;
         let w = self.get_window_mut(hwnd)?;
         let old = std::mem::replace(&mut w.check_state, state);
         if is_radio(style) {
@@ -297,18 +317,65 @@ impl Loader {
                 ApiResult::Normal(done as u32)
             }
             BM_SETCHECK => {
-                let old = self.shared.window_mgr.lock_or_recover()
-                    .set_button_check(hwnd, check_state_from(mp1));
+                let old = {
+                    let mut wm = self.shared.window_mgr.lock_or_recover();
+                    let style = wm.get_window(hwnd).map_or(0, |w| w.style);
+                    wm.set_button_check(hwnd, check_state_from(style, mp1))
+                };
                 if old.is_some() {
                     self.repaint_control(hwnd);
                 }
                 ApiResult::Normal(old.unwrap_or(CHECK_OFF))
+            }
+            BM_AUTOSIZE => {
+                let notebooks = self.shared.window_mgr.lock_or_recover().get_window(hwnd)
+                    .is_some_and(|w| kind(w.style) == BS_NOTEBOOKBUTTON);
+                ApiResult::Normal((notebooks && self.fit_control(hwnd, true, true)) as u32)
             }
             BM_QUERYCHECK => ApiResult::Normal(self.shared.window_mgr.lock_or_recover().button_check(hwnd)),
             BM_QUERYCHECKINDEX => ApiResult::Normal(self.shared.window_mgr.lock_or_recover()
                 .checked_radio_index(hwnd).map_or(NO_CHECK_INDEX, |i| i as u32)),
             _ => ApiResult::Normal(0),
         }
+    }
+
+    /// The picture push button `hwnd` of `style` shows, and the label with
+    /// it: `picture` (`BTNCDATA.hImage`), or the one its `text` names as
+    /// `"#300"` or `"#300\tLabel"`. `None` for a button showing its text.
+    pub(super) fn button_picture<'t>(&self, hwnd: u32, style: u32, picture: u32, text: &'t str) -> Option<(u32, u32, &'t str)> {
+        let of = picture_kind(style)?;
+        if picture != 0 { return Some((of, picture, text)); }
+        let (name, label) = text.split_once('\t').unwrap_or((text, ""));
+        let id = super::pm_static::resource_id(name)?;
+        let res = if of == BS_BITMAP { crate::lx::header::RT_BITMAP } else { crate::lx::header::RT_POINTER };
+        let picture = self.named_picture(res, self.picture_module(hwnd), id)?;
+        Some((of, picture, label))
+    }
+
+    /// The width and height button `hwnd`'s contents take: its label, its
+    /// picture, a check box's or radio button's indicator (Warpine's own
+    /// margins).
+    pub(super) fn button_contents_size(&self, hwnd: u32) -> Option<(i32, i32)> {
+        let (style, picture, text, font) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let w = wm.get_window(hwnd)?;
+            (w.style, w.picture, w.text.clone(), self.control_face(&wm, hwnd))
+        };
+        let label_w = |s: &str| crate::gui::font::text_width(&super::pm_dialog::mnemonic_label(s).0, font);
+        if has_check_state(style) {
+            return Some((INDICATOR_SIZE + INDICATOR_GAP + label_w(&text) + FOCUS_MARK_GAP, CONTROL_LINE_H.max(INDICATOR_SIZE)));
+        }
+        let margins = 2 * super::pm_controls::BUTTON_IMAGE_INSET;
+        if let Some((of, picture, label)) = self.button_picture(hwnd, style, picture, &text) {
+            let (w, h) = match of {
+                BS_MINIICON => (crate::gui::assets::MINI_ICON_SIZE as i32, crate::gui::assets::MINI_ICON_SIZE as i32),
+                BS_ICON => (super::pm_msgbox::MSGBOX_ICON_SIZE, super::pm_msgbox::MSGBOX_ICON_SIZE),
+                _ => self.shown_picture(super::pm_static::StaticKind::Bitmap, picture).map_or((0, 0), |p| p.size()),
+            };
+            let (tw, th) = if style & BS_TEXT != 0 { (label_w(label), CONTROL_LINE_H) } else { (0, 0) };
+            return Some((w.max(tw) + margins, h + th + margins));
+        }
+        Some((label_w(&text) + 2 * margins, CONTROL_LINE_H + margins))
     }
 
     /// `BM_CLICK`: act as if the operator clicked button `hwnd`. The
@@ -501,11 +568,11 @@ mod tests {
         for k in [BS_CHECKBOX, BS_3STATE, BS_RADIOBUTTON, BS_AUTORADIOBUTTON, BS_PUSHBUTTON] {
             assert_eq!(toggled(k, 0), None, "{k}");
         }
-        assert_eq!(check_state_from(0), 0);
-        assert_eq!(check_state_from(2), 2);
-        assert_eq!(check_state_from(1), 1);
-        assert_eq!(check_state_from(0x7), 1);
-        assert_eq!(check_state_from(0x1_0000), 0, "only the low word counts");
+        assert_eq!(check_state_from(BS_3STATE, 0), 0);
+        assert_eq!(check_state_from(BS_3STATE, 2), 2);
+        assert_eq!(check_state_from(BS_3STATE, 1), 1);
+        assert_eq!(check_state_from(BS_3STATE, 0x7), 1);
+        assert_eq!(check_state_from(BS_3STATE, 0x1_0000), 0, "only the low word counts");
     }
 
 
@@ -949,7 +1016,109 @@ mod tests {
         wm.get_window_mut(b.push).unwrap().style |= BS_MINIICON;
         wm.build_picture_button(b.push, &ctl(10, 77));
         wm.build_picture_button(b.check, &ctl(10, 77));
-        assert_eq!((wm.get_window(b.push).unwrap().button_image, wm.get_window(b.check).unwrap().button_image), (77, 0));
+        assert_eq!((wm.get_window(b.push).unwrap().picture, wm.get_window(b.check).unwrap().picture), (77, 0));
+    }
+
+    /// PM Reference, *Button Control Styles*: a button's text names its
+    /// picture ("#300"), with `BS_TEXT` its label after a tab.
+    #[test]
+    fn a_buttons_text_names_its_picture() {
+        let b = buttons();
+        let icon = super::super::pm_pointer::PointerManager::system_handle(SPTR_ICONINFORMATION);
+        b.loader.shared.window_mgr.lock_or_recover().named_pictures.insert((crate::lx::header::RT_POINTER,
+            super::super::managers::EXE_RESOURCE_MODULE, 300), icon);
+        let of = |style: u32, text| b.loader.button_picture(b.push, style, 0, text);
+        assert_eq!(of(BS_ICON, "#300"), Some((BS_ICON, icon, "")));
+        assert_eq!(of(BS_MINIICON | BS_TEXT, "#300\tMy ~Button"), Some((BS_MINIICON, icon, "My ~Button")));
+        assert_eq!(of(BS_ICON, "#301"), None, "no such resource: the text");
+        assert_eq!(of(BS_ICON, "Text"), None);
+        assert_eq!(of(0, "#300"), None, "no picture style");
+        assert_eq!(b.loader.button_picture(b.push, BS_ICON | BS_TEXT, 77, "Text"), Some((BS_ICON, 77, "Text")), "BTNCDATA's");
+    }
+
+    /// PM Reference, `BM_AUTOSIZE` and `BS_AUTOSIZE`: a notebook button
+    /// takes its contents' size when asked, and one of the style where it
+    /// was made with -1.
+    #[test]
+    fn buttons_take_the_size_of_their_contents() {
+        let b = buttons();
+        let size = |h: u32| { let wm = b.loader.shared.window_mgr.lock_or_recover(); let w = wm.get_window(h).unwrap(); (w.cx, w.cy) };
+        let set = |style: u32, cx: i32, cy: i32| {
+            let mut wm = b.loader.shared.window_mgr.lock_or_recover();
+            let w = wm.get_window_mut(b.push).unwrap();
+            (w.style, w.cx, w.cy, w.text) = (WS_VISIBLE | style, cx, cy, "A label".into());
+        };
+        set(BS_PUSHBUTTON, 5, 6);
+        assert_eq!((b.send(b.push, BM_AUTOSIZE, 0), size(b.push)), (0, (5, 6)), "no notebook button");
+        set(BS_NOTEBOOKBUTTON, 5, 6);
+        assert_eq!(b.send(b.push, BM_AUTOSIZE, 0), 1);
+        let full = size(b.push);
+        assert!(full.0 > crate::gui::font::text_width("A label", super::super::pm_controls::system_font(437)) && full.1 > CONTROL_LINE_H);
+        for (style, asked, want) in [(BS_AUTOSIZE, (-1, 6), (full.0, 6)), (BS_AUTOSIZE, (5, -1), (5, full.1)),
+                                     (BS_AUTOSIZE, (5, 6), (5, 6)), (0, (-1, -1), (0, 0))] {
+            set(BS_PUSHBUTTON | style, asked.0, asked.1);
+            b.loader.fit_new_control(b.push, asked);
+            assert_eq!(size(b.push), want, "{style:#x} {asked:?}");
+        }
+    }
+
+    /// PM Reference, `BN_DBLCLICKED`: told for the second click of a double
+    /// click, for user and radio buttons; a check box is clicked twice, a
+    /// push button commands twice.
+    #[test]
+    fn a_double_click_is_told_as_one() {
+        let b = buttons();
+        let user = {
+            let mut wm = b.loader.shared.window_mgr.lock_or_recover();
+            let h = wm.create_window("WC_BUTTON".into(), b.client, b.hmq);
+            let w = wm.get_window_mut(h).unwrap();
+            (w.style, w.id, w.visible) = (WS_VISIBLE | BS_USERBUTTON, 30, true);
+            h
+        };
+        for h in [user, b.radio_plain, b.check, b.push] {
+            let mut wm = b.loader.shared.window_mgr.lock_or_recover();
+            let w = wm.get_window_mut(h).unwrap();
+            (w.cx, w.cy) = (40, 20);
+        }
+        let codes = |h: u32| {
+            b.take_messages();
+            for msg in [WM_BUTTON1DOWN, WM_BUTTON1UP, WM_BUTTON1DBLCLK, WM_BUTTON1UP] { b.send(h, msg, 0x0005_0005); }
+            b.take_messages().iter().filter(|m| matches!(m.msg, WM_CONTROL | WM_COMMAND)).map(|m| (m.msg, m.mp1 >> 16)).collect::<Vec<_>>()
+        };
+        assert_eq!(codes(user), [(WM_CONTROL, BN_CLICKED), (WM_CONTROL, BN_DBLCLICKED)]);
+        assert_eq!(codes(b.radio_plain), [(WM_CONTROL, BN_CLICKED), (WM_CONTROL, BN_DBLCLICKED)]);
+        assert_eq!(codes(b.check), [(WM_CONTROL, BN_CLICKED), (WM_CONTROL, BN_CLICKED)]);
+        assert_eq!(codes(b.push), [(WM_COMMAND, 0), (WM_COMMAND, 0)]);
+        // Let go outside it: no double click is left for later.
+        b.send(user, WM_BUTTON1DBLCLK, 0x0005_0005);
+        b.send(user, WM_BUTTON1UP, 0x0100_0100);
+        b.take_messages();
+        b.send(user, BM_CLICK, 1);
+        assert_eq!(b.take_messages()[0].mp1 >> 16, BN_CLICKED);
+        // A release sent to one button lets go of no other one.
+        b.send(b.push, WM_BUTTON1DOWN, 0x0005_0005);
+        assert_eq!(b.send(user, WM_BUTTON1UP, 0x0005_0005), 0);
+        assert_eq!(b.loader.shared.window_mgr.lock_or_recover().pressed_control, b.push);
+    }
+
+    /// PM Reference: `BS_HELP` takes precedence over `BS_SYSCOMMAND`;
+    /// `BM_SETCHECK` gives a user button a state, a button of two states no
+    /// third.
+    #[test]
+    fn help_wins_and_check_states_follow_the_style() {
+        let b = buttons();
+        b.loader.shared.window_mgr.lock_or_recover().get_window_mut(b.push).unwrap().style |= BS_HELP | BS_SYSCOMMAND;
+        b.send(b.push, BM_CLICK, 1);
+        assert_eq!(b.take_messages().last().unwrap().msg, WM_HELP);
+        b.send(b.check, BM_SETCHECK, 2);
+        assert_eq!(b.state(b.check), CHECK_ON);
+        b.send(b.three, BM_SETCHECK, 2);
+        assert_eq!(b.state(b.three), CHECK_INDETERMINATE);
+        b.loader.shared.window_mgr.lock_or_recover().get_window_mut(b.push).unwrap().style = WS_VISIBLE | BS_USERBUTTON;
+        b.loader.shared.window_mgr.lock_or_recover().owner_calls.clear();
+        assert_eq!((b.send(b.push, BM_SETCHECK, 1), b.send(b.push, BM_SETCHECK, 0)), (0, 1), "the old state");
+        assert!(b.loader.shared.window_mgr.lock_or_recover().owner_calls.iter().any(|c|
+            c.control == b.push && matches!(c.kind, super::super::pm_owner::OwnerCallKind::UserButton)), "painted by its owner");
     }
 
     /// A BS_MINIICON push button draws its icon (16 × 16) in place of the
@@ -963,7 +1132,7 @@ mod tests {
             let mut wm = b.loader.shared.window_mgr.lock_or_recover();
             let w = wm.get_window_mut(b.push).unwrap();
             w.style = WS_VISIBLE | BS_PUSHBUTTON | style;
-            w.button_image = icon;
+            w.picture = icon;
         };
         let blits = |ops: &[DrawOp]| ops.iter().filter_map(|o| match o {
             DrawOp::BlitAlpha { w, h, .. } => Some((*w, *h)), _ => None }).collect::<Vec<_>>();
