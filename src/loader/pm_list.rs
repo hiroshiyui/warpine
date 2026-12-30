@@ -190,13 +190,22 @@ impl ListSelection {
         }
     }
 
-    /// Shift every index at or after `index` by one: an item was inserted
-    /// there, so the items after it keep their state.
-    pub fn inserted(&mut self, index: usize) {
-        let shift = |i: usize| if i >= index { i + 1 } else { i };
+    /// Shift every index at or after `index` by `n`: so many items were
+    /// inserted there, and the items after them keep their state.
+    pub fn inserted(&mut self, index: usize, n: usize) {
+        let shift = |i: usize| if i >= index { i + n } else { i };
         self.selected = self.selected.iter().map(|&i| shift(i)).collect();
         self.cursor = self.cursor.map(shift);
         self.anchor = self.anchor.map(shift);
+    }
+
+    /// The items were put into a new order: item `i` is at `to[i]` now, its
+    /// state with it.
+    pub fn reordered(&mut self, to: &[usize]) {
+        let at = |i: usize| to.get(i).copied();
+        self.selected = self.selected.iter().filter_map(|&i| at(i)).collect();
+        self.cursor = self.cursor.and_then(at);
+        self.anchor = self.anchor.and_then(at);
     }
 
     /// Item `index` was removed: it loses its state and the items after it
@@ -307,7 +316,7 @@ mod tests {
         let m = ListMode::Extended;
         s.click(1, m, false, false);
         s.click(3, m, true, false);
-        s.inserted(2);
+        s.inserted(2, 1);
         assert_eq!((selected(&s), s.cursor(), s.anchor), (vec![1, 3, 4], Some(4), Some(1)));
         s.removed(1);
         assert_eq!((selected(&s), s.cursor(), s.anchor), (vec![2, 3], Some(3), None));

@@ -19,6 +19,7 @@ pub mod pointer_codec;
 pub mod wav;
 mod pm_error;
 mod pm_entry;
+mod pm_listbox;
 mod pm_button;
 mod pm_owner;
 pub(crate) use pm_owner::{OwnerCall, OwnerCallKind};
@@ -1874,58 +1875,18 @@ impl Loader {
                 ApiResult::Normal((style & pm_controls::read_only_style(&class_name) != 0) as u32)
             }
 
-            LM_SELECTITEM => self.listbox_select_item(hwnd, mp1, mp2),
+            LM_SELECTITEM if class_name == pm_controls::CLASS_LISTBOX => self.listbox_select_item(hwnd, mp1, mp2),
 
             LM_DELETEITEM if class_name == pm_controls::CLASS_LISTBOX => self.listbox_delete_item(hwnd, mp1),
 
             LM_DELETEALL if class_name == pm_controls::CLASS_LISTBOX => self.listbox_delete_all(hwnd),
 
-            LM_QUERYSELECTION => self.listbox_query_selection(hwnd, mp1),
+            LM_QUERYSELECTION if class_name == pm_controls::CLASS_LISTBOX => self.listbox_query_selection(hwnd, mp1),
 
-            LM_INSERTITEM => {
-                // mp1 = MPFROMSHORT(index) — insert position; LIT_END (0xFFFF) = append
-                // mp2 = MPFROMP(pszItem)   — guest pointer to item string
-                let item_text = if mp2 != 0 { self.string_cp_at(we_exec::message_pointer(2, mp2), self.window_codepage(hwnd)) } else { String::new() };
-                // LIT_SORTASCENDING / LIT_SORTDESCENDING insert in order.
-                let (index, owner_draw) = {
-                    let mut wm = self.shared.window_mgr.lock_or_recover();
-                    let Some(win) = wm.get_window_mut(hwnd) else {
-                        return ApiResult::Normal(LIT_ERROR as u32);
-                    };
-                    if win.listbox_items.len() >= pm_controls::MAX_LIST_ITEMS {
-                        return ApiResult::Normal(LIT_MEMERROR as u32);
-                    }
-                    let idx = mp1 as u16 as i16 as i32;
-                    let at = match idx {
-                        LIT_SORTASCENDING => win.listbox_items.iter().position(|t| t.as_str() > item_text.as_str()),
-                        LIT_SORTDESCENDING => win.listbox_items.iter().position(|t| t.as_str() < item_text.as_str()),
-                        i if i < 0 => None,
-                        i => Some(i as usize).filter(|&i| i < win.listbox_items.len()),
-                    };
-                    let at = at.unwrap_or(win.listbox_items.len());
-                    win.listbox_items.insert(at, item_text);
-                    if at < win.item_handles.len() {
-                        win.item_handles.insert(at, 0);
-                    }
-                    // Selected items keep their selection when they are
-                    // pushed down by an item inserted at or before them.
-                    win.listbox_sel.inserted(at);
-                    (at as u32, win.style & LS_OWNERDRAW != 0)
-                };
-                if owner_draw {
-                    // The owner gives the item height (pm_owner.rs).
-                    let mut wm = self.shared.window_mgr.lock_or_recover();
-                    let measuring = wm.owner_calls.iter().any(|c| c.control == hwnd
-                        && matches!(c.kind, pm_owner::OwnerCallKind::MeasureList { .. }));
-                    if !measuring {
-                        wm.queue_owner_call(pm_owner::OwnerCall {
-                            control: hwnd, kind: pm_owner::OwnerCallKind::MeasureList { index },
-                        });
-                    }
-                }
-                self.repaint_control(hwnd);
-                ApiResult::Normal(index)
-            }
+            // The items a list box gets (pm_listbox.rs).
+            LM_INSERTITEM if class_name == pm_controls::CLASS_LISTBOX => ApiResult::Normal(self.listbox_insert_item(hwnd, mp1, mp2)),
+
+            LM_INSERTMULTITEMS if class_name == pm_controls::CLASS_LISTBOX => ApiResult::Normal(self.listbox_insert_items(hwnd, mp1, mp2)),
 
             LM_QUERYITEMTEXT | LM_QUERYITEMTEXTLENGTH | LM_SETITEMTEXT | LM_SETITEMHANDLE
             | LM_QUERYITEMHANDLE | LM_SEARCHSTRING | LM_SETTOPINDEX | LM_QUERYTOPINDEX
@@ -1936,7 +1897,7 @@ impl Loader {
             EM_SETTEXTLIMIT | EM_QUERYCHANGED | EM_QUERYFIRSTCHAR | EM_SETFIRSTCHAR
                 if class_name == pm_controls::CLASS_ENTRYFIELD => ApiResult::Normal(self.entry_message(hwnd, msg, mp1)),
 
-            LM_QUERYITEMCOUNT => {
+            LM_QUERYITEMCOUNT if class_name == pm_controls::CLASS_LISTBOX => {
                 let wm = self.shared.window_mgr.lock_or_recover();
                 let count = wm.get_window(hwnd).map(|w| w.listbox_items.len()).unwrap_or(0);
                 ApiResult::Normal(count as u32)

@@ -822,6 +822,8 @@ typedef struct _MB2INFO {
 #define LM_SETITEMHEIGHT        0x016C
 #define LM_QUERYTOPINDEX        0x016D
 #define LM_DELETEALL            0x016E
+#define LM_INSERTMULTITEMS      0x016F
+#define LM_SETITEMWIDTH         0x0660
 #define LN_SELECT               0x0001
 #define LN_SETFOCUS             0x0002
 #define LN_KILLFOCUS            0x0003
@@ -835,6 +837,14 @@ typedef struct _MB2INFO {
 #define LIT_END                 (-1)
 #define LIT_SORTASCENDING       (-2)
 #define LIT_SORTDESCENDING      (-3)
+
+/* LM_INSERTMULTITEMS: where to insert, and how many. */
+typedef struct _LBOXINFO {
+    LONG  lItemIndex;
+    ULONG ulItemCount;
+    ULONG reserved;
+    ULONG reserved2;
+} LBOXINFO, *PLBOXINFO;
 
 /* Menus */
 #define MM_STARTMENUMODE     0x0185

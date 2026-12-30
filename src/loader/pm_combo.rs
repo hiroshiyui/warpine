@@ -181,6 +181,17 @@ impl WindowManager {
     }
 }
 
+/// What of `item` follows `typed`, where it starts with it whatever the
+/// case.
+fn rest_of<'a>(item: &'a str, typed: &str) -> Option<&'a str> {
+    let mut rest = item.chars();
+    for t in typed.chars() {
+        let i = rest.next()?;
+        if i != t && !i.to_lowercase().eq(t.to_lowercase()) { return None; }
+    }
+    Some(rest.as_str())
+}
+
 impl Loader {
     /// `WinCreateWindow` made combination box or spin button `hwnd`: create
     /// its parts; visible ones paint themselves when first dispatched.
@@ -249,10 +260,14 @@ impl Loader {
             LM_INSERTITEM | LM_QUERYITEMCOUNT | LM_SETTOPINDEX | LM_DELETEITEM | LM_SELECTITEM
             | LM_QUERYSELECTION | LM_SETITEMTEXT | LM_QUERYITEMTEXTLENGTH | LM_QUERYITEMTEXT
             | LM_SETITEMHANDLE | LM_QUERYITEMHANDLE | LM_SEARCHSTRING | LM_SETITEMHEIGHT
-            | LM_QUERYTOPINDEX | LM_DELETEALL => {
+            | LM_QUERYTOPINDEX | LM_DELETEALL | LM_INSERTMULTITEMS => {
+                let shown = matches!(msg, LM_DELETEITEM | LM_SETITEMTEXT) && self.combo_shows_item(c, mp1);
                 let r = self.dispatch_builtin_control(c.list, msg, mp1, mp2);
-                if msg == LM_SELECTITEM && matches!(r, ApiResult::Normal(1)) {
-                    self.combo_take_selection(hwnd);
+                match (msg, &r) {
+                    (LM_SELECTITEM, ApiResult::Normal(1)) => self.combo_take_selection(hwnd),
+                    (LM_SETITEMTEXT, ApiResult::Normal(1)) if shown => self.combo_take_selection(hwnd),
+                    (LM_DELETEITEM, _) if shown => self.combo_take_top(hwnd, c),
+                    _ => {}
                 }
                 r
             }
@@ -317,6 +332,48 @@ impl Loader {
         };
         if let Some((entry, text)) = changed {
             self.show_field_text(super::pm_dialog::FieldText { entry, text, control: hwnd, code: CBN_EFCHANGE, select_all: true });
+        }
+    }
+
+    /// Whether the field of a combination box of parts `c` shows its list's
+    /// item `mp1` (a SHORT): the selected one, its text not changed since.
+    fn combo_shows_item(&self, c: ComboState, mp1: u32) -> bool {
+        let wm = self.shared.window_mgr.lock_or_recover();
+        let (Some(l), Some(e)) = (wm.get_window(c.list), wm.get_window(c.entry)) else { return false };
+        usize::try_from(mp1 as u16 as i16).is_ok_and(|i|
+            l.listbox_sel.is_selected(i) && l.listbox_items.get(i).is_some_and(|t| *t == e.text))
+    }
+
+    /// The item the field of combination box `hwnd` showed was deleted: "if
+    /// necessary, this also changes the content of the entry field to the
+    /// item at the top of the list box control"; to nothing without items.
+    fn combo_take_top(&self, hwnd: u32, c: ComboState) {
+        let ApiResult::Normal(top) = self.dispatch_builtin_control(c.list, LM_QUERYTOPINDEX, 0, 0) else { return };
+        let text = self.shared.window_mgr.lock_or_recover().get_window(c.list)
+            .and_then(|l| l.listbox_items.get(top as usize).cloned()).unwrap_or_default();
+        self.show_field_text(super::pm_dialog::FieldText { entry: c.entry, text, control: hwnd, code: CBN_EFCHANGE, select_all: true });
+    }
+
+    /// A character was typed into field `entry`: at the end of the text of
+    /// a combination box's (`CBS_SIMPLE`, `CBS_DROPDOWN`), it "is completed
+    /// by extending the text of the entry field with the closest match from
+    /// the list box": the first item that starts with it, without regard to
+    /// case. What was added is selected, so that typing on replaces it.
+    pub(super) fn combo_complete(&self, entry: u32) {
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let Some(combo) = wm.combo_of(entry) else { return };
+        let Some((style, c)) = wm.get_window(combo).and_then(|w| Some((w.style, w.combo?))) else { return };
+        if c.entry != entry || kind(style) == CBS_DROPDOWNLIST { return; }
+        let (Some(e), Some(l)) = (wm.get_window(entry), wm.get_window(c.list)) else { return };
+        let typed = e.text.chars().count();
+        if e.edit_caret != typed || e.edit_anchor != typed { return; }
+        let Some(rest) = l.listbox_items.iter().find_map(|t| rest_of(t, &e.text)) else { return };
+        let len = typed + rest.chars().count();
+        if len == typed || (e.text_limit > 0 && len > e.text_limit) { return; }
+        let rest = rest.to_string();
+        if let Some(e) = wm.get_window_mut(entry) {
+            e.text.push_str(&rest);
+            e.edit_anchor = len;
         }
     }
 
@@ -426,7 +483,8 @@ impl Loader {
     }
 
     /// Button 1 was released on a part of a combination box: an item picked
-    /// in a dropped list closes it.
+    /// in a dropped list closes it, and is `CBN_ENTER` ("single clicked in
+    /// the case of a drop-down list").
     pub(super) fn combo_part_released(&self, hwnd: u32) {
         let combo = {
             let wm = self.shared.window_mgr.lock_or_recover();
@@ -435,6 +493,9 @@ impl Loader {
         };
         if let Some(combo) = combo {
             self.combo_show_list(combo, false);
+            let picked = self.shared.window_mgr.lock_or_recover().get_window(hwnd)
+                .is_some_and(|l| l.listbox_sel.next_after(None).is_some());
+            if picked { self.notify_combo_owner(combo, CBN_ENTER); }
         }
     }
 
@@ -729,6 +790,7 @@ mod tests {
         let notes = fx.pump();
         assert_eq!(fx.text(combo), "Green");
         assert!(notes.contains(&(CBN_LBSELECT, combo)), "{notes:?}");
+        assert!(notes.contains(&(CBN_ENTER, combo)), "single clicked in the case of a drop-down list");
         let focus = fx.loader.shared.window_mgr.lock_or_recover().focus_hwnd();
         assert_eq!(focus, c.entry, "the list never takes the focus");
     }
@@ -782,5 +844,66 @@ mod tests {
         fx.send(combo, CBM_SHOWLIST, 1, 0);
         assert_eq!(fx.loader.shared.window_mgr.lock_or_recover().dropped_lists_over(below), vec![c.list]);
         assert!(fx.loader.shared.window_mgr.lock_or_recover().dropped_lists_over(c.list).is_empty());
+    }
+
+    /// PM Reference, *Combo Box Control Window Messages*: LM_DELETEITEM and
+    /// LM_SETITEMTEXT "if necessary" change the entry field too.
+    #[test]
+    fn the_field_follows_its_items_deletion_and_new_text() {
+        let fx = fixture();
+        let (combo, _) = fx.combo(CBS_DROPDOWN, (10, 10, 120, 100));
+        fx.insert(combo, &["Red", "Green", "Blue"]);
+        fx.send(combo, LM_SELECTITEM, 1, 1);
+        fx.pump();
+        fx.loader.guest_write_bytes(0x0009_0000, b"Olive\0").unwrap();
+        assert_eq!((fx.send(combo, LM_SETITEMTEXT, 0, 0x0009_0000), fx.text(combo).as_str()), (1, "Green"), "another item");
+        assert_eq!((fx.send(combo, LM_SETITEMTEXT, 1, 0x0009_0000), fx.text(combo).as_str()), (1, "Olive"));
+        assert_eq!(fx.pump(), [(CBN_EFCHANGE, combo)]);
+        assert_eq!((fx.send(combo, LM_DELETEITEM, 2, 0), fx.text(combo).as_str()), (2, "Olive"));
+        assert_eq!((fx.send(combo, LM_DELETEITEM, 1, 0), fx.text(combo).as_str()), (1, "Olive"), "the item at the top");
+        // What the user typed over it stays.
+        fx.send(combo, LM_SELECTITEM, 0, 1);
+        fx.loader.set_window_text(combo, "mine".into());
+        assert_eq!((fx.send(combo, LM_DELETEITEM, 0, 0), fx.text(combo).as_str()), (0, "mine"));
+        fx.insert(combo, &["Last"]);
+        fx.send(combo, LM_SELECTITEM, 0, 1);
+        assert_eq!((fx.send(combo, LM_DELETEITEM, 0, 0), fx.text(combo).as_str()), (0, ""));
+    }
+
+    /// PM Reference, `CBS_SIMPLE` (and `CBS_DROPDOWN`, which inherits it):
+    /// "the text in the entry field is completed by extending the text of
+    /// the entry field with the closest match from the list box".
+    #[test]
+    fn typed_text_is_completed_from_the_list() {
+        let fx = fixture();
+        let (combo, c) = fx.combo(CBS_SIMPLE, (10, 10, 120, 100));
+        fx.insert(combo, &["Apple", "Apricot", "Birne"]);
+        fx.loader.set_focus_window(combo);
+        let key = |ch: char| fx.send(c.entry, WM_CHAR, KC_CHAR, ch as u32);
+        let now = || { let s = fx.send(combo, EM_QUERYSEL, 0, 0); (fx.text(combo), s & 0xFFFF, s >> 16) };
+        fx.pump();
+        key('a');
+        assert_eq!(now(), ("apple".into(), 1, 5), "what was added is selected");
+        assert_eq!(fx.pump(), [(CBN_EFCHANGE, combo)], "one change");
+        key('p');
+        key('r');
+        assert_eq!(now(), ("apricot".into(), 3, 7));
+        // Deleted, it does not come back at once; no match adds nothing.
+        fx.vkey(c.entry, VK_DELETE, 0);
+        assert_eq!(now(), ("apr".into(), 3, 3));
+        fx.vkey(c.entry, VK_BACKSPACE, 0);
+        assert_eq!(now(), ("ap".into(), 2, 2));
+        key('x');
+        assert_eq!(now(), ("apx".into(), 3, 3));
+        // In the middle, or past the limit, it is left alone.
+        fx.loader.set_window_text(combo, "irne".into());
+        fx.vkey(c.entry, VK_HOME, 0);
+        key('b');
+        assert_eq!(now(), ("birne".into(), 1, 1));
+        fx.send(combo, EM_SETTEXTLIMIT, 4, 0);
+        fx.loader.set_window_text(combo, "".into());
+        key('b');
+        assert_eq!(now(), ("b".into(), 1, 1));
+        assert_eq!(fx.send(combo, LM_QUERYSELECTION, 0xFFFF, 0) as i32, LIT_NONE, "the list's selection stays");
     }
 }

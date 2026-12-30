@@ -1360,6 +1360,7 @@ impl Loader {
     /// Apply an editing key to an entry field / MLE. Returns whether the key
     /// belongs to the control (its key-up is then swallowed too).
     fn edit_key(&self, hwnd: u32, multiline: bool, key: EditKey, extend: bool, key_up: bool) -> bool {
+        let typed = matches!(key, EditKey::Char(_)) && !multiline;
         let (changed, filled) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let face = self.control_face(&wm, hwnd);
@@ -1417,6 +1418,8 @@ impl Loader {
             }
             (changed, filled)
         };
+        // The field of a combination box: the closest item (pm_combo.rs).
+        if typed && changed { self.combo_complete(hwnd); }
         self.field_moved(hwnd);
         self.repaint_control(hwnd);
         if changed {
@@ -1432,7 +1435,8 @@ impl Loader {
 
     /// Up/Down/PageUp/PageDown/Home/End move the cursor of a list box (and
     /// with it the selection, see [`ListSelection::move_cursor`]; Shift
-    /// extends an extended selection); a page is the visible rows less one.
+    /// extends an extended selection); a page is the visible rows, and turns
+    /// the view as well (the PM Reference).
     /// Space (see [`Self::listbox_space`]) toggles the cursor item of a list
     /// that selects several items. Enter tells the owner `LN_ENTER` and is then passed on to it, so that
     /// in a dialog it still presses the default button
@@ -1461,11 +1465,12 @@ impl Loader {
             return true;
         }
         let target = {
-            let wm = self.shared.window_mgr.lock_or_recover();
+            let mut wm = self.shared.window_mgr.lock_or_recover();
             let Some(win) = wm.get_window(hwnd) else { return false };
             let Some(last) = win.listbox_items.len().checked_sub(1) else { return true };
-            let page = rows_of(win.cy, list_row_h(&wm, win)).saturating_sub(1).max(1);
-            match (key, win.listbox_sel.cursor()) {
+            let page = rows_of(win.cy, list_row_h(&wm, win)).max(1);
+            let turned = match key { EditKey::PageUp => -(page as isize), EditKey::PageDown => page as isize, _ => 0 };
+            let to = match (key, win.listbox_sel.cursor()) {
                 (EditKey::End, _) => last,
                 (EditKey::Up, Some(sel)) => sel.saturating_sub(1),
                 (EditKey::Down, Some(sel)) => (sel + 1).min(last),
@@ -1473,7 +1478,12 @@ impl Loader {
                 (EditKey::PageDown, Some(sel)) => (sel + page).min(last),
                 // Home, or the first Up/Down in a list without a cursor.
                 _ => 0,
+            };
+            // A page key turns the view by a page as well.
+            if turned != 0 && let Some(win) = wm.get_window_mut(hwnd) {
+                win.top_row = listbox_top(win.top_row, last + 1, page).saturating_add_signed(turned).min((last + 1).saturating_sub(page));
             }
+            to
         };
         self.listbox_update(hwnd, Some(target), |s, mode| s.move_cursor(target, mode, shift));
         true
@@ -1538,11 +1548,13 @@ impl Loader {
         } else if index < 0 {
             false
         } else {
-            let (item, on) = (index as usize, mp2 != 0);
+            // The flag is a USHORT; "an item that is not selected is
+            // deselected" is an error.
+            let (item, on) = (index as usize, mp2 & 0xFFFF != 0);
             // Selecting scrolls the item into view; deselecting does not.
-            let in_range = self.shared.window_mgr.lock_or_recover()
-                .get_window(hwnd).is_some_and(|w| item < w.listbox_items.len());
-            in_range && self.listbox_update(hwnd, on.then_some(item), |s, mode| s.select(item, on, mode))
+            let can = self.shared.window_mgr.lock_or_recover()
+                .get_window(hwnd).is_some_and(|w| item < w.listbox_items.len() && (on || w.listbox_sel.is_selected(item)));
+            can && self.listbox_update(hwnd, on.then_some(item), |s, mode| s.select(item, on, mode))
         };
         ApiResult::Normal(ok as u32)
     }
@@ -1631,7 +1643,8 @@ impl Loader {
     /// * `LM_SETTOPINDEX` / `LM_QUERYTOPINDEX`: the first visible item.
     /// * `LM_SETITEMHEIGHT`: mp1 = height in pels.
     ///
-    /// An index out of range answers `LIT_ERROR` (the queries) or FALSE.
+    /// An index out of range, `LSS_PREFIX` with `LSS_SUBSTRING`, and a text
+    /// that cannot be read answer `LIT_ERROR` (the queries) or FALSE.
     pub(super) fn listbox_message(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> ApiResult {
         let cp = self.window_codepage(hwnd);
         let index = (mp1 & 0xFFFF) as u16 as i16;
@@ -1652,16 +1665,12 @@ impl Loader {
                 if max == 0 || mp2 == 0 {
                     return ApiResult::Normal(0);
                 }
-                let n = text.len().min(max - 1);
-                let mut out = text[..n].to_vec();
-                out.push(0);
-                if self.write_bytes_at(super::we_exec::message_pointer(2, mp2), &out).is_none() {
-                    return ApiResult::Normal(0);
-                }
-                ApiResult::Normal(n as u32)
+                // Cut after a whole character.
+                let n = super::codepage::whole_characters(&text[..text.len().min(max - 1)], cp);
+                ApiResult::Normal(self.write_text_out(super::we_exec::message_pointer(2, mp2), max, &text[..n]).unwrap_or(0))
             }
             LM_SETITEMTEXT => {
-                let text = if mp2 != 0 { self.string_cp_at(super::we_exec::message_pointer(2, mp2), cp) } else { String::new() };
+                let Some(text) = self.given_text(super::we_exec::message_pointer(2, mp2), cp) else { return ApiResult::Normal(0) };
                 let ok = {
                     let mut wm = self.shared.window_mgr.lock_or_recover();
                     let Some(w) = wm.get_window_mut(hwnd) else { return ApiResult::Normal(0) };
@@ -1692,11 +1701,15 @@ impl Loader {
                 ApiResult::Normal(1)
             }
             LM_SEARCHSTRING => {
-                let needle = if mp2 != 0 { self.string_cp_at(super::we_exec::message_pointer(2, mp2), cp) } else { String::new() };
+                let Some(needle) = self.given_text(super::we_exec::message_pointer(2, mp2), cp) else { return err };
                 let flags = mp1 & 0xFFFF;
+                // The one or the other, not both.
+                if flags & (LSS_PREFIX | LSS_SUBSTRING) == LSS_PREFIX | LSS_SUBSTRING { return err; }
                 let start = (mp1 >> 16) as u16 as i16;
                 let wm = self.shared.window_mgr.lock_or_recover();
                 let Some(w) = wm.get_window(hwnd) else { return err };
+                let n = w.listbox_items.len();
+                if n > 0 && i32::from(start) != LIT_FIRST && usize::try_from(start).map_or(true, |s| s >= n) { return err; }
                 let found = search_items(&w.listbox_items, &needle, flags, usize::try_from(start).ok());
                 ApiResult::Normal(found.map_or(LIT_NONE as u32, |i| i as u32))
             }
@@ -1756,14 +1769,16 @@ impl Loader {
 
     /// LM_QUERYSELECTION: mp1 = index to search after (`LIT_FIRST` = from the
     /// top; `LIT_CURSOR` asks for the cursor item instead). Returns the
-    /// index of the next selected item, or `LIT_NONE`.
+    /// index of the next selected item, or `LIT_NONE`. "If the list box only
+    /// allows a single selection, this parameter is ignored."
     pub(super) fn listbox_query_selection(&self, hwnd: u32, mp1: u32) -> ApiResult {
         let after = mp1 as u16 as i16 as i32;
         let wm = self.shared.window_mgr.lock_or_recover();
-        let Some(sel) = wm.get_window(hwnd).map(|w| &w.listbox_sel) else {
+        let Some((sel, mode)) = wm.get_window(hwnd).map(|w| (&w.listbox_sel, ListMode::from_style(w.style))) else {
             return ApiResult::Normal(LIT_NONE as u32);
         };
         let found = match after {
+            _ if mode == ListMode::Single => sel.next_after(None),
             LIT_CURSOR => sel.cursor(),
             a if a < 0 => sel.next_after(None),
             a => sel.next_after(Some(a as usize)),
@@ -2824,13 +2839,12 @@ bbbb");
         assert_eq!(fx.send(list, LM_SELECTITEM, 1, 1), 1);
         assert_eq!(fx.posted(), vec![]);
 
-        // LM_QUERYSELECTION searches after the given index.
-        assert_eq!(fx.send(list, LM_QUERYSELECTION, 0, 0), 1);
-        assert_eq!(fx.send(list, LM_QUERYSELECTION, 1, 0) as i32, LIT_NONE);
+        // A list of one selection ignores where to start (pm_listbox.rs).
+        assert_eq!(fx.send(list, LM_QUERYSELECTION, 1, 0), 1);
         assert_eq!(fx.send(list, LM_QUERYSELECTION, 0xFFFF, 0), 1, "MPFROMSHORT(LIT_FIRST)");
 
-        // Deselecting another item leaves the selection alone.
-        assert_eq!(fx.send(list, LM_SELECTITEM, 2, 0), 1);
+        // Deselecting another item fails and leaves the selection alone.
+        assert_eq!(fx.send(list, LM_SELECTITEM, 2, 0), 0);
         assert_eq!(selection(&fx, list), 1);
         assert_eq!(fx.send(list, LM_SELECTITEM, 1, 0), 1);
         assert_eq!(selection(&fx, list), LIT_NONE);
@@ -3392,18 +3406,17 @@ bbbb");
     // ── page keys ────────────────────────────────────────────────────────
 
     #[test]
-    fn page_keys_move_a_list_selection_by_the_visible_rows_less_one() {
+    fn page_keys_move_a_list_selection_by_the_visible_rows() {
         let fx = fixture();
-        let list = list_with(&fx, 8); // 3 rows visible: a page is 2 items
+        let list = list_with(&fx, 8); // 3 rows visible: a page is 3 items
         fx.send(list, LM_SELECTITEM, 0, 1);
         assert_eq!(fx.vkey(list, VK_PAGEDOWN), 1);
-        assert_eq!(selection(&fx, list), 2);
-        fx.vkey(list, VK_PAGEDOWN);
+        assert_eq!(selection(&fx, list), 3);
         fx.vkey(list, VK_PAGEDOWN);
         fx.vkey(list, VK_PAGEDOWN);
         assert_eq!(selection(&fx, list), 7, "stops at the last item");
         fx.vkey(list, VK_PAGEUP);
-        assert_eq!(selection(&fx, list), 5);
+        assert_eq!(selection(&fx, list), 4);
         for _ in 0..4 { fx.vkey(list, VK_PAGEUP); }
         assert_eq!(selection(&fx, list), 0);
     }

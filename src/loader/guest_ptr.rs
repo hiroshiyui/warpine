@@ -346,6 +346,14 @@ impl super::Loader {
         self.text_at(p, cp, STRING_PREFIX_MAX)
     }
 
+    /// The text a message brings at `p`, as [`Self::string_cp_at`]: none for
+    /// NULL is an empty one, `None` for an address the program does not have.
+    pub(crate) fn given_text(&self, p: GuestPtr, cp: u32) -> Option<String> {
+        if p.is_null() { return Some(String::new()); }
+        self.read_bytes_at(p, 1)?;
+        Some(self.string_cp_at(p, cp))
+    }
+
     /// A window's text at `p` (`read_window_text`: up to
     /// `MAX_WINDOW_TEXT_LEN` bytes, the whole text of an MLE).
     pub(crate) fn window_text_at(&self, p: GuestPtr, cp: u32) -> String {

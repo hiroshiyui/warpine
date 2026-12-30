@@ -4154,6 +4154,27 @@ pub type MB2INFO = _MB2INFO;
 
 pub type PMB2INFO = *mut _MB2INFO;
 
+#[repr(C, packed(2))]
+#[derive(Clone, Copy)]
+pub struct _LBOXINFO {
+    pub lItemIndex: LONG,
+    pub ulItemCount: ULONG,
+    pub reserved: ULONG,
+    pub reserved2: ULONG,
+}
+const _: () = {
+    assert!(size_of::<_LBOXINFO>() == 16);
+    assert!(align_of::<_LBOXINFO>() == 2);
+    assert!(offset_of!(_LBOXINFO, lItemIndex) == 0);
+    assert!(offset_of!(_LBOXINFO, ulItemCount) == 4);
+    assert!(offset_of!(_LBOXINFO, reserved) == 8);
+    assert!(offset_of!(_LBOXINFO, reserved2) == 12);
+};
+
+pub type LBOXINFO = _LBOXINFO;
+
+pub type PLBOXINFO = *mut _LBOXINFO;
+
 #[cfg(target_arch = "x86")]
 #[repr(C, packed(2))]
 #[derive(Clone, Copy)]
@@ -14170,6 +14191,8 @@ pub const LM_SEARCHSTRING: ULONG = 0x16b;
 pub const LM_SETITEMHEIGHT: ULONG = 0x16c;
 pub const LM_QUERYTOPINDEX: ULONG = 0x16d;
 pub const LM_DELETEALL: ULONG = 0x16e;
+pub const LM_INSERTMULTITEMS: ULONG = 0x16f;
+pub const LM_SETITEMWIDTH: ULONG = 0x660;
 pub const LN_SELECT: ULONG = 0x1;
 pub const LN_SETFOCUS: ULONG = 0x2;
 pub const LN_KILLFOCUS: ULONG = 0x3;

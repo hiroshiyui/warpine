@@ -293,14 +293,25 @@ pub fn collate_table(cp: u32) -> [u8; 256] {
 /// `collate_table`'s for single bytes, both bytes of a double-byte
 /// character as they are. A second byte is no letter, whatever it looks
 /// like: weighed as one, ヂ (0x83 0x61) and ア (0x83 0x41) were equal.
-pub fn collate_key(text: &[u8], cp: u32) -> Vec<u8> {
-    let table = collate_table(cp);
-    let mut trail = false;
-    text.iter().map(|&b| {
-        if std::mem::take(&mut trail) { return b; }
-        trail = super::locale::is_dbcs_lead_byte(b, cp);
-        table[usize::from(b)]
-    }).collect()
+pub fn collate_key(text: &[u8], cp: u32) -> Vec<u8> { Collation::of(cp).key(text) }
+
+/// The collating sequence of a codepage, for [`collate_key`]s of many texts.
+pub struct Collation { table: [u8; 256], cp: u32 }
+
+impl Collation {
+    pub fn of(cp: u32) -> Collation { Collation { table: collate_table(cp), cp } }
+
+    pub fn key(&self, text: &[u8]) -> Vec<u8> {
+        let mut trail = false;
+        text.iter().map(|&b| {
+            if std::mem::take(&mut trail) { return b; }
+            trail = super::locale::is_dbcs_lead_byte(b, self.cp);
+            self.table[usize::from(b)]
+        }).collect()
+    }
+
+    /// [`Self::key`] of a text still to be encoded.
+    pub fn key_of(&self, text: &str) -> Vec<u8> { self.key(&cp_encode(text, self.cp)) }
 }
 
 /// Uppercase a single byte using a DOS codepage upper-half table.

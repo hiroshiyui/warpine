@@ -570,6 +570,9 @@ pub const LM_QUERYITEMHANDLE:     u32 = 0x016a;
 pub const LM_SEARCHSTRING:        u32 = 0x016b;
 pub const LM_SETITEMHEIGHT:       u32 = 0x016c;
 pub const LM_QUERYTOPINDEX:       u32 = 0x016d;
+/// mp1 = `PLBOXINFO`, mp2 = an array of string pointers, or NULL for empty
+/// items; returns how many were inserted.
+pub const LM_INSERTMULTITEMS:     u32 = 0x016f;
 /// `LM_*` error results.
 pub const LIT_ERROR: i32 = -3;
 pub const LIT_MEMERROR: i32 = -2;
@@ -593,8 +596,10 @@ pub const WM_DRAWITEM:    u32 = 0x0036;
 pub const WM_MEASUREITEM: u32 = 0x0037;
 /// `WM_CONTROL` code of a `BS_USERBUTTON` that needs painting; mp2 =
 /// `PUSERBUTTON`.
-pub const BN_DBLCLICKED: u32 = 2;
 pub const BN_PAINT:     u32 = 3;
+/// `WM_CONTROL` code for the second click of a double click on a user or
+/// radio button.
+pub const BN_DBLCLICKED: u32 = 2;
 /// `USERBUTTON.fsState` bits.
 pub const BDS_HILITED:  u32 = 0x0100;
 pub const BDS_DISABLED: u32 = 0x0200;

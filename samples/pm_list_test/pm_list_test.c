@@ -98,10 +98,12 @@ static void check( const char *what, LONG got, LONG want )
 #define BIT( n ) ( 1L << ( n ) )
 static LONG selected_items( HWND list )
 {
-    LONG item = LIT_FIRST, mask = 0;
+    LONG item = LIT_FIRST, last, mask = 0;
     for( ;; ) {
+        last = item;
         item = (LONG)WinSendMsg( list, LM_QUERYSELECTION, MPFROMSHORT( item ), 0 );
-        if( item == LIT_NONE || item < 0 || item > 30 ) break;
+        /* (A list of one selection ignores the start: its item again.) */
+        if( item == LIT_NONE || item < 0 || item > 30 || item == last ) break;
         mask |= BIT( item );
     }
     return mask;
