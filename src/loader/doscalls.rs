@@ -2078,6 +2078,7 @@ impl super::Loader {
         // A block of the shared arena is let go; it is gone once no
         // process of the session holds it (`shared_arena.rs`).
         if super::shared_arena::in_arena(pb) && let Some(r) = self.arena_free(pb) {
+            if r == NO_ERROR { self.clip_block_freed(pb); }
             return r;
         }
         // A block of a WE process's high-memory pool (ADR-0187).

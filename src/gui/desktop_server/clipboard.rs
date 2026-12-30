@@ -108,12 +108,14 @@ pub(super) struct SessionClipboard {
     host: String,
     /// The host is to get the session's text once the clipboard is closed.
     host_due: bool,
+    /// The host's text is to be read once the clipboard is closed.
+    read_due: bool,
 }
 
 impl SessionClipboard {
     /// `serial`: the last one the server before this one gave out.
     pub fn new(serial: u32, now: Instant) -> SessionClipboard {
-        SessionClipboard { rules: Clipboard::after(serial), watch: ClipboardWatch::new(now), host: String::new(), host_due: false }
+        SessionClipboard { rules: Clipboard::after(serial), watch: ClipboardWatch::new(now), host: String::new(), host_due: false, read_due: false }
     }
 
     pub fn serial(&self) -> u32 { self.rules.serial() }
@@ -207,9 +209,13 @@ impl Server {
     /// Give the host and the programs the session's text, when it has
     /// changed and nobody has the clipboard open.
     fn give_host_text(&mut self) {
-        if !self.clipboard.host_due || self.clipboard.rules.opener().is_some() { return; }
-        self.clipboard.host_due = false;
-        let text = self.clipboard.rules.text().filter(|t| t.len() <= MAX_HOST_TEXT).unwrap_or_default();
+        if self.clipboard.rules.opener().is_some() { return; }
+        let read_due = std::mem::take(&mut self.clipboard.read_due);
+        if !std::mem::take(&mut self.clipboard.host_due) {
+            if read_due { self.sync_clipboard(); }
+            return;
+        }
+        let text = self.clipboard.rules.text(MAX_HOST_TEXT).unwrap_or_default();
         if text == self.clipboard.host { return; }
         match self.video.clipboard().set_clipboard_text(&text) {
             Ok(()) => self.clipboard.watch.set_by_us(Instant::now()),
@@ -248,6 +254,8 @@ impl Server {
     pub(super) fn sync_clipboard(&mut self) {
         // (It is to get the session's text, which it does not have yet.)
         if self.clipboard.host_due { return; }
+        // What a program is just putting there stays until it is done.
+        if self.clipboard.rules.opener().is_some() { self.clipboard.read_due = true; return; }
         self.clipboard.watch.was_read(Instant::now());
         let Ok(text) = self.video.clipboard().clipboard_text() else { return };
         if text == self.clipboard.host { return; }
@@ -262,8 +270,8 @@ impl Server {
     /// clipboard open.
     pub(super) fn clipboard_follows_activation(&mut self) {
         if let Some(slot) = self.clipboard.rules.opener().filter(|&s| self.is_confined(s) && !self.is_active(s)) {
-            self.clipboard.rules.release(slot);
-            self.give_host_text();
+            let done = self.clipboard.rules.release(slot);
+            self.clipboard_done(done);
         }
     }
 

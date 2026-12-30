@@ -150,6 +150,9 @@ const MAX_HANDSHAKES: usize = 16;
 /// Most bytes of messages a client may leave unread before it is
 /// disconnected (ADR-0156).
 const MAX_OUTBOX_BYTES: usize = 8 << 20;
+/// Most descriptors a client may leave unread: each of its threads waits
+/// for one answer at a time.
+const MAX_OUTBOX_DESCRIPTORS: usize = 256;
 /// Most messages of one client waiting for the main thread; its reader
 /// stops reading until they are handled (ADR-0156).
 const MAX_QUEUED_MESSAGES: usize = 256;
@@ -359,6 +362,13 @@ impl Client {
         let Ok(fd) = fd.map(|fd| fd.try_clone_to_owned()).transpose() else { drop(ob); self.kill(); return };
         ob.bytes += packet.len();
         ob.packets.push_back((packet, fd));
+        let held = ob.packets.iter().filter(|(_, fd)| fd.is_some()).count();
+        if held > MAX_OUTBOX_DESCRIPTORS {
+            warn!("[desktop] a client left {held} descriptors unread; disconnecting it");
+            drop(ob);
+            self.kill();
+            return;
+        }
         if ob.bytes > MAX_OUTBOX_BYTES {
             warn!("[desktop] a client left {} bytes unread; disconnecting it", ob.bytes);
             drop(ob);

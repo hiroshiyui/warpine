@@ -28,6 +28,8 @@ use crate::loader::pm_types::handle_slot;
 
 /// The longest data of one format, in bytes (Warpine's bound).
 pub const MAX_CLIP_BYTES: u64 = 256 << 20;
+/// The longest data of all formats together (Warpine's bound).
+pub const MAX_CLIP_TOTAL: u64 = 512 << 20;
 /// How long an owner has to answer `WM_RENDERFMT`.
 pub const RENDER_TIME: Duration = super::calls::CALL_EXPIRY;
 /// The slot of a program without a desktop server.
@@ -98,8 +100,9 @@ pub struct Clipboard {
     entries: Vec<Entry>,
     /// The program and thread that have it open.
     opener: Option<(u32, u32)>,
-    /// The program asked for a promised format, until when it may answer.
-    rendering: Option<(u32, Instant)>,
+    /// The program asked for a promised format, that format, and until when
+    /// it may answer.
+    rendering: Option<(u32, u32, Instant)>,
     owner: u32,
     viewer: u32,
     /// The formats changed since the viewer was told.
@@ -132,7 +135,7 @@ impl Clipboard {
     /// open, or nobody has.
     fn free_for(&self, slot: u32, tid: u32) -> bool { self.opener.is_none_or(|o| o == (slot, tid)) }
 
-    fn is_rendering(&self, slot: u32, now: Instant) -> bool { self.rendering.is_some_and(|(s, until)| s == slot && now < until) }
+    fn is_rendering(&self, slot: u32, now: Instant) -> bool { self.rendering.is_some_and(|(s, _, until)| s == slot && now < until) }
 
     /// Whether a program that may not have the clipboard now (a package's
     /// that is not active) may make `call` all the same: to give up what it
@@ -201,7 +204,11 @@ impl Clipboard {
             }
             ClipCall::Empty { tid } => {
                 if !self.free_for(slot, tid) { return (ClipReply::Busy, None, out); }
+                // An owner that empties it while it is asked for something is
+                // asked no more all the same.
+                let rendering = self.rendering.filter(|_| self.is_rendering(slot, now));
                 out.text_changed = self.clear();
+                self.rendering = rendering;
                 let owner = std::mem::take(&mut self.owner);
                 self.tell(slot, owner, WM_DESTROYCLIPBOARD)
             }
@@ -209,7 +216,12 @@ impl Clipboard {
                 let owed = self.owes(slot, fmt);
                 if !(owed || self.is_rendering(slot, now) || self.free_for(slot, tid)) { return (ClipReply::Busy, None, out); }
                 let content = match (what, blob) {
-                    (ClipWhat::Promised, _) => Content::Promised { asked: false },
+                    // The answer to a question for it is no new promise: the
+                    // reader would ask for ever.
+                    (ClipWhat::Promised, _) => Content::Promised {
+                        asked: self.is_rendering(slot, now)
+                            || self.entry(fmt).is_some_and(|e| matches!(e.content, Content::Promised { asked: true })),
+                    },
                     (ClipWhat::Painted, _) => Content::Painted,
                     (ClipWhat::Kept, _) => Content::Kept,
                     (ClipWhat::Data(form), Some(blob)) => Content::Data(form, blob),
@@ -217,10 +229,13 @@ impl Clipboard {
                 };
                 // Data that was promised is no change: a viewer that reads
                 // it would be told of its own reading.
-                if !(owed && what != ClipWhat::Promised) { self.changed = true; }
-                out.text_changed = fmt == CF_TEXT;
+                let is_change = !(owed && what != ClipWhat::Promised);
                 match self.put(slot, fmt, flags, content) {
-                    Some(serial) => ClipReply::Placed { serial },
+                    Some(serial) => {
+                        self.changed |= is_change;
+                        out.text_changed = fmt == CF_TEXT;
+                        ClipReply::Placed { serial }
+                    }
                     None => ClipReply::None,
                 }
             }
@@ -233,6 +248,8 @@ impl Clipboard {
             ClipCall::Get { tid, fmt, known } => {
                 if !self.free_for(slot, tid) { return (ClipReply::Busy, None, out); }
                 let owner = self.owner;
+                // Its owner was asked, and the answer is there or is none.
+                if self.rendering.is_some_and(|(_, f, _)| f == fmt) { self.rendering = None; }
                 let Some(e) = self.entry(fmt) else { return (ClipReply::None, None, out) };
                 let serial = e.serial;
                 match &mut e.content {
@@ -240,11 +257,10 @@ impl Clipboard {
                     Content::Data(form, blob) => return (ClipReply::Data { form: *form, serial }, Some(blob.clone()), out),
                     Content::Promised { asked: asked @ false } if owner != 0 => {
                         *asked = true;
-                        self.rendering = Some((slot_of(owner), now + RENDER_TIME));
+                        self.rendering = Some((slot_of(owner), fmt, now + RENDER_TIME));
                         return (ClipReply::Promised { owner }, None, out);
                     }
-                    Content::Promised { .. } => { self.rendering = None; ClipReply::None }
-                    Content::Painted | Content::Kept => ClipReply::None,
+                    Content::Promised { .. } | Content::Painted | Content::Kept => ClipReply::None,
                 }
             }
             ClipCall::List { tid } => {
@@ -277,8 +293,12 @@ impl Clipboard {
         self.entries.iter().map(|e| ClipFormat { fmt: e.fmt, flags: e.flags, serial: e.serial }).collect()
     }
 
-    /// `None` past [`MAX_CLIP_FORMATS`].
+    /// `None` past [`MAX_CLIP_FORMATS`] and [`MAX_CLIP_TOTAL`], which leaves
+    /// all as it was.
     fn put(&mut self, by: u32, fmt: u32, flags: u32, content: Content) -> Option<u32> {
+        let bytes = |c: &Content| if let Content::Data(_, blob) = c { blob.len as u64 } else { 0 };
+        let others: u64 = self.entries.iter().filter(|e| e.fmt != fmt).map(|e| bytes(&e.content)).sum();
+        if others + bytes(&content) > MAX_CLIP_TOTAL { return None; }
         let at = match self.entries.binary_search_by_key(&fmt, |e| e.fmt) {
             Ok(i) => { self.entries.remove(i); i }
             Err(_) if self.entries.len() >= MAX_CLIP_FORMATS => return None,
@@ -331,10 +351,11 @@ impl Clipboard {
         out
     }
 
-    /// The text there is, if it is given and not promised.
-    pub fn text(&self) -> Option<String> {
+    /// The text there is, if it is given and not promised, and has at most
+    /// `max` bytes.
+    pub fn text(&self, max: usize) -> Option<String> {
         self.entries.iter().find(|e| e.fmt == CF_TEXT).and_then(|e| match &e.content {
-            Content::Data(ClipForm::Text, blob) => String::from_utf8(blob.read().ok()?).ok(),
+            Content::Data(ClipForm::Text, blob) if blob.len <= max => String::from_utf8(blob.read().ok()?).ok(),
             _ => None,
         })
     }
@@ -362,17 +383,22 @@ impl Clipboard {
     /// Program `slot` ended.
     pub fn program_gone(&mut self, slot: u32) -> Outcome {
         let mut out = Outcome::default();
-        self.release(slot);
         self.telling.retain(|t| t.0 != slot);
         if self.viewer != 0 && slot_of(self.viewer) == slot { self.window_gone(self.viewer, &mut out); }
         if self.owner != 0 && slot_of(self.owner) == slot { self.window_gone(self.owner, &mut out); }
         self.drop_entries(|e| e.by == slot && matches!(e.content, Content::Kept), &mut out);
+        out.told.extend(self.release(slot).told);
         out
     }
 
-    /// Program `slot` may not keep it open any longer.
-    pub fn release(&mut self, slot: u32) {
-        if self.opener.is_some_and(|(s, _)| s == slot) { (self.opener, self.rendering) = (None, None); }
+    /// Program `slot` may not keep it open any longer. The viewer hears of
+    /// what it changed, as if it had closed it.
+    pub fn release(&mut self, slot: u32) -> Outcome {
+        let mut out = Outcome::default();
+        if self.opener.is_none_or(|(s, _)| s != slot) { return out; }
+        (self.opener, self.rendering) = (None, None);
+        if std::mem::take(&mut self.changed) && self.viewer != 0 { out.told.push((self.viewer, WM_DRAWCLIPBOARD)); }
+        out
     }
 }
 
@@ -443,6 +469,75 @@ mod tests {
         f.call(A, ClipCall::Set { tid: 1, fmt: CF_BITMAP, flags: CFI_HANDLE, what: ClipWhat::Kept });
         f.c.program_gone(A);
         assert_eq!(f.formats(), [CF_TEXT, OWN_FORMAT]);
+    }
+
+    /// Review of round 7b: an owner that answers a question for its data
+    /// with another promise is asked once, also when it empties the
+    /// clipboard first; a reader that asks again would never end.
+    #[test]
+    fn a_promise_made_again_is_asked_for_once() {
+        for empties in [false, true] {
+            let mut f = Fx::new();
+            f.call(A, ClipCall::SetOwner { hwnd: window(A) });
+            f.promise(A, CF_TEXT);
+            let get = ClipCall::Get { tid: 1, fmt: CF_TEXT, known: 0 };
+            assert_eq!(f.call(B, get.clone()), ClipReply::Promised { owner: window(A) });
+            if empties {
+                f.call(A, ClipCall::Empty { tid: 1 });
+                f.call(A, ClipCall::SetOwner { hwnd: window(A) });
+            }
+            f.promise(A, CF_TEXT);
+            assert_eq!(f.call(B, get.clone()), ClipReply::None, "empties {empties}");
+            // As at its end.
+            f.promise(A, OWN_FORMAT);
+            assert_eq!(f.call(A, ClipCall::Owes { hwnd: window(A) }), ClipReply::Done);
+            f.promise(A, OWN_FORMAT);
+            assert_eq!(f.call(A, ClipCall::Owes { hwnd: window(A) }), ClipReply::None);
+        }
+    }
+
+    /// Review of round 7b: once a reader has what it asked for, the owner's
+    /// calls count as any program's again.
+    #[test]
+    fn an_owner_that_answered_is_no_longer_rendering() {
+        let mut f = Fx::new();
+        f.call(B, ClipCall::SetViewer { hwnd: window(B) });
+        f.call(A, ClipCall::SetOwner { hwnd: window(A) });
+        f.promise(A, CF_TEXT);
+        assert_eq!(f.call(B, ClipCall::Get { tid: 1, fmt: CF_TEXT, known: 0 }), ClipReply::Promised { owner: window(A) });
+        f.put(A, CF_TEXT, ClipForm::Text, b"a");
+        assert_eq!(f.read(B, CF_TEXT), Some(b"a".to_vec()));
+        f.call(A, ClipCall::Open { tid: 1 });
+        assert_eq!(f.call(B, ClipCall::Open { tid: 1 }), ClipReply::Busy, "A has it open");
+        assert_eq!(f.call(A, ClipCall::Close { tid: 1 }), ClipReply::Tell { hwnd: window(B) });
+    }
+
+    /// Review of round 7b: all formats together have a bound; one past it
+    /// changes nothing.
+    #[test]
+    fn all_formats_together_have_a_bound() {
+        let mut f = Fx::new();
+        let big = Blob { len: MAX_CLIP_BYTES as usize, ..Blob::new(b"x").unwrap() };
+        let mut set = |fmt| f.c.serve(A, &ClipCall::Set { tid: 1, fmt, flags: 0, what: ClipWhat::Data(ClipForm::Memory) }, Some(big.clone()), f.now).0;
+        for fmt in [OWN_FORMAT, OWN_FORMAT + 1, OWN_FORMAT] { assert!(matches!(set(fmt), ClipReply::Placed { .. })); }
+        assert_eq!(set(OWN_FORMAT + 2), ClipReply::None);
+        assert_eq!(f.formats(), [OWN_FORMAT, OWN_FORMAT + 1]);
+    }
+
+    /// Review of round 7b: the viewer hears what a program changed that went
+    /// before it closed the clipboard, once.
+    #[test]
+    fn the_viewer_hears_of_a_program_that_went() {
+        for other in [false, true] {
+            let mut f = Fx::new();
+            let viewer = window(B);
+            f.call(B, ClipCall::SetViewer { hwnd: viewer });
+            f.call(A, ClipCall::Open { tid: 1 });
+            if other { f.call(A, ClipCall::Set { tid: 1, fmt: CF_BITMAP, flags: CFI_HANDLE, what: ClipWhat::Kept }); }
+            f.put(A, CF_TEXT, ClipForm::Text, b"a");
+            assert_eq!(f.c.program_gone(A).told, [(viewer, WM_DRAWCLIPBOARD)]);
+            assert!(f.c.program_gone(A).told.is_empty());
+        }
     }
 
     #[test]
@@ -538,7 +633,8 @@ mod tests {
         let (reply, _, out) = f.c.serve(B, &ClipCall::Put { tid: 9 }, Some(Blob::new("é".as_bytes()).unwrap()), f.now);
         assert!(matches!(reply, ClipReply::Placed { .. }) && out.text_changed);
         assert_eq!(out.told, [(owner, WM_DESTROYCLIPBOARD), (viewer, WM_DRAWCLIPBOARD)]);
-        assert_eq!((f.formats(), f.c.text().as_deref()), (vec![CF_TEXT], Some("é")));
+        assert_eq!((f.formats(), f.c.text(2).as_deref()), (vec![CF_TEXT], Some("é")));
+        assert_eq!(f.c.text(1), None, "too long for who asks");
         // The host's: the same; what a program took away and the host put
         // back leaves the rest.
         assert_eq!(f.c.from_host("host", false).told, [(viewer, WM_DRAWCLIPBOARD)]);

@@ -117,7 +117,8 @@ impl PM_MsgQueue {
         // A WM_PAINT stands for its window's update region, one at most for
         // each: refused, the window would never be asked to paint again.
         let paint = m.msg == super::constants::WM_PAINT;
-        if !paint && self.messages.len() >= super::pm_minmax::MAX_POSTED_MESSAGES { return false; }
+        if self.messages.len() >= super::pm_minmax::MAX_POSTED_MESSAGES
+            && !(paint && !self.messages.iter().any(|q| q.hwnd == m.hwnd && q.msg == m.msg)) { return false; }
         if m.time == 0 {
             m.time = super::stubs::ms_count();
             (m.x, m.y) = self.pointer.get();

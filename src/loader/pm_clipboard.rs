@@ -121,7 +121,7 @@ impl Loader {
         if wm.clip.local.opener().is_none() {
             let host = wm.clip.host_due.take();
             if std::mem::take(&mut wm.clip.text_due) {
-                wm.clip.text = wm.clip.local.text().unwrap_or_default();
+                wm.clip.text = wm.clip.local.text(MAX_CLIP_BYTES as usize).unwrap_or_default();
                 wm.clip.whole = true;
                 if let Some(tx) = &wm.gui_tx { let _ = tx.send(crate::gui::GUIMessage::SetClipboardText(wm.clip.text.clone())); }
             } else if let Some(host) = host {
@@ -386,6 +386,12 @@ impl Loader {
         Some(at)
     }
 
+    /// The program itself freed its block at `at`, which the clipboard is
+    /// not to free again: the address may be another block's then.
+    pub(super) fn clip_block_freed(&self, at: u32) {
+        self.shared.window_mgr.lock_or_recover().clip.held.retain(|_, h| h.form != Form::Own || h.handle != at);
+    }
+
     /// What this process has of the clipboard and `gone` names goes.
     fn clip_drop_held(&self, gone: impl Fn(u32, &Held) -> bool) {
         let old: Vec<Held> = self.shared.window_mgr.lock_or_recover().clip.held.extract_if(|&f, h| gone(f, h)).map(|(_, h)| h).collect();
@@ -510,8 +516,12 @@ impl Loader {
                 Some((ClipReply::Data { form: ClipForm::Text, .. }, Some(blob))) =>
                     return Paste::Text(blob.read().ok().and_then(|b| String::from_utf8(b).ok()).unwrap_or_default()),
                 Some((ClipReply::Promised { owner }, _)) => {
-                    let foreign = self.shared.window_mgr.lock_or_recover().is_foreign(owner);
-                    if !foreign { return Paste::Ask { owner }; }
+                    // The server gives another thread's window its time.
+                    let elsewhere = {
+                        let wm = self.shared.window_mgr.lock_or_recover();
+                        wm.is_foreign(owner) || wm.elsewhere(tid, owner).is_some()
+                    };
+                    if !elsewhere || self.shared.desktop_link.get().is_none() { return Paste::Ask { owner }; }
                     self.clip(ClipCall::Tell { hwnd: owner, msg: WM_RENDERFMT, fmt: CF_TEXT }, None);
                 }
                 _ => break,
@@ -600,6 +610,25 @@ mod tests {
 
     /// Everything as another program would find it: no handle of its own.
     fn as_another(l: &Loader) { l.shared.window_mgr.lock_or_recover().clip.held.clear(); }
+
+    /// Review of round 7b: a block the program freed itself is not freed
+    /// again with the clipboard: another one may lie there then.
+    #[test]
+    fn a_block_the_program_freed_is_its_own_affair() {
+        let (l, _) = program();
+        let held = |handle, form| Held { serial: 1, handle, flags: CFI_POINTER, form };
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            wm.clip.held.insert(CF_TEXT, held(SHARED_ARENA_BASE, Form::Own));
+            wm.clip.held.insert(OWN_FORMAT, held(SHARED_ARENA_BASE + PAGE_SIZE, Form::Own));
+            wm.clip.held.insert(OWN_FORMAT + 1, held(SHARED_ARENA_BASE, Form::Number));
+        }
+        l.clip_block_freed(SHARED_ARENA_BASE);
+        let wm = l.shared.window_mgr.lock_or_recover();
+        let mut left: Vec<u32> = wm.clip.held.keys().copied().collect();
+        left.sort_unstable();
+        assert_eq!(left, [OWN_FORMAT, OWN_FORMAT + 1]);
+    }
 
     #[test]
     fn a_programs_own_format_is_read_as_far_as_its_block_goes() {

@@ -235,7 +235,7 @@ impl super::Loader {
             };
             // (As they came: a pointer into the area whole.)
             let [whole1, whole2] = [(1, mp1), (2, mp2)].map(|(k, mp)| self.mparam_of(super::we_exec::message_pointer(k, mp)));
-            if to_client && client != 0 { return self.win_send_msg(tid, client, msg, whole1, whole2); }
+            if to_client && client != 0 { return passed_on(|| self.win_send_msg(tid, client, msg, whole1, whole2)); }
             if asks && pfn != 0 {
                 let mut step = CallStep::send(pfn, client, msg, whole1 as u32, whole2 as u32);
                 if let CallStep::Guest { wide, .. } = &mut step { *wide = Some([whole1, whole2]); }
@@ -262,10 +262,26 @@ impl super::Loader {
         // (Passed on as they came: a pointer into the area whole.)
         let whole = |k: usize, mp: u32| self.mparam_of(super::we_exec::message_pointer(k, mp));
         match owner {
-            Some(owner) if owner != 0 => self.win_send_msg(vcpu_id, owner, msg, whole(1, mp1), whole(2, mp2)),
+            Some(owner) if owner != 0 => passed_on(|| self.win_send_msg(vcpu_id, owner, msg, whole(1, mp1), whole(2, mp2))),
             _ => ApiResult::Normal(0),
         }
     }
+}
+
+/// How many built-in windows pass one message on to the next, each a call
+/// on the host's stack: frames within frames, owners of owners.
+const MAX_PASSED_ON: u32 = 32;
+
+/// What `send`, by which a built-in window passes a message on, gives; 0
+/// past [`MAX_PASSED_ON`] of them within each other.
+fn passed_on(send: impl FnOnce() -> ApiResult) -> ApiResult {
+    thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+    let depth = DEPTH.get();
+    if depth >= MAX_PASSED_ON { return ApiResult::Normal(0); }
+    DEPTH.set(depth + 1);
+    let r = send();
+    DEPTH.set(depth);
+    r
 }
 
 /// Whether the default for `msg` is to send it to the window's owner: what
@@ -284,6 +300,30 @@ mod tests {
     use super::super::mutex_ext::MutexExt;
     use super::super::vm_backend::mock::MockVcpu;
     use super::super::{ApiResult, Loader};
+
+    /// Review of round 7b: frames that are each other's clients pass a
+    /// message on so often and no further; a call on the host's stack for
+    /// each would end the process.
+    #[test]
+    fn frames_within_frames_pass_a_message_on_so_far() {
+        use super::super::constants::*;
+        let l = Loader::new_mock();
+        let outermost = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            wm.tid_to_hmq.insert(0, hmq);
+            let frames: Vec<u32> = (0..5000).map(|_| wm.create_window(super::super::pm_frame::FRAME_CLASS.into(), HWND_DESKTOP, hmq)).collect();
+            for pair in frames.windows(2) {
+                wm.frame_to_client.insert(pair[0], pair[1]);
+                wm.get_window_mut(pair[0]).unwrap().owner = pair[1];
+            }
+            frames[0]
+        };
+        const ORD_WIN_SEND_MSG: u32 = 920;
+        for msg in [WM_USER, WM_BUTTON2CLICK] {
+            assert!(matches!(call_pmwin_raw(&l, ORD_WIN_SEND_MSG, &[outermost, msg, 0, 0]), ApiResult::Normal(0)), "{msg:#x}");
+        }
+    }
 
     /// WinDefWindowProc turns the system command Close into WM_CLOSE.
     #[test]

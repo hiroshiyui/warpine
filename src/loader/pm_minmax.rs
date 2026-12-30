@@ -1212,6 +1212,11 @@ mod post_tests {
             assert!(wm.post_to_queue(hmq, 0, 0x1000, 0, 0));
         }
         assert!(!wm.post_to_queue(hmq, 0, 0x1000, 0, 0), "full");
+        // Still one WM_PAINT for each window, and no second (review of
+        // round 7b).
+        const WM_PAINT: u32 = super::super::constants::WM_PAINT;
+        assert!(wm.post_to_queue(hmq, 5, WM_PAINT, 0, 0) && wm.post_to_queue(hmq, 6, WM_PAINT, 0, 0));
+        assert!(!wm.post_to_queue(hmq, 5, WM_PAINT, 0, 0), "it has one");
         assert!(!wm.post_to_queue(0xDEAD, 0, 0x1000, 0, 0), "no such queue");
     }
 }

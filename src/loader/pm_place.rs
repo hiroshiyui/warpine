@@ -212,7 +212,10 @@ pub(super) fn kept_of(old: (i32, i32), new: (i32, i32), valid: Option<Valid>) ->
     if let Some(v) = valid && align == 0 {
         // The rectangles say it: the picture in the old one goes into the
         // new one, both from their bottom-left corner (Warpine's own).
-        let (dx, dy) = (v.new.x_left.saturating_sub(v.old.x_left), v.new.y_bottom.saturating_sub(v.old.y_bottom));
+        // (Any numbers of the program's; no picture goes further than a
+        // window can.)
+        let by = |to: i32, from: i32| to.saturating_sub(from).clamp(-MAX_WINDOW_COORD, MAX_WINDOW_COORD);
+        let (dx, dy) = (by(v.new.x_left, v.old.x_left), by(v.new.y_bottom, v.old.y_bottom));
         let kept = v.old.offset(dx, dy).intersect(&v.new).and_then(|r| r.intersect(&whole)).unwrap_or(nothing);
         return Kept { dx, dy, kept };
     }
@@ -486,7 +489,8 @@ impl WindowManager {
                 if !self.get_window(c).is_some_and(goes) { continue; }
                 self.placing(c);
                 if let Some(w) = self.get_window_mut(c) {
-                    (w.x, w.y) = (w.x.saturating_add(shift.0), w.y.saturating_add(shift.1));
+                    let (x, y, ..) = super::pm_create::bound_window_geometry(w.x.saturating_add(shift.0), w.y.saturating_add(shift.1), 0, 0);
+                    (w.x, w.y) = (x, y);
                 }
             }
         }
@@ -983,6 +987,26 @@ pub(crate) mod tests {
         (w.x, w.y, w.cx, w.cy, w.visible) = (x, y, 60, 40, true);
         w.pfn_wp = 0x1234;
         h
+    }
+
+    /// Review of round 7b: whatever rectangles a procedure gives, no picture
+    /// and no child goes where sums of places overflow.
+    #[test]
+    fn a_child_goes_no_further_than_a_window_can() {
+        let far = [i32::MIN, -5, i32::MAX];
+        for (from, to) in far.into_iter().flat_map(|a| far.map(|b| (a, b))) {
+            let valid = Valid { align: 0, old: Rectl::new(from, from, i32::MAX, i32::MAX), new: Rectl::new(to, to, i32::MAX, i32::MAX) };
+            let kept = kept_of((100, 100), (200, 200), Some(valid));
+            let l = Loader::new_mock();
+            let (frame, client, ..) = minmax_window(&l);
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let child = wm.create_window("WC_STATIC".into(), client, 0);
+            { let w = wm.get_window_mut(child).unwrap(); (w.cx, w.cy, w.visible) = (50, 50, true); }
+            for _ in 0..3 { wm.resized(client, (100, 100), (200, 200), kept); }
+            let w = wm.get_window(child).unwrap();
+            assert!(w.x.abs() <= MAX_WINDOW_COORD && w.y.abs() <= MAX_WINDOW_COORD, "{from} to {to}: ({}, {})", w.x, w.y);
+            let _ = (wm.is_window_showing(child), wm.is_window_showing(frame));
+        }
     }
 
     /// What of a picture stays, by each answer to `WM_CALCVALIDRECTS`.

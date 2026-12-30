@@ -2027,9 +2027,8 @@ pub mod pm {
     /// when dropped.
     pub struct Clipboard(sys::HAB);
 
-    /// A format of the clipboard's with a name. Warpine carries the text
-    /// from one program to another, not these nor bitmaps: they stay
-    /// within the program, and go when another one copies something.
+    /// A format of the clipboard's with a name. Any program that asks for
+    /// the same name gets its data.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct Format(u32);
 
@@ -2062,11 +2061,6 @@ pub mod pm {
     /// The most forms of one thing on the clipboard.
     const MAX_CONTENTS: usize = 8;
 
-    /// The shared blocks this program last put on the clipboard
-    /// ([`Clipboard::set`]), 0 for none: freed once the clipboard no longer
-    /// names them.
-    static OWN_BLOCKS: [core::sync::atomic::AtomicU32; MAX_CONTENTS] = [const { core::sync::atomic::AtomicU32::new(0) }; MAX_CONTENTS];
-
     /// `bytes` in giveable shared memory, which lies below 4 GB at both
     /// widths: the clipboard's calls take the address as a ULONG.
     fn shared_copy(bytes: &[u8]) -> Option<u32> {
@@ -2092,18 +2086,11 @@ pub mod pm {
             (unsafe { sys::WinOpenClipbrd(anchor.handle()) } != 0).then_some(Clipboard(anchor.handle()))
         }
 
-        /// Empty it (`WinEmptyClipbrd`). The memory of what this program
-        /// put there is freed.
+        /// Empty it (`WinEmptyClipbrd`). It frees what this program put
+        /// there: that is the clipboard's since `set`.
         pub fn clear(&self) -> bool {
             // SAFETY: plain values.
-            if unsafe { sys::WinEmptyClipbrd(self.0) } == 0 { return false; }
-            for block in &OWN_BLOCKS {
-                let old = block.swap(0, core::sync::atomic::Ordering::Relaxed);
-                // SAFETY: a block `set` made, which the emptied clipboard
-                // no longer names; nothing else holds it.
-                if old != 0 { unsafe { sys::DosFreeMem(old as usize as sys::PVOID) }; }
-            }
-            true
+            (unsafe { sys::WinEmptyClipbrd(self.0) }) != 0
         }
 
         /// Put one thing on it, in place of everything it holds: in each
@@ -2112,10 +2099,8 @@ pub mod pm {
         /// it, more than eight forms, or without memory.
         pub fn set<'a>(&self, contents: impl IntoIterator<Item = Content<'a>>) -> bool {
             if !self.clear() { return false; }
-            let mut places = OWN_BLOCKS.iter();
-            for content in contents {
-                let done = places.next().is_some_and(|place| self.put(content, place));
-                if !done {
+            for (n, content) in contents.into_iter().enumerate() {
+                if n >= MAX_CONTENTS || !self.put(content) {
                     self.clear();
                     return false;
                 }
@@ -2123,8 +2108,8 @@ pub mod pm {
             true
         }
 
-        /// Add `content`; a block made for it is kept in `place`.
-        fn put(&self, content: Content, place: &core::sync::atomic::AtomicU32) -> bool {
+        /// Add `content`; a block made for it is the clipboard's.
+        fn put(&self, content: Content) -> bool {
             let (format, bytes) = match content {
                 Content::Bitmap(bitmap) => {
                     let handle = bitmap.into_handle();
@@ -2139,11 +2124,9 @@ pub mod pm {
                 Content::Own(format, bytes) => (format.0, alloc::borrow::Cow::Borrowed(bytes)),
             };
             let Some(at) = shared_copy(&bytes) else { return false };
-            // SAFETY: plain values; the clipboard names the memory.
-            if unsafe { sys::WinSetClipbrdData(self.0, at, format, sys::CFI_POINTER) } != 0 {
-                place.store(at, core::sync::atomic::Ordering::Relaxed);
-                return true;
-            }
+            // SAFETY: plain values; the memory is the clipboard's from then
+            // on, which frees it.
+            if unsafe { sys::WinSetClipbrdData(self.0, at, format, sys::CFI_POINTER) } != 0 { return true; }
             // SAFETY: the block is still this program's.
             unsafe { sys::DosFreeMem(at as usize as sys::PVOID) };
             false
