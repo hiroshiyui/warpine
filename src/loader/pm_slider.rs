@@ -36,13 +36,16 @@
 //! while held; a click on a detent moves the arm to it. Left / Right
 //! (horizontal) or Down / Up (vertical) move one increment, with Shift to
 //! the next detent; Home and End go to the lowest and highest value. A
-//! `SLS_READONLY` slider takes no input, has a narrow arm and no buttons.
+//! `SLS_READONLY` slider takes no input, has a narrow arm, no buttons and
+//! no detents (those added are kept, but not drawn).
 //! The focus is a black square in the middle of the arm.
 //!
 //! Unverified (the documents give no figures): every size below (shaft
 //! breadth, arm, buttons, gaps), the colours, detents drawn on the side
 //! opposite the primary scale, `SLN_CHANGE` also for `SLM_SETSLIDERINFO`,
-//! button 2 (drag to the pointer) not supported.
+//! and that in a slider without a spacing, whose increments lie elsewhere at
+//! another size, the arm and the detents keep their part of the shaft when
+//! the window is sized.
 //!
 //! `SLS_OWNERDRAW`: the slider paints itself, then asks its owner to draw
 //! the background, shaft, ribbon strip and arm (`WM_DRAWITEM`, `idItem` =
@@ -90,14 +93,14 @@ const RIBBON_COLOR: u32 = 0x0000_0080;
 pub(super) const MAX_INCREMENTS: u16 = super::pm_records::controls::MAX_SLIDER_INCREMENTS;
 /// Longest range in pixels (positions are USHORTs, notifications SHORTs).
 const MAX_RANGE: i32 = 32767;
-/// Longest tick mark (Warpine's bound).
-const MAX_TICK_LEN: u32 = 64;
-/// Largest arm or shaft dimension `SLM_SETSLIDERINFO` takes (Warpine's bound).
+/// Largest arm or shaft dimension `SLM_SETSLIDERINFO` takes, and longest
+/// tick mark (Warpine's bound).
 const MAX_PART_DIM: u32 = 1024;
 /// Most detents at once (Warpine's bound).
 pub(super) const MAX_DETENTS: usize = 256;
-/// Longest scale text kept, in bytes.
-const MAX_SCALE_TEXT: usize = 256;
+/// The longest text of a slider's scale, a value set's item and a
+/// notebook's tab or status line, in bytes of UTF-8 (Warpine's bound).
+pub(super) const MAX_PART_TEXT: usize = 1024;
 
 /// One scale of `SLDCDATA`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -448,13 +451,45 @@ impl Loader {
         true
     }
 
+    /// The text a message brings a part of control `hwnd` at `p`: empty for
+    /// NULL, `None` for an address the program does not have and for a text
+    /// longer than [`MAX_PART_TEXT`], which is refused, not cut.
+    pub(super) fn part_text(&self, hwnd: u32, p: GuestPtr) -> Option<String> {
+        self.given_text(p, self.window_codepage(hwnd)).filter(|t| t.len() <= MAX_PART_TEXT)
+    }
+
+    /// The slider was `old` in size: without a spacing its range is another
+    /// now, and the arm and the detents keep their part of it.
+    fn slider_sized(&self, hwnd: u32, old: (i32, i32)) {
+        let Some((style, cx, cy, s)) = self.slider_info(hwnd) else { return };
+        let (before, now) = (Geometry::new(&s, style, old.0, old.1), Geometry::new(&s, style, cx, cy));
+        if before.range == now.range || before.range == 0 { return; }
+        let moved = |px: i32| {
+            let i = before.nearest_increment(px);
+            if before.increment_px(i) == px { return now.increment_px(i); }
+            (i64::from(px.clamp(0, before.range)) * i64::from(now.range) / i64::from(before.range)) as i32
+        };
+        self.update_slider(hwnd, |s| {
+            s.arm = moved(s.arm);
+            s.detents.iter_mut().for_each(|d| d.1 = moved(d.1));
+        });
+    }
+
     /// The `SLM_*` messages and the slider's input. `None` for messages
     /// left to the generic handling.
     pub(super) fn slider_message(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> Option<ApiResult> {
+        // The pointer passing over: nothing to look at the scales for.
+        if msg == WM_MOUSEMOVE && self.shared.window_mgr.lock_or_recover().pressed_control != hwnd {
+            return Some(ApiResult::Normal(0));
+        }
         let (style, cx, cy, s) = self.slider_info(hwnd)?;
         let g = Geometry::new(&s, style, cx, cy);
         let ok = |b: bool| ApiResult::Normal(b as u32);
-        let err = ApiResult::Normal(SLDERR_INVALID_PARAMETERS as u32);
+        // A refused message: its answer, with the error for WinGetLastError.
+        let fail = |code: u32, answer: i32| { self.message_error(code); ApiResult::Normal(answer as u32) };
+        const BAD: (u32, i32) = (PMERR_INVALID_PARAMETERS, SLDERR_INVALID_PARAMETERS);
+        const RANGE: u32 = PMERR_PARAMETER_OUT_OF_RANGE;
+        const FULL: u32 = PMERR_HEAP_MAX_SIZE_REACHED;
         let lo = mp1 & 0xFFFF;
         let hi = mp1 >> 16;
         Some(match msg {
@@ -474,6 +509,10 @@ impl Loader {
             }
             WM_TIMER if mp1 == TID_SCROLL => ok(self.slider_repeat(hwnd, &s, &g)),
             WM_CHAR => ok(self.slider_char(hwnd, style, &s, &g, mp1, mp2)),
+            WM_SIZE => {
+                self.slider_sized(hwnd, ((mp1 & 0xFFFF) as i32, (mp1 >> 16) as i32));
+                return None;
+            }
             SLM_QUERYSLIDERINFO => ApiResult::Normal(match lo {
                 SMA_SHAFTDIMENSIONS => two_shorts(g.shaft_len, g.shaft_b),
                 SMA_SHAFTPOSITION => {
@@ -482,8 +521,8 @@ impl Loader {
                 }
                 SMA_SLIDERARMDIMENSIONS => two_shorts(g.arm_len, g.arm_b),
                 SMA_SLIDERARMPOSITION if hi == SMA_INCREMENTVALUE => g.nearest_increment(s.arm) as u32,
-                SMA_SLIDERARMPOSITION => two_shorts(s.arm, g.range),
-                _ => return Some(err),
+                SMA_SLIDERARMPOSITION if hi == SMA_RANGEVALUE => two_shorts(s.arm, g.range),
+                _ => return Some(fail(BAD.0, BAD.1)),
             }),
             SLM_SETSLIDERINFO => {
                 let set = match lo {
@@ -500,6 +539,7 @@ impl Loader {
                         (1..=MAX_PART_DIM).contains(&l) && (1..=MAX_PART_DIM).contains(&b)
                             && self.update_slider(hwnd, |s| s.arm_size = Some((l as i32, b as i32))).is_some()
                     }
+                    SMA_SLIDERARMPOSITION if hi != SMA_INCREMENTVALUE && hi != SMA_RANGEVALUE => return Some(fail(BAD.0, 0)),
                     SMA_SLIDERARMPOSITION => {
                         let v = (mp2 & 0xFFFF) as i32;
                         let px = if hi == SMA_INCREMENTVALUE {
@@ -507,20 +547,20 @@ impl Loader {
                         } else {
                             (v <= g.range).then_some(v)
                         };
-                        let Some(px) = px else { return Some(ok(false)) };
+                        let Some(px) = px else { return Some(fail(RANGE, 0)) };
                         self.slider_move_to(hwnd, px, SLN_CHANGE);
                         return Some(ok(true));
                     }
-                    _ => false,
+                    _ => return Some(fail(BAD.0, 0)),
                 };
-                if set {
-                    self.repaint_control(hwnd);
-                }
-                ok(set)
+                if !set { return Some(fail(RANGE, 0)); }
+                self.repaint_control(hwnd);
+                ok(true)
             }
             // mp1 = MPFROM2SHORT(tick or SMA_SETALLTICKS, length).
             SLM_SETTICKSIZE => {
-                let len = hi.min(MAX_TICK_LEN) as u16;
+                if hi > MAX_PART_DIM { return Some(fail(RANGE, 0)); }
+                let len = hi as u16;
                 let set = self.update_slider(hwnd, |s| {
                     if lo == SMA_SETALLTICKS {
                         s.ticks.iter_mut().for_each(|t| *t = len);
@@ -532,15 +572,18 @@ impl Loader {
                         false
                     }
                 }).unwrap_or(false);
-                if set {
-                    self.repaint_control(hwnd);
-                }
-                ok(set)
+                if !set { return Some(fail(RANGE, 0)); }
+                self.repaint_control(hwnd);
+                ok(true)
             }
-            SLM_QUERYTICKSIZE => s.ticks.get(lo as usize).map_or(err, |&t| ApiResult::Normal(t as u32)),
+            SLM_QUERYTICKSIZE => match s.ticks.get(lo as usize) {
+                Some(&t) => ApiResult::Normal(t as u32),
+                None => fail(RANGE, SLDERR_INVALID_PARAMETERS),
+            },
             SLM_QUERYTICKPOS => {
+                // "If NULL is returned in either parameter, an error occurred."
                 if lo as i32 >= g.increments {
-                    return Some(err);
+                    return Some(fail(RANGE, 0));
                 }
                 let (base, _) = g.tick_base();
                 let (x, y) = g.point(g.mark_t(g.increment_px(lo as i32)), base);
@@ -549,34 +592,31 @@ impl Loader {
             // mp1 = tick, mp2 = PSZ (NULL clears the text).
             SLM_SETSCALETEXT => {
                 if lo as i32 >= g.increments {
-                    return Some(ok(false));
+                    return Some(fail(RANGE, 0));
                 }
-                let mut text = if mp2 != 0 {
-                    self.string_cp_at(super::we_exec::message_pointer(2, mp2), self.window_codepage(hwnd))
-                } else {
-                    String::new()
-                };
-                truncate_utf8(&mut text, MAX_SCALE_TEXT);
+                let Some(text) = self.part_text(hwnd, super::we_exec::message_pointer(2, mp2)) else { return Some(fail(FULL, 0)) };
                 self.update_slider(hwnd, |s| if let Some(t) = s.texts.get_mut(lo as usize) { *t = text });
                 self.repaint_control(hwnd);
                 ok(true)
             }
             // mp1 = MPFROM2SHORT(tick, buffer length), mp2 = buffer.
             SLM_QUERYSCALETEXT => {
-                let Some(text) = s.texts.get(lo as usize) else { return Some(err) };
+                let Some(text) = s.texts.get(lo as usize) else { return Some(fail(RANGE, BAD.1)) };
                 let bytes = super::codepage::cp_encode(text, self.window_codepage(hwnd));
                 // The buffer where the program has it; the whole length
                 // for none (as `copy_text_out`).
                 let buf = super::we_exec::message_pointer(2, mp2);
-                ApiResult::Normal(if hi == 0 || buf.is_null() { bytes.len() as u32 }
-                                  else { self.write_text_out(buf, hi as usize, &bytes).unwrap_or(0) })
+                if hi == 0 || buf.is_null() { return Some(ApiResult::Normal(bytes.len() as u32)); }
+                match self.write_text_out(buf, hi as usize, &bytes) {
+                    Some(n) => ApiResult::Normal(n),
+                    None => fail(BAD.0, BAD.1),
+                }
             }
             // mp1 = pixels from home; returns the new detent's id (0: none).
             SLM_ADDDETENT => {
                 let px = lo as i32;
-                if px > g.range || s.detents.len() >= MAX_DETENTS {
-                    return Some(ApiResult::Normal(0));
-                }
+                if px > g.range { return Some(fail(RANGE, 0)); }
+                if s.detents.len() >= MAX_DETENTS { return Some(fail(FULL, 0)); }
                 let id = self.update_slider(hwnd, |s| {
                     let id = s.next_detent;
                     s.next_detent = s.next_detent.wrapping_add(1).max(1);
@@ -592,10 +632,9 @@ impl Loader {
                     s.detents.retain(|&(id, _)| id != mp1);
                     s.detents.len() != n
                 }).unwrap_or(false);
-                if removed {
-                    self.repaint_control(hwnd);
-                }
-                ok(removed)
+                if !removed { return Some(fail(BAD.0, 0)); }
+                self.repaint_control(hwnd);
+                ok(true)
             }
             // MRFROM2SHORT(pixels from home, scale it is on).
             SLM_QUERYDETENTPOS => match s.detents.iter().find(|&&(id, _)| id == mp1) {
@@ -603,7 +642,7 @@ impl Loader {
                     let scale = if primary_index(style) == 0 { SMA_SCALE1 } else { SMA_SCALE2 };
                     ApiResult::Normal(two_shorts(px, scale as i32))
                 }
-                None => err,
+                None => fail(BAD.0, BAD.1),
             },
             _ => return None,
         })
@@ -944,7 +983,7 @@ impl Loader {
             control_text(p, x + tx, y + ty, text);
         }
         let dc = g.detent_c();
-        for &(_, px) in &s.detents {
+        for &(_, px) in s.detents.iter().filter(|_| style & SLS_READONLY == 0) {
             fill(g.rect(g.mark_t(px) - 1, 3, dc, DETENT_MARK_LEN), colors.detents);
         }
         let held = s.held;
@@ -1027,20 +1066,23 @@ fn ribbon_span(g: &Geometry, px: i32) -> (i32, i32) {
     if g.home_high { (mid, g.shaft_t + g.shaft_len) } else { (g.shaft_t, mid) }
 }
 
-/// Cut `s` to at most `max` bytes at a character boundary.
-pub(super) fn truncate_utf8(s: &mut String, max: usize) {
-    if s.len() > max {
-        let mut end = max;
-        while !s.is_char_boundary(end) {
-            end -= 1;
-        }
-        s.truncate(end);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Loader {
+        /// What `send` answers as a call of the first thread, and the
+        /// `PMERR_*` it left (0: none).
+        pub(crate) fn message_failure(&self, send: impl FnOnce() -> u32) -> (u32, u32) {
+            use crate::loader::{interrupt, threads};
+            self.shared.pm_errors.take(threads::MAIN_VCPU_ID);
+            interrupt::begin_call(threads::MAIN_TID, false);
+            let answer = send();
+            interrupt::begin_call(0, false);
+            (answer, self.shared.pm_errors.take(threads::MAIN_VCPU_ID) & 0xFFFF)
+        }
+    }
+
     use super::super::{CONTROL_FACE_COLOR, CONTROL_FIELD_COLOR};
     use crate::loader::pm_types::OS2Message;
 
@@ -1250,6 +1292,59 @@ mod tests {
         assert_eq!(f.send(SLM_QUERYSLIDERINFO, info(9, 0), 0), SLDERR_INVALID_PARAMETERS as u32);
     }
 
+    /// Each refused message leaves the error its page names.
+    #[test]
+    fn a_refused_message_leaves_its_error() {
+        let f = fixture(0);
+        let far = 0xFFFF;
+        let full = { let mut t = vec![b'x'; MAX_PART_TEXT + 1]; t.push(0); t };
+        f.loader.guest_write_bytes(BUF, &full).unwrap();
+        for (what, msg, mp1, mp2, answer, code) in [
+            ("a detent past the range", SLM_ADDDETENT, 101, 0, 0, PMERR_PARAMETER_OUT_OF_RANGE),
+            ("no detent", SLM_REMOVEDETENT, 9, 0, 0, PMERR_INVALID_PARAMETERS),
+            ("no detent", SLM_QUERYDETENTPOS, 9, 0, SLDERR_INVALID_PARAMETERS, PMERR_INVALID_PARAMETERS),
+            ("a tick past the last", SLM_QUERYTICKPOS, 6, 0, 0, PMERR_PARAMETER_OUT_OF_RANGE),
+            ("a tick past the last", SLM_QUERYTICKSIZE, 6, 0, SLDERR_INVALID_PARAMETERS, PMERR_PARAMETER_OUT_OF_RANGE),
+            ("a tick past the last", SLM_SETTICKSIZE, 6, 0, 0, PMERR_PARAMETER_OUT_OF_RANGE),
+            ("a tick longer than any part", SLM_SETTICKSIZE, 1 | (MAX_PART_DIM + 1) << 16, 0, 0, PMERR_PARAMETER_OUT_OF_RANGE),
+            ("a tick past the last", SLM_SETSCALETEXT, 6, 0, 0, PMERR_PARAMETER_OUT_OF_RANGE),
+            ("a text too long", SLM_SETSCALETEXT, 1, BUF, 0, PMERR_HEAP_MAX_SIZE_REACHED),
+            ("a tick past the last", SLM_QUERYSCALETEXT, 6, 0, SLDERR_INVALID_PARAMETERS, PMERR_PARAMETER_OUT_OF_RANGE),
+            ("no buffer", SLM_QUERYSCALETEXT, 1 | 8 << 16, 0xFFFF_0000, SLDERR_INVALID_PARAMETERS, PMERR_INVALID_PARAMETERS),
+            ("no such part", SLM_QUERYSLIDERINFO, info(9, 0), 0, SLDERR_INVALID_PARAMETERS, PMERR_INVALID_PARAMETERS),
+            ("no such unit", SLM_QUERYSLIDERINFO, info(SMA_SLIDERARMPOSITION, 2), 0, SLDERR_INVALID_PARAMETERS, PMERR_INVALID_PARAMETERS),
+            ("no such unit", SLM_SETSLIDERINFO, info(SMA_SLIDERARMPOSITION, 2), 0, 0, PMERR_INVALID_PARAMETERS),
+            ("no such part", SLM_SETSLIDERINFO, info(9, 0), 0, 0, PMERR_INVALID_PARAMETERS),
+            ("a position past the range", SLM_SETSLIDERINFO, info(SMA_SLIDERARMPOSITION, SMA_RANGEVALUE), far, 0, PMERR_PARAMETER_OUT_OF_RANGE),
+            ("no breadth", SLM_SETSLIDERINFO, info(SMA_SHAFTDIMENSIONS, 0), 0, 0, PMERR_PARAMETER_OUT_OF_RANGE),
+        ] {
+            assert_eq!(f.loader.message_failure(|| f.send(msg, mp1, mp2)), (answer as u32, code), "{msg:#x}: {what}");
+        }
+        assert_eq!(f.loader.message_failure(|| f.send(SLM_SETTICKSIZE, 1 | 5 << 16, 0)), (1, 0), "no error when all is well");
+    }
+
+    #[test]
+    fn a_slider_without_a_spacing_keeps_its_value_when_sized() {
+        let f = fixture(SLS_PRIMARYSCALE2);
+        f.send(SLM_SETSLIDERINFO, info(SMA_SLIDERARMPOSITION, SMA_INCREMENTVALUE), 1);
+        let detent = f.send(SLM_ADDDETENT, f.geometry().range as u32, 0);
+        let size = |cx: i32| {
+            let old = {
+                let mut wm = f.loader.shared.window_mgr.lock_or_recover();
+                let w = wm.get_window_mut(f.slider).unwrap();
+                std::mem::replace(&mut w.cx, cx)
+            };
+            f.send(WM_SIZE, two_shorts(old, 60), two_shorts(cx, 60));
+        };
+        for cx in [120, 300] {
+            size(cx);
+            let g = f.geometry();
+            assert_eq!(f.send(SLM_QUERYSLIDERINFO, info(SMA_SLIDERARMPOSITION, SMA_RANGEVALUE), 0), two_shorts(g.increment_px(1), g.range), "{cx}");
+            assert_eq!(f.send(SLM_QUERYDETENTPOS, detent, 0) & 0xFFFF, g.range as u32, "{cx}: the detent at the end too");
+        }
+        f.notes();
+    }
+
     #[test]
     fn ticks_texts_and_detents() {
         let f = fixture(0);
@@ -1260,8 +1355,8 @@ mod tests {
         assert_eq!(f.send(SLM_QUERYTICKSIZE, 2, 0), 9);
         assert_eq!(f.send(SLM_QUERYTICKSIZE, 0, 0), 5);
         assert_eq!(f.send(SLM_QUERYTICKSIZE, 7, 0), SLDERR_INVALID_PARAMETERS as u32);
-        assert_eq!(f.send(SLM_SETTICKSIZE, two_shorts(1, 5000), 0), 1);
-        assert_eq!(f.send(SLM_QUERYTICKSIZE, 1, 0), MAX_TICK_LEN, "bounded");
+        assert_eq!(f.send(SLM_SETTICKSIZE, two_shorts(1, 5000), 0), 0, "refused, not cut");
+        assert_eq!(f.send(SLM_QUERYTICKSIZE, 1, 0), 5);
         let g = f.geometry();
         let (base, _) = g.tick_base();
         assert_eq!(f.send(SLM_QUERYTICKPOS, 1, 0), two_shorts(g.mark_t(20), base));
@@ -1288,7 +1383,7 @@ mod tests {
             assert_eq!(ask(3, far), 2, "cut to the buffer");
             assert_eq!(l.read_bytes_at(GuestPtr::wide(far), 4).unwrap()[2..], [0, 0xEE]);
             assert_eq!(ask(0, far), 3, "the length to allocate");
-            assert_eq!(ask(8, far + 0x10_0000), 0, "no memory");
+            assert_eq!(ask(8, far + 0x10_0000), SLDERR_INVALID_PARAMETERS as u32, "no memory");
         }
         // Detents.
         let d1 = f.send(SLM_ADDDETENT, 50, 0);

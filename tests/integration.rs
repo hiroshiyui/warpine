@@ -6578,8 +6578,12 @@ fn gui_menu_cascade_is_the_same_in_every_compositor() {
 /// buttons at (80, 329) / (248, 329), Heading's centre at (434, 233).
 const CIRCSLIDER_STEPS: &str = "\
     1000 key right\n\
-    1200 key pageup\n\
-    1400 key end\n\
+    1080 key right\n\
+    1160 key right\n\
+    1240 key right\n\
+    1320 key right\n\
+    1400 key right\n\
+    1480 key pagedown\n\
     1600 click 248 329\n\
     1900 click 80 329\n\
     2300 drag 484 233 434 283\n";
@@ -6587,7 +6591,7 @@ const CIRCSLIDER_STEPS: &str = "\
 #[test]
 fn gui_pm_circslider_test_turns_its_dials() {
     let steps = format!("{CIRCSLIDER_STEPS}2900 key alt+f4\n5000 quit\n");
-    assert_scripted_checks_pass("samples/pm_circslider_test/pm_circslider_test.exe", "pm_circslider_test", 31, &steps);
+    assert_scripted_checks_pass("samples/pm_circslider_test/pm_circslider_test.exe", "pm_circslider_test", 33, &steps);
 }
 
 /// The circular sliders after the session.
@@ -10635,7 +10639,7 @@ const SLIDER_VALUESET_STEPS: &str = "\
 fn gui_pm_slider_valueset_test_drags_steps_and_selects() {
     let steps = format!("{SLIDER_VALUESET_STEPS}4000 key alt+f4\n7000 quit\n");
     assert_scripted_checks_pass("samples/pm_slider_valueset_test/pm_slider_valueset_test.exe",
-                                "pm_slider_valueset_test", 76, &steps);
+                                "pm_slider_valueset_test", 104, &steps);
 }
 
 /// pm_slider_valueset_test after the session: slider 10 on its detent at

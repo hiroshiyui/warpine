@@ -157,6 +157,12 @@ impl super::Loader {
         self.shared.pm_errors.set(tid, code);
     }
 
+    /// Record `code` as the last error of the thread whose call this one
+    /// runs in: for a control's messages, which are not told the thread.
+    pub(super) fn message_error(&self, code: u32) {
+        if let Some(tid) = super::interrupt::current_vcpu() { self.pm_error(tid, code); }
+    }
+
     /// Record `code` for thread `tid` and return the failure value 0
     /// (FALSE / NULLHANDLE).
     pub(super) fn pm_fail(&self, tid: u32, code: u32) -> ApiResult {

@@ -83,9 +83,9 @@ static void initial_checks( HWND dlg )
     HWND vs = WinWindowFromID( dlg, ID_VALUESET );
 
     check( "SLDCDATA: tick 5 has a place",
-           (LONG)WinSendMsg( slider, SLM_QUERYTICKPOS, MPFROMSHORT( 5 ), 0 ) != SLDERR_INVALID_PARAMETERS, TRUE );
+           (LONG)WinSendMsg( slider, SLM_QUERYTICKPOS, MPFROMSHORT( 5 ), 0 ) != 0, TRUE );
     check( "... there is no tick 6",
-           (LONG)WinSendMsg( slider, SLM_QUERYTICKPOS, MPFROMSHORT( 6 ), 0 ), SLDERR_INVALID_PARAMETERS );
+           (LONG)WinSendMsg( slider, SLM_QUERYTICKPOS, MPFROMSHORT( 6 ), 0 ), 0 );
     check( "VSCDATA: item (2, 3) exists",
            (LONG)WinSendMsg( vs, VM_QUERYITEMATTR, MPFROM2SHORT( 2, 3 ), 0 ) != VSERR_INVALID_PARAMETERS, TRUE );
     check( "... there is no row 3",

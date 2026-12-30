@@ -54,6 +54,22 @@ fn is_desktop(hwnd: u32) -> bool {
     hwnd == 0 || hwnd == HWND_DESKTOP
 }
 
+/// The control data of window `w`, as it was created with: a slider's
+/// `SLDCDATA` or a value set's `VSCDATA` (without pointers, so alike at both
+/// widths).
+fn control_data(w: &super::pm_types::OS2Window) -> Option<Vec<u8>> {
+    let data = |size: usize, words: &[u16]| {
+        let mut b = (size as u32).to_le_bytes().to_vec();
+        b.extend(words.iter().flat_map(|v| v.to_le_bytes()));
+        b
+    };
+    if let Some(s) = &w.slider {
+        let [a, b] = s.scales;
+        return Some(data(SLDCDATA_SIZE, &[a.increments, a.spacing, b.increments, b.spacing]));
+    }
+    w.valueset.as_ref().map(|v| data(VSCDATA_SIZE, &[v.rows, v.cols]))
+}
+
 impl WindowManager {
     /// `WinIsWindowVisible`: `hwnd` and every parent up to the desktop have
     /// `WS_VISIBLE` (`OS2Window::visible`). The desktop itself is visible;
@@ -435,12 +451,17 @@ impl super::Loader {
             GuestPtr::narrow(self.u32_at(params, u64::from(l.psz_text)).unwrap_or(0))
         };
         let cp = self.window_codepage(hwnd);
+        // A circular slider's page: "the flags are unchanged" by the query,
+        // and cleared by the set.
+        let dial = self.shared.window_mgr.lock_or_recover().get_window(hwnd)
+            .is_some_and(|w| w.class_name == super::pm_circslider::CLASS_CIRCSLIDER);
         if msg == WM_SETWINDOWPARAMS {
             if status & WPM_TEXT == 0 || status & WPM_CTLDATA != 0 { return Some(0); }
             let n = (cch as usize).min(MAX_WINDOW_TEXT_LEN);
             let Some(bytes) = self.read_bytes_at(psz, n) else { return Some(0) };
             let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
             self.set_window_text(hwnd, super::codepage::cp_decode(&bytes[..end], cp));
+            if dial && self.put_u32_at(params, 0, status & !WPM_TEXT).is_none() { return Some(0); }
             return Some(1);
         }
         let text = {
@@ -454,17 +475,26 @@ impl super::Loader {
             out_cch = Some(n);
             left &= !WPM_TEXT;
         }
-        // No presentation parameters or control data to give: their sizes 0,
-        // nothing to copy.
+        // The control data of a slider and a value set, into a buffer of
+        // `cbCtlData` bytes: one it does not fit in leaves the flag.
+        let ctl = self.shared.window_mgr.lock_or_recover().get_window(hwnd).and_then(control_data).unwrap_or_default();
+        if status & WPM_CTLDATA != 0 && !ctl.is_empty() {
+            let room = self.u32_at(params, u64::from(l.cb_ctl_data)).unwrap_or(0) as usize;
+            let copied = params.checked_add(u64::from(l.cb_ctl_data) + 4).and_then(|at| self.ptr_at(at, 0))
+                .filter(|to| !to.is_null() && ctl.len() <= room).and_then(|to| self.write_bytes_at(to, &ctl));
+            if copied.is_none() { return Some(0); }
+        }
+        // No presentation parameters, and no other control data to give:
+        // their sizes 0, nothing to copy.
         let mut writes = vec![];
         if let Some(n) = out_cch { writes.push((l.cch_text, n)); }
         if status & WPM_CBPRESPARAMS != 0 { writes.push((l.cb_pres_params, 0)); }
-        if status & WPM_CBCTLDATA != 0 { writes.push((l.cb_ctl_data, 0)); }
+        if status & WPM_CBCTLDATA != 0 { writes.push((l.cb_ctl_data, ctl.len() as u32)); }
         left &= !(WPM_CBPRESPARAMS | WPM_CBCTLDATA | WPM_PRESPARAMS | WPM_CTLDATA);
         for (off, v) in writes {
             if self.put_u32_at(params, u64::from(off), v).is_none() { return Some(0); }
         }
-        if self.put_u32_at(params, 0, left).is_none() { return Some(0); }
+        if !dial && self.put_u32_at(params, 0, left).is_none() { return Some(0); }
         Some((left == 0) as u32)
     }
 
@@ -928,6 +958,44 @@ mod tests {
         };
         assert_eq!(loader.params_proc(field), None);
         assert!(matches!(call_result(&loader, 877, &[field, psz]), ApiResult::Normal(1)));
+    }
+
+    /// A slider and a value set give the data they were made with; a
+    /// circular slider's flags stay with the query and go with the set.
+    #[test]
+    fn control_data_is_given_back() {
+        let loader = Loader::new_mock();
+        let (_, _, child, _) = tree(&loader);
+        let make = |class: &str, ctl: &[u8]| {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.get_window(child).unwrap().hmq;
+            let h = wm.create_window(class.into(), child, hmq);
+            wm.build_slider_or_valueset(h, ctl);
+            h
+        };
+        let sldc = [12u8, 0, 0, 0, 6, 0, 20, 0, 3, 0, 0, 0];
+        let vsc = [8u8, 0, 0, 0, 2, 0, 4, 0];
+        let wp = loader.alloc_zeroed(WNDPARAMS_BYTES + 32).unwrap();
+        let out = wp + WNDPARAMS_BYTES;
+        let ask = |h: u32, status: u32, room: u32, to: u32| {
+            for (o, v) in [(0, status), (4, 0), (8, 0), (12, 77), (16, 0), (20, room), (24, to)] { loader.guest_write::<u32>(wp + o, v).unwrap(); }
+            let rc = loader.window_params_default(h, WM_QUERYWINDOWPARAMS, wp);
+            (rc, loader.guest_read::<u32>(wp).unwrap(), loader.guest_read::<u32>(wp + 20).unwrap())
+        };
+        for (h, ctl) in [(make("WC_SLIDER", &sldc), &sldc[..]), (make("WC_VALUESET", &vsc), &vsc[..])] {
+            let n = ctl.len() as u32;
+            assert_eq!(ask(h, WPM_CBCTLDATA, 0, 0), (Some(1), 0, n));
+            assert_eq!(ask(h, WPM_CTLDATA | WPM_CBCTLDATA, n, out), (Some(1), 0, n));
+            assert_eq!(loader.guest_read_bytes(out, n as usize).unwrap(), ctl);
+            assert_eq!(ask(h, WPM_CTLDATA, n - 1, out), (Some(0), WPM_CTLDATA, n - 1), "a buffer too small");
+            assert_eq!(ask(h, WPM_CTLDATA, n, 0).0, Some(0), "no buffer");
+        }
+        let dial = make("WC_CIRCULARSLIDER", &[]);
+        assert_eq!(ask(dial, WPM_CCHTEXT, 0, 0), (Some(1), WPM_CCHTEXT, 0));
+        loader.guest_write_bytes(out, b"Dial").unwrap();
+        for (o, v) in [(0, WPM_TEXT), (4, 4), (8, out)] { loader.guest_write::<u32>(wp + o, v).unwrap(); }
+        assert_eq!(loader.window_params_default(dial, WM_SETWINDOWPARAMS, wp), Some(1));
+        assert_eq!(loader.guest_read::<u32>(wp).unwrap(), 0);
     }
 
     /// The default processing (ADR-0209): WM_SETWINDOWPARAMS sets the text

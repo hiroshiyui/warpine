@@ -66,7 +66,6 @@
 //! replacing the text, and the arrows scrolling without turning a page.
 
 use super::constants::*;
-use super::guest_ptr::GuestPtr;
 use super::pm_structs::wide_offset;
 use super::we_exec::message_pointer;
 use super::pm_dialog::mnemonic_label;
@@ -203,9 +202,8 @@ const NOTEBOOK_BUTTON_PTRS: &[usize] = &[0];
 /// At most this many notebook buttons.
 pub const MAX_NOTEBOOK_BUTTONS: usize = 32;
 
-/// At most this many pages, and this long a tab or status text.
+/// At most this many pages.
 pub const MAX_PAGES: usize = 4096;
-const MAX_TEXT: usize = 256;
 /// The first page id handed out.
 const FIRST_PAGE_ID: u32 = 0x100;
 
@@ -793,12 +791,6 @@ impl Layout {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hit { Tab(usize), Prev, Next, Scroll { major: bool, forward: bool } }
 
-/// A text from guest memory for a tab or status line, at most `MAX_TEXT` bytes.
-fn clip_text(mut t: String) -> String {
-    super::pm_slider::truncate_utf8(&mut t, MAX_TEXT);
-    t
-}
-
 impl WindowManager {
     /// Give a new `WC_NOTEBOOK` window its state.
     pub fn build_notebook(&mut self, hwnd: u32) {
@@ -996,11 +988,6 @@ impl Loader {
     }
 
     /// Read the text at `ptr` (a `PSZ`; 0 = empty) in the notebook's codepage.
-    fn notebook_text(&self, hwnd: u32, ptr: GuestPtr) -> String {
-        if ptr.is_null() { return String::new(); }
-        clip_text(self.string_cp_at(ptr, self.window_codepage(hwnd)))
-    }
-
     /// The offset of `BOOKPAGEINFO` field `off` (its 32-bit offset) at the
     /// program's width.
     fn bpi(&self, off: u32) -> u64 {
@@ -1017,6 +1004,8 @@ impl Loader {
 
     /// A message for notebook `hwnd`; `None` when it is not a notebook.
     pub(super) fn notebook_message(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> Option<ApiResult> {
+        // The pointer passing over: nothing to look at the pages for.
+        if msg == WM_MOUSEMOVE { return None; }
         let (style, cx, cy, s) = self.notebook_info(hwnd)?;
         let ok = |b: bool| ApiResult::Normal(b as u32);
         let err = ApiResult::Normal(BOOKERR_INVALID_PARAMETERS);
@@ -1120,7 +1109,7 @@ impl Loader {
             }
             // A tab's text and bitmap: only of a page with a tab.
             BKM_SETTABTEXT => {
-                let text = self.notebook_text(hwnd, message_pointer(2, mp2));
+                let Some(text) = self.part_text(hwnd, message_pointer(2, mp2)) else { return Some(ok(false)) };
                 let set = self.update_notebook(hwnd, |s| s.page_mut(mp1).filter(|p| p.has_tab()).map(|p| p.tab_text = text))
                     .flatten().is_some();
                 if set { self.notebook_place_pages(hwnd); }
@@ -1128,7 +1117,7 @@ impl Loader {
             }
             BKM_QUERYTABTEXT => s.page(mp1).map_or(err, |p| ApiResult::Normal(self.notebook_text_out(hwnd, &p.tab_text, mp2))),
             BKM_SETSTATUSLINETEXT => {
-                let text = self.notebook_text(hwnd, message_pointer(2, mp2));
+                let Some(text) = self.part_text(hwnd, message_pointer(2, mp2)) else { return Some(ok(false)) };
                 let set = self.update_notebook(hwnd, |s| s.page_mut(mp1).filter(|p| p.has_status()).map(|p| p.status = text))
                     .flatten().is_some();
                 if set { self.repaint_control(hwnd); }
@@ -1242,16 +1231,20 @@ impl Loader {
         }
         let field = |flag: u32, o: u32| if fl & flag != 0 { rd(o) } else { None };
         // A string is read now: followed without a stand-in.
-        let text = |flag: u32, o: u32| (fl & flag != 0)
-            .then(|| self.notebook_text(hwnd, self.ptr_at(at, self.bpi(o)).unwrap_or(GuestPtr::narrow(0))));
+        // The outer None: one that cannot be read or is too long.
+        let text = |flag: u32, o: u32| if fl & flag == 0 { Some(None) } else {
+            self.ptr_at(at, self.bpi(o)).and_then(|p| self.part_text(hwnd, p)).map(Some)
+        };
         // The page's data is the program's value, pointer-sized (ADR-0214).
         let data = if fl & BFA_PAGEDATA == 0 { None } else if self.is_we() {
             at.checked_add(self.bpi(BPI_PAGEDATA)).and_then(|p| self.read_at::<u64>(p))
         } else {
             rd(BPI_PAGEDATA).map(u64::from)
         };
-        let (page, status) = (field(BFA_PAGEFROMHWND, BPI_HWNDPAGE), text(BFA_STATUSLINE, BPI_PSZSTATUSLINE));
-        let tab = text(BFA_MAJORTABTEXT, BPI_PSZMAJORTAB).or_else(|| text(BFA_MINORTABTEXT, BPI_PSZMINORTAB));
+        let page = field(BFA_PAGEFROMHWND, BPI_HWNDPAGE);
+        let (Some(status), Some(major), Some(minor)) = (text(BFA_STATUSLINE, BPI_PSZSTATUSLINE), text(BFA_MAJORTABTEXT, BPI_PSZMAJORTAB),
+            text(BFA_MINORTABTEXT, BPI_PSZMINORTAB)) else { return false };
+        let tab = major.or(minor);
         let bitmap = field(BFA_MAJORTABBITMAP, BPI_HBMMAJORTAB).or_else(|| field(BFA_MINORTABBITMAP, BPI_HBMMINORTAB));
         let source = if fl & BFA_PAGEFROMDLGRES != 0 {
             Some(DialogSource::Resource { hmod: rd(BPI_HMODDLG).unwrap_or(0), id: rd(BPI_IDDLG).unwrap_or(0) })
@@ -1307,7 +1300,8 @@ impl Loader {
             if id >= BKA_MAXBUTTONID {
                 return false;
             }
-            specs.push((self.notebook_text(hwnd, text), id, image, style));
+            let Some(text) = self.part_text(hwnd, text) else { return false };
+            specs.push((text, id, image, style));
         }
         {
             let mut wm = self.shared.window_mgr.lock_or_recover();

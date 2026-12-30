@@ -2936,6 +2936,8 @@ pub const SEVERITY_UNRECOVERABLE: u32 = 0x0010;
 pub const PMERR_INVALID_HWND:             u32 = 0x1001;
 pub const PMERR_INVALID_HMQ:              u32 = 0x1002;
 pub const PMERR_PARAMETER_OUT_OF_RANGE:   u32 = 0x1003;
+/// A slider with as many detents, or as long a text, as it takes.
+pub const PMERR_HEAP_MAX_SIZE_REACHED:    u32 = 0x1012;
 pub const PMERR_RESOURCE_NOT_FOUND:       u32 = 0x100A;
 pub const PMERR_INVALID_FLAG:             u32 = 0x1019;
 pub const PMERR_INVALID_HACCEL:           u32 = 0x101A;

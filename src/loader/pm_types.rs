@@ -2273,10 +2273,11 @@ impl WindowManager {
             w.slider.as_ref().and_then(|s| s.held)
                 .filter(|h| !matches!(h, super::pm_slider::Held::Arm { .. }))?;
         } else if w.class_name == super::pm_circslider::CLASS_CIRCSLIDER {
-            // A held − / + button repeats while the pointer is on it
-            // (pm_circslider.rs); a turned dial does not.
+            // A held − / + button repeats while the pointer is on it, and so
+            // does a dial that scrolls to the pointer (pm_circslider.rs).
             w.circslider.as_ref().and_then(|s| s.held)
-                .filter(|h| matches!(h, super::pm_circslider::Held::Button { over: true, .. }))?;
+                .filter(|h| matches!(h, super::pm_circslider::Held::Button { over: true, .. }
+                                        | super::pm_circslider::Held::Dial { goal: Some(_), .. }))?;
         } else if !matches!(w.class_name.as_str(), "WC_ENTRYFIELD" | "WC_MLE" | "WC_LISTBOX") {
             return None;
         } else {

@@ -1876,7 +1876,9 @@ impl Loader {
             let (code, at) = match msg {
                 DM_DRAGOVER => (VN_DRAGOVER, self.valueset_drop_item(target, local)),
                 DM_DRAGLEAVE => (VN_DRAGLEAVE, 0),
-                _ => (VN_DROP, self.valueset_drop_item(target, local)),
+                // "Sent only when an item is dropped on an item that has
+                // the VIA_DROPONABLE attribute."
+                _ => match self.valueset_drop_item(target, local) { 0 => return None, at => (VN_DROP, at) },
             };
             return Some(CallStep::Guest {
                 proc_addr: owner_proc, args: vec![owner, WM_CONTROL, (code << 16) | (id & 0xFFFF), 0],

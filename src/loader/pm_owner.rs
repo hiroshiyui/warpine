@@ -604,7 +604,8 @@ impl Loader {
             OwnerCallKind::SliderPart { part } => {
                 let Some((l, b, r, t)) = self.slider_part_rect(call.control, part) else { return OwnerSetup::Skip };
                 let hps = self.owner_ps(call.control);
-                let block = self.owner_item([call.control, hps, 0, 0, 0, 0, l as u32, b as u32, r as u32, t as u32, part], 0);
+                // fsState: the slider's style flags.
+                let block = self.owner_item([call.control, hps, style & 0xFFFF, 0, 0, 0, l as u32, b as u32, r as u32, t as u32, part], 0);
                 OwnerSetup::Call { wnd_proc, owner, msg: WM_DRAWITEM, mp1: id & 0xFFFF, mp2: 0, block, hps }
             }
             OwnerCallKind::ValueSet { part } => {

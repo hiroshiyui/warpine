@@ -13,7 +13,8 @@
  * CSM_QUERYRADIUS, CSM_SETBITMAPDATA with a red picture for Volume's -
  * button), sets dial 30 to 0..50 in steps of
  * 5 at 20 and dial 31 to 0..359, and gives dial 30 the focus. The
- * integration test then presses Right, Page Up and End on dial 30, clicks
+ * integration test then presses Right six times and Page Down (not a dial's
+ * key) on dial 30, clicks
  * its + button (at the end: nothing changes) and its - button, presses
  * on dial 31 right of its centre and drags below it, and closes the window
  * with Alt+F4. The notifications are logged and checked at the end. Each
@@ -44,7 +45,7 @@ static int  n_checks = 0;
 static int  n_passed = 0;
 
 /* What the owner was told during the session. */
-static int   n_changed[2], n_tracking[2], n_focus;
+static int   n_changed[2], n_tracking[2], n_focus, n_pagedown;
 static LONG  last_changed[2] = { -1, -1 }, last_tracking[2] = { -1, -1 };
 
 /* ---------- output (no libc printf) ---------- */
@@ -108,6 +109,10 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
         }
         return 0;
     }
+    case WM_CHAR:
+        if( ( SHORT1FROMMP( mp1 ) & KC_VIRTUALKEY ) && !( SHORT1FROMMP( mp1 ) & KC_KEYUP )
+            && SHORT2FROMMP( mp2 ) == VK_PAGEDOWN ) n_pagedown++;
+        return 0;
     case WM_PAINT: {
         RECTL rc;
         HPS   hps = WinBeginPaint( hwnd, NULLHANDLE, &rc );
@@ -171,6 +176,7 @@ static void check_messages( void )
     check( "CSM_SETVALUE 20", (LONG)WinSendMsg( volume, CSM_SETVALUE, MPFROMSHORT( 20 ), 0 ), TRUE );
     WinSendMsg( volume, CSM_QUERYVALUE, MPFROMP( &v ), 0 );
     check( "CSM_QUERYVALUE", v, 20 );
+    check( "CSM_QUERYVALUE with nowhere to put it", (LONG)WinSendMsg( volume, CSM_QUERYVALUE, 0, 0 ), FALSE );
     check( "CSM_QUERYRADIUS", (LONG)WinSendMsg( volume, CSM_QUERYRADIUS, MPFROMP( &radius ), 0 ), TRUE );
     check( "  a dial that fits", radius > 20 && radius <= 100, TRUE );
     bd.hbmLeftUp = red_bitmap();
@@ -186,8 +192,9 @@ static void check_session( void )
 
     check( "the focus was announced", n_focus >= 1, TRUE );
     WinSendMsg( volume, CSM_QUERYVALUE, MPFROMP( &v ), 0 );
-    check( "Volume: Right, Page Up, End, +, - leave 45", v, 45 );
-    check( "  four changes (+ at the end changed nothing)", n_changed[0], 4 );
+    check( "Volume: Right six times, Page Down, +, - leave 45", v, 45 );
+    check( "  seven changes (Page Down, and + at the end, changed nothing)", n_changed[0], 7 );
+    check( "Page Down went to the owner", n_pagedown, 1 );
     check( "  the last one 45", last_changed[0], 45 );
     check( "  no tracking", n_tracking[0], 0 );
     WinSendMsg( heading, CSM_QUERYVALUE, MPFROMP( &v ), 0 );

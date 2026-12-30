@@ -23,7 +23,9 @@
  *              area the grid leaves on the top and right drawn dark green,
  *              item 4's background pink
  *
- * main() checks the messages first; the integration test then clicks the
+ * main() checks the messages first, with the errors they leave, the control
+ * data a WM_QUERYWINDOWPARAMS gives back and the keys of a right-to-left
+ * value set out of sight; the integration test then clicks the
  * shaft of slider 10 right of its arm, drags the arm, clicks its right
  * button, presses Left and Shift+Right, clicks item (2, 3) of value set 20
  * and presses Right, double-clicks its item (1, 1), clicks the leftmost item
@@ -41,8 +43,13 @@
 #define INCL_WINSTDSLIDER
 #define INCL_WINSTDVALSET
 #define INCL_DOSPROCESS
+#define INCL_WINERRORS
 #include <os2.h>
 #include <string.h>
+
+#ifndef PMERR_INVALID_PARAMETERS     /* not in Open Watcom's headers */
+#define PMERR_INVALID_PARAMETERS 0x1208
+#endif
 
 #define ID_SLIDER    10
 #define ID_VSLIDER   11
@@ -366,6 +373,87 @@ static void check_valuesets( void )
            (LONG)WinSendMsg( indices, VM_SETITEMATTR, MPFROM2SHORT( 1, 3 ), MPFROM2SHORT( VIA_RGB | VIA_TEXT, TRUE ) ), FALSE );
 }
 
+/* A message that is refused: its answer and the error it leaves. */
+static void refused( const char *what, HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2, LONG answer, ULONG error )
+{
+    LONG got;
+    WinGetLastError( hab );
+    got = (LONG)WinSendMsg( hwnd, msg, mp1, mp2 );
+    check( what, got, answer );
+    check( "  its error", (LONG)ERRORIDERROR( WinGetLastError( hab ) ), (LONG)error );
+}
+
+static void check_errors( void )
+{
+    static char  longtext[2000];
+    static VSTEXT vt;
+    memset( longtext, 'x', sizeof( longtext ) - 1 );
+    vt.pszItemText = longtext;
+    refused( "SLM_ADDDETENT past the range", slider, SLM_ADDDETENT, MPFROMSHORT( 201 ), 0, 0, PMERR_PARAMETER_OUT_OF_RANGE );
+    refused( "SLM_REMOVEDETENT of none", slider, SLM_REMOVEDETENT, MPFROMLONG( 999 ), 0, 0, PMERR_INVALID_PARAMETERS );
+    refused( "SLM_QUERYTICKPOS past the scale", slider, SLM_QUERYTICKPOS, MPFROMSHORT( 6 ), 0, 0, PMERR_PARAMETER_OUT_OF_RANGE );
+    refused( "SLM_QUERYSLIDERINFO of no part", slider, SLM_QUERYSLIDERINFO, MPFROM2SHORT( 9, 0 ), 0,
+             SLDERR_INVALID_PARAMETERS, PMERR_INVALID_PARAMETERS );
+    refused( "SLM_SETSCALETEXT with a text too long", slider, SLM_SETSCALETEXT, MPFROMSHORT( 1 ), MPFROMP( longtext ),
+             0, PMERR_HEAP_MAX_SIZE_REACHED );
+    refused( "VM_QUERYITEM out of the grid", colors, VM_QUERYITEM, MPFROM2SHORT( 3, 1 ), 0,
+             VSERR_INVALID_PARAMETERS, PMERR_PARAMETER_OUT_OF_RANGE );
+    refused( "VM_SETITEMATTR of no attribute", colors, VM_SETITEMATTR, MPFROM2SHORT( 1, 1 ), MPFROM2SHORT( 0x4000, TRUE ),
+             FALSE, PMERR_INVALID_PARAMETERS );
+    refused( "VM_SELECTITEM out of the grid", colors, VM_SELECTITEM, MPFROM2SHORT( 1, 5 ), 0,
+             FALSE, PMERR_PARAMETER_OUT_OF_RANGE );
+    refused( "VM_QUERYMETRICS of no metric", colors, VM_QUERYMETRICS, MPFROMSHORT( 9 ), 0,
+             VSERR_INVALID_PARAMETERS, PMERR_INVALID_PARAMETERS );
+}
+
+static void check_control_data( void )
+{
+    WNDPARAMS wp;
+    SLDCDATA  sd;
+    VSCDATA   vd;
+    memset( &wp, 0, sizeof( wp ) );
+    wp.fsStatus = WPM_CBCTLDATA;
+    check( "WM_QUERYWINDOWPARAMS of a slider", (LONG)WinSendMsg( slider, WM_QUERYWINDOWPARAMS, MPFROMP( &wp ), 0 ), TRUE );
+    check( "  its control data's size", wp.cbCtlData, sizeof( sd ) );
+    memset( &sd, 0, sizeof( sd ) );
+    wp.fsStatus = WPM_CTLDATA;
+    wp.pCtlData = &sd;
+    WinSendMsg( slider, WM_QUERYWINDOWPARAMS, MPFROMP( &wp ), 0 );
+    check( "  its SLDCDATA", sd.usScale1Increments * 100 + sd.usScale1Spacing, 640 );
+    memset( &vd, 0, sizeof( vd ) );
+    wp.fsStatus = WPM_CTLDATA;
+    wp.cbCtlData = sizeof( vd );
+    wp.pCtlData = &vd;
+    check( "WM_QUERYWINDOWPARAMS of a value set", (LONG)WinSendMsg( colors, WM_QUERYWINDOWPARAMS, MPFROMP( &wp ), 0 ), TRUE );
+    check( "  its VSCDATA", vd.usRowCount * 10 + vd.usColumnCount, 24 );
+}
+
+/* The keys of a value set out of sight: the selected column after each. */
+static LONG column_after( HWND vs, USHORT flags, USHORT ch, USHORT vk )
+{
+    WinSendMsg( vs, WM_CHAR, MPFROMSH2CH( flags, 1, 0 ), MPFROM2SHORT( ch, vk ) );
+    return SHORT2FROMMR( WinSendMsg( vs, VM_QUERYSELECTEDITEM, 0, 0 ) );
+}
+
+static void check_keys( void )
+{
+    static char *names[4] = { "~Red", "~Green", "~Blue", "G~rey" };
+    VSCDATA vd;
+    HWND    vs;
+    int     i;
+    vd.cbSize = sizeof( vd );
+    vd.usRowCount = 1;
+    vd.usColumnCount = 4;
+    vs = WinCreateWindow( client, WC_VALUESET, "", VS_TEXT | VS_RIGHTTOLEFT, 0, 0, 100, 20, client, HWND_TOP, 99, &vd, NULL );
+    for( i = 0; i < 4; i++ ) WinSendMsg( vs, VM_SETITEM, MPFROM2SHORT( 1, i + 1 ), MPFROMP( names[i] ) );
+    check( "right to left: End is the leftmost column", column_after( vs, KC_VIRTUALKEY, 0, VK_END ), 4 );
+    check( "  Home the rightmost", column_after( vs, KC_VIRTUALKEY, 0, VK_HOME ), 1 );
+    check( "a text's letter selects its item", column_after( vs, KC_CHAR, 'b', 0 ), 3 );
+    check( "  the next one with it", column_after( vs, KC_CHAR, 'r', 0 ), 4 );
+    check( "  and around again", column_after( vs, KC_CHAR, 'r', 0 ), 1 );
+    WinDestroyWindow( vs );
+}
+
 /* ---------- checks after the session ---------- */
 
 static void check_session( void )
@@ -427,6 +515,9 @@ int main( void )
 
     check_sliders();
     check_valuesets();
+    check_errors();
+    check_control_data();
+    check_keys();
     /* Notifications of the checks above are still queued: drain them first. */
     while( WinPeekMsg( hab, &qmsg, NULLHANDLE, 0, 0, PM_REMOVE ) ) {
         if( qmsg.msg == WM_QUIT ) break;

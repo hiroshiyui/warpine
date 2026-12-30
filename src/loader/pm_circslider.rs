@@ -12,18 +12,22 @@
 //! buttons, `CSBITMAPDATA`); each returns TRUE, FALSE on an error; the
 //! range is what the control reports with `CSN_TRACKING` and `CSN_CHANGED`.
 //!
+//! `CSS_CIRCULARVALUE` "draws a circular thumb, rather than a line, for the
+//! value indicator", `CSS_360` "forces the `CSS_NONUMBER` style on",
+//! `CSS_POINTSELECT` has the value follow the dragged pointer at once: by
+//! default it scrolls to the value the pointer is at. "Only left and right
+//! arrow keystrokes" are the control's.
+//!
 //! TODO(unverified): everything else is Warpine's choice, as the reference
 //! copies do not describe it: the look (the window text under the dial,
-//! the value in its middle, a knob near its rim, tick marks around it, a −
+//! the value in its middle, a line or thumb to its rim, tick marks around it, a −
 //! and a + button at its lower corners); the defaults (range 0–100, value
 //! 0, a step of 1, a tick every 10); the dial's sweep (270°, the low end at
 //! lower left, turning clockwise; `CSS_360` a whole turn from the top);
-//! `CSS_POINTSELECT` (a press moves the value to the pointer; without it
-//! the dial follows a drag only), `CSS_MIDPOINT` (a longer tick at the
+//! the scrolling's speed (a step at a time, as a held button);
+//! `CSS_MIDPOINT` (a longer tick at the
 //! middle), `CSS_PROPORTIONALTICKS` (ticks as long as a sixth of the
-//! radius), `CSS_CIRCULARVALUE` (with `CSS_360`, steps past an end wrap);
-//! the keys (Left / Down and Right / Up step, Page Down / Page Up step by
-//! the tick increment, Home / End go to the ends); the notifications'
+//! radius); that steps past an end wrap with `CSS_360`; the notifications'
 //! mp2 (the new value as a SHORT; `CSN_SETFOCUS`: TRUE or FALSE), sent
 //! after a change by the user or `CSM_SETVALUE`, `CSN_TRACKING` while the
 //! dial is dragged; held − / + buttons repeat. Each paint asks the owner
@@ -54,6 +58,9 @@ const TICK_LEN: i32 = 3;
 /// Radius of the knob, and how far in from the rim its centre is.
 const KNOB_R: i32 = 3;
 const KNOB_INSET: i32 = 6;
+/// Where the value's line begins, as a part of the radius: beside the
+/// number.
+const LINE_FROM: f32 = 0.6;
 /// The smallest dial.
 const MIN_RADIUS: i32 = 8;
 /// At most this many tick marks are drawn.
@@ -85,8 +92,9 @@ impl Default for CircState {
 /// What button 1 holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Held {
-    /// The dial, since the value was `start`.
-    Dial { start: i16 },
+    /// The dial, since the value was `start`; it scrolls to `goal`
+    /// (without `CSS_POINTSELECT`).
+    Dial { start: i16, goal: Option<i16> },
     /// The − (`up` false) or + button, with the pointer still on it.
     Button { up: bool, over: bool },
 }
@@ -107,6 +115,12 @@ impl CircState {
         } else {
             self.clamp(v)
         }
+    }
+
+    /// The value one step on from the current one on the way to `goal`.
+    fn towards(&self, goal: i16) -> i32 {
+        let (v, step) = (i32::from(self.value), i32::from(self.scroll));
+        v + (i32::from(goal) - v).clamp(-step, step)
     }
 }
 
@@ -230,10 +244,10 @@ impl Loader {
     }
 
     /// Write `v` as a SHORT where message parameter `k` (`addr` its
-    /// 32-bit value) points, wherever the program has it (none for NULL).
+    /// 32-bit value) points, wherever the program has it. FALSE for NULL.
     fn put_short(&self, k: usize, addr: u32, v: u16) -> bool {
         let at = super::we_exec::message_pointer(k, addr);
-        at.is_null() || self.write_at::<u16>(at, v).is_some()
+        !at.is_null() && self.write_at::<u16>(at, v).is_some()
     }
 
     /// A message to circular slider `hwnd`; `None` for the default
@@ -285,6 +299,7 @@ impl Loader {
                     *slot = h;
                 }
                 self.update_circ(hwnd, |s| s.bitmaps = b);
+                self.repaint_control(hwnd);
                 ok(true)
             }
             WM_BUTTON1DOWN | WM_BUTTON1DBLCLK => ok(self.circ_press(hwnd, style, &s, &g, mouse_pos(mp1))),
@@ -305,9 +320,10 @@ impl Loader {
         if style & WS_DISABLED != 0 {
             return false;
         }
+        self.set_focus_window(hwnd);
         let held = match g.hit(at) {
             Some(Hit::Button { up }) => Held::Button { up, over: true },
-            Some(Hit::Dial) => Held::Dial { start: s.value },
+            Some(Hit::Dial) => Held::Dial { start: s.value, goal: (style & CSS_POINTSELECT == 0).then(|| g.value_at(s, at)) },
             None => return true,
         };
         {
@@ -319,16 +335,13 @@ impl Loader {
         }
         match held {
             Held::Button { up, .. } => {
-                let wrap = style & (CSS_360 | CSS_CIRCULARVALUE) == CSS_360 | CSS_CIRCULARVALUE;
-                let v = s.stepped(if up { 1 } else { -1 }, s.scroll, wrap);
+                let v = s.stepped(if up { 1 } else { -1 }, s.scroll, style & CSS_360 != 0);
                 if !self.circ_set(hwnd, v as i32, CSN_CHANGED) {
                     self.repaint_control(hwnd);
                 }
             }
-            Held::Dial { .. } if style & CSS_POINTSELECT != 0 => {
-                self.circ_set(hwnd, g.value_at(s, at) as i32, CSN_TRACKING);
-            }
-            Held::Dial { .. } => {}
+            Held::Dial { goal: Some(goal), .. } => { self.circ_set(hwnd, s.towards(goal), CSN_TRACKING); }
+            Held::Dial { .. } => { self.circ_set(hwnd, g.value_at(s, at) as i32, CSN_TRACKING); }
         }
         true
     }
@@ -339,6 +352,9 @@ impl Loader {
             return false;
         }
         match s.held {
+            Some(Held::Dial { start, goal: Some(_) }) => {
+                self.update_circ(hwnd, |c| c.held = Some(Held::Dial { start, goal: Some(g.value_at(s, at)) }));
+            }
             Some(Held::Dial { .. }) => { self.circ_set(hwnd, g.value_at(s, at) as i32, CSN_TRACKING); }
             Some(Held::Button { up, over }) => {
                 let now = g.hit(at) == Some(Hit::Button { up });
@@ -353,15 +369,19 @@ impl Loader {
     }
 
     /// `WM_TIMER(TID_SCROLL)` while a button is held with the pointer on
-    /// it: one more step.
+    /// it, or the dial while it is on its way: one more step.
     fn circ_repeat(&self, hwnd: u32, style: u32, s: &CircState) -> bool {
-        let Some(Held::Button { up, over: true }) = s.held else { return false };
         if self.shared.window_mgr.lock_or_recover().pressed_control != hwnd {
             return false;
         }
-        let wrap = style & (CSS_360 | CSS_CIRCULARVALUE) == CSS_360 | CSS_CIRCULARVALUE;
-        let v = s.stepped(if up { 1 } else { -1 }, s.scroll, wrap);
-        self.circ_set(hwnd, v as i32, CSN_CHANGED)
+        match s.held {
+            Some(Held::Button { up, over: true }) => {
+                let v = s.stepped(if up { 1 } else { -1 }, s.scroll, style & CSS_360 != 0);
+                self.circ_set(hwnd, v as i32, CSN_CHANGED)
+            }
+            Some(Held::Dial { goal: Some(goal), .. }) => self.circ_set(hwnd, s.towards(goal), CSN_TRACKING),
+            _ => false,
+        }
     }
 
     /// Button 1 released: a turned dial tells its owner `CSN_CHANGED`.
@@ -375,7 +395,7 @@ impl Loader {
             (c.held.take(), c.value)
         };
         match held {
-            Some(Held::Dial { start }) => {
+            Some(Held::Dial { start, .. }) => {
                 if value != start {
                     self.shared.window_mgr.lock_or_recover().notify_owner(hwnd, CSN_CHANGED, value as u16 as u32);
                 }
@@ -386,20 +406,14 @@ impl Loader {
         }
     }
 
-    /// A key: Left / Down and Right / Up step, Page Down / Page Up step by
-    /// the tick increment, Home / End go to the ends; other keys go on to
-    /// the owner.
+    /// A key: Left and Right step; other keys go on to the owner.
     fn circ_char(&self, hwnd: u32, style: u32, s: &CircState, mp1: u32, mp2: u32) -> bool {
         let fs = mp1 & 0xFFFF;
         let vk = if fs & KC_VIRTUALKEY != 0 { mp2 >> WM_CHAR_VKEY_SHIFT } else { 0 };
-        let wrap = style & (CSS_360 | CSS_CIRCULARVALUE) == CSS_360 | CSS_CIRCULARVALUE;
+        let wrap = style & CSS_360 != 0;
         let target = match vk {
-            VK_LEFT | VK_DOWN => Some(s.stepped(-1, s.scroll, wrap)),
-            VK_RIGHT | VK_UP => Some(s.stepped(1, s.scroll, wrap)),
-            VK_PAGEDOWN => Some(s.stepped(-1, s.tick.max(1), wrap)),
-            VK_PAGEUP => Some(s.stepped(1, s.tick.max(1), wrap)),
-            VK_HOME => Some(s.low),
-            VK_END => Some(s.high),
+            VK_LEFT => Some(s.stepped(-1, s.scroll, wrap)),
+            VK_RIGHT => Some(s.stepped(1, s.scroll, wrap)),
             _ => None,
         };
         let usable = style & WS_DISABLED == 0 && fs & (KC_CTRL | KC_ALT) == 0;
@@ -473,11 +487,19 @@ impl Loader {
                               colors.arrow);
             }
         }
-        // The knob, and the value in the middle.
-        let knob = colors.arrow;
-        let (kx, ky) = g.at(g.angle(&s, s.value), (g.radius - KNOB_INSET) as f32);
-        super::smooth_disc(p, (x + kx, y + ky), KNOB_R as f32, knob);
-        if style & CSS_NONUMBER == 0 {
+        // The value: a thumb or a line towards the rim, and its number in
+        // the middle.
+        let angle = g.angle(&s, s.value);
+        if style & CSS_CIRCULARVALUE != 0 {
+            let (kx, ky) = g.at(angle, (g.radius - KNOB_INSET) as f32);
+            super::smooth_disc(p, (x + kx, y + ky), KNOB_R as f32, colors.arrow);
+        } else {
+            let ((x1, y1), (x2, y2)) = (at(angle, g.radius as f32 * LINE_FROM), at(angle, g.radius as f32 - 2.0));
+            let f = |v: i32| v as f32 + 0.5;
+            super::smooth(p, crate::gui::surface::SmoothShape::Stroke { x1: f(x1), y1: f(y1), x2: f(x2), y2: f(y2), width: 2.0 },
+                          colors.arrow);
+        }
+        if style & (CSS_NONUMBER | CSS_360) == 0 {
             let num = s.value.to_string();
             let w = font::text_width(&num, p.font());
             control_text(p, x + g.center.0 - w / 2, y + g.center.1 - CONTROL_LINE_H / 2, &num);
@@ -584,6 +606,8 @@ mod tests {
         assert_eq!(short(far + 4), 42);
         assert!(matches!(send(CSM_QUERYINCREMENT, far + 6, far + 8), Some(ApiResult::Normal(1))));
         assert_ne!(short(far + 6), 0);
+        assert!(matches!(send(CSM_QUERYVALUE, 0, 0), Some(ApiResult::Normal(0))), "nowhere to put it");
+        assert!(matches!(send(CSM_QUERYRANGE, far, 0), Some(ApiResult::Normal(0))));
         l.write_bytes_at(GuestPtr::wide(far + 0x100), &[1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0]).unwrap();
         assert!(matches!(send(CSM_SETBITMAPDATA, far + 0x100, 0), Some(ApiResult::Normal(1))));
         assert_eq!(l.circ_info(h).unwrap().3.bitmaps, [1, 2, 3, 4]);
@@ -618,6 +642,59 @@ mod tests {
         l.circslider_message(h, WM_BUTTON1UP, at(g.center), 0);
         l.circslider_message(h, WM_TIMER, TID_SCROLL, 0);
         assert_eq!(value(&l), 3, "released: no more steps");
+    }
+
+    #[test]
+    fn a_dial_scrolls_to_the_pointer_or_jumps_there() {
+        let l = Loader::new_mock();
+        let h = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            let h = wm.create_window(CLASS_CIRCSLIDER.into(), 0, hmq);
+            let w = wm.get_window_mut(h).unwrap();
+            (w.cx, w.cy, w.visible) = (120, 100 + CONTROL_LINE_H, true);
+            h
+        };
+        let g = Geometry::new(0, 120, 100 + CONTROL_LINE_H);
+        let at = |(x, y): (i32, i32)| (x as u16 as u32) | ((y as u16 as u32) << 16);
+        let top = at((g.center.0, g.center.1 + 20));
+        let value = || l.circ_info(h).unwrap().3.value;
+        let repeats = || l.shared.window_mgr.lock_or_recover().post_drag_scroll().is_some();
+        l.circslider_message(h, CSM_SETINCREMENT, 20, 10);
+        l.circslider_message(h, WM_BUTTON1DOWN, top, 0);
+        assert_eq!((value(), repeats()), (20, true), "a step on the way to 50");
+        assert_eq!(l.shared.window_mgr.lock_or_recover().focus_hwnd(), h);
+        l.circslider_message(h, WM_TIMER, TID_SCROLL, 0);
+        l.circslider_message(h, WM_TIMER, TID_SCROLL, 0);
+        assert_eq!(value(), 50, "and there it stays");
+        l.circslider_message(h, WM_TIMER, TID_SCROLL, 0);
+        assert_eq!(value(), 50);
+        l.circslider_message(h, WM_MOUSEMOVE, at((g.center.0 - 1, g.center.1 - 20)), 0);
+        assert_eq!(value(), 50, "the pointer elsewhere: the next steps go there");
+        l.circslider_message(h, WM_TIMER, TID_SCROLL, 0);
+        assert_eq!(value(), 30);
+        l.circslider_message(h, WM_BUTTON1UP, top, 0);
+        l.circslider_message(h, WM_TIMER, TID_SCROLL, 0);
+        assert_eq!((value(), repeats()), (30, false), "released: it stops");
+        l.shared.window_mgr.lock_or_recover().get_window_mut(h).unwrap().style |= CSS_POINTSELECT;
+        l.circslider_message(h, WM_BUTTON1DOWN, top, 0);
+        assert_eq!((value(), repeats()), (50, false), "CSS_POINTSELECT: at once");
+    }
+
+    #[test]
+    fn only_left_and_right_are_the_dials() {
+        let l = Loader::new_mock();
+        let h = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            wm.create_window(CLASS_CIRCSLIDER.into(), 0, hmq)
+        };
+        let key = |vk: u32| {
+            let used = matches!(l.circslider_message(h, WM_CHAR, KC_VIRTUALKEY, vk << WM_CHAR_VKEY_SHIFT), Some(ApiResult::Normal(1)));
+            (used, l.circ_info(h).unwrap().3.value)
+        };
+        assert_eq!((key(VK_RIGHT), key(VK_RIGHT), key(VK_LEFT)), ((true, 1), (true, 2), (true, 1)));
+        for vk in [VK_UP, VK_DOWN, VK_PAGEUP, VK_PAGEDOWN, VK_HOME, VK_END] { assert_eq!(key(vk), (false, 1), "{vk:#x}"); }
     }
 
     #[test]

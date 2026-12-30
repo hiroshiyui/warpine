@@ -32,7 +32,10 @@
 //! item reached ("automatic selection"), Home / End go to the first / last
 //! item of the row, Ctrl+Home / Ctrl+End to the top-left / bottom-right
 //! item, PageUp / PageDown to the top / bottom row; left and right are
-//! mirrored with `VS_RIGHTTOLEFT` (PM Guide).
+//! mirrored with `VS_RIGHTTOLEFT` (PM Guide), and so are Home and End
+//! ("Home is the rightmost column"). A text item's mnemonic selects it with
+//! `VS_TEXT`. A new size of the window brings the default sizes and spacing
+//! back.
 //!
 //! Owner drawing (`pm_owner.rs`; the PM Reference's value set
 //! `WM_DRAWITEM`): the owner gets `WM_DRAWITEM` with an `OWNERITEM` whose
@@ -81,8 +84,6 @@ pub(super) const EMPHASIS: i32 = 4;
 const SELECT_BOX_W: i32 = 2;
 /// Inset of the `VS_BORDER` border (unverified).
 const BORDER_W: i32 = 2;
-/// Longest item text kept, in bytes.
-const MAX_ITEM_TEXT: usize = 256;
 /// Line mask of the dotted cursor outline.
 const DOTTED: u16 = 0xAAAA;
 /// The parts of the area surrounding the grid ([`Layout::surrounding`]).
@@ -90,6 +91,10 @@ pub(super) const SURROUNDING_TOP: u8 = 0;
 pub(super) const SURROUNDING_RIGHT: u8 = 1;
 /// The type attributes; exactly one is set on an item.
 const TYPE_ATTRS: u16 = VIA_BITMAP | VIA_ICON | VIA_TEXT | VIA_RGB | VIA_COLORINDEX;
+/// Every attribute there is.
+const ATTRS: u16 = TYPE_ATTRS | VIA_OWNERDRAW | VIA_DISABLED | VIA_DRAGGABLE | VIA_DROPONABLE;
+/// The largest RGB value: an item of a larger one is blank.
+const MAX_RGB: u32 = 0x00FF_FFFF;
 
 /// One item.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -172,11 +177,11 @@ impl ValueSetState {
 
     /// `VM_SETITEMATTR`: set (`on`) or clear `attr` on item `at`. A type
     /// attribute replaces the item's type (only one may be given); clearing
-    /// the type leaves the default, `VIA_BITMAP`. FALSE for a missing item
-    /// or several types at once.
+    /// the type leaves the default, `VIA_BITMAP`. FALSE for a missing item,
+    /// an unknown attribute or several types at once.
     pub fn set_attr(&mut self, at: (u16, u16), attr: u16, on: bool) -> bool {
         let kind = attr & TYPE_ATTRS;
-        if kind.count_ones() > 1 {
+        if kind.count_ones() > 1 || attr & !ATTRS != 0 {
             return false;
         }
         let Some(item) = self.item_mut(at) else { return false };
@@ -192,6 +197,18 @@ impl ValueSetState {
             }
         }
         true
+    }
+
+    /// The next text item after the cursor whose mnemonic is `ch`, one that
+    /// can be selected.
+    fn mnemonic_item(&self, ch: char) -> Option<(u16, u16)> {
+        let n = self.items.len();
+        let at = self.index(self.cursor).map_or(0, |i| i + 1);
+        (0..n).map(|i| (at + i) % n).find(|&i| {
+            let item = &self.items[i];
+            item.kind() == VIA_TEXT && item.attr & VIA_DISABLED == 0
+                && super::pm_dialog::mnemonic(&item.text).is_some_and(|m| m.to_lowercase().eq(ch.to_lowercase()))
+        }).map(|i| ((i / self.cols as usize) as u16 + 1, (i % self.cols as usize) as u16 + 1))
     }
 }
 
@@ -218,7 +235,8 @@ pub fn moved((row, col): (u16, u16), rows: u16, cols: u16, rtl: bool, m: Move) -
     // number right to left.
     let (left, right): (i32, i32) = if rtl { (1, -1) } else { (-1, 1) };
     let col_by = |d: i32| (col as i32 + d).clamp(1, cols as i32) as u16;
-    let (first_col, last_col) = if rtl { (cols, 1) } else { (1, cols) };
+    // Home is the first column, the rightmost one right to left.
+    let (first_col, last_col) = (1, cols);
     match m {
         Move::Up => (row.saturating_sub(1).max(1), col),
         Move::Down => ((row + 1).min(rows), col),
@@ -428,10 +446,16 @@ impl Loader {
     /// The `VM_*` messages and the value set's input. `None` for messages
     /// left to the generic handling.
     pub(super) fn valueset_message(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> Option<ApiResult> {
+        // The pointer passing over: nothing to look at the items for.
+        if msg == WM_MOUSEMOVE { return None; }
         let (style, cx, cy, s) = self.valueset_info(hwnd)?;
         let lay = Layout::new(&s, style, cx, cy);
         let ok = |b: bool| ApiResult::Normal(b as u32);
-        let err = ApiResult::Normal(VSERR_INVALID_PARAMETERS as u32);
+        // A refused message: its answer, with the error for WinGetLastError.
+        let fail = |code: u32, answer: i32| { self.message_error(code); ApiResult::Normal(answer as u32) };
+        const BAD: u32 = PMERR_INVALID_PARAMETERS;
+        const RANGE: u32 = PMERR_PARAMETER_OUT_OF_RANGE;
+        const ERR: i32 = VSERR_INVALID_PARAMETERS;
         let at = at_of(mp1);
         Some(match msg {
             WM_BUTTON1DOWN => {
@@ -461,13 +485,17 @@ impl Loader {
                 self.shared.window_mgr.lock_or_recover().notify_owner(hwnd, VN_HELP, rc(s.cursor));
                 ok(true)
             }
+            WM_SIZE => {
+                self.update_valueset(hwnd, |s| (s.item_size, s.spacing) = (None, (0, 0)));
+                self.repaint_control(hwnd);
+                ok(false)
+            }
             super::pm_drag::WM_BEGINDRAG if style & WS_DISABLED == 0 => ok(self.valueset_init_drag(hwnd, &lay, &s, mp1)),
             // mp2 = the item: a handle, colour or index, or a text item's PSZ.
             VM_SETITEM => {
-                let Some(item) = s.item(at) else { return Some(ok(false)) };
-                let text = if item.kind() == VIA_TEXT && mp2 != 0 {
-                    let mut t = self.string_cp_at(super::we_exec::message_pointer(2, mp2), self.window_codepage(hwnd));
-                    super::pm_slider::truncate_utf8(&mut t, MAX_ITEM_TEXT);
+                let Some(item) = s.item(at) else { return Some(fail(RANGE, 0)) };
+                let text = if item.kind() == VIA_TEXT {
+                    let Some(t) = self.part_text(hwnd, super::we_exec::message_pointer(2, mp2)) else { return Some(fail(BAD, 0)) };
                     t
                 } else {
                     String::new()
@@ -481,7 +509,7 @@ impl Loader {
             }
             // A text item answers through the VSTEXT at mp2.
             VM_QUERYITEM => {
-                let Some(item) = s.item(at) else { return Some(err) };
+                let Some(item) = s.item(at) else { return Some(fail(RANGE, ERR)) };
                 if item.kind() != VIA_TEXT {
                     return Some(ApiResult::Normal(item.value));
                 }
@@ -490,28 +518,31 @@ impl Loader {
                     return Some(ApiResult::Normal(bytes.len() as u32));
                 }
                 // The VSTEXT at the program's width.
-                let Some(n) = self.text_query_out(&bytes, 2, mp2) else { return Some(err) };
+                let Some(n) = self.text_query_out(&bytes, 2, mp2) else { return Some(fail(BAD, ERR)) };
                 ApiResult::Normal(n)
             }
             // mp2 = MPFROM2SHORT(attributes, fSet).
             VM_SETITEMATTR => {
+                if s.item(at).is_none() { return Some(fail(RANGE, 0)); }
                 let set = self.update_valueset(hwnd, |s| s.set_attr(at, mp2 as u16, mp2 >> 16 != 0)).unwrap_or(false);
-                if set {
-                    self.repaint_control(hwnd);
-                }
-                ok(set)
+                if !set { return Some(fail(BAD, 0)); }
+                self.repaint_control(hwnd);
+                ok(true)
             }
-            VM_QUERYITEMATTR => s.item(at).map_or(err, |i| ApiResult::Normal(i.attr as u32)),
+            VM_QUERYITEMATTR => match s.item(at) {
+                Some(i) => ApiResult::Normal(i.attr as u32),
+                None => fail(RANGE, ERR),
+            },
             VM_SELECTITEM => {
-                if !s.selectable(at) {
-                    return Some(ok(false));
-                }
+                if s.item(at).is_none() { return Some(fail(RANGE, 0)); }
+                if !s.selectable(at) { return Some(fail(BAD, 0)); }
                 ok(self.valueset_select(hwnd, at))
             }
             VM_QUERYSELECTEDITEM => ApiResult::Normal(rc(s.selected)),
             // mp1 = VMA_*, mp2 = MPFROM2SHORT(width / horizontal, height / vertical).
             VM_SETMETRICS => {
                 let (a, b) = (mp2 & 0xFFFF, mp2 >> 16);
+                if !matches!(mp1 & 0xFFFF, VMA_ITEMSIZE | VMA_ITEMSPACING) { return Some(fail(BAD, 0)); }
                 let set = match mp1 & 0xFFFF {
                     VMA_ITEMSIZE if (MIN_ITEM_SIZE..=MAX_METRIC).contains(&a)
                         && (MIN_ITEM_SIZE..=MAX_METRIC).contains(&b) =>
@@ -520,15 +551,14 @@ impl Loader {
                         self.update_valueset(hwnd, |s| s.spacing = (a as i32, b as i32)).is_some(),
                     _ => false,
                 };
-                if set {
-                    self.repaint_control(hwnd);
-                }
-                ok(set)
+                if !set { return Some(fail(RANGE, 0)); }
+                self.repaint_control(hwnd);
+                ok(true)
             }
             VM_QUERYMETRICS => match mp1 & 0xFFFF {
                 VMA_ITEMSIZE => ApiResult::Normal(rc((lay.item_w as u16, lay.item_h as u16))),
                 VMA_ITEMSPACING => ApiResult::Normal(rc((lay.sx as u16, lay.sy as u16))),
-                _ => err,
+                _ => fail(BAD, ERR),
             },
             _ => return None,
         })
@@ -591,6 +621,13 @@ impl Loader {
                     self.valueset_select(hwnd, to);
                 }
             }
+            return true;
+        }
+        if usable && style & VS_TEXT != 0
+            && let Some((super::pm_edit::EditKey::Char(ch), up)) =
+                super::pm_edit::key_from_wm_char(mp1, mp2, self.window_codepage(hwnd))
+            && let Some(item) = s.mnemonic_item(ch) {
+            if !up { self.valueset_select(hwnd, item); }
             return true;
         }
         let enter = matches!(vk, VK_NEWLINE | VK_ENTER) && fs & (KC_CTRL | KC_ALT | KC_KEYUP) == 0;
@@ -729,7 +766,8 @@ impl Loader {
         }
         let rect = (x, y, x + w - 1, y + h - 1);
         match item.kind() {
-            VIA_RGB => p.fill(rect, item.value & 0x00FF_FFFF),
+            // "A value greater than 0x00FFFFFF: the item is blank."
+            VIA_RGB => if item.value <= MAX_RGB { p.fill(rect, item.value) },
             VIA_COLORINDEX => p.fill(rect, default_color(item.value)),
             VIA_TEXT => {
                 let (shown, _) = super::pm_dialog::mnemonic_label(&item.text);
@@ -1024,7 +1062,8 @@ mod tests {
         assert_eq!(moved((1, 3), 2, 4, false, Move::Down), (2, 3));
         assert_eq!(moved((2, 3), 2, 4, false, Move::Down), (2, 3));
         assert_eq!(moved((2, 3), 2, 4, false, Move::RowStart), (2, 1));
-        assert_eq!(moved((2, 3), 2, 4, true, Move::RowStart), (2, 4));
+        assert_eq!(moved((2, 3), 2, 4, true, Move::RowStart), (2, 1), "Home is the rightmost column");
+        assert_eq!(moved((2, 3), 2, 4, true, Move::RowEnd), (2, 4));
         assert_eq!(moved((1, 3), 2, 4, false, Move::Last), (2, 4));
         assert_eq!(moved((2, 3), 2, 4, false, Move::First), (1, 1));
         assert_eq!(moved((2, 3), 2, 4, false, Move::TopRow), (1, 3));
@@ -1198,6 +1237,68 @@ mod tests {
         assert_eq!(f.send(VM_QUERYMETRICS, 7, 0), VSERR_INVALID_PARAMETERS as u32);
     }
 
+    /// Each refused message leaves the error its page names.
+    #[test]
+    fn a_refused_message_leaves_its_error() {
+        let f = fixture(VS_TEXT);
+        f.send(VM_SETITEMATTR, rc((1, 4)), (1 << 16) | VIA_DISABLED as u32);
+        let mut long = vec![b'x'; crate::loader::pm_slider::MAX_PART_TEXT + 1];
+        long.push(0);
+        f.loader.guest_write_bytes(BUF, &long).unwrap();
+        let (none, first, bad) = (rc((3, 1)), rc((1, 1)), VSERR_INVALID_PARAMETERS);
+        const RANGE: u32 = PMERR_PARAMETER_OUT_OF_RANGE;
+        const BAD: u32 = PMERR_INVALID_PARAMETERS;
+        for (what, msg, mp1, mp2, answer, code) in [
+            ("no such item", VM_SETITEM, none, 0, 0, RANGE),
+            ("a text too long", VM_SETITEM, first, BUF, 0, BAD),
+            ("no text there", VM_SETITEM, first, 0xFFFF_0000, 0, BAD),
+            ("no such item", VM_QUERYITEM, none, 0, bad, RANGE),
+            ("no structure there", VM_QUERYITEM, first, 0xFFFF_0000, bad, BAD),
+            ("no such item", VM_SETITEMATTR, none, 1 << 16 | VIA_RGB as u32, 0, RANGE),
+            ("two types", VM_SETITEMATTR, first, 1 << 16 | (VIA_RGB | VIA_ICON) as u32, 0, BAD),
+            ("no such attribute", VM_SETITEMATTR, first, 1 << 16 | 0x4000, 0, BAD),
+            ("no such item", VM_QUERYITEMATTR, none, 0, bad, RANGE),
+            ("no such item", VM_SELECTITEM, none, 0, 0, RANGE),
+            ("a disabled item", VM_SELECTITEM, rc((1, 4)), 0, 0, BAD),
+            ("no such metric", VM_SETMETRICS, 7, rc((9, 9)), 0, BAD),
+            ("too small", VM_SETMETRICS, VMA_ITEMSIZE, rc((1, 9)), 0, RANGE),
+            ("no such metric", VM_QUERYMETRICS, 7, 0, bad, BAD),
+        ] {
+            assert_eq!(f.loader.message_failure(|| f.send(msg, mp1, mp2)), (answer as u32, code), "{msg:#x}: {what}");
+        }
+        assert_eq!(f.send(VM_QUERYITEMATTR, first, 0), VIA_TEXT as u32, "left as it was");
+    }
+
+    #[test]
+    fn a_new_size_brings_the_default_metrics_back() {
+        let f = fixture(VS_RGB);
+        f.send(VM_SETMETRICS, VMA_ITEMSIZE, rc((20, 12)));
+        f.send(VM_SETMETRICS, VMA_ITEMSPACING, rc((3, 4)));
+        f.send(WM_SIZE, rc((200, 100)), rc((200, 100)));
+        assert_eq!((f.send(VM_QUERYMETRICS, VMA_ITEMSIZE, 0), f.send(VM_QUERYMETRICS, VMA_ITEMSPACING, 0)), (rc((42, 42)), 0));
+    }
+
+    #[test]
+    fn a_text_items_mnemonic_selects_it() {
+        let texts = |style: u32| {
+            let f = fixture(style);
+            for (at, text) in [((1, 2), &b"~Red\0"[..]), ((1, 3), b"O~range\0"), ((2, 4), b"~rose\0"), ((2, 1), b"~Blue\0")] {
+                f.loader.guest_write_bytes(BUF, text).unwrap();
+                f.send(VM_SETITEMATTR, rc(at), (1 << 16) | VIA_TEXT as u32);
+                assert_eq!(f.send(VM_SETITEM, rc(at), BUF), 1);
+            }
+            f.send(VM_SETITEMATTR, rc((2, 1)), (1 << 16) | VIA_DISABLED as u32);
+            f
+        };
+        let f = texts(VS_TEXT);
+        let key = |ch: char| f.send(WM_CHAR, KC_CHAR, ch as u32);
+        for want in [(1, 2), (1, 3), (2, 4), (1, 2)] {
+            assert_eq!((key('R'), f.send(VM_QUERYSELECTEDITEM, 0, 0)), (1, rc(want)), "one after the other");
+        }
+        assert_eq!((key('b'), key('x')), (0, 0), "a disabled item's, and none");
+        assert_eq!(texts(VS_RGB).send(WM_CHAR, KC_CHAR, 'r' as u32), 0, "with VS_TEXT only");
+    }
+
     #[test]
     fn clicks_select_and_double_clicks_enter() {
         let f = fixture(VS_RGB);
@@ -1225,15 +1326,15 @@ mod tests {
         f.key(VK_END, KC_CTRL);
         f.key(VK_PAGEUP, 0);
         f.key(VK_HOME, 0);
-        assert_eq!(f.notes(), vec![(VN_SELECT, rc((2, 2))), (VN_SELECT, rc((2, 1))),
-                                   (VN_SELECT, rc((1, 1))), (VN_SELECT, rc((1, 4)))]);
+        assert_eq!(f.notes(), vec![(VN_SELECT, rc((2, 2))), (VN_SELECT, rc((2, 4))),
+                                   (VN_SELECT, rc((1, 4))), (VN_SELECT, rc((1, 1)))], "Home: the rightmost column");
         f.key(VK_UP, 0);
         assert_eq!(f.notes(), vec![], "at the top row");
         // Enter: VN_ENTER, and the key goes on to the owner.
         assert_eq!(f.key(VK_NEWLINE, 0), 0);
-        assert_eq!(f.notes(), vec![(VN_ENTER, rc((1, 4)))]);
+        assert_eq!(f.notes(), vec![(VN_ENTER, rc((1, 1)))]);
         f.send(WM_HELP, 0, 0);
-        assert_eq!(f.notes(), vec![(VN_HELP, rc((1, 4)))], "help names the cursor's item");
+        assert_eq!(f.notes(), vec![(VN_HELP, rc((1, 1)))], "help names the cursor's item");
         f.key(VK_NEWLINE, 0);
         let wm = f.loader.shared.window_mgr.lock_or_recover();
         let mq = wm.get_mq(f.hmq).unwrap();
@@ -1244,6 +1345,7 @@ mod tests {
     fn painting_draws_items_and_the_selection() {
         let f = fixture(VS_RGB | VS_ITEMBORDER);
         f.send(VM_SETITEM, rc((1, 1)), 0x0012_3456);
+        f.send(VM_SETITEM, rc((1, 2)), 0x0112_3456);
         f.send(VM_SETITEM, rc((2, 4)), 0x00AB_CDEF);
         f.send(VM_SETITEMATTR, rc((2, 4)), (1 << 16) | VIA_DISABLED as u32);
         let frame = f.loader.shared.window_mgr.lock_or_recover().find_frame_for_hwnd(f.vs);
@@ -1256,6 +1358,7 @@ mod tests {
         };
         // Item (1, 1) at control (4, 54) 42 × 42; the control at (10, 10).
         assert_eq!(pel(10 + 20, 10 + 70), 0x0012_3456);
+        assert_ne!(pel(10 + 70, 10 + 70), 0x0012_3456, "above 0x00FFFFFF: blank");
         assert_eq!(pel(10 + EMPHASIS - 2, 10 + 70), CONTROL_TEXT_COLOR, "the selection box");
         assert_eq!(pel(10 + EMPHASIS - 1, 10 + 70), CONTROL_BORDER_COLOR, "the item border");
         // The disabled item is half background.
