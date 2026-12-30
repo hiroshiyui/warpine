@@ -8,11 +8,15 @@
  *     queries tell the character's; the values that stand for the defaults;
  *   - a segment keeps the calls made while it is open, and they are carried
  *     out when it is drawn: under the transforms of then, with their errors
- *     then; what a chained segment starts with.
+ *     then; what a chained segment starts with;
+ *   - preserved attributes and GpiPop; segments that call others, with their
+ *     transforms and visibility; the chain's order; dynamic segments, draw
+ *     controls and boundary data; a drawing stopped by another thread.
  *
  * Each check prints "pm_drawing_test: <name>: ok" or ": FAIL ...", then
  * "pm_drawing_test: done <passed>/<total>".
  */
+#define INCL_DOSPROCESS
 #define INCL_WIN
 #define INCL_GPI
 #define INCL_DEV
@@ -32,7 +36,7 @@ static void check( const char *name, LONG got, LONG want )
 {
     total++;
     if( got == want ) { passed++; printf( "pm_drawing_test: %s: ok\n", name ); }
-    else printf( "pm_drawing_test: %s: FAIL got %ld want %ld\n", name, got, want );
+    else printf( "pm_drawing_test: %s: FAIL got %ld want %ld\n", name, (long)got, (long)want );
 }
 
 /* The error the call before left. */
@@ -168,6 +172,246 @@ static void segment_checks( HPS hps )
     GpiSetColor( hps, CLR_DEFAULT );
 }
 
+static void matrix( MATRIXLF *m, LONG dx, LONG dy )
+{
+    memset( m, 0, sizeof( *m ) );
+    m->fxM11 = m->fxM22 = 0x10000;
+    m->lM31 = dx; m->lM32 = dy; m->lM33 = 1;
+}
+
+static LONG call( HPS hps, LONG segment, LONG dx, LONG dy )
+{
+    MATRIXLF m;
+    matrix( &m, dx, dy );
+    return( GpiCallSegmentMatrix( hps, segment, 9, &m, TRANSFORM_ADD ) );
+}
+
+/* An unchained segment with a box of 5 x 5 at the origin. */
+static void unchained_box( HPS hps, LONG segment )
+{
+    GpiSetInitialSegmentAttrs( hps, ATTR_CHAINED, ATTR_OFF );
+    GpiOpenSegment( hps, segment );
+    box( hps, DRO_FILL, 0, 0, 4, 4 );
+    GpiCloseSegment( hps );
+    GpiSetInitialSegmentAttrs( hps, ATTR_CHAINED, ATTR_ON );
+}
+
+static void preserve_checks( HPS hps )
+{
+    POINTL     p, q;
+    LINEBUNDLE lb;
+
+    check( "the attribute mode at first", GpiQueryAttrMode( hps ), AM_NOPRESERVE );
+    GpiSetColor( hps, CLR_RED );
+    p.x = 3; p.y = 4;
+    GpiMove( hps, &p );
+    check( "AM_PRESERVE", GpiSetAttrMode( hps, AM_PRESERVE ) && GpiQueryAttrMode( hps ) == AM_PRESERVE, TRUE );
+    GpiSetColor( hps, CLR_BLUE );
+    p.x = 50;
+    GpiSetCurrentPosition( hps, &p );
+    check( "GpiPop of one", GpiPop( hps, 1 ), TRUE );
+    GpiQueryCurrentPosition( hps, &q );
+    check( "... the position back", q.x == 3 && q.y == 4 && GpiQueryColor( hps ) == CLR_BLUE, TRUE );
+    check( "... more than there are", GpiPop( hps, 2 ), FALSE );
+    check( "... PMERR_SEG_CALL_STACK_EMPTY", error(), PMERR_SEG_CALL_STACK_EMPTY );
+    check( "... and the colour", GpiPop( hps, 1 ) && GpiQueryColor( hps ) == CLR_RED, TRUE );
+    lb.lColor = CLR_GREEN; lb.usType = LINETYPE_DOT;
+    GpiSetAttrs( hps, PRIM_LINE, LBB_COLOR | LBB_TYPE, 0, &lb );
+    check( "GpiSetAttrs: one for each", GpiPop( hps, 1 ) && GpiQueryLineType( hps ) == LINETYPE_DEFAULT, TRUE );
+    GpiQueryAttrs( hps, PRIM_LINE, LBB_COLOR, &lb );
+    check( "... in the bundle's order", lb.lColor, CLR_GREEN );
+    GpiPop( hps, 1 );
+    GpiSetAttrMode( hps, AM_NOPRESERVE );
+}
+
+static void call_checks( HPS hps )
+{
+    MATRIXLF m;
+
+    GpiErase( hps );
+    GpiSetDrawingMode( hps, DM_RETAIN );
+    unchained_box( hps, 10 );
+    GpiOpenSegment( hps, 11 );
+    GpiSetColor( hps, CLR_RED );
+    check( "GpiCallSegmentMatrix kept", call( hps, 10, 20, 0 ), GPI_OK );
+    call( hps, 10, 40, 0 );
+    check( "... of the open segment", call( hps, 11, 0, 0 ), GPI_ERROR );
+    check( "... PMERR_CALLED_SEG_IS_CURRENT", error(), PMERR_CALLED_SEG_IS_CURRENT );
+    GpiCloseSegment( hps );
+    check( "GpiDrawChain: called ones with it", GpiDrawChain( hps ), TRUE );
+    check( "... each by its own transform", red( hps, 22, 2 ) && red( hps, 42, 2 ) && !red( hps, 62, 2 ), TRUE );
+    check( "... and none alone", red( hps, 2, 2 ), FALSE );
+
+    /* The segment's own transform. */
+    GpiErase( hps );
+    matrix( &m, 0, 50 );
+    check( "GpiSetSegmentTransformMatrix", GpiSetSegmentTransformMatrix( hps, 11, 9, &m, TRANSFORM_REPLACE ), TRUE );
+    check( "GpiQuerySegmentTransformMatrix",
+           GpiQuerySegmentTransformMatrix( hps, 11, 9, &m ) && m.lM32 == 50 && m.fxM11 == 0x10000, TRUE );
+    GpiDrawSegment( hps, 11 );
+    check( "... applies to those it calls", red( hps, 22, 52 ) && !red( hps, 22, 2 ), TRUE );
+    GpiSetSegmentTransformMatrix( hps, 11, 0, NULL, TRANSFORM_REPLACE );
+
+    /* Visibility goes down. */
+    GpiErase( hps );
+    check( "GpiSetSegmentAttrs ATTR_VISIBLE off", GpiSetSegmentAttrs( hps, 11, ATTR_VISIBLE, ATTR_OFF ), TRUE );
+    check( "GpiQuerySegmentAttrs", GpiQuerySegmentAttrs( hps, 11, ATTR_VISIBLE ), ATTR_OFF );
+    GpiDrawChain( hps );
+    check( "... hides those it calls", red( hps, 22, 2 ), FALSE );
+    GpiSetSegmentAttrs( hps, 11, ATTR_PROP_VISIBLE, ATTR_OFF );
+    GpiDrawChain( hps );
+    check( "... unless they are asked themselves", red( hps, 22, 2 ), TRUE );
+    check( "no such attribute", GpiQuerySegmentAttrs( hps, 11, 3 ), ATTR_ERROR );
+    check( "... PMERR_INV_SEG_ATTR", error(), PMERR_INV_SEG_ATTR );
+
+    /* A called segment gives the attributes back that it preserved. */
+    GpiErase( hps );
+    GpiDeleteSegments( hps, 1, 99 );
+    GpiSetInitialSegmentAttrs( hps, ATTR_CHAINED, ATTR_OFF );
+    GpiOpenSegment( hps, 12 );
+    GpiSetAttrMode( hps, AM_PRESERVE );
+    GpiSetColor( hps, CLR_BLUE );
+    GpiSetAttrMode( hps, AM_NOPRESERVE );
+    box( hps, DRO_FILL, 0, 0, 4, 4 );
+    call( hps, 13, 0, 0 );
+    GpiCloseSegment( hps );
+    GpiSetInitialSegmentAttrs( hps, ATTR_CHAINED, ATTR_ON );
+    GpiOpenSegment( hps, 14 );
+    GpiSetColor( hps, CLR_RED );
+    call( hps, 12, 0, 0 );
+    box( hps, DRO_FILL, 10, 0, 14, 4 );
+    GpiCloseSegment( hps );
+    check( "a called one that is not there", GpiDrawChain( hps ), FALSE );
+    check( "... PMERR_CALLED_SEG_NOT_FOUND", error(), PMERR_CALLED_SEG_NOT_FOUND );
+    unchained_box( hps, 13 );
+    GpiDrawChain( hps );
+    check( "preserved in a called one", pel_at( hps, 2, 2 ) == CLR_BLUE && red( hps, 12, 2 ), TRUE );
+    GpiOpenSegment( hps, 13 );
+    call( hps, 12, 0, 0 );
+    GpiCloseSegment( hps );
+    check( "two that call each other", GpiDrawChain( hps ), FALSE );
+    check( "... PMERR_SEG_CALL_RECURSIVE", error(), PMERR_SEG_CALL_RECURSIVE );
+    GpiSetSegmentAttrs( hps, 13, ATTR_CHAINED, ATTR_ON );
+    check( "a called one that is chained", GpiDrawChain( hps ), FALSE );
+    check( "... PMERR_CALLED_SEG_IS_CHAINED", error(), PMERR_CALLED_SEG_IS_CHAINED );
+    GpiDeleteSegments( hps, 1, 99 );
+    GpiSetDrawingMode( hps, DM_DRAW );
+}
+
+static void segment_box( HPS hps, LONG segment, LONG color, LONG x )
+{
+    GpiOpenSegment( hps, segment );
+    GpiSetColor( hps, color );
+    box( hps, DRO_FILL, x, 0, x + 9, 9 );
+    GpiCloseSegment( hps );
+}
+
+static void chain_checks( HPS hps )
+{
+    RECTL r;
+
+    GpiErase( hps );
+    GpiSetDrawingMode( hps, DM_RETAIN );
+    segment_box( hps, 1, CLR_RED, 0 );
+    segment_box( hps, 2, CLR_BLUE, 0 );
+    segment_box( hps, 3, CLR_RED, 20 );
+    check( "the chain's last", GpiQuerySegmentPriority( hps, 0, HIGHER_PRI ), 3 );
+    check( "... and the one before", GpiQuerySegmentPriority( hps, 3, LOWER_PRI ), 2 );
+    GpiDrawChain( hps );
+    check( "later ones over earlier ones", pel_at( hps, 5, 5 ), CLR_BLUE );
+    check( "GpiSetSegmentPriority", GpiSetSegmentPriority( hps, 1, 2, HIGHER_PRI ), TRUE );
+    GpiErase( hps );
+    check( "GpiDrawFrom", GpiDrawFrom( hps, 2, 1 ), TRUE );
+    check( "... the section alone", red( hps, 5, 5 ) && !red( hps, 25, 5 ), TRUE );
+    check( "... from none", GpiDrawFrom( hps, 9, 1 ), FALSE );
+    check( "... PMERR_SEG_NOT_FOUND", error(), PMERR_SEG_NOT_FOUND );
+
+    /* Draw controls and boundary data. */
+    check( "DCTL_DISPLAY at first", GpiQueryDrawControl( hps, DCTL_DISPLAY ), DCTL_ON );
+    GpiErase( hps );
+    GpiSetDrawControl( hps, DCTL_DISPLAY, DCTL_OFF );
+    check( "DCTL_BOUNDARY", GpiSetDrawControl( hps, DCTL_BOUNDARY, DCTL_ON ), TRUE );
+    GpiDrawChain( hps );
+    check( "nothing is displayed", red( hps, 25, 5 ), FALSE );
+    check( "GpiQueryBoundaryData", GpiQueryBoundaryData( hps, &r ), TRUE );
+    check( "... of what would be", r.xLeft == 0 && r.yBottom == 0 && r.xRight == 29 && r.yTop == 9, TRUE );
+    GpiResetBoundaryData( hps );
+    GpiQueryBoundaryData( hps, &r );
+    check( "... null", r.xLeft > r.xRight, TRUE );
+    GpiSetDrawControl( hps, DCTL_BOUNDARY, DCTL_OFF );
+    GpiSetDrawControl( hps, DCTL_DISPLAY, DCTL_ON );
+    GpiSetColor( hps, CLR_RED );
+    box( hps, DRO_FILL, 60, 60, 69, 69 );
+    GpiSetDrawControl( hps, DCTL_ERASE, DCTL_ON );
+    GpiDrawChain( hps );
+    check( "DCTL_ERASE", red( hps, 25, 5 ) && !red( hps, 65, 65 ), TRUE );
+    GpiSetDrawControl( hps, DCTL_ERASE, DCTL_OFF );
+
+    /* Dynamic segments, over the red of segment 3. */
+    GpiSetInitialSegmentAttrs( hps, ATTR_DYNAMIC, ATTR_ON );
+    segment_box( hps, 4, CLR_BLUE, 25 );
+    GpiSetInitialSegmentAttrs( hps, ATTR_DYNAMIC, ATTR_OFF );
+    GpiDrawChain( hps );
+    check( "a dynamic one is not drawn with the chain", red( hps, 27, 5 ), TRUE );
+    check( "GpiDrawDynamics", GpiDrawDynamics( hps ), TRUE );
+    check( "... in exclusive-OR", pel_at( hps, 27, 5 ), CLR_PINK );
+    check( "GpiRemoveDynamics", GpiRemoveDynamics( hps, 4, 4 ), TRUE );
+    check( "... takes it away", red( hps, 27, 5 ), TRUE );
+    GpiRemoveDynamics( hps, 4, 4 );
+    check( "... once", red( hps, 27, 5 ), TRUE );
+    GpiSetDrawControl( hps, DCTL_DYNAMIC, DCTL_ON );
+    GpiDrawChain( hps );
+    GpiDrawChain( hps );
+    check( "DCTL_DYNAMIC: over the chain each time", pel_at( hps, 27, 5 ), CLR_PINK );
+    GpiSetDrawControl( hps, DCTL_DYNAMIC, DCTL_OFF );
+    GpiDeleteSegments( hps, 1, 99 );
+    GpiSetDrawingMode( hps, DM_DRAW );
+}
+
+static HPS   thread_hps;
+static BOOL  thread_rc;
+static ERRORID thread_error;
+
+static VOID APIENTRY draw_thread( ULONG segment )
+{
+    HAB thread_hab = WinInitialize( 0 );
+    thread_rc = GpiDrawSegment( thread_hps, (LONG)segment );
+    thread_error = WinGetLastError( thread_hab );
+    WinTerminate( thread_hab );
+}
+
+/* Segments 20 .. 29, each calling the one before ten times: ten thousand
+ * million boxes, which only GpiSetStopDraw ends. */
+static void stop_checks( HPS hps )
+{
+    LONG segment, i;
+    TID  tid;
+
+    GpiSetDrawingMode( hps, DM_RETAIN );
+    unchained_box( hps, 20 );
+    GpiSetInitialSegmentAttrs( hps, ATTR_CHAINED, ATTR_OFF );
+    for( segment = 21; segment < 30; segment++ ) {
+        GpiOpenSegment( hps, segment );
+        for( i = 0; i < 10; i++ ) call( hps, segment - 1, 0, 0 );
+        GpiCloseSegment( hps );
+    }
+    GpiSetInitialSegmentAttrs( hps, ATTR_CHAINED, ATTR_ON );
+    check( "no stop at first", GpiQueryStopDraw( hps ), SDW_OFF );
+    thread_hps = hps;
+    DosCreateThread( &tid, (PFNTHREAD)draw_thread, 29, 0, 65536 );
+    WinGetLastError( hab );
+    for( i = 0; i < 500 && GpiQueryAttrMode( hps ) != AM_ERROR; i++ ) DosSleep( 10 );
+    check( "a space another thread draws in: PMERR_PS_BUSY", error(), PMERR_PS_BUSY );
+    check( "GpiSetStopDraw", GpiSetStopDraw( hps, SDW_ON ) && GpiQueryStopDraw( hps ) == SDW_ON, TRUE );
+    DosWaitThread( &tid, DCWW_WAIT );
+    check( "the drawing ends with a warning", thread_rc && ERRORIDERROR( thread_error ) == PMERR_STOP_DRAW_OCCURRED, TRUE );
+    check( "nothing is drawn until it is cleared", GpiDrawSegment( hps, 20 ) && error() == PMERR_STOP_DRAW_OCCURRED, TRUE );
+    GpiSetStopDraw( hps, SDW_OFF );
+    check( "... then it is", GpiDrawSegment( hps, 20 ) && error() == 0, TRUE );
+    GpiDeleteSegments( hps, 1, 99 );
+    GpiSetDrawingMode( hps, DM_DRAW );
+}
+
 int main( void )
 {
     HMQ     hmq;
@@ -192,6 +436,10 @@ int main( void )
 
     attribute_checks( hps );
     segment_checks( hps );
+    preserve_checks( hps );
+    call_checks( hps );
+    chain_checks( hps );
+    stop_checks( hps );
 
     GpiSetBitmap( hps, NULLHANDLE );
     GpiDeleteBitmap( hbm );

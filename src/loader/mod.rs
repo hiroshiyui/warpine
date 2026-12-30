@@ -17,6 +17,8 @@ pub mod translate;
 pub mod translations;
 pub mod pointer_codec;
 pub mod wav;
+mod pm_drawctl;
+mod pm_gpi_rules;
 mod pm_element;
 mod pm_error;
 mod pm_entry;

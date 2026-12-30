@@ -26,10 +26,10 @@
 //!   presentation spaces").
 //! - `GpiResetPS`: `GRES_ATTRS` resets the attributes, model transform,
 //!   current position (0, 0), ends open area / path brackets, removes the
-//!   clip path and viewing limits; `GRES_SEGMENTS` also releases the clip
-//!   region (deselects it — it is the application's again, unverified)
+//!   clip path and viewing limits, closes the open segment;
+//!   `GRES_SEGMENTS` also deletes the segments, destroys the clip region,
 //!   and resets the default view matrix, viewing transform and graphics
-//!   field; `GRES_ALL` also deletes the logical fonts and resets the
+//!   field, the modes, the draw controls and the `GpiSetDef*` defaults; `GRES_ALL` also deletes the logical fonts and resets the
 //!   colour table (the *GPI Reference* wording).
 //! - `GpiQueryPS` returns the options (`PU_*`, `GPIF_*`, `GPIT_*`,
 //!   `GPIA_*`) and the page size; `GpiSetPS` changes units, format and size
@@ -141,9 +141,10 @@ impl Loader {
         // 2026-12-17).
         let saved = std::mem::take(&mut ps.saved);
         let segments = std::mem::take(&mut ps.segments);
+        let draw = std::mem::take(&mut ps.draw);
         let (area, path) = (ps.area.take(), ps.path.take());
         let snapshot = SavedPs { ps: ps.clone(), clip_region };
-        (ps.saved, ps.area, ps.path, ps.segments) = (saved, area, path, segments);
+        (ps.saved, ps.area, ps.path, ps.segments, ps.draw) = (saved, area, path, segments, draw);
         ps.saved.push(snapshot);
         ps.saved.len() as u32
     }
@@ -171,8 +172,10 @@ impl Loader {
         restored.origin = ps.origin;
         restored.area = ps.area.take();
         restored.path = ps.path.take();
-        // The segments and the drawing mode (TODO(unverified): ADR-0201).
+        // The segments, the drawing mode, the draw controls and the
+        // attribute mode.
         restored.segments = std::mem::take(&mut ps.segments);
+        restored.draw = std::mem::take(&mut ps.draw);
         restored.saved = std::mem::take(&mut ps.saved);
         *ps = restored;
         // Put the clip region's saved contents back (in its old handle, or
@@ -237,20 +240,18 @@ pub(super) fn reset_ps(wm: &mut WindowManager, hps: u32, level: u32) {
     ps.bitmap = old.bitmap;
     ps.origin = old.origin;
     ps.saved = old.saved;
-    // The defaults stay (GpiSetDef*): the reset restores them
-    // (TODO(unverified): the references say values return to the
-    // defaults, not that the defaults return to the initial ones).
-    ps.attrs = old.attrs;
-    ps.attrs.reset();
-    ps.coords.default_viewing_limits = old.coords.default_viewing_limits;
-    ps.coords.viewing_limits = old.coords.default_viewing_limits;
+    // GRES_ATTRS restores the defaults, the others also reset those.
+    if level == GRES_ATTRS {
+        ps.attrs = old.attrs;
+        ps.attrs.reset();
+        ps.coords.default_viewing_limits = old.coords.default_viewing_limits;
+        ps.coords.viewing_limits = old.coords.default_viewing_limits;
+    }
     ps.coords.options = old.coords.options;
     ps.coords.page_size = old.coords.page_size;
     ps.coords.viewport = old.coords.viewport;
     // Open brackets end; a defined path stays (unverified).
     ps.path = old.path.filter(|p| !matches!(p, PathState::Open(_)));
-    // GRES_SEGMENTS and GRES_ALL release the clip region: it is the
-    // application's again (not destroyed).
     if level == GRES_ATTRS {
         ps.clip_region = old.clip_region;
         ps.coords.default_view = old.coords.default_view;
@@ -264,9 +265,17 @@ pub(super) fn reset_ps(wm: &mut WindowManager, hps: u32, level: u32) {
         ps.log_fonts = old.log_fonts;
         ps.bitmap_ids = old.bitmap_ids;
     }
-    // GRES_ATTRS keeps the segments and the drawing mode; GRES_SEGMENTS
-    // and GRES_ALL delete them (ADR-0201).
-    if level == GRES_ATTRS { ps.segments = old.segments; }
+    // GRES_ATTRS closes the open segment; GRES_SEGMENTS and GRES_ALL also
+    // delete the kept ones and reset the modes and draw controls.
+    if level == GRES_ATTRS {
+        ps.segments = old.segments;
+        if ps.segments.close().is_ok() { ps.coords.viewing = super::pm_xform::MatrixLf::IDENTITY; }
+        ps.draw = old.draw;
+        ps.draw.forget_preserved();
+    } else {
+        ps.draw = old.draw.reset();
+        wm.drop_unused_clip_regions(hps, &[old.clip_region]);
+    }
     wm.refresh_clip(hps);
 }
 
@@ -439,9 +448,11 @@ mod tests {
         gpi(&l, QUERY_MODEL, &[hps, 1, MAT]);
         assert_eq!(l.guest_read::<i32>(MAT).unwrap(), ONE, "model transform reset");
         assert!(l.shared.window_mgr.lock_or_recover().ps_map[&hps].area.is_none(), "area ended");
-        assert_ne!(gpi(&l, QUERY_CLIP_REGION, &[hps]), 0, "GRES_ATTRS keeps the clip region");
+        let region = gpi(&l, QUERY_CLIP_REGION, &[hps]);
+        assert_ne!(region, 0, "GRES_ATTRS keeps the clip region");
         assert_eq!(gpi(&l, RESET_PS, &[hps, GRES_SEGMENTS]), 1);
-        assert_eq!(gpi(&l, QUERY_CLIP_REGION, &[hps]), 0, "released");
+        assert_eq!(gpi(&l, QUERY_CLIP_REGION, &[hps]), 0, "deselected");
+        assert!(l.shared.window_mgr.lock_or_recover().regions.get(region).is_none(), "and destroyed");
         assert_eq!(gpi(&l, RESET_PS, &[hps, GRES_ALL]), 1);
         assert_eq!(gpi(&l, RESET_PS, &[hps, 3]), 0);
         assert_eq!(last_error(&l), PMERR_INV_RESET_OPTIONS);

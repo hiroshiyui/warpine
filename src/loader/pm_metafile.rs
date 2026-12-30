@@ -299,6 +299,7 @@ impl super::Loader {
             super::pm_psstate::reset_ps(&mut self.shared.window_mgr.lock_or_recover(), hps, GRES_ALL);
         }
         if given[PMF_SUPPRESS] == SUP_SUPPRESS { return GPI_OK; }
+        if self.stop_draw(hps) { return self.stopped(tid); }
         self.gpi_done(tid, self.play_picture(hps, picture, PAGE_WHITE))
     }
 

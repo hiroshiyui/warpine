@@ -4485,7 +4485,7 @@ const WE_AREA_GAPS: &str = "tests/we_area_gaps.txt";
 /// (its calls.inc, which `loader::we_places` writes; a call that becomes
 /// native joins it, and these counts with it).
 const WE_PLACES_DOS_CALLS: usize = 201;
-const WE_PLACES_PM_CALLS: usize = 280;
+const WE_PLACES_PM_CALLS: usize = 285;
 
 /// The resources of a classic OS/2 .res file, by (type, name): memory
 /// flags and data.
@@ -6372,7 +6372,7 @@ fn gui_pm_drawing_test_draws_by_the_reference() {
     let sample = "samples/pm_drawing_test/pm_drawing_test.exe";
     if !can_run(sample) { return; }
     let (out, code) = run_sample_env(sample, 30, &[("WARPINE_DESKTOP", "local"), ("SDL_VIDEODRIVER", "dummy"), ("SDL_AUDIODRIVER", "dummy")]);
-    assert!(!out.contains("FAIL") && out.contains("pm_drawing_test: done 40/40"), "{out}");
+    assert!(!out.contains("FAIL") && out.contains("pm_drawing_test: done 99/99"), "{out}");
     assert_eq!(code, 0, "{out}");
 }
 

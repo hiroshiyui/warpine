@@ -20,6 +20,7 @@
 use std::collections::BTreeMap;
 
 use super::constants::*;
+use super::pm_drawctl::Old;
 use super::pm_element::{Element, Push};
 use super::mutex_ext::MutexExt;
 use super::pm_shapes::ArcParams;
@@ -302,12 +303,14 @@ impl PresentationSpace {
     }
 
     pub fn mix(&self, prim: Prim) -> Mix {
+        if self.draw.dynamic { return Mix::Xor; }
         Mix::from_fm(self.attr(Attr::Mix(prim))).unwrap_or(Mix::Overpaint)
     }
 
     /// The mix of the background, `None` where it leaves it alone (the
     /// transparent mixes of bitmaps too).
     pub fn back_mix(&self, prim: Prim) -> Option<Mix> {
+        if self.draw.dynamic { return None; }
         match self.attr(Attr::BackMix(prim)) {
             BM_LEAVEALONE | BM_SRCTRANSPARENT | BM_DESTTRANSPARENT => None,
             m => Mix::from_fm(m),
@@ -677,20 +680,26 @@ impl Loader {
     /// A `GpiSet*` call that gives `attrs` the one `value`.
     fn ask_attrs(&self, tid: u32, hps: u32, attrs: &[Attr], value: Value) -> u32 {
         let changes = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map_or(Err(PMERR_INV_HPS), |ps|
-            attrs.iter().map(|&a| ps.asked(a, value)).collect::<Result<Vec<_>, _>>());
+            Ok((attrs.iter().map(|&a| ps.asked(a, value)).collect::<Result<Vec<_>, _>>()?, ps.preserved(Push::Together))));
         match changes {
-            Ok(changes) => self.element(tid, hps, Element::Attrs { changes, push: Push::Together }),
+            Ok((changes, push)) => self.element(tid, hps, Element::Attrs { changes, push }),
             Err(code) => self.attr_fail(tid, code),
         }
     }
 
     /// Change attributes: all of them, or none when a set of symbols is
-    /// not there.
-    pub(super) fn change_attrs(&self, hps: u32, changes: &[Change]) -> Result<(), u32> {
+    /// not there. The old values are preserved as `push` says.
+    pub(super) fn change_attrs(&self, hps: u32, changes: &[Change], push: Push) -> Result<(), u32> {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let ps = wm.ps_map.get_mut(&hps).ok_or(PMERR_INV_HPS)?;
         for &(attr, value) in changes {
             if let Some(v) = value { ps.check_set(attr, v)?; }
+        }
+        let old = |&(attr, _): &Change| Old::Attr(attr, ps.attrs.set_value(attr));
+        match push {
+            Push::No => {}
+            Push::Together => ps.draw.push([changes.iter().map(old).collect()])?,
+            Push::Each => ps.draw.push(changes.iter().map(|c| vec![old(c)]))?,
         }
         for &c in changes { ps.attrs.change(c); }
         Ok(())
@@ -749,9 +758,9 @@ impl Loader {
         }).collect();
         let Some(changes) = read else { return self.attr_fail(tid, PMERR_INV_COORDINATE) };
         let checked = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map_or(Err(PMERR_INV_HPS), |ps|
-            changes.iter().try_for_each(|&(attr, value)| value.map_or(Ok(()), |v| ps.check_attr(attr, v))));
+            changes.iter().try_for_each(|&(attr, value)| value.map_or(Ok(()), |v| ps.check_attr(attr, v))).map(|()| ps.preserved(Push::Each)));
         match checked {
-            Ok(()) => self.element(tid, hps, Element::Attrs { changes, push: Push::Each }),
+            Ok(push) => self.element(tid, hps, Element::Attrs { changes, push }),
             Err(code) => self.attr_fail(tid, code),
         }
     }

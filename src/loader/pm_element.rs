@@ -53,8 +53,14 @@ pub enum Push {
 pub enum Element {
     /// `GpiSet*` of an attribute, `GpiSetAttrs`, `GpiSetArcParams`.
     Attrs { changes: Vec<Change>, push: Push },
-    /// `GpiSetModelTransformMatrix`.
-    Model { matrix: MatrixLf, option: u32 },
+    /// `GpiSetModelTransformMatrix`; `push` where the old one is preserved.
+    Model { matrix: MatrixLf, option: u32, push: bool },
+    /// `GpiSetCurrentPosition`, likewise.
+    CurrentPosition { to: Pt, push: bool },
+    /// `GpiPop` of so many.
+    Pop(usize),
+    /// `GpiCallSegmentMatrix` with its instance transform.
+    Call { segment: u32, matrix: MatrixLf, option: u32 },
     /// `GpiSetViewingLimits`; `None` for the widest.
     ViewingLimits(Option<Rectl>),
     /// `GpiMove`.
@@ -158,8 +164,11 @@ impl Loader {
     /// lock is held between two elements.
     pub(super) fn carry_out_element(&self, hps: u32, e: &Element) -> Result<(), u32> {
         match e {
-            Element::Attrs { changes, .. } => self.change_attrs(hps, changes),
-            Element::Model { matrix, option } => self.change_model(hps, matrix, *option),
+            Element::Attrs { changes, push } => self.change_attrs(hps, changes, *push),
+            Element::Model { matrix, option, push } => self.change_model(hps, matrix, *option, *push),
+            Element::CurrentPosition { to, push } => self.change_position(hps, *to, *push),
+            Element::Pop(count) => self.pop_attrs(hps, *count),
+            Element::Call { segment, matrix, option } => self.call_segment(hps, *segment, matrix, *option),
             Element::ViewingLimits(limits) => self.change_coords(hps, |c| { c.viewing_limits = *limits; Ok(()) }),
             Element::Move(to) => {
                 // In an area or path bracket a move starts a new figure.

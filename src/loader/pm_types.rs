@@ -509,6 +509,9 @@ pub struct PresentationSpace {
     /// Retained drawing (ADR-0201, `pm_segment.rs`): the drawing mode
     /// (`DM_*`), the segments in chain order and the one open.
     pub segments: super::pm_segstore::Segments,
+    /// Draw controls, boundary data, attribute mode and what a drawing is
+    /// about.
+    pub draw: super::pm_drawctl::DrawState,
     /// The palette selected (`GpiSelectPalette`, 0: none) and a copy of its
     /// entries, which colour indices then stand for (`pm_palette.rs`).
     pub palette: u32,
@@ -549,6 +552,7 @@ impl PresentationSpace {
             area: None,
             path: None,
             segments: super::pm_segstore::Segments::default(),
+            draw: super::pm_drawctl::DrawState::default(),
             coords: super::pm_xform::CoordState::default(),
             saved: Vec::new(),
             palette: 0,

@@ -4,7 +4,7 @@
 //! segments with their elements, their names, the chain, the segment that
 //! is open and the drawing mode. The calls are `pm_segment.rs`'s.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -90,6 +90,8 @@ pub struct Segment {
     pub id: u32,
     /// `ATTR_*` as bits ([`attr_bit`]).
     pub attrs: u32,
+    /// `GpiSetSegmentTransformMatrix`.
+    pub transform: MatrixLf,
     /// Its viewing transform, for good since it was first opened.
     pub viewing: MatrixLf,
     /// Shared with a drawing that is under way.
@@ -99,12 +101,23 @@ pub struct Segment {
 }
 
 impl Segment {
-    pub fn has(&self, attr: u32) -> bool { self.attrs & attr_bit(attr) != 0 }
+    pub fn has(&self, attr: u32) -> bool { has(self.attrs, attr) }
 }
 
 /// The bit of the segment attribute `attr` (`ATTR_*`, at most
 /// `ATTR_PROP_VISIBLE`).
 pub const fn attr_bit(attr: u32) -> u32 { 1 << attr }
+
+/// Whether the attributes `attrs` have `attr`.
+pub const fn has(attrs: u32, attr: u32) -> bool { attrs & attr_bit(attr) != 0 }
+
+/// `attr` as a segment attribute.
+pub fn checked_attr(attr: u32) -> Result<u32, u32> {
+    match attr {
+        ATTR_DETECTABLE | ATTR_VISIBLE | ATTR_CHAINED | ATTR_DYNAMIC | ATTR_FASTCHAIN | ATTR_PROP_DETECTABLE | ATTR_PROP_VISIBLE => Ok(attr),
+        _ => Err(PMERR_INV_SEG_ATTR),
+    }
+}
 
 /// A segment's attributes before `GpiSetInitialSegmentAttrs`.
 const INITIAL_ATTRS: u32 = attr_bit(ATTR_VISIBLE) | attr_bit(ATTR_CHAINED) | attr_bit(ATTR_FASTCHAIN)
@@ -126,7 +139,9 @@ struct Open {
 pub struct Opened {
     /// Whether it is drawn as it comes.
     pub draw: bool,
-    pub fast: bool,
+    /// `None` for a nonretained one.
+    pub key: Option<Key>,
+    pub attrs: u32,
     pub viewing: MatrixLf,
 }
 
@@ -141,6 +156,8 @@ pub struct Segments {
     names: BTreeMap<u32, Key>,
     /// The chained segments, the first drawn first.
     chain: Vec<Key>,
+    /// The dynamic segments that are drawn now: drawn again they go.
+    drawn: BTreeSet<Key>,
     open: Option<Open>,
     next_key: Key,
     bytes: KeptBytes,
@@ -154,6 +171,7 @@ impl Default for Segments {
             all: BTreeMap::new(),
             names: BTreeMap::new(),
             chain: Vec::new(),
+            drawn: BTreeSet::new(),
             open: None,
             next_key: 0,
             bytes: KeptBytes::default(),
@@ -219,18 +237,18 @@ impl Segments {
     pub fn open(&mut self, id: u32, viewing: MatrixLf) -> Result<Opened, u32> {
         if (id as i32) < 0 { return Err(PMERR_INV_SEG_NAME); }
         if self.is_open() { return Err(PMERR_ALREADY_IN_SEG); }
-        let has = |attr| self.initial_attrs & attr_bit(attr) != 0;
-        let (chained, fast) = (has(ATTR_CHAINED), has(ATTR_FASTCHAIN));
+        let attrs = self.initial_attrs;
+        let chained = has(attrs, ATTR_CHAINED);
         // "The dynamic segment attribute is always ignored if the segment
         // is not currently chained."
-        let dynamic = chained && has(ATTR_DYNAMIC);
+        let dynamic = chained && has(attrs, ATTR_DYNAMIC);
         if id == 0 && dynamic { return Err(PMERR_DYNAMIC_SEG_ZERO_INV); }
         if id == 0 && !chained { return Err(PMERR_UNCHAINED_SEG_ZERO_INV); }
         // A nonretained segment: no kept one's name is looked at.
         if chained && self.mode == DM_DRAW {
             if dynamic { return Err(PMERR_INV_MODE_FOR_OPEN_DYN); }
             self.open = Some(Open { key: None, draw: true, at: 0 });
-            return Ok(Opened { draw: true, fast, viewing });
+            return Ok(Opened { draw: true, key: None, attrs, viewing });
         }
         if let Some(&key) = self.names.get(&id) {
             let s = &self.all[&key];
@@ -238,18 +256,18 @@ impl Segments {
             // What is put into it goes before what it has ("the element
             // pointer set to 0").
             self.open = Some(Open { key: Some(key), draw: false, at: 0 });
-            return Ok(Opened { draw: false, fast: s.has(ATTR_FASTCHAIN), viewing: s.viewing });
+            return Ok(Opened { draw: false, key: Some(key), attrs: s.attrs, viewing: s.viewing });
         }
         let draw = chained && self.mode == DM_DRAWANDRETAIN;
         if dynamic && draw { return Err(PMERR_INV_MODE_FOR_OPEN_DYN); }
         if self.all.len() >= MAX_SEGMENTS { return Err(PMERR_SEG_STORE_LIMIT_EXCEEDED); }
         let key = self.next_key;
         self.next_key = self.next_key.wrapping_add(1);
-        self.all.insert(key, Segment { id, attrs: self.initial_attrs, viewing, ..Default::default() });
+        self.all.insert(key, Segment { id, attrs, viewing, ..Default::default() });
         if id != 0 { self.names.insert(id, key); }
         if chained { self.chain.push(key); }
         self.open = Some(Open { key: Some(key), draw, at: 0 });
-        Ok(Opened { draw, fast, viewing })
+        Ok(Opened { draw, key: Some(key), attrs, viewing })
     }
 
     /// `GpiCloseSegment`; whether what was put into it was drawn.
@@ -274,6 +292,7 @@ impl Segments {
             let bytes = self.all.remove(&key).map_or(0, |s| s.bytes);
             self.release(bytes);
             self.chain.retain(|&k| k != key);
+            self.drawn.remove(&key);
             if self.open_key() == Some(key) {
                 self.open = None;
                 closed = true;
@@ -281,6 +300,85 @@ impl Segments {
         }
         Ok(closed)
     }
+
+    /// Change attribute `attr` of `key`; one that becomes chained goes to
+    /// the chain's end.
+    pub fn set_attr(&mut self, key: Key, attr: u32, on: bool) {
+        let Some(s) = self.all.get_mut(&key) else { return };
+        let was = s.has(attr);
+        s.attrs = if on { s.attrs | attr_bit(attr) } else { s.attrs & !attr_bit(attr) };
+        if attr != ATTR_CHAINED || was == on { return; }
+        if on { self.chain.push(key); } else { self.chain.retain(|&k| k != key); }
+    }
+
+    pub fn set_transform(&mut self, key: Key, transform: MatrixLf) {
+        if let Some(s) = self.all.get_mut(&key) { s.transform = transform; }
+    }
+
+    /// Where the chained segment called `id` is in the chain.
+    fn place(&self, id: u32) -> Result<usize, u32> {
+        let key = self.named(id)?;
+        self.chain.iter().position(|&k| k == key).ok_or(PMERR_SEG_NOT_CHAINED)
+    }
+
+    /// `GpiSetSegmentPriority`: `id` right before (`LOWER_PRI`) or after
+    /// `reference`; for 0, at the chain's end (`LOWER_PRI`) or beginning,
+    /// as the page has it.
+    pub fn set_priority(&mut self, id: u32, reference: u32, order: i32) -> Result<(), u32> {
+        let key = self.named(id)?;
+        if id == reference { return Err(PMERR_SEG_AND_REFSEG_ARE_SAME); }
+        // The page names no other error for one outside the chain.
+        if reference != 0 { self.place(reference).map_err(|e| if e == PMERR_SEG_NOT_CHAINED { PMERR_SEG_NOT_FOUND } else { e })?; }
+        self.chain.retain(|&k| k != key);
+        let at = match (reference, order) {
+            (0, LOWER_PRI) => self.chain.len(),
+            (0, _) => 0,
+            (_, LOWER_PRI) => self.place(reference)?,
+            _ => self.place(reference)? + 1,
+        };
+        self.chain.insert(at, key);
+        if let Some(s) = self.all.get_mut(&key) { s.attrs |= attr_bit(ATTR_CHAINED); }
+        Ok(())
+    }
+
+    /// `GpiQuerySegmentPriority`: the named segment before (`LOWER_PRI`) or
+    /// after `reference`; for 0, the first (`LOWER_PRI`) or last one. 0 for
+    /// none.
+    pub fn priority(&self, reference: u32, order: i32) -> Result<u32, u32> {
+        let ids = |keys: &[Key]| keys.iter().filter_map(|k| self.all.get(k)).map(|s| s.id).filter(|&id| id != 0).collect::<Vec<_>>();
+        let (from, order) = match reference {
+            0 => (ids(&self.chain), -order),
+            _ => {
+                let at = self.place(reference)?;
+                (ids(if order == LOWER_PRI { &self.chain[..at] } else { &self.chain[at + 1..] }), order)
+            }
+        };
+        Ok(if order == LOWER_PRI { from.last() } else { from.first() }.copied().unwrap_or(0))
+    }
+
+    /// The chain from the segment called `first` to the one called `last`;
+    /// to its end when that one does not come after it.
+    pub fn section(&self, first: u32, last: u32) -> Result<&[Key], u32> {
+        segment_name(last)?;
+        let from = self.place(first)?;
+        let to = self.place(last).ok().filter(|&to| to >= from).map_or(self.chain.len(), |to| to + 1);
+        Ok(&self.chain[from..to])
+    }
+
+    pub fn is_dynamic(&self, key: Key) -> bool {
+        self.all.get(&key).is_some_and(|s| s.has(ATTR_CHAINED) && s.has(ATTR_DYNAMIC))
+    }
+
+    /// Whether dynamic segment `key` is drawn now.
+    pub fn is_drawn(&self, key: Key) -> bool { self.drawn.contains(&key) }
+
+    /// Dynamic segment `key` was drawn, which shows or hides it.
+    pub fn toggle_drawn(&mut self, key: Key) {
+        if self.all.contains_key(&key) && !self.drawn.remove(&key) { self.drawn.insert(key); }
+    }
+
+    /// Everything was erased.
+    pub fn forget_drawn(&mut self) { self.drawn.clear(); }
 
     /// The names of the segments in `first` ..= `last`.
     pub fn names(&self, first: u32, last: u32) -> Result<Vec<u32>, u32> {
@@ -388,6 +486,42 @@ mod tests {
         assert!(!s.is_open() && s.chain().is_empty());
         assert_eq!(s.bytes.get(), 0);
         assert_eq!(s.delete(1, 9), Ok(false), "none is no error");
+    }
+
+    /// *GpiSetSegmentPriority* and *GpiQuerySegmentPriority*.
+    #[test]
+    fn the_chain_and_its_order() {
+        let mut s = Segments { mode: DM_RETAIN, ..Default::default() };
+        for id in [1, 2, 0, 3] {
+            open(&mut s, id).unwrap();
+            s.close().unwrap();
+        }
+        let order = |s: &Segments| s.chain().iter().map(|&k| s.get(k).unwrap().id).collect::<Vec<_>>();
+        assert_eq!(s.priority(0, LOWER_PRI), Ok(1));
+        assert_eq!(s.priority(0, HIGHER_PRI), Ok(3));
+        assert_eq!(s.priority(3, LOWER_PRI), Ok(2), "past the one without a name");
+        assert_eq!((s.priority(3, HIGHER_PRI), s.priority(1, LOWER_PRI)), (Ok(0), Ok(0)));
+        assert_eq!(s.priority(9, LOWER_PRI), Err(PMERR_SEG_NOT_FOUND));
+        s.set_priority(3, 1, LOWER_PRI).unwrap();
+        assert_eq!(order(&s), [3, 1, 2, 0]);
+        s.set_priority(3, 2, HIGHER_PRI).unwrap();
+        assert_eq!(order(&s), [1, 2, 3, 0]);
+        s.set_priority(1, 0, LOWER_PRI).unwrap();
+        assert_eq!(order(&s), [2, 3, 0, 1]);
+        s.set_priority(1, 0, HIGHER_PRI).unwrap();
+        assert_eq!(order(&s), [1, 2, 3, 0]);
+        assert_eq!(s.set_priority(1, 1, LOWER_PRI), Err(PMERR_SEG_AND_REFSEG_ARE_SAME));
+        assert_eq!(s.set_priority(1, 9, LOWER_PRI), Err(PMERR_SEG_NOT_FOUND));
+        // Out of the chain, and in again at its end.
+        let two = s.named(2).unwrap();
+        s.set_attr(two, ATTR_CHAINED, false);
+        assert_eq!(order(&s), [1, 3, 0]);
+        assert_eq!(s.priority(2, LOWER_PRI), Err(PMERR_SEG_NOT_CHAINED));
+        s.set_attr(two, ATTR_CHAINED, true);
+        assert_eq!(order(&s), [1, 3, 0, 2]);
+        let section = |s: &Segments, a, b| s.section(a, b).map(<[Key]>::len);
+        assert_eq!((section(&s, 3, 2), section(&s, 2, 1), section(&s, 1, 9)), (Ok(3), Ok(1), Ok(4)));
+        assert_eq!(section(&s, 9, 1), Err(PMERR_SEG_NOT_FOUND));
     }
 
     #[test]

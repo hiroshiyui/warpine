@@ -414,6 +414,33 @@ fn blend(color: u32, dst: u32, a: u32) -> u32 {
 }
 
 impl DrawOp {
+    /// The pels it can reach, `(x0, y0, x1, y1)` inclusive, clipping
+    /// aside; `None` for one that has no bounds of its own (text, whose
+    /// size is the font's, and [`DrawOp::Clear`]).
+    pub fn pel_bounds(&self) -> Option<(i32, i32, i32, i32)> {
+        let around = |points: &mut dyn Iterator<Item = &(i32, i32)>, width: u32| {
+            let r = (width / 2) as i32;
+            points.fold(None, |b: Option<(i32, i32, i32, i32)>, &(x, y)| {
+                let (x0, y0, x1, y1) = b.unwrap_or((x, y, x, y));
+                Some((x0.min(x), y0.min(y), x1.max(x), y1.max(y)))
+            }).map(|(x0, y0, x1, y1)| (x0.saturating_sub(r), y0.saturating_sub(r), x1.saturating_add(r), y1.saturating_add(r)))
+        };
+        let area = |x: i32, y: i32, w: u32, h: u32| {
+            let end = |at: i32, len: u32| at.saturating_add(i32::try_from(len).unwrap_or(i32::MAX)).saturating_sub(1);
+            (w > 0 && h > 0).then(|| (x, y, end(x, w), end(y, h)))
+        };
+        match self {
+            DrawOp::Box { x1, y1, x2, y2, .. } | DrawOp::Line { x1, y1, x2, y2, .. } => around(&mut [(*x1, *y1), (*x2, *y2)].iter(), 1),
+            DrawOp::Pel { x, y, .. } => Some((*x, *y, *x, *y)),
+            DrawOp::Shape { points, stroke, .. } => around(&mut points.iter(), stroke.map_or(1, |s| s.width)),
+            DrawOp::Fine { shape, .. } => shape.pel_bounds(),
+            DrawOp::Figures { figures, boundary, stroke, .. } =>
+                around(&mut figures.iter().flat_map(|(p, _)| p), stroke.map_or(1, |s| s.width).max(*boundary)),
+            DrawOp::Blit { x, y, w, h, .. } | DrawOp::BlitAlpha { x, y, w, h, .. } | DrawOp::Pels { x, y, w, h, .. } => area(*x, *y, *w, *h),
+            DrawOp::Text { .. } | DrawOp::TextFont { .. } | DrawOp::GlyphRun { .. } | DrawOp::Clear | DrawOp::Smooth { .. } => None,
+        }
+    }
+
     /// The same operation moved by `(dx, dy)` pels (saturating), patterns
     /// with it; [`DrawOp::Clear`] stays the whole surface. Used to draw a
     /// window's coordinates into the surface of the frame it lies in.

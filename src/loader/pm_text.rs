@@ -614,6 +614,12 @@ impl super::Loader {
                 color: chars.back_color, fill: true, mix: crate::gui::surface::Mix::Overpaint,
             });
         }
+        if t.bounded && !units.is_empty() {
+            let corners = lay.corners.map(|p| frame.to_world(start, p));
+            let ends = |of: fn(&(i32, i32)) -> i32| (corners.iter().map(of).min().unwrap_or(0), corners.iter().map(of).max().unwrap_or(0));
+            let ((x0, x1), (y0, y1)) = (ends(|p| p.0), ends(|p| p.1));
+            self.add_bounds(hps, (x0, y0, x1, y1));
+        }
         let draw = |op: DrawOp| self.draw_ps_in(&t, op, clip_rect);
         let plain = plain(&attrs, incs.is_some());
         let world = |p: (f32, f32)| frame.to_world(start, p);

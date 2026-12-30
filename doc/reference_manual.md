@@ -1234,7 +1234,7 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 | KBDCALLS | 18 | stable |  |
 | MOUCALLS | 27 | stable |  |
 | PMWIN | 236 | stable | **provisional**, the types it registers are not used: `WinRegisterUserMsg`, `WinRegisterUserDatatype`; **provisional**, no message is held back for it: `WinSetMsgInterest`, `WinSetClassMsgInterest`, `WinSetMsgMode`, `WinSetSynchroMode`; **provisional**, what is drawn through it is not shown: `WinGetScreenPS`; **provisional**, it holds within the program: `WinLockVisRegions`; **provisional**, every screen has 16 million colours: `WinRealizePalette` |
-| PMGPI | 190 | stable | **provisional**, a stub: `GpiLoadFonts`, `GpiLoadPublicFonts`, `GpiUnloadPublicFonts` |
+| PMGPI | 212 | stable | **provisional**, a stub: `GpiLoadFonts`, `GpiLoadPublicFonts`, `GpiUnloadPublicFonts` |
 | PMSHAPI | 29 | stable |  |
 | PMCTLS | 6 | stable |  |
 | PMDRAG | 41 | stable |  |
@@ -1257,7 +1257,7 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 | VULKAN | 217 | provisional |  |
 | WARPINE | 56 | provisional | **stable**, time: `WrpTime64`, `WrpGetDateTime64`, `WrpLocalTime64`, `WrpMakeTime64`; **stable**, memory: `WrpAllocMem`, `WrpSetMem`, `WrpQueryMem`; **stable**, the user's locale: `WrpQueryLocale`, `WrpQueryLanguages`; **stable**, which Warpine a program runs on: `WrpQueryVersion`; **stable**, asynchronous I/O: `WrpIoOpenQueue`, `WrpIoStart`, `WrpIoCollect`, `WrpIoCloseQueue`; **stable**, a notification on the host's desktop: `WrpNotifyHost`; **stable**, what a window takes of the input method: `WrpSetWindowInputType`; **stable**, for language runtimes only: `WrpRegisterUnwindTables`, `WrpDeregisterUnwindTables`, `WrpQueryUnwindTables`, `WrpQueryRuntimeBlock`, `WrpQueryCallbackCaller`, `WrpLeaveCallback`; **private**, the Workplace Shell's: `WrpSetTaskbarWindow`, `WrpSetTaskbarButtonRect`, `WrpQueryPipeClient`, `WrpGrantFile`; **private**, System Setup's: `WrpSetSessionLocale`, `WrpQueryLocaleInfo`, `WrpQueryHostLocale`, `WrpApplyInputMethods`, `WrpClearEngineData`, `WrpQueryEngineLanguages`, `WrpQueryPackageGrants`; **private**, programs get its address from PM: `WrpBuiltinWindowProc`; **retired**, WrpQueryPackage: `WrpQueryPackageInfo`; **retired**, WrpBusGetMessage: `WrpBusReceive`; **retired**, WrpSetSessionLocale: `WrpSetSessionCountry`; **retired**, WrpNotifyHost: `WrpShowHostNotification`, `WrpShowHostNotificationIcon`, `WrpShowHostNotificationEx`; **retired**, WrpIoStart: `WrpIoSubmit`, `WrpIoSubmit2`; **retired**, WrpIoCollect: `WrpIoWait` |
 
-In all 2,475 calls: 1,043 stable, 1,420 provisional, 12 private. Retired: 9.
+In all 2,497 calls: 1,065 stable, 1,420 provisional, 12 private. Retired: 9.
 
 Headers:
 
@@ -1310,7 +1310,7 @@ Each public call of OS/2 up to Warp 4 that is missing, or is a stub, has an answ
 | MMIO |  | 105 |  |
 | OPENGL |  |  | 5 |
 | PMDRAG |  |  | 1 |
-| PMGPI | 48 | 38 | 17 |
+| PMGPI | 26 | 38 | 17 |
 | PMSHAPI |  |  | 1 |
 | PMSPL |  | 18 | 15 |
 | PMWIN |  | 10 | 12 |
@@ -1319,7 +1319,7 @@ Each public call of OS/2 up to Warp 4 that is missing, or is a stub, has an answ
 | SOM |  | 9 | 2 |
 | TCP32DLL |  | 1 | 6 |
 | VIOCALLS |  | 4 | 3 |
-| **All** | 49 | 259 | 124 |
+| **All** | 27 | 259 | 124 |
 
 <!-- missing-calls:end -->
 
@@ -5386,7 +5386,7 @@ VIOCALLS and KBDCALLS by the refused register calls, WARPINE by the thunk progra
 | REXXAPI (registrations, queues; no macro space) | registry | 17 | 7 | 24 |
 | PMWP (window positions, Workplace objects and classes) | registry | 19 | 0 | 19 |
 | PMWIN | sub-dispatcher | 236 | 0 | 236 |
-| PMGPI | sub-dispatcher | 187 | 3 | 190 |
+| PMGPI | sub-dispatcher | 209 | 3 | 212 |
 | TCPIP32 (TCP/IP 4.21's socket module) | registry | 16 | 0 | 16 |
 | TCPIP64 (WE programs' sockets) | registry | 28 | 0 | 28 |
 | OS2IM (input method calls) | registry | 40 | 7 | 47 |
@@ -5395,7 +5395,7 @@ VIOCALLS and KBDCALLS by the refused register calls, WARPINE by the thunk progra
 | EGL (WE programs' EGL 1.5) | registry | 44 | 0 | 44 |
 | GLESV2 (WE programs' OpenGL ES) | registry | 358 | 0 | 358 |
 | LIBUNI (locales, characters, strings) | registry | 69 | 0 | 69 |
-| **Total** | | **2371** | **31** | **2402** |
+| **Total** | | **2393** | **31** | **2424** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 

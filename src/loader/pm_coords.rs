@@ -34,6 +34,7 @@
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_area::Part;
+use super::pm_drawctl::Old;
 use super::pm_element::Element;
 use super::pm_rect::Rectl;
 use super::pm_xform::{self, Affine, CoordState, MatrixLf, Xform, MATRIX_ELEMENTS};
@@ -229,8 +230,15 @@ impl Loader {
 
     /// GpiSetModelTransformMatrix; in an area or path bracket it starts a
     /// new figure.
-    pub(super) fn change_model(&self, hps: u32, matrix: &MatrixLf, option: u32) -> Result<(), u32> {
-        self.change_coords(hps, |c| { c.model = c.model.combine(&matrix.affine(), option)?; Ok(()) })?;
+    pub(super) fn change_model(&self, hps: u32, matrix: &MatrixLf, option: u32, push: bool) -> Result<(), u32> {
+        {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let ps = wm.ps_map.get_mut(&hps).ok_or(PMERR_INV_HPS)?;
+            let model = ps.coords.model.combine(&matrix.affine(), option)?;
+            if push { ps.draw.push([vec![Old::Model(ps.coords.model)]])?; }
+            ps.coords.model = model;
+            wm.refresh_clip(hps);
+        }
         self.figure_part(hps, Part::Move).unwrap_or(Ok(()))
     }
 
@@ -244,7 +252,7 @@ impl Loader {
     }
 
     /// `count` (0–9) `MATRIXLF` elements at `ptr` as a matrix.
-    fn read_matrix(&self, count: i32, ptr: u32) -> Result<MatrixLf, u32> {
+    pub(super) fn read_matrix(&self, count: i32, ptr: u32) -> Result<MatrixLf, u32> {
         if !(0..=MATRIX_ELEMENTS as i32).contains(&count) { return Err(PMERR_INV_LENGTH_OR_COUNT); }
         let elements = (0..count as u32)
             .map(|i| self.guest_read::<i32>(ptr.wrapping_add(i * ELEMENT_SIZE)))
@@ -254,7 +262,7 @@ impl Loader {
     }
 
     /// Write the first `count` elements of `m` at `ptr`.
-    fn write_matrix(&self, m: &MatrixLf, count: usize, ptr: u32) -> bool {
+    pub(super) fn write_matrix(&self, m: &MatrixLf, count: usize, ptr: u32) -> bool {
         m.elements().iter().take(count).enumerate()
             .all(|(i, &v)| self.guest_write::<i32>(ptr.wrapping_add(i as u32 * ELEMENT_SIZE), v).is_some())
     }
@@ -263,7 +271,10 @@ impl Loader {
         if opts > TRANSFORM_PREEMPT { return self.coords_fail(tid, PMERR_INV_TRANSFORM_TYPE); }
         let matrix = match self.read_matrix(count, ptr) { Ok(m) => m, Err(e) => return self.coords_fail(tid, e) };
         match which {
-            Which::Model => self.element(tid, hps, Element::Model { matrix, option: opts }),
+            Which::Model => {
+                let push = self.preserves(hps);
+                self.element(tid, hps, Element::Model { matrix, option: opts, push })
+            }
             Which::Viewing if opts != TRANSFORM_REPLACE => self.coords_fail(tid, PMERR_INV_TRANSFORM_TYPE),
             // It holds for the segments opened next, and for nothing outside
             // a segment.

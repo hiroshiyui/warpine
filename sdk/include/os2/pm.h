@@ -1870,20 +1870,6 @@ BOOL    APIENTRY GpiSetLineWidth(HPS hps, FIXED fxLineWidth);
 FIXED   APIENTRY GpiQueryLineWidth(HPS hps);
 BOOL    APIENTRY GpiSetPattern(HPS hps, LONG lPatternSymbol);
 BOOL    APIENTRY GpiSetPatternSet(HPS hps, LONG lSet);
-/* Segments, retained drawing (ADR-0201). */
-#define DM_ERROR         0
-#define DM_DRAW          1
-#define DM_RETAIN        2
-#define DM_DRAWANDRETAIN 3
-BOOL    APIENTRY GpiSetDrawingMode(HPS hps, LONG lMode);
-LONG    APIENTRY GpiQueryDrawingMode(HPS hps);
-BOOL    APIENTRY GpiOpenSegment(HPS hps, LONG lSegment);
-BOOL    APIENTRY GpiCloseSegment(HPS hps);
-BOOL    APIENTRY GpiDrawSegment(HPS hps, LONG lSegment);
-BOOL    APIENTRY GpiDrawChain(HPS hps);
-BOOL    APIENTRY GpiDeleteSegment(HPS hps, LONG lSegid);
-BOOL    APIENTRY GpiDeleteSegments(HPS hps, LONG lFirstSegment, LONG lLastSegment);
-LONG    APIENTRY GpiQuerySegmentNames(HPS hps, LONG lFirstSegid, LONG lLastSegid, LONG lMax, PLONG alSegid);
 LONG    APIENTRY GpiQueryPatternSet(HPS hps);
 BOOL    APIENTRY GpiSetBitmapId(HPS hps, HBITMAP hbm, LONG lLcid);
 HBITMAP APIENTRY GpiQueryBitmapHandle(HPS hps, LONG lLcid);
@@ -1897,7 +1883,16 @@ BOOL    APIENTRY GpiMove(HPS hps, PPOINTL pptlPoint);
 LONG    APIENTRY GpiLine(HPS hps, PPOINTL pptlEndPoint);
 LONG    APIENTRY GpiPolyLine(HPS hps, LONG lCount, PPOINTL aptlPoints);
 LONG    APIENTRY GpiBox(HPS hps, LONG lControl, PPOINTL pptlPoint, LONG lHRound, LONG lVRound);
+BOOL    APIENTRY GpiSetCurrentPosition(HPS hps, PPOINTL pptlPoint);
 BOOL    APIENTRY GpiQueryCurrentPosition(HPS hps, PPOINTL pptlPoint);
+/* AM_PRESERVE keeps what each call that sets an attribute, the position or
+ * the model transform changes, for GpiPop. */
+#define AM_ERROR      (-1)
+#define AM_PRESERVE   0
+#define AM_NOPRESERVE 1
+BOOL    APIENTRY GpiSetAttrMode(HPS hps, LONG lMode);
+LONG    APIENTRY GpiQueryAttrMode(HPS hps);
+BOOL    APIENTRY GpiPop(HPS hps, LONG lCount);
 BOOL    APIENTRY GpiSetArcParams(HPS hps, PARCPARAMS parcpArcParams);
 BOOL    APIENTRY GpiQueryArcParams(HPS hps, PARCPARAMS parcpArcParams);
 LONG    APIENTRY GpiFullArc(HPS hps, LONG lControl, FIXED fxMultiplier);
@@ -2096,6 +2091,65 @@ typedef struct _MATRIXLF {
     LONG  lM32;
     LONG  lM33;
 } MATRIXLF, *PMATRIXLF;
+
+/* Segments: calls that are kept and drawn as often as is wanted, one after
+ * another (the chain) or from one another (ADR-0250). */
+#define DM_ERROR         0
+#define DM_DRAW          1
+#define DM_RETAIN        2
+#define DM_DRAWANDRETAIN 3
+#define ATTR_ERROR           (-1)
+#define ATTR_DETECTABLE      1
+#define ATTR_VISIBLE         2
+#define ATTR_CHAINED         6
+#define ATTR_DYNAMIC         8
+#define ATTR_FASTCHAIN       9
+#define ATTR_PROP_DETECTABLE 10
+#define ATTR_PROP_VISIBLE    11
+#define ATTR_OFF             0
+#define ATTR_ON              1
+#define LOWER_PRI  (-1)
+#define HIGHER_PRI 1
+#define DCTL_ERROR     (-1)
+#define DCTL_OFF       0
+#define DCTL_ON        1
+#define DCTL_ERASE     1
+#define DCTL_DISPLAY   2
+#define DCTL_BOUNDARY  3
+#define DCTL_DYNAMIC   4
+#define DCTL_CORRELATE 5
+#define SDW_ERROR (-1)
+#define SDW_OFF   0
+#define SDW_ON    1
+BOOL    APIENTRY GpiSetDrawingMode(HPS hps, LONG lMode);
+LONG    APIENTRY GpiQueryDrawingMode(HPS hps);
+BOOL    APIENTRY GpiOpenSegment(HPS hps, LONG lSegment);
+BOOL    APIENTRY GpiCloseSegment(HPS hps);
+BOOL    APIENTRY GpiDeleteSegment(HPS hps, LONG lSegid);
+BOOL    APIENTRY GpiDeleteSegments(HPS hps, LONG lFirstSegment, LONG lLastSegment);
+LONG    APIENTRY GpiQuerySegmentNames(HPS hps, LONG lFirstSegid, LONG lLastSegid, LONG lMax, PLONG alSegid);
+BOOL    APIENTRY GpiSetInitialSegmentAttrs(HPS hps, LONG lAttribute, LONG lValue);
+LONG    APIENTRY GpiQueryInitialSegmentAttrs(HPS hps, LONG lAttribute);
+BOOL    APIENTRY GpiSetSegmentAttrs(HPS hps, LONG lSegid, LONG lAttribute, LONG lValue);
+LONG    APIENTRY GpiQuerySegmentAttrs(HPS hps, LONG lSegid, LONG lAttribute);
+BOOL    APIENTRY GpiSetSegmentPriority(HPS hps, LONG lSegid, LONG lRefSegid, LONG lOrder);
+LONG    APIENTRY GpiQuerySegmentPriority(HPS hps, LONG lRefSegid, LONG lOrder);
+BOOL    APIENTRY GpiSetSegmentTransformMatrix(HPS hps, LONG lSegid, LONG lCount, PMATRIXLF pmatlfarray,
+                                              LONG lOptions);
+BOOL    APIENTRY GpiQuerySegmentTransformMatrix(HPS hps, LONG lSegid, LONG lCount, PMATRIXLF pmatlfarray);
+LONG    APIENTRY GpiCallSegmentMatrix(HPS hps, LONG lSegment, LONG lCount, PMATRIXLF pmatlfArray, LONG lOptions);
+BOOL    APIENTRY GpiDrawSegment(HPS hps, LONG lSegment);
+BOOL    APIENTRY GpiDrawChain(HPS hps);
+BOOL    APIENTRY GpiDrawFrom(HPS hps, LONG lFirstSegment, LONG lLastSegment);
+BOOL    APIENTRY GpiDrawDynamics(HPS hps);
+BOOL    APIENTRY GpiRemoveDynamics(HPS hps, LONG lFirstSegid, LONG lLastSegid);
+/* What drawing does besides, and how another thread ends it. */
+BOOL    APIENTRY GpiSetDrawControl(HPS hps, LONG lControl, LONG lValue);
+LONG    APIENTRY GpiQueryDrawControl(HPS hps, LONG lControl);
+BOOL    APIENTRY GpiQueryBoundaryData(HPS hps, PRECTL prclBoundary);
+BOOL    APIENTRY GpiResetBoundaryData(HPS hps);
+BOOL    APIENTRY GpiSetStopDraw(HPS hps, LONG lValue);
+LONG    APIENTRY GpiQueryStopDraw(HPS hps);
 
 BOOL    APIENTRY GpiSetModelTransformMatrix(HPS hps, LONG lCount, PMATRIXLF pmatlfArray, LONG lOptions);
 BOOL    APIENTRY GpiQueryModelTransformMatrix(HPS hps, LONG lCount, PMATRIXLF pmatlfArray);

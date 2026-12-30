@@ -1232,6 +1232,23 @@ pub const ATTR_DYNAMIC:         u32 = 8;
 pub const ATTR_FASTCHAIN:       u32 = 9;
 pub const ATTR_PROP_DETECTABLE: u32 = 10;
 pub const ATTR_PROP_VISIBLE:    u32 = 11;
+/// `GpiSetSegmentPriority`'s order.
+pub const LOWER_PRI:  i32 = -1;
+pub const HIGHER_PRI: i32 = 1;
+/// Attribute modes (`GpiSetAttrMode`).
+pub const AM_PRESERVE:   u32 = 0;
+pub const AM_NOPRESERVE: u32 = 1;
+/// Draw controls (`GpiSetDrawControl`) and their values.
+pub const DCTL_ERASE:     u32 = 1;
+pub const DCTL_DISPLAY:   u32 = 2;
+pub const DCTL_BOUNDARY:  u32 = 3;
+pub const DCTL_DYNAMIC:   u32 = 4;
+pub const DCTL_CORRELATE: u32 = 5;
+pub const DCTL_OFF:       u32 = 0;
+pub const DCTL_ON:        u32 = 1;
+/// The "stop draw" condition (`GpiSetStopDraw`).
+pub const SDW_OFF: u32 = 0;
+pub const SDW_ON:  u32 = 1;
 pub const GPIA_NOASSOC: u32 = 0;
 pub const PS_UNITS:     u32 = 0x00FC;
 pub const PS_FORMAT:    u32 = 0x0F00;
@@ -3331,7 +3348,6 @@ mod header_tests {
 
     /// Constants that share a toolkit name but mean something else here.
     const NOT_TOOLKIT: &[&str] = &[
-        "ATTR_ERROR", // cmd.rs: the VGA text attribute for error messages
     ];
 
     fn parse_int(token: &str) -> Option<i64> {

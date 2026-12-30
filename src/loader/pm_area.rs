@@ -886,6 +886,8 @@ impl Loader {
 
     /// [`Self::draw_ps`] inside `rect` alone (a `CHS_CLIP` string).
     pub(super) fn draw_ps_in(&self, t: &PsTarget, op: DrawOp, rect: Option<crate::gui::region::RRect>) {
+        if t.bounded && let Some(b) = op.pel_bounds() { self.add_bounds(t.hps, b); }
+        if !t.shown { return; }
         let clip = match rect {
             Some(r) => clip_to(r, t.clip.as_deref()),
             None => t.clip.clone(),

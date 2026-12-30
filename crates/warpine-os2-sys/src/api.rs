@@ -6133,42 +6133,6 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
-    pub fn GpiSetDrawingMode(hps: HPS, lMode: LONG) -> BOOL;
-}
-
-unsafe extern "C" {
-    pub fn GpiQueryDrawingMode(hps: HPS) -> LONG;
-}
-
-unsafe extern "C" {
-    pub fn GpiOpenSegment(hps: HPS, lSegment: LONG) -> BOOL;
-}
-
-unsafe extern "C" {
-    pub fn GpiCloseSegment(hps: HPS) -> BOOL;
-}
-
-unsafe extern "C" {
-    pub fn GpiDrawSegment(hps: HPS, lSegment: LONG) -> BOOL;
-}
-
-unsafe extern "C" {
-    pub fn GpiDrawChain(hps: HPS) -> BOOL;
-}
-
-unsafe extern "C" {
-    pub fn GpiDeleteSegment(hps: HPS, lSegid: LONG) -> BOOL;
-}
-
-unsafe extern "C" {
-    pub fn GpiDeleteSegments(hps: HPS, lFirstSegment: LONG, lLastSegment: LONG) -> BOOL;
-}
-
-unsafe extern "C" {
-    pub fn GpiQuerySegmentNames(hps: HPS, lFirstSegid: LONG, lLastSegid: LONG, lMax: LONG, alSegid: PLONG) -> LONG;
-}
-
-unsafe extern "C" {
     pub fn GpiQueryPatternSet(hps: HPS) -> LONG;
 }
 
@@ -6209,7 +6173,23 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    pub fn GpiSetCurrentPosition(hps: HPS, pptlPoint: PPOINTL) -> BOOL;
+}
+
+unsafe extern "C" {
     pub fn GpiQueryCurrentPosition(hps: HPS, pptlPoint: PPOINTL) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiSetAttrMode(hps: HPS, lMode: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiQueryAttrMode(hps: HPS) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn GpiPop(hps: HPS, lCount: LONG) -> BOOL;
 }
 
 unsafe extern "C" {
@@ -6572,6 +6552,114 @@ const _: () = {
 pub type MATRIXLF = _MATRIXLF;
 
 pub type PMATRIXLF = *mut _MATRIXLF;
+
+unsafe extern "C" {
+    pub fn GpiSetDrawingMode(hps: HPS, lMode: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiQueryDrawingMode(hps: HPS) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn GpiOpenSegment(hps: HPS, lSegment: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiCloseSegment(hps: HPS) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiDeleteSegment(hps: HPS, lSegid: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiDeleteSegments(hps: HPS, lFirstSegment: LONG, lLastSegment: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiQuerySegmentNames(hps: HPS, lFirstSegid: LONG, lLastSegid: LONG, lMax: LONG, alSegid: PLONG) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn GpiSetInitialSegmentAttrs(hps: HPS, lAttribute: LONG, lValue: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiQueryInitialSegmentAttrs(hps: HPS, lAttribute: LONG) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn GpiSetSegmentAttrs(hps: HPS, lSegid: LONG, lAttribute: LONG, lValue: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiQuerySegmentAttrs(hps: HPS, lSegid: LONG, lAttribute: LONG) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn GpiSetSegmentPriority(hps: HPS, lSegid: LONG, lRefSegid: LONG, lOrder: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiQuerySegmentPriority(hps: HPS, lRefSegid: LONG, lOrder: LONG) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn GpiSetSegmentTransformMatrix(hps: HPS, lSegid: LONG, lCount: LONG, pmatlfarray: PMATRIXLF, lOptions: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiQuerySegmentTransformMatrix(hps: HPS, lSegid: LONG, lCount: LONG, pmatlfarray: PMATRIXLF) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiCallSegmentMatrix(hps: HPS, lSegment: LONG, lCount: LONG, pmatlfArray: PMATRIXLF, lOptions: LONG) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn GpiDrawSegment(hps: HPS, lSegment: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiDrawChain(hps: HPS) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiDrawFrom(hps: HPS, lFirstSegment: LONG, lLastSegment: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiDrawDynamics(hps: HPS) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiRemoveDynamics(hps: HPS, lFirstSegid: LONG, lLastSegid: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiSetDrawControl(hps: HPS, lControl: LONG, lValue: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiQueryDrawControl(hps: HPS, lControl: LONG) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn GpiQueryBoundaryData(hps: HPS, prclBoundary: PRECTL) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiResetBoundaryData(hps: HPS) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiSetStopDraw(hps: HPS, lValue: LONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn GpiQueryStopDraw(hps: HPS) -> LONG;
+}
 
 unsafe extern "C" {
     pub fn GpiSetModelTransformMatrix(hps: HPS, lCount: LONG, pmatlfArray: PMATRIXLF, lOptions: LONG) -> BOOL;
@@ -14758,10 +14846,9 @@ pub const FM_TYPE_FIXED: ULONG = 0x1;
 pub const FM_DEFN_OUTLINE: ULONG = 0x1;
 pub const FM_SEL_ITALIC: ULONG = 0x1;
 pub const FM_SEL_BOLD: ULONG = 0x20;
-pub const DM_ERROR: ULONG = 0;
-pub const DM_DRAW: ULONG = 1;
-pub const DM_RETAIN: ULONG = 2;
-pub const DM_DRAWANDRETAIN: ULONG = 3;
+pub const AM_ERROR: LONG = -1;
+pub const AM_PRESERVE: ULONG = 0;
+pub const AM_NOPRESERVE: ULONG = 1;
 pub const PMF_SEGBASE: ULONG = 0;
 pub const PMF_LOADTYPE: ULONG = 1;
 pub const PMF_RESOLVE: ULONG = 2;
@@ -14840,6 +14927,33 @@ pub const CVTC_MODEL: ULONG = 2;
 pub const CVTC_DEFAULTPAGE: ULONG = 3;
 pub const CVTC_PAGE: ULONG = 4;
 pub const CVTC_DEVICE: ULONG = 5;
+pub const DM_ERROR: ULONG = 0;
+pub const DM_DRAW: ULONG = 1;
+pub const DM_RETAIN: ULONG = 2;
+pub const DM_DRAWANDRETAIN: ULONG = 3;
+pub const ATTR_ERROR: LONG = -1;
+pub const ATTR_DETECTABLE: ULONG = 1;
+pub const ATTR_VISIBLE: ULONG = 2;
+pub const ATTR_CHAINED: ULONG = 6;
+pub const ATTR_DYNAMIC: ULONG = 8;
+pub const ATTR_FASTCHAIN: ULONG = 9;
+pub const ATTR_PROP_DETECTABLE: ULONG = 10;
+pub const ATTR_PROP_VISIBLE: ULONG = 11;
+pub const ATTR_OFF: ULONG = 0;
+pub const ATTR_ON: ULONG = 1;
+pub const LOWER_PRI: LONG = -1;
+pub const HIGHER_PRI: ULONG = 1;
+pub const DCTL_ERROR: LONG = -1;
+pub const DCTL_OFF: ULONG = 0;
+pub const DCTL_ON: ULONG = 1;
+pub const DCTL_ERASE: ULONG = 1;
+pub const DCTL_DISPLAY: ULONG = 2;
+pub const DCTL_BOUNDARY: ULONG = 3;
+pub const DCTL_DYNAMIC: ULONG = 4;
+pub const DCTL_CORRELATE: ULONG = 5;
+pub const SDW_ERROR: LONG = -1;
+pub const SDW_OFF: ULONG = 0;
+pub const SDW_ON: ULONG = 1;
 pub const CHDIRN_DEFAULT: ULONG = 0;
 pub const CHDIRN_LEFTRIGHT: ULONG = 1;
 pub const CHDIRN_TOPBOTTOM: ULONG = 2;
@@ -15729,6 +15843,278 @@ pub const PMERR_SPL_INV_DATATYPE: ULONG = 0x400f;
 pub const PMERR_SPL_INV_LENGTH_OR_COUNT: ULONG = 0x401a;
 pub const PMERR_SPL_QUEUE_NOT_FOUND: ULONG = 0x4024;
 pub const PMERR_SPL_NO_DEFAULT_QUEUE: ULONG = 0x4028;
+pub const PMERR_OK: ULONG = 0x0;
+pub const PMERR_WINDOW_LOCK_UNDERFLOW: ULONG = 0x1004;
+pub const PMERR_WINDOW_LOCK_OVERFLOW: ULONG = 0x1005;
+pub const PMERR_INVALID_HHEAP: ULONG = 0x100c;
+pub const PMERR_INVALID_HEAP_POINTER: ULONG = 0x100d;
+pub const PMERR_INVALID_HEAP_SIZE_PARM: ULONG = 0x100e;
+pub const PMERR_INVALID_HEAP_SIZE: ULONG = 0x100f;
+pub const PMERR_INVALID_HEAP_SIZE_WORD: ULONG = 0x1010;
+pub const PMERR_ARRAY_TOO_LARGE: ULONG = 0x103d;
+pub const PMERR_INVALID_HSTRUCT: ULONG = 0x104d;
+pub const PMERR_INSUFF_SPACE_TO_ADD: ULONG = 0x1102;
+pub const PMERR_INVALID_GROUP_HANDLE: ULONG = 0x1103;
+pub const PMERR_DUPLICATE_TITLE: ULONG = 0x1104;
+pub const PMERR_INVALID_TITLE: ULONG = 0x1105;
+pub const PMERR_INVALID_TARGET_HANDLE: ULONG = 0x1106;
+pub const PMERR_NOT_CURRENT_PL_VERSION: ULONG = 0x1110;
+pub const PMERR_MEMORY_ALLOCATION_ERR: ULONG = 0x1112;
+pub const PMERR_MEMORY_DEALLOCATION_ERR: ULONG = 0x1113;
+pub const PMERR_DOS_ERROR: ULONG = 0x1200;
+pub const PMERR_INVALID_SESSION_ID: ULONG = 0x120b;
+pub const PMERR_MEMORY_ALLOC: ULONG = 0x1309;
+pub const PMERR_INVALID_INTEGER: ULONG = 0x130b;
+pub const PMERR_INVALID_ASCIIZ: ULONG = 0x130c;
+pub const PMERR_CAN_NOT_CALL_SPOOLER: ULONG = 0x130d;
+pub const PMERR_ACCESS_DENIED: ULONG = 0x150d;
+pub const PMERR_STARTED_IN_BACKGROUND: ULONG = 0x1532;
+pub const PMERR_CANNOT_STOP: ULONG = 0x1534;
+pub const PMERR_INVALID_FREE_MESSAGE_ID: ULONG = 0x1630;
+pub const PMERR_FUNCTION_NOT_SUPPORTED: ULONG = 0x1641;
+pub const PMERR_INVALID_ARRAY_COUNT: ULONG = 0x1642;
+pub const PMERR_INVALID_BUNDLE_TYPE: ULONG = 0x1644;
+pub const PMERR_INVALID_PARAMETER: ULONG = 0x1645;
+pub const PMERR_INVALID_NUMBER_OF_PARMS: ULONG = 0x1646;
+pub const PMERR_GREATER_THAN_64K: ULONG = 0x1647;
+pub const PMERR_INVALID_PARAMETER_TYPE: ULONG = 0x1648;
+pub const PMERR_NEGATIVE_STRCOND_DIM: ULONG = 0x1649;
+pub const PMERR_INVALID_NUMBER_OF_TYPES: ULONG = 0x164a;
+pub const PMERR_INCORRECT_HSTRUCT: ULONG = 0x164b;
+pub const PMERR_INVALID_ARRAY_SIZE: ULONG = 0x164c;
+pub const PMERR_INVALID_CONTROL_DATATYPE: ULONG = 0x164d;
+pub const PMERR_INVALID_DATATYPE: ULONG = 0x164f;
+pub const PMERR_INCORRECT_DATATYPE: ULONG = 0x1650;
+pub const PMERR_NOT_SELF_DESCRIBING_DTYP: ULONG = 0x1651;
+pub const PMERR_INVALID_TYPE_FOR_LENGTH: ULONG = 0x1653;
+pub const PMERR_INVALID_TYPE_FOR_OFFSET: ULONG = 0x1654;
+pub const PMERR_INVALID_TYPE_FOR_MPARAM: ULONG = 0x1655;
+pub const PMERR_INVALID_MESSAGE_ID: ULONG = 0x1656;
+pub const PMERR_C_LENGTH_TOO_SMALL: ULONG = 0x1657;
+pub const PMERR_APPL_STRUCTURE_TOO_SMALL: ULONG = 0x1658;
+pub const PMERR_INVALID_ERRORINFO_HANDLE: ULONG = 0x1659;
+pub const PMERR_INVALID_CHARACTER_INDEX: ULONG = 0x165a;
+pub const PMERR_ALREADY_IN_ELEMENT: ULONG = 0x2002;
+pub const PMERR_ALREADY_IN_SEG: ULONG = 0x2004;
+pub const PMERR_AREA_INCOMPLETE: ULONG = 0x2005;
+pub const PMERR_BASE_ERROR: ULONG = 0x2006;
+pub const PMERR_BITMAP_IN_USE: ULONG = 0x2008;
+pub const PMERR_BITMAP_IS_SELECTED: ULONG = 0x2009;
+pub const PMERR_BITMAP_NOT_FOUND: ULONG = 0x200a;
+pub const PMERR_BITMAP_NOT_SELECTED: ULONG = 0x200b;
+pub const PMERR_BOUNDS_OVERFLOW: ULONG = 0x200c;
+pub const PMERR_CALLED_SEG_IS_CHAINED: ULONG = 0x200d;
+pub const PMERR_CALLED_SEG_IS_CURRENT: ULONG = 0x200e;
+pub const PMERR_CALLED_SEG_NOT_FOUND: ULONG = 0x200f;
+pub const PMERR_COL_TABLE_NOT_REALIZABLE: ULONG = 0x2012;
+pub const PMERR_COL_TABLE_NOT_REALIZED: ULONG = 0x2013;
+pub const PMERR_DATA_TOO_LONG: ULONG = 0x2016;
+pub const PMERR_DC_IS_ASSOCIATED: ULONG = 0x2017;
+pub const PMERR_DESC_STRING_TRUNCATED: ULONG = 0x2018;
+pub const PMERR_DEVICE_DRIVER_ERROR_1: ULONG = 0x2019;
+pub const PMERR_DEVICE_DRIVER_ERROR_2: ULONG = 0x201a;
+pub const PMERR_DEVICE_DRIVER_ERROR_3: ULONG = 0x201b;
+pub const PMERR_DEVICE_DRIVER_ERROR_4: ULONG = 0x201c;
+pub const PMERR_DEVICE_DRIVER_ERROR_5: ULONG = 0x201d;
+pub const PMERR_DEVICE_DRIVER_ERROR_6: ULONG = 0x201e;
+pub const PMERR_DEVICE_DRIVER_ERROR_7: ULONG = 0x201f;
+pub const PMERR_DEVICE_DRIVER_ERROR_8: ULONG = 0x2020;
+pub const PMERR_DEVICE_DRIVER_ERROR_9: ULONG = 0x2021;
+pub const PMERR_DEVICE_DRIVER_ERROR_10: ULONG = 0x2022;
+pub const PMERR_DEV_FUNC_NOT_INSTALLED: ULONG = 0x2023;
+pub const PMERR_DOSREAD_FAILURE: ULONG = 0x2025;
+pub const PMERR_DUP_SEG: ULONG = 0x2027;
+pub const PMERR_DYNAMIC_SEG_SEQ_ERROR: ULONG = 0x2028;
+pub const PMERR_DYNAMIC_SEG_ZERO_INV: ULONG = 0x2029;
+pub const PMERR_ESC_CODE_NOT_SUPPORTED: ULONG = 0x202b;
+pub const PMERR_EXCEEDS_MAX_SEG_LENGTH: ULONG = 0x202c;
+pub const PMERR_FONT_AND_MODE_MISMATCH: ULONG = 0x202d;
+pub const PMERR_FONT_FILE_NOT_LOADED: ULONG = 0x202e;
+pub const PMERR_FONT_NOT_LOADED: ULONG = 0x202f;
+pub const PMERR_HUGE_FONTS_NOT_SUPPORTED: ULONG = 0x2035;
+pub const PMERR_ID_HAS_NO_BITMAP: ULONG = 0x2036;
+pub const PMERR_IMAGE_INCOMPLETE: ULONG = 0x2037;
+pub const PMERR_INCOMPATIBLE_BITMAP: ULONG = 0x203a;
+pub const PMERR_INCOMPATIBLE_METAFILE: ULONG = 0x203b;
+pub const PMERR_INCORRECT_DC_TYPE: ULONG = 0x203c;
+pub const PMERR_INSUFFICIENT_DISK_SPACE: ULONG = 0x203d;
+pub const PMERR_INV_ANGLE_PARM: ULONG = 0x203f;
+pub const PMERR_INV_ARC_CONTROL: ULONG = 0x2040;
+pub const PMERR_INV_ATTR_MODE: ULONG = 0x2043;
+pub const PMERR_INV_BACKGROUND_COL_ATTR: ULONG = 0x2044;
+pub const PMERR_INV_BITBLT_MIX: ULONG = 0x2046;
+pub const PMERR_INV_BITBLT_STYLE: ULONG = 0x2047;
+pub const PMERR_INV_BITMAP_DIMENSION: ULONG = 0x2048;
+pub const PMERR_INV_BOX_CONTROL: ULONG = 0x2049;
+pub const PMERR_INV_CHAR_SET_ATTR: ULONG = 0x204f;
+pub const PMERR_INV_COLOR_ATTR: ULONG = 0x2053;
+pub const PMERR_INV_COLOR_DATA: ULONG = 0x2054;
+pub const PMERR_INV_COLOR_FORMAT: ULONG = 0x2055;
+pub const PMERR_INV_COLOR_INDEX: ULONG = 0x2056;
+pub const PMERR_INV_COLOR_OPTIONS: ULONG = 0x2057;
+pub const PMERR_INV_COLOR_START_INDEX: ULONG = 0x2058;
+pub const PMERR_INV_COORD_OFFSET: ULONG = 0x2059;
+pub const PMERR_INV_CORRELATE_DEPTH: ULONG = 0x205c;
+pub const PMERR_INV_CORRELATE_TYPE: ULONG = 0x205d;
+pub const PMERR_INV_DC_DATA: ULONG = 0x205f;
+pub const PMERR_INV_DEV_MODES_OPTIONS: ULONG = 0x2062;
+pub const PMERR_INV_DRAW_CONTROL: ULONG = 0x2063;
+pub const PMERR_INV_DRAW_VALUE: ULONG = 0x2064;
+pub const PMERR_INV_DRAWING_MODE: ULONG = 0x2065;
+pub const PMERR_INV_EDIT_MODE: ULONG = 0x2069;
+pub const PMERR_INV_ELEMENT_OFFSET: ULONG = 0x206a;
+pub const PMERR_INV_ELEMENT_POINTER: ULONG = 0x206b;
+pub const PMERR_INV_END_PATH_OPTIONS: ULONG = 0x206c;
+pub const PMERR_INV_ESC_CODE: ULONG = 0x206d;
+pub const PMERR_INV_ESCAPE_DATA: ULONG = 0x206e;
+pub const PMERR_INV_FONT_ATTRS: ULONG = 0x2072;
+pub const PMERR_INV_FONT_FILE_DATA: ULONG = 0x2073;
+pub const PMERR_INV_FOR_THIS_DC_TYPE: ULONG = 0x2074;
+pub const PMERR_INV_GEOM_LINE_WIDTH_ATTR: ULONG = 0x2078;
+pub const PMERR_INV_GETDATA_CONTROL: ULONG = 0x2079;
+pub const PMERR_INV_IMAGE_DATA_LENGTH: ULONG = 0x2082;
+pub const PMERR_INV_IMAGE_DIMENSION: ULONG = 0x2083;
+pub const PMERR_INV_IMAGE_FORMAT: ULONG = 0x2084;
+pub const PMERR_INV_IN_CURRENT_EDIT_MODE: ULONG = 0x2087;
+pub const PMERR_INV_IN_ELEMENT: ULONG = 0x2089;
+pub const PMERR_INV_IN_IMAGE: ULONG = 0x208a;
+pub const PMERR_INV_IN_RETAIN_MODE: ULONG = 0x208c;
+pub const PMERR_INV_IN_SEG: ULONG = 0x208d;
+pub const PMERR_INV_IN_VECTOR_SYMBOL: ULONG = 0x208e;
+pub const PMERR_INV_INFO_TABLE: ULONG = 0x208f;
+pub const PMERR_INV_LOGICAL_ADDRESS: ULONG = 0x2097;
+pub const PMERR_INV_MARKER_BOX_ATTR: ULONG = 0x2098;
+pub const PMERR_INV_MARKER_SET_ATTR: ULONG = 0x2099;
+pub const PMERR_INV_MARKER_SYMBOL_ATTR: ULONG = 0x209a;
+pub const PMERR_INV_MAX_HITS: ULONG = 0x209c;
+pub const PMERR_INV_MICROPS_DRAW_CONTROL: ULONG = 0x20a0;
+pub const PMERR_INV_MICROPS_FUNCTION: ULONG = 0x20a1;
+pub const PMERR_INV_MICROPS_ORDER: ULONG = 0x20a2;
+pub const PMERR_INV_MODE_FOR_OPEN_DYN: ULONG = 0x20a4;
+pub const PMERR_INV_MODE_FOR_REOPEN_SEG: ULONG = 0x20a5;
+pub const PMERR_INV_MULTIPLIER: ULONG = 0x20a7;
+pub const PMERR_INV_NESTED_FIGURES: ULONG = 0x20a8;
+pub const PMERR_INV_ORDER_LENGTH: ULONG = 0x20aa;
+pub const PMERR_INV_ORDERING_PARM: ULONG = 0x20ab;
+pub const PMERR_INV_OUTSIDE_DRAW_MODE: ULONG = 0x20ac;
+pub const PMERR_INV_PATTERN_REF_PT_ATTR: ULONG = 0x20b1;
+pub const PMERR_INV_PATTERN_SET_ATTR: ULONG = 0x20b2;
+pub const PMERR_INV_PATTERN_SET_FONT: ULONG = 0x20b3;
+pub const PMERR_INV_PICK_APERTURE_OPTION: ULONG = 0x20b4;
+pub const PMERR_INV_PICK_APERTURE_POSN: ULONG = 0x20b5;
+pub const PMERR_INV_PICK_APERTURE_SIZE: ULONG = 0x20b6;
+pub const PMERR_INV_PUTDATA_FORMAT: ULONG = 0x20bb;
+pub const PMERR_INV_QUERY_ELEMENT_NO: ULONG = 0x20bc;
+pub const PMERR_INV_REPLACE_MODE_FUNC: ULONG = 0x20c0;
+pub const PMERR_INV_RGBCOLOR: ULONG = 0x20c3;
+pub const PMERR_INV_SCAN_START: ULONG = 0x20c4;
+pub const PMERR_INV_SEG_ATTR: ULONG = 0x20c5;
+pub const PMERR_INV_SEG_ATTR_VALUE: ULONG = 0x20c6;
+pub const PMERR_INV_SEG_NAME: ULONG = 0x20c8;
+pub const PMERR_INV_SEG_OFFSET: ULONG = 0x20c9;
+pub const PMERR_INV_SETID: ULONG = 0x20ca;
+pub const PMERR_INV_STOP_DRAW_VALUE: ULONG = 0x20cf;
+pub const PMERR_INV_USAGE_PARM: ULONG = 0x20d1;
+pub const PMERR_KERNING_NOT_SUPPORTED: ULONG = 0x20d5;
+pub const PMERR_LABEL_NOT_FOUND: ULONG = 0x20d6;
+pub const PMERR_MATRIX_OVERFLOW: ULONG = 0x20d7;
+pub const PMERR_METAFILE_INTERNAL_ERROR: ULONG = 0x20d8;
+pub const PMERR_NOT_CREATED_BY_DEVOPENDC: ULONG = 0x20dc;
+pub const PMERR_NOT_IN_DRAW_MODE: ULONG = 0x20de;
+pub const PMERR_NOT_IN_ELEMENT: ULONG = 0x20df;
+pub const PMERR_NOT_IN_IMAGE: ULONG = 0x20e0;
+pub const PMERR_NOT_IN_RETAIN_MODE: ULONG = 0x20e2;
+pub const PMERR_NOT_IN_SEG: ULONG = 0x20e3;
+pub const PMERR_NO_BITMAP_SELECTED: ULONG = 0x20e4;
+pub const PMERR_NO_CURRENT_ELEMENT: ULONG = 0x20e5;
+pub const PMERR_NO_CURRENT_SEG: ULONG = 0x20e6;
+pub const PMERR_NO_METAFILE_RECORD_HANDLE: ULONG = 0x20e7;
+pub const PMERR_ORDER_TOO_BIG: ULONG = 0x20e8;
+pub const PMERR_OWN_SET_ID_REFS: ULONG = 0x20eb;
+pub const PMERR_PATH_INCOMPLETE: ULONG = 0x20ec;
+pub const PMERR_PATH_LIMIT_EXCEEDED: ULONG = 0x20ed;
+pub const PMERR_PEL_IS_CLIPPED: ULONG = 0x20ef;
+pub const PMERR_PEL_NOT_AVAILABLE: ULONG = 0x20f0;
+pub const PMERR_PROLOG_ERROR: ULONG = 0x20f2;
+pub const PMERR_PS_BUSY: ULONG = 0x20f4;
+pub const PMERR_PS_IS_ASSOCIATED: ULONG = 0x20f5;
+pub const PMERR_REALIZE_NOT_SUPPORTED: ULONG = 0x20f7;
+pub const PMERR_RESOURCE_DEPLETION: ULONG = 0x20f9;
+pub const PMERR_SEG_AND_REFSEG_ARE_SAME: ULONG = 0x20fa;
+pub const PMERR_SEG_CALL_RECURSIVE: ULONG = 0x20fb;
+pub const PMERR_SEG_CALL_STACK_EMPTY: ULONG = 0x20fc;
+pub const PMERR_SEG_CALL_STACK_FULL: ULONG = 0x20fd;
+pub const PMERR_SEG_IS_CURRENT: ULONG = 0x20fe;
+pub const PMERR_SEG_NOT_CHAINED: ULONG = 0x20ff;
+pub const PMERR_SEG_NOT_FOUND: ULONG = 0x2100;
+pub const PMERR_SEG_STORE_LIMIT_EXCEEDED: ULONG = 0x2101;
+pub const PMERR_SETID_IN_USE: ULONG = 0x2102;
+pub const PMERR_SETID_NOT_FOUND: ULONG = 0x2103;
+pub const PMERR_STOP_DRAW_OCCURRED: ULONG = 0x2105;
+pub const PMERR_TRUNCATED_ORDER: ULONG = 0x2107;
+pub const PMERR_UNCHAINED_SEG_ZERO_INV: ULONG = 0x2108;
+pub const PMERR_UNSUPPORTED_ATTR_VALUE: ULONG = 0x210a;
+pub const PMERR_PS_NOT_ASSOCIATED: ULONG = 0x210c;
+pub const PMERR_INV_FLOOD_FILL_OPTIONS: ULONG = 0x210d;
+pub const PMERR_INV_FACENAME: ULONG = 0x210e;
+pub const PMERR_PALETTE_SELECTED: ULONG = 0x210f;
+pub const PMERR_PALETTE_BUSY: ULONG = 0x2112;
+pub const PMERR_START_POINT_CLIPPED: ULONG = 0x2113;
+pub const PMERR_NO_FILL: ULONG = 0x2114;
+pub const PMERR_INV_FACENAMEDESC: ULONG = 0x2115;
+pub const PMERR_INV_BITMAP_DATA: ULONG = 0x2116;
+pub const PMERR_INV_HFONT: ULONG = 0x2118;
+pub const PMERR_HFONT_IS_SELECTED: ULONG = 0x2119;
+pub const PMERR_SPL_DRIVER_ERROR: ULONG = 0x4001;
+pub const PMERR_SPL_DEVICE_NOT_INSTALLED: ULONG = 0x4003;
+pub const PMERR_SPL_QUEUE_ERROR: ULONG = 0x4004;
+pub const PMERR_SPL_NO_MEMORY: ULONG = 0x4007;
+pub const PMERR_SPL_PRINT_ABORT: ULONG = 0x4008;
+pub const PMERR_SPL_SPOOLER_NOT_INSTALLED: ULONG = 0x4009;
+pub const PMERR_SPL_INV_FORMS_CODE: ULONG = 0x400a;
+pub const PMERR_SPL_INV_PRIORITY: ULONG = 0x400b;
+pub const PMERR_SPL_NO_FREE_JOB_ID: ULONG = 0x400c;
+pub const PMERR_SPL_INV_TOKEN: ULONG = 0x400e;
+pub const PMERR_SPL_PROCESSOR_ERROR: ULONG = 0x4010;
+pub const PMERR_SPL_INV_JOB_ID: ULONG = 0x4011;
+pub const PMERR_SPL_JOB_NOT_PRINTING: ULONG = 0x4012;
+pub const PMERR_SPL_JOB_PRINTING: ULONG = 0x4013;
+pub const PMERR_SPL_QUEUE_ALREADY_EXISTS: ULONG = 0x4014;
+pub const PMERR_SPL_INV_QUEUE_NAME: ULONG = 0x4015;
+pub const PMERR_SPL_QUEUE_NOT_EMPTY: ULONG = 0x4016;
+pub const PMERR_SPL_DEVICE_ALREADY_EXISTS: ULONG = 0x4017;
+pub const PMERR_SPL_DEVICE_LIMIT_REACHED: ULONG = 0x4018;
+pub const PMERR_SPL_STATUS_STRING_TRUNC: ULONG = 0x4019;
+pub const PMERR_SPL_FILE_NOT_FOUND: ULONG = 0x401b;
+pub const PMERR_SPL_CANNOT_OPEN_FILE: ULONG = 0x401c;
+pub const PMERR_SPL_DRIVER_NOT_INSTALLED: ULONG = 0x401d;
+pub const PMERR_SPL_INV_PROCESSOR_DATTYPE: ULONG = 0x401e;
+pub const PMERR_SPL_INV_DRIVER_DATATYPE: ULONG = 0x401f;
+pub const PMERR_SPL_PROCESSOR_NOT_INST: ULONG = 0x4020;
+pub const PMERR_SPL_NO_SUCH_LOG_ADDRESS: ULONG = 0x4021;
+pub const PMERR_SPL_PRINTER_NOT_FOUND: ULONG = 0x4022;
+pub const PMERR_SPL_DD_NOT_FOUND: ULONG = 0x4023;
+pub const PMERR_SPL_MANY_QUEUES_ASSOC: ULONG = 0x4025;
+pub const PMERR_SPL_NO_QUEUES_ASSOCIATED: ULONG = 0x4026;
+pub const PMERR_SPL_INI_FILE_ERROR: ULONG = 0x4027;
+pub const PMERR_SPL_NO_CURRENT_FORMS_CODE: ULONG = 0x4029;
+pub const PMERR_SPL_NOT_AUTHORISED: ULONG = 0x402a;
+pub const PMERR_SPL_TEMP_NETWORK_ERROR: ULONG = 0x402b;
+pub const PMERR_SPL_HARD_NETWORK_ERROR: ULONG = 0x402c;
+pub const PMERR_DEL_NOT_ALLOWED: ULONG = 0x402d;
+pub const PMERR_CANNOT_DEL_QP_REF: ULONG = 0x402e;
+pub const PMERR_CANNOT_DEL_QNAME_REF: ULONG = 0x402f;
+pub const PMERR_CANNOT_DEL_PRINTER_DD_REF: ULONG = 0x4030;
+pub const PMERR_CANNOT_DEL_PRN_NAME_REF: ULONG = 0x4031;
+pub const PMERR_CANNOT_DEL_PRN_ADDR_REF: ULONG = 0x4032;
+pub const PMERR_SPOOLER_QP_NOT_DEFINED: ULONG = 0x4033;
+pub const PMERR_PRN_NAME_NOT_DEFINED: ULONG = 0x4034;
+pub const PMERR_PRN_ADDR_NOT_DEFINED: ULONG = 0x4035;
+pub const PMERR_PRINTER_DD_NOT_DEFINED: ULONG = 0x4036;
+pub const PMERR_PRINTER_QUEUE_NOT_DEFINED: ULONG = 0x4037;
+pub const PMERR_PRN_ADDR_IN_USE: ULONG = 0x4038;
+pub const PMERR_SPL_TOO_MANY_OPEN_FILES: ULONG = 0x4039;
+pub const PMERR_UNABLE_TO_CLOSE_DEVICE: ULONG = 0x4040;
 pub const SEVERITY_NOERROR: ULONG = 0x0;
 pub const SEVERITY_WARNING: ULONG = 0x4;
 pub const SEVERITY_ERROR: ULONG = 0x8;

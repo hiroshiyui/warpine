@@ -47,6 +47,12 @@ const POINTL_SIZE: u32 = 8;
 /// What drawing through a presentation space needs: where it draws and the
 /// current attributes.
 pub(super) struct PsTarget {
+    pub hps: u32,
+    /// Whether what is drawn reaches the output medium
+    /// (`DCTL_DISPLAY`, `ATTR_VISIBLE`), and whether its bounds are
+    /// accumulated (`DCTL_BOUNDARY`).
+    pub shown: bool,
+    pub bounded: bool,
     pub target: DrawTarget,
     /// The colours and mixes of each kind of primitive ([`PsTarget::of`]).
     paints: [Paint; Prim::ALL.len()],
@@ -232,7 +238,16 @@ impl super::Loader {
     /// is set: an earlier one left unread does not count.
     pub(crate) fn pmgpi_with(&self, vcpu_id: u32, ordinal: u32, read_stack: &dyn Fn(u64) -> u32) -> ApiResult {
         let hps = read_stack(4);
-        let missing = takes_hps_first(ordinal) && !self.shared.window_mgr.lock_or_recover().ps_map.contains_key(&hps);
+        let (missing, busy) = if takes_hps_first(ordinal) {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let ps = wm.ps_map.get(&hps);
+            (ps.is_none(), ps.is_some_and(|ps| ps.draw.is_busy_for(vcpu_id)))
+        } else {
+            (false, false)
+        };
+        if busy && !super::pm_drawctl::STOP_DRAW_CALLS.contains(&ordinal) {
+            return ApiResult::Normal(self.pm_fail_value(vcpu_id, PMERR_PS_BUSY, super::pm_gpi_rules::failure_value(ordinal)));
+        }
         let before = self.shared.pm_errors.sets(vcpu_id);
         let result = self.pmgpi_call(vcpu_id, ordinal, read_stack);
         if missing && self.shared.pm_errors.sets(vcpu_id) == before {
@@ -253,6 +268,7 @@ impl super::Loader {
             .or_else(|| self.handle_psstate_call(vcpu_id, ordinal, &arg))
             .or_else(|| self.handle_palette_call(vcpu_id, ordinal, &arg))
             .or_else(|| self.handle_segment_call(vcpu_id, ordinal, &arg))
+            .or_else(|| self.handle_drawctl_call(vcpu_id, ordinal, &arg))
         {
             return ApiResult::Normal(r);
         }
@@ -365,7 +381,7 @@ impl super::Loader {
                 // GpiErase(HPS hps)
                 let hps = read_stack(4);
                 let Some(t) = self.ps_target_checked(hps) else { return ApiResult::Normal(GPI_ERROR) };
-                self.draw_ps(&t, DrawOp::Clear);
+                self.erase(hps, &t);
                 ApiResult::Normal(GPI_OK)
             }
 
@@ -805,6 +821,9 @@ impl super::Loader {
         let ps = wm.ps_map.get(&hps)?;
         let xform = ps.coords.world_to_device();
         Some(PsTarget {
+            hps,
+            shown: ps.draw.is_shown(),
+            bounded: ps.draw.is_bounded(),
             target,
             paints: Prim::ALL.map(|prim| Paint {
                 color: ps.color(prim), back_color: ps.back_color(prim), mix: ps.mix(prim), back_mix: ps.back_mix(prim),
@@ -1887,7 +1906,7 @@ mod tests {
         let sources = [include_str!("pm_gpi.rs"), include_str!("pm_region.rs"), include_str!("pm_area.rs"),
                        include_str!("pm_text.rs"),
                        include_str!("pmspl.rs"), include_str!("pm_coords.rs"),
-                       include_str!("pm_psstate.rs"), include_str!("pm_attrs.rs"), include_str!("pm_palette.rs"), include_str!("pm_segment.rs")].concat();
+                       include_str!("pm_psstate.rs"), include_str!("pm_attrs.rs"), include_str!("pm_palette.rs"), include_str!("pm_segment.rs"), include_str!("pm_drawctl.rs")].concat();
         assert_arms_match_ordinal_table(&sources, "Gpi", &[]);
     }
 

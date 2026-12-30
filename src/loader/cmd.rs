@@ -60,7 +60,7 @@ const ATTR_NORMAL: u8 = 0x07;
 /// Header / directory attribute: bright cyan on black.
 const ATTR_HEADER: u8 = 0x0B;
 /// Error messages: bright red on black.
-const ATTR_ERROR: u8 = 0x0C;
+const VGA_ATTR_ERROR: u8 = 0x0C;
 
 // Scancodes (set 1 make codes).
 const SCAN_BACKSPACE: u8 = 0x0E;
@@ -389,11 +389,11 @@ impl CmdShell {
     fn write_error(&self, bytes: &[u8]) {
         let on_screen = matches!(*self.output_sink.borrow(), OutputSink::Vio);
         match &mut *self.error_sink.borrow_mut() {
-            ErrorSink::Output => self.write_attr(bytes, ATTR_ERROR),
-            ErrorSink::Screen if on_screen => self.write_attr(bytes, ATTR_ERROR),
+            ErrorSink::Output => self.write_attr(bytes, VGA_ATTR_ERROR),
+            ErrorSink::Screen if on_screen => self.write_attr(bytes, VGA_ATTR_ERROR),
             ErrorSink::Screen => {
                 let cp = self.shared.active_codepage.load(Ordering::Relaxed);
-                self.shared.console_mgr.lock_or_recover().write_tty_attr(bytes, ATTR_ERROR, cp);
+                self.shared.console_mgr.lock_or_recover().write_tty_attr(bytes, VGA_ATTR_ERROR, cp);
             }
             ErrorSink::File(f) => { let _ = f.write_all(bytes); }
             ErrorSink::Discard => {}
