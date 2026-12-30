@@ -16,7 +16,8 @@
  *     CM_ARRANGE CMA_ARRANGEGRID), and with square 2 marked unavailable
  *     (GRIDINFO.pGrid) CMA_USER puts the second icon in square 3;
  *     the other patterns (CMA_BOTTOM, CMA_LEFT, CMA_RIGHT, CMA_PERIMETER);
- *     CM_ERASERECORD and CM_INVALIDATERECORD;
+ *     CM_SNAPTOGRID in the grid view (CV_GRID), CM_SETTEXTVISIBILITY,
+ *     CM_QUERYDRAGIMAGE; CM_ERASERECORD and CM_INVALIDATERECORD;
  *     CM_QUERYVIEWPORTRECT(CMA_WORKSPACE); the stacking walked with
  *     CMA_ZORDER; what each message refuses, with its error. It is subclassed and paints its
  *     own background (CA_OWNERPAINTBACKGROUND: CM_PAINTBACKGROUND with an
@@ -29,7 +30,8 @@
  *
  *   clicks button 2 on the first icon          -> CN_CONTEXTMENU, that record;
  *   clicks "Beta" in the tree, presses Shift+F10 -> CN_CONTEXTMENU, Beta;
- *   turns the wheel down two notches over the tree -> CN_SCROLL;
+ *   turns the wheel down two notches over the tree -> CN_SCROLL, and
+ *     CN_QUERYDELTA as the end comes near (CNRINFO.cDelta);
  *
  * and closes the window with Alt+F4. Each check is written to stdout:
  *
@@ -67,6 +69,9 @@ static TREEITEMDESC alpha_desc;
 static USHORT ctx_id[MAX_LOG];
 static PRECORDCORE ctx_rec[MAX_LOG];
 static int  n_ctx = 0, n_help = 0, n_tree_scroll = 0;
+/* CN_QUERYDELTA: how often, and the last NOTIFYDELTA. */
+static int   n_delta = 0;
+static NOTIFYDELTA delta;
 static PRECORDCORE help_rec = NULL;
 
 /* CM_PAINTBACKGROUND: how often, and the last OWNERBACKGROUND. */
@@ -233,6 +238,61 @@ static void patterns( void )
            && icon_rec[4]->ptlIcon.x == top_x + 2 * 72 && icon_rec[4]->ptlIcon.y == top_y - 70, TRUE );
 }
 
+/* CV_GRID: two icons dropped on the second square, which is taken
+ * (CMA_UNAVAIL) and then free; the texts. */
+static void snap_and_texts( void )
+{
+    CNRINFO ci;
+    QUERYRECORDRECT qr;
+    POINTL  square;
+    RECTL   with, without;
+    RECTL   icon;
+    GRIDINFO gi;
+    MPARAM  drop;
+
+    memset( &ci, 0, sizeof( ci ) );
+    ci.cb = sizeof( ci );
+    WinSendMsg( icons, CM_QUERYCNRINFO, MPFROMP( &ci ), MPFROMLONG( sizeof( ci ) ) );
+    square = icon_rec[1]->ptlIcon;
+    icon_rec[4]->preccNextRecord = icon_rec[3];
+    icon_rec[3]->preccNextRecord = NULL;
+    refused( "CM_SNAPTOGRID outside the grid view", icons, CM_SNAPTOGRID, MPFROMP( icon_rec[4] ), 0, 0, PMERR_INVALID_PARAMETERS );
+    ci.flWindowAttr |= CV_GRID;
+    WinSendMsg( icons, CM_SETCNRINFO, MPFROMP( &ci ), MPFROMLONG( CMA_FLWINDOWATTR ) );
+    memset( &qr, 0, sizeof( qr ) );
+    qr.cb = sizeof( qr );
+    qr.pRecord = icon_rec[1];
+    qr.fsExtent = CMA_ICON;
+    WinSendMsg( icons, CM_QUERYRECORDRECT, MPFROMP( &icon ), MPFROMP( &qr ) );
+    /* Two moves out of the second square, and the others take it. */
+    icon_rec[1]->ptlIcon.y -= 3 * 70;
+    WinMapWindowPoints( icons, HWND_DESKTOP, (PPOINTL)&icon, 1 );
+    drop = MPFROM2SHORT( icon.xLeft + 5, icon.yBottom + 5 );
+    check( "CM_SNAPTOGRID", (LONG)WinSendMsg( icons, CM_SNAPTOGRID, MPFROMP( icon_rec[4] ), drop ), TRUE );
+    check( "... past an unavailable square", icon_rec[4]->ptlIcon.x == square.x - 72 && icon_rec[4]->ptlIcon.y == square.y - 70, TRUE );
+    memset( &gi, 0, sizeof( gi ) );
+    gi.cb = sizeof( gi );
+    WinSendMsg( icons, CM_QUERYGRIDINFO, MPFROMP( &gi ), 0 );
+    gi.pGrid = squares;
+    WinSendMsg( icons, CM_QUERYGRIDINFO, MPFROMP( &gi ), 0 );
+    squares[1].ulState = CMA_AVAIL;
+    WinSendMsg( icons, CM_SETGRIDINFO, MPFROMP( &gi ), 0 );
+    WinSendMsg( icons, CM_SNAPTOGRID, MPFROMP( icon_rec[4] ), drop );
+    check( "... in the square of the drop", icon_rec[4]->ptlIcon.x == square.x && icon_rec[4]->ptlIcon.y == square.y, TRUE );
+    check( "... the next past the ones taken", icon_rec[3]->ptlIcon.x == square.x - 72 && icon_rec[3]->ptlIcon.y == square.y - 70, TRUE );
+    ci.flWindowAttr &= ~(ULONG)CV_GRID;
+    WinSendMsg( icons, CM_SETCNRINFO, MPFROMP( &ci ), MPFROMLONG( CMA_FLWINDOWATTR ) );
+
+    check( "CM_QUERYDRAGIMAGE", (LONG)WinSendMsg( icons, CM_QUERYDRAGIMAGE, MPFROMP( icon_rec[0] ), 0 ), (LONG)icon_rec[0]->hptrIcon );
+    qr.pRecord = icon_rec[0];
+    qr.fsExtent = CMA_TEXT;
+    WinSendMsg( icons, CM_QUERYRECORDRECT, MPFROMP( &with ), MPFROMP( &qr ) );
+    check( "CM_SETTEXTVISIBILITY", (LONG)WinSendMsg( icons, CM_SETTEXTVISIBILITY, MPFROMLONG( FALSE ), 0 ), TRUE );
+    WinSendMsg( icons, CM_QUERYRECORDRECT, MPFROMP( &without ), MPFROMP( &qr ) );
+    check( "... no text beside the icon", without.xRight - without.xLeft < with.xRight - with.xLeft, TRUE );
+    WinSendMsg( icons, CM_SETTEXTVISIBILITY, MPFROMLONG( TRUE ), 0 );
+}
+
 static void build_tree( void )
 {
     static PSZ leaves[20] = { "b01", "b02", "b03", "b04", "b05", "b06", "b07", "b08", "b09", "b10",
@@ -267,7 +327,8 @@ static void build_tree( void )
     memset( &ci, 0, sizeof( ci ) );
     ci.cb = sizeof( ci );
     ci.flWindowAttr = CV_TREE | CV_TEXT | CA_TREELINE;
-    WinSendMsg( tree, CM_SETCNRINFO, MPFROMP( &ci ), MPFROMLONG( CMA_FLWINDOWATTR ) );
+    ci.cDelta = 6;
+    WinSendMsg( tree, CM_SETCNRINFO, MPFROMP( &ci ), MPFROMLONG( CMA_FLWINDOWATTR | CMA_DELTA ) );
     WinSendMsg( tree, CM_EXPANDTREE, 0, 0 );
 
     /* Gamma under Alpha, first. */
@@ -374,6 +435,8 @@ static void build_icons( void )
     patterns();
     refusals();
     arrange( CMA_TOP );
+    snap_and_texts();
+    arrange( CMA_TOP );
 
     /* WM_CONTEXTMENU and WM_HELP sent to the container. */
     WinSendMsg( icons, CM_SETRECORDEMPHASIS, MPFROMP( icon_rec[4] ), MPFROM2SHORT( TRUE, CRA_CURSORED ) );
@@ -403,6 +466,8 @@ static void final_checks( void )
     check( "Shift+F10 in the tree: the tree", n_ctx > 1 ? ctx_id[1] : 0, ID_TREE );
     check( "... and the cursored Beta", n_ctx > 1 ? (LONG)ctx_rec[1] : 0, (LONG)beta );
     check( "the wheel scrolled the tree", n_tree_scroll > 0, TRUE );
+    check( "... CN_QUERYDELTA near the end", n_delta, 1 );
+    check( "... CMA_DELTABOT", delta.hwndCnr == tree ? (LONG)delta.fDelta : -1, CMA_DELTABOT );
     check( "CM_PAINTBACKGROUND asked", n_background > 0, TRUE );
     check( "... for the icon container", (LONG)bg_hwnd, (LONG)icons );
     check( "... idWindow", bg_id, ID_ICONS );
@@ -438,6 +503,10 @@ static MRESULT EXPENTRY ClientProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
             return 0;
         case CN_SCROLL:
             if( SHORT1FROMMP( mp1 ) == ID_TREE ) n_tree_scroll++;
+            return 0;
+        case CN_QUERYDELTA:
+            n_delta++;
+            delta = *(PNOTIFYDELTA)mp2;
             return 0;
         case CN_REALLOCPSZ: {
             PCNREDITDATA ed = (PCNREDITDATA)mp2;

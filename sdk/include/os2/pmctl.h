@@ -83,10 +83,14 @@ extern "C" {
 #define CM_COLLAPSETREE               0x034E
 #define CM_EXPANDTREE                 0x034F
 #define CM_QUERYRECORDINFO            0x0350
+#define CM_HORZSCROLLSPLITWINDOW      0x0337
+#define CM_QUERYDRAGIMAGE             0x033F
 #define CM_INSERTRECORDARRAY          0x0351
 #define CM_MOVETREE                   0x0352
+#define CM_SETTEXTVISIBILITY          0x0353
 #define CM_SETGRIDINFO                0x0354
 #define CM_QUERYGRIDINFO              0x0355
+#define CM_SNAPTOGRID                 0x0356
 #define CMA_ARRANGESTANDARD           0x0000
 #define CMA_ARRANGEGRID               0x0001
 #define CMA_CNRTITLE                  0x0001
@@ -103,6 +107,10 @@ extern "C" {
 #define CMA_UNAVAIL                   0x0002
 #define CMA_BOTTOM                    0x0002
 #define CMA_DELTA                     0x0002
+#define CMA_DELTATOP                  0x0001
+#define CMA_DELTABOT                  0x0002
+#define CMA_DELTAHOME                 0x0004
+#define CMA_DELTAEND                  0x0008
 #define CMA_FIRSTCHILD                0x0002
 #define CMA_WINDOW                    0x0002
 #define CMA_FLWINDOWATTR              0x0004
@@ -143,6 +151,7 @@ extern "C" {
 #define CN_EMPHASIS                   0x006C
 #define CN_KILLFOCUS                  0x006D
 #define CN_SCROLL                     0x006E
+#define CN_QUERYDELTA                 0x006F
 #define CN_SETFOCUS                   0x0070
 #define CN_REALLOCPSZ                 0x0071
 #define CN_BEGINEDIT                  0x0072
@@ -156,6 +165,7 @@ extern "C" {
 #define CN_CONTEXTMENU                0x0077
 #define CRA_SELECTED                  0x0001
 #define CRA_INUSE                     0x0008
+#define CRA_SOURCE                    0x4000
 #define CRA_TARGET                    0x0002
 #define CRA_CURSORED                  0x0004
 #define CRA_FILTERED                  0x0010
@@ -170,6 +180,7 @@ extern "C" {
 #define CV_DETAIL                     0x0008
 #define CV_FLOW                       0x0010
 #define CV_MINI                       0x0020
+#define CV_GRID                       0x0080
 #define CV_TREE                       0x0040
 
 /* Notebooks */

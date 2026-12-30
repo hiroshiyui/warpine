@@ -104,7 +104,9 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
         PCNRDRAWITEMINFO di = (PCNRDRAWITEMINFO)(ULONG_PTR)oi->hItem;
         if (SHORT1FROMMP(mp1) == CNR_ID && oi->hwnd == cnr) {
             drawn++;
-            if (di && is_ours(di->pRecord) && di->pFieldInfo == NULL) drawn_ok++;
+            /* The title has no record. */
+            if (di && di->pFieldInfo == NULL
+                && (oi->idItem == CMA_CNRTITLE ? di->pRecord == NULL : is_ours(di->pRecord))) drawn_ok++;
         }
         return (MRESULT)FALSE;   /* the container draws it */
     }

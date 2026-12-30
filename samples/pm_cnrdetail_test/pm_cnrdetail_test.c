@@ -288,6 +288,12 @@ static void build_container( void )
     check( "... CN_SCROLL (CMA_HORIZONTAL)", n_hscroll, 1 );
     check( "... by 10 pels", last_inc, 10 );
     WinSendMsg( cnr, CM_SCROLLWINDOW, MPFROMSHORT( CMA_HORIZONTAL ), MPFROMLONG( -10 ) );
+    n_hscroll = 0;
+    check( "CM_HORZSCROLLSPLITWINDOW, right pane", (LONG)WinSendMsg( cnr, CM_HORZSCROLLSPLITWINDOW, MPFROMSHORT( CMA_RIGHT ),
+                                                       MPFROMLONG( 7 ) ), TRUE );
+    check( "... CN_SCROLL by 7 pels", n_hscroll == 1 ? last_inc : -1, 7 );
+    WinSendMsg( cnr, CM_HORZSCROLLSPLITWINDOW, MPFROMSHORT( CMA_RIGHT ), MPFROMLONG( -7 ) );
+    check( "CM_HORZSCROLLSPLITWINDOW, neither pane", (LONG)WinSendMsg( cnr, CM_HORZSCROLLSPLITWINDOW, 0, MPFROMLONG( 7 ) ), FALSE );
 
     /* A title edit by messages: CN_BEGINEDIT, kept unchanged. */
     memset( &ed, 0, sizeof( ed ) );

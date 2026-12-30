@@ -587,7 +587,9 @@ impl Loader {
                 // The CNRDRAWITEMINFO after the OWNERITEM: its two
                 // pointers at the program's width.
                 let mut block = self.owner_item([call.control, hps, selected, attr, selected, attr,
-                                                 l as u32, b as u32, r as u32, t as u32, part], 0);
+                                                 l as u32, b as u32, r as u32, t as u32,
+                                                 // idItem is 0 in the details view.
+                                                 if fi == 0 { part } else { 0 }], 0);
                 block.extend(self.cnr_block(vec![rec, fi], super::pm_structs::cnr::TWO_POINTERS, false));
                 OwnerSetup::Call { wnd_proc, owner, msg: WM_DRAWITEM, mp1: id & 0xFFFF, mp2: 0, block, hps }
             }

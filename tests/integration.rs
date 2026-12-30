@@ -9962,7 +9962,7 @@ const CNRDETAIL_STEPS: &str = "\
 #[test]
 fn gui_pm_cnrdetail_test_split_scroll_owner_draw_and_title_edits() {
     let steps = format!("{CNRDETAIL_STEPS}3600 key alt+f4\n6000 quit\n");
-    assert_scripted_checks_pass("samples/pm_cnrdetail_test/pm_cnrdetail_test.exe", "pm_cnrdetail_test", 28, &steps);
+    assert_scripted_checks_pass("samples/pm_cnrdetail_test/pm_cnrdetail_test.exe", "pm_cnrdetail_test", 31, &steps);
 }
 
 /// pm_cnrdetail_test's picture: the title "Report", the left pane with
@@ -9991,7 +9991,7 @@ const CNRGRID_STEPS: &str = "\
 #[test]
 fn gui_pm_cnrgrid_test_trees_grids_context_menus_and_the_wheel() {
     let steps = format!("{CNRGRID_STEPS}2300 key alt+f4\n4500 quit\n");
-    assert_scripted_checks_pass("samples/pm_cnrgrid_test/pm_cnrgrid_test.exe", "pm_cnrgrid_test", 66, &steps);
+    assert_scripted_checks_pass("samples/pm_cnrgrid_test/pm_cnrgrid_test.exe", "pm_cnrgrid_test", 76, &steps);
 }
 
 /// pm_cnrgrid_test's picture before the session: the tree with its lines,
