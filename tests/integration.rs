@@ -9277,6 +9277,20 @@ fn gui_pm_dlgloop_test_shows_and_ends_dialogs() {
     assert_scripted_checks_pass("samples/pm_dlgloop_test/pm_dlgloop_test.exe", "pm_dlgloop_test", 55, "9000 quit\n");
 }
 
+/// pm_menus_test's steps: a click on Go, on the disabled Off, on Fill and
+/// its row; Alt+G; Alt+F and Enter; File clicked, Down and Enter; File
+/// again, which the program closes; a pop-up menu, which it works itself.
+const MENUS_STEPS: &str = "1000 click 82 62\n1300 click 116 62\n1600 click 51 62\n2000 click 60 84\n\
+    2400 key alt+g\n2800 key alt+f\n3100 key enter\n3500 click 150 62\n3800 key down\n4000 key enter\n\
+    4400 click 150 62\n5200 rclick 300 300\n6600 key alt+f4\n9000 quit\n";
+
+/// pm_menus_test (ADR-0249): menus a program builds from the top down, and
+/// works with the pointer, the keys and MM_* messages.
+#[test]
+fn gui_pm_menus_test_builds_and_works_menus() {
+    assert_scripted_checks_pass("samples/pm_menus_test/pm_menus_test.exe", "pm_menus_test", 61, MENUS_STEPS);
+}
+
 /// pm_sysbitmap_test (ADR-0249): the system's bitmaps, the window behind a
 /// device context, what pointers are made of, and the lock on the visible
 /// regions.

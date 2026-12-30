@@ -33,7 +33,7 @@
 //! pointer moves and sizes are (ADR-0089 phase 2, round six).
 
 use super::constants::{
-    FCF_SYSMENU, HWND_DESKTOP, PU_MOUSEBUTTON1, PU_MOUSEBUTTON1DOWN, PU_MOUSEBUTTON2,
+    FCF_SYSMENU, HWND_DESKTOP, PU_MOUSEBUTTON1, PU_MOUSEBUTTON1DOWN, PU_MOUSEBUTTON2DOWN, PU_MOUSEBUTTON3DOWN, PU_MOUSEBUTTON2,
     PU_MOUSEBUTTON3, PMERR_INVALID_HWND, PU_POSITIONONITEM, PU_SELECTITEM, SC_MOVE, SC_SIZE,
     SC_SYSMENU, TF_MOVE, TF_SETPOINTERPOS, WS_MAXIMIZED, WS_MINIMIZED, frame_border_width,
 };
@@ -48,8 +48,20 @@ use crate::gui::GUIMessage;
 /// as bits (button 1 is bit 0); button 1 alone when `fs` names none.
 pub fn popup_buttons(fs: u32) -> u8 {
     let bits = [(PU_MOUSEBUTTON1, 1), (PU_MOUSEBUTTON2, 2), (PU_MOUSEBUTTON3, 4)].iter()
-        .filter(|(flag, _)| fs & flag != 0).fold(0u8, |acc, (_, bit)| acc | bit);
+        .filter(|(flag, _)| fs & flag != 0).fold(0u8, |acc, (_, bit)| acc | bit) | button_down(fs);
     if bits == 0 { 1 } else { bits }
+}
+
+/// The button `fs` says is held as the menu opens (`PU_MOUSEBUTTON1DOWN`–
+/// `3DOWN`, one field of two bits), as such a bit; 0 for none. Its release
+/// chooses, so it works the menu too.
+fn button_down(fs: u32) -> u8 {
+    match fs & PU_MOUSEBUTTON3DOWN {
+        PU_MOUSEBUTTON1DOWN => 1,
+        PU_MOUSEBUTTON2DOWN => 2,
+        PU_MOUSEBUTTON3DOWN => 4,
+        _ => 0,
+    }
 }
 
 impl Loader {
@@ -127,13 +139,18 @@ impl Loader {
         let request = PopupRequest {
             owner, menu: hwnd_menu, items, face, x: ox.saturating_add(x as i32), y: oy.saturating_add(y as i32),
             position_on_item: fs & PU_POSITIONONITEM != 0, item, default,
-            buttons: popup_buttons(fs), button1_down: fs & PU_MOUSEBUTTON1DOWN != 0, drops_down: false,
+            buttons: popup_buttons(fs), button_down: button_down(fs) != 0, drops_down: false,
         };
         let id = wm.get_window(hwnd_menu).map_or(0, |m| m.id) as u16;
+        let before = wm.get_window(hwnd_menu).map_or(0, |m| m.owner);
         if let Some(m) = wm.get_window_mut(hwnd_menu) { m.owner = owner; }
+        // An owner that is not reached any more gets no menu either.
+        if !wm.queue_owner_call(OwnerCall { control: hwnd_menu, kind: OwnerCallKind::MenuInit { id } })
+            || !wm.queue_owner_call(OwnerCall { control: hwnd_menu, kind: OwnerCallKind::ShowPopup }) {
+            if let Some(m) = wm.get_window_mut(hwnd_menu) { m.owner = before; }
+            return ApiResult::Normal(0);
+        }
         wm.pending_popups.insert(hwnd_menu, request);
-        wm.queue_owner_call(OwnerCall { control: hwnd_menu, kind: OwnerCallKind::MenuInit { id } });
-        wm.queue_owner_call(OwnerCall { control: hwnd_menu, kind: OwnerCallKind::ShowPopup });
         ApiResult::Normal(1)
     }
 
@@ -367,6 +384,9 @@ mod tests {
         assert_eq!(super::popup_buttons(PU_MOUSEBUTTON2), 2);
         assert_eq!(super::popup_buttons(PU_MOUSEBUTTON1 | PU_MOUSEBUTTON3), 5);
         assert_eq!(super::popup_buttons(PU_KEYBOARD | PU_SELECTITEM), 1);
+        // The one held as the menu opens works it: its release chooses.
+        assert_eq!(super::popup_buttons(PU_MOUSEBUTTON2DOWN), 2);
+        assert_eq!(super::popup_buttons(PU_MOUSEBUTTON3DOWN | PU_MOUSEBUTTON1), 5);
     }
 
     /// A conditional cascade menu's pop-up carries its submenus, its

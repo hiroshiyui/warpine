@@ -66,7 +66,9 @@ static void menus_and_files(void)
     static FONTDLG font;
 
     P(WinCreateMenu, PMERR_INVALID_HWND, "no such window", WinCreateMenu(BAD_HWND, NULL) == NULLHANDLE);
+    P(WinCreateMenu, PMERR_INVALID_PARAMETERS, "no template there", WinCreateMenu(HWND_OBJECT, NOWHERE) == NULLHANDLE);
     P(WinLoadMenu, PMERR_INVALID_HWND, "no such window", WinLoadMenu(BAD_HWND, NULLHANDLE, 1) == NULLHANDLE);
+    P(WinLoadMenu, PMERR_RESOURCE_NOT_FOUND, "no such menu", WinLoadMenu(HWND_OBJECT, NULLHANDLE, 9999) == NULLHANDLE);
     P(WinPopupMenu, PMERR_INVALID_HWND, "no such menu", !WinPopupMenu(client, client, BAD_HWND, 0, 0, 0, 0));
     file.cbSize = sizeof file;
     file.fl = FDS_OPEN_DIALOG;

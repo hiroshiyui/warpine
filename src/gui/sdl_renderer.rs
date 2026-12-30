@@ -673,7 +673,7 @@ fn draw_menu_pulldown(cv: &mut Canvas, drop_x: i32, bar_bot: i32, parent: &MenuI
             if child.attr & MIA_CHECKED != 0 {
                 super::popup_menu::draw_check(cv, dx1 - PULLDOWN_CHECK_X, row_top + row_h / 2, color);
             }
-            if !child.children.is_empty() {
+            if child.has_submenu() {
                 draw_submenu_arrow(cv, dx1 - SUBMENU_ARROW_X, row_top + row_h / 2, color);
             }
             // Text after a tab is the item's accelerator, right-aligned
@@ -733,7 +733,7 @@ fn menu_owner_call(shared: &SharedState, menu: u32, kind: OwnerCallKind) {
 /// The `MIS_*` styles of `items` and of their submenus' items, by id.
 fn collect_styles(items: &[MenuItem], styles: &mut HashMap<u32, u16>) {
     for m in items {
-        if m.children.is_empty() {
+        if !m.has_submenu() {
             styles.insert(m.id as u32, m.style);
         }
         collect_styles(&m.children, styles);
@@ -1817,7 +1817,7 @@ impl SdlRenderer {
         if let Some(id) = req.item {
             menu.highlight(id);
         }
-        if req.button1_down { menu.set_pressed(); }
+        if req.button_down { menu.set_pressed(); }
         self.popup_selected = menu.selected_id();
         self.show_popup(menu, PopupOwner::Menu { owner: req.owner, menu: req.menu, styles });
         self.popup_buttons = req.buttons;
@@ -1889,7 +1889,11 @@ impl SdlRenderer {
             self.overlay_changed = true;
             self.popup_selected = None;
             if let PopupOwner::Menu { menu, .. } = self.popup_owner {
-                let id = shared.window_mgr.lock_or_recover().get_window(menu).map_or(0, |m| m.id) as u16;
+                let id = {
+                    let mut wm = shared.window_mgr.lock_or_recover();
+                    wm.popup_menu_closed(menu);
+                    wm.get_window(menu).map_or(0, |m| m.id) as u16
+                };
                 menu_owner_call(shared, menu, OwnerCallKind::MenuEnd { id });
             }
         }
@@ -1916,6 +1920,9 @@ impl SdlRenderer {
         let now = self.popup.as_ref().and_then(PopupMenu::selected_id);
         if now == self.popup_selected { return; }
         self.popup_selected = now;
+        if let PopupOwner::Menu { menu, .. } = self.popup_owner {
+            shared.window_mgr.lock_or_recover().popup_menu_selected(menu, now);
+        }
         if let (Some(id), PopupOwner::Menu { menu, .. }) = (now, &self.popup_owner) {
             menu_owner_call(shared, *menu, OwnerCallKind::MenuSelect { id: id as u16, post: None });
         }
@@ -3815,7 +3822,21 @@ impl PmRenderer for SdlRenderer {
             GUIMessage::PopupMenu(req) => {
                 self.end_frame_track(shared);
                 self.close_popup(shared);
+                shared.window_mgr.lock_or_recover().popup_menu_selected(req.menu, req.item);
                 self.open_popup_request(req);
+            }
+            GUIMessage::PopupSelect { menu, item } => {
+                if let (Some(popup), PopupOwner::Menu { menu: open, .. }) = (self.popup.as_mut(), &self.popup_owner)
+                    && *open == menu {
+                    match item {
+                        Some(id) => {
+                            popup.highlight(id);
+                            self.overlay_changed = true;
+                            self.popup_selection(shared);
+                        }
+                        None => self.close_popup(shared),
+                    }
+                }
             }
             GUIMessage::PopupItems { menu, items, default } => {
                 // The open menu of `menu` only: one closed since is not opened again.

@@ -1583,29 +1583,31 @@ impl Loader {
             MM_INSERTITEM..=MM_QUERYITEMRECT | MM_QUERYDEFAULTITEMID | MM_SETDEFAULTITEMID if class_name == "#Menu"
                 && let Some(r) = self.menu_item_message(hwnd, msg, mp1, mp2) => r,
             MM_STARTMENUMODE if class_name == "#Menu" => {
-                ApiResult::Normal(self.start_menu_mode(hwnd, mp1 & 0xFFFF != 0) as u32)
+                let resumed = mp1 >> 16 != 0 && self.resume_menu_mode(hwnd);
+                ApiResult::Normal((resumed || self.start_menu_mode(hwnd, mp1 & 0xFFFF != 0)) as u32)
             }
             MM_ENDMENUMODE if class_name == "#Menu" => {
-                self.end_menu_mode(hwnd);
+                self.end_menu_mode(hwnd, mp1 & 0xFFFF != 0);
                 ApiResult::Normal(0)
             }
 
             // The pointer over an open pull-down highlights its rows
             // (pm_menubar.rs).
             WM_MOUSEMOVE if class_name == "#Menu" => {
-                self.mouse_menu_hover(hwnd, (mp1 & 0xFFFF) as i16 as i32, (mp1 >> 16) as i16 as i32);
+                self.mouse_menu_hover(hwnd, x + (mp1 & 0xFFFF) as i16 as i32, y + (mp1 >> 16) as i16 as i32);
                 ApiResult::Normal(1)
             }
 
-            WM_BUTTON1DOWN if class_name == "#Menu" => {
+            // (The second press of a double click acts as a press.)
+            WM_BUTTON1DOWN | WM_BUTTON1DBLCLK if class_name == "#Menu" => {
                 // A click ends keyboard menu mode (pm_menubar.rs).
                 if let Some(w) = self.shared.window_mgr.lock_or_recover().get_window_mut(hwnd) {
                     w.control_state.remove(&pm_menubar::MENU_MODE_KEY);
                 }
                 // Hit-test: is click in the menu bar or in an open dropdown?
-                // Coordinates in mp1 are frame-relative OS/2 bottom-left.
-                let click_x = (mp1 & 0xFFFF) as i32;
-                let click_y = ((mp1 >> 16) & 0xFFFF) as i32;
+                // The menu's own coordinates in mp1, the frame's from here on.
+                let click_x = x + (mp1 & 0xFFFF) as i16 as i32;
+                let click_y = y + (mp1 >> 16) as i16 as i32;
 
                 let (items, open_item, face) = {
                     let wm = self.shared.window_mgr.lock_or_recover();
@@ -1628,6 +1630,21 @@ impl Loader {
                             break;
                         }
                         item_x += label_w;
+                    }
+                    // An item without a submenu is a command; "if the action
+                    // bar item is not enabled, the user cannot display the
+                    // submenu" (MM_ISITEMVALID).
+                    let hit = hit_idx.and_then(|i| items.get(i));
+                    let command = hit.filter(|i| !i.has_submenu());
+                    if let Some(item) = hit && (command.is_some() || !pm_menubar::selectable(item)) {
+                        if open_item > 0 {
+                            self.mouse_menu_closed(hwnd);
+                            self.close_pulldown(hwnd);
+                        }
+                        if pm_menubar::selectable(item) {
+                            self.choose_from_bar(hwnd, pm_menubar::MenuItemRef { id: item.id, style: item.style }, true);
+                        }
+                        return self.dispatch_builtin_control(hwnd, WM_PAINT, 0, 0);
                     }
                     if let Some(idx) = hit_idx {
                         // Toggle: clicking the already-open item closes it.
@@ -1688,7 +1705,7 @@ impl Loader {
                                 self.mouse_menu_chose(hwnd, c.id, c.style, keep);
                                 return ApiResult::Normal(0);
                             }
-                            if !child.children.is_empty() {
+                            if child.has_submenu() {
                                 self.mouse_cascade(hwnd, parent_item, depth, row.unwrap_or(0));
                                 return self.dispatch_builtin_control(hwnd, WM_PAINT, 0, 0);
                             }

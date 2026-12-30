@@ -107,7 +107,7 @@ impl super::Loader {
                     wm.get_window(menu).filter(|m| m.control_state.get(&super::pm_menubar::OPEN_ITEM_KEY).is_some_and(|&o| o != 0)).map(|_| menu)
                 };
                 if let Some(menu) = open_menu {
-                    self.dispatch_builtin_control(menu, WM_MOUSEMOVE, mp1, 0);
+                    self.dispatch_builtin_control(menu, WM_MOUSEMOVE, self.menu_point(menu, mp1), 0);
                 }
             }
             // A disabled window takes no pointer input (pm_input.rs).
@@ -210,7 +210,7 @@ impl super::Loader {
                             .and_then(|w| w.control_state.get(&super::pm_menubar::OPEN_ITEM_KEY)).copied().unwrap_or(0)
                     };
                     if click_y >= menu_y1 || open_item > 0 {
-                        return self.dispatch_builtin_control(menu_hwnd, WM_BUTTON1DOWN, mp1, 0);
+                        return self.dispatch_builtin_control(menu_hwnd, WM_BUTTON1DOWN, self.menu_point(menu_hwnd, mp1), 0);
                     }
                 }
                 if msg == WM_BUTTON1DBLCLK { return self.send_to_owner(vcpu_id, hwnd, msg, mp1, mp2); }
@@ -250,6 +250,13 @@ impl super::Loader {
         if answer != 0 { return ApiResult::Normal(answer); }
         self.with_builtin_message(frame, msg, mp1, mp2, |mp1, mp2| self.def_window_proc(tid, frame, msg, mp1, mp2))
             .unwrap_or(ApiResult::Normal(0))
+    }
+
+    /// The point `mp1` of a message to a frame's client, relative to its
+    /// menu bar `menu`.
+    fn menu_point(&self, menu: u32, mp1: u32) -> u32 {
+        let (x, y, _, _) = self.shared.window_mgr.lock_or_recover().get_abs_rect_in_frame(menu);
+        super::pm_input::pack_point(i32::from(mp1 as i16) - x, i32::from((mp1 >> 16) as i16) - y)
     }
 
     /// Send `msg`, which window `hwnd` left to the default, to its owner if

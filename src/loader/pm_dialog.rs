@@ -414,7 +414,7 @@ impl Loader {
             owner: hwnd, menu: 0, items: embedded_system_menu_items(!wm.close_disabled(hwnd)),
             face: crate::gui::font::FontSpec { cjk, ..crate::gui::font::FontSpec::system() },
             x: ox + left, y: oy + w.cy - chrome_title_height(), position_on_item: false,
-            item: keyboard.then_some(SC_MOVE), default: None, buttons: 1, button1_down: !keyboard, drops_down: true,
+            item: keyboard.then_some(SC_MOVE), default: None, buttons: 1, button_down: !keyboard, drops_down: true,
         };
         let _ = tx.send(crate::gui::GUIMessage::PopupMenu(request));
         true
@@ -564,12 +564,15 @@ impl Loader {
             let frame = wm.find_frame_for_hwnd(hwnd);
             let queue = wm.get_window(hwnd).map_or(0, |w| w.hmq);
             let entry = [wm.accel_table_of(frame), wm.accel_table_of_queue(queue)].into_iter().flatten()
-                .flat_map(|t| t.iter())
-                .chain(SYSTEM_ACCELS.iter())
-                .find(|e| accel_matches(e, mp1, mp2))?
-                .clone();
+                .flat_map(|t| t.iter()).find(|e| accel_matches(e, mp1, mp2)).cloned();
             (frame, wm.frame_to_client.get(&frame).copied().unwrap_or(frame), entry)
         };
+        // A key of neither table: a mnemonic of the frame's menu bar, which
+        // has opened its pull-down or posted its command with it.
+        if entry.is_none() && self.menu_mnemonic(frame, mp1, mp2) {
+            return Some(OS2Message { hwnd: target, msg: WM_NULL, mp1: 0, mp2: 0, time: 0, x: 0, y: 0, wide: None });
+        }
+        let entry = entry.or_else(|| SYSTEM_ACCELS.iter().find(|e| accel_matches(e, mp1, mp2)).cloned())?;
         let (msg, mp1, mp2) = self.accel_command(frame, &entry);
         Some(OS2Message { hwnd: target, msg, mp1, mp2, time: 0, x: 0, y: 0, wide: None })
     }
@@ -1857,7 +1860,7 @@ pub(super) mod tests {
         assert!(matches!(loader.def_dlg_proc(dlg, WM_BUTTON1DOWN, pt(SYSMENU_ICON_X + 2, 110), 0), ApiResult::Normal(1)));
         let r = popup().expect("the system menu");
         let (dx, dy) = { let wm = loader.shared.window_mgr.lock_or_recover(); let (x, y, _, _) = wm.get_abs_rect_in_frame(dlg); (x, y) };
-        assert_eq!((r.owner, r.menu, r.drops_down, r.button1_down, r.item), (dlg, 0, true, true, None));
+        assert_eq!((r.owner, r.menu, r.drops_down, r.button_down, r.item), (dlg, 0, true, true, None));
         assert_eq!((r.x, r.y), (100 + dx + SYSMENU_ICON_X, 50 + dy + 120 - chrome_title_height()));
         let usable: Vec<u32> = r.items.iter().filter(|i| i.style & MIS_SEPARATOR == 0 && i.attr & MIA_DISABLED == 0)
             .map(|i| u32::from(i.id)).collect();
@@ -1868,7 +1871,7 @@ pub(super) mod tests {
         // From the keyboard: Move highlighted.
         loader.def_dlg_proc(dlg, WM_SYSCOMMAND, SC_SYSMENU, CMDSRC_ACCELERATOR);
         let r = popup().expect("the system menu from the keyboard");
-        assert_eq!((r.item, r.button1_down), (Some(SC_MOVE), false));
+        assert_eq!((r.item, r.button_down), (Some(SC_MOVE), false));
         // Button 1 on Close: WM_SYSCOMMAND(SC_CLOSE) posted to the dialog.
         loader.shared.window_mgr.lock_or_recover().get_mq(hmq).unwrap().lock_or_recover().messages.clear();
         loader.def_dlg_proc(dlg, WM_BUTTON1DOWN, pt(200 - CHROME_BTN_MARGIN - 4, 110), 0);

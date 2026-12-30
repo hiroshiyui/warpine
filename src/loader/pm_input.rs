@@ -920,16 +920,26 @@ impl WindowManager {
             return None;
         }
         let (lx, ly) = self.pointer_local(frame, x, y);
-        // While the frame's menu bar has a pull-down open, the pointer is
-        // the frame's (its client's), whose default processing hands it to
-        // the menu: a control under the pull-down does not take its clicks
-        // (round nine P8: the help window's viewer took them).
-        if self.pulldown_open(frame) {
-            return Some(PointerTarget { hwnd: frame, x: lx, y: ly, frame, held: false });
+        // The pointer on the frame's menu bar, or anywhere in the frame
+        // while a pull-down is open, is the menu's: neither the client nor a
+        // control under the pull-down takes its clicks.
+        if let Some((menu, mx, my)) = self.menu_under_pointer(frame, lx, ly) && !skip.contains(&menu) {
+            return Some(PointerTarget { hwnd: menu, x: mx, y: my, frame, held: false });
         }
         let (hwnd, lx, ly) = self.window_under_pointer(frame, lx, ly, skip).unwrap_or((frame, lx, ly));
         let _ = msg;
         Some(PointerTarget { hwnd, x: lx, y: ly, frame, held: false })
+    }
+
+    /// The menu bar of `frame` when point `(x, y)` in message coordinates
+    /// is on it, or a pull-down of it is open; the point relative to it.
+    fn menu_under_pointer(&self, frame: u32, x: i32, y: i32) -> Option<(u32, i32, i32)> {
+        let menu = self.get_window(frame)?.menu_hwnd;
+        self.get_window(menu).filter(|_| self.input_queue_of(menu).is_some())?;
+        let (sx, sy) = self.frame_surface_point(frame, x, y);
+        let (mx, my, cx, cy) = self.get_abs_rect_in_frame(menu);
+        let on_bar = (mx..mx.saturating_add(cx)).contains(&sx) && (my..my.saturating_add(cy)).contains(&sy);
+        (on_bar || self.pulldown_open(frame)).then_some((menu, sx - mx, sy - my))
     }
 
     /// Whether `frame`'s menu bar has a pull-down open.
@@ -1639,9 +1649,8 @@ mod tests {
         let _ = (f1, q2);
     }
 
-    /// Round nine P8: while a frame's menu bar has a pull-down open, a
-    /// press over a control under it is the frame's, whose default
-    /// processing hands it to the menu.
+    /// While a frame's menu bar has a pull-down open, a press over a control
+    /// under it is the menu's.
     #[test]
     fn an_open_pulldown_takes_the_pointer_over_controls() {
         let (mut wm, [q1, _], [f1, ..], entry) = placed_frames();
@@ -1655,7 +1664,7 @@ mod tests {
         wm.get_window_mut(f1).unwrap().menu_hwnd = menu;
         assert_eq!(hit(&wm), Some(entry), "the control, with the pull-downs closed");
         wm.get_window_mut(menu).unwrap().control_state.insert(super::super::pm_menubar::OPEN_ITEM_KEY, 1);
-        assert_eq!(hit(&wm), Some(f1), "the frame, with a pull-down open");
+        assert_eq!(hit(&wm), Some(menu), "the menu, with a pull-down open");
     }
 
     #[test]

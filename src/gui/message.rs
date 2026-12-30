@@ -42,6 +42,9 @@ pub enum GUIMessage {
     /// Pop-up menu `menu`'s items as they are now, after an open
     /// cascade's `WM_INITMENU` (round five P6): the open menu takes them.
     PopupItems { menu: u32, items: Vec<crate::loader::pm_types::MenuItem>, default: Option<u32> },
+    /// Highlight item `item` of the open pop-up menu `menu`, or close it
+    /// (`MM_SELECTITEM`, `MM_ENDMENUMODE`).
+    PopupSelect { menu: u32, item: Option<u32> },
     /// Move the host pointer to desktop point `(x, y)`, bottom-left origin
     /// (`WinSetPointerPos`).
     SetPointerPos { x: i32, y: i32 },
@@ -80,7 +83,7 @@ pub struct PopupRequest {
     pub buttons: u8,
     /// `PU_MOUSEBUTTON1DOWN`: button 1 is down as it opens, so its release
     /// chooses the item under the pointer.
-    pub button1_down: bool,
+    pub button_down: bool,
     /// The menu hangs below `(x, y)` (its top-left corner just under that
     /// point), as a system menu below its icon; else `(x, y)` is its
     /// bottom-left corner.

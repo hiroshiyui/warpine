@@ -711,6 +711,12 @@ impl PresentationSpace {
 pub use super::res_templates::{AccelEntry, MenuItem};
 
 impl MenuItem {
+    /// Whether the item opens a submenu, which may be empty (its owner may
+    /// fill it at `WM_INITMENU`); one that does not is a command.
+    pub fn has_submenu(&self) -> bool {
+        !self.children.is_empty() || self.style & super::constants::MIS_SUBMENU != 0
+    }
+
     /// The height of this item's pull-down rows in `face`, the menu's:
     /// their measured height (owner drawing), never less than a row of
     /// `face`'s text, itself at least `MENU_DROPDOWN_ITEM_H` (round eight P1: a larger
@@ -755,10 +761,14 @@ pub const PULLDOWN_ACCEL_GAP: i32 = 4;
 /// text (Warpine's own).
 pub const PULLDOWN_LABEL_GAP: i32 = 12;
 
-/// A pull-down item's text split at its first tab: the label, and the
-/// accelerator text shown at the right.
+/// The character in an item's text that the rest of it is put to the right
+/// after, besides a tab (`MM_SETITEMTEXT`'s page).
+pub const MENU_RIGHT_ALIGN: char = '\u{8}';
+
+/// A menu item's text split at its first tab or [`MENU_RIGHT_ALIGN`]: the
+/// label, and the accelerator text shown at the right.
 pub fn pulldown_text(text: &str) -> (&str, &str) {
-    text.split_once('\t').unwrap_or((text, ""))
+    text.split_once(['\t', MENU_RIGHT_ALIGN]).unwrap_or((text, ""))
 }
 
 /// The width of the pull-down listing `parent`'s items in `face`: its

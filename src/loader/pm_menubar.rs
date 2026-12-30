@@ -314,12 +314,19 @@ pub struct MenuItemRef {
 /// cascades) leaves its menu open: `MIA_NODISMISS` (PM Reference, menu
 /// item attributes: the menu is not dismissed when the item is selected).
 pub fn keeps_open(items: &[MenuItem], id: u16) -> bool {
-    items.iter().any(|i| (i.id == id && i.children.is_empty() && i.attr & MIA_NODISMISS != 0)
+    items.iter().any(|i| (i.id == id && !i.has_submenu() && i.attr & MIA_NODISMISS != 0)
                          || keeps_open(&i.children, id))
 }
 
-fn selectable(item: &MenuItem) -> bool {
-    item.style & MIS_SEPARATOR == 0 && item.attr & MIA_DISABLED == 0
+pub(super) fn selectable(item: &MenuItem) -> bool {
+    item.style & (MIS_SEPARATOR | MIS_STATIC) == 0 && item.attr & MIA_DISABLED == 0
+}
+
+/// The row highlighted first in the open submenu of `item`: the first that
+/// can be chosen, or the top one when none can (yet: it may be filled as it
+/// opens). `None` for a command.
+fn first_row(item: &MenuItem) -> Option<usize> {
+    item.has_submenu().then(|| first_selectable(&item.children).unwrap_or(0))
 }
 
 /// The selectable item after (`step` 1) or before (`step` -1) `from` in
@@ -344,10 +351,10 @@ fn mnemonic_of(items: &[MenuItem], ch: char) -> Option<usize> {
 /// it when it has none.
 fn enter_item(items: &[MenuItem], item: usize) -> MenuKey {
     let it = &items[item];
-    if it.children.is_empty() {
-        return MenuKey::Choose(MenuItemRef { id: it.id, style: it.style });
+    match first_row(it) {
+        None => MenuKey::Choose(MenuItemRef { id: it.id, style: it.style }),
+        row => MenuKey::Stay(MenuMode { item, row, sub: Path::EMPTY }),
     }
-    MenuKey::Stay(MenuMode { item, row: first_selectable(&it.children), sub: Path::EMPTY })
 }
 
 /// The effect of virtual key `vk` (0 for a character) or character `ch`
@@ -358,7 +365,7 @@ pub fn menu_key(items: &[MenuItem], mode: MenuMode, vk: u32, ch: Option<char>) -
     let along = |step| {
         let item = step_in(items, mode.item, step);
         match mode.row {
-            Some(_) => MenuKey::Stay(MenuMode { item, row: first_selectable(&items[item].children), sub: Path::EMPTY }),
+            Some(_) => MenuKey::Stay(MenuMode { item, row: first_row(&items[item]), sub: Path::EMPTY }),
             None => MenuKey::Stay(MenuMode { item, row: None, sub: Path::EMPTY }),
         }
     };
@@ -367,9 +374,9 @@ pub fn menu_key(items: &[MenuItem], mode: MenuMode, vk: u32, ch: Option<char>) -
     }
     // A row with a cascade opens it (Right, Enter, its mnemonic).
     let open = |row: usize| MenuKey::Stay(MenuMode {
-        row: Some(row), sub: first_selectable(&bar.children[row].children).map_or(Path::EMPTY, |f| Path::of(&[f])), ..mode
+        row: Some(row), sub: first_row(&bar.children[row]).map_or(Path::EMPTY, |f| Path::of(&[f])), ..mode
     });
-    let has_cascade = |row: usize| bar.children.get(row).is_some_and(|c| !c.children.is_empty() && selectable(c));
+    let has_cascade = |row: usize| bar.children.get(row).is_some_and(|c| c.has_submenu() && selectable(c));
     match (mode.row, vk) {
         (_, VK_F10) => MenuKey::Leave,
         (Some(row), VK_RIGHT) if has_cascade(row) => open(row),
@@ -422,16 +429,16 @@ fn cascade_key(bar: &MenuItem, mode: MenuMode, row: usize, vk: u32, ch: Option<c
     let items = &menu.children;
     let stay = |s: usize| MenuKey::Stay(MenuMode { sub: mode.sub.with_last(s), ..mode });
     let can_open = |i: usize| mode.sub.len() < MAX_CASCADE_DEPTH
-        && items.get(i).is_some_and(|c| !c.children.is_empty() && selectable(c));
+        && items.get(i).is_some_and(|c| c.has_submenu() && selectable(c));
     let open = |i: usize| MenuKey::Stay(MenuMode {
-        sub: match first_selectable(&items[i].children) {
+        sub: match first_row(&items[i]) {
             Some(f) => mode.sub.with_last(i).pushed(f),
             None => mode.sub.with_last(i),
         }, ..mode
     });
     let choose = |i: usize| match items.get(i) {
         _ if can_open(i) => open(i),
-        Some(c) if selectable(c) && c.children.is_empty() => MenuKey::Choose(MenuItemRef { id: c.id, style: c.style }),
+        Some(c) if selectable(c) && !c.has_submenu() => MenuKey::Choose(MenuItemRef { id: c.id, style: c.style }),
         _ => stay(sub),
     };
     match vk {
@@ -665,7 +672,7 @@ impl Loader {
         };
         let target = (menu, depth, row);
         let now = std::time::Instant::now();
-        let mp1 = (px as u16 as u32) | (py as u16 as u32) << 16;
+        let mp1 = ((px - x) as u16 as u32) | ((py - y) as u16 as u32) << 16;
         // Roll-up: a cascade open from another row of this level stays, and
         // nothing changes, until the pointer has been off its row for
         // SV_MENUROLLUPDELAY (the move replayed then, post_due_menu_hover).
@@ -685,7 +692,7 @@ impl Loader {
         let mut opening = None;
         match chain.get(depth) {
             Some(c) if c.row == row => new_chain.extend_from_slice(&chain[depth..]),
-            _ if depth < MAX_CASCADE_DEPTH && level_menu.children.get(row).is_some_and(|c| !c.children.is_empty()) => {
+            _ if depth < MAX_CASCADE_DEPTH && level_menu.children.get(row).is_some_and(MenuItem::has_submenu) => {
                 if hover_opens_now(delay, wait.as_ref(), target, now) {
                     new_chain.push(Cascade { row, hilite: None });
                     opening = level_menu.children.get(row);
@@ -873,7 +880,7 @@ impl Loader {
             match wm.get_window(menu) { Some(w) => w.menu_items.clone(), None => return false }
         };
         let Some(item) = first_selectable(&items) else { return false };
-        let row = if show { first_selectable(&items[item].children) } else { None };
+        let row = if show { first_row(&items[item]) } else { None };
         self.set_menu_mode(menu, Some(MenuMode { item, row, sub: Path::EMPTY }));
         true
     }
@@ -887,10 +894,103 @@ impl Loader {
         }
     }
 
-    /// Leave menu mode on `menu` (`MM_ENDMENUMODE`, a click on the menu).
-    pub(super) fn end_menu_mode(&self, menu: u32) {
-        if self.menu_mode(menu).is_some() {
+    /// The user's work with `menu` ends (`MM_ENDMENUMODE`): with the
+    /// keyboard, with the pointer, or in a pop-up menu. Without `dismiss`
+    /// an open pull-down stays, for the pointer or
+    /// `MM_STARTMENUMODE(…, TRUE)` to go on in.
+    pub(super) fn end_menu_mode(&self, menu: u32, dismiss: bool) {
+        let mode = self.menu_mode(menu);
+        if !dismiss && mode.is_none_or(|m| m.row.is_some()) {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let Some(w) = wm.get_window_mut(menu) else { return };
+            w.control_state.remove(&MENU_MODE_KEY);
+            if let Some(row) = mode.and_then(|m| m.row) { w.control_state.insert(HOVER_ROW_KEY, row as u32 + 1); }
+            let frame = wm.find_frame_for_hwnd(menu);
+            wm.mark_dirty(frame);
+            return;
+        }
+        if mode.is_some() {
             self.set_menu_mode(menu, None);
+        } else if self.mouse_mode(menu).is_some() {
+            self.mouse_menu_closed(menu);
+            self.close_pulldown(menu);
+            self.dispatch_builtin_control(menu, WM_PAINT, 0, 0);
+        } else {
+            self.popup_select(menu, None);
+        }
+    }
+
+    /// The pull-down the pointer opened on `menu`, as the keyboard's mode
+    /// would hold it, and whether one of its rows is highlighted.
+    fn mouse_mode(&self, menu: u32) -> Option<(MenuMode, bool)> {
+        let wm = self.shared.window_mgr.lock_or_recover();
+        let w = wm.get_window(menu)?;
+        if w.control_state.contains_key(&MENU_MODE_KEY) || wm.menu_is_popup(menu) { return None; }
+        let path = wm.menu_selection(menu)?;
+        let item = *path.first()?;
+        let row = path.get(1).copied();
+        Some((MenuMode { item, row: row.or_else(|| first_row(w.menu_items.get(item)?)), sub: Path::of(path.get(2..).unwrap_or(&[])) }, row.is_some()))
+    }
+
+    /// The keyboard goes on in the pull-down the pointer opened on `menu`,
+    /// if one is open: the mode it is in now, and whether a row was
+    /// highlighted before.
+    fn keyboard_takes_over(&self, menu: u32) -> Option<(MenuMode, bool)> {
+        let (mode, lit) = self.mouse_mode(menu)?;
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let w = wm.get_window_mut(menu)?;
+        w.control_state.insert(MENU_MODE_KEY, mode.encode());
+        set_cascade_chain(&mut w.control_state, &mode.chain());
+        Some((mode, lit))
+    }
+
+    /// `MM_STARTMENUMODE` with `usresumemenu`: the keyboard goes on in the
+    /// pull-down left open. FALSE when none is.
+    pub(super) fn resume_menu_mode(&self, menu: u32) -> bool {
+        self.keyboard_takes_over(menu).is_some() || self.menu_mode(menu).is_some_and(|m| m.row.is_some())
+    }
+
+    /// Alt with the mnemonic letter of an item of `frame`'s menu bar: its
+    /// pull-down opens, or its command is posted (the frame's
+    /// `WM_TRANSLATEMNEMONIC`, which goes to `FID_MENU`). Whether there is
+    /// such an item.
+    pub(super) fn menu_mnemonic(&self, frame: u32, mp1: u32, mp2: u32) -> bool {
+        let fs = mp1 & 0xFFFF;
+        if fs & (KC_CHAR | KC_ALT | KC_CTRL | KC_KEYUP) != KC_CHAR | KC_ALT { return false; }
+        let (Some(ch), Some(menu)) = (char::from_u32(mp2 & 0xFF), self.frame_menu_bar(frame)) else { return false };
+        let items = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            wm.get_window(menu).map(|w| w.menu_items.clone()).unwrap_or_default()
+        };
+        let Some(i) = mnemonic_of(&items, ch) else { return false };
+        self.end_menu_mode(menu, true);
+        match enter_item(&items, i) {
+            MenuKey::Stay(m) => self.set_menu_mode(menu, Some(m)),
+            MenuKey::Choose(item) => self.choose_from_bar(menu, item, false),
+            MenuKey::Leave => {}
+        }
+        true
+    }
+
+    /// Command `item` of `menu`'s bar is chosen (it has no pull-down):
+    /// `WM_INITMENU` for the bar, then `WM_MENUSELECT`, whose answer
+    /// decides on the command, and `WM_MENUEND`.
+    pub(super) fn choose_from_bar(&self, menu: u32, item: MenuItemRef, pointer: bool) {
+        let menu_id = self.shared.window_mgr.lock_or_recover().get_window(menu).map_or(0, |w| w.id as u16);
+        let (msg, mp1, _) = chosen_message(item);
+        self.queue_menu_calls(menu, vec![
+            OwnerCallKind::MenuInit { id: menu_id },
+            OwnerCallKind::MenuSelect { id: item.id, post: Some((msg, mp1, super::pm_dialog::command_mp2(CMDSRC_MENU, pointer))) },
+            OwnerCallKind::MenuEnd { id: menu_id },
+        ]);
+    }
+
+    /// Highlight `item` of `menu` where it is shown as a pop-up menu, or
+    /// take that down.
+    pub(super) fn popup_select(&self, menu: u32, item: Option<u32>) {
+        let wm = self.shared.window_mgr.lock_or_recover();
+        if let Some(tx) = wm.gui_tx.as_ref() {
+            let _ = tx.send(crate::gui::GUIMessage::PopupSelect { menu, item });
         }
     }
 
@@ -910,7 +1010,7 @@ impl Loader {
             (frame, wm.frame_to_client.get(&frame).copied().unwrap_or(frame))
         };
         let Some(menu) = self.frame_menu_bar(frame) else { return false };
-        let mode = self.menu_mode(menu);
+        let mut mode = self.menu_mode(menu);
         if is_down {
             if mode.is_some() && msg.hwnd != menu {
                 self.set_menu_mode(menu, None);
@@ -930,8 +1030,8 @@ impl Loader {
                 // The menu takes Alt in menu mode; otherwise it goes on.
                 return mode.is_some() && swallow(msg);
             }
-            if mode.is_some() {
-                self.set_menu_mode(menu, None);
+            if mode.is_some() || self.mouse_mode(menu).is_some() {
+                self.end_menu_mode(menu, true);
                 return swallow(msg);
             }
             // As F10: WM_SYSCOMMAND(SC_APPMENU) to the client.
@@ -941,6 +1041,15 @@ impl Loader {
         }
         if !up {
             self.shared.window_mgr.lock_or_recover().alt_alone = false;
+        }
+        // A pull-down the pointer opened takes the keys as well; the first
+        // that moves in it or chooses only shows where.
+        if mode.is_none() && !up && let Some((m, lit)) = self.keyboard_takes_over(menu) {
+            if !lit && matches!(vk, VK_UP | VK_DOWN | VK_ENTER | VK_NEWLINE) {
+                self.set_menu_mode(menu, Some(m));
+                return swallow(msg);
+            }
+            mode = Some(m);
         }
         let Some(mode) = mode else { return false };
         if up {
@@ -1358,6 +1467,73 @@ mod tests {
         assert!(calls.contains(&OwnerCallKind::MenuSelect { id: 14, post: None }));
     }
 
+    /// A bar item without a submenu is a command, for the mouse as for the
+    /// keyboard; a disabled one does nothing, and does not open either.
+    #[test]
+    fn a_bar_item_without_a_submenu_is_a_command() {
+        use super::super::constants::*;
+        let loader = Loader::new_mock();
+        let (_frame, menu, client, hmq) = menu_fixture(&loader, MIS_TEXT, 0);
+        let set = |style: u16, attr: u16| {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let w = wm.get_window_mut(menu).unwrap();
+            (w.menu_items[0].style, w.menu_items[0].attr) = (style, attr);
+        };
+        let click = || {
+            loader.dispatch_builtin_control(menu, WM_BUTTON1DOWN, 6 | 5 << 16, 0);
+            loader.drain_owner_calls(|_| 1);
+            let wm = loader.shared.window_mgr.lock_or_recover();
+            let commands: Vec<(u32, u32, u32)> = wm.get_mq(hmq).unwrap().lock_or_recover().messages.drain(..)
+                .filter(|m| m.msg == WM_COMMAND).map(|m| (m.hwnd, m.mp1, m.mp2)).collect();
+            (wm.get_window(menu).unwrap().control_state.get(&OPEN_ITEM_KEY).copied().unwrap_or(0), commands)
+        };
+        set(MIS_TEXT | MIS_SUBMENU, MIA_DISABLED);
+        assert_eq!(click(), (0, vec![]), "disabled: its pull-down stays closed");
+        loader.shared.window_mgr.lock_or_recover().get_window_mut(menu).unwrap().menu_items[0].children.clear();
+        set(MIS_TEXT | MIS_SUBMENU, 0);
+        assert_eq!(click(), (1, vec![]), "an empty submenu opens");
+        assert_eq!(click(), (0, vec![]));
+        set(MIS_TEXT, 0);
+        assert_eq!(click(), (0, vec![(client, 200, CMDSRC_MENU | 1 << 16)]));
+        set(MIS_TEXT, MIA_DISABLED);
+        assert_eq!(click(), (0, vec![]));
+        set(MIS_TEXT | MIS_STATIC, 0);
+        assert_eq!(click(), (0, vec![]), "for information only");
+    }
+
+    /// Alt with a bar item's letter opens its pull-down, a pull-down the
+    /// pointer opened takes the keys, and usresumemenu goes on in one that
+    /// was left open.
+    #[test]
+    fn the_keyboard_opens_and_takes_over_pull_downs() {
+        let f = fx();
+        let (letter, alt) = (|c: char| c as u32, KC_CHAR | KC_ALT);
+        let key = |fs: u32, mp2: u32| {
+            let mut m = OS2Message { hwnd: f.client, msg: WM_CHAR, mp1: fs, mp2, time: 0, x: 0, y: 0, wide: None };
+            f.l.translate_queued_accelerator(&mut m);
+            m.msg
+        };
+        assert_eq!(key(alt, letter('?')), WM_CHAR, "nobody's letter");
+        assert_eq!(key(alt | KC_CTRL, letter('e')), WM_CHAR);
+        assert_eq!(key(alt, letter('e')), WM_NULL);
+        let open = f.mode().expect("the pull-down");
+        assert_eq!(open.item, 1);
+        assert!(open.row.is_some());
+        // Left open, and gone on in.
+        let send = |msg: u32, mp1: u32| f.l.dispatch_builtin_control(f.menu, msg, mp1, 0);
+        send(MM_ENDMENUMODE, 0);
+        assert_eq!(f.mode(), None);
+        send(MM_STARTMENUMODE, 1 << 16);
+        assert_eq!(f.mode(), Some(open), "resumed there");
+        send(MM_ENDMENUMODE, 1);
+        // The pointer's pull-down: the first Down shows the first row.
+        f.l.shared.window_mgr.lock_or_recover().get_window_mut(f.menu).unwrap().control_state.insert(OPEN_ITEM_KEY, 2);
+        assert_eq!(key(KC_VIRTUALKEY, VK_DOWN << 16), WM_NULL);
+        assert_eq!(f.mode(), Some(open));
+        assert_eq!(key(KC_VIRTUALKEY, VK_ESC << 16), WM_NULL);
+        assert_eq!(f.mode().map(|m| m.row), Some(None), "Esc closes the pull-down");
+    }
+
     #[test]
     fn a_lone_alt_toggles_menu_mode_but_alt_with_a_key_does_not() {
         let f = fx();
@@ -1404,9 +1580,10 @@ mod tests {
         use super::super::constants::{WM_BUTTON1DOWN, WM_MOUSEMOVE, MIS_TEXT, MIS_OWNERDRAW};
         use super::super::pm_owner::OwnerCallKind;
         use super::super::pm_menubar::HOVER_ROW_KEY;
+        let at = |x: i16, y: i16| u32::from(x as u16) | u32::from(y as u16) << 16;
         let loader = Loader::new_mock();
         let (_frame, menu, _client, _hmq) = menu_fixture(&loader, MIS_TEXT | MIS_OWNERDRAW, 0);
-        loader.dispatch_builtin_control(menu, WM_BUTTON1DOWN, 6 | (445 << 16), 0);
+        loader.dispatch_builtin_control(menu, WM_BUTTON1DOWN, 6 | (5 << 16), 0);
         let take = || {
             let mut wm = loader.shared.window_mgr.lock_or_recover();
             std::mem::take(&mut wm.owner_calls).into_iter().map(|c| c.kind).collect::<Vec<_>>()
@@ -1415,19 +1592,19 @@ mod tests {
             .control_state.get(&HOVER_ROW_KEY).copied().unwrap_or(0);
         take();
         // Rows of 16 pels below the bar's bottom at 440: About [424, 440), Exit [408, 424).
-        loader.dispatch_builtin_control(menu, WM_MOUSEMOVE, 6 | (430 << 16), 0);
+        loader.dispatch_builtin_control(menu, WM_MOUSEMOVE, at(6, -10), 0);
         assert_eq!(hover(), 1, "About highlighted");
         assert_eq!(take(), vec![OwnerCallKind::MenuSelect { id: 201, post: None }]);
-        loader.dispatch_builtin_control(menu, WM_MOUSEMOVE, 8 | (428 << 16), 0);
+        loader.dispatch_builtin_control(menu, WM_MOUSEMOVE, at(8, -12), 0);
         assert!(take().is_empty(), "the same row: nothing");
-        loader.dispatch_builtin_control(menu, WM_MOUSEMOVE, 6 | (415 << 16), 0);
+        loader.dispatch_builtin_control(menu, WM_MOUSEMOVE, at(6, -25), 0);
         assert_eq!(hover(), 2, "Exit highlighted");
         assert_eq!(take(), vec![OwnerCallKind::DrawMenuItem { id: 202, hilite: Some(true) },
                                 OwnerCallKind::MenuSelect { id: 202, post: None }]);
-        loader.dispatch_builtin_control(menu, WM_MOUSEMOVE, 6 | (430 << 16), 0);
+        loader.dispatch_builtin_control(menu, WM_MOUSEMOVE, at(6, -10), 0);
         assert_eq!(take(), vec![OwnerCallKind::DrawMenuItem { id: 202, hilite: Some(false) },
                                 OwnerCallKind::MenuSelect { id: 201, post: None }]);
-        loader.dispatch_builtin_control(menu, WM_MOUSEMOVE, 600 | (200 << 16), 0);
+        loader.dispatch_builtin_control(menu, WM_MOUSEMOVE, at(600, -240), 0);
         assert!(take().is_empty() && hover() == 1, "off the pull-down the highlight stays");
         loader.close_pulldown(menu);
         assert_eq!(hover(), 0, "a closed pull-down has none");
@@ -1483,10 +1660,11 @@ mod tests {
         let loader = Loader::new_mock();
         let (_frame_hwnd, menu_hwnd, client_hwnd, hmq) = menu_fixture(&loader, super::super::constants::MIS_TEXT, exit_attr);
 
-        // --- Step 1: click on "File" in the menu bar (x=6, y=445) ---
+        // (Points are the menu's own, whose bottom is at 440 in the frame.)
+        // --- Step 1: click on "File" in the menu bar (x=6, y=5, in the frame 445) ---
         // item_x starts at x+4 = 0+4 = 4; "File" label_w = 4*8+8 = 40 (stripping ~)
         // click_x=6 is within [4, 44), click_y=445 >= y=440 (menu bar occupies [440,460))
-        let mp1_bar: u32 = 6u32 | (445u32 << 16);
+        let mp1_bar: u32 = 6u32 | (5u32 << 16);
         let res = loader.dispatch_builtin_control(menu_hwnd, WM_BUTTON1DOWN, mp1_bar, 0);
         assert!(matches!(res, ApiResult::Normal(0)));
         // open_item should now be 1 (1-based index 0)
@@ -1499,7 +1677,7 @@ mod tests {
         // Dropdown y range: [y - 2*16, y] = [440 - 32, 440] = [408, 440]
         // Exit is child index 1: item_y range [440 - 32, 440 - 16] = [408, 424]
         // Click at (x=6, y=415) → child_idx = (440-1-415)/16 = 24/16 = 1 → Exit (id=202)
-        let mp1_drop: u32 = 6u32 | (415u32 << 16);
+        let mp1_drop: u32 = 6u32 | (-25i16 as u16 as u32) << 16;
         let res = loader.dispatch_builtin_control(menu_hwnd, WM_BUTTON1DOWN, mp1_drop, 0);
         assert!(matches!(res, ApiResult::Normal(0)));
         // Dropdown should be closed

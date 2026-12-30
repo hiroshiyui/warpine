@@ -1892,6 +1892,8 @@ pub const PU_HCONSTRAIN:     u32 = 0x0002;
 pub const PU_VCONSTRAIN:     u32 = 0x0004;
 pub const PU_NONE:           u32 = 0x0000;
 pub const PU_MOUSEBUTTON1DOWN: u32 = 0x0008;
+pub const PU_MOUSEBUTTON2DOWN: u32 = 0x0010;
+pub const PU_MOUSEBUTTON3DOWN: u32 = 0x0018;
 pub const PU_SELECTITEM:     u32 = 0x0020;
 pub const PU_KEYBOARD:       u32 = 0x0200;
 /// `WinPopupMenu`: the mouse buttons that work the menu.

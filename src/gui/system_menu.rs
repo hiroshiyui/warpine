@@ -24,7 +24,7 @@
 use super::popup_menu::PopupItem;
 use crate::loader::constants::{
     FCF_HIDEBUTTON, FCF_MAXBUTTON, FCF_MINBUTTON, FCF_SIZEBORDER, MIA_CHECKED, MIA_DISABLED,
-    MIS_SEPARATOR, SC_CLOSE, SC_HIDE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE,
+    MIS_SEPARATOR, MIS_STATIC, SC_CLOSE, SC_HIDE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE,
     SC_SIZE, SC_TASKMANAGER, WS_MAXIMIZED, WS_MINIMIZED,
 };
 use crate::loader::pm_types::MenuItem;
@@ -93,10 +93,10 @@ pub fn menu_popup_items(items: &[MenuItem], default: Option<u32>) -> Vec<PopupIt
         if m.style & MIS_SEPARATOR != 0 {
             return PopupItem::separator();
         }
-        let (text, accel) = m.text.split_once('\t').unwrap_or((&m.text, ""));
+        let (text, accel) = crate::loader::pm_types::pulldown_text(&m.text);
         let item = PopupItem::new(m.id as u32, text, accel, m.attr & MIA_DISABLED == 0)
-            .checked(m.attr & MIA_CHECKED != 0);
-        if m.children.is_empty() { return item; }
+            .checked(m.attr & MIA_CHECKED != 0).fixed(m.style & MIS_STATIC != 0);
+        if !m.has_submenu() { return item; }
         let choice = default.filter(|&d| m.children.iter().any(|c| {
             c.id as u32 == d && c.attr & MIA_DISABLED == 0 && c.style & MIS_SEPARATOR == 0
         }));

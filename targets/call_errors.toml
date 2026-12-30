@@ -1709,8 +1709,12 @@ PMERR_INVALID_INTEGER_ATOM = "answers (an_item_without_a_class_makes_no_dialog):
 PMERR_INVALID_ATOM_NAME = "unsaid: any other name is `PMERR_ATOM_NAME_NOT_FOUND`"
 PMERR_ATOM_NAME_NOT_FOUND = "answers (an_item_without_a_class_makes_no_dialog): an item of a class nobody registered"
 
-[WinCreateMenu, WinEnumDlgItem]
+[WinEnumDlgItem]
 PMERR_INVALID_HWND = "answers: no such window"
+
+[WinCreateMenu]
+PMERR_INVALID_HWND = "answers: no such window"
+PMERR_INVALID_PARAMETERS = "own: a template that cannot be read"
 
 [WinSubstituteStrings]
 PMERR_INVALID_HWND = "answers: no such window, or another program's"
@@ -1752,8 +1756,12 @@ PMERR_INVALID_PARAMETERS = "own: no memory for the string"
 PMERR_RESOURCE_NOT_FOUND = "own: the module has no such string"
 PMERR_INVALID_PARAMETERS = "own: no memory for the string"
 
-[WinLoadMenu, WinPopupMenu]
+[WinPopupMenu]
 PMERR_INVALID_HWND = "own: no such window"
+
+[WinLoadMenu]
+PMERR_INVALID_HWND = "own: no such window"
+PMERR_RESOURCE_NOT_FOUND = "own: no such menu in the module"
 
 # The standard dialogs (PMCTLS).
 [WinFileDlg, WinFontDlg]

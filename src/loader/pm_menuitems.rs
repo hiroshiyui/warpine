@@ -74,6 +74,10 @@ impl Loader {
 /// the menu mode's private keys, `pm_menubar.rs`).
 pub const DEFAULT_ITEM_KEY: i32 = super::pm_menubar::PRIVATE_KEY_BASE - 7;
 
+/// `control_state` key of a menu while it is shown as a pop-up: the id it
+/// highlights and 1, or 0 for none.
+const POPUP_SELECTED_KEY: i32 = super::pm_menubar::PRIVATE_KEY_BASE - 8;
+
 /// A conditional cascade's choice: when `menu_style` has
 /// `MS_CONDITIONALCASCADE` and its default item (`default`, from
 /// `MM_SETDEFAULTITEMID`) is a selectable item of `row`'s cascade, choosing
@@ -114,6 +118,12 @@ pub fn item_path(items: &[MenuItem], id: u16, deep: bool) -> Option<Vec<usize>> 
 }
 
 /// The item at `path`.
+pub fn item_along<'a>(items: &'a [MenuItem], path: &[usize]) -> Option<&'a MenuItem> {
+    let (&first, rest) = path.split_first()?;
+    rest.iter().try_fold(items.get(first)?, |item, &i| item.children.get(i))
+}
+
+/// [`item_along`], to change.
 pub fn item_at<'a>(items: &'a mut [MenuItem], path: &[usize]) -> Option<&'a mut MenuItem> {
     let (&first, rest) = path.split_first()?;
     let item = items.get_mut(first)?;
@@ -209,7 +219,7 @@ pub fn is_valid(items: &[MenuItem], id: u16, deep: bool) -> bool {
     let mut list = items;
     for &i in &path {
         let Some(item) = list.get(i) else { return false };
-        if item.attr & MIA_DISABLED != 0 {
+        if item.attr & MIA_DISABLED != 0 || item.style & (MIS_SEPARATOR | MIS_STATIC) != 0 {
             return false;
         }
         list = &item.children;
@@ -230,6 +240,13 @@ pub fn system_menu_items(frame_flags: u32) -> Vec<MenuItem> {
     }).collect();
     vec![MenuItem { id: SC_SYSMENU as u16, style: MIS_SUBMENU | MIS_BITMAP, attr: 0, text: String::new(), children,
                     image: None, row_h: 0, col_w: 0, handle: 0 }]
+}
+
+/// Delete the bitmaps `item` and its submenus' items show
+/// (`MM_DELETEITEM`).
+fn delete_item_bitmaps(wm: &mut WindowManager, item: &MenuItem) {
+    if item.style & MIS_BITMAP != 0 && let Ok(hbm) = u32::try_from(item.handle) && hbm != 0 { wm.delete_bitmap(hbm); }
+    for c in &item.children { delete_item_bitmaps(wm, c); }
 }
 
 impl WindowManager {
@@ -262,10 +279,7 @@ impl WindowManager {
         let w = self.get_window(menu)?;
         let Some((root, id)) = w.pulldown_of else { return Some(&w.menu_items) };
         let items = &self.get_window(root)?.menu_items;
-        let path = item_path(items, id, true)?;
-        let mut item = items.get(path[0])?;
-        for &i in &path[1..] { item = item.children.get(i)?; }
-        Some(&item.children)
+        Some(&item_along(items, &item_path(items, id, true)?)?.children)
     }
 
     /// [`menu_list`](Self::menu_list), to change.
@@ -297,6 +311,94 @@ impl WindowManager {
         Some(h)
     }
 
+    /// The item window `menu`'s item `id` opens its submenu as, if one was
+    /// asked for or given.
+    fn pulldown_window(&self, root: u32, id: u16) -> Option<u32> {
+        self.get_window(root)?.children.iter().copied()
+            .find(|&c| self.get_window(c).is_some_and(|w| w.pulldown_of == Some((root, id))))
+    }
+
+    /// Whether menu window `sub` can become the submenu of an item itself:
+    /// a menu of its own, no frame's menu bar and no pull-down already.
+    fn is_loose_menu(&self, sub: u32) -> bool {
+        self.get_window(sub).is_some_and(|w| w.class_name == "#Menu" && w.pulldown_of.is_none()
+            && self.get_window(w.parent).is_none_or(|p| p.menu_hwnd != sub))
+    }
+
+    /// Menu window `sub`, whose items are now those of item `id` of menu
+    /// `root`, is that item's submenu from now on: what the program does to
+    /// it afterwards shows there (ADR-0155 addendum). Its own submenus come
+    /// with it.
+    fn adopt_submenu(&mut self, sub: u32, root: u32, id: u16) {
+        let nested: Vec<(u32, u16)> = self.get_window(sub).map(|w| w.children.clone()).unwrap_or_default().into_iter()
+            .filter_map(|c| self.get_window(c)?.pulldown_of.filter(|p| p.0 == sub).map(|p| (c, p.1))).collect();
+        for (h, i) in nested { self.hang_pulldown(h, root, i); }
+        self.hang_pulldown(sub, root, id);
+        let default = self.get_window_mut(sub).and_then(|w| {
+            w.menu_items = Vec::new();
+            w.control_state.remove(&DEFAULT_ITEM_KEY)
+        });
+        if let Some(d) = default && let Some(r) = self.get_window_mut(root) { r.control_state.entry(DEFAULT_ITEM_KEY).or_insert(d); }
+    }
+
+    /// Menu window `h` stands for the submenu of item `id` of menu `root`.
+    fn hang_pulldown(&mut self, h: u32, root: u32, id: u16) {
+        self.set_parent(h, root);
+        if let Some(w) = self.get_window_mut(h) {
+            (w.pulldown_of, w.id, w.owner, w.visible) = (Some((root, id)), u32::from(id), root, false);
+        }
+    }
+
+    /// Item `item` has left menu `root` and its submenu windows live on
+    /// (`MM_REMOVEITEM`): each outermost one is a menu of its own again,
+    /// with its items, as an object window.
+    fn release_submenus(&mut self, root: u32, item: MenuItem) {
+        let Some(h) = self.pulldown_window(root, item.id) else {
+            for c in item.children { self.release_submenus(root, c); }
+            return;
+        };
+        fn ids(items: &[MenuItem], out: &mut Vec<u16>) {
+            for i in items { out.push(i.id); ids(&i.children, out); }
+        }
+        let mut inside = Vec::new();
+        ids(&item.children, &mut inside);
+        self.set_parent(h, HWND_OBJECT);
+        for (n, i) in inside.into_iter().filter_map(|i| Some((self.pulldown_window(root, i)?, i))).collect::<Vec<_>>() {
+            self.hang_pulldown(n, h, i);
+        }
+        if let Some(w) = self.get_window_mut(h) { (w.pulldown_of, w.menu_items) = (None, item.children); }
+    }
+
+    /// The item menu `root` shows as selected, as indices from its items
+    /// down: the keyboard's, the row under the pointer or the bar item it
+    /// opened, or a shown pop-up menu's highlight.
+    pub fn menu_selection(&self, root: u32) -> Option<Vec<usize>> {
+        use super::pm_menubar::{cascade_chain, MenuMode, HOVER_ROW_KEY, MENU_MODE_KEY, OPEN_ITEM_KEY};
+        let w = self.get_window(root)?;
+        let state = |k| w.control_state.get(&k).copied().unwrap_or(0) as usize;
+        if let Some(&lit) = w.control_state.get(&POPUP_SELECTED_KEY) { return item_path(&w.menu_items, lit.checked_sub(1)? as u16, true); }
+        let chain = cascade_chain(&w.control_state);
+        if let Some(m) = w.control_state.get(&MENU_MODE_KEY).copied().and_then(MenuMode::decode) {
+            let m = m.with_chain(&chain);
+            return Some(std::iter::once(m.item).chain(m.row).chain(m.sub.rows()).collect());
+        }
+        let item = state(OPEN_ITEM_KEY).checked_sub(1)?;
+        let cascade: Vec<usize> = chain.iter().map_while(|c| c.hilite).collect();
+        let row = if cascade.is_empty() { state(HOVER_ROW_KEY).checked_sub(1) } else { chain.first().map(|c| c.row) };
+        Some(std::iter::once(item).chain(row).chain(cascade).collect())
+    }
+
+    /// `menu` is shown as a pop-up menu and highlights the item with `id`,
+    /// or none.
+    pub fn popup_menu_selected(&mut self, menu: u32, id: Option<u32>) {
+        if let Some(w) = self.get_window_mut(menu) { w.control_state.insert(POPUP_SELECTED_KEY, id.map_or(0, |id| (id & 0xFFFF) + 1)); }
+    }
+
+    /// The pop-up menu of `menu` is closed.
+    pub fn popup_menu_closed(&mut self, menu: u32) {
+        if let Some(w) = self.get_window_mut(menu) { w.control_state.remove(&POPUP_SELECTED_KEY); }
+    }
+
     /// The style a menu's conditional cascades follow: menu `root`'s own,
     /// with `MS_CONDITIONALCASCADE` also when one of its pull-down handles
     /// has it (ADR-0155: programs set it on `hwndSubMenu`). The menu keeps
@@ -316,6 +418,26 @@ impl WindowManager {
         if sub == 0 || self.menu_root(sub) == self.menu_root(menu)
             || self.get_window(sub).is_none_or(|w| w.class_name != "#Menu") { return None; }
         self.menu_list(sub).cloned()
+    }
+
+    /// Whether `sub` is the submenu of an item of `menu`'s own menu, as
+    /// `MM_QUERYITEM` gave it.
+    fn is_own_submenu(&self, menu: u32, sub: u32) -> bool {
+        self.get_window(sub).and_then(|w| w.pulldown_of).is_some_and(|(root, _)| root == self.menu_root(menu))
+    }
+
+    /// Whether one item only of menu `root` has identity `id`: a submenu
+    /// window names its item by it.
+    fn names_one_item(&self, root: u32, id: u16) -> bool {
+        fn count(items: &[MenuItem], id: u16) -> usize {
+            items.iter().map(|i| usize::from(i.id == id) + count(&i.children, id)).sum()
+        }
+        self.get_window(root).is_some_and(|w| count(&w.menu_items, id) == 1)
+    }
+
+    /// Whether `menu` is shown as a pop-up menu now.
+    pub(super) fn menu_is_popup(&self, menu: u32) -> bool {
+        self.get_window(menu).is_some_and(|w| w.control_state.contains_key(&POPUP_SELECTED_KEY))
     }
 
     /// How deep the list `menu` stands for lies in its menu: 0 for the
@@ -359,11 +481,7 @@ impl WindowManager {
         let stale: Vec<u32> = w.children.iter().copied().filter(|&c| {
             self.get_window(c).and_then(|h| h.pulldown_of).is_some_and(|(_, id)| {
                 let items = &w.menu_items;
-                item_path(items, id, true).is_none_or(|p| {
-                    let mut it = &items[p[0]];
-                    for &i in &p[1..] { it = &it.children[i]; }
-                    it.children.is_empty()
-                })
+                item_path(items, id, true).and_then(|p| item_along(items, &p)).is_none_or(|it| !it.has_submenu())
             })
         }).collect();
         for h in stale {
@@ -444,6 +562,10 @@ impl Loader {
                     let path = item_path(l, id, deep)?;
                     item_at(l, &path).map(|i| i.attr)
                 }).unwrap_or(0);
+                // Selected, or on the way to what is.
+                let lit = attr & MIA_HILITED != 0 || wm.menu_selection(root).is_some_and(|sel| wm.get_window(root)
+                    .and_then(|w| item_path(&w.menu_items, id, root_deep)).is_some_and(|p| sel.starts_with(&p)));
+                let attr = if lit { attr | MIA_HILITED } else { attr };
                 return Some(ApiResult::Normal((attr & mp2 as u16) as u32));
             }
             MM_SETITEMATTR => {
@@ -500,7 +622,7 @@ impl Loader {
                     let found = wm.menu_list_mut(menu).and_then(|l| {
                         let path = item_path(l, id, deep)?;
                         let pos = *path.last()?;
-                        item_at(l, &path).map(|i| (pos, i.style, i.attr, i.id, !i.children.is_empty(), i.handle))
+                        item_at(l, &path).map(|i| (pos, i.style, i.attr, i.id, i.has_submenu(), i.handle))
                     });
                     // An item with a submenu gives its pull-down's handle.
                     found.map(|(pos, style, attr, item_id, sub, handle)| {
@@ -529,16 +651,15 @@ impl Loader {
             }
             MM_SELECTITEM => return ok(self.menu_select_item(root, id, root_deep, (mp2 >> 16) as u16 != 0)),
             MM_QUERYSELITEMID => {
-                let mode = self.menu_mode(root);
+                // `usincludesubmenus`, in the high word as in the others.
                 let wm = self.shared.window_mgr.lock_or_recover();
-                let sel = mode.zip(wm.get_window(root)).and_then(|(m, w)| {
-                    let bar = w.menu_items.get(m.item)?;
-                    if !root_deep { return Some(bar.id); }
-                    let mut item = match m.row { Some(r) => bar.children.get(r)?, None => bar };
-                    if m.row.is_some() {
-                        for s in m.sub.rows() { item = item.children.get(s)?; }
-                    }
-                    Some(item.id)
+                let sel = wm.menu_selection(root).and_then(|path| {
+                    let items = &wm.get_window(root)?.menu_items;
+                    // Through a pull-down's handle: what is selected in it.
+                    let above = wm.get_window(menu)?.pulldown_of.map_or(Some(Vec::new()), |(_, id)| item_path(items, id, true))?;
+                    if path.len() <= above.len() || !path.starts_with(&above) { return None; }
+                    let end = if deep { path.len() } else { above.len() + 1 };
+                    item_along(items, &path[..end]).map(|i| i.id)
                 });
                 return Some(ApiResult::Normal(sel.map_or(MIT_NONE as u32, |i| i as u32)));
             }
@@ -560,15 +681,22 @@ impl Loader {
                     .and_then(|w| w.control_state.get(&DEFAULT_ITEM_KEY).copied()).unwrap_or(0);
                 return Some(ApiResult::Normal(id));
             }
+            // The first "destroys any submenu window, and deletes any bit map
+            // associated with the item, whereas MM_REMOVEITEM does not".
             MM_DELETEITEM | MM_REMOVEITEM => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
-                let left = wm.menu_list_mut(menu).map_or(0, |l| {
-                    if let Some(path) = item_path(l, id, deep)
-                        && let Some((list, i)) = list_of(l, &path) {
-                        list.remove(i);
-                    }
-                    l.len() as u32
+                let (gone, left) = wm.menu_list_mut(menu).map_or((None, 0), |l| {
+                    let gone = item_path(l, id, deep).and_then(|path| list_of(l, &path).map(|(list, i)| list.remove(i)));
+                    (gone, l.len() as u32)
                 });
+                if let Some(item) = gone {
+                    if msg == MM_REMOVEITEM {
+                        wm.release_submenus(root, item);
+                    } else {
+                        delete_item_bitmaps(&mut wm, &item);
+                    }
+                }
+                wm.size_popup_menu(root);
                 wm.prune_pulldown_handles(root);
                 let frame = wm.find_frame_for_hwnd(root);
                 wm.mark_dirty(frame);
@@ -578,6 +706,7 @@ impl Loader {
         };
         if result {
             let mut wm = self.shared.window_mgr.lock_or_recover();
+            wm.size_popup_menu(root);
             let frame = wm.find_frame_for_hwnd(root);
             wm.mark_dirty(frame);
         }
@@ -595,21 +724,24 @@ impl Loader {
         let (sub, handle) = (long(MENUITEM_SUBMENU as usize), menuitem_handle(&raw));
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let children = wm.submenu_items(sub, menu);
+        if children.is_none() && style & MIS_SUBMENU != 0 && sub != 0 && !wm.is_own_submenu(menu, sub) { return false; }
         if let Some(c) = &children {
-            let replaced = wm.menu_list(menu).and_then(|l| {
-                let path = item_path(l, id, deep)?;
-                let mut it = l.get(path[0])?;
-                for &i in &path[1..] { it = it.children.get(i)?; }
-                Some(tree_count(&it.children))
-            }).unwrap_or(0);
+            let replaced = wm.menu_list(menu).and_then(|l| Some(tree_count(&item_along(l, &item_path(l, id, deep)?)?.children))).unwrap_or(0);
             if !wm.menu_has_room(menu, c, 0, replaced) { return false; }
         }
         let Some(l) = wm.menu_list_mut(menu) else { return false };
         let Some(path) = item_path(l, id, deep) else { return false };
         let Some(item) = item_at(l, &path) else { return false };
         (item.style, item.attr, item.handle) = (style, attr, handle);
-        if let Some(c) = children { item.children = c; }
+        // Its submenu goes when another comes, or none is left to it; one
+        // the program has the window of lives on there.
+        let given = children.is_some();
+        let old = (given || style & MIS_SUBMENU == 0 && sub == 0).then(|| MenuItem {
+            children: std::mem::replace(&mut item.children, children.unwrap_or_default()), ..item.clone()
+        });
         let root = wm.menu_root(menu);
+        if let Some(old) = old { wm.release_submenus(root, old); }
+        if given && wm.is_loose_menu(sub) && wm.names_one_item(root, id) { wm.adopt_submenu(sub, root, id); }
         wm.prune_pulldown_handles(root);
         true
     }
@@ -621,23 +753,29 @@ impl Loader {
     fn menu_select_item(&self, menu: u32, id: u16, deep: bool, dismiss: bool) -> bool {
         use super::pm_menubar::{chosen_message, MenuItemRef, MenuMode, Path};
         if id == MIT_NONE as u16 {
-            self.end_menu_mode(menu);
+            self.end_menu_mode(menu, true);
             return true;
         }
         let found = {
             let wm = self.shared.window_mgr.lock_or_recover();
             wm.get_window(menu).and_then(|w| {
                 let path = item_path(&w.menu_items, id, deep)?;
-                let mut item = w.menu_items.get(path[0])?;
-                for &i in &path[1..] { item = item.children.get(i)?; }
-                Some((path, item.style))
+                let item = item_along(&w.menu_items, &path)?;
+                let command = !item.has_submenu() && super::pm_menubar::selectable(item);
+                Some((path, item.style, command, wm.menu_is_popup(menu)))
             })
         };
-        let Some((path, style)) = found else { return false };
+        let Some((path, style, command, popup)) = found else { return false };
         if dismiss {
-            self.end_menu_mode(menu);
+            // Only what the user could choose is chosen with it.
+            self.end_menu_mode(menu, true);
+            if !command { return true; }
             let (msg, mp1, _) = chosen_message(MenuItemRef { id, style });
             self.post_menu_command(menu, msg, mp1, super::pm_dialog::command_mp2(CMDSRC_MENU, false));
+            return true;
+        }
+        if popup {
+            self.popup_select(menu, Some(id.into()));
             return true;
         }
         let row = path.get(1).copied();
@@ -720,16 +858,21 @@ impl Loader {
             if ptext.is_null() { String::new() } else { self.string_cp_at(ptext, cp) }
         } else { String::new() };
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        let children = wm.submenu_items(sub, menu).unwrap_or_default();
+        let given = wm.submenu_items(sub, menu);
+        // (Without MIS_SUBMENU the field may hold anything.)
+        if given.is_none() && sub != 0 && style & MIS_SUBMENU != 0 { return MIT_ERROR_REPLY; }
+        let adopt = given.is_some() && wm.is_loose_menu(sub);
+        let children = given.unwrap_or_default();
         if !wm.menu_has_room(menu, &children, 1, 0) { return MIT_ERROR_REPLY; }
         let root = wm.menu_root(menu);
         let Some(l) = wm.menu_list_mut(menu) else { return MIT_ERROR_REPLY };
         let at = if pos == MIT_END || pos < 0 { l.len() } else { (pos as usize).min(l.len()) };
         let handle = menuitem_handle(&raw);
         l.insert(at, MenuItem { id, style, attr, text, children, image: None, row_h: 0, col_w: 0, handle });
+        if adopt && wm.names_one_item(root, id) { wm.adopt_submenu(sub, root, id); }
         let frame = wm.find_frame_for_hwnd(root);
         wm.mark_dirty(frame);
-        wm.size_popup_menu(menu);
+        wm.size_popup_menu(root);
         at as u32
     }
 }
@@ -932,8 +1075,8 @@ mod tests {
         mi.extend_from_slice(&menu.to_le_bytes());
         mi.extend_from_slice(&[0; 4]);
         l.guest_write_bytes(pitem, &mi).unwrap();
-        send(&l, sub, MM_INSERTITEM, pitem, 0);
-        assert_eq!(total(&l), before + 1, "the item, but not a copy of its own menu");
+        assert_eq!(send(&l, sub, MM_INSERTITEM, pitem, 0), MIT_ERROR_REPLY);
+        assert_eq!(total(&l), before, "no copy of its own menu");
         // A chain of nested items stops at MAX_MENU_DEPTH.
         let deep = (0..40u16).fold(Vec::new(), |inner, i| vec![MenuItem { id: 500 + i, style: MIS_TEXT, attr: 0,
             text: String::new(), children: inner, image: None, row_h: 0, col_w: 0, handle: 0 }]);
@@ -941,11 +1084,148 @@ mod tests {
             let wm = l.shared.window_mgr.lock_or_recover();
             assert!(!wm.menu_has_room(sub, &deep, 1, 0), "too deep");
             assert!(wm.menu_has_room(sub, &[], 1, 0));
-            assert_eq!(wm.popup_items(sub).map(|(i, _)| i.len()), Some(3), "the pull-down's own rows");
+            assert_eq!(wm.popup_items(sub).map(|(i, _)| i.len()), Some(2), "the pull-down's own rows");
         }
         // Deleting item 1 destroys its handle.
         send(&l, menu, MM_DELETEITEM, 1, 0);
         assert!(l.shared.window_mgr.lock_or_recover().get_window(sub).is_none(), "the handle is gone");
+    }
+
+    /// A `MENUITEM` with these fields at `at`.
+    fn put_item(l: &Loader, at: u32, style: u16, id: u16, sub: u32) {
+        let mut mi = Vec::new();
+        for v in [MIT_END as u16, style, 0, id] { mi.extend_from_slice(&v.to_le_bytes()); }
+        mi.extend_from_slice(&sub.to_le_bytes());
+        mi.extend_from_slice(&[0; 4]);
+        l.guest_write_bytes(at, &mi).unwrap();
+        l.guest_write_bytes(at + 0x100, b"Text\0").unwrap();
+    }
+
+    /// `hwndSubMenu` of item `id` of `menu`.
+    fn submenu_of(l: &Loader, menu: u32, id: u32) -> u32 {
+        assert_eq!(send(l, menu, MM_QUERYITEM, id | 1 << 16, 0x0010_0800), 1);
+        l.guest_read::<u32>(0x0010_0808).unwrap()
+    }
+
+    fn new_menu(l: &Loader) -> u32 {
+        l.shared.window_mgr.lock_or_recover().create_window("#Menu".into(), HWND_OBJECT, 0)
+    }
+
+    /// A submenu keeps its window while its item is there, also when all
+    /// its items go or when it never had one, so a program fills it again.
+    #[test]
+    fn an_empty_submenu_can_be_filled() {
+        let (l, _, menu) = fixture();
+        let pitem = 0x0010_0000;
+        let sub = submenu_of(&l, menu, 1);
+        for id in [11, 12] { send(&l, sub, MM_DELETEITEM, id, 0); }
+        assert_eq!(send(&l, sub, MM_QUERYITEMCOUNT, 0, 0), 0);
+        assert_eq!(submenu_of(&l, menu, 1), sub);
+        put_item(&l, pitem, MIS_TEXT, 13, 0);
+        assert_eq!(send(&l, sub, MM_INSERTITEM, pitem, pitem + 0x100), 0);
+        put_item(&l, pitem, MIS_TEXT | MIS_SUBMENU, 3, 0);
+        assert_ne!(send(&l, menu, MM_INSERTITEM, pitem, pitem + 0x100), MIT_ERROR_REPLY);
+        let new = submenu_of(&l, menu, 3);
+        assert_ne!(new, 0, "a submenu empty from the start");
+        put_item(&l, pitem, MIS_TEXT, 31, 0);
+        assert_eq!(send(&l, new, MM_INSERTITEM, pitem, pitem + 0x100), 0);
+        assert_eq!(send(&l, menu, MM_ITEMPOSITIONFROMID, 31 | 1 << 16, 0), 0);
+    }
+
+    /// The menu given as `hwndSubMenu` is the item's submenu from then on:
+    /// what is put into it later shows, at any depth, and MM_QUERYITEM
+    /// gives it back.
+    #[test]
+    fn a_menu_built_from_the_top_down_has_its_items() {
+        let (l, _, menu) = fixture();
+        let pitem = 0x0010_0000;
+        let (file, recent) = (new_menu(&l), new_menu(&l));
+        put_item(&l, pitem, MIS_TEXT | MIS_SUBMENU, 60, recent);
+        send(&l, file, MM_INSERTITEM, pitem, pitem + 0x100);
+        put_item(&l, pitem, MIS_TEXT | MIS_SUBMENU, 50, file);
+        assert_eq!(send(&l, menu, MM_INSERTITEM, pitem, pitem + 0x100), 2);
+        assert_eq!((submenu_of(&l, menu, 50), submenu_of(&l, menu, 60)), (file, recent));
+        put_item(&l, pitem, MIS_TEXT, 61, 0);
+        assert_eq!(send(&l, recent, MM_INSERTITEM, pitem, pitem + 0x100), 0);
+        put_item(&l, pitem, MIS_TEXT, 51, 0);
+        assert_eq!(send(&l, file, MM_INSERTITEM, pitem, pitem + 0x100), 1);
+        assert_eq!(send(&l, menu, MM_ITEMPOSITIONFROMID, 61 | 1 << 16, 0), 0);
+        assert_eq!(send(&l, menu, MM_ITEMPOSITIONFROMID, 51 | 1 << 16, 0), 1);
+        // MM_QUERYITEM, change, MM_SETITEM with the same submenu keeps it.
+        send(&l, menu, MM_QUERYITEM, 50, pitem);
+        assert_eq!(send(&l, menu, MM_SETITEM, 0, pitem), 1);
+        assert_eq!(send(&l, file, MM_QUERYITEMCOUNT, 0, 0), 2);
+        // A submenu that is no menu is an error, but only for MIS_SUBMENU.
+        put_item(&l, pitem, MIS_TEXT | MIS_SUBMENU, 70, 0x7777);
+        assert_eq!(send(&l, menu, MM_INSERTITEM, pitem, pitem + 0x100), MIT_ERROR_REPLY);
+        put_item(&l, pitem, MIS_TEXT, 70, 0x7777);
+        assert_eq!(send(&l, menu, MM_INSERTITEM, pitem, pitem + 0x100), 3);
+    }
+
+    /// MM_REMOVEITEM leaves the item's submenu to the program, with its
+    /// own submenus, to insert again elsewhere; MM_DELETEITEM destroys it.
+    #[test]
+    fn a_removed_items_submenu_lives_on() {
+        let (l, _, menu) = fixture();
+        let pitem = 0x0010_0000;
+        let (file, recent) = (new_menu(&l), new_menu(&l));
+        put_item(&l, pitem, MIS_TEXT | MIS_SUBMENU, 60, recent);
+        send(&l, file, MM_INSERTITEM, pitem, pitem + 0x100);
+        put_item(&l, pitem, MIS_TEXT | MIS_SUBMENU, 50, file);
+        send(&l, menu, MM_INSERTITEM, pitem, pitem + 0x100);
+        assert_eq!(send(&l, menu, MM_REMOVEITEM, 50, 0), 2);
+        assert_eq!(send(&l, file, MM_QUERYITEMCOUNT, 0, 0), 1);
+        assert_eq!(submenu_of(&l, file, 60), recent);
+        assert_eq!(l.shared.window_mgr.lock_or_recover().get_window(file).unwrap().parent, HWND_OBJECT);
+        // Elsewhere: into another submenu.
+        let sub = submenu_of(&l, menu, 1);
+        put_item(&l, pitem, MIS_TEXT | MIS_SUBMENU, 50, file);
+        assert_eq!(send(&l, sub, MM_INSERTITEM, pitem, pitem + 0x100), 2);
+        assert_eq!(submenu_of(&l, menu, 50), file);
+        put_item(&l, pitem, MIS_TEXT, 61, 0);
+        send(&l, recent, MM_INSERTITEM, pitem, pitem + 0x100);
+        assert_eq!(send(&l, menu, MM_ITEMPOSITIONFROMID, 61 | 1 << 16, 0), 0);
+        send(&l, menu, MM_DELETEITEM, 50 | 1 << 16, 0);
+        let wm = l.shared.window_mgr.lock_or_recover();
+        assert!(wm.get_window(file).is_none() && wm.get_window(recent).is_none(), "both destroyed");
+    }
+
+    /// The selection is the keyboard's, the pointer's, or a shown pop-up
+    /// menu's; the items on the way to it are MIA_HILITED with it.
+    #[test]
+    fn the_selection_is_told_whoever_made_it() {
+        use super::super::pm_menubar::{HOVER_ROW_KEY, OPEN_ITEM_KEY};
+        let (l, _, menu) = fixture();
+        let deep = 1 << 16;
+        let sub = submenu_of(&l, menu, 1);
+        let set = |k: i32, v: u32| { l.shared.window_mgr.lock_or_recover().get_window_mut(menu).unwrap().control_state.insert(k, v); };
+        let lit = |id: u32| send(&l, menu, MM_QUERYITEMATTR, id | deep, MIA_HILITED.into()) != 0;
+        set(OPEN_ITEM_KEY, 1);
+        assert_eq!(send(&l, menu, MM_QUERYSELITEMID, deep, 0), 1, "the pull-down the pointer opened");
+        assert_eq!(send(&l, sub, MM_QUERYSELITEMID, deep, 0), MIT_NONE as u32, "nothing in it yet");
+        set(HOVER_ROW_KEY, 2);
+        assert_eq!(send(&l, menu, MM_QUERYSELITEMID, deep, 0), 12);
+        assert_eq!(send(&l, menu, MM_QUERYSELITEMID, 0, 0), 1);
+        assert_eq!(send(&l, sub, MM_QUERYSELITEMID, 0, 0), 12);
+        assert_eq!((lit(1), lit(12), lit(11)), (true, true, false));
+        // MM_ENDMENUMODE ends the pointer's work too.
+        let end = |dismiss: u32| { l.dispatch_builtin_control(menu, MM_ENDMENUMODE, dismiss, 0); };
+        end(0);
+        assert_eq!(send(&l, menu, MM_QUERYSELITEMID, deep, 0), 12, "FALSE: the pull-down stays");
+        end(1);
+        assert_eq!(send(&l, menu, MM_QUERYSELITEMID, deep, 0), MIT_NONE as u32);
+        let wm = || l.shared.window_mgr.lock_or_recover();
+        wm().popup_menu_selected(menu, Some(11));
+        assert_eq!(send(&l, menu, MM_QUERYSELITEMID, deep, 0), 11);
+        wm().popup_menu_selected(menu, None);
+        assert_eq!(send(&l, menu, MM_QUERYSELITEMID, deep, 0), MIT_NONE as u32);
+        let (tx, rx) = crate::gui::create_gui_channel();
+        wm().gui_tx = Some(tx);
+        wm().popup_menu_selected(menu, Some(11));
+        end(1);
+        assert!(matches!(rx.try_iter().next(), Some(crate::gui::GUIMessage::PopupSelect { item: None, .. })), "the GUI closes it");
+        wm().popup_menu_closed(menu);
+        assert!(!wm().menu_is_popup(menu));
     }
 
     #[test]

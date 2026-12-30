@@ -29,6 +29,10 @@ impl super::Loader {
         // check only: the template is read from guest memory first;
         // create_menu_window looks the parent up again under its lock.
         if !self.pm_check_hwnd(vcpu_id, hwnd_parent, true) { return ApiResult::Normal(0); }
+        // (NULL is a menu without items yet.)
+        if !pvmt.is_null() && self.prefix_at(pvmt, MENU_TEMPLATE_MIN as usize).len() < MENU_TEMPLATE_MIN as usize {
+            return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
+        }
         let items = self.read_menu_template_at(pvmt);
         debug!("  [VCPU {}] WinCreateMenu: {} top-level items from pvmt={:x?}",
                vcpu_id, items.len(), pvmt);
@@ -44,7 +48,9 @@ impl super::Loader {
         if !self.pm_check_hwnd(vcpu_id, hwnd_frame, true) { return ApiResult::Normal(0); }
         debug!("  [VCPU {}] WinLoadMenu hwnd_frame={} id={}", vcpu_id, hwnd_frame, id_menu);
 
-        let items = self.load_menu_resource(hmod, id_menu, vcpu_id).unwrap_or_default();
+        // Warpine's own (unverified): no menu without the resource, as for
+        // a dialog; the page names no value for a failure.
+        let Some(items) = self.load_menu_resource(hmod, id_menu, vcpu_id) else { return self.pm_fail(vcpu_id, PMERR_RESOURCE_NOT_FOUND) };
         // As in PM, the frame shows the new menu once it is sent
         // WM_UPDATEFRAME(FCF_MENU).
         ApiResult::Normal(self.create_menu_window(vcpu_id, hwnd_frame, items))
@@ -53,7 +59,7 @@ impl super::Loader {
     /// Parse the RT_MENU resource `id_menu` of module `hmod` (0 = the
     /// executable) into a menu item tree; `None` when there is none.
     pub(super) fn load_menu_resource(&self, hmod: u32, id_menu: u32, vcpu_id: u32) -> Option<Vec<MenuItem>> {
-        let res = self.shared.resource_mgr.lock_or_recover().find(hmod, RT_MENU, id_menu as u16);
+        let res = u16::try_from(id_menu).ok().and_then(|id| self.shared.resource_mgr.lock_or_recover().find(hmod, RT_MENU, id));
         match res {
             Some((guest_addr, size)) => {
                 let parsed = self.parse_menu_template(guest_addr, size);

@@ -137,6 +137,11 @@ pub struct PopupItem {
     pub separator: bool,
     /// The cascade the item opens (`MIS_SUBMENU`); empty for other items.
     pub submenu: Vec<PopupItem>,
+    /// Whether it opens a cascade: also one that is empty until its owner
+    /// fills it (`WM_INITMENU`).
+    pub cascades: bool,
+    /// An `MIS_STATIC` item: shown as others, and never chosen.
+    pub fixed: bool,
     /// A conditional cascade's default (`MS_CONDITIONALCASCADE`): choosing
     /// the item (a click, Enter, its mnemonic) chooses this item of its
     /// cascade instead of opening it.
@@ -147,7 +152,7 @@ impl PopupItem {
     /// An item that can be chosen when `enabled`.
     pub fn new(id: u32, text: &str, accel: &str, enabled: bool) -> PopupItem {
         PopupItem { id, text: text.into(), accel: accel.into(), enabled, checked: false, separator: false,
-                    submenu: Vec::new(), default: None }
+                    submenu: Vec::new(), cascades: false, fixed: false, default: None }
     }
 
     /// A horizontal rule between groups of items.
@@ -163,12 +168,17 @@ impl PopupItem {
     /// The item opening the cascade `submenu`, choosing its item `default`
     /// instead when it has one.
     pub fn with_submenu(self, submenu: Vec<PopupItem>, default: Option<u32>) -> PopupItem {
-        PopupItem { submenu, default, ..self }
+        PopupItem { submenu, cascades: true, default, ..self }
+    }
+
+    /// The item for information only when `fixed`.
+    pub fn fixed(self, fixed: bool) -> PopupItem {
+        PopupItem { fixed, ..self }
     }
 
     /// Whether the item can be selected and chosen.
     fn selectable(&self) -> bool {
-        self.enabled && !self.separator
+        self.enabled && !self.separator && !self.fixed
     }
 
     /// The mnemonic letter (after `~`), lowercase.
@@ -263,7 +273,7 @@ fn menu_size(items: &[PopupItem], desktop: (i32, i32), spec: FontSpec) -> (i32, 
     let text_w = items.iter().filter(|i| !i.separator)
         .map(|i| font::text_width(&menu_label(&i.text), spec)).max().unwrap_or(0);
     let accel_w = items.iter().map(|i| font::text_width(&i.accel, spec)).max().unwrap_or(0);
-    let arrow_w = if items.iter().any(|i| !i.submenu.is_empty()) { SUBMENU_ARROW_X } else { 0 };
+    let arrow_w = if items.iter().any(|i| i.cascades) { SUBMENU_ARROW_X } else { 0 };
     let w = 2 * POPUP_EDGE + POPUP_CHECK_W + text_w
         + if accel_w > 0 { POPUP_ACCEL_GAP + accel_w } else { 0 } + POPUP_RIGHT_PAD + arrow_w;
     let row_h = popup_row_h(spec);
@@ -436,8 +446,7 @@ impl PopupMenu {
         let mut placed = vec![self.resized(first, items)];
         for level in levels {
             let parent = placed.last().expect("the pop-up menu");
-            let sub = parent.items.get(level.from).map(|i| i.submenu.clone()).unwrap_or_default();
-            if sub.is_empty() { break; }
+            let Some(sub) = parent.items.get(level.from).filter(|i| i.cascades).map(|i| i.submenu.clone()) else { break };
             let level = self.resized(level, sub);
             placed.push(level);
         }
@@ -460,7 +469,7 @@ impl PopupMenu {
         self.close_below(level);
         let parent = &self.levels[level];
         let items = parent.items[index].submenu.clone();
-        if items.is_empty() || level >= POPUP_MAX_CASCADES { return; }
+        if !parent.items[index].cascades || level >= POPUP_MAX_CASCADES { return; }
         let (w, h) = menu_size(&items, self.desktop, self.face);
         let mut x = parent.rect.x1;
         if x + w > self.desktop.0 { x = parent.rect.x0 - w; }
@@ -478,7 +487,7 @@ impl PopupMenu {
         let item = &self.levels[level].items[index];
         if !item.selectable() { return PopupAction::Stay; }
         if let Some(id) = item.default { return PopupAction::Choose(id); }
-        if item.submenu.is_empty() { return PopupAction::Choose(item.id); }
+        if !item.cascades { return PopupAction::Choose(item.id); }
         self.open_cascade(level, index, keyboard);
         PopupAction::Stay
     }
@@ -496,7 +505,7 @@ impl PopupMenu {
             }
             PopupKey::Right => {
                 if let Some(i) = self.levels[d].selected
-                    && self.levels[d].items[i].selectable() && !self.levels[d].items[i].submenu.is_empty() {
+                    && self.levels[d].items[i].selectable() && self.levels[d].items[i].cascades {
                     self.open_cascade(d, i, true);
                 }
                 PopupAction::Stay
@@ -523,7 +532,7 @@ impl PopupMenu {
             PopupKey::Char(c) => {
                 let c = c.to_lowercase().next().unwrap_or(c);
                 match self.levels[d].items.iter().position(|i| !i.separator && i.mnemonic() == Some(c)) {
-                    Some(i) if self.levels[d].items[i].enabled => {
+                    Some(i) if self.levels[d].items[i].selectable() => {
                         self.select(d, Some(i));
                         self.activate(d, i, true)
                     }
@@ -542,7 +551,7 @@ impl PopupMenu {
         match self.hit(x, y) {
             Some((n, Some(i))) if self.levels[n].items[i].selectable() => {
                 self.select(n, Some(i));
-                if self.levels[n].items[i].submenu.is_empty() {
+                if !self.levels[n].items[i].cascades {
                     self.close_below(n);
                 } else {
                     self.open_cascade(n, i, false);
@@ -675,7 +684,7 @@ fn render_level(cv: &mut Canvas, level: &Level, at: (i32, i32), colors: &MenuCol
         let text_top = oy + top + (level.row_h - font::metrics(spec).line_height) / 2;
         cv.text(ox + POPUP_EDGE + POPUP_CHECK_W, text_top, &menu_label(&item.text), color, spec);
         let mut right = w - POPUP_EDGE - POPUP_RIGHT_PAD;
-        if !item.submenu.is_empty() {
+        if item.cascades {
             draw_submenu_arrow(cv, ox + w - POPUP_EDGE - SUBMENU_ARROW_X, oy + top + level.row_h / 2, color);
             right -= SUBMENU_ARROW_X;
         }
