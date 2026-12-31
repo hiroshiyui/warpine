@@ -7821,7 +7821,7 @@ fn gui_pm_error_test_reports_last_errors() {
 /// as the help window's title.
 #[test]
 fn gui_pm_help_test_follows_the_help_tables() {
-    assert_scripted_checks_pass_env("samples/pm_help_test/pm_help_test.exe", "pm_help_test", 22, "8000 quit\n", &[]);
+    assert_scripted_checks_pass_env("samples/pm_help_test/pm_help_test.exe", "pm_help_test", 59, "8000 quit\n", &[]);
 }
 
 /// pm_wcmenu_test: `WinCreateWindow(WC_MENU)` makes a menu from the

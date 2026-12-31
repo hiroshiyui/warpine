@@ -11,17 +11,18 @@ const BEGIN: &str = "<!-- pm-messages:begin (gen_compat render) -->";
 const END: &str = "<!-- pm-messages:end -->";
 /// What the names of the SDK's headers begin with that have to be listed.
 /// A chapter gone through adds its own.
-const LISTED: [&str; 60] = [
+const LISTED: [&str; 61] = [
     "PL_", "WM_", "CS_", "WS_",
     "BM_", "BN_", "BS_", "BDS_", "SM_", "SS_", "EM_", "EN_", "ES_", "LM_", "LN_", "LS_", "CBM_", "CBN_", "CBS_",
     "MM_", "MS_", "MIS_", "MIA_", "MLM_", "MLN_", "MLS_", "SBM_", "SBS_", "SB_",
     "SPBM_", "SPBN_", "SPBS_", "SPBQ_", "TBM_", "FDM_", "FNTM_", "FDS_", "FNTS_", "DLGC_",
     "CM_", "CN_", "CCS_", "CV_", "CA_", "CFA_", "CRA_", "BKM_", "BKN_", "BKS_", "SLM_", "SLN_", "SLS_",
-    "CSM_", "CSN_", "CSS_", "VM_", "VN_", "VS_", "VIA_", "DM_",
+    "CSM_", "CSN_", "CSS_", "VM_", "VN_", "VS_", "VIA_", "DM_", "HM_",
 ];
 /// Names that begin so and are GPI's: the mixes of colours, the flag of a
-/// bit map to be made, the character modes and the drawing modes.
-const NOT_LISTED: [&str; 14] = ["DM_ERROR", "DM_DRAW", "DM_RETAIN", "DM_DRAWANDRETAIN", "CM_MODE1", "CM_MODE2", "CM_MODE3", "BM_DEFAULT", "BM_OR", "BM_OVERPAINT", "BM_LEAVEALONE", "BM_SRCTRANSPARENT", "BM_DESTTRANSPARENT", "CBM_INIT"];
+/// bit map to be made, the character modes and the drawing modes; and what
+/// HM_DISPLAY_HELP's parameters mean, with the number the HM_ ones count from.
+const NOT_LISTED: [&str; 17] = ["HM_MSG_BASE", "HM_RESOURCEID", "HM_PANELNAME", "DM_ERROR", "DM_DRAW", "DM_RETAIN", "DM_DRAWANDRETAIN", "CM_MODE1", "CM_MODE2", "CM_MODE3", "BM_DEFAULT", "BM_OR", "BM_OVERPAINT", "BM_LEAVEALONE", "BM_SRCTRANSPARENT", "BM_DESTTRANSPARENT", "CBM_INIT"];
 
 /// What becomes of a message or style.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

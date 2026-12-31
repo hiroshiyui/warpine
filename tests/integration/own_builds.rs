@@ -1228,7 +1228,7 @@ fn we_pm_program(compiler: &str) {
                      "WinSetRect and WinInflateRect change one there", "WinQueryWindowText writes a buffer there, as long as the call says"] {
             assert!(out.contains(&format!("we_pm_test: {line}: ok")), "{compiler}: {line}\n{out}");
         }
-        "we_pm_test: done 94/94"
+        "we_pm_test: done 96/96"
     };
     assert!(!out.contains("FAIL") && out.contains(done), "{compiler}:\n{out}");
     assert_eq!(code, 0, "{compiler}:\n{out}");

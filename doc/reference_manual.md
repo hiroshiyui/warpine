@@ -3543,9 +3543,9 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `DrgGetPS` | `INVALID_HWND`, `NOT_DRAGGING` |
 | `DrgLazyDrag` | *`ALREADY_DRAGGING`*, *`INVALID_HWND`*, *`INVALID_PARAMETERS`* |
 | `DrgLazyDrop` | *`INVALID_HWND`*, *`INVALID_PARAMETERS`*, *`NOT_DRAGGING`* |
-| `DrgPostTransferMsg`, `WinEnablePhysInput`, `WinGetMaxPosition`, `WinGetMinPosition`, `WinIsPhysInputEnabled`, `WinLockWindowUpdate`, `WinPopupMenu`, `WinQueryDlgItemTextLength` | *`INVALID_HWND`* |
+| `DrgPostTransferMsg`, `WinAssociateHelpInstance`, `WinDestroyHelpInstance`, `WinEnablePhysInput`, `WinGetMaxPosition`, `WinGetMinPosition`, `WinIsPhysInputEnabled`, `WinLoadHelpTable`, `WinLockWindowUpdate`, `WinPopupMenu`, `WinQueryDlgItemTextLength` | *`INVALID_HWND`* |
 | `DrgPushDraginfo` | `ACCESS_DENIED`, *`INVALID_HWND`* |
-| `DrgQueryDragStatus`, `DrgQueryDraginfoPtr`, `DrgQueryDraginfoPtrFromHwnd`, `WinCheckInput`, `WinCloseClipbrd`, `WinCopyRect`, `WinCreateAtomTable`, `WinDefFileDlgProc`, `WinDefFontDlgProc`, `WinDeleteLibrary`, `WinDeleteProcedure`, `WinEmptyClipbrd`, `WinEnumClipbrdFmts`, `WinEqualRect`, `WinFreeErrorInfo`, `WinFreeFileDlgList`, `WinGetCurrentTime`, `WinGetErrorInfo`, `WinGetLastError`, `WinInSendMsg`, `WinInflateRect`, `WinInitialize`, `WinIntersectRect`, `WinIsRectEmpty`, `WinIsThreadActive`, `WinLoadLibrary`, `WinLoadProcedure`, `WinMakePoints`, `WinMakeRect`, `WinOffsetRect`, `WinOpenClipbrd`, `WinPtInRect`, `WinQueryClipbrdData`, `WinQueryClipbrdFmtInfo`, `WinQueryClipbrdOwner`, `WinQueryClipbrdViewer`, `WinQueryQueueStatus`, `WinQuerySystemAtomTable`, `WinQueryVersion`, `WinRegisterCircularSlider`, `WinRequestMutexSem`, `WinSetRect`, `WinSetRectEmpty`, `WinSubtractRect`, `WinTerminate`, `WinUnionRect`, `WinWaitEventSem`, `WinWaitMuxWaitSem` | none |
+| `DrgQueryDragStatus`, `DrgQueryDraginfoPtr`, `DrgQueryDraginfoPtrFromHwnd`, `WinCheckInput`, `WinCloseClipbrd`, `WinCopyRect`, `WinCreateAtomTable`, `WinDefFileDlgProc`, `WinDefFontDlgProc`, `WinDeleteLibrary`, `WinDeleteProcedure`, `WinEmptyClipbrd`, `WinEnumClipbrdFmts`, `WinEqualRect`, `WinFreeErrorInfo`, `WinFreeFileDlgList`, `WinGetCurrentTime`, `WinGetErrorInfo`, `WinGetLastError`, `WinInSendMsg`, `WinInflateRect`, `WinInitialize`, `WinIntersectRect`, `WinIsRectEmpty`, `WinIsThreadActive`, `WinLoadLibrary`, `WinLoadProcedure`, `WinMakePoints`, `WinMakeRect`, `WinOffsetRect`, `WinOpenClipbrd`, `WinPtInRect`, `WinQueryClipbrdData`, `WinQueryClipbrdFmtInfo`, `WinQueryClipbrdOwner`, `WinQueryClipbrdViewer`, `WinQueryHelpInstance`, `WinQueryQueueStatus`, `WinQuerySystemAtomTable`, `WinQueryVersion`, `WinRegisterCircularSlider`, `WinRequestMutexSem`, `WinSetRect`, `WinSetRectEmpty`, `WinSubtractRect`, `WinTerminate`, `WinUnionRect`, `WinWaitEventSem`, `WinWaitMuxWaitSem` | none |
 | `DrgQueryDraginfoPtrFromDragitem`, `DrgQueryDragitem`, `DrgQueryDragitemCount`, `DrgQueryDragitemPtr`, `DrgSetDragitem`, `DrgVerifyNativeRMF`, `DrgVerifyRMF`, `DrgVerifyTrueType`, `DrgVerifyTypeSet`, `WinQueryCpList` | *`INVALID_PARAMETERS`* |
 | `DrgReallocDraginfo` | *`ALREADY_DRAGGING`*, *`INSUFFICIENT_MEMORY`*, *`INVALID_PARAMETERS`* |
 | `DrgReleasePS` | `INV_HPS` |
@@ -3593,6 +3593,8 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `WinCreateCursor`, `WinMessageBox`, `WinMessageBox2` | `INVALID_FLAG`, `INVALID_HWND`, *`NO_MSG_QUEUE`* |
 | `WinCreateDlg` | `ATOM_NAME_NOT_FOUND`, `INVALID_HWND`, `INVALID_INTEGER_ATOM`, *`INVALID_PARAMETERS`* |
 | `WinCreateFrameControls`, `WinInvalidateRect`, `WinSetMultWindowPos`, `WinSetWindowPos`, `WinValidateRect` | `INVALID_FLAG`, `INVALID_HWND` |
+| `WinCreateHelpInstance` | *`INVALID_PARM`* |
+| `WinCreateHelpTable` | *`INVALID_HWND`*, *`INVALID_PARM`* |
 | `WinCreateMenu`, `WinMapDlgPoints`, `WinQueryDlgItemShort`, `WinQueryDlgItemText`, `WinQueryWindowRect`, `WinQueryWindowText`, `WinSubstituteStrings` | `INVALID_HWND`, *`INVALID_PARAMETERS`* |
 | `WinCreateMsgQueue` | `MSG_QUEUE_ALREADY_EXISTS` |
 | `WinCreatePointer`, `WinCreatePointerIndirect` | `INVALID_HWND`, *`INVALID_PARAMETERS`*, *`INV_HBITMAP`* |
@@ -4151,6 +4153,27 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `DM_RENDERFILE`, `DM_FILERENDERED` | missing | DrgDragFiles does not ask the program to make the files (`fSourceRender`) |
 | `DM_DISCARDOBJECT`, `DM_PRINTOBJECT` | missing | the Trash Bin and the printers take files, and ask no source to do it itself |
 | `DM_PRINT` | missing | the older form of DM_PRINTOBJECT |
+
+**Help**
+
+| Names | | What |
+|---|---|---|
+| `HM_DISPLAY_HELP`, `HM_DISMISS_WINDOW` | stable | show a panel, by its number or name, and take the help window away; HMERR_PANEL_NOT_FOUND where there is none |
+| `HM_EXT_HELP`, `HM_GENERAL_HELP`, `HM_KEYS_HELP`, `HM_HELP_CONTENTS`, `HM_HELP_INDEX` | stable | show that panel or list; an HMERR_* code when it cannot |
+| `HM_SET_ACTIVE_WINDOW` | stable | whose help it is from now on; the help window is not placed beside the second one |
+| `HM_LOAD_HELP_TABLE`, `HM_CREATE_HELP_TABLE` | stable | as WinLoadHelpTable and WinCreateHelpTable |
+| `HM_SET_HELP_WINDOW_TITLE`, `HM_SET_SHOW_PANEL_ID` | stable | the caption: that title, the panel's, and its number when that is wanted |
+| `HM_REPLACE_HELP_FOR_HELP`, `HM_REPLACE_USING_HELP` | stable | the panel for the Help menu's Using help |
+| `HM_SET_HELP_LIBRARY_NAME` | stable | the libraries searched from now on |
+| `HM_SET_COVERPAGE_SIZE` | stable | the help window's size, now and when it is made |
+| `HM_QUERY` | stable | the instance, the help window, its viewer; the panel's number. Warpine has no windows for the library list and the pages viewed, and no groups: 0 |
+| `HM_ERROR` | stable | help the user asked for could not be shown: sent to the active window |
+| `HM_HELPSUBITEM_NOT_FOUND`, `HM_QUERY_KEYS_HELP`, `HM_EXT_HELP_UNDEFINED`, `HM_GENERAL_HELP_UNDEFINED` | stable | what the help tables do not say is asked of the active window |
+| `HM_INFORM` | stable | a link of the kind `reftype=inform` was chosen: posted |
+| `HM_TUTORIAL`, `HM_ACTIONBAR_COMMAND` | missing | the help window's menu bar has neither a Tutorial nor items of the program's (`HELPINIT.idActionBar`) |
+| `HM_CONTROL`, `HM_NOTIFY` | missing | the help window has no push buttons, and does not tell what it shows |
+| `HM_SET_OBJCOM_WINDOW`, `HM_UPDATE_OBJCOM_WINDOW_CHAIN`, `HM_QUERY_DDF_DATA`, `HM_INVALIDATE_DDF_DATA` | missing | a program does not make panels itself (the Ddf* calls) |
+| `HM_SET_USERDATA` | missing | no public header names what HM_QUERY gives it back by |
 
 <!-- pm-messages:end -->
 

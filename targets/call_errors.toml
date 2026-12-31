@@ -2143,6 +2143,24 @@ PMERR_NOT_DRAGGING = "own: no lazy drag is in progress"
 PMERR_INVALID_HWND = "own: no such window"
 PMERR_INVALID_PARAMETERS = "own: an operation other than copying and moving; a path or types that cannot be read"
 
+# Help (HELPMGR). What a help instance answers a message with is an HMERR_*
+# code, and leaves none.
+
+[WinQueryHelpInstance]
+
+[WinCreateHelpInstance]
+PMERR_INVALID_PARM = "own: no HELPINIT, or one that cannot be written"
+
+[WinDestroyHelpInstance, WinLoadHelpTable]
+PMERR_INVALID_HWND = "own: no such help instance"
+
+[WinAssociateHelpInstance]
+PMERR_INVALID_HWND = "own: no such window; no such help instance"
+
+[WinCreateHelpTable]
+PMERR_INVALID_PARM = "own: no table"
+PMERR_INVALID_HWND = "own: no such help instance"
+
 # GPI's calls (ADR-0250), as the Graphics Programming Interface Programming
 # Reference lists their errors. The same sample shows them.
 [every GPI call]

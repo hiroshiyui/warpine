@@ -299,6 +299,34 @@ pub struct ViewPage {
     pub fonts: Vec<FontSpec>,
     /// The bitmaps its lines show, by file offset (`page_images`).
     pub images: Vec<(u32, std::sync::Arc<super::ipf_bitmap::HelpBitmap>)>,
+    /// Which panel or list it is.
+    pub shows: Shows,
+}
+
+/// What a page is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Shows {
+    /// The search's results.
+    #[default]
+    Results,
+    /// The library's contents, or its index.
+    Contents,
+    Index,
+    /// A panel, by its place in the library's contents and its number
+    /// (`res=`), when it has one.
+    Panel { toc: u16, number: Option<u16> },
+}
+
+impl Shows {
+    /// Panel `toc` of help library `data`.
+    pub(super) fn panel(data: &[u8], header: &super::ipf_file::IpfHeader, toc: u16) -> Shows {
+        let numbers = super::ipf_file::parse_panel_numbers(data, header).unwrap_or_default();
+        Shows::Panel { toc, number: numbers.into_iter().find(|&(_, t)| t == toc).map(|(n, _)| n) }
+    }
+
+    pub(super) fn toc(self) -> Option<u16> {
+        match self { Shows::Panel { toc, .. } => Some(toc), _ => None }
+    }
 }
 
 /// The bitmaps `lines` show, decoded from help file `data` (one each; one
@@ -803,12 +831,7 @@ impl super::Loader {
             Some(Link::Panel(toc) | Link::Footnote(toc)) => {
                 let Some(library) = library else { return };
                 let Some(page) = self.help_page_by_toc(&library, toc) else { return };
-                let caption = super::codepage::cp_decode(&page.title, page.codepage);
-                self.with_help_view(hwnd, |v| v.show(page, true));
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                let win = wm.get_window(hwnd).map_or(0, |w| w.parent);
-                if let Some(w) = wm.get_window_mut(win) { w.text = caption; }
-                wm.mark_dirty(win);
+                self.show_help_page(hwnd, page);
             }
             Some(Link::Inform(res)) => {
                 // The active window HM_SET_ACTIVE_WINDOW set, else the
@@ -839,15 +862,18 @@ impl super::Loader {
                 let Some(library) = library else { return };
                 let Some(other) = self.help_database_name(&library, database) else { return };
                 let Some(page) = self.help_page_by_name(&other, &id) else { return };
-                let caption = super::codepage::cp_decode(&page.title, page.codepage);
-                self.with_help_view(hwnd, |v| v.show(page, true));
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                let win = wm.get_window(hwnd).map_or(0, |w| w.parent);
-                if let Some(w) = wm.get_window_mut(win) { w.text = caption; }
-                wm.mark_dirty(win);
+                self.show_help_page(hwnd, page);
             }
             None => {}
         }
+    }
+
+    /// Viewer `hwnd` shows `page`; its window's caption follows.
+    fn show_help_page(&self, hwnd: u32, page: ViewPage) {
+        self.with_help_view(hwnd, |v| v.show(page, true));
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let win = wm.get_window(hwnd).map_or(0, |w| w.parent);
+        wm.caption_help_window(win);
     }
 
     /// The panel at TOC index `toc` of library `name`, as a page.
@@ -862,7 +888,8 @@ impl super::Loader {
         let codepage = ipf::text_codepage(&data);
         let fonts = library_fonts(&ipf::parse_fonts(&data).unwrap_or_default(), codepage);
         let images = page_images(&data, &lines);
-        Some(ViewPage { title: entry.title.clone(), lines, codepage, library: Some(name.to_string()), top: 0, fonts, images })
+        let shows = Shows::panel(&data, &header, toc);
+        Some(ViewPage { title: entry.title.clone(), lines, codepage, library: Some(name.to_string()), top: 0, fonts, images, shows })
     }
 
     /// The panel named `id` (`name=` / `id=`) of library `name`, as a page.

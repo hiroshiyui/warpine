@@ -38,6 +38,9 @@
 #include <string.h>
 #include "pm_helpview_test.h"
 
+/* The help window's own title, which stands before the panel's. */
+#define WINDOW_TITLE "Help Viewer Test"
+
 static int   n_checks = 0, n_passed = 0;
 static int   ticks = 0;
 static HWND  frame = NULLHANDLE, help2 = NULLHANDLE;
@@ -90,11 +93,12 @@ static void check( const char *what, LONG got, LONG want )
 static void check_title( const char *what, const char *want )
 {
     char title[64];
+    size_t own = strlen( WINDOW_TITLE " - " );
     HWND text = WinQueryFocus( HWND_DESKTOP );
     title[0] = '\0';
     if( text != NULLHANDLE )
         WinQueryWindowText( WinQueryWindow( text, QW_PARENT ), sizeof( title ), title );
-    check( what, strcmp( title, want ) == 0, TRUE );
+    check( what, strncmp( title, WINDOW_TITLE " - ", own ) == 0 && strcmp( title + own, want ) == 0, TRUE );
 }
 
 /* Whether the launched copy has written C:\HVLAUNCH.TXT. */
@@ -164,7 +168,7 @@ int main( int argc, char **argv )
 
     memset( &hinit, 0, sizeof( hinit ) );
     hinit.cb = sizeof( HELPINIT );
-    hinit.pszHelpWindowTitle = "Help Viewer Test";
+    hinit.pszHelpWindowTitle = WINDOW_TITLE;
     hinit.pszHelpLibraryName = "WPHELP.HLP";
     help = WinCreateHelpInstance( hab, &hinit );
     check( "WinCreateHelpInstance", help != NULLHANDLE, TRUE );

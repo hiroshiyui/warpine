@@ -6,7 +6,7 @@ include ../../sdk/os2.mk
 
 BUILD ?= .
 CFLAGS_BOTH = -std=gnu11 -Wall -Wextra
-PARTS = pm_errors windows messages drawing names dialogs shell printing drag gpi gpi_spaces gpi_bitmaps \
+PARTS = pm_errors windows messages drawing names dialogs shell printing drag help gpi gpi_spaces gpi_bitmaps \
         gpi_colors gpi_attributes gpi_figures gpi_text gpi_regions gpi_segments \
         gpi_transforms gpi_metafiles
 

@@ -272,6 +272,7 @@ pub mod pmshapi;
 pub mod helpmgr;
 pub mod im32;
 pub mod libuni;
+mod help_instance;
 pub mod help_table;
 mod metafile_codec;
 mod pm_metafile;

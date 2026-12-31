@@ -19,6 +19,9 @@
 #include <string.h>
 #include "pm_helpart_test.h"
 
+/* The help window's own title, which stands before the panel's. */
+#define WINDOW_TITLE "Help Art Test"
+
 static int passed, total, ticks;
 
 static void check( const char *what, int ok )
@@ -32,11 +35,12 @@ static void check( const char *what, int ok )
 static void check_title( const char *what, const char *want )
 {
     char title[64];
+    size_t own = strlen( WINDOW_TITLE " - " );
     HWND text = WinQueryFocus( HWND_DESKTOP );
     title[0] = '\0';
     if( text != NULLHANDLE )
         WinQueryWindowText( WinQueryWindow( text, QW_PARENT ), sizeof( title ), title );
-    check( what, strcmp( title, want ) == 0 );
+    check( what, strncmp( title, WINDOW_TITLE " - ", own ) == 0 && strcmp( title + own, want ) == 0 );
 }
 
 static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
@@ -94,7 +98,7 @@ int main( void )
     check( "the library written from its resource", wrote );
     memset( &hinit, 0, sizeof( hinit ) );
     hinit.cb = sizeof( HELPINIT );
-    hinit.pszHelpWindowTitle = "Help Art Test";
+    hinit.pszHelpWindowTitle = WINDOW_TITLE;
     hinit.pszHelpLibraryName = "C:\\ARTTEST.HLP";
     help = WinCreateHelpInstance( hab, &hinit );
     check( "WinCreateHelpInstance", help != NULLHANDLE );

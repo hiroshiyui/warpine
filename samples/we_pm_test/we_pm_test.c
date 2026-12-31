@@ -941,7 +941,25 @@ static void far_string_checks(HAB hab)
         help = WinCreateHelpInstance(hab, hi);
         check("WinCreateHelpInstance with its HELPINIT and its strings past 4 GB",
               help != NULLHANDLE && hi->ulReturnCode == 0 && hi->pszHelpWindowTitle == f + 0xD200);
-        if (help) WinDestroyHelpInstance(help);
+        if (help) {
+            PHELPTABLE table = (PHELPTABLE)(f + 0xD400);
+            strcpy(f + 0xD300, "WPHELP.HLP");
+            strcpy(f + 0xD200, "WPNOSUCH");
+            check("HM_SET_HELP_LIBRARY_NAME and HM_SET_HELP_WINDOW_TITLE with their strings past 4 GB",
+                  WinSendMsg(help, HM_SET_HELP_LIBRARY_NAME, MPFROMP(f + 0xD300), 0) == 0
+                  && WinSendMsg(help, HM_SET_HELP_WINDOW_TITLE, MPFROMP(f + 0xD200), 0) == 0
+                  && LONGFROMMR(WinSendMsg(help, HM_DISPLAY_HELP, MPFROMP(f + 0xD200), MPFROMSHORT(HM_PANELNAME))) == HMERR_PANEL_NOT_FOUND);
+            /* Read when help is asked for: no window is, so no item is
+               found; without the table there would be none to look in. */
+            memset(table, 0, 2 * sizeof *table);
+            table->idAppWindow = 77;
+            table->idExtPanel = 1;
+            check("HM_CREATE_HELP_TABLE with its table past 4 GB",
+                  LONGFROMMR(WinSendMsg(help, HM_EXT_HELP, 0, 0)) == HMERR_HELPTABLE_UNDEFINE
+                  && WinSendMsg(help, HM_CREATE_HELP_TABLE, MPFROMP(table), 0) == 0
+                  && LONGFROMMR(WinSendMsg(help, HM_EXT_HELP, 0, 0)) == HMERR_HELPITEM_NOT_FOUND);
+            WinDestroyHelpInstance(help);
+        }
     }
     /* Round twenty-nine: WinSetFileIcon's ICONINFO, laid out otherwise
        in a WE program, is converted, and may lie in the area with the

@@ -2950,7 +2950,7 @@ static void help_checks( void )
     _wpSetDefaultHelp( note, 0, NULL );
     check( "wpQueryDefaultHelp: the class's panel again", _wpQueryDefaultHelp( note, &panel, lib ) && panel == 100 );
     check( "wpDisplayHelp: a panel of WPHELP.HLP", _wpDisplayHelp( note, 140, "WPHELP.HLP" ) );
-    win = find_top( hab, "Programs" );
+    win = find_top( hab, "Help - Programs" );
     text[0] = '\0';
     if( win ) WinQueryWindowText( WinWindowFromID( win, 1 ), sizeof( text ), text );
     check( "wpDisplayHelp: the panel's title and text in a help window",
@@ -2958,16 +2958,16 @@ static void help_checks( void )
     check( "wpDisplayHelp: no such panel, no such library",
            !_wpDisplayHelp( note, 999, "WPHELP.HLP" ) && !_wpDisplayHelp( note, 100, "NONE.HLP" ) );
     check( "wpMenuItemSelected: Help shows the default panel",
-           _wpMenuItemSelected( note, NULLHANDLE, WPMENUID_HELP ) && find_top( hab, "Objects" ) );
+           _wpMenuItemSelected( note, NULLHANDLE, WPMENUID_HELP ) && find_top( hab, "Help - Objects" ) );
     check( "wpMenuItemSelected: Help index shows the library's index",
-           _wpMenuItemSelected( note, NULLHANDLE, WPMENUID_HELPINDEX ) && find_top( hab, "Index" ) );
+           _wpMenuItemSelected( note, NULLHANDLE, WPMENUID_HELPINDEX ) && find_top( hab, "Help - Index" ) );
     check( "wpMenuItemSelected: General help, the default panel again",
-           _wpMenuItemSelected( note, NULLHANDLE, WPMENUID_EXTENDEDHELP ) && find_top( hab, "Objects" ) );
+           _wpMenuItemSelected( note, NULLHANDLE, WPMENUID_EXTENDEDHELP ) && find_top( hab, "Help - Objects" ) );
     /* Round five: Using help and Keys help, the shell's own panels. */
     check( "wpMenuItemSelected: Using help shows its panel",
-           _wpMenuItemSelected( note, NULLHANDLE, WPMENUID_HELP_FOR_HELP ) && find_top( hab, "Using help" ) );
+           _wpMenuItemSelected( note, NULLHANDLE, WPMENUID_HELP_FOR_HELP ) && find_top( hab, "Help - Using help" ) );
     check( "wpMenuItemSelected: Keys help shows its panel",
-           _wpMenuItemSelected( note, NULLHANDLE, WPMENUID_HELPKEYS ) && find_top( hab, "Keys help" ) );
+           _wpMenuItemSelected( note, NULLHANDLE, WPMENUID_HELPKEYS ) && find_top( hab, "Help - Keys help" ) );
     {
         HWND menu = _wpDisplayMenu( (WPObject *)note, NULLHANDLE, NULLHANDLE, NULL, MENU_OBJECTPOPUP | MENU_NODISPLAY, 0 );
         check( "the Help cascade: Using help and Keys help",
@@ -2986,14 +2986,14 @@ static void help_checks( void )
     help = WinCreateHelpInstance( hab, &hi );
     check( "HM_DISPLAY_HELP: by number, from the second library",
            help && (ULONG)LONGFROMMR( WinSendMsg( help, HM_DISPLAY_HELP, MPFROMSHORT( 110 ), MPFROMSHORT( HM_RESOURCEID ) ) ) == 0
-           && find_top( hab, "Data files" ) );
+           && find_top( hab, "Test help - Data files" ) );
     check( "HM_DISPLAY_HELP: by name",
            (ULONG)LONGFROMMR( WinSendMsg( help, HM_DISPLAY_HELP, MPFROMP( "WPFolder" ), MPFROMSHORT( HM_PANELNAME ) ) ) == 0
-           && find_top( hab, "Folders" ) );
+           && find_top( hab, "Test help - Folders" ) );
     check( "HM_DISPLAY_HELP: HMERR_PANEL_NOT_FOUND",
            (ULONG)LONGFROMMR( WinSendMsg( help, HM_DISPLAY_HELP, MPFROMSHORT( 999 ), MPFROMSHORT( HM_RESOURCEID ) ) ) == HMERR_PANEL_NOT_FOUND );
     check( "HM_DISMISS_WINDOW: the help window hidden",
-           WinSendMsg( help, HM_DISMISS_WINDOW, 0, 0 ) == 0 && !find_top( hab, "Folders" ) );
+           WinSendMsg( help, HM_DISMISS_WINDOW, 0, 0 ) == 0 && !find_top( hab, "Test help - Folders" ) );
     WinDestroyHelpInstance( help );
     hi.pszHelpLibraryName = (PSZ)"NONE.HLP";
     help = WinCreateHelpInstance( hab, &hi );
@@ -3196,11 +3196,11 @@ static void own_page_checks( HAB hab )
            _wpInsertSettingsPage( note, nb, &pi ) != 0 && pages( nb ) == 3 && tab_is( nb, 2, "Last" ) );
     _wpDisplayHelp( note, 100, "WPHELP.HLP" );
     press( hab, nb, WPSETTINGS_HELP );
-    check( "Help: the top page's panel", find_top( hab, "Programs" ) != NULLHANDLE );
+    check( "Help: the top page's panel", find_top( hab, "Help - Programs" ) != NULLHANDLE );
     press( hab, nb, WPSETTINGS_UNDO );
     check( "Undo: a command to the class's page, which stays", note_page_undos == 1 && WinIsWindow( hab, text ) );
     command( hab, last, WPSETTINGS_HELP );
-    check( "Help: a page without a panel shows the object's", find_top( hab, "Objects" ) != NULLHANDLE );
+    check( "Help: a page without a panel shows the object's", find_top( hab, "Help - Objects" ) != NULLHANDLE );
     WinSendMsg( frame, WM_CLOSE, 0, 0 );
     check( "WM_CLOSE: the Settings view gone", !WinIsWindow( hab, frame ) && !_wpFindUseItem( note, USAGE_OPENVIEW, NULL ) );
     _wpSetStyle( note, _wpQueryStyle( note ) | OBJSTYLE_NOSETTINGS );

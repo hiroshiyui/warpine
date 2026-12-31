@@ -46,6 +46,7 @@ void dialogs(void);
 void shell(void);
 void printing(void);
 void drag(void);
+void help(void);
 /* The calls that need a queue, on a thread without one. */
 void windows_without_queue(void);
 void messages_without_queue(void);
