@@ -106,6 +106,12 @@ impl DragsUnderWay {
     }
 }
 
+/// Whether client `caller` may say `call` of the window it is about: how a
+/// drag looks is chosen by the window under it, not by another program.
+pub fn speaks_for_itself(caller: ClientId, call: &WinCall) -> bool {
+    !matches!(call, WinCall::DragLook { target, .. } if handle_slot(*target) != Some(caller))
+}
+
 /// A number to count up from that no earlier server counted near, with room
 /// for 2^63 more (the standard library's per-process random keys).
 pub fn random_start() -> u64 {
@@ -211,6 +217,16 @@ mod tests {
         assert_eq!(r.answer(2, id), Some((1, 7)));
         assert_eq!(r.answer(2, id), None, "once");
         assert!(r.is_empty());
+    }
+
+    /// A program chooses how a drag looks over its own windows only.
+    #[test]
+    fn a_drags_look_is_its_targets_to_choose() {
+        use super::super::proto::{Pointer, DRAG_LOOK_POINTER};
+        let look = |target| WinCall::DragLook { target, pdinfo: 0x3000, look: DRAG_LOOK_POINTER, shape: Pointer::Hidden };
+        assert!(speaks_for_itself(2, &look(win(2))));
+        assert!(!speaks_for_itself(3, &look(win(2))), "another program's window");
+        assert!(speaks_for_itself(3, &WinCall::Describe));
     }
 
     /// Round 81: a program that goes in the middle of a drag leaves the

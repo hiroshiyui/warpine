@@ -81,7 +81,7 @@ use std::time::{Duration, Instant};
 use log::{info, warn};
 use sdl3::event::{Event, WindowEvent};
 
-use crate::desktop::calls::{random_start, server_answer, CallRouter, DragsUnderWay, Refusal, Route};
+use crate::desktop::calls::{random_start, server_answer, speaks_for_itself, CallRouter, DragsUnderWay, Refusal, Route};
 use crate::desktop::client::{call_allowed_when_confined, DesktopLock};
 use crate::desktop::model::{DesktopModel, Effects};
 use crate::desktop::services::{Namespace, Services};
@@ -1652,7 +1652,8 @@ impl Server {
             }
             // What would make another program act for a confined one is
             // refused here too, whatever its link let go.
-            ClientMsg::Call { id, call, .. } if self.is_confined(slot) && !call_allowed_when_confined(&call) => {
+            ClientMsg::Call { id, call, .. } if !speaks_for_itself(slot, &call)
+                || self.is_confined(slot) && !call_allowed_when_confined(&call) => {
                 self.refuse(vec![(slot, id)]);
             }
             ClientMsg::Call { id, hwnd, call } => {

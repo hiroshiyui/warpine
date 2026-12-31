@@ -167,6 +167,12 @@ static void setting_checks( HWND help )
     check( "-> the help window's size", swp.cx == 500 && swp.cy == 260, TRUE );
     WinQueryWindowPos( view, &swp );
     check( "-> its viewer's with it", swp.cx > 440 && swp.cx < 500 && swp.cy > 100 && swp.cy < 230, TRUE );
+    size.xRight = WinQuerySysValue( HWND_DESKTOP, SV_CXSCREEN );
+    size.yTop = WinQuerySysValue( HWND_DESKTOP, SV_CYSCREEN );
+    send( help, HM_SET_COVERPAGE_SIZE, MPFROMP( &size ), 0 );
+    WinQueryWindowPos( win, &swp );
+    check( "-> as large as the desktop: all of it there",
+           swp.x == 0 && swp.y == 0 && swp.cx == size.xRight && swp.cy == size.yTop, TRUE );
     check( "HM_SET_COVERPAGE_SIZE without a rectangle", send( help, HM_SET_COVERPAGE_SIZE, 0, 0 ), HMERR_NO_MEMORY );
 
     check( "HM_DISMISS_WINDOW", send( help, HM_DISMISS_WINDOW, 0, 0 ), 0 );
@@ -219,7 +225,7 @@ static MRESULT EXPENTRY client_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp
         notfound_mp1 = (ULONG)mp1;
         notfound_mp2 = (ULONG)mp2;
         return( (MRESULT)handle_notfound );
-    case HM_EXT_HELP_UNDEFINED:
+    case HM_GENERAL_HELP_UNDEFINED: /* HM_EXT_HELP_UNDEFINED by its other name */
         undefined_count++;
         return( 0 );
     case HM_QUERY_KEYS_HELP:
@@ -256,8 +262,8 @@ static void run_checks( HAB hab, HWND frame, HWND client )
     check_title( "help for a menu item: its panel", "Programs" );
     check( "HM_EXT_HELP: the frame's extended panel",
            (LONG)WinSendMsg( help, HM_EXT_HELP, 0, 0 ), 0 );
-    check( "HM_GENERAL_HELP, HM_GENERAL_HELP_UNDEFINED: older names of the same",
-           HM_GENERAL_HELP == HM_EXT_HELP && HM_GENERAL_HELP_UNDEFINED == HM_EXT_HELP_UNDEFINED, TRUE );
+    check( "HM_GENERAL_HELP: its other name",
+           (LONG)WinSendMsg( help, HM_GENERAL_HELP, 0, 0 ), 0 );
     check_title( "-> Data files", "Data files" );
 
     /* The client active: its entry; the button is not in its subtable. */

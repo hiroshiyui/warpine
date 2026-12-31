@@ -69,7 +69,8 @@ use super::pm_types::WindowManager;
 use super::shared_arena::in_arena;
 use super::{ApiResult, Loader, MutexExt};
 use crate::desktop::client::{CallState, CallWaker};
-use crate::desktop::proto::{WinCall, WinReply, DRAG_LOOK_ACCEPTED, DRAG_LOOK_POINTER, DRAG_LOOK_REFUSED, MAX_STR_TEXT, SERVER_ADDRESS};
+use crate::desktop::proto::{WinCall, WinReply, DRAG_LOOK_ACCEPTED, DRAG_LOOK_POINTER, DRAG_LOOK_REFUSED, MAX_GIVEN_STRINGS, MAX_STR_TEXT,
+    SERVER_ADDRESS};
 use crate::gui::pointer::PointerShape;
 
 // The DRAGINFO / DRAGITEM layout and its decoders are pm_structs' (fuzzed).
@@ -449,6 +450,9 @@ enum DragAction {
     Remote { hwnd: u32, call: WinCall },
 }
 
+/// Where a `DRAGITEM` has its string handles.
+const ITEM_STRINGS: [u32; 5] = [DIT_TYPE, DIT_RMF, DIT_CONTAINER, DIT_SOURCE, DIT_TARGET];
+
 /// The messages of one step of the conversation (`DRAG_STAGE_*`) being
 /// made: those still to make, the call to another program waited for, and
 /// the last reply.
@@ -459,6 +463,9 @@ struct DragRun {
     actions: VecDeque<DragAction>,
     waiting: Option<u32>,
     last: u32,
+    /// The last message was not made: the window or its program could not
+    /// take it.
+    is_refused: bool,
 }
 
 /// The process's drag state: string handles, the `DRAGINFO`s and
@@ -1043,18 +1050,41 @@ impl Loader {
         }
     }
 
-    /// Delete the string handles of the items of `pdinfo`, each once.
+    /// Delete the string handles of the items of `pdinfo`, each once. The
+    /// items have none then: whoever deletes them again (a target's
+    /// procedure, then the default one; a source after the drop) deletes no
+    /// use of another program's of the same text.
     fn delete_item_strings(&self, pdinfo: u32) {
+        for h in self.item_strings(pdinfo) { self.hstr_delete(h); }
+        for i in 0..self.info_items(pdinfo).unwrap_or(0) {
+            let item = pdinfo.wrapping_add(DRAGINFO_SIZE).wrapping_add(i.wrapping_mul(DRAGITEM_SIZE));
+            for off in ITEM_STRINGS { self.write_out::<u32>(item.wrapping_add(off), 0); }
+        }
+    }
+
+    /// The drop of `pdinfo` on `target`, another program's window, hands
+    /// its strings to that program; `back`: it never got the drop. The
+    /// server minds this for a package, which deletes only what is its own.
+    fn give_item_strings(&self, target: u32, pdinfo: u32, back: bool) {
+        let Some(link) = self.shared.desktop_link.get() else { return };
+        for handles in self.item_strings(pdinfo).chunks(MAX_GIVEN_STRINGS) {
+            // best effort: without the server there is no other program.
+            link.notify(SERVER_ADDRESS, WinCall::StrGive { target, handles: handles.to_vec(), back });
+        }
+    }
+
+    /// The string handles of the items of `pdinfo`, each once.
+    fn item_strings(&self, pdinfo: u32) -> Vec<u32> {
         let mut handles = Vec::new();
         let n = self.info_items(pdinfo).unwrap_or(0);
         for i in 0..n {
             let item = pdinfo.wrapping_add(DRAGINFO_SIZE).wrapping_add(i.wrapping_mul(DRAGITEM_SIZE));
-            for off in [DIT_TYPE, DIT_RMF, DIT_CONTAINER, DIT_SOURCE, DIT_TARGET] {
+            for off in ITEM_STRINGS {
                 let h = self.item_hstr(item, off);
                 if h != 0 && !handles.contains(&h) { handles.push(h); }
             }
         }
-        for h in handles { self.hstr_delete(h); }
+        handles
     }
 
     /// `DrgQueryDraginfoPtr(pdinfo)`: the process's `DRAGINFO`s one after
@@ -2353,6 +2383,7 @@ impl Loader {
                                 .filter(|w| w.0 == s.target).map_or((0, 0), |w| (w.1, w.2))
                         };
                         if let Some(a) = self.drag_action(s.target, s.target_pid, DM_DROP, s.pdinfo, pos, local) {
+                            if s.target_pid != 0 { self.give_item_strings(s.target, s.pdinfo, false); }
                             return self.drag_run(vec![a], DRAG_STAGE_DROP);
                         }
                     }
@@ -2411,7 +2442,7 @@ impl Loader {
         {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let run = &mut wm.drag.run;
-            (run.active, run.stage, run.actions, run.waiting, run.last) = (true, stage, actions.into(), None, 0);
+            *run = DragRun { active: true, stage, actions: actions.into(), ..DragRun::default() };
         }
         self.drag_advance()
     }
@@ -2445,14 +2476,17 @@ impl Loader {
             if let Some(id) = waiting {
                 let state = link.map_or(CallState::Gone, |l| l.poll_call(id));
                 let reply = match state {
-                    CallState::Answered(WinReply::Value(v)) => Some(v),
-                    // The target's program failed or ended: it takes no drop.
-                    CallState::Answered(_) | CallState::Gone => Some(DOR_NEVERDROP),
+                    CallState::Answered(WinReply::Value(v)) => Some((v, false)),
+                    // The target's program failed or ended: it takes no
+                    // drop. One that ended in the middle of a DM_DROP may
+                    // have let go of the strings: they are not the source's.
+                    CallState::Answered(_) => Some((DOR_NEVERDROP, true)),
+                    CallState::Gone => Some((DOR_NEVERDROP, false)),
                     CallState::Waiting => None,
                 };
-                if let Some(v) = reply {
-                    let mut wm = self.shared.window_mgr.lock_or_recover();
-                    (wm.drag.run.waiting, wm.drag.run.last) = (None, v);
+                if let Some((v, is_refused)) = reply {
+                    let run = &mut self.shared.window_mgr.lock_or_recover().drag.run;
+                    (run.waiting, run.last, run.is_refused) = (None, v, is_refused);
                     continue;
                 }
                 if let Some(s) = hmq.and_then(|h| self.shared.window_mgr.lock_or_recover().take_sent(h)) {
@@ -2498,7 +2532,7 @@ impl Loader {
                     let mut wm = self.shared.window_mgr.lock_or_recover();
                     match id {
                         Some(id) => wm.drag.run.waiting = Some(id),
-                        None => wm.drag.run.last = DOR_NEVERDROP,
+                        None => (wm.drag.run.last, wm.drag.run.is_refused) = (DOR_NEVERDROP, true),
                     }
                 }
             }
@@ -2534,8 +2568,15 @@ impl Loader {
             }
             DRAG_STAGE_NOTIFY => self.drag_continue(),
             DRAG_STAGE_DROP => {
-                let target = self.shared.window_mgr.lock_or_recover().drag.session.map_or(0, |s| s.target);
-                self.drag_end(target)
+                let (s, is_refused) = {
+                    let wm = self.shared.window_mgr.lock_or_recover();
+                    (wm.drag.session, wm.drag.run.is_refused)
+                };
+                let Some(s) = s else { return self.drag_end(0) };
+                // The window went before it got the drop: there was none.
+                if !is_refused { return self.drag_end(s.target); }
+                self.give_item_strings(s.target, s.pdinfo, true);
+                self.drag_end(0)
             }
             _ => self.drag_end(0),
         }
@@ -3208,6 +3249,7 @@ mod tests {
     #[test]
     fn a_target_hears_of_a_drag_until_it_leaves_or_drops() {
         let l = Loader::new_mock();
+        l.shared.window_mgr.lock_or_recover().set_handle_slot(1);
         let (_, client, _cnr) = desk(&l);
         let hears = |f: &dyn Fn(&mut DragTable)| f(&mut l.shared.window_mgr.lock_or_recover().drag);
         assert_eq!(ok(l.drg_get_ps(0, client)), 0, "no drag");
@@ -3234,8 +3276,80 @@ mod tests {
         l.target_looks(Some(0x20_1002), 0x3000, DRAG_LOOK_POINTER, shape.clone());
         l.target_looks(Some(0x20_1001), 0x4000, DRAG_LOOK_POINTER, shape.clone());
         assert!(l.shared.window_mgr.lock_or_recover().drag.look.pointer.is_none());
-        l.target_looks(Some(0x20_1001), 0x3000, DRAG_LOOK_POINTER, shape.clone());
+        // As the other program's DrgSetDragPointer sends it.
+        let look = WinCall::DragLook { target: 0x20_1001, pdinfo: 0x3000, look: DRAG_LOOK_POINTER,
+                                       shape: crate::gui::pointer::to_protocol(Some(shape.clone())) };
+        assert_eq!(crate::desktop::client::Responder::answer(&l, 0, client, &look), Some(WinReply::Value(0)));
         assert_eq!(l.shared.window_mgr.lock_or_recover().drag.look.pointer, Some(shape));
+    }
+
+    /// A window that is gone before it gets the DM_DROP took nothing: the
+    /// source hears NULLHANDLE, and keeps the strings. One whose program
+    /// ended after it got the drop may have deleted them.
+    #[test]
+    fn a_drop_that_never_arrived_was_none() {
+        let l = Loader::new_mock();
+        let (_, client, _cnr) = desk(&l);
+        for (is_refused, result) in [(true, 0), (false, 0x20_1001)] {
+            let pd = ok(l.drg_alloc_draginfo(0, 1));
+            {
+                let mut wm = l.shared.window_mgr.lock_or_recover();
+                wm.drag.session = Some(DragSession {
+                    source: client, pdinfo: pd, button: 2, target: 0x20_1001, reply: DOR_DROP, never: false, default_op: DO_DEFAULT,
+                    pointer: 0, tid: 0, target_pid: 7, awaiting: false, files: false });
+                wm.drag.run.is_refused = is_refused;
+            }
+            assert_eq!(ok(l.drag_step_done(DRAG_STAGE_DROP, DOR_NEVERDROP)), result);
+            assert!(l.shared.window_mgr.lock_or_recover().drag.session.is_none());
+        }
+        // Nothing takes the call: refused.
+        l.shared.window_mgr.lock_or_recover().drag.session = Some(DragSession {
+            source: client, pdinfo: 0x3000, button: 2, target: 0x20_1001, reply: DOR_DROP, never: false, default_op: DO_DEFAULT,
+            pointer: 0, tid: 0, target_pid: 7, awaiting: false, files: false });
+        let drop = DragAction::Remote { hwnd: 0x20_1001, call: WinCall::Drag { msg: DM_DROP, pdinfo: 0x3000, x: 0, y: 0 } };
+        assert_eq!(ok(l.drag_run(vec![drop], DRAG_STAGE_DROP)), 0);
+    }
+
+    /// The strings of a drop on another program's window are handed to that
+    /// program, each once, and taken back when it never got the drop.
+    #[test]
+    fn a_drops_strings_go_with_it() {
+        use crate::desktop::proto::{ClientMsg, ServerMsg, PROTOCOL_VERSION};
+        const TARGET: u32 = 0x20_1001;
+        let l = Loader::new_mock();
+        let (_, client, _cnr) = desk(&l);
+        let pd = ok(l.drg_alloc_draginfo(0, 2));
+        for (i, strings) in [(0, [3, 9, 3, 0, 9]), (1, [3, 9, 7, 7, 7])] {
+            for (off, h) in ITEM_STRINGS.into_iter().zip(strings) {
+                l.guest_write::<u32>(pd + DRAGINFO_SIZE + i * DRAGITEM_SIZE + off, h).unwrap();
+            }
+        }
+        let (ours, server) = crate::desktop::transport::Conn::pair().unwrap();
+        let heard = std::thread::spawn(move || {
+            server.recv().unwrap();
+            server.send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 1, width: 800, height: 600, frame_ns: 16_666_667,
+                                              scale: 1000, text_scale: 1000 }.encode(), None).unwrap();
+            let mut gifts = Vec::new();
+            while gifts.len() < 2 {
+                let (p, _) = server.recv().unwrap().unwrap();
+                if let Ok(ClientMsg::Call { hwnd: SERVER_ADDRESS, call: WinCall::StrGive { target, handles, back }, .. }) = ClientMsg::decode(&p) {
+                    gifts.push((target, handles, back));
+                }
+            }
+            gifts
+        });
+        let link = crate::desktop::client::DesktopLink::handshake(ours).unwrap();
+        assert!(l.shared.desktop_link.set(link).is_ok());
+        l.give_item_strings(TARGET, pd, false);
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            wm.drag.session = Some(DragSession {
+                source: client, pdinfo: pd, button: 2, target: TARGET, reply: DOR_DROP, never: false, default_op: DO_DEFAULT,
+                pointer: 0, tid: 0, target_pid: 7, awaiting: false, files: false });
+            wm.drag.run.is_refused = true;
+        }
+        assert_eq!(ok(l.drag_step_done(DRAG_STAGE_DROP, DOR_NEVERDROP)), 0);
+        assert_eq!(heard.join().unwrap(), [(TARGET, vec![3, 9, 7], false), (TARGET, vec![3, 9, 7], true)]);
     }
 
     /// WinDefWindowProc: DM_DROP frees a DRAGINFO that is not this
@@ -3255,6 +3369,17 @@ mod tests {
             assert_eq!(ok(l.drg_access_draginfo(0, pd)), stays);
             assert_eq!(l.hstr_bytes(0, name), None);
         }
+        // Deleted by the target's procedure and again by the default one:
+        // another program's use of the same text stays.
+        let pd = ok(l.drg_alloc_draginfo(0, 1));
+        let item = pd + DRAGINFO_SIZE;
+        l.guest_write::<u32>(pd.wrapping_add(DI_HWND_SOURCE), frame).unwrap();
+        let name = l.hstr_add_text(0, "a name").unwrap();
+        assert_eq!(l.hstr_add_text(0, "a name"), Some(name));
+        l.guest_write::<u32>(item + DIT_SOURCE, name).unwrap();
+        assert_eq!(ok(l.drg_delete_draginfo_str_handles(0, pd)), 1);
+        assert_eq!(ok(l.def_window_proc(0, client, DM_DROP, pd, 0)), 0);
+        assert_eq!(l.hstr_bytes(0, name), Some(b"a name".to_vec()));
         let pd = ok(l.drg_alloc_draginfo(0, 1));
         let item = pd + DRAGINFO_SIZE;
         l.guest_write::<u32>(item + DIT_HWND_ITEM, client).unwrap();

@@ -1202,7 +1202,7 @@ impl Loader {
             WinCall::Drag { msg, pdinfo, x, y } => {
                 // The target reads the DRAGINFO the source gave it.
                 if msg != DM_DRAGLEAVE && !self.accept_draginfo(pdinfo) {
-                    return Some(WinReply::Value(if msg == DM_DRAGOVER { DOR_NEVERDROP } else { 0 }));
+                    return Some(if msg == DM_DRAGOVER { WinReply::Value(DOR_NEVERDROP) } else { WinReply::Failed });
                 }
                 let wm = self.shared.window_mgr.lock_or_recover();
                 let s = SentMessage { id: Some(id), hwnd, kind: SentKind::Drag { msg, pdinfo, x, y } };
@@ -1616,6 +1616,8 @@ mod tests {
         // A DRAGINFO outside the session's arena cannot be read here.
         let over = WinCall::Drag { msg: DM_DRAGOVER, pdinfo: 0x3000, x: ox + 10, y: oy + 10 };
         assert_eq!(loader.answer(3, client, &over), Some(WinReply::Value(DOR_NEVERDROP)));
+        let drop = WinCall::Drag { msg: DM_DROP, pdinfo: 0x3000, x: ox + 10, y: oy + 10 };
+        assert_eq!(loader.answer(3, client, &drop), Some(WinReply::Failed), "no drop");
         // DM_DRAGLEAVE needs none: it waits for the window's thread, which
         // calls the procedure and answers with its reply.
         let leave = WinCall::Drag { msg: DM_DRAGLEAVE, pdinfo: 0x3000, x: 0, y: 0 };

@@ -43,7 +43,7 @@ use super::proto::{SwitchEntry, WinCall, WinReply, MAX_SWITCHES};
 use crate::loader::pm_atom::{AtomName, AtomTable, MAX_INTEGER_ATOM, PMERR_INVALID_ATOM};
 use crate::loader::pm_drag::StrHandles;
 use crate::loader::constants::{PMERR_HEAP_OUT_OF_MEMORY, PMERR_INSUFFICIENT_MEMORY};
-use crate::loader::pm_switch::{PMERR_INVALID_SWITCH_HANDLE, PMERR_NO_HANDLE, PMERR_NO_SPACE};
+use crate::loader::pm_switch::{PMERR_INVALID_SWITCH_HANDLE, PMERR_INVALID_WINDOW, PMERR_NO_HANDLE, PMERR_NO_SPACE};
 
 /// Most switch-list entries one program may have.
 pub const MAX_SWITCHES_PER_CLIENT: usize = 64;
@@ -101,7 +101,8 @@ pub struct Services {
 pub fn changes_tables(call: &WinCall) -> bool {
     matches!(call, WinCall::SwitchAdd { .. } | WinCall::SwitchChange { .. } | WinCall::SwitchRemove { .. }
         | WinCall::SwitchForget { .. } | WinCall::SwitchRetitle { .. } | WinCall::AtomAdd { .. }
-        | WinCall::AtomDelete { .. } | WinCall::StrAdd { .. } | WinCall::StrDelete { .. })
+        | WinCall::AtomDelete { .. } | WinCall::StrAdd { .. } | WinCall::StrDelete { .. }
+        | WinCall::StrGive { .. })
 }
 
 impl Default for Services {
@@ -179,6 +180,8 @@ impl Services {
                 if !self.release(holder, (true, *handle)) { return WinReply::Value(0); }
                 return self.answer_open(caller, call);
             }
+            // It drops nothing on another program's windows.
+            WinCall::StrGive { .. } => return WinReply::Failed,
             _ => return self.answer_open(caller, call),
         };
         let reply = self.answer_open(caller, call);
@@ -186,16 +189,33 @@ impl Services {
         let WinReply::Value(h) = reply else { return reply };
         if !kind && h <= MAX_INTEGER_ATOM { return reply; }
         let names = self.held.entry(holder).or_default();
-        let distinct = names.keys().filter(|(k, _)| *k == kind).count();
         let text = if kind { self.strings.get(h).map(<[u8]>::to_vec) } else { self.atoms.name(h).ok() }.unwrap_or_default();
-        let bytes = names.values().map(|(_, t)| t.len()).sum::<usize>() + text.len();
-        if !names.contains_key(&(kind, h)) && (distinct >= limit || bytes > MAX_CONFINED_NAME_BYTES) {
+        if !has_room(names, (kind, h), text.len(), limit) {
             // Over its bound: the use just added is taken back.
             if kind { self.strings.delete(h); } else { let _ = self.atoms.delete(h); }
             return if kind { WinReply::Error(PMERR_INSUFFICIENT_MEMORY) } else { WinReply::Error(PMERR_HEAP_OUT_OF_MEMORY) };
         }
         names.entry((kind, h)).or_insert((0, text)).0 += 1;
         reply
+    }
+
+    /// Strings `handles` of a drop become window `target`'s program's: a
+    /// package holds them as if it had added them (any other program may
+    /// delete every string anyway); `back`: no longer. What is past a
+    /// package's bounds goes at once, for it could never be let go.
+    fn give_strings(&mut self, target: u32, handles: &[u32], back: bool) {
+        let client = crate::loader::pm_types::handle_slot(target);
+        let Some(holder) = client.and_then(|c| self.confined.get(&c)).copied() else { return };
+        for &h in handles {
+            if back { self.release(holder, (true, h)); continue; }
+            let Some(text) = self.strings.get(h).map(<[u8]>::to_vec) else { continue };
+            let names = self.held.entry(holder).or_default();
+            if has_room(names, (true, h), text.len(), MAX_CONFINED_STRINGS) {
+                names.entry((true, h)).or_insert((0, text)).0 += 1;
+            } else {
+                self.strings.delete(h);
+            }
+        }
     }
 
     /// One use of `name` that `holder` added, given back: false when it
@@ -220,17 +240,17 @@ impl Services {
             // An entry names one of the caller's own windows, or none (code
             // review 2026-12-06: an entry under another program's window
             // stood in for that program's own in `WinQuerySwitchHandle`).
-            WinCall::SwitchAdd { entry, .. } | WinCall::SwitchChange { entry } if !names_own_window(caller, entry) =>
-                WinReply::Error(PMERR_INVALID_SWITCH_HANDLE),
+            WinCall::SwitchAdd { entry, .. } if !names_own_window(caller, entry) => WinReply::Error(PMERR_INVALID_WINDOW),
             WinCall::SwitchAdd { entry, auto } => {
                 let r = self.add(caller, entry.clone(), *auto);
                 if r.is_ok() { self.switch_gen += 1; }
                 value(r)
             }
             WinCall::SwitchChange { entry } => {
-                let r = self.owned_mut(caller, entry.handle).map(|o| {
+                let r = self.owned_mut(caller, entry.handle).and_then(|o| {
+                    if !names_own_window(caller, entry) { return Err(PMERR_INVALID_WINDOW); }
                     o.entry = SwitchEntry { handle: entry.handle, ..entry.clone() };
-                    0
+                    Ok(0)
                 });
                 if r.is_ok() { self.switch_gen += 1; }
                 value(r)
@@ -271,6 +291,10 @@ impl Services {
             },
             WinCall::StrAdd { text } => value(self.strings.add(text.as_bytes()).ok_or(PMERR_INSUFFICIENT_MEMORY)),
             WinCall::StrDelete { handle } => WinReply::Value(self.strings.delete(*handle) as u32),
+            WinCall::StrGive { target, handles, back } => {
+                self.give_strings(*target, handles, *back);
+                WinReply::Value(1)
+            }
             WinCall::StrName { handle } => match self.strings.get(*handle) {
                 Some(b) => WinReply::Text(String::from_utf8_lossy(b).into_owned()),
                 None => WinReply::Failed,
@@ -340,6 +364,14 @@ impl Services {
         }
         hwnds.iter().find_map(|&w| self.switches.values().find(|o| o.entry.hwnd == w).map(|o| o.entry.handle))
     }
+}
+
+/// Whether a package that holds `names` may hold `name` too, a text of
+/// `len` bytes, `limit` the most of its kind.
+fn has_room(names: &HashMap<NameKey, (u32, Vec<u8>)>, name: NameKey, len: usize, limit: usize) -> bool {
+    let distinct = names.keys().filter(|(kind, _)| *kind == name.0).count();
+    let bytes = names.values().map(|(_, t)| t.len()).sum::<usize>() + len;
+    names.contains_key(&name) || (distinct < limit && bytes <= MAX_CONFINED_NAME_BYTES)
 }
 
 /// Whether switch entry `entry` names a window of client `caller`'s, or
@@ -423,13 +455,14 @@ mod tests {
     fn an_entry_names_only_its_programs_own_windows() {
         let mut s = Services::new();
         let forged = WinCall::SwitchAdd { entry: entry(0x20_1000, 7, "not mine"), auto: false };
-        assert_eq!(s.answer(2, &forged), WinReply::Error(PMERR_INVALID_SWITCH_HANDLE));
+        assert_eq!(s.answer(2, &forged), WinReply::Error(PMERR_INVALID_WINDOW));
         let none = handle(s.answer(2, &WinCall::SwitchAdd { entry: entry(0, 7, "no window"), auto: false }));
         let own = handle(s.answer(1, &WinCall::SwitchAdd { entry: entry(0x20_1000, 7, "mine"), auto: false }));
         assert!(none < own);
         assert_eq!(s.answer(1, &WinCall::SwitchHandle { hwnds: vec![], pid: 7 }), WinReply::Value(own));
         let moved = WinCall::SwitchChange { entry: SwitchEntry { handle: none, ..entry(0x20_1000, 7, "x") } };
-        assert_eq!(s.answer(2, &moved), WinReply::Error(PMERR_INVALID_SWITCH_HANDLE));
+        assert_eq!(s.answer(2, &moved), WinReply::Error(PMERR_INVALID_WINDOW));
+        assert_eq!(s.answer(1, &moved), WinReply::Error(PMERR_INVALID_SWITCH_HANDLE), "another's entry comes first");
     }
 
     #[test]
@@ -494,6 +527,39 @@ mod tests {
         s.answer(2, &WinCall::AtomDelete { atom });
         assert_eq!(s.answer(2, &WinCall::AtomUsage { atom }), WinReply::Error(PMERR_INVALID_ATOM));
         assert_eq!(s.answer(2, &WinCall::Describe), WinReply::Failed);
+    }
+
+    /// The strings of a drop on a package's window are the package's: it
+    /// may delete them, and what it does not delete goes with it; given
+    /// back, they are not. Past its bound they go at once. A package gives
+    /// nobody anything, and others need no permission.
+    #[test]
+    fn the_strings_of_a_drop_on_a_package_are_the_packages() {
+        const PACKAGE_WINDOW: u32 = 0x20_1000; // of client 1
+        let mut s = Services::new();
+        s.confine(1, Some((1, 2)));
+        let add = |s: &mut Services, text: &str| handle(s.answer(9, &WinCall::StrAdd { text: text.into() }));
+        let give = |s: &mut Services, target: u32, handles: &[u32], back: bool| {
+            s.answer(9, &WinCall::StrGive { target, handles: handles.to_vec(), back })
+        };
+        let gone = |s: &mut Services, h: u32| s.answer(9, &WinCall::StrName { handle: h }) == WinReply::Failed;
+        let (a, b, c) = (add(&mut s, "a"), add(&mut s, "b"), add(&mut s, "c"));
+        give(&mut s, PACKAGE_WINDOW, &[a, b, 0xFFFF], false);
+        assert_eq!(s.answer(1, &WinCall::StrDelete { handle: a }), WinReply::Value(1));
+        assert_eq!(s.answer(1, &WinCall::StrDelete { handle: a }), WinReply::Value(0), "once");
+        give(&mut s, PACKAGE_WINDOW, &[c], false);
+        give(&mut s, PACKAGE_WINDOW, &[c], true);
+        assert_eq!(s.answer(1, &WinCall::StrDelete { handle: c }), WinReply::Value(0), "given back");
+        assert_eq!(s.answer(1, &WinCall::StrGive { target: PACKAGE_WINDOW, handles: vec![c], back: false }), WinReply::Failed);
+        assert_eq!(s.answer(1, &WinCall::StrDelete { handle: c }), WinReply::Value(0), "it cannot give itself one");
+        give(&mut s, 0x30_1000, &[c], false);
+        for i in 0..MAX_CONFINED_STRINGS { s.answer(1, &WinCall::StrAdd { text: format!("s{i}") }); }
+        let d = add(&mut s, "d");
+        give(&mut s, PACKAGE_WINDOW, &[d], false);
+        assert!(gone(&mut s, d), "nobody could delete it");
+        s.client_gone(1);
+        assert!(gone(&mut s, b), "it went with the package");
+        assert!(!gone(&mut s, c), "never the package's");
     }
 
     /// Code review 2026-12-08: a package could fill the session's atom and

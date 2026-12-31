@@ -47,7 +47,8 @@
 /// `Input::Button` and `Input::Wheel`, ADR-0240; 48 `Field::area` and
 /// `InputType::Address`, ADR-0215 stage 7; 49 `HostNotify::user` and
 /// `HostNote::user` of 64 bits, ADR-0246; 50 `PostQueue`, and `Clip` in
-/// place of the calls of 28, 33 and 34, ADR-0249; 51 `DragLook`, ADR-0249).
+/// place of the calls of 28, 33 and 34, ADR-0249; 51 `DragLook` and
+/// `StrGive`, ADR-0249).
 pub const PROTOCOL_VERSION: u32 = 51;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
@@ -154,6 +155,9 @@ pub fn shadow_grown(a: Area) -> Area {
 pub const MAX_NOTIFICATION_TEXT: usize = 1024;
 /// Largest packet either side sends or accepts.
 pub const MAX_MESSAGE: usize = 128 * 1024;
+/// The most string handles of one `WinCall::StrGive`; a drop of more items
+/// takes several.
+pub const MAX_GIVEN_STRINGS: usize = 1024;
 /// Most items (frame pictures and pull-downs) in one `Update`.
 pub const MAX_ITEMS: usize = 512;
 /// Most painted parts of one item.
@@ -436,6 +440,12 @@ pub enum WinCall {
     /// [`SERVER_ADDRESS`]; answered with the handle.
     StrAdd { text: String },
     StrDelete { handle: u32 },
+    /// A drop on window `target` hands the string handles of its items to
+    /// that window's program: a package may delete them from now on, and
+    /// they go with it. `back`: the window never got the drop. At
+    /// [`SERVER_ADDRESS`], not answered; at most [`MAX_GIVEN_STRINGS`] at a
+    /// time (protocol 51).
+    StrGive { target: u32, handles: Vec<u32>, back: bool },
     /// Answered with `Text`.
     StrName { handle: u32 },
     // ── The host's desktop (ADR-0171) ──
@@ -1039,6 +1049,9 @@ impl Writer {
             WinCall::StrAdd { text } => { self.u8(tag::CALL_STR_ADD); self.text_max(text, MAX_STR_TEXT); }
             WinCall::StrDelete { handle } => { self.u8(tag::CALL_STR_DELETE); self.u32(*handle); }
             WinCall::StrName { handle } => { self.u8(tag::CALL_STR_NAME); self.u32(*handle); }
+            WinCall::StrGive { target, handles, back } => {
+                self.u8(tag::CALL_STR_GIVE); self.u32(*target); self.handles_max(handles, MAX_GIVEN_STRINGS); self.bool(*back);
+            }
             WinCall::InputMethods { clear } => { self.u8(tag::CALL_INPUT_METHODS); self.text_max(clear, MAX_PACKAGE_ID); }
             WinCall::HostNotify { summary, body, image, actions, hwnd, user } => {
                 self.u8(tag::CALL_HOST_NOTIFY);
@@ -1315,6 +1328,7 @@ impl<'a> Reader<'a> {
             tag::CALL_STR_ADD => WinCall::StrAdd { text: self.text_max(MAX_STR_TEXT)? },
             tag::CALL_STR_DELETE => WinCall::StrDelete { handle: self.u32()? },
             tag::CALL_STR_NAME => WinCall::StrName { handle: self.u32()? },
+            tag::CALL_STR_GIVE => WinCall::StrGive { target: self.u32()?, handles: self.handles_max(MAX_GIVEN_STRINGS)?, back: self.bool()? },
             tag::CALL_INPUT_METHODS => WinCall::InputMethods { clear: self.text_max(MAX_PACKAGE_ID)? },
             tag::CALL_HOST_NOTIFY => WinCall::HostNotify {
                 summary: self.text_max(MAX_NOTIFICATION_TEXT)?,
@@ -1526,6 +1540,7 @@ mod tag {
     pub const CALL_INPUT_METHODS: u8 = 53;
     pub const CALL_POST_QUEUE: u8 = 54;
     pub const CALL_DRAG_LOOK: u8 = 55;
+    pub const CALL_STR_GIVE: u8 = 56;
 
     pub const REPLY_FAILED: u8 = 0;
     pub const REPLY_VALUE: u8 = 1;
@@ -1953,6 +1968,7 @@ mod tests {
             ClientMsg::Call { id: 29, hwnd: SERVER_ADDRESS, call: WinCall::StrAdd { text: "<DRM_OS2FILE,DRF_TEXT>".into() } },
             ClientMsg::Call { id: 30, hwnd: SERVER_ADDRESS, call: WinCall::StrDelete { handle: 3 } },
             ClientMsg::Call { id: 31, hwnd: SERVER_ADDRESS, call: WinCall::StrName { handle: 3 } },
+            ClientMsg::Call { id: 0, hwnd: SERVER_ADDRESS, call: WinCall::StrGive { target: 0x20_1001, handles: vec![3, 9], back: true } },
             ClientMsg::Call { id: 32, hwnd: SERVER_ADDRESS, call: WinCall::HostNotify { summary: "Größe".into(), body: "<b>&</b>".into(), image: None,
                 actions: vec![("ok".into(), "OK".into()), ("later".into(), "Later".into())], hwnd: 0x8000_0001, user: 7 } },
             ClientMsg::Call { id: 34, hwnd: SERVER_ADDRESS, call: WinCall::InputMethods { clear: "org.example.engine".into() } },

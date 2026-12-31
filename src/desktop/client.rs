@@ -200,15 +200,12 @@ pub struct DesktopLink {
     /// A package's process, or one it started (ADR-0165 addendum): its
     /// messages reach no other program's windows.
     confined: Arc<AtomicBool>,
-    /// A confined program's own system atoms and drag string handles, with
-    /// how often it added each: the only ones it may delete (code review
-    /// 2026-12-06).
-    own_names: Mutex<HashMap<NameKey, u32>>,
+    /// A confined program's own system atoms, with how often it added each:
+    /// the only ones it may delete (code review 2026-12-06). Which drag
+    /// string handles are its own the server alone knows: a drop gives it
+    /// some (`WinCall::StrGive`).
+    own_atoms: Mutex<HashMap<u32, u32>>,
 }
-
-/// A session-wide name a program added: a system atom, or a drag string
-/// handle (`true`).
-type NameKey = (bool, u32);
 
 /// Whether a confined program may make `call` on another program's
 /// window (ADR-0165 addendum): no message that would make an unconfined
@@ -249,17 +246,15 @@ fn version_mismatch(theirs: u32) -> String {
              it is {older} Warpine's and must be restarted")
 }
 
-/// The session-wide name `call` adds or deletes, and whether it adds it.
+/// The system atom `call` deletes, or that it adds one (`None` in it).
 /// Integer atoms are no table's, and every program's to delete (code
 /// review of c390ac8f: a package could not delete them).
-fn session_name(call: &WinCall) -> Option<(NameKey, bool)> {
+fn session_atom(call: &WinCall) -> Option<Option<u32>> {
     use crate::loader::pm_atom::MAX_INTEGER_ATOM;
     match *call {
         WinCall::AtomDelete { atom } if atom <= MAX_INTEGER_ATOM => None,
-        WinCall::AtomDelete { atom } => Some(((false, atom), false)),
-        WinCall::StrDelete { handle } => Some(((true, handle), false)),
-        WinCall::AtomAdd { .. } => Some(((false, 0), true)),
-        WinCall::StrAdd { .. } => Some(((true, 0), true)),
+        WinCall::AtomDelete { atom } => Some(Some(atom)),
+        WinCall::AtomAdd { .. } => Some(None),
         _ => None,
     }
 }
@@ -403,7 +398,7 @@ impl DesktopLink {
             frame_period: crate::gui::pacing::period_from_ns(frame_ns), scale,
             inbox: Arc::default(), lost: Arc::default(), waker: Arc::default(),
             calls: Arc::default(), responder: Arc::default(), answering: Arc::default(), confined: Arc::default(),
-            own_names: Mutex::default(),
+            own_atoms: Mutex::default(),
         });
         let (wire, closed, confined) = (link.wire.clone(), link.closed.clone(), link.confined.clone());
         let (inbox, lost, waker) = (link.inbox.clone(), link.lost.clone(), link.waker.clone());
@@ -583,21 +578,20 @@ impl DesktopLink {
     /// lost. Never call it while holding the window manager's lock: the
     /// other program may be calling this one meanwhile.
     pub fn call(&self, hwnd: u32, call: WinCall) -> Option<WinReply> {
-        // A confined program deletes only the atoms and string handles it
-        // added: the session's table is every program's.
-        let name = session_name(&call).filter(|_| self.confined.load(Ordering::Acquire));
-        if let Some((key, false)) = name {
-            let mut own = self.own_names.lock_or_recover();
-            match own.get_mut(&key) {
+        // A confined program deletes only the atoms it added: the session's
+        // table is every program's.
+        let atom = session_atom(&call).filter(|_| self.confined.load(Ordering::Acquire));
+        if let Some(Some(atom)) = atom {
+            let mut own = self.own_atoms.lock_or_recover();
+            match own.get_mut(&atom) {
                 Some(n) if *n > 1 => *n -= 1,
-                Some(_) => { own.remove(&key); }
+                Some(_) => { own.remove(&atom); }
                 None => return None,
             }
         }
         let reply = self.call_unchecked(hwnd, call, CALL_TIMEOUT)?;
-        if let (Some(((kind, _), true)), WinReply::Value(h)) = (name, &reply)
-            && (kind || *h > crate::loader::pm_atom::MAX_INTEGER_ATOM) {
-            *self.own_names.lock_or_recover().entry((kind, *h)).or_default() += 1;
+        if let (Some(None), WinReply::Value(h)) = (atom, &reply) && *h > crate::loader::pm_atom::MAX_INTEGER_ATOM {
+            *self.own_atoms.lock_or_recover().entry(*h).or_default() += 1;
         }
         Some(reply)
     }
@@ -879,10 +873,9 @@ mod tests {
         let link = DesktopLink::handshake(client).unwrap();
         link.confine();
         assert_eq!(link.begin_call(0x2_0001, WinCall::Post { msg: 1, mp1: 0, mp2: 0 }, None), None, "refused");
-        // Another program's atom or string handle is not this one's to
-        // delete: refused before anything is sent.
+        // Another program's atom is not this one's to delete: refused before
+        // anything is sent.
         assert_eq!(link.call(0, WinCall::AtomDelete { atom: 0xC001 }), None);
-        assert_eq!(link.call(0, WinCall::StrDelete { handle: 7 }), None);
         assert!(link.begin_call(0x2_0001, WinCall::Describe, None).is_some());
         assert!(t.join().unwrap(), "only the query was sent");
     }
@@ -936,12 +929,11 @@ mod tests {
     /// Code review of c390ac8f: integer atoms are no table's, so a
     /// confined program deletes them as any other does.
     #[test]
-    fn integer_atoms_are_no_session_name() {
+    fn integer_atoms_are_no_session_atoms() {
         use crate::loader::pm_atom::MAX_INTEGER_ATOM;
-        assert_eq!(session_name(&WinCall::AtomDelete { atom: 5 }), None);
-        assert_eq!(session_name(&WinCall::AtomDelete { atom: MAX_INTEGER_ATOM }), None);
-        assert_eq!(session_name(&WinCall::AtomDelete { atom: MAX_INTEGER_ATOM + 1 }),
-                   Some(((false, MAX_INTEGER_ATOM + 1), false)));
+        assert_eq!(session_atom(&WinCall::AtomDelete { atom: 5 }), None);
+        assert_eq!(session_atom(&WinCall::AtomDelete { atom: MAX_INTEGER_ATOM }), None);
+        assert_eq!(session_atom(&WinCall::AtomDelete { atom: MAX_INTEGER_ATOM + 1 }), Some(Some(MAX_INTEGER_ATOM + 1)));
     }
 
     struct Echo;

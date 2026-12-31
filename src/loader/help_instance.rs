@@ -158,7 +158,11 @@ impl super::Loader {
             wm.help.help_window(help)
         };
         if let Some(win) = win {
-            self.set_window_pos(win, 0, 0, 0, cx, cy, SWP_SIZE);
+            let (x, y) = self.shared.window_mgr.lock_or_recover().get_window(win).map_or((0, 0), |w| (w.x, w.y));
+            // It stays on the desktop with its title bar, which is at the
+            // top: a taller window moves down.
+            let on = |v: i32, size: i32, all: u32| v.min((all as i32).saturating_sub(size)).max(0);
+            self.set_window_pos(win, 0, on(x, cx, dw), on(y, cy, dh), cx, cy, SWP_SIZE | SWP_MOVE);
             self.lay_out_help_window(win);
         }
         0
