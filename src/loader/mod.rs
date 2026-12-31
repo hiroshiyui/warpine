@@ -1298,10 +1298,7 @@ impl Loader {
         // Its text through its parameters (ADR-0209).
         if let Some(r) = self.window_params_default(hwnd, msg, mp1) { return ApiResult::Normal(r); }
         // A window of DrgAcceptDroppedFiles: its file drops (pm_drag.rs).
-        if matches!(msg, pm_drag::DM_DRAGOVER | pm_drag::DM_DROP) {
-            let tid = interrupt::current_vcpu().unwrap_or(0);
-            if let Some(r) = self.accepted_files_message(tid, hwnd, msg, mp1) { return r; }
-        }
+        if let Some(r) = self.accepted_files_message(interrupt::current_vcpu().unwrap_or(0), hwnd, msg, mp1) { return r; }
         // A drag's message a container's or value set's subclass hands on.
         if matches!(msg, pm_drag::DM_DRAGOVER | pm_drag::DM_DRAGLEAVE | pm_drag::DM_DROP) {
             let tid = interrupt::current_vcpu().unwrap_or(0);

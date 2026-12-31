@@ -108,6 +108,7 @@ impl Loader {
         if let Some(source) = header.map(|h| h.hwnd_source).filter(|&s| s != 0) {
             self.post_to_window(source, DM_ENDCONVERSATION, 0, if done { DMFL_TARGETSUCCESSFUL } else { DMFL_TARGETFAIL });
         }
+        self.drop_taken(pdinfo);
         Some(ApiResult::Normal(0))
     }
 

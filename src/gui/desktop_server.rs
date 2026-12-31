@@ -86,7 +86,7 @@ use crate::desktop::client::{call_allowed_when_confined, DesktopLock};
 use crate::desktop::model::{DesktopModel, Effects};
 use crate::desktop::services::{Namespace, Services};
 use crate::desktop::pixmap::SharedPixmap;
-use crate::desktop::proto::{Area, ClientMsg, ClipCall, Input, InputWant, Pointer, ServerMsg, WinCall, WinReply, PROTOCOL_VERSION, SERVER_ADDRESS};
+use crate::desktop::proto::{Area, ClientMsg, ClipCall, Input, InputWant, ServerMsg, WinCall, WinReply, PROTOCOL_VERSION, SERVER_ADDRESS};
 use crate::desktop::state::{HeldBy, Known, SessionState};
 use crate::desktop::transport::{own_uid, Conn, Listener, SOCKET_NAME};
 use crate::loader::pm_types::{handle_in_slot, MAX_HANDLE_SLOTS};
@@ -98,10 +98,10 @@ use crate::loader::MutexExt;
 
 use super::damage::{Damage, Rect};
 use crate::input::proto::{Bar, ChoiceMsg, Methods};
-use super::desktop_events::{is_mouse, is_touch, to_input, SYSTEM_POINTERS};
+use super::desktop_events::{is_mouse, is_touch, to_input};
 use super::gui_script::{self, GuiScript};
 use super::message::GuiWake;
-use super::pointer::{HostPointer, PointerImage, PointerShape, SystemPointer};
+use super::pointer::{HostPointer, PointerShape, SystemPointer};
 use super::sdl_renderer::compositor::{CompositorKind, PixmapCompositor, Placed};
 use super::sdl_renderer::{driver_can_wait, is_host_input, is_wake_event, script_input_to_event, WakeEvent};
 
@@ -1567,13 +1567,7 @@ impl Server {
                 }
             }
             ClientMsg::Pointer(p) => {
-                let shape = match p {
-                    Pointer::Hidden => None,
-                    Pointer::System(i) => Some(PointerShape::System(
-                        *SYSTEM_POINTERS.get(i as usize).ok_or("unknown system pointer")?)),
-                    Pointer::Image { width, height, hot_x, hot_y, rgba } => Some(PointerShape::Image(
-                        Arc::new(PointerImage { width, height, hot_x, hot_y, rgba, hi: None }))),
-                };
+                let shape = super::pointer::from_protocol(p).ok_or("unknown system pointer")?;
                 let confined = self.is_confined(slot);
                 if let Some(shape) = self.owners.asked(slot, confined, shape) { self.pointer.ask(shape); }
             }

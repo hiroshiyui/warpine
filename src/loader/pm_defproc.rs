@@ -31,10 +31,13 @@ impl super::Loader {
         if msg == super::pm_lazydrag::DM_DROPNOTIFY { return ApiResult::Normal(0); }
         // A window of DrgAcceptDroppedFiles leaving its drops to the
         // default procedure: Warpine takes them (pm_drag.rs).
-        if matches!(msg, super::pm_drag::DM_DRAGOVER | super::pm_drag::DM_DROP)
-            && let Some(r) = self.accepted_files_message(vcpu_id, hwnd, msg, mp1) {
-            return r;
+        if let Some(r) = self.accepted_files_message(vcpu_id, hwnd, msg, mp1) { return r; }
+        // A drop, or a rendering, nobody takes up: what it holds goes.
+        if msg == super::pm_drag::DM_DROP {
+            self.drop_taken(mp1);
+            return ApiResult::Normal(0);
         }
+        if msg == super::pm_drag::DM_RENDERCOMPLETE { return self.render_complete_default(vcpu_id, mp1); }
         // "The default window procedure sends the message to the owner
         // window if it exists" (WM_CHAR): a key a control does not use
         // reaches its dialog, and what is done with the buttons the window

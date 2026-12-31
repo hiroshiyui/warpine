@@ -425,8 +425,8 @@ static void begin_drag( Palette *p, LONG at )
     img.cb = sizeof( img );
     img.hImage = WinQuerySysPointer( HWND_DESKTOP, SPTR_FILE, FALSE );
     img.fl = DRG_ICON;
-    DrgDrag( p->client, pdi, &img, 1, VK_ENDDRAG, NULL );
-    DrgDeleteDraginfoStrHandles( pdi );
+    /* After a drop the target deletes the strings. */
+    if( !DrgDrag( p->client, pdi, &img, 1, VK_ENDDRAG, NULL ) ) DrgDeleteDraginfoStrHandles( pdi );
     DrgFreeDraginfo( pdi );
 }
 

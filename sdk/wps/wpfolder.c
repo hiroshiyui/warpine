@@ -919,8 +919,8 @@ static void drag_record( HWND cnr, PMINIRECORDCORE rec )
     img.cb = sizeof( img );
     img.hImage = _wpQueryIcon( (WPObject *)OBJECT_FROM_PREC( rec ) );
     img.fl = DRG_ICON;
-    DrgDrag( cnr, pdi, &img, 1, VK_ENDDRAG, NULL );
-    DrgDeleteDraginfoStrHandles( pdi );
+    /* After a drop the target deletes the strings. */
+    if( !DrgDrag( cnr, pdi, &img, 1, VK_ENDDRAG, NULL ) ) DrgDeleteDraginfoStrHandles( pdi );
     DrgFreeDraginfo( pdi );
 }
 
@@ -936,7 +936,7 @@ static void drop_point( HWND cnr, PDRAGINFO pdi, PPOINTL pt )
 /* CN_DRAGOVER / CN_DROP in a view: the record under the pointer's object,
  * else the folder, is asked (wpDragOver) and dropped on (wpDrop, item by
  * item, until one completes the drop or fails). The target frees the
- * DRAGINFO after a drop, not while it is dragged over (PM Reference,
+ * DRAGINFO and its strings after a drop, not while it is dragged over (PM Reference,
  * DM_DROP). */
 static MRESULT view_drag( WPFolder *folder, HWND cnr, USHORT code, PCNRDRAGINFO cdi )
 {
@@ -960,6 +960,7 @@ static MRESULT view_drag( WPFolder *folder, HWND cnr, USHORT code, PCNRDRAGINFO 
             if( rc == RC_DROP_DROPCOMPLETE || rc == RC_DROP_ERROR ) break;
         }
         if( target == (WPObject *)folder ) _wpSetNextIconPos( folder, NULL );
+        DrgDeleteDraginfoStrHandles( pdi );
         DrgFreeDraginfo( pdi );
         mr = 0;
     }

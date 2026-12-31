@@ -421,3 +421,16 @@ FNTS_INITFROMFATTRS = "stable (fontdlg_is_parsed_at_the_header_offsets): the fir
 [WM_IMECONTROL, WM_IMENOTIFY, WM_IMEREQUEST] = "own: input methods"
 WM_USER = "own: the first message of the programs"
 [WM_WRPAPPLYPALETTE, WM_WRPBUS, WM_WRPHOSTNOTE, WM_WRPSWITCHCHANGED, WM_WRPWINDOWLIST] = "own: described with their calls"
+
+[Direct manipulation]
+[DM_DRAGOVER, DM_DRAGLEAVE] = "stable (gui_pm_drag_test_drags_and_drops): the pointer is over a window, or leaves it, with what is dragged; DM_DRAGOVER again when the keys held change"
+DM_DRAGOVERNOTIFY = "stable (gui_pm_drag_test_drags_and_drops): each answer to DM_DRAGOVER, sent to the source; not during a lazy drag"
+DM_DROP = "stable (gui_pm_xdrag_test_drags_between_programs): the button came up over a window that takes it; the default frees another program's DRAGINFO"
+DM_DROPHELP = "stable (gui_pm_drag_test_drags_and_drops): F1 during a drag: posted, and the drag ends"
+DM_DROPNOTIFY = "stable (gui_pm_lazydrag_test_picks_up_and_drops): a lazy drag ended, with the target or none: posted to the source"
+[DM_RENDERPREPARE, DM_RENDER] = "stable (gui_pm_xdrag_test_drags_between_programs): the target asks the source for an item, by DrgSendTransferMsg"
+[DM_RENDERCOMPLETE, DM_ENDCONVERSATION] = "stable (the_default_procedure_lets_go_of_a_drop): the source made the item, and the target is done with it; a DM_RENDERCOMPLETE left to the default ends the conversation as failed"
+[DM_EMPHASIZETARGET, DM_DRAGERROR, DM_DRAGFILECOMPLETE] = "stable (gui_pm_dropfiles_test_drops_files_on_the_sessions_desktop): to a window of DrgAcceptDroppedFiles: show or hide the target emphasis, a file could not be taken, a file was"
+[DM_RENDERFILE, DM_FILERENDERED] = "missing: DrgDragFiles does not ask the program to make the files (`fSourceRender`)"
+[DM_DISCARDOBJECT, DM_PRINTOBJECT] = "missing: the Trash Bin and the printers take files, and ask no source to do it itself"
+DM_PRINT = "missing: the older form of DM_PRINTOBJECT"

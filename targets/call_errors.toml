@@ -2011,6 +2011,138 @@ NERR_BufTooSmall = "answers: no room for a record; the length needed is given"
 NERR_QNotFound = "answers: no such queue"
 NERR_InvalidComputer = "answers: another computer"
 
+# Drag and drop (PMDRAG).
+
+[DrgQueryDraginfoPtr, DrgQueryDraginfoPtrFromHwnd, DrgQueryDragStatus]
+
+[DrgAccessDraginfo]
+PMERR_ACCESS_DENIED = "answers: no such DRAGINFO"
+
+[DrgPushDraginfo]
+PMERR_ACCESS_DENIED = "answers: no such DRAGINFO; one of another program, which only its owner gives on"
+PMERR_INSUFFICIENT_MEMORY = "never: what is given on is not copied"
+PMERR_INVALID_HWND = "own: no such window"
+
+[DrgAllocDraginfo]
+PMERR_INVALID_PARAMETERS = "answers: no items, or too many items"
+PMERR_INSUFFICIENT_MEMORY = "answers (a_drag_under_way_and_full_tables_refuse): no memory, or more of them than a program may have"
+
+[DrgReallocDraginfo]
+PMERR_INVALID_PARAMETERS = "own: no such DRAGINFO; no items, or too many"
+PMERR_INSUFFICIENT_MEMORY = "own (a_drag_under_way_and_full_tables_refuse): no memory, or more of them than a program may have"
+PMERR_ALREADY_DRAGGING = "own (a_drag_under_way_and_full_tables_refuse): it is being dragged"
+
+[DrgFreeDraginfo]
+PMERR_MEMORY_DEALLOCATION_ERR = "answers: no such DRAGINFO"
+PMERR_SOURCE_SAME_AS_TARGET = "answers (a_drag_under_way_and_full_tables_refuse): the drag of it goes on: the source frees it afterwards"
+
+[DrgDeleteDraginfoStrHandles]
+PMERR_INVALID_PARAMETERS = "answers: no such DRAGINFO"
+
+[DrgQueryDragitemCount]
+PMERR_INVALID_PARAMETERS = "own: no such DRAGINFO"
+
+[DrgQueryDragitem]
+PMERR_INVALID_PARAMETERS = "own: no such DRAGINFO; no such item; no room"
+
+[DrgSetDragitem, DrgQueryDragitemPtr]
+PMERR_INVALID_PARAMETERS = "own: no such DRAGINFO; no such item"
+
+[DrgQueryDraginfoPtrFromDragitem]
+PMERR_INVALID_PARAMETERS = "own: no such item"
+
+[DrgAddStrHandle]
+PMERR_INVALID_PARAMETERS = "answers: no string, or one longer than 4096 bytes"
+PMERR_RESOURCE_DEPLETION = "answers (a_drag_under_way_and_full_tables_refuse): as many handles as there may be"
+
+[DrgDeleteStrHandle, DrgQueryStrName, DrgQueryStrNameLen]
+PMERR_INVALID_PARAMETERS = "answers: no such handle: a handle already deleted"
+
+[DrgVerifyType]
+PMERR_INVALID_PARAMETERS = "answers: no such item; no type"
+PMERR_INSUFFICIENT_MEMORY = "never: the types are compared in Warpine's own memory"
+
+[DrgVerifyTrueType, DrgVerifyTypeSet]
+PMERR_INVALID_PARAMETERS = "own: no such item; no type"
+
+[DrgQueryTrueType]
+PMERR_INVALID_PARAMETERS = "answers: no such item, or one without a type; no memory for the type"
+
+[DrgQueryNativeRMF]
+PMERR_INVALID_PARAMETERS = "answers: no such item, or one without mechanism and format; no memory for them"
+
+[DrgQueryTrueTypeLen, DrgQueryNativeRMFLen]
+PMERR_INVALID_PARAMETERS = "answers: no such item"
+
+[DrgVerifyRMF]
+PMERR_INVALID_PARAMETERS = "own: no such item"
+
+[DrgVerifyNativeRMF]
+PMERR_INVALID_PARAMETERS = "own: no such item; no mechanism and format"
+
+[DrgAllocDragtransfer]
+PMERR_PARAMETER_OUT_OF_RANGE = "answers: none, or too many"
+PMERR_INSUFFICIENT_MEMORY = "answers (a_drag_under_way_and_full_tables_refuse): no memory"
+PMERR_MEMORY_ALLOCATION_ERR = "never: that is PMERR_INSUFFICIENT_MEMORY"
+
+[DrgFreeDragtransfer]
+PMERR_MEMORY_DEALLOCATION_ERR = "answers: no such DRAGTRANSFER"
+
+[DrgSendTransferMsg]
+PMERR_INVALID_HWND = "own: no such window"
+any = "the window's own"
+
+[DrgPostTransferMsg]
+PMERR_INVALID_HWND = "own: no such window"
+
+[DrgDrag]
+PMERR_INVALID_HWND = "answers: no such window"
+PMERR_INVALID_PARAMETERS = "answers: no such DRAGINFO; a key that ends no drag; pictures that cannot be read"
+PMERR_INSUFFICIENT_MEMORY = "never: the drag needs no memory of the program's"
+PMERR_ALREADY_DRAGGING = "own: a drag is in progress, or another window has the mouse"
+any = "a window's that the drag passes"
+
+[DrgDragFiles]
+PMERR_INVALID_HWND = "own: no such window"
+PMERR_INVALID_PARAMETERS = "own: no files, or too many; a key that ends no drag"
+PMERR_ALREADY_DRAGGING = "own: a drag is in progress, or another window has the mouse"
+any = "a window's that the drag passes"
+
+[DrgSetDragPointer]
+PMERR_INVALID_HPTR = "answers: no such pointer"
+PMERR_NOT_DRAGGING = "own: no drag of the DRAGINFO is in progress"
+
+[DrgSetDragImage]
+PMERR_ACCESS_DENIED = "answers: no such DRAGINFO"
+PMERR_INVALID_PARAMETERS = "answers: no picture"
+PMERR_INSUFFICIENT_MEMORY = "never: a picture is cut to the size there is room for"
+PMERR_NOT_DRAGGING = "own: no drag of the DRAGINFO is in progress"
+
+[DrgGetPS]
+PMERR_INVALID_HWND = "answers: no such window"
+PMERR_NOT_DRAGGING = "answers: no drag is in progress for the program"
+
+[DrgReleasePS]
+PMERR_INV_HPS = "answers: no such space"
+PMERR_NOT_DRAGGING = "never: a space got during a drag can be given back after it"
+
+[DrgLazyDrag]
+PMERR_INVALID_HWND = "own: no such window"
+PMERR_INVALID_PARAMETERS = "own: no such DRAGINFO"
+PMERR_ALREADY_DRAGGING = "own (a_drag_under_way_and_full_tables_refuse): `DrgDrag` runs; a lazy drag takes the new DRAGINFO"
+
+[DrgLazyDrop]
+PMERR_NOT_DRAGGING = "own: no lazy drag is in progress"
+PMERR_INVALID_HWND = "own: no such window"
+PMERR_INVALID_PARAMETERS = "own: no such operation; no place"
+
+[DrgCancelLazyDrag]
+PMERR_NOT_DRAGGING = "own: no lazy drag is in progress"
+
+[DrgAcceptDroppedFiles]
+PMERR_INVALID_HWND = "own: no such window"
+PMERR_INVALID_PARAMETERS = "own: an operation other than copying and moving; a path or types that cannot be read"
+
 # GPI's calls (ADR-0250), as the Graphics Programming Interface Programming
 # Reference lists their errors. The same sample shows them.
 [every GPI call]

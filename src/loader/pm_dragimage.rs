@@ -188,6 +188,17 @@ impl Loader {
         Some(DragImage { accepted: shape(false)?, refused: shape(true)? })
     }
 
+    /// Where the `cdimg` `DRAGIMAGE`s at `pdimg` lie from the hot spot;
+    /// `None` when one of them cannot be read.
+    pub(super) fn drag_offsets(&self, pdimg: u32, cdimg: u32) -> Option<Vec<(i16, i16)>> {
+        if pdimg == 0 { return Some(Vec::new()); }
+        (0..cdimg.min(MAX_DRAG_IMAGES)).map(|i| {
+            let at = pdimg.checked_add(i * DRAGIMAGE_SIZE)?;
+            let rec = parse_drag_image(&self.guest_read_bytes(at, DRAGIMAGE_SIZE as usize)?)?;
+            Some((rec.cx_offset, rec.cy_offset))
+        }).collect()
+    }
+
     /// The layer of the `DRAGIMAGE` at `at`, if it is a picture: the record
     /// read once, whole, and decoded by `parse_drag_image` (round five,
     /// P5); one that does not lie wholly in readable memory is none (code

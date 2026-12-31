@@ -13,7 +13,8 @@
  *   - sends DM_DRAGOVER to A's own client first (A answers DOR_NODROP),
  *     then DM_DRAGLEAVE when the pointer leaves it;
  *   - sends DM_DRAGOVER to B's client, in the other program: B reads the
- *     DRAGINFO (DrgAccessDraginfo, the item, its type, RMF and source name
+ *     DRAGINFO, chooses the pointer of the drag (DrgSetDragPointer) and gets
+ *     a space to draw in (DrgGetPS) (DrgAccessDraginfo, the item, its type, RMF and source name
  *     through the session's string handles, hwndSource another process's
  *     window) and answers DOR_DROP;
  *   - on the release sends DM_DROP to B, which asks A to render the item:
@@ -75,6 +76,9 @@ typedef struct {
     char  over_name[32];
     LONG  over_source_foreign;
     LONG  over_in_send;
+    LONG  over_pointer;
+    LONG  over_ps;
+    LONG  over_status;
     /* At DM_DROP. */
     LONG  dropped;
     LONG  drop_inside;
@@ -102,6 +106,7 @@ static int     n_checks = 0, n_passed = 0;
 /* The parent's side of the drag. */
 static int     dragged = 0;
 static HWND    drag_target = NULLHANDLE;
+static LONG    notified = 0;
 static LONG    own_over = 0, own_leave = 0;
 static LONG    render_seen = 0, render_names = 0, render_in_send = 0;
 static ULONG   free_ok = 0, status_after = 1, type_len_after = 99;
@@ -288,6 +293,7 @@ static void look_at( PDRAGINFO pdinfo )
     PDRAGITEM item;
     PID       pid = 0;
     TID       tid = 0;
+    HPS       hps;
 
     sh->over_access = DrgAccessDraginfo( pdinfo );
     sh->over_items  = DrgQueryDragitemCount( pdinfo );
@@ -299,6 +305,10 @@ static void look_at( PDRAGINFO pdinfo )
     WinQueryWindowProcess( pdinfo->hwndSource, &pid, &tid );
     sh->over_source_foreign = pid != 0 && pid != own_pid();
     sh->over_in_send = WinInSendMsg( hab );
+    sh->over_status = (LONG)DrgQueryDragStatus();
+    sh->over_pointer = DrgSetDragPointer( pdinfo, WinQuerySysPointer( HWND_DESKTOP, SPTR_FILE, FALSE ) );
+    hps = DrgGetPS( client );
+    sh->over_ps = hps != NULLHANDLE && DrgReleasePS( hps );
 }
 
 /* B's DM_DROP: ask the source to render the item, then let go. */
@@ -363,6 +373,10 @@ static void parent_poll( void )
         check_str( "  DrgQueryStrName of the source's handle", sh->over_name, SOURCE_NAME );
         check( "  hwndSource is another process's window", sh->over_source_foreign, TRUE );
         check( "  sent from another program (WinInSendMsg)", sh->over_in_send, TRUE );
+        check( "  DrgQueryDragStatus there", sh->over_status, DGS_DRAGINPROGRESS );
+        check( "  DrgSetDragPointer there", sh->over_pointer, TRUE );
+        check( "  DrgGetPS there", sh->over_ps, TRUE );
+        check( "  its answer reached the source (DM_DRAGOVERNOTIFY)", notified, TRUE );
         check( "the other program got DM_DROP", sh->dropped, 1 );
         check( "  xDrop / yDrop lie in its frame", sh->drop_inside, TRUE );
         check( "DM_RENDER from the target ran while DrgDrag waited", render_seen, 1 );
@@ -420,6 +434,9 @@ MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
             DrgFreeDraginfo( (PDRAGINFO)mp1 );
         }
         return MRFROM2SHORT( DOR_DROP, DO_COPY );
+    case DM_DRAGOVERNOTIFY:                     /* only B accepts */
+        if( !is_child && SHORT1FROMMP( mp2 ) == DOR_DROP ) notified = 1;
+        return 0;
     case DM_DRAGLEAVE:
         if( !is_child ) own_leave++;
         return 0;

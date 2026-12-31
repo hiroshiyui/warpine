@@ -16,7 +16,8 @@
  * DrgAcceptDroppedFiles on an object window: DM_DRAGOVER and DM_DROP left
  * to WinDefWindowProc copy C:\DROPME.TXT into C:\INBOX, with
  * DM_DRAGFILECOMPLETE, a refused type, and DM_DRAGERROR for a missing
- * file. The integration test
+ * file; the window is told to show and hide its target emphasis
+ * (DM_EMPHASIZETARGET). The integration test
  * puts C:\DROPME.TXT ("dropped!") on drive C, then:
  *
  *   1. drops the host file C:\DROPME.TXT stands for on the right half: a
@@ -301,6 +302,7 @@ static MRESULT EXPENTRY ChildProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 
 
 /* A window DrgAcceptDroppedFiles names: it leaves the drop messages to
  * the default procedure and notes what it is told. */
+static LONG emphasized, emphasis_told;
 static LONG completed, completed_flags, drag_errors, drag_error_op;
 /* What TakerProc answers DM_DRAGERROR: DME_IGNORECONTINUE, else this. */
 static ULONG error_answer = DME_IGNORECONTINUE;
@@ -308,6 +310,10 @@ static ULONG error_answer = DME_IGNORECONTINUE;
 static MRESULT EXPENTRY TakerProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     switch( msg ) {
+    case DM_EMPHASIZETARGET:
+        emphasis_told++;
+        emphasized = SHORT1FROMMP( mp2 );
+        return 0;
     case DM_DRAGFILECOMPLETE:
         completed++;
         completed_flags = SHORT1FROMMP( mp2 );
@@ -402,12 +408,18 @@ static void accept_checks( void )
     mr = WinSendMsg( taker, DM_DRAGOVER, MPFROMP( pd ), 0 );
     check( "DM_DRAGOVER: DOR_DROP", SHORT1FROMMR( mr ), DOR_DROP );
     check( "... with the default operation, DO_COPY", SHORT2FROMMR( mr ), DO_COPY );
+    check( "DM_EMPHASIZETARGET: shown", emphasized == TRUE && emphasis_told == 1, TRUE );
+    WinSendMsg( taker, DM_DRAGOVER, MPFROMP( pd ), 0 );
+    WinSendMsg( taker, DM_DRAGLEAVE, MPFROMP( pd ), 0 );
+    check( "... hidden when the drag leaves", emphasized == FALSE && emphasis_told == 2, TRUE );
+    WinSendMsg( taker, DM_DRAGOVER, MPFROMP( pd ), 0 );
     WinSendMsg( taker, DM_DROP, MPFROMP( pd ), 0 );
     check( "DM_DROP copies the file into C:\\INBOX as its target name",
            DosQueryPathInfo( "C:\\INBOX\\COPY.TXT", FIL_STANDARD, &fs, sizeof( fs ) ), 0 );
     read_file( "C:\\INBOX\\COPY.TXT", buf, sizeof( buf ) );
     check( "... its text", strcmp( buf, "dropped!" ), 0 );
     check( "DM_DRAGFILECOMPLETE", completed, 1 );
+    check( "DM_EMPHASIZETARGET: hidden at the drop", emphasized == FALSE && emphasis_told == 4, TRUE );
     check( "... DF_SUCCESSFUL, no DF_MOVE", completed_flags, DF_SUCCESSFUL );
     DrgDeleteDraginfoStrHandles( pd );
     DrgFreeDraginfo( pd );

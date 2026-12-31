@@ -49,9 +49,14 @@
 //!   afterwards ([`Loader::post_drop_help`]); a container or value set
 //!   tells its owner `CN_DROPHELP` / `VN_DROPHELP`; the `DRAGINFO` is held
 //!   for both the source and the target ([`DragTable`]'s `help_holds`).
+//! - **How it looks** over a target is that target's to say
+//!   (`DrgSetDragPointer`, `DrgSetDragImage`; [`TargetLook`]), in this
+//!   program or in another (`WinCall::DragLook`), until the pointer leaves
+//!   it: then the look `DrgDrag` was given is back.
 //! - **The operation**: Ctrl, Shift and Ctrl+Shift held during a drag make
 //!   `usOperation` `DO_COPY`, `DO_MOVE` and `DO_LINK` (the CUA keys;
 //!   [`operation_for`]), and a change of them sends `DM_DRAGOVER` again.
+//!   Without them it is what the source put there, `DO_DEFAULT` at first.
 //!
 //! [`SentKind::HostDrop`]: super::pm_remote::SentKind::HostDrop
 
@@ -64,11 +69,12 @@ use super::pm_types::WindowManager;
 use super::shared_arena::in_arena;
 use super::{ApiResult, Loader, MutexExt};
 use crate::desktop::client::{CallState, CallWaker};
-use crate::desktop::proto::{WinCall, WinReply, MAX_STR_TEXT, SERVER_ADDRESS};
+use crate::desktop::proto::{WinCall, WinReply, DRAG_LOOK_ACCEPTED, DRAG_LOOK_POINTER, DRAG_LOOK_REFUSED, MAX_STR_TEXT, SERVER_ADDRESS};
+use crate::gui::pointer::PointerShape;
 
 // The DRAGINFO / DRAGITEM layout and its decoders are pm_structs' (fuzzed).
 pub use super::pm_structs::{DI_CB_DRAGINFO, DI_CB_DRAGITEM, DI_OPERATION, DI_HWND_SOURCE, DI_X_DROP, DI_Y_DROP,
-    DI_CDITEM, DRAGINFO_SIZE, DIT_HWND_ITEM, DIT_ITEM_ID, DIT_TYPE, DIT_RMF, DIT_CONTAINER, DIT_SOURCE, DIT_TARGET,
+    DI_CDITEM, DRAGINFO_SIZE, DIT_CX_OFFSET, DIT_CY_OFFSET, DIT_HWND_ITEM, DIT_ITEM_ID, DIT_TYPE, DIT_RMF, DIT_CONTAINER, DIT_SOURCE, DIT_TARGET,
     DIT_FS_CONTROL, DIT_FS_SUPPORTED_OPS, DRAGITEM_SIZE, MAX_DRAG_ITEMS, DragInfoHeader, DragItem};
 /// `DRAGTRANSFER` size.
 pub const DRAGTRANSFER_SIZE: u32 = 28;
@@ -122,6 +128,11 @@ pub const DOR_NODROPOP: u32 = 0x0002;
 /// The messages `DrgAcceptDroppedFiles` sends (`<pmstddlg.h>`).
 pub const DM_ENDCONVERSATION: u32 = 0x032b;
 pub const DM_DRAGFILECOMPLETE: u32 = 0x0326;
+/// To a window of `DrgAcceptDroppedFiles`: put on or take away the target
+/// emphasis (mp1 the pointer in window coordinates, mp2 TRUE or FALSE).
+pub const DM_EMPHASIZETARGET: u32 = 0x0325;
+/// To the source of a drag after each `DM_DRAGOVER`: mp2 the target's reply.
+pub const DM_DRAGOVERNOTIFY: u32 = 0x0321;
 pub const DM_DRAGERROR: u32 = 0x0324;
 /// `DM_DRAGERROR`'s answers (`<pmstddlg.h>`): any other value is the HSTR
 /// of a new name to retry with.
@@ -385,7 +396,12 @@ pub struct DragSession {
     pub target: u32,
     pub reply: u32,
     pub never: bool,
+    /// The pointer over a target that takes the drop, when the target names
+    /// none and there is no picture (`DrgDragFiles`; 0: the current one).
     pub pointer: u32,
+    /// `usOperation` without a modifier key: what the source put into the
+    /// `DRAGINFO`.
+    default_op: u16,
     pub tid: u32,
     /// The OS/2 process id of the target's program when it is another
     /// program (0: this one).
@@ -395,6 +411,34 @@ pub struct DragSession {
     /// A `DrgDragFiles` drag: its `DRAGINFO` and string handles go with it,
     /// and it returns whether the files were dropped.
     files: bool,
+}
+
+/// What `DrgDrag` is given of the drag's look: the picture, and where each
+/// `DRAGIMAGE` lies from the hot spot, which the target reads in the
+/// `DRAGITEM`s at the drop.
+#[derive(Debug, Default)]
+pub(super) struct DragPicture {
+    pub image: Option<super::pm_dragimage::DragImage>,
+    pub offsets: Vec<(i16, i16)>,
+}
+
+/// How the drag looks over the present target, when that has said so.
+#[derive(Debug, Clone, Default)]
+struct TargetLook {
+    pointer: Option<PointerShape>,
+    accepted: Option<PointerShape>,
+    refused: Option<PointerShape>,
+}
+
+/// A message of a drag that a window of this program was sent and has not
+/// yet been told the end of: the drag is in progress for it, though the
+/// session is another program's, or over for the sender.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Heard {
+    hwnd: u32,
+    pdinfo: u32,
+    /// Another program drags.
+    is_foreign: bool,
 }
 
 /// One message of the drag conversation: to a window of this program, in a
@@ -445,6 +489,12 @@ pub struct DragTable {
     pub session: Option<DragSession>,
     /// The running drag's picture (`pm_dragimage.rs`), if it has one.
     pub image: Option<super::pm_dragimage::DragImage>,
+    /// Where its `DRAGIMAGE`s lie from the hot spot.
+    offsets: Vec<(i16, i16)>,
+    look: TargetLook,
+    heard: Option<Heard>,
+    /// The `DrgAcceptDroppedFiles` window that shows target emphasis.
+    accept_emphasis: Option<u32>,
     /// The container the last `CN_DRAGOVER` / `CN_DRAGAFTER` went to and
     /// the target emphasis it draws if its owner answers `DOR_DROP`.
     pub cnr_pending: Option<(u32, super::pm_container::TargetEmph)>,
@@ -630,6 +680,11 @@ impl DragChannel {
     }
 }
 
+impl DragSession {
+    /// `usOperation` for the keys' `op`: the source's own without a key.
+    fn operation(&self, op: u16) -> u16 { if op == DO_DEFAULT { self.default_op } else { op } }
+}
+
 /// What `DrgDrag` does next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FeedStep {
@@ -647,6 +702,8 @@ enum FeedStep {
 pub const DRAG_STAGE_OVER: u8 = 0;
 pub const DRAG_STAGE_DROP: u8 = 1;
 pub const DRAG_STAGE_END: u8 = 2;
+/// The source hears the reply (`DM_DRAGOVERNOTIFY`).
+pub const DRAG_STAGE_NOTIFY: u8 = 3;
 
 impl DragTable {
     /// Destroyed windows are forgotten (ADR-0191 rule 3): what they
@@ -656,6 +713,30 @@ impl DragTable {
         self.accept_files.retain(|h, _| !doomed.contains(h));
         self.host_drops.retain(|h, _| !doomed.contains(h));
         if self.cnr_pending.as_ref().is_some_and(|(h, _)| doomed.contains(h)) { self.cnr_pending = None; }
+        if self.heard.is_some_and(|m| doomed.contains(&m.hwnd)) { self.heard = None; }
+        if self.accept_emphasis.is_some_and(|h| doomed.contains(&h)) { self.accept_emphasis = None; }
+    }
+
+    /// A window of this program is about to hear a message of a drag.
+    pub(super) fn hears(&mut self, hwnd: u32, pdinfo: u32, is_foreign: bool) {
+        self.heard = Some(Heard { hwnd, pdinfo, is_foreign });
+    }
+
+    /// It has heard `msg`: after all but `DM_DRAGOVER` the drag is over for
+    /// it.
+    pub(super) fn has_heard(&mut self, hwnd: u32, msg: u32) {
+        if msg != DM_DRAGOVER && self.heard.is_some_and(|m| m.hwnd == hwnd) { self.heard = None; }
+    }
+
+    /// The `DRAGINFO` at `pdinfo` goes: no window hears more of it.
+    pub(super) fn forget_heard(&mut self, pdinfo: u32) {
+        if self.heard.is_some_and(|m| m.pdinfo == pdinfo && !m.is_foreign) { self.heard = None; }
+    }
+
+    /// Whether a drag is in progress for this program: its own, or one that
+    /// a window of it hears of.
+    fn is_dragging(&self) -> bool {
+        self.session.is_some() || self.lazy.is_some() || self.heard.is_some()
     }
 
     /// Whether a running drag uses `DRAGINFO` `pdinfo`, or a window hears
@@ -705,22 +786,42 @@ impl Loader {
         ApiResult::Normal(1)
     }
 
-    /// The bytes of the NUL-terminated string at `ptr` (at most
-    /// [`MAX_STR_LEN`]); `None` for a NULL pointer.
+    /// The bytes of the NUL-terminated string at `ptr`; `None` for a NULL
+    /// pointer, memory that cannot be read, or a string longer than
+    /// [`MAX_STR_LEN`].
     fn drag_bytes(&self, ptr: u32) -> Option<Vec<u8>> {
         if ptr == 0 { return None; }
         let mut out = Vec::new();
         for i in 0..MAX_STR_LEN as u32 {
             match self.guest_read::<u8>(ptr.checked_add(i)?)? {
-                0 => break,
+                0 => return Some(out),
                 b => out.push(b),
             }
         }
-        Some(out)
+        None
+    }
+
+    /// The code page of the thread that makes the call.
+    fn drag_codepage(&self) -> u32 {
+        self.thread_codepage(super::interrupt::current_vcpu().unwrap_or(0))
     }
 
     fn drag_text(&self, ptr: u32) -> Option<String> {
-        self.drag_bytes(ptr).map(|b| String::from_utf8_lossy(&b).into_owned())
+        self.drag_bytes(ptr).map(|b| super::codepage::cp_decode(&b, self.drag_codepage()))
+    }
+
+    /// Copy `text` into the program's buffer; FALSE when that is none.
+    fn drag_text_out(&self, text: &str, buf: u32, cb: u32) -> bool {
+        self.drag_bytes_out(&super::codepage::cp_encode(text, self.drag_codepage()), buf, cb)
+    }
+
+    /// Copy `bytes` and a NUL, cut to `cb`, into the program's buffer;
+    /// FALSE when that is none.
+    fn drag_bytes_out(&self, bytes: &[u8], buf: u32, cb: u32) -> bool {
+        let written = (cb as usize).min(bytes.len() + 1);
+        if cb == 0 || !self.guest_output_ok(buf, written) { return false; }
+        self.copy_text_out(bytes, buf, cb as usize);
+        true
     }
 
     /// The string of handle `h` as text (empty for none).
@@ -731,8 +832,9 @@ impl Loader {
                 _ => String::new(),
             };
         }
+        let cp = self.drag_codepage();
         let wm = self.shared.window_mgr.lock_or_recover();
-        wm.drag.strings.get(h).map_or(String::new(), |b| String::from_utf8_lossy(b).into_owned())
+        wm.drag.strings.get(h).map_or(String::new(), |b| super::codepage::cp_decode(b, cp))
     }
 
     /// The bytes of handle `h` in thread `tid`'s codepage (`None`: no
@@ -760,6 +862,11 @@ impl Loader {
             };
         }
         self.shared.window_mgr.lock_or_recover().drag.strings.add(bytes)
+    }
+
+    /// A handle for `text`, which Warpine made.
+    fn hstr_add_text(&self, tid: u32, text: &str) -> Option<u32> {
+        self.hstr_add(tid, &super::codepage::cp_encode(text, self.thread_codepage(tid)))
     }
 
     /// Drop a reference to handle `h`; FALSE when it is none.
@@ -862,9 +969,8 @@ impl Loader {
     /// with `write_out` (ADR-0193 rule 6): the program cannot take them away
     /// but by freeing them, which the tables catch.
     fn alloc_draginfo(&self, n: u32) -> Result<u32, u32> {
-        if n == 0 || n > MAX_DRAG_ITEMS || self.shared.window_mgr.lock_or_recover().drag.infos.len() >= MAX_DRAG_INFOS {
-            return Err(PMERR_INVALID_PARAMETERS);
-        }
+        if n == 0 || n > MAX_DRAG_ITEMS { return Err(PMERR_INVALID_PARAMETERS); }
+        if self.shared.window_mgr.lock_or_recover().drag.infos.len() >= MAX_DRAG_INFOS { return Err(PMERR_INSUFFICIENT_MEMORY); }
         let size = DRAGINFO_SIZE + n * DRAGITEM_SIZE;
         let Some(base) = self.drag_block_alloc(size) else { return Err(PMERR_INSUFFICIENT_MEMORY) };
         let (x, y) = {
@@ -928,10 +1034,19 @@ impl Loader {
     /// Let go of a `DRAGINFO` this process made for files and of its
     /// string handles (if it still has it: the target may have freed it).
     pub(super) fn discard_draginfo(&self, pdinfo: u32) {
-        let Some(n) = self.info_items(pdinfo) else { return };
+        if self.info_items(pdinfo).is_none() { return; }
         // Posted with DM_DROPHELP: the window it went to frees it.
         if self.shared.window_mgr.lock_or_recover().drag.help_holds.remove(&pdinfo) { return; }
+        self.delete_item_strings(pdinfo);
+        if self.shared.window_mgr.lock_or_recover().forget_draginfo(pdinfo) {
+            self.drag_block_free(pdinfo);
+        }
+    }
+
+    /// Delete the string handles of the items of `pdinfo`, each once.
+    fn delete_item_strings(&self, pdinfo: u32) {
         let mut handles = Vec::new();
+        let n = self.info_items(pdinfo).unwrap_or(0);
         for i in 0..n {
             let item = pdinfo.wrapping_add(DRAGINFO_SIZE).wrapping_add(i.wrapping_mul(DRAGITEM_SIZE));
             for off in [DIT_TYPE, DIT_RMF, DIT_CONTAINER, DIT_SOURCE, DIT_TARGET] {
@@ -940,9 +1055,6 @@ impl Loader {
             }
         }
         for h in handles { self.hstr_delete(h); }
-        if self.shared.window_mgr.lock_or_recover().forget_draginfo(pdinfo) {
-            self.drag_block_free(pdinfo);
-        }
     }
 
     /// `DrgQueryDraginfoPtr(pdinfo)`: the process's `DRAGINFO`s one after
@@ -1000,8 +1112,8 @@ impl Loader {
     /// `DrgDragFiles(hwnd, apszFiles, apszTypes, apszTargets, cFiles,
     /// hptrDrag, vkTerminate, fSourceRender, ulReserved)`: drag the files
     /// named (fully qualified) from window `hwnd` (module comment); TRUE when
-    /// they were dropped. `fSourceRender` is not used: the target reads the
-    /// files itself (unverified).
+    /// the drag began, whether or not they were dropped. `fSourceRender` is
+    /// not used: the target reads the files itself.
     pub(crate) fn drg_drag_files(&self, vcpu: u32, a: &[u32]) -> ApiResult {
         let (hwnd, files, kinds, targets, n, hptr, vk) = (a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
         if n == 0 || n > MAX_DRAG_ITEMS || files == 0 || drag_button(vk).is_none() {
@@ -1016,10 +1128,12 @@ impl Loader {
             let Some(path) = string_at(files, i) else { return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS) };
             items.push(FileItem { path, kind: string_at(kinds, i), target: string_at(targets, i), dir: false });
         }
+        // check only: keeps the error order; the drag looks again.
+        if !self.pm_check_hwnd(vcpu, hwnd, false) { return ApiResult::Normal(0); }
         let Some(pdinfo) = self.file_draginfo(vcpu, &items, hwnd) else {
             return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS);
         };
-        let r = self.start_drag(vcpu, hwnd, pdinfo, vk, true, hptr, None);
+        let r = self.start_drag(vcpu, hwnd, pdinfo, vk, Some(hptr), DragPicture::default());
         // Refused, or over at once: the DRAGINFO goes (again: no harm).
         if matches!(r, ApiResult::Normal(0)) { self.discard_draginfo(pdinfo); }
         r
@@ -1098,13 +1212,13 @@ impl Loader {
             wm.forget_draginfo(pdinfo)
         };
         if freed { self.drag_block_free(pdinfo); }
-        self.drag_ok(vcpu, freed, PMERR_INVALID_PARAMETERS)
+        self.drag_ok(vcpu, freed, PMERR_MEMORY_DEALLOCATION_ERR)
     }
 
     /// `DrgAccessDraginfo(pdinfo)`: TRUE for a `DRAGINFO` of this process.
     pub(crate) fn drg_access_draginfo(&self, vcpu: u32, pdinfo: u32) -> ApiResult {
         let known = self.shared.window_mgr.lock_or_recover().drag.infos.contains_key(&pdinfo);
-        self.drag_ok(vcpu, known, PMERR_INVALID_PARAMETERS)
+        self.drag_ok(vcpu, known, PMERR_ACCESS_DENIED)
     }
 
     /// The item count of `pdinfo` (`None`: not a `DRAGINFO`).
@@ -1160,7 +1274,7 @@ impl Loader {
         let Some(bytes) = self.drag_bytes(psz) else { return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS) };
         match self.hstr_add(vcpu, &bytes) {
             Some(h) => ApiResult::Normal(h),
-            None => self.pm_fail(vcpu, PMERR_INSUFFICIENT_MEMORY),
+            None => self.pm_fail(vcpu, PMERR_RESOURCE_DEPLETION),
         }
     }
 
@@ -1173,31 +1287,27 @@ impl Loader {
     /// `DrgDeleteDraginfoStrHandles(pdinfo)`: delete every distinct handle
     /// of its items (type, RMF, container, source and target names).
     pub(crate) fn drg_delete_draginfo_str_handles(&self, vcpu: u32, pdinfo: u32) -> ApiResult {
-        let Some(n) = self.info_items(pdinfo) else { return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS) };
+        if self.info_items(pdinfo).is_none() { return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS); }
         if self.shared.window_mgr.lock_or_recover().drag.host_infos.contains(&pdinfo) { return ApiResult::Normal(1); }
-        let mut handles = Vec::new();
-        for i in 0..n {
-            let item = pdinfo.wrapping_add(DRAGINFO_SIZE).wrapping_add(i.wrapping_mul(DRAGITEM_SIZE));
-            for off in [DIT_TYPE, DIT_RMF, DIT_CONTAINER, DIT_SOURCE, DIT_TARGET] {
-                let h = self.item_hstr(item, off);
-                if h != 0 && !handles.contains(&h) { handles.push(h); }
-            }
-        }
-        for h in handles { self.hstr_delete(h); }
+        self.delete_item_strings(pdinfo);
         ApiResult::Normal(1)
     }
 
     /// `DrgQueryStrName(hstr, cbBuffer, pBuffer)`: the bytes copied (a NUL
     /// after them); a bad handle gives an empty string.
     pub(crate) fn drg_query_str_name(&self, tid: u32, h: u32, cb: u32, buf: u32) -> ApiResult {
-        if cb == 0 || buf == 0 { return ApiResult::Normal(0); }
-        let bytes = self.hstr_bytes(tid, h).unwrap_or_default();
-        ApiResult::Normal(self.copy_text_out(&bytes, buf, cb as usize))
+        let text = self.hstr_bytes(tid, h);
+        let bytes = text.as_deref().unwrap_or_default();
+        if !self.drag_bytes_out(bytes, buf, cb) || text.is_none() { return self.pm_fail(tid, PMERR_INVALID_PARAMETERS); }
+        ApiResult::Normal((bytes.len() as u32).min(cb - 1))
     }
 
     /// `DrgQueryStrNameLen(hstr)`: without the NUL; 0 for a bad handle.
     pub(crate) fn drg_query_str_name_len(&self, tid: u32, h: u32) -> ApiResult {
-        ApiResult::Normal(self.hstr_bytes(tid, h).map_or(0, |b| b.len() as u32))
+        match self.hstr_bytes(tid, h) {
+            Some(b) => ApiResult::Normal(b.len() as u32),
+            None => self.pm_fail(tid, PMERR_INVALID_PARAMETERS),
+        }
     }
 
     /// The types of item `pditem` (`None`: not an item).
@@ -1212,54 +1322,61 @@ impl Loader {
     }
 
     /// `DrgVerifyType(pditem, pszType)`: one of the types listed is the
-    /// item's; `DrgVerifyTrueType`: the given type is its first.
-    pub(crate) fn drg_verify_type(&self, pditem: u32, psz: u32, true_type: bool) -> ApiResult {
-        let (Some(have), Some(want)) = (self.item_types(pditem), self.drag_text(psz)) else { return ApiResult::Normal(0) };
-        let ok = if true_type { have.first().is_some_and(|t| *t == want.trim()) }
-                 else { types(&want).iter().any(|w| have.iter().any(|h| h == w)) };
-        ApiResult::Normal(ok as u32)
+    /// item's; `DrgVerifyTrueType`: one of them is its first.
+    pub(crate) fn drg_verify_type(&self, tid: u32, pditem: u32, psz: u32, true_type: bool) -> ApiResult {
+        let (Some(have), Some(want)) = (self.item_types(pditem), self.drag_text(psz)) else { return self.pm_fail(tid, PMERR_INVALID_PARAMETERS) };
+        let have = if true_type { have.get(..1).unwrap_or_default() } else { &have };
+        ApiResult::Normal(u32::from(types(&want).iter().any(|w| have.iter().any(|h| h == w))))
     }
 
     /// `DrgVerifyTypeSet(pditem, pszType, cbMatch, pszMatch)`: as
     /// `DrgVerifyType`, the first matching type copied out.
-    pub(crate) fn drg_verify_type_set(&self, pditem: u32, psz: u32, cb: u32, out: u32) -> ApiResult {
-        let (Some(have), Some(want)) = (self.item_types(pditem), self.drag_text(psz)) else { return ApiResult::Normal(0) };
+    pub(crate) fn drg_verify_type_set(&self, tid: u32, pditem: u32, psz: u32, cb: u32, out: u32) -> ApiResult {
+        let (Some(have), Some(want)) = (self.item_types(pditem), self.drag_text(psz)) else { return self.pm_fail(tid, PMERR_INVALID_PARAMETERS) };
         let Some(hit) = types(&want).into_iter().find(|w| have.iter().any(|h| h == w)) else { return ApiResult::Normal(0) };
-        if cb != 0 && out != 0 { self.copy_text_out(hit.as_bytes(), out, cb as usize); }
+        if cb != 0 && out != 0 && !self.drag_text_out(hit, out, cb) { return self.pm_fail(tid, PMERR_INVALID_PARAMETERS); }
         ApiResult::Normal(1)
     }
 
     /// `DrgQueryTrueType(pditem, cb, buf)` / `DrgQueryTrueTypeLen(pditem)`.
-    pub(crate) fn drg_query_true_type(&self, pditem: u32, cb: u32, buf: u32, len_only: bool) -> ApiResult {
-        let Some(t) = self.item_types(pditem).and_then(|t| t.into_iter().next()) else { return ApiResult::Normal(0) };
-        if len_only { return ApiResult::Normal(t.len() as u32); }
-        if cb == 0 || buf == 0 { return ApiResult::Normal(0); }
-        self.copy_text_out(t.as_bytes(), buf, cb as usize);
-        ApiResult::Normal(1)
+    pub(crate) fn drg_query_true_type(&self, tid: u32, pditem: u32, out: Option<(u32, u32)>) -> ApiResult {
+        let first = self.item_types(pditem).and_then(|t| t.into_iter().next());
+        self.first_out(tid, first, out)
+    }
+
+    /// The first type or pair of an item: into the buffer `out` (its bytes
+    /// and address), or without one its length.
+    fn first_out(&self, tid: u32, first: Option<String>, out: Option<(u32, u32)>) -> ApiResult {
+        let ok = match (first, out) {
+            (None, _) => None,
+            (Some(t), None) => Some(super::codepage::cp_encode(&t, self.drag_codepage()).len() as u32),
+            (Some(t), Some((cb, buf))) => self.drag_text_out(&t, buf, cb).then_some(1),
+        };
+        ok.map_or_else(|| self.pm_fail(tid, PMERR_INVALID_PARAMETERS), ApiResult::Normal)
     }
 
     /// `DrgVerifyRMF(pditem, pszMech, pszFmt)` (NULL: any).
-    pub(crate) fn drg_verify_rmf(&self, pditem: u32, mech: u32, fmt: u32) -> ApiResult {
-        let Some(pairs) = self.item_rmf(pditem) else { return ApiResult::Normal(0) };
+    pub(crate) fn drg_verify_rmf(&self, tid: u32, pditem: u32, mech: u32, fmt: u32) -> ApiResult {
         let (m, f) = (self.drag_text(mech), self.drag_text(fmt));
+        let is_bad = |p: u32, text: &Option<String>| p != 0 && text.is_none();
+        let Some(pairs) = self.item_rmf(pditem).filter(|_| !is_bad(mech, &m) && !is_bad(fmt, &f)) else {
+            return self.pm_fail(tid, PMERR_INVALID_PARAMETERS);
+        };
         ApiResult::Normal(rmf_has(&pairs, m.as_deref(), f.as_deref()) as u32)
     }
 
     /// `DrgVerifyNativeRMF(pditem, pszRMF)`: the native pair is one the
     /// given RMF string names.
-    pub(crate) fn drg_verify_native_rmf(&self, pditem: u32, psz: u32) -> ApiResult {
-        let (Some(pairs), Some(want)) = (self.item_rmf(pditem), self.drag_text(psz)) else { return ApiResult::Normal(0) };
+    pub(crate) fn drg_verify_native_rmf(&self, tid: u32, pditem: u32, psz: u32) -> ApiResult {
+        let (Some(pairs), Some(want)) = (self.item_rmf(pditem), self.drag_text(psz)) else { return self.pm_fail(tid, PMERR_INVALID_PARAMETERS) };
         let Some(native) = pairs.first() else { return ApiResult::Normal(0) };
         ApiResult::Normal(rmf_pairs(&want).contains(native) as u32)
     }
 
     /// `DrgQueryNativeRMF(pditem, cb, buf)` / `DrgQueryNativeRMFLen(pditem)`.
-    pub(crate) fn drg_query_native_rmf(&self, pditem: u32, cb: u32, buf: u32, len_only: bool) -> ApiResult {
-        let Some(native) = self.item_rmf(pditem).and_then(|p| native_rmf(&p)) else { return ApiResult::Normal(0) };
-        if len_only { return ApiResult::Normal(native.len() as u32); }
-        if cb == 0 || buf == 0 { return ApiResult::Normal(0); }
-        self.copy_text_out(native.as_bytes(), buf, cb as usize);
-        ApiResult::Normal(1)
+    pub(crate) fn drg_query_native_rmf(&self, tid: u32, pditem: u32, out: Option<(u32, u32)>) -> ApiResult {
+        let native = self.item_rmf(pditem).and_then(|p| native_rmf(&p));
+        self.first_out(tid, native, out)
     }
 
     /// `DrgAcceptDroppedFiles(hwnd, pszPath, pszTypes, ulDefaultOp,
@@ -1270,8 +1387,9 @@ impl Loader {
         // under the lock the record is made under (below).
         if !self.pm_check_hwnd(vcpu, hwnd, false) { return ApiResult::Normal(0); }
         if op != DO_COPY as u32 && op != DO_MOVE as u32 { return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS); }
-        let text = |p: u32| (p != 0).then(|| self.drag_text(p)).flatten().filter(|s| !s.is_empty());
-        let accept = AcceptFiles { path: text(path), types: text(types), op: op as u16 };
+        let text = |p: u32| if p == 0 { Some(None) } else { self.drag_text(p).map(|s| Some(s).filter(|s| !s.is_empty())) };
+        let (Some(path), Some(types)) = (text(path), text(types)) else { return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS) };
+        let accept = AcceptFiles { path, types, op: op as u16 };
         // Recorded only while the window still is one (ADR-0191 rule 2).
         let Some(mut wm) = self.checked_hwnd(vcpu, hwnd, false) else { return ApiResult::Normal(0) };
         wm.drag.accept_files.insert(hwnd, accept);
@@ -1308,8 +1426,16 @@ impl Loader {
     /// `DF_MOVE` for a move) or `DM_DRAGERROR` (the error, `DFF_COPY` /
     /// `DFF_MOVE`, the file's name), and the source `DM_ENDCONVERSATION`
     /// for each item (`DMFL_TARGETFAIL` for one not taken).
+    ///
+    /// The window shows and hides its target emphasis when it is told to
+    /// (`DM_EMPHASIZETARGET`), as it hears nothing else of the drag.
     pub(crate) fn accepted_files_message(&self, tid: u32, hwnd: u32, msg: u32, pdinfo: u32) -> Option<ApiResult> {
+        if !matches!(msg, DM_DRAGOVER | DM_DRAGLEAVE | DM_DROP) { return None; }
         let accept = self.shared.window_mgr.lock_or_recover().drag.accept_files.get(&hwnd).cloned()?;
+        let then = |steps: Vec<CallStep>, reply: u32| if steps.is_empty() { ApiResult::Normal(reply) } else {
+            self.start_chain(CallChain::new(tid, steps, false, ChainThen::Return(reply)))
+        };
+        if msg == DM_DRAGLEAVE { return Some(then(self.accept_emphasis_steps(tid, hwnd, pdinfo, false), 0)); }
         // Only a DRAGINFO of the drag (this process's, or one another gave
         // it): a forged `DM_DROP` would name files for this window to copy
         // or move (code review 2026-12-06).
@@ -1321,14 +1447,64 @@ impl Loader {
         let op = self.accepted_op(&accept, pdinfo);
         if msg == DM_DRAGOVER {
             let any = (0..n).any(|i| self.accepts_item(&accept, item(i)));
-            return Some(ApiResult::Normal(match (any, op) {
+            let reply = match (any, op) {
                 (false, _) => DOR_NEVERDROP,
                 (true, None) => DOR_NODROPOP,
                 (true, Some(op)) => DOR_DROP | (op as u32) << 16,
-            }));
+            };
+            return Some(then(self.accept_emphasis_steps(tid, hwnd, pdinfo, reply & 0xFFFF == DOR_DROP), reply));
         }
-        if msg != DM_DROP { return None; }
         Some(self.drop_files_from(tid, hwnd, pdinfo, 0, None, 0))
+    }
+
+    /// `DM_EMPHASIZETARGET` to `DrgAcceptDroppedFiles` window `hwnd`, when
+    /// its target emphasis is to change.
+    fn accept_emphasis_steps(&self, tid: u32, hwnd: u32, pdinfo: u32, on: bool) -> Vec<CallStep> {
+        let (ox, oy) = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            if (wm.drag.accept_emphasis == Some(hwnd)) == on { return Vec::new(); }
+            wm.drag.accept_emphasis = on.then_some(hwnd);
+            wm.window_origin(hwnd).unwrap_or((0, 0))
+        };
+        let at = |off: u32| i32::from(self.guest_read::<i16>(pdinfo.wrapping_add(off)).unwrap_or(0));
+        let (x, y) = (at(DI_X_DROP).wrapping_sub(ox), at(DI_Y_DROP).wrapping_sub(oy));
+        self.dde_send_steps(tid, hwnd, DM_EMPHASIZETARGET, u32::from(x as u16) | u32::from(y as u16) << 16, u32::from(on))
+    }
+
+    /// Tell the window that an item came from that the target is done with
+    /// it (`DM_ENDCONVERSATION`): the item's own, else the drag's source.
+    fn end_conversation(&self, pdinfo: u32, i: u32, flags: u32) {
+        let Some(item) = self.drag_item(pdinfo, i) else { return };
+        let to = if item.hwnd_item != 0 { item.hwnd_item } else { self.drag_header(pdinfo).map_or(0, |h| h.hwnd_source) };
+        if to != 0 { self.post_to_window(to, DM_ENDCONVERSATION, item.item_id, flags); }
+    }
+
+    /// A target is done with the drop of `pdinfo`: it deletes the items'
+    /// string handles, and frees the `DRAGINFO`, unless a window of this
+    /// program is the source, which does that itself. For the targets that
+    /// are Warpine's, and `DM_DROP`'s default processing.
+    pub(super) fn drop_taken(&self, pdinfo: u32) {
+        self.delete_item_strings(pdinfo);
+        let source = self.drag_header(pdinfo).map_or(0, |h| h.hwnd_source);
+        let is_freed = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let is_ours = wm.drag.in_drag(pdinfo) || source != 0 && !wm.is_foreign(source);
+            !is_ours && wm.forget_draginfo(pdinfo)
+        };
+        if is_freed { self.drag_block_free(pdinfo); }
+    }
+
+    /// `DM_RENDERCOMPLETE`'s default processing: the window that the item
+    /// of the `DRAGTRANSFER` at `pdxfer` came from hears that the target
+    /// failed (`DM_ENDCONVERSATION`), so that it lets go of what it made.
+    pub(super) fn render_complete_default(&self, tid: u32, pdxfer: u32) -> ApiResult {
+        let pditem = self.read_transfer(pdxfer, &self.transfer_layout().0).map_or(0, |t| t.pditem);
+        if !self.item_ok(pditem) { return ApiResult::Normal(0); }
+        let field = |off: u32| self.guest_read::<u32>(pditem.wrapping_add(off)).unwrap_or(0);
+        match field(DIT_HWND_ITEM) {
+            0 => ApiResult::Normal(0),
+            to => self.win_send_msg(tid, to, DM_ENDCONVERSATION, field(DIT_ITEM_ID).into(), DMFL_TARGETFAIL.into()),
+        }
     }
 
     /// The drop of `pdinfo` on `DrgAcceptDroppedFiles` window `hwnd`, from
@@ -1345,15 +1521,13 @@ impl Loader {
         let n = n.min(MAX_DRAG_ITEMS);
         let item = |i: u32| pdinfo.wrapping_add(DRAGINFO_SIZE).wrapping_add(i * DRAGITEM_SIZE);
         let op = self.accepted_op(&accept, pdinfo);
-        let source = self.drag_header(pdinfo).map_or(0, |h| h.hwnd_source);
-        let end = |id: u32, done: bool| if source != 0 {
-            self.post_to_window(source, DM_ENDCONVERSATION, id, if done { DMFL_TARGETSUCCESSFUL } else { DMFL_TARGETFAIL });
-        };
-        let mut steps = Vec::new();
+        let mut steps = self.accept_emphasis_steps(tid, hwnd, pdinfo, false);
         for i in first..n {
             let it = item(i);
-            let id = self.drag_item(pdinfo, i).map_or(0, |d| d.item_id);
-            let Some(op) = op.filter(|_| self.accepts_item(&accept, it)) else { end(id, false); continue };
+            let Some(op) = op.filter(|_| self.accepts_item(&accept, it)) else {
+                self.end_conversation(pdinfo, i, DMFL_TARGETFAIL);
+                continue;
+            };
             let dir = self.hstr_text(self.item_hstr(it, DIT_CONTAINER));
             let name = self.hstr_text(self.item_hstr(it, DIT_SOURCE));
             let target = self.hstr_text(self.item_hstr(it, DIT_TARGET));
@@ -1373,11 +1547,11 @@ impl Loader {
             let rc = if op == DO_MOVE { self.move_named(&src, &dst) } else {
                 crate::loader::vfs_copy::copy_unlocked(&self.shared.drive_mgr, &src, &dst, crate::loader::constants::DCPY_EXISTING, &|| self.copy_stops()).err().map_or(NO_ERROR, |e| e.0)
             };
-            let hstr = self.hstr_add(tid, dst.as_bytes()).unwrap_or(0);
+            let hstr = self.hstr_add_text(tid, &dst).unwrap_or(0);
             if rc == NO_ERROR {
                 let flags = DF_SUCCESSFUL | if op == DO_MOVE { DF_MOVE } else { 0 };
                 steps.extend(self.dde_send_steps(tid, hwnd, DM_DRAGFILECOMPLETE, hstr, flags));
-                end(id, true);
+                self.end_conversation(pdinfo, i, DMFL_TARGETSUCCESSFUL);
                 tries = 0;
                 continue;
             }
@@ -1385,8 +1559,15 @@ impl Loader {
             steps.extend(self.dde_send_steps(tid, hwnd, DM_DRAGERROR, (rc & 0xFFFF) | fop << 16, hstr));
             return self.start_chain(CallChain::new(tid, steps, false, ChainThen::DropFileError { hwnd, pdinfo, item: i, tries }));
         }
+        self.drop_taken(pdinfo);
         if steps.is_empty() { return ApiResult::Normal(0); }
         self.start_chain(CallChain::new(tid, steps, false, ChainThen::Return(0)))
+    }
+
+    /// Tell the source of the drag at `pdinfo` that its items from `item`
+    /// on failed (`DM_ENDCONVERSATION` with `DMFL_TARGETFAIL`).
+    pub(crate) fn fail_drop_items_from(&self, pdinfo: u32, item: u32) {
+        for i in item..self.info_items(pdinfo).unwrap_or(0) { self.end_conversation(pdinfo, i, DMFL_TARGETFAIL); }
     }
 
     /// The window answered `DM_DRAGERROR` for item `item` (EDM/2,
@@ -1395,22 +1576,7 @@ impl Loader {
     /// again, `DME_REPLACE` replaces the file at the destination, and any
     /// other value is the HSTR of a new name to try. A file that failed
     /// [`MAX_DROP_RETRIES`] times is given up.
-    /// Tell the source of the drag at `pdinfo` that its items from `item`
-    /// on failed (`DM_ENDCONVERSATION` with `DMFL_TARGETFAIL`).
-    pub(crate) fn fail_drop_items_from(&self, pdinfo: u32, item: u32) {
-        let source = self.drag_header(pdinfo).map_or(0, |h| h.hwnd_source);
-        if source == 0 { return; }
-        let n = self.info_items(pdinfo).unwrap_or(0);
-        for i in item..n {
-            let id = self.drag_item(pdinfo, i).map_or(0, |d| d.item_id);
-            self.post_to_window(source, DM_ENDCONVERSATION, id, DMFL_TARGETFAIL);
-        }
-    }
-
     pub(crate) fn drop_file_answered(&self, chain: &CallChain, hwnd: u32, pdinfo: u32, item: u32, tries: u32) -> ChainEnd {
-        let id = self.drag_item(pdinfo, item).map_or(0, |d| d.item_id);
-        let source = self.drag_header(pdinfo).map_or(0, |h| h.hwnd_source);
-        let fail = |id: u32| if source != 0 { self.post_to_window(source, DM_ENDCONVERSATION, id, DMFL_TARGETFAIL); };
         let answer = chain.last;
         let retry = match answer {
             _ if chain.stopped => None,
@@ -1420,6 +1586,7 @@ impl Loader {
                 // USHORT: reading 32 bits took the reserved word too and
                 // walked past the block).
                 self.fail_drop_items_from(pdinfo, item);
+                self.drop_taken(pdinfo);
                 return ChainEnd::Return(0);
             }
             DME_RETRY => Some(DropRetry::Again),
@@ -1428,20 +1595,21 @@ impl Loader {
         };
         let (next, retry) = match retry {
             Some(r) if tries < MAX_DROP_RETRIES => (item, Some(r)),
-            _ => { fail(id); (item + 1, None) }
+            _ => { self.end_conversation(pdinfo, item, DMFL_TARGETFAIL); (item + 1, None) }
         };
         super::helpmgr::chain_end(self.drop_files_from(chain.tid, hwnd, pdinfo, next, retry, tries + 1))
     }
 
     /// `DrgQueryDraginfoPtrFromDragitem(pditem)`.
-    pub(crate) fn drg_info_from_item(&self, pditem: u32) -> ApiResult {
-        ApiResult::Normal(self.shared.window_mgr.lock_or_recover().drag.info_of_item(pditem).map_or(0, |(b, _)| b))
+    pub(crate) fn drg_info_from_item(&self, tid: u32, pditem: u32) -> ApiResult {
+        let info = self.shared.window_mgr.lock_or_recover().drag.info_of_item(pditem);
+        info.map_or_else(|| self.pm_fail(tid, PMERR_INVALID_PARAMETERS), |(b, _)| ApiResult::Normal(b))
     }
 
     /// `DrgAllocDragtransfer(cdxfer)`: `cdxfer` zeroed `DRAGTRANSFER`s, `cb`
     /// set.
     pub(crate) fn drg_alloc_dragtransfer(&self, vcpu: u32, n: u32) -> ApiResult {
-        if n == 0 || n > MAX_DRAG_TRANSFERS { return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS); }
+        if n == 0 || n > MAX_DRAG_TRANSFERS { return self.pm_fail(vcpu, PMERR_PARAMETER_OUT_OF_RANGE); }
         // At the program's width (round nine W4).
         let one = self.dragtransfer_size();
         let size = n * one;
@@ -1460,11 +1628,11 @@ impl Loader {
         // A copy of another program's array: what it holds goes back
         // first, and the array is let go with it (round nine follow-ups).
         if self.shared.window_mgr.lock_or_recover().drag.mirrors.contains_key(&p) {
-            return self.drag_ok(vcpu, self.drop_mirror(p), PMERR_INVALID_PARAMETERS);
+            return self.drag_ok(vcpu, self.drop_mirror(p), PMERR_MEMORY_DEALLOCATION_ERR);
         }
         let own = self.shared.window_mgr.lock_or_recover().drag.transfers.remove(&p).is_some();
         let ok = if own { self.drag_block_free(p) } else { in_arena(p) && self.arena_free(p) == Some(NO_ERROR) };
-        self.drag_ok(vcpu, ok, PMERR_INVALID_PARAMETERS)
+        self.drag_ok(vcpu, ok, PMERR_MEMORY_DEALLOCATION_ERR)
     }
 
     /// The `DRAGTRANSFER` layout of this program's width.
@@ -1633,11 +1801,11 @@ impl Loader {
             let wm = self.shared.window_mgr.lock_or_recover();
             (wm.drag.infos.contains_key(&pdinfo), wm.is_foreign(hwnd))
         };
-        if !known { return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS); }
+        if !known { return self.pm_fail(vcpu, PMERR_ACCESS_DENIED); }
         // check only: within the process nothing follows but the answer.
         if !foreign { return self.drag_ok(vcpu, self.pm_check_hwnd(vcpu, hwnd, false), PMERR_INVALID_HWND); }
         let given = self.describe_remote(vcpu, hwnd).is_some_and(|i| self.give_drag_block(pdinfo, i.pid));
-        self.drag_ok(vcpu, given, PMERR_INVALID_PARAMETERS)
+        self.drag_ok(vcpu, given, PMERR_ACCESS_DENIED)
     }
 
     /// `DrgSendTransferMsg` / `DrgPostTransferMsg`: `fsReply` of the
@@ -1664,46 +1832,91 @@ impl Loader {
     }
 
     /// `DrgGetPS(hwnd)`: a presentation space for drawing target emphasis,
-    /// as `WinGetPS` gives (drawn into the window's frame).
+    /// as `WinGetPS` gives (drawn into the window's frame), while a drag is
+    /// in progress for this program.
     pub(crate) fn drg_get_ps(&self, vcpu: u32, hwnd: u32) -> ApiResult {
         // Checked and acted on under one lock (ADR-0191 rule 2).
         let Some(mut wm) = self.checked_hwnd(vcpu, hwnd, false) else { return ApiResult::Normal(0); };
+        if !wm.drag.is_dragging() { drop(wm); return self.pm_fail(vcpu, PMERR_NOT_DRAGGING); }
         let hps = wm.create_ps(hwnd);
         if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.origin = super::pm_types::PsOrigin::Cached; }
         ApiResult::Normal(hps)
     }
 
-    /// `DrgReleasePS(hps)`.
-    pub(crate) fn drg_release_ps(&self, hps: u32) -> ApiResult {
+    /// `DrgReleasePS(hps)`, also once the drag is over: a space must not
+    /// stay for that.
+    pub(crate) fn drg_release_ps(&self, vcpu: u32, hps: u32) -> ApiResult {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let ok = wm.ps_map.get(&hps).is_some_and(|ps| ps.origin == super::pm_types::PsOrigin::Cached);
         if ok { wm.remove_ps(hps); }
-        ApiResult::Normal(ok as u32)
+        drop(wm);
+        self.drag_ok(vcpu, ok, PMERR_INV_HPS)
     }
 
     /// `DrgQueryDragStatus()`.
     pub(crate) fn drg_query_drag_status(&self) -> ApiResult {
         let wm = self.shared.window_mgr.lock_or_recover();
-        ApiResult::Normal(if wm.drag.session.is_some() { DGS_DRAGINPROGRESS }
+        let is_heard = wm.drag.heard.is_some_and(|m| m.is_foreign);
+        ApiResult::Normal(if wm.drag.session.is_some() || is_heard { DGS_DRAGINPROGRESS }
                           else if wm.drag.lazy.is_some() { super::pm_lazydrag::DGS_LAZYDRAGINPROGRESS } else { 0 })
     }
 
-    /// `DrgSetDragPointer(pdinfo, hptr)`: the pointer shown over a target
-    /// that accepts the drop.
+    /// `DrgSetDragPointer(pdinfo, hptr)`: the pointer over the present
+    /// target while it takes the drop.
     pub(crate) fn drg_set_drag_pointer(&self, vcpu: u32, pdinfo: u32, hptr: u32) -> ApiResult {
-        let mut wm = self.shared.window_mgr.lock_or_recover();
-        match wm.drag.session.as_mut().filter(|s| s.pdinfo == pdinfo) {
-            Some(s) => { s.pointer = hptr; ApiResult::Normal(1) }
-            None => { drop(wm); self.pm_fail(vcpu, PMERR_NOT_DRAGGING) }
-        }
+        let shape = self.shared.pointers.lock_or_recover().shape(hptr);
+        let Some(shape) = shape.filter(|_| hptr != 0) else { return self.pm_fail(vcpu, PMERR_INVALID_HPTR) };
+        let set = self.set_target_look(pdinfo, vec![(DRAG_LOOK_POINTER, shape)]);
+        self.drag_ok(vcpu, set, PMERR_NOT_DRAGGING)
     }
 
-    /// Show the drag's pointer: the illegal sign unless the window under
+    /// The present target chose how the drag of `pdinfo` looks over it: here,
+    /// or, for a window that hears of another program's drag, there. FALSE
+    /// when there is no such drag.
+    fn set_target_look(&self, pdinfo: u32, looks: Vec<(u8, PointerShape)>) -> bool {
+        let (own, heard) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            (wm.drag.session.is_some_and(|s| s.pdinfo == pdinfo), wm.drag.heard.filter(|m| m.is_foreign && m.pdinfo == pdinfo))
+        };
+        if own {
+            for (look, shape) in looks { self.target_looks(None, pdinfo, look, shape); }
+            return true;
+        }
+        let (Some(m), Some(link)) = (heard, self.shared.desktop_link.get()) else { return false };
+        let source = self.drag_header(pdinfo).map_or(0, |h| h.hwnd_source);
+        source != 0 && looks.into_iter().all(|(look, shape)| link.notify(source, WinCall::DragLook {
+            target: m.hwnd, pdinfo, look, shape: crate::gui::pointer::to_protocol(Some(shape)),
+        }))
+    }
+
+    /// Keep `shape` as the drag's look over its present target, which is
+    /// `target` when another program says so.
+    pub(super) fn target_looks(&self, target: Option<u32>, pdinfo: u32, look: u8, shape: PointerShape) {
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        if !wm.drag.session.is_some_and(|s| s.pdinfo == pdinfo && target.is_none_or(|t| s.target_pid != 0 && s.target == t)) { return; }
+        let kept = match look {
+            DRAG_LOOK_ACCEPTED => &mut wm.drag.look.accepted,
+            DRAG_LOOK_REFUSED => &mut wm.drag.look.refused,
+            _ => &mut wm.drag.look.pointer,
+        };
+        *kept = Some(shape);
+    }
+
+    /// Show the drag's pointer: what the target chose, else what the drag
+    /// began with; without either the illegal sign unless the window under
     /// it accepts the drop.
-    fn drag_feedback(&self, accept: bool, pointer: u32) {
-        let image = self.shared.window_mgr.lock_or_recover().drag.image.clone();
-        let picture = image.filter(|_| !(accept && pointer != 0))
-            .map(|i| if accept { i.accepted } else { i.refused });
+    fn drag_feedback(&self, accept: bool) {
+        let (picture, pointer) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let (look, image) = (&wm.drag.look, wm.drag.image.as_ref());
+            let pointer = wm.drag.session.map_or(0, |s| s.pointer);
+            (if accept {
+                look.pointer.clone().or_else(|| look.accepted.clone())
+                    .or_else(|| image.filter(|_| pointer == 0).map(|i| i.accepted.clone()))
+            } else {
+                look.refused.clone().or_else(|| image.map(|i| i.refused.clone()))
+            }, pointer)
+        };
         let shape = if let Some(p) = picture { p } else {
             let mgr = self.shared.pointers.lock_or_recover();
             if accept {
@@ -1722,50 +1935,52 @@ impl Loader {
     /// comment). Returns the target window, or NULLHANDLE.
     pub(crate) fn drg_drag(&self, vcpu: u32, source: u32, pdinfo: u32, pdimg: u32, cdimg: u32, vk_terminate: u32)
         -> ApiResult {
-        let image = self.drag_image(pdimg, cdimg);
-        self.start_drag(vcpu, source, pdinfo, vk_terminate, false, 0, image)
+        let Some(offsets) = self.drag_offsets(pdimg, cdimg) else { return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS) };
+        let picture = DragPicture { image: self.drag_image(pdimg, cdimg), offsets };
+        self.start_drag(vcpu, source, pdinfo, vk_terminate, None, picture)
     }
 
-    /// `DrgSetDragImage(pdinfo, pdimg, cdimg, pRsvd)`: a new picture for
-    /// the running drag of `pdinfo`. Outside a drag only the `DRAGINFO` is
-    /// checked (unverified).
+    /// `DrgSetDragImage(pdinfo, pdimg, cdimg, pRsvd)`: the picture of the
+    /// running drag of `pdinfo` over the present target.
     pub(crate) fn drg_set_drag_image(&self, vcpu: u32, pdinfo: u32, pdimg: u32, cdimg: u32) -> ApiResult {
-        let dragging = self.shared.window_mgr.lock_or_recover().drag.session.is_some_and(|s| s.pdinfo == pdinfo);
-        if !dragging { return self.drg_access_draginfo(vcpu, pdinfo); }
-        let image = self.drag_image(pdimg, cdimg);
-        let (reply, pointer) = {
-            let mut wm = self.shared.window_mgr.lock_or_recover();
-            wm.drag.image = image;
-            wm.drag.session.map_or((DOR_NODROP, 0), |s| (s.reply, s.pointer))
-        };
-        self.drag_feedback(reply == DOR_DROP, pointer);
-        ApiResult::Normal(1)
+        let known = self.shared.window_mgr.lock_or_recover().drag.infos.contains_key(&pdinfo);
+        if !known { return self.pm_fail(vcpu, PMERR_ACCESS_DENIED); }
+        let Some(image) = self.drag_image(pdimg, cdimg) else { return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS) };
+        let set = self.set_target_look(pdinfo, vec![(DRAG_LOOK_ACCEPTED, image.accepted), (DRAG_LOOK_REFUSED, image.refused)]);
+        self.drag_ok(vcpu, set, PMERR_NOT_DRAGGING)
     }
 
-    /// Start a drag (`DrgDrag`; `files`: `DrgDragFiles`'s, shown with
-    /// pointer `pointer` over a target that accepts).
-    #[allow(clippy::too_many_arguments)]
-    fn start_drag(&self, vcpu: u32, source: u32, pdinfo: u32, vk_terminate: u32, files: bool, pointer: u32,
-                  image: Option<super::pm_dragimage::DragImage>) -> ApiResult {
+    /// Start a drag (`DrgDrag`; `files`: `DrgDragFiles`'s, with the pointer
+    /// shown over a target that accepts).
+    fn start_drag(&self, vcpu: u32, source: u32, pdinfo: u32, vk_terminate: u32, files: Option<u32>, picture: DragPicture)
+        -> ApiResult {
         let Some(button) = drag_button(vk_terminate) else {
             return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS);
         };
         {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            if !wm.drag.infos.contains_key(&pdinfo) || !wm.is_window(source) {
+            let captured = wm.capture.hwnd();
+            let error = if !wm.is_window(source) {
+                PMERR_INVALID_HWND
+            } else if !wm.drag.infos.contains_key(&pdinfo) {
+                PMERR_INVALID_PARAMETERS
+            } else if wm.drag.session.is_some() || wm.drag.lazy.is_some() || (captured != 0 && captured != source) {
+                // Not during another drag, modal or lazy (ADR-0045
+                // addendum), nor while another window has the mouse.
+                PMERR_ALREADY_DRAGGING
+            } else { NO_ERROR };
+            if error != NO_ERROR {
                 drop(wm);
-                return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS);
+                return self.pm_fail(vcpu, error);
             }
-            // Not during another drag, modal or lazy (ADR-0045 addendum).
-            if wm.drag.session.is_some() || wm.drag.lazy.is_some() {
-                drop(wm);
-                return self.pm_fail(vcpu, PMERR_ALREADY_DRAGGING);
-            }
+            let default_op = self.guest_read::<u16>(pdinfo.wrapping_add(DI_OPERATION)).unwrap_or(DO_DEFAULT);
             // Chains are keyed by vCPU, as WinSendMsg's are.
             wm.drag.session = Some(DragSession { source, pdinfo, button, target: 0, reply: DOR_NODROP, never: false,
-                                                 pointer, tid: vcpu, target_pid: 0, awaiting: false, files });
+                                                 pointer: files.unwrap_or(0), default_op, tid: vcpu, target_pid: 0,
+                                                 awaiting: false, files: files.is_some() });
             wm.drag.run = DragRun::default();
-            wm.drag.image = image;
+            (wm.drag.image, wm.drag.offsets) = (picture.image, picture.offsets);
+            wm.drag.look = TargetLook::default();
             // The drag loop takes the pointer from here on.
             wm.drop_pointer_input();
         }
@@ -1841,8 +2056,7 @@ impl Loader {
             let hwnd = self.shared.window_mgr.lock_or_recover().font_sample_at(target, pos).unwrap_or(target);
             return Some(CallStep::Builtin { hwnd, msg, mp1: pdinfo, mp2 });
         }
-        if matches!(msg, DM_DRAGOVER | DM_DROP)
-            && self.shared.window_mgr.lock_or_recover().drag.accept_files.contains_key(&target) {
+        if self.shared.window_mgr.lock_or_recover().drag.accept_files.contains_key(&target) {
             return Some(CallStep::Builtin { hwnd: target, msg, mp1: pdinfo, mp2 });
         }
         if pfn != 0 {
@@ -1998,19 +2212,23 @@ impl Loader {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             wm.drag.run = DragRun::default();
             wm.drag.image = None;
+            wm.drag.offsets.clear();
+            wm.drag.look = TargetLook::default();
             wm.drag.cnr_pending = None;
             (wm.drag.session.take(), wm.drag.help.take())
         };
         if let Some(s) = session { self.set_container_target(s.target, None); }
         *self.shared.drag_channel.feed.lock_or_recover() = DragFeed::default();
-        self.drag_feedback(true, 0);
+        self.drag_feedback(true);
         if let (Some(s), Some((hwnd, pid))) = (session, help) {
             self.post_drop_help(hwnd, pid, s.pdinfo);
         }
-        // DrgDragFiles lets its DRAGINFO go and says whether it dropped.
+        // DrgDragFiles lets its DRAGINFO go and says that the drag began.
+        // The strings are the target's after a drop.
         if let Some(s) = session.filter(|s| s.files) {
-            self.discard_draginfo(s.pdinfo);
-            return ApiResult::Normal((result != 0) as u32);
+            if result == 0 { self.discard_draginfo(s.pdinfo); }
+            else if self.shared.window_mgr.lock_or_recover().forget_draginfo(s.pdinfo) { self.drag_block_free(s.pdinfo); }
+            return ApiResult::Normal(1);
         }
         ApiResult::Normal(result)
     }
@@ -2033,7 +2251,7 @@ impl Loader {
             let run = &mut wm.drag.run;
             // The question to the window under the pointer is its step's
             // last message.
-            let asked = !run.active || run.stage == DRAG_STAGE_OVER && unmade == 0 && run.actions.is_empty();
+            let asked = !run.active || run.stage == DRAG_STAGE_NOTIFY || run.stage == DRAG_STAGE_OVER && unmade == 0 && run.actions.is_empty();
             (s, asked && s.target != 0, run.waiting.take())
         };
         if let (Some(id), Some(link)) = (waiting, self.shared.desktop_link.get()) { link.abandon_call(id); }
@@ -2095,6 +2313,8 @@ impl Loader {
                         sess.target_pid = pid;
                         sess.never = false;
                         sess.reply = DOR_NODROP;
+                        // What the target it leaves chose goes with it.
+                        self.shared.window_mgr.lock_or_recover().drag.look = TargetLook::default();
                     }
                     sess.awaiting = false;
                     if hwnd != 0 && !sess.never {
@@ -2104,7 +2324,7 @@ impl Loader {
                             0 => self.shared.drag_channel.operation(),
                             op => op,
                         };
-                        self.write_out::<u16>(s.pdinfo.wrapping_add(DI_OPERATION), op);
+                        self.write_out::<u16>(s.pdinfo.wrapping_add(DI_OPERATION), s.operation(op));
                         match self.drag_action(hwnd, pid, DM_DRAGOVER, s.pdinfo, pos, local) {
                             Some(a) => { actions.push(a); sess.awaiting = true; }
                             None => { sess.reply = DOR_NEVERDROP; sess.never = true; }
@@ -2112,7 +2332,7 @@ impl Loader {
                     }
                     self.shared.window_mgr.lock_or_recover().drag.session = Some(sess);
                     if actions.is_empty() {
-                        self.drag_feedback(sess.reply == DOR_DROP, sess.pointer);
+                        self.drag_feedback(sess.reply == DOR_DROP);
                         continue;
                     }
                     return self.drag_run(actions, DRAG_STAGE_OVER);
@@ -2126,7 +2346,8 @@ impl Loader {
                         self.write_out::<i16>(s.pdinfo.wrapping_add(DI_X_DROP), pos.0 as i16);
                         self.write_out::<i16>(s.pdinfo.wrapping_add(DI_Y_DROP), pos.1 as i16);
                         // The keys held when the button came up.
-                        if op != 0 { self.write_out::<u16>(s.pdinfo.wrapping_add(DI_OPERATION), op); }
+                        if op != 0 { self.write_out::<u16>(s.pdinfo.wrapping_add(DI_OPERATION), s.operation(op)); }
+                        self.offsets_into_items(s.pdinfo);
                         let local = if s.target_pid != 0 { (0, 0) } else {
                             self.shared.window_mgr.lock_or_recover().window_under(pos.0, pos.1)
                                 .filter(|w| w.0 == s.target).map_or((0, 0), |w| (w.1, w.2))
@@ -2159,6 +2380,20 @@ impl Loader {
                 }
                 FeedStep::Sent(m) => return self.run_sent(s.tid, m, super::pm_remote::AfterSent::Drag),
             }
+        }
+    }
+
+    /// "Before the DM_DROP message is sent, the cxOffset and cyOffset fields
+    /// are copied from the DRAGIMAGE structures to the corresponding fields
+    /// in the DRAGITEM structures", those of the last to all items left.
+    fn offsets_into_items(&self, pdinfo: u32) {
+        let offsets = self.shared.window_mgr.lock_or_recover().drag.offsets.clone();
+        let Some(&last) = offsets.last() else { return };
+        for i in 0..self.info_items(pdinfo).unwrap_or(0) {
+            let (x, y) = offsets.get(i as usize).copied().unwrap_or(last);
+            let item = pdinfo.wrapping_add(DRAGINFO_SIZE).wrapping_add(i.wrapping_mul(DRAGITEM_SIZE));
+            self.write_out::<i16>(item.wrapping_add(DIT_CX_OFFSET), x);
+            self.write_out::<i16>(item.wrapping_add(DIT_CY_OFFSET), y);
         }
     }
 
@@ -2276,20 +2511,28 @@ impl Loader {
     fn drag_step_done(&self, stage: u8, last: u32) -> ApiResult {
         match stage {
             DRAG_STAGE_OVER => {
-                let s = {
+                let (s, asked) = {
                     let mut wm = self.shared.window_mgr.lock_or_recover();
                     let Some(s) = wm.drag.session.as_mut() else { return ApiResult::Normal(0) };
+                    let asked = s.awaiting;
                     if s.awaiting {
                         s.awaiting = false;
                         s.reply = last & 0xFFFF;
                         s.never = s.reply == DOR_NEVERDROP;
                     }
-                    *s
+                    (*s, asked)
                 };
                 self.container_drag_reply(s.target, s.reply);
-                self.drag_feedback(s.reply == DOR_DROP, s.pointer);
+                self.drag_feedback(s.reply == DOR_DROP);
+                // The source hears what the target answered.
+                let source_proc = self.shared.window_mgr.lock_or_recover().get_window(s.source).map_or(0, |w| w.pfn_wp);
+                if asked && source_proc != 0 {
+                    let told = CallStep::send(source_proc, s.source, DM_DRAGOVERNOTIFY, s.pdinfo, last);
+                    return self.drag_run(vec![DragAction::Local(told)], DRAG_STAGE_NOTIFY);
+                }
                 self.drag_continue()
             }
+            DRAG_STAGE_NOTIFY => self.drag_continue(),
             DRAG_STAGE_DROP => {
                 let target = self.shared.window_mgr.lock_or_recover().drag.session.map_or(0, |s| s.target);
                 self.drag_end(target)
@@ -2460,7 +2703,7 @@ mod tests {
     #[test]
     fn a_drag_whose_thread_ended_gives_the_input_back() {
         let l = Loader::new_mock();
-        let s = DragSession { source: 1, pdinfo: 0, button: 1, target: 0, reply: 0, never: false, pointer: 0,
+        let s = DragSession { source: 1, pdinfo: 0, button: 1, target: 0, reply: 0, never: false, pointer: 0, default_op: DO_DEFAULT,
                               tid: 7, target_pid: 0, awaiting: false, files: false };
         l.shared.window_mgr.lock_or_recover().drag.session = Some(s);
         l.shared.drag_channel.feed.lock_or_recover().active = true;
@@ -2491,7 +2734,7 @@ mod tests {
             let pd = ok(l.drg_alloc_draginfo(TID, 1));
             {
                 let mut wm = l.shared.window_mgr.lock_or_recover();
-                wm.drag.session = Some(DragSession { source: client, pdinfo: pd, button: 2, target: client, reply: 0, never: false,
+                wm.drag.session = Some(DragSession { source: client, pdinfo: pd, button: 2, target: client, reply: 0, never: false, default_op: DO_DEFAULT,
                                                      pointer: 0, tid: TID, target_pid: 0, awaiting: false, files });
                 wm.drag.run = run;
             }
@@ -2533,7 +2776,7 @@ mod tests {
         let pd = drag(run(DRAG_STAGE_OVER), 0, false);
         {
             let mut wm = l.shared.window_mgr.lock_or_recover();
-            wm.drag.session = Some(DragSession { source: client, pdinfo: pd, button: 2, target: client, reply: 0, never: false,
+            wm.drag.session = Some(DragSession { source: client, pdinfo: pd, button: 2, target: client, reply: 0, never: false, default_op: DO_DEFAULT,
                                                  pointer: 0, tid: TID, target_pid: 0, awaiting: false, files: false });
             wm.drag.help = Some((client, 0));
         }
@@ -2638,20 +2881,20 @@ mod tests {
         let p1 = ok(l.drg_query_dragitem_ptr(0, pd, 1));
         assert_eq!(p1, pd + DRAGINFO_SIZE + DRAGITEM_SIZE);
         assert_eq!(l.guest_read::<u32>(p1.wrapping_add(DIT_SOURCE)), Some(hs));
-        assert_eq!(ok(l.drg_info_from_item(p1)), pd);
+        assert_eq!(ok(l.drg_info_from_item(0, p1)), pd);
         // Types and RMFs.
-        assert_eq!(ok(l.drg_verify_type(p1, put_str(&l, BUF + 0x300, "C Code"), false)), 1);
-        assert_eq!(ok(l.drg_verify_type(p1, BUF + 0x300, true)), 0, "not the true type");
-        assert_eq!(ok(l.drg_verify_type(p1, put_str(&l, BUF + 0x300, "Plain Text"), true)), 1);
-        assert_eq!(ok(l.drg_query_true_type(p1, 0, 0, true)), 10);
-        assert_eq!(ok(l.drg_verify_rmf(p1, put_str(&l, BUF + 0x320, "DRM_PRINT"), 0)), 1);
-        assert_eq!(ok(l.drg_verify_rmf(p1, BUF + 0x320, put_str(&l, BUF + 0x340, "DRF_UNKNOWN"))), 0);
-        assert_eq!(ok(l.drg_verify_native_rmf(p1, put_str(&l, BUF + 0x360, "<DRM_OS2FILE,DRF_TEXT>"))), 1);
-        assert_eq!(ok(l.drg_query_native_rmf(p1, 64, BUF + 0x380, false)), 1);
+        assert_eq!(ok(l.drg_verify_type(0, p1, put_str(&l, BUF + 0x300, "C Code"), false)), 1);
+        assert_eq!(ok(l.drg_verify_type(0, p1, BUF + 0x300, true)), 0, "not the true type");
+        assert_eq!(ok(l.drg_verify_type(0, p1, put_str(&l, BUF + 0x300, "Plain Text"), true)), 1);
+        assert_eq!(ok(l.drg_query_true_type(0, p1, None)), 10);
+        assert_eq!(ok(l.drg_verify_rmf(0, p1, put_str(&l, BUF + 0x320, "DRM_PRINT"), 0)), 1);
+        assert_eq!(ok(l.drg_verify_rmf(0, p1, BUF + 0x320, put_str(&l, BUF + 0x340, "DRF_UNKNOWN"))), 0);
+        assert_eq!(ok(l.drg_verify_native_rmf(0, p1, put_str(&l, BUF + 0x360, "<DRM_OS2FILE,DRF_TEXT>"))), 1);
+        assert_eq!(ok(l.drg_query_native_rmf(0, p1, Some((64, BUF + 0x380)))), 1);
         assert_eq!(l.read_guest_string(BUF + 0x380), "<DRM_OS2FILE,DRF_TEXT>");
-        assert_eq!(ok(l.drg_verify_type_set(p1, put_str(&l, BUF + 0x3C0, "Bitmap,C Code"), 32, BUF + 0x3E0)), 1);
+        assert_eq!(ok(l.drg_verify_type_set(0, p1, put_str(&l, BUF + 0x3C0, "Bitmap,C Code"), 32, BUF + 0x3E0)), 1);
         assert_eq!(l.read_guest_string(BUF + 0x3E0), "C Code");
-        assert_eq!(ok(l.drg_verify_type(0x5555, BUF + 0x300, false)), 0, "not an item");
+        assert_eq!(ok(l.drg_verify_type(0, 0x5555, BUF + 0x300, false)), 0, "not an item");
         // The item's handles go; the DRAGINFO is freed.
         assert_eq!(ok(l.drg_delete_draginfo_str_handles(0, pd)), 1);
         assert_eq!(ok(l.drg_query_str_name_len(0, hs)), 0);
@@ -2679,9 +2922,23 @@ mod tests {
         assert_eq!(ok(l.drg_accept_dropped_files(0, win, path, types, DO_MOVE as u32)), 1);
         let file = |kind: &str| FileItem { path: b"C:\\A.TXT".to_vec(), kind: Some(kind.as_bytes().to_vec()), target: None, dir: false };
         let pd = l.file_draginfo(0, &[file("Plain Text")], 0).unwrap();
-        let over = |pd| match l.accepted_files_message(0, win, DM_DRAGOVER, pd) { Some(ApiResult::Normal(v)) => v, other => panic!("{other:?}") };
+        // What it answers, and the window's emphasis on the way (TRUE,
+        // FALSE), if that changes.
+        let ask = |msg, pd| match l.accepted_files_message(0, win, msg, pd) {
+            Some(ApiResult::Normal(v)) => (v, None),
+            Some(ApiResult::CallChain(c)) => match (c.steps.front(), &c.then) {
+                (Some(&CallStep::Builtin { msg: DM_EMPHASIZETARGET, mp2, .. }), &ChainThen::Return(v)) if c.steps.len() == 1 => (v, Some(mp2)),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        };
+        let over = |pd| ask(DM_DRAGOVER, pd).0;
         l.guest_write::<u16>(pd.wrapping_add(DI_OPERATION), DO_DEFAULT).unwrap();
-        assert_eq!(over(pd), DOR_DROP | (DO_MOVE as u32) << 16, "the window's default");
+        let taken = DOR_DROP | (DO_MOVE as u32) << 16;
+        assert_eq!(ask(DM_DRAGOVER, pd), (taken, Some(1)), "the window's default, and it shows its emphasis");
+        assert_eq!(ask(DM_DRAGOVER, pd), (taken, None), "which it shows already");
+        assert_eq!(ask(DM_DRAGLEAVE, pd), (0, Some(0)), "and takes away");
+        assert_eq!(ask(DM_DRAGLEAVE, pd), (0, None));
         l.guest_write::<u16>(pd.wrapping_add(DI_OPERATION), DO_COPY).unwrap();
         assert_eq!(over(pd), DOR_DROP | (DO_COPY as u32) << 16, "the drag's");
         l.guest_write::<u16>(pd.wrapping_add(DI_OPERATION), DO_LINK).unwrap();
@@ -2894,6 +3151,144 @@ mod tests {
         assert!(!l.shared.drag_channel.active());
     }
 
+    /// The source's window hears each reply (DM_DRAGOVERNOTIFY), its
+    /// usOperation is what a drag without a key asks for, and the
+    /// DRAGIMAGEs' offsets are in the DRAGITEMs at the drop.
+    #[test]
+    fn the_source_has_its_say_and_hears_the_replies() {
+        use super::super::pm_dragimage::*;
+        let l = Loader::new_mock();
+        let (_, client, _cnr) = desk(&l);
+        let (ox, oy) = l.shared.window_mgr.lock_or_recover().window_origin(client).unwrap();
+        let pd = ok(l.drg_alloc_draginfo(0, 3));
+        l.guest_write::<u16>(pd.wrapping_add(DI_OPERATION), DO_MOVE).unwrap();
+        let img = BUF + 0x100;
+        for i in 0..2 {
+            let at = img + i * DRAGIMAGE_SIZE;
+            l.guest_write_bytes(at, &[0; DRAGIMAGE_SIZE as usize]).unwrap();
+            l.guest_write::<i16>(at.wrapping_add(DIM_CX_OFFSET), 10 * (i as i16 + 1)).unwrap();
+            l.guest_write::<i16>(at.wrapping_add(DIM_CY_OFFSET), -5 * (i as i16 + 1)).unwrap();
+        }
+        l.shared.drag_channel.arm(DRAG_BUTTON, (ox + 150, oy + 50));
+        l.shared.drag_channel.released(DRAG_BUTTON, (ox + 150, oy + 50));
+        let at_drop = std::cell::Cell::new(None);
+        let reply = DOR_DROP | u32::from(DO_COPY) << 16;
+        let (calls, target) = run(&l, l.drg_drag(0, client, pd, img, 2, VK_ENDDRAG), &|c| {
+            let offsets = |i: u32| {
+                let item = pd + DRAGINFO_SIZE + i * DRAGITEM_SIZE;
+                (l.guest_read::<i16>(item + DIT_CX_OFFSET).unwrap(), l.guest_read::<i16>(item + DIT_CY_OFFSET).unwrap())
+            };
+            match c[1] {
+                DM_DRAGOVER => { assert_eq!(l.guest_read::<u16>(pd.wrapping_add(DI_OPERATION)), Some(DO_MOVE)); reply }
+                DM_DROP => { at_drop.set(Some([offsets(0), offsets(1), offsets(2)])); 0 }
+                _ => 0,
+            }
+        });
+        assert_eq!(target, client);
+        assert_eq!(calls.iter().map(|c| c[1]).collect::<Vec<_>>(), [DM_DRAGOVER, DM_DRAGOVERNOTIFY, DM_DROP]);
+        assert_eq!((calls[1][0], calls[1][2], calls[1][3]), (client, pd, reply), "to the source, with the reply");
+        assert_eq!(at_drop.get(), Some([(10, -5), (20, -10), (20, -10)]), "the last one's for what is left");
+        // Pictures that cannot be read begin no drag, nor does one while
+        // another window has the mouse.
+        assert_eq!(ok(l.drg_drag(0, client, pd, 0xFFFF_FFF0, 1, VK_ENDDRAG)), 0);
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.tid_to_hmq[&0];
+            let other = wm.create_window("W".into(), HWND_DESKTOP, hmq);
+            wm.set_capture(other);
+            assert_eq!(wm.capture.hwnd(), other);
+        }
+        assert_eq!(ok(l.drg_drag(0, client, pd, 0, 0, VK_ENDDRAG)), 0);
+        assert!(l.shared.window_mgr.lock_or_recover().drag.session.is_none());
+    }
+
+    /// DrgGetPS while a drag is in progress for this program: also another
+    /// program's, from its first DM_DRAGOVER to the end of the DM_DRAGLEAVE
+    /// or DM_DROP; and what a target chooses about another's drag.
+    #[test]
+    fn a_target_hears_of_a_drag_until_it_leaves_or_drops() {
+        let l = Loader::new_mock();
+        let (_, client, _cnr) = desk(&l);
+        let hears = |f: &dyn Fn(&mut DragTable)| f(&mut l.shared.window_mgr.lock_or_recover().drag);
+        assert_eq!(ok(l.drg_get_ps(0, client)), 0, "no drag");
+        for last in [DM_DRAGLEAVE, DM_DROP] {
+            hears(&|d| d.hears(client, 0x3000, true));
+            hears(&|d| d.has_heard(client, DM_DRAGOVER));
+            assert_eq!(ok(l.drg_query_drag_status()), DGS_DRAGINPROGRESS);
+            let hps = ok(l.drg_get_ps(0, client));
+            assert_ne!(hps, 0);
+            hears(&|d| d.has_heard(client, last));
+            assert_eq!(ok(l.drg_query_drag_status()), 0);
+            assert_eq!(ok(l.drg_get_ps(0, client)), 0);
+            assert_eq!(ok(l.drg_release_ps(0, hps)), 1, "given back all the same");
+            assert_eq!(ok(l.drg_release_ps(0, hps)), 0);
+        }
+        hears(&|d| d.hears(client, 0x3000, false));
+        hears(&|d| d.forget_windows(&[client]));
+        assert_eq!(ok(l.drg_get_ps(0, client)), 0, "its window went");
+        // The other side: only the present target of the drag is listened to.
+        let shape = PointerShape::System(crate::gui::pointer::SystemPointer::Wait);
+        l.shared.window_mgr.lock_or_recover().drag.session = Some(DragSession {
+            source: client, pdinfo: 0x3000, button: 2, target: 0x20_1001, reply: 0, never: false, default_op: DO_DEFAULT,
+            pointer: 0, tid: 0, target_pid: 7, awaiting: true, files: false });
+        l.target_looks(Some(0x20_1002), 0x3000, DRAG_LOOK_POINTER, shape.clone());
+        l.target_looks(Some(0x20_1001), 0x4000, DRAG_LOOK_POINTER, shape.clone());
+        assert!(l.shared.window_mgr.lock_or_recover().drag.look.pointer.is_none());
+        l.target_looks(Some(0x20_1001), 0x3000, DRAG_LOOK_POINTER, shape.clone());
+        assert_eq!(l.shared.window_mgr.lock_or_recover().drag.look.pointer, Some(shape));
+    }
+
+    /// WinDefWindowProc: DM_DROP frees a DRAGINFO that is not this
+    /// program's own drag's, and deletes the items' strings, which are the
+    /// target's from the drop on; DM_RENDERCOMPLETE tells the item's window that
+    /// the target failed.
+    #[test]
+    fn the_default_procedure_lets_go_of_a_drop() {
+        let l = Loader::new_mock();
+        let (frame, client, _cnr) = desk(&l);
+        for (source, stays) in [(frame, 1), (0, 0)] {
+            let pd = ok(l.drg_alloc_draginfo(0, 1));
+            l.guest_write::<u32>(pd.wrapping_add(DI_HWND_SOURCE), source).unwrap();
+            let name = l.hstr_add_text(0, "a name").unwrap();
+            l.guest_write::<u32>(pd + DRAGINFO_SIZE + DIT_SOURCE, name).unwrap();
+            assert_eq!(ok(l.def_window_proc(0, client, DM_DROP, pd, 0)), 0);
+            assert_eq!(ok(l.drg_access_draginfo(0, pd)), stays);
+            assert_eq!(l.hstr_bytes(0, name), None);
+        }
+        let pd = ok(l.drg_alloc_draginfo(0, 1));
+        let item = pd + DRAGINFO_SIZE;
+        l.guest_write::<u32>(item + DIT_HWND_ITEM, client).unwrap();
+        l.guest_write::<u32>(item + DIT_ITEM_ID, 77).unwrap();
+        let transfer = ok(l.drg_alloc_dragtransfer(0, 1));
+        l.guest_write::<u32>(transfer + DT_PDITEM, item).unwrap();
+        let told = l.def_window_proc(0, client, DM_RENDERCOMPLETE, transfer, 0);
+        assert!(matches!(told, ApiResult::Callback { hwnd, msg: DM_ENDCONVERSATION, mp1: 77, mp2, .. }
+                         if hwnd == client && u32::try_from(mp2) == Ok(DMFL_TARGETFAIL)), "{told:?}");
+        assert_eq!(ok(l.def_window_proc(0, client, DM_RENDERCOMPLETE, 0xFFFF_FFF0, 0)), 0, "no DRAGTRANSFER");
+    }
+
+    /// Text in the program's code page is matched and given back in it, and
+    /// a string without an end is none.
+    #[test]
+    fn drag_text_is_in_the_programs_code_page() {
+        let l = Loader::new_mock();
+        let put = |at: u32, bytes: &[u8]| { l.guest_write_bytes(at, bytes).unwrap(); at };
+        let size_text = [b'G', b'r', 0x94, 0xE1, b'e', 0]; // "Größe" in 850 and 437
+        let pd = ok(l.drg_alloc_draginfo(0, 1));
+        let kind = ok(l.drg_add_str_handle(0, put(BUF, &size_text)));
+        let item = pd + DRAGINFO_SIZE;
+        l.guest_write::<u32>(item + DIT_TYPE, kind).unwrap();
+        let list = put(BUF + 0x40, b"Text,Gr\x94\xE1e\0");
+        assert_eq!(ok(l.drg_verify_type(0, item, list, true)), 1, "DrgVerifyTrueType takes a list");
+        assert_eq!(ok(l.drg_query_true_type(0, item, None)), 5);
+        assert_eq!(ok(l.drg_query_true_type(0, item, Some((32, BUF + 0x80)))), 1);
+        assert_eq!(l.guest_read_bytes(BUF + 0x80, 6).unwrap(), size_text);
+        let h = l.hstr_add_text(0, "Größe").unwrap();
+        assert_eq!(h, kind);
+        l.guest_write_bytes(BUF + 0x100, &vec![b'x'; MAX_STR_LEN + 1]).unwrap();
+        assert_eq!(ok(l.drg_add_str_handle(0, BUF + 0x100)), 0, "too long");
+    }
+
     #[test]
     fn a_refused_drop_leaves_and_returns_nothing() {
         let l = Loader::new_mock();
@@ -3093,6 +3488,38 @@ mod tests {
         assert_eq!(ok(l.drg_free_draginfo(0, pd)), 1);
     }
 
+    /// The errors of the calls that no program can provoke by itself: what
+    /// a drag under way refuses, and full tables.
+    #[test]
+    fn a_drag_under_way_and_full_tables_refuse() {
+        let l = Loader::new_mock();
+        let (frame, _, _) = desk(&l);
+        let error = |r: ApiResult| (ok(r), l.shared.pm_errors.take(0) & 0xFFFF);
+        let pd = ok(l.drg_alloc_draginfo(0, 1));
+        l.shared.window_mgr.lock_or_recover().drag.session = Some(DragSession {
+            source: frame, pdinfo: pd, button: 2, target: 0, reply: 0, never: false, default_op: DO_DEFAULT, pointer: 0,
+            tid: 0, target_pid: 0, awaiting: false, files: false });
+        assert_eq!(error(l.drg_free_draginfo(0, pd)), (0, PMERR_SOURCE_SAME_AS_TARGET));
+        assert_eq!(error(l.drg_realloc_draginfo(0, pd, 2)), (0, PMERR_ALREADY_DRAGGING));
+        assert_eq!(error(l.drg_lazy_drag(0, frame, pd)), (0, PMERR_ALREADY_DRAGGING));
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            wm.drag.session = None;
+            for i in 0..MAX_DRAG_INFOS as u32 { wm.drag.infos.insert(0x7000_0000 + i, DragInfoBlock { items: 1 }); }
+            for i in 0..MAX_STR_HANDLES { wm.drag.strings.add(format!("{i}").as_bytes()).unwrap(); }
+        }
+        assert_eq!(error(l.drg_alloc_draginfo(0, 1)), (0, PMERR_INSUFFICIENT_MEMORY));
+        assert_eq!(error(l.drg_realloc_draginfo(0, pd, 2)), (0, PMERR_INSUFFICIENT_MEMORY));
+        assert_eq!(error(l.drg_add_str_handle(0, put_str(&l, BUF, "one more"))), (0, PMERR_RESOURCE_DEPLETION));
+        // Memory is used up by the largest arrays there are.
+        let size = MAX_DRAG_TRANSFERS * l.dragtransfer_size();
+        let mut last = NO_ERROR;
+        for _ in 0..=(u32::MAX / size) {
+            if let (0, e) = error(l.drg_alloc_dragtransfer(0, MAX_DRAG_TRANSFERS)) { last = e; break }
+        }
+        assert_eq!(last, PMERR_INSUFFICIENT_MEMORY);
+    }
+
     /// F1 during a drag: it ends without a drop (DM_DRAGLEAVE, NULLHANDLE)
     /// and the window under the pointer is posted DM_DROPHELP with the
     /// DRAGINFO, which stays until both the source and the target let go of
@@ -3167,11 +3594,16 @@ mod tests {
         let crate::gui::pointer::PointerShape::Image(p) = &image.accepted else { panic!() };
         assert_eq!((p.hot_x, p.width as i32), (0, 16 + super::super::pm_msgbox::MSGBOX_ICON_SIZE));
         assert_ne!(image.accepted, image.refused);
-        // DrgSetDragImage replaces it; outside a drag it only checks the DRAGINFO.
-        assert_eq!(ok(l.drg_set_drag_image(0, pd, 0, 0)), 1);
-        assert!(l.shared.window_mgr.lock_or_recover().drag.image.is_none());
+        // The target's own, for as long as the pointer is over it.
+        let look = || l.shared.window_mgr.lock_or_recover().drag.look.clone();
+        assert_eq!(ok(l.drg_set_drag_image(0, pd, 0, 0)), 0, "no picture");
+        assert!(look().accepted.is_none());
         assert_eq!(ok(l.drg_set_drag_image(0, pd, img, 1)), 1);
-        assert!(l.shared.window_mgr.lock_or_recover().drag.image.is_some());
+        assert!(look().accepted.is_some() && look().refused.is_some());
+        assert_eq!(ok(l.drg_set_drag_pointer(0, pd, 0x7777)), 0, "no pointer");
+        assert_eq!(ok(l.drg_set_drag_pointer(0, pd, hptr)), 1);
+        assert!(look().pointer.is_some());
+        assert_eq!(l.shared.window_mgr.lock_or_recover().drag.image, Some(image), "the drag's stays");
         assert!(l.shared.drag_channel.cancel());
         let ApiResult::CallChain(mut chain) = r else { panic!("{r:?}") };
         chain.steps.clear();
@@ -3181,7 +3613,8 @@ mod tests {
         leave.returned(0, false);
         assert_eq!(l.finish_chain(&leave), ChainEnd::Return(0));
         assert!(l.shared.window_mgr.lock_or_recover().drag.image.is_none(), "gone with the drag");
-        assert_eq!(ok(l.drg_set_drag_image(0, pd, img, 1)), 1, "a DRAGINFO, no drag");
+        assert!(look().accepted.is_none() && look().pointer.is_none());
+        assert_eq!(ok(l.drg_set_drag_image(0, pd, img, 1)), 0, "a DRAGINFO, no drag");
     }
 
     #[test]
@@ -3389,14 +3822,14 @@ mod tests {
     }
 
     #[test]
-    fn drag_files_drops_named_files_and_says_whether_it_did() {
+    fn drag_files_drops_named_files_and_says_that_it_began() {
         let l = Loader::new_mock();
         let (frame, client, _cnr) = desk(&l);
         let (ox, oy) = l.shared.window_mgr.lock_or_recover().window_origin(client).unwrap();
         let names = [put_str(&l, BUF + 0x100, "C:\\X\\one.txt"), put_str(&l, BUF + 0x140, "C:\\two.dat")];
         for (i, n) in names.iter().enumerate() { l.guest_write::<u32>(BUF + i as u32 * 4, *n).unwrap(); }
         let args = |vk: u32| [frame, BUF, 0, 0, 2, 0, vk, 0, 0, 0];
-        for (answer, dropped) in [(DOR_DROP, 1), (DOR_NODROP, 0)] {
+        for answer in [DOR_DROP, DOR_NODROP] {
             l.shared.drag_channel.arm(DRAG_BUTTON, (ox + 150, oy + 50));
             l.shared.drag_channel.released(DRAG_BUTTON, (ox + 150, oy + 50));
             let names_seen = std::cell::RefCell::new(Vec::new());
@@ -3406,7 +3839,7 @@ mod tests {
                     answer
                 } else { 0 }
             });
-            assert_eq!(result, dropped, "TRUE only when dropped");
+            assert_eq!(result, 1, "the drag began, dropped or not");
             assert_eq!(*names_seen.borrow(), vec!["one.txt".to_string(), "C:\\".to_string()]);
             assert_eq!(ok(l.drg_access_draginfo(0, calls[0][2])), 0, "its DRAGINFO goes with the drag");
         }

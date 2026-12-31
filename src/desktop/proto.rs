@@ -47,8 +47,8 @@
 /// `Input::Button` and `Input::Wheel`, ADR-0240; 48 `Field::area` and
 /// `InputType::Address`, ADR-0215 stage 7; 49 `HostNotify::user` and
 /// `HostNote::user` of 64 bits, ADR-0246; 50 `PostQueue`, and `Clip` in
-/// place of the calls of 28, 33 and 34, ADR-0249).
-pub const PROTOCOL_VERSION: u32 = 50;
+/// place of the calls of 28, 33 and 34, ADR-0249; 51 `DragLook`, ADR-0249).
+pub const PROTOCOL_VERSION: u32 = 51;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -310,6 +310,12 @@ pub enum Pointer {
     Image { width: u32, height: u32, hot_x: i32, hot_y: i32, rgba: Vec<u8> },
 }
 
+/// `WinCall::DragLook`'s `look`: the pointer over a target that takes the
+/// drop; the drag's picture there; the picture over one that refuses.
+pub const DRAG_LOOK_POINTER: u8 = 0;
+pub const DRAG_LOOK_ACCEPTED: u8 = 1;
+pub const DRAG_LOOK_REFUSED: u8 = 2;
+
 /// A notification's image for the host (ADR-0171 addendum): RGBA rows
 /// top down, each side 1 to [`MAX_NOTE_IMAGE_SIDE`], `rgba` exactly its
 /// pixels (checked when read).
@@ -421,6 +427,11 @@ pub enum WinCall {
     /// to the program), the pointer at desktop point `(x, y)`. The window's
     /// thread answers with the reply; waits for as long as that takes.
     Drag { msg: u32, pdinfo: u32, x: i32, y: i32 },
+    /// A target of the drag of `pdinfo`, window `target`, chose how it looks
+    /// over that window (`DrgSetDragPointer`, `DrgSetDragImage`): `look` is
+    /// one of `DRAG_LOOK_*`. Not answered; it comes before the target's
+    /// answer to `Drag` (protocol 51).
+    DragLook { target: u32, pdinfo: u32, look: u8, shape: Pointer },
     /// The session's drag string handles (`DrgAddStrHandle`), at
     /// [`SERVER_ADDRESS`]; answered with the handle.
     StrAdd { text: String },
@@ -943,6 +954,19 @@ impl Writer {
         self.u8(it.shadow);
         self.u8(it.effect);
     }
+    fn pointer(&mut self, p: &Pointer) {
+        match p {
+            Pointer::Hidden => self.u8(tag::PTR_HIDDEN),
+            Pointer::System(n) => { self.u8(tag::PTR_SYSTEM); self.u8(*n); }
+            Pointer::Image { width, height, hot_x, hot_y, rgba } => {
+                self.u8(tag::PTR_IMAGE);
+                self.u32(*width); self.u32(*height); self.i32(*hot_x); self.i32(*hot_y);
+                self.u32(rgba.len() as u32);
+                self.0.extend_from_slice(rgba);
+            }
+        }
+    }
+
     fn activation(&mut self, a: &Activation) {
         self.u32(a.frame);
         self.u32(a.seq);
@@ -1008,6 +1032,9 @@ impl Writer {
             WinCall::DragTarget { x, y } => { self.u8(tag::CALL_DRAG_TARGET); self.i32(*x); self.i32(*y); }
             WinCall::Drag { msg, pdinfo, x, y } => {
                 self.u8(tag::CALL_DRAG); self.u32(*msg); self.u32(*pdinfo); self.i32(*x); self.i32(*y);
+            }
+            WinCall::DragLook { target, pdinfo, look, shape } => {
+                self.u8(tag::CALL_DRAG_LOOK); self.u32(*target); self.u32(*pdinfo); self.u8(*look); self.pointer(shape);
             }
             WinCall::StrAdd { text } => { self.u8(tag::CALL_STR_ADD); self.text_max(text, MAX_STR_TEXT); }
             WinCall::StrDelete { handle } => { self.u8(tag::CALL_STR_DELETE); self.u32(*handle); }
@@ -1199,6 +1226,28 @@ impl<'a> Reader<'a> {
         if effect > EFFECT_MAXIMIZED { return Err(DecodeError::BadValue); }
         Ok(Item { frame, pixmap, x, y, parts, shadow, effect })
     }
+    fn pointer(&mut self) -> Result<Pointer, DecodeError> {
+        Ok(match self.u8()? {
+            tag::PTR_HIDDEN => Pointer::Hidden,
+            tag::PTR_SYSTEM => Pointer::System(self.u8()?),
+            tag::PTR_IMAGE => {
+                let (width, height, hot_x, hot_y) = (self.u32()?, self.u32()?, self.i32()?, self.i32()?);
+                if width == 0 || height == 0 || width > MAX_POINTER_SIDE || height > MAX_POINTER_SIDE {
+                    return Err(DecodeError::BadValue);
+                }
+                // The hot spot lies in the image (code review 2026-12-03:
+                // `x - hot_x` overflowed).
+                if !(0..width as i64).contains(&i64::from(hot_x)) || !(0..height as i64).contains(&i64::from(hot_y)) {
+                    return Err(DecodeError::BadValue);
+                }
+                let n = self.u32()? as usize;
+                if n != width as usize * height as usize * 4 { return Err(DecodeError::BadValue); }
+                Pointer::Image { width, height, hot_x, hot_y, rgba: self.take(n)?.to_vec() }
+            }
+            _ => return Err(DecodeError::BadValue),
+        })
+    }
+
     fn activation(&mut self) -> Result<Activation, DecodeError> {
         Ok(Activation { frame: self.u32()?, seq: self.u32()? })
     }
@@ -1258,6 +1307,11 @@ impl<'a> Reader<'a> {
             tag::CALL_FRAME_AT => WinCall::FrameAt { x: self.coord()?, y: self.coord()? },
             tag::CALL_DRAG_TARGET => WinCall::DragTarget { x: self.coord()?, y: self.coord()? },
             tag::CALL_DRAG => WinCall::Drag { msg: self.u32()?, pdinfo: self.u32()?, x: self.coord()?, y: self.coord()? },
+            tag::CALL_DRAG_LOOK => WinCall::DragLook {
+                target: self.u32()?, pdinfo: self.u32()?,
+                look: match self.u8()? { n if n <= DRAG_LOOK_REFUSED => n, _ => return Err(DecodeError::BadValue) },
+                shape: self.pointer()?,
+            },
             tag::CALL_STR_ADD => WinCall::StrAdd { text: self.text_max(MAX_STR_TEXT)? },
             tag::CALL_STR_DELETE => WinCall::StrDelete { handle: self.u32()? },
             tag::CALL_STR_NAME => WinCall::StrName { handle: self.u32()? },
@@ -1471,6 +1525,7 @@ mod tag {
     pub const CALL_CLIP: u8 = 47;
     pub const CALL_INPUT_METHODS: u8 = 53;
     pub const CALL_POST_QUEUE: u8 = 54;
+    pub const CALL_DRAG_LOOK: u8 = 55;
 
     pub const REPLY_FAILED: u8 = 0;
     pub const REPLY_VALUE: u8 = 1;
@@ -1544,16 +1599,7 @@ impl ClientMsg {
             ClientMsg::Capture(on) => { w = Writer::new(tag::CAPTURE); w.bool(*on); }
             ClientMsg::Pointer(p) => {
                 w = Writer::new(tag::POINTER);
-                match p {
-                    Pointer::Hidden => w.u8(tag::PTR_HIDDEN),
-                    Pointer::System(n) => { w.u8(tag::PTR_SYSTEM); w.u8(*n); }
-                    Pointer::Image { width, height, hot_x, hot_y, rgba } => {
-                        w.u8(tag::PTR_IMAGE);
-                        w.u32(*width); w.u32(*height); w.i32(*hot_x); w.i32(*hot_y);
-                        w.u32(rgba.len() as u32);
-                        w.0.extend_from_slice(rgba);
-                    }
-                }
+                w.pointer(p);
             }
             ClientMsg::WarpPointer { x, y } => { w = Writer::new(tag::WARP); w.i32(*x); w.i32(*y); }
             ClientMsg::TextArea { area, cursor, composing } => { w = Writer::new(tag::TEXT_AREA); w.area(area); w.i32(*cursor); w.bool(*composing); }
@@ -1623,25 +1669,7 @@ impl ClientMsg {
             tag::ACK => ClientMsg::Ack { token: r.u64()?, active: r.activation()? },
             tag::CLIPBOARD => ClientMsg::Clipboard(r.text()?),
             tag::CAPTURE => ClientMsg::Capture(r.bool()?),
-            tag::POINTER => ClientMsg::Pointer(match r.u8()? {
-                tag::PTR_HIDDEN => Pointer::Hidden,
-                tag::PTR_SYSTEM => Pointer::System(r.u8()?),
-                tag::PTR_IMAGE => {
-                    let (width, height, hot_x, hot_y) = (r.u32()?, r.u32()?, r.i32()?, r.i32()?);
-                    if width == 0 || height == 0 || width > MAX_POINTER_SIDE || height > MAX_POINTER_SIDE {
-                        return Err(DecodeError::BadValue);
-                    }
-                    // The hot spot lies in the image (code review
-                    // 2026-12-03: `x - hot_x` overflowed).
-                    if !(0..width as i64).contains(&i64::from(hot_x)) || !(0..height as i64).contains(&i64::from(hot_y)) {
-                        return Err(DecodeError::BadValue);
-                    }
-                    let n = r.u32()? as usize;
-                    if n != width as usize * height as usize * 4 { return Err(DecodeError::BadValue); }
-                    Pointer::Image { width, height, hot_x, hot_y, rgba: r.take(n)?.to_vec() }
-                }
-                _ => return Err(DecodeError::BadValue),
-            }),
+            tag::POINTER => ClientMsg::Pointer(r.pointer()?),
             tag::WARP => ClientMsg::WarpPointer { x: r.coord()?, y: r.coord()? },
             tag::TEXT_AREA => ClientMsg::TextArea { area: r.area()?, cursor: r.coord()?, composing: r.bool()? },
             tag::FLUSH_DONE => ClientMsg::FlushDone { token: r.u64()? },
@@ -1918,6 +1946,9 @@ mod tests {
             ClientMsg::Call { id: 25, hwnd: SERVER_ADDRESS, call: WinCall::AtomName { atom: 0xC002 } },
             ClientMsg::Call { id: 26, hwnd: SERVER_ADDRESS, call: WinCall::FrameAt { x: 10, y: -3 } },
             ClientMsg::Call { id: 27, hwnd: 0x20_1000, call: WinCall::DragTarget { x: 500, y: 400 } },
+            ClientMsg::Call { id: 0, hwnd: 0x10_1001, call: WinCall::DragLook {
+                target: 0x20_1001, pdinfo: 0x0E00_0000, look: DRAG_LOOK_REFUSED,
+                shape: Pointer::Image { width: 1, height: 2, hot_x: 0, hot_y: 1, rgba: vec![7; 8] } } },
             ClientMsg::Call { id: 28, hwnd: 0x20_1001, call: WinCall::Drag { msg: 0x32e, pdinfo: 0x0E00_0000, x: 5, y: 6 } },
             ClientMsg::Call { id: 29, hwnd: SERVER_ADDRESS, call: WinCall::StrAdd { text: "<DRM_OS2FILE,DRF_TEXT>".into() } },
             ClientMsg::Call { id: 30, hwnd: SERVER_ADDRESS, call: WinCall::StrDelete { handle: 3 } },

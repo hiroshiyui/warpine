@@ -9569,7 +9569,7 @@ fn gui_pm_paint_input_test_routes_pointer_input_and_paints_regions() {
 /// posted DM_DROPHELP with a DRAGINFO it can still read.
 #[test]
 fn gui_pm_xdrag_test_drags_between_programs() {
-    assert_scripted_checks_pass("samples/pm_xdrag_test/pm_xdrag_test.exe", "pm_xdrag_test", 32,
+    assert_scripted_checks_pass("samples/pm_xdrag_test/pm_xdrag_test.exe", "pm_xdrag_test", 36,
                                 "7000 rdrag 190 290 650 290 2000\n11000 rdrag 190 290 650 290 2000\n\
                                  12800 dragkey f1\n25000 quit\n");
 }
@@ -9607,7 +9607,7 @@ fn gui_pm_xdrag_test_drags_between_widths() {
         let out = run_gui_script_args(exe.to_str().unwrap(), &[child], &script, true, &[("XDG_DATA_HOME", data_home)]);
         let failed: Vec<&str> = out.lines().filter(|l| l.starts_with("pm_xdrag_test: ") && l.contains("FAIL")).collect();
         assert!(failed.is_empty(), "{parent} with {child}: {failed:#?}\n{out}");
-        assert!(out.contains("pm_xdrag_test: done 32/32"), "{parent} with {child}:\n{out}");
+        assert!(out.contains("pm_xdrag_test: done 36/36"), "{parent} with {child}:\n{out}");
     }
 }
 
@@ -10172,7 +10172,7 @@ const DRAG_STEPS: &str = "\
 fn gui_pm_drag_test_drags_and_drops() {
     let steps = format!("{DRAG_STEPS}3200 rdrag 152 467 182 467 2000\n3800 dragkey f1\n\
                          6000 rdrag 152 467 239 367 2000\n7800 dragkey f1\n10000 key alt+f4\n12500 quit\n");
-    assert_scripted_checks_pass("samples/pm_drag_test/pm_drag_test.exe", "pm_drag_test", 50, &steps);
+    assert_scripted_checks_pass("samples/pm_drag_test/pm_drag_test.exe", "pm_drag_test", 58, &steps);
 }
 
 /// pm_lazydrag_test: the lazy drag (ADR-0045 addendum). The client
@@ -10339,7 +10339,7 @@ fn run_dropfiles_session(env: &[(&str, &str)]) {
     let steps = format!("{steps}3700 key alt+f4\n5700 quit\n");
     let mut env = env.to_vec();
     env.push(("XDG_DATA_HOME", home.path().to_str().unwrap()));
-    assert_scripted_checks_pass_env("samples/pm_dropfiles_test/pm_dropfiles_test.exe", "pm_dropfiles_test", 62,
+    assert_scripted_checks_pass_env("samples/pm_dropfiles_test/pm_dropfiles_test.exe", "pm_dropfiles_test", 65,
                                     &steps, &env);
 }
 

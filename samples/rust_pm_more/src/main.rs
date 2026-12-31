@@ -126,7 +126,7 @@ unsafe extern "C" fn client_proc(hwnd: sys::HWND, msg: sys::ULONG, mp1: sys::MPA
         }
         sys::DM_DROP => {
             // SAFETY: DM_DROP's first parameter, while it is handled.
-            let ok = unsafe { drag::Info::access(mp1) }.is_some_and(|info| is_offered(&info));
+            let ok = unsafe { drag::Info::accept(mp1) }.is_some_and(|info| is_offered(&info));
             DROPS.fetch_add(1, Ordering::Relaxed);
             DROP_OK.store(ok, Ordering::Relaxed);
             core::ptr::null_mut()

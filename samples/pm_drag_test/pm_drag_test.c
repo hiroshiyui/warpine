@@ -44,6 +44,11 @@
  *      WM_CONTROL(VN_DROPHELP) with a VSDRAGINFO naming row 1, column 2
  *      and the drag's DRAGINFO; DrgDrag returns NULLHANDLE.
  *
+ * During the drags the source hears each answer (DM_DRAGOVERNOTIFY), the
+ * operation is the one it put into the DRAGINFO, a target gets a
+ * presentation space to draw in (DrgGetPS) and chooses its pointer
+ * (DrgSetDragPointer), and at the drop the item has the picture's offsets.
+ *
  * and closes the window with Alt+F4: the counts and results are checked.
  * Each check is written to stdout:
  *
@@ -77,6 +82,12 @@ static BOOL        help_access = FALSE;
 static HWND        help_source = NULLHANDLE;
 static ULONG       free_in_drop = 1, free_error = 0;
 static PRECORDCORE init_rec = NULL;
+static int         n_notify = 0;
+static ULONG       notify_last = 0, notify_drop = 0;
+static LONG        notify_info = 0;
+static USHORT      over_op = 0;
+static BOOL        early_ps = TRUE, over_ps = FALSE, over_pointer = FALSE;
+static LONG        drop_offset = -1;
 static PRECORDCORE dropped = NULL;
 static char        dropped_name[32];
 static PRECORDCORE after_rec = NULL;
@@ -143,9 +154,11 @@ static PDRAGINFO make_draginfo( HWND source, PSZ name )
     di.hstrContainerName = DrgAddStrHandle( "C:\\" );
     di.hstrSourceName = DrgAddStrHandle( name );
     di.hstrTargetName = DrgAddStrHandle( name );
+    di.cxOffset = di.cyOffset = 99;             /* the picture's take their place */
     di.fsSupportedOps = DO_COPYABLE | DO_MOVEABLE;
     DrgSetDragitem( pdi, &di, sizeof( di ), 0 );
     pdi->hwndSource = source;
+    pdi->usOperation = DO_COPY;
     return pdi;
 }
 
@@ -177,7 +190,11 @@ static HWND drag( HWND source, PSZ name )
 static MRESULT accept_text( PDRAGINFO pdi )
 {
     PDRAGITEM pdit;
+    HPS       hps;
     if( !DrgAccessDraginfo( pdi ) ) return MRFROM2SHORT( DOR_NEVERDROP, 0 );
+    over_op = pdi->usOperation;
+    hps = DrgGetPS( client );
+    over_ps = hps != NULLHANDLE && DrgReleasePS( hps );
     pdit = DrgQueryDragitemPtr( pdi, 0 );
     if( pdit && DrgVerifyType( pdit, "Plain Text" ) ) return MRFROM2SHORT( DOR_DROP, DO_COPY );
     return MRFROM2SHORT( DOR_NEVERDROP, 0 );
@@ -205,6 +222,14 @@ static void final_checks( void )
     check( "... before the first record", after_rec == (PRECORDCORE)CMA_FIRST, TRUE );
     check( "DrgSetDragImage during the drag", (LONG)set_image, TRUE );
     check( "CN_DROP", n_cnr_drop, 1 );
+    check( "... the item has its picture's offsets", drop_offset, 0 );
+    check( "DM_DRAGOVERNOTIFY to the source", n_notify > 0, TRUE );
+    check( "... with its DRAGINFO", notify_info, TRUE );
+    check( "... with the container's answer", (LONG)notify_drop, (LONG)MRFROM2SHORT( DOR_DROP, DO_COPY ) );
+    check( "usOperation is the source's", over_op, DO_COPY );
+    check( "DrgGetPS before a drag fails", early_ps, FALSE );
+    check( "... and gives a space during one", over_ps, TRUE );
+    check( "DrgSetDragPointer during the drag", over_pointer, TRUE );
     check( "the dropped item's source name", strcmp( dropped_name, "dropped.txt" ) == 0, TRUE );
     check( "DrgFreeDraginfo in the drop fails", (LONG)free_in_drop, FALSE );
     check( "... PMERR_SOURCE_SAME_AS_TARGET", (LONG)free_error, PMERR_SOURCE_SAME_AS_TARGET );
@@ -247,8 +272,11 @@ static MRESULT EXPENTRY ClientProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
         return 0;
     }
     case WM_BEGINDRAG:
-        if( ++n_begin == 1 )
+        if( ++n_begin == 1 ) {
+            early_ps = DrgGetPS( hwnd ) != NULLHANDLE;
             drag1_result = drag( hwnd, "dropped.txt" );
+            notify_drop = notify_last;
+        }
         else if( n_begin == 2 )
             drag4_result = drag( hwnd, "help.txt" );
         else
@@ -261,6 +289,11 @@ static MRESULT EXPENTRY ClientProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
             return MRFROM2SHORT( DOR_NEVERDROP, 0 );
         }
         return accept_text( (PDRAGINFO)mp1 );
+    case DM_DRAGOVERNOTIFY:
+        n_notify++;
+        notify_last = (ULONG)mp2;
+        notify_info = ( (PDRAGINFO)mp1 )->hwndSource == client;
+        return 0;
     case DM_DRAGLEAVE:
         n_leave++;
         return 0;
@@ -302,6 +335,7 @@ static MRESULT EXPENTRY ClientProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
                 return MRFROM2SHORT( DOR_NODROP, 0 );
             }
             n_vs_over_item++;
+            over_pointer = DrgSetDragPointer( pi->pDragInfo, WinQuerySysPointer( HWND_DESKTOP, SPTR_FILE, FALSE ) );
             return accept_text( pi->pDragInfo );
         }
         case VN_DROP: {
@@ -324,6 +358,7 @@ static MRESULT EXPENTRY ClientProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
             n_cnr_drop++;
             DrgAccessDraginfo( pdi );
             pdit = DrgQueryDragitemPtr( pdi, 0 );
+            drop_offset = pdit->cxOffset + pdit->cyOffset;
             DrgQueryStrName( pdit->hstrSourceName, sizeof( dropped_name ), dropped_name );
             insert_record( dropped_name );
             DrgDeleteDraginfoStrHandles( pdi );

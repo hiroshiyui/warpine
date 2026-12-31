@@ -197,6 +197,7 @@ impl WindowManager {
         if self.drag.lazy.is_some_and(|l| l.pdinfo == pdinfo) {
             self.abandon_lazy_drag();
         }
+        self.drag.forget_heard(pdinfo);
         self.drag.infos.remove(&pdinfo).is_some()
     }
 
@@ -277,7 +278,9 @@ impl Loader {
         };
         let start = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            if !wm.drag.infos.contains_key(&pdinfo) || !wm.is_window(source) {
+            if !wm.is_window(source) {
+                Err(PMERR_INVALID_HWND)
+            } else if !wm.drag.infos.contains_key(&pdinfo) {
                 Err(PMERR_INVALID_PARAMETERS)
             } else if wm.drag.session.is_some() {
                 Err(PMERR_ALREADY_DRAGGING)

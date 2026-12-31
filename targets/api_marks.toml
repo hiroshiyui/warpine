@@ -82,6 +82,7 @@ mark = "stable"
 
 [PMDRAG]
 mark = "stable"
+DrgDragFiles = "provisional: the program is not asked to render the files (`DM_RENDERFILE`), nor told what became of each"
 
 [PMSPL]
 mark = "stable"
@@ -209,7 +210,7 @@ WrpIoWait = "retired: WrpIoCollect"
 "os2/pmhelp.h" = "stable"
 "os2/pmshl.h" = "stable"
 "os2/pmspl.h" = "stable"
-"os2/pmstddlg.h" = "stable"
+"os2/pmstddlg.h" = "stable: mixed, DrgDragFiles is provisional"
 "os2/uconv.h" = "stable"
 "pmerr.h" = "stable"
 "uconv.h" = "stable"

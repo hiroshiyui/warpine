@@ -288,6 +288,7 @@ static MRESULT EXPENTRY drawer_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp
                 if( awoken ) _wpUnlockObject( obj );
             }
         }
+        DrgDeleteDraginfoStrHandles( di );
         DrgFreeDraginfo( di );
         return( 0 );
     }
@@ -547,6 +548,7 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
             else _wpDrop( lp, NULLHANDLE, di, it );
         }
         if( prog ) _wpUnlockObject( prog );
+        DrgDeleteDraginfoStrHandles( di );
         DrgFreeDraginfo( di );
         return( 0 );
     }

@@ -253,7 +253,7 @@ mod tests {
                           [B]\nlike = \"A\"\nERROR_Y = \"own (a_test): there\"\n";
 
     /// PM's modules in the registry whose stable calls have their tables.
-    const COVERED: [&str; 3] = ["PMCTLS", "PMSHAPI", "PMSPL"];
+    const COVERED: [&str; 4] = ["PMCTLS", "PMDRAG", "PMSHAPI", "PMSPL"];
 
     #[test]
     fn gpis_calls_have_their_own_errors_for_all() {

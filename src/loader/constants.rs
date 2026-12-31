@@ -3182,6 +3182,9 @@ pub const PMERR_ALREADY_IN_PATH:       u32 = 0x2003;
 pub const PMERR_COORDINATE_OVERFLOW:   u32 = 0x2014;
 pub const PMERR_HRGN_BUSY:             u32 = 0x2034;
 pub const PMERR_INSUFFICIENT_MEMORY:   u32 = 0x203E;
+pub const PMERR_ACCESS_DENIED:         u32 = 0x150D;
+pub const PMERR_MEMORY_DEALLOCATION_ERR: u32 = 0x1113;
+pub const PMERR_RESOURCE_DEPLETION:    u32 = 0x20F9;
 /// A local identifier outside 1–254 (`GpiCreateLogFont`).
 pub const PMERR_INV_SETID:             u32 = 0x20CA;
 /// `PMERR_INV_HBITMAP` (`<pmerr.h>`): no such bitmap.

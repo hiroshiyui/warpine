@@ -151,7 +151,7 @@ unsafe extern "C" fn client_proc(hwnd: sys::HWND, msg: sys::ULONG, mp1: sys::MPA
         sys::DM_DROP => {
             // SAFETY: DM_DROP's first parameter; kept for as long as a
             // Transfer the source agreed to.
-            if let Some(info) = unsafe { Info::access(mp1) } { dropped(hwnd, info); }
+            if let Some(info) = unsafe { Info::accept(mp1) } { dropped(hwnd, info); }
             core::ptr::null_mut()
         }
         sys::DM_RENDERPREPARE => {

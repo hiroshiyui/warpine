@@ -2273,18 +2273,23 @@ pub mod pm {
             Target,
         }
 
-        /// A `DRAGINFO`: the source's own ([`Info::new`], freed with its
-        /// string handles when dropped), or the one a `DM_*` message
-        /// names ([`Info::access`], let go when dropped).
+        /// A `DRAGINFO`: the source's own ([`Info::new`], freed when
+        /// dropped), or the one a `DM_*` message names ([`Info::access`]
+        /// and, for `DM_DROP`, [`Info::accept`], let go when dropped).
+        ///
+        /// Its string handles are the source's until the user drops it on
+        /// a window, and that window's from then on.
         pub struct Info {
             info: sys::PDRAGINFO,
             hold: Hold,
+            /// Whether its string handles go with it.
+            has_strings: core::cell::Cell<bool>,
         }
 
         /// What dropping an [`Info`] gives back.
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum Hold {
-            /// All of it, with its strings: `new` made it.
+            /// All of it: `new` made it.
             Made,
             /// This program's access to another's.
             Given,
@@ -2299,15 +2304,19 @@ pub mod pm {
                 // SAFETY: plain values.
                 let info = unsafe { sys::DrgAllocDraginfo(count) };
                 if info.is_null() { return None; }
-                let made = Info { info, hold: Hold::Made };
+                let made = Info { info, hold: Hold::Made, has_strings: core::cell::Cell::new(true) };
+                // Equal texts share a counted handle, and whoever gives the
+                // strings back does it once a handle
+                // (`DrgDeleteDraginfoStrHandles`): one reference is kept of
+                // each.
+                let mut kept: alloc::vec::Vec<sys::HSTR> = alloc::vec::Vec::new();
                 // SAFETY: the DRAGINFO just allocated, written in place
                 // (packed: unaligned).
                 unsafe { core::ptr::addr_of_mut!((*info).hwndSource).write_unaligned(source) };
                 for (i, item) in items.iter().enumerate() {
                     // SAFETY: the strings are NUL-terminated.
                     let handle = |s: &CStr| unsafe { sys::DrgAddStrHandle(s.as_ptr().cast()) };
-                    // One reference a field, as `drop` gives one back a
-                    // field: equal texts share a counted handle.
+                    let before = kept.len();
                     let mut di = sys::DRAGITEM {
                         hwndItem: source, ulItemID: item.id, hstrType: handle(item.kind), hstrRMF: handle(item.rmf),
                         hstrContainerName: handle(item.container), hstrSourceName: handle(item.source_name),
@@ -2315,17 +2324,26 @@ pub mod pm {
                         fsSupportedOps: item.operations,
                     };
                     let handles = [di.hstrType, di.hstrRMF, di.hstrContainerName, di.hstrSourceName, di.hstrTargetName];
+                    for hstr in handles.into_iter().filter(|&h| h != 0) {
+                        if kept.contains(&hstr) {
+                            // SAFETY: a reference made above, one too many.
+                            unsafe { sys::DrgDeleteStrHandle(hstr) };
+                        } else {
+                            kept.push(hstr);
+                        }
+                    }
                     // A string without a handle (too long, or no room), or
                     // an item not set (SAFETY: `di` is a DRAGITEM of the
                     // size given; `i` is below the count allocated).
                     if handles.contains(&0)
                         || unsafe { sys::DrgSetDragitem(info, &mut di, core::mem::size_of::<sys::DRAGITEM>() as u32, i as u32) } == 0
                     {
-                        // The item's handles are in no DRAGINFO: deleted
-                        // here; dropping `made` frees the items before it.
-                        for hstr in handles {
-                            // SAFETY: a handle made above, or 0.
-                            if hstr != 0 { unsafe { sys::DrgDeleteStrHandle(hstr) }; }
+                        // The item's own handles are in no DRAGINFO:
+                        // deleted here; dropping `made` frees the items
+                        // before it.
+                        for &hstr in &kept[before..] {
+                            // SAFETY: a handle made above.
+                            unsafe { sys::DrgDeleteStrHandle(hstr) };
                         }
                         return None;
                     }
@@ -2333,22 +2351,36 @@ pub mod pm {
                 Some(made)
             }
 
-            /// The `DRAGINFO` a `DM_DRAGOVER`, `DM_DROP` or `DM_DRAGLEAVE`
-            /// names in its first parameter (`DrgAccessDraginfo`).
+            /// The `DRAGINFO` a `DM_DRAGOVER` or `DM_DRAGLEAVE` names in
+            /// its first parameter (`DrgAccessDraginfo`).
             ///
             /// # Safety
             /// `mp1` must be the first parameter of such a message, while
             /// its window procedure handles it, and the value must be
             /// dropped before that procedure returns: later its address
-            /// may name another drag's `DRAGINFO`. Only what a target keeps
-            /// for a [`Transfer`] the source agreed to may live on, until
-            /// the source was told its end: it keeps the `DRAGINFO` so long.
+            /// may name another drag's `DRAGINFO`.
             pub unsafe fn access(mp1: sys::MPARAM) -> Option<Info> {
                 let info = mp1 as sys::PDRAGINFO;
                 // SAFETY: the caller's word: a drag's DRAGINFO.
                 if info.is_null() || unsafe { sys::DrgAccessDraginfo(info) } == 0 { return None; }
-                let mut got = Info { info, hold: Hold::Given };
+                let mut got = Info { info, hold: Hold::Given, has_strings: core::cell::Cell::new(false) };
                 if is_own(got.source()) { got.hold = Hold::Lent; }
+                Some(got)
+            }
+
+            /// The `DRAGINFO` a `DM_DROP` names in its first parameter: as
+            /// [`access`](Info::access), and its strings are the target's
+            /// now, given back when this value is dropped.
+            ///
+            /// # Safety
+            /// As for `access`, with the first parameter of a `DM_DROP`,
+            /// accepted once. Only what a target keeps for a [`Transfer`]
+            /// the source agreed to may live on, until the source was told
+            /// its end: it keeps the `DRAGINFO` so long.
+            pub unsafe fn accept(mp1: sys::MPARAM) -> Option<Info> {
+                // SAFETY: the caller's word.
+                let got = unsafe { Info::access(mp1) }?;
+                got.has_strings.set(true);
                 Some(got)
             }
 
@@ -2425,7 +2457,8 @@ pub mod pm {
 
             /// Drag it from `source` under the pointer `icon` until the
             /// user drops it or ends the drag (`DrgDrag`): the window it
-            /// was dropped on, `None` for no drop.
+            /// was dropped on, `None` for no drop. After a drop its strings
+            /// are that window's.
             pub fn drag(&self, source: sys::HWND, icon: sys::HPOINTER) -> Option<sys::HWND> {
                 // SAFETY: DRAGIMAGE is plain data, valid zeroed.
                 let mut image: sys::DRAGIMAGE = unsafe { core::mem::zeroed() };
@@ -2435,6 +2468,7 @@ pub mod pm {
                 // SAFETY: a DRAGINFO this value holds and one DRAGIMAGE,
                 // alive for the call.
                 let target = unsafe { sys::DrgDrag(source, self.info, &mut image, 1, sys::VK_ENDDRAG as i32, core::ptr::null_mut()) };
+                if target != 0 { self.has_strings.set(false); }
                 (target != 0).then_some(target)
             }
         }
@@ -2633,31 +2667,11 @@ pub mod pm {
 
         impl Drop for Info {
             fn drop(&mut self) {
-                if self.hold == Hold::Lent { return; }
-                if self.hold == Hold::Made {
-                    // One reference back for each field `new` took one
-                    // for (`DrgDeleteDraginfoStrHandles` would give back
-                    // one a distinct handle only).
-                    for i in 0..self.count() {
-                        let item = self.item(i);
-                        if item.is_null() { continue; }
-                        // SAFETY: an item of this DRAGINFO, copied out
-                        // (packed: unaligned).
-                        let di = unsafe { item.read_unaligned() };
-                        for hstr in [di.hstrType, di.hstrRMF, di.hstrContainerName, di.hstrSourceName, di.hstrTargetName] {
-                            // SAFETY: plain values.
-                            if hstr != 0 { unsafe { sys::DrgDeleteStrHandle(hstr) }; }
-                        }
-                    }
-                }
-                // Files from outside have no source window: what they are
-                // called is the target's to give back. Before the drop both
-                // calls leave all where it is.
                 // SAFETY: the DRAGINFO this value holds: the source's
                 // own, or the access a message gave.
                 unsafe {
-                    if self.hold == Hold::Given && self.source() == 0 { sys::DrgDeleteDraginfoStrHandles(self.info); }
-                    sys::DrgFreeDraginfo(self.info);
+                    if self.has_strings.get() { sys::DrgDeleteDraginfoStrHandles(self.info); }
+                    if self.hold != Hold::Lent { sys::DrgFreeDraginfo(self.info); }
                 }
             }
         }

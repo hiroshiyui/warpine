@@ -699,7 +699,10 @@ impl Loader {
                 let local = self.shared.window_mgr.lock_or_recover().window_under(x, y)
                     .filter(|w| w.0 == s.hwnd).map_or((0, 0), |w| (w.1, w.2));
                 let steps = self.drag_step(s.hwnd, msg, pdinfo, (x, y), local, false).into_iter().collect();
-                if s.id.is_none() { self.shared.window_mgr.lock_or_recover().drag.late_leave_runs(pdinfo); }
+                let mut wm = self.shared.window_mgr.lock_or_recover();
+                if s.id.is_none() { wm.drag.late_leave_runs(pdinfo); }
+                wm.drag.hears(s.hwnd, pdinfo, s.id.is_some());
+                drop(wm);
                 (steps, SentFinish::Drag { msg, pdinfo })
             }
             SentKind::HostDrop { drop, x, y, stage, pdinfo } => {
@@ -715,10 +718,12 @@ impl Loader {
                 let steps = if pdinfo == 0 { Vec::new() } else {
                     self.drag_step(s.hwnd, msg, pdinfo, (x, y), local, false).into_iter().collect()
                 };
+                self.shared.window_mgr.lock_or_recover().drag.hears(s.hwnd, pdinfo, false);
                 (steps, SentFinish::HostDrop { stage, pdinfo, x, y })
             }
             SentKind::LazyDrag { stage, pdinfo, x, y, op } => {
                 let steps = self.lazy_drag_step(s.hwnd, stage, pdinfo, (x, y), op).into_iter().collect();
+                self.shared.window_mgr.lock_or_recover().drag.hears(s.hwnd, pdinfo, false);
                 (steps, SentFinish::LazyDrag { stage, pdinfo, x, y })
             }
         };
@@ -745,6 +750,7 @@ impl Loader {
             } else { OwnAnswer::gone() });
             return self.after_sent(chain.tid, after);
         }
+        self.drag_message_heard(hwnd, finish);
         let reply = match finish {
             // Past 32 bits, a WE procedure's result goes whole (round
             // nine W2).
@@ -813,11 +819,25 @@ impl Loader {
         }
     }
 
+    /// Window `hwnd` has run its message, if that was a drag's: after the
+    /// drop or the leave the drag is over for it.
+    fn drag_message_heard(&self, hwnd: u32, finish: SentFinish) {
+        let msg = match finish {
+            SentFinish::Drag { msg, .. } => msg,
+            SentFinish::HostDrop { stage: super::pm_drag::HOST_DROP_OVER, .. }
+            | SentFinish::LazyDrag { stage: super::pm_lazydrag::LAZY_OVER, .. } => return,
+            SentFinish::HostDrop { .. } | SentFinish::LazyDrag { .. } => super::pm_drag::DM_DROP,
+            _ => return,
+        };
+        self.shared.window_mgr.lock_or_recover().drag.has_heard(hwnd, msg);
+    }
+
     /// An exception left the calls of a [`SentMessage`] for window `hwnd`
     /// (`callback_leave.rs`): a send is answered as failed, a frame keeps
     /// its state, and a drag's step is over as if the window had answered
     /// that it takes no drop.
     pub(super) fn sent_left(&self, id: Option<u64>, hwnd: u32, finish: SentFinish) {
+        self.drag_message_heard(hwnd, finish);
         let reply = match finish {
             SentFinish::Reply | SentFinish::Refused | SentFinish::MinMax { .. } | SentFinish::Own { .. } => WinReply::Failed,
             SentFinish::Drag { msg, .. } => {
@@ -1188,6 +1208,12 @@ impl Loader {
                 let s = SentMessage { id: Some(id), hwnd, kind: SentKind::Drag { msg, pdinfo, x, y } };
                 let queued = wm.find_hmq_for_hwnd(hwnd).is_some_and(|hmq| wm.queue_sent(hmq, s));
                 return (!queued).then_some(WinReply::Failed);
+            }
+            WinCall::DragLook { target, pdinfo, look, ref shape } => {
+                if let Some(Some(shape)) = crate::gui::pointer::from_protocol(shape.clone()) {
+                    self.target_looks(Some(target), pdinfo, look, shape);
+                }
+                return Some(WinReply::Value(0));
             }
             _ => {}
         }

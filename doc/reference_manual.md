@@ -1237,7 +1237,7 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 | PMGPI | 238 | stable | **provisional**, a stub: `GpiLoadFonts`, `GpiLoadPublicFonts`, `GpiUnloadPublicFonts` |
 | PMSHAPI | 29 | stable |  |
 | PMCTLS | 6 | stable |  |
-| PMDRAG | 41 | stable |  |
+| PMDRAG | 41 | stable | **provisional**, the program is not asked to render the files (`DM_RENDERFILE`), nor told what became of each: `DrgDragFiles` |
 | PMSPL | 15 | stable |  |
 | HELPMGR | 6 | stable |  |
 | SO32DLL | 30 | stable |  |
@@ -1257,7 +1257,7 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 | VULKAN | 217 | provisional |  |
 | WARPINE | 56 | provisional | **stable**, time: `WrpTime64`, `WrpGetDateTime64`, `WrpLocalTime64`, `WrpMakeTime64`; **stable**, memory: `WrpAllocMem`, `WrpSetMem`, `WrpQueryMem`; **stable**, the user's locale: `WrpQueryLocale`, `WrpQueryLanguages`; **stable**, which Warpine a program runs on: `WrpQueryVersion`; **stable**, asynchronous I/O: `WrpIoOpenQueue`, `WrpIoStart`, `WrpIoCollect`, `WrpIoCloseQueue`; **stable**, a notification on the host's desktop: `WrpNotifyHost`; **stable**, what a window takes of the input method: `WrpSetWindowInputType`; **stable**, for language runtimes only: `WrpRegisterUnwindTables`, `WrpDeregisterUnwindTables`, `WrpQueryUnwindTables`, `WrpQueryRuntimeBlock`, `WrpQueryCallbackCaller`, `WrpLeaveCallback`; **private**, the Workplace Shell's: `WrpSetTaskbarWindow`, `WrpSetTaskbarButtonRect`, `WrpQueryPipeClient`, `WrpGrantFile`; **private**, System Setup's: `WrpSetSessionLocale`, `WrpQueryLocaleInfo`, `WrpQueryHostLocale`, `WrpApplyInputMethods`, `WrpClearEngineData`, `WrpQueryEngineLanguages`, `WrpQueryPackageGrants`; **private**, programs get its address from PM: `WrpBuiltinWindowProc`; **retired**, WrpQueryPackage: `WrpQueryPackageInfo`; **retired**, WrpBusGetMessage: `WrpBusReceive`; **retired**, WrpSetSessionLocale: `WrpSetSessionCountry`; **retired**, WrpNotifyHost: `WrpShowHostNotification`, `WrpShowHostNotificationIcon`, `WrpShowHostNotificationEx`; **retired**, WrpIoStart: `WrpIoSubmit`, `WrpIoSubmit2`; **retired**, WrpIoCollect: `WrpIoWait` |
 
-In all 2,523 calls: 1,091 stable, 1,420 provisional, 12 private. Retired: 9.
+In all 2,523 calls: 1,090 stable, 1,421 provisional, 12 private. Retired: 9.
 
 Headers:
 
@@ -1266,7 +1266,9 @@ Headers:
 - **stable**: `os2/errors.h`, `os2/sub.h`
 - **stable**, mixed, the stubs are provisional: `os2/pm.h`
 - **stable**, mixed, the Workplace Shell's calls (PMWP) are provisional: `os2/pmctl.h`
-- **stable**: `os2/pmhelp.h`, `os2/pmshl.h`, `os2/pmspl.h`, `os2/pmstddlg.h`, `os2/uconv.h`, `pmerr.h`, `uconv.h`
+- **stable**: `os2/pmhelp.h`, `os2/pmshl.h`, `os2/pmspl.h`
+- **stable**, mixed, DrgDragFiles is provisional: `os2/pmstddlg.h`
+- **stable**: `os2/uconv.h`, `pmerr.h`, `uconv.h`
 - **stable**, the C library: `assert.h`, `ctype.h`, `errno.h`, `fenv.h`, `inttypes.h`, `limits.h`, `locale.h`, `math.h`, `setjmp.h`, `stdint.h`, `stdio.h`, `stdlib.h`, `string.h`, `time.h`, `uchar.h`, `unistd.h`, `wchar.h`
 - **stable**, the C++ runtime: `c++/`, `unwind.h`
 - **stable**, sockets: `arpa/`, `net/`, `netinet/`, `sys/`, `netdb.h`, `nerrno.h`, `poll.h`, `resolv.h`, `types.h`
@@ -3527,6 +3529,29 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 
 | Calls | Errors |
 |---|---|
+| `DrgAcceptDroppedFiles`, `WinFileDlg`, `WinFontDlg` | *`INVALID_HWND`*, *`INVALID_PARAMETERS`* |
+| `DrgAccessDraginfo` | `ACCESS_DENIED` |
+| `DrgAddStrHandle` | `INVALID_PARAMETERS`, `RESOURCE_DEPLETION` |
+| `DrgAllocDraginfo` | `INSUFFICIENT_MEMORY`, `INVALID_PARAMETERS` |
+| `DrgAllocDragtransfer` | `INSUFFICIENT_MEMORY`, `PARAMETER_OUT_OF_RANGE` |
+| `DrgCancelLazyDrag` | *`NOT_DRAGGING`* |
+| `DrgDeleteDraginfoStrHandles`, `DrgDeleteStrHandle`, `DrgQueryNativeRMF`, `DrgQueryNativeRMFLen`, `DrgQueryStrName`, `DrgQueryStrNameLen`, `DrgQueryTrueType`, `DrgQueryTrueTypeLen`, `DrgVerifyType` | `INVALID_PARAMETERS` |
+| `DrgDrag` | *`ALREADY_DRAGGING`*, `INVALID_HWND`, `INVALID_PARAMETERS`, a window's that the drag passes |
+| `DrgDragFiles` | *`ALREADY_DRAGGING`*, *`INVALID_HWND`*, *`INVALID_PARAMETERS`*, a window's that the drag passes |
+| `DrgFreeDraginfo` | `MEMORY_DEALLOCATION_ERR`, `SOURCE_SAME_AS_TARGET` |
+| `DrgFreeDragtransfer` | `MEMORY_DEALLOCATION_ERR` |
+| `DrgGetPS` | `INVALID_HWND`, `NOT_DRAGGING` |
+| `DrgLazyDrag` | *`ALREADY_DRAGGING`*, *`INVALID_HWND`*, *`INVALID_PARAMETERS`* |
+| `DrgLazyDrop` | *`INVALID_HWND`*, *`INVALID_PARAMETERS`*, *`NOT_DRAGGING`* |
+| `DrgPostTransferMsg`, `WinEnablePhysInput`, `WinGetMaxPosition`, `WinGetMinPosition`, `WinIsPhysInputEnabled`, `WinLockWindowUpdate`, `WinPopupMenu`, `WinQueryDlgItemTextLength` | *`INVALID_HWND`* |
+| `DrgPushDraginfo` | `ACCESS_DENIED`, *`INVALID_HWND`* |
+| `DrgQueryDragStatus`, `DrgQueryDraginfoPtr`, `DrgQueryDraginfoPtrFromHwnd`, `WinCheckInput`, `WinCloseClipbrd`, `WinCopyRect`, `WinCreateAtomTable`, `WinDefFileDlgProc`, `WinDefFontDlgProc`, `WinDeleteLibrary`, `WinDeleteProcedure`, `WinEmptyClipbrd`, `WinEnumClipbrdFmts`, `WinEqualRect`, `WinFreeErrorInfo`, `WinFreeFileDlgList`, `WinGetCurrentTime`, `WinGetErrorInfo`, `WinGetLastError`, `WinInSendMsg`, `WinInflateRect`, `WinInitialize`, `WinIntersectRect`, `WinIsRectEmpty`, `WinIsThreadActive`, `WinLoadLibrary`, `WinLoadProcedure`, `WinMakePoints`, `WinMakeRect`, `WinOffsetRect`, `WinOpenClipbrd`, `WinPtInRect`, `WinQueryClipbrdData`, `WinQueryClipbrdFmtInfo`, `WinQueryClipbrdOwner`, `WinQueryClipbrdViewer`, `WinQueryQueueStatus`, `WinQuerySystemAtomTable`, `WinQueryVersion`, `WinRegisterCircularSlider`, `WinRequestMutexSem`, `WinSetRect`, `WinSetRectEmpty`, `WinSubtractRect`, `WinTerminate`, `WinUnionRect`, `WinWaitEventSem`, `WinWaitMuxWaitSem` | none |
+| `DrgQueryDraginfoPtrFromDragitem`, `DrgQueryDragitem`, `DrgQueryDragitemCount`, `DrgQueryDragitemPtr`, `DrgSetDragitem`, `DrgVerifyNativeRMF`, `DrgVerifyRMF`, `DrgVerifyTrueType`, `DrgVerifyTypeSet`, `WinQueryCpList` | *`INVALID_PARAMETERS`* |
+| `DrgReallocDraginfo` | *`ALREADY_DRAGGING`*, *`INSUFFICIENT_MEMORY`*, *`INVALID_PARAMETERS`* |
+| `DrgReleasePS` | `INV_HPS` |
+| `DrgSendTransferMsg` | *`INVALID_HWND`*, the window's own |
+| `DrgSetDragImage` | `ACCESS_DENIED`, `INVALID_PARAMETERS`, *`NOT_DRAGGING`* |
+| `DrgSetDragPointer` | `INVALID_HPTR`, *`NOT_DRAGGING`* |
 | `PrfAddProgram`, `PrfChangeProgram` | *`INVALID_INI_FILE_HANDLE`*, *`INVALID_PARM`*, *`INVALID_PROGRAM_HANDLE`* |
 | `PrfCloseProfile` | `INVALID_INI_FILE_HANDLE` |
 | `PrfDestroyGroup`, `PrfRemoveProgram` | *`INVALID_INI_FILE_HANDLE`*, *`INVALID_PROGRAM_HANDLE`* |
@@ -3560,7 +3585,6 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `WinCallMsgFilter`, `WinQueryMsgPos`, `WinQueryMsgTime`, `WinWaitMsg` | *`NO_MSG_QUEUE`* |
 | `WinCancelShutdown`, `WinQueryQueueInfo` | *`INVALID_HMQ`*, *`NO_MSG_QUEUE`* |
 | `WinChangeSwitchEntry` | *`INVALID_PARM`*, *`INVALID_SESSION_ID`*, `INVALID_SWITCH_HANDLE`, `INVALID_WINDOW` |
-| `WinCheckInput`, `WinCloseClipbrd`, `WinCopyRect`, `WinCreateAtomTable`, `WinDefFileDlgProc`, `WinDefFontDlgProc`, `WinDeleteLibrary`, `WinDeleteProcedure`, `WinEmptyClipbrd`, `WinEnumClipbrdFmts`, `WinEqualRect`, `WinFreeErrorInfo`, `WinFreeFileDlgList`, `WinGetCurrentTime`, `WinGetErrorInfo`, `WinGetLastError`, `WinInSendMsg`, `WinInflateRect`, `WinInitialize`, `WinIntersectRect`, `WinIsRectEmpty`, `WinIsThreadActive`, `WinLoadLibrary`, `WinLoadProcedure`, `WinMakePoints`, `WinMakeRect`, `WinOffsetRect`, `WinOpenClipbrd`, `WinPtInRect`, `WinQueryClipbrdData`, `WinQueryClipbrdFmtInfo`, `WinQueryClipbrdOwner`, `WinQueryClipbrdViewer`, `WinQueryQueueStatus`, `WinQuerySystemAtomTable`, `WinQueryVersion`, `WinRegisterCircularSlider`, `WinRequestMutexSem`, `WinSetRect`, `WinSetRectEmpty`, `WinSubtractRect`, `WinTerminate`, `WinUnionRect`, `WinWaitEventSem`, `WinWaitMuxWaitSem` | none |
 | `WinCompareStrings`, `WinNextChar`, `WinPrevChar`, `WinUpper` | `INVALID_STRING_PARM` |
 | `WinCopyAccelTable`, `WinDestroyAccelTable` | `INVALID_HACCEL` |
 | `WinCpTranslateChar` | `INVALID_DST_CODEPAGE`, `INVALID_SRC_CODEPAGE` |
@@ -3588,11 +3612,9 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `WinDrawBorder` | `INVALID_FLAG`, `INV_DRAW_BORDER_OPTION`, *`INV_HPS`* |
 | `WinDrawPointer` | `INVALID_FLAG`, `INVALID_HPTR`, *`INV_HPS`* |
 | `WinDrawText` | `INVALID_FLAG`, *`INV_HPS`* |
-| `WinEnablePhysInput`, `WinGetMaxPosition`, `WinGetMinPosition`, `WinIsPhysInputEnabled`, `WinLockWindowUpdate`, `WinPopupMenu`, `WinQueryDlgItemTextLength` | *`INVALID_HWND`* |
 | `WinEndEnumWindows`, `WinGetNextWindow` | `INVALID_HENUM` |
 | `WinEndPaint`, `WinReleasePS` | *`INV_HPS`* |
 | `WinExcludeUpdateRegion` | `INVALID_HWND`, *`INV_HPS`* |
-| `WinFileDlg`, `WinFontDlg` | *`INVALID_HWND`*, *`INVALID_PARAMETERS`* |
 | `WinFillRect`, `WinInvertRect` | *`INVALID_PARAMETERS`*, *`INV_HPS`* |
 | `WinFocusChange` | *`CANNOT_SET_FOCUS`*, *`INVALID_FLAG`*, *`INVALID_HWND`* |
 | `WinGetClipPS` | *`INSUFFICIENT_MEMORY`*, *`INVALID_FLAG`*, `INVALID_HWND` |
@@ -3610,7 +3632,6 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `WinQueryAtomName` | `INVALID_ATOM`, `INVALID_HATOMTBL`, `INVALID_STRING_PARM` |
 | `WinQueryClassInfo` | `ATOM_NAME_NOT_FOUND`, `INVALID_ATOM_NAME`, `INVALID_INTEGER_ATOM` |
 | `WinQueryClassName` | `INVALID_HWND`, `INVALID_STRING_PARM` |
-| `WinQueryCpList` | *`INVALID_PARAMETERS`* |
 | `WinQueryDesktopWindow`, `WinWindowFromDC` | `INV_HDC` |
 | `WinQueryPresParam` | *`INVALID_FLAG`*, `INVALID_HWND` |
 | `WinQuerySessionTitle`, `WinQueryTaskTitle` | *`INVALID_PARAMETERS`*, *`INVALID_SESSION_ID`*, *`NO_HANDLE`* |
@@ -4114,6 +4135,22 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `FNTS_OWNERDRAWPREVIEW` | stable | the owner draws the sample |
 | `FNTS_INITFROMFATTRS` | stable | the first choice |
 | `FNTS_FIXEDWIDTHONLY`, `FNTS_PROPORTIONALONLY` | stable | the fonts offered |
+
+**Direct manipulation**
+
+| Names | | What |
+|---|---|---|
+| `DM_DRAGOVER`, `DM_DRAGLEAVE` | stable | the pointer is over a window, or leaves it, with what is dragged; DM_DRAGOVER again when the keys held change |
+| `DM_DRAGOVERNOTIFY` | stable | each answer to DM_DRAGOVER, sent to the source; not during a lazy drag |
+| `DM_DROP` | stable | the button came up over a window that takes it; the default frees another program's DRAGINFO |
+| `DM_DROPHELP` | stable | F1 during a drag: posted, and the drag ends |
+| `DM_DROPNOTIFY` | stable | a lazy drag ended, with the target or none: posted to the source |
+| `DM_RENDERPREPARE`, `DM_RENDER` | stable | the target asks the source for an item, by DrgSendTransferMsg |
+| `DM_RENDERCOMPLETE`, `DM_ENDCONVERSATION` | stable | the source made the item, and the target is done with it; a DM_RENDERCOMPLETE left to the default ends the conversation as failed |
+| `DM_EMPHASIZETARGET`, `DM_DRAGERROR`, `DM_DRAGFILECOMPLETE` | stable | to a window of DrgAcceptDroppedFiles: show or hide the target emphasis, a file could not be taken, a file was |
+| `DM_RENDERFILE`, `DM_FILERENDERED` | missing | DrgDragFiles does not ask the program to make the files (`fSourceRender`) |
+| `DM_DISCARDOBJECT`, `DM_PRINTOBJECT` | missing | the Trash Bin and the printers take files, and ask no source to do it itself |
+| `DM_PRINT` | missing | the older form of DM_PRINTOBJECT |
 
 <!-- pm-messages:end -->
 
