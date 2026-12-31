@@ -2517,7 +2517,7 @@ PrfRemoveProgram (104), PrfDestroyGroup (106), PrfAddProgram (109), PrfChangePro
   a `; warpine-profile 1` line, then `["Application"]` sections with `"Key" = "value"` lines; names and values are quoted, with `\\`, `\"`, `\0`, `\t`, `\n`, `\r` and `\xHH` escapes, so binary data is kept exactly.
   A file in another format (for example a binary INI shipped with a program) fails with `PMERR_INI_FILE_CORRUPT`. Each change replaces the file atomically.
 - **Queries.** Names are case-sensitive.
-  A string is stored with its NUL; `PrfQueryProfileString` returns the bytes written including the NUL (truncated to the buffer, still NUL-terminated) or, for a missing key, the default (no default:
+  A string is stored with its NUL; `PrfQueryProfileString` returns the bytes written including the NUL (truncated to the buffer, still NUL-terminated, with `PMERR_BUFFER_TOO_SMALL`) or, for a missing key, the default (no default:
   0 bytes) and records `PMERR_NOT_IN_IDX`.
   `PrfQueryProfileInt` reads an optional `-` and the digits that follow ("123xyz" → 123; no digits → 0); a missing key returns the default.
   A NULL application lists the applications, a NULL key the keys of an application:
@@ -2556,7 +2556,7 @@ WinStartApp (119), WinAddSwitchEntry (120), WinCreateSwitchEntry (121), WinQuery
 - **`WinQuerySessionTitle(hab, idSession, pszTitle, cb)`** and **`WinQueryTaskTitle(idSession, pszTitle, cb)`** give a session's task-list title:
   0 for the caller's (its own switch entry's), else the entry whose `idSession` it is; cut to `cb - 1` bytes and a NUL; 0, or the error (`PMERR_INVALID_SESSION_ID`, `PMERR_INVALID_PARAMETERS`).
   **`WinQueryTaskSizePos(hab, idSession, pswp)`** gives where the session's next window goes:
-  `swpInitial` until the first frame took it, else the next frame's default place and size (`SWP_SIZE | SWP_MOVE`).
+  `swpInitial` until the first frame took it, else the next frame's default place and size (`SWP_SIZE | SWP_MOVE`). Its answer is 0, or the error, as its siblings'.
   `WinSwitchProgramRegister` has no public description and is not there.
 
 - **`WinStartApp`** starts the program `PROGDETAILS.pszExecutable` names (the program's own name runs another copy of it) as another Warpine process, in a session of its own:
@@ -2567,8 +2567,7 @@ WinStartApp (119), WinAddSwitchEntry (120), WinCreateSwitchEntry (121), WinQuery
   `WinTerminateApp` ends a program this process started (the notification follows, return code 1). The program's first frame takes the start options:
   `swpInitial`'s position and size, `pszTitle` as its switch-list title, `SAF_BACKGROUND` (not made active), `SAF_MAXIMIZED` / `SAF_MINIMIZED`, and `pszIcon`, the `.ICO` file it shows as its icon (`WM_SETICON`, over its `FCF_ICON` one; a relative name is the starter's, qualified by its current directory).
   A program started with `SAF_STARTCHILDAPP` is ended when this process ends, also when it is killed or ends by a fault (killed, as `WinTerminateApp` ends one; its own child applications follow it; a package's program inside its namespaces ends with the process outside them); one started without it runs on (`samples/pm_startchild_test`).
-  Errors:
-  `PMERR_INVALID_PROGRAM_CATEGORY`, `PMERR_INVALID_APPL` (missing or not an OS/2 executable), `PMERR_CANNOT_START`, `PMERR_INVALID_FLAG`, `PMERR_INVALID_HWND`, `PMERR_INVALID_HAPP`.
+  Its errors: PMWIN's list, *Errors*. A file that is not there is `PMERR_DOS_ERROR`; one that is no OS/2 program, or of a kind Warpine does not run, `PMERR_INVALID_APPL`.
 - **Process manager** (Warpine's own, ADR-0231). Ctrl+Shift+Esc never reaches a program:
   it opens the desktop's [process manager](#process-manager). What *Close* there does to a program:
   `WM_SYSCOMMAND(SC_CLOSE)` is posted to each of its frames that can be closed (enabled, Close not greyed; hidden ones only when none is visible); one without any frame that has a title bar or a system menu, and the Workplace Shell, get `XCPT_SIGNAL_KILLPROC`.
@@ -2582,9 +2581,10 @@ WinStartApp (119), WinAddSwitchEntry (120), WinCreateSwitchEntry (121), WinQuery
   `WinQuerySwitchHandle` finds the entry of a window or of its frame (NULLHANDLE:
   the first entry of process `pid`); `WinQuerySwitchList` returns the number of entries, or with a buffer fills an `SWBLOCK` with the entries that fit and returns how many (a buffer of 1–3 bytes, too small for the count, fails with `PMERR_INVALID_PARM`); `WinSwitchToProgram` shows and activates the entry's frame.
   At most 256 entries, 64 per program (`PMERR_NO_SPACE`); titles up to 60 bytes.
-  The calls returning a `ULONG` return 0 or the `PMERR_*` code (`PMERR_INVALID_SWITCH_HANDLE`, `PMERR_INVALID_WINDOW`), also kept for `WinGetLastError`.
+  An entry's window must be a frame of the program's own (`PMERR_INVALID_WINDOW`) and its session one there is; a title loses the blanks at its ends when it is changed.
+  The calls returning a `ULONG` return 0 or the `PMERR_*` code, also kept for `WinGetLastError`.
 
-### HELPMGR — Help Manager (6 APIs, a first help window)
+### HELPMGR — Help Manager (6 APIs)
 
 WinCreateHelpInstance (51), WinDestroyHelpInstance (52), WinQueryHelpInstance (53), WinAssociateHelpInstance (54), WinLoadHelpTable (55), WinCreateHelpTable (56)
 
@@ -2597,7 +2597,8 @@ A help instance answers these messages (ADR-0143 and its addendum):
   The panel comes from the first of HELPINIT's help libraries (a blank-separated list) that has it.
   Each library is looked for as given, then in each directory of the process's `HELP` variable, then among Warpine's built-in libraries (`WPHELP.HLP`).
   The panel's text — its formatted lines (ADR-0146), margins and list items indented and examples laid out as written — is shown in the instance's help window, decoded in the library's own codepage (its NLS table's, else 850):
-  a window on the desktop with the panel's title as its caption and the panel in a viewer (ADR-0146 phase 2).
+  a window on the desktop with the panel in a viewer (ADR-0146 phase 2).
+  Its caption is the instance's title (`pszHelpWindowTitle`), a dash and the panel's title, with the panel's number when `fShowPanelId` wants it; without a title of the instance the panel's alone.
   The viewer wraps paragraphs to its width, draws `:hp#.` styles (italic, bold, underscored), `:color.` colours, `:font.` faces and sizes and examples in a monospaced face, `:artwork.` bitmaps on rows of their own (left after the margin, centred or right, 1, 4, 8 or 24 bits per pel, at most 4096 pels a side;
   `ipf_bitmap.rs`; `fit` scales one, keeping its proportions, to the text's width or the view's height and centres it;
   a hypergraphic one's `:artlink.` links are followed by a click in their hot spot, or anywhere on it for a link without one, and Tab selects them with the text's links, outlined;
@@ -2606,10 +2607,17 @@ A help instance answers these messages (ADR-0143 and its addendum):
   a panel or footnote of the same library is shown, and the window takes its title; an `inform` link posts `HM_INFORM` (its `res=` number in mp1) to the active window; a `launch` link starts its program (`object=`) with its `data=` as parameters, as `WinStartApp` would; a link into another library (`database=` with `refid=`) shows that library's panel of that name.
   Backspace or Esc goes back to the panel shown before (Esc hides the window when there is none). Up, Down, Page Up, Page Down, Home, End and the wheel scroll.
   The answer is 0, or `HMERR_OPEN_LIB_FILE` (no library found), `HMERR_INVALID_LIB_FILE` (not a help library) or `HMERR_PANEL_NOT_FOUND`.
-- **`HM_DISMISS_WINDOW`** hides the help window, and so does closing it.
-- **The help window's menu bar** (round six's row of buttons before):
+- **`HM_DISMISS_WINDOW`** hides the help window, and so does closing it; `HMERR_PANEL_NOT_FOUND` when none is shown.
+- **What a program sets later:**
+  - `HM_SET_HELP_WINDOW_TITLE` the instance's title; `HM_SET_SHOW_PANEL_ID` whether the caption has the panel's number, or the other of the two;
+  - `HM_SET_HELP_LIBRARY_NAME` other libraries, `HM_LOAD_HELP_TABLE` / `HM_CREATE_HELP_TABLE` another help table;
+  - `HM_REPLACE_HELP_FOR_HELP` the panel *Using help* shows, 0 for Warpine's;
+  - `HM_SET_COVERPAGE_SIZE` the help window's size, at least 200 × 160 pels and at most the desktop's (its position is not taken).
+- **`HM_QUERY`** gives the window that shows the contents, the index, the search's results or a panel: the one viewer while it shows that, else 0.
+- **The help window's menu bar:**
   Services (Search, Print), Options (Previous, Contents, Index) and Help (Using help), with a search field below the panel.
   Search lists the headings and index entries holding the text, then the panels whose text holds it, as links; Previous goes back one panel; Print writes the panel as plain text to the first of `C:\HELP.TXT`, `C:\HELP1.TXT` … `C:\HELP999.TXT` that does not exist yet, never replacing a file.
+  What an item cannot show, the active window hears of (`HM_ERROR`).
 - **`HM_SET_ACTIVE_WINDOW`** (mp1 the window help is for, mp2 the one to place help next to) makes mp1 the active window until another; without one, the window associated with the instance is active.
 - **`HM_EXT_HELP`** shows the active window's extended help panel (its help-table entry's); none defined: `HM_EXT_HELP_UNDEFINED` to the active window.
   **`HM_KEYS_HELP`** sends `HM_QUERY_KEYS_HELP` to the active window and shows the panel it returns (0: nothing).
@@ -2625,7 +2633,7 @@ No table: `HM_ERROR(HMERR_HELPTABLE_UNDEFINE)`; no entry: `HM_ERROR(HMERR_HELPIT
 `HM_ERROR(HMERR_INVALID_HELPSUBITEM_SIZE)`.
 `os2rc` compiles `HELPTABLE` / `HELPITEM` and `HELPSUBTABLE` / `SUBITEMSIZE` / `HELPSUBITEM` as Open Watcom's `wrc` does.
 
-Still missing: a panel's own colours, fonts and images, `launch` links and links into other libraries; the `Ddf*` calls; `HM_TUTORIAL` and the help window's own menus.
+Still missing: the `Ddf*` calls and the messages of panels a program makes; `HM_TUTORIAL`, `HM_ACTIONBAR_COMMAND`, `HM_CONTROL` and `HM_NOTIFY`. PMWIN's list *Messages and styles* has them all.
 
 ### PMSPL — spooler (15 APIs, the PDF printer's queue)
 
@@ -2637,8 +2645,9 @@ A presentation space associated with it draws into a page at 96 dpi of the job's
 794 × 1123 pels, true colour; `DevQueryCaps` gives it, `CAPS_FAMILY` `OD_QUEUED`).
 `DevEscape` serves `DEVESC_STARTDOC` (the document's name, at most 255 bytes), `DEVESC_NEWFRAME` (the page into the job, a white one started), `DEVESC_ENDDOC` (the last page unless it is blank after others;
 the job written as `C:\SPOOL\<DOCUMENT>-<n>.PDF`, a PDF 1.4 file, and its number `n` as a `USHORT` in `pbOutData` when `*plOutCount` ≥ 2), `DEVESC_ABORTDOC`, `DEVESC_RAWDATA` and `DEVESC_QUERYESCSUPPORT` (`DEV_OK` for these six);
-other escapes are `DEVESC_NOTIMPLEMENTED`, and on Warpine's other DCs every escape is.
-A job holds at most 1000 pages and 64 MB; past them `DEVESC_NEWFRAME` / `DEVESC_ENDDOC` return `DEVESC_ERROR`. `DevCloseDC` drops an unfinished job.
+other escapes are `DEVESC_NOTIMPLEMENTED` with `PMERR_ESC_CODE_NOT_SUPPORTED`, and on Warpine's other DCs every escape is.
+The printer's information context answers `DEVESC_QUERYESCSUPPORT` as the printer does.
+A job holds at most 1000 pages and 64 MB; past them `DEVESC_NEWFRAME` / `DEVESC_ENDDOC` return `DEVESC_ERROR` with `PMERR_SPL_NO_DISK_SPACE`. `DevCloseDC` drops an unfinished job.
 
 **What is in the file** (ADR-0239):
 text, lines, boxes and figures drawn in `FM_OVERPAINT` in one colour are text and lines there, so a reader finds and copies the text, and they are sharp at any size.
@@ -5116,11 +5125,14 @@ A source then builds a `DRAGINFO`:
 `VK_BUTTON1`..`3` or `VK_ENDDRAG` (button 2) end it on release, Esc abandons it.
 F1 abandons it too and posts the window under the pointer `DM_DROPHELP` (mp1 the `DRAGINFO`) once `DrgDrag` has returned; a container tells its owner `CN_DROPHELP` (mp2 → a `CNRDRAGINFO` with the record under the drop point), a value set `VN_DROPHELP` (mp2 → a `VSDRAGINFO`).
 The `DRAGINFO` stays readable until both the source and the target have freed it; `WinDefWindowProc` deletes its string handles and frees it.
+**The string handles of a drop are the target's to delete,** whatever program it is in: `WinDefWindowProc` does so for `DM_DROP`. The source deletes them when nothing was dropped. A package can delete those of a drop on its windows too.
 - Each move sends `DM_DRAGOVER` (mp1 = the `DRAGINFO`, mp2 = the pointer in desktop coordinates) to the window under the pointer and `DM_DRAGLEAVE` to the one it left.
+  The source hears each answer (`DM_DRAGOVERNOTIFY`; not in a lazy drag).
   The reply `MRFROM2SHORT(DOR_*, DO_*)` decides the pointer: the illegal sign unless `DOR_DROP`.
   After `DOR_NEVERDROP` the window gets no more `DM_DRAGOVER` until the pointer leaves it.
   `WinDefWindowProc` answers `DOR_NEVERDROP`; built-in controls other than containers never accept.
 - On the release, `DM_DROP` goes to the window if its last reply was `DOR_DROP`, and `DrgDrag` returns that window; otherwise the window gets `DM_DRAGLEAVE` and `DrgDrag` returns NULLHANDLE. `xDrop` / `yDrop` hold the last pointer position.
+- `DrgDrag` fails with `PMERR_ALREADY_DRAGGING` during another drag and while another window has the mouse.
 - While `DrgDrag` runs, `DrgFreeDraginfo` of its `DRAGINFO` fails with `PMERR_SOURCE_SAME_AS_TARGET`: the target only reads it, the source frees it after `DrgDrag` returns. `DrgQueryDragStatus` reports `DGS_DRAGINPROGRESS`.
 - Ctrl, Shift and Ctrl+Shift held set `usOperation` to `DO_COPY`, `DO_MOVE` and `DO_LINK` (none: `DO_DEFAULT`) before each `DM_DRAGOVER` and the `DM_DROP`; pressing or releasing them sends `DM_DRAGOVER` again (ADR-0068).
 - Button 2 coming up after `WM_BEGINDRAG` without a drag running sends `WM_ENDDRAG` (mp1 = the point in the window, mp2 = TRUE) to the window under the pointer.
@@ -5128,7 +5140,8 @@ The `DRAGINFO` stays readable until both the source and the target have freed it
 
 **Files** (ADR-0068).
 A file item is a `DRAGITEM` with the RMF `<DRM_OS2FILE,DRF_UNKNOWN>`, the file's directory (with its trailing backslash) as the container name, its name as source and target name, type `Unknown` unless given, `fsSupportedOps` = `DO_COPYABLE | DO_MOVEABLE`, and `DC_CONTAINER` for a directory; a target reads the file itself by the two names.
-- `DrgDragFiles(hwnd, apszFiles, apszTypes, apszTargets, cFiles, hptrDrag, vkTerminate, fSourceRender, ulRsvd)` drags such items, one per fully qualified file name (types and target names may be NULL), from window `hwnd` as `DrgDrag` does, with pointer `hptrDrag` over a target that accepts; it frees the `DRAGINFO` and its string handles and returns TRUE when the files were dropped.
+- `DrgDragFiles(hwnd, apszFiles, apszTypes, apszTargets, cFiles, hptrDrag, vkTerminate, fSourceRender, ulRsvd)` drags such items, one per fully qualified file name (types and target names may be NULL), from window `hwnd` as `DrgDrag` does, with pointer `hptrDrag` over a target that accepts; it frees the `DRAGINFO` and returns TRUE once the drag began, dropped or not.
+  It is provisional: `fSourceRender` changes nothing (no `DM_RENDERFILE`), and the caller is not told what became of each file.
 - Host files dropped on the desktop (from a file manager; `drop X Y PATH` in a GUI script) reach the window under the pointer as the same items, with no source window (`hwndSource` NULLHANDLE):
   `DM_DRAGOVER`, then `DM_DROP` if it answers `DOR_DROP`, else `DM_DRAGLEAVE`. They run on the window's own thread, as messages sent from elsewhere.
   From `DM_DROP` on the `DRAGINFO` is the target's to free (`DrgDeleteDraginfoStrHandles`, `DrgFreeDraginfo`); before it both calls answer TRUE and leave it as it is, the system being its source.
@@ -5138,7 +5151,7 @@ A file item is a `DRAGITEM` with the RMF `<DRM_OS2FILE,DRF_UNKNOWN>`, the file's
   `DM_DRAGOVER` (in a drag, or left to `WinDefWindowProc`) answers `DOR_DROP` with the operation (`DO_DEFAULT`:
   `ulDefaultOp`, `DO_COPY` or `DO_MOVE`) when an item is a `<DRM_OS2FILE,DRF_UNKNOWN>` file of the listed types (`pszTypes` NULL:
   any), `DOR_NODROPOP` for a link, else `DOR_NEVERDROP`; `DM_DROP` copies or moves each such file into `pszPath` (NULL:
-  the current directory) under its target name (else its own), sending the window `DM_DRAGFILECOMPLETE` (the target file's string handle, `DF_SUCCESSFUL`, `DF_MOVE` for a move) or `DM_DRAGERROR` (the error, `DFF_COPY` / `DFF_MOVE`, the file's handle; the window's answer decides what follows:
+  the current directory) under its target name (else its own), showing and hiding its emphasis (`DM_EMPHASIZETARGET`) and sending the window `DM_DRAGFILECOMPLETE` (the target file's string handle, `DF_SUCCESSFUL`, `DF_MOVE` for a move) or `DM_DRAGERROR` (the error, `DFF_COPY` / `DFF_MOVE`, the file's handle; the window's answer decides what follows:
   `DME_IGNORECONTINUE` the next file, `DME_IGNOREABORT` none, `DME_RETRY` the same again, `DME_REPLACE` the same over the file at the destination, another value the HSTR of a new target name), and posting the source `DM_ENDCONVERSATION` for each item (`DMFL_TARGETFAIL` for one not taken).
   FALSE for a window that is not one, or an operation other than `DO_COPY` / `DO_MOVE`. `DrgQueryFormat` has no public description and is not there.
 - `DrgQueryDraginfoPtr(pdinfo)` walks the program's `DRAGINFO`s (NULL:
@@ -5173,9 +5186,10 @@ Warpine's choices (unverified): handles outlive the program that added them; a s
 The drag image: `DrgDrag`'s `DRAGIMAGE`s (`DRG_ICON`: a pointer handle, only its outline with `DRG_TRANSPARENT`; `DRG_BITMAP`:
 a bit map; stretched to `sizlStretch` with `DRG_STRETCH`; `DRG_POLYGON`:
 `hImage` points to `cptl` `POINTL`s from (0,0), the first, joined by lines, closed with `DRG_CLOSED`), each with its lower-left corner at `cxOffset` / `cyOffset` from the pointer's hot spot, the first at the bottom, are drawn as the pointer (at most 256 × 256 pels round the hot spot);
-over a window that refuses the drop a red "no" sign covers the hot spot; a pointer set with `DrgSetDragPointer` shows instead over a window that accepts.
-`DrgSetDragImage` replaces the images while the `DRAGINFO`'s drag runs (outside one it only checks the `DRAGINFO`). *Not yet:*
-`DrgAcceptDroppedFiles`, `DrgQueryFormat`, lazy drag, `DRG_MINIBITMAP` images, the position of a host drop on real displays (the last pointer position is used; SDL's drop events give none here).
+over a window that refuses the drop a red "no" sign covers the hot spot.
+A target can set another pointer (`DrgSetDragPointer`) or other images (`DrgSetDragImage`): they last while the pointer is over it.
+`WinDefWindowProc` ends the conversation as failed for a `DM_RENDERCOMPLETE` nobody handles. *Not yet:*
+`DRG_MINIBITMAP` images, the position of a host drop on real displays (the last pointer position is used; SDL's drop events give none here).
 
 **Value sets.** A `WC_VALUESET` is a grid of items created with `VSCDATA` (rows × columns; 1 × 1 without).
 Items are addressed by `MPFROM2SHORT(row, column)` from 1, rows from the top, columns from the left — from the right with `VS_RIGHTTOLEFT`.

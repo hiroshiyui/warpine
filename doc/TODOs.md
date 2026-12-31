@@ -27,7 +27,7 @@ ADR-0243 says what 1.0 promises, and `targets/api_marks.toml` marks each call. W
 - [ ] **The record's gaps:** the bodies of inline functions (the VIO, KBD and MOU wrappers), and the C++ headers.
 - [ ] **`h_errno` for WE programs:** TCPIP64 has no `tcp_h_errno`, so a WE program cannot ask why a name was not found but by `getaddrinfo`.
 - [ ] **Each stable call's parameters, limits and errors** against the public references, with tests:
-  the kernel's are done (`targets/call_errors.toml`, ADR-0247); left are windows and controls; drawing, profiles, printing, drag and drop, help; console, sockets, the C library.
+  the kernel's and PM's are done (`targets/call_errors.toml`, ADR-0247, 0249, 0250); left are console, sockets, the C library.
   A stub among them that reports success for nothing done should fail instead.
   - [ ] **Found by the calls under abuse** (ADR-0244 addendum):
     - messages to controls with wrong parameters are not made yet (`WinSendMsg` to list boxes, entry fields, containers …);
@@ -225,6 +225,9 @@ The object model is SOM (ADR-0127).
     - over another program's windows (today only the program's own windows are targets:
       its GUI thread sees only their pointer input; the desktop server would have to feed the source's program the moves and route `DM_*` as for `DrgDrag`, ADR-0057);
     - `CRA_PICKED` drawn (`CN_PICKUP` / `CN_DROPNOTIFY` are done, ADR-0045 addendum 2026-12-09): no public page shows how a picked record looks.
+  - [ ] `DrgDragFiles` (provisional):
+    files the source makes on demand (`fSourceRender`, `DM_RENDERFILE`, `DM_FILERENDERED`), `DM_DRAGFILECOMPLETE` and `DM_DRAGERROR` to its caller, an object window of its own for them; a file's type from its `.TYPE` attribute.
+  - [ ] `DM_DRAGOVERNOTIFY` in a lazy drag.
   - [ ] Host drop positions on real displays.
 - [ ] **Backgrounds and wallpapers, what is left** (ADR-0208)
   - [ ] JPEG pictures (no decoder is vendored).
@@ -234,7 +237,6 @@ The object model is SOM (ADR-0127).
   - [ ] A kept choice following a window whose path changes (another class or ID).
 
 **Dialogs, menus, message boxes**
-- [ ] **Alt with a menu's letter** (Alt+R for `~Renderer`) opens no pull-down of a menu bar: only F10 or Alt alone starts the menu, then the letter chooses.
 - [ ] **Frame controls as windows** (ADR-0142, option B done): painting by a subclassed control (option A, a later ADR).
 - [ ] **Standard dialogs**
   - [ ] The file dialog's read-only check box (`WRP_FDS_READONLYBOX`, ADR-0218) in the dialog the Workplace Shell shows for a package: the Shell's answer has no place for its state yet, so a package's program gets `fl` back as it set it.
@@ -242,7 +244,9 @@ The object model is SOM (ADR-0127).
 - [ ] **Help viewer** (ADR-0146 phase 2: the viewer draws a panel's styles, colours and fonts and follows its links)
   - [ ] Links into other libraries by panel number (wipfc crashes on `res=` with `database=`).
   - [ ] The rest of the INF / HLP reader (ADR-0132): the NLS table's DBCS ranges and grammar, the index's synonyms and `:icmd.` entries.
-  - [ ] `HM_TUTORIAL` (a Tutorial item on the help window's Help menu, which has only Using help since round nine P8), `Ddf*`.
+  - [ ] `HM_TUTORIAL` (a Tutorial item on the help window's Help menu, its program's name kept from the caller's memory), a program's own menu items (`HM_ACTIONBAR_COMMAND`), `HM_CONTROL`, `HM_NOTIFY`.
+  - [ ] Panels a program makes: `Ddf*` and their messages, `HM_SET_USERDATA`.
+  - [ ] The help window beside the window `HM_SET_ACTIVE_WINDOW` names, and `HM_SET_COVERPAGE_SIZE`'s position.
 
 **Frames, input, messages**
 - [ ] **Frames**
@@ -493,7 +497,7 @@ What is left, none of it blocking a program known today:
     images past 16 MB and a GOT; a POSIX library and libc++ with threads; Rust's `std`; SpiderMonkey; Servo in a PM window; then its input, packages, JIT and processes.
 - [ ] **SOM:** the metrics calls (`somSaveMetrics`, `somWriteMetrics`) no public header declares, so neither the SDK nor WE programs have them.
 - [ ] **Built for both widths when they are built:**
-  any further hook kind (PM's *Hooks* item; `we_calls_in.rs`'s test fails until it is decided there), and the messages with pointers not built yet (the help manager's `HM_CREATE_HELP_TABLE` and its like, `LM_INSERTMULTITEMS`).
+  any further hook kind (PM's *Hooks* item; `we_calls_in.rs`'s test fails until it is decided there), and the messages with pointers not built yet (`LM_INSERTMULTITEMS`).
 - [ ] **Elsewhere in this list, for both widths:** the Rust crates' PM wrappers (*Rust as a first-class SDK language*: each new one needs its WE build and sample check), and C++ exceptions through the calls still refused (*CI and C++*).
 
 ## Development toolchain

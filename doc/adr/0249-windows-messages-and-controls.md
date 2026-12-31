@@ -232,3 +232,17 @@ For programs already built, `place_unplaced` (`pm_place.rs`) gives the shell's p
 **Provisional besides decision 8:** `CM_ARRANGE` (its selection with the pointer is missing), `BKS_TABBEDDIALOG` (the list of its pages is), `CRA_DROPONABLE`.
 
 **Left open:** `doc/TODOs.md`, *Containers and notebooks, left by round 7d*; Warpine's own choices: `doc/unverified.md`.
+
+## Addendum 2026-12-31: profiles, programs, printing, drag and drop, help (round 8b)
+
+**Done:** what round 8 did for drawing, for the rest of PM:
+every stable call of PMSHAPI, PMSPL, PMDRAG and HELPMGR, and PMGPI's three on printers, has its errors in `targets/call_errors.toml`; the lists of messages have the chapters *Drag and drop* and *Help*.
+`table_checks.rs` compares what a debug build answers for these modules too, calls that give an error code included.
+
+- **A drop's strings are the target's** (PM Reference, *Drag and drop*). Source and target both deleted them.
+- **A target's own pointer and picture** last while the pointer is over it: the desktop's protocol has a request for it (version 51).
+- **Help:** `src/loader/help_instance.rs` has what a program sets on a help instance. Before, such a message answered 0, for done, and nothing was.
+
+**Provisional:** `DrgDragFiles`, which makes no files on demand and tells its caller nothing about them.
+
+**Left open:** `doc/TODOs.md`, *Drag and drop* and *Help viewer*; Warpine's own choices: `doc/unverified.md`.

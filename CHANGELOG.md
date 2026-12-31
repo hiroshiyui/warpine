@@ -86,6 +86,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **Lists of the errors PM's and GPI's calls give, and of PM's messages and styles:** which are kept, which may still change, which are missing (reference manual, *PMWIN* and *PMGPI*).
 - **A list of the errors each of the kernel's calls gives** (reference manual, *What the kernel's calls answer*), which a test program shows one by one.
 - **The setting `calls.missing`** (`--missing-calls`, `WARPINE_MISSING_CALLS`): with `fail` a missing call answers with an error and the 32-bit program goes on, as before.
+- **Profiles, printing, drag and drop and help as PM has them** (round 8b of the stable APIs, ADR-0249):
+  - **Help follows its program:**
+    the help window's title and size, its libraries and help tables, whether panels show their numbers and the panel *Using help* shows can be changed while the program runs (`HM_SET_HELP_WINDOW_TITLE`, `HM_LOAD_HELP_TABLE` and others), and asked for (`HM_QUERY`).
+  - **A drag's source hears what each target answers** (`DM_DRAGOVERNOTIFY`), and a window that takes files is asked to show it (`DM_EMPHASIZETARGET`).
+  - **`DevEscape` says why it failed,** and a printer's information context what the printer can do.
+  - **The errors of these calls** are listed in the manual and tested, as those of drawing, windows and the kernel are.
 
 ### Changed
 - **Nine of Warpine's own calls have ended** (ADR-0246). They were provisional. A program that uses one still starts, and the call answers `ERROR_NOT_SUPPORTED`; built again, it uses:
@@ -224,6 +230,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 - **Five calls that no public source describes** are provisional: `DosQueryFileMode16`, `DosRawReadNPipe`, `DosRawWriteNPipe`, `DosFlatToSel` and `DosSelToFlat`.
 - **The SDK's `MUST_HAVE_*`** have the values of the public headers. Programs built with the old ones find nothing when they search for folders only: build them again.
+- **Profiles, programs, printing, drags and help whose answers changed** (ADR-0249):
+
+  | | Before | Now |
+  |---|---|---|
+  | `WinQueryTaskSizePos` that works; that fails | 1; 0 | 0; the error, as its siblings |
+  | `WinStartApp`: no such file; no such window; details that make no sense; a kind of program Warpine does not run | other errors | `PMERR_DOS_ERROR`; `PMERR_INVALID_WINDOW`; `PMERR_INVALID_PARAMETERS`; `PMERR_INVALID_APPL` |
+  | A switch-list entry for a window that is no frame, or a session there is not | taken | an error |
+  | `PrfQueryProfileString` of a value longer than the buffer | cut silently | cut, with `PMERR_BUFFER_TOO_SMALL` |
+  | `SplQmOpen` without open data | opened the queue | `PMERR_INVALID_PARM` |
+  | The spooler's queries that fail | the error only in `WinGetLastError` | the error is the answer |
+  | The strings of a drop | deleted by source and target | the target's to delete; the source's when nothing was dropped. In Rust, `drag::Info::accept` takes a drop |
+  | `DrgSetDragPointer`, `DrgSetDragImage` | until the drag's end | while the pointer is over that target |
+  | `DrgDragFiles` | `TRUE` when the files were dropped | `TRUE` once the drag began; the call is provisional |
+  | `DM_DRAGLEAVE` | also to a window not told of the drag | only to one that was |
+  | `DrgDrag` while another window has the mouse | done | `PMERR_ALREADY_DRAGGING` |
+  | A help window's caption | the panel's title | the program's title, a dash and the panel's |
+  | `HM_DISMISS_WINDOW` with no help shown | 0 | `HMERR_PANEL_NOT_FOUND` |
 
 ### Fixed
 - **The order of a program's own frames** is right at once after a call that raised one:

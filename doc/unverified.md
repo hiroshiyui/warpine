@@ -288,6 +288,11 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   the screen group taken as the host process group; the focus held while the count is above 0; a holder that ended (another start time) counting as none; a Ctrl+C typed to another process of the group sent on to the holder.
 - **Writes to host pipes** (`doscalls.rs` `write_fd_steps`, Warpine's own, ADR-0035):
   a signal after some bytes of an anonymous pipe's `DosWrite` ends it short with that count; the console's output to a host pipe finishes unless the process ends.
+- **Programs and the Window List** (ADR-0249, round 8b):
+  `PMERR_DOS_ERROR` for a program that is not there; `WinTerminateApp` of a program that has ended succeeding; another program's window not checked for being a frame;
+  `WinSwitchToProgram` allowed to a program that is not in front (the page forbids it, and `PMERR_NOT_PERMITTED_TO_CAUSE_SWITCH` is in no header, nor is `PMERR_INV_SWITCH_LIST_ENTRY_HANDLE`).
+- **What a drag's pages leave open** (ADR-0249, round 8b):
+  `PMERR_ALREADY_DRAGGING` while another window has the mouse; `DrgReleasePS` still working once the drag has ended; no `DM_DRAGOVERNOTIFY` in a lazy drag.
 - **Lazy drag** (`pm_lazydrag.rs`, Warpine's own, ADR-0045):
   `WM_PICKUP`'s mp1 as two `SHORT`s; the button-2 press and release making `WM_PICKUP` or a drop reach no window; only button 2 picks up and drops; the first `DM_DRAGOVER` sent at once from where the pointer is;
   a drop key over a window whose last reply was not `DOR_DROP` ignored (the drag goes on); `DrgLazyDrop` dropping without asking the window and refusing operations other than `DO_DEFAULT` / `DO_COPY` / `DO_MOVE` / `DO_LINK`;
@@ -1326,7 +1331,12 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   the `CTXT_*`, `MENU_*` and `WPMENUID_*` values; `MENU_NODISPLAY` as a flag or'ed with the type; only the items whose actions exist (Open, Delete, Close while a view is open); the items' texts and order; the class's items after the standard ones; `wpInsertPopupMenuItems` leaving a resource item's submenu out; `wpDelete` without confirmation from the menu.
 - **Help for objects and the help window** (ADR-0143, 2026-12-02):
   - the help libraries' search order: as given, `HELP`, then built in; the first library with the panel wins;
-  - the help window: its look (the panel's title as caption, 440 × 320, centred) and one window per instance, hidden rather than destroyed;
+  - the help window: its look (440 × 320, centred) and one window per instance, hidden rather than destroyed;
+    its caption, the instance's title, a dash and the panel's title with the number in brackets (OS/2 shows each panel as a titled window inside the help window);
+    at least 200 × 160 pels, at most the desktop's size;
+  - what a help instance answers (`help_instance.rs`):
+    `HMERR_NO_MEMORY` for a string or rectangle that cannot be read, `HMERR_HELPTABLE_UNDEFINE` for `HM_CREATE_HELP_TABLE` without a table, `HMERR_OPEN_LIB_FILE` for no library's name, `HMERR_PANEL_NOT_FOUND` for `HM_DISMISS_WINDOW` with nothing shown;
+    `HM_QUERY` giving the one viewer for what it shows and 0 for lists Warpine has no window for;
   - the help viewer (ADR-0146):
     the link colour and selection box, the keys (Tab between links, Backspace and Esc back, Esc hiding the window with no page to go back to), a history of 64 pages, a margin cell as wide as the system face's `0`,
     `:color.` indices drawn in the default colour table's colours (a foreground colour replacing a link's), the scroll bar's look and place, and `HM_INFORM` going to the active window, else the associated one;

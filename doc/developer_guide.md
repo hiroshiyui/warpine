@@ -472,7 +472,9 @@ which are stored in `OS2Window::class_name`.  The corresponding `WC_*_ATOM` cons
 
 Graphics Primitive Interface: presentation spaces, colours and mixes, lines, boxes, arcs, area patterns, line widths, text and fonts, read-back, and — in `pm_bitmap.rs` — device contexts, bitmaps and bit-block transfers.
 
-- **A drawing call goes one way** (ADR-0250): its handler reads and checks it into an `Element` (`pm_element.rs`), and `Loader::element` keeps that in the open segment, carries it out, or both. A new call that makes drawing orders is a new `Element` and an arm of `carry_out_element`; it never draws from its handler.
+- **A drawing call goes one way** (ADR-0250):
+  its handler reads and checks it into an `Element` (`pm_element.rs`), and `Loader::element` keeps that in the open segment, carries it out, or both.
+  A new call that makes drawing orders is a new `Element` and an arm of `carry_out_element`; it never draws from its handler.
 - **Segments:** `pm_segstore.rs` holds them (chain, limits), `pm_segment.rs` opens, draws and calls them, `pm_drawctl.rs` has the draw controls, preserved values and the thread that is drawing.
 - **`pm_gpi_rules.rs`** holds what the Reference says of every call alike: the value it fails with, and where it may not be made.
 - **Attributes** are in `pm_attrs.rs`, markers in `pm_marker.rs`, images and flood fills in `pm_image.rs`, colour tables in `pm_color.rs`, identifiers in `pm_setids.rs`, the clipping queries in `pm_region.rs`.
@@ -596,20 +598,21 @@ Its test builds it into a temporary directory, as the WPS test builds `wps_objec
 
 ### Help Manager (HELPMGR, src/loader/helpmgr.rs)
 
-There is no full help viewer yet (ADR-0132, ADR-0143). The INF / HLP reader (`ipf_file.rs`) reads the header, the table of contents, the dictionary, the panels' plain text and the panel-number and panel-name tables.
+The INF / HLP reader (`ipf_file.rs`) reads the header, the table of contents, the dictionary, the panels' plain text and the panel-number and panel-name tables.
 
 `WinCreateHelpInstance` creates a hidden object window of class `#HelpInstance`.
 It records the readable `HELPINIT` fields (title, library, tutorial, accelerator / action-bar ids, the help table:
 `MAKELONG(id, 0xFFFF)` is a resource id in `hmodHelpTableModule`) in `WindowManager::help` (`HelpRegistry`) and clears `ulReturnCode`.
 
-The instance's procedure (`help_instance_message`, called from `dispatch_builtin_control`) handles two messages:
+The instance's procedure (`help_instance_message`, called from `dispatch_builtin_control`) shows help; the messages that show nothing, but set or ask (`HM_SET_*`, `HM_QUERY`, the help tables), go on to `help_instance.rs`.
 
 - **`HM_DISPLAY_HELP`:**
   `help_panel` tries each library of the list; `help_library` reads a drive file (as given, then on `HELP`) or a built-in one (`BUILTIN_LIBRARIES`, `include_bytes!` of `assets/help/wphelp.hlp`); `find_panel` looks the panel up by number or name.
   `show_help_window` makes the instance's help window once:
   a procless dialog with a viewer (id 1, class `WC_HELPVIEW`, `pm_helpview.rs`), a search field below it and a menu bar (`help_menu_items`:
   Services, Options, Help) whose commands `help_window_message` carries out; while its pull-down is open, `WindowManager::pointer_target` gives the pointer to the window (`pulldown_open`), so the viewer under it does not take the clicks.
-  Later panels replace its caption and the viewer's page, the page before kept in the viewer's history. The viewer's state is `WindowManager::help_views`:
+  `help_window_places` says where these parts go, at any size (`lay_out_help_window`).
+  Later panels replace its caption (`caption_help_window`) and the viewer's page, the page before kept in the viewer's history. The viewer's state is `WindowManager::help_views`:
   the page (a `Panel`'s `ipf_file::Line`s, its codepage and library), the history, the selected link and the layout of the last paint.
   `layout` wraps the lines' spans into rows of runs at the viewer's width, giving each link an index.
   `paint_help_view` draws the runs (`style_font` picks the face), and `help_view_message` takes clicks (`link_at`), keys (`view_key`) and `WM_VSCROLL`; keys it does not use are posted to the help window, whose `WM_COMMAND(DID_CANCEL)` (Esc) goes back or hides it (`help_window_message`).
@@ -1340,8 +1343,9 @@ The PM programs of a session — each its own Warpine process (ADR-0020) — sha
   `call_allowed_when_confined` on calls to other programs' windows (`Failed`), `HostNotify` answered `ERROR_ACCESS_DENIED`, `SysColors` ignored, `Clipboard` taken only while the client is active and the clipboard sent to it only then (again when it becomes active, `send_clipboard`), `WarpPointer` only while it is active or holds a button.
   `desktop::services` counts the atoms and drag string handles a confined client adds per package (its mount namespace, or the client when that is unknown):
   at most `MAX_CONFINED_ATOMS` (1024) and `MAX_CONFINED_STRINGS` (8192) distinct names of `MAX_CONFINED_NAME_BYTES` (1 MB) in all, past which the use just added is taken back and the call fails (`PMERR_HEAP_OUT_OF_MEMORY` / `PMERR_INSUFFICIENT_MEMORY`); it deletes only names its package holds (integer atoms, ≤ `MAX_INTEGER_ATOM`, are nobody's:
-  any client deletes them, and the link does not count them in `own_names`), and they go when the package's last client leaves:
+  any client deletes them, and the link does not count them in `own_atoms`), and they go when the package's last client leaves:
   `Services::held` keeps each name's text with its count, and `client_gone` deletes the counted uses one at a time, stopping when the handle no longer names that text or the atom is locked.
+  A drop on a package's window gives it the strings of the items (`WinCall::StrGive`, sent by the source before `DM_DROP`, and again with `back` when the window never got it), so that it can delete them.
   For every client the pointer capture goes only to the client with the active frame or the one holding a button (`may_take_pointer`); a refused `Capture(true)` is ignored.
   `DesktopModel::confine` (on a namespace-confined `Hello` and on `Confine`) tells the model which clients are confined:
   a confined client's report of an active frame counts only while it is active, after the user's last press or key went to it (`input_owner`, set by `route_pointer` and `key_routed`), once after another program's forwarded `WinCall::Activate` or `SetPos` with `SWP_ACTIVATE` (`asks_activation` → `activation_asked`;
@@ -3969,7 +3973,7 @@ IBM's own SOM 3.0 FTP directory (`ftp.software.ibm.com/publications/clubod/som30
   `drg_drag` records a `DragSession` and calls `drag_continue`, which waits on the `DragFeed` (`drag_wait`, waking every 100 ms for `interrupted()`).
   For a move it finds the window under the pointer and returns a chain of `DM_DRAGLEAVE` / `DM_DRAGOVER` sends (`drag_step`:
   the window's procedure, a container's owner with `CN_*` and a `CNRDRAGINFO` block, or none).
-  `drag_chain_done` (from `finish_chain`, `ChainThen::Drag`) records the reply, sets the pointer (`drag_feedback`) and continues with `ChainEnd::Next`.
+  `drag_chain_done` (from `finish_chain`, `ChainThen::Drag`) records the reply, tells the source (`DM_DRAGOVERNOTIFY`), sets the pointer (`drag_feedback`) and continues with `ChainEnd::Next`.
   The release sends `DM_DROP` or `DM_DRAGLEAVE`; `drag_end` clears the session and the feed.
 - **Feeding:**
   while `DragChannel::active`, the renderer gives moves (`moved`), releases (`released`) and Esc (`cancel`) to the channel and routes nothing; a release that comes before `DrgDrag` starts stays in the feed until the next button-2 press (`reset_if_idle`).
@@ -3986,7 +3990,9 @@ IBM's own SOM 3.0 FTP directory (`ftp.software.ibm.com/publications/clubod/som30
 - **The drag image (`pm_dragimage.rs`):**
   `drag_image` reads up to `MAX_DRAG_IMAGES` `DRAGIMAGE`s into `ImageLayer`s (an icon's pels from the pointer manager or the message-box pictograms, a bit map's from `WindowManager::bitmaps`; `DRG_STRETCH` → `stretched`; polygons skipped) and `compose` makes two `PointerImage`s, the hot spot where the offsets start, clipped to `IMAGE_MAX`:
   plain and with the "no" sign (`NO_SIGN_*`).
-  `DragTable::image` holds them for the session; `drag_feedback` shows the refused one unless the reply is `DOR_DROP` (a `DrgSetDragPointer` pointer wins over the accepted one); `drg_set_drag_image` replaces them; `drag_end` drops them.
+  `DragTable::image` holds them for the session; `drag_feedback` shows the refused one unless the reply is `DOR_DROP` (a `DrgSetDragPointer` pointer wins over the accepted one).
+  What a target sets itself lasts until the pointer leaves it; a target in another program sets it through the desktop server (`WinCall::DragLook`, protocol 51), which takes it from the window's own program only (`speaks_for_itself`).
+  `drag_end` drops them.
 - **Container target emphasis:**
   `drag_step` asks `container_drag_target` (`pm_container.rs`) for the notification, record and `TargetEmph` (`ordered_spot` places ordered drops between rows) and keeps it in `DragTable::cnr_pending`;
   `container_drag_reply` — after the local over step, or in `sent_done` for a drag from another program — sets `CnrState::target` when the reply is `DOR_DROP` (`set_container_target` repaints); leave, drop and `drag_end` clear it.
@@ -4622,7 +4628,7 @@ The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named
 The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is:
 on a busy disk a session waits for it.
 
-The unit tests (5241: 4956 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 21 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (5257: 4972 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 21 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -5136,7 +5142,7 @@ Ordinal-based and name-based export maps. `DllManager` in `SharedState`. `jpos2d
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 5241 unit tests, 728 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 5257 unit tests, 728 integration tests, compatibility report (`warpine --compat`).
 
 ---
 
