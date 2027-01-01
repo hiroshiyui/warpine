@@ -7,18 +7,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Added
-- **Every stable call is declared.** The SDK's headers have the rest of UCONV (`UniMapCpToUcsCp`, `UniStrToUcs`, `UniStrFromUcs`, `UniQueryUconvObject`, `UniSetUconvObject`) and TCPIP32's own calls (`inet_aton`, `socketpair`, `send_file`, `accept_and_recv`, `gethostbyname2`, `os2_ioctl` …).
+- **Every stable call is declared.**
+  The SDK's headers have the rest of UCONV (`UniMapCpToUcsCp`, `UniStrToUcs`, `UniStrFromUcs`, `UniQueryUconvObject`, `UniSetUconvObject`) and TCPIP32's own calls (`inet_aton`, `socketpair`, `send_file`, `accept_and_recv`, `gethostbyname2`, `os2_ioctl` …).
 - **WE programs have the whole of UCONV.**
+- **DLLs that import from each other load** (ADR-0253), at either width. Until now a WE pair was refused, and a 32-bit program ended at the call.
+- **Every kind of window gets every message with wrong parameters** in the tests, as every stable call is already made wrongly (ADR-0244).
 - **The record of what is promised** holds the bodies of the headers' inline functions and the C++ headers too, so that a change of them is seen.
 
 ### Changed
 - `bsdselect` (SO32DLL) and `tcpip32_set_errno` are provisional: no public page or header describes them.
 - `UniStrToUcs` and `UniStrFromUcs` refuse a negative size, and `UniStrToUcs` no longer cuts a character of two UniChars in half.
 - `DosError` is no longer listed as a stub: it does what it says since 0.9.0.
+- **A call that reads memory the program does not have fails** with its documented error at any length. It got zeros or old bytes, unless it read more than 64 KB.
+  `DosSetExtLIBPATH`, the spooler's calls with a computer's name, `WinMessageBox`, `WinMessageBox2` and `WinCreateFrameControls` took such a text for one not given; they fail now.
+- **`DosResetBuffer` on a named pipe waits** until the other end has read everything. It returned at once, so that a server could disconnect before its client had the answer.
+- **A handle to another program's queue ends with that queue:** `ERROR_QUE_INVALID_HANDLE`, also when a new queue has the same name.
+- **DLLs are terminated in the reverse order of their initialization** when `DosFreeModule` unloads several.
+- `MM_INSERTITEM` and `MM_SETITEMTEXT` fail when the item's text is at a bad address. They made an item without a text.
 
 ### Fixed
 - **`h_errno` in a program built with Open Watcom** read address 1 after a failed look-up: TCPIP32's `tcp_h_errno1` gave the number instead of its place.
 - **A program built with Warpine's SDK that used one of TCPIP32's own calls** got its next socket addresses in another layout.
+- **A negative number in a message of a WE program,** such as `LIT_END`, was refused by the built-in controls when C had widened it to 64 bits.
+- A control that another thread ended could still ask its owner for something.
 
 ## [0.9.0] - 2027-01-01
 

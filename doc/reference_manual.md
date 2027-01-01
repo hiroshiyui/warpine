@@ -2909,7 +2909,8 @@ The SDK's socket headers declare TCPIP32's own calls for 32-bit programs, by the
 - **`select` (32)** takes the headers' count-and-array `fd_set` (SO32DLL's `select`); as IBM's TCP/IP 4.21 reference describes it ([`select()`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/tcppr/197_L2_select.html):
   an array, `nfds` unused); bitwiseworks libc names 32 `bsdselect` and passes a bit mask, which is not served.
 - **`tcp_h_errno1` (151)** gives the place of the calling thread's `h_errno`, where Open Watcom's `<netdb.h>` reads it (`h_errno` is `(*tcp_h_errno1())`); a look-up that fails writes it there, the program may too, and TCP32DLL's `tcp_h_errno` gives what stands there.
-- **TCPIP32's own:** `set_errno` (35, provisional: no public page or header describes it; the number as `sock_errno` gives it or BSD's own, 0 clears it), `__TCPFDIsSet` (201, the headers' `FD_ISSET`), `inet_aton` (246; 1 or 0, the address in network order).
+- **TCPIP32's own:** `set_errno` (35, provisional:
+  no public page or header describes it; the number as `sock_errno` gives it or BSD's own, 0 clears it), `__TCPFDIsSet` (201, the headers' `FD_ISSET`), `inet_aton` (246; 1 or 0, the address in network order).
 - **Step 3** (ADR-0182):
   - `socketpair` (254): two connected `AF_UNIX` sockets of stream or datagram type, an unnamed host pair that reaches no host path; `AF_INET` / `AF_INET6` are `SOCEOPNOTSUPP` (no pairs, as on BSD), other families `SOCEAFNOSUPPORT`.
   - `accept_and_recv` (256): `accept` on the listening socket, the new socket into `*sock_accex` (which must hold -1: no socket reuse, `SOCEOPNOTSUPP`), the peer's and the local address, then the first block of data; the bytes received.

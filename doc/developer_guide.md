@@ -3911,7 +3911,8 @@ IBM's own SOM 3.0 FTP directory (`ftp.software.ibm.com/publications/clubod/som30
   `begin_load` takes `SharedState::module_loads` (first in the lock order, held only while files are read), loads, and claims the pending initializations for the thread (`DllManager::begin_inits`); then it waits on `module_ready` while `DllManager::must_wait` finds another thread initializing the module or one it imports (`LoadedDll::imports`), but not in a circle.
   `init_chain` makes the calls (`CallChain::inits` of them count as initializations:
   the first FALSE ends them) and ends in `load_module_done`, `load_library_done`, `som_module_loaded` or `som_class_loaded`.
-  `DllManager::release` takes one use back and answers which modules go (those nothing outside them reaches: a circle does not keep itself), the last one loaded first; `unload` terminates the initialized ones in a chain, then frees their objects.
+  `DllManager::release` takes one use back and answers which modules go (those nothing outside them reaches:
+  a circle does not keep itself), the last one loaded first; `unload` terminates the initialized ones in a chain, then frees their objects.
   A thread's end (`end_thread_loads`) fails what it was initializing. The fuzz target `loader_runtime` holds the tables to a model.
 - **C++ bindings (ADR-0061):**
   `samples/som_test/include/som.xh` — SOM classes as C++ classes with only the method-table word and inline methods; `SOM_CPP_CLASS(cls)` gives each `operator new` (`somNewNoInit`), a constructor calling `somDefaultInit` only for a SOM object of exactly that class (base constructors do nothing) and `operator delete` (`somDestruct(1)`).
@@ -4652,7 +4653,7 @@ The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named
 The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is:
 on a busy disk a session waits for it.
 
-The unit tests (5347: 5051 warpine + 64 `gen_api` + 60 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 23 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (5359: 5063 warpine + 64 `gen_api` + 60 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 23 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -5170,7 +5171,7 @@ Ordinal-based and name-based export maps. `DllManager` in `SharedState`. `jpos2d
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 5347 unit tests, 748 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 5359 unit tests, 754 integration tests, compatibility report (`warpine --compat`).
 
 ---
 
@@ -5209,7 +5210,8 @@ Subcommands:
   - A constant of a header that is not stable is stable when `[constants]` in `api_marks.toml` names it, or when `sdk/libc` uses it. A structure is when a stable prototype or structure names it.
   - A stable call that no header declares fails.
   - A macro that is an expression for one kind of program and mere text for the other fails: it names something the other lacks.
-  - What a program compiles into itself is recorded as its text after the preprocessor (`record_cxx.rs`): an inline function's parameters and body (`inline FD_ISSET = (…) { … }`), and each declaration of the C++ headers (`c++ std::exception::what: … = public: …`), a class with its size and the order of its fields and virtual functions.
+  - What a program compiles into itself is recorded as its text after the preprocessor (`record_cxx.rs`):
+    an inline function's parameters and body (`inline FD_ISSET = (…) { … }`), and each declaration of the C++ headers (`c++ std::exception::what: … = public: …`), a class with its size and the order of its fields and virtual functions.
   - Not recorded: `const` or `volatile` of a pointer itself, a prototype's parameter names, what a C header says to C++ alone, and which C++ header declares a name.
 - `gen-we-calls` / `check-we-calls` — write (or check) `src/loader/we_calls.rs`, the calls WE programs may make (ADR-0180), from the SDK headers (`src/bin/gen_api/we_calls.rs`).
   Every `APIENTRY` prototype's parameters are classified by the headers' typedefs and structures:

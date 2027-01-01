@@ -215,7 +215,16 @@ Built: decision 7. The list has every stable call of the kernel, and a test hold
   - `DosDisConnectNPipe` hung while another thread waited to write.
 
 Left out, in `doc/TODOs.md`:
-- **`DosResetBuffer` on a named pipe,** which should wait for the reader. A frame that reports what was read would lie unread in the socket of a writer that closes, and the host then reports data lost. It needs a counter that both ends share.
+- **`DosResetBuffer` on a named pipe,** which should wait for the reader.
+  A frame that reports what was read would lie unread in the socket of a writer that closes, and the host then reports data lost.
+  It needs a counter that both ends share.
 - **A queue made again under its name** is reached through another process's old handle.
 
 **Warpine's choices (unverified):** `doc/unverified.md`, *Semaphores*, *Reading a queue*, *Named pipes*, *REXX streams, PARSE, WPS handles, NLS, codepages* and *The SDK and its tools*.
+
+## Addendum 2027-01-02: what was left out of round 6c
+
+- **`DosResetBuffer` on a named pipe** waits for the reader. Both ends share a counter of unread frames: the position of an empty memory file, which a relative seek changes in one step, so that nothing is mapped.
+- **Each queue has a number** that its owner gives once. Another process's handle keeps it, so it does not reach a new queue of the same name.
+- **A read of memory the program does not have** fails at any length, page by page as writes do.
+- **A shared block got several times** stays held once: IBM's pages disagree, and counting would leak the block of every DDE message.
