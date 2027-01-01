@@ -603,6 +603,7 @@ fn texts(dir: &Path, ending: &str) -> Result<Vec<String>, String> {
 fn check_messages(root: &Path) -> Result<(), String> {
     let mut sources = texts(&root.join("tests"), ".rs")?;
     sources.extend(texts(&root.join("src"), ".rs")?);
+    sources.iter_mut().for_each(|s| *s = messages::without_comments(s));
     let mut programs = Vec::new();
     for dir in ["samples", "apps"] {
         for entry in std::fs::read_dir(root.join(dir)).map_err(|e| format!("{dir}: {e}"))? {
@@ -610,7 +611,7 @@ fn check_messages(root: &Path) -> Result<(), String> {
             if !entry.path().is_dir() { continue; }
             let mut text = String::new();
             for ending in [".c", ".cpp", ".h", ".rc", ".rs"] { text.push_str(&texts(&entry.path(), ending)?.concat()); }
-            programs.push((entry.file_name().to_string_lossy().into_owned(), text));
+            programs.push((entry.file_name().to_string_lossy().into_owned(), messages::without_comments(&text)));
         }
     }
     let wrong = messages::problems(&read(root, messages::LIST)?, &texts(&root.join("sdk/include/os2"), ".h")?, &sources, &programs)?;

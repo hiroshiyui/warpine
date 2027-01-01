@@ -30,9 +30,12 @@ const MOST_GROWTH: u64 = 100;
 /// How often a run's memory is looked at.
 const LOOK_EVERY: Duration = Duration::from_millis(200);
 
-/// What an ended session leaves in its folder: the drives, and the empty
-/// folders packages' grants and keys go to.
-const LEFT: [&str; 3] = ["warpine", "warpine-package-grants", "warpine-package-keys"];
+/// What an ended session leaves in its folder: the drives, the empty
+/// folders packages' grants and keys go to, and the desktop server's log.
+const LEFT: [&str; 4] = ["warpine", "warpine-package-grants", "warpine-package-keys", DESKTOP_LOG];
+
+/// What the session's desktop server says, in its folder.
+const DESKTOP_LOG: &str = "desktop.log";
 
 /// The parts of Warpine whose calls are made together, and how much of each
 /// mode with the seeds that never change.
@@ -120,6 +123,7 @@ fn start(home: &Path, part: Part, args: &[&str]) -> std::process::Child {
     };
     command.arg(warpine()).arg(drive.join("API_ABUSE.EXE")).args(args).current_dir(&drive)
         .env("XDG_DATA_HOME", home).env("XDG_STATE_HOME", home).env("XDG_RUNTIME_DIR", home)
+        .env("WARPINE_DESKTOP_LOG", home.join(DESKTOP_LOG))
         .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().expect("run warpine")
@@ -244,6 +248,8 @@ fn abuse(width: &str, part: Part, args: &[&str], end: End) -> Option<(String, Ve
         .filter(|n| !LEFT.contains(&n.as_str())).collect();
     let inside: Vec<_> = left.iter().map(|f| (f, std::fs::read_dir(home.path().join(f)).into_iter().flatten().flatten().map(|e| e.file_name()).collect::<Vec<_>>())).collect();
     assert!(left.is_empty(), "{what}: left in the session's folder: {inside:?}");
+    let desktop = std::fs::read(home.path().join(DESKTOP_LOG)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    assert!(!failed(&desktop), "{what}: the desktop server:\n{}\nits last calls:\n{}", end_part(&desktop), last());
     done.map(|d| (d.to_owned(), memory))
 }
 

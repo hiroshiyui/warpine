@@ -9,13 +9,22 @@
 # A test counts when it names `samples/NAME/` or `"NAME"`, itself or through
 # a constant or a helper function of the same file that does. The tests of
 # tests/integration/own_builds.rs build their programs themselves and are
-# not among them. Says on stderr which samples have no test.
+# not among them, nor those of old_programs.rs, which run old releases'
+# builds; those of the other modules there have its name before theirs
+# (`processes::…`). Says on stderr which samples have no test.
 set -euo pipefail
 [ $# -gt 0 ] || exit 0
 cd "$(dirname "$(readlink -f "$0")")/.."
 export LC_ALL=C
+files=(tests/integration.rs)
+for f in tests/integration/*.rs; do
+    case ${f##*/} in own_builds.rs | old_programs.rs | shared_sdk.rs) ;; *) files+=("$f") ;; esac
+done
 for name in "$@"; do
-    found=$(awk -v name="$name" '
+    found=$(for f in "${files[@]}"; do
+        module=${f##*/}; module=${module%.rs}::
+        [ "$f" != tests/integration.rs ] || module=
+        awk -v name="$name" -v module="$module" '
         # An item is a fn, const or static at the start of a line, up to the next.
         function finish() { if (item != "") { body[++n] = text; id[n] = item; test[n] = is_test }; text = ""; item = "" }
         /^#\[test\]/ { finish(); marked = 1; next }
@@ -36,7 +45,7 @@ for name in "$@"; do
                         if (!hit[j] && match(body[j], "[^A-Za-z_0-9]" id[i] "[^A-Za-z_0-9]")) { hit[j] = 1; more = 1 }
                 }
             } while (more)
-            for (i = 1; i <= n; i++) if (hit[i] && test[i]) print id[i]
-        }' tests/integration.rs)
+            for (i = 1; i <= n; i++) if (hit[i] && test[i]) print module id[i]
+        }' "$f"; done)
     if [ -n "$found" ]; then echo "$found"; else echo "ci/sample_tests.sh: no integration test names $name" >&2; fi
 done | sort -u

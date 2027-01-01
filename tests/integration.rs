@@ -9339,7 +9339,7 @@ fn gui_pm_menus_test_builds_and_works_menus() {
 /// tell the program, and the program them.
 #[test]
 fn gui_pm_boxes_test_hears_what_boxes_tell() {
-    assert_scripted_checks_pass("samples/pm_boxes_test/pm_boxes_test.exe", "pm_boxes_test", 27, "15000 quit\n");
+    assert_scripted_checks_pass("samples/pm_boxes_test/pm_boxes_test.exe", "pm_boxes_test", 29, "15000 quit\n");
 }
 
 /// pm_sysbitmap_test (ADR-0249): the system's bitmaps, the window behind a

@@ -549,7 +549,7 @@ mod tests {
             assert!(has_check_state(k | WS_TABSTOP), "{k}");
         }
         assert!(!has_check_state(BS_PUSHBUTTON | BS_DEFAULT));
-        assert!(!has_check_state(7)); // BS_USERBUTTON
+        assert!(!has_check_state(BS_USERBUTTON));
         assert!(is_radio(BS_RADIOBUTTON) && is_radio(BS_AUTORADIOBUTTON | BS_NOCURSORSELECT));
         assert!(!is_radio(BS_AUTOCHECKBOX));
         assert_eq!(kind(BS_AUTORADIOBUTTON | BS_NOCURSORSELECT | WS_TABSTOP), BS_AUTORADIOBUTTON & BS_PRIMARYSTYLES);

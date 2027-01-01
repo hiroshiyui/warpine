@@ -84,6 +84,28 @@ fn says(text: &str, name: &str) -> bool {
     text.match_indices(name).any(|(i, _)| !text[..i].ends_with(part) && !text[i + name.len()..].starts_with(part))
 }
 
+/// Rust or C `text` without its comments: a name in one is no test of it.
+pub fn without_comments(text: &str) -> String {
+    let (mut out, mut rest) = (String::with_capacity(text.len()), text);
+    while let Some(i) = rest.find(['/', '"', '\'']) {
+        let (before, at) = rest.split_at(i);
+        out.push_str(before);
+        let skipped = |end: &str, past: usize| at.find(end).map_or(at.len(), |n| n + past);
+        let (kept, len) = if at.starts_with("//") { ("", skipped("\n", 0)) }
+            else if at.starts_with("/*") { (" ", skipped("*/", 2)) }
+            else if let Some(quote) = ["'\"'", "'\\\"'"].into_iter().find(|q| at.starts_with(*q)) { (quote, quote.len()) }
+            else if let Some(string) = at.strip_prefix('"') {
+                let mut escaped = false;
+                let end = string.find(|c| { let ends = c == '"' && !escaped; escaped = c == '\\' && !escaped; ends });
+                let len = end.map_or(at.len(), |n| n + 2);
+                (&at[..len], len)
+            } else { (&at[..1], 1) };
+        out.push_str(kept);
+        rest = &at[len..];
+    }
+    out + rest
+}
+
 /// The test `name` in `sources`: from its `fn` to the next test. (Modules
 /// shared by path have it more than once.)
 fn test_text(sources: &[String], name: &str) -> Option<String> {
@@ -158,6 +180,12 @@ mod tests {
         assert!(!new.contains("old") && !new.contains("WM_E") && !new.contains("Later"), "{new}");
         assert_eq!(manual_with_list(TEXT, &new).unwrap(), new);
         assert!(manual_with_list(TEXT, "no table").is_err());
+    }
+
+    #[test]
+    fn comments_hold_no_message() {
+        let text = "a // WM_A \"\n\"http://WM_B\\\" // c\" /* WM_C\n */ '\"' '/' b / 2 // end";
+        assert_eq!(without_comments(text), "a \n\"http://WM_B\\\" // c\"   '\"' '/' b / 2 ");
     }
 
     #[test]

@@ -35,11 +35,11 @@ static HWND   frame, client, box;
 static int    n_checks, n_passed;
 
 static int    step, helps, dismissed, told_id, told_source;
-static LONG   help_topic, sizes_told;
+static LONG   help_topic, sizes_told, names_told;
 static CHAR   title[40];
 static FONTDLG font;
 static FILEDLG file;
-static CHAR   family[FACESIZE];
+static CHAR   family[FACESIZE], mono[FACESIZE];
 
 static void equal( const char *name, LONG got, LONG want )
 {
@@ -76,6 +76,11 @@ MRESULT EXPENTRY font_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
     if( msg == FNTM_POINTSIZECHANGED ) {
         sizes_told++;
         if( LONGFROMMP( mp2 ) > MAKEFIXED( 14, 0 ) ) strcpy( (char *)text, "14" );
+        return( 0 );
+    }
+    if( msg == FNTM_FACENAMECHANGED ) {
+        names_told++;
+        if( strstr( (char *)text, "Serif" ) != NULL ) strcpy( (char *)text, mono );
         return( 0 );
     }
     return( WinDefFontDlgProc( hwnd, msg, mp1, mp2 ) );
@@ -128,6 +133,7 @@ static void open_box2( ULONG style, ULONG first )
 static void next( void )
 {
     HWND  field;
+    SHORT i;
     ULONG answer;
 
     switch( ++step ) {
@@ -170,14 +176,28 @@ static void next( void )
         equal( "a size was told", sizes_told > 0, TRUE );
         WinQueryWindowText( WinWindowFromID( box, DID_SIZE ), sizeof( title ), (PSZ)title );
         equal( "the procedure's limit is shown", strcmp( title, "14" ), 0 );
+        /* The first family is the monospaced one; then the serif one. */
+        field = WinWindowFromID( box, DID_NAME );
+        WinSendMsg( field, LM_QUERYITEMTEXT, MPFROM2SHORT( 0, sizeof( mono ) ), MPFROMP( mono ) );
+        names_told = 0;
+        for( i = 0; i < SHORT1FROMMR( WinSendMsg( field, LM_QUERYITEMCOUNT, 0, 0 ) ); i++ ) {
+            WinSendMsg( field, LM_QUERYITEMTEXT, MPFROM2SHORT( i, sizeof( title ) ), MPFROMP( title ) );
+            if( strstr( title, "Serif" ) != NULL ) break;
+        }
+        WinSendMsg( field, LM_SELECTITEM, MPFROMSHORT( i ), MPFROMSHORT( TRUE ) );
+        break;
+    case 8:
+        equal( "a family was told", names_told > 0, TRUE );
+        WinQueryWindowText( WinWindowFromID( box, DID_NAME ), sizeof( title ), (PSZ)title );
+        equal( "the procedure's other one is shown", strcmp( title, mono ), 0 );
         helps = 0;
         WinPostMsg( WinWindowFromID( box, DID_HELP_BUTTON ), BM_CLICK, MPFROMSHORT( TRUE ), 0 );
         break;
-    case 8:
+    case 9:
         equal( "Help in the font dialog: the hook", helps, 1 );
         WinPostMsg( box, WM_COMMAND, MPFROMSHORT( DID_OK ), MPFROM2SHORT( CMDSRC_PUSHBUTTON, FALSE ) );
         break;
-    case 9:
+    case 10:
         equal( "OK: the size as limited", (LONG)font.fxPointSize, MAKEFIXED( 14, 0 ) );
         equal( "lReturn", font.lReturn, DID_OK );
         equal( "its owner was told: the identity", told_id, DID_FONT_DIALOG );
@@ -185,15 +205,15 @@ static void next( void )
         WinDestroyWindow( box );
         open_file();
         break;
-    case 10:
+    case 11:
         helps = 0;
         WinPostMsg( WinWindowFromID( box, DID_HELP_PB ), BM_CLICK, MPFROMSHORT( TRUE ), 0 );
         break;
-    case 11:
+    case 12:
         equal( "Help in the file dialog: the hook", helps, 1 );
         WinPostMsg( box, WM_COMMAND, MPFROMSHORT( DID_CANCEL ), MPFROM2SHORT( CMDSRC_PUSHBUTTON, FALSE ) );
         break;
-    case 12:
+    case 13:
         equal( "Cancel: lReturn", file.lReturn, DID_CANCEL );
         equal( "the owner was told: the file dialog", told_id, DID_FILE_DIALOG );
         equal( "and CMDSRC_FILEDLG", told_source, CMDSRC_FILEDLG );
@@ -246,7 +266,7 @@ int main( void )
     WinStartTimer( hab, client, TIMER_GO, 250 );
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) ) WinDispatchMsg( hab, &qmsg );
 
-    equal( "every step ran", step, 12 );
+    equal( "every step ran", step, 13 );
     WinDestroyWindow( frame );
     WinDestroyMsgQueue( hmq );
     WinTerminate( hab );

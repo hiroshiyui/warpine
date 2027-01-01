@@ -184,7 +184,7 @@ What failed only with the SDK's compilers showed on GitHub, 25 to 30 minutes aft
 **Decision.** Before the suite, the hook has the samples of the pushed commits built with CI's GCC and clang and runs their integration tests on both builds.
 When the SDK, `lx-link` or `os2rc` changed, every sample is built, as it is part of each.
 
-- `ci/sample_tests.sh NAME...` finds the tests: those that name the sample, themselves or through a constant or a helper function. It says which samples have none.
+- `ci/sample_tests.sh NAME...` finds the tests: those that name the sample, themselves or through a constant or a helper function, in `tests/integration.rs` and in its modules that run built samples. It says which samples have none.
 - `CI_SAMPLES="NAME NAME" ci/run.sh sdk-samples` runs this part alone.
 - A failure ends the push at once. The suite does not start.
 

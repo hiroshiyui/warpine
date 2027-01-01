@@ -67,7 +67,11 @@ changed_samples() {
     read -ra names <<< "${CI_SAMPLES:-}"
     set -- "${names[@]}"
     [ $# -gt 0 ] || [ "${CI_SDK_CHANGED:-}" = 1 ] || return 0
-    mapfile -t names < <(ci/sample_tests.sh "$@")
+    # (Not from a process substitution: its failure would go unseen.)
+    local tests
+    tests=$(ci/sample_tests.sh "$@")
+    names=()
+    [ -z "$tests" ] || mapfile -t names <<< "$tests"
     [ "${CI_SDK_CHANGED:-}" != 1 ] || set --
     for cc in gcc clang; do
         step "$cc: ${*:-every sample, as the SDK changed}"

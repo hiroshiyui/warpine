@@ -1476,7 +1476,7 @@ mod tests {
             let r = l.dispatch_builtin_control(win, WM_COMMAND, HELP_USING_ID, 0);
             (r, l.shared.window_mgr.lock_or_recover().get_window(win).unwrap().text.clone())
         };
-        // HM_REPLACE_USING_HELP is another name of the message.
+        assert_eq!(HM_REPLACE_USING_HELP, HM_REPLACE_HELP_FOR_HELP, "the other name of the message");
         assert_eq!(using(140).1, "Programs");
         assert_eq!(using(0).1, "Using help");
         let (told, title) = using(999);

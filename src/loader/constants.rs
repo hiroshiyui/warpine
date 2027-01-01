@@ -3366,6 +3366,9 @@ pub const HM_CREATE_HELP_TABLE: u32 = HM_MSG_BASE + 0x0006;
 pub const HM_SET_HELP_WINDOW_TITLE: u32 = HM_MSG_BASE + 0x0007;
 pub const HM_SET_SHOW_PANEL_ID: u32 = HM_MSG_BASE + 0x0008;
 pub const HM_REPLACE_HELP_FOR_HELP: u32 = HM_MSG_BASE + 0x0009;
+/// Another name of it (`pmhelp.h`).
+#[cfg(test)]
+pub const HM_REPLACE_USING_HELP: u32 = HM_REPLACE_HELP_FOR_HELP;
 pub const HM_HELP_INDEX:        u32 = HM_MSG_BASE + 0x000A;
 pub const HM_HELP_CONTENTS:     u32 = HM_MSG_BASE + 0x000B;
 pub const HM_KEYS_HELP:         u32 = HM_MSG_BASE + 0x000C;

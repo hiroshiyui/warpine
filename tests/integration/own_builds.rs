@@ -6981,7 +6981,7 @@ fn gui_pm_menus_test_runs_as_a_we_program() {
 /// ADR-0249: pm_boxes_test as a WE program.
 #[test]
 fn gui_pm_boxes_test_runs_as_a_we_program() {
-    assert_make_we_passes("pm_boxes_test", 27, "15000 quit\n");
+    assert_make_we_passes("pm_boxes_test", 29, "15000 quit\n");
 }
 
 /// ADR-0250: pm_drawing_test as a WE program.
@@ -7714,7 +7714,7 @@ fn gui_the_shell_restores_the_programs_of_the_last_session() {
     // The record, in the profile's text (`\\` and `\n` escaped).
     let text = std::fs::read_to_string(&profile).expect("the user profile");
     assert!(text.contains(r#""Recording" = "1\0""#), "the mark: {text}");
-    assert!(text.contains(r#"PROGRAM=C:\\APPS\\FONTTEST.EXE\nPARAMETERS=first\n"#), "the record: {text}");
+    assert!(text.contains(r#"PROGRAM=C:\\APPS\\FONTTEST.EXE\nPARAMETERS=first\n"#), "the record WM_SAVEAPPLICATION makes: {text}");
     // The package's, by the Shell: its .WAP, no start-up directory.
     assert!(text.contains(r#"PROGRAM=C:\\WARPINE\\APPS\\FONTPKG.WAP\nPARAMETERS=pkg\nSTARTUPDIR=\n"#), "the package's record: {text}\n{rest:?}");
 
