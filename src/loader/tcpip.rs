@@ -424,6 +424,8 @@ pub struct SocketManager {
     pub strerror_addr: Option<u32>,
     pub hstrerror_addr: Option<u32>,
     pub nsap_text_addr: Option<u32>,
+    /// Each thread's place for `h_errno` (TCPIP32's `tcp_h_errno1`).
+    pub h_errno_addr: Option<u32>,
     /// Descriptors `so_cancel` was called for: the next wait on one (a
     /// blocked call, or `select` / `os2_select` holding it) ends with
     /// `SOCEINTR` and clears it.
@@ -462,6 +464,7 @@ impl SocketManager {
             gai_text_addr: None,
             strerror_addr: None,
             hstrerror_addr: None,
+            h_errno_addr: None,
             nsap_text_addr: None,
             cancelled: std::collections::HashSet::new(),
             closed: std::collections::HashSet::new(),

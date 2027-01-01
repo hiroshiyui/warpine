@@ -21,10 +21,13 @@ pub struct Errors {
     /// Set since `begin_call`.
     sock_set: bool,
     host_set: bool,
+    /// The program has `host` in a place of its own (`tcp_h_errno1`), and
+    /// no look-up failed since it was put there.
+    host_given: bool,
 }
 
 thread_local! {
-    static ERRORS: Cell<Errors> = const { Cell::new(Errors { sock: 0, host: 0, sock_set: false, host_set: false }) };
+    static ERRORS: Cell<Errors> = const { Cell::new(Errors { sock: 0, host: 0, sock_set: false, host_set: false, host_given: false }) };
 }
 
 /// The calling thread's errors now.
@@ -52,7 +55,23 @@ pub fn host_error() -> u32 { ERRORS.get().host }
 
 /// A name lookup of this thread failed with `code`.
 pub fn set_host_error(code: u32) {
-    ERRORS.set(Errors { host: code, host_set: true, ..ERRORS.get() });
+    ERRORS.set(Errors { host: code, host_set: true, host_given: false, ..ERRORS.get() });
+}
+
+/// The program sets the resolver's error itself (`h_errno = 0`).
+pub fn store_host_error(code: u32) {
+    ERRORS.set(Errors { host: code, ..ERRORS.get() });
+}
+
+/// The program has the resolver's error in its own place now.
+pub fn give_host_error() {
+    ERRORS.set(Errors { host_given: true, ..ERRORS.get() });
+}
+
+/// The error the program was given there, while it is the last one.
+pub fn given_host_error() -> Option<u32> {
+    let e = ERRORS.get();
+    e.host_given.then_some(e.host)
 }
 
 /// A call begins: nothing failed in it yet.

@@ -69,7 +69,7 @@ impl super::Loader {
             ApiResult::Normal(self.libuni(ordinal, words, &amount) as u32)
         } else if let Some(entry) = entry {
             if super::tcpip32::is_tcpip32(ordinal) {
-                self.tcpip32_enter(); // its addresses are BSD 4.4's (ADR-0182)
+                self.tcpip32_enter(ordinal); // its addresses are BSD 4.4's (ADR-0182)
             }
             // What the call leaves behind is checked in debug builds
             // (ADR-0191 addendum, rule 5; ADR-0193 rule 8; ADR-0244 rule 4).

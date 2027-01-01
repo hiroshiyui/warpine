@@ -143,6 +143,10 @@ static void step_three( int s, struct sockaddr_in *name )
     check( "gethostbyname2(AF_INET)", h != NULL && h->h_addrtype == AF_INET && h->h_length == 4
            && *(unsigned long *)h->h_addr_list[0] == LOOPBACK );
     check( "gethostbyname2 of another family is NULL", gethostbyname2( "127.0.0.1", 99 ) == NULL );
+    /* The headers' h_errno is (*tcp_h_errno1()): a place, not the number. */
+    check( "h_errno says why", h_errno == NETDB_INTERNAL );
+    h_errno = NETDB_SUCCESS;
+    check( "h_errno keeps what the program sets", h_errno == NETDB_SUCCESS );
 
     check( "inet_net_pton and inet_net_ntop", inet_net_pton( AF_INET, "10.1.2/23", net, sizeof( net ) ) == 23
            && net[0] == 10 && net[2] == 2 && inet_net_ntop( AF_INET, net, 23, text, sizeof( text ) ) == text

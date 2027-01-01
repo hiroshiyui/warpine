@@ -3875,7 +3875,7 @@ SOCEFAULT = "own: no memory at the address or for the text"
 # These leave no error. The ones that fail say so with what they answer.
 
 [addsockettolist, removesocketfromlist, sock_init, sock_errno, psock_errno, gethostid]
-[tcp_h_errno, tcpip32_set_errno, tcpip32_sock_strerror, tcpip32_hstrerror, tcpip32_herror, tcpip32_TCPFDIsSet]
+[tcp_h_errno, tcpip32_tcp_h_errno1, tcpip32_set_errno, tcpip32_sock_strerror, tcpip32_hstrerror, tcpip32_herror, tcpip32_TCPFDIsSet]
 [lswap, bswap, htonl, htons, ntohl, ntohs]
 [inet_addr, inet_network, inet_ntoa, inet_lnaof, inet_netof, inet_makeaddr, tcpip32_inet_aton, tcpip32_inet_nsap_addr]
 [sethostent, gethostent, endhostent, setnetent, getnetent, endnetent, getnetbyname, getnetbyaddr]

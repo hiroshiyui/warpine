@@ -3203,6 +3203,7 @@ fn bsd44_sockaddrs_from_open_watcoms_headers() {
                  "ok send_file sends the header, the file's part and the trailer", "ok send_file past the file's end is SOCEINVAL",
                  "ok send_file to the file's end with MSG_CLOSE closes the socket", "ok os2_ioctl(SIOSTATAT) lists the loopback's address",
                  "ok sock_strerror", "ok hstrerror", "ok gethostbyname2(AF_INET)", "ok gethostbyname2 of another family is NULL",
+                 "ok h_errno says why", "ok h_errno keeps what the program sets",
                  "ok inet_net_pton and inet_net_ntop", "ok inet_neta", "ok inet_nsap_addr and inet_nsap_ntoa",
                  // The kernel's tables and IPv6 networks (round eight C6).
                  "ok the tables' records have Open Watcom's sizes", "ok os2_ioctl(SIOSTATIF42) lists the loopback's statistics",
