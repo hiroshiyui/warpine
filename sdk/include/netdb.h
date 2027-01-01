@@ -68,6 +68,15 @@ struct netent * APIENTRY getnetbyaddr(unsigned long net, int type);
 
 /* The resolver's last error. */
 int APIENTRY tcp_h_errno(void);
+
+/* What only TCPIP32 has, TCP/IP 4.1's module (ADR-0182). */
+/* gethostbyname for AF_INET, or a name's AF_INET6 addresses. */
+struct hostent * APIENTRY gethostbyname2(const char *name, int af) OS2_IMPORT(tcpip32_gethostbyname2);
+/* The last error's text on standard error, after "s: "; an error's text. */
+void APIENTRY herror(const char *s) OS2_IMPORT(tcpip32_herror);
+const char * APIENTRY hstrerror(int error) OS2_IMPORT(tcpip32_hstrerror);
+/* The calling thread's own place for the last error. */
+int * APIENTRY tcp_h_errno1(void) OS2_IMPORT(tcpip32_tcp_h_errno1);
 #endif
 
 /* RFC 3493 §6.1-6.4: Warpine's extension, TCP32DLL's own ordinals; the
@@ -127,6 +136,8 @@ const char * APIENTRY gai_strerror(int ecode);
 #ifndef __x86_64__
 #define h_errno (tcp_h_errno())   /* TCP32DLL's; TCPIP64 has none */
 #endif
+#define NETDB_INTERNAL (-1)      /* see sock_errno() */
+#define NETDB_SUCCESS  0
 #define HOST_NOT_FOUND 1
 #define TRY_AGAIN      2
 #define NO_RECOVERY    3

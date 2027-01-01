@@ -93,12 +93,14 @@ mark = "stable"
 
 [SO32DLL]
 mark = "stable"
+bsdselect = "provisional: no public page or header describes it"
 
 [TCP32DLL]
 mark = "stable"
 
 [TCPIP32]
 mark = "stable"
+tcpip32_set_errno = "provisional: no public page or header describes it"
 
 [TCPIP64]
 mark = "stable"

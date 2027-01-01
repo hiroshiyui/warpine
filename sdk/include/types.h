@@ -56,6 +56,11 @@ static __inline__ void FD_CLR(int fd, fd_set *set)
     }
 }
 
+#ifndef __x86_64__
+/* FD_ISSET as a call, TCPIP32's. */
+int APIENTRY __TCPFDIsSet(int fd, fd_set *set) OS2_IMPORT(tcpip32_TCPFDIsSet);
+#endif
+
 struct timeval {
     long tv_sec;
     long tv_usec;

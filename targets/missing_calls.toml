@@ -17,7 +17,6 @@
 # The manual's list is made from this file (`gen_compat render`).
 
 [DOSCALLS]
-DosError = "before 1.0: a stub that says it did what it did not (round 6b)"
 DosDevIOCtl = "later: a stub that fails honestly; functions come as programs need them"
 DosFSCtl = "later: a stub that fails honestly; functions come as programs need them"
 DosQuerySysState = "later: a stub that fails honestly; functions come as programs need them"
@@ -235,11 +234,6 @@ answer = "later: direct video; needs its own plan"
 answer = "never: without a public description, or for screens with palettes"
 
 [WE]
-UCONV.UniQueryUconvObject = "before 1.0: the rest of the module (round 9)"
-UCONV.UniSetUconvObject = "before 1.0: the rest of the module (round 9)"
-UCONV.UniMapCpToUcsCp = "before 1.0: the rest of the module (round 9)"
-UCONV.UniStrFromUcs = "before 1.0: the rest of the module (round 9)"
-UCONV.UniStrToUcs = "before 1.0: the rest of the module (round 9)"
 SOM.somPrintf = "later: a variable number of arguments; the module is provisional"
 SOM.somLPrintf = "later: a variable number of arguments; the module is provisional"
 SOM.TypeCodeNew = "later: a variable number of arguments; the module is provisional"

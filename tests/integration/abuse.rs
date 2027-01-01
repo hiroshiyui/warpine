@@ -224,7 +224,8 @@ fn abuse(width: &str, part: Part, args: &[&str], end: End) -> Option<(String, Ve
 
     // (A program ended in the middle of a line leaves any bytes there.)
     let last = || std::fs::read(drive.join("ABUSE.LOG")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-    let failed = |t: &str| ["panicked", "internal error", "invariant"].iter().any(|w| t.contains(w));
+    // (`herror` writes the resolver's own "internal error", `NETDB_INTERNAL`.)
+    let failed = |t: &str| ["panicked", "internal error", "invariant"].iter().any(|w| t.replace("Resolver internal error", "").contains(w));
     let done = out.lines().rev().find(|l| l.contains("api_abuse: ") && l.contains(" done, "));
     assert!(code == 0 && done.is_some() && !out.contains("FAIL") && !failed(&err),
             "{what}: exit {code}\n{}\n{}\nits last calls:\n{}", end_part(&out), end_part(&err), last());

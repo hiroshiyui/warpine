@@ -813,6 +813,14 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
     WeNative { module: "UCONV", name: "UniUconvFromUcs",
                handler: |l, _v, _i, a| ApiResult::Normal(l.uni_uconv_from_ucs_at(address(l, a[0]), Conversion::wide([a[1], a[2], a[3], a[4], a[5]]))) },
     WeNative { module: "UCONV", name: "UniFreeUconvObject", handler: |l, _v, _i, a| ApiResult::Normal(l.uni_free_uconv_object(address(l, a[0]))) },
+    WeNative { module: "UCONV", name: "UniMapCpToUcsCp", handler: |l, _v, _i, a| ApiResult::Normal(l.uni_map_cp_to_ucs_cp(value(a[0]), GuestPtr::wide(a[1]), a[2])) },
+    WeNative { module: "UCONV", name: "UniQueryUconvObject",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.uni_query_uconv_object(address(l, a[0]), GuestPtr::wide(a[1]), a[2], GuestPtr::wide(a[3]), GuestPtr::wide(a[4]), GuestPtr::wide(a[5]))) },
+    WeNative { module: "UCONV", name: "UniSetUconvObject", handler: |l, _v, _i, a| ApiResult::Normal(l.uni_set_uconv_object(address(l, a[0]), GuestPtr::wide(a[1]))) },
+    WeNative { module: "UCONV", name: "UniStrFromUcs",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.uni_str_from_ucs(address(l, a[0]), GuestPtr::wide(a[1]), GuestPtr::wide(a[2]), value(a[3]))) },
+    WeNative { module: "UCONV", name: "UniStrToUcs",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.uni_str_to_ucs(address(l, a[0]), GuestPtr::wide(a[1]), GuestPtr::wide(a[2]), value(a[3]))) },
     // WrpIoStart(hioq, pReq, cReq, pcStarted); WrpIoCollect(hioq, pRes, cMax, pcGot, msTimeout).
     WeNative { module: "WARPINE", name: "WrpIoStart",
                handler: |l, _v, _i, a| ApiResult::Normal(l.wrp_io_start(value(a[0]), GuestPtr::wide(a[1]), value(a[2]), GuestPtr::wide(a[3]))) },
@@ -858,8 +866,9 @@ mod tests {
         "DosSetSession", "WrpNotifyHost",
     ];
 
-    /// Arguments that are an address to ask about (`DosQueryMemState`'s).
-    const ASKED_ABOUT: &[(&str, usize)] = &[("DosQueryMemState", 0)];
+    /// Arguments that are an address to ask about (`DosQueryMemState`'s),
+    /// and a size in 64 bits beside a good pointer, which any number is.
+    const ASKED_ABOUT: &[(&str, usize)] = &[("DosQueryMemState", 0), ("UniMapCpToUcsCp", 2)];
 
     /// Calls that never read what their pointer names, and answer alike
     /// whatever it is (`DosFreeResource`: resources stay with their module).

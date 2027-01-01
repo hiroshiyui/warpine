@@ -11546,6 +11546,75 @@ pub type UniChar = u16;
 
 pub type UconvObject = *mut core::ffi::c_void;
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct _conv_endian_rec {
+    pub source: USHORT,
+    pub target: USHORT,
+}
+const _: () = {
+    assert!(size_of::<_conv_endian_rec>() == 4);
+    assert!(align_of::<_conv_endian_rec>() == 2);
+    assert!(offset_of!(_conv_endian_rec, source) == 0);
+    assert!(offset_of!(_conv_endian_rec, target) == 2);
+};
+
+pub type conv_endian_t = _conv_endian_rec;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct _uconv_attribute_t {
+    pub version: ULONG,
+    pub mb_min_len: i8,
+    pub mb_max_len: i8,
+    pub usc_min_len: i8,
+    pub usc_max_len: i8,
+    pub esid: USHORT,
+    pub options: i8,
+    pub state: i8,
+    pub endian: conv_endian_t,
+    pub displaymask: ULONG,
+    pub converttype: ULONG,
+    pub subchar_len: USHORT,
+    pub subuni_len: USHORT,
+    pub subchar: [i8; 16],
+    pub subuni: [UniChar; 8],
+}
+const _: () = {
+    assert!(size_of::<_uconv_attribute_t>() == 60);
+    assert!(align_of::<_uconv_attribute_t>() == 4);
+    assert!(offset_of!(_uconv_attribute_t, version) == 0);
+    assert!(offset_of!(_uconv_attribute_t, mb_min_len) == 4);
+    assert!(offset_of!(_uconv_attribute_t, mb_max_len) == 5);
+    assert!(offset_of!(_uconv_attribute_t, usc_min_len) == 6);
+    assert!(offset_of!(_uconv_attribute_t, usc_max_len) == 7);
+    assert!(offset_of!(_uconv_attribute_t, esid) == 8);
+    assert!(offset_of!(_uconv_attribute_t, options) == 10);
+    assert!(offset_of!(_uconv_attribute_t, state) == 11);
+    assert!(offset_of!(_uconv_attribute_t, endian) == 12);
+    assert!(offset_of!(_uconv_attribute_t, displaymask) == 16);
+    assert!(offset_of!(_uconv_attribute_t, converttype) == 20);
+    assert!(offset_of!(_uconv_attribute_t, subchar_len) == 24);
+    assert!(offset_of!(_uconv_attribute_t, subuni_len) == 26);
+    assert!(offset_of!(_uconv_attribute_t, subchar) == 28);
+    assert!(offset_of!(_uconv_attribute_t, subuni) == 44);
+};
+
+pub type uconv_attribute_t = _uconv_attribute_t;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct udcrange_t {
+    pub first: USHORT,
+    pub last: USHORT,
+}
+const _: () = {
+    assert!(size_of::<udcrange_t>() == 4);
+    assert!(align_of::<udcrange_t>() == 2);
+    assert!(offset_of!(udcrange_t, first) == 0);
+    assert!(offset_of!(udcrange_t, last) == 2);
+};
+
 unsafe extern "C" {
     pub fn UniCreateUconvObject(code_set: *mut UniChar, uobj: *mut UconvObject) -> i32;
 }
@@ -11560,6 +11629,26 @@ unsafe extern "C" {
 
 unsafe extern "C" {
     pub fn UniUconvFromUcs(uobj: UconvObject, ucsbuf: *mut *mut UniChar, UniCharsleft: *mut usize, outbuf: *mut *mut core::ffi::c_void, outbytesleft: *mut usize, nonidentical: *mut usize) -> i32;
+}
+
+unsafe extern "C" {
+    pub fn UniMapCpToUcsCp(code_page: ULONG, code_set: *mut UniChar, n: usize) -> i32;
+}
+
+unsafe extern "C" {
+    pub fn UniQueryUconvObject(uobj: UconvObject, attr: *mut uconv_attribute_t, size: usize, first: *mut i8, other: *mut i8, udcrange: *mut udcrange_t) -> i32;
+}
+
+unsafe extern "C" {
+    pub fn UniSetUconvObject(uobj: UconvObject, attr: *mut uconv_attribute_t) -> i32;
+}
+
+unsafe extern "C" {
+    pub fn UniStrFromUcs(uobj: UconvObject, str: *mut i8, ucs: *mut UniChar, size: i32) -> i32;
+}
+
+unsafe extern "C" {
+    pub fn UniStrToUcs(uobj: UconvObject, ucs: *mut UniChar, str: *mut i8, size: i32) -> i32;
 }
 
 pub type HIMI = LHANDLE;
@@ -16819,6 +16908,21 @@ pub const ULS_RANGE: ULONG = 0x20413;
 pub const ULS_UNSUPPORTED: ULONG = 0x20414;
 pub const ULS_BADATTR: ULONG = 0x20415;
 pub const ULS_VERSION: ULONG = 0x20416;
+pub const UCONV_OPTION_SUBSTITUTE_FROM_UNICODE: ULONG = 1;
+pub const UCONV_OPTION_SUBSTITUTE_TO_UNICODE: ULONG = 2;
+pub const UCONV_OPTION_SUBSTITUTE_BOTH: ULONG = 3;
+pub const ENDIAN_SYSTEM: ULONG = 0x0;
+pub const ENDIAN_BIG: ULONG = 0xfeff;
+pub const ENDIAN_LITTLE: ULONG = 0xfffe;
+pub const CVTTYPE_CTRL7F: ULONG = 1;
+pub const CVTTYPE_CDRA: ULONG = 2;
+pub const CVTTYPE_PATH: ULONG = 4;
+pub const DSPMASK_DATA: ULONG = 0xffffffff;
+pub const DSPMASK_DISPLAY: ULONG = 0x0;
+pub const DSPMASK_TAB: ULONG = 0x200;
+pub const DSPMASK_LF: ULONG = 0x400;
+pub const DSPMASK_CR: ULONG = 0x2000;
+pub const DSPMASK_CRLF: ULONG = 0x2400;
 pub const WM_IMECONTROL: ULONG = 0xc5;
 pub const IMC_HIDESTATUSWINDOW: ULONG = 1;
 pub const IMC_QUERYCANDIDATEPOS: ULONG = 2;

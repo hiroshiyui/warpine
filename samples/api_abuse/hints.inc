@@ -376,6 +376,27 @@ H(gai_strerror, V(0, 8))
 H(gethostname, Z(0, 64), V(1, 64))
 H(if_nametoindex, S(0, "lo"))
 H(if_indextoname, V(0, 1), Z(1, 16))
+/* TCPIP32's own (after tcpip32_), for 32-bit programs. */
+#ifndef __x86_64__
+H(accept_and_recv, U(0, T_LISTENER), W(1, 0, 0xFFFFFFFF), W(3, 0, 16), W(5, 0, 16), V(7, 32))
+H(send_file, WU(0, 0, T_FRESH), WU(1, offsetof(struct sf_parms, file_handle), T_HFILE), V(2, 0))
+H(socketpair, V(0, AF_UNIX), V(1, SOCK_STREAM), V(2, 0))
+H(os2_ioctl, V(1, SIOSTATAT), V(3, 64), Z(2, 64))
+H(gethostbyname2, S(0, "localhost"), V(1, AF_INET))
+H(inet_aton, S(0, "127.0.0.1"))
+H(inet_neta, V(0, 0x0A01), Z(1, 16), V(2, 16))
+H(inet_net_ntop, V(0, AF_INET), Z(1, 4), V(2, 16), Z(3, 32), V(4, 32))
+H(inet_net_pton, V(0, AF_INET), S(1, "10.1/16"), Z(2, 4), V(3, 4))
+H(inet_nsap_addr, S(0, "0x47.0005"), Z(1, 20), V(2, 20))
+H(inet_nsap_ntoa, V(0, 3), Z(2, 64))
+H(sock_strerror, V(0, SOCEINVAL))
+H(hstrerror, V(0, HOST_NOT_FOUND))
+#endif
+/* UCONV */
+H(UniMapCpToUcsCp, V(0, 850), V(2, 16))
+H(UniQueryUconvObject, V(2, 60))
+H(UniStrFromUcs, V(3, 16))
+H(UniStrToUcs, V(3, 16))
 /* PMWIN: what waits for a message finds the one that ends it. */
 H(WinGetMsg, V(2, 0), B(B_QUIT))
 H(WinPeekMsg, V(2, 0))

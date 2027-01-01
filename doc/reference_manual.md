@@ -1280,9 +1280,9 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 | PMDRAG | 41 | stable | **provisional**, the program is not asked to render the files (`DM_RENDERFILE`), nor told what became of each: `DrgDragFiles` |
 | PMSPL | 15 | stable |  |
 | HELPMGR | 6 | stable |  |
-| SO32DLL | 30 | stable |  |
+| SO32DLL | 30 | stable | **provisional**, no public page or header describes it: `bsdselect` |
 | TCP32DLL | 54 | stable |  |
-| TCPIP32 | 95 | stable |  |
+| TCPIP32 | 95 | stable | **provisional**, no public page or header describes it: `tcpip32_set_errno` |
 | TCPIP64 | 28 | stable |  |
 | SOM | 187 | provisional |  |
 | PMWP | 19 | provisional |  |
@@ -1297,7 +1297,7 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 | VULKAN | 217 | provisional |  |
 | WARPINE | 57 | provisional | **stable**, time: `WrpTime64`, `WrpGetDateTime64`, `WrpLocalTime64`, `WrpMakeTime64`; **stable**, memory: `WrpAllocMem`, `WrpSetMem`, `WrpQueryMem`; **stable**, the user's locale: `WrpQueryLocale`, `WrpQueryLanguages`; **stable**, which Warpine a program runs on: `WrpQueryVersion`; **stable**, a thread's end: `WrpAtThreadEnd`; **stable**, asynchronous I/O: `WrpIoOpenQueue`, `WrpIoStart`, `WrpIoCollect`, `WrpIoCloseQueue`; **stable**, a notification on the host's desktop: `WrpNotifyHost`; **stable**, what a window takes of the input method: `WrpSetWindowInputType`; **stable**, for language runtimes only: `WrpRegisterUnwindTables`, `WrpDeregisterUnwindTables`, `WrpQueryUnwindTables`, `WrpQueryRuntimeBlock`, `WrpQueryCallbackCaller`, `WrpLeaveCallback`; **private**, the Workplace Shell's: `WrpSetTaskbarWindow`, `WrpSetTaskbarButtonRect`, `WrpQueryPipeClient`, `WrpGrantFile`; **private**, System Setup's: `WrpSetSessionLocale`, `WrpQueryLocaleInfo`, `WrpQueryHostLocale`, `WrpApplyInputMethods`, `WrpClearEngineData`, `WrpQueryEngineLanguages`, `WrpQueryPackageGrants`; **private**, programs get its address from PM: `WrpBuiltinWindowProc`; **retired**, WrpQueryPackage: `WrpQueryPackageInfo`; **retired**, WrpBusGetMessage: `WrpBusReceive`; **retired**, WrpSetSessionLocale: `WrpSetSessionCountry`; **retired**, WrpNotifyHost: `WrpShowHostNotification`, `WrpShowHostNotificationIcon`, `WrpShowHostNotificationEx`; **retired**, WrpIoStart: `WrpIoSubmit`, `WrpIoSubmit2`; **retired**, WrpIoCollect: `WrpIoWait` |
 
-In all 2,524 calls: 1,090 stable, 1,422 provisional, 12 private. Retired: 9.
+In all 2,524 calls: 1,088 stable, 1,424 provisional, 12 private. Retired: 9.
 
 Headers:
 
@@ -1344,7 +1344,7 @@ Each public call of OS/2 up to Warp 4 that is missing, or is a stub, has an answ
 | Module | Before 1.0 | Later | Never |
 |---|---:|---:|---:|
 | DIVE |  | 19 |  |
-| DOSCALLS | 1 | 9 | 32 |
+| DOSCALLS |  | 9 | 32 |
 | HELPMGR |  | 15 |  |
 | KBDCALLS |  |  | 2 |
 | LIBUNI |  |  | 9 |
@@ -1362,7 +1362,7 @@ Each public call of OS/2 up to Warp 4 that is missing, or is a stub, has an answ
 | SOM |  | 9 | 2 |
 | TCP32DLL |  | 1 | 6 |
 | VIOCALLS |  | 4 | 3 |
-| **All** | 1 | 259 | 124 |
+| **All** |  | 259 | 124 |
 
 <!-- missing-calls:end -->
 
@@ -2286,7 +2286,7 @@ a raw ICMPv6 socket sends and receives the message without an IPv6 header and th
 
 | Calls | Errors |
 |---|---|
-| `_getlong`, `_getshort`, `addsockettolist`, `bswap`, `dn_comp`, `dn_expand`, `dn_find`, `dn_skipname`, `endhostent`, `endnetent`, `endprotoent`, `endservent`, `freeaddrinfo`, `gai_strerror`, `gethostent`, `gethostid`, `getnetbyaddr`, `getnetbyname`, `getnetent`, `getprotobyname`, `getprotobynumber`, `getprotoent`, `getservent`, `htonl`, `htons`, `inet_addr`, `inet_lnaof`, `inet_makeaddr`, `inet_netof`, `inet_network`, `inet_ntoa`, `lswap`, `ntohl`, `ntohs`, `psock_errno`, `putlong`, `putshort`, `removesocketfromlist`, `res_init`, `res_mkquery`, `sethostent`, `setnetent`, `setprotoent`, `setservent`, `sock_errno`, `sock_init`, `tcp_h_errno`, `TCPFDIsSet`, `herror`, `hstrerror`, `inet_aton`, `inet_nsap_addr`, `set_errno`, `sock_strerror` | none |
+| `_getlong`, `_getshort`, `addsockettolist`, `bswap`, `dn_comp`, `dn_expand`, `dn_find`, `dn_skipname`, `endhostent`, `endnetent`, `endprotoent`, `endservent`, `freeaddrinfo`, `gai_strerror`, `gethostent`, `gethostid`, `getnetbyaddr`, `getnetbyname`, `getnetent`, `getprotobyname`, `getprotobynumber`, `getprotoent`, `getservent`, `htonl`, `htons`, `inet_addr`, `inet_lnaof`, `inet_makeaddr`, `inet_netof`, `inet_network`, `inet_ntoa`, `lswap`, `ntohl`, `ntohs`, `psock_errno`, `putlong`, `putshort`, `removesocketfromlist`, `res_init`, `res_mkquery`, `sethostent`, `setnetent`, `setprotoent`, `setservent`, `sock_errno`, `sock_init`, `tcp_h_errno`, `TCPFDIsSet`, `herror`, `hstrerror`, `inet_aton`, `inet_nsap_addr`, `set_errno`, `sock_strerror`, `tcp_h_errno1` | none |
 | `accept` | `ECONNABORTED`, `EFAULT`, `EINTR`, `EINVAL`, *`EMFILE`*, `ENOTSOCK`, `EOPNOTSUPP`, `EWOULDBLOCK` |
 | `bind` | *`EACCES`*, `EADDRINUSE`, `EADDRNOTAVAIL`, `EAFNOSUPPORT`, `EFAULT`, `EINVAL`, `ENOTSOCK` |
 | `bsdselect` | *`EFAULT`*, *`EINTR`*, *`EINVAL`*, *`ENOTSOCK`* |
@@ -2409,6 +2409,7 @@ A call reads only as much input as its output can take (`to_ucs_window`, `from_u
   the lengths and `esid` computed from the codepage (SBCS PC 1 / 1, mixed DBCS 1 / 2, UTF-8 1 / 3), the settable fields as `UniSetUconvObject` left them (substitution `UCONV_OPTION_SUBSTITUTE_FROM_UNICODE`, `?` and U+FFFD, `DSPMASK_DATA` at first); `first` gives each byte's character length as a first byte, `other` whether it can follow one; no user-defined ranges.
   `UniSetUconvObject` refuses (`ULS_BADATTR`) a version other than 0, an unknown option or endian, substitution strings longer than their arrays.
   The conversions do not act on the attributes yet.
+  A call with one place it cannot write changes none.
 
 ### LIBUNI (69 of 78 APIs; ADR-0234, 0235)
 
@@ -2894,11 +2895,14 @@ Its ordinals are the public ones of `tcpip32.lib` (bitwiseworks libc's `socket.i
 the socket calls at SO32DLL's numbers (1–30), the utility routines at TCP32DLL's plus 100 (103–154), and TCP/IP 4.21's additions.
 Each is served by the SO32DLL or TCP32DLL call of the same function (`tcpip32.rs`'s `CALLS`, followed by `api_registry::find`), so sockets, `sock_errno` and the resolver are shared:
 a socket made through one module works through the other.
-Before each TCPIP32 call the process's sockaddr layout becomes BSD 4.4's (Open Watcom's headers), so addresses come back with `sin_len`.
+A TCPIP32 call of a name SO32DLL has too, that gives or takes a socket address (`bind`, `accept`, `ioctl` …), makes the process's sockaddr layout BSD 4.4's (Open Watcom's headers), so addresses come back with `sin_len`.
+TCPIP32's other calls leave the layout as it is: a program with SO32DLL's calls and BSD 4.3's addresses may use them.
+The SDK's socket headers declare TCPIP32's own calls for 32-bit programs, by their plain names (`inet_aton`, `socketpair`, `send_file` …).
 
 - **`select` (32)** takes the headers' count-and-array `fd_set` (SO32DLL's `select`); as IBM's TCP/IP 4.21 reference describes it ([`select()`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/tcppr/197_L2_select.html):
   an array, `nfds` unused); bitwiseworks libc names 32 `bsdselect` and passes a bit mask, which is not served.
-- **TCPIP32's own:** `set_errno` (35; the number as `sock_errno` gives it or BSD's own, 0 clears it), `__TCPFDIsSet` (201, the headers' `FD_ISSET`), `inet_aton` (246; 1 or 0, the address in network order).
+- **`tcp_h_errno1` (151)** gives the place of the calling thread's `h_errno`, where Open Watcom's `<netdb.h>` reads it (`h_errno` is `(*tcp_h_errno1())`); what the program writes there holds until the next failed look-up. TCP32DLL's `tcp_h_errno` gives the number.
+- **TCPIP32's own:** `set_errno` (35, provisional: no public page or header describes it; the number as `sock_errno` gives it or BSD's own, 0 clears it), `__TCPFDIsSet` (201, the headers' `FD_ISSET`), `inet_aton` (246; 1 or 0, the address in network order).
 - **Step 3** (ADR-0182):
   - `socketpair` (254): two connected `AF_UNIX` sockets of stream or datagram type, an unnamed host pair that reaches no host path; `AF_INET` / `AF_INET6` are `SOCEOPNOTSUPP` (no pairs, as on BSD), other families `SOCEAFNOSUPPORT`.
   - `accept_and_recv` (256): `accept` on the listening socket, the new socket into `*sock_accex` (which must hold -1: no socket reuse, `SOCEOPNOTSUPP`), the peer's and the local address, then the first block of data; the bytes received.
@@ -5829,7 +5833,7 @@ GpiLoadFonts (400), GpiLoadPublicFonts (622), GpiUnloadPublicFonts (623)
 
 ### Summary
 
-Counts are taken from the static registry (`api_registry.rs`, 1877 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 511 ordinals;
+Counts are taken from the static registry (`api_registry.rs`, 1878 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 511 ordinals;
 `--compat` prints the same counts, and unit tests check this table against them and the PM ones against the dispatch arms).
 A stub accepts the call and does nothing; most return success.
 The counts of *What Stays the Same* are of the calls programs can link (`targets/os2api.def`), so four modules differ there:
@@ -5837,7 +5841,7 @@ VIOCALLS and KBDCALLS by the refused register calls, WARPINE by the thunk progra
 
 | Module | Dispatch | Implemented | Stub | Total |
 |--------|----------|------------:|-----:|------:|
-| DOSCALLS | registry | 172 | 7 | 179 |
+| DOSCALLS | registry | 173 | 6 | 179 |
 | QUECALLS | registry | 8 | 0 | 8 |
 | SESMGR (sessions) | registry | 4 | 0 | 4 |
 | NLS | registry | 4 | 0 | 4 |
@@ -5861,7 +5865,7 @@ VIOCALLS and KBDCALLS by the refused register calls, WARPINE by the thunk progra
 | PMWP (window positions, Workplace objects and classes) | registry | 19 | 0 | 19 |
 | PMWIN | sub-dispatcher | 236 | 0 | 236 |
 | PMGPI | sub-dispatcher | 235 | 3 | 238 |
-| TCPIP32 (TCP/IP 4.21's socket module) | registry | 16 | 0 | 16 |
+| TCPIP32 (TCP/IP 4.21's socket module) | registry | 17 | 0 | 17 |
 | TCPIP64 (WE programs' sockets) | registry | 28 | 0 | 28 |
 | OS2IM (input method calls) | registry | 40 | 7 | 47 |
 | VULKAN (WE programs' Vulkan) | registry | 217 | 0 | 217 |
@@ -5869,7 +5873,7 @@ VIOCALLS and KBDCALLS by the refused register calls, WARPINE by the thunk progra
 | EGL (WE programs' EGL 1.5) | registry | 44 | 0 | 44 |
 | GLESV2 (WE programs' OpenGL ES) | registry | 358 | 0 | 358 |
 | LIBUNI (locales, characters, strings) | registry | 69 | 0 | 69 |
-| **Total** | | **2420** | **31** | **2451** |
+| **Total** | | **2422** | **30** | **2452** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 
@@ -5965,7 +5969,7 @@ It is the way to find them: FS belongs to the thread-local variables ([below](#t
 
 | Modules | Calls | How their pointers are taken |
 |---|---|---|
-| DOSCALLS, QUECALLS, NLS, MSG, UCONV | 181 | at the program's width: where they are, or in the area as copies for the call |
+| DOSCALLS, QUECALLS, NLS, MSG, UCONV | 186 | at the program's width: where they are, or in the area as copies for the call |
 | LIBUNI | its own table | where they are |
 | TCPIP64 (under *Implemented APIs*; not SO32DLL / TCP32DLL) | its own table | where they are; in the area as copies for the call |
 | VIOCALLS, KBDCALLS, MOUCALLS | 95 | where they are; one in the area as a copy for the call |

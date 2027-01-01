@@ -127,6 +127,7 @@ static const HINT_OP *hint_of(const CALL *c)
     if (h) return h;
     const char *name = c->name;
     if (!strncmp(name, "tcpip64_", 8)) name += 8;       /* SO32DLL's, for WE programs */
+    if (!strncmp(name, "tcpip32_", 8)) name += 8;
     h = none;
     for (unsigned i = 0; i < sizeof hints / sizeof hints[0]; i++) {
         if (!strcmp(hints[i].name, name)) h = hints[i].op;

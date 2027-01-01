@@ -34,6 +34,16 @@ extern "C" {
 int APIENTRY ioctl(int s, unsigned long request, void *argp) OS2_IMPORT(tcpip64_ioctl);
 #else
 int APIENTRY ioctl(int s, int cmd, char *data, int lendata);
+
+/* The system's network tables, from TCPIP32 (ADR-0182): _IOR('n', n, char).
+ * Each fills data, of lendata bytes, with its structure of Open Watcom's
+ * <net/if.h>, <netinet/if_ether.h> and <net/route.h>. */
+#define SIOSTATRT    0x40016e2dUL   /* the routes */
+#define SIOSTATIF    0x40016e30UL   /* the interfaces' counters */
+#define SIOSTATAT    0x40016e31UL   /* the interfaces' addresses */
+#define SIOSTATARP   0x40016e32UL   /* the ARP table */
+#define SIOSTATIF42  0x40016e33UL   /* as SIOSTATIF, for 42 interfaces */
+int APIENTRY os2_ioctl(int s, unsigned long cmd, char *data, int lendata) OS2_IMPORT(tcpip32_os2_ioctl);
 #endif
 
 #ifdef __cplusplus

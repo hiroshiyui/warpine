@@ -54,31 +54,11 @@ long no(const void *answer);
 #define BAD(call, rc) S(call, BADF, "no such socket", rc)
 #else
 #define BAD(call, rc) S(call, NOTSOCK, "no such socket", rc)
-/* A call TCPIP32 adds: the SDK has no header for them. */
+/* A call TCPIP32 adds. */
 #define T(call, error, when, rc) shows("tcpip32_", #call, ERRORS, #error, CODE(error), failed(rc), when)
 #define TP(call, error, when, rc) shows("tcpip32_", #call, ERRORS, #error, CODE(error), no(rc), when)
 #define TBAD(call, rc) T(call, NOTSOCK, "no such socket", rc)
-int APIENTRY accept_and_recv(int s, int *new_s, struct sockaddr *peer, int *peer_len, struct sockaddr *local, int *local_len,
-                             void *buf, int len) OS2_IMPORT(tcpip32_accept_and_recv);
-struct sf_parms {
-    void   *header_data;
-    size_t  header_length;
-    int     file_handle;
-    size_t  file_size;
-    int     file_offset;
-    size_t  file_bytes;
-    void   *trailer_data;
-    size_t  trailer_length;
-    size_t  bytes_sent;
-};
-int APIENTRY send_file(int *s, struct sf_parms *parms, int flags) OS2_IMPORT(tcpip32_send_file);
-int APIENTRY socketpair(int domain, int type, int protocol, int *pair) OS2_IMPORT(tcpip32_socketpair);
-int APIENTRY os2_ioctl(int s, unsigned long cmd, char *data, int len) OS2_IMPORT(tcpip32_os2_ioctl);
-struct hostent * APIENTRY gethostbyname2(const char *name, int af) OS2_IMPORT(tcpip32_gethostbyname2);
-char * APIENTRY inet_neta(unsigned long src, char *dst, size_t size) OS2_IMPORT(tcpip32_inet_neta);
-char * APIENTRY inet_net_ntop(int af, const void *src, int bits, char *dst, size_t size) OS2_IMPORT(tcpip32_inet_net_ntop);
-int APIENTRY inet_net_pton(int af, const char *src, void *dst, size_t size) OS2_IMPORT(tcpip32_inet_net_pton);
-char * APIENTRY inet_nsap_ntoa(int len, const unsigned char *binary, char *ascii) OS2_IMPORT(tcpip32_inet_nsap_ntoa);
+/* Provisional: the SDK has no header for it. */
 int APIENTRY bsdselect(int nfds, unsigned long *r, unsigned long *w, unsigned long *e, struct timeval *t) OS2_IMPORT(bsdselect);
 #endif
 

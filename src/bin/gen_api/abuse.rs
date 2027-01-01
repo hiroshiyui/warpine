@@ -10,7 +10,7 @@
 //! record's list of calls without a prototype; any other is an error.
 
 use super::marks::api_marks::{parse, MARKS};
-use super::record::{all_headers, carried_words, Stable, CARRIED, NO_PROTOTYPE, SAME_AS};
+use super::record::{all_headers, carried_words, Stable, CARRIED, SAME_AS};
 use super::rust_sys::{parse_type, run_clang, top_level_files, Arch, CTy};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -64,7 +64,7 @@ fn we_lacks(module: &str, call: &str) -> bool {
 fn made_elsewhere(stable: &Stable, module: &str, name: &str, arch: Arch) -> Option<&'static str> {
     let made = |m: &'static str, n: &str| stable.calls.iter().any(|c| c.0 == m && c.1 == n && stable.call(m, n)).then_some(m);
     match (module, arch) {
-        ("TCPIP32", _) => name.strip_prefix(SAME_AS).and_then(|n| made("SO32DLL", n).or_else(|| made("TCP32DLL", n))),
+        ("TCPIP32", _) => name.strip_prefix(SAME_AS).and_then(|n| made("SO32DLL", n).or_else(|| made("TCP32DLL", n)).or_else(|| made("TCP32DLL", &format!("_{n}")))),
         ("SO32DLL" | "TCP32DLL", Arch::X86_64) => made("TCPIP64", &format!("tcpip64_{name}")),
         _ => None,
     }
@@ -144,8 +144,8 @@ impl Types {
     fn arg(&self, name: &str, text: &str, arch: Arch) -> Result<Arg, String> {
         let written = parse_type(text)?;
         let (t, mut handle) = self.look(&written);
-        // The sockets' `int s`.
-        if name == "s" && handle.is_none() && matches!(&t, CTy::Named { name, .. } if name == "int") { handle = Some("SOCKET".to_owned()); }
+        // The sockets' `int s` (`accept_and_recv`'s `long s`).
+        if name == "s" && handle.is_none() && matches!(&t, CTy::Named { name, .. } if name == "int" || name == "long") { handle = Some("SOCKET".to_owned()); }
         // `typedef LHANDLE HFILE, *PHFILE`: the name says what it points to.
         let pointed = match &written {
             CTy::Named { name, .. } => name.strip_prefix('P').filter(|n| is_handle(n)).map(str::to_owned),
@@ -218,7 +218,7 @@ fn rows(clang: &str, include: &Path, arch: Arch, stable: &Stable, source: &str) 
             if let Ok(t) = parse_type(written) { types.0.insert(name.to_owned(), t); }
             continue;
         }
-        if d["kind"] != "FunctionDecl" || name.starts_with("__") || name.starts_with("_os2p_") || !file.starts_with(&root) { continue; }
+        if d["kind"] != "FunctionDecl" || name.starts_with("_os2p_") || !file.starts_with(&root) { continue; }
         let link = d["mangledName"].as_str().unwrap_or(name);
         // The calls of the def it is.
         let same = |n: &str| n == link || n == name || n.strip_prefix(SAME_AS).is_some_and(|n| n == link || n == name);
@@ -290,7 +290,7 @@ fn generate(clang: &str, calls: &[(&str, &str, u32)], include: &Path) -> Result<
         let key = ((*module).to_owned(), (*name).to_owned());
         let (a, b) = (lx.get(&key), we.get(&key));
         if a.is_none() && b.is_none() {
-            if NO_PROTOTYPE.contains(name) { left += 1; } else { problems.push(format!("{module}.{name}: no header declares it")); }
+            problems.push(format!("{module}.{name}: no header declares it"));
             continue;
         }
         let mut of = |r: Option<&Result<String, String>>| match r {

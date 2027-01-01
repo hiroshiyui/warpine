@@ -681,15 +681,15 @@ static REGISTRY: &[ApiEntry] = &[
     ApiEntry { ordinal: UCONV_BASE + 4, module: "UCONV", name: "UniFreeUconvObject",   argc: 1,
                handler: |l,_v,_i,a| ApiResult::Normal(l.uni_free_uconv_object(a[0])) },
     ApiEntry { ordinal: UCONV_BASE + 7, module: "UCONV", name: "UniQueryUconvObject", argc: 6,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.uni_query_uconv_object(a[0],a[1],a[2],a[3],a[4],a[5])) },
+               handler: |l,_v,_i,a| ApiResult::Normal(l.uni_query_uconv_object(a[0],GuestPtr::narrow(a[1]),a[2].into(),GuestPtr::narrow(a[3]),GuestPtr::narrow(a[4]),GuestPtr::narrow(a[5]))) },
     ApiEntry { ordinal: UCONV_BASE + 8, module: "UCONV", name: "UniSetUconvObject",   argc: 2,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.uni_set_uconv_object(a[0],a[1])) },
+               handler: |l,_v,_i,a| ApiResult::Normal(l.uni_set_uconv_object(a[0],GuestPtr::narrow(a[1]))) },
     ApiEntry { ordinal: UCONV_BASE + 10, module: "UCONV", name: "UniMapCpToUcsCp",    argc: 3,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.uni_map_cp_to_ucs_cp(a[0],a[1],a[2])) },
+               handler: |l,_v,_i,a| ApiResult::Normal(l.uni_map_cp_to_ucs_cp(a[0],GuestPtr::narrow(a[1]),a[2].into())) },
     ApiEntry { ordinal: UCONV_BASE + 11, module: "UCONV", name: "UniStrFromUcs",      argc: 4,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.uni_str_from_ucs(a[0],a[1],a[2],a[3])) },
+               handler: |l,_v,_i,a| ApiResult::Normal(l.uni_str_from_ucs(a[0],GuestPtr::narrow(a[1]),GuestPtr::narrow(a[2]),a[3])) },
     ApiEntry { ordinal: UCONV_BASE + 12, module: "UCONV", name: "UniStrToUcs",        argc: 4,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.uni_str_to_ucs(a[0],a[1],a[2],a[3])) },
+               handler: |l,_v,_i,a| ApiResult::Normal(l.uni_str_to_ucs(a[0],GuestPtr::narrow(a[1]),GuestPtr::narrow(a[2]),a[3])) },
 
     // ── SO32DLL — OS/2 TCP/IP 4.0 socket calls (base SO32DLL_BASE = 13312) ───
     // Public ordinals (ADR-0173): bitwiseworks libc's import lists of TCP/IP 4.0,
@@ -3001,7 +3001,6 @@ const STUB_ORDINALS: &[u32] = &[
     285,  // DosFSCtl: one function (else an error)
     317,  // DosDebug (an error)
     415,  // DosShutdown (an error)
-    212,  // DosError: no pop-ups to switch
     284,  // DosDevIOCtl: no device has a function (an error)
     368,  // DosQuerySysState (an error)
     // SOM entries no source describes (metrics).
@@ -3319,7 +3318,7 @@ mod tests {
             assert!(!super::STUB_ORDINALS.contains(&ord), "ordinal {ord} is implemented");
         }
         let report = super::compat_report();
-        assert!(report.contains("DOSCALLS  (172 implemented, 7 stub), stable"), "{report}");
+        assert!(report.contains("DOSCALLS  (173 implemented, 6 stub), stable"), "{report}");
         // The program list is built (WPProgram objects), all six calls of it.
         assert!(report.contains("PMSHAPI  (29 implemented, 0 stub), stable"), "{report}");
     }

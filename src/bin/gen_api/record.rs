@@ -25,17 +25,6 @@ pub const RECORD: &str = "targets/api_record.txt";
 /// it is (ADR-0243 rule 4).
 pub const CARRIED: &str = "sdk/libc";
 
-/// Stable calls no header declares, so the record holds their ordinals only.
-/// The list gets shorter, never longer.
-pub const NO_PROTOTYPE: [&str; 30] = [
-    "DosQueryFileMode16", "DosRawReadNPipe", "DosRawWriteNPipe", "DosFlatToSel", "DosSelToFlat", "UniQueryUconvObject",
-    "UniSetUconvObject", "UniMapCpToUcsCp", "UniStrFromUcs", "UniStrToUcs", "bsdselect",
-    "tcpip32_set_errno", "tcpip32_getshort", "tcpip32_getlong", "tcpip32_tcp_h_errno1",
-    "tcpip32_os2_ioctl", "tcpip32_TCPFDIsSet", "tcpip32_herror", "tcpip32_hstrerror", "tcpip32_gethostbyname2",
-    "tcpip32_inet_aton", "tcpip32_inet_neta", "tcpip32_inet_net_ntop", "tcpip32_inet_net_pton", "tcpip32_inet_nsap_addr",
-    "tcpip32_inet_nsap_ntoa", "tcpip32_socketpair", "tcpip32_sock_strerror", "tcpip32_accept_and_recv", "tcpip32_send_file",
-];
-
 /// TCPIP32's calls are SO32DLL's and TCP32DLL's, under this prefix in the def.
 pub const SAME_AS: &str = "tcpip32_";
 
@@ -388,7 +377,7 @@ fn read_headers(record: &mut Record, clang: &str, include: &Path, arch: Arch, st
         let name = d["name"].as_str().unwrap_or("");
         let link = d["mangledName"].as_str().unwrap_or(name);
         match d["kind"].as_str().unwrap_or("") {
-            "FunctionDecl" if !name.starts_with("__") && stable.function(header, name, link) => {
+            "FunctionDecl" if (!name.starts_with("__") || stable.calls.iter().any(|c| c.1 == link)) && stable.function(header, name, link) => {
                 let link = if link == name { String::new() } else { format!(" as {link}") };
                 let value = seen.plain_of(d)? + &link;
                 named.push_str(&format!(" {value} "));
@@ -540,7 +529,7 @@ fn now(clang: &str, calls: &[(&str, &str, u32)], include: &Path, marks: &str) ->
 }
 
 /// What the marks call stable and the headers do not say: a call without a
-/// prototype that [`NO_PROTOTYPE`] does not name, and a constant.
+/// prototype, and a constant.
 fn gaps(record: &Record, stable: &Stable) -> Vec<String> {
     let of = |kind: &str| -> BTreeSet<&str> { record.items.keys().filter(|(k, _)| KINDS[*k] == kind).map(|(_, n)| n.as_str()).collect() };
     let prototypes = of("call");
@@ -548,12 +537,11 @@ fn gaps(record: &Record, stable: &Stable) -> Vec<String> {
     let mut gaps = Vec::new();
     for (module, name, _) in stable.calls {
         if !stable.call(module, name) { continue; }
-        let declared = [name, name.strip_prefix(SAME_AS).unwrap_or(name)].iter().any(|n| prototypes.contains(n) || linked.contains(n));
-        match (declared, NO_PROTOTYPE.contains(name)) {
-            (false, false) => gaps.push(format!("{module}.{name} is stable, and no header declares it")),
-            (true, true) => gaps.push(format!("{name} has a prototype now: take it off NO_PROTOTYPE")),
-            _ => {}
-        }
+        // `_getshort` and `_getlong` lose their `_` after the prefix.
+        let plain = name.strip_prefix(SAME_AS).unwrap_or(name);
+        let underscored = format!("_{plain}");
+        let declared = [*name, plain, underscored.as_str()].iter().any(|n| prototypes.contains(n) || linked.contains(n));
+        if !declared { gaps.push(format!("{module}.{name} is stable, and no header declares it")); }
     }
     // A macro that is an expression at one width only names something the
     // other lacks.

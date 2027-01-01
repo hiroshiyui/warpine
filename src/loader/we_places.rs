@@ -215,6 +215,12 @@ static HINTS: &[Hint] = &[
     Hint { name: "UniUconvToUcs", sizes: &[(0, 8), (1, 8), (2, 8), (3, 8), (4, 8), (5, 8)], ..H },
     Hint { name: "UniUconvFromUcs", sizes: &[(0, 8), (1, 8), (2, 8), (3, 8), (4, 8), (5, 8)], ..H },
     Hint { name: "UniFreeUconvObject", sizes: &[(0, 8)], ..H },
+    Hint { name: "UniMapCpToUcsCp", values: &[(0, Lit(850)), (2, Lit(16))], sizes: &[(1, 32)], ..H },
+    // The object's place is no object: they say so alike.
+    Hint { name: "UniQueryUconvObject", values: &[(2, Lit(60))], sizes: &[(0, 8), (1, 60), (3, 256), (4, 256), (5, 128)], ..H },
+    Hint { name: "UniSetUconvObject", sizes: &[(0, 8)], ..H },
+    Hint { name: "UniStrFromUcs", values: &[(3, Lit(8))], sizes: &[(0, 8), (1, 8)], ..H },
+    Hint { name: "UniStrToUcs", values: &[(3, Lit(8))], sizes: &[(0, 8), (1, 16)], strings: &[(2, "text")], ..H },
     // A pool in the argument's own data, set, used and ended by the four
     // calls in their order: the first block lies past the 64 control bytes.
     Hint { name: "DosSubSetMem", values: &[(1, Lit(DOSSUB_INIT)), (2, Lit(1024))], sizes: &[(0, 1024)], ..H },

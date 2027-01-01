@@ -936,6 +936,11 @@ H(UconvObject)
     { "UniUconvToUcs", F(UniUconvToUcs), M_UCONV, R_CODE, T_NONE, 6, { { K_HANDLE, T_UconvObject, 0, "uobj" }, { K_POINTER_OUT, T_NONE, sizeof(*(void **)0), "inbuf" }, { K_DATA, T_NONE, sizeof(*(size_t *)0), "inbytesleft" }, { K_POINTER_OUT, T_NONE, sizeof(*(UniChar **)0), "ucsbuf" }, { K_DATA, T_NONE, sizeof(*(size_t *)0), "UniCharsleft" }, { K_DATA, T_NONE, sizeof(*(size_t *)0), "nonidentical" }, } },
     { "UniUconvFromUcs", F(UniUconvFromUcs), M_UCONV, R_CODE, T_NONE, 6, { { K_HANDLE, T_UconvObject, 0, "uobj" }, { K_POINTER_OUT, T_NONE, sizeof(*(UniChar **)0), "ucsbuf" }, { K_DATA, T_NONE, sizeof(*(size_t *)0), "UniCharsleft" }, { K_POINTER_OUT, T_NONE, sizeof(*(void **)0), "outbuf" }, { K_DATA, T_NONE, sizeof(*(size_t *)0), "outbytesleft" }, { K_DATA, T_NONE, sizeof(*(size_t *)0), "nonidentical" }, } },
     { "UniFreeUconvObject", F(UniFreeUconvObject), M_UCONV, R_CODE, T_NONE, 1, { { K_HANDLE, T_UconvObject, 0, "uobj" }, } },
+    { "UniQueryUconvObject", F(UniQueryUconvObject), M_UCONV, R_CODE, T_NONE, 6, { { K_HANDLE, T_UconvObject, 0, "uobj" }, { K_DATA, T_NONE, sizeof(*(uconv_attribute_t *)0), "attr" }, { K_SIZE, T_NONE, 0, "size" }, { K_DATA, T_NONE, 0, "first" }, { K_DATA, T_NONE, 0, "other" }, { K_DATA, T_NONE, 0, "udcrange" }, } },
+    { "UniSetUconvObject", F(UniSetUconvObject), M_UCONV, R_CODE, T_NONE, 2, { { K_HANDLE, T_UconvObject, 0, "uobj" }, { K_DATA, T_NONE, sizeof(*(uconv_attribute_t *)0), "attr" }, } },
+    { "UniMapCpToUcsCp", F(UniMapCpToUcsCp), M_UCONV, R_CODE, T_NONE, 3, { { K_VALUE, T_NONE, 0, "code_page" }, { K_DATA, T_NONE, sizeof(*(UniChar *)0), "code_set" }, { K_VALUE, T_NONE, 0, "n" }, } },
+    { "UniStrFromUcs", F(UniStrFromUcs), M_UCONV, R_CODE, T_NONE, 4, { { K_HANDLE, T_UconvObject, 0, "uobj" }, { K_DATA, T_NONE, 0, "str" }, { K_DATA, T_NONE, sizeof(*(UniChar *)0), "ucs" }, { K_SIZE, T_NONE, 0, "size" }, } },
+    { "UniStrToUcs", F(UniStrToUcs), M_UCONV, R_CODE, T_NONE, 4, { { K_HANDLE, T_UconvObject, 0, "uobj" }, { K_DATA, T_NONE, sizeof(*(UniChar *)0), "ucs" }, { K_DATA, T_NONE, 0, "str" }, { K_SIZE, T_NONE, 0, "size" }, } },
     { "DosInsertMessage", F(DosInsertMessage), M_MSG, R_CODE, T_NONE, 7, { { K_POINTER_OUT, T_NONE, sizeof(*(PCHAR *)0), "pTable" }, { K_VALUE, T_NONE, 0, "cTable" }, { K_TEXT, T_NONE, 0, "pszMsg" }, { K_SIZE, T_NONE, 0, "cbMsg" }, { K_DATA, T_NONE, 0, "pBuf" }, { K_SIZE, T_NONE, 0, "cbBuf" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pcbMsg" }, } },
     { "DosPutMessage", F(DosPutMessage), M_MSG, R_CODE, T_NONE, 3, { { K_HANDLE, T_HFILE, 0, "hfile" }, { K_SIZE, T_NONE, 0, "cbMsg" }, { K_TEXT, T_NONE, 0, "pBuf" }, } },
     { "DosGetMessage", F(DosGetMessage), M_MSG, R_CODE, T_NONE, 7, { { K_POINTER_OUT, T_NONE, sizeof(*(PCHAR *)0), "pTable" }, { K_VALUE, T_NONE, 0, "cTable" }, { K_DATA, T_NONE, 0, "pBuf" }, { K_SIZE, T_NONE, 0, "cbBuf" }, { K_VALUE, T_NONE, 0, "msgnumber" }, { K_TEXT, T_NONE, 0, "pszFile" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pcbMsg" }, } },
@@ -1380,21 +1385,71 @@ H(UconvObject)
     /* tcpip32_dn_comp: TCP32DLL's entry serves it. */
     /* tcpip32_dn_skipname: TCP32DLL's entry serves it. */
     /* tcpip32_dn_find: TCP32DLL's entry serves it. */
+    /* tcpip32_getshort: TCP32DLL's entry serves it. */
+    /* tcpip32_getlong: TCP32DLL's entry serves it. */
     /* tcpip32_putshort: TCP32DLL's entry serves it. */
     /* tcpip32_putlong: TCP32DLL's entry serves it. */
     /* tcpip32_res_init: TCP32DLL's entry serves it. */
     /* tcpip32_res_mkquery: TCP32DLL's entry serves it. */
     /* tcpip32_res_send: TCP32DLL's entry serves it. */
     /* tcpip32_gethostname: TCP32DLL's entry serves it. */
+#ifndef __x86_64__
+    { "tcpip32_tcp_h_errno1", F(tcp_h_errno1), M_TCPIP32, R_POINTER, T_NONE, 0, { { 0, 0, 0, 0 } } },
+#endif
     /* tcpip32_res_search: TCP32DLL's entry serves it. */
     /* tcpip32_res_query: TCP32DLL's entry serves it. */
     /* tcpip32_res_querydomain: TCP32DLL's entry serves it. */
+#ifndef __x86_64__
+    { "tcpip32_os2_ioctl", F(os2_ioctl), M_TCPIP32, R_VALUE, T_NONE, 4, { { K_HANDLE, T_SOCKET, 0, "s" }, { K_VALUE, T_NONE, 0, "cmd" }, { K_DATA, T_NONE, 0, "data" }, { K_VALUE, T_NONE, 0, "lendata" }, } },
+#endif
+#ifndef __x86_64__
+    { "tcpip32_TCPFDIsSet", F(__TCPFDIsSet), M_TCPIP32, R_VALUE, T_NONE, 2, { { K_VALUE, T_NONE, 0, "fd" }, { K_DATA, T_NONE, sizeof(*(fd_set *)0), "set" }, } },
+#endif
     /* tcpip32_htonl: TCP32DLL's entry serves it. */
     /* tcpip32_ntohl: TCP32DLL's entry serves it. */
     /* tcpip32_htons: TCP32DLL's entry serves it. */
     /* tcpip32_ntohs: TCP32DLL's entry serves it. */
+#ifndef __x86_64__
+    { "tcpip32_herror", F(herror), M_TCPIP32, R_NONE, T_NONE, 1, { { K_TEXT, T_NONE, 0, "s" }, } },
+#endif
+#ifndef __x86_64__
+    { "tcpip32_hstrerror", F(hstrerror), M_TCPIP32, R_POINTER, T_NONE, 1, { { K_VALUE, T_NONE, 0, "error" }, } },
+#endif
+#ifndef __x86_64__
+    { "tcpip32_gethostbyname2", F(gethostbyname2), M_TCPIP32, R_POINTER, T_NONE, 2, { { K_TEXT, T_NONE, 0, "name" }, { K_VALUE, T_NONE, 0, "af" }, } },
+#endif
+#ifndef __x86_64__
+    { "tcpip32_inet_aton", F(inet_aton), M_TCPIP32, R_VALUE, T_NONE, 2, { { K_TEXT, T_NONE, 0, "cp" }, { K_DATA, T_NONE, sizeof(*(struct in_addr *)0), "addr" }, } },
+#endif
+#ifndef __x86_64__
+    { "tcpip32_inet_neta", F(inet_neta), M_TCPIP32, R_POINTER, T_NONE, 3, { { K_VALUE, T_NONE, 0, "net" }, { K_DATA, T_NONE, 0, "dst" }, { K_SIZE, T_NONE, 0, "size" }, } },
+#endif
+#ifndef __x86_64__
+    { "tcpip32_inet_net_ntop", F(inet_net_ntop), M_TCPIP32, R_POINTER, T_NONE, 5, { { K_VALUE, T_NONE, 0, "af" }, { K_INPUT, T_NONE, 0, "src" }, { K_VALUE, T_NONE, 0, "bits" }, { K_DATA, T_NONE, 0, "dst" }, { K_SIZE, T_NONE, 0, "size" }, } },
+#endif
+#ifndef __x86_64__
+    { "tcpip32_inet_net_pton", F(inet_net_pton), M_TCPIP32, R_VALUE, T_NONE, 4, { { K_VALUE, T_NONE, 0, "af" }, { K_TEXT, T_NONE, 0, "src" }, { K_DATA, T_NONE, 0, "dst" }, { K_SIZE, T_NONE, 0, "size" }, } },
+#endif
     /* tcpip32_inet_pton: TCP32DLL's entry serves it. */
     /* tcpip32_inet_ntop: TCP32DLL's entry serves it. */
+#ifndef __x86_64__
+    { "tcpip32_inet_nsap_addr", F(inet_nsap_addr), M_TCPIP32, R_VALUE, T_NONE, 3, { { K_TEXT, T_NONE, 0, "ascii" }, { K_DATA, T_NONE, 0, "binary" }, { K_SIZE, T_NONE, 0, "maxlen" }, } },
+#endif
+#ifndef __x86_64__
+    { "tcpip32_inet_nsap_ntoa", F(inet_nsap_ntoa), M_TCPIP32, R_POINTER, T_NONE, 3, { { K_SIZE, T_NONE, 0, "binlen" }, { K_INPUT, T_NONE, 0, "binary" }, { K_DATA, T_NONE, 0, "ascii" }, } },
+#endif
+#ifndef __x86_64__
+    { "tcpip32_socketpair", F(socketpair), M_TCPIP32, R_VALUE, T_NONE, 4, { { K_VALUE, T_NONE, 0, "domain" }, { K_VALUE, T_NONE, 0, "type" }, { K_VALUE, T_NONE, 0, "protocol" }, { K_DATA, T_NONE, sizeof(*(int *)0), "sv" }, } },
+#endif
+#ifndef __x86_64__
+    { "tcpip32_sock_strerror", F(sock_strerror), M_TCPIP32, R_POINTER, T_NONE, 1, { { K_VALUE, T_NONE, 0, "error" }, } },
+#endif
+#ifndef __x86_64__
+    { "tcpip32_accept_and_recv", F(accept_and_recv), M_TCPIP32, R_VALUE, T_NONE, 8, { { K_HANDLE, T_SOCKET, 0, "s" }, { K_DATA, T_NONE, sizeof(*(long *)0), "accepted" }, { K_DATA, T_NONE, sizeof(*(struct sockaddr *)0), "name" }, { K_DATA, T_NONE, sizeof(*(long *)0), "namelen" }, { K_DATA, T_NONE, sizeof(*(struct sockaddr *)0), "local" }, { K_DATA, T_NONE, sizeof(*(long *)0), "locallen" }, { K_DATA, T_NONE, 0, "buf" }, { K_SIZE, T_NONE, 0, "len" }, } },
+#endif
+#ifndef __x86_64__
+    { "tcpip32_send_file", F(send_file), M_TCPIP32, R_VALUE, T_NONE, 3, { { K_DATA, T_NONE, sizeof(*(int *)0), "s" }, { K_DATA, T_NONE, sizeof(*(struct sf_parms *)0), "parms" }, { K_FLAGS, T_NONE, 0, "flags" }, } },
+#endif
     { "UniQueryLocaleObject", F(UniQueryLocaleObject), M_LIBUNI, R_CODE, T_NONE, 4, { { K_HANDLE, T_LocaleObject, 0, "locale" }, { K_VALUE, T_NONE, 0, "category" }, { K_VALUE, T_NONE, 0, "type" }, { K_POINTER_OUT, T_NONE, sizeof(*(void **)0), "name" }, } },
     { "UniCreateLocaleObject", F(UniCreateLocaleObject), M_LIBUNI, R_CODE, T_NONE, 3, { { K_VALUE, T_NONE, 0, "type" }, { K_INPUT, T_NONE, 0, "spec" }, { K_HANDLE_OUT, T_LocaleObject, sizeof(*(LocaleObject *)0), "locale" }, } },
     { "UniFreeLocaleObject", F(UniFreeLocaleObject), M_LIBUNI, R_CODE, T_NONE, 1, { { K_HANDLE, T_LocaleObject, 0, "locale" }, } },

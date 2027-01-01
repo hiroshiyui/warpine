@@ -11,6 +11,7 @@
 #ifndef WARPINE_SYS_SOCKET_H
 #define WARPINE_SYS_SOCKET_H
 
+#include <stddef.h>
 #include <types.h>
 
 #ifdef __cplusplus
@@ -22,8 +23,10 @@ extern "C" {
 #define SOCK_RAW       3
 
 #define AF_UNSPEC      0
+#define AF_UNIX        1   /* socketpair's: two ends in one process */
 #define AF_INET        2
 #define PF_UNSPEC      AF_UNSPEC
+#define PF_UNIX        AF_UNIX
 #define PF_INET        AF_INET
 /* IPv6, Warpine's extension (ADR-0181): Open Watcom's sys/socket.h's
  * value (BSD's). */
@@ -63,6 +66,7 @@ typedef unsigned short sa_family_t;
 #define MSG_DONTROUTE  0x4
 #define MSG_WAITALL    0x80
 #define MSG_DONTWAIT   0x100
+#define MSG_CLOSE      0x800   /* send_file: close the socket after */
 
 #define SOMAXCONN      5
 
@@ -85,7 +89,6 @@ struct linger {
 };
 
 #if defined(__x86_64__)
-#include <stddef.h>
 #ifndef WARPINE_SSIZE_T
 #define WARPINE_SSIZE_T
 typedef long ssize_t;
@@ -139,6 +142,30 @@ int APIENTRY removesocketfromlist(int s);
 int APIENTRY sock_errno(void);
 void APIENTRY psock_errno(char *s);
 int APIENTRY sock_init(void);
+
+/* What only TCPIP32 has, TCP/IP 4.1's module (ADR-0182): its calls take the
+ * sockets of those above. */
+
+/* What send_file sends: a header, file_bytes of the file from file_offset
+ * (-1: to its end), a trailer. It brings the members up to date as it goes. */
+struct sf_parms {
+    void  *header_data;
+    size_t header_length;
+    int    file_handle;
+    size_t file_size;
+    int    file_offset;
+    size_t file_bytes;
+    void  *trailer_data;
+    size_t trailer_length;
+    size_t bytes_sent;
+};
+/* 0: all sent; 1: interrupted, call it again; -1: an error. */
+int APIENTRY send_file(int *s, struct sf_parms *parms, int flags) OS2_IMPORT(tcpip32_send_file);
+/* accept, then recv on the new socket, which *accepted (-1 before) gets. */
+int APIENTRY accept_and_recv(long s, long *accepted, struct sockaddr *name, long *namelen, struct sockaddr *local, long *locallen, caddr_t buf, size_t len) OS2_IMPORT(tcpip32_accept_and_recv);
+int APIENTRY socketpair(int domain, int type, int protocol, int *sv) OS2_IMPORT(tcpip32_socketpair);
+/* A SOCE* number's text, which the next call overwrites. */
+char * APIENTRY sock_strerror(int error) OS2_IMPORT(tcpip32_sock_strerror);
 #endif
 
 #ifdef __cplusplus

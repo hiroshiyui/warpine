@@ -66,6 +66,12 @@ const _: () = {
 };
 
 #[cfg(target_arch = "x86")]
+unsafe extern "C" {
+    #[link_name = "tcpip32_TCPFDIsSet"]
+    pub fn __TCPFDIsSet(fd: i32, set: *mut fd_set) -> i32;
+}
+
+#[cfg(target_arch = "x86")]
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct timeval {
@@ -362,6 +368,59 @@ unsafe extern "C" {
 }
 
 #[cfg(target_arch = "x86")]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct sf_parms {
+    pub header_data: *mut core::ffi::c_void,
+    pub header_length: usize,
+    pub file_handle: i32,
+    pub file_size: usize,
+    pub file_offset: i32,
+    pub file_bytes: usize,
+    pub trailer_data: *mut core::ffi::c_void,
+    pub trailer_length: usize,
+    pub bytes_sent: usize,
+}
+#[cfg(target_arch = "x86")]
+const _: () = {
+    assert!(size_of::<sf_parms>() == 36);
+    assert!(align_of::<sf_parms>() == 4);
+    assert!(offset_of!(sf_parms, header_data) == 0);
+    assert!(offset_of!(sf_parms, header_length) == 4);
+    assert!(offset_of!(sf_parms, file_handle) == 8);
+    assert!(offset_of!(sf_parms, file_size) == 12);
+    assert!(offset_of!(sf_parms, file_offset) == 16);
+    assert!(offset_of!(sf_parms, file_bytes) == 20);
+    assert!(offset_of!(sf_parms, trailer_data) == 24);
+    assert!(offset_of!(sf_parms, trailer_length) == 28);
+    assert!(offset_of!(sf_parms, bytes_sent) == 32);
+};
+
+#[cfg(target_arch = "x86")]
+unsafe extern "C" {
+    #[link_name = "tcpip32_send_file"]
+    pub fn send_file(s: *mut i32, parms: *mut sf_parms, flags: i32) -> i32;
+}
+
+#[cfg(target_arch = "x86")]
+unsafe extern "C" {
+    #[link_name = "tcpip32_accept_and_recv"]
+    pub fn accept_and_recv(s: i32, accepted: *mut i32, name: *mut sockaddr, namelen: *mut i32, local: *mut sockaddr, locallen: *mut i32, buf: caddr_t, len: usize) -> i32;
+}
+
+#[cfg(target_arch = "x86")]
+unsafe extern "C" {
+    #[link_name = "tcpip32_socketpair"]
+    pub fn socketpair(domain: i32, r#type: i32, protocol: i32, sv: *mut i32) -> i32;
+}
+
+#[cfg(target_arch = "x86")]
+unsafe extern "C" {
+    #[link_name = "tcpip32_sock_strerror"]
+    pub fn sock_strerror(error: i32) -> *mut i8;
+}
+
+#[cfg(target_arch = "x86")]
 pub type in_addr_t = u_long;
 #[cfg(target_arch = "x86_64")]
 pub type in_addr_t = u32;
@@ -537,6 +596,42 @@ unsafe extern "C" {
 unsafe extern "C" {
     #[link_name = "tcpip64_inet_ntop"]
     pub fn inet_ntop(af: i32, src: *const core::ffi::c_void, dst: *mut i8, size: socklen_t) -> *const i8;
+}
+
+#[cfg(target_arch = "x86")]
+unsafe extern "C" {
+    #[link_name = "tcpip32_inet_aton"]
+    pub fn inet_aton(cp: *const i8, addr: *mut in_addr) -> i32;
+}
+
+#[cfg(target_arch = "x86")]
+unsafe extern "C" {
+    #[link_name = "tcpip32_inet_neta"]
+    pub fn inet_neta(net: u_long, dst: *mut i8, size: usize) -> *mut i8;
+}
+
+#[cfg(target_arch = "x86")]
+unsafe extern "C" {
+    #[link_name = "tcpip32_inet_net_ntop"]
+    pub fn inet_net_ntop(af: i32, src: *const core::ffi::c_void, bits: i32, dst: *mut i8, size: usize) -> *mut i8;
+}
+
+#[cfg(target_arch = "x86")]
+unsafe extern "C" {
+    #[link_name = "tcpip32_inet_net_pton"]
+    pub fn inet_net_pton(af: i32, src: *const i8, dst: *mut core::ffi::c_void, size: usize) -> i32;
+}
+
+#[cfg(target_arch = "x86")]
+unsafe extern "C" {
+    #[link_name = "tcpip32_inet_nsap_addr"]
+    pub fn inet_nsap_addr(ascii: *const i8, binary: *mut u_char, maxlen: i32) -> u_int;
+}
+
+#[cfg(target_arch = "x86")]
+unsafe extern "C" {
+    #[link_name = "tcpip32_inet_nsap_ntoa"]
+    pub fn inet_nsap_ntoa(binlen: i32, binary: *const u_char, ascii: *mut i8) -> *mut i8;
 }
 
 unsafe extern "C" {
@@ -736,6 +831,30 @@ unsafe extern "C" {
 }
 
 #[cfg(target_arch = "x86")]
+unsafe extern "C" {
+    #[link_name = "tcpip32_gethostbyname2"]
+    pub fn gethostbyname2(name: *const i8, af: i32) -> *mut hostent;
+}
+
+#[cfg(target_arch = "x86")]
+unsafe extern "C" {
+    #[link_name = "tcpip32_herror"]
+    pub fn herror(s: *const i8);
+}
+
+#[cfg(target_arch = "x86")]
+unsafe extern "C" {
+    #[link_name = "tcpip32_hstrerror"]
+    pub fn hstrerror(error: i32) -> *const i8;
+}
+
+#[cfg(target_arch = "x86")]
+unsafe extern "C" {
+    #[link_name = "tcpip32_tcp_h_errno1"]
+    pub fn tcp_h_errno1() -> *mut i32;
+}
+
+#[cfg(target_arch = "x86")]
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct addrinfo {
@@ -836,6 +955,12 @@ unsafe extern "C" {
 unsafe extern "C" {
     #[link_name = "tcpip64_ioctl"]
     pub fn ioctl(s: i32, request: u64, argp: *mut core::ffi::c_void) -> i32;
+}
+
+#[cfg(target_arch = "x86")]
+unsafe extern "C" {
+    #[link_name = "tcpip32_os2_ioctl"]
+    pub fn os2_ioctl(s: i32, cmd: u32, data: *mut i8, lendata: i32) -> i32;
 }
 
 #[cfg(target_arch = "x86")]
@@ -1093,8 +1218,10 @@ pub const SOCK_STREAM: ULONG = 1;
 pub const SOCK_DGRAM: ULONG = 2;
 pub const SOCK_RAW: ULONG = 3;
 pub const AF_UNSPEC: ULONG = 0;
+pub const AF_UNIX: ULONG = 1;
 pub const AF_INET: ULONG = 2;
 pub const PF_UNSPEC: ULONG = 0;
+pub const PF_UNIX: ULONG = 1;
 pub const PF_INET: ULONG = 2;
 pub const AF_INET6: ULONG = 24;
 pub const PF_INET6: ULONG = 24;
@@ -1123,6 +1250,7 @@ pub const MSG_PEEK: ULONG = 0x2;
 pub const MSG_DONTROUTE: ULONG = 0x4;
 pub const MSG_WAITALL: ULONG = 0x80;
 pub const MSG_DONTWAIT: ULONG = 0x100;
+pub const MSG_CLOSE: ULONG = 0x800;
 pub const SOMAXCONN: ULONG = 5;
 pub const IPPROTO_IP: ULONG = 0;
 pub const IPPROTO_ICMP: ULONG = 1;
@@ -1174,6 +1302,8 @@ pub const EAI_SERVICE: ULONG = 9;
 pub const EAI_SOCKTYPE: ULONG = 10;
 pub const EAI_SYSTEM: ULONG = 11;
 pub const EAI_OVERFLOW: ULONG = 14;
+pub const NETDB_INTERNAL: LONG = -1;
+pub const NETDB_SUCCESS: ULONG = 0;
 pub const HOST_NOT_FOUND: ULONG = 1;
 pub const TRY_AGAIN: ULONG = 2;
 pub const NO_RECOVERY: ULONG = 3;
@@ -1188,6 +1318,11 @@ pub const SIOCGIFBRDADDR: ULONG = 0xc0206923;
 pub const SIOCGIFCONF: ULONG = 0xc0086924;
 pub const SIOCGIFNETMASK: ULONG = 0xc0206925;
 pub const SIOCGIFMTU: ULONG = 0xc0206978;
+pub const SIOSTATRT: ULONG = 0x40016e2d;
+pub const SIOSTATIF: ULONG = 0x40016e30;
+pub const SIOSTATAT: ULONG = 0x40016e31;
+pub const SIOSTATARP: ULONG = 0x40016e32;
+pub const SIOSTATIF42: ULONG = 0x40016e33;
 pub const IFNAMSIZ: ULONG = 16;
 pub const IFF_UP: ULONG = 0x1;
 pub const IFF_BROADCAST: ULONG = 0x2;

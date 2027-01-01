@@ -305,6 +305,33 @@ static void sorting( void )
     check( "a key's length first", UniStrxfrm( NULL, NULL, u( "abc" ), 0 ) > 0 && UniStrcoll( NULL, u( "abc" ), u( "abc" ) ) == 0 );
 }
 
+/* UCONV's other calls: a codepage's name, whole strings, attributes. */
+static void conversion_objects( void )
+{
+    uconv_attribute_t attr;
+    udcrange_t        ranges[32];
+    UniChar           ucs[16];
+    char              bytes[16], first[256], other[256];
+    UconvObject       obj = NULL;
+
+    check( "a codepage's name", UniMapCpToUcsCp( 932, ucs, 16 ) == ULS_SUCCESS && is( ucs, "IBM-932" ) );
+    check( "... with no room", UniMapCpToUcsCp( 932, ucs, 7 ) == ULS_BUFFERFULL );
+    if( UniCreateUconvObject( ucs, &obj ) != ULS_SUCCESS ) return;
+    check( "a string to UniChars", UniStrToUcs( obj, ucs, "a\x93\xfa", 16 ) == ULS_SUCCESS && is( ucs, "a日" ) );
+    check( "... and back", UniStrFromUcs( obj, bytes, ucs, 16 ) == ULS_SUCCESS && !strcmp( bytes, "a\x93\xfa" ) );
+    check( "... with no room for half a character", UniStrFromUcs( obj, bytes, ucs, 2 ) == ULS_BUFFERFULL && bytes[0] == 'a' );
+    memset( ranges, 0xAA, sizeof( ranges ) );
+    check( "what a codepage is", UniQueryUconvObject( obj, &attr, sizeof( attr ), first, other, ranges ) == ULS_SUCCESS
+           && attr.version == 0 && attr.mb_max_len == 2 && first[0x93] == 2 && first['a'] == 1 && other[0xfa] != 0 && ranges[31].last == 0 );
+    attr.subchar_len = 1;
+    attr.subchar[0] = '#';
+    check( "its substitution character set", UniSetUconvObject( obj, &attr ) == ULS_SUCCESS );
+    memset( &attr, 0, sizeof( attr ) );
+    check( "... and read back", UniQueryUconvObject( obj, &attr, sizeof( attr ), NULL, NULL, NULL ) == ULS_SUCCESS
+           && attr.subchar_len == 1 && attr.subchar[0] == '#' );
+    UniFreeUconvObject( obj );
+}
+
 int main( void )
 {
     static UniChar name[] = { 'U', 'T', 'F', '-', '8', 0 };
@@ -318,6 +345,7 @@ int main( void )
     dates();
     numbers();
     sorting();
+    conversion_objects();
     UniFreeUconvObject( utf8 );
 
     sprintf( line, "uni_test: done %d/%d\r\n", n_passed, n_checks );

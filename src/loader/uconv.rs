@@ -499,24 +499,17 @@ impl super::Loader {
     //
     //   APIRET UniMapCpToUcsCp(ULONG ulCodePage, UniChar *ucsCodePage, size_t n)
     //
-    //   args[0] = ulCodePage   — OS/2 codepage number (e.g. 850)
-    //   args[1] = ucsCodePage  — ptr to UCS-2 output buffer
-    //   args[2] = n            — max UniChars in output buffer (including NUL)
+    //   ulCodePage   — OS/2 codepage number (e.g. 850)
+    //   ucsCodePage  — ptr to UCS-2 output buffer
+    //   n            — max UniChars in output buffer (including NUL)
 
-    pub fn uni_map_cp_to_ucs_cp(&self, cp: u32, out_ptr: u32, max_chars: u32) -> u32 {
-        if out_ptr == 0 { return ULS_INVALID; }
-
-        let name = cp_to_ibm_name(cp);
-        let ucs2: Vec<u16> = name.encode_utf16().collect();
-
-        if (ucs2.len() + 1) as u32 > max_chars { return ULS_BUFFERFULL; }
-
-        let out: Vec<u8> = ucs2.iter().chain(&[0]).flat_map(|w| w.to_le_bytes()).collect();
-        if self.guest_write_bytes(out_ptr, &out).is_none() { return ULS_INVALID; }
+    pub(crate) fn uni_map_cp_to_ucs_cp(&self, cp: u32, out: GuestPtr, max_chars: u64) -> u32 {
+        if out.is_null() { return ULS_INVALID; }
+        let name: Vec<u16> = cp_to_ibm_name(cp).encode_utf16().chain([0]).collect();
+        if name.len() as u64 > max_chars { return ULS_BUFFERFULL; }
+        if self.write_bytes_at(out, &ucs2_bytes(&name)).is_none() { return ULS_INVALID; }
         ULS_SUCCESS
     }
-
-    // ── Private helpers ───────────────────────────────────────────────────────
 
     // ── UniStrToUcs (ordinal 12) ──────────────────────────────────────────────
     //
@@ -526,20 +519,21 @@ impl super::Loader {
     // (room for `size` UniChars); a short buffer gets what fits, cut before
     // the character that would not, and `ULS_BUFFERFULL`.
 
-    pub fn uni_str_to_ucs(&self, uobj: u32, ucsbuf: u32, str_ptr: u32, size: u32) -> u32 {
+    pub(crate) fn uni_str_to_ucs(&self, uobj: u32, ucsbuf: GuestPtr, text: GuestPtr, size: u32) -> u32 {
         let Some(cp) = self.shared.uconv_mgr.lock_or_recover().lookup(uobj) else { return ULS_BADOBJECT };
-        if ucsbuf == 0 || str_ptr == 0 { return ULS_INVALID; }
-        let Some(bytes) = self.uconv_nul_string(str_ptr) else { return ULS_INVALID };
+        let Ok(room) = usize::try_from(size as i32) else { return ULS_INVALID };
+        if ucsbuf.is_null() { return ULS_INVALID; }
+        let Some(bytes) = self.cstr_at(text, MAX_UNI_STRING) else { return ULS_INVALID };
         let text = if cp == CP_UTF8 { String::from_utf8_lossy(&bytes).into_owned() } else { cp_decode(&bytes, cp) };
-        let mut units: Vec<u16> = text.encode_utf16().collect();
-        units.push(0);
-        let room = size as usize;
-        let fits = units.len() <= room;
-        for (i, u) in units.iter().take(room).enumerate() {
-            if self.guest_write::<u16>(ucsbuf.wrapping_add((i as u32).wrapping_mul(2)), *u).is_none() { return ULS_INVALID; }
+        let mut units = Vec::new();
+        let mut full = false;
+        for ch in text.chars().chain(['\0']) {
+            if units.len() + ch.len_utf16() > room { full = true; break; }
+            units.extend_from_slice(ch.encode_utf16(&mut [0; MAX_CHAR_UNITS as usize]));
         }
         debug!("UniStrToUcs uobj=0x{uobj:X} cp={cp} -> {} UniChars", units.len());
-        if fits { ULS_SUCCESS } else { ULS_BUFFERFULL }
+        if self.write_bytes_at(ucsbuf, &ucs2_bytes(&units)).is_none() { return ULS_INVALID; }
+        if full { ULS_BUFFERFULL } else { ULS_SUCCESS }
     }
 
     // ── UniStrFromUcs (ordinal 11) ────────────────────────────────────────────
@@ -550,9 +544,10 @@ impl super::Loader {
     // (`size` bytes of room), always substituting what the codepage lacks; a
     // short buffer gets the characters that fit whole and `ULS_BUFFERFULL`.
 
-    pub fn uni_str_from_ucs(&self, uobj: u32, outbuf: u32, ucsstr: u32, size: u32) -> u32 {
+    pub(crate) fn uni_str_from_ucs(&self, uobj: u32, outbuf: GuestPtr, ucsstr: GuestPtr, size: u32) -> u32 {
         let Some(cp) = self.shared.uconv_mgr.lock_or_recover().lookup(uobj) else { return ULS_BADOBJECT };
-        if outbuf == 0 || ucsstr == 0 { return ULS_INVALID; }
+        let Ok(room) = usize::try_from(size as i32) else { return ULS_INVALID };
+        if outbuf.is_null() { return ULS_INVALID; }
         let Some(units) = self.uconv_nul_ucs2(ucsstr) else { return ULS_INVALID };
         let mut out = Vec::new();
         let mut full = false;
@@ -560,10 +555,10 @@ impl super::Loader {
             let ch = ch.unwrap_or(char::REPLACEMENT_CHARACTER);
             let mut tmp = [0u8; 4];
             let piece: Vec<u8> = if cp == CP_UTF8 { ch.encode_utf8(&mut tmp).as_bytes().to_vec() } else { cp_encode(ch.encode_utf8(&mut tmp), cp) };
-            if out.len() + piece.len() > size as usize { full = true; break; }
+            if out.len() + piece.len() > room { full = true; break; }
             out.extend_from_slice(&piece);
         }
-        if self.guest_write_bytes(outbuf, &out).is_none() { return ULS_INVALID; }
+        if self.write_bytes_at(outbuf, &out).is_none() { return ULS_INVALID; }
         if full { ULS_BUFFERFULL } else { ULS_SUCCESS }
     }
 
@@ -574,9 +569,9 @@ impl super::Loader {
     //   int UniSetUconvObject(UconvObject uobj, uconv_attribute_t *attr)
     //
     // A NULL `attr`, `first`, `other` or `udcrange` is not filled; `size`
-    // must hold the version-0 structure.
+    // must hold the version-0 structure, which is the same at both widths.
 
-    pub fn uni_query_uconv_object(&self, uobj: u32, attr: u32, size: u32, first: u32, other: u32, udcrange: u32) -> u32 {
+    pub(crate) fn uni_query_uconv_object(&self, uobj: u32, attr: GuestPtr, size: u64, first: GuestPtr, other: GuestPtr, udcrange: GuestPtr) -> u32 {
         let (cp, attrs) = {
             let mgr = self.shared.uconv_mgr.lock_or_recover();
             match (mgr.lookup(uobj), mgr.attrs(uobj)) {
@@ -584,42 +579,34 @@ impl super::Loader {
                 _ => return ULS_BADOBJECT,
             }
         };
-        if attr != 0 {
-            if (size as usize) < UCONV_ATTR_SIZE { return ULS_INVALID; }
-            if self.guest_write_bytes(attr, &attribute_bytes(cp, &attrs)).is_none() { return ULS_INVALID; }
-        }
+        if !attr.is_null() && size < UCONV_ATTR_SIZE as u64 { return ULS_INVALID; }
         let (lead, trail) = byte_tables(cp);
-        for (ptr, table) in [(first, &lead[..]), (other, &trail[..])] {
-            if ptr != 0 && self.guest_write_bytes(ptr, table).is_none() { return ULS_INVALID; }
-        }
         // No user-defined character ranges: all 32 empty.
-        if udcrange != 0 && self.guest_write_bytes(udcrange, &[0u8; UDCRANGE_BYTES]).is_none() { return ULS_INVALID; }
+        let (attributes, ranges) = (attribute_bytes(cp, &attrs), [0u8; UDCRANGE_BYTES]);
+        let outputs: [(GuestPtr, &[u8]); 4] = [(attr, &attributes), (first, &lead), (other, &trail), (udcrange, &ranges)];
+        // All or none: a failed call changes nothing.
+        let wanted = || outputs.iter().filter(|(p, _)| !p.is_null());
+        if !wanted().all(|(p, bytes)| self.output_ok_at(*p, bytes.len())) { return ULS_INVALID; }
+        if wanted().any(|(p, bytes)| self.write_bytes_at(*p, bytes).is_none()) { return ULS_INVALID; }
         ULS_SUCCESS
     }
 
-    pub fn uni_set_uconv_object(&self, uobj: u32, attr: u32) -> u32 {
+    pub(crate) fn uni_set_uconv_object(&self, uobj: u32, attr: GuestPtr) -> u32 {
         if self.shared.uconv_mgr.lock_or_recover().lookup(uobj).is_none() { return ULS_BADOBJECT; }
-        let Some(bytes) = self.guest_read_bytes(attr, UCONV_ATTR_SIZE) else { return ULS_INVALID };
+        let Some(bytes) = self.read_bytes_at(attr, UCONV_ATTR_SIZE) else { return ULS_INVALID };
         let Some(attrs) = parse_attribute(&bytes) else { return ULS_BADATTR };
         self.shared.uconv_mgr.lock_or_recover().set_attrs(uobj, attrs);
         ULS_SUCCESS
     }
 
-    /// The bytes of the NUL-terminated string at `p` (without its NUL), at
-    /// most `MAX_UNI_STRING` of them.
-    fn uconv_nul_string(&self, p: u32) -> Option<Vec<u8>> {
-        let mut out = Vec::new();
-        for i in 0..MAX_UNI_STRING {
-            match self.guest_read::<u8>(p.checked_add(i)?)? { 0 => return Some(out), b => out.push(b) }
-        }
-        None
-    }
+    // ── Private helpers ───────────────────────────────────────────────────────
 
-    /// The UniChars of the NUL-terminated UCS-2 string at `p` (without its NUL).
-    fn uconv_nul_ucs2(&self, p: u32) -> Option<Vec<u16>> {
+    /// The UniChars of the NUL-terminated UCS-2 string at `p` (without its
+    /// NUL), at most `MAX_UNI_STRING` of them.
+    fn uconv_nul_ucs2(&self, p: GuestPtr) -> Option<Vec<u16>> {
         let mut out = Vec::new();
-        for i in 0..MAX_UNI_STRING {
-            match self.guest_read::<u16>(p.checked_add(2 * i)?)? { 0 => return Some(out), u => out.push(u) }
+        for i in 0..=MAX_UNI_STRING as u64 {
+            match self.read_at::<u16>(p.checked_add(2 * i)?)? { 0 => return Some(out), u => out.push(u) }
         }
         None
     }
@@ -680,6 +667,9 @@ fn parse_uconv_name(name: &str) -> Option<u32> {
     }
 }
 
+/// UniChars as they lie in the guest's memory.
+fn ucs2_bytes(units: &[u16]) -> Vec<u8> { units.iter().flat_map(|u| u.to_le_bytes()).collect() }
+
 /// Map a warpine codepage number to its canonical IBM name string,
 /// used as the UCS-2 codepage identifier in UniMapCpToUcsCp.
 fn cp_to_ibm_name(cp: u32) -> String {
@@ -691,7 +681,7 @@ fn cp_to_ibm_name(cp: u32) -> String {
 // ── uconv_attribute_t ────────────────────────────────────────────────────────
 
 /// The longest string the string calls read, in units.
-const MAX_UNI_STRING: u32 = 64 * 1024;
+const MAX_UNI_STRING: usize = 64 * 1024;
 /// `uconv_attribute_t` version 0 (<uconv.h>): version, the four lengths,
 /// esid, options, state, endian (source, target), displaymask, converttype,
 /// subchar_len, subuni_len, subchar[16], subuni[8].
@@ -787,6 +777,8 @@ pub fn parse_attribute(b: &[u8]) -> Option<UconvAttrs> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn at(p: u32) -> GuestPtr { GuestPtr::narrow(p) }
 
     /// Code review 2026-12-06: conversion objects are bounded per process,
     /// and a handle in use is not handed out again after the numbers wrap.
@@ -1177,7 +1169,7 @@ mod tests {
     fn test_uni_map_cp_to_ucs_cp_850() {
         let loader = Loader::new_mock();
         let buf = alloc(&loader, 32);
-        assert_eq!(loader.uni_map_cp_to_ucs_cp(850, buf, 16), ULS_SUCCESS);
+        assert_eq!(loader.uni_map_cp_to_ucs_cp(850, at(buf), 16), ULS_SUCCESS);
 
         // Read back the UCS-2 string and decode.
         let mut wchars = Vec::new();
@@ -1193,8 +1185,8 @@ mod tests {
     #[test]
     fn test_uni_map_cp_to_ucs_cp_null_buf() {
         let loader = Loader::new_mock();
-        assert_eq!(loader.uni_map_cp_to_ucs_cp(437, 0, 16), ULS_INVALID);
-        assert_eq!(loader.uni_map_cp_to_ucs_cp(437, 0xFFFF_FFF0, 16), ULS_INVALID, "unwritable");
+        assert_eq!(loader.uni_map_cp_to_ucs_cp(437, at(0), 16), ULS_INVALID);
+        assert_eq!(loader.uni_map_cp_to_ucs_cp(437, at(0xFFFF_FFF0), 16), ULS_INVALID, "unwritable");
     }
 
     /// Code review 2026-12-04: output that cannot be written fails, and
@@ -1266,15 +1258,23 @@ mod tests {
         let src = alloc(&loader, 16);
         loader.guest_write_bytes(src, b"A\x82z\0").unwrap(); // 0x82 is é in CP850
         let ucs = alloc(&loader, 32);
-        assert_eq!(loader.uni_str_to_ucs(h, ucs, src, 8), ULS_SUCCESS);
+        assert_eq!(loader.uni_str_to_ucs(h, at(ucs), at(src), 8), ULS_SUCCESS);
         let units: Vec<u16> = (0..4).map(|i| loader.guest_read::<u16>(ucs + 2 * i).unwrap()).collect();
         assert_eq!(units, [0x41, 0xE9, 0x7A, 0]);
-        assert_eq!(loader.uni_str_to_ucs(h, ucs, src, 3), ULS_BUFFERFULL, "no room for the NUL");
+        assert_eq!(loader.uni_str_to_ucs(h, at(ucs), at(src), 3), ULS_BUFFERFULL, "no room for the NUL");
         let out = alloc(&loader, 16);
-        assert_eq!(loader.uni_str_from_ucs(h, out, ucs, 16), ULS_SUCCESS);
+        assert_eq!(loader.uni_str_from_ucs(h, at(out), at(ucs), 16), ULS_SUCCESS);
         assert_eq!(loader.guest_read_bytes(out, 4).unwrap(), b"A\x82z\0");
-        assert_eq!(loader.uni_str_from_ucs(h, out, ucs, 2), ULS_BUFFERFULL);
-        assert_eq!(loader.uni_str_from_ucs(0x1234, out, ucs, 16), ULS_BADOBJECT);
+        assert_eq!(loader.uni_str_from_ucs(h, at(out), at(ucs), 2), ULS_BUFFERFULL);
+        assert_eq!(loader.uni_str_from_ucs(h, at(out), at(ucs), u32::MAX), ULS_INVALID, "a size is an int");
+        assert_eq!(loader.uni_str_to_ucs(h, at(ucs), at(src), u32::MAX), ULS_INVALID);
+        // A character of two UniChars is not cut in half.
+        let h8 = object(&loader, "UTF-8");
+        loader.guest_write_bytes(src, "A😀\0".as_bytes()).unwrap();
+        loader.guest_write::<u16>(ucs + 2, 0x5555).unwrap();
+        assert_eq!(loader.uni_str_to_ucs(h8, at(ucs), at(src), 2), ULS_BUFFERFULL);
+        assert_eq!((loader.guest_read::<u16>(ucs), loader.guest_read::<u16>(ucs + 2)), (Some(0x41), Some(0x5555)));
+        assert_eq!(loader.uni_str_from_ucs(0x1234, at(out), at(ucs), 16), ULS_BADOBJECT);
     }
 
     #[test]
@@ -1283,25 +1283,29 @@ mod tests {
         let h = object(&loader, "IBM-932");
         let attr = alloc(&loader, UCONV_ATTR_SIZE as u32);
         let first = alloc(&loader, 256);
-        assert_eq!(loader.uni_query_uconv_object(h, attr, UCONV_ATTR_SIZE as u32, first, 0, 0), ULS_SUCCESS);
+        assert_eq!(loader.uni_query_uconv_object(h, at(attr), UCONV_ATTR_SIZE as u64, at(first), at(0), at(0)), ULS_SUCCESS);
         let b = loader.guest_read_bytes(attr, UCONV_ATTR_SIZE).unwrap();
         assert_eq!((b[4], b[5]), (1, 2), "mixed SBCS / DBCS");
         assert_eq!(loader.guest_read::<u8>(first.wrapping_add(0x81)), Some(2), "a Shift-JIS lead byte");
         assert_eq!(loader.guest_read::<u8>(first.wrapping_add(0x41)), Some(1));
-        assert_eq!(loader.uni_query_uconv_object(h, attr, 8, 0, 0, 0), ULS_INVALID, "too small for version 0");
+        assert_eq!(loader.uni_query_uconv_object(h, at(attr), 8, at(0), at(0), at(0)), ULS_INVALID, "too small for version 0");
+        // One output that cannot be written: none is.
+        loader.guest_write_bytes(attr, &[0xAA; UCONV_ATTR_SIZE]).unwrap();
+        assert_eq!(loader.uni_query_uconv_object(h, at(attr), UCONV_ATTR_SIZE as u64, at(0), at(0xFFFF_FFF0), at(0)), ULS_INVALID);
+        assert_eq!(loader.guest_read_bytes(attr, UCONV_ATTR_SIZE).unwrap(), [0xAA; UCONV_ATTR_SIZE]);
         // Set a substitution character and big-endian output, then read them back.
         let mut set = b.clone();
         set[14..16].copy_from_slice(&0xFEFFu16.to_le_bytes());
         set[24..26].copy_from_slice(&1u16.to_le_bytes());
         set[28] = b'#';
         loader.guest_write_bytes(attr, &set).unwrap();
-        assert_eq!(loader.uni_set_uconv_object(h, attr), ULS_SUCCESS);
-        assert_eq!(loader.uni_query_uconv_object(h, attr, UCONV_ATTR_SIZE as u32, 0, 0, 0), ULS_SUCCESS);
+        assert_eq!(loader.uni_set_uconv_object(h, at(attr)), ULS_SUCCESS);
+        assert_eq!(loader.uni_query_uconv_object(h, at(attr), UCONV_ATTR_SIZE as u64, at(0), at(0), at(0)), ULS_SUCCESS);
         let back = loader.guest_read_bytes(attr, UCONV_ATTR_SIZE).unwrap();
         assert_eq!((u16::from_le_bytes([back[14], back[15]]), back[28]), (0xFEFF, b'#'));
         set[12..14].copy_from_slice(&0x1234u16.to_le_bytes());
         loader.guest_write_bytes(attr, &set).unwrap();
-        assert_eq!(loader.uni_set_uconv_object(h, attr), ULS_BADATTR, "an unknown endian");
+        assert_eq!(loader.uni_set_uconv_object(h, at(attr)), ULS_BADATTR, "an unknown endian");
         assert_eq!(byte_tables(CP_UTF8).0[0xE3], 3);
         assert_eq!(byte_tables(850).1[0x80], 0, "no trail bytes in an SBCS codepage");
     }

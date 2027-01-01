@@ -2965,7 +2965,7 @@ fn test_c_socket_headers(compiler: &str) {
     let (out, code) = run_sample(exe.to_str().unwrap(), 30);
     let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
     assert!(failures.is_empty(), "{compiler}: {failures:?}\n{out}");
-    assert!(out.contains("c_socket_test: done 24/24"), "{compiler}:\n{out}");
+    assert!(out.contains("c_socket_test: done 35/35"), "{compiler}:\n{out}");
     assert_eq!(code, 0, "{compiler}:\n{out}");
 }
 

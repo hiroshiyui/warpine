@@ -60,8 +60,56 @@ static void utility_checks(void)
           && strcmp(name, "warpine.example") == 0);
 }
 
+/* TCPIP32's own calls (ADR-0182), by their plain names. */
+static void tcpip32_checks(void)
+{
+    struct in_addr a;
+    struct hostent *h;
+    struct sf_parms part;
+    fd_set set;
+    u_char net[4], nsap[8];
+    HFILE file = 0;
+    ULONG action, done;
+    char buf[32];
+    int sv[2];
+
+    check("inet_aton", inet_aton("127.0.0.1", &a) == 1 && a.s_addr == htonl(INADDR_LOOPBACK) && inet_aton("no", &a) == 0);
+    check("inet_net_pton / inet_net_ntop / inet_neta", inet_net_pton(AF_INET, "10.1/16", net, sizeof(net)) == 16
+          && inet_net_ntop(AF_INET, net, 16, buf, sizeof(buf)) == buf && strcmp(buf, "10.1/16") == 0
+          && inet_neta(0x0a01UL, buf, sizeof(buf)) == buf && strcmp(buf, "10.1") == 0);
+    check("inet_nsap_addr / inet_nsap_ntoa", inet_nsap_addr("0x47.0005.80ff", nsap, sizeof(nsap)) == 5
+          && strcmp(inet_nsap_ntoa(5, nsap, buf), "0x47.0005.80FF") == 0);
+    h = gethostbyname2("127.0.0.1", AF_INET);
+    check("gethostbyname2", h != NULL && h->h_addrtype == AF_INET && gethostbyname2("127.0.0.1", 99) == NULL);
+    check("h_errno, its place and its text", h_errno == NETDB_INTERNAL && *tcp_h_errno1() == NETDB_INTERNAL
+          && strcmp(hstrerror(HOST_NOT_FOUND), "Unknown host") == 0);
+    herror("c_socket_test herror");
+    check("sock_strerror", strcmp(sock_strerror(SOCECONNREFUSED), "Connection refused") == 0);
+    check("socketpair", socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    FD_ZERO(&set);
+    FD_SET(sv[0], &set);
+    check("__TCPFDIsSet", __TCPFDIsSet(sv[0], &set) && !__TCPFDIsSet(sv[1], &set));
+    memset(&part, 0, sizeof(part));
+    part.header_data = "sent";
+    part.header_length = 4;
+    DosOpen("SENT.TMP", &file, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+            OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL);
+    DosWrite(file, " whole", 6, &done);
+    part.file_handle = (int)file;
+    part.file_bytes = (size_t)-1;
+    check("send_file: a header and a file", send_file(&sv[0], &part, MSG_CLOSE) == 0 && sv[0] == -1 && part.bytes_sent == 10
+          && recv(sv[1], buf, sizeof(buf), MSG_WAITALL) == 10 && memcmp(buf, "sent whole", 10) == 0);
+    DosClose(file);
+    DosDelete("SENT.TMP");
+    check("os2_ioctl SIOSTATAT", os2_ioctl(sv[1], SIOSTATAT, buf, sizeof(buf)) == 0 && *(short *)buf > 0);
+    soclose(sv[1]);
+}
+
 static void socket_checks(void)
 {
+    struct sockaddr_in peer, local;
+    struct in_addr any;
+    long accepted = -1, peer_len = sizeof(peer), local_len = sizeof(local);
     struct sockaddr_in sa;
     struct timeval tv;
     struct iovec iov[2];
@@ -81,8 +129,13 @@ static void socket_checks(void)
     check("bind / getsockname / listen", bind(srv, (struct sockaddr *)&sa, sizeof(sa)) == 0
           && getsockname(srv, (struct sockaddr *)&sa, &len) == 0 && sa.sin_port != 0 && listen(srv, SOMAXCONN) == 0);
     check("connect", connect(cli, (struct sockaddr *)&sa, sizeof(sa)) == 0);
-    conn = accept(srv, NULL, NULL);
-    check("accept", conn >= 0);
+    /* A call only TCPIP32 has does not change what this program's
+     * addresses look like (BSD 4.3's 16-bit family). */
+    inet_aton("10.0.0.1", &any);
+    len = sizeof(peer);
+    conn = accept(srv, (struct sockaddr *)&peer, &len);
+    check("accept, the peer in this program's layout", conn >= 0 && peer.sin_family == AF_INET
+          && peer.sin_addr.s_addr == htonl(INADDR_LOOPBACK));
 
     iov[0].iov_base = "hello "; iov[0].iov_len = 6;
     iov[1].iov_base = "world";  iov[1].iov_len = 5;
@@ -105,7 +158,14 @@ static void socket_checks(void)
     check("ioctl FIONBIO", ioctl(cli, FIONBIO, (char *)&on, sizeof(on)) == 0);
     check("ioctl SIOCGIFCONF lists the loopback, SIOCGIFFLAGS and SIOCGIFMTU", has_loopback(cli));
     check("a non-blocking recv: SOCEWOULDBLOCK", recv(cli, buf, sizeof(buf), 0) == -1 && sock_errno() == SOCEWOULDBLOCK);
-    check("soclose", soclose(conn) == 0 && soclose(cli) == 0 && soclose(srv) == 0);
+    check("soclose", soclose(conn) == 0 && soclose(cli) == 0);
+    cli = socket(PF_INET, SOCK_STREAM, 0);
+    connect(cli, (struct sockaddr *)&sa, sizeof(sa));
+    send(cli, "first", 5, 0);
+    check("accept_and_recv", accept_and_recv(srv, &accepted, (struct sockaddr *)&peer, &peer_len, (struct sockaddr *)&local,
+                                             &local_len, buf, sizeof(buf)) == 5
+          && memcmp(buf, "first", 5) == 0 && peer.sin_family == AF_INET && local.sin_port == sa.sin_port
+          && soclose(accepted) == 0 && soclose(cli) == 0 && soclose(srv) == 0);
     check("a closed socket: SOCENOTSOCK", soclose(srv) == -1
           && sock_errno() == SOCENOTSOCK);
 }
@@ -137,6 +197,7 @@ static int has_loopback(int s)
 int main(void)
 {
     utility_checks();
+    tcpip32_checks();
     socket_checks();
     printf("c_socket_test: done %d/%d\n", passed, total);
     return passed == total ? 0 : 1;

@@ -26,6 +26,19 @@ u_long APIENTRY inet_netof(struct in_addr in);
  * af is AF_INET or AF_INET6; inet_ntop writes RFC 5952's form. */
 int APIENTRY inet_pton(int af, const char *src, void *dst);
 const char * APIENTRY inet_ntop(int af, const void *src, char *dst, socklen_t size);
+
+/* What only TCPIP32 has, TCP/IP 4.1's module (ADR-0182). */
+/* 1: an address, in *addr; 0: none. */
+int APIENTRY inet_aton(const char *cp, struct in_addr *addr) OS2_IMPORT(tcpip32_inet_aton);
+/* A network's number (in host order), or its octets and width in bits, as
+ * text and back; NULL or -1 on an error. */
+char * APIENTRY inet_neta(u_long net, char *dst, size_t size) OS2_IMPORT(tcpip32_inet_neta);
+char * APIENTRY inet_net_ntop(int af, const void *src, int bits, char *dst, size_t size) OS2_IMPORT(tcpip32_inet_net_ntop);
+int APIENTRY inet_net_pton(int af, const char *src, void *dst, size_t size) OS2_IMPORT(tcpip32_inet_net_pton);
+/* An NSAP address's octets (how many, 0 for none) and its text, in the
+ * process's own buffer when ascii is NULL. */
+u_int APIENTRY inet_nsap_addr(const char *ascii, u_char *binary, int maxlen) OS2_IMPORT(tcpip32_inet_nsap_addr);
+char * APIENTRY inet_nsap_ntoa(int binlen, const u_char *binary, char *ascii) OS2_IMPORT(tcpip32_inet_nsap_ntoa);
 #endif
 
 /* inet_makeaddr returns its in_addr in EAX, as OS/2's _System returns a

@@ -230,7 +230,8 @@ static void files_on_streams(void)
     struct sf_parms parms;
     HFILE file, unread;
     ULONG action;
-    int pair[2], number = NO_SOCKET, s = socket(AF_INET, SOCK_STREAM, 0), none = -1;
+    int pair[2], number = NO_SOCKET, s = socket(AF_INET, SOCK_STREAM, 0);
+    long none = -1, taken = s;
     int l = listener(1), d = bound(SOCK_DGRAM);
 
     memset(&parms, 0, sizeof parms);
@@ -275,7 +276,7 @@ static void files_on_streams(void)
     TBAD(accept_and_recv, accept_and_recv(NO_SOCKET, &none, NULL, NULL, NULL, NULL, buf, sizeof buf));
     T(accept_and_recv, FAULT, "no memory for the new number", accept_and_recv(l, NOWHERE, NULL, NULL, NULL, NULL, buf, sizeof buf));
     T(accept_and_recv, FAULT, "no memory for the data", accept_and_recv(l, &none, NULL, NULL, NULL, NULL, NOWHERE, 64));
-    T(accept_and_recv, OPNOTSUPP, "a socket to take it", accept_and_recv(l, &s, NULL, NULL, NULL, NULL, buf, sizeof buf));
+    T(accept_and_recv, OPNOTSUPP, "a socket to take it", accept_and_recv(l, &taken, NULL, NULL, NULL, NULL, buf, sizeof buf));
     T(accept_and_recv, OPNOTSUPP, "datagrams", accept_and_recv(d, &none, NULL, NULL, NULL, NULL, buf, sizeof buf));
     T(accept_and_recv, INVAL, "a socket that does not listen", accept_and_recv(pair[0], &none, NULL, NULL, NULL, NULL, buf, sizeof buf));
     so_cancel(l);
