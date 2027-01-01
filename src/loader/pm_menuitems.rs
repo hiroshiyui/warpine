@@ -601,11 +601,8 @@ impl Loader {
                 // At most cchMax - 1 bytes and the NUL; 0 copies nothing.
                 let max = (mp1 >> 16) as u16 as i16;
                 if max <= 0 { return Some(ApiResult::Normal(0)); }
-                let n = bytes.len().min(max as usize - 1);
-                let mut out = bytes[..n].to_vec();
-                out.push(0);
-                if self.write_bytes_at(super::we_exec::message_pointer(2, mp2), &out).is_none() { return Some(ApiResult::Normal(0)); }
-                return Some(ApiResult::Normal(n as u32));
+                let n = self.write_text_out(super::we_exec::message_pointer(2, mp2), max as usize, &bytes, cp);
+                return Some(ApiResult::Normal(n.unwrap_or(0)));
             }
             MM_SETITEMTEXT => {
                 if mp2 == 0 { return ok(false); }

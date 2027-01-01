@@ -303,9 +303,10 @@ fn stroke_outline_exact(figures: &[Figure], exact: &ExactFigures, width: u32, en
 fn rounded_polygon(poly: &[(f64, f64)]) -> Option<Figure> {
     let mut pts: Vec<(i32, i32)> = poly.iter().map(|&(x, y)| (x.round() as i32, y.round() as i32)).collect();
     pts.dedup();
-    let area: i64 = (0..pts.len()).map(|i| {
+    // A program's coordinates are any LONG: their products need more bits.
+    let area: i128 = (0..pts.len()).map(|i| {
         let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
-        a.0 as i64 * b.1 as i64 - b.0 as i64 * a.1 as i64
+        i128::from(a.0) * i128::from(b.1) - i128::from(b.0) * i128::from(a.1)
     }).sum();
     if area == 0 { return None; }
     if area < 0 { pts.reverse(); }
@@ -947,6 +948,15 @@ mod tests {
         let out = super::stroke_outline(figs, w, end, join);
         let slices: Vec<(&[(i32, i32)], bool)> = out.iter().map(|(p, c)| (p.as_slice(), *c)).collect();
         crate::gui::region::Region::from_figures(&slices, Some(crate::gui::region::FillRule::Winding), 0).unwrap()
+    }
+
+    /// A stroke between the furthest points a program can name has an area.
+    #[test]
+    fn a_stroke_across_all_coordinates_is_rounded() {
+        let (lo, hi) = (i32::MIN, i32::MAX);
+        for figure in [vec![(lo, lo), (hi, hi)], vec![(lo, hi), (hi, lo), (hi, hi), (lo, lo)]] {
+            assert!(!super::stroke_outline(&[(figure, false)], 40, LINEEND_ROUND, LINEJOIN_ROUND).is_empty());
+        }
     }
 
     /// GpiSetLineEnd: a flat end stops at the end point, a square one goes

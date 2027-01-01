@@ -449,19 +449,65 @@ pub fn line_end(lines: &[std::ops::Range<usize>], ipt: usize, len: usize) -> usi
     lines.get(line_of(lines, ipt) + 1).map_or(len, |n| n.start)
 }
 
-/// `chars[at..]` starts with `pat`, case ignored unless `case`.
-fn matches_at(chars: &[char], at: usize, pat: &[char], case: bool) -> bool {
-    chars.get(at..at + pat.len()).is_some_and(|w| {
-        w.iter().zip(pat).all(|(a, b)| if case { a == b } else { a.to_lowercase().eq(b.to_lowercase()) })
-    })
+/// Whether `a` is `b`, their case ignored unless `case`.
+fn same_char(a: char, b: char, case: bool) -> bool {
+    a == b || !case && a.to_lowercase().eq(b.to_lowercase())
+}
+
+/// A pattern looked for in one pass over a text (Knuth, Morris, Pratt): a
+/// long one that nearly matches everywhere held the window manager for
+/// minutes when each place was compared anew.
+struct Pattern<'a> {
+    pat: &'a [char],
+    case: bool,
+    /// For each length matched, the longest shorter one that still is when
+    /// the next character is another.
+    shorter: Vec<usize>,
+}
+
+impl<'a> Pattern<'a> {
+    /// `None` for an empty one.
+    fn new(pat: &'a [char], case: bool) -> Option<Self> {
+        if pat.is_empty() { return None; }
+        let mut p = Pattern { pat, case, shorter: vec![0; pat.len()] };
+        let mut n = 0;
+        for i in 1..pat.len() {
+            n = p.next(n, pat[i]);
+            p.shorter[i] = n;
+        }
+        Some(p)
+    }
+
+    /// How many of its characters the text ends with after `c`, `n` before.
+    fn next(&self, mut n: usize, c: char) -> usize {
+        loop {
+            if n < self.pat.len() && same_char(c, self.pat[n], self.case) { return n + 1; }
+            if n == 0 { return 0; }
+            n = self.shorter[n - 1];
+        }
+    }
 }
 
 /// The first match of `pat` in `chars` starting at or after `start` and
 /// ending at or before `stop`.
 pub fn find(chars: &[char], pat: &[char], start: usize, stop: usize, case: bool) -> Option<usize> {
-    if pat.is_empty() { return None; }
-    let stop = stop.min(chars.len());
-    (start..=stop.saturating_sub(pat.len())).find(|&i| i + pat.len() <= stop && matches_at(chars, i, pat, case))
+    let p = Pattern::new(pat, case)?;
+    let mut n = 0;
+    chars.get(start..stop.min(chars.len()))?.iter().position(|&c| { n = p.next(n, c); n == pat.len() })
+        .map(|last| start + last + 1 - pat.len())
+}
+
+/// The matches of `pat` in `chars`, each in one of `ranges` and none over
+/// another, where they start.
+fn find_all(chars: &[char], pat: &[char], ranges: &[std::ops::Range<usize>], case: bool) -> Vec<usize> {
+    let Some(p) = Pattern::new(pat, case) else { return Vec::new() };
+    let (mut n, mut found) = (0, Vec::new());
+    for (last, &c) in chars.iter().enumerate() {
+        n = p.next(n, c);
+        let (at, end) = (last + 1 - n, last + 1);
+        if n == pat.len() && ranges.iter().any(|w| at >= w.start && end <= w.end) { found.push(at); n = 0; }
+    }
+    found
 }
 
 /// A text with its replacements made ([`replace_all`]).
@@ -482,10 +528,11 @@ pub fn replace_all(chars: &[char], (pat, with): (&[char], &[char]), ranges: &[st
     let mut r = Replaced { text: Vec::with_capacity(chars.len()), count: 0, caret: 0 };
     let mut i = 0;
     let caret = caret.min(chars.len());
+    let mut matches = find_all(chars, pat, ranges, case).into_iter().peekable();
     while i < chars.len() {
         if i == caret { r.caret = r.text.len(); }
         let end = i + pat.len();
-        if end > i && ranges.iter().any(|w| i >= w.start && end <= w.end) && matches_at(chars, i, pat, case) {
+        if matches.next_if_eq(&i).is_some() {
             if r.text.len() + with.len() + (chars.len() - end) > limit { return None; }
             r.text.extend_from_slice(with);
             if (i + 1..end).contains(&caret) { r.caret = r.text.len(); }
@@ -1502,6 +1549,22 @@ mod tests {
         assert_eq!(find(&text, &c("one"), 1, text.len(), true), None);
         assert_eq!(find(&text, &c("two"), 0, 6, false), None, "the match must end by stop");
         assert_eq!(find(&text, &c(""), 0, text.len(), false), None);
+    }
+
+    /// A long pattern that nearly matches at every place takes one pass: a
+    /// search for it held the window manager for minutes.
+    #[test]
+    fn a_pattern_that_nearly_matches_everywhere_is_found_soon() {
+        let (text, mut pat) = (vec!['a'; 400_000], vec!['a'; 60_000]);
+        pat.push('b');
+        let began = std::time::Instant::now();
+        assert_eq!(find(&text, &pat, 0, text.len(), false), None);
+        assert_eq!(find_all(&text, &pat, &[0..text.len(), 0..0], true), Vec::<usize>::new());
+        assert!(began.elapsed() < std::time::Duration::from_secs(5), "{:?}", began.elapsed());
+        // One that starts again inside itself, and one in no range.
+        assert_eq!(find(&c("aabaabaaab"), &c("AABAAA"), 0, 10, false), Some(3));
+        assert_eq!(find(&c("aabaabaaab"), &c("aabaaa"), 0, 8, true), None, "past the stop");
+        assert_eq!(find_all(&c("aaaaa"), &c("aa"), &[1..5, 0..0], true), [1, 3]);
     }
 
     #[test]

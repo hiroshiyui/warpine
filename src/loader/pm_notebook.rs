@@ -1013,10 +1013,11 @@ impl Loader {
 
     /// Answer a `BOOKTEXT` query at `pbt` with `text`.
     fn notebook_text_out(&self, hwnd: u32, text: &str, pbt: u32) -> u32 {
-        let bytes = super::codepage::cp_encode(text, self.window_codepage(hwnd));
+        let cp = self.window_codepage(hwnd);
+        let bytes = super::codepage::cp_encode(text, cp);
         if pbt == 0 { return bytes.len() as u32; }
         // The BOOKTEXT at the program's width.
-        self.text_query_out(&bytes, 2, pbt).unwrap_or(BOOKERR_INVALID_PARAMETERS)
+        self.text_query_out((&bytes, cp), 2, pbt).unwrap_or(BOOKERR_INVALID_PARAMETERS)
     }
 
     /// A message for notebook `hwnd`; `None` when it is not a notebook.
@@ -1281,9 +1282,15 @@ impl Loader {
         // bLoadDlg TRUE: the dialog now; FALSE: when the page is turned to.
         let (dialog, loaded) = match dialog {
             Some(d) if rd(BPI_LOADDLG).unwrap_or(0) != 0 => {
-                // In place of one still waiting for the page's first turn.
-                self.update_notebook(hwnd, |s| if let Some(p) = s.page_mut(id) { p.dialog = None; });
-                (None, Some(self.notebook_load_dialog(hwnd, d)))
+                // In place of one still waiting for the page's first turn. One
+                // that cannot be loaded changes nothing.
+                let waiting = self.update_notebook(hwnd, |s| s.page_mut(id).and_then(|p| p.dialog.take())).flatten();
+                let dlg = self.notebook_load_dialog(hwnd, d);
+                if dlg == 0 {
+                    self.update_notebook(hwnd, |s| if let Some(p) = s.page_mut(id) && p.dialog.is_none() { p.dialog = waiting; });
+                    return false;
+                }
+                (None, Some(dlg))
             }
             other => (other, None),
         };
@@ -1379,10 +1386,11 @@ impl Loader {
         let text_into = |cb: u32, psz: u32, text: &str| {
             let (Some(len), Some(buf)) = (self.u32_at(at, self.bpi(cb)), self.ptr_at(at, self.bpi(psz))) else { return };
             if len == 0 || buf.is_null() { return; }
-            let bytes = super::codepage::cp_encode(text, self.window_codepage(hwnd));
+            let cp = self.window_codepage(hwnd);
+            let bytes = super::codepage::cp_encode(text, cp);
             // Best effort: a text whose buffer cannot take it is left out,
             // as before (the words above decide the message's answer).
-            let _ = self.write_text_out(buf, len as usize, &bytes);
+            let _ = self.write_text_out(buf, len as usize, &bytes, cp);
         };
         if let (true, Some(place)) = (fl & BFA_PAGEDATA != 0, data_at) {
             // Writable, as checked above.
@@ -2652,6 +2660,9 @@ mod tests {
         page_info(&fx, BFA_PAGEFROMDLGTEMPLATE, true, TEMPLATE);
         assert_eq!(fx.send(BKM_SETPAGEINFO, a, BUF), 1);
         let pa = fx.send(BKM_QUERYPAGEWINDOWHWND, a, 0);
+        // A template that is none fails, and the page keeps its dialog.
+        page_info(&fx, BFA_PAGEFROMDLGTEMPLATE, true, 0xFFFF_0000);
+        assert_eq!((fx.send(BKM_SETPAGEINFO, a, BUF), fx.send(BKM_QUERYPAGEWINDOWHWND, a, 0)), (0, pa));
         let w = fx.window(pa);
         assert_eq!((w.class_name.as_str(), w.parent, w.owner, w.pfn_wp), (WindowManager::DIALOG_CLASS, fx.nb, fx.nb, 0x6000));
         assert_eq!(w.text, "About PM Menu/Dialog Test");

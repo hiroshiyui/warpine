@@ -513,12 +513,13 @@ impl Loader {
                 if item.kind() != VIA_TEXT {
                     return Some(ApiResult::Normal(item.value));
                 }
-                let bytes = super::codepage::cp_encode(&item.text, self.window_codepage(hwnd));
+                let cp = self.window_codepage(hwnd);
+                let bytes = super::codepage::cp_encode(&item.text, cp);
                 if mp2 == 0 {
                     return Some(ApiResult::Normal(bytes.len() as u32));
                 }
                 // The VSTEXT at the program's width.
-                let Some(n) = self.text_query_out(&bytes, 2, mp2) else { return Some(fail(BAD, ERR)) };
+                let Some(n) = self.text_query_out((&bytes, cp), 2, mp2) else { return Some(fail(BAD, ERR)) };
                 ApiResult::Normal(n)
             }
             // mp2 = MPFROM2SHORT(attributes, fSet).

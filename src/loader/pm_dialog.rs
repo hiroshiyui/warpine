@@ -1098,7 +1098,7 @@ impl Loader {
         }
         // WinQueryWindowText on the item (ADR-0209).
         if let Some(item) = item && let Some(r) = self.query_text_through_proc(vcpu_id, item, cch_max, buffer_ptr) { return r; }
-        match self.write_text_out(buffer_ptr, cch_max, &super::codepage::cp_encode(&text, cp)) {
+        match self.write_text_out(buffer_ptr, cch_max, &super::codepage::cp_encode(&text, cp), cp) {
             Some(n) => ApiResult::Normal(n),
             None => self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS),
         }

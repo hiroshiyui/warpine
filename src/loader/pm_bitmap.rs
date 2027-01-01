@@ -386,7 +386,7 @@ impl super::Loader {
             let data = self.read_bytes_at(init, len).ok_or(PMERR_INVALID_PARAMETERS)?;
             decode_into(&mut surface, 0, &src_fmt, &data, src_fmt.cy.min(fmt.cy));
         }
-        Ok(self.shared.window_mgr.lock_or_recover().create_bitmap(surface, fmt.bit_count, fmt.planes))
+        self.shared.window_mgr.lock_or_recover().fit_bitmap(surface, fmt.bit_count, fmt.planes).ok_or(PMERR_INSUFFICIENT_MEMORY)
     }
 
     /// GpiLoadBitmap: the RT_BITMAP resource `id` of module `hmod` (0 = the
@@ -408,7 +408,7 @@ impl super::Loader {
         let (w, h) = (if cx == 0 { fmt.cx } else { cx }, if cy == 0 { fmt.cy } else { cy });
         if !self.shared.window_mgr.lock_or_recover().bitmap_room(w, h) { return Err(PMERR_INSUFFICIENT_MEMORY); }
         if (w, h) != (fmt.cx, fmt.cy) { surface = stretched(&surface, w, h); }
-        Ok(self.shared.window_mgr.lock_or_recover().create_bitmap(surface, fmt.bit_count, fmt.planes))
+        self.shared.window_mgr.lock_or_recover().fit_bitmap(surface, fmt.bit_count, fmt.planes).ok_or(PMERR_INSUFFICIENT_MEMORY)
     }
 
     /// GpiDeleteBitmap: fails while the bitmap is selected into a PS.
@@ -522,20 +522,19 @@ impl super::Loader {
             let pel = |v: i64| v.clamp(i32::MIN.into(), i32::MAX.into()) as i32;
             self.add_bounds(hps, (pel(tx0), pel(ty0), pel(tx1 - 1), pel(ty1 - 1)));
         }
-        let (surface, extent) = {
+        let (surface, (origin, extent)) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let Some(surface) = wm.target_surface(pt.target) else { return Ok(()) };
-            (surface, wm.target_view(pt.target).1)
+            (surface, wm.target_view(pt.target))
         };
         // A client's own extent (its place in the frame is applied when
-        // the blit is drawn).
-        let (w, h) = match extent {
-            Some((cx, cy)) => (cx as i64, cy as i64),
-            None => { let s = surface.lock_or_recover(); (s.width as i64, s.height as i64) }
-        };
+        // the blit is drawn), as far as the surface goes.
+        let pels = super::pm_types::WindowManager::part_on_surface(origin, &surface.lock_or_recover());
+        let (w, h) = extent.map_or((pels.x1, pels.y1), |(cx, cy)| (cx.min(pels.x1), cy.min(pels.y1)));
+        let (left, bottom) = (i64::from(pels.x0.max(0)), i64::from(pels.y0.max(0)));
         let (sx0, sy0, sx1, sy1) = normalized(src_rect);
         let (tw, th, sw, sh) = (tx1 - tx0, ty1 - ty0, sx1 - sx0, sy1 - sy0);
-        let (cx0, cy0, cx1, cy1) = (tx0.max(0), ty0.max(0), tx1.min(w), ty1.min(h));
+        let (cx0, cy0, cx1, cy1) = (tx0.max(left), ty0.max(bottom), tx1.min(w.into()), ty1.min(h.into()));
         if tw <= 0 || th <= 0 || cx0 >= cx1 || cy0 >= cy1 { return Ok(()); }
         let sample = |s: &Surface, (ox, oy): (i64, i64)| -> Vec<Option<u32>> {
             (cy0..cy1).flat_map(|y| (cx0..cx1).map(move |x| (x, y))).map(|(x, y)| {
@@ -1163,6 +1162,40 @@ mod api_tests {
     }
 
     const CLR_GREEN_INDEX: u32 = 4;
+
+    /// A window may be 2^20 pels a side, a surface not: a transfer and a
+    /// flood take memory for the surface's pels only (they took it for the
+    /// window's, up to the session's whole 8 GB and past it).
+    #[test]
+    fn a_huge_window_takes_memory_for_its_surface_only() {
+        const HUGE: i32 = 1 << 20;
+        const FF_SURFACE: u32 = 1;
+        let l = Loader::new_mock();
+        let (_, mps, _) = memory_ps(&l);
+        fill(&l, mps, CLR_RED, (0, 0, 7, 3));
+        let client = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let frame = wm.create_window("Frame".into(), super::super::constants::HWND_DESKTOP, 0);
+            let client = wm.create_window("App".into(), frame, 0);
+            wm.frame_to_client.insert(frame, client);
+            for (h, geo) in [(frame, (0, 0, 64, 48)), (client, (-10, 5, HUGE, HUGE))] {
+                let w = wm.get_window_mut(h).unwrap();
+                ((w.x, w.y, w.cx, w.cy), w.visible) = (geo, true);
+            }
+            client
+        };
+        let hps = win(&l, 757, &[client]);
+        let p = points(&l, &[(0, 0), (HUGE, HUGE), (0, 0), (8, 4)]);
+        assert_eq!(gpi(&l, 355, &[hps, mps, 4, p, ROP_SRCCOPY, 0]), GPI_OK);
+        assert_eq!((pel(&l, hps, 10, 0), pel(&l, hps, 73, 42)), (CLR_RED, CLR_RED), "the corners of what the surface shows of it");
+        gpi(&l, 404, &[hps, points(&l, &[(20, 20)])]);
+        gpi(&l, 517, &[hps, CLR_BLUE]);
+        assert_eq!(gpi(&l, 560, &[hps, FF_SURFACE, CLR_RED]), GPI_OK);
+        assert_eq!((pel(&l, hps, 10, 0), pel(&l, hps, 73, 42)), (CLR_BLUE, CLR_BLUE));
+        gpi(&l, 404, &[hps, points(&l, &[(HUGE - 1, 20)])]);
+        assert_eq!(gpi(&l, 560, &[hps, FF_SURFACE, CLR_BLUE]), GPI_ERROR, "where there is no pel");
+        assert_eq!(last_error(&l), super::super::pm_image::PMERR_START_POINT_CLIPPED);
+    }
 
     #[test]
     fn bitmap_selection_rules() {

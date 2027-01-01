@@ -23,6 +23,11 @@ const ORD_WIN_GET_SCREEN_PS: u32 = 759;
 /// (1015).
 pub(super) const WINDOW_MAKING_CALLS: [u32; 10] = [778, 789, 906, 907, 908, 909, 922, 923, 924, 1015];
 
+/// The calls that draw into the presentation space they name first:
+/// WinDrawBitmap, WinDrawBorder, WinDrawPointer, WinFillRect, WinInvertRect,
+/// WinDrawText.
+const PS_DRAWING_CALLS: [u32; 6] = [730, 731, 732, 743, 767, 913];
+
 impl super::Loader {
     pub(crate) fn handle_pmwin_call(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32) -> ApiResult {
         let Ok(regs) = vcpu.get_regs() else { return super::api_dispatch::host_failure() };
@@ -48,6 +53,23 @@ impl super::Loader {
     /// 32-bit caller's stack, or a WE caller's arguments (ADR-0188).
     pub(crate) fn pmwin_with(&self, vcpu_id: u32, ordinal: u32, read_stack: &dyn Fn(u64) -> u32) -> ApiResult {
         let name = || super::descriptors::pm_dispatched("PMWIN")?.iter().find(|&&(_, o)| o == ordinal).map(|&(name, _)| name);
+        let _in_call = if PS_DRAWING_CALLS.contains(&ordinal) {
+            // The same rule as for the GPI calls (`pmgpi_with`): one thread
+            // at a time.
+            let hps = read_stack(4);
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            match wm.ps_map.get_mut(&hps) {
+                Some(ps) if ps.draw.is_busy_for(vcpu_id) => {
+                    drop(wm);
+                    return self.pm_fail(vcpu_id, PMERR_PS_BUSY);
+                }
+                Some(ps) => {
+                    ps.draw.begin_call(vcpu_id);
+                    Some(super::pm_drawctl::InCall { loader: self, hps, tid: vcpu_id })
+                }
+                None => None,
+            }
+        } else { None };
         self.pm_checked(vcpu_id, name, || self.pmwin_call(vcpu_id, ordinal, read_stack))
     }
 

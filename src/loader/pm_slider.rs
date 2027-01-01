@@ -655,12 +655,13 @@ impl Loader {
             // mp1 = MPFROM2SHORT(tick, buffer length), mp2 = buffer.
             SLM_QUERYSCALETEXT => {
                 let Some(text) = s.texts.get(lo as usize) else { return Some(fail(RANGE, BAD.1)) };
-                let bytes = super::codepage::cp_encode(text, self.window_codepage(hwnd));
+                let cp = self.window_codepage(hwnd);
+                let bytes = super::codepage::cp_encode(text, cp);
                 // The buffer where the program has it; the whole length
                 // for none (as `copy_text_out`).
                 let buf = super::we_exec::message_pointer(2, mp2);
                 if hi == 0 || buf.is_null() { return Some(ApiResult::Normal(bytes.len() as u32)); }
-                match self.write_text_out(buf, hi as usize, &bytes) {
+                match self.write_text_out(buf, hi as usize, &bytes, cp) {
                     Some(n) => ApiResult::Normal(n),
                     None => fail(BAD.0, BAD.1),
                 }
@@ -723,7 +724,7 @@ impl Loader {
     /// and its length after it, the structure and its buffer each where
     /// the program has them. The bytes copied, or the whole length for a
     /// buffer of no bytes; `None` when the structure cannot be read.
-    pub(super) fn text_query_out(&self, bytes: &[u8], k: usize, low: u32) -> Option<u32> {
+    pub(super) fn text_query_out(&self, (bytes, cp): (&[u8], u32), k: usize, low: u32) -> Option<u32> {
         let at = super::we_exec::message_pointer(k, low);
         let (buf, len) = if self.is_we() {
             let wide = self.read_at::<u64>(at)?;
@@ -733,7 +734,7 @@ impl Loader {
             (GuestPtr::narrow(self.u32_at(at, 0)?), self.u32_at(at, TEXT_QUERY_LEN)?)
         };
         if len == 0 || buf.is_null() { return Some(bytes.len() as u32); }
-        Some(self.write_text_out(buf, len as usize, bytes).unwrap_or(0))
+        Some(self.write_text_out(buf, len as usize, bytes, cp).unwrap_or(0))
     }
 
     /// Button 1 pressed at `at` (slider coordinates).

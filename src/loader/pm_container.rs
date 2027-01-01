@@ -598,7 +598,7 @@ pub struct CnrState {
     next_sort_id: u32,
     /// A filter waiting for the application's answers: its id and the
     /// records asked about, in order.
-    pub filter: Option<(u32, Vec<u32>)>,
+    pub filter: Option<FilterJob>,
     /// The direct edit in progress, and the text of a closed one waiting
     /// for the owner's `CN_REALLOCPSZ` answer (encoded, without the NUL).
     pub edit: Option<EditSession>,
@@ -949,6 +949,20 @@ impl CnrState {
         Ok(r)
     }
 
+    /// The call of filter `job`'s function for the next record of container
+    /// `hwnd` (this one) that is still inserted: the program may take one
+    /// out, and free it, while it is asked about another.
+    fn filter_next(&mut self, tid: u32, hwnd: u32, job: u32) -> Option<CallChain> {
+        let j = self.filter.as_mut().filter(|j| j.id == job)?;
+        let rec = loop {
+            let r = j.left.pop()?;
+            if self.inserted.contains(&r) { break r; }
+        };
+        j.asked = rec;
+        let step = CallStep::hook_raised(j.pfn, vec![rec, j.storage], STORAGE_ARG_FILTER, false);
+        Some(CallChain::new(tid, vec![step], false, ChainThen::ContainerFilter { hwnd, job }))
+    }
+
     /// The inserted records in item order, for a filter.
     pub fn all_records(&self) -> Vec<u32> {
         self.records.iter().map(|&(r, _)| r).collect()
@@ -959,9 +973,10 @@ impl CnrState {
     pub fn insert_fields(&mut self, fis: &[u32], order: u32) -> Result<u32, CnrError> {
         let mut seen = HashSet::new();
         if fis.is_empty() { return Err(CnrError::Invalid); }
+        let there: HashSet<u32> = self.fields.iter().copied().collect();
         for &f in fis {
             if !self.is_field(f) || !seen.insert(f) { return Err(CnrError::Invalid); }
-            if self.fields.contains(&f) { return Err(CnrError::Inserted); }
+            if there.contains(&f) { return Err(CnrError::Inserted); }
         }
         let at = match order {
             CMA_FIRST => 0,
@@ -1096,14 +1111,21 @@ pub fn grid_dims((cx, cy): (i32, i32), width: i32, height: i32) -> (i32, i32) {
     ((height / cy.max(1)).max(1), (width / cx.max(1)).max(1))
 }
 
+/// How far from the work area a square is, at most, in pels: icons beyond it
+/// are shown by nobody's scroll bar (Warpine's own).
+const GRID_LIMIT: i64 = 1 << 28;
+
 /// Grid square `number`'s rectangle (xLeft, yBottom, xRight, yTop) in a
 /// work area `height` pels tall with `cols` columns: squares are numbered
 /// from 1, row by row from the upper left (`GRIDSQUARE.ulNumber`).
 pub fn grid_square_rect(number: u32, (cx, cy): (i32, i32), cols: i32, height: i32) -> (i32, i32, i32, i32) {
-    let k = number.saturating_sub(1) as i32;
-    let (c, r) = (k % cols.max(1), k / cols.max(1));
-    let top = height - r * cy;
-    (c * cx, top - cy, c * cx + cx, top)
+    // The number may be any, as the squares' size is the program's.
+    let (cx, cy, cols) = (i64::from(cx), i64::from(cy), i64::from(cols.max(1)));
+    let k = i64::from(number.saturating_sub(1));
+    let (c, r) = (k % cols, k / cols);
+    let top = i64::from(height).saturating_sub(r.saturating_mul(cy));
+    let pels = |v: i64| v.clamp(-GRID_LIMIT, GRID_LIMIT) as i32;
+    (pels(c.saturating_mul(cx)), pels(top - cy), pels((c + 1).saturating_mul(cx)), pels(top))
 }
 
 /// The `ptlIcon` of an icon of size `icon` in square `number` of `g`:
@@ -1255,11 +1277,26 @@ impl SortJob {
 const STORAGE_ARG_SORT: u8 = 1 << 2;
 const STORAGE_ARG_FILTER: u8 = 1 << 1;
 
-/// The chain asking sort `job`'s comparison function `pfn` about `(a, b)`:
+/// The chain of thread `tid` asking sort `job`'s comparison function `pfn` about `(a, b)`:
 /// `SHORT pfnCompare(PRECORDCORE p1, PRECORDCORE p2, PVOID pStorage)`.
-fn sort_chain(hwnd: u32, job: u32, pfn: u32, storage: u32, (a, b): (u32, u32), ret: u32, keep: bool) -> CallChain {
-    CallChain::new(super::interrupt::current_vcpu().unwrap_or(0), vec![CallStep::hook_raised(pfn, vec![a, b, storage], STORAGE_ARG_SORT, false)], false,
+fn sort_chain(tid: u32, (hwnd, job): (u32, u32), (pfn, storage): (u32, u32), (a, b): (u32, u32), ret: u32, keep: bool) -> CallChain {
+    CallChain::new(tid, vec![CallStep::hook_raised(pfn, vec![a, b, storage], STORAGE_ARG_SORT, false)], false,
                    ChainThen::ContainerSort { hwnd, job, ret, keep })
+}
+
+/// A filter in progress (`CM_FILTER`): its function is asked about one
+/// record at a time.
+#[derive(Debug, Clone)]
+pub struct FilterJob {
+    id: u32,
+    pfn: u32,
+    storage: u32,
+    /// Records not asked about yet, the next one last, and the one asked
+    /// about now.
+    left: Vec<u32>,
+    asked: u32,
+    /// Each record asked about, with its answer.
+    answers: Vec<(u32, u32)>,
 }
 
 /// What a message answers once the records are sorted: `ret`; also when
@@ -2338,7 +2375,8 @@ impl Loader {
             if elsewhere { return false; }
             wm.get_window_mut(hwnd).and_then(|w| w.container.as_deref_mut()).and_then(|s| {
                 if items.iter().any(|&a| s.heap.item(a).is_none_or(|i| i.kind != kind)) { return None; }
-                if items.iter().any(|&a| s.is_inserted(a) || s.fields.contains(&a)) { return None; }
+                let fields: HashSet<u32> = s.fields.iter().copied().collect();
+                if items.iter().any(|a| s.is_inserted(*a) || fields.contains(a)) { return None; }
                 Some(items.iter().filter_map(|&a| s.heap.free(a).flatten()).collect::<Vec<u32>>())
             })
         };
@@ -2729,14 +2767,16 @@ impl Loader {
             CM_REMOVEDETAILFIELDINFO => {
                 let fis = if lo == 0 { self.with_cnr(hwnd, |s, _| s.fields.clone()) } else { self.read_ptr_array(mp1, lo) };
                 let Some(fis) = fis else { return invalid(u32::MAX) };
-                if self.with_cnr(hwnd, |s, _| fis.iter().all(|f| s.fields.contains(f))) != Some(true) { return invalid(u32::MAX); }
+                let gone: HashSet<u32> = fis.iter().copied().collect();
+                let all_there = |s: &CnrState| s.fields.iter().filter(|f| gone.contains(f)).count() == gone.len();
+                if self.with_cnr(hwnd, |s, _| all_there(s)) != Some(true) { return invalid(u32::MAX); }
                 // A heading or a cell of a column that goes: its edit ends
                 // first, discarded, as a record's (CM_REMOVERECORD).
                 let editing = self.with_cnr(hwnd, |s, _| s.edit.as_ref().map(|e| e.fi)).flatten();
-                if editing.is_some_and(|f| f != 0 && fis.contains(&f)) { self.cnr_close_edit(hwnd, false); }
+                if editing.is_some_and(|f| f != 0 && gone.contains(&f)) { self.cnr_close_edit(hwnd, false); }
                 let removed = self.with_cnr(hwnd, |s, _| {
-                    if fis.iter().any(|f| !s.fields.contains(f)) { return false; }
-                    s.fields.retain(|f| !fis.contains(f));
+                    if !all_there(s) { return false; }
+                    s.fields.retain(|f| !gone.contains(f));
                     true
                 });
                 if removed != Some(true) { return invalid(u32::MAX); }
@@ -3469,14 +3509,14 @@ impl Loader {
             u32::try_from(row * i64::from(g.cols) + col + 1).unwrap_or(1)
         };
         let icon = snap.icon();
-        let mut taken = self.with_cnr(hwnd, |s, _| s.unavail.clone()).unwrap_or_default();
+        let mut taken: HashSet<u32> = self.with_cnr(hwnd, |s, _| s.unavail.iter().copied().collect()).unwrap_or_default();
         taken.extend(snap.rows.iter().zip(&snap.icons).filter(|((r, _), _)| !seen.contains(r))
             .map(|(_, (at, _))| square_at((i64::from(at.0) + i64::from(icon.0 / 2), i64::from(at.1) + i64::from(icon.1 / 2)))));
         let Some((wx, wy)) = self.shared.window_mgr.lock_or_recover().window_origin(hwnd) else { return false };
         let (rows, origin) = (snap.frame().rows, snap.origin());
         let start = square_at((i64::from(drop.0) - i64::from(wx) - i64::from(rows.0) + i64::from(origin.0),
                                i64::from(drop.1) - i64::from(wy) - i64::from(rows.1) + i64::from(origin.1)));
-        self.with_cnr(hwnd, |s, _| for (&r, n) in recs.iter().zip((start..).filter(|n| !taken.contains(n))) {
+        self.with_cnr(hwnd, |s, _| for (&r, n) in recs.iter().zip((start..=u32::MAX).filter(|n| !taken.contains(n))) {
             if s.is_inserted(r) { self.set_rec_place(s, r, icon_in_square(n, &g, icon)); }
         });
         self.repaint_control(hwnd);
@@ -3784,7 +3824,7 @@ impl Loader {
                 self.repaint_control(hwnd);
                 ApiResult::Normal(ret)
             }
-            Some(Some((job, (a, b)))) => self.start_chain(sort_chain(hwnd, job, pfn, storage, (a, b), ret, keep)),
+            Some(Some((job, (a, b)))) => self.start_chain(sort_chain(super::interrupt::own_vcpu().unwrap_or(0), (hwnd, job), (pfn, storage), (a, b), ret, keep)),
         }
     }
 
@@ -3795,7 +3835,7 @@ impl Loader {
         // best effort: a container that is gone has no job to drop.
         let first = self.with_cnr(hwnd, |s, _| {
             let first = s.sort.take_if(|j| j.id == job).and_then(|j| j.first);
-            if s.filter.as_ref().is_some_and(|f| f.0 == job) { s.filter = None; }
+            if s.filter.as_ref().is_some_and(|f| f.id == job) { s.filter = None; }
             first
         }).flatten();
         self.cnr_show_first(hwnd, first);
@@ -3812,6 +3852,12 @@ impl Loader {
             let j = s.sort.as_mut().filter(|j| j.id == job)?;
             let (pfn, storage) = (j.pfn, j.storage);
             Some(match j.step(Some(result as u16 as i16)) {
+                // One was taken out, and may be freed: the order is left
+                // alone, as it is when the sort ends with other records.
+                Some((a, b)) if !s.inserted.contains(&a) || !s.inserted.contains(&b) => {
+                    let first = s.sort.take().and_then(|j| j.first);
+                    Next::Done(false, first)
+                }
                 Some(pair) => Next::Ask(pfn, storage, pair),
                 None => {
                     let first = j.first;
@@ -3821,7 +3867,7 @@ impl Loader {
             })
         }).flatten();
         match next {
-            Some(Next::Ask(pfn, storage, pair)) => ChainEnd::Next(Box::new(sort_chain(hwnd, job, pfn, storage, pair, ret, keep))),
+            Some(Next::Ask(pfn, storage, pair)) => ChainEnd::Next(Box::new(sort_chain(tid, (hwnd, job), (pfn, storage), pair, ret, keep))),
             Some(Next::Done(applied, first)) => {
                 self.cnr_autoposition(hwnd);
                 self.cnr_show_first(hwnd, first);
@@ -3840,7 +3886,7 @@ impl Loader {
         let Some((id, recs)) = self.with_cnr(hwnd, |s, _| {
             let id = s.new_sort_id();
             let recs = s.all_records();
-            s.filter = (pfn != 0 && !recs.is_empty()).then(|| (id, recs.clone()));
+            s.filter = (pfn != 0 && !recs.is_empty()).then(|| FilterJob { id, pfn, storage, left: recs.iter().rev().copied().collect(), asked: 0, answers: Vec::new() });
             (id, recs)
         }) else { return ApiResult::Normal(0) };
         if pfn == 0 || recs.is_empty() {
@@ -3855,19 +3901,24 @@ impl Loader {
             if pfn != 0 { self.message_error(PMERR_NO_FILTERED_ITEMS); }
             return ApiResult::Normal(u32::from(pfn == 0));
         }
-        let steps = recs.iter().map(|&r| CallStep::hook_raised(pfn, vec![r, storage], STORAGE_ARG_FILTER, false)).collect();
-        self.start_chain(CallChain::new(super::interrupt::current_vcpu().unwrap_or(0), steps, false,
-                                        ChainThen::ContainerFilter { hwnd, job: id }))
+        let first = self.with_cnr(hwnd, |s, _| s.filter_next(super::interrupt::own_vcpu().unwrap_or(0), hwnd, id)).flatten();
+        first.map_or(ApiResult::Normal(0), |chain| self.start_chain(chain))
     }
 
-    /// Filter `job` of container `hwnd` got its answers (`results`, one
-    /// per record asked about): mark the records, show the rest. FALSE
+    /// Filter `job` of container `hwnd` got the answer `result` about the
+    /// record it asked about: ask about the next one that is there still,
+    /// then mark the records and show the rest. FALSE
     /// (`PMERR_NO_FILTERED_ITEMS`) when none was left out.
-    pub(crate) fn container_filter_done(&self, tid: u32, hwnd: u32, job: u32, results: &[u32]) -> ChainEnd {
-        let Some(Some(recs)) = self.with_cnr(hwnd, |s, _| match s.filter.take() {
-            Some((id, recs)) if id == job => Some(recs.into_iter().zip(results).filter(|&(r, _)| s.is_inserted(r)).map(|(r, &k)| (r, k)).collect::<Vec<_>>()),
-            other => { s.filter = other; None }
-        }) else { return ChainEnd::Return(0) };
+    pub(crate) fn container_filter_step(&self, tid: u32, hwnd: u32, job: u32, result: u32) -> ChainEnd {
+        let next = self.with_cnr(hwnd, |s, _| {
+            let j = s.filter.as_mut().filter(|j| j.id == job)?;
+            j.answers.push((j.asked, result));
+            s.filter_next(tid, hwnd, job)
+        }).flatten();
+        if let Some(next) = next { return ChainEnd::Next(Box::new(next)); }
+        let Some(recs) = self.with_cnr(hwnd, |s, _| s.filter.take_if(|j| j.id == job).map(|j| {
+            j.answers.into_iter().filter(|&(r, _)| s.is_inserted(r)).collect::<Vec<_>>()
+        })).flatten() else { return ChainEnd::Return(0) };
         let left_out = recs.iter().any(|&(_, keep)| keep == 0);
         self.with_cnr(hwnd, |s, _| for (r, keep) in recs {
             let a = s.attr(r);
@@ -3967,6 +4018,27 @@ impl Loader {
         self.shared.window_mgr.lock_or_recover().queue_owner_call(OwnerCall {
             control: hwnd, kind: OwnerCallKind::ContainerNotify { code: CN_ENTER as u16, block: [hwnd, key as u32, rec] },
         });
+    }
+
+    /// Whether the record or the column whose text an edit notification
+    /// (`block`: its `CNREDITDATA`) is about has left container `hwnd`.
+    fn edited_left(&self, hwnd: u32, block: &[u32; 7]) -> bool {
+        let (rec, fi) = (block[2], block[3]);
+        self.with_cnr(hwnd, |s, _| rec != 0 && !s.is_inserted(rec) || fi != 0 && !s.fields.contains(&fi)) == Some(true)
+    }
+
+    /// Edit notification `code` with `block` of container `hwnd` as its
+    /// owner gets it now: once the record or the column is gone, and may be
+    /// freed, no edit begins, a text has nowhere to go, and the end names
+    /// neither.
+    pub(super) fn edit_note_now(&self, hwnd: u32, code: u16, mut block: [u32; 7]) -> Option<[u32; 7]> {
+        if !self.edited_left(hwnd, &block) { return Some(block); }
+        block[2..6].fill(0);
+        match u32::from(code) {
+            CN_ENDEDIT => Some(block),
+            CN_REALLOCPSZ => { self.container_realloc_done(hwnd, 0, block); None }
+            _ => None,
+        }
     }
 
     /// Whether the record a queued notification of container `hwnd` names
@@ -5877,6 +5949,38 @@ mod tests {
 
     const FILTER_PROC: u32 = 0x6100;
 
+    /// The records filter `started` asks about, each answered by `keep`,
+    /// and what its message returns.
+    fn run_filter(f: &Fx, started: ApiResult, storage: u32, keep: &mut dyn FnMut(u32) -> bool) -> (Vec<u32>, u32) {
+        use crate::loader::pm_hook::ChainEnd;
+        let ApiResult::CallChain(mut chain) = started else { panic!("expected a filter chain") };
+        let mut asked = Vec::new();
+        loop {
+            let Some(CallStep::Guest { proc_addr, args, .. }) = chain.steps.pop_front() else { panic!("a call") };
+            assert_eq!((proc_addr, args[1], chain.steps.len()), (FILTER_PROC, storage, 0), "the function with pStorage");
+            asked.push(args[0]);
+            chain.returned(u32::from(keep(args[0])), false);
+            // (As the container of another thread: each part is that one's.)
+            chain.tid = 5;
+            match f.loader.finish_chain(&chain) {
+                ChainEnd::Next(next) => { assert_eq!(next.tid, 5); chain = next; }
+                ChainEnd::Return(v) => return (asked, v),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    /// A grid square beyond every work area has a place still, and no sum
+    /// of the program's sizes overflows.
+    #[test]
+    fn a_grid_square_far_off_has_a_place() {
+        assert_eq!(grid_square_rect(5, (10, 20), 3, 100), (10, 60, 20, 80));
+        for (number, square) in [(u32::MAX, (10, 20)), (u32::MAX, (i32::MAX, i32::MAX)), (40_000_000, (1, i32::MAX))] {
+            let (l, b, r, t) = grid_square_rect(number, square, 3, i32::MAX);
+            assert!(l <= r && b <= t && [l, b, r, t].iter().all(|v| v.unsigned_abs() <= 1 << 28), "{number} {square:?}");
+        }
+    }
+
     #[test]
     fn cm_filter_asks_about_every_record_and_hides_the_rejected() {
         let f = fixture(0);
@@ -5886,16 +5990,9 @@ mod tests {
         f.wr(kid + RECORDCORE_SIZE, 6);
         f.insert(kid, 1, CMA_END, r[0]);
         let res = f.loader.dispatch_builtin_control(f.cnr, CM_FILTER, FILTER_PROC, 0x77);
-        let ApiResult::CallChain(mut chain) = res else { panic!("expected a filter chain") };
-        let mut asked = Vec::new();
-        while let Some(CallStep::Guest { proc_addr, args, .. }) = chain.steps.pop_front() {
-            assert_eq!((proc_addr, args[1]), (FILTER_PROC, 0x77), "the function with pStorage");
-            asked.push(args[0]);
-            // Keep the even keys.
-            chain.returned(u32::from(f.rd(args[0] + RECORDCORE_SIZE).is_multiple_of(2)), false);
-        }
-        assert_eq!(asked, vec![r[0], r[1], r[2], r[3], kid]);
-        assert_eq!(f.loader.finish_chain(&chain), crate::loader::pm_hook::ChainEnd::Return(1));
+        // Keep the even keys.
+        let (asked, ret) = run_filter(&f, res, 0x77, &mut |r| f.rd(r + RECORDCORE_SIZE).is_multiple_of(2));
+        assert_eq!((asked.as_slice(), ret), (&[r[0], r[1], r[2], r[3], kid][..], 1));
         let filtered: Vec<bool> = asked.iter().map(|&x| f.rd(x + RC_ATTR) & CRA_FILTERED != 0).collect();
         assert_eq!(filtered, vec![true, false, true, false, false]);
         // CMA_FILTER passes over filtered records; plain queries do not.
@@ -5917,12 +6014,14 @@ mod tests {
     fn a_stale_filter_marks_nothing_and_skips_removed_records() {
         let f = fixture(0);
         let r = keyed(&f, &[1, 2, 3]);
-        let ApiResult::CallChain(mut chain) = f.loader.dispatch_builtin_control(f.cnr, CM_FILTER, FILTER_PROC, 0)
-        else { panic!() };
-        // The second record is removed while the application answers.
-        f.send(CM_REMOVERECORD, f.array(&[r[1]]), 1);
-        for _ in 0..3 { chain.steps.pop_front(); chain.returned(0, false); }
-        assert_eq!(f.loader.finish_chain(&chain), crate::loader::pm_hook::ChainEnd::Return(1));
+        let started = f.loader.dispatch_builtin_control(f.cnr, CM_FILTER, FILTER_PROC, 0);
+        // The second record is removed, and may be freed, while the
+        // application answers about the first: it is not asked about.
+        let (asked, ret) = run_filter(&f, started, 0, &mut |rec| {
+            if rec == r[0] { f.send(CM_REMOVERECORD, f.array(&[r[1]]), 1); }
+            false
+        });
+        assert_eq!((asked, ret), (vec![r[0], r[2]], 1));
         assert_eq!(f.rd(r[1] + RC_ATTR) & CRA_FILTERED, 0, "a removed record is left alone");
         assert_ne!(f.rd(r[2] + RC_ATTR) & CRA_FILTERED, 0, "answers stay with their records");
         // A filter replaced by a newer one does nothing when it ends.
@@ -5942,6 +6041,10 @@ mod tests {
         use crate::loader::pm_hook::ChainEnd;
         let mut steps = 0;
         let ret = loop {
+            if steps > 0 {
+                let Some(CallStep::Guest { args, .. }) = chain.steps.front() else { panic!("a comparison") };
+                assert!(!args[..2].contains(&r[1]), "the program may have freed it");
+            }
             chain.steps.clear();
             chain.returned(1, false);
             steps += 1;
@@ -6200,7 +6303,7 @@ mod tests {
 
     #[test]
     fn sort_and_filter_calls_give_pstorage_back_raised() {
-        let c = sort_chain(1, 2, 0x5000, 0x0700_0000, (10, 11), 1, false);
+        let c = sort_chain(0, (1, 2), (0x5000, 0x0700_0000), (10, 11), 1, false);
         let Some(CallStep::Guest { args, raised, .. }) = c.steps.front() else { panic!("a call") };
         assert_eq!((args[2], *raised), (0x0700_0000, STORAGE_ARG_SORT), "pStorage is the third argument");
         let CallStep::Guest { raised, .. } = CallStep::hook_raised(0x5000, vec![10, 0x0700_0000], STORAGE_ARG_FILTER, false)
@@ -6665,6 +6768,34 @@ mod tests {
         let esc = f.loader.dispatch_builtin_control(mle, WM_CHAR, KC_VIRTUALKEY, VK_ESC << WM_CHAR_VKEY_SHIFT);
         assert!(matches!(esc, ApiResult::Normal(1)));
         assert_eq!(f.notes().iter().map(|n| n.0).collect::<Vec<_>>(), vec![CN_ENDEDIT]);
+    }
+
+    /// A record taken out, and freed, while its edit's notifications wait:
+    /// no edit begins, the text goes nowhere, and the end names no record.
+    #[test]
+    fn an_edit_note_names_no_record_that_is_gone() {
+        use crate::loader::pm_owner::OwnerSetup;
+        let f = fixture(0);
+        let r = f.named(&["old", "other"], 0);
+        {
+            let mut wm = f.loader.shared.window_mgr.lock_or_recover();
+            let owner = wm.notify_target(f.cnr);
+            wm.get_window_mut(owner).unwrap().pfn_wp = 0x6000;
+        }
+        let block = [CNREDITDATA_SIZE, f.cnr, r[0], 0, r[0] + RC_PSZTEXT, 8, ID];
+        let sent = |code: u32| {
+            let kind = OwnerCallKind::ContainerEdit { code: code as u16, block };
+            match f.loader.owner_call_setup(&OwnerCall { control: f.cnr, kind }) { OwnerSetup::Call { block, .. } => Some(block), OwnerSetup::Skip => None }
+        };
+        for code in [CN_BEGINEDIT, CN_REALLOCPSZ, CN_ENDEDIT] { assert_eq!(sent(code).as_deref(), Some(&block[..]), "{code}"); }
+        f.send(CM_REMOVERECORD, f.array(&[r[0]]), 1 | (u32::from(CMA_FREE) << 16));
+        f.notes();
+        f.loader.with_cnr(f.cnr, |c, _| c.edit_text = Some(b"new".to_vec()));
+        assert_eq!((sent(CN_BEGINEDIT), sent(CN_REALLOCPSZ)), (None, None));
+        let nothing = [CNREDITDATA_SIZE, f.cnr, 0, 0, 0, 0, ID];
+        assert_eq!(f.notes(), vec![(CN_ENDEDIT, nothing)], "in place of CN_REALLOCPSZ");
+        assert_eq!(f.loader.with_cnr(f.cnr, |c, _| c.edit_text.clone()), Some(None));
+        assert_eq!(sent(CN_ENDEDIT).as_deref(), Some(&nothing[..]));
     }
 
     /// Code review 2026-12-04: removing (and freeing) the record being

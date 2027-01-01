@@ -956,7 +956,7 @@ impl Loader {
                 ChainEnd::Next(next) => {
                     next.answers = chain.answers;
                     next.owner_calls = true;
-                    if !next.inter_thread_send {
+                    if chain.inter_thread_send && !next.inter_thread_send {
                         next.inter_thread_send = true;
                         self.shared.window_mgr.lock_or_recover().hooks.enter_send(chain.tid);
                     }
@@ -1112,7 +1112,7 @@ impl Loader {
             }
             ChainThen::GluJob { job } => self.glu_job_done(job),
             ChainThen::ContainerSort { hwnd, job, ret, keep } => self.container_sort_step(chain.tid, hwnd, job, ret, keep, chain.last),
-            ChainThen::ContainerFilter { hwnd, job } => self.container_filter_done(chain.tid, hwnd, job, &chain.results),
+            ChainThen::ContainerFilter { hwnd, job } => self.container_filter_step(chain.tid, hwnd, job, chain.last),
             ChainThen::DialogMnemonic { dlg } => self.dialog_mnemonic_done(dlg, chain),
             ChainThen::DialogStarted { hwnd_dlg, hmq, dlg_proc, modal, owner } =>
                 self.dialog_started(chain.tid, hwnd_dlg, hmq, dlg_proc, modal, owner, chain.last),
@@ -1163,8 +1163,7 @@ impl Loader {
             ChainThen::AnswerSent { id, hwnd, after, finish, calls } =>
                 self.sent_done(id, hwnd, after, finish, calls, chain),
             ChainThen::StdDialog { hwnd, buf, ret } => {
-                self.std_chain_done(hwnd, buf, &chain.results);
-                ChainEnd::Return(ret)
+                self.std_chain_ended(hwnd, buf, ret, &chain.results)
             }
             ChainThen::ModalLoop { dlg_proc, hwnd_dlg, hmq, pqmsg } => {
                 // A WE dialog's message keeps its whole parameters while

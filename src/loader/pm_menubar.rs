@@ -192,12 +192,14 @@ impl MenuMode {
 }
 
 /// Bits of each 1-based field of [`MenuMode::encode`].
-const ITEM_BITS: u32 = 10;
-const ROW_BITS: u32 = 11;
+const ITEM_BITS: u32 = 13;
+const ROW_BITS: u32 = 13;
+// Every item of the largest menu, and the cascades above them.
+const _: () = assert!(super::pm_menuitems::MAX_MENU_ITEMS < 1 << ITEM_BITS && MAX_CASCADE_DEPTH < 1 << (32 - ITEM_BITS - ROW_BITS));
 
 impl MenuMode {
-    /// As stored: the 1-based item in the low 10 bits, the 1-based row (0 =
-    /// no pull-down) in the next 11, the number of open cascades above
+    /// As stored: the 1-based item in the low 13 bits, the 1-based row (0 =
+    /// no pull-down) in the next 13, the number of open cascades above
     /// them; 0 = not in menu mode. The cascades' rows are in the cascade
     /// keys ([`MenuMode::chain`], [`MenuMode::with_chain`]).
     pub fn encode(self) -> u32 {
@@ -1309,7 +1311,7 @@ mod tests {
 
     #[test]
     fn the_state_round_trips() {
-        for m in [at(0, None), at(2, Some(0)), at(5, Some(7))] {
+        for m in [at(0, None), at(2, Some(0)), at(5, Some(7)), at(1023, Some(2047)), at(4095, Some(4095))] {
             assert_eq!(MenuMode::decode(m.encode()), Some(m));
         }
         assert_eq!(MenuMode::decode(0), None);

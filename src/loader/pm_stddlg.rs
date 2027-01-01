@@ -139,6 +139,9 @@ pub struct StdDialogs {
     /// What the messages being sent to each dialog's procedure are for.
     /// and where each one's first parameter lies (0: a value).
     in_flight: HashMap<u32, Vec<(StdTag, u32)>>,
+    /// Dialogs whose last messages were more than one block of strings
+    /// holds: the others follow at once.
+    left_over: HashSet<u32>,
     /// What the call showing each modal dialog returns should the program
     /// destroy the dialog under it.
     if_lost: HashMap<u32, u32>,
@@ -194,6 +197,7 @@ impl StdDialogs {
                 _ => {}
             }
             self.pending.remove(h);
+            self.left_over.remove(h);
             self.in_flight.remove(h);
         }
         copies
@@ -223,6 +227,7 @@ impl StdDialogs {
         if self.in_flight.contains_key(&hwnd) {
             return Vec::new();
         }
+        self.left_over.remove(&hwnd);
         self.pending.remove(&hwnd).unwrap_or_default()
     }
     /// Record file list `papsz` as handed out.
@@ -339,8 +344,7 @@ impl Loader {
         let bytes_of = |a: &StdArg| match a {
             StdArg::Value(_) => None,
             StdArg::Text(t) => {
-                let mut b = super::codepage::cp_encode(t, cp);
-                b.truncate(CCHMAXPATH_STD - 1);
+                let (mut b, _) = fit_encoded(t, cp, CCHMAXPATH_STD);
                 b.push(0);
                 Some(b)
             }
@@ -371,7 +375,14 @@ impl Loader {
             offsets.push(o);
             kept += 1;
         }
-        sends.truncate(kept);
+        // The others follow when these are answered: of a long list of
+        // chosen files the last were not asked about.
+        let rest = sends.split_off(kept);
+        if !rest.is_empty() && kept > 0 {
+            let dialogs = &mut self.shared.window_mgr.lock_or_recover().std_dialogs;
+            dialogs.pending.entry(hwnd).or_default().splice(0..0, rest);
+            dialogs.left_over.insert(hwnd);
+        }
         let buf = if data.is_empty() {
             0
         } else {
@@ -396,6 +407,17 @@ impl Loader {
             .map(|(s, (o1, _))| (s.tag, o1.map_or(0, |o| buf + o as u32))).collect();
         self.shared.window_mgr.lock_or_recover().std_dialogs.in_flight.insert(hwnd, tags);
         self.start_chain(CallChain::new(tid, steps, false, ChainThen::StdDialog { hwnd, buf, ret }))
+    }
+
+    /// The chain that showed dialog `hwnd`'s procedure its messages ended
+    /// with `results`: the next ones, or the call's return of `ret`.
+    pub(crate) fn std_chain_ended(&self, hwnd: u32, buf: u32, ret: u32, results: &[u32]) -> super::pm_hook::ChainEnd {
+        self.std_chain_done(hwnd, buf, results);
+        let more = self.shared.window_mgr.lock_or_recover().std_dialogs.left_over.contains(&hwnd);
+        match more.then(|| self.std_flush(hwnd, super::ApiResult::Normal(ret))) {
+            Some(super::ApiResult::CallChain(next)) => super::pm_hook::ChainEnd::Next(next),
+            _ => super::pm_hook::ChainEnd::Return(ret),
+        }
     }
 
     /// The messages standard dialog `hwnd` sent its procedure were
@@ -431,7 +453,14 @@ impl Loader {
         if !refused_files.is_empty() {
             self.file_dlg_drop_files(hwnd, &refused_files);
         }
-        if let Some(ok) = validated {
+        // OK is taken when the last file is, and not with one refused.
+        let to_ask = |s: &StdSend| s.tag == StdTag::FileValidate;
+        let more = validated.is_some_and(|ok| {
+            let dialogs = &mut self.shared.window_mgr.lock_or_recover().std_dialogs;
+            if !ok { dialogs.unqueue(hwnd, to_ask); }
+            dialogs.pending.get(&hwnd).is_some_and(|v| v.iter().any(to_ask))
+        });
+        if let Some(ok) = validated && !more {
             self.file_dlg_validated(hwnd, ok);
         }
         if !refused_items.is_empty() {
@@ -695,6 +724,43 @@ mod tests {
         // A DBCS character is not split.
         let (b, whole) = fit_encoded("A日", 932, 3);
         assert_eq!((b, whole), (b"A".to_vec(), false));
+    }
+
+    /// What does not fit one block of strings is sent with the next
+    /// messages: the last of many chosen files were not told of.
+    #[test]
+    fn sends_past_one_block_wait_for_the_next() {
+        let l = Loader::new_mock();
+        let hwnd = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            wm.tid_to_hmq.insert(0, hmq);
+            let hwnd = wm.create_window("App".into(), HWND_DESKTOP, hmq);
+            wm.get_window_mut(hwnd).unwrap().pfn_wp = 0x6000;
+            hwnd
+        };
+        const EACH: usize = MAX_STD_SEND_BYTES / 2;
+        let send = |n: u32| StdSend { msg: WM_USER + n, mp1: StdArg::Block(vec![n as u8; EACH]), mp2: StdArg::Value(n), tag: StdTag::Notify };
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            wm.std_dialogs.dialogs.insert(hwnd, StdDialog::File(Default::default()));
+            wm.std_dialogs.pending.insert(hwnd, (0..5).map(send).collect());
+        }
+        let mut told = Vec::new();
+        let crate::loader::ApiResult::CallChain(mut chain) = l.std_flush(hwnd, crate::loader::ApiResult::Normal(1)) else { panic!("calls") };
+        loop {
+            assert!(chain.steps.len() <= 2);
+            while let Some(s) = chain.steps.pop_front() {
+                let crate::loader::pm_hook::CallStep::Guest { args, .. } = s else { panic!("a call") };
+                told.push(args[3]);
+                chain.returned(1, false);
+            }
+            match l.finish_chain(&chain) {
+                crate::loader::pm_hook::ChainEnd::Next(next) => chain = next,
+                end => { assert_eq!(end, crate::loader::pm_hook::ChainEnd::Return(1)); break; }
+            }
+        }
+        assert_eq!(told, [0, 1, 2, 3, 4]);
     }
 
     #[test]

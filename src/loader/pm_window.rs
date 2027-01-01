@@ -471,7 +471,7 @@ impl super::Loader {
         let mut left = status;
         let mut out_cch = None;
         if status & WPM_CCHTEXT != 0 { out_cch = Some(encoded.len() as u32); left &= !WPM_CCHTEXT; }
-        if status & WPM_TEXT != 0 && let Some(n) = self.write_text_out(psz, cch as usize, &encoded) {
+        if status & WPM_TEXT != 0 && let Some(n) = self.write_text_out(psz, cch as usize, &encoded, cp) {
             out_cch = Some(n);
             left &= !WPM_TEXT;
         }
@@ -688,7 +688,7 @@ impl super::Loader {
         // A window with a procedure of the program's gives its text
         // itself (ADR-0209).
         if let Some(r) = self.query_text_through_proc(vcpu_id, hwnd, cch_max, buffer_ptr) { return r; }
-        match self.write_text_out(buffer_ptr, cch_max, &super::codepage::cp_encode(&text, cp)) {
+        match self.write_text_out(buffer_ptr, cch_max, &super::codepage::cp_encode(&text, cp), cp) {
             Some(n) => ApiResult::Normal(n),
             None => self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS),
         }
@@ -752,12 +752,13 @@ impl super::Loader {
     }
 
     /// A text output of at most `cch_max` bytes, its NUL included, at
-    /// `buf` (ADR-0193 rule 6): `text` cut to fit and written in one piece.
+    /// `buf` (ADR-0193 rule 6): `text`, of codepage `cp`, cut to fit after a
+    /// whole character and written in one piece.
     /// The bytes copied, NUL not counted; `None` when the buffer cannot
     /// take them. Nothing is written for a buffer of no bytes.
-    pub(super) fn write_text_out(&self, buf: GuestPtr, cch_max: usize, text: &[u8]) -> Option<u32> {
+    pub(super) fn write_text_out(&self, buf: GuestPtr, cch_max: usize, text: &[u8], cp: u32) -> Option<u32> {
         if cch_max == 0 { return Some(0); }
-        let n = text.len().min(cch_max - 1);
+        let n = if text.len() < cch_max { text.len() } else { super::codepage::whole_characters(&text[..cch_max - 1], cp) };
         let mut out = text[..n].to_vec();
         out.push(0);
         self.write_bytes_at(buf, &out)?;
@@ -783,6 +784,22 @@ impl super::Loader {
 
 #[cfg(test)]
 mod tests {
+    /// A text cut to a buffer ends after a whole character, its NUL after
+    /// it: half of one was shown as another by the next that read it.
+    #[test]
+    fn a_text_is_cut_after_a_whole_character() {
+        use super::super::guest_ptr::GuestPtr;
+        const AT: u32 = 0x3000;
+        let l = super::super::Loader::new_mock();
+        for (cp, text, room, whole) in [(932, &b"A\x93\xFA\x96\x7B"[..], 5, 3), (932, b"A\x93\xFA\x96\x7B", 6, 5), (1208, "é日".as_bytes(), 5, 2), (437, b"ABC", 3, 2)] {
+            l.guest_write_bytes(AT, &[0xEE; 8]).unwrap();
+            assert_eq!(l.write_text_out(GuestPtr::narrow(AT), room, text, cp), Some(whole as u32), "{cp} {room}");
+            let mut want = text[..whole].to_vec();
+            want.extend([0, 0xEE]);
+            assert_eq!(l.guest_read_bytes(AT, whole + 2).unwrap(), want);
+        }
+    }
+
     use std::sync::atomic::Ordering;
     use super::super::pm_win::tests::{ORD_WIN_QUERY_WINDOW_USHORT,
         ORD_WIN_SET_WINDOW_USHORT, call_pmwin, minmax_window, window_with_entry, write_stack};

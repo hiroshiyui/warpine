@@ -111,7 +111,7 @@ impl Loader {
             LCOLF_DEFAULT | LCOLF_RGB => Vec::new(),
             LCOLF_CONSECRGB => {
                 if count > MAX_LOG_COLOR_ENTRIES { return Err(PMERR_INV_LENGTH_OR_COUNT); }
-                if start > MAX_COLOR_INDEX - count { return Err(PMERR_INV_COLOR_START_INDEX); }
+                if start > MAX_COLOR_INDEX + 1 - count { return Err(PMERR_INV_COLOR_START_INDEX); }
                 (0..count).map(|i| Ok((start + i, read(i)?))).collect::<Result<_, u32>>()?
             }
             LCOLF_INDRGB => {
@@ -236,6 +236,10 @@ mod tests {
         }
         assert_eq!(gpi(&l, 438, &[hps, 1, OUT]), 1);
         assert_eq!(told(&l, 1), [LCOLF_DEFAULT], "none of them changed the table");
+        // The last index there is, and one past it.
+        put(&l, &[1, 2]);
+        assert_eq!(gpi(&l, CREATE, &[hps, 0, LCOLF_CONSECRGB, MAX_COLOR_INDEX, 1, TABLE]), 1);
+        assert_eq!((gpi(&l, CREATE, &[hps, 0, LCOLF_CONSECRGB, MAX_COLOR_INDEX, 2, TABLE]), last_error(&l)), (0, PMERR_INV_COLOR_START_INDEX));
     }
 
     #[test]

@@ -1702,9 +1702,7 @@ impl Loader {
                 if max == 0 || mp2 == 0 {
                     return ApiResult::Normal(0);
                 }
-                // Cut after a whole character.
-                let n = super::codepage::whole_characters(&text[..text.len().min(max - 1)], cp);
-                ApiResult::Normal(self.write_text_out(super::we_exec::message_pointer(2, mp2), max, &text[..n]).unwrap_or(0))
+                ApiResult::Normal(self.write_text_out(super::we_exec::message_pointer(2, mp2), max, &text, cp).unwrap_or(0))
             }
             LM_SETITEMTEXT => {
                 let Some(text) = self.given_text(super::we_exec::message_pointer(2, mp2), cp) else { return ApiResult::Normal(0) };
@@ -2524,6 +2522,10 @@ pub(super) mod tests {
         mle_overflows(&fx, mle);
         assert_eq!(fx.send(mle, MLM_PASTE, 0, 0), 0);
         assert_eq!(fx.text(mle), "abcd");
+        fx.loader.shared.window_mgr.lock_or_recover().get_window_mut(fx.client).unwrap().pfn_wp = 0x5000;
+        let told = fx.loader.shared.window_mgr.lock_or_recover().owner_calls.iter().find(|c| c.control == mle).cloned().unwrap();
+        let super::super::pm_owner::OwnerSetup::Call { msg, mp1, .. } = fx.loader.owner_call_setup(&told) else { panic!("the owner is told") };
+        assert_eq!((msg, mp1), (WM_CONTROL, control_msg(ID_MLE, MLN_OVERFLOW)));
         assert_eq!(mle_overflows(&fx, mle), [[MLFETL_TEXTBYTES, 3, 0, 0]]);
         // MLM_UNDO bringing back more than a lowered limit allows.
         assert_eq!(fx.send(mle, MLM_DELETE, 0, 4), 4);

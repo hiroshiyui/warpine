@@ -2546,6 +2546,14 @@ impl WindowManager {
         self.windows.get(client).map(|w| (w.x, w.y, w.cx.max(0), w.cy.max(0)))
     }
 
+    /// The part of a target whose coordinates begin at `origin` of its
+    /// `surface` that the surface has pels for: a window may be far larger
+    /// than any surface, so memory for its pels is asked for within this.
+    pub fn part_on_surface((ox, oy): (i32, i32), surface: &crate::gui::surface::Surface) -> crate::gui::region::RRect {
+        let side = |pels: u32, at: i32| i32::try_from(pels).unwrap_or(i32::MAX).saturating_sub(at);
+        crate::gui::region::RRect::new(0i32.saturating_sub(ox), 0i32.saturating_sub(oy), side(surface.width, ox), side(surface.height, oy))
+    }
+
     /// The origin of `target`'s coordinates in its surface and the extent
     /// drawing reaches from there (`None`: the whole surface): a client's
     /// place in its frame, else `(0, 0)`.
@@ -2666,6 +2674,12 @@ impl WindowManager {
     pub fn bitmap_room(&self, cx: u32, cy: u32) -> bool {
         let pels = u64::from(cx.min(crate::gui::surface::MAX_SURFACE_DIM)) * u64::from(cy.min(crate::gui::surface::MAX_SURFACE_DIM));
         self.bitmap_pels + pels <= MAX_PROCESS_BITMAP_PELS
+    }
+
+    /// [`Self::create_bitmap`], if it still fits ([`Self::bitmap_room`]):
+    /// for one made without the lock, while other threads make theirs.
+    pub fn fit_bitmap(&mut self, surface: Surface, bit_count: u16, planes: u16) -> Option<u32> {
+        self.bitmap_room(surface.width, surface.height).then(|| self.create_bitmap(surface, bit_count, planes))
     }
 
     /// The presentation space `hbm` is selected into, if any.

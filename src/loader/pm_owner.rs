@@ -567,11 +567,14 @@ impl Loader {
                     block: self.cnr_block(block.to_vec(), if container { cnr::SECOND_POINTER } else { cnr::NONE }, false), hps: 0,
                 }
             }
-            OwnerCallKind::ContainerEdit { code, block } => OwnerSetup::Call {
-                wnd_proc, owner, msg: WM_CONTROL,
-                mp1: (u32::from(code) << 16) | (id & 0xFFFF), mp2: 0,
-                block: self.cnr_block(block.to_vec(), super::pm_structs::cnr::CNREDITDATA, true), hps: 0,
-            },
+            OwnerCallKind::ContainerEdit { code, block } => {
+                let Some(block) = self.edit_note_now(call.control, code, block) else { return OwnerSetup::Skip };
+                OwnerSetup::Call {
+                    wnd_proc, owner, msg: WM_CONTROL,
+                    mp1: (u32::from(code) << 16) | (id & 0xFFFF), mp2: 0,
+                    block: self.cnr_block(block.to_vec(), super::pm_structs::cnr::CNREDITDATA, true), hps: 0,
+                }
+            }
             OwnerCallKind::ControlPointer { hptr } => OwnerSetup::Call {
                 wnd_proc, owner, msg: WM_CONTROLPOINTER, mp1: id & 0xFFFF, mp2: hptr, block: Vec::new(), hps: 0,
             },

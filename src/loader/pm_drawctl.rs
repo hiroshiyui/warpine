@@ -434,6 +434,12 @@ mod tests {
             assert_eq!(error(), 0, "{call}");
         }
         assert_eq!(l.drawing(0, hps).err(), Some(PMERR_PS_BUSY), "nor does a second drawing begin");
+        // WinFillRect and WinDrawText draw there as GPI calls do.
+        for call in [743, 913] {
+            let r = l.pmwin_with(0, call, &|at| if at == 4 { hps } else { 0 });
+            assert!(matches!(r, crate::loader::ApiResult::Normal(0)), "{call}");
+            assert_eq!(error(), PMERR_PS_BUSY, "{call}");
+        }
         assert_eq!((gpi(&l, SET_MIX, &[hps, 1]), error()), (GPI_ERROR, PMERR_PS_BUSY), "or end the first");
         drop(drawing);
         assert_eq!((gpi(&l, SET_MIX, &[hps, 1]), error()), (GPI_OK, 0));

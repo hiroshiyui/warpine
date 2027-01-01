@@ -15,7 +15,7 @@ use super::pm_attrs::{Attr, Prim, Value};
 use super::pm_element::Element;
 use super::pm_gpi::Paint;
 use super::Loader;
-use crate::gui::region::Region;
+use crate::gui::region::{Region, SetOp};
 use crate::gui::surface::{DrawOp, Mix, Pattern};
 
 /// The widest image (the page), and the highest (Warpine's bound).
@@ -32,7 +32,7 @@ const PMERR_INV_IMAGE_DATA_LENGTH: u32 = 0x2082;
 const PMERR_INV_IMAGE_DIMENSION: u32 = 0x2083;
 const PMERR_INV_IMAGE_FORMAT: u32 = 0x2084;
 const PMERR_NO_FILL: u32 = 0x2114;
-const PMERR_START_POINT_CLIPPED: u32 = 0x2113;
+pub(super) const PMERR_START_POINT_CLIPPED: u32 = 0x2113;
 
 /// The raster operation that mixes the pattern into what is there: bit
 /// `(p << 2 | s << 1 | d)` is its result (`ROP_*`).
@@ -136,6 +136,8 @@ impl Loader {
             let surface = wm.target_surface(t.target).ok_or(PMERR_START_POINT_CLIPPED)?;
             (clip, surface, wm.target_view(t.target).0)
         };
+        let pels = Region::rect(super::pm_types::WindowManager::part_on_surface((ox, oy), &surface.lock_or_recover()));
+        let clip = Region::combine(&clip, &pels, SetOp::And).ok_or(PMERR_INSUFFICIENT_MEMORY)?;
         let bounds = clip.bounds().filter(|_| clip.contains(x, y)).ok_or(PMERR_START_POINT_CLIPPED)?;
         let (w, h) = ((bounds.x1 - bounds.x0) as usize, (bounds.y1 - bounds.y0) as usize);
         let mut fillable = vec![false; w.checked_mul(h).ok_or(PMERR_INSUFFICIENT_MEMORY)?];

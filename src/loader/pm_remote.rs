@@ -430,8 +430,9 @@ impl Loader {
     /// 0 with `PMERR_INVALID_PARAMETERS` when the buffer cannot take them.
     fn write_text(&self, tid: u32, text: &str, cch_max: usize, buf: GuestPtr) -> u32 {
         if cch_max == 0 || buf.is_null() { return 0; }
-        let bytes = super::codepage::cp_encode(text, self.thread_codepage(tid));
-        self.write_text_out(buf, cch_max, &bytes).unwrap_or_else(|| {
+        let cp = self.thread_codepage(tid);
+        let bytes = super::codepage::cp_encode(text, cp);
+        self.write_text_out(buf, cch_max, &bytes, cp).unwrap_or_else(|| {
             self.pm_error(tid, PMERR_INVALID_PARAMETERS);
             0
         })
