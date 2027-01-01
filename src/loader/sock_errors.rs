@@ -11,8 +11,9 @@
 
 use std::cell::Cell;
 
+/// A thread's two errors, to be put back.
 #[derive(Clone, Copy, Default)]
-struct Errors {
+pub struct Errors {
     /// `SOCE*`, the BSD number (`SOCBASEERR` not added); 0 for none yet.
     sock: i32,
     /// `HOST_NOT_FOUND` …; 0 for none yet.
@@ -25,6 +26,13 @@ struct Errors {
 thread_local! {
     static ERRORS: Cell<Errors> = const { Cell::new(Errors { sock: 0, host: 0, sock_set: false, host_set: false }) };
 }
+
+/// The calling thread's errors now.
+pub fn errors() -> Errors { ERRORS.get() }
+
+/// A call that tried more than one way succeeded: its thread's errors are
+/// again what they were before.
+pub fn put_back(before: Errors) { ERRORS.set(before); }
 
 /// The calling thread's last socket error.
 pub fn sock_error() -> i32 { ERRORS.get().sock }
@@ -77,7 +85,10 @@ mod tests {
         assert_eq!(sock_error(), 35, "the next call leaves it");
         store_sock_error(0);
         assert_eq!((sock_error(), of_this_call()), (0, (None, None)));
+        let before = errors();
         set_sock_error(4);
         assert_eq!(of_this_call(), (Some(4), None));
+        put_back(before);
+        assert_eq!((sock_error(), host_error(), of_this_call()), (0, 1, (None, None)));
     }
 }

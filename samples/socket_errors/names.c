@@ -81,13 +81,15 @@ static unsigned char documents[4] = { 192, 0, 2, 1 };
 
 static void lookups(void)
 {
+    /* Found nowhere, whatever name server the host has: none is asked. */
+    static char six[] = "::1";
     static char service[] = "nosuchservice9";
 
-    H("", gethostbyname, HOST_NOT_FOUND, "a name nobody has", gethostbyname(nobody));
-    P(gethostbyname, HOSTUNREACH, "a name nobody has", gethostbyname(nobody));
-    H("tcpip32_", gethostbyname2, HOST_NOT_FOUND, "a name nobody has", gethostbyname2(nobody, AF_INET));
-    TP(gethostbyname2, HOSTUNREACH, "a name nobody has", gethostbyname2(nobody, AF_INET));
-    TP(gethostbyname2, AFNOSUPPORT, "no internet family", gethostbyname2(nobody, 17));
+    H("", gethostbyname, HOST_NOT_FOUND, "an IPv6 address, which no name of an IPv4 one is", gethostbyname(six));
+    P(gethostbyname, HOSTUNREACH, "an IPv6 address, which no name of an IPv4 one is", gethostbyname(six));
+    H("tcpip32_", gethostbyname2, HOST_NOT_FOUND, "an IPv6 address, which no name of an IPv4 one is", gethostbyname2(six, AF_INET));
+    TP(gethostbyname2, HOSTUNREACH, "an IPv6 address, which no name of an IPv4 one is", gethostbyname2(six, AF_INET));
+    TP(gethostbyname2, AFNOSUPPORT, "no internet family", gethostbyname2(six, 17));
     P(gethostbyaddr, AFNOSUPPORT, "another family", gethostbyaddr((char *)documents, 4, 17));
     H("", gethostbyaddr, HOST_NOT_FOUND, "another family", gethostbyaddr((char *)documents, 4, 17));
     P(gethostbyaddr, FAULT, "no memory at the address", gethostbyaddr(NOWHERE, 4, AF_INET));
@@ -96,8 +98,8 @@ static void lookups(void)
 }
 
 /* In a program of this one's whose ETC is the folder this one wrote a
- * RESOLV2 to, with a name server that does not answer: an address of this
- * machine's. */
+ * RESOLV2 to, with a name server that does not answer: an address no single
+ * machine has, so that it is so wherever this runs. */
 void unanswered(void)
 {
     static char domain[] = "invalid";
@@ -142,7 +144,7 @@ static void lookups_unanswered(void)
     servers = fopen("C:\\SOCKERR\\RESOLV2", "w");
     needs("RESOLV2", servers != NULL);
     if (servers == NULL) return;
-    fputs("nameserver 127.77.77.77\n", servers);
+    fputs("nameserver 255.255.255.255\n", servers);
     fclose(servers);
     fflush(stdout);
     needs("the program for RESOLV2", DosExecPgm(fail, sizeof fail, EXEC_SYNC, (PSZ)args, (PSZ)environment, &result, (PSZ)program) == NO_ERROR

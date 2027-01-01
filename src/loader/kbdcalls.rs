@@ -499,14 +499,11 @@ impl super::Loader {
             return ERROR_KBD_PARAMETER;
         }
         if let Some(rc) = self.kbd_focus_refusal(hkbd, wait == IO_WAIT) { return rc; }
-        // While another handle has the keyboard the line gets no keys.
-        let reads = || self.shared.kbd_focus.access(hkbd as u16) == Access::Reads;
         let _read = super::kbd_reading::reads_line(&self.shared, self.line_reading());
         if self.shared.use_sdl_text.load(Ordering::Relaxed) {
             // An SDL window: the keys it queued, by scan code.
             let binary = self.string_in_binary();
-            return self.kbd_string_in_keys(p_buf, p_length, max_len, wait, || {
-                if !reads() { return KeyIn::Empty; }
+            return self.kbd_string_in_keys(p_buf, p_length, max_len, wait, hkbd, || {
                 let next = super::key_relay::take_key(&self.shared, &mut self.shared.kbd_queue.lock().unwrap());
                 match next {
                     Some(ki) => super::kbd_line::sdl_key(ki.ch, ki.scan, binary).unwrap_or(KeyIn::Empty),
@@ -515,8 +512,7 @@ impl super::Loader {
             });
         }
 
-        self.kbd_string_in_host(p_buf, p_length, max_len, wait,
-                                || if reads() { self.shared.console_mgr.lock_or_recover().read_key() } else { KeyInput::Empty })
+        self.kbd_string_in_host(p_buf, p_length, max_len, wait, hkbd, || self.shared.console_mgr.lock_or_recover().read_key())
     }
 
     /// How a line is read now, as `KbdSetStatus` set the keyboard: in binary
@@ -539,10 +535,10 @@ impl super::Loader {
     /// `KbdStringIn` from the host's standard input, its keys read as an SDL window's are (`kbd_line::sdl_key`):
     /// in ASCII mode the editing keys, in binary mode every key, an
     /// extended one as its two bytes.
-    fn kbd_string_in_host(&self, p_buf: u32, p_length: u32, max_len: u32, wait: u32,
+    fn kbd_string_in_host(&self, p_buf: u32, p_length: u32, max_len: u32, wait: u32, hkbd: u32,
                           mut read: impl FnMut() -> KeyInput) -> u32 {
         let binary = self.string_in_binary();
-        self.kbd_string_in_keys(p_buf, p_length, max_len, wait, || match read() {
+        self.kbd_string_in_keys(p_buf, p_length, max_len, wait, hkbd, || match read() {
             KeyInput::Key(k) => super::kbd_line::sdl_key(k.ch, k.scan, binary).unwrap_or(KeyIn::Empty),
             KeyInput::Empty => KeyIn::Empty,
             KeyInput::End => KeyIn::End,
@@ -561,8 +557,10 @@ impl super::Loader {
     ///
     /// At most 255 bytes. At the end of piped input a partly read line is
     /// returned as if it had ended; with nothing read, a waiting call ends
-    /// the process (`kbd_end_of_input`).
-    fn kbd_string_in_keys(&self, p_buf: u32, p_length: u32, max_len: u32, wait: u32,
+    /// the process (`kbd_end_of_input`). While another handle has the
+    /// keyboard the line gets no keys; once handle `hkbd` has lost it, what
+    /// was typed is the line, or the call fails.
+    fn kbd_string_in_keys(&self, p_buf: u32, p_length: u32, max_len: u32, wait: u32, hkbd: u32,
                           mut next: impl FnMut() -> KeyIn) -> u32 {
         use super::vio_text::{KEYBOARD_BINARY_MODE, KEYBOARD_ECHO_ON};
         const MAX_STRING_IN: u32 = KBD_STRING_IN_MAX;
@@ -593,7 +591,12 @@ impl super::Loader {
                 if line.line.is_empty() { self.interrupt_restart(); }
                 break;
             }
-            let key = next();
+            let key = match self.shared.kbd_focus.access(hkbd as u16) {
+                Access::Reads => next(),
+                Access::Waits => KeyIn::Empty,
+                Access::Refused if line.line.is_empty() => return ERROR_KBD_FOCUS_REQUIRED,
+                Access::Refused => break,
+            };
             if !matches!(key, KeyIn::Empty) { last_key = std::time::Instant::now(); }
             match key {
                 KeyIn::Byte(b) if self.keyboard_signal(b) => {}
@@ -911,15 +914,15 @@ mod tests {
         let loader = Loader::new_mock();
         let (buf, len) = (0x3000u32, 0x2000u32);
         let mut reads = keys(vec![HostInput::Byte(b'h'), HostInput::Byte(b'i'), HostInput::EndOfInput]);
-        assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, &mut reads), 0);
+        assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, 0, &mut reads), 0);
         assert_eq!(loader.guest_read::<u16>(len.wrapping_add(2)), Some(2));
         assert_eq!((loader.guest_read::<u8>(buf), loader.guest_read::<u8>(buf.wrapping_add(1))), (Some(b'h'), Some(b'i')));
         assert!(!loader.shared.exit_requested.load(Ordering::Relaxed));
         // Nothing left, not waiting: an empty line.
-        assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_NOWAIT, || KeyInput::End), 0);
+        assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_NOWAIT, 0, || KeyInput::End), 0);
         assert_eq!(loader.guest_read::<u16>(len.wrapping_add(2)), Some(0));
         // Nothing left, waiting: the process ends (thread 1 runs its exit list).
-        assert_ne!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, || KeyInput::End), 0);
+        assert_ne!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, 0, || KeyInput::End), 0);
         assert!(loader.shared.threads.signals.lock().unwrap().termination_pending());
     }
 
@@ -939,7 +942,7 @@ mod tests {
         let screen_row0 = |l: &Loader| l.shared.console_mgr.lock().unwrap().buffer[..4].iter().map(|c| c.0).collect::<String>();
         // ASCII, echo on (the default), turnaround CR.
         let mut r = feed(b"xz\x08y\rrest");
-        assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, &mut r), 0);
+        assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, 0, &mut r), 0);
         assert_eq!(loader.guest_read::<u16>(len.wrapping_add(2)), Some(2));
         assert_eq!(loader.guest_read_bytes(buf, 2).unwrap(), b"xy");
         assert_eq!(screen_row0(&loader), "xy  ", "echoed, the Backspace too");
@@ -951,14 +954,14 @@ mod tests {
             c.write_tty(b"\x1b[2J", 437);
         }
         let mut r = feed(b"ab;c");
-        assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, &mut r), 0);
+        assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, 0, &mut r), 0);
         assert_eq!(loader.guest_read::<u16>(len.wrapping_add(2)), Some(2));
         assert_eq!(screen_row0(&loader), "    ", "no echo");
         // Binary: raw bytes until the buffer is full, no echo, the
         // turnaround character stored like any byte.
         loader.shared.console_mgr.lock().unwrap().kbd.mask = KEYBOARD_ECHO_ON | KEYBOARD_BINARY_MODE;
         let mut r = feed(b"q\x08;\r\x00more");
-        assert_eq!(loader.kbd_string_in_host(buf, len, 5, IO_WAIT, &mut r), 0);
+        assert_eq!(loader.kbd_string_in_host(buf, len, 5, IO_WAIT, 0, &mut r), 0);
         assert_eq!(loader.guest_read::<u16>(len.wrapping_add(2)), Some(5));
         assert_eq!(loader.guest_read_bytes(buf, 5).unwrap(), b"q\x08;\r\x00");
         assert_eq!(screen_row0(&loader), "    ", "binary mode does not echo");
@@ -975,13 +978,13 @@ mod tests {
         let (buf, len) = (0x3000u32, 0x2000u32);
         interrupt::begin_call(MAIN_TID, true);
         let mut reads = keys(vec![HostInput::Byte(0x03)]);
-        loader.kbd_string_in_host(buf, len, 40, IO_WAIT, &mut reads);
+        loader.kbd_string_in_host(buf, len, 40, IO_WAIT, 0, &mut reads);
         assert!(interrupt::end_call(), "made again");
         loader.shared.threads.signals.lock().unwrap().take();
         loader.shared.threads.signals.lock().unwrap().acknowledge(super::super::constants::XCPT_SIGNAL_INTR);
         interrupt::begin_call(MAIN_TID, true);
         let mut reads = keys(vec![HostInput::Byte(b'a'), HostInput::Byte(0x03)]);
-        assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, &mut reads), 0);
+        assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, 0, &mut reads), 0);
         assert!(!interrupt::end_call(), "a partly typed line is returned");
         assert_eq!(loader.guest_read::<u16>(len.wrapping_add(2)), Some(1));
     }

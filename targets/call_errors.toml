@@ -3525,6 +3525,10 @@ SOCETIMEDOUT = "own (test_errno_to_soce_bsd_extensions): the other side stopped 
 SOCECONNREFUSED = "own (test_errno_to_soce_bsd_extensions): nobody took an earlier datagram or connection, which the socket's next call tells"
 SOCECONNRESET = "own (test_errno_to_soce_bsd_extensions): the other side broke the connection, which the socket's next call tells"
 SOCECONNABORTED = "own (test_errno_to_soce_bsd_extensions): the connection was given up, which the socket's next call tells"
+SOCEMSGSIZE = "own (test_errno_to_soce_bsd_extensions): an earlier datagram was too long for a network on its way, which the socket's next call tells"
+SOCENOPROTOOPT = "own (test_errno_to_soce_bsd_extensions): the other machine does not take the protocol, which the socket's next call tells"
+SOCEOPNOTSUPP = "own (test_errno_to_soce_bsd_extensions): an earlier packet's route was refused, which the socket's next call tells; or the host's kind of socket does not have what the call asks for, as `MSG_OOB` with datagrams"
+SOCEACCES = "own (test_errno_to_soce_identical_low_values): a firewall on the way refused an earlier IPv6 packet, which the socket's next call tells"
 
 # A socket's making, naming and end.
 
@@ -3599,7 +3603,7 @@ SOCEACCES = "own (test_errno_to_soce_identical_low_values): `SO_DEBUG`, which th
 SOCENOPROTOOPT = "answers: an option or a level Warpine does not have"
 SOCEADDRINUSE = "answers: the socket is in the multicast group already"
 SOCEINVAL = "answers: a value of the wrong length, or one the option cannot have"
-SOCEADDRNOTAVAIL = "own: a multicast group to leave that the socket is not in"
+SOCEADDRNOTAVAIL = "own: a multicast group to leave that the socket is not in, or no interface to join one on"
 
 [shutdown]
 SOCENOTSOCK = "answers: no such socket"
@@ -3619,7 +3623,7 @@ SOCEALREADY = "never: a socket that is connecting is closed too"
 SOCENOTSOCK = "answers: no such socket"
 SOCEFAULT = "answers: no memory at the data"
 SOCEINTR = "answers: `so_cancel` or a signal while it waits, before anything went"
-SOCEINVAL = "never: flags without a meaning are left out"
+SOCEINVAL = "answers (test_errno_to_soce_identical_low_values): a message that a raw socket for ICMP cannot send; flags without a meaning are left out"
 SOCEWOULDBLOCK = "answers: no room, and the socket is non-blocking, the call has `MSG_DONTWAIT` or the time limit is over"
 SOCENOTCONN = "own: a stream that was never connected"
 SOCEPIPE = "own: a stream shut down for sending, or closed by the other side"
@@ -3749,7 +3753,7 @@ SOCEBADF = "never: a number of no socket is `SOCENOTSOCK`"
 SOCENFILE = "never: the host's table of files is not the program's, and a full one is `SOCEMFILE`"
 SOCEIO = "answers (test_errno_to_soce_identical_low_values): the host's device failed"
 SOCENOMEM = "answers (test_errno_to_soce_identical_low_values): the host is out of memory"
-SOCEWOULDBLOCK = "own: a non-blocking socket, and nobody connects"
+SOCEWOULDBLOCK = "own: a non-blocking socket, and nobody connects, or nothing came yet on the new one, whose number is stored"
 
 [tcpip32_send_file]
 SOCENOTSOCK = "answers: no such socket"
@@ -3759,7 +3763,7 @@ SOCEINVAL = "answers: an offset past the file's end, or a length below 0"
 SOCENOTCONN = "answers: the socket is not connected"
 SOCEPIPE = "answers: the stream is shut down for sending, or closed by the other side"
 SOCEINTR = "answers: `so_cancel` or a signal while it waits, before anything went"
-SOCEACCES = "never: a file opened without reading is `SOCEBADF`"
+SOCEACCES = "answers (test_errno_to_soce_identical_low_values): a firewall on the way refused an earlier IPv6 packet; a file opened without reading is `SOCEBADF`"
 SOCECONNABORTED = "answers (test_errno_to_soce_bsd_extensions): the connection was given up"
 SOCECONNRESET = "answers (test_errno_to_soce_bsd_extensions): the other side broke the connection"
 SOCENETDOWN = "answers (test_errno_to_soce_bsd_extensions): the host's network is down"
@@ -3767,6 +3771,7 @@ SOCENETUNREACH = "answers (test_errno_to_soce_bsd_extensions): the host has no w
 SOCEIO = "answers (test_errno_to_soce_identical_low_values): the host's device failed"
 SOCENOMEM = "answers (test_errno_to_soce_identical_low_values): the host is out of memory"
 SOCEWOULDBLOCK = "own: no room, and the socket is non-blocking"
+SOCEOPNOTSUPP = "own: a socket for datagrams"
 
 [tcpip32_socketpair]
 SOCEFAULT = "own: no memory for the two numbers"
@@ -3896,6 +3901,10 @@ ETIMEDOUT = "own (test_errno_to_soce_bsd_extensions): the other side stopped to 
 ECONNREFUSED = "own (test_errno_to_soce_bsd_extensions): nobody took an earlier datagram or connection, which the socket's next call tells"
 ECONNRESET = "own (test_errno_to_soce_bsd_extensions): the other side broke the connection, which the socket's next call tells"
 ECONNABORTED = "own (test_errno_to_soce_bsd_extensions): the connection was given up, which the socket's next call tells"
+EMSGSIZE = "own (test_errno_to_soce_bsd_extensions): an earlier datagram was too long for a network on its way, which the socket's next call tells"
+ENOPROTOOPT = "own (test_errno_to_soce_bsd_extensions): the other machine does not take the protocol, which the socket's next call tells"
+EOPNOTSUPP = "own (test_errno_to_soce_bsd_extensions): an earlier packet's route was refused, which the socket's next call tells; or the host's kind of socket does not have what the call asks for, as `MSG_OOB` with datagrams"
+EACCES = "own (test_errno_to_soce_identical_low_values): a firewall on the way refused an earlier IPv6 packet, which the socket's next call tells"
 
 [tcpip64_socket]
 EMFILE = "answers (no_free_number_fails_every_maker): the program has as many sockets as it can"
@@ -3967,7 +3976,7 @@ EACCES = "own (test_errno_to_soce_identical_low_values): `SO_DEBUG`, which the h
 ENOPROTOOPT = "answers: an option or a level Warpine does not have"
 EADDRINUSE = "answers: the socket is in the multicast group already"
 EINVAL = "answers: a value of the wrong length, or one the option cannot have"
-EADDRNOTAVAIL = "own: a multicast group to leave that the socket is not in"
+EADDRNOTAVAIL = "own: a multicast group to leave that the socket is not in, or no interface to join one on"
 
 [tcpip64_shutdown]
 EBADF = "answers: no such socket"
@@ -3987,6 +3996,7 @@ EPIPE = "own: a stream shut down for sending, or closed by the other side"
 EDESTADDRREQ = "own: a datagram without an address, on a socket that is not connected"
 EMSGSIZE = "own: a datagram longer than one can be"
 EOPNOTSUPP = "own: `MSG_OOB` with a datagram"
+EINVAL = "own (test_errno_to_soce_identical_low_values): a message that a raw socket for ICMP cannot send"
 
 [tcpip64_sendto]
 EBADF = "answers: no such socket"

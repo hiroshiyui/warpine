@@ -2264,7 +2264,7 @@ a raw ICMPv6 socket sends and receives the message without an IPv6 header and th
 | `res_query`, `res_querydomain`, `res_search` | *`HOST_NOT_FOUND`*, *`NO_DATA`*, *`NO_RECOVERY`*, *`ETIMEDOUT`*, *`TRY_AGAIN`* |
 | `res_send` | *`ETIMEDOUT`* |
 | `select` | `EFAULT`, *`EINTR`*, `EINVAL`, `ENOTSOCK` |
-| `send` | *`EDESTADDRREQ`*, `EFAULT`, `EINTR`, *`EMSGSIZE`*, *`ENOTCONN`*, `ENOTSOCK`, *`EOPNOTSUPP`*, *`EPIPE`*, `EWOULDBLOCK` |
+| `send` | *`EDESTADDRREQ`*, `EFAULT`, `EINTR`, `EINVAL`, *`EMSGSIZE`*, *`ENOTCONN`*, `ENOTSOCK`, *`EOPNOTSUPP`*, *`EPIPE`*, `EWOULDBLOCK` |
 | `sendmsg` | *`EACCES`*, *`EAFNOSUPPORT`*, `EDESTADDRREQ`, `EFAULT`, `EINTR`, `EINVAL`, `EMSGSIZE`, `ENOTCONN`, `ENOTSOCK`, *`EOPNOTSUPP`*, *`EPIPE`*, `EWOULDBLOCK` |
 | `sendto` | *`EACCES`*, *`EAFNOSUPPORT`*, `EDESTADDRREQ`, `EFAULT`, *`EINTR`*, `EINVAL`, `EISCONN`, `EMSGSIZE`, `ENOTCONN`, `ENOTSOCK`, *`EOPNOTSUPP`*, *`EPIPE`*, `EWOULDBLOCK` |
 | `setsockopt` | *`EACCES`*, `EADDRINUSE`, *`EADDRNOTAVAIL`*, `EFAULT`, `EINVAL`, `ENOPROTOOPT`, `ENOTSOCK` |
@@ -2278,10 +2278,10 @@ a raw ICMPv6 socket sends and receives the message without an IPv6 header and th
 | `inet_neta` | *`EFAULT`*, *`EMSGSIZE`* |
 | `inet_nsap_ntoa` | *`EFAULT`* |
 | `os2_ioctl` | `EFAULT`, `EINVAL`, `ENOTSOCK` |
-| `send_file` | `EBADF`, `ECONNABORTED`, `ECONNRESET`, `EFAULT`, `EINTR`, `EINVAL`, `EIO`, `ENETDOWN`, `ENETUNREACH`, `ENOMEM`, `ENOTCONN`, `ENOTSOCK`, `EPIPE`, *`EWOULDBLOCK`* |
+| `send_file` | `EACCES`, `EBADF`, `ECONNABORTED`, `ECONNRESET`, `EFAULT`, `EINTR`, `EINVAL`, `EIO`, `ENETDOWN`, `ENETUNREACH`, `ENOMEM`, `ENOTCONN`, `ENOTSOCK`, *`EOPNOTSUPP`*, `EPIPE`, *`EWOULDBLOCK`* |
 | `socketpair` | *`EAFNOSUPPORT`*, *`EFAULT`*, *`EMFILE`*, *`EOPNOTSUPP`*, *`EPROTONOSUPPORT`*, *`ESOCKTNOSUPPORT`* |
 | `writev` | `EDESTADDRREQ`, `EFAULT`, `EINTR`, `EINVAL`, `EMSGSIZE`, *`ENOTCONN`*, `ENOTSOCK`, *`EPIPE`*, `EWOULDBLOCK` |
-| every call | *`ECONNABORTED`*, *`ECONNREFUSED`*, *`ECONNRESET`*, *`EHOSTDOWN`*, *`EHOSTUNREACH`*, *`EIO`*, *`ENETDOWN`*, *`ENETRESET`*, *`ENETUNREACH`*, `ENOBUFS`, *`ENOMEM`*, *`EPERM`*, *`ETIMEDOUT`* |
+| every call | *`EACCES`*, *`ECONNABORTED`*, *`ECONNREFUSED`*, *`ECONNRESET`*, *`EHOSTDOWN`*, *`EHOSTUNREACH`*, *`EIO`*, *`EMSGSIZE`*, *`ENETDOWN`*, *`ENETRESET`*, *`ENETUNREACH`*, `ENOBUFS`, *`ENOMEM`*, *`ENOPROTOOPT`*, *`EOPNOTSUPP`*, *`EPERM`*, *`ETIMEDOUT`* |
 
 <!-- socket-errors:end -->
 
@@ -2998,12 +2998,12 @@ what `sock_errno` gives after the call, or `getaddrinfo` and `getnameinfo` answe
 | `recv` | `EBADF`, `EFAULT`, `EINTR`, `EINVAL`, *`ENOTCONN`*, `EWOULDBLOCK` |
 | `recvfrom` | `EBADF`, `EFAULT`, *`EINTR`*, `EINVAL`, *`ENOTCONN`*, `EWOULDBLOCK` |
 | `select` | `EBADF`, `EFAULT`, *`EINTR`*, `EINVAL` |
-| `send` | `EBADF`, *`EDESTADDRREQ`*, `EFAULT`, `EINTR`, *`EMSGSIZE`*, *`ENOTCONN`*, *`EOPNOTSUPP`*, *`EPIPE`*, `EWOULDBLOCK` |
+| `send` | `EBADF`, *`EDESTADDRREQ`*, `EFAULT`, `EINTR`, *`EINVAL`*, *`EMSGSIZE`*, *`ENOTCONN`*, *`EOPNOTSUPP`*, *`EPIPE`*, `EWOULDBLOCK` |
 | `sendto` | *`EACCES`*, *`EAFNOSUPPORT`*, `EBADF`, `EDESTADDRREQ`, `EFAULT`, *`EINTR`*, `EINVAL`, `EMSGSIZE`, `ENOTCONN`, *`EOPNOTSUPP`*, *`EPIPE`*, `EWOULDBLOCK` |
 | `setsockopt` | *`EACCES`*, `EADDRINUSE`, *`EADDRNOTAVAIL`*, `EBADF`, `EFAULT`, `EINVAL`, `ENOPROTOOPT` |
 | `shutdown` | `EBADF`, `EINVAL`, *`ENOTCONN`* |
 | `socket` | *`EACCES`*, `EAFNOSUPPORT`, *`EINVAL`*, `EMFILE`, `EPROTONOSUPPORT`, `ESOCKTNOSUPPORT` |
-| every call | *`ECONNABORTED`*, *`ECONNREFUSED`*, *`ECONNRESET`*, *`EHOSTDOWN`*, *`EHOSTUNREACH`*, *`EIO`*, *`ENETDOWN`*, *`ENETRESET`*, *`ENETUNREACH`*, `ENOBUFS`, *`ENOMEM`*, *`EPERM`*, *`ETIMEDOUT`* |
+| every call | *`EACCES`*, *`ECONNABORTED`*, *`ECONNREFUSED`*, *`ECONNRESET`*, *`EHOSTDOWN`*, *`EHOSTUNREACH`*, *`EIO`*, *`EMSGSIZE`*, *`ENETDOWN`*, *`ENETRESET`*, *`ENETUNREACH`*, `ENOBUFS`, *`ENOMEM`*, *`ENOPROTOOPT`*, *`EOPNOTSUPP`*, *`EPERM`*, *`ETIMEDOUT`* |
 
 <!-- we-socket-errors:end -->
 

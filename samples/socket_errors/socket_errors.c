@@ -105,7 +105,11 @@ int connecting(int *full, int more[2])
 void fill(int s)
 {
     static char data[65536];
-    while (send(s, data, sizeof data, 0) != -1) { }
+    /* Again once the other side has taken what was on its way. */
+    while (send(s, data, sizeof data, 0) != -1) {
+        while (send(s, data, sizeof data, 0) != -1) { }
+        DosSleep(50);
+    }
     needs("a full stream", sock_errno() == CODE(WOULDBLOCK));
 }
 

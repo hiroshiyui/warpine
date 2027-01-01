@@ -29,6 +29,10 @@ use super::tcpip::{errno_to_soce, SOCE_WOULDBLOCK};
 
 /// How long one slice of a wait is before what ends it is looked at.
 const SLICE: Duration = Duration::from_millis(100);
+/// The same for a receive on a socket with `SO_RCVLOWAT` above 1: the host
+/// calls it ready only once that many bytes are there, whatever the call
+/// took already or has room for, so it looks itself this often.
+const LOW_SLICE: Duration = Duration::from_millis(10);
 /// The pause when the host calls a socket ready and the call still would
 /// block (its memory is short): no busy loop.
 const RETRY_PAUSE: Duration = Duration::from_millis(1);
@@ -153,8 +157,12 @@ impl Sock {
     /// Make `attempt` (a host call giving its `errno` on failure) until it
     /// does not say "would block", waiting in between when the call with
     /// `flags` waits; `Err` holds a socket error (`SOCE*`).
-    pub fn retry<T>(&self, way: Way, flags: u32, waiting: Waiting, mut attempt: impl FnMut() -> Result<T, i32>) -> Result<T, i32> {
-        let waits = self.waits(flags, waiting);
+    pub fn retry<T>(&self, way: Way, flags: u32, waiting: Waiting, attempt: impl FnMut() -> Result<T, i32>) -> Result<T, i32> {
+        self.retry_as(self.waits(flags, waiting), way, waiting, attempt)
+    }
+
+    /// [`Sock::retry`] for a call that `waits` or not.
+    fn retry_as<T>(&self, waits: bool, way: Way, waiting: Waiting, mut attempt: impl FnMut() -> Result<T, i32>) -> Result<T, i32> {
         let modes = self.modes();
         let limit = match way {
             _ if waiting.background => Duration::ZERO,
@@ -181,19 +189,22 @@ impl Sock {
     }
 
     /// Wait in slices until the host calls the socket ready (or has an
-    /// error the next attempt tells), `deadline` passes (`SOCEWOULDBLOCK`,
+    /// error the next attempt tells), or it is time to look again
+    /// (`LOW_SLICE`), `deadline` passes (`SOCEWOULDBLOCK`,
     /// as the pages of `recv` and `send` say) or `waiting` ends it.
     fn wait(&self, way: Way, deadline: Option<Instant>, waiting: Waiting) -> Result<(), i32> {
+        let looks = way == Way::Receive && self.modes().receive_low > 1;
+        let slice = if looks { LOW_SLICE } else { SLICE };
         loop {
             if let Some(e) = (waiting.ends)() { return Err(e); }
-            let left = deadline.map_or(SLICE, |d| d.saturating_duration_since(Instant::now()));
+            let left = deadline.map_or(slice, |d| d.saturating_duration_since(Instant::now()));
             if left.is_zero() { return Err(SOCE_WOULDBLOCK); }
             let mut p = libc::pollfd { fd: self.as_raw_fd(), events: way.events(), revents: 0 };
             // Rounded up: a wait of less than a millisecond is no busy loop.
-            let ms = left.min(SLICE).as_micros().div_ceil(1000) as i32;
+            let ms = left.min(slice).as_micros().div_ceil(1000) as i32;
             // SAFETY: one live pollfd for the duration of the call.
             let n = unsafe { libc::poll(&mut p, 1, ms) };
-            if n > 0 || (n < 0 && errno() != libc::EINTR) { return Ok(()); }
+            if n > 0 || (n < 0 && errno() != libc::EINTR) || (n == 0 && looks) { return Ok(()); }
         }
     }
 
@@ -201,7 +212,7 @@ impl Sock {
     pub fn connect(&self, addr: &[u8], waiting: Waiting) -> Result<(), i32> {
         let waits = self.waits(0, waiting);
         let mut begun = false;
-        self.retry(Way::Connect, 0, waiting, || {
+        self.retry_as(waits, Way::Connect, waiting, || {
             // SAFETY: `addr` is a host buffer whose own length is passed.
             let rc = unsafe { libc::connect(self.as_raw_fd(), addr.as_ptr().cast(), addr.len() as libc::socklen_t) };
             if rc == 0 { return Ok(()); }
@@ -249,6 +260,35 @@ impl Sock {
                 Err(e) => return Err(e),
             }
             if done >= data.len() || !whole { return Ok(done); }
+        }
+    }
+
+    /// How long `soclose` waits for what was sent (`SO_LINGER`): None when
+    /// it does not, as for a non-blocking socket. The host no longer waits
+    /// then: nothing could end that (ADR-0251). A time of 0, which breaks
+    /// the connection, stays the host's.
+    pub fn take_linger(&self) -> Option<Duration> {
+        let mut linger = libc::linger { l_onoff: 0, l_linger: 0 };
+        let mut len = std::mem::size_of::<libc::linger>() as libc::socklen_t;
+        // SAFETY: `linger` and `len` are live locals of the sizes passed.
+        let rc = unsafe { libc::getsockopt(self.as_raw_fd(), libc::SOL_SOCKET, libc::SO_LINGER, (&raw mut linger).cast(), &mut len) };
+        if rc != 0 || linger.l_onoff == 0 || linger.l_linger <= 0 { return None; }
+        let limit = Duration::from_secs(linger.l_linger as u64);
+        linger.l_onoff = 0;
+        // SAFETY: `linger` is a live local of the size passed.
+        unsafe { libc::setsockopt(self.as_raw_fd(), libc::SOL_SOCKET, libc::SO_LINGER, (&raw const linger).cast(), len) };
+        (self.stream && !self.modes().nonblocking).then_some(limit)
+    }
+
+    /// Wait until the other side has all that was sent, at most `limit` or
+    /// until `ends`.
+    pub fn wait_sent(&self, limit: Duration, ends: &dyn Fn() -> bool) {
+        let deadline = Instant::now().checked_add(limit);
+        while !ends() && deadline.is_none_or(|d| Instant::now() < d) {
+            let mut left: libc::c_int = 0;
+            // SAFETY: the request writes one int to a live local.
+            if unsafe { libc::ioctl(self.as_raw_fd(), libc::TIOCOUTQ, &mut left) } != 0 || left <= 0 { return; }
+            std::thread::sleep(LOW_SLICE);
         }
     }
 
@@ -361,9 +401,76 @@ mod tests {
         // A background request waits all the same.
         assert_eq!(s.receive(4, 0, Waiting { background: true, ..NEVER }).unwrap().0, b"ab");
         // Full: a send gives what went, then would block.
+        fill(&s);
+        assert_eq!(s.send(&[0], 0, None, NEVER), Err(SOCE_WOULDBLOCK));
+    }
+
+    /// Send to non-blocking `s` until it takes no more, its peer's share of
+    /// it settled too.
+    fn fill(s: &Sock) {
         let big = vec![0u8; 1 << 20];
-        while s.send(&big, 0, None, NEVER).is_ok() {}
-        assert_eq!(s.send(&big, 0, None, NEVER), Err(SOCE_WOULDBLOCK));
+        while s.send(&big, 0, None, NEVER).is_ok() {
+            while s.send(&big, 0, None, NEVER).is_ok() {}
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// `SO_RCVLOWAT` counts all the call took, and no more than it has room
+    /// for: the host's own count is of what it still holds.
+    #[test]
+    fn a_receive_waits_for_the_low_mark_and_no_longer() {
+        let (s, mut peer) = pair();
+        let low: libc::c_int = 4;
+        // SAFETY: a live int and its size.
+        let rc = unsafe { libc::setsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_RCVLOWAT, (&raw const low).cast(), 4) };
+        assert_eq!(rc, 0);
+        s.note_receive_low();
+        // Should it wait for more, the limit ends it with fewer bytes.
+        s.set_limit(Way::Receive, Duration::from_secs(2));
+        for (len, flags, parts) in [(8, 0, ["ab", "cd"]), (6, OS2_MSG_WAITALL, ["abcd", "ef"]), (2, 0, ["", "ab"])] {
+            peer.write_all(parts[0].as_bytes()).unwrap();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(60));
+                    peer.write_all(parts[1].as_bytes()).unwrap();
+                });
+                assert_eq!(s.receive(len, flags, NEVER).map(|r| r.0), Ok(parts.concat().into_bytes()), "{len} bytes, flags {flags}");
+            });
+        }
+    }
+
+    /// `soclose`'s wait is Warpine's, which a signal ends, not the host's.
+    #[test]
+    fn a_close_that_waits_can_be_ended() {
+        let (s, mut peer) = pair();
+        let set = |l_onoff, l_linger| {
+            let linger = libc::linger { l_onoff, l_linger };
+            // SAFETY: a live struct and its size.
+            unsafe { libc::setsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_LINGER, (&raw const linger).cast(), 8) };
+        };
+        assert_eq!(s.take_linger(), None);
+        set(1, 0);
+        assert_eq!(s.take_linger(), None, "a hard close");
+        set(1, 60);
+        s.set_nonblocking(true);
+        assert_eq!(s.take_linger(), None, "a non-blocking socket");
+        fill(&s);
+        s.set_nonblocking(false);
+        set(1, 60);
+        assert_eq!(s.take_linger(), Some(Duration::from_secs(60)));
+        assert_eq!(s.take_linger(), None, "the host does not wait any more");
+        let start = Instant::now();
+        s.wait_sent(Duration::from_secs(60), &|| start.elapsed() > Duration::from_millis(50));
+        s.wait_sent(Duration::from_millis(50), &|| false);
+        assert!((Duration::from_millis(100)..Duration::from_secs(30)).contains(&start.elapsed()));
+        let reader = std::thread::spawn(move || {
+            let mut buf = vec![0u8; 1 << 20];
+            while peer.read(&mut buf).is_ok_and(|n| n > 0) {}
+        });
+        s.wait_sent(Duration::from_secs(60), &|| false);
+        assert!(start.elapsed() < Duration::from_secs(30), "all was taken");
+        drop(s);
+        reader.join().unwrap();
     }
 
     #[test]

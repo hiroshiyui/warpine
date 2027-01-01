@@ -249,6 +249,7 @@ static void files_on_streams(void)
     T(send_file, FAULT, "no memory at the header", send_file(&pair[0], &parms, 0));
     parms.header_length = 0;
     T(send_file, NOTCONN, "a stream of no connection", send_file(&s, &parms, 0));
+    T(send_file, OPNOTSUPP, "a socket for datagrams", send_file(&d, &parms, 0));
     parms.file_offset = 17;
     T(send_file, INVAL, "an offset past the end", send_file(&pair[0], &parms, 0));
     parms.file_offset = 0;

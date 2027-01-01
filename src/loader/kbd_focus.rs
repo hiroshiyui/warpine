@@ -96,6 +96,13 @@ impl super::Loader {
             bond = self.focus_wait(bond);
         }
         *bond = Some(Bond { hkbd, tid });
+        drop(bond);
+        // Closed while this waited, or just now: looked at once it is bound,
+        // so that `KbdClose` ends the bond or this does.
+        if !self.shared.console_mgr.lock_or_recover().kbd.valid(u32::from(hkbd)) {
+            self.shared.kbd_focus.end(&self.shared, |b| b.hkbd == hkbd && b.tid == tid);
+            return ERROR_KBD_INVALID_HANDLE;
+        }
         NO_ERROR
     }
 
@@ -241,6 +248,34 @@ mod tests {
 
     /// The thread with the bond opens and closes without waiting; closing
     /// the bound handle ends the bond.
+    /// A wait ends with an error when its own handle goes: `KbdGetFocus`'s
+    /// with the handle closed, `KbdStringIn`'s with the handle's bond ended.
+    #[test]
+    fn a_wait_ends_with_its_handle() {
+        let l = Loader::new_mock();
+        l.shared.use_sdl_text.store(true, Ordering::Relaxed);
+        let (h, other) = (opened(&l), opened(&l));
+        let soon = || std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(call(&l, 1, 12, &[h, WAIT]), NO_ERROR);
+        std::thread::scope(|scope| {
+            let waits = scope.spawn(|| call(&l, 2, 12, &[other, WAIT]));
+            soon();
+            assert_eq!(call(&l, 1, 17, &[other]), NO_ERROR);
+            assert_eq!(call(&l, 1, 18, &[h]), NO_ERROR);
+            assert_eq!(waits.join().unwrap(), ERROR_KBD_INVALID_HANDLE);
+        });
+        assert_eq!(l.shared.kbd_focus.access(0), Access::Reads, "nobody has the keyboard");
+
+        assert_eq!(call(&l, 1, 12, &[h, WAIT]), NO_ERROR);
+        l.guest_write::<u32>(AT, 4).unwrap();
+        std::thread::scope(|scope| {
+            let waits = scope.spawn(|| call(&l, 1, 9, &[h, WAIT, AT, AT + 16]));
+            soon();
+            assert_eq!(call(&l, 2, 18, &[h]), NO_ERROR);
+            assert_eq!(waits.join().unwrap(), ERROR_KBD_FOCUS_REQUIRED);
+        });
+    }
+
     #[test]
     fn closing_the_bound_handle_ends_its_bond() {
         let l = Loader::new_mock();

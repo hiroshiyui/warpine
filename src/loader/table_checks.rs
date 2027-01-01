@@ -421,7 +421,7 @@ mod tests {
         for (name, sock, host, rc) in [("recv", 4, 0, u32::MAX), ("gethostbyname", 65, 1, 0), ("getaddrinfo", 0, 0, 8), ("recv", 0, 0, 8), ("tcpip64_recv", 9, 0, u32::MAX)] {
             assert_eq!(left(name, sock, host, rc), None, "{name}");
         }
-        assert!(left("listen", 13, 0, u32::MAX).unwrap().contains("listen answered 13 (SOCEACCES)"));
+        assert!(left("listen", 37, 0, u32::MAX).unwrap().contains("listen answered 37 (SOCEALREADY)"));
         assert!(left("listen", 0, 1, u32::MAX).unwrap().contains("HOST_NOT_FOUND") && left("getaddrinfo", 0, 0, 77).is_some());
         assert!(wrong("WinShowWindow", 0x101B).unwrap().contains("WinShowWindow answered 4123 (PMERR_INVALID_HPTR)"));
     }

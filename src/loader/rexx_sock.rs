@@ -180,7 +180,7 @@ pub fn perform(shared: &SharedState, stop: &dyn Fn() -> bool, call: SockCall) ->
         SockCall::HostByAddr { addr, etc } => {
             // %ETC%\HOSTS, then the host's own resolver, as gethostbyaddr.
             let own = etc_hosts(shared, etc.as_deref()).and_then(|h| super::resolver::hosts_by_addr(&h, addr));
-            match own.or_else(|| super::resolver::interruptible(move || super::tcpip::reverse_name(addr), stop).flatten()) {
+            match own.or_else(|| super::resolver::interruptible(move || super::tcpip::reverse_name(addr), stop).and_then(Result::ok)) {
                 Some(name) => SockReply { rc: 0, host: Some(HostEntry { name: name.into_bytes(), aliases: Vec::new(), addr }), ..Default::default() },
                 None => SockReply { rc: 1, h_errno: HOST_NOT_FOUND, ..Default::default() },
             }

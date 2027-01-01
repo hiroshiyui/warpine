@@ -571,8 +571,8 @@ impl SocketManager {
 // ── Free-standing helpers ─────────────────────────────────────────────────────
 
 /// The name the host's resolver gives address `ip` (`getnameinfo` with
-/// `NI_NAMEREQD`: /etc/hosts, then DNS); `None` when nothing names it.
-pub fn reverse_name(ip: [u8; 4]) -> Option<String> {
+/// `NI_NAMEREQD`: /etc/hosts, then DNS); `Err` holds the `EAI_*` code.
+pub fn reverse_name(ip: [u8; 4]) -> Result<String, i32> {
     // SAFETY: an all-zero sockaddr_in is valid.
     let mut sa: libc::sockaddr_in = unsafe { std::mem::zeroed() };
     sa.sin_family = libc::AF_INET as libc::sa_family_t;
@@ -583,10 +583,10 @@ pub fn reverse_name(ip: [u8; 4]) -> Option<String> {
         libc::getnameinfo(&sa as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
                           host.as_mut_ptr(), host.len() as libc::socklen_t, std::ptr::null_mut(), 0, libc::NI_NAMEREQD)
     };
-    if rc != 0 { return None; }
+    if rc != 0 { return Err(rc); }
     // SAFETY: getnameinfo wrote a NUL-terminated name into `host`.
     let name = unsafe { std::ffi::CStr::from_ptr(host.as_ptr()) };
-    Some(name.to_string_lossy().into_owned())
+    Ok(name.to_string_lossy().into_owned())
 }
 
 /// What the host's resolver gives `name` (`getaddrinfo`: /etc/hosts, then
@@ -659,6 +659,12 @@ fn timeval_duration(tv: &libc::timeval) -> std::time::Duration {
     std::time::Duration::from_secs(tv.tv_sec as u64) + std::time::Duration::from_micros(tv.tv_usec as u64)
 }
 
+/// The socket error of an option call the host failed with `errno`. A
+/// pair's socket, a Unix one on the host, has no TCP options at all.
+fn option_error(errno: i32) -> i32 {
+    match errno_to_soce(errno) { SOCE_OPNOTSUPP => SOCE_NOPROTOOPT, e => e }
+}
+
 /// The waits host option `SO_SNDTIMEO` / `SO_RCVTIMEO` limits.
 fn timeout_way(optname: i32) -> Way {
     if optname == libc::SO_SNDTIMEO { Way::Send } else { Way::Receive }
@@ -704,6 +710,16 @@ pub fn errno_to_soce(errno: i32) -> i32 {
         libc::ECONNREFUSED   => SOCE_CONNREFUSED,
         libc::EHOSTDOWN      => SOCE_HOSTDOWN,
         libc::EHOSTUNREACH   => SOCE_HOSTUNREACH,
+        // No way there (ICMP's "host unknown"), and a protocol or an option
+        // the other machine does not take (ICMPv6's "parameter problem").
+        libc::ENONET         => SOCE_HOSTUNREACH,
+        libc::EPROTO         => SOCE_NOPROTOOPT,
+        // `<nerrno.h>` has no number for these three: no such interface (to
+        // join a multicast group, or of a link-local address), a request
+        // the kind of socket does not have, the host's table of files full.
+        libc::ENODEV         => SOCE_ADDRNOTAVAIL,
+        libc::ENOTTY         => SOCE_INVAL,
+        libc::ENFILE         => SOCE_MFILE,
         // Low values that are identical between Linux and OS/2.
         n if n > 0 && n < 35 => n,
         _ => SOCE_INVAL,
@@ -857,7 +873,11 @@ impl super::Loader {
             return h;
         }
         if fd < 0 {
-            let e = errno_to_soce(last_errno());
+            let e = match errno_to_soce(last_errno()) {
+                // A host without IPv6.
+                SOCE_AFNOSUPPORT if !self.is_we() => SOCE_PFNOSUPPORT,
+                e => e,
+            };
             set_sock_error(e);
             debug!("  → error {}", e);
             return SOCK_ERROR;
@@ -885,6 +905,10 @@ impl super::Loader {
             Some(fd) => fd,
             None => return self.so_fail(self.no_socket()),
         };
+        // Another call that still has the socket closes it when it is done.
+        if let Some(limit) = fd.take_linger() && Arc::strong_count(&fd) == 1 {
+            fd.wait_sent(limit, &|| self.interrupted() || self.shutting_down());
+        }
         if let Err(e) = close_socket(fd) {
             set_sock_error(errno_to_soce(e));
             return SOCK_ERROR;
@@ -1402,8 +1426,9 @@ impl super::Loader {
                 optval.as_ptr() as *const libc::c_void,
                 optval.len() as libc::socklen_t)
         };
-        if rc == 0 && (level, optname) == (libc::SOL_SOCKET, libc::SO_RCVLOWAT) { sock.note_receive_low(); }
-        self.translate_rc(rc, SOCK_SUCCESS)
+        if rc != 0 { return self.so_fail(option_error(last_errno())); }
+        if (level, optname) == (libc::SOL_SOCKET, libc::SO_RCVLOWAT) { sock.note_receive_low(); }
+        SOCK_SUCCESS
     }
 
     // ── getsockopt (ordinal 8) ────────────────────────────────────────────────
@@ -1461,12 +1486,9 @@ impl super::Loader {
                 &mut actual_len)
         };
         // Unpinned before any other guest access (`GuestSlice`).
+        let error = last_errno();
         drop(buf);
-        if rc != 0 {
-            let e = errno_to_soce(last_errno());
-            set_sock_error(e);
-            return SOCK_ERROR;
-        }
+        if rc != 0 { return self.so_fail(option_error(error)); }
         self.write_out::<u32>(optlen_ptr, actual_len as u32);
         SOCK_SUCCESS
     }
@@ -1842,11 +1864,14 @@ impl super::Loader {
         // as an alias when it differs (ADR-0181).
         let name = hostname.clone();
         let stop = || self.interrupted() || self.shutting_down();
-        let found = super::resolver::interruptible(move || host_lookup(&name, libc::AF_INET, true).ok(), &stop).flatten();
-        let Some((canon, addrs)) = found.filter(|(_, a)| !a.is_empty()) else {
-            set_sock_error(SOCE_HOSTUNREACH);
-            set_host_error(super::tcpip_util::HOST_NOT_FOUND);
-            return 0;
+        let found = super::resolver::interruptible(move || host_lookup(&name, libc::AF_INET, true), &stop);
+        let (canon, addrs) = match found {
+            Some(Ok((canon, addrs))) if !addrs.is_empty() => (canon, addrs),
+            other => {
+                set_sock_error(SOCE_HOSTUNREACH);
+                set_host_error(super::tcpip_util::lookup_error(other.map(|r| r.err())));
+                return 0;
+            }
         };
         let official = canon.filter(|c| !c.is_empty()).unwrap_or_else(|| hostname.clone());
         let aliases: Vec<String> = if official.eq_ignore_ascii_case(&hostname) { Vec::new() } else { vec![hostname] };
@@ -1899,11 +1924,11 @@ impl super::Loader {
         }
         let own = etc_hosts();
         let stop = || self.interrupted() || self.shutting_down();
-        let host = || super::resolver::interruptible(move || reverse_name(ip), &stop).flatten().map(|n| (n, Vec::new()));
-        match own.or_else(host) {
-            Some((hostname, aliases)) => self.write_hostent(&hostname, &aliases, &[ip]),
-            None => {
-                set_host_error(super::tcpip_util::HOST_NOT_FOUND);
+        if let Some((hostname, aliases)) = own { return self.write_hostent(&hostname, &aliases, &[ip]); }
+        match super::resolver::interruptible(move || reverse_name(ip), &stop) {
+            Some(Ok(hostname)) => self.write_hostent(&hostname, &[], &[ip]),
+            other => {
+                set_host_error(super::tcpip_util::lookup_error(other.map(|r| r.err())));
                 0
             }
         }
@@ -2203,6 +2228,29 @@ mod tests {
         assert_eq!(errno_to_soce(libc::EMFILE), SOCE_MFILE);
         // `<nerrno.h>`'s SOCEPERM, SOCEIO and SOCENOMEM.
         for (errno, number) in [(libc::EPERM, 1), (libc::EIO, 5), (libc::ENOMEM, 12)] { assert_eq!(errno_to_soce(errno), number); }
+        // What `<nerrno.h>` has no number for.
+        for (errno, number) in [(libc::ENODEV, SOCE_ADDRNOTAVAIL), (libc::ENOTTY, SOCE_INVAL), (libc::ENFILE, SOCE_MFILE)] {
+            assert_eq!(errno_to_soce(errno), number);
+        }
+    }
+
+    /// Requests a kind of socket does not have give the call's listed
+    /// errors: a debug build stops at any other.
+    #[test]
+    fn what_a_kind_of_socket_lacks_is_refused_by_a_listed_error() {
+        const TCP: u32 = 6;
+        const NODELAY: u32 = 1;
+        const SIOCATMARK: u32 = 0x4004_7307;
+        let l = Loader::new_mock();
+        let (value, length, pair) = (0x2000, 0x2010, 0x2020);
+        assert_eq!(l.tcpip32_socketpair(1, 1, 0, pair), 0);
+        let s = l.guest_read::<u32>(pair).unwrap();
+        l.guest_write::<u32>(length, 4).unwrap();
+        for failed in [l.so_setsockopt(s, TCP, NODELAY, value, 4), l.so_getsockopt(s, TCP, NODELAY, value, length)] {
+            assert_eq!((failed, sock_error()), (SOCK_ERROR, SOCE_NOPROTOOPT));
+        }
+        let d = l.so_socket(AF_INET, 2, 0);
+        assert_eq!((l.net_ioctl(d, SIOCATMARK, value), sock_error()), (SOCK_ERROR, SOCE_INVAL));
     }
 
     #[test]

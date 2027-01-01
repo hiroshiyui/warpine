@@ -41,6 +41,19 @@ pub const HOST_NOT_FOUND: u32 = 1;
 pub const TRY_AGAIN: u32 = 2;
 pub const NO_RECOVERY: u32 = 3;
 pub const NO_DATA: u32 = 4;
+
+/// The `h_errno` of a look-up by the host's resolver that gave nothing:
+/// its `EAI_*` code, or none when it found a name without an address; None
+/// for one that was given up (a signal, too many at once).
+pub fn lookup_error(answer: Option<Option<i32>>) -> u32 {
+    match answer {
+        None | Some(Some(libc::EAI_AGAIN)) => TRY_AGAIN,
+        Some(Some(libc::EAI_FAIL)) => NO_RECOVERY,
+        Some(None | Some(libc::EAI_NODATA)) => NO_DATA,
+        Some(Some(_)) => HOST_NOT_FOUND,
+    }
+}
+
 /// The program's own database files in `%ETC%`, as OS/2 TCP/IP names them.
 pub const ETC_HOSTS: &str = "HOSTS";
 pub const ETC_NETWORKS: &str = "NETWORKS";
@@ -586,9 +599,14 @@ impl super::Loader {
     pub fn net_res_search(&self, dname: u32, class: u32, qtype: u32, answer: u32, anslen: u32) -> u32 {
         let name = self.read_guest_string(dname);
         let (_, search) = self.resolver_config();
+        let before = super::sock_errors::errors();
         for candidate in super::resolver::search_names(&name, &search) {
             let r = self.res_query_name(&candidate, class, qtype, answer, anslen);
-            if r != u32::MAX { return r; }
+            if r != u32::MAX {
+                // The names before it failed, the call did not.
+                super::sock_errors::put_back(before);
+                return r;
+            }
         }
         u32::MAX
     }
@@ -1306,6 +1324,11 @@ mod tests {
         assert_eq!(answer_error(Some((3, 0))), Some(HOST_NOT_FOUND), "NXDOMAIN");
         for rcode in [1, 4, 5] {
             assert_eq!(answer_error(Some((rcode, 0))), Some(NO_RECOVERY), "FORMERR, NOTIMP, REFUSED");
+        }
+        // The host's resolver: a server that does not answer is no "not found".
+        for (answer, number) in [(None, TRY_AGAIN), (Some(Some(libc::EAI_AGAIN)), TRY_AGAIN), (Some(Some(libc::EAI_FAIL)), NO_RECOVERY),
+                                 (Some(None), NO_DATA), (Some(Some(libc::EAI_NONAME)), HOST_NOT_FOUND)] {
+            assert_eq!(lookup_error(answer), number, "{answer:?}");
         }
     }
 

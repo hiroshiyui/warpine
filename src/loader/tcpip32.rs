@@ -447,14 +447,16 @@ impl Loader {
         debug!("gethostbyname2(\"{hostname}\", AF_INET6)");
         let name = hostname.clone();
         let stop = || self.interrupted() || self.shutting_down();
-        let found = super::resolver::interruptible(move || super::tcpip::host_lookup(&name, libc::AF_INET6, true).ok(), &stop).flatten();
+        let found = super::resolver::interruptible(move || super::tcpip::host_lookup(&name, libc::AF_INET6, true), &stop);
+        let failed = found.as_ref().map(|r| r.as_ref().err().copied());
+        let found = found.and_then(Result::ok);
         let addrs: Vec<[u8; 16]> = found.as_ref().map(|(_, a)| a.iter().filter_map(|ip| match ip {
             std::net::IpAddr::V6(v6) => Some(v6.octets()),
             std::net::IpAddr::V4(_) => None,
         }).collect()).unwrap_or_default();
         if addrs.is_empty() {
             set_sock_error(super::tcpip::SOCE_HOSTUNREACH);
-            set_host_error(super::tcpip_util::HOST_NOT_FOUND);
+            set_host_error(super::tcpip_util::lookup_error(failed));
             return 0;
         }
         let official = found.and_then(|(c, _)| c).filter(|c| !c.is_empty()).unwrap_or_else(|| hostname.clone());
@@ -638,7 +640,8 @@ impl Loader {
         }
         let field = |at: usize| u32::from_le_bytes([raw[at], raw[at + 1], raw[at + 2], raw[at + 3]]);
         debug!("send_file(s={s}, file={}, flags=0x{flags:X})", field(SF_FILE_HANDLE));
-        if self.socket_fd(s).is_none() { return SOCK_ERROR; }
+        let Some(sock) = self.socket_fd(s) else { return SOCK_ERROR };
+        if !sock.is_stream() { return self.tcpip32_fail(SOCE_OPNOTSUPP); }
         let target = match self.shared.drive_mgr.lock_or_recover().io_target(field(SF_FILE_HANDLE)) {
             Ok(t) => t,
             Err(_) => return self.tcpip32_fail(SOCE_BADF),
