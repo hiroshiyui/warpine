@@ -917,6 +917,23 @@ fn check_locale_test(exe: &Path) {
     }
 }
 
+/// thread_end_test (ADR-0248): what a thread runs when it ends
+/// (`WrpAtThreadEnd`), each way for it to end.
+#[test]
+fn test_thread_end_routines() {
+    const SAMPLE: &str = "samples/thread_end_test/thread_end_test.exe";
+    if !can_run(SAMPLE) { return; }
+    check_thread_end_test(Path::new(&sample_path(SAMPLE)));
+}
+
+/// thread_end_test's checks, whatever built `exe`: the last thread's exit
+/// code is the process's.
+fn check_thread_end_test(exe: &Path) {
+    let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[]);
+    assert!(!out.contains("FAIL") && out.matches("ok   ").count() == 8 && out.contains("thread_end_test: done"), "{out}");
+    assert_eq!(code, 7, "{out}");
+}
+
 /// uni_test (ADR-0234): LIBUNI's locales, characters and strings.
 #[test]
 fn libuni_answers_in_the_users_locales() {

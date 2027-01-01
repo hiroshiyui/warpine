@@ -219,7 +219,7 @@ fn test_rust_we_hello() {
     let Some(exe) = build_rust_we_sample("rust_we_hello") else { return };
     let (out, code) = run_sample(&exe, 15);
     assert!(!out.contains("FAIL"), "{out}");
-    assert_eq!(out.matches("ok   ").count(), 16, "{out}");
+    assert_eq!(out.matches("ok   ").count(), 17, "{out}");
     assert!(out.contains("VIO from Rust on WE"), "{out}");
     assert!(out.contains("Hello from Rust on WE!") && out.contains("rust_we_hello: done"), "{out}");
     assert_eq!(code, 7, "{out}");
@@ -485,6 +485,95 @@ fn test_we_dlls(compiler: &str) {
 tests! {
     test_we_dlls_from_gcc: test_we_dlls("gcc");
     test_we_dlls_from_clang: test_we_dlls("clang");
+}
+
+/// Thread-local variables of WE programs and DLLs (ADR-0248):
+/// samples/we_tls_test by GCC and by clang, each asking for them in its own
+/// way; then its DLL made one of the version before them (its extension's
+/// version), which the program is refused.
+fn test_we_thread_locals(compiler: &str) {
+    let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has_make { return; }
+    if !compiler_available(compiler) {
+        eprintln!("skipping we_tls_test with {compiler}: not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/we_tls_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make -C samples/we_tls_test ({compiler}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join("we_tls_test.exe");
+    let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[]);
+    assert!(!out.contains("FAIL") && out.contains("we_tls_test: 18 passed, 0 failed: done"), "{compiler}:\n{out}");
+    assert_eq!(code, 0, "{compiler}:\n{out}");
+
+    // The WE header's place, its extension's, and there the version.
+    const E_LFANEW: usize = 0x3C;
+    const HEADER_AND_TABLE_FIELD: usize = 0xC4;
+    const VERSION_FIELD: usize = 4;
+    let dll = dir.path().join("we_tlsd.dll");
+    let mut bytes = std::fs::read(&dll).expect("the DLL");
+    let header = u32::from_le_bytes(bytes[E_LFANEW..E_LFANEW + 4].try_into().unwrap()) as usize;
+    let version = header + HEADER_AND_TABLE_FIELD + VERSION_FIELD;
+    assert_eq!(bytes[version], 2, "{compiler}");
+    bytes[version] = 1;
+    std::fs::write(&dll, bytes).expect("written");
+    let (out, code) = run_sample_args(exe.to_str().unwrap(), &["old"], 15, &[]);
+    assert!(!out.contains("FAIL") && out.contains("ok   a DLL made before thread-local storage is refused"), "{compiler}:\n{out}");
+    assert_eq!(code, 0, "{compiler}:\n{out}");
+}
+
+tests! {
+    test_we_thread_locals_from_gcc: test_we_thread_locals("gcc");
+    test_we_thread_locals_from_clang: test_we_thread_locals("clang");
+}
+
+/// thread_end_test as a WE program (ADR-0248), by GCC and by clang: its
+/// routines' arguments come whole.
+#[test]
+fn we_thread_end_routines() {
+    if !kvm_available() { return; }
+    for compiler in ["gcc", "clang"] {
+        if !compiler_available(compiler) { continue; }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                    format!("BUILD={}", dir.path().display()),
+                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+        let out = Command::new("make").args(["-s", "-C", "samples/thread_end_test", "-f", "we.mk"]).args(&vars).output().expect("run make");
+        assert!(out.status.success(), "{compiler}:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        check_thread_end_test(&dir.path().join("thread_end_test_we.exe"));
+    }
+}
+
+/// C++ `thread_local` objects of a WE program and a WE DLL (ADR-0248):
+/// samples/cxx_tls_test by g++ and by clang++, whose way to another file's
+/// object is another; what each way for a thread to end destroys.
+fn test_cxx_thread_locals(compiler: &str) {
+    let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
+    let cxx = if compiler == "clang" { "clang++" } else { "g++" };
+    if !kvm_available() || !has_make { return; }
+    if !compiler_available(compiler) || !compiler_available(cxx) {
+        eprintln!("skipping cxx_tls_test with {compiler}: not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), format!("CXX={cxx}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/cxx_tls_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make -C samples/cxx_tls_test ({compiler}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let (out, code) = run_sample_args(dir.path().join("cxx_tls_test.exe").to_str().unwrap(), &[], 30, &[]);
+    assert!(!out.contains("FAIL") && out.matches("ok   ").count() == 8 && out.contains("cxx_tls_test: done"), "{compiler}:\n{out}");
+    assert_eq!(code, 0, "{compiler}:\n{out}");
+}
+
+tests! {
+    test_cxx_thread_locals_from_gcc: test_cxx_thread_locals("gcc");
+    test_cxx_thread_locals_from_clang: test_cxx_thread_locals("clang");
 }
 
 /// A WE program's pointer argument at or above 4 GB is refused with

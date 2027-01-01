@@ -124,10 +124,11 @@ pub fn exception_context(frame: [u64; FRAME_WORDS]) -> super::crash_dump::CrashC
 
 impl super::Loader {
     /// Long mode for a WE thread (ADR-0180): 64-bit code at ring 3, the
-    /// thread's tables under its PML4 (`cr3`), FS at its TIB as in 32-bit.
+    /// thread's tables under its PML4 (`cr3`), FS at `fs_base`
+    /// (`start_thread_locals`).
     /// The code selector's descriptor is 64-bit in a WE process
     /// (`setup_we_descriptors`); the IDT holds 16-byte gates.
-    pub(crate) fn setup_vcpu_segments_64bit(&self, vcpu: &mut dyn VcpuBackend, tib_base: u64, cr3: u32) {
+    pub(crate) fn setup_vcpu_segments_64bit(&self, vcpu: &mut dyn VcpuBackend, fs_base: u64, cr3: u32) {
         use super::ring::user_selector;
         const EFER_LME: u64 = 1 << 8;
         const EFER_LMA: u64 = 1 << 10;
@@ -150,10 +151,8 @@ impl super::Loader {
         let (cs, ds) = user_segments(&sregs.cs);
         sregs.cs = cs;
         sregs.ds = ds.clone(); sregs.es = ds.clone(); sregs.gs = ds.clone(); sregs.ss = ds.clone();
-        // The thread's 64-bit TIB through the FS window, as 32-bit threads
-        // see theirs.
         let mut fs = ds;
-        fs.base = u64::from(FS_WINDOW) + (tib_base & 0xFFF) + u64::from(WE_TIB_OFFSET);
+        fs.base = fs_base;
         fs.limit = 0xFFF; fs.g = 0; fs.selector = user_selector(0x18);
         sregs.fs = fs;
         sregs.cr0 = ((sregs.cr0 | CR0_PE | CR0_NE) & !CR0_EM & !CR0_TS) | super::paging::CR0_PG | super::paging::CR0_WP;
@@ -315,7 +314,11 @@ impl super::Loader {
             tracing::error!("no memory for thread 1's page tables: the program cannot start");
             std::process::exit(1);
         };
-        self.setup_vcpu_segments_64bit(&mut *vcpu, u64::from(TIB_BASE), cr3);
+        let Some(fs_base) = self.start_thread_locals(TIB_BASE) else {
+            tracing::error!("no memory for thread 1's thread-local variables: the program cannot start");
+            std::process::exit(1);
+        };
+        self.setup_vcpu_segments_64bit(&mut *vcpu, fs_base, cr3);
         if !self.start_we_info_blocks(TIB_BASE) {
             tracing::error!("the 64-bit TIB and PIB cannot be written: the program cannot start");
             std::process::exit(1);

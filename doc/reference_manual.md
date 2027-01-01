@@ -1256,9 +1256,9 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 | EGL | 44 | provisional |  |
 | GLESV2 | 358 | provisional |  |
 | VULKAN | 217 | provisional |  |
-| WARPINE | 56 | provisional | **stable**, time: `WrpTime64`, `WrpGetDateTime64`, `WrpLocalTime64`, `WrpMakeTime64`; **stable**, memory: `WrpAllocMem`, `WrpSetMem`, `WrpQueryMem`; **stable**, the user's locale: `WrpQueryLocale`, `WrpQueryLanguages`; **stable**, which Warpine a program runs on: `WrpQueryVersion`; **stable**, asynchronous I/O: `WrpIoOpenQueue`, `WrpIoStart`, `WrpIoCollect`, `WrpIoCloseQueue`; **stable**, a notification on the host's desktop: `WrpNotifyHost`; **stable**, what a window takes of the input method: `WrpSetWindowInputType`; **stable**, for language runtimes only: `WrpRegisterUnwindTables`, `WrpDeregisterUnwindTables`, `WrpQueryUnwindTables`, `WrpQueryRuntimeBlock`, `WrpQueryCallbackCaller`, `WrpLeaveCallback`; **private**, the Workplace Shell's: `WrpSetTaskbarWindow`, `WrpSetTaskbarButtonRect`, `WrpQueryPipeClient`, `WrpGrantFile`; **private**, System Setup's: `WrpSetSessionLocale`, `WrpQueryLocaleInfo`, `WrpQueryHostLocale`, `WrpApplyInputMethods`, `WrpClearEngineData`, `WrpQueryEngineLanguages`, `WrpQueryPackageGrants`; **private**, programs get its address from PM: `WrpBuiltinWindowProc`; **retired**, WrpQueryPackage: `WrpQueryPackageInfo`; **retired**, WrpBusGetMessage: `WrpBusReceive`; **retired**, WrpSetSessionLocale: `WrpSetSessionCountry`; **retired**, WrpNotifyHost: `WrpShowHostNotification`, `WrpShowHostNotificationIcon`, `WrpShowHostNotificationEx`; **retired**, WrpIoStart: `WrpIoSubmit`, `WrpIoSubmit2`; **retired**, WrpIoCollect: `WrpIoWait` |
+| WARPINE | 57 | provisional | **stable**, time: `WrpTime64`, `WrpGetDateTime64`, `WrpLocalTime64`, `WrpMakeTime64`; **stable**, memory: `WrpAllocMem`, `WrpSetMem`, `WrpQueryMem`; **stable**, the user's locale: `WrpQueryLocale`, `WrpQueryLanguages`; **stable**, which Warpine a program runs on: `WrpQueryVersion`; **stable**, a thread's end: `WrpAtThreadEnd`; **stable**, asynchronous I/O: `WrpIoOpenQueue`, `WrpIoStart`, `WrpIoCollect`, `WrpIoCloseQueue`; **stable**, a notification on the host's desktop: `WrpNotifyHost`; **stable**, what a window takes of the input method: `WrpSetWindowInputType`; **stable**, for language runtimes only: `WrpRegisterUnwindTables`, `WrpDeregisterUnwindTables`, `WrpQueryUnwindTables`, `WrpQueryRuntimeBlock`, `WrpQueryCallbackCaller`, `WrpLeaveCallback`; **private**, the Workplace Shell's: `WrpSetTaskbarWindow`, `WrpSetTaskbarButtonRect`, `WrpQueryPipeClient`, `WrpGrantFile`; **private**, System Setup's: `WrpSetSessionLocale`, `WrpQueryLocaleInfo`, `WrpQueryHostLocale`, `WrpApplyInputMethods`, `WrpClearEngineData`, `WrpQueryEngineLanguages`, `WrpQueryPackageGrants`; **private**, programs get its address from PM: `WrpBuiltinWindowProc`; **retired**, WrpQueryPackage: `WrpQueryPackageInfo`; **retired**, WrpBusGetMessage: `WrpBusReceive`; **retired**, WrpSetSessionLocale: `WrpSetSessionCountry`; **retired**, WrpNotifyHost: `WrpShowHostNotification`, `WrpShowHostNotificationIcon`, `WrpShowHostNotificationEx`; **retired**, WrpIoStart: `WrpIoSubmit`, `WrpIoSubmit2`; **retired**, WrpIoCollect: `WrpIoWait` |
 
-In all 2,523 calls: 1,089 stable, 1,422 provisional, 12 private. Retired: 9.
+In all 2,524 calls: 1,090 stable, 1,422 provisional, 12 private. Retired: 9.
 
 Headers:
 
@@ -1426,7 +1426,7 @@ These are the errors, without `ERROR_`; those *in italics* are Warpine's own cho
 | `DosKillProcess` | `INVALID_DATA`, `INVALID_PROCID`, `NOT_DESCENDANT`, `ZOMBIE_PROCESS` |
 | `DosKillThread` | `INVALID_THREADID` |
 | `DosListIO`, `DosListIOL` | `ACCESS_DENIED`, *`DISK_FULL`*, *`INVALID_FUNCTION`*, `INVALID_HANDLE`, `INVALID_PARAMETER`, `LOCK_VIOLATION`, *`NEGATIVE_SEEK`*, *`SEEK_ON_DEVICE`*, `WRITE_FAULT` |
-| `DosLoadModule` | `ACCESS_DENIED`, *`BAD_EXE_FORMAT`*, `BAD_FORMAT`, `EXE_MARKED_INVALID`, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, `INIT_ROUTINE_FAILED`, `INTERRUPT`, `INVALID_EXE_SIGNATURE`, `INVALID_MODULETYPE`, `INVALID_NAME`, `INVALID_ORDINAL`, `INVALID_SEGMENT_NUMBER`, *`MOD_NOT_FOUND`*, `NOT_ENOUGH_MEMORY`, `PATH_NOT_FOUND`, `PROC_NOT_FOUND`, `SHARING_VIOLATION`, `TOO_MANY_OPEN_FILES` |
+| `DosLoadModule` | `ACCESS_DENIED`, *`BAD_DYNALINK`*, *`BAD_EXE_FORMAT`*, `BAD_FORMAT`, `EXE_MARKED_INVALID`, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, `INIT_ROUTINE_FAILED`, `INTERRUPT`, `INVALID_EXE_SIGNATURE`, `INVALID_MODULETYPE`, `INVALID_NAME`, `INVALID_ORDINAL`, `INVALID_SEGMENT_NUMBER`, *`MOD_NOT_FOUND`*, `NOT_ENOUGH_MEMORY`, `PATH_NOT_FOUND`, `PROC_NOT_FOUND`, `SHARING_VIOLATION`, `TOO_MANY_OPEN_FILES` |
 | `DosMapCase` | `CODE_PAGE_NOT_FOUND`, `NLS_NO_CTRY_CODE` |
 | `DosMove` | `ACCESS_DENIED`, `CIRCULARITY_REQUESTED`, `DIRECTORY_IN_CDS`, *`DISK_FULL`*, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, *`INVALID_NAME`*, `INVALID_PARAMETER`, `NOT_SAME_DEVICE`, `PATH_NOT_FOUND`, `SHARING_VIOLATION`, *`WRITE_PROTECT`* |
 | `DosOpen`, `DosOpenL`, `DosProtectOpen`, `DosProtectOpenL` | `ACCESS_DENIED`, `DISK_FULL`, *`EA_LIST_INCONSISTENT`*, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, *`INTERRUPT`*, `INVALID_ACCESS`, *`INVALID_EA_NAME`*, *`INVALID_NAME`*, `INVALID_PARAMETER`, *`LOCK_VIOLATION`*, `OPEN_FAILED`, `PATH_NOT_FOUND`, `PIPE_BUSY`, `SHARING_VIOLATION`, `TOO_MANY_OPEN_FILES`, *`WRITE_PROTECT`* |
@@ -5787,7 +5787,7 @@ GpiLoadFonts (400), GpiLoadPublicFonts (622), GpiUnloadPublicFonts (623)
 
 ### Summary
 
-Counts are taken from the static registry (`api_registry.rs`, 1876 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 511 ordinals;
+Counts are taken from the static registry (`api_registry.rs`, 1877 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 511 ordinals;
 `--compat` prints the same counts, and unit tests check this table against them and the PM ones against the dispatch arms).
 A stub accepts the call and does nothing; most return success.
 The counts of *What Stays the Same* are of the calls programs can link (`targets/os2api.def`), so four modules differ there:
@@ -5811,7 +5811,7 @@ VIOCALLS and KBDCALLS by the refused register calls, WARPINE by the thunk progra
 | HELPMGR (a first help window) | registry | 6 | 0 | 6 |
 | PMSPL (the PDF printer's queue) | registry | 15 | 0 | 15 |
 | PMCTLS (standard dialogs, circular slider) | registry | 6 | 0 | 6 |
-| WARPINE (Warpine's own extensions) | registry | 57 | 0 | 57 |
+| WARPINE (Warpine's own extensions) | registry | 58 | 0 | 58 |
 | PMDRAG (drag and drop, lazy drag) | registry | 41 | 0 | 41 |
 | SOM (the SOM runtime kernel) | registry | 185 | 2 | 187 |
 | REXX (the REXX API) | registry | 5 | 0 | 5 |
@@ -5827,7 +5827,7 @@ VIOCALLS and KBDCALLS by the refused register calls, WARPINE by the thunk progra
 | EGL (WE programs' EGL 1.5) | registry | 44 | 0 | 44 |
 | GLESV2 (WE programs' OpenGL ES) | registry | 358 | 0 | 358 |
 | LIBUNI (locales, characters, strings) | registry | 69 | 0 | 69 |
-| **Total** | | **2419** | **31** | **2450** |
+| **Total** | | **2420** | **31** | **2451** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 

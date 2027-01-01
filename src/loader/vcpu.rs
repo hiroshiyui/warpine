@@ -349,6 +349,11 @@ impl super::Loader {
         // Its stacking changes go in the Report after each call (ADR-0108).
         super::pm_types::set_api_thread(true);
         let end = self.vcpu_loop(&mut *vcpu, vcpu_id, initial_esp, false);
+        // Its routines (`WrpAtThreadEnd`), while it still has all it had.
+        let end = match end {
+            ThreadEnd::Thread(rc) => self.run_thread_end_routines(&mut *vcpu, vcpu_id, initial_esp, rc),
+            ThreadEnd::Process => end,
+        };
         // A WE thread's handler calls in progress end with it.
         if self.is_we() { self.shared.we_xcpt.lock_or_recover().remove(&vcpu_id); }
         self.end_thread(vcpu, vcpu_id, end, initial_esp);
@@ -397,6 +402,7 @@ impl super::Loader {
     /// (thread_control_test's CREATE_SUSPENDED thread, CI once).
     pub(crate) fn release_thread_memory(&self, stack: u32, tib: u32, paging: u32) {
         self.free_page_states(stack);
+        self.end_thread_locals(tib);
         let mut mem_mgr = self.shared.mem_mgr.lock_or_recover();
         mem_mgr.free(stack);
         mem_mgr.free(tib);
@@ -611,7 +617,7 @@ impl super::Loader {
     /// interest, playback, standard dialogs); they are
     /// freed with the thread's other leftovers (`pending_guest_frees`,
     /// round eight R5).
-    fn vcpu_loop(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, initial_esp: u32, resumed: bool) -> ThreadEnd {
+    pub(crate) fn vcpu_loop(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, initial_esp: u32, resumed: bool) -> ThreadEnd {
         super::interrupt::runs_vcpu(vcpu_id);
         let mut callback_stack: Vec<CallbackFrame> = Vec::new();
         let end = self.vcpu_loop_with(vcpu, vcpu_id, initial_esp, resumed, &mut callback_stack);
@@ -1260,7 +1266,7 @@ impl super::Loader {
                                 if self.next_exit_routine(&mut *vcpu) { continue; }
                                 return ThreadEnd::Process;
                             }
-                            if tid == MAIN_TID {
+                            if !self.returns_from_thread_end_routine(vcpu_id) {
                                 info!("  [VCPU {}] Main thread returned; the process ends.", vcpu_id);
                                 match self.begin_exit_list(&mut *vcpu, vcpu_id, NO_ERROR, TC_EXIT, initial_esp, callback_stack) {
                                     ExitListStart::Running => continue,

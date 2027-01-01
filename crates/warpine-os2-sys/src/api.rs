@@ -12345,6 +12345,14 @@ unsafe extern "C" {
     pub fn WrpQueryVersion(pver: PWRPVERSION) -> APIRET;
 }
 
+pub type FNTHREADEND = unsafe extern "C" fn(PVOID);
+
+pub type PFNTHREADEND = Option<unsafe extern "C" fn(PVOID)>;
+
+unsafe extern "C" {
+    pub fn WrpAtThreadEnd(pfn: PFNTHREADEND, pArg: PVOID) -> APIRET;
+}
+
 unsafe extern "C" {
     pub fn WrpQueryHostLocale() -> ULONG;
 }
@@ -13755,6 +13763,7 @@ pub const ERROR_FILENAME_EXCED_RANGE: ULONG = 206;
 pub const ERROR_META_EXPANSION_TOO_LONG: ULONG = 208;
 pub const ERROR_INVALID_SIGNAL_NUMBER: ULONG = 209;
 pub const ERROR_LOCKED: ULONG = 212;
+pub const ERROR_BAD_DYNALINK: ULONG = 213;
 pub const ERROR_NESTING_NOT_ALLOWED: ULONG = 215;
 pub const ERROR_ZOMBIE_PROCESS: ULONG = 217;
 pub const ERROR_SMG_NO_TARGET_WINDOW: ULONG = 224;

@@ -1057,6 +1057,7 @@ WARPINE.63    WrpIoCollect              # NOTE: Warpine extension: collect their
 WARPINE.64    WrpNotifyHost             # NOTE: Warpine extension: a notification on the host's desktop (ADR-0171, ADR-0246)
 WARPINE.65    WrpQueryPackage           # NOTE: Warpine extension: a .WAP package's identity from its manifest (ADR-0165, ADR-0246)
 WARPINE.66    WrpBusGetMessage          # NOTE: Warpine extension: the system message bus: the next call or signal (ADR-0166, ADR-0246)
+WARPINE.67    WrpAtThreadEnd            # NOTE: Warpine extension: a routine the calling thread runs when it ends (ADR-0248)
 
 # ── PMDRAG (drag and drop; pm_drag.rs, ADR-0045)
 PMDRAG.32     DrgAccessDraginfo

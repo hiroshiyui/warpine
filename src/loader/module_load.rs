@@ -66,6 +66,7 @@ impl Loader {
         let shown = file.to_string();
         let name = shown.rsplit(['/', '\\']).next().unwrap_or(&shown);
         let name = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+        self.begin_library_thread_locals(lx_file);
         let handle = self.load_dll(&name, file).map_err(|e| e.message)?;
         let entry = {
             let mut modules = self.shared.dll_mgr.lock_or_recover();

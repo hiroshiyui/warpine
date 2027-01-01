@@ -93,6 +93,7 @@ const CNR: &str = "we_cnr_test/we_cnr_test.c";
 const HELLO: &str = "we_hello/we_hello.c";
 const XCPT: &str = "we_xcpt_test/we_xcpt_test.c";
 const DLL: &str = "we_dll_test/we_dll_test.c";
+const THREAD_END: &str = "thread_end_test/thread_end_test.c";
 
 /// The kinds, by where they come from: the process and its threads, PM's
 /// messages, hooks, the calls a control makes on its owner, SOM.
@@ -108,8 +109,10 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
          "the module handle, 0 or 1", DLL, "its _DLL_InitTerm got the HLIB"),
     made("thread function", ("doscalls.rs", "fn create_thread"), "DosCreateThread's parameter, whole",
          HELLO, "DosCreateThread runs a WE thread"),
-    made("exit-list routine", ("exitlist.rs", "fn call_we_exit_routine"), "the termination code",
+    made("exit-list routine", ("exitlist.rs", "fn call_we_from_initial_stack"), "the termination code",
          HELLO, "DosExitList adds an exit routine"),
+    made("routine at a thread's end", ("exitlist.rs", "fn call_we_from_initial_stack"), "WrpAtThreadEnd's argument, whole",
+         THREAD_END, "a thread that returns runs its routines, the newest first"),
     made("exception handler", ("we_xcpt.rs", "fn we_call_handler"),
          "the report, the registration record, the context (64-bit records below the red zone), 0",
          XCPT, "DosRaiseException returns after a continue"),
@@ -573,7 +576,7 @@ mod tests {
     #[test]
     fn the_kinds_stand_as_counted() {
         let count = |f: fn(&We) -> bool| CALLS_IN.iter().filter(|r| f(&r.we)).count();
-        assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 88);
+        assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 89);
         assert_eq!(count(|w| matches!(w, We::Made(Check::Shared(_)))), 11);
         assert_eq!(count(|w| matches!(w, We::Refused(_))), 7);
         assert_eq!(count(|w| matches!(w, We::NotReached(_))), 2);

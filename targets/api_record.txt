@@ -2537,6 +2537,7 @@ WARPINE.63 WrpIoCollect
 WARPINE.64 WrpNotifyHost
 WARPINE.65 WrpQueryPackage
 WARPINE.66 WrpBusGetMessage
+WARPINE.67 WrpAtThreadEnd
 mark DOSCALLS.DosAcknowledgeSignalException = stable
 mark DOSCALLS.DosAddMuxWaitSem = stable
 mark DOSCALLS.DosAllocMem = stable
@@ -3605,6 +3606,7 @@ mark VIOCALLS.VioWrtNCell = stable
 mark VIOCALLS.VioWrtNChar = stable
 mark VIOCALLS.VioWrtTTY = stable
 mark WARPINE.WrpAllocMem = stable
+mark WARPINE.WrpAtThreadEnd = stable
 mark WARPINE.WrpDeregisterUnwindTables = stable
 mark WARPINE.WrpGetDateTime64 = stable
 mark WARPINE.WrpIoCloseQueue = stable
@@ -4539,6 +4541,7 @@ call WinWindowFromDC = (u32) -> u32
 call WinWindowFromID = (u32, u32) -> u32
 call WinWindowFromPoint = (u32, *struct _POINTL, u32) -> u32
 call WrpAllocMem = (**void, *u64, u32) -> u32
+call WrpAtThreadEnd = (*(*void) -> void, *void) -> u32
 call WrpDeregisterUnwindTables = (*void) -> u32
 call WrpGetDateTime64 = (*struct _DATETIME, *i64) -> u32
 call WrpIoCloseQueue = (u32) -> u32
@@ -8429,6 +8432,7 @@ const ERROR_ALREADY_SHUTDOWN = 274 i32
 const ERROR_ATOMIC_LOCK_NOT_SUPPORTED = 174 i32
 const ERROR_AUTODATASEG_EXCEEDS_64K = 199 i32
 const ERROR_BAD_DRIVER_LEVEL = 119 i32
+const ERROR_BAD_DYNALINK = 213 i32
 const ERROR_BAD_ENVIRONMENT = 10 i32
 const ERROR_BAD_EXE_FORMAT = 193 i32
 const ERROR_BAD_FORMAT = 11 i32

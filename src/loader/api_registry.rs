@@ -1119,6 +1119,9 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_query_package(a[0],a[1])) },
     ApiEntry { ordinal: WARPINE_BASE + 66, module: "WARPINE", name: "WrpBusGetMessage", argc: 4,
                handler: |l,_v,_i,a| l.wrp_bus_api(66, &a) },
+    // A thread's own end (ADR-0248).
+    ApiEntry { ordinal: WARPINE_BASE + 67, module: "WARPINE", name: "WrpAtThreadEnd", argc: 2,
+               handler: |l,_v,id,a| ApiResult::Normal(l.wrp_at_thread_end(id, a[0], u64::from(a[1]))) },
 
     // ── PMDRAG — drag and drop (base PMDRAG_BASE = 21504; pm_drag.rs, ADR-0045)
     ApiEntry { ordinal: PMDRAG_BASE + 32, module: "PMDRAG", name: "DrgAccessDraginfo",          argc: 1,

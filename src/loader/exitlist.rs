@@ -316,25 +316,27 @@ impl super::Loader {
                 self.shared.threads.exit_list_active.store(false, Ordering::Release);
                 return false;
             };
-            if self.call_exit_routine(vcpu, pfn, run) {
+            debug!("  calling exit-list routine {:#x}(tc={})", pfn, run.tc);
+            if self.call_from_initial_stack(vcpu, run.vcpu_id, pfn, u64::from(run.tc), run.initial_esp) {
                 return true;
             }
             warn!("  exit-list routine {:#x} cannot be called (stack {:#x})", pfn, run.initial_esp);
         }
     }
 
-    /// Set `vcpu` up to run routine `pfn(tc)` from the initial stack.
-    fn call_exit_routine(&self, vcpu: &mut dyn VcpuBackend, pfn: u32, run: ExitRun) -> bool {
+    /// Set thread `vcpu_id` up to run `pfn(arg)` from its initial stack: an
+    /// exit-list routine, or one at the thread's end (`thread_end.rs`).
+    pub(crate) fn call_from_initial_stack(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, pfn: u32, arg: u64, initial_esp: u32) -> bool {
         if self.is_we() {
-            return self.call_we_exit_routine(vcpu, pfn, run);
+            return self.call_we_from_initial_stack(vcpu, vcpu_id, pfn, arg, initial_esp);
         }
-        let Some(sp) = run.initial_esp.checked_sub(ROUTINE_FRAME) else { return false };
+        let Some(sp) = initial_esp.checked_sub(ROUTINE_FRAME) else { return false };
         // The process may have ended in 16-bit code (a fault in a Far16
         // thunk): the routine is 32-bit code on the thread's flat stack.
         self.enter_flat_for_handler(vcpu);
         let (Ok(mut regs), Ok(sregs)) = (vcpu.get_regs(), vcpu.get_sregs()) else { return false };
         let framed = self.guest_write::<u32>(sp, EXIT_TRAP_ADDR).is_some()
-            && self.guest_write::<u32>(sp.wrapping_add(4), run.tc).is_some();
+            && self.guest_write::<u32>(sp.wrapping_add(4), arg as u32).is_some();
         if !framed {
             return false;
         }
@@ -342,7 +344,6 @@ impl super::Loader {
         // empty this thread's chain (its own TIB, which FS points at).
         let tib = match super::guest_mem::thread_tib() { 0 => sregs.fs.base as u32, tib => tib };
         self.write_out::<u32>(tib.wrapping_add(TIB_EXCHAIN_OFFSET), XCPT_CHAIN_END);
-        debug!("  calling exit-list routine {:#x}(tc={})", pfn, run.tc);
         regs.rip = pfn as u64;
         regs.rsp = sp as u64;
         regs.rflags = ROUTINE_RFLAGS;
@@ -351,23 +352,21 @@ impl super::Loader {
 }
 
 impl super::Loader {
-    /// A WE program's exit-list routine (ADR-0180 addendum): called as a
-    /// 64-bit function, RSP 8 below a 16-byte boundary under the initial
-    /// stack, the exit trap its return address, the termination code in
-    /// RDI. As for 32-bit code, the thread's handler chain is emptied: its
+    /// A WE program's routine (ADR-0180 addendum): called as a 64-bit
+    /// function, RSP 8 below a 16-byte boundary under the initial stack,
+    /// the exit trap its return address, the argument in RDI. As for 32-bit code, the thread's handler chain is emptied: its
     /// records were on the stack just reset (`we_reset_handlers`).
-    fn call_we_exit_routine(&self, vcpu: &mut dyn VcpuBackend, pfn: u32, run: ExitRun) -> bool {
+    fn call_we_from_initial_stack(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, pfn: u32, arg: u64, initial_esp: u32) -> bool {
         const RETURN_ADDRESS: u32 = 8;
-        let Some(sp) = (run.initial_esp & !0xF).checked_sub(RETURN_ADDRESS) else { return false };
+        let Some(sp) = (initial_esp & !0xF).checked_sub(RETURN_ADDRESS) else { return false };
         let Ok(mut regs) = vcpu.get_regs() else { return false };
         if self.guest_write::<u64>(sp, u64::from(EXIT_TRAP_ADDR)).is_none() {
             return false;
         }
-        self.we_reset_handlers(run.vcpu_id);
-        debug!("  calling WE exit-list routine {:#x}(tc={})", pfn, run.tc);
+        self.we_reset_handlers(vcpu_id);
         regs.rip = u64::from(pfn);
         regs.rsp = u64::from(sp);
-        regs.rdi = u64::from(run.tc);
+        regs.rdi = arg;
         regs.rflags = ROUTINE_RFLAGS;
         vcpu.set_regs(&regs).is_ok()
     }
@@ -392,8 +391,7 @@ mod tests {
         let l = crate::loader::Loader::new_mock();
         l.shared.we_program.store(true, Ordering::Relaxed);
         let mut vcpu = MockVcpu::new();
-        let run = ExitRun { initial_esp: 0x8_0FF8, ..run_on(0) };
-        assert!(l.call_exit_routine(&mut vcpu, 0x1_2340, run));
+        assert!(l.call_from_initial_stack(&mut vcpu, 0, 0x1_2340, u64::from(TC_EXIT), 0x8_0FF8));
         let regs = vcpu.get_regs().unwrap();
         assert_eq!((regs.rip, regs.rdi), (0x1_2340, u64::from(TC_EXIT)));
         assert_eq!(regs.rsp, 0x8_0FF0 - 8, "8 below a 16-byte boundary");
@@ -413,8 +411,7 @@ mod tests {
         vcpu.sregs.ss.db = 0;
         vcpu.sregs.ss.base = 0x6_0000;
         vcpu.regs.rsp = 0x100;
-        let run = ExitRun { initial_esp: 0x8_0FF8, ..run_on(0) };
-        assert!(l.call_exit_routine(&mut vcpu, 0x1_2340, run));
+        assert!(l.call_from_initial_stack(&mut vcpu, 0, 0x1_2340, u64::from(TC_EXIT), 0x8_0FF8));
         let (regs, sregs) = (vcpu.get_regs().unwrap(), vcpu.get_sregs().unwrap());
         assert_eq!((regs.rip, regs.rsp), (0x1_2340, u64::from(0x8_0FF8 - ROUTINE_FRAME)));
         for (name, seg) in [("CS", &sregs.cs), ("SS", &sregs.ss), ("DS", &sregs.ds), ("ES", &sregs.es)] {

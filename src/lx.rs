@@ -185,12 +185,20 @@ impl LxFile {
         // A WE program's unwind object (ADR-0179 decision 6): read-only
         // and not executable, so the tables an unwinder trusts cannot be
         // changed and are never run.
+        const OBJECT_WRITE: u32 = 0x0002;
+        const OBJECT_EXECUTE: u32 = 0x0004;
         if let Some(ext) = &we && ext.unwind_object != 0 {
-            const OBJECT_WRITE: u32 = 0x0002;
-            const OBJECT_EXECUTE: u32 = 0x0004;
             let flags = object_table.get(ext.unwind_object as usize - 1).map_or(OBJECT_WRITE, |o| o.flags);
             if flags & (OBJECT_WRITE | OBJECT_EXECUTE) != 0 {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "a WE unwind object that is writable or executable"));
+            }
+        }
+        // So is the first contents of its thread-local block, which every
+        // new thread gets a copy of (ADR-0248).
+        if let Some(ext) = &we && ext.tls_object != 0 {
+            let o = object_table.get(ext.tls_object as usize - 1);
+            if o.is_none_or(|o| o.flags & (OBJECT_WRITE | OBJECT_EXECUTE) != 0) {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "a WE thread-local object that is writable or executable"));
             }
         }
 
@@ -628,7 +636,7 @@ mod tests {
     #[test]
     fn a_we_file_is_read_only_as_one() {
         use super::we::{WeExtension, WE_EXTENSION_FIELD};
-        let ext = WeExtension { cpu_level: 2, image_base: 0x10000, stack_reserve: 0x40000, stack_commit: 0x4000, unwind_object: 0 };
+        let ext = WeExtension { cpu_level: 2, stack_reserve: 0x40000, stack_commit: 0x4000, ..Default::default() };
         let file = |sig: &[u8; 2], ext_at: u32| {
             let mut data = vec![0u8; 1024];
             data[0] = b'M'; data[1] = b'Z';
@@ -664,7 +672,7 @@ mod tests {
     fn a_we_unwind_object_is_read_only() {
         use super::we::{WeExtension, WE_EXTENSION_FIELD};
         let file = |flags: u32| {
-            let ext = WeExtension { cpu_level: 1, image_base: 0x10000, stack_reserve: 0x10000, stack_commit: 0x1000, unwind_object: 1 };
+            let ext = WeExtension { stack_reserve: 0x10000, stack_commit: 0x1000, unwind_object: 1, ..Default::default() };
             let mut data = vec![0u8; 1024];
             data[0] = b'M'; data[1] = b'Z';
             data[0x3C] = 0x80;

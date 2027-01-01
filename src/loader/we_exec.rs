@@ -508,6 +508,8 @@ pub(crate) enum Route {
     ExitList,
     /// `DosCreateThread`: a WE thread, its parameter whole.
     CreateThread,
+    /// `WrpAtThreadEnd`: a 64-bit routine, its argument whole.
+    AtThreadEnd,
     /// [`TABLE_CALLS`]: a message call outside the rows, its pointers whole.
     Table,
     /// PMWIN's and PMGPI's sub-dispatchers.
@@ -542,6 +544,7 @@ pub(crate) fn route(ordinal: u32) -> Route {
         None if named("DOSCALLS", &["DosGetInfoBlocks"]) => Route::InfoBlocks,
         None if named("DOSCALLS", &["DosExitList"]) => Route::ExitList,
         None if named("DOSCALLS", &["DosCreateThread"]) => Route::CreateThread,
+        None if named("WARPINE", &["WrpAtThreadEnd"]) => Route::AtThreadEnd,
         _ if table => Route::Table,
         None if we_pm(ordinal).is_some() => Route::Pm,
         None if we_subsystem(ordinal).is_some() => Route::Subsystem,
@@ -1452,6 +1455,11 @@ impl super::Loader {
                     }
                 }
             }
+            // Its routine is code, below 4 GB as DosExitList's.
+            None if route == Route::AtThreadEnd => ApiResult::Normal(match u32::try_from(regs.rdi) {
+                Ok(pfn) => self.wrp_at_thread_end(vcpu_id, pfn, regs.rsi),
+                Err(_) => ERROR_INVALID_PARAMETER,
+            }),
             None if create_thread => {
                 const CREATE_THREAD_ARGS: usize = 5;
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];

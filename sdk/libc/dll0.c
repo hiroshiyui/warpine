@@ -11,7 +11,8 @@
  * (errno), runs its preinit and init arrays (constructors), then
  * __dll_initialize if the DLL defines it, the hook other OS/2 compilers'
  * runtimes call; a zero result fails the load. On termination it calls
- * __dll_terminate if defined, the destructors of the DLL's C++ statics
+ * __dll_terminate if defined, the destructors of the thread_local objects
+ * the calling thread has in it (ADR-0248) and of the DLL's C++ statics
  * (__cxa_atexit with the DLL's __dso_handle, ADR-0103), then the fini
  * arrays in reverse. A DLL can define _DLL_InitTerm itself instead.
  *
@@ -41,7 +42,7 @@ ULONG APIENTRY _DLL_InitTerm(ULONG hmod, ULONG flag)
 {
     (void)hmod;
     if (flag == DLL_INIT) {
-        __libc_init_errno();
+        __libc_init_threads();
         for (init_fn *f = __preinit_array_start; f < __preinit_array_end; f++) (*f)();
         for (init_fn *f = __init_array_start; f < __init_array_end; f++) (*f)();
         if (__dll_initialize && !__dll_initialize()) return 0;
@@ -49,6 +50,7 @@ ULONG APIENTRY _DLL_InitTerm(ULONG hmod, ULONG flag)
     }
     if (flag == DLL_TERM) {
         if (__dll_terminate) __dll_terminate();
+        __libc_end_thread();
         __cxa_finalize(&__dso_handle);
         for (init_fn *f = __fini_array_end; f > __fini_array_start; ) (*--f)();
         return 1;

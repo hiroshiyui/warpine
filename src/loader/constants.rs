@@ -1509,6 +1509,9 @@ pub const ERROR_FILENAME_EXCED_RANGE: u32 = 206;
 /// or a DLL of the other width (a WE DLL in a 32-bit process, an LX DLL in
 /// a WE one, ADR-0198).
 pub const ERROR_BAD_EXE_FORMAT: u32 = 193;
+/// A DLL that takes FS for another thing than the process (Warpine's own
+/// use of it, unverified: ADR-0248).
+pub const ERROR_BAD_DYNALINK: u32 = 213;
 pub const ERROR_ENVVAR_NOT_FOUND: u32 = 203;
 pub const ERROR_INIT_ROUTINE_FAILED: u32 = 295;
 /// `DosWriteQueue`: the queue holds as much as it may (bseerr.h).

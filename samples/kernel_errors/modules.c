@@ -41,7 +41,7 @@ void module_file(const char *file, const char *signature, ULONG flags, ULONG byt
     if (signature[0] == 'W') {
         word(NEW_HEADER + EXTENSION, EXT_AT);
         word(NEW_HEADER + EXT_AT, EXT_SIZE);
-        word(NEW_HEADER + EXT_AT + 4, 0x00010001UL);     /* version 1, x86-64-v1 */
+        word(NEW_HEADER + EXT_AT + 4, 0x00010002UL);     /* version 2, x86-64-v1 */
         word(NEW_HEADER + EXT_AT + 8, 0x00010000UL);     /* the image's address */
     }
     needs("DosOpen", DosOpen((PSZ)file, &hf, &n, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,

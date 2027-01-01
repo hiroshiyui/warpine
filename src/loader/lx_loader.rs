@@ -311,6 +311,9 @@ impl super::Loader {
                 format!("the program needs x86-64-v{}, this computer gives x86-64-v{}", we.cpu_level, self.vm.we_cpu_level())));
         }
 
+        // What FS is for, before any DLL (ADR-0248).
+        let tls_start = self.begin_thread_locals(lx_file).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+
         // Every object inside the program area, none over another
         // (ADR-0094): Warpine's own structures and the allocator's memory
         // lie outside it, so a program can neither be loaded over them nor
@@ -386,7 +389,10 @@ impl super::Loader {
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.message))?;
         self.check_imports(&path.file_name().to_ascii_uppercase(), lx_file, &HashSet::new())
             .map_err(|e| io::Error::new(io::ErrorKind::Unsupported, e.message))?;
-        self.apply_fixups(lx_file, &object_bases).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        self.apply_fixups(lx_file, &object_bases, tls_start).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        if let Some(start) = tls_start && !self.fill_thread_local(lx_file, start, &object_bases) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "the thread-local variables' first contents cannot be read"));
+        }
         // Objects without the write flag are read-only from now on (ADR-0114).
         let objects: Vec<(u32, u32, u32)> = lx_file.object_table.iter().zip(&object_bases)
             .map(|(o, &b)| (b, o.size.max(o.page_count.saturating_mul(PAGE_SIZE)), o.flags)).collect();
@@ -453,9 +459,10 @@ impl super::Loader {
     /// Apply LX fixup records using the given per-object base addresses
     /// (`lx_fixup.rs`, with this loader's imports, selectors and memory).
     ///
-    /// `object_bases[i]` is the guest flat address of object `i+1` (1-based in LX).
-    fn apply_fixups(&self, lx_file: &LxFile, object_bases: &[u32]) -> Result<(), super::lx_fixup::FixupError> {
-        super::lx_fixup::apply_fixups(lx_file, object_bases, self)
+    /// `object_bases[i]` is the guest flat address of object `i+1` (1-based in LX);
+    /// `tls_start` where its thread-local block starts, from FS.
+    fn apply_fixups(&self, lx_file: &LxFile, object_bases: &[u32], tls_start: Option<i32>) -> Result<(), super::lx_fixup::FixupError> {
+        super::lx_fixup::apply_fixups(lx_file, object_bases, tls_start, self)
     }
 
     /// Load a user DLL into guest memory by file path.
@@ -576,6 +583,10 @@ impl super::Loader {
         if !matches!(flags & crate::lx::MODULE_TYPE, crate::lx::MODULE_LIBRARY | crate::lx::MODULE_PROTECTED_LIBRARY) {
             return Err(DllLoadError::new(ERROR_INVALID_MODULETYPE, format!("'{dll_path}' is no library")));
         }
+        // One of the process's rule for FS (ADR-0248).
+        if let Some(we) = &lx_file.we && let Some(why) = self.other_fs_rule(we.version) {
+            return Err(DllLoadError::new(ERROR_BAD_DYNALINK, format!("DLL '{dll_name_upper}' {why}")));
+        }
 
         // 2. Allocate guest memory for each object, zeroed: its zero-filled
         //    pages and the rest of partial pages must not show what an
@@ -634,16 +645,27 @@ impl super::Loader {
             return Err(e);
         }
 
-        // 4. Apply fixups using the allocated (rebased) object addresses.
+        // 4. Its thread-local variables' place, which its fixups need; then
+        //    they, using the allocated (rebased) object addresses.
         //    Dependencies are now in `dll_mgr`, so `find_import` can find them.
+        let mut tls_start = None;
         let linked = self.check_imports(&format!("{dll_name_upper}.DLL"), &lx_file, loading).and_then(|()| {
-            self.apply_fixups(&lx_file, &object_bases).map_err(|e| DllLoadError::new(match e {
+            tls_start = self.reserve_thread_local(&lx_file).map_err(|()| DllLoadError::new(ERROR_NOT_ENOUGH_MEMORY,
+                format!("no room left in each thread for the thread-local variables of DLL '{dll_name_upper}'")))?;
+            self.apply_fixups(&lx_file, &object_bases, tls_start).map_err(|e| DllLoadError::new(match e {
                 super::lx_fixup::FixupError::NoObject(_) => ERROR_INVALID_SEGMENT_NUMBER,
                 super::lx_fixup::FixupError::Damaged(_) => ERROR_BAD_FORMAT,
-            }, format!("DLL fixup error for '{dll_name_upper}': {e}")))
+            }, format!("DLL fixup error for '{dll_name_upper}': {e}")))?;
+            // In every thread, before its initialization can run.
+            match tls_start {
+                Some(start) if !self.fill_thread_local(&lx_file, start, &object_bases) => Err(DllLoadError::new(ERROR_BAD_FORMAT,
+                    format!("the thread-local variables of DLL '{dll_name_upper}' cannot be set up"))),
+                _ => Ok(()),
+            }
         });
         if let Err(e) = linked {
             loading.remove(&dll_name_upper);
+            self.release_thread_local(tls_start);
             self.free_module_objects(object_bases);
             self.drop_imports(imports);
             return Err(e);
@@ -1005,14 +1027,14 @@ mod tests {
         let mut module = module_with_fixup(FixupTarget::Internal { object_num: 2, target_offset: 0x40 });
         module.fixup_records_by_page[0][0].source_type = SOURCE_OFFSET64;
         l.guest_write::<u64>(bases[0] + 0x10, u64::MAX).unwrap();
-        l.apply_fixups(&module, &bases).unwrap();
+        l.apply_fixups(&module, &bases, None).unwrap();
         assert_eq!(l.guest_read::<u64>(bases[0] + 0x10).unwrap(), u64::MAX, "not an LX source type");
-        module.we = Some(WeExtension { cpu_level: 1, image_base: 0x10000, stack_reserve: 0x10000, stack_commit: 0x1000, unwind_object: 0 });
-        l.apply_fixups(&module, &bases).unwrap();
+        module.we = Some(WeExtension { stack_reserve: 0x10000, stack_commit: 0x1000, ..Default::default() });
+        l.apply_fixups(&module, &bases, None).unwrap();
         assert_eq!(l.guest_read::<u64>(bases[0] + 0x10).unwrap(), u64::from(bases[1] + 0x40), "all 8 bytes");
         // A source whose 8 bytes pass its object's end is refused.
         module.fixup_records_by_page[0][0].source_offsets = vec![0xFFC];
-        assert!(l.apply_fixups(&module, &bases).is_err());
+        assert!(l.apply_fixups(&module, &bases, None).is_err());
     }
 
     /// Code review 2026-12-08: a fixup to an internal entry (target type
@@ -1028,21 +1050,21 @@ mod tests {
         let l = Loader::new_mock();
         let bases = [0x0001_0000u32, 0x0002_0000];
         let word = || l.guest_read::<u32>(bases[0] + 0x10).unwrap();
-        l.apply_fixups(&module_with_fixup(FixupTarget::InternalEntry { entry_ordinal: 5 }), &bases).unwrap();
+        l.apply_fixups(&module_with_fixup(FixupTarget::InternalEntry { entry_ordinal: 5 }), &bases, None).unwrap();
         assert_eq!(word(), bases[1] + 0x40);
-        l.apply_fixups(&module_with_fixup(FixupTarget::ExternalOrdinal { module_ordinal: 1, proc_ordinal: 234 }), &bases).unwrap();
+        l.apply_fixups(&module_with_fixup(FixupTarget::ExternalOrdinal { module_ordinal: 1, proc_ordinal: 234 }), &bases, None).unwrap();
         assert_eq!(word(), MAGIC_API_BASE as u32 + 234);
-        l.apply_fixups(&module_with_fixup(FixupTarget::ExternalOrdinal { module_ordinal: 2, proc_ordinal: 3000 }), &bases)
+        l.apply_fixups(&module_with_fixup(FixupTarget::ExternalOrdinal { module_ordinal: 2, proc_ordinal: 3000 }), &bases, None)
             .expect("SOM has 4096 ordinals");
         for bad in [FixupTarget::InternalEntry { entry_ordinal: 6 },
                     FixupTarget::Internal { object_num: 3, target_offset: 0 }] {
-            let err = l.apply_fixups(&module_with_fixup(bad.clone()), &bases).expect_err(&format!("{bad:?} refused"));
+            let err = l.apply_fixups(&module_with_fixup(bad.clone()), &bases, None).expect_err(&format!("{bad:?} refused"));
             assert_eq!(matches!(err, FixupError::NoObject(3)), matches!(bad, FixupTarget::Internal { .. }), "{err}");
         }
         // SOM.3000 took the first place: no call has that ordinal.
         for (at, proc_ordinal) in (1..).zip([0, EXIT_TRAP_ADDR - MAGIC_API_BASE as u32, 2048 + 909]) {
             let module = module_with_fixup(FixupTarget::ExternalOrdinal { module_ordinal: 1, proc_ordinal });
-            l.apply_fixups(&module, &bases).unwrap();
+            l.apply_fixups(&module, &bases, None).unwrap();
             assert_eq!(word(), MAGIC_API_BASE as u32 + MISSING_BASE + at, "DOSCALLS.{proc_ordinal}");
             assert!(l.missing_call(MISSING_BASE + at).is_some());
         }
@@ -1533,8 +1555,12 @@ mod tests {
     /// A library without objects: the LX layout, or WE's with its extension
     /// (no stack, as `lx-link --we --dll` writes it).
     fn dll_at(sig: &[u8; 2], cpu_level: u8) -> Vec<u8> {
-        use crate::lx::we::{WeExtension, WE_EXTENSION_FIELD};
-        let ext = WeExtension { cpu_level, image_base: 0x10000, stack_reserve: 0, stack_commit: 0, unwind_object: 0 };
+        dll_with(sig, crate::lx::we::WeExtension { cpu_level, ..Default::default() })
+    }
+
+    /// [`dll_at`] with a whole extension of WE's.
+    fn dll_with(sig: &[u8; 2], ext: crate::lx::we::WeExtension) -> Vec<u8> {
+        use crate::lx::we::WE_EXTENSION_FIELD;
         let mut data = vec![0u8; 1024];
         data[0] = b'M'; data[1] = b'Z';
         data[0x3C] = 0x80;
@@ -1547,6 +1573,28 @@ mod tests {
             data[0x80 + 0x200..0x80 + 0x228].copy_from_slice(&ext.to_bytes());
         }
         data
+    }
+
+    /// A process has one use for FS (ADR-0248): a WE DLL of the version the
+    /// program is not of is refused, either way round, and nothing of it
+    /// stays.
+    #[test]
+    fn a_dll_that_takes_fs_for_another_thing_is_refused() {
+        use crate::lx::we::{WE_VERSION, WE_VERSION_TIB_AT_FS, WeExtension};
+        let dir = tempfile::TempDir::new().unwrap();
+        for (program, dll) in [(WE_VERSION, WE_VERSION_TIB_AT_FS), (WE_VERSION_TIB_AT_FS, WE_VERSION)] {
+            let l = Loader::new_mock();
+            l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+            let mut lx = module_with_fixup(crate::lx::header::FixupTarget::Internal { object_num: 2, target_offset: 0 });
+            lx.we = Some(WeExtension { version: program, ..Default::default() });
+            l.begin_thread_locals(&lx).expect("no block");
+            for version in [dll, program] {
+                let path = dir.path().join("FS.DLL");
+                std::fs::write(&path, dll_with(b"WE", WeExtension { version, ..Default::default() })).unwrap();
+                let loaded = l.begin_load(1, || l.load_dll("FS", &path.to_str().expect("text").into())).map(|b| b.hmod).map_err(|e| e.error.rc);
+                if version == program { assert!(loaded.is_ok(), "{loaded:?}"); } else { assert_eq!(loaded, Err(ERROR_BAD_DYNALINK)); }
+            }
+        }
     }
 
     /// Asked for by its path, a DLL is that file, whatever module of the

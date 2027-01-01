@@ -17,8 +17,8 @@
 #if defined(__x86_64__)
 /* WE programs (ADR-0180 addendum): jmp_buf holds RBX, RBP, R12-R15 (the
  * System V AMD64 psABI's callee-saved registers), RSP after setjmp returns,
- * its return address and the handler chain's head (%fs:0, the 64-bit
- * TIB's first member). longjmp unwinds the handlers registered since, as
+ * its return address and the handler chain's head, the first member of the
+ * 64-bit TIB, whose address is at %fs:8 (ADR-0248). longjmp unwinds the handlers registered since, as
  * the 32-bit one does (robustness part 9). */
 __asm__(
     ".text\n"
@@ -35,7 +35,8 @@ __asm__(
     "    movq %rdx, 48(%rdi)\n"
     "    movq (%rsp), %rdx\n"
     "    movq %rdx, 56(%rdi)\n"
-    "    movq %fs:0, %rdx\n"
+    "    movq %fs:8, %rdx\n"
+    "    movq (%rdx), %rdx\n"
     "    movq %rdx, 64(%rdi)\n"
     "    xorl %eax, %eax\n"
     "    ret\n"
@@ -48,7 +49,8 @@ __asm__(
     "    testl %eax, %eax\n"
     "    jnz 1f\n"
     "    incl %eax\n"                   /* longjmp( env, 0 ) returns 1 */
-    "1:  movq %fs:0, %rcx\n"
+    "1:  movq %fs:8, %rcx\n"
+    "    movq (%rcx), %rcx\n"
     "    cmpq 64(%rdi), %rcx\n"
     "    je 2f\n"
     "    pushq %rdi\n"

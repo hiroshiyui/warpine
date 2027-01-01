@@ -24,5 +24,6 @@
   "static-position-independent-executables": false,
   "plt-by-default": false,
   "has-rpath": false,
+  "has-thread-local": true,
   "post-link-args": {}
 }

@@ -15,13 +15,30 @@
 
 char *__libc_env;
 
-/* ── Thread-local memory: errno ─────────────────────────────────────── */
+/* ── What each thread has of its own: errno ─────────────────────────── */
+#if defined(__x86_64__)
+/* A WE program's compiler makes thread-local variables (ADR-0248). */
+static _Thread_local int errno_value;
+
+int *__errno_location(void) { return &errno_value; }
+
+/* The stack protector's value (-fstack-protector-strong), which GCC reads
+ * at %fs:0x28, where Warpine puts one for the process, and clang here. */
+unsigned long __stack_chk_guard;
+void __stack_chk_fail(void);
+
+__attribute__((no_stack_protector))
+void __libc_init_threads(void)
+{
+    __asm__ volatile("movq %%fs:0x28, %0" : "=r"(__stack_chk_guard));
+}
+#else
 #define TLS_ERRNO      0
 #define TLS_WORDS      1
 static ULONG *tls_words;
 static int errno_before_init;
 
-void __libc_init_errno(void)
+void __libc_init_threads(void)
 {
     PULONG words;
     if (DosAllocThreadLocalMemory(TLS_WORDS, &words) == NO_ERROR) tls_words = words;
@@ -31,6 +48,7 @@ int *__errno_location(void)
 {
     return tls_words ? (int *)&tls_words[TLS_ERRNO] : &errno_before_init;
 }
+#endif
 
 /* The C++ runtime's part of a thread's memory, a pointer and a count
  * (ADR-0107): in Warpine's runtime block, which every module of the process shares, so an exception thrown
@@ -90,28 +108,35 @@ int __libc_errno_of(unsigned long rc)
 /* atexit functions and C++ destructors registered by __cxa_atexit, run in
  * reverse order of registration: by exit() all of them, by a DLL's
  * termination (__cxa_finalize with its __dso_handle) the DLL's own. */
-#define ATEXIT_MAX 128
 struct exit_fn {
-    void (*fn)(void *);
+    void (*fn)(void *);   /* NULL: a place of first_fns that is free */
     void *arg;
     void *dso;
     int   plain;          /* an atexit function: called with no argument */
+    struct exit_fn *older;
 };
-static struct exit_fn exit_fns[ATEXIT_MAX];
-static int exit_count;
+static struct exit_fn *exit_fns;      /* the newest */
+/* The 32 that C99 7.20.4.2 promises need no memory. */
+#define FIRST_FNS 32
+static struct exit_fn first_fns[FIRST_FNS];
 static libc_lock exit_lock;
 
 static int add_exit_fn(void (*fn)(void *), void *arg, void *dso, int plain)
 {
-    int rc = -1;
+    struct exit_fn *e = NULL;
     __libc_lock(&exit_lock);
-    if (exit_count < ATEXIT_MAX) {
-        exit_fns[exit_count++] = (struct exit_fn){ fn, arg, dso, plain };
-        rc = 0;
-    }
+    for (int i = 0; i < FIRST_FNS && !e; i++)
+        if (!first_fns[i].fn) { e = &first_fns[i]; e->fn = fn; }
     __libc_unlock(&exit_lock);
-    return rc;
+    if (!e && !(e = malloc(sizeof *e))) return -1;
+    __libc_lock(&exit_lock);
+    *e = (struct exit_fn){ fn, arg, dso, plain, exit_fns };
+    exit_fns = e;
+    __libc_unlock(&exit_lock);
+    return 0;
 }
+
+static int is_first_fn(const struct exit_fn *e) { return e >= first_fns && e < first_fns + FIRST_FNS; }
 
 int atexit(void (*fn)(void))
 {
@@ -128,27 +153,74 @@ int __cxa_atexit(void (*fn)(void *), void *arg, void *dso)
 void __cxa_finalize(void *dso)
 {
     for (;;) {
-        struct exit_fn e = { 0, 0, 0, 0 };
         __libc_lock(&exit_lock);
-        for (int i = exit_count - 1; i >= 0; i--) {
-            if (exit_fns[i].fn && (!dso || exit_fns[i].dso == dso)) {
-                e = exit_fns[i];
-                exit_fns[i].fn = NULL;
-                break;
-            }
+        struct exit_fn **at = &exit_fns;
+        while (*at && dso && (*at)->dso != dso) at = &(*at)->older;
+        struct exit_fn *found = *at, e;
+        if (found) {
+            e = *found;
+            *at = e.older;
+            if (is_first_fn(found)) found->fn = NULL;
         }
-        while (exit_count > 0 && !exit_fns[exit_count - 1].fn) exit_count--;
         __libc_unlock(&exit_lock);
-        if (!e.fn) return;
+        if (!found) return;
+        if (!is_first_fn(found)) free(found);
         if (e.plain) ((void (*)(void))e.fn)(); else e.fn(e.arg);
     }
 }
+
+#if defined(__x86_64__)
+/* The calling thread's C++ thread_local objects of this module, the newest
+ * first (ADR-0248). They are destroyed when it ends, by Warpine's call of
+ * end_thread; by exit() and the DLL's termination before the static ones. */
+struct thread_object {
+    void (*destroy)(void *);
+    void *object;
+    struct thread_object *older;
+};
+static _Thread_local struct thread_object *thread_objects;
+static _Thread_local char told_warpine;
+
+void __libc_end_thread(void)
+{
+    struct thread_object *o;
+    while ((o = thread_objects) != NULL) {      /* one may make another */
+        thread_objects = o->older;
+        o->destroy(o->object);
+        free(o);
+    }
+}
+
+static VOID APIENTRY end_thread(PVOID arg)
+{
+    (void)arg;
+    told_warpine = 0;
+    __libc_end_thread();
+}
+
+/* The C++ ABI's way to register one: what the compiler calls when it has
+ * made a thread_local object. A failure ends the program, since the
+ * compilers do not look at the result. */
+int __cxa_thread_atexit(void (*destroy)(void *), void *object, void *dso)
+{
+    (void)dso;                  /* this runtime is the module's own */
+    struct thread_object *o = malloc(sizeof *o);
+    if (!o || (!told_warpine && WrpAtThreadEnd(end_thread, NULL) != NO_ERROR)) abort();
+    told_warpine = 1;
+    *o = (struct thread_object){ destroy, object, thread_objects };
+    thread_objects = o;
+    return 0;
+}
+#else
+void __libc_end_thread(void) { }
+#endif
 
 typedef void (*fini_fn)(void);
 extern fini_fn __fini_array_start[], __fini_array_end[];
 
 void exit(int status)
 {
+    __libc_end_thread();
     __cxa_finalize(NULL);
     for (fini_fn *f = __fini_array_end; f > __fini_array_start; ) (*--f)();
     __libc_close_streams();
@@ -170,6 +242,19 @@ void abort(void)
     DosWrite(HF_STDERR, msg, sizeof msg - 1, &written);
     DosExit(EXIT_PROCESS, ABORT_EXIT_CODE);
 }
+
+#if defined(__x86_64__)
+/* A function found the stack protector's value below its return address
+ * changed: a buffer on the stack was written past its end. Nothing of the
+ * program can be trusted any more, so its exit functions do not run. */
+void __stack_chk_fail(void)
+{
+    static const char msg[] = "a buffer on the stack was written past its end\r\n";
+    ULONG written;
+    DosWrite(HF_STDERR, msg, sizeof msg - 1, &written);
+    abort();
+}
+#endif
 
 void __assert_fail(const char *expr, const char *file, int line)
 {

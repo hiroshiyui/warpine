@@ -35,6 +35,8 @@ use src::lx_image::{self as image, OBJ_RESOURCE, PAGE_SIZE};
 /// Where made-up import thunks lie, and how many ordinals a module has.
 const THUNKS: u32 = 0x0100_0000;
 const ORDINALS: u32 = 1024;
+/// Where the module's thread-local block starts, from FS (a WE module's).
+const TLS_START: Option<i32> = Some(-0x1000);
 /// A tile of guest memory.
 const TILE_SIZE: u32 = 0x1_0000;
 /// The most objects or segments placed in tiles (the program area's).
@@ -118,7 +120,7 @@ fn load_lx(data: &[u8], module: &lx::LxFile) {
             }
         }
     }
-    let _ = apply_fixups(module, &bases, &memory);
+    let _ = apply_fixups(module, &bases, TLS_START, &memory);
     let deps = image::modules_to_load(&module.imported_modules, |m| BUILTIN.contains(&m));
     for (k, d) in deps.iter().enumerate() {
         assert!(!BUILTIN.contains(&d.as_str()) && deps[..k].iter().all(|e| e != d), "a module listed twice or built in");

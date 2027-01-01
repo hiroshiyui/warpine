@@ -618,6 +618,7 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             64 => "WrpNotifyHost",
             65 => "WrpQueryPackage",
             66 => "WrpBusGetMessage",
+            67 => "WrpAtThreadEnd",
             _ => "?",
         },
 

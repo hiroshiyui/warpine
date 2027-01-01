@@ -668,14 +668,18 @@ __asm__(
     "    ret\n"
 );
 
-/* The thread's handler chain's head: %fs:0, the 64-bit TIB's first
- * pointer (ADR-0180 addendum, part 7). */
-static uw_t exception_chain(void)
+/* The thread's 64-bit TIB, whose address is at %fs:8 (ADR-0248), as far as
+ * it is needed: the handler chain's head and the stack's two ends. */
+struct tib_start { uw_t chain, stack, stack_limit; };
+
+static const volatile struct tib_start *tib(void)
 {
-    uw_t head;
-    __asm__ volatile("movq %%fs:0, %0" : "=r"(head));
-    return head;
+    const volatile struct tib_start *t;
+    __asm__ volatile("movq %%fs:8, %0" : "=r"(t));
+    return t;
 }
+
+static uw_t exception_chain(void) { return tib()->chain; }
 #else
 __asm__(
     ".text\n"
@@ -710,11 +714,10 @@ static uw_t exception_chain(void)
 /* The thread's stack, from its TIB: `at` lies on it. */
 static int on_stack(uw_t at)
 {
-    uw_t low, limit;
 #if defined(__x86_64__)
-    __asm__ volatile("movq %%fs:8, %0" : "=r"(low));
-    __asm__ volatile("movq %%fs:16, %0" : "=r"(limit));
+    uw_t low = tib()->stack, limit = tib()->stack_limit;
 #else
+    uw_t low, limit;
     __asm__ volatile("movl %%fs:4, %0" : "=r"(low));
     __asm__ volatile("movl %%fs:8, %0" : "=r"(limit));
 #endif

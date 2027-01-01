@@ -15,12 +15,14 @@
 
 #![no_std]
 #![no_main]
+#![feature(thread_local)] // nightly's name for the compiler's own (ADR-0248)
 
 // The runtime: `_start`, the panic handler, the allocator (DosAllocMem).
 extern crate warpine_os2_rt;
 extern crate alloc;
 
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 use warpine_os2 as os2;
 
@@ -34,6 +36,26 @@ fn twice(x: u64) -> u64 { 2 * x }
 fn thrice(x: u64) -> u64 { 3 * x }
 /// Function pointers in data: 8-byte fixups.
 static TABLE: [fn(u64) -> u64; 2] = [twice, thrice];
+
+/// A variable each thread has of its own (ADR-0248).
+#[thread_local]
+static COUNT: Cell<u64> = Cell::new(40);
+
+/// A thread that changes its own `COUNT`, and leaves it in `arg`'s word.
+unsafe extern "C" fn counter(arg: os2::sys::ULONG_PTR) {
+    COUNT.set(COUNT.get() + 2);
+    // SAFETY: the creator passes a word it owns and waits for the thread.
+    unsafe { (arg as *mut u64).write_volatile(COUNT.get()) };
+}
+
+/// The thread's count, from its own first value, and this one's unchanged.
+fn thread_has_its_own_count() -> bool {
+    let mut seen = 0u64;
+    COUNT.set(1);
+    let ran = os2::thread::create(counter, &raw mut seen as usize, 65536).and_then(os2::thread::wait).is_ok();
+    // SAFETY: the thread that wrote it has ended.
+    ran && unsafe { (&raw const seen).read_volatile() } == 42 && COUNT.get() == 1
+}
 
 /// A thread whose parameter is a pointer (ADR-0214): the word it names,
 /// doubled in place.
@@ -121,6 +143,7 @@ pub extern "C" fn os2_main() -> u32 {
     check(b"VioWrtTTY", os2::vio::write_tty(b"VIO from Rust on WE\r\n") == 0);
     check(b"KbdGetStatus", os2::kbd::status().is_ok_and(|i| i.fsMask != 0));
     check(b"thread::create hands a thread a pointer, whole", thread_takes_a_pointer());
+    check(b"a #[thread_local] variable is each thread's own", thread_has_its_own_count());
     region_checks();
     let _ = os2::file::write_stdout(b"rust_we_hello: done\r\n");
     7

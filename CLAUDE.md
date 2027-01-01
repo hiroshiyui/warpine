@@ -63,7 +63,7 @@ Before changing one of these, read its file in `.claude/rules/` (Claude Code loa
 
 1. **Execution:** `Loader::load` maps the executable, `Loader::run` runs a vCPU (`vcpu.rs`).
    API calls are INT 3 thunks at `MAGIC_API_BASE` + ordinal; the VMEXIT goes to `api_dispatch.rs`:
-   the registry (`api_registry.rs`, 1876 entries) or a sub-dispatcher (VIO / KBD / MOU, PMWIN, PMGPI) — 2450 entry points (`--compat`).
+   the registry (`api_registry.rs`, 1877 entries) or a sub-dispatcher (VIO / KBD / MOU, PMWIN, PMGPI) — 2451 entry points (`--compat`).
 2. **Threads and memory:** one OS/2 thread = one host thread with its own vCPU, paged at ring 3 (ADR-0113, 0088; NX mandatory, ADR-0131).
    - Warpine never reads or writes its protected memory through a guest-given address:
      `guest_read*` / `guest_write*` refuse it (`guest_mem::protected`); only Warpine's own set-up uses `system_read` / `system_write*`, as must any new structure there.

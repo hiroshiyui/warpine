@@ -36,6 +36,7 @@ pub const NOT_MADE: &[(&str, &str)] = &[
     ("DosSetExceptionHandler", "it links the caller's own stack, which the program then runs through"),
     ("DosUnsetExceptionHandler", "it links the caller's own stack, which the program then runs through"),
     ("DosExitList", "it answers by starting the program's exit routine"),
+    ("WrpAtThreadEnd", "the thread would run what it was given when it ends"),
     ("DosEnterCritSec", "it stops the program's other threads, the one that watches among them"),
     ("DosSetDateTime", "it would set the clock of the session"),
     ("inet_makeaddr", "its result is a structure, which the program has no place for"),

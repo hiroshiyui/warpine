@@ -5,12 +5,16 @@
 
 #include <stddef.h>
 
-/* Give errno and the C++ runtime their thread-local words (crt0 and
- * dll0, before anything can fail). */
-void __libc_init_errno(void);
+/* Set up what the module's threads have each for themselves, errno and the
+ * stack protector's value (crt0 and dll0, before anything can fail). */
+void __libc_init_threads(void);
 
 /* The thread's two words for the C++ runtime (ADR-0103). */
 void *__libc_cxx_globals(void);
+
+/* Destroy the C++ thread_local objects the calling thread has in this module
+ * (stdlib.c; a WE module's). */
+void __libc_end_thread(void);
 
 /* Run the exit functions registered for a module (NULL: all). */
 void __cxa_finalize(void *dso);

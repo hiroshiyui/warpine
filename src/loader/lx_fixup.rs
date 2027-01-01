@@ -90,10 +90,24 @@ impl std::fmt::Display for FixupError {
     }
 }
 
-/// Apply the fixups of `lx`, whose object `i` (from 0) lies at `bases[i]`.
+/// What a fixup of WE source type `src_type` writes for a distance from FS
+/// (version 2's, ADR-0248): `tls_start` is where the module's thread-local
+/// block starts, from FS; `target` must lie in the block.
+fn tls_distance(lx: &LxFile, target: &FixupTarget, tls_start: Option<i32>) -> Result<i64, FixupError> {
+    let object = lx.we.map_or(0, |ext| ext.tls_object);
+    match (target, tls_start) {
+        (FixupTarget::Internal { object_num, target_offset }, Some(start)) if object != 0 && u32::from(*object_num) == object =>
+            // The offset may lie before the block (`&a[-1]`): signed.
+            Ok(i64::from(start) + i64::from(*target_offset as i32)),
+        _ => Err("a thread-local fixup to what is no thread-local variable of the module".to_string().into()),
+    }
+}
+
+/// Apply the fixups of `lx`, whose object `i` (from 0) lies at `bases[i]`,
+/// and its thread-local block at `tls_start` from FS, if it has one.
 /// A record naming an object, entry or import the module cannot have, or
 /// a source outside its object, fails the load with a message.
-pub fn apply_fixups(lx: &LxFile, bases: &[u32], host: &impl FixupHost) -> Result<(), FixupError> {
+pub fn apply_fixups(lx: &LxFile, bases: &[u32], tls_start: Option<i32>, host: &impl FixupHost) -> Result<(), FixupError> {
     for (obj_idx, obj) in lx.object_table.iter().enumerate() {
         let Some(&base) = bases.get(obj_idx) else { return Err(format!("object {} has no address", obj_idx + 1).into()) };
         let obj_page_start = (obj.page_map_index as usize).saturating_sub(1);
@@ -151,6 +165,9 @@ pub fn apply_fixups(lx: &LxFile, bases: &[u32], host: &impl FixupHost) -> Result
                     let bytes: Vec<u8> = match src_type {
                         0x07 => target_addr.to_le_bytes().to_vec(),
                         we::SOURCE_OFFSET64 if lx.we.is_some() => u64::from(target_addr).to_le_bytes().to_vec(),
+                        we::SOURCE_TPOFF32 if lx.we.is_some() => i32::try_from(tls_distance(lx, target, tls_start)?)
+                            .map_err(|_| "a thread-local variable too far from FS".to_string())?.to_le_bytes().to_vec(),
+                        we::SOURCE_TPOFF64 if lx.we.is_some() => tls_distance(lx, target, tls_start)?.to_le_bytes().to_vec(),
                         0x08 => target_addr.wrapping_sub(at).wrapping_sub(4).to_le_bytes().to_vec(),
                         0x02 | 0x03 => {
                             // A 16:16 pointer (0x03) or its selector alone

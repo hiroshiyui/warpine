@@ -143,7 +143,7 @@ static VOID APIENTRY interrupter(ULONG_PTR pid)
 static void *chain_head(void)
 {
     void *head;
-    __asm__ volatile("movq %%fs:0, %0" : "=r"(head));
+    __asm__ volatile("movq %%fs:8, %0; movq (%0), %0" : "=r"(head));
     return head;
 }
 

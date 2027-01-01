@@ -409,6 +409,16 @@ mod elf_reader {
     pub const R_X86_64_PLT32: u32 = 4;
     pub const R_X86_64_32: u32 = 10;
     pub const R_X86_64_32S: u32 = 11;
+    /// An address through a table: the same wanted of each, the last two
+    /// only telling a linker which instructions it may rewrite.
+    pub const R_X86_64_GOTPCREL: u32 = 9;
+    pub const R_X86_64_GOTPCRELX: u32 = 41;
+    pub const R_X86_64_REX_GOTPCRELX: u32 = 42;
+    /// Thread-local variables (ADR-0248): their distance from FS in 8 and 4
+    /// bytes, and that distance through a table.
+    pub const R_X86_64_TPOFF64: u32 = 18;
+    pub const R_X86_64_GOTTPOFF: u32 = 22;
+    pub const R_X86_64_TPOFF32: u32 = 23;
 
     /// The machine an object was compiled for: i386 for LX programs,
     /// x86-64 for WE ones; `Any` for objects lx-link makes itself.
@@ -423,6 +433,10 @@ mod elf_reader {
         Data,
         /// Zero-initialised data (`SHT_NOBITS`).
         Bss,
+        /// Thread-local variables' first values (`.tdata`), and those that
+        /// start as zero (`.tbss`): a WE program's (ADR-0248).
+        Tls,
+        TlsBss,
         /// An array of function pointers the start-up code runs.
         Array(ArrayKind),
         /// DWARF debugging information (`.debug_*`, not allocated): never
@@ -439,7 +453,26 @@ mod elf_reader {
 
     /// How a relocation is computed (S + A, or S + A − P).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum RelocKind { Abs32, Pc32, /** S + A in 8 bytes (x86-64's `R_X86_64_64`). */ Abs64 }
+    pub enum RelocKind {
+        Abs32,
+        Pc32,
+        /// S + A in 8 bytes (x86-64's `R_X86_64_64`).
+        Abs64,
+        /// The distance of thread-local S + A from FS, in 4 and in 8 bytes.
+        Tpoff32,
+        Tpoff64,
+        /// The place of a word holding S, and of one holding thread-local
+        /// S's distance from FS; both + A − P. `address_words` makes the
+        /// words, so the link itself never meets these.
+        WordAddress,
+        WordTpoff,
+    }
+
+    impl RelocKind {
+        /// The bytes it writes.
+        pub fn width(self) -> usize { if matches!(self, RelocKind::Abs64 | RelocKind::Tpoff64) { 8 } else { 4 } }
+        pub fn is_tpoff(self) -> bool { matches!(self, RelocKind::Tpoff32 | RelocKind::Tpoff64) }
+    }
 
     /// A relocation of a section.
     #[derive(Debug, Clone)]
@@ -559,6 +592,8 @@ mod elf_reader {
             SectionKind::Elf(SHT_PREINIT_ARRAY) => SecClass::Array(ArrayKind::Preinit),
             SectionKind::Elf(SHT_INIT_ARRAY) => SecClass::Array(ArrayKind::Init),
             SectionKind::Elf(SHT_FINI_ARRAY) => SecClass::Array(ArrayKind::Fini),
+            SectionKind::UninitializedTls => SecClass::TlsBss,
+            _ if sh_flags & SHF_TLS != 0 => SecClass::Tls,
             SectionKind::UninitializedData => SecClass::Bss,
             _ if sh_flags & SHF_EXECINSTR != 0 => SecClass::Code,
             _ => SecClass::Data,
@@ -578,10 +613,11 @@ mod elf_reader {
     /// The name of an x86-64 relocation type, for messages.
     pub fn reloc_name_x86_64(r_type: u32) -> &'static str {
         match r_type {
-            3 => "R_X86_64_GOT32", 9 => "R_X86_64_GOTPCREL", 12 => "R_X86_64_16", 13 => "R_X86_64_PC16",
+            3 => "R_X86_64_GOT32", 12 => "R_X86_64_16", 13 => "R_X86_64_PC16",
             14 => "R_X86_64_8", 15 => "R_X86_64_PC8", 24 => "R_X86_64_PC64", 25 => "R_X86_64_GOTOFF64",
-            26 => "R_X86_64_GOTPC32", 41 => "R_X86_64_GOTPCRELX", 42 => "R_X86_64_REX_GOTPCRELX",
-            5..=8 | 16..=23 => "a thread-local or dynamic relocation",
+            26 => "R_X86_64_GOTPC32",
+            16 | 17 | 19..=21 | 34..=36 => "a thread-local variable of position-independent code",
+            5..=8 => "a dynamic relocation",
             _ => "an unknown relocation",
         }
     }
@@ -601,12 +637,13 @@ mod elf_reader {
         for section in obj.sections() {
             let name = section.name().unwrap_or("").to_string();
             let SectionFlags::Elf { sh_flags } = section.flags() else { continue };
-            if sh_flags & SHF_TLS != 0 && sh_flags & SHF_ALLOC != 0 {
-                return Err(format!("{source_name}: section {name}: thread-local storage is not supported").into());
+            if machine == Machine::I386 && sh_flags & SHF_TLS != 0 && sh_flags & SHF_ALLOC != 0 {
+                return Err(format!("{source_name}: section {name}: a 32-bit program has no thread-local variables (FS shows its TIB); \
+                                    use DosAllocThreadLocalMemory").into());
             }
             let Some(class) = classify(&name, section.kind(), sh_flags) else { continue };
             let size = section.size();
-            let data = if class == SecClass::Bss {
+            let data = if matches!(class, SecClass::Bss | SecClass::TlsBss) {
                 zeroed_section(size, source_name)?;
                 Vec::new()
             } else {
@@ -637,6 +674,10 @@ mod elf_reader {
                     // same while the image lies below 2 GB (ADR-0180).
                     (Machine::X86_64, R_X86_64_32 | R_X86_64_32S) => RelocKind::Abs32,
                     (Machine::X86_64, R_X86_64_PC32 | R_X86_64_PLT32) => RelocKind::Pc32,
+                    (Machine::X86_64, R_X86_64_GOTPCREL | R_X86_64_GOTPCRELX | R_X86_64_REX_GOTPCRELX) if !debug => RelocKind::WordAddress,
+                    (Machine::X86_64, R_X86_64_GOTTPOFF) if !debug => RelocKind::WordTpoff,
+                    (Machine::X86_64, R_X86_64_TPOFF32) if !debug => RelocKind::Tpoff32,
+                    (Machine::X86_64, R_X86_64_TPOFF64) if !debug => RelocKind::Tpoff64,
                     // Debugging information may describe what the program
                     // cannot have (thread-local variables): its value is
                     // left as it is.
@@ -680,7 +721,7 @@ mod elf_reader {
                     RelocationTarget::Absolute => RelocTarget::Absolute(0),
                     _ => return Err(format!("{source_name}: relocation at {offset:#x} has an unsupported target").into()),
                 };
-                if sections[local].class == SecClass::Bss {
+                if matches!(sections[local].class, SecClass::Bss | SecClass::TlsBss) {
                     return Err(format!("{source_name}: relocation in uninitialised section {}", sections[local].name).into());
                 }
                 sections[local].relocs.push(Reloc { offset, kind, addend, target });
@@ -703,6 +744,9 @@ mod elf_reader {
                     }
                 }
                 SymbolSection::Common => {
+                    if sym.kind() == SymbolKind::Tls {
+                        return Err(format!("{source_name}: {name}: a thread-local common symbol; compile with -fno-common").into());
+                    }
                     // A common symbol's value is its alignment (System V ABI).
                     let what = format!("common symbol {name}");
                     let align = alignment(sym.address(), &what, source_name)?;
@@ -717,7 +761,38 @@ mod elf_reader {
                 _ => {}
             }
         }
+        address_words(&mut sections);
         Ok(ElfObject { name: source_name.to_string(), sections, symbols, commons, undefined, weak_refs, machine })
+    }
+
+    /// The object's own table of addresses (the psABI's GOT): a word for
+    /// each thing its code reaches through one, a section of its own each,
+    /// so that `--gc-sections` keeps those in use. The relocation becomes
+    /// one to the word; no instruction is rewritten.
+    fn address_words(sections: &mut Vec<ElfSection>) {
+        const WORD: u64 = 8;
+        let first = sections.len();
+        let mut words: Vec<ElfSection> = Vec::new();
+        for s in sections.iter_mut() {
+            for r in &mut s.relocs {
+                let kind = match r.kind {
+                    RelocKind::WordAddress => RelocKind::Abs64,
+                    RelocKind::WordTpoff => RelocKind::Tpoff64,
+                    _ => continue,
+                };
+                let known = words.iter().position(|w| w.relocs[0].kind == kind && w.relocs[0].target == r.target);
+                let word = known.unwrap_or_else(|| {
+                    words.push(ElfSection {
+                        name: ".got".into(), class: SecClass::Data, data: vec![0; WORD as usize], size: WORD, align: WORD,
+                        relocs: vec![Reloc { offset: 0, kind, addend: 0, target: r.target.clone() }],
+                    });
+                    words.len() - 1
+                });
+                r.kind = RelocKind::Pc32;
+                r.target = RelocTarget::Local { section: first + word, offset: 0 };
+            }
+        }
+        sections.append(&mut words);
     }
 }
 
@@ -916,8 +991,8 @@ mod debug_elf {
             for (si, sec) in o.sections.iter().enumerate().filter(|(_, s)| s.class == SecClass::Debug) {
                 let base = start[oi][si].unwrap_or(0) as usize;
                 for r in &sec.relocs {
-                    if r.kind == RelocKind::Pc32 { continue; }
-                    let width = if r.kind == RelocKind::Abs64 { 8 } else { 4 };
+                    if !matches!(r.kind, RelocKind::Abs32 | RelocKind::Abs64) { continue; }
+                    let width = r.kind.width();
                     let target: i64 = match &r.target {
                         RelocTarget::Local { section, offset } => {
                             let in_debug = start[oi].get(*section).copied().flatten();
@@ -1142,6 +1217,14 @@ mod linker_state {
         /// `unwind_va` between the data and the stack; empty otherwise.
         pub unwind: Vec<u8>,
         pub unwind_va: u32,
+        /// The module's thread-local variables (ADR-0248), a read-only
+        /// object of their own at `tls_va`: the first values, and the size
+        /// and alignment of the block each thread gets, zeros included. A
+        /// variable's address here is its place in that first copy.
+        pub tls: Vec<u8>,
+        pub tls_va: u32,
+        pub tls_size: u32,
+        pub tls_align: u32,
         /// Address of each linked section: `[object][section]`.
         pub section_va: Vec<Vec<Option<u32>>>,
         /// Global symbol → address.
@@ -1167,8 +1250,11 @@ mod linker_state {
         (ArrayKind::Fini, "__fini_array_start", "__fini_array_end"),
     ];
 
+    /// The largest alignment of a thread-local variable: FS's own.
+    const MAX_TLS_ALIGN: u64 = 1 << super::we::MAX_TLS_ALIGN_LOG2;
+
     /// The object number of a WE program's unwind tables: after the stack,
-    /// before the resources.
+    /// before the thread-local variables and the resources.
     pub const UNWIND_OBJECT: u8 = 4;
 
     impl LinkerState {
@@ -1197,6 +1283,7 @@ mod linker_state {
             let mut code_off: Vec<Vec<Option<u64>>> = objects.iter().map(|o| vec![None; o.sections.len()]).collect();
             let mut data_off = code_off.clone();
             let mut unwind_off = code_off.clone();
+            let mut tls_off = code_off.clone();
             let mut code: Vec<u8> = Vec::new();
             let mut data: Vec<u8> = Vec::new();
             let mut unwind: Vec<u8> = Vec::new();
@@ -1215,6 +1302,31 @@ mod linker_state {
                 for (si, s) in o.sections.iter().enumerate() {
                     if s.class == SecClass::Data && is_live(oi, si) { data_off[oi][si] = Some(place(&mut data, &s.data, s.align)); }
                 }
+            }
+            // The thread-local variables: those with first values, then zeros.
+            let mut tls: Vec<u8> = Vec::new();
+            let mut tls_align = 1u64;
+            for (oi, o) in objects.iter().enumerate() {
+                for (si, s) in o.sections.iter().enumerate() {
+                    if s.class == SecClass::Tls && is_live(oi, si) {
+                        tls_off[oi][si] = Some(place(&mut tls, &s.data, s.align));
+                        tls_align = tls_align.max(s.align);
+                    }
+                }
+            }
+            let mut tls_end = tls.len() as u64;
+            for (oi, o) in objects.iter().enumerate() {
+                for (si, s) in o.sections.iter().enumerate() {
+                    if s.class == SecClass::TlsBss && is_live(oi, si) {
+                        let at = align_up(tls_end, s.align);
+                        tls_off[oi][si] = Some(at);
+                        tls_end = at + s.size;
+                        tls_align = tls_align.max(s.align);
+                    }
+                }
+            }
+            if tls_align > MAX_TLS_ALIGN {
+                return Err(format!("a thread-local variable asks for an alignment of {tls_align} bytes (at most {MAX_TLS_ALIGN})").into());
             }
             // The unwind tables, together, then a zero terminator: in the
             // data object, or (a WE program) in an object of their own.
@@ -1294,18 +1406,21 @@ mod linker_state {
             let code_va = u64::from(CODE_OBJECT_BASE);
             let data_va = align_up(code_va + (code.len() as u64).max(1), u64::from(OBJECT_ALIGN));
             let after_data = align_up(data_va + bss_end.max(1), u64::from(OBJECT_ALIGN));
-            let (unwind_va, stack_va) = if own_unwind {
+            let (unwind_va, tls_va) = if own_unwind {
                 (after_data, align_up(after_data + unwind.len() as u64, u64::from(OBJECT_ALIGN)))
             } else {
                 (0, after_data)
             };
+            let stack_va = align_up(tls_va + tls_end, u64::from(OBJECT_ALIGN));
             if stack_va + u64::from(STACK_SIZE) > u64::from(PROGRAM_AREA_END) {
                 return Err(format!("the program ({} bytes of code, {bss_end} of data) does not fit below {PROGRAM_AREA_END:#x}",
                                    code.len()).into());
             }
-            let section_va: Vec<Vec<Option<u32>>> = code_off.iter().zip(&data_off).zip(&unwind_off).map(|((c, d), u)| {
-                c.iter().zip(d).zip(u).map(|((c, d), u)| c.map(|o| (code_va + o) as u32).or(d.map(|o| (data_va + o) as u32))
-                    .or(u.map(|o| (unwind_va + o) as u32))).collect()
+            let section_va: Vec<Vec<Option<u32>>> = objects.iter().enumerate().map(|(oi, o)| {
+                (0..o.sections.len()).map(|si| {
+                    [(&code_off, code_va), (&data_off, data_va), (&unwind_off, unwind_va), (&tls_off, tls_va)].into_iter()
+                        .find_map(|(offsets, va)| offsets[oi][si].map(|o| (va + o) as u32))
+                }).collect()
             }).collect();
 
             // Global symbols: a strong definition wins over a weak one; two
@@ -1358,6 +1473,7 @@ mod linker_state {
                 code_va: code_va as u32, data_va: data_va as u32, stack_va: stack_va as u32,
                 stack_size: if dll { 0 } else { STACK_SIZE },
                 unwind, unwind_va: unwind_va as u32,
+                tls, tls_va: tls_va as u32, tls_size: tls_end as u32, tls_align: tls_align as u32,
                 section_va, symbol_table, entry_va,
             })
         }
@@ -1372,10 +1488,28 @@ mod linker_state {
             Ok(self)
         }
 
+        /// The number of the object with the thread-local variables: after
+        /// the code, the data, a program's stack and its unwind tables.
+        pub fn tls_object(&self) -> u8 {
+            3 + u8::from(self.stack_size != 0) + u8::from(!self.unwind.is_empty())
+        }
+
+        /// Where the module's thread-local block starts, from FS: its end,
+        /// rounded up to its alignment, is a program's FS (the psABI).
+        pub fn tls_start(&self) -> i32 {
+            -(align_up(u64::from(self.tls_size), u64::from(self.tls_align)) as i32)
+        }
+
+        /// Whether `va` is a thread-local variable's (in its first copy).
+        pub fn is_tls(&self, va: u32) -> bool {
+            self.tls_size != 0 && va >= self.tls_va && va - self.tls_va < self.tls_size
+        }
+
         /// The object (1 code, 2 data, 3 stack, `UNWIND_OBJECT` the unwind
-        /// tables) holding `va`, and its base.
+        /// tables, `tls_object`) holding `va`, and its base.
         pub fn object_of(&self, va: u32) -> (u8, u32) {
-            if va >= self.stack_va { (3, self.stack_va) }
+            if self.is_tls(va) { (self.tls_object(), self.tls_va) }
+            else if va >= self.stack_va { (3, self.stack_va) }
             else if !self.unwind.is_empty() && va >= self.unwind_va { (UNWIND_OBJECT, self.unwind_va) }
             else if va >= self.data_va { (2, self.data_va) }
             else { (1, self.code_va) }
@@ -1438,6 +1572,9 @@ mod lx_writer {
     const SRC_SELF_REL32: u8 = 0x08;
     /// WE's 64-bit offset (ADR-0179).
     const SRC_OFFSET64: u8 = super::we::SOURCE_OFFSET64;
+    /// WE's distances from FS (ADR-0248).
+    const SRC_TPOFF32: u8 = super::we::SOURCE_TPOFF32;
+    const SRC_TPOFF64: u8 = super::we::SOURCE_TPOFF64;
     /// Entry table: a bundle of 32-bit entries, of unused ordinals; an
     /// entry's flag that it is exported.
     const BUNDLE_32BIT: u8 = 3;
@@ -1512,27 +1649,33 @@ mod lx_writer {
         let mut unwind_data = state.unwind.clone();
         let has_unwind = !unwind_data.is_empty();
         let unwind_pages = page_count(unwind_data.len() as u64);
+        let mut tls_data = state.tls.clone();
+        let has_tls = state.tls_size != 0;
+        // The zeros need no pages: the loader knows the block's size.
+        let tls_pages = page_count(tls_data.len() as u64);
 
         let code_pages = page_count(code_data.len() as u64);
         let data_pages = page_count(data_data.len() as u64 + u64::from(state.bss_size));
         // A DLL runs on its caller's stack: no stack object.
         let stack_pages = if dll.is_some() { 0 } else { (state.stack_size / PAGE_SIZE) as usize };
-        let resource_object_num: u16 = if dll.is_some() { 3 } else if has_unwind { 5 } else { 4 };
+        let resource_object_num = u16::from(state.tls_object()) + u16::from(has_tls);
         let (res_blob, res_table) = resource_object(resources, resource_object_num)?;
         let res_pages = page_count(res_blob.len() as u64);
-        let total_pages = code_pages + data_pages + stack_pages + unwind_pages + res_pages;
+        let total_pages = code_pages + data_pages + stack_pages + unwind_pages + tls_pages + res_pages;
 
         let mut module_map: HashMap<String, u8> = HashMap::new();
         let mut imported_modules: Vec<String> = Vec::new();
         let mut code_fixups: Vec<Vec<LxFixup>> = vec![Vec::new(); code_pages];
         let mut data_fixups: Vec<Vec<LxFixup>> = vec![Vec::new(); data_pages];
         let mut unwind_fixups: Vec<Vec<LxFixup>> = vec![Vec::new(); unwind_pages];
+        let mut tls_fixups: Vec<Vec<LxFixup>> = vec![Vec::new(); tls_pages];
         let mut undefined: Vec<String> = Vec::new();
 
         for (obj_idx, obj) in objects.iter().enumerate() {
             for (sec_idx, sec) in obj.sections.iter().enumerate() {
                 let Some(section_va) = state.section_va[obj_idx][sec_idx] else { continue };
                 let (section_object, obj_base) = state.object_of(section_va);
+                let in_tls = state.is_tls(section_va);
                 for reloc in &sec.relocs {
                     // A relocation's offset is the object file's: checked,
                     // never wrapped (code review 2026-12-03).
@@ -1548,17 +1691,42 @@ mod lx_writer {
                         Resolved::Internal(va) | Resolved::Value(va) => *va,
                         Resolved::Import { va, .. } => va.unwrap_or(0),
                     };
+                    // A thread-local variable is reached from FS, and only
+                    // one is: a file that declares it otherwise would read
+                    // the first copy, or another thread's memory.
+                    let at = || format!("{}: section {} at {:#x}", obj.name, sec.name, reloc.offset);
+                    match &resolved {
+                        Resolved::Internal(va) if state.is_tls(*va) != reloc.kind.is_tpoff() =>
+                            return Err(format!("{}: a variable is thread-local in one file and not in another", at())),
+                        Resolved::Import { module, .. } if reloc.kind.is_tpoff() =>
+                            return Err(format!("{}: a thread-local variable of {module}: a module's are its own; \
+                                                call a function of it that gives the address", at())),
+                        _ => {}
+                    }
                     let value = match reloc.kind {
                         RelocKind::Abs32 | RelocKind::Abs64 => target_va.wrapping_add(reloc.addend as u32),
                         RelocKind::Pc32 => target_va.wrapping_add(reloc.addend as u32).wrapping_sub(source_va),
+                        RelocKind::Tpoff32 | RelocKind::Tpoff64 => match resolved {
+                            Resolved::Internal(va) => (va - state.tls_va).wrapping_add(reloc.addend as u32)
+                                .wrapping_add_signed(state.tls_start()),
+                            // An undefined weak one: FS itself (the psABI).
+                            _ => reloc.addend as u32,
+                        },
+                        RelocKind::WordAddress | RelocKind::WordTpoff => return Err(format!("{}: a word nobody made", at())),
                     };
                     // A WE program's 64-bit absolute address (ADR-0179):
                     // below 4 GB, so its upper half is zero (ADR-0180).
                     let bytes: Vec<u8> = match reloc.kind {
                         RelocKind::Abs64 => u64::from(value).to_le_bytes().to_vec(),
+                        RelocKind::Tpoff64 => i64::from(value as i32).to_le_bytes().to_vec(),
                         _ => value.to_le_bytes().to_vec(),
                     };
-                    let buf = match section_object { 1 => &mut code_data, UNWIND_OBJECT => &mut unwind_data, _ => &mut data_data };
+                    let buf = match section_object {
+                        _ if in_tls => &mut tls_data,
+                        1 => &mut code_data,
+                        UNWIND_OBJECT => &mut unwind_data,
+                        _ => &mut data_data,
+                    };
                     let Some(slot) = buf_off.checked_add(bytes.len()).and_then(|end| buf.get_mut(buf_off..end)) else {
                         return Err(outside());
                     };
@@ -1579,10 +1747,19 @@ mod lx_writer {
                             let t = va.wrapping_add(reloc.addend as u32).wrapping_add(4);
                             (SRC_SELF_REL32, FixupTarget::Internal { object_num, target_offset: t.wrapping_sub(base) })
                         }
+                        // A program's block ends at FS, so its distances are
+                        // final; a DLL's place is known when it is loaded.
+                        (kind, Resolved::Internal(va)) => {
+                            if dll.is_none() { continue; }
+                            let source_type = if kind == RelocKind::Tpoff64 { SRC_TPOFF64 } else { SRC_TPOFF32 };
+                            let target_offset = (va - state.tls_va).wrapping_add(reloc.addend as u32);
+                            (source_type, FixupTarget::Internal { object_num: state.tls_object(), target_offset })
+                        }
                         (kind, Resolved::Import { module, ordinal, .. }) => {
                             let module_idx = get_or_insert_module(&module, &mut module_map, &mut imported_modules);
                             let (source_type, additive) = match kind {
-                                RelocKind::Abs32 => (SRC_OFFSET32, reloc.addend as u32),
+                                RelocKind::Abs32 | RelocKind::Tpoff32 | RelocKind::Tpoff64
+                                | RelocKind::WordAddress | RelocKind::WordTpoff => (SRC_OFFSET32, reloc.addend as u32),
                                 RelocKind::Abs64 => (SRC_OFFSET64, reloc.addend as u32),
                                 RelocKind::Pc32 => (SRC_SELF_REL32, (reloc.addend as u32).wrapping_add(4)),
                             };
@@ -1591,7 +1768,12 @@ mod lx_writer {
                         (_, Resolved::Value(_)) => continue,
                     };
                     let page = (source_va - obj_base) / PAGE_SIZE;
-                    let fixups = match section_object { 1 => &mut code_fixups, UNWIND_OBJECT => &mut unwind_fixups, _ => &mut data_fixups };
+                    let fixups = match section_object {
+                        _ if in_tls => &mut tls_fixups,
+                        1 => &mut code_fixups,
+                        UNWIND_OBJECT => &mut unwind_fixups,
+                        _ => &mut data_fixups,
+                    };
                     if let Some(list) = fixups.get_mut(page as usize) {
                         list.push(LxFixup {
                             source_type,
@@ -1610,23 +1792,13 @@ mod lx_writer {
         // ── Build fixup section ───────────────────────────────────────────────
         let mut fixup_page_table: Vec<u32> = vec![0u32; total_pages + 1];
         let mut fixup_records: Vec<u8> = Vec::new();
-        for pi in 0..code_pages {
+        // The objects' pages in their order; the stack's and the resources'
+        // have none.
+        let no_fixups = |pages: usize| vec![Vec::new(); pages];
+        let by_page = [code_fixups, data_fixups, no_fixups(stack_pages), unwind_fixups, tls_fixups, no_fixups(res_pages)];
+        for (pi, fixups) in by_page.iter().flatten().enumerate() {
             fixup_page_table[pi] = fixup_records.len() as u32;
-            for fx in &code_fixups[pi] { encode_fixup(&mut fixup_records, fx); }
-        }
-        for pi in 0..data_pages {
-            fixup_page_table[code_pages + pi] = fixup_records.len() as u32;
-            for fx in &data_fixups[pi] { encode_fixup(&mut fixup_records, fx); }
-        }
-        for pi in 0..stack_pages {
-            fixup_page_table[code_pages + data_pages + pi] = fixup_records.len() as u32;
-        }
-        for pi in 0..unwind_pages {
-            fixup_page_table[code_pages + data_pages + stack_pages + pi] = fixup_records.len() as u32;
-            for fx in &unwind_fixups[pi] { encode_fixup(&mut fixup_records, fx); }
-        }
-        for pi in 0..res_pages {
-            fixup_page_table[code_pages + data_pages + stack_pages + unwind_pages + pi] = fixup_records.len() as u32;
+            for fx in fixups { encode_fixup(&mut fixup_records, fx); }
         }
         fixup_page_table[total_pages] = fixup_records.len() as u32;
 
@@ -1644,7 +1816,7 @@ mod lx_writer {
         };
 
         // ── Compute table offsets (all relative to LX header start, 0x40) ─────
-        let num_objects: u32 = 2 + u32::from(dll.is_none()) + u32::from(has_unwind) + u32::from(!resources.is_empty());
+        let num_objects: u32 = 2 + u32::from(dll.is_none()) + u32::from(has_unwind) + u32::from(has_tls) + u32::from(!resources.is_empty());
         // A WE file's extension header follows the LX header (ADR-0179).
         let header_kind = HeaderKind::of(dll, state);
         let we_ext = spec.we.then(|| super::we::WeExtension {
@@ -1655,6 +1827,9 @@ mod lx_writer {
             // `.eh_frame` in a read-only object of its own (ADR-0179
             // decision 6), when the program has any.
             unwind_object: if has_unwind { u32::from(UNWIND_OBJECT) } else { 0 },
+            version: super::we::WE_VERSION,
+            tls_object: if has_tls { u32::from(state.tls_object()) } else { 0 },
+            tls_align_log2: if has_tls { state.tls_align.trailing_zeros() as u8 } else { 0 },
         });
         let header_offset = if spec.we { WE_HEADER_OFFSET } else { LX_HEADER_OFFSET };
         let obj_table_off: u32 = LX_HEADER_SIZE + if spec.we { super::we::WE_EXTENSION_SIZE } else { 0 };
@@ -1731,11 +1906,18 @@ mod lx_writer {
                 (code_pages + data_pages + stack_pages) as u32 + 1, unwind_pages as u32,
             ));
         }
+        if has_tls {
+            // Read-only: each thread gets a copy. Its size is the block's.
+            out.extend_from_slice(&encode_object_entry(
+                state.tls_size, state.tls_va, OBJ_READ | OBJ_BIG | OBJ_USE32,
+                (code_pages + data_pages + stack_pages + unwind_pages) as u32 + 1, tls_pages as u32,
+            ));
+        }
         if !resources.is_empty() {
             // The loader places resource objects itself: base 0.
             out.extend_from_slice(&encode_object_entry(
                 res_blob.len() as u32, 0, OBJ_READ | OBJ_RESOURCE,
-                (code_pages + data_pages + stack_pages + unwind_pages) as u32 + 1, res_pages as u32,
+                (code_pages + data_pages + stack_pages + unwind_pages + tls_pages) as u32 + 1, res_pages as u32,
             ));
         }
 
@@ -1743,7 +1925,7 @@ mod lx_writer {
         // initialised bytes (zeros, the stack) have none.
         let mut file_off: u32 = 0;
         for (pages, len) in [(code_pages, code_data.len()), (data_pages, data_data.len()), (stack_pages, 0),
-                             (unwind_pages, unwind_data.len()), (res_pages, res_blob.len())] {
+                             (unwind_pages, unwind_data.len()), (tls_pages, tls_data.len()), (res_pages, res_blob.len())] {
             for pi in 0..pages {
                 let psize = len.saturating_sub(pi * PAGE_SIZE as usize).min(PAGE_SIZE as usize) as u16;
                 out.extend_from_slice(&file_off.to_le_bytes());
@@ -1771,6 +1953,7 @@ mod lx_writer {
         out.extend_from_slice(&code_data);
         out.extend_from_slice(&data_data);
         out.extend_from_slice(&unwind_data);
+        out.extend_from_slice(&tls_data);
         out.extend_from_slice(&res_blob);
         Ok(out)
     }
@@ -1901,6 +2084,9 @@ mod lx_writer {
         let automatic = d.exports.iter().filter(|(_, o)| o.is_none());
         for (name, ordinal) in explicit.chain(automatic) {
             let Some(&va) = state.symbol_table.get(name) else { missing.push(name.clone()); continue };
+            if state.is_tls(va) {
+                return Err(format!("export {name}: a thread-local variable is its module's own; export a function that gives its address"));
+            }
             if name.is_empty() || name.len() > 127 { return Err(format!("export name {name:?} is too long")); }
             let ord = match ordinal { Some(o) => *o, None => { while taken.contains_key(&next) { next += 1; } next } };
             if ord == 0 || ord > 0xFFFF { return Err(format!("export {name}: ordinal {ord} out of range")); }
@@ -2676,6 +2862,7 @@ VIOCALLS.19   VioWrtTTY\n";
             data: lx[data_pages + code_len..data_pages + code_len + state.data.len()].to_vec(),
             bss_size: state.bss_size, code_va: state.code_va, data_va: state.data_va, stack_va: state.stack_va, stack_size: state.stack_size,
             unwind: state.unwind.clone(), unwind_va: state.unwind_va,
+            tls: state.tls.clone(), tls_va: state.tls_va, tls_size: state.tls_size, tls_align: state.tls_align,
             section_va: state.section_va.clone(), symbol_table: state.symbol_table.clone(), entry_va: state.entry_va,
         }
     }
@@ -3393,6 +3580,92 @@ VIOCALLS.19   VioWrtTTY\n";
         // The linked bytes: the address, its upper half zero.
         let pages = u32_at(hdr + 0x80) as usize;
         assert_eq!(u64::from_le_bytes(lx[pages..pages + 8].try_into().unwrap()), u64::from(state.data_va) + 4);
+    }
+
+    /// An object with two thread-local variables: `first` (8 bytes, a
+    /// pointer to `_start`) and `zero` (40 bytes of zeros, aligned to 32),
+    /// used by its code: `relocs` against its sections 1 and 2.
+    fn tls_object(relocs: Vec<Reloc>) -> ElfObject {
+        let mut o = start_object(relocs);
+        o.machine = elf_reader::Machine::X86_64;
+        o.sections[1] = section(".tdata", SecClass::Tls, vec![0; 8],
+                                vec![reloc(0, RelocKind::Abs64, 0, RelocTarget::Symbol("_start".into()))]);
+        o.sections.push(ElfSection { name: ".tbss".into(), class: SecClass::TlsBss, data: vec![], size: 40, align: 32, relocs: vec![] });
+        o.symbols.push(sym("first", 1, 0));
+        o.symbols.push(sym("zero", 2, 0));
+        o
+    }
+
+    /// The WE file's header offset, and a word of the file.
+    fn we_word(lx: &[u8], at: usize) -> u32 { u32::from_le_bytes(lx[at..at + 4].try_into().unwrap()) }
+
+    /// A WE file's fixups, all to its own objects: source type, object, offset.
+    fn internal_fixups(lx: &[u8]) -> Vec<(u8, u8, u32)> {
+        const RECORD: usize = 9;
+        let hdr = WE_HEADER_OFFSET as usize;
+        let (records, end) = (hdr + we_word(lx, hdr + 0x6C) as usize, hdr + we_word(lx, hdr + 0x70) as usize);
+        lx[records..end].chunks(RECORD).map(|r| (r[0], r[4], we_word(r, 5))).collect()
+    }
+
+    fn write_we(objects: &[ElfObject], dll: Option<lx_writer::DllSpec>) -> Result<(LinkerState, Vec<u8>), String> {
+        let state = if dll.is_some() { LinkerState::build_dll(objects, None) } else { LinkerState::build_we(objects, None) };
+        let state = state.map_err(|e| e.to_string())?;
+        let spec = lx_writer::Spec { we: true, dll, ..Default::default() };
+        let lx = lx_writer::write_lx(objects, &state, &HashMap::new(), &[], &spec)?;
+        Ok((state, lx))
+    }
+
+    /// A program's thread-local block ends at FS (ADR-0248): a variable's
+    /// distance is written in the code, with no fixup, and the block is a
+    /// read-only object whose size counts its zeros.
+    #[test]
+    fn a_programs_thread_local_variables_lie_below_fs() {
+        let (state, lx) = write_we(&[tls_object(vec![
+            reloc(0, RelocKind::Tpoff32, 0, RelocTarget::Symbol("first".into())),
+            reloc(4, RelocKind::Tpoff32, 4, RelocTarget::Local { section: 2, offset: 0 })])], None).expect("links");
+        // `zero` at 32, so 72 bytes, rounded up to 96.
+        assert_eq!((state.tls_size, state.tls_align, state.tls_start()), (72, 32, -96));
+        let hdr = WE_HEADER_OFFSET as usize;
+        let pages = we_word(&lx, hdr + 0x80) as usize;
+        assert_eq!([0, 4].map(|o| we_word(&lx, pages + o) as i32), [-96, -96 + 32 + 4]);
+        let ext = we::WeExtension::read(&mut std::io::Cursor::new(&lx), (hdr as u32 + LX_HEADER_SIZE) as u64, 4).expect("valid");
+        assert_eq!((ext.version, ext.tls_object, ext.tls_align_log2), (we::WE_VERSION, 4, 5), "after the stack");
+        // The fourth object: its size, flags and pages.
+        let block = hdr + we_word(&lx, hdr + 0x40) as usize + 3 * 24;
+        assert_eq!((we_word(&lx, block), we_word(&lx, block + 8) & OBJ_WRITE, we_word(&lx, block + 16)), (72, 0, 1));
+        // One fixup in all: the pointer in `first`.
+        assert_eq!(internal_fixups(&lx), [(we::SOURCE_OFFSET64, 1, 0)]);
+    }
+
+    /// A DLL's distances are known when it is loaded: a fixup for each, in 4
+    /// bytes in the code and in 8 in the table of addresses.
+    #[test]
+    fn a_dlls_thread_local_variables_get_fixups() {
+        let mut o = tls_object(vec![reloc(0, RelocKind::Tpoff32, 0, RelocTarget::Symbol("zero".into()))]);
+        o.sections.push(section(".got", SecClass::Data, vec![0; 8],
+                                vec![reloc(0, RelocKind::Tpoff64, 0, RelocTarget::Symbol("zero".into()))]));
+        let dll = lx_writer::DllSpec { name: "T".into(), exports: vec![("_start".into(), None)], ..Default::default() };
+        let (state, lx) = write_we(&[o], Some(dll.clone())).expect("links");
+        assert_eq!(state.tls_object(), 3, "a DLL has no stack object");
+        assert_eq!(internal_fixups(&lx), [(we::SOURCE_TPOFF32, 3, 32), (we::SOURCE_TPOFF64, 3, 32), (we::SOURCE_OFFSET64, 1, 0)]);
+        // A variable itself is the module's own.
+        let exported = lx_writer::DllSpec { exports: vec![("zero".into(), None)], ..dll };
+        assert!(write_we(&[tls_object(vec![])], Some(exported)).err().expect("refused").contains("its module's own"));
+    }
+
+    /// A variable one file calls thread-local and another does not, either
+    /// way round, and one of another module, are refused.
+    #[test]
+    fn mixed_up_thread_local_variables_are_refused() {
+        let tried = |kind, target: &str| write_we(&[tls_object(vec![reloc(0, kind, 0, RelocTarget::Symbol(target.into()))])], None)
+            .err().unwrap_or_default();
+        assert!(tried(RelocKind::Pc32, "zero").contains("thread-local in one file"));
+        assert!(tried(RelocKind::Tpoff32, "_start").contains("thread-local in one file"));
+        let objects = [tls_object(vec![reloc(0, RelocKind::Tpoff32, 0, RelocTarget::Symbol("theirs".into()))])];
+        let state = LinkerState::build_we(&objects, None).expect("builds");
+        let defs = HashMap::from([("theirs".to_string(), ("OTHER".to_string(), 1))]);
+        let spec = lx_writer::Spec { we: true, user_modules: ["OTHER".to_string()].into(), ..Default::default() };
+        assert!(lx_writer::write_lx(&objects, &state, &defs, &[], &spec).expect_err("refused").contains("variable of OTHER"));
     }
 
     /// i386 objects make LX programs, x86-64 ones WE programs (`--we`):

@@ -553,6 +553,23 @@ typedef struct _WRPVERSION {
 } WRPVERSION, *PWRPVERSION;
 APIRET APIENTRY WrpQueryVersion(PWRPVERSION pver);
 
+/* A routine the calling thread runs when it ends (WARPINE.67, ADR-0248;
+ * Warpine's own call): pfn( pArg ), once. What a language's runtime needs to
+ * destroy a thread's objects.
+ *
+ * A thread that returns from its function, or calls DosExit( EXIT_THREAD ),
+ * runs its routines, the newest first, each from the start of its stack,
+ * while it still has its message queue and its other resources; if it is the
+ * process's last, before the exit list. One may add another. They do not run
+ * when DosKillThread ends the thread, nor when the process ends: DosExitList
+ * is for that. Routines in a DLL that is freed are forgotten.
+ *
+ * ERROR_INVALID_PARAMETER for a routine at address 0,
+ * ERROR_NOT_ENOUGH_MEMORY with 1024 of them waiting. */
+typedef VOID APIENTRY FNTHREADEND(PVOID pArg);
+typedef FNTHREADEND *PFNTHREADEND;
+APIRET APIENTRY WrpAtThreadEnd(PFNTHREADEND pfn, PVOID pArg);
+
 /* What the host's settings give of the locale (ADR-0225, Warpine's own
  * call): WRP_HOST_COUNTRY, WRP_HOST_CODEPAGE and WRP_HOST_LANGUAGE, whose
  * COUNTRY=, CODEPAGE= and SET LANG= in C:\CONFIG.SYS then have no effect;

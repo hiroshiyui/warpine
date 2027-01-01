@@ -1941,6 +1941,13 @@ impl super::Loader {
             return ERROR_NOT_ENOUGH_MEMORY;
         }
 
+        // A WE thread's FS: its thread-local variables (we_tls.rs).
+        let fs_base = if we { self.start_thread_locals(tib_addr) } else { Some(0) };
+        let Some(fs_base) = fs_base else {
+            self.shared.threads.table.lock_or_recover().put_vcpu(vcpu);
+            free_memory();
+            return ERROR_NOT_ENOUGH_MEMORY;
+        };
         let mut new_vcpu = vcpu;
         // A sparse stack (ADR-0114), unless asked for committed whole: it
         // grows through faults the processor delivers on the ring-0 stack.
@@ -1948,7 +1955,7 @@ impl super::Loader {
             self.sparse_thread_stack(stack_base, stack_size);
         }
         if we {
-            self.setup_vcpu_segments_64bit(&mut *new_vcpu, tib_addr as u64, paging);
+            self.setup_vcpu_segments_64bit(&mut *new_vcpu, fs_base, paging);
         } else {
             self.setup_vcpu_segments_32bit(&mut *new_vcpu, tib_addr as u64, paging);
         }

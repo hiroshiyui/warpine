@@ -28,6 +28,8 @@ const THUNKS: u32 = 0x0100_0000;
 const ORDINALS: u32 = 1024;
 /// A tile: where each object goes when the input asks for placed objects.
 const TILE: u32 = 0x1_0000;
+/// Where the module's thread-local block starts, from FS (a WE module's).
+const TLS_START: Option<i32> = Some(-0x1000);
 /// A page of an LX object.
 const PAGE: u64 = 4096;
 
@@ -80,5 +82,5 @@ fuzz_target!(|data: &[u8]| {
         let pages = u64::from(o.page_count) * PAGE;
         (u64::from(b), u64::from(b) + u64::from(o.size).max(pages))
     }).collect();
-    let _ = apply_fixups(&module, &bases, &Host { extents });
+    let _ = apply_fixups(&module, &bases, TLS_START, &Host { extents });
 });

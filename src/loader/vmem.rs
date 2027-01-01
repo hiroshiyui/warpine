@@ -447,6 +447,7 @@ impl super::Loader {
     /// and the whole tiles they held data tiles again (`set_code_tiles`).
     pub(crate) fn free_module_objects(&self, bases: impl IntoIterator<Item = u32>) {
         for base in bases {
+            self.forget_thread_local(base);
             {
                 let mut vmem = self.shared.vmem.lock_or_recover();
                 vmem.forget_executable(base);
@@ -455,6 +456,7 @@ impl super::Loader {
             }
             let size = self.shared.mem_mgr.lock_or_recover().block_size(base);
             if let Some(size) = size {
+                self.forget_thread_end_routines(base, size);
                 let changes: Vec<Change> = (0..size / PAGE_SIZE).map(|i| (base + i * PAGE_SIZE, PageAccess::ReadWrite)).collect();
                 self.apply_page_changes(&changes);
                 if base % TILE_SIZE == 0 {

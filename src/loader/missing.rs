@@ -342,7 +342,7 @@ mod tests {
             fixup_records_by_page: vec![(0..1_000_000).map(record).collect()],
             resources: vec![], imported_modules: vec!["DOSCALLS".into()], import_procedure_names: vec![], exports: vec![],
             nonresident_names: vec![], resident_names: vec![],
-            we: Some(crate::lx::we::WeExtension { cpu_level: 1, image_base: 0x10000, stack_reserve: 0, stack_commit: 0, unwind_object: 0 }),
+            we: Some(crate::lx::we::WeExtension::default()),
         };
         let (code, text) = refused_program("MANY.EXE", &lx).expect("refused");
         assert_eq!((code, text.lines().count()), (ERROR_INVALID_ORDINAL, MAX_LINES + 3));

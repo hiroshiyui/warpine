@@ -313,6 +313,8 @@ pub mod suballoc;
 pub mod suballoc_table;
 pub mod far16_sub;
 mod module_load;
+mod we_tls;
+mod thread_end;
 mod modpath;
 
 pub use constants::*;
@@ -705,6 +707,12 @@ pub struct SharedState {
     /// Audio output, played by the main-thread loop (`gui::audio`).
     pub audio: crate::gui::audio::AudioService,
     pub dll_mgr: Mutex<DllManager>,
+    /// Each thread's memory at FS and the modules' places in it
+    /// (`we_tls.rs`). No other lock is taken under it.
+    pub thread_locals: Mutex<we_tls::ThreadLocals>,
+    /// What each thread runs when it ends (`WrpAtThreadEnd`). No other lock
+    /// is taken under it.
+    pub thread_end_routines: Mutex<thread_end::ThreadEndRoutines>,
     /// What the program and its DLLs import and Warpine does not have.
     pub(crate) missing_imports: Mutex<missing::Imports>,
     /// Held while a load reads its modules' files (`module_load.rs`): one
@@ -1028,6 +1036,8 @@ impl Loader {
                 audio
             },
             dll_mgr: Mutex::new(DllManager::new()),
+            thread_locals: Default::default(),
+            thread_end_routines: Default::default(),
             missing_imports: Mutex::default(),
             module_loads: Mutex::new(()),
             module_ready: Default::default(),
@@ -1201,6 +1211,8 @@ impl Loader {
             mmpm_mgr:     Mutex::new(mmpm::MmpmManager::new()),
             audio:        Default::default(),
             dll_mgr:      Mutex::new(DllManager::new()),
+            thread_locals: Default::default(),
+            thread_end_routines: Default::default(),
             missing_imports: Mutex::default(),
             module_loads: Mutex::new(()),
             module_ready: Default::default(),
