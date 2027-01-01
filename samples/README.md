@@ -110,6 +110,13 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   three list box handles (a pointer into the pool's window, one into the reservation area, a value that is no address) set, asked back and compared with `WM_DRAWITEM`'s `OWNERITEM.hItem`; a menu item's handle of 64 bits through `MM_SETITEMHANDLE` and `MM_QUERYITEM`'s 20-byte `MENUITEM`; a subclassed list keeps handles whole, and one of 32 bits that reads as a pool address as set.
   *Calls:*
   WinRegisterClass, WinQueryClassInfo, WinCreateStdWindow, WinWindowFromID, WinSendMsg, WinSetWindowPtr, WinQueryWindowPtr, WinDlgBox, WinSendDlgItemMsg, WinStartTimer, WinDismissDlg, WinDefDlgProc
+- **we_tls_test** — Thread-local variables of a WE program (ADR-0248), from GCC or clang:
+  first values, zeros and alignment in five threads; `errno` each thread's own; a DLL loaded while the threads run, freed and loaded again; one with more than there is room for, and one of the format's first version, refused; the stack protector ending a child *Calls:*
+  DosLoadModule, DosFreeModule, DosCreateThread, DosGetInfoBlocks, DosExecPgm
+- **cxx_tls_test** — C++'s `thread_local` objects in a WE program and its DLL (ADR-0248), by g++ and clang++: made at first use, destroyed newest first when the thread ends by itself, by `DosFreeModule` and by `exit` *Calls:*
+  WrpAtThreadEnd (through the C++ runtime), DosKillThread, DosFreeModule
+- **thread_end_test** — `WrpAtThreadEnd` (ADR-0248) at both widths (Open Watcom; GCC or clang with `we.mk`): which ends of a thread run its routines, their order, routines that add others or end the thread, the limit *Calls:*
+  WrpAtThreadEnd, DosExit, DosKillThread, DosWaitThread, DosExitList
 - **we_big_test** — A memory object of 4 GB and more in a WE program (ADR-0210), from GCC or clang:
   6 GB reserved as one block in the reservation area with Warpine's memory calls with 64-bit sizes, its run told whole by `WrpQueryMem` and bounded by `DosQueryMem`'s `ULONG`, pages committed at both ends and across its 4 GB mark, written, read and handed to other calls;
   committing all of it, sizes no area holds and 4 GB below 4 GB refused, 4 GB with `OBJ_ANY` given in the area; a second block of 8 GB; the calls at the places `DosAllocMem` has;
@@ -510,6 +517,9 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
 - **pm_errors** — The same for PM's calls (ADR-0249, 0250), the errors `WinGetLastError` gives:
   wrong handles, flags, names and memory, a region that clips a space, a thread without a queue; built by GCC at both widths (`pm_errors.exe`, `pm_errors_we.exe`) *Calls:*
   every stable call of PMWIN, PMGPI, PMSHAPI, PMSPL, PMDRAG, PMCTLS and HELPMGR that has an error
+- **libc_errors** — The same for the C library (ADR-0248), what a function leaves in `errno`, against `targets/libc_errors.toml`; built by GCC and clang at both widths (`libc_errors.exe`, `libc_errors_we.exe`).
+  With `behaviour`: a stream after an error, sizes and positions past 4 GB, threads that share a stream; with `ending`: the program's end while threads are in streams *Calls:*
+  every function of the library that can fail
 - **console_errors** — The same for the text console's calls (ADR-0251), in a window, the lines in `C:\CONSOLE_ERRORS.OUT`:
   wrong handles, records, places and memory; the program starting itself detached; threads that wait to redraw the screen or hold its lock; the keyboard's focus; GCC, both widths (`console_errors.exe`, `console_errors_we.exe`) *Calls:*
   every stable call of VIOCALLS, KBDCALLS and MOUCALLS that has an error
@@ -1241,7 +1251,7 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
 - **rust_we_hello** — A WE program in Rust (Warpine's 64-bit format, ADR-0179 / ADR-0180) for `targets/x86_64-warpine-we.json`:
   64-bit pointers, calls through a table of function pointers, 64-bit arithmetic, a `Vec` on the heap (the runtime crate's `DosAllocMem` allocator), the VIO cursor, `VioWrtTTY` and `KbdGetStatus` through the crates' System V declarations, in 16 ok/FAIL checks; ends with 7.
   `memory::Region` reserves 5 GB, commits, writes, reads and decommits pages past the first 4 GB, and is freed when dropped.
-  `thread::create` hands a thread a pointer to memory asked for with `OBJ_ANY` (ADR-0214). *Calls:*
+  `thread::create` hands a thread a pointer to memory asked for with `OBJ_ANY` (ADR-0214); a `#[thread_local]` variable is each thread's own. *Calls:*
   DosWrite, DosExit, VioSetCurPos, VioGetCurPos, VioWrtTTY, VioReadCharStr, VioGetState, KbdGetStatus (via warpine-os2 crate)
 - **etc_files_test** — TCP/IP's database files in `%ETC%` (CONFIG.SYS's `SET ETC=`, written by the integration test):
   `gethostbyname` by name and alias, `gethostbyaddr` and `gethostent` from `HOSTS`, `getnetbyname` / `getnetent` from `NETWORKS`, `getservbyname` / `getservbyport` / `getservent` from `SERVICES`, `getprotobyname` / `getprotobynumber` / `getprotoent` from `PROTOCOL`, `localhost` still from the host's resolver, a full `hostent` with every address and the aliases (21 checks); PASS/FAIL lines *Calls:*

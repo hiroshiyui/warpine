@@ -252,6 +252,7 @@ When a DLL is freed, the objects it has in the calling thread are destroyed. Tho
 
 - GDB shows a thread-local variable's address only by hand, from `fs_base`.
 - Images past 16 MB, `-fPIC` code and `std`'s thread-locals are after 1.0, as decided.
+- `exit` does not destroy what its thread has in a DLL's `thread_local` objects, as it does not run a DLL's static destructors: Warpine ends DLLs only when they are freed.
 
 **Warpine's own, unverified:** the sizes in part 2, the two fixup sources, version 2's fields, `WrpAtThreadEnd` and when it runs, the use of error 213.
 

@@ -99,6 +99,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - **A socket call's error belongs to its thread.** Another thread's call no longer changes it.
   - **A blocking `send` goes whole,** however long it is; `readv` and `writev` take 16 MB instead of 64 KB.
   - **The errors of these calls** are listed in the manual and tested one by one, as the kernel's are.
+- **Thread-local variables in WE programs and DLLs** (round 9b of the stable APIs, ADR-0248), from C, C++ and Rust, with C++'s destructors at a thread's end; and the compilers' stack protector.
+- **`WrpAtThreadEnd`:** a routine that runs when its thread ends. It is stable.
+- **A list of how each function of the C library fails** (reference manual, *The C Library's Errors*), which a test program shows one by one.
 
 ### Changed
 - **Nine of Warpine's own calls have ended** (ADR-0246). They were provisional. A program that uses one still starts, and the call answers `ERROR_NOT_SUPPORTED`; built again, it uses:
@@ -280,8 +283,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   | `send_file` on a socket for datagrams | one datagram a part | `SOCEOPNOTSUPP` |
   | An accepted socket | waited, without a time limit | has the listening one's mode and limits |
 - **`KbdSetCustXt`** is provisional: no public source describes its table, so Warpine keeps it and does not use it.
+- **WE programs and DLLs are built for each other** (ADR-0248): a WE program built with this SDK takes only DLLs built with it, and an older program only older ones; another is refused with `ERROR_BAD_DYNALINK`. Build both again.
+  Assembler code that reads the chain of exception handlers at `%fs:0` has to go through `%fs:8`.
+- **The C library** (ADR-0248). When a program is compiled again:
+  `fpos_t` has 8 bytes in a 32-bit program too, and `LONG_MAX`, `LONG_MIN` and `ULONG_MAX` are those of a 64-bit `long` in a WE program.
+  `fseek` and `ftell` fail with `EOVERFLOW` where a `long` cannot hold the position; `strtol` and its kin with `EINVAL` for a base that is none; `gmtime` and its kin give NULL for a year past an `int`.
 
 ### Fixed
+- **The C library** (ADR-0248):
+  - threads that share a stream no longer lose, repeat or mix each other's bytes: a call has the stream for itself;
+  - `malloc` of 4 GB and more in a WE program gave a block too small, `fwrite` of as much wrote a part, and `fread` and `fwrite` took a size that overflows;
+  - `fgets` gave a part of a line an error had ended, `printf` failed for ever after one error, and the end of a file was forgotten;
+  - `ERANGE`, `EDOM` and `EOVERFLOW` were missing in many functions of mathematics, rounding, printing and time, and told for infinite arguments;
+  - a WE program's `malloc` found no memory from some 200 MB on; now it takes what there is above 4 GB;
+  - the 129th static C++ object with a destructor was never destroyed.
 - **The order of a program's own frames** is right at once after a call that raised one:
   `WinBeginEnumWindows` and `WinQueryWindow` could briefly give the order of the picture before.
 - **Windows and messages** (round 7):

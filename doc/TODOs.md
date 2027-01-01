@@ -25,9 +25,7 @@ ADR-0243 says what 1.0 promises, and `targets/api_marks.toml` marks each call. W
   five of UCONV, `bsdselect` and 19 of TCPIP32.
   Each gets a prototype, or is no longer marked stable.
 - [ ] **The record's gaps:** the bodies of inline functions (the VIO, KBD and MOU wrappers), and the C++ headers.
-- [ ] **Each stable call's parameters, limits and errors** against the public references, with tests:
-  the kernel's, PM's, the console's and the sockets' are done (`targets/call_errors.toml`, ADR-0247, 0249 to 0251); left is the C library.
-  A stub among them that reports success for nothing done should fail instead.
+- [ ] **What the lists of errors left open** (`targets/call_errors.toml`, `targets/libc_errors.toml`): a stub that reports success for nothing done should fail instead.
   - [ ] **Found by the calls under abuse** (ADR-0244 addendum):
     - messages to controls with wrong parameters are not made yet (`WinSendMsg` to list boxes, entry fields, containers …);
     - reads of less than 64 KB from memory the program does not have give old bytes or zeros instead of failing, but in `DosWrite`;
@@ -490,10 +488,8 @@ What is left, none of it blocking a program known today:
   - [ ] `FILEDLG.ulUser` and `FONTDLG.ulUser` pass through a converted copy (`we_structs.rs`), so widening them needs a member the conversion keeps whole.
     `DRAGITEM.ulItemID`, `REQUESTDATA.ulData` and `SEMRECORD.ulUser` stay 32 bits by decision (shared between programs of both widths, or returned through a `PULONG`).
   - [ ] A drag's polygon image (`DRG_POLYGON`) names its points in `DRAGIMAGE.hImage`, an `LHANDLE` of 32 bits, so a WE program must have them below 4 GB.
-- [ ] **Thread-local storage and Servo** (ADR-0248)
-  - [ ] Before 1.0, with the WE contract (round 9b of the stable APIs): FS belongs to the compiler's thread-local storage, and the TIB is found by `DosGetInfoBlocks` alone.
-    Version 2 of the WE extension tells the new programs; those already built keep the old rule.
-    `lx-link`, the loader and each thread's start give a program its thread-local variables, in DLLs loaded later too.
+- [ ] **Servo** (ADR-0248)
+  - [ ] GDB prints a thread-local variable: today its address is counted by hand from `fs_base`.
   - [ ] After 1.0, each stage on the maintainer's word:
     images past 16 MB and a GOT; a POSIX library and libc++ with threads; Rust's `std`; SpiderMonkey; Servo in a PM window; then its input, packages, JIT and processes.
 - [ ] **SOM:** the metrics calls (`somSaveMetrics`, `somWriteMetrics`) no public header declares, so neither the SDK nor WE programs have them.

@@ -4506,6 +4506,17 @@ What a program outside `sdk/os2.mk` needs; the SDK's make files do the same.
   No 32-bit DLLs in a WE process, no SO32DLL / TCP32DLL (TCPIP64 instead, ADR-0181).
 - **Other pinned inputs:** `./vendor/setup_ported.sh` (bitwiseworks' packages for `ported_libcn_tools_load`), `./vendor/setup_compilers.sh` (pinned GCC / clang: `CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc`).
 
+### WE: thread-local storage
+
+ADR-0248, addendum 2027-01-01; `src/lx/we.rs` (the extension's two fields), `bin/lx_link` (sections, relocations, table, fixups), `loader/we_tls.rs`.
+
+- **`lx-link`** puts `.tdata` and `.tbss` into an object of their own, a read-only picture of the block's first contents.
+  In a program it writes the distances from FS itself; in a DLL they are fixups of two sources of WE's own, 4 and 8 bytes. `GOTTPOFF` and `GOTPCREL` get a small table; no instruction is rewritten.
+- **`ThreadLocals`** (`SharedState::thread_locals`, a leaf lock but for `module_loads`) keeps the version the process runs by and each module's place below FS.
+  A thread's area is made with its stack and freed with it. Loading a DLL places its block, and fills it in every thread there is, before the load returns.
+- **Nothing is read back** from an area: the program can write it. The TIB is found from the thread's own record.
+- **In the C library** `errno` is such a variable for WE programs; `setjmp`, `longjmp` and the unwinder take the handler chain and the stack's limits from the TIB at `%fs:8`.
+
 ### WE: how each module takes its pointers
 
 The contract is the reference manual's *The WE Platform*; the decisions are ADR-0213, 0214 and 0210.
@@ -4638,7 +4649,7 @@ The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named
 The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is:
 on a busy disk a session waits for it.
 
-The unit tests (5296: 5011 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 21 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (5314: 5021 warpine + 62 `gen_api` + 60 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 22 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -5153,7 +5164,7 @@ Ordinal-based and name-based export maps. `DllManager` in `SharedState`. `jpos2d
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 5296 unit tests, 732 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 5314 unit tests, 742 integration tests, compatibility report (`warpine --compat`).
 
 ---
 
@@ -5459,8 +5470,8 @@ The program is the command line; the compiler is a module of its own, which the 
   - `crt0.c`: `argv` / `envp`, the init arrays, `exit(main(...))`, the program's `__dso_handle`;
   - `dll0.c` (ADR-0101): a DLL's `_DLL_InitTerm` (weak): on attach the thread-local words, the init arrays and `__dll_initialize`; on detach `__dll_terminate`, the DLL's `__cxa_atexit` destructors and the fini arrays;
   - `stdlib.c`:
-    `exit`, `atexit` and `__cxa_atexit` / `__cxa_finalize` (one list, newest first), `getenv`, conversions, `qsort`, the runtime's lock, and the thread-local words `crt0` / `dll0` allocate:
-    `errno` (`__errno_location`, ADR-0098) and two for the C++ runtime (`__libc_cxx_globals`);
+    `exit`, `atexit` and `__cxa_atexit` / `__cxa_finalize` (one list, newest first), `getenv`, conversions, `qsort`, the runtime's lock (its owner's thread id; one whose owner has ended is taken over), and the thread-local words `crt0` / `dll0` allocate:
+    `errno` (`__errno_location`, ADR-0098; a WE program's is a thread-local variable) and two for the C++ runtime (`__libc_cxx_globals`);
   - `time.c`, `scanf.c` (ADR-0101): `<time.h>` on `DosGetDateTime` (64-bit `time_t`), the scanf family (round nine T3:
     one engine over a string or a stream, so `fscanf` / `vfscanf` / `scanf` / `vscanf` too; `%[` sets; a number's characters taken while they can make one, a string's unused ones stepped back over, a stream's kept consumed);
   - `msgstub.c`: `__warpine_DosGetMessage`, which adds the message segment MSG.6 takes before its arguments: `__warpine_message_segment`, a weak reference that `lx-link` defines when `.msg` files are bound (ADR-0105), else 0;
@@ -5468,7 +5479,9 @@ The program is the command line; the compiler is a module of its own, which the 
     `setjmp` / `longjmp` in assembly; the buffer keeps EBX, ESI, EDI, EBP, ESP, the return address and `fs:[0]`, and `longjmp` unwinds the handlers registered since with `DosUnwindException( head, NULL, NULL )`; built, like the whole C library, with `-fasynchronous-unwind-tables`;
   - `malloc.c`: first-fit, 16-byte aligned, arenas from `DosAllocMem`;
   - `stdio.c`:
-    streams on OS/2 handles, writes straight through; `freopen` (a standard stream keeps its handle number through `DosDupHandle`), `tmpnam` (`T` + four hex digits of the process id + three of a counter `.TMP`, in TMP's or TEMP's folder) and `tmpfile` (made only where no file has the name, removed when it closes), round nine T3;
+    streams on OS/2 handles, writes straight through; each public function is `WITH_STREAM(f, …)` around a `do_…` one, which has the stream's recursive lock;
+    `exit` closes the streams without their locks, and a `FILE` is never freed, only used again; positions go through `DosSetFilePtrL`;
+    `freopen` (a standard stream keeps its handle number through `DosDupHandle`), `tmpnam` (`T` + four hex digits of the process id + three of a counter `.TMP`, in TMP's or TEMP's folder) and `tmpfile` (made only where no file has the name, removed when it closes), round nine T3;
   - `printf.c`:
     the formatter; doubles are rounded once, ties to even, on the digits `dtoa.c` gives; `%a` / `%A` straight from the bits, as glibc prints them (normalized, subnormals `0x0.…p-1022`, a rounding carry giving `0x2`);
   - `dtoa.c`: the exact decimal digits of a double, from its mantissa and exponent with word-array arithmetic (no floating-point instructions);
@@ -5486,6 +5499,8 @@ The program is the command line; the compiler is a module of its own, which the 
     a result past `float`'s range is `ERANGE`), and C99's others (`copysign`, `fmin` / `fmax` / `fdim`, `exp2`, `expm1`, `log1p`, `cbrt`, the inverse hyperbolics, `rint` / `nearbyint` / `lrint` / `lround` and their `long long` forms, `scalbn`, `remainder`, `logb` / `ilogb`) for the three types; `math.h` adds `fpclassify` and the comparison macros over the compilers' builtins;
   - `string.c`;
   - `divdi3.c`: 64-bit division.
+  - **How a function fails** is in `targets/libc_errors.toml` (ADR-0248), read by `loader/call_errors.rs`:
+    a new function needs its entry there, an `errno` it sets its line, and `samples/libc_errors` a check; `gen_api`'s and the integration tests say what is missing.
 - **The C++ runtime** (`libcxx/`, ADR-0103):
   - `unwind.c`: the base unwinder.
     It finds FDEs by scanning its module's `.eh_frame`, then (ADR-0107) the tables of the module holding the PC (`WrpQueryUnwindTables`; its constructor registers its own with `WrpRegisterUnwindTables`, its destructor deregisters them).

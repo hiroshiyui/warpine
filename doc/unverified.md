@@ -2094,3 +2094,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   `soclose` ending the calls that wait on the socket with `SOCEBADF`; `ERROR_BAD_PIPE` for a `DosConnectNPipe` whose pipe's last handle is closed; `ERROR_INTERRUPT` for a `DosCopy` that is interrupted;
   a call failing where its buffer runs on into memory the program only reserved or does not have (OS/2 would trap in many of them);
   `WinProcessDlg` of another thread's dialog, and a file or font dialog with a parent or owner that is no window, failing with `PMERR_INVALID_HWND`.
+- **Thread-local variables of WE programs** (ADR-0248 addendum 2027-01-01):
+  the sizes of a thread's area and the room for DLLs in it; the two fixup sources and the two fields of the WE extension's version 2; `%fs:8`; `ERROR_BAD_DYNALINK` for a module of the other version; `WrpAtThreadEnd`, when it runs and its 1024 routines.
+- **The C library's own errors** (`own:` in `targets/libc_errors.toml`):
+  `EIO` for what OS/2 answers and no `errno` fits; `EOVERFLOW` for a size times a count past a `size_t`; `EINVAL` from `fgets` without room and from `setvbuf`; `EEXIST` when `tmpnam` finds no free name; the numbers, which are BSD's.

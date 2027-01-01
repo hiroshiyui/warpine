@@ -1684,6 +1684,7 @@ it would let an ordinary user lower one, and never raise it again.
 A program starts at the regular class, level 0, or with the priority of the thread that started it; a thread with that of its maker. A delta counts from the level, or from 0 when a class is given.
 `PRTYS_PROCESS` reaches the programs that `DosKillProcess` does, `PRTYS_PROCESSTREE` the caller or a child with all its descendants (`ERROR_NOT_DESCENDANT` for another).
 Both pass over threads whose priority was set by itself.
+A change that is none (`PRTYC_NOCHANGE`, 0) only asks whether a thread is there; while the exit list runs, no other is.
 
 `DOS32TIB` (DOSCALLS 419;
 the Toolkit's `bseord.h`,
@@ -3688,6 +3689,7 @@ The time calls take a signed 64-bit count of seconds since 1970-01-01 00:00 UTC 
 | 64 | `WrpNotifyHost(PWRPHOSTNOTE pNote)` | show a notification on the host's desktop (ADR-0171) from "Warpine" for 8 s, through the session's desktop server, or from the program itself with `WARPINE_DESKTOP=local`. The record (`fl` 0): `pszSummary` and `pszBody` (or NULL) in the process codepage, each cut at 255 characters, the body's `&`, `<` and `>` escaped when the host's service reads markup; `hptrIcon`, an icon of this process (`WrpLoadIcon`, `WrpLoadPackageIcon`, `WinLoadPointer`: one made from an image, at most 128 pels a side), shown as the freedesktop specification's `image-data` hint, or `NULLHANDLE`; `pszActions`, the buttons, key and label pairs, each NUL-terminated, ended by an empty string, at most 4 pairs of at most 64 bytes, or NULL. When `hwndNotify` is a window of this process, `WM_WRPHOSTNOTE` (0x0FB1) is posted to it with `mp1` = `ulUser`, as wide as a pointer, and `mp2` = MPFROM2SHORT(`WRPNOTE_ACTION`, the chosen action's number from 1) or MPFROM2SHORT(`WRPNOTE_CLOSED`, the reason: 1 expired, 2 dismissed, 3 closed, 4 undefined), for the 64 latest such notifications. `NO_ERROR` when the host showed it; `ERROR_ACCESS_DENIED` in a package's process (packages notify through `org.warpine.Notifications`); `ERROR_INVALID_PARAMETER` for a NULL or empty summary, a handle that is no such icon, buttons without a window or past their bounds, a window not of this process; `ERROR_BUSY` past 20 in 10 s in the session; `ERROR_NOT_SUPPORTED` without a host notification service or a PM desktop, or with `WARPINE_NOTIFICATIONS=desktop` (the program may show it its own way); `ERROR_GEN_FAILURE` with `WARPINE_NOTIFICATIONS=host` when the host failed (show it nowhere). The Workplace Shell's `org.warpine.Notifications` goes through it, at most 5 in 10 s from one sender, a package's with its icon at 32 pels. Sample: `host_notify_test` |
 | 65 | `WrpQueryPackage(PCSZ pszPackage, PWRPPACKAGE pPackage)` | a Warpine Application Package's identity from its manifest (ADR-0165), for the Workplace Shell, after `cb`: `szId`, `szName` (process codepage), `szVersion`, `szIcon` (an icon library name, empty for an icon file or none), `szProgram` (its path in the package), `szAssocType` and `szAssocFilter` (its `[file-types]`: the types, and `*.EXT` filters of its extensions, joined by commas in the process codepage; only whole items that fit, an item holding `,` or `;` left out), NUL-terminated and cut to their fields (65, 256, 32, 256, 260, 256, 256 bytes). `ERROR_FILE_NOT_FOUND` (or the drive's error), `ERROR_BAD_FORMAT` for a file that is no package or has no valid manifest, `ERROR_FILENAME_EXCED_RANGE` for a program path `szProgram` cannot hold whole, `ERROR_NOT_ENOUGH_MEMORY` for one over 256 MB, `ERROR_INVALID_PARAMETER` for a NULL or unwritable pointer or a `cb` too small |
 | 66 | `WrpBusGetMessage(HBUS, PWRPBUSMESSAGE pMsg, any *pArgs, ULONG ulTimeout)` | the next call or signal, waiting `ulTimeout` ms (0: not at all; `SEM_INDEFINITE_WAIT`), after `cb` (`WRPBUS_CALL` / `WRPBUS_SIGNAL`, the call's id, the sender's unique name, path, interface, member) and its arguments; `ERROR_TIMEOUT` when none came, `ERROR_INVALID_PARAMETER` for a `cb` too small |
+| 67 | `WrpAtThreadEnd(PFNTHREADEND pfn, PVOID pArg)` | `pfn(pArg)` runs on the calling thread when that thread ends (ADR-0248): by returning or `DosExit(EXIT_THREAD)`, the newest routine first, while its message queue is still there, and before the exit list when it is the last thread. Not when `DosKillThread`, or the process's end by another thread, ends it. A routine may add others, and may itself end with `DosExit(EXIT_THREAD)`. `ERROR_INVALID_PARAMETER` for a routine that is none, `ERROR_NOT_ENOUGH_MEMORY` with 1024 of them waiting. The C library destroys C++ `thread_local` objects with it |
 
 **Calls that have ended** (ADR-0246): 12 `WrpQueryPackageInfo`, 23 `WrpBusReceive`, 29 to 31 `WrpShowHostNotification`, `…Icon` and `…Ex`, 33 `WrpIoSubmit`, 34 `WrpIoWait`, 44 `WrpSetSessionCountry` and 45 `WrpIoSubmit2`.
 A program that needs one still starts and gets `ERROR_NOT_SUPPORTED`; what replaces each is under [What Stays the Same](#what-stays-the-same).
@@ -5890,13 +5892,36 @@ A WE program calls the same entry points as a 32-bit program, by the System V AM
   `DosSetMem` and `DosQueryMem` work on it within their `ULONG`s (a longer run is told as `0xFFFFF000`), and `DosFreeMem` frees it.
 - **Code:** a program's image and every address Warpine calls (procedures, thread functions, handlers) lie below 4 GB. Only code objects and `PAG_EXECUTE` memory may run.
 
+### Thread-local variables
+
+`_Thread_local`, `__thread`, C++'s `thread_local` and Rust's `#[thread_local]` (nightly) work in programs and DLLs (ADR-0248), at a fixed distance from FS:
+
+| At FS (the start of a page) | |
+|---|---|
+| below it | the module blocks: the program's, and below that room for those of DLLs, 32 KB and more |
+| `%fs:0` | its own address, as the psABI has it |
+| `%fs:8` | the thread's TIB, whose first member is the chain of exception handlers |
+| `%fs:0x28` | the stack protector's value, random, one for the process |
+| up to `%fs:0x40` | reserved |
+
+- **A pointer to one is good in every thread,** and the memory goes with its thread.
+- **A DLL loaded later** has its variables in every thread before its start-up code runs. One with more than there is room for is not loaded (`ERROR_NOT_ENOUGH_MEMORY`); `DosFreeModule` gives the room back.
+- **A module's variables are its own:** `lx-link` neither exports nor imports one. A function that returns its address does it.
+- **Destructors** of C++ objects run on their thread when it ends by itself (`WrpAtThreadEnd`), and at `exit` before those of static objects, but not those the last thread has in a DLL.
+  `DosFreeModule` runs those the calling thread has in the DLL; other threads' are forgotten.
+- **`-fPIC` code** is refused by `lx-link`, which names the flag to use. Rust's `std` has no thread-locals yet.
+- **The stack protector** (`-fstack-protector-strong`) works when a program turns it on; a buffer written past its end ends the program with a message.
+- **A program does not load FS.** `wrfsbase` is an invalid instruction.
+- **Programs and DLLs built before this** (version 1 of the WE extension, where FS is a window over the TIB) still run with each other.
+  A program and a DLL of different versions do not: `ERROR_BAD_DYNALINK` (213), and the log names the module to build again.
+
 ### What a WE program may call
 
 Only the 1062 calls of Warpine's table of WE calls (generated from the SDK headers' prototypes, `we_calls.rs`), a few the call boundary serves itself (`DosCreateThread`, `DosExitList`, `DosGetInfoBlocks`, `DosGetMessage`, SOM's `somInitMIClass`), TCPIP64's, Vulkan's (*Vulkan*, below), OpenGL's and OpenGL ES' (under *Implemented APIs*).
 Any other returns `ERROR_INVALID_FUNCTION` (1); one of a PM module answers 0 with `PMERR_INVALID_PARAMETERS`.
 
 `DosGetInfoBlocks` gives the 64-bit TIB and PIB (`os2/dos.h` under `__x86_64__`: pointers 8 bytes, the other members as in a 32-bit program).
-It is the way to find them: a program should not count on FS pointing at its TIB, which is to change before 1.0 (ADR-0248).
+It is the way to find them: FS belongs to the thread-local variables ([below](#thread-local-variables)).
 
 | Modules | Calls | How their pointers are taken |
 |---|---|---|
@@ -6171,8 +6196,8 @@ A function that is not here cannot fail, and one without an `errno` leaves it as
 | `fgets` | NULL, and `ferror` | `EACCES`, `EBADF`, *`EINVAL`* |
 | `fma*`, `pow*`, `tgamma*` | NaN, `±HUGE_VAL`, or 0 | `EDOM`, `ERANGE` |
 | `fopen` | NULL | `EACCES`, `EEXIST`, `EINVAL`, `EMFILE`, `ENAMETOOLONG`, `ENOENT` |
-| `fprintf`, `vfprintf` | a negative number, and `ferror` when it could not write | `EBADF`, `EOVERFLOW`, `EPIPE` |
-| `fputc`, `fputs`, `putc` | EOF, and `ferror` | `EBADF`, `EPIPE` |
+| `fprintf`, `vfprintf` | a negative number, and `ferror` when it could not write | `EACCES`, `EBADF`, `EOVERFLOW`, `EPIPE` |
+| `fputc`, `fputs`, `putc` | EOF, and `ferror` | `EACCES`, `EBADF`, `EPIPE` |
 | `fread` | fewer elements, and `ferror` | `EACCES`, `EBADF`, *`EOVERFLOW`* |
 | `freopen` | NULL, with the old stream closed | `EACCES`, `EBADF`, `EEXIST`, `EINVAL`, `EMFILE`, `ENAMETOOLONG`, `ENOENT` |
 | `fscanf`, `scanf`, `vfscanf`, `vscanf` | EOF, or fewer values, and `ferror` | `EACCES`, `EBADF` |
@@ -6191,8 +6216,8 @@ A function that is not here cannot fail, and one without an `errno` leaves it as
 | `mktime` | -1, with the fields as they were | `EOVERFLOW` |
 | `nextafter*`, `nexttoward*` | `±HUGE_VAL`, or a number too small for its full precision | `ERANGE` |
 | `perror` | nothing: `ferror(stderr)` | as it was |
-| `printf`, `vprintf` | a negative number, and `ferror` when it could not write | `EOVERFLOW`, `EPIPE` |
-| `putchar`, `puts` | EOF, and `ferror` | `EPIPE` |
+| `printf`, `vprintf` | a negative number, and `ferror` when it could not write | `EACCES`, `EOVERFLOW`, `EPIPE` |
+| `putchar`, `puts` | EOF, and `ferror` | `EACCES`, `EPIPE` |
 | `remove` | -1 | `EACCES`, `EINVAL`, `ENAMETOOLONG`, `ENOENT` |
 | `rename` | -1, with both files as they were | `EACCES`, `EINVAL`, `ENAMETOOLONG`, `ENOENT` |
 | `rewind` | nothing | `ESPIPE` |
@@ -6217,8 +6242,8 @@ A function that is not here cannot fail, and one without an `errno` leaves it as
   After one, `ferror` stays until `clearerr`, `rewind` or a new mode, and the stream goes on.
   The end of a file stays the end until `clearerr`, a seek or `ungetc`, also where more could be read.
 - **Threads:** each stream has a lock, held for the whole of a call: what one `printf` writes stays together.
-  `exit` does not wait for it.
-- **Sizes:** a WE program's `malloc` gives blocks of 4 GB and more from the reservation area, as far as its memory goes (`WARPINE_HIGH_MEMORY_FRAMES`: 3 GB without it).
+  `exit` does not wait for it, and one whose thread was killed, or stopped for the exit list, goes to the next thread that wants it.
+- **Sizes:** a WE program's `malloc` gives blocks of 4 GB and more from the reservation area, as far as its memory goes (`WARPINE_HIGH_MEMORY_FRAMES`: 3 GB without it), and smaller ones above 4 GB once there is no room below.
   A 32-bit program reaches positions past 2 GB with `fgetpos` and `fsetpos`, or `DosSetFilePtrL`.
 
 ## OS/2 Error Codes

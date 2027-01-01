@@ -349,3 +349,6 @@ the segment calls' prototypes, `DM_*`, `GPIT_*` and the segment errors, ADR-0201
   as a design to learn from, Debian's [`apt-secure(8)`](https://manpages.debian.org/unstable/apt/apt-secure.8.en.html) and [`sources.list(5)`](https://manpages.debian.org/unstable/apt/sources.list.5.en.html).
 - Servo and thread-local storage (ADR-0248), as designs only: the ADR lists Servo's and `mozjs`'s source files and policies;
   the [System V psABI for AMD64](https://gitlab.com/x86-psABIs/x86-64-ABI), Ulrich Drepper's [ELF Handling For Thread-Local Storage](https://www.akkadia.org/drepper/tls.pdf) and [Rust's target tier policy](https://doc.rust-lang.org/rustc/target-tier-policy.html).
+- **How the C library fails** (ADR-0248):
+  C99 (ISO/IEC 9899:1999, [WG14 N1256](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1256.pdf)) and C11 ([N1570](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf)); where they leave `errno` open,
+  the functions' pages of [POSIX.1-2024](https://pubs.opengroup.org/onlinepubs/9799919799/).
