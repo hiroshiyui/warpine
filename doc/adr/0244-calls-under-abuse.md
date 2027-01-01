@@ -137,7 +137,7 @@ a WE program's `OBJ_ANY` memory is held to the same rule, the records' reserve i
 
 - **Messages to controls** with wrong parameters are not made: a message is a number to the table (round seven).
 - **Which error a call gives** is not judged (rounds six to nine).
-- Reads of less than 64 KB from memory the program does not have give old bytes or zeros instead of failing.
+- Reads of less than 64 KB from memory the program does not have gave old bytes or zeros instead of failing (until 2027-01-02: now a read of any length fails).
 
 **Warpine's choices (unverified):**
 `soclose` ends the calls waiting on the socket with `SOCEBADF`; the close of a pipe's last handle ends `DosConnectNPipe` with `ERROR_BAD_PIPE`; an interrupted `DosCopy` is `ERROR_INTERRUPT`;

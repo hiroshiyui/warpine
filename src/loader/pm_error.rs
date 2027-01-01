@@ -13,6 +13,7 @@ use std::sync::Mutex;
 
 use super::constants::{HWND_DESKTOP, HWND_OBJECT, PMERR_INVALID_HWND, PMERR_PARAMETER_OUT_OF_RANGE,
                        QWL_MIN, QWS_MIN, SEVERITY_ERROR};
+use super::guest_ptr::GuestPtr;
 use super::mutex_ext::MutexExt;
 use super::pm_types::WindowManager;
 use super::ApiResult;
@@ -185,6 +186,15 @@ impl super::Loader {
         if !ok {
             self.pm_error(tid, PMERR_INVALID_HWND);
         }
+        ok
+    }
+
+    /// Whether the text at `p` is NULL or begins in the program's memory; if
+    /// not, `PMERR_PARAMETER_OUT_OF_RANGE` becomes the thread's last error,
+    /// and the call shows no empty text as if that were the program's.
+    pub(super) fn pm_check_text(&self, tid: u32, p: GuestPtr) -> bool {
+        let ok = p.is_null() || self.read_at::<u8>(p).is_some();
+        if !ok { self.pm_error(tid, PMERR_PARAMETER_OUT_OF_RANGE); }
         ok
     }
 

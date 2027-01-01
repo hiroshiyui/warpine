@@ -298,7 +298,7 @@ impl Loader {
     /// Whether a computer is named, whose spooler is asked: there is none
     /// but this one.
     fn other_computer(&self, computer: GuestPtr) -> bool {
-        self.read_at::<u8>(computer).is_some_and(|b| b != 0)
+        !computer.is_null() && self.read_at::<u8>(computer).is_none_or(|b| b != 0)
     }
 
     /// `SplEnumQueue` / `SplEnumPrinter` / `SplEnumDevice` / …: the records

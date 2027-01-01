@@ -287,7 +287,7 @@ fn count(line: &str, of: &str) -> usize {
 /// each way. Enough are right that their work is tested, not their refusal
 /// alone.
 fn one_by_one(width: &str) {
-    for (part, calls, succeed) in [(Part::Base, 10_000, 5_000), (Part::Console, 4_000, 1_900), (Part::Sockets, 1_800, 900), (Part::Pm, 4_000, 1_000)] {
+    for (part, calls, succeed) in [(Part::Base, 10_000, 5_000), (Part::Console, 4_000, 1_700), (Part::Sockets, 1_800, 900), (Part::Pm, 4_000, 1_000)] {
         let Some((done, _)) = abuse(width, part, &["single", part.name()], End::Itself) else { continue };
         assert!(count(&done, "calls") > calls && count(&done, "succeed") > succeed, "{}: {done}", part.name());
     }

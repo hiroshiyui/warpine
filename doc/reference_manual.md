@@ -1584,7 +1584,8 @@ DosProtectQueryFileInfo (646).
 - **`DosVerifyPidTid`** checks this process's threads only (`ERROR_INVALID_PROCID` otherwise).
 - **The `DosProtect*` calls** are the plain file calls guarded by an `FHLOCK` that `DosProtectOpen` returns. A wrong lock is `ERROR_ACCESS_DENIED`, as is a plain call on a protected handle; a handle that is not protected takes the lock 0.
 - **Buffers** must be the program's memory to their end (ADR-0114):
-  where one runs on into memory that is free or only reserved, a call that writes into it fails before it writes anything, and so do `DosWrite` and every call that reads more than 64 KB.
+  where one runs on into memory that is free or only reserved, a call that reads it or writes into it fails, a writing one before it writes anything.
+  A string ends where the program's memory does.
 - **`DosQueryModuleHandle`** answers for every built-in module (DOSCALLS, PMWIN, REXX …), which is always loaded.
 
 **File I/O:**

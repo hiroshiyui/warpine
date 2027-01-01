@@ -22,7 +22,6 @@ ADR-0243 says what 1.0 promises, and `targets/api_marks.toml` marks each call. W
 - [ ] **What the lists of errors left open** (`targets/call_errors.toml`, `targets/libc_errors.toml`): a stub that reports success for nothing done should fail instead.
   - [ ] **Found by the calls under abuse** (ADR-0244 addendum):
     - messages to controls with wrong parameters are not made yet (`WinSendMsg` to list boxes, entry fields, containers …);
-    - reads of less than 64 KB from memory the program does not have give old bytes or zeros instead of failing, but in `DosWrite`;
     - how often a process holds a shared block that it got several times (once, ADR-0049).
   - [ ] Stubs a program may count on: `DosDevIOCtl` (no device has any function), `DosQuerySysState`.
   - [ ] **Sessions:** the icon of a text program's window (`IconFile`), tracing (`TraceOpt`, with `DosDebug`).

@@ -386,6 +386,7 @@ impl Loader {
         if owner != 0 && owner != HWND_DESKTOP && !self.shared.window_mgr.lock_or_recover().is_window(owner) {
             return err(PMERR_INVALID_HWND);
         }
+        if !self.pm_check_text(vcpu_id, text_ptr) || !self.pm_check_text(vcpu_id, title_ptr) { return ApiResult::Normal(MBID_ERROR); }
         let cp = self.thread_codepage(vcpu_id);
         let mut buttons = Vec::new();
         let mut default = None;
@@ -569,6 +570,7 @@ impl Loader {
             self.pm_error(vcpu_id, PMERR_INVALID_FLAG);
             return ApiResult::Normal(MBID_ERROR);
         }
+        if !self.pm_check_text(vcpu_id, psz_text_ptr) || !self.pm_check_text(vcpu_id, psz_caption_ptr) { return ApiResult::Normal(MBID_ERROR); }
 
         let cp      = self.thread_codepage(vcpu_id);
         let text    = self.string_cp_at(psz_text_ptr, cp);

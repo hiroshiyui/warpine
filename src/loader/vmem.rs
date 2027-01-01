@@ -313,16 +313,16 @@ impl super::Loader {
         }
     }
 
-    /// Whether a call may write for the program on the page at `page`,
-    /// whose process-table entry is not present: not where the program only
-    /// reserved memory, nor where it has none. The program traps there; a
-    /// call that wrote on would go through to what lies behind, its other
-    /// blocks and its threads' stacks (ADR-0244).
-    pub(crate) fn absent_page_takes_write(&self, page: u32) -> bool {
+    /// Whether a call may read and write for the program on the page at
+    /// `page`, whose process-table entry is not present: not where the
+    /// program only reserved memory, nor where it has none. The program
+    /// traps there; a call that went on would reach what lies behind, its
+    /// other blocks and its threads' stacks (ADR-0244).
+    pub(crate) fn absent_page_serves(&self, page: u32) -> bool {
         if !self.shared.process_tables_ready.load(Ordering::Acquire) { return true; }
         // NULL, and the small numbers a wrong pointer often is.
         if page < PAGE_SIZE { return false; }
-        if let Some(takes) = self.shared.vmem.lock_or_recover().takes_a_calls_write(page) { return takes; }
+        if let Some(takes) = self.shared.vmem.lock_or_recover().serves_a_call(page) { return takes; }
         let pool = self.shared.we_pool.load(Ordering::Acquire) && (WE_POOL_BASE..WE_POOL_ALLOC_END).contains(&page);
         let memory = if pool { &self.shared.pool_mgr } else { &self.shared.mem_mgr };
         !memory.lock_or_recover().is_free(page)
@@ -864,6 +864,34 @@ mod tests {
         assert_eq!(l.dos_query_mem(GUEST_MEM_SIZE, 0x9000, 0x9004), ERROR_INVALID_ADDRESS);
         assert_eq!(l.dos_query_mem(OBJECT, 0x9000, u32::MAX), ERROR_INVALID_PARAMETER);
         assert_eq!(l.guest_read::<u32>(0x9000), Some(PAGE_SIZE), "nothing written");
+    }
+
+    /// A call reads only what the program has: not what lies behind memory
+    /// it reserved and did not commit, at any length, nor past its end.
+    #[test]
+    fn a_read_ends_where_the_programs_memory_does() {
+        const SECRET: [u8; 8] = *b"secret\0\0";
+        let l = crate::loader::Loader::new_mock();
+        l.shared.process_tables_ready.store(true, Ordering::Release);
+        let base = l.shared.mem_mgr.lock_or_recover().alloc_kept(PAGE_SIZE).unwrap();
+        l.sync_allocations();
+        assert_eq!(l.dos_alloc_mem(base, 3 * PAGE_SIZE, PAG_READ | PAG_WRITE), NO_ERROR);
+        let at = l.guest_read::<u32>(base).unwrap();
+        assert_eq!(l.dos_set_mem(at, PAGE_SIZE, PAG_COMMIT | PAG_READ), NO_ERROR);
+        let behind = at + PAGE_SIZE;
+        l.shared.guest_mem.write_bytes(behind - 4, b"abcd").unwrap();
+        l.shared.guest_mem.write_bytes(behind, &SECRET).unwrap();
+
+        assert_eq!(l.guest_read::<u32>(behind - 4), Some(u32::from_le_bytes(*b"abcd")), "read-only is readable");
+        assert_eq!((l.guest_read::<u8>(behind), l.guest_read::<u32>(behind), l.guest_read::<u32>(behind - 2)), (None, None, None));
+        for len in [1, 8, 0x1001, 0x1_0001] { assert_eq!(l.guest_read_bytes(behind, len), None, "{len} bytes"); }
+        assert_eq!(l.guest_read_bytes(behind - 4, 5), None, "into it");
+        assert_eq!(l.guest_read_bytes(behind - 4, 4).as_deref(), Some(&b"abcd"[..]));
+        assert_eq!(l.guest_read_bytes(behind, 0), Some(Vec::new()), "nothing to read");
+        assert_eq!(l.read_guest_string(behind), "");
+        assert_eq!(l.read_guest_string(behind - 4), "abcd", "ends with the program's memory");
+        assert_eq!(l.dos_set_mem(behind, PAGE_SIZE, PAG_COMMIT | PAG_READ | PAG_WRITE), NO_ERROR);
+        assert!(l.guest_read::<u32>(behind).is_some(), "its own now");
     }
 
     /// Thread 1's stack is the `STACKSIZE` bytes below the entry ESP, in

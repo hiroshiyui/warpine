@@ -24,9 +24,9 @@
  *
  * What a wrong pointer does is the call's to say: an error, or an exception
  * in the program, which leaves the call by longjmp as a C++ program would.
- * This program fails only when a call does not come back (`HANGS`); that
- * Warpine is alive and its tables correct is the test's to see
- * (tests/integration/abuse.rs).
+ * This program fails when a call does not come back (`HANGS`), and when one
+ * succeeds that was to read memory the program only reserved; that Warpine is
+ * alive and its tables correct is the test's to see (tests/integration/abuse.rs).
  *
  * ABUSE.OUT has what it says, beside its standard output;
  * ABUSE.LOG holds the call each thread makes, written before it is made.
@@ -649,7 +649,13 @@ static int make(THREAD *t, const CALL *c, ARGS *a)
     t->since = 0;
     t->answer = rc;
     ok = c->result == R_CODE ? (ULONG)rc == NO_ERROR : c->result == R_NONE ? 1 : (ULONG)rc != 0;
-    if (is_socket_call(c) && c->result == R_VALUE) ok = strstr(c->name, "info") ? !rc : (ULONG)rc != 0xFFFFFFFFUL;
+    if (is_socket_call(c) && c->result == R_VALUE) {
+        static const char *const zero_is_none[] = { "inet_pton", "inet_aton", "inet_nsap_addr", "if_nametoindex", NULL };
+        ok = strstr(c->name, "info") ? !rc : (ULONG)rc != 0xFFFFFFFFUL && (rc || !has(c->name, zero_is_none));
+    }
+#ifdef ABUSE_PM
+    if (strstr(c->name, "MessageBox")) ok = (ULONG)rc != MBID_ERROR;
+#endif
     if (!ok) return 0;
     t->good++;
 #ifdef ABUSE_PM
@@ -872,6 +878,24 @@ static THREAD *new_thread(THINGS *things, unsigned long long seed)
 
 /* ── The ways to run ───────────────────────────────────────────────── */
 
+/* Whether the call was to read `a`'s argument `i` from memory the program
+ * has only reserved. (A block given back may be another's by now.) */
+static int reads_no_memory(const CALL *c, const ARGS *a, int i)
+{
+    return (c->arg[i].kind == K_INPUT || c->arg[i].kind == K_TEXT) && a->value[i] == kept_blocks[0];
+}
+
+/* Calls that may answer as if they had read it all the same. */
+static const char *const no_error_for_it[] = {
+    "DevOpenDC",                                        /* the token has no use */
+    "DevPostDeviceModes",                               /* DPDM_ERROR is not 0 */
+    "WinQuerySessionTitle", "WinQueryTaskTitle",        /* the title is an answer, and so is their error code */
+    "WinCreateWindow",                                  /* the name is what its class makes of it */
+    "WinNextChar", "WinPrevChar",                       /* the same address, and an error recorded */
+    "herror",                                           /* it gives nothing back */
+    "UniStrcoll", "UniStrftime", "UniStrlen", "UniStrxfrm",     /* no error on their pages */
+    NULL };
+
 static void single(THREAD *t, const CALL *c)
 {
     ARGS a;
@@ -894,7 +918,9 @@ static void single(THREAD *t, const CALL *c)
             if (w) right(t, c, &a);
             make_wrong(t, c, &a, i, w);
             begin(t, c, i, w);
-            make(t, c, &a);
+            if (make(t, c, &a) > 0 && reads_no_memory(c, &a, i) && !has(c->name, no_error_for_it)) {
+                fail("succeeds without the memory it reads", t);
+            }
             after(t, c);
         }
     }

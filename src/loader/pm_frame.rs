@@ -567,6 +567,7 @@ impl Loader {
             Ok(c) => c,
             Err(e) => return self.pm_fail(tid, e),
         };
+        if !self.pm_check_text(tid, psz_title) { return ApiResult::Normal(0); }
         let title = (!psz_title.is_null()).then(|| self.string_cp_at(psz_title, self.thread_codepage(tid)));
         debug!("  [VCPU {}] WinCreateFrameControls frame={} {:?}", tid, frame, controls);
         self.add_frame_controls(tid, frame, &controls, title)

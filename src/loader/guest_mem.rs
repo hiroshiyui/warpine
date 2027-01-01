@@ -763,12 +763,14 @@ impl super::Loader {
         self.shared.guest_mem.ptr_at(offset, len)
     }
 
-    /// Read a value from guest memory with bounds check; `None` in
+    /// Read a value from guest memory with bounds check; `None` where the
+    /// program has no memory ([`Self::guest_pages_there`]), and in
     /// Warpine's protected memory ([`protected`]), which the guest cannot
     /// read either, so that no call echoes a word of it back (security
     /// audit 2026-11-25). Warpine's own reads there use [`Self::system_read`].
     pub fn guest_read<T: Copy>(&self, offset: u32) -> Option<T> {
-        if protected(offset, std::mem::size_of::<T>()) {
+        let len = std::mem::size_of::<T>();
+        if protected(offset, len) || !self.guest_pages_there(offset, len) {
             return None;
         }
         self.shared.guest_mem.read::<T>(offset)
@@ -782,7 +784,10 @@ impl super::Loader {
     }
 
     /// Whether the program has memory at each page of the `len` bytes at
-    /// `offset`, as [`Self::guest_pages_writable`] without the access.
+    /// `offset`, as [`Self::guest_pages_writable`] without the access: a
+    /// call that reads where it has none fails, as the program itself would.
+    /// An absent page is looked up in the memory managers, so no guest read
+    /// is made under their locks.
     pub(crate) fn guest_pages_there(&self, offset: u32, len: usize) -> bool {
         use super::paging::{process_pte_at, pte_access, PageAccess};
         let page = super::constants::PAGE_SIZE as u64;
@@ -790,7 +795,7 @@ impl super::Loader {
         (first..end).step_by(page as usize).all(|p| {
             let Ok(p) = u32::try_from(p) else { return true };
             let Some(entry) = process_pte_at(p).and_then(|at| self.system_read::<u64>(at)) else { return true };
-            pte_access(entry) != PageAccess::None || self.absent_page_takes_write(p)
+            pte_access(entry) != PageAccess::None || self.absent_page_serves(p)
         })
     }
 
@@ -798,7 +803,7 @@ impl super::Loader {
     /// written: none of them is present read-only in the process's page
     /// tables (a read-only or code object of a module, memory `DosSetMem`
     /// took write access from), and none is absent where the program has no
-    /// memory (`absent_page_takes_write`). Code
+    /// memory (`absent_page_serves`). Code
     /// review 2026-12-03: a host write for the guest (`DosRead` into its
     /// own code) bypassed the protection the guest itself has.
     fn guest_pages_writable(&self, offset: u32, len: usize) -> bool {
@@ -809,7 +814,7 @@ impl super::Loader {
             let Ok(p) = u32::try_from(p) else { return true };
             let Some(entry) = process_pte_at(p).and_then(|at| self.system_read::<u64>(at)) else { return true };
             let access = pte_access(entry);
-            if access == super::paging::PageAccess::None { self.absent_page_takes_write(p) } else { access.writable() }
+            if access == super::paging::PageAccess::None { self.absent_page_serves(p) } else { access.writable() }
         })
     }
 
@@ -853,14 +858,11 @@ impl super::Loader {
     /// `DosWriteQueue`, …): its bytes, `None` when out of bounds, in
     /// Warpine's protected memory ([`protected`]: the guest cannot read
     /// that either) or in a shared block the process does not hold. A
-    /// block held read-only is readable. A long one must be the program's
-    /// memory to its end: `DosWrite` with a wrong length copied gigabytes
-    /// that nobody had (api_abuse).
+    /// block held read-only is readable. It must be the program's memory to
+    /// its end: `DosWrite` with a wrong length copied gigabytes that nobody
+    /// had, and other calls old bytes or zeros (api_abuse).
     pub fn guest_read_buffer(&self, offset: u32, len: usize) -> Option<Vec<u8>> {
-        /// Shorter ones are not looked at: many are read under a lock that
-        /// the look takes, and cost no more than this.
-        const LONG: usize = 64 * 1024;
-        if protected(offset, len) || (len > LONG && !self.guest_pages_there(offset, len)) {
+        if protected(offset, len) || (len > 0 && !self.guest_pages_there(offset, len)) {
             return None;
         }
         self.shared.guest_mem.read_bytes(offset, len)
@@ -1041,8 +1043,11 @@ impl super::Loader {
         for i in 0..max_len {
             // A string ends where Warpine's protected memory begins: the
             // guest cannot read past it itself (security audit 2026-11-25).
-            if protected((base + i) as u32, 1) { break; }
-            let byte = self.shared.guest_mem.read::<u8>((base + i) as u32).unwrap_or(0);
+            let at = (base + i) as u32;
+            if protected(at, 1) { break; }
+            // And where the program's memory ends.
+            if (i == 0 || at.is_multiple_of(super::constants::PAGE_SIZE)) && !self.guest_pages_there(at, 1) { break; }
+            let byte = self.shared.guest_mem.read::<u8>(at).unwrap_or(0);
             if byte == 0 { break; }
             bytes.push(byte);
         }

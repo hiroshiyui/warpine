@@ -1343,6 +1343,7 @@ impl super::Loader {
     /// (unverified). A character no path has is `ERROR_BAD_PATHNAME`.
     pub fn dos_set_ext_libpath(&self, psz_path: u32, flags: u32) -> u32 {
         use super::inherit::MAX_EXT_LIBPATH;
+        if psz_path != 0 && self.guest_read::<u8>(psz_path).is_none() { return ERROR_INVALID_PARAMETER; }
         let path = if psz_path != 0 { self.read_guest_string(psz_path) } else { String::new() };
         debug!("  DosSetExtLIBPATH('{}', flags={})", path, flags);
         let target = match flags {
