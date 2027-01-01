@@ -6,7 +6,7 @@
 //!
 //! - **Names.** A process that creates a named queue records it in the
 //!   session table `queues` (lines `<host pid> <start time> <OS/2 pid>
-//!   <package> <name>`, beside the session records, ADR-0090); a name a
+//!   <package> <serial> <name>`, beside the session records, ADR-0090); a name a
 //!   live process holds is `ERROR_QUE_DUPLICATE` for the others. A full
 //!   table (`MAX_TABLE_QUEUES` lines, `MAX_TABLE_BYTES`), a process holding
 //!   `MAX_QUEUES_PER_OWNER` names already, or a package's processes
@@ -32,6 +32,9 @@
 //!   `MAX_CONNECTIONS_PER_WRITER` of them from one process, and closes one
 //!   idle for `WRITER_IDLE` (code review 2026-12-08: idle writers held
 //!   every serving thread); the writer connects again when it next asks.
+//! - **That very queue.** A handle names its queue by the owner's number for
+//!   it as well: once the owner closed it, the handle is invalid, also when
+//!   the owner made another queue of the name.
 //! - **Once.** A request whose answer did not come in time is not sent
 //!   again (the owner may have taken it): only a connection the owner had
 //!   closed before it read the request is made again. A writer waits for
@@ -65,10 +68,10 @@ pub const QUEUE_TABLE: &str = "queues";
 /// Most queues the table names.
 pub use super::session_records::MAX_TABLE_QUEUES;
 /// The longest line of the table: a host pid and an OS/2 id (10 digits
-/// each), a start time (20), a package ID (`MAX_ID`), a name, four spaces
-/// and the newline (code review 2026-12-08, round 2: the bound left out the
+/// each), a start time and a serial (20 each), a package ID (`MAX_ID`), a
+/// name, five spaces and the newline (code review 2026-12-08, round 2: the bound left out the
 /// package, and a table past it was read as empty and written over).
-const MAX_LINE_BYTES: usize = 10 + 20 + 10 + MAX_ID + MAX_QUEUE_NAME + 5;
+const MAX_LINE_BYTES: usize = 10 + 20 + 10 + 20 + MAX_ID + MAX_QUEUE_NAME + 6;
 /// The table's largest size: `add_named` keeps it within.
 const MAX_TABLE_BYTES: usize = MAX_TABLE_QUEUES * MAX_LINE_BYTES;
 /// The longest package ID (`<package>`).
@@ -108,7 +111,7 @@ const UNKNOWN_PACKAGE: &str = "?";
 
 /// A request's kind.
 use super::session_records::{OP_QUERY, OP_WRITE};
-/// A request's fixed part: op, event, length, address, priority, name length.
+/// A request's fixed part: op, event, length, address, priority, serial, name length.
 use super::session_records::REQUEST_HEAD;
 
 
@@ -389,14 +392,11 @@ impl RemoteQueue {
     }
 }
 
-/// Put `entry` into this process's queue `name`, as a write of its own
-/// does. A name it no longer has is a queue it closed: the writer's handle
-/// is invalid.
-pub fn insert_into(shared: &SharedState, name: &str, entry: QueueEntry) -> u32 {
-    let queue = {
-        let qm = shared.queue_mgr.lock_or_recover();
-        qm.find_by_name(name).and_then(|h| qm.get(h))
-    };
+/// Put `entry` into this process's queue `name` numbered `serial`, as a
+/// write of its own does. One it no longer has is a queue it closed: the
+/// writer's handle is invalid.
+pub fn insert_into(shared: &SharedState, name: &str, serial: u64, entry: QueueEntry) -> u32 {
+    let queue = shared.queue_mgr.lock_or_recover().named_as(name, serial);
     queue.map_or(ERROR_QUE_INVALID_HANDLE, |q| super::ipc::add_to_queue(shared, &q, entry))
 }
 
@@ -474,11 +474,11 @@ fn serve_writer(shared: Arc<SharedState>, mut s: UnixStream, peer: u32, idle: Du
             (Some(_), None) => (ERROR_ACCESS_DENIED, 0),
             (Some(r), Some(pid)) if r.op == OP_WRITE => {
                 let entry = QueueEntry { addr: u64::from(r.addr), len: r.len, event: r.event, priority: r.priority, id: 0, pid };
-                (insert_into(&shared, &r.name, entry), 0)
+                (insert_into(&shared, &r.name, r.serial, entry), 0)
             }
             (Some(r), Some(_)) => {
-                let qm = shared.queue_mgr.lock_or_recover();
-                match qm.find_by_name(&r.name).and_then(|h| qm.get(h)) {
+                let queue = shared.queue_mgr.lock_or_recover().named_as(&r.name, r.serial);
+                match queue {
                     Some(q) => (NO_ERROR, q.lock_or_recover().items.len() as u32),
                     None => (ERROR_QUE_INVALID_HANDLE, 0),
                 }
@@ -577,11 +577,11 @@ fn start_listener_with(shared: &Arc<SharedState>, path: PathBuf, limits: Limits)
 }
 
 impl super::Loader {
-    /// Record queue `name` (canonical) as this process's in the session's
-    /// table and start the listener; `ERROR_QUE_DUPLICATE` when a live
+    /// Record queue `name` (canonical), this process's numbered `serial`, in
+    /// the session's table and start the listener; `ERROR_QUE_DUPLICATE` when a live
     /// other process holds the name. Nothing without a shared session
     /// directory (the queue is then the process's alone, as before).
-    pub(crate) fn register_queue(&self, name: &str) -> Result<(), u32> {
+    pub(crate) fn register_queue(&self, name: &str, serial: u64) -> Result<(), u32> {
         if !valid_name(name) { return Ok(()); }
         let Some(dir) = self.shared.npipes.lock_or_recover().session_dir() else { return Ok(()) };
         {
@@ -602,7 +602,7 @@ impl super::Loader {
             // the lines as they were, with this one added.
             let mut checked = entries.clone();
             trust_tables(session.dir_path(), &mut checked);
-            let new = Named { owner: me, os2pid: session.os2pid(), package: own_package(), name: name.to_string() };
+            let new = Named { owner: me, os2pid: session.os2pid(), package: own_package(), serial, name: name.to_string() };
             add_named(&mut checked, new.clone())?;
             entries.retain(|e| !(e.owner == new.owner && e.name.eq_ignore_ascii_case(&new.name)));
             entries.push(new);
@@ -672,13 +672,13 @@ fn trust_tables(session: &Path, entries: &mut [Named]) {
 /// Ask another process's queue `q` to take an element: the owner's code.
 /// `stop`: the calling thread was killed or the process ends.
 pub fn write_remote(q: &RemoteQueue, event: u32, len: u32, addr: u32, priority: u32, stop: &dyn Fn() -> bool) -> u32 {
-    let req = Request { op: OP_WRITE, event, len, addr, priority, name: q.named.name.clone() };
+    let req = Request { op: OP_WRITE, event, len, addr, priority, serial: q.named.serial, name: q.named.name.clone() };
     q.ask(&req, stop).map_or_else(|e| e, |(rc, _)| rc)
 }
 
 /// How many elements another process's queue `q` holds.
 pub fn query_remote(q: &RemoteQueue, stop: &dyn Fn() -> bool) -> Result<u32, u32> {
-    let req = Request { op: OP_QUERY, event: 0, len: 0, addr: 0, priority: 0, name: q.named.name.clone() };
+    let req = Request { op: OP_QUERY, event: 0, len: 0, addr: 0, priority: 0, serial: q.named.serial, name: q.named.name.clone() };
     match q.ask(&req, stop)? {
         (NO_ERROR, n) => Ok(n),
         (rc, _) => Err(rc),
@@ -702,7 +702,7 @@ mod tests {
     const NEVER: &dyn Fn() -> bool = &|| false;
 
     fn named(pid: u32, name: &str) -> Named {
-        Named { owner: Identity { pid, start: 1 }, os2pid: pid, package: NO_PACKAGE.into(), name: name.into() }
+        Named { owner: Identity { pid, start: 1 }, os2pid: pid, package: NO_PACKAGE.into(), serial: 1, name: name.into() }
     }
 
     /// A package's line claiming `-` (code review 2026-12-11) is taken for
@@ -751,10 +751,10 @@ mod tests {
 
     #[test]
     fn the_table_reads_what_it_writes_and_skips_the_rest() {
-        let e = vec![Named { owner: Identity { pid: 1, start: 2 }, os2pid: 3, package: "org.example.a".into(), name: "\\QUEUES\\A B".into() },
+        let e = vec![Named { owner: Identity { pid: 1, start: 2 }, os2pid: 3, package: "org.example.a".into(), serial: 1, name: "\\QUEUES\\A B".into() },
                      named(4, "\\QUEUES\\C")];
         assert_eq!(parse_table(&format_table(&e)), e);
-        assert!(parse_table(b"1 2 3 - NOPREFIX\n1 2 x - \\QUEUES\\A\n1 2 3\n1 2 3 \\QUEUES\\A\n").is_empty());
+        assert!(parse_table(b"1 2 3 - 1 NOPREFIX\n1 2 x - 1 \\QUEUES\\A\n1 2 3\n1 2 3 - \\QUEUES\\A\n1 2 3 - x \\QUEUES\\A\n").is_empty());
     }
 
     /// Code review 2026-12-08: a full table refuses a new name instead of
@@ -804,7 +804,7 @@ mod tests {
 
     #[test]
     fn requests_travel_whole_and_bad_ones_are_refused() {
-        let r = Request { op: OP_WRITE, event: 7, len: 12, addr: 0x0E00_1000, priority: 3, name: "\\QUEUES\\Q".into() };
+        let r = Request { op: OP_WRITE, event: 7, len: 12, addr: 0x0E00_1000, priority: 3, serial: 1, name: "\\QUEUES\\Q".into() };
         assert_eq!(Request::decode(&r.encode()), Some(r.clone()));
         let mut long = r.encode();
         long.push(0);
@@ -824,9 +824,9 @@ mod tests {
         let (l, me) = owner_in(dir.path());
         let path = socket_path(dir.path(), me.pid);
         start_listener(&l.shared, path.clone()).unwrap();
-        let named = Named { owner: me, os2pid: 42, package: NO_PACKAGE.into(), name: "\\QUEUES\\T".into() };
+        let named = Named { owner: me, os2pid: 42, package: NO_PACKAGE.into(), serial: 1, name: "\\QUEUES\\T".into() };
         let remote = RemoteQueue::new(named.clone(), path.clone());
-        let write = Request { op: OP_WRITE, event: 5, len: 9, addr: 0x1234, priority: 0, name: named.name.clone() };
+        let write = Request { op: OP_WRITE, event: 5, len: 9, addr: 0x1234, priority: 0, serial: 1, name: named.name.clone() };
         assert_eq!(remote.ask(&write, NEVER), Ok((NO_ERROR, 0)));
         assert_eq!(remote.ask(&Request { op: OP_QUERY, ..write.clone() }, NEVER), Ok((NO_ERROR, 1)));
         let qm = l.shared.queue_mgr.lock_or_recover();
@@ -886,8 +886,8 @@ mod tests {
         let path = socket_path(dir.path(), me.pid);
         let idle = Duration::from_millis(300);
         start_listener_with(&l.shared, path.clone(), Limits { total: 4, per_writer: 2, per_namespace: 4, idle }).unwrap();
-        let named = Named { owner: me, os2pid: 42, package: NO_PACKAGE.into(), name: "\\QUEUES\\T".into() };
-        let write = Request { op: OP_WRITE, event: 1, len: 0, addr: 0, priority: 0, name: named.name.clone() };
+        let named = Named { owner: me, os2pid: 42, package: NO_PACKAGE.into(), serial: 1, name: "\\QUEUES\\T".into() };
+        let write = Request { op: OP_WRITE, event: 1, len: 0, addr: 0, priority: 0, serial: 1, name: named.name.clone() };
         // Two idle connections of this process take its places.
         let held: Vec<UnixStream> = (0..2).map(|_| UnixStream::connect(&path).unwrap()).collect();
         std::thread::sleep(Duration::from_millis(100));
@@ -930,8 +930,8 @@ mod tests {
                 });
             }
         });
-        let named = Named { owner: me, os2pid: 1, package: NO_PACKAGE.into(), name: "\\QUEUES\\T".into() };
-        let write = Request { op: OP_WRITE, event: 1, len: 0, addr: 0, priority: 0, name: named.name.clone() };
+        let named = Named { owner: me, os2pid: 1, package: NO_PACKAGE.into(), serial: 1, name: "\\QUEUES\\T".into() };
+        let write = Request { op: OP_WRITE, event: 1, len: 0, addr: 0, priority: 0, serial: 1, name: named.name.clone() };
         let slow = RemoteQueue::new(named.clone(), path.clone()).with_reply_timeout(Duration::from_millis(300));
         assert_eq!(slow.ask(&write, NEVER), Err(ERROR_QUE_INVALID_HANDLE));
         std::thread::sleep(Duration::from_millis(200));
@@ -941,6 +941,32 @@ mod tests {
         let started = std::time::Instant::now();
         assert_eq!(waiting.ask(&write, &|| started.elapsed() > Duration::from_millis(200)), Err(ERROR_INTERRUPT));
         assert!(started.elapsed() < Duration::from_secs(5), "stopped, not timed out");
+    }
+
+    /// A handle reaches the queue it was opened for, not a later one of its
+    /// name (CP Reference: `ERROR_QUE_INVALID_HANDLE` once the server
+    /// closed it; it put its elements into the new one).
+    #[test]
+    fn an_old_handle_does_not_reach_a_new_queue_of_the_name() {
+        const NAME: &str = "\\QUEUES\\T";
+        let dir = tempfile::tempdir().unwrap();
+        let (l, me) = owner_in(dir.path());
+        let path = dir.path().join("q.sock");
+        start_listener(&l.shared, path.clone()).unwrap();
+        let open = |serial| RemoteQueue::new(Named { owner: me, serial, ..named(42, NAME) }, path.clone());
+        let old = open(1);
+        assert_eq!(write_remote(&old, 1, 0, 0, 0, NEVER), NO_ERROR);
+        {
+            let mut queues = l.shared.queue_mgr.lock_or_recover();
+            let h = queues.find_by_name(NAME).unwrap();
+            queues.close(h);
+            queues.create_named(NAME, QUE_FIFO).unwrap();
+        }
+        assert_eq!(write_remote(&old, 2, 0, 0, 0, NEVER), ERROR_QUE_INVALID_HANDLE);
+        assert_eq!(query_remote(&old, NEVER), Err(ERROR_QUE_INVALID_HANDLE));
+        assert_eq!(count(&l), 0, "nothing in the new one");
+        let new = open(2);
+        assert_eq!((write_remote(&new, 3, 0, 0, 0, NEVER), query_remote(&new, NEVER)), (NO_ERROR, Ok(1)));
     }
 
     fn in_package(pid: u32, package: &str, name: &str) -> Named {
@@ -954,7 +980,7 @@ mod tests {
     fn the_table_stays_within_its_bound() {
         let longest = Named {
             owner: Identity { pid: u32::MAX, start: u64::MAX }, os2pid: u32::MAX,
-            package: "p".repeat(MAX_ID), name: format!("{QUEUE_NAME_PREFIX}{}", "N".repeat(MAX_QUEUE_NAME - QUEUE_NAME_PREFIX.len())),
+            package: "p".repeat(MAX_ID), serial: u64::MAX, name: format!("{QUEUE_NAME_PREFIX}{}", "N".repeat(MAX_QUEUE_NAME - QUEUE_NAME_PREFIX.len())),
         };
         assert_eq!(format_table(std::slice::from_ref(&longest)).len(), MAX_LINE_BYTES, "the longest line fits exactly");
         assert_eq!(parse_table(&format_table(std::slice::from_ref(&longest))), std::slice::from_ref(&longest));
@@ -987,16 +1013,16 @@ mod tests {
         let (l, me) = owner_in(dir.path());
         *l.shared.npipes.lock_or_recover() = super::super::npipe::NamedPipes::new(super::super::npipe::PipeDir::at(dir.path().join("p")));
         let path = dir.path().join("s").join(QUEUE_TABLE);
-        let mine = format_table(&[Named { owner: me, os2pid: 42, package: NO_PACKAGE.into(), name: "\\QUEUES\\KEEP".into() }]);
+        let mine = format_table(&[Named { owner: me, os2pid: 42, package: NO_PACKAGE.into(), serial: 1, name: "\\QUEUES\\KEEP".into() }]);
         let mut big = mine.clone();
         big.resize(MAX_TABLE_BYTES + 1, b'#');
         std::fs::write(&path, &big).unwrap();
-        assert_eq!(l.register_queue("\\QUEUES\\NEW"), Err(ERROR_QUE_NO_MEMORY));
+        assert_eq!(l.register_queue("\\QUEUES\\NEW", 1), Err(ERROR_QUE_NO_MEMORY));
         l.unregister_queue("\\QUEUES\\KEEP");
         assert_eq!(std::fs::read(&path).unwrap(), big, "neither written over nor removed");
         // Within its bound again: names are taken.
         std::fs::write(&path, &mine).unwrap();
-        assert_eq!(l.register_queue("\\QUEUES\\NEW"), Ok(()));
+        assert_eq!(l.register_queue("\\QUEUES\\NEW", 1), Ok(()));
         let names: Vec<String> = parse_table(&std::fs::read(&path).unwrap()).into_iter().map(|e| e.name).collect();
         assert_eq!(names, ["\\QUEUES\\KEEP", "\\QUEUES\\NEW"]);
     }
@@ -1052,9 +1078,9 @@ mod tests {
     #[test]
     fn a_wait_for_the_connection_can_stop() {
         let dir = tempfile::tempdir().unwrap();
-        let named = Named { owner: Identity { pid: std::process::id(), start: 0 }, os2pid: 1, package: NO_PACKAGE.into(), name: "\\QUEUES\\T".into() };
+        let named = Named { owner: Identity { pid: std::process::id(), start: 0 }, os2pid: 1, package: NO_PACKAGE.into(), serial: 1, name: "\\QUEUES\\T".into() };
         let q = RemoteQueue::new(named.clone(), dir.path().join("none.sock")).with_reply_timeout(Duration::from_secs(30));
-        let write = Request { op: OP_WRITE, event: 1, len: 0, addr: 0, priority: 0, name: named.name };
+        let write = Request { op: OP_WRITE, event: 1, len: 0, addr: 0, priority: 0, serial: 1, name: named.name };
         let held = q.conn.lock_or_recover();
         let started = std::time::Instant::now();
         std::thread::scope(|sc| {

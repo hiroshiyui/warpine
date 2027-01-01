@@ -11,7 +11,10 @@
  *   - finds one element in it (DosQueryQueue; the parent reads only
  *     after that), and may not read, peek at
  *     or purge it (ERROR_QUE_PROC_NOT_OWNED);
- *   - closes it, and reports its checks in named shared memory.
+ *   - finds its handle invalid once the parent closed the queue, although
+ *     the parent made a new one of the same name (ERROR_QUE_INVALID_HANDLE),
+ *     and writes to the new one through a handle of its own;
+ *   - closes both, and reports its checks in named shared memory.
  * The parent reads the element: REQUESTDATA names the child and event 77,
  * and the data reads "hello" at the address the child gave. Then it
  * creates named queues until Warpine's bound of 64 named queues a process
@@ -43,6 +46,7 @@ typedef struct {
     LONG done, queried, asked, closed;
     LONG open_rc, owner_pid, dup_rc, give_rc, write_rc, query_rc, count;
     LONG read_rc, peek_rc, purge_rc, late_write_rc, late_query_rc, close_rc;
+    LONG again_rc, again_write_rc;
     ULONG data;
 } REPORT;
 
@@ -95,13 +99,16 @@ static int child( void )
     r->read_rc = DosReadQueue( hq, &req, &cb, &pdata, 0, DCWW_NOWAIT, &prio, 0 );
     r->peek_rc = DosPeekQueue( hq, &req, &cb, &pdata, &elem, DCWW_NOWAIT, &prio, 0 );
     r->purge_rc = DosPurgeQueue( hq );
-    /* The parent closes its queue: this one's handle is good for no more
-       than to be closed. */
+    /* The parent closes its queue and makes another of the name: this
+       one's handle is good for no more than to be closed. */
     r->asked = 1;
     for( cb = 0; !r->closed && cb < 500; cb++ ) DosSleep( 20 );
     r->late_write_rc = DosWriteQueue( hq, 78, 0, NULL, 0 );
     r->late_query_rc = DosQueryQueue( hq, &cb );
     r->close_rc = DosCloseQueue( hq );
+    r->again_rc = DosOpenQueue( &owner, &hq, (PSZ)QNAME );
+    r->again_write_rc = DosWriteQueue( hq, 79, 0, NULL, 0 );
+    DosCloseQueue( hq );
     r->done = 1;
     return 0;
 }
@@ -152,6 +159,7 @@ int main( void )
     check( "  the data there", pdata != NULL && strcmp( (char *)pdata, "hello" ) == 0, 1 );
     for( cb = 0; !r->asked && cb < 500; cb++ ) DosSleep( 20 );
     check( "DosCloseQueue", DosCloseQueue( hq ), NO_ERROR );
+    check( "DosCreateQueue of the same name", DosCreateQueue( &hq, QUE_FIFO, (PSZ)QNAME ), NO_ERROR );
     r->closed = 1;
     DosWaitChild( DCWA_PROCESS, DCWW_WAIT, &res, &ended, kid );
 
@@ -168,7 +176,13 @@ int main( void )
     check( "  DosWriteQueue once it is closed", r->late_write_rc, ERROR_QUE_INVALID_HANDLE );
     check( "  DosQueryQueue once it is closed", r->late_query_rc, ERROR_QUE_INVALID_HANDLE );
     check( "  DosCloseQueue", r->close_rc, NO_ERROR );
+    check( "  DosOpenQueue of the new queue", r->again_rc, NO_ERROR );
+    check( "  DosWriteQueue to it", r->again_write_rc, NO_ERROR );
     check( "  it ran to the end", r->done, 1 );
+    rc = DosReadQueue( hq, &req, &cb, &pdata, 0, DCWW_NOWAIT, &prio, hev );
+    check( "DosReadQueue of the new queue", rc, NO_ERROR );
+    check( "  only what was written to it", req.ulData, 79 );
+    DosCloseQueue( hq );
 
     {
         char name[48];

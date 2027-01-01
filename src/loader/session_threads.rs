@@ -1319,7 +1319,7 @@ pub(crate) mod tests {
         let mut a = join(10);
         let mut b = join(20);
         assert!(a.has_other_members() && b.has_other_members());
-        a.tables().unwrap().write(super::super::queue_remote::QUEUE_TABLE, b"10 1010 42 - \\QUEUES\\X\n").unwrap();
+        a.tables().unwrap().write(super::super::queue_remote::QUEUE_TABLE, b"10 1010 42 - 1 \\QUEUES\\X\n").unwrap();
         procs.kill(10);
         assert!(!b.has_other_members(), "a dead member does not count");
         // Nothing to sweep: the login's directory has no process id.

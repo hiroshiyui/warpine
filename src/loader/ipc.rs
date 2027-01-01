@@ -1000,6 +1000,8 @@ pub fn add_to_queue(shared: &super::SharedState, queue: &Mutex<OS2Queue>, entry:
 pub const MAX_QUEUE_ITEMS: usize = 1 << 16;
 
 pub struct OS2Queue {
+    /// Which of this process's queues it is ([`super::session_records::NamedQueue::serial`]).
+    pub serial: u64,
     pub name: String,
     pub items: VecDeque<QueueEntry>,
     pub attr: u32,
@@ -1018,6 +1020,8 @@ pub struct QueueManager {
     /// handles come from the same numbers.
     remote: HashMap<u32, Arc<super::queue_remote::RemoteQueue>>,
     next_handle: u32,
+    /// The queues made so far.
+    made: u64,
     /// This process's queue listener runs (`queue_remote::start_listener`).
     pub listening: bool,
 }
@@ -1028,7 +1032,7 @@ impl Default for QueueManager {
 
 impl QueueManager {
     pub fn new() -> Self {
-        QueueManager { queues: HashMap::new(), remote: HashMap::new(), next_handle: 1, listening: false }
+        QueueManager { queues: HashMap::new(), remote: HashMap::new(), next_handle: 1, made: 0, listening: false }
     }
     /// A new queue named `name` (canonical: upper case), its handle;
     /// `ERROR_QUE_INVALID_NAME` for a name without the `\QUEUES\`
@@ -1074,14 +1078,19 @@ impl QueueManager {
 
     pub fn create(&mut self, name: String, attr: u32) -> u32 {
         let h = self.next_queue_handle();
+        self.made += 1;
         self.queues.insert(h, Arc::new(Mutex::new(OS2Queue {
-            name, items: VecDeque::new(), attr, next_id: 1, hev: None,
+            serial: self.made, name, items: VecDeque::new(), attr, next_id: 1, hev: None,
             cond: Arc::new(Condvar::new()), cond_lock: Arc::new(Mutex::new(false)),
         })));
         h
     }
     pub fn get(&self, h: u32) -> Option<Arc<Mutex<OS2Queue>>> {
         self.queues.get(&h).cloned()
+    }
+    /// This process's queue `name`, if it is still the one numbered `serial`.
+    pub fn named_as(&self, name: &str, serial: u64) -> Option<Arc<Mutex<OS2Queue>>> {
+        self.get(self.find_by_name(name)?).filter(|q| q.lock_or_recover().serial == serial)
     }
     /// A handle for another process's queue.
     pub fn open_remote(&mut self, q: super::queue_remote::RemoteQueue) -> u32 {

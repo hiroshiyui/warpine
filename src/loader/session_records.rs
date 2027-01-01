@@ -15,8 +15,9 @@
 /// A named queue's request operations.
 pub const OP_WRITE: u8 = 1;
 pub const OP_QUERY: u8 = 2;
-/// A request's fixed part: the operation, four words, the name's length.
-pub const REQUEST_HEAD: usize = 1 + 4 * 4 + 2;
+/// A request's fixed part: the operation, four words, the serial, the name's
+/// length.
+pub const REQUEST_HEAD: usize = 1 + 4 * 4 + 8 + 2;
 /// Named queues' names begin so (`DosCreateQueue`).
 pub const QUEUE_NAME_PREFIX: &str = "\\QUEUES\\";
 /// The longest queue name.
@@ -37,6 +38,8 @@ pub struct QueueRequest {
     pub len: u32,
     pub addr: u32,
     pub priority: u32,
+    /// Which queue of that name ([`NamedQueue::serial`]).
+    pub serial: u64,
     pub name: String,
 }
 
@@ -44,6 +47,7 @@ impl QueueRequest {
     pub fn encode(&self) -> Vec<u8> {
         let mut b = vec![self.op];
         for v in [self.event, self.len, self.addr, self.priority] { b.extend_from_slice(&v.to_le_bytes()); }
+        b.extend_from_slice(&self.serial.to_le_bytes());
         b.extend_from_slice(&(self.name.len() as u16).to_le_bytes());
         b.extend_from_slice(self.name.as_bytes());
         b
@@ -53,11 +57,12 @@ impl QueueRequest {
     pub fn decode(b: &[u8]) -> Option<QueueRequest> {
         if b.len() < REQUEST_HEAD { return None; }
         let word = |i: usize| u32::from_le_bytes([b[1 + 4 * i], b[2 + 4 * i], b[3 + 4 * i], b[4 + 4 * i]]);
-        let n = u16::from_le_bytes([b[17], b[18]]) as usize;
+        let serial = u64::from(word(4)) | u64::from(word(5)) << 32;
+        let n = u16::from_le_bytes([b[25], b[26]]) as usize;
         if b.len() != REQUEST_HEAD + n || n > MAX_QUEUE_NAME { return None; }
         let name = std::str::from_utf8(&b[REQUEST_HEAD..]).ok()?.to_string();
         if ![OP_WRITE, OP_QUERY].contains(&b[0]) || !valid_queue_name(&name) { return None; }
-        Some(QueueRequest { op: b[0], event: word(0), len: word(1), addr: word(2), priority: word(3), name })
+        Some(QueueRequest { op: b[0], event: word(0), len: word(1), addr: word(2), priority: word(3), serial, name })
     }
 }
 
@@ -427,6 +432,10 @@ pub struct NamedQueue {
     pub owner: Identity,
     pub os2pid: u32,
     pub package: String,
+    /// Which of its owner's queues it is, counted from 1 and never given
+    /// again: a handle to a queue that was closed does not reach a later
+    /// one of its name.
+    pub serial: u64,
     pub name: String,
 }
 
@@ -435,19 +444,20 @@ pub struct NamedQueue {
 /// processes write.
 pub fn parse_queue_table(bytes: &[u8], max_id: usize) -> Vec<NamedQueue> {
     String::from_utf8_lossy(bytes).lines().filter_map(|l| {
-        let mut f = l.splitn(5, ' ');
+        let mut f = l.splitn(6, ' ');
         let pid = f.next()?.parse().ok()?;
         let start = f.next()?.parse().ok()?;
         let os2pid = f.next()?.parse().ok()?;
         let package = f.next().filter(|p| !p.is_empty() && p.len() <= max_id)?.to_string();
+        let serial = f.next()?.parse().ok()?;
         let name = f.next()?;
-        valid_queue_name(name).then(|| NamedQueue { owner: Identity { pid, start }, os2pid, package, name: name.to_string() })
+        valid_queue_name(name).then(|| NamedQueue { owner: Identity { pid, start }, os2pid, package, serial, name: name.to_string() })
     }).take(MAX_TABLE_QUEUES).collect()
 }
 
 /// The table holding `entries`.
 pub fn format_queue_table(entries: &[NamedQueue]) -> Vec<u8> {
-    entries.iter().map(|e| format!("{} {} {} {} {}\n", e.owner.pid, e.owner.start, e.os2pid, e.package, e.name))
+    entries.iter().map(|e| format!("{} {} {} {} {} {}\n", e.owner.pid, e.owner.start, e.os2pid, e.package, e.serial, e.name))
         .collect::<String>().into_bytes()
 }
 
@@ -838,7 +848,7 @@ mod tests {
 
     #[test]
     fn queue_requests_round_trip_and_refuse_junk() {
-        let r = QueueRequest { op: OP_WRITE, event: 1, len: 2, addr: 3, priority: 4, name: "\\QUEUES\\A".into() };
+        let r = QueueRequest { op: OP_WRITE, event: 1, len: 2, addr: 3, priority: 4, serial: u64::MAX - 5, name: "\\QUEUES\\A".into() };
         assert_eq!(QueueRequest::decode(&r.encode()), Some(r.clone()));
         let mut bad = r.encode();
         bad[0] = 9;

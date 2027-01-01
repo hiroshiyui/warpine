@@ -2660,7 +2660,8 @@ impl super::Loader {
             Ok(h) => h,
             Err(e) => return e,
         };
-        if let Err(e) = self.register_queue(&name.to_ascii_uppercase()) {
+        let serial = self.shared.queue_mgr.lock_or_recover().get(h).map_or(0, |q| q.lock_or_recover().serial);
+        if let Err(e) = self.register_queue(&name.to_ascii_uppercase(), serial) {
             self.shared.queue_mgr.lock_or_recover().close(h);
             return e;
         }
