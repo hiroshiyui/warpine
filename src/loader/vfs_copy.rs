@@ -189,7 +189,7 @@ impl<D: Drives> Copy<'_, D> {
             // Made by somebody else a moment ago.
             .map_err(|e| if e == Os2Error::OPEN_FAILED || e == Os2Error::FILE_EXISTS { Os2Error::ACCESS_DENIED } else { e })?;
         let old_size = if append { dst.seek(to.handle, 0, SeekMode::End)? } else { 0 };
-        let copied = self.content(&from, &to, old_size).and_then(|()| {
+        let copied = self.content(&from, &to, append.then_some(old_size)).and_then(|()| {
             if append { return Ok(()); }
             // Without read-only first: the EAs need a file that can be
             // written.
@@ -213,13 +213,15 @@ impl<D: Drives> Copy<'_, D> {
         Ok(())
     }
 
-    /// Copy the bytes of `from` to `to` from `base` on.
-    fn content(&self, from: &Open, to: &Open, base: u64) -> VfsResult<()> {
+    /// Copy the bytes of `from` to `to`, behind the `old` ones of a file
+    /// appended to. A new one gets the host's permissions of `from` too.
+    fn content(&self, from: &Open, to: &Open, old: Option<u64>) -> VfsResult<()> {
         // By the host itself, which keeps holes and shares blocks.
         if let (Some(a), Some(b)) = (from.backend.data_file(from.handle), to.backend.data_file(to.handle)) {
             // As a read of it would answer.
             if !super::file_sharing::range_is_free(&a, 0, u64::MAX, false) { return Err(Os2Error::LOCK_VIOLATION); }
-            return super::vfs_beneath::copy_data(&a, &b, base, self.stop)
+            return super::vfs_beneath::copy_data(&a, &b, old.unwrap_or(0), self.stop)
+                .and_then(|()| if old.is_none() { b.set_permissions(a.metadata()?.permissions()) } else { Ok(()) })
                 .map_err(|e| super::vfs_hostdir::HostDirBackend::map_io_error(&e));
         }
         let mut buf = vec![0u8; COPY_STEP];

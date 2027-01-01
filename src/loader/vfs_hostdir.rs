@@ -158,7 +158,10 @@ impl DirCache {
         // this backend (a shell redirection, another process).
         if let Some(entry) = cache.get(dir)
             && entry.created.elapsed().as_millis() < DIR_CACHE_TTL_MS
-            && let Some(name) = find(entry)? {
+            && let Some(name) = find(entry)?
+            // Nor does one that is gone: another process's lock file was
+            // there for two seconds more.
+            && root.found(&dir.join(&name))? {
                 return Ok(Some(name));
         }
 
@@ -468,6 +471,10 @@ struct OpenFileState {
     /// The ranges locked through it (`DosSetFileLocks`): the host's locks
     /// tell only what others hold.
     locks: Mutex<Vec<HeldLock>>,
+    /// The same file opened once more, where another process has `file` too:
+    /// the host takes the locks of one open file for one owner's, so a child
+    /// let go of its parent's ranges, and used them.
+    own_ranges: Option<File>,
     /// Whether the host's file went to another (a child, a portal's client):
     /// it stays open there, with its marks, when this handle closes.
     given: AtomicBool,
@@ -506,8 +513,11 @@ impl OpenFileState {
     fn need_free(&self, at: u64, len: u64, write: bool) -> VfsResult<()> {
         let wanted = FileLockRange { offset: at, length: len };
         let own = write && self.held().iter().any(|h| h.shared && h.overlaps(wanted));
-        if !own && file_sharing::range_is_free(&self.file, at, len, write) { Ok(()) } else { Err(Os2Error::LOCK_VIOLATION) }
+        if !own && file_sharing::range_is_free(self.ranges(), at, len, write) { Ok(()) } else { Err(Os2Error::LOCK_VIOLATION) }
     }
+
+    /// The open file this process locks ranges through.
+    fn ranges(&self) -> &File { self.own_ranges.as_ref().unwrap_or(&self.file) }
 
     fn held(&self) -> std::sync::MutexGuard<'_, Vec<HeldLock>> {
         self.locks.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -527,7 +537,7 @@ impl OpenFileState {
     /// shared ones there.
     fn take(&self, lock: HeldLock) -> VfsResult<()> {
         let shared = lock.shared || self.mode == OpenMode::ReadOnly;
-        match file_sharing::lock_range(&self.file, lock.range.offset, lock.range.length, shared) {
+        match file_sharing::lock_range(self.ranges(), lock.range.offset, lock.range.length, shared) {
             Ok(true) => Ok(()),
             Ok(false) => Err(Os2Error::LOCK_VIOLATION),
             Err(e) => Err(HostDirBackend::map_io_error(&e)),
@@ -540,7 +550,7 @@ impl OpenFileState {
         let i = held.iter().position(|h| h.range == range).ok_or(Os2Error::LOCK_VIOLATION)?;
         let gone = held.remove(i);
         if held.contains(&gone) { return Ok(()); }
-        file_sharing::unlock_range(&self.file, range.offset, range.length).map_err(|e| HostDirBackend::map_io_error(&e))?;
+        file_sharing::unlock_range(self.ranges(), range.offset, range.length).map_err(|e| HostDirBackend::map_io_error(&e))?;
         // The host's locks do not count: what else is held of it again.
         for &rest in held.iter().filter(|h| h.overlaps(range)) { let _ = self.take(rest); }
         Ok(())
@@ -1250,7 +1260,7 @@ impl HostDirBackend {
                 self.new_file(&host_path, &file, attributes);
             }
         }
-        self.files.lock().unwrap().insert(handle_id, Arc::new(OpenFileState { file, host_path, mode, stream, locks: Mutex::default(), given: AtomicBool::new(false) }));
+        self.files.lock().unwrap().insert(handle_id, Arc::new(OpenFileState { file, host_path, mode, stream, locks: Mutex::default(), own_ranges: None, given: AtomicBool::new(false) }));
         Ok((VfsFileHandle(handle_id), action))
     }
 
@@ -1308,9 +1318,10 @@ impl VfsBackend for HostDirBackend {
         if entry.given.load(Ordering::Relaxed) {
             // The file stays open elsewhere, with its marks; the ranges were
             // this handle's.
-            for held in entry.held().drain(..) { let _ = file_sharing::unlock_range(&entry.file, held.range.offset, held.range.length); }
+            for held in entry.held().drain(..) { let _ = file_sharing::unlock_range(entry.ranges(), held.range.offset, held.range.length); }
         } else {
             file_sharing::release(&entry.file);
+            if let Some(ranges) = &entry.own_ranges { file_sharing::release(ranges); }
         }
         Ok(())
     }
@@ -1409,7 +1420,8 @@ impl VfsBackend for HostDirBackend {
             self.sharing.lock().unwrap().remove(&host_path, handle_id);
             return Err(Os2Error::SHARING_VIOLATION);
         }
-        self.files.lock().unwrap().insert(handle_id, Arc::new(OpenFileState { file, host_path, mode, stream: false, locks: Mutex::default(), given: AtomicBool::new(false) }));
+        let own_ranges = opened_again(&file, mode);
+        self.files.lock().unwrap().insert(handle_id, Arc::new(OpenFileState { file, host_path, mode, stream: false, locks: Mutex::default(), own_ranges, given: AtomicBool::new(false) }));
         Ok(VfsFileHandle(handle_id))
     }
 
@@ -1423,7 +1435,8 @@ impl VfsBackend for HostDirBackend {
         let host_path = self.resolve_existing(path).unwrap_or_else(|_| self.root.join(path.trim_matches('/')));
         let handle_id = self.alloc_id();
         self.sharing.lock().unwrap().check_and_add(&host_path, handle_id, mode, sharing)?;
-        self.files.lock().unwrap().insert(handle_id, Arc::new(OpenFileState { file, host_path, mode, stream, locks: Mutex::default(), given: AtomicBool::new(true) }));
+        let own_ranges = if stream { None } else { opened_again(&file, mode) };
+        self.files.lock().unwrap().insert(handle_id, Arc::new(OpenFileState { file, host_path, mode, stream, locks: Mutex::default(), own_ranges, given: AtomicBool::new(true) }));
         Ok(VfsFileHandle(handle_id))
     }
 
@@ -1806,7 +1819,10 @@ impl VfsBackend for HostDirBackend {
     }
 
     fn allows(&self, path: &str, wanted: PathUse) -> bool {
-        let Ok(host) = self.resolve_existing(path) else { return true };
+        let host = match self.resolve_existing(path) {
+            Ok(host) => host,
+            Err(e) => return is_nowhere(e),
+        };
         if self.sharing.lock().unwrap().holds(&host) {
             if wanted == PathUse::Remove { return false; }
             if wanted == PathUse::Read && !self.sharing.lock().unwrap().lets_read(&host) { return false; }
@@ -1828,6 +1844,34 @@ impl VfsBackend for HostDirBackend {
     fn to_host_path_for_create(&self, rel_path: &str) -> Option<std::path::PathBuf> {
         self.place_of(rel_path, |name| Ok(names::without_end(name))).ok()
     }
+
+    fn place_on_host(&self, rel_path: &str) -> VfsResult<Option<std::path::PathBuf>> {
+        let there = self.resolve_existing(rel_path);
+        let place = match there {
+            Err(e) if is_nowhere(e) => self.place_of(rel_path, |name| Ok(names::without_end(name))),
+            there => there,
+        };
+        match place {
+            Ok(host) => Ok(Some(host)),
+            Err(e) if is_nowhere(e) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// `file`, which another process has open too, opened once more for this
+/// one's range locks. `None` where the host does not let it: the locks are
+/// then the other's as well.
+fn opened_again(file: &File, mode: OpenMode) -> Option<File> {
+    use std::os::fd::AsRawFd;
+    File::options().read(true).write(mode != OpenMode::ReadOnly).open(format!("/proc/self/fd/{}", file.as_raw_fd()))
+        .inspect_err(|e| log::debug!("an inherited file's locks are its parent's too: {e}")).ok()
+}
+
+/// Whether look-up error `e` says that nothing is there, or can be: any
+/// other leaves open what is.
+fn is_nowhere(e: Os2Error) -> bool {
+    [Os2Error::FILE_NOT_FOUND, Os2Error::PATH_NOT_FOUND, Os2Error::INVALID_NAME, Os2Error::FILENAME_EXCED_RANGE].contains(&e)
 }
 
 // ── Tests ──
@@ -2237,6 +2281,43 @@ mod tests {
             assert_eq!(found, (Err(short), Err(short), Err(short), Err(short)));
             assert_eq!((open("OS2.INI"), open("NONE.INI")), (Ok(()), Err(Os2Error::FILE_NOT_FOUND)));
         });
+    }
+
+    /// The guards of Warpine's own folders refuse when they cannot look:
+    /// the host path was none then, and the change was let through.
+    #[test]
+    fn a_guard_without_descriptors_refuses() {
+        use super::super::session_threads::tests::without_descriptors;
+        without_descriptors("loader::vfs_hostdir::tests::a_guard_without_descriptors_refuses", |use_up| {
+            let (tmp, backend) = create_temp_backend();
+            fs::create_dir(tmp.path().join("OS2")).unwrap();
+            fs::write(tmp.path().join("OS2/OS2.INI"), b"kept").unwrap();
+            let mut dm = super::super::vfs::DriveManager::new();
+            dm.mount(2, Box::new(HostDirBackend::new(tmp.path().to_path_buf()).unwrap()));
+            dm.protect_from_guest("C:\\OS2").unwrap();
+            let asks = || (dm.check_guest_change("C:\\OS2\\OS2.INI"), dm.check_guest_change("C:\\OS2\\NEW.INI"), dm.check_guest_change("C:\\FREE.TXT"),
+                           backend.allows("OS2/OS2.INI", PathUse::Remove));
+            let all = use_up();
+            let short = asks();
+            drop(all);
+            assert!(short.0.is_err() && short.1.is_err() && !short.3, "{short:?}");
+            assert_eq!(asks(), (Err(Os2Error::ACCESS_DENIED), Err(Os2Error::ACCESS_DENIED), Ok(()), true));
+        });
+    }
+
+    /// A file deleted outside the backend after its directory was cached is
+    /// gone at once: a program that makes its lock file when there is none
+    /// heard for two seconds that there was one.
+    #[test]
+    fn a_file_deleted_after_caching_is_gone() {
+        let (tmp, backend) = create_temp_backend();
+        fs::write(tmp.path().join("LOCK.TMP"), b"").unwrap();
+        assert!(backend.query_path_info("none.tmp", 1).is_err() && backend.query_path_info("lock.tmp", 1).is_ok());
+        fs::remove_file(tmp.path().join("LOCK.TMP")).unwrap();
+        assert_eq!(backend.query_path_info("lock.tmp", 1).map(|_| ()), Err(Os2Error::FILE_NOT_FOUND));
+        let made = backend.open("LOCK.TMP", OpenMode::ReadWrite, SharingMode::DenyReadWrite,
+                                OpenFlags { exist_action: ExistAction::Fail, new_action: NewAction::Create }, FileAttribute::NORMAL);
+        assert_eq!(made.map(|(_, action)| action), Ok(OpenAction::Created));
     }
 
     /// A file made outside the backend after its directory was cached is

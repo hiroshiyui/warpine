@@ -969,14 +969,14 @@ impl super::Loader {
             return e.0;
         }
         let Some(range) = lock else { return NO_ERROR };
+        let file = match self.shared.drive_mgr.lock_or_recover().io_target(hf) { Ok(file) => file, Err(e) => return e.0 };
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(u64::from(timeout));
         let mut waiting = None;
         let rc = loop {
             // Tried and, when it is to wait, said to wait in one step: a
             // cancel comes before or after both.
             let mut dm = self.shared.drive_mgr.lock_or_recover();
-            let tried = if atomic { dm.convert_file_lock(hf, range, shared) } else { dm.set_file_locks(hf, &[], &[range], shared) };
-            match tried {
+            match file.lock_range(range, shared, atomic) {
                 Ok(()) => break NO_ERROR,
                 Err(e) if e == Os2Error::LOCK_VIOLATION && std::time::Instant::now() < deadline => {
                     let cancelled = waiting.get_or_insert_with(|| dm.lock_wait_begins(hf, range));
@@ -3316,6 +3316,35 @@ mod tests {
         assert!(!mm.is_warpine_owned(0x1234), "only an allocated block is marked");
         assert!(mm.free(tib));
         assert!(!mm.is_warpine_owned(tib), "the mark goes with the block");
+    }
+
+    /// A wait for a locked range keeps to its file (ADR-0193 rule 1): with
+    /// the handle closed meanwhile it ends, and locks no file that was
+    /// opened since.
+    #[test]
+    fn a_wait_for_a_range_keeps_to_its_file() {
+        use super::super::vfs::{FileAttribute, OpenFlags, OpenMode, SharingMode};
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["A.TXT", "B.TXT"] { std::fs::write(dir.path().join(name), b"0123456789").unwrap(); }
+        let loader = || {
+            let l = Loader::new_mock();
+            l.shared.drive_mgr.lock_or_recover().mount(2, Box::new(crate::loader::vfs_hostdir::HostDirBackend::new(dir.path().into()).unwrap()));
+            for (i, v) in [0u32, 4].into_iter().enumerate() { l.guest_write::<u32>(0x3000 + 4 * i as u32, v).unwrap(); }
+            l
+        };
+        let open = |l: &Loader, name: &str| l.shared.drive_mgr.lock_or_recover()
+            .open_file(name, OpenMode::ReadWrite, SharingMode::DenyNone, OpenFlags::from_raw(0x01), FileAttribute::NORMAL).unwrap().0;
+        let (holder, waiter) = (loader(), loader());
+        let (held, h) = (open(&holder, "C:\\A.TXT"), open(&waiter, "C:\\A.TXT"));
+        assert_eq!(holder.dos_set_file_locks(held, 0, 0x3000, 0, 0), NO_ERROR);
+        std::thread::scope(|s| {
+            let waits = s.spawn(|| waiter.dos_set_file_locks(h, 0, 0x3000, 20_000, 0));
+            while !waiter.shared.drive_mgr.lock_or_recover().waits_for_a_lock(h) { std::thread::yield_now(); }
+            assert_eq!(waiter.dos_close(h), NO_ERROR);
+            let other = open(&waiter, "C:\\B.TXT");
+            assert_eq!(waits.join().unwrap(), ERROR_INVALID_HANDLE);
+            assert_eq!(waiter.dos_set_file_locks(other, 0x3000, 0, 0, 0), ERROR_LOCK_VIOLATION, "the other file is not locked");
+        });
     }
 
     /// Code review 2026-12-12: two frees of one block raced past the check;

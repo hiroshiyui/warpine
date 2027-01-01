@@ -500,8 +500,7 @@ fn next_place(file: &File, at: u64, whence: libc::c_int) -> io::Result<Option<u6
 }
 
 /// Copy what `from` holds into `to` from `base` on, where nothing is yet;
-/// at `base` 0 `to` gets `from`'s permissions too. Its data only, holes stay
-/// holes: a file of 1 TB with nothing in it filled the host's disk with
+/// its data only, holes stay holes: a file of 1 TB with nothing in it filled the host's disk with
 /// zeros, and nothing stopped the copy (ADR-0244). Between pieces `stop` is
 /// asked: a copy given up fails with `EINTR`.
 pub(super) fn copy_data(from: &File, to: &File, base: u64, stop: &dyn Fn() -> bool) -> io::Result<()> {
@@ -523,9 +522,7 @@ pub(super) fn copy_data(from: &File, to: &File, base: u64, stop: &dyn Fn() -> bo
             at += n;
         }
     }
-    to.set_len(base.checked_add(len).ok_or_else(too_big)?)?;
-    if base == 0 { to.set_permissions(meta.permissions())?; }
-    Ok(())
+    to.set_len(base.checked_add(len).ok_or_else(too_big)?)
 }
 
 #[cfg(test)]

@@ -314,9 +314,10 @@ impl SharedState {
     /// Whether child session `id` is this process's; else the error.
     fn own_session_child(&self, id: u32) -> Result<(), u32> {
         if self.sessions.lock_or_recover().child(id).is_some() { return Ok(()); }
-        // Another process's session, or one that is nobody's child.
-        let other = self.session_lines().iter().any(|l| l.session == id)
-            || self.with_session_table(|t, _| t.live_processes().is_ok_and(|live| live.contains(&id))).unwrap_or(false);
+        // Another process's session, or one that is nobody's child. A
+        // package's process hears only of its own package's (ADR-0169).
+        let other = if super::inherit::guest_read_only() { self.reachable_process(id).is_some() } else { self.session_lines().iter().any(|l| l.session == id)
+            || self.with_session_table(|t, _| t.live_processes().is_ok_and(|live| live.contains(&id))).unwrap_or(false) };
         Err(if other { ERROR_SMG_PROCESS_NOT_PARENT } else { ERROR_SMG_INVALID_SESSION_ID })
     }
 }

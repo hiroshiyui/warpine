@@ -337,7 +337,9 @@ impl super::Loader {
         let pool = &self.shared.io_pool;
         let mut st = pool.state.lock_or_recover();
         st.jobs.push_back(job);
-        if st.idle == 0 && st.workers < MAX_WORKERS {
+        // One woken but not yet back counts as idle still: it takes one
+        // request, and the next may be what that one waits for.
+        if st.jobs.len() > st.idle && st.workers < MAX_WORKERS {
             let worker = super::Loader { vm: Arc::clone(&self.vm), shared: Arc::clone(&self.shared) };
             match std::thread::Builder::new().name("wrp-io".into()).spawn(move || worker.io_worker()) {
                 Ok(_) => st.workers += 1,
@@ -764,6 +766,28 @@ mod tests {
             assert_eq!(done, Err(ERROR_ACCESS_DENIED));
         }
         assert_eq!(std::fs::read(dir.path().join("A.TXT")).unwrap(), b"kept");
+    }
+
+    /// An idle worker that was woken is counted as idle until it runs: a
+    /// second request by then gets a worker of its own, or it would wait
+    /// behind the first, which may wait for it.
+    #[test]
+    fn two_quick_requests_get_two_workers() {
+        let l = Loader::new_mock();
+        assert_eq!(l.dos_create_pipe(OUT, OUT + 4, 4096), NO_ERROR);
+        let (r, w) = (l.guest_read::<u32>(OUT).unwrap(), l.guest_read::<u32>(OUT + 4).unwrap());
+        assert_eq!(l.wrp_io_open_queue(OUT + 12, 8, 0), NO_ERROR);
+        let q = l.guest_read::<u32>(OUT + 12).unwrap();
+        // One that does not get to run.
+        {
+            let mut st = l.shared.io_pool.state.lock_or_recover();
+            (st.workers, st.idle) = (1, 1);
+        }
+        put_request(&l, 0, [WRPIO_READ, r, BUF, 4, WRPIO_POSITION as u32, 1]);
+        put_request(&l, 1, [WRPIO_WRITE, w, BUF + 16, 4, WRPIO_POSITION as u32, 2]);
+        assert_eq!(start(&l, q, 2, OUT + 16), NO_ERROR);
+        assert_eq!(l.shared.io_pool.state.lock_or_recover().workers, 2);
+        l.shared.exit_requested.store(true, Ordering::Relaxed);
     }
 
     /// ADR-0193 rule 1 (round three): a request on a file handle is

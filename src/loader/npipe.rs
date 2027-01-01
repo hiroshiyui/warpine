@@ -53,6 +53,10 @@ pub const RAW_RECORD_MAX: usize = u16::MAX as usize;
 const BYTE_CHUNK: usize = 64 * 1024;
 /// An end stops draining its socket once this much is queued.
 const RX_CAP: usize = 4 << 20;
+/// What a queued message takes beside its bytes.
+const MESSAGE_COST: usize = std::mem::size_of::<Vec<u8>>();
+/// The most bytes one look takes from a socket: more than fills the queue.
+const MOST_AT_ONCE: usize = 2 * RX_CAP;
 /// How long a blocked call sleeps before it looks at the process end.
 const POLL_MS: i32 = 100;
 /// Default `DosWaitNPipe` timeout of a pipe created with 0 (CP Reference).
@@ -393,6 +397,8 @@ struct Rx {
     disconnected: bool,
     /// The peer closed its end with data in it that it had not read.
     unread_there: bool,
+    /// This is a server's end: nobody disconnects it.
+    is_servers: bool,
 }
 
 impl Rx {
@@ -431,9 +437,17 @@ impl Rx {
 
     /// The server disconnected this end. It says so with a frame; where
     /// that had no room any more, the connection ends within one, which is
-    /// known once the whole ones are read.
+    /// known once the whole ones are read. A client that ends within one has
+    /// died in a write: to the server it is closed as any other.
     fn cut_off(&self) -> bool {
-        self.disconnected || (self.eof && !self.raw.is_empty() && self.msgs.is_empty())
+        self.disconnected || (!self.is_servers && self.eof && !self.raw.is_empty() && self.msgs.is_empty())
+    }
+
+    /// Whether no more is taken from the socket before some is read. An
+    /// empty message counts for what it takes here: a peer that sent them
+    /// without end filled this process's memory.
+    fn is_full(&self) -> bool {
+        !self.msgs.is_empty() && self.bytes + self.msgs.len() * MESSAGE_COST >= RX_CAP
     }
 
     /// Unread bytes of the front message.
@@ -556,6 +570,13 @@ impl Conn {
                   shared: std::sync::atomic::AtomicBool::new(false) })
     }
 
+    /// The server's end of a client that came.
+    pub fn servers(sock: UnixStream) -> std::io::Result<Self> {
+        let conn = Self::new(sock)?;
+        conn.rx.lock_or_recover().is_servers = true;
+        Ok(conn)
+    }
+
     /// The end a child inherited, which its parent may hold as well.
     pub fn inherited(sock: UnixStream) -> std::io::Result<Self> {
         let conn = Self::new(sock)?;
@@ -580,11 +601,11 @@ impl Conn {
         self.peer_closed()
     }
 
-    /// A connected pair (tests).
+    /// A connected pair, the server's end first (tests).
     #[cfg(test)]
     pub fn pair() -> (Arc<Conn>, Arc<Conn>) {
         let (a, b) = UnixStream::pair().unwrap();
-        (Arc::new(Conn::new(a).unwrap()), Arc::new(Conn::new(b).unwrap()))
+        (Arc::new(Conn::servers(a).unwrap()), Arc::new(Conn::new(b).unwrap()))
     }
 
     pub fn raw_fd(&self) -> RawFd {
@@ -600,10 +621,13 @@ impl Conn {
     /// Move what the socket holds into the queue (never blocks).
     fn drain_locked(&self, rx: &mut Rx) {
         let mut buf = [0u8; 16 * 1024];
-        while !rx.eof && !(rx.bytes >= RX_CAP && !rx.msgs.is_empty()) {
+        let mut taken = 0;
+        // Not for ever, whatever a peer that keeps up sends: the next call
+        // goes on.
+        while !rx.eof && !rx.is_full() && taken < MOST_AT_ONCE {
             match (&self.sock).read(&mut buf) {
                 Ok(0) => rx.eof = true,
-                Ok(n) => { rx.raw.extend_from_slice(&buf[..n]); rx.parse(); }
+                Ok(n) => { taken += n; rx.raw.extend_from_slice(&buf[..n]); rx.parse(); }
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(e) => {
@@ -1327,7 +1351,7 @@ fn serve_request(pipe: &Arc<ServerPipe>, mut stream: UnixStream) {
             let mut st = inst.st.lock_or_recover();
             if st.state == NP_STATE_LISTENING {
                 if stream.write_all(&reply).is_err() { return; }
-                let Ok(conn) = Conn::new(stream) else { return };
+                let Ok(conn) = Conn::servers(stream) else { return };
                 st.conn = Some(Arc::new(conn));
                 st.client_program = Some(program);
                 st.state = NP_STATE_CONNECTED;
@@ -1589,6 +1613,46 @@ mod tests {
         }
         assert_eq!(nowait(b"", true), 0);
         assert!(b.has_unread(), "a message without a byte is one");
+    }
+
+    /// A client that dies in a write leaves part of a message: to the
+    /// server it has closed its end, as any other.
+    #[test]
+    fn a_client_that_dies_in_a_write_has_closed_the_pipe() {
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let server = Conn::servers(ours).unwrap();
+        let mut sent = Vec::new();
+        push_frame(&mut sent, FRAME_DATA, b"whole");
+        push_frame(&mut sent, FRAME_DATA, b"cut");
+        theirs.write_all(&sent[..sent.len() - 2]).unwrap();
+        drop(theirs);
+        assert!(server.hears_the_close());
+        assert_eq!(server.read(64, true, false, &|| false).unwrap().data, b"whole");
+        assert!(server.peer_closed() && !server.disconnected(), "once the whole message is read too");
+    }
+
+    /// Empty messages fill the queue too: a peer that sends them without
+    /// end takes no more of this process's memory than one that sends bytes.
+    #[test]
+    fn empty_messages_fill_the_queue() {
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let server = Conn::servers(ours).unwrap();
+        theirs.set_nonblocking(true).unwrap();
+        let mut frame = Vec::new();
+        push_frame(&mut frame, FRAME_DATA, b"");
+        let many = frame.repeat(4096);
+        // The socket takes no more: nobody reads from it.
+        let mut stuck = 0;
+        for _ in 0..1_000_000 {
+            match theirs.write(&many) {
+                Ok(_) => stuck = 0,
+                Err(_) => stuck += 1,
+            }
+            server.drain();
+            if stuck > 8 { break; }
+        }
+        let held = server.peek(0, true).messages;
+        assert!(stuck > 8 && held * MESSAGE_COST <= RX_CAP + MOST_AT_ONCE, "{held} messages");
     }
 
     /// Review of round 6c: a disconnect does not wait for a thread that

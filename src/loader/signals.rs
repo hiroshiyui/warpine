@@ -535,6 +535,24 @@ pub(crate) fn watch_killed_child(shared: &SharedState, handle: &ProcessHandle, p
     }
 }
 
+impl super::SharedState {
+    /// The session's record of live process `pid`, if this process may know
+    /// of it: a package's only of its own package's (`queue_remote::may_touch`).
+    pub(super) fn reachable_process(&self, pid: u32) -> Option<super::session_records::Identity> {
+        let (who, guarded) = {
+            let slots = self.thread_slots.lock_or_recover();
+            let session = slots.session()?;
+            let who = session.tables().ok()?.host_of(pid).ok()??;
+            (who, super::session_threads::guarded_of_session(session.dir_path()))
+        };
+        if !super::queue_remote::may_touch(&guarded, who.pid) {
+            debug!("  process {pid} is no process of this one's package");
+            return None;
+        }
+        Some(who)
+    }
+}
+
 impl super::Loader {
     /// DosSetSignalExceptionFocus (ordinal 378). A Presentation Manager
     /// program cannot take the signal focus: it gets `ERROR_INVALID_PROCID`
@@ -681,16 +699,7 @@ impl super::Loader {
     /// session record: any for a program outside packages, for a package's
     /// only its own package's (`queue_remote::may_touch`).
     fn other_process(&self, pid: u32) -> Option<ProcessHandle> {
-        let (who, guarded) = {
-            let slots = self.shared.thread_slots.lock_or_recover();
-            let session = slots.session()?;
-            let who = session.tables().ok()?.host_of(pid).ok()??;
-            (who, super::session_threads::guarded_of_session(session.dir_path()))
-        };
-        if !super::queue_remote::may_touch(&guarded, who.pid) {
-            debug!("  process {pid} is no process of this one's package");
-            return None;
-        }
+        let who = self.shared.reachable_process(pid)?;
         ProcessHandle::of_identity(who.pid, who.start)
     }
 

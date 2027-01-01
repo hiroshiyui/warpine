@@ -1070,11 +1070,14 @@ impl super::Loader {
     /// standard handle goes as the child's host standard stream (`fd` 0–2);
     /// everything else as a duplicate. Duplicates of the console are not
     /// passed.
-    pub(crate) fn child_handles(&self, files: bool) -> ChildHandles {
+    pub(crate) fn child_handles(&self, files: bool) -> ChildHandles { self.handles_from(0, files) }
+
+    /// [`Self::child_handles`], those below `first` left out.
+    fn handles_from(&self, first: u32, files: bool) -> ChildHandles {
         let hm = self.shared.handle_mgr.lock_or_recover();
         let mut out = ChildHandles { owned: Vec::new(), list: Vec::new() };
         let mut entries: Vec<(u32, PipeHandle)> = hm.iter()
-            .filter(|(_, e)| e.inheritable())
+            .filter(|(h, e)| *h >= first && e.inheritable())
             .map(|(h, e)| (h, e.clone())).collect();
         drop(hm);
         entries.sort_by_key(|(h, _)| *h);
@@ -1098,24 +1101,22 @@ impl super::Loader {
                 Err(err) => warn!("handle {h} not passed to the child: {err}"),
             }
         }
-        if files { self.add_child_files(&mut out); }
+        if files { self.add_child_files(first, &mut out); }
         out
     }
 
     /// The handles of a new session's program: its standard ones are its own.
-    pub(crate) fn session_handles(&self, files: bool) -> ChildHandles {
-        let mut handles = self.child_handles(files);
-        handles.list.retain(|h| h.handle > 2);
-        handles
-    }
+    /// A file at one of this program's goes by its other numbers, which are
+    /// not the new one's standard streams.
+    pub(crate) fn session_handles(&self, files: bool) -> ChildHandles { self.handles_from(3, files) }
 
     /// Add the files a child inherits: one descriptor for all duplicates of
     /// one.
-    fn add_child_files(&self, out: &mut ChildHandles) {
+    fn add_child_files(&self, first: u32, out: &mut ChildHandles) {
         let dm = self.shared.drive_mgr.lock_or_recover();
         let mut text = encode_handles(&out.list).len();
         let mut passed: std::collections::HashMap<(u8, u64), RawFd> = std::collections::HashMap::new();
-        for f in dm.files_for_child() {
+        for f in dm.files_for_child().into_iter().filter(|f| f.handle >= first) {
             let which = (f.drive, f.file);
             let fd = match passed.get(&which) {
                 // The command's own standard stream is this file.
@@ -1665,11 +1666,48 @@ mod tests {
         assert_eq!(parent.dos_read(a, 0x4000, 2, 0x4100), 0);
         assert_eq!(parent.guest_read_bytes(0x4000, 2).unwrap(), b"56", "read on where the child stopped");
         for h in [kept, own] { assert_eq!(child.dos_close(h), ERROR_INVALID_HANDLE); }
+        // Each has its own ranges: the child's locks are not the parent's,
+        // which it cannot use, and it lets go of none of them.
+        let range = |l: &Loader, at: u32| { for (i, v) in [0u32, 4].into_iter().enumerate() { l.guest_write::<u32>(at + 4 * i as u32, v).unwrap(); } at };
+        let locks = |l: &Loader, unlock: bool, lock: bool| {
+            let at = range(l, 0x3300);
+            l.dos_set_file_locks(a, if unlock { at } else { 0 }, if lock { at } else { 0 }, 0, 0)
+        };
+        assert_eq!(locks(&parent, false, true), 0);
+        assert_eq!((locks(&child, false, true), locks(&child, true, false)), (ERROR_LOCK_VIOLATION, ERROR_LOCK_VIOLATION));
+        assert_eq!(child.dos_set_file_ptr(a, 0, 0, 0x3204), 0);
+        assert_eq!(child.dos_read(a, 0x4000, 2, 0x4100), ERROR_LOCK_VIOLATION);
+        assert_eq!((locks(&parent, true, false), locks(&child, false, true), locks(&parent, false, true)), (0, 0, ERROR_LOCK_VIOLATION));
+        assert_eq!((locks(&child, true, false), locks(&parent, false, true)), (0, 0));
         // Open as long as one of the two has it.
         drop(ch);
         for h in [a, twin, kept, own] { parent.dos_close(h); }
         assert!(!crate::loader::file_sharing::allows(&std::fs::File::open(dir.path().join("Data.txt")).unwrap(), crate::loader::file_sharing::PathUse::Remove));
         assert_eq!(child.dos_close(a), 0);
+    }
+
+    /// A new session's program has standard streams of its own: a file the
+    /// parent has at one of its goes by its other numbers, as itself.
+    #[test]
+    fn a_session_gets_no_standard_stream_for_a_file() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Data.txt"), b"0123456789").unwrap();
+        let l = Loader::new_mock();
+        l.shared.drive_mgr.lock_or_recover().mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().into()).unwrap()));
+        l.guest_write_bytes(0x3000, b"C:\\DATA.TXT\0").unwrap();
+        assert_eq!(l.dos_open(0x3000, 0x3100, 0x3104, 0x01, OPEN_ACCESS_READONLY | OPEN_SHARE_DENYNONE), 0);
+        let h = l.guest_read::<u32>(0x3100).unwrap();
+        l.guest_write::<u32>(0x3200, 1).unwrap();
+        assert_eq!(l.dos_dup_handle(h, 0x3200), 0);
+        let child = l.child_handles(true);
+        assert_eq!(child.list.iter().map(|i| (i.handle, i.fd)).collect::<Vec<_>>(), [(1, 1), (h, 1)], "a child's standard stream is the file");
+        let session = l.session_handles(true);
+        assert_eq!(session.list.iter().map(|i| i.handle).collect::<Vec<_>>(), [h]);
+        assert_eq!((session.list[0].fd, session.owned.len()), (session.owned[0].as_raw_fd(), 1));
+        let mut text = String::new();
+        std::fs::File::from(session.owned[0].try_clone().unwrap()).read_to_string(&mut text).unwrap();
+        assert_eq!(text, "0123456789");
     }
 
     /// `apply` passes the descriptor to the started process only.

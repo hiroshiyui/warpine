@@ -532,6 +532,12 @@ pub trait VfsBackend: Send + Sync {
     /// the volume (`None`: not possible, or not a host-backed backend).
     fn to_host_path_for_create(&self, _rel_path: &str) -> Option<std::path::PathBuf> { None }
 
+    /// Where `rel_path` is on the host, or would be made: what the guards of
+    /// Warpine's own folders ask. `None` only when no file can be there; a
+    /// look-up that failed otherwise (no descriptor left) is its error, or a
+    /// guard would take it for a place nobody guards.
+    fn place_on_host(&self, _rel_path: &str) -> VfsResult<Option<std::path::PathBuf>> { Ok(None) }
+
     /// A host file descriptor duplicate of an open file (sharing its file
     /// pointer), so `DosExecPgm` can hand a redirected standard handle to a
     /// child process. `None` if the backend has no host file.
@@ -864,6 +870,12 @@ impl IoTarget {
     }
     pub fn seek(&self, offset: i64, mode: SeekMode) -> VfsResult<u64> { self.backend.seek(self.handle, offset, mode) }
     pub fn flush(&self) -> VfsResult<()> { self.backend.flush(self.handle) }
+    /// Lock `range`; `atomic`: make the lock there is on it this one. For a
+    /// wait in steps, which keeps to this file whatever gets its number.
+    pub fn lock_range(&self, range: FileLockRange, shared: bool, atomic: bool) -> VfsResult<()> {
+        if atomic { self.backend.convert_file_lock(self.handle, range, shared) }
+        else { self.backend.set_file_locks(self.handle, &[], &[range], shared) }
+    }
     pub fn set_size(&self, size: u64) -> VfsResult<()> { self.backend.set_file_size(self.handle, size) }
     /// The host file when it is a FIFO or a character device (ADR-0035
     /// addendum), for I/O that waits in steps.
@@ -1248,7 +1260,7 @@ impl DriveManager {
     fn check_guest_hidden(&self, drive: u8, rel: &str) -> VfsResult<()> {
         if self.guest_hidden.is_empty() { return Ok(()); }
         let Some(backend) = self.drives[drive as usize].as_ref() else { return Ok(()) };
-        let Some(host) = backend.to_host_path(rel).or_else(|| backend.to_host_path_for_create(rel)) else { return Ok(()) };
+        let Some(host) = backend.place_on_host(rel)? else { return Ok(()) };
         let target = canonical_as_far_as_exists(&host).to_string_lossy().to_ascii_uppercase();
         let below = |dir: &PathBuf, strictly: bool| {
             let dir = dir.to_string_lossy().to_ascii_uppercase();
@@ -1281,7 +1293,7 @@ impl DriveManager {
         if self.drive_config(drive).is_some_and(|c| c.read_only) { return Err(Os2Error::WRITE_PROTECT); }
         if self.guest_read_only.is_empty() { return Ok(()); }
         let Ok(backend) = self.backend(drive) else { return Ok(()) };
-        let Some(host) = backend.to_host_path(rel).or_else(|| backend.to_host_path_for_create(rel)) else { return Ok(()) };
+        let Some(host) = backend.place_on_host(rel)? else { return Ok(()) };
         let host = canonical_as_far_as_exists(&host);
         let fold = |p: &Path| p.to_string_lossy().to_ascii_uppercase();
         let target = fold(&host);
@@ -2011,6 +2023,10 @@ impl DriveManager {
         self.lock_waits.push(LockWait { handle, range, cancelled: cancelled.clone() });
         cancelled
     }
+
+    /// Whether a thread waits for a range of `handle` (tests).
+    #[cfg(test)]
+    pub fn waits_for_a_lock(&self, handle: u32) -> bool { self.lock_waits.iter().any(|w| w.handle == handle) }
 
     /// The wait that `cancelled` belongs to is over.
     pub fn lock_wait_ends(&mut self, cancelled: &std::sync::Arc<std::sync::atomic::AtomicBool>) {

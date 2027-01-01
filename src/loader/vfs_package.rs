@@ -959,6 +959,9 @@ impl VfsBackend for MountedBackend {
     fn to_host_path_for_create(&self, rel: &str) -> Option<std::path::PathBuf> {
         match self.route(rel) { (0, _) => self.base.to_host_path_for_create(rel), _ => None }
     }
+    fn place_on_host(&self, rel: &str) -> VfsResult<Option<std::path::PathBuf>> {
+        match self.route(rel) { (0, _) => self.base.place_on_host(rel), _ => Ok(None) }
+    }
     fn clone_host_file(&self, h: VfsFileHandle) -> Option<std::fs::File> {
         let (w, i) = self.untag(h.0).ok()?;
         if w == 0 { self.base.clone_host_file(VfsFileHandle(i)) } else { None }
