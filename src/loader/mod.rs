@@ -199,6 +199,7 @@ mod kbdcalls;
 mod viocalls;
 mod vio_lvb;
 mod vio_mode;
+mod vio_popup;
 mod vio_fullscreen;
 pub(crate) mod vio_font;
 pub mod kbd_line;
@@ -821,6 +822,9 @@ pub struct SharedState {
     /// `kbd_queue` instead of standard input, and console output goes to the
     /// window alone. Set before its first thread starts.
     pub use_sdl_text: AtomicBool,
+    /// `DETACH` started this process, or a detached one did
+    /// (`is_detached`); never changed.
+    pub detached: AtomicBool,
     /// The program is a Presentation Manager application (it imports PMWIN
     /// or PMGPI); set before its first thread runs. Calls OS/2 refuses to
     /// PM programs (`DosSetSignalExceptionFocus`) check it.
@@ -1068,6 +1072,7 @@ impl Loader {
             io_pool: Default::default(),
             we_xcpt: Default::default(),
             use_sdl_text: AtomicBool::new(false),
+            detached: AtomicBool::new(sessions::started_detached()),
             pm_app: AtomicBool::new(false),
             we_program: AtomicBool::new(false),
             we_pool: AtomicBool::new(false),
@@ -1240,6 +1245,7 @@ impl Loader {
             io_pool:      Default::default(),
             we_xcpt:      Default::default(),
             use_sdl_text: AtomicBool::new(false),
+            detached: AtomicBool::new(false),
             pm_app: AtomicBool::new(false),
             we_program: AtomicBool::new(false),
             we_pool: AtomicBool::new(false),

@@ -325,6 +325,10 @@ impl MouManager {
     pub fn buttons(&self) -> u8 { self.buttons }
 }
 
+/// MouSynch's ordinal: its page alone names no error for a detached
+/// process.
+const MOU_SYNCH: u32 = 23;
+
 /// Milliseconds since the host booted (the `QSV_MS_COUNT` clock).
 fn now_ms() -> u32 {
     super::stubs::ms_count()
@@ -368,6 +372,7 @@ impl super::Loader {
         // MOUCALLS uses the Pascal convention: the last argument at ESP+4.
         let arg = |n: u32| -> u32 { read_stack(u64::from(4 * n)) };
         let h = |n: u32| -> u16 { arg(n) as u16 };
+        if ordinal != MOU_SYNCH && self.shared.is_detached() { return ERROR_MOU_DETACHED; }
         match ordinal {
             // MouGetPtrShape(pBuf, pShape, hmou)
             1  => self.mou_get_ptr_shape(arg(3), arg(2), h(1)),
@@ -407,7 +412,7 @@ impl super::Loader {
             // MouGetDevStatus(pStatus, hmou)
             22 => self.mou_write_u16(arg(2), h(1), MouManager::dev_status),
             // MouSynch(fWait): nothing to synchronise with.
-            23 => NO_ERROR,
+            MOU_SYNCH => NO_ERROR,
             // MouGetHotKey(pfsButtons, hmou) / MouSetHotKey(pfsButtons, hmou)
             4  => self.mou_write_u16(arg(2), h(1), MouManager::hot_key),
             10 => self.mou_set_u16(arg(2), h(1), MouManager::set_hot_key),

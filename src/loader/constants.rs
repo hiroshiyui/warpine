@@ -1599,6 +1599,9 @@ pub const ERROR_VIO_REGISTER: u32 = 426;
 pub const ERROR_VIO_DEREGISTER: u32 = 404;
 pub const ERROR_VIO_NO_POPUP: u32 = 405;
 pub const ERROR_VIO_EXISTING_POPUP: u32 = 406;
+/// An open pop-up refuses the call; a detached process has no screen.
+pub const ERROR_VIO_ILLEGAL_DURING_POPUP: u32 = 430;
+pub const ERROR_VIO_DETACHED: u32 = 465;
 pub const ERROR_VIO_LOCK: u32 = 434;
 pub const ERROR_VIO_INVALID_HANDLE: u32 = 436;
 /// `VioAssociate` / `VioDestroyPS`: the presentation space or device
@@ -1638,6 +1641,8 @@ pub const ERROR_KBD_REGISTER: u32 = 410;
 pub const ERROR_KBD_DEREGISTER: u32 = 411;
 pub const ERROR_KBD_INVALID_HANDLE: u32 = 439;
 pub const ERROR_KBD_NO_MORE_HANDLE: u32 = 440;
+/// A detached process has no keyboard.
+pub const ERROR_KBD_DETACHED: u32 = 464;
 pub const ERROR_KBD_INVALID_CODEPAGE: u32 = 448;
 /// `VioSetAnsi` / `VioGetAnsi` states (`<bsesub.h>`).
 pub const ANSI_ON: u16 = 1;
@@ -1803,6 +1808,8 @@ pub const ERROR_MOUSE_NO_DEVICE: u32 = 385;
 pub const ERROR_MOUSE_INV_HANDLE: u32 = 386;
 pub const ERROR_MOUSE_INV_PARMS: u32 = 387;
 pub const ERROR_MOUSE_INV_MASK: u32 = 392;
+/// A detached process has no mouse (`<bseerr.h>` ERROR_MOU_DETACHED).
+pub const ERROR_MOU_DETACHED: u32 = 466;
 pub const ERROR_MOUSE_SMG_ONLY: u32 = 412;
 pub const ERROR_MOUSE_INVALID_ASCIIZ: u32 = 413;
 pub const ERROR_MOUSE_INVALID_MASK: u32 = 414;

@@ -165,6 +165,7 @@ static void vio_checks(void)
         check("VioPopUp", rc == 0);
         check("the pop-up screen starts blank", blank);
     }
+    opts = 0; /* without waiting */
     check("a second pop-up is refused", VioPopUp(&opts, 0) == 406);
     VioWrtCharStr("POP!", 4, 0, 0, 0);
     check("VioEndPopUp", VioEndPopUp(0) == 0);

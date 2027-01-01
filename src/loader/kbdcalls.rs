@@ -24,6 +24,9 @@ const KBDTRANS_WRITTEN: usize = 16;
 /// KbdSetStatus, KbdGetFocus, KbdFlushBuffer, KbdXlate, KbdFreeFocus,
 /// KbdPeek, KbdGetHWID, KbdSetHWID (KbdClose looks itself).
 const HANDLE_CALLS: &[u32] = &[1, 3, 4, 5, 9, 10, 11, 12, 13, 14, 18, 22, 24, 25];
+/// The calls whose pages name no error for a detached process: KbdSynch,
+/// KbdSetFgnd.
+const NO_SESSION_CALLS: &[u32] = &[7, 21];
 /// The most bytes `KbdStringIn` reads.
 const KBD_STRING_IN_MAX: u32 = 255;
 /// `KBDHWID`'s size, the least `cb` `KbdGetHWID` takes ("the minimum input
@@ -55,6 +58,7 @@ impl super::Loader {
     /// (`far16_sub.rs`).
     pub(crate) fn kbdcalls_with(&self, ordinal: u32, read_stack: &dyn Fn(u64) -> u32) -> u32 {
         // The handle is the last parameter, at offset 4, of these calls.
+        if self.shared.is_detached() && !NO_SESSION_CALLS.contains(&ordinal) { return ERROR_KBD_DETACHED; }
         if HANDLE_CALLS.contains(&ordinal)
             && !self.shared.console_mgr.lock_or_recover().kbd.valid(read_stack(4)) {
             return ERROR_KBD_INVALID_HANDLE;
@@ -1085,6 +1089,17 @@ mod tests {
 
     /// A keyboard handle is 0 or one of `KbdOpen`'s in every call (ADR-0251:
     /// the reads and KbdGetStatus took any), and a wait flag 0 or 1.
+    #[test]
+    fn a_detached_process_has_no_keyboard() {
+        use super::super::constants::ERROR_KBD_DETACHED;
+        let loader = Loader::new_mock();
+        loader.shared.detached.store(true, std::sync::atomic::Ordering::Relaxed);
+        for ordinal in (1..=25).filter(|o| ![2, 6, 15, 16, 19].contains(o)) {
+            let refused = loader.kbdcalls_with(ordinal, &|_| 0) == ERROR_KBD_DETACHED;
+            assert_eq!(refused, ![7, 21].contains(&ordinal), "ordinal {ordinal}");
+        }
+    }
+
     #[test]
     fn an_unknown_keyboard_handle_or_wait_flag_is_refused() {
         use super::super::constants::*;

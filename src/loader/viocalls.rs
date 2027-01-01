@@ -35,7 +35,7 @@ impl super::Loader {
         // The screen's handle is 0, any other a presentation space's
         // (avio.rs); it is the last parameter, at offset 4, of the calls
         // these lists name.
-        if let Some(rc) = self.vio_handle_refusal(ordinal, read_stack(4)) { return rc; }
+        if let Some(rc) = self.vio_refusal(ordinal, read_stack(4)) { return rc; }
         let rc = self.viocalls_dispatch(vcpu_id, ordinal, read_stack);
         // The logical video buffer follows what the call did to the screen.
         self.lvb_sync();
@@ -125,13 +125,13 @@ impl super::Loader {
             // VioGetCp(reserved, pIdCodePage, hvio) → ESP+4=hvio, +8=pIdCodePage, +12=reserved
             40 => self.vio_get_cp(read_stack(12), read_stack(8)),
             // VioPopUp(pfWait, hvio) → ESP+4=hvio, +8=pfWait
-            11 => self.vio_pop_up(read_stack(8), read_stack(4)),
+            11 => self.vio_pop_up(read_stack(8), read_stack(4), super::threads::tid_of_vcpu(vcpu_id)),
             // VioEndPopUp(hvio) → ESP+4=hvio
             1  => self.vio_end_pop_up(read_stack(4)),
             // VioScrLock(fWait, pfNotLocked, hvio) → ESP+4=hvio, +8=pfNotLocked, +12=fWait
             23 => self.vio_scr_lock(read_stack(12), read_stack(8), read_stack(4), super::threads::tid_of_vcpu(vcpu_id)),
             // VioScrUnLock(hvio) → ESP+4=hvio
-            18 => self.vio_scr_unlock(read_stack(4), super::threads::tid_of_vcpu(vcpu_id)),
+            18 => self.vio_scr_unlock(read_stack(4)),
             // VioGetState(pState, hvio) → ESP+4=hvio, +8=pState
             49 => self.vio_get_state(read_stack(8)),
             29 => self.vio_get_font(read_stack(8)),
@@ -497,66 +497,6 @@ impl super::Loader {
             Some(()) => NO_ERROR,
             None => ERROR_VIO_INVALID_PARMS,
         }
-    }
-
-    /// VioPopUp (ordinal 11): open the pop-up screen. `*pf_wait` bit 0 is
-    /// "wait", bit 1 "transparent"; the other bits must be 0. Warpine's
-    /// pop-up is the screen itself, saved and put back by `VioEndPopUp`; a
-    /// second pop-up is refused with `ERROR_VIO_EXISTING_POPUP`, waiting or
-    /// not (nothing else could end the first).
-    fn vio_pop_up(&self, pf_wait: u32, hvio: u32) -> u32 {
-        const POPUP_WAIT: u16 = 0x0001;
-        const POPUP_TRANSPARENT: u16 = 0x0002;
-        let Some(options) = self.guest_read::<u16>(pf_wait) else { return ERROR_VIO_INVALID_PARMS };
-        debug!("  VioPopUp(options=0x{options:04X})");
-        if options & !(POPUP_WAIT | POPUP_TRANSPARENT) != 0 || hvio & 0xFFFF != 0 { return ERROR_VIO_INVALID_PARMS; }
-        let mut console = self.shared.console_mgr.lock_or_recover();
-        if console.popup.is_some() { return ERROR_VIO_EXISTING_POPUP; }
-        let saved = console.begin_popup(options & POPUP_TRANSPARENT != 0);
-        console.popup = Some(saved);
-        NO_ERROR
-    }
-
-    /// VioEndPopUp (ordinal 1): close the pop-up and put the screen back.
-    fn vio_end_pop_up(&self, hvio: u32) -> u32 {
-        debug!("  VioEndPopUp");
-        if hvio & 0xFFFF != 0 { return ERROR_VIO_INVALID_HANDLE; }
-        let mut console = self.shared.console_mgr.lock_or_recover();
-        let Some(saved) = console.popup.take() else { return ERROR_VIO_NO_POPUP };
-        console.end_popup(saved);
-        NO_ERROR
-    }
-
-    /// VioScrLock (ordinal 23): lock the screen for the calling thread.
-    /// With Warpine's single screen nothing switches it away, so the lock
-    /// only keeps other threads out: `*pf_not_locked` is 1 for a thread
-    /// that does not wait, `ERROR_VIO_LOCK` for one that would wait for
-    /// another thread of the session.
-    fn vio_scr_lock(&self, f_wait: u32, pf_not_locked: u32, hvio: u32, tid: u32) -> u32 {
-        debug!("  VioScrLock(wait={f_wait})");
-        let f_wait = f_wait & 0xFFFF;
-        if f_wait > 1 { return ERROR_VIO_WAIT_FLAG; }
-        if hvio & 0xFFFF != 0 { return ERROR_VIO_INVALID_HANDLE; }
-        let mut console = self.shared.console_mgr.lock_or_recover();
-        let status = match console.scr_lock {
-            Some(owner) if owner != tid && f_wait == 1 => return ERROR_VIO_LOCK,
-            Some(owner) if owner != tid => 1u8,
-            _ => { console.scr_lock = Some(tid); 0 }
-        };
-        match self.guest_write::<u8>(pf_not_locked, status) {
-            Some(()) => NO_ERROR,
-            None => ERROR_VIO_INVALID_PARMS,
-        }
-    }
-
-    /// VioScrUnLock (ordinal 18): release the lock this thread holds.
-    fn vio_scr_unlock(&self, hvio: u32, tid: u32) -> u32 {
-        debug!("  VioScrUnLock");
-        if hvio & 0xFFFF != 0 { return ERROR_VIO_INVALID_HANDLE; }
-        let mut console = self.shared.console_mgr.lock_or_recover();
-        if console.scr_lock != Some(tid) { return ERROR_VIO_UNLOCK; }
-        console.scr_lock = None;
-        NO_ERROR
     }
 
     /// The screen's codepage, which VIO text is decoded with
@@ -1334,7 +1274,7 @@ mod tests {
         assert_eq!(loader.guest_read::<u16>(pcb), Some(3));
         assert_eq!((0..3).map(|i| loader.guest_read::<u8>(buf + i).unwrap()).collect::<Vec<_>>(), b"abc");
         loader.guest_write::<u16>(buf, 0x0004).unwrap();
-        assert_eq!(loader.vio_pop_up(buf, 0), ERROR_VIO_INVALID_PARMS, "a reserved bit");
+        assert_eq!(loader.vio_pop_up(buf, 0, 1), ERROR_VIO_INVALID_PARMS, "a reserved bit");
         assert_eq!(loader.vio_end_pop_up(0), ERROR_VIO_NO_POPUP);
         // VIOPALSTATE for registers 6 and 7.
         for (off, v) in [(0u32, 10u16), (2, 0), (4, 6)] { loader.guest_write::<u16>(buf + off, v).unwrap(); }

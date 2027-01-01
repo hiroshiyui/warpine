@@ -201,9 +201,13 @@ fn in_front(ours: &[u32], listed: &[(u32, u32)], active: u32) -> bool {
 }
 
 /// A detached process is in no session, and has none (`EXEC_BACKGROUND`).
-fn detached() -> bool { std::env::var_os(super::signals::DETACHED_ENV).is_some() }
+pub fn started_detached() -> bool { std::env::var_os(super::signals::DETACHED_ENV).is_some() }
 
 impl SharedState {
+    /// Whether this process is detached: it has no session, and so no
+    /// screen, keyboard or mouse.
+    pub fn is_detached(&self) -> bool { self.detached.load(std::sync::atomic::Ordering::Relaxed) }
+
     /// The number of this process's session.
     pub fn session_id(&self) -> u32 {
         inherit::parse_process_id(std::env::var_os(SESSION_ID_ENV).as_deref()).unwrap_or_else(|| self.process_id())
@@ -320,7 +324,7 @@ impl SharedState {
 impl super::Loader {
     /// `DosStartSession(psd, pidSession, ppid)`.
     pub(crate) fn dos_start_session(&self, psd: GuestPtr, pid_session: GuestPtr, ppid: GuestPtr) -> u32 {
-        if detached() { return ERROR_SMG_INVALID_CALL; }
+        if self.shared.is_detached() { return ERROR_SMG_INVALID_CALL; }
         if psd.is_null() { return ERROR_INVALID_PARAMETER; }
         let start = match self.read_start_data(psd) { Ok(start) => start, Err(code) => return code };
         // Written for a related session only.
@@ -548,14 +552,14 @@ impl super::Loader {
 
     /// `DosSelectSession(idSession)`: a child session, or with 0 its own.
     pub fn dos_select_session(&self, id: u32) -> u32 {
-        if detached() { return ERROR_SMG_INVALID_CALL; }
+        if self.shared.is_detached() { return ERROR_SMG_INVALID_CALL; }
         self.shared.select_session(id)
     }
 
     /// `DosSetSession(idSession, psd)`: whether the user may choose child
     /// session `id`, and gets it for choosing this one.
     pub(crate) fn dos_set_session(&self, id: u32, psd: GuestPtr) -> u32 {
-        if detached() { return ERROR_SMG_INVALID_CALL; }
+        if self.shared.is_detached() { return ERROR_SMG_INVALID_CALL; }
         match self.set_session(id, psd) { Ok(()) => NO_ERROR, Err(code) => code }
     }
 
@@ -589,7 +593,7 @@ impl super::Loader {
     /// `DosStopSession(scope, idSession)`: ask one child session's programs
     /// to end, or all children's. It does not wait for them.
     pub fn dos_stop_session(&self, scope: u32, id: u32) -> u32 {
-        if detached() { return ERROR_SMG_INVALID_CALL; }
+        if self.shared.is_detached() { return ERROR_SMG_INVALID_CALL; }
         match scope {
             STOP_SESSION_SPECIFIED => if let Err(code) = self.shared.own_session_child(id) { return code; },
             STOP_SESSION_ALL => {}

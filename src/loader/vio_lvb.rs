@@ -3,8 +3,8 @@
 // The logical video buffer (LVB): `VioGetBuf`, `VioShowBuf` and
 // `VioGetPhysBuf` (ADR-0135).
 //
-// After Open Watcom's `bsesub.h` prototypes (no reference page at hand,
-// so all of this is unverified): `VioGetBuf` returns
+// After the pages of IBM's Control Program Programming Reference (16-bit
+// calls): `VioGetBuf` returns
 // the 16:16 address and length of a buffer holding the screen's cells
 // (character, attribute), which the program changes directly;
 // `VioShowBuf(off, cb)` shows the cells `off..off + cb` of it on the
@@ -16,9 +16,8 @@
 // and before `VioShowBuf`, the cells the screen changed since the buffer
 // last saw them are copied into it, so a program's own writes elsewhere
 // in the buffer stay until it shows them; output by other means (`DosWrite`
-// to the screen) reaches the buffer at the next VIO call. A `VioShowBuf`
-// before any `VioGetBuf`, or an offset past the buffer, is
-// `ERROR_VIO_INVALID_PARMS`; a length past its end is cut there.
+// to the screen) reaches the buffer at the next VIO call. An offset past the
+// buffer is `ERROR_VIO_INVALID_PARMS`; a length past its end is cut there.
 // `VioGetPhysBuf` is refused with `ERROR_VIO_EXTENDED_SG`: Warpine's
 // screens are windows, never a full-screen session's video memory.
 
@@ -80,6 +79,7 @@ impl super::Loader {
     /// VioGetBuf (VIOCALLS 31): the buffer's 16:16 address into `p_lvb`
     /// and its length into `p_cb`; the first call allocates it.
     pub(crate) fn vio_get_buf(&self, p_lvb: u32, p_cb: u32) -> u32 {
+        if !self.guest_output_ok(p_lvb, 4) || !self.guest_output_ok(p_cb, 2) { return ERROR_VIO_INVALID_PARMS; }
         let has_lvb = self.shared.console_mgr.lock_or_recover().lvb.is_some();
         if !has_lvb {
             // Allocated outside the console lock (mem_mgr is level 2).
@@ -99,9 +99,8 @@ impl super::Loader {
         let Some(lvb) = console.lvb.as_ref() else { return ERROR_VIO_INVALID_PARMS };
         let len = lvb_bytes(lvb.seen.len());
         let far = u32::from(ldt_selector(lvb.base)) << 16;
-        if self.guest_write::<u32>(p_lvb, far).is_none() || self.guest_write::<u16>(p_cb, len as u16).is_none() {
-            return ERROR_VIO_INVALID_PARMS;
-        }
+        self.write_out::<u32>(p_lvb, far);
+        self.write_out::<u16>(p_cb, len as u16);
         debug!("  VioGetBuf -> {far:#010x}, {len} bytes");
         NO_ERROR
     }
@@ -127,11 +126,13 @@ impl super::Loader {
     }
 
     /// VioShowBuf (VIOCALLS 43): show the buffer's bytes `off..off + cb`.
+    /// It "is ignored unless issued by a process that has previously called
+    /// VioGetBuf".
     pub(crate) fn vio_show_buf(&self, off: u32, cb: u32) -> u32 {
         self.lvb_sync();
         let cp = self.vio_codepage();
         let mut console = self.shared.console_mgr.lock_or_recover();
-        let Some(lvb) = console.lvb.as_ref() else { return ERROR_VIO_INVALID_PARMS };
+        let Some(lvb) = console.lvb.as_ref() else { return NO_ERROR };
         let Some(range) = show_range(off, cb, lvb_bytes(lvb.seen.len())) else { return ERROR_VIO_INVALID_PARMS };
         if range.is_empty() { return NO_ERROR; }
         let Some(bytes) = self.guest_read_bytes(lvb.base.wrapping_add((range.start as u32).wrapping_mul(2)), 2 * range.len()) else {
@@ -158,6 +159,18 @@ impl super::Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Before VioGetBuf there is nothing to show, which is no error; a
+    /// place that cannot be written makes no buffer.
+    #[test]
+    fn show_buf_waits_for_get_buf() {
+        let l = super::super::Loader::new_mock();
+        assert_eq!(l.vio_show_buf(0, 2), NO_ERROR);
+        assert_eq!(l.vio_get_buf(0x2000, 0), ERROR_VIO_INVALID_PARMS);
+        assert!(l.shared.console_mgr.lock_or_recover().lvb.is_none());
+        assert_eq!(l.vio_get_buf(0x2000, 0x2010), NO_ERROR);
+        assert_eq!(l.vio_show_buf(0xFFFF, 2), ERROR_VIO_INVALID_PARMS);
+    }
 
     #[test]
     fn only_changed_cells_are_copied() {

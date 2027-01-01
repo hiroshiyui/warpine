@@ -83,6 +83,9 @@ impl FsWaits {
         Some(rc)
     }
 
+    /// Whether a thread waits in the call of `kind`.
+    pub fn is_waiting(&self, kind: FsWaitKind) -> bool { self.slots[kind.index()].waiting }
+
     /// The wait ended without an undo (the process is ending).
     pub fn end(&mut self, kind: FsWaitKind) {
         self.slots[kind.index()].waiting = false;
