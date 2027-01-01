@@ -1116,7 +1116,9 @@ impl super::Loader {
     /// with its IP header. `Err` holds the call's result.
     pub(crate) fn socket_recv_from(&self, s: u32, len: usize, flags: u32) -> Result<(Vec<u8>, Vec<u8>), u32> {
         let Some(sock) = self.so_fd(s) else { return Err(SOCK_ERROR); };
-        let received = self.so_receive(s, &sock, len.min(MAX_SOCKET_BUF), flags).map_err(|e| self.so_fail(e))?;
+        // All of it is waited for, or what one buffer takes will do.
+        let most = if flags & OS2_MSG_WAITALL != 0 { len } else { len.min(MAX_SOCKET_BUF) };
+        let received = self.so_receive(s, &sock, most, flags).map_err(|e| self.so_fail(e))?;
         Ok(received)
     }
 
@@ -2199,6 +2201,8 @@ mod tests {
         assert_eq!(errno_to_soce(libc::EFAULT), SOCE_FAULT);
         assert_eq!(errno_to_soce(libc::EINVAL), SOCE_INVAL);
         assert_eq!(errno_to_soce(libc::EMFILE), SOCE_MFILE);
+        // `<nerrno.h>`'s SOCEPERM, SOCEIO and SOCENOMEM.
+        for (errno, number) in [(libc::EPERM, 1), (libc::EIO, 5), (libc::ENOMEM, 12)] { assert_eq!(errno_to_soce(errno), number); }
     }
 
     #[test]
@@ -2220,6 +2224,7 @@ mod tests {
         assert_eq!(errno_to_soce(libc::EADDRNOTAVAIL),   SOCE_ADDRNOTAVAIL);
         assert_eq!(errno_to_soce(libc::ENETDOWN),        SOCE_NETDOWN);
         assert_eq!(errno_to_soce(libc::ENETUNREACH),     SOCE_NETUNREACH);
+        assert_eq!(errno_to_soce(libc::ENETRESET),       SOCE_NETRESET);
         assert_eq!(errno_to_soce(libc::ECONNABORTED),    SOCE_CONNABORTED);
         assert_eq!(errno_to_soce(libc::ECONNRESET),      SOCE_CONNRESET);
         assert_eq!(errno_to_soce(libc::ENOBUFS),         SOCE_NOBUFS);
@@ -2367,6 +2372,34 @@ mod tests {
         // SAFETY: reads at most one byte into `byte`.
         let n = unsafe { libc::read(read_end.as_raw_fd(), byte.as_mut_ptr().cast(), 1) };
         assert_eq!(n, 0, "the write end was closed");
+    }
+
+    /// With every number taken, each call that makes a socket says so.
+    #[test]
+    fn no_free_number_fails_every_maker() {
+        let l = Loader::new_mock();
+        let s = l.so_socket(2, 1, 0);
+        let listening = l.shared.socket_mgr.lock_or_recover().lookup(s).unwrap();
+        let (client, addr) = (l.so_socket(2, 1, 0), 0x9000);
+        l.guest_write_bytes(addr, &[2, 0, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        l.guest_write::<u32>(addr + 16, 16).unwrap();
+        assert_eq!((l.so_bind(s, addr, 16), l.so_listen(s, 1), l.so_getsockname(s, addr, addr + 16)), (0, 0, 0));
+        assert_eq!(l.so_connect(client, addr, 16), 0);
+        {
+            let mut mgr = l.shared.socket_mgr.lock_or_recover();
+            for h in FIRST_SOCKET..MAXSOCKETS { mgr.sockets.entry(h).or_insert_with(|| Arc::clone(&listening)); }
+        }
+        l.guest_write::<u32>(addr + 32, SOCK_ERROR).unwrap();
+        let calls: [(&str, &dyn Fn() -> u32); 4] = [
+            ("socket", &|| l.so_socket(2, 1, 0)),
+            ("accept", &|| l.so_accept(s, 0, 0)),
+            ("accept_and_recv", &|| l.tcpip32_accept_and_recv(s, addr + 32, 0, 0, 0, 0, addr + 48, 4)),
+            ("socketpair", &|| l.tcpip32_socketpair(1, 1, 0, addr + 48)),
+        ];
+        for (name, call) in calls {
+            set_sock_error(0);
+            assert_eq!((call(), sock_error()), (SOCK_ERROR, SOCE_MFILE), "{name}");
+        }
     }
 
     #[test]

@@ -558,7 +558,9 @@ pub fn exchange(msg: &[u8], servers: &[SocketAddr], wait: Duration, stop: &dyn F
             // Each exchange in its server's family (ADR-0181).
             let any: IpAddr = if server.is_ipv6() { Ipv6Addr::UNSPECIFIED.into() } else { Ipv4Addr::UNSPECIFIED.into() };
             let Ok(sock) = UdpSocket::bind((any, 0)) else { continue };
-            if sock.send_to(msg, server).is_err() { continue; }
+            // Connected, so that the host tells when nobody is at the port:
+            // the next server's turn comes at once.
+            if sock.connect(server).is_err() || sock.send(msg).is_err() { continue; }
             let deadline = std::time::Instant::now() + wait;
             let mut buf = [0u8; MAX_UDP_MESSAGE];
             while let Some(slice) = next_slice(deadline, stop) {
@@ -1030,6 +1032,16 @@ mod tests {
         assert_eq!(answer_status(&a, 0x4242), Some((0, 0)));
         t.join().unwrap();
         assert_eq!(exchange(&q[..4], &[addr], Duration::from_millis(10), &|| false), None, "not a message");
+    }
+
+    /// A server nobody runs is not waited for.
+    #[test]
+    fn a_refusing_server_is_given_up_at_once() {
+        let gone = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let q = make_query(random_query_id(), b"x.test", 1, 1).unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(exchange(&q, &[gone], Duration::from_secs(10), &|| false), None);
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
     }
 
     /// Stray replies do not extend the wait (security audit 2026-11-25):

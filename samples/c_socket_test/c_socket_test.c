@@ -86,7 +86,7 @@ static void socket_checks(void)
 
     iov[0].iov_base = "hello "; iov[0].iov_len = 6;
     iov[1].iov_base = "world";  iov[1].iov_len = 5;
-    check("writev", writev(cli, iov, 2) == 11);
+    check("writev, which moves its list", writev(cli, iov, 2) == 11 && iov[0].iov_len == 0 && iov[1].iov_len == 0);
     FD_ZERO(&rd);
     FD_SET(conn, &rd);
     tv.tv_sec = 2; tv.tv_usec = 0;
@@ -99,7 +99,8 @@ static void socket_checks(void)
     memset(a, 0, sizeof(a)); memset(b, 0, sizeof(b));
     iov[0].iov_base = a; iov[0].iov_len = 4;
     iov[1].iov_base = b; iov[1].iov_len = 7;
-    check("readv", readv(conn, iov, 2) == 11 && memcmp(a, "hell", 4) == 0 && memcmp(b, "o world", 7) == 0);
+    check("readv", readv(conn, iov, 2) == 11 && memcmp(a, "hell", 4) == 0 && memcmp(b, "o world", 7) == 0
+          && iov[0].iov_base == a + 4 && iov[0].iov_len == 0 && iov[1].iov_base == b + 7 && iov[1].iov_len == 0);
     check("send / recv", send(conn, "pong", 4, 0) == 4 && recv(cli, buf, sizeof(buf), 0) == 4 && memcmp(buf, "pong", 4) == 0);
     check("ioctl FIONBIO", ioctl(cli, FIONBIO, (char *)&on, sizeof(on)) == 0);
     check("ioctl SIOCGIFCONF lists the loopback, SIOCGIFFLAGS and SIOCGIFMTU", has_loopback(cli));

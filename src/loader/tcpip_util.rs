@@ -129,6 +129,9 @@ const LINUX_SIOCATMARK: libc::Ioctl = 0x8905;
 
 /// The most `iovec`s `readv` / `writev` take (BSD's `UIO_MAXIOV`).
 pub const MAX_IOVEC: u32 = 1024;
+/// The most bytes in them, for the host's memory. Warpine's own
+/// (unverified): more is `SOCEINVAL`.
+const MAX_IOVEC_BYTES: u64 = 16 * 1024 * 1024;
 /// TCP/IP 4.0's `struct msghdr` (BSD 4.3; bitwiseworks libc's
 /// `<sys/socket.h>` with `TCPV40HDRS`): `msg_name`, `msg_namelen`,
 /// `msg_iov`, `msg_iovlen`, `msg_accrights`, `msg_accrightslen`, a 32-bit
@@ -819,7 +822,7 @@ impl super::Loader {
     }
 
     /// The guest `iovec`s at `iov`: (base, len) each, at most `MAX_IOVEC`
-    /// and `MAX_SOCKET_BUF` bytes in all.
+    /// and `MAX_IOVEC_BYTES` in all.
     /// `Err` holds the socket error: `SOCEINVAL` for a bad count or sum,
     /// `SOCEFAULT` for an array that cannot be read.
     fn net_iovecs(&self, iov: u32, count: u32) -> Result<Vec<(u32, u32)>, i32> {
@@ -831,7 +834,7 @@ impl super::Loader {
             let at = iov.checked_add(i * IOVEC_SIZE).ok_or(SOCE_FAULT)?;
             let (Some(base), Some(len)) = (self.guest_read::<u32>(at), self.guest_read::<u32>(at.wrapping_add(4))) else { return Err(SOCE_FAULT) };
             total += u64::from(len);
-            if total > super::tcpip::MAX_SOCKET_BUF as u64 { return Err(SOCE_INVAL); }
+            if total > MAX_IOVEC_BYTES { return Err(SOCE_INVAL); }
             out.push((base, len));
         }
         Ok(out)
@@ -842,17 +845,36 @@ impl super::Loader {
         vecs.iter().all(|&(base, len)| len == 0 || self.guest_output_ok(base, len as usize))
     }
 
-    /// writev: send the `iovec`s' bytes as one `send`.
+    /// The bytes of `vecs`, one after another; `None` when some cannot be
+    /// read.
+    fn net_gather(&self, vecs: &[(u32, u32)]) -> Option<Vec<u8>> {
+        let mut data = Vec::new();
+        for &(base, len) in vecs { data.extend_from_slice(&self.guest_read_buffer(base, len as usize)?); }
+        Some(data)
+    }
+
+    /// `data` spread over `vecs`; `None` when some cannot be written.
+    fn net_scatter(&self, vecs: &[(u32, u32)], data: &[u8]) -> Option<()> {
+        let mut rest = data;
+        for &(base, len) in vecs {
+            let (part, tail) = rest.split_at(rest.len().min(len as usize));
+            if !part.is_empty() { self.guest_write_bytes(base, part)?; }
+            rest = tail;
+        }
+        Some(())
+    }
+
+    /// writev: send the `iovec`s' bytes as one `send`, and move them past
+    /// what was sent, as `sendmsg` does.
     pub fn net_writev(&self, s: u32, iov: u32, count: u32) -> u32 {
         let vecs = match self.net_iovecs(iov, count) { Ok(v) => v, Err(e) => return self.socket_failure(e) };
-        let mut data = Vec::new();
-        for (base, len) in vecs {
-            let Some(part) = self.guest_read_buffer(base, len as usize) else {
-                return self.socket_failure(super::tcpip::SOCE_FAULT);
-            };
-            data.extend_from_slice(&part);
+        let data = self.net_gather(&vecs).filter(|_| self.guest_output_ok(iov, count as usize * IOVEC_SIZE as usize));
+        let Some(data) = data else { return self.socket_failure(super::tcpip::SOCE_FAULT) };
+        let sent = self.socket_send_bytes(s, &data);
+        if sent != super::tcpip::SOCK_ERROR && !self.net_advance_iovecs(iov, &vecs, sent) {
+            return self.socket_failure(super::tcpip::SOCE_FAULT);
         }
-        self.socket_send_bytes(s, &data)
+        sent
     }
 
     /// The `msghdr` at `msg` (TCP/IP 4.0's layout): its words, or `None`
@@ -865,13 +887,14 @@ impl super::Loader {
     }
 
     /// The `iovec`s at `iov` moved past `done` bytes, as the TCP/IP
-    /// Programming Reference says `sendmsg` / `recvmsg` leave them: each
+    /// Programming Reference says `sendmsg`, `recvmsg`, `writev` and `readv`
+    /// leave them: each
     /// `iov_base` at the next byte not yet sent or received, each `iov_len`
     /// less what was. FALSE when they cannot be written.
     fn net_advance_iovecs(&self, iov: u32, vecs: &[(u32, u32)], mut done: u32) -> bool {
         for (i, &(base, len)) in vecs.iter().enumerate() {
+            if done == 0 { break; }
             let taken = done.min(len);
-            if taken == 0 { break; }
             let at = iov.wrapping_add(i as u32 * IOVEC_SIZE);
             if self.guest_write::<u32>(at, base.wrapping_add(taken)).is_none()
                 || self.guest_write::<u32>(at.wrapping_add(4), len - taken).is_none() { return false; }
@@ -892,11 +915,8 @@ impl super::Loader {
         if w(MSGHDR_ACCRIGHTSLEN) != 0 { return self.socket_failure(SOCE_OPNOTSUPP); }
         let (iov, count) = (w(MSGHDR_IOV), w(MSGHDR_IOVLEN));
         let vecs = match self.net_iovecs(iov, count) { Ok(v) => v, Err(e) => return self.socket_failure(e) };
-        let mut data = Vec::new();
-        for &(base, len) in &vecs {
-            let Some(part) = self.guest_read_buffer(base, len as usize) else { return self.socket_failure(SOCE_FAULT) };
-            data.extend_from_slice(&part);
-        }
+        let data = self.net_gather(&vecs).filter(|_| self.guest_output_ok(iov, count as usize * IOVEC_SIZE as usize));
+        let Some(data) = data else { return self.socket_failure(SOCE_FAULT) };
         let addr = if w(MSGHDR_NAME) != 0 && w(MSGHDR_NAMELEN) > 0 {
             match self.sockaddr_for(w(MSGHDR_NAME), w(MSGHDR_NAMELEN)) {
                 Ok(a) => Some(a),
@@ -934,14 +954,7 @@ impl super::Loader {
             Ok(r) => r,
             Err(rc) => return rc,
         };
-        let mut rest = data.as_slice();
-        for &(base, len) in &vecs {
-            let (part, tail) = rest.split_at(rest.len().min(len as usize));
-            if self.guest_write_bytes(base, part).is_none() { return self.socket_failure(SOCE_FAULT); }
-            rest = tail;
-            if rest.is_empty() { break; }
-        }
-        if !self.net_advance_iovecs(iov, &vecs, data.len() as u32) { return self.socket_failure(SOCE_FAULT); }
+        if self.net_scatter(&vecs, &data).is_none() || !self.net_advance_iovecs(iov, &vecs, data.len() as u32) { return self.socket_failure(SOCE_FAULT); }
         if name != 0 {
             let cut = from.len().min(namelen as usize);
             if self.guest_write_bytes(name, &from[..cut]).is_none()
@@ -955,21 +968,20 @@ impl super::Loader {
         data.len() as u32
     }
 
-    /// readv: one `recv` of up to the `iovec`s' total, spread over them.
+    /// readv: one `recv` of up to the `iovec`s' total, spread over them;
+    /// they are moved past it, as `recvmsg` moves them.
     pub fn net_readv(&self, s: u32, iov: u32, count: u32) -> u32 {
         let vecs = match self.net_iovecs(iov, count) { Ok(v) => v, Err(e) => return self.socket_failure(e) };
-        if !self.net_iovecs_writable(&vecs) { return self.socket_failure(super::tcpip::SOCE_FAULT); }
+        if !self.net_iovecs_writable(&vecs) || !self.guest_output_ok(iov, count as usize * IOVEC_SIZE as usize) {
+            return self.socket_failure(super::tcpip::SOCE_FAULT);
+        }
         let total: u32 = vecs.iter().map(|v| v.1).sum();
         let data = match self.socket_recv_bytes(s, total as usize) {
             Ok(d) => d,
             Err(rc) => return rc,
         };
-        let mut rest = data.as_slice();
-        for (base, len) in vecs {
-            let (part, tail) = rest.split_at(rest.len().min(len as usize));
-            if self.guest_write_bytes(base, part).is_none() { return self.socket_failure(super::tcpip::SOCE_FAULT); }
-            rest = tail;
-            if rest.is_empty() { break; }
+        if self.net_scatter(&vecs, &data).is_none() || !self.net_advance_iovecs(iov, &vecs, data.len() as u32) {
+            return self.socket_failure(super::tcpip::SOCE_FAULT);
         }
         data.len() as u32
     }
@@ -1230,6 +1242,35 @@ mod tests {
         l.guest_write_bytes(exp, b"a.b\0").unwrap();
         let comp = 0x0020_0200u32;
         assert_eq!(l.net_dn_comp(exp, comp, 64, 0xFFFF_FFF8, u32::MAX), 5, "a dnptrs list at the top: no overflow");
+    }
+
+    /// More than one host buffer goes and comes whole, and each call moves
+    /// its list past what it did, as its page says.
+    #[test]
+    fn writev_and_readv_move_their_iovecs() {
+        const HALF: u32 = 60_000;
+        let l = super::super::Loader::new_mock();
+        let (pair, iov, out, back) = (0x0020_0000u32, 0x0020_0100u32, 0x0021_0000u32, 0x0024_0000u32);
+        assert_eq!(l.tcpip32_socketpair(1, 1, 0, pair), 0);
+        let (a, b) = (l.guest_read::<u32>(pair).unwrap(), l.guest_read::<u32>(pair + 4).unwrap());
+        let list = |base: u32| [base, HALF, base + HALF, HALF].iter().enumerate()
+            .for_each(|(i, &w)| l.guest_write::<u32>(iov + 4 * i as u32, w).unwrap());
+        let now = || [0, 4, 8, 12].map(|i| l.guest_read::<u32>(iov + i).unwrap());
+        let bytes: Vec<u8> = (0..2 * HALF).map(|i| (i % 251) as u8).collect();
+        l.guest_write_bytes(out, &bytes).unwrap();
+        list(out);
+        assert_eq!(l.net_writev(a, iov, 2), 2 * HALF);
+        assert_eq!(now(), [out + HALF, 0, out + 2 * HALF, 0]);
+        list(back);
+        let mut got = 0;
+        while got < 2 * HALF {
+            let n = l.net_readv(b, iov, 2);
+            assert!(n != u32::MAX && n > 0);
+            got += n;
+            let first = got.min(HALF);
+            assert_eq!(now(), [back + first, HALF - first, back + HALF + (got - first), 2 * HALF - got]);
+        }
+        assert!(l.guest_read_bytes(back, 2 * HALF as usize).unwrap() == bytes);
     }
 
     #[test]

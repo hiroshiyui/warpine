@@ -349,12 +349,14 @@ static void socket_checks(void)
     iov[0].iov_base = "hello "; iov[0].iov_len = 6;
     iov[1].iov_base = "world";  iov[1].iov_len = 5;
     check("writev", writev(s, iov, 2) == 11);
+    check("writev moves its list", iov[0].iov_len == 0 && iov[1].iov_len == 0);
     DosSleep(50);
     check("ioctl FIONREAD", ioctl(s, FIONREAD, (char *)&waiting, sizeof(waiting)) == 0 && waiting == 11);
     memset(a, 0, sizeof(a)); memset(b, 0, sizeof(b));
     iov[0].iov_base = a; iov[0].iov_len = 4;
     iov[1].iov_base = b; iov[1].iov_len = 7;
     check("readv", readv(s, iov, 2) == 11 && memcmp(a, "hell", 4) == 0 && memcmp(b, "o world", 7) == 0);
+    check("readv moves its list", iov[0].iov_base == a + 4 && iov[0].iov_len == 0 && iov[1].iov_base == b + 7 && iov[1].iov_len == 0);
     check("ioctl with an unknown request", ioctl(s, 0x40046601UL, (char *)&waiting, sizeof(waiting)) == -1);
     /* sendmsg to the socket's own address, recvmsg with the sender; both
      * move their iovecs past what they sent or received. */
