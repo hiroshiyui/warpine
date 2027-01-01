@@ -13,6 +13,8 @@ extern crate warpine_os2_rt;
 mod compose;
 #[path = "../../common/kept.rs"]
 mod kept;
+#[path = "../../common/newer.rs"]
+mod newer;
 mod saved;
 
 use alloc::format;
@@ -29,13 +31,13 @@ fn beside(name: &str) -> Result<Vec<u8>, String> { kept::beside(name, MAX_FILE) 
 struct Files;
 impl Keeper for Files {
     fn keep(&mut self, what: Learned) {
-        if let Some(whole) = saved::pack(&what) { kept::write(&whole); }
+        if let Some(whole) = saved::pack(&what) { kept::write(saved::MAGIC, &whole); }
     }
 }
 
 fn composer() -> Result<Composer<Files>, String> {
     let data = Data { words: beside("WORDS.BIN")?, dict: beside("DICT.BIN")?, model: beside("LM.BIN")?, symbols: beside("SYMBOLS.DAT")? };
-    Composer::new(data, kept::read(saved::unpack).unwrap_or_default(), Files).map_err(|name| format!("{name}: damaged"))
+    Composer::new(data, kept::read(saved::MAGIC, saved::unpack).unwrap_or_default(), Files).map_err(|name| format!("{name}: damaged"))
 }
 
 warpine_os2::ime_engine!("bopomofo", composer());

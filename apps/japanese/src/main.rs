@@ -16,6 +16,8 @@ mod dictionary;
 mod kana;
 #[path = "../../common/kept.rs"]
 mod kept;
+#[path = "../../common/newer.rs"]
+mod newer;
 mod learned;
 
 use alloc::string::{String, ToString};
@@ -38,13 +40,13 @@ const _: () = assert!(compose::VK_BACKSPACE as u32 == sys::VK_BACKSPACE && compo
 
 struct Files;
 impl Keeper for Files {
-    fn keep(&mut self, what: &[u8]) { kept::write(what); }
+    fn keep(&mut self, what: &[u8]) { kept::write(learned::HEAD.as_bytes(), what); }
 }
 
 fn composer() -> Result<Composer<Files>, String> {
     let file = kept::beside("DICT.DAT", MAX_DICTIONARY)?;
     let dictionary = Dictionary::new(file).map_err(|_| "DICT.DAT: damaged".to_string())?;
-    let learned: Option<Vec<u8>> = kept::read(|file| learned::is_whole(file).then(|| file.into()));
+    let learned: Option<Vec<u8>> = kept::read(learned::HEAD.as_bytes(), |file| learned::is_whole(file).then(|| file.into()));
     Ok(Composer::new(dictionary, learned.as_deref(), Files))
 }
 

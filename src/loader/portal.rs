@@ -97,7 +97,7 @@ fn answer(shared: &super::SharedState, store_dir: &std::path::Path, id: &str, pa
     let (path, mode, flags) = decode(packet).ok_or(Os2Error::INVALID_PARAMETER)?;
     // Never Warpine's own folders, whatever the store says (decision 2).
     if crate::wap::manifest::parse_file_grant(&path).is_err() { return Err(Os2Error::ACCESS_DENIED); }
-    if !crate::permission_store::load(store_dir, id).allows(&path, changes(mode, flags)) {
+    if !crate::permission_store::load(store_dir, id).is_ok_and(|s| s.allows(&path, changes(mode, flags))) {
         return Err(Os2Error::ACCESS_DENIED);
     }
     // Nor what the user denied this package (decision 4).
@@ -253,8 +253,9 @@ impl super::Loader {
     /// portal, as text. Never in a package's process
     /// (`ERROR_ACCESS_DENIED`); `ERROR_INVALID_PARAMETER` for no name or
     /// no buffer, `ERROR_BAD_FORMAT` for a file that is no package, a
-    /// file's own error when it cannot be read, `ERROR_BUFFER_OVERFLOW`
-    /// for a buffer too small (TODO(unverified): Warpine's own call).
+    /// file's own error when it cannot be read, `ERROR_GEN_FAILURE` when a
+    /// newer Warpine wrote its grants, `ERROR_BUFFER_OVERFLOW` for a buffer
+    /// too small (TODO(unverified): Warpine's own call).
     pub(crate) fn wrp_query_package_grants(&self, psz_package: u32, p_buf: u32, cb: u32) -> u32 {
         use super::constants::{ERROR_ACCESS_DENIED, ERROR_BAD_FORMAT, ERROR_BUFFER_OVERFLOW, ERROR_INVALID_PARAMETER, NO_ERROR};
         if super::inherit::guest_read_only() { return ERROR_ACCESS_DENIED; }
@@ -265,8 +266,11 @@ impl super::Loader {
         };
         let Ok((manifest, _)) = super::vfs_package::inspect(data) else { return ERROR_BAD_FORMAT };
         let id = &manifest.id;
-        let store = crate::permission_store::dir_beside(&super::crash_dump::crash_dir())
-            .map(|dir| crate::permission_store::load(&dir, id)).unwrap_or_default();
+        let store = match crate::permission_store::dir_beside(&super::crash_dump::crash_dir())
+            .map_or_else(|| Ok(Default::default()), |dir| crate::permission_store::load(&dir, id)) {
+            Ok(store) => store,
+            Err(e) => { tracing::warn!("WrpQueryPackageGrants: {e}"); return super::constants::ERROR_GEN_FAILURE; }
+        };
         let text = grants_text(&crate::wap::manifest::dangerous(&manifest.permissions),
                                crate::settings::current().packages.get(id), &store);
         let mut out = super::codepage::cp_encode(&text, self.process_codepage());

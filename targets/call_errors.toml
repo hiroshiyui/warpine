@@ -1780,7 +1780,7 @@ PMERR_INVALID_PARAMETERS = "own: no structure for the dialog"
 PMERR_OPENING_INI_FILE = "answers: no such drive or folder, or no name for a file"
 PMERR_MEMORY_ALLOC = "never: a profile takes no memory of the program's"
 PMERR_INI_FILE_IS_SYS_OR_USER = "answers: the user's or the system's profile, which are open"
-PMERR_INI_FILE_CORRUPT = "own: a file that is no profile"
+PMERR_INI_FILE_CORRUPT = "own: a file that is no profile, or a newer Warpine's"
 PMERR_INVALID_PARM = "own: no name"
 
 [PrfCloseProfile]

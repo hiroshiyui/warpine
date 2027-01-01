@@ -654,8 +654,19 @@ SOM_Scope BOOL SOMLINK wpfs_wpRestoreState( WPFileSystem *somSelf, ULONG ulReser
     return( WPFileSystem_parent_WPObject_wpSetTitle( somSelf, title ) );
 }
 
+/* Whether the file's state is a later Warpine's. */
+static BOOL has_newer_state( PSZ path )
+{
+    ULONG          size = 0;
+    unsigned char *rec = wrp_wps_read_ea( path, STATE_EA, &size );
+    BOOL           newer = wrp_wps_record_is_newer( rec, size );
+    if( rec ) SOMFree( rec );
+    return( newer );
+}
+
 /* The state record in WARPINE.WPSTATE, the title in .LONGNAME when it is
- * not the file's name. */
+ * not the file's name. A later Warpine's record stays as it is, and nothing
+ * is saved (ADR-0252). */
 SOM_Scope BOOL SOMLINK wpfs_wpSaveImmediate( WPFileSystem *somSelf )
 {
     WPFileSystemData *somThis = WPFileSystemGetData( somSelf );
@@ -663,7 +674,7 @@ SOM_Scope BOOL SOMLINK wpfs_wpSaveImmediate( WPFileSystem *somSelf )
     ULONG             size;
     PSZ               title;
     BOOL              ok;
-    if( !_realName || !WPFileSystem_parent_WPObject_wpSaveImmediate( somSelf ) ) return( FALSE );
+    if( !_realName || has_newer_state( _realName ) || !WPFileSystem_parent_WPObject_wpSaveImmediate( somSelf ) ) return( FALSE );
     if( !( rec = wrp_wps_record_make( somSelf, &size ) ) ) return( FALSE );
     ok = size <= MAX_EA_VALUE && wrp_wps_write_ea( _realName, STATE_EA, rec, size );
     SOMFree( rec );

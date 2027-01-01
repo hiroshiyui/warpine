@@ -102,8 +102,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **Thread-local variables in WE programs and DLLs** (round 9b of the stable APIs, ADR-0248), from C, C++ and Rust, with C++'s destructors at a thread's end; and the compilers' stack protector.
 - **`WrpAtThreadEnd`:** a routine that runs when its thread ends. It is stable.
 - **A list of how each function of the C library fails** (reference manual, *The C Library's Errors*), which a test program shows one by one.
+- **Your files outlive a version** (round ten of the stable APIs, ADR-0252): every 1.x reads what v0.7.0 and every later release wrote, and the tests open what v0.7.0 really left on a disk.
+  The reference manual says where your files are and which versions are read (*Your Files and Upgrades*).
 
 ### Changed
+- **A file a newer Warpine wrote is refused by name, and never written over** (ADR-0252).
+  With newer settings, or newer profiles on drive C, no program starts: until now settings were left out with a warning, a package's denials among them.
+  The desktop's archives with such profiles, or damaged ones, are not put back.
 - **Nine of Warpine's own calls have ended** (ADR-0246). They were provisional. A program that uses one still starts, and the call answers `ERROR_NOT_SUPPORTED`; built again, it uses:
 
   | Instead of | Now |
@@ -290,10 +295,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   `fseek` and `ftell` fail with `EOVERFLOW` where a `long` cannot hold the position; `strtol` and its kin with `EINVAL` for a base that is none; `gmtime` and its kin give NULL for a year past an `int`.
 
 ### Fixed
+- **What you allowed a package, the words an input method learned, and a folder's look and settings** will not be lost to an older Warpine that is run for a while:
+  it took what a newer one had written for nothing and wrote over it (ADR-0252). Warpine 0.8.0 and older still do.
+- **A setting Warpine does not know no longer costs all the others** when a program starts; what the file denies to packages holds.
+- **A stream or `malloc` used in a critical section no longer stops the program for ever** when a thread that the section stopped has its lock.
+  A thread that ends in a critical section leaves it before its routines and destructors run.
 - **The C library** (ADR-0248):
   - threads that share a stream no longer lose, repeat or mix each other's bytes: a call has the stream for itself;
   - `malloc` of 4 GB and more in a WE program gave a block too small, `fwrite` of as much wrote a part, and `fread` and `fwrite` took a size that overflows;
   - `fgets` gave a part of a line an error had ended, `printf` failed for ever after one error, and the end of a file was forgotten;
+  - `pow` of a negative infinity to a broken power gave NaN, and `ungetc` to a stream only written made the next byte overwrite the last;
   - `ERANGE`, `EDOM` and `EOVERFLOW` were missing in many functions of mathematics, rounding, printing and time, and told for infinite arguments;
   - a WE program's `malloc` found no memory from some 200 MB on; now it takes what there is above 4 GB;
   - the 129th static C++ object with a destructor was never destroyed.

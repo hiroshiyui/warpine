@@ -149,7 +149,8 @@ pub fn decode(bytes: &[u8]) -> Result<Picture, Refusal> {
     if header[..8] != SIGNATURE { return Err(Refusal::NotAMetafile); }
     let u16_at = |at: usize| u16::from_le_bytes([header[at], header[at + 1]]);
     let u32_at = |at: usize| u32::from_le_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]]);
-    if u16_at(8) != VERSION { return Err(Refusal::Version); }
+    if u16_at(8) > VERSION { return Err(Refusal::Version); }
+    if u16_at(8) != VERSION { return Err(Refusal::NotAMetafile); }
     let (description_len, width, height, units, packed_len) = (u16_at(10) as usize, u32_at(12), u32_at(16), u32_at(20), u32_at(24) as usize);
     if !fits(width, height) || units != UNITS_PELS || description_len > MAX_DESCRIPTION_BYTES { return Err(Refusal::Bounds); }
     let rest = &bytes[HEADER_LEN..];

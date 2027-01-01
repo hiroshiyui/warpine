@@ -11,7 +11,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-const HEAD: &str = "WJA1";
+pub const HEAD: &str = "WJA1";
 const END: &str = "end ";
 /// The most choices kept: past it the oldest is forgotten.
 const MAX_LEARNED: usize = 8192;

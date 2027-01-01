@@ -6,6 +6,9 @@
 
 use libfuzzer_sys::fuzz_target;
 
+#[path = "../../src/kept_format.rs"]
+#[allow(dead_code)]
+mod kept_format;
 #[path = "../../src/loader/profile_text.rs"]
 #[allow(dead_code)]
 mod profile_text;

@@ -38,6 +38,13 @@ pub const FILE_MAGIC: &[u8; 8] = b"WARPMSG\x1A";
 pub const SEGMENT_MAGIC: &[u8; 8] = b"WARPMSGS";
 /// The version this module writes and reads.
 pub const VERSION: u16 = 1;
+
+/// Whether `bytes` are a message file a newer Warpine's tools made
+/// (ADR-0252).
+#[allow(dead_code)] // The reader's alone: the tools show `parse`'s error.
+pub fn is_newer(bytes: &[u8]) -> bool {
+    bytes.starts_with(FILE_MAGIC) && u16_at(bytes, FILE_MAGIC.len()).is_some_and(|v| v > VERSION)
+}
 /// Size of a message file's header.
 pub const HEADER_SIZE: usize = 32;
 /// Size of an index entry.
@@ -154,6 +161,7 @@ pub fn parse(bytes: &[u8]) -> Result<MsgFile, FormatError> {
     if bytes.len() < HEADER_SIZE || &bytes[..8] != FILE_MAGIC { return err("not a Warpine message file"); }
     let field = |at| u32_at(bytes, at).ok_or_else(|| FormatError("header cut short".into()));
     let version = u16_at(bytes, 8).unwrap_or(0);
+    if version > VERSION { return err(format!("version {version} needs a newer Warpine")); }
     if version != VERSION { return err(format!("version {version} is not supported")); }
     let codepage = u16_at(bytes, 10).unwrap_or(0);
     let component = [bytes[12], bytes[13], bytes[14]];

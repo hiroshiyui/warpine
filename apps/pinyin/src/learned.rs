@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 
 use super::words::{Lexicon, Reading, Syllables};
 
-const HEAD: &str = "WPY1";
+pub const HEAD: &str = "WPY1";
 const END: &str = "end ";
 /// The most words kept: past it the one learned longest ago is forgotten.
 const MAX_LEARNED: usize = 4096;

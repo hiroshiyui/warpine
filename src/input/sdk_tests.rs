@@ -22,6 +22,8 @@ mod table;
 mod compose;
 #[path = "../../apps/bopomofo/src/saved.rs"]
 mod saved;
+#[path = "../../apps/common/newer.rs"]
+mod newer;
 /// The Pinyin engine's.
 #[allow(dead_code)]
 #[path = "../../apps/pinyin/src"]
@@ -932,6 +934,18 @@ fn japanese_answers_any_keys() {
     for _ in 0..40_000 {
         n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         japanese_types(&mut p, KEYS[(n >> 16) as usize % KEYS.len()]);
+    }
+}
+
+/// What a newer engine kept is known by its first bytes (ADR-0252).
+#[test]
+fn a_newer_engines_file_is_known() {
+    for head in [saved::MAGIC, pinyin::learned::HEAD.as_bytes(), japanese::learned::HEAD.as_bytes()] {
+        let begins = |digit: u8| [&head[..head.len() - 1], &[digit], b"\nmore"].concat();
+        assert!(newer::is_newer(&begins(b'2'), head) && newer::is_newer(&begins(b'9'), head));
+        for other in [begins(b'1'), begins(b'0'), begins(b'x'), head[..head.len() - 1].to_vec(), b"XYZ2".to_vec(), Vec::new()] {
+            assert!(!newer::is_newer(&other, head), "{other:?}");
+        }
     }
 }
 

@@ -182,6 +182,9 @@ pub fn take_settings() {
                 Err(why) => end(why),
             },
             (None, Ok(settings)) => changes.extend(from_file(&settings, &env)),
+            // A newer Warpine's: the drives and the packages' denials in it
+            // would be lost without a word (ADR-0252).
+            (None, Err(why)) if why.ends_with(super::file::NEWER) => end(why),
             // Told once the log is there (`settings::current`).
             (None, Err(_)) => {}
         }

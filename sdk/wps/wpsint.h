@@ -511,6 +511,10 @@ unsigned char *wrp_wps_record_make( WPObject *obj, ULONG *size );
 BOOL wrp_wps_record_parse( const unsigned char *rec, ULONG size, char *name,
                            const unsigned char **part, ULONG *part_len );
 
+/* Whether the record is a later Warpine's: not read, and never written over
+ * (ADR-0252). */
+BOOL wrp_wps_record_is_newer( const unsigned char *rec, ULONG size );
+
 /* The bytes the object's saved values take as a record's part; written
  * to buf only when cap is enough. */
 ULONG wrp_wps_store_write( WPObject *obj, unsigned char *buf, ULONG cap );

@@ -41,7 +41,6 @@ ADR-0243 says what 1.0 promises, and `targets/api_marks.toml` marks each call. W
     The desktop server knows whose window it is, and could hold it.
   - [ ] **Ctrl+C at a terminal** ends a packaged text program without its handlers: its anchor ends by it.
   - [ ] **What a killed process leaves running:** a tree's kill or change of priority does not reach what an already ended child had started.
-- [ ] **Files and upgrades:** each format's version, and the data of older releases.
 
 ## Security
 

@@ -460,12 +460,14 @@ fn allowances_of(data: &[u8]) -> Vec<(String, String)> {
         &kept[..kept.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1)]
     } else { data };
     let text = String::from_utf8_lossy(whole);
-    text.lines().filter_map(|l| {
-        let mut w = l.split_whitespace();
-        let (a, b) = (w.next()?.to_ascii_lowercase(), w.next()?.to_ascii_lowercase());
-        (w.next().is_none() && crate::wap::manifest::check_id(&a).is_ok() && crate::wap::manifest::check_id(&b).is_ok())
-            .then_some((a, b))
-    }).take(MAX_ALLOWED_STARTS).collect()
+    text.lines().filter_map(allowance_of).take(MAX_ALLOWED_STARTS).collect()
+}
+
+/// The allowance in `line`, if it is one.
+fn allowance_of(line: &str) -> Option<(String, String)> {
+    let mut w = line.split_whitespace();
+    let (a, b) = (w.next()?.to_ascii_lowercase(), w.next()?.to_ascii_lowercase());
+    (w.next().is_none() && crate::wap::manifest::check_id(&a).is_ok() && crate::wap::manifest::check_id(&b).is_ok()).then_some((a, b))
 }
 
 /// Whether the user allowed package `starter` to start package `id`.
@@ -475,7 +477,9 @@ pub fn start_allowed(dir: &std::path::Path, starter: &str, id: &str) -> bool {
 }
 
 /// Record (`allow`) or take back the user's allowance for `starter` to
-/// start `id`, under the keys directory's lock, the file replaced whole.
+/// start `id`, under the keys directory's lock, the file replaced whole. The
+/// file has no version: a line that is no allowance, a later Warpine's most
+/// likely, stays as it is (ADR-0252).
 pub fn set_start_allowed(dir: &std::path::Path, starter: &str, id: &str, allow: bool) -> Result<(), String> {
     // IDs are lower case; the user may type them otherwise.
     let (starter, id) = (&starter.to_ascii_lowercase(), &id.to_ascii_lowercase());
@@ -489,7 +493,14 @@ pub fn set_start_allowed(dir: &std::path::Path, starter: &str, id: &str, allow: 
         if all.len() >= MAX_ALLOWED_STARTS { return Err(format!("at most {MAX_ALLOWED_STARTS} allowances")); }
         all.push(pair);
     }
-    let text: String = all.iter().map(|(a, b)| format!("{a} {b}\n")).collect();
+    let others = match std::fs::read_to_string(dir.join(ALLOWED_STARTS)) {
+        Ok(t) if t.len() > MAX_ALLOWED_STARTS_BYTES => return Err(format!("{}: too large", dir.join(ALLOWED_STARTS).display())),
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{}: {e}", dir.join(ALLOWED_STARTS).display())),
+    };
+    let text: String = others.lines().filter(|l| !l.trim().is_empty() && allowance_of(l).is_none()).map(|l| format!("{l}\n"))
+        .chain(all.iter().map(|(a, b)| format!("{a} {b}\n"))).collect();
     let tmp = dir.join(format!("{ALLOWED_STARTS}.new"));
     std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, dir.join(ALLOWED_STARTS)))
         .map_err(|e| format!("{}: {e}", dir.display()))
@@ -1641,6 +1652,14 @@ mod tests {
         assert!(!start_allowed(&keys, "org.example.a", "org.example.v"), "taken back");
         assert!(start_allowed(&keys, "org.example.b", "org.example.v"), "the other kept");
         assert!(set_start_allowed(&keys, "../x", "org.example.v", true).is_err(), "not an ID");
+        // What a later Warpine wrote there stays (ADR-0252).
+        let file = keys.join(ALLOWED_STARTS);
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, format!("{text}org.example.a org.example.v until 2030\n")).unwrap();
+        set_start_allowed(&keys, "org.example.c", "org.example.v", true).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("org.example.a org.example.v until 2030\n") && text.contains("org.example.c org.example.v\n"), "{text}");
+        assert!(!start_allowed(&keys, "org.example.a", "org.example.v"), "but allows nothing here");
         // A line that is not two IDs is left out.
         std::fs::write(keys.join(ALLOWED_STARTS), "junk\norg.example.c org.example.d extra\norg.example.e org.example.f\n").unwrap();
         assert_eq!(allowed_starts(&keys), vec![("org.example.e".to_string(), "org.example.f".to_string())]);

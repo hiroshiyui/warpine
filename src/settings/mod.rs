@@ -56,7 +56,10 @@ pub fn file_path() -> Option<PathBuf> {
 }
 
 /// Read the settings at `path`: `Ok(None)` without a file.
-pub fn read(path: &Path) -> Result<Option<Settings>, String> {
+pub fn read(path: &Path) -> Result<Option<Settings>, String> { read_with(path, file::parse) }
+
+/// [`read`], the file's text taken by `parse`.
+fn read_with<T>(path: &Path, parse: impl Fn(&str) -> Result<T, String>) -> Result<Option<T>, String> {
     use std::io::Read;
     let file = match std::fs::File::open(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -67,16 +70,18 @@ pub fn read(path: &Path) -> Result<Option<Settings>, String> {
     // may grow between the two (full review 2026-12-17).
     let mut data = Vec::new();
     file.take(MAX_FILE + 1).read_to_end(&mut data).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(why) = file::later_format(&data) { return Err(format!("{}: {why}", path.display())); }
     if data.len() as u64 > MAX_FILE { return Err(format!("{}: larger than {MAX_FILE} bytes", path.display())); }
     let text = String::from_utf8(data).map_err(|_| format!("{}: not UTF-8", path.display()))?;
-    file::parse(&text).map(Some).map_err(|e| format!("{}: {e}", path.display()))
+    parse(&text).map(Some).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 static CURRENT: OnceLock<Settings> = OnceLock::new();
 
 /// This process's settings, read at the first call (before any
 /// confinement): a missing file gives the defaults, a bad one the defaults
-/// with a warning, so a broken file never keeps a program from starting.
+/// with a warning, so a broken file never keeps a program from starting
+/// (a newer Warpine's does, in `start::take_settings`: ADR-0252).
 /// Its `values` reach their readers as variables (`start.rs`); its drives
 /// and packages are taken from here.
 pub fn current() -> &'static Settings {
@@ -96,7 +101,9 @@ fn find() -> Result<Settings, String> {
     if crate::namespace::inside() { return Ok(passed(PASSED_DRIVES_ENV).unwrap_or_default()); }
     let Some(path) = file_path() else { return Ok(Settings::default()) };
     if out_of_reach(&path) && let Some(settings) = passed(PASSED_SETTINGS_ENV) { return Ok(settings); }
-    Ok(read(&path)?.unwrap_or_default())
+    let Some((settings, left_out)) = read_with(&path, file::parse_known)? else { return Ok(Settings::default()) };
+    for why in left_out { log::warn!("[settings] {}: {why}; left out", path.display()); }
+    Ok(settings)
 }
 
 /// Whether this process may not open the file at `path` (a program a
@@ -409,8 +416,12 @@ pub fn apply(settings: &mut Settings, change: Change, drive_c: &Path) -> Result<
             // A file the user granted it through the portal goes too.
             let stored = crate::permission_store::dir_beside(&crate::loader::crash_dump::crash_dir())
                 .filter(|_| crate::permission_store::is_file_path(&grant))
-                .and_then(|dir| crate::permission_store::update(&dir, &id, |s| s.take(&grant)).ok())
-                .unwrap_or(false);
+                .map_or(Ok(false), |dir| crate::permission_store::update(&dir, &id, |s| s.take(&grant)));
+            // The override goes even where the files granted cannot be read.
+            let stored = match stored {
+                Err(e) if before != after => return Ok(format!("{id}: the override {grant} is forgotten; the files granted to it are not looked at ({e})")),
+                stored => stored?,
+            };
             match (before != after, stored) {
                 (false, false) => return Err(format!("{id}: {grant} is neither an override nor a file granted to it")),
                 (true, false) => format!("{id}: the override {grant} is forgotten"),

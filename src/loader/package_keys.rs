@@ -22,9 +22,12 @@
 use std::path::{Path, PathBuf};
 
 use crate::wap::pgp::{self, Certificate, Signer};
+use crate::kept_format::{later, needs_newer};
 use crate::wap::sig::{self, Checked, Status};
 
 const HEADER: &str = "warpine-package-key 2";
+const NAME: &str = "warpine-package-key";
+const FORMAT: u32 = 2;
 const OPENPGP: &str = "openpgp ";
 const TRUSTED: &str = "trusted";
 const CERTIFICATE_PREFIX: &str = ".cert-";
@@ -159,6 +162,8 @@ impl PackageKeys {
         crate::wap::manifest::check_id(id)?;
         let file = self.dir.join(id);
         let Some(bytes) = read(&file, MAX_RECORD)? else { return Ok(None) };
+        let first = bytes.split(|&b| b == b'\n').next().and_then(|l| std::str::from_utf8(l).ok()).unwrap_or("");
+        if let Some(version) = later(first, NAME, FORMAT) { return Err(format!("{}: {}", file.display(), needs_newer(version, FORMAT))); }
         std::str::from_utf8(&bytes).ok().and_then(Record::parse).map(Some).ok_or_else(|| format!("{}: not a key", file.display()))
     }
 
@@ -432,7 +437,7 @@ pub mod tests {
         let mut others = store(store_name(&signed(None, Some(2))));
         move_grants(&mut others, &both);
         assert_eq!(others.signer, store_name(&signed(None, Some(2))));
-        assert_eq!(crate::permission_store::Store::parse(&mine.render()), mine, "the name fits the store");
+        assert_eq!(crate::permission_store::Store::parse(&mine.render()), Ok(mine), "the name fits the store");
     }
 
     /// A package cannot start one it signed itself under another's ID by
@@ -492,6 +497,12 @@ pub mod tests {
             assert!(e.contains("not a key") || e.contains("too long"), "{bad:?}: {e}");
         }
         assert!(keys.records()[0].1.is_err());
+        // A newer Warpine's: said so, and kept as it is (ADR-0252).
+        let newer = "warpine-package-key 3\nsomething new\n";
+        std::fs::write(keys.dir().join(ID), newer).unwrap();
+        assert!(keys.judge(ID, &good).unwrap_err().contains("format 3 needs a newer Warpine"));
+        assert!(keys.keep(ID, &good, true).is_err() && keys.set_trust(ID, None).is_err());
+        assert_eq!(std::fs::read_to_string(keys.dir().join(ID)).unwrap(), newer);
         assert!(keys.forget(ID).is_err() && keys.record(ID) == Ok(None), "but it can be forgotten");
         // Another's certificate in its place, and none at all.
         for bad in [certificate("never").to_bytes(), b"junk".to_vec()] {

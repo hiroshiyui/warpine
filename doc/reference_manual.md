@@ -15,20 +15,22 @@ PNG: [`architecture/warpine.png`](architecture/warpine.png).*
 1. [Command-Line Interface](#command-line-interface)
 2. [Process Manager](#process-manager)
 3. [Settings](#settings)
-4. [Environment Variables](#environment-variables)
-5. [Execution Modes](#execution-modes)
-6. [Builtin CMD.EXE Shell](#builtin-cmdexe-shell)
-7. [Virtual Filesystem](#virtual-filesystem)
-8. [Application Packages: the Default Sandbox](#application-packages-the-default-sandbox)
-9. [Logging and Tracing](#logging-and-tracing)
-10. [GDB Debugging](#gdb-debugging)
-11. [Crash Dumps](#crash-dumps)
-12. [API Compatibility Report](#api-compatibility-report)
-13. [What Stays the Same](#what-stays-the-same)
-14. [Implemented APIs](#implemented-apis)
-15. [The WE Platform](#the-we-platform)
-16. [OS/2 Error Codes](#os2-error-codes)
-17. [Guest Memory Layout](#guest-memory-layout)
+4. [Your Files and Upgrades](#your-files-and-upgrades)
+5. [Environment Variables](#environment-variables)
+6. [Execution Modes](#execution-modes)
+7. [Builtin CMD.EXE Shell](#builtin-cmdexe-shell)
+8. [Virtual Filesystem](#virtual-filesystem)
+9. [Application Packages: the Default Sandbox](#application-packages-the-default-sandbox)
+10. [Logging and Tracing](#logging-and-tracing)
+11. [GDB Debugging](#gdb-debugging)
+12. [Crash Dumps](#crash-dumps)
+13. [API Compatibility Report](#api-compatibility-report)
+14. [What Stays the Same](#what-stays-the-same)
+15. [Calls That Are Missing](#calls-that-are-missing)
+16. [Implemented APIs](#implemented-apis)
+17. [The WE Platform](#the-we-platform)
+18. [OS/2 Error Codes](#os2-error-codes)
+19. [Guest Memory Layout](#guest-memory-layout)
 
 ---
 
@@ -197,6 +199,43 @@ No program running in Warpine can read or change the file.
 | A debugger may attach there | for one run only | `--gdb` | none | unix:PATH or a port | none |
 | --gdb may name a TCP port, which every local program can reach | for one run only | `--gdb-tcp` | `WARPINE_GDB_TCP`: `1`, unset | on or off | off |
 <!-- settings:end -->
+
+## Your Files and Upgrades
+
+What you have is apart from Warpine itself, in four folders:
+
+| Folder | What is in it |
+|---|---|
+| `$XDG_DATA_HOME/warpine/drive_c` (`~/.local/share/…`) | Drive C: your files, the profiles `C:\OS2\OS2.INI` and `OS2SYS.INI` with the desktop's objects, installed programs and packages, the packages' data |
+| `$XDG_CONFIG_HOME/warpine` (`~/.config/…`) | `settings.toml` |
+| `$XDG_STATE_HOME/warpine-package-keys`, `…/warpine-package-grants` (`~/.local/state/…`) | The keys packages are held to, and what you allowed them |
+| `$XDG_STATE_HOME/warpine-engine-data` | What the input methods learned |
+
+To move to a newer Warpine, install it, and the Workplace Shell and the applications with it (`make -C apps install`). There is nothing to convert.
+
+Every format Warpine keeps has a version (ADR-0252):
+
+| File | Versions read |
+|---|---|
+| A WE program or DLL | 1, 2 |
+| A package's `WAP.TOML` | 1 to 6 |
+| `WAP.SIG`, `.MSG` and `.MET` files, `settings.toml`, profiles, packages' grants, the input methods' `LEARNED.DAT`, the Workplace Shell's state of a file | 1 |
+| A package's recorded key | the one before versions, 2 |
+
+- **An older file opens:** every 1.x reads what v0.7.0 and every release after it wrote. It gets the newer form when a change is written to it that needs one.
+- **A newer file is refused,** with its name and *needs a newer Warpine*, and is not changed.
+  Warpine 0.8.0 and older do not know this rule: they may take a newer file for an empty one.
+  - a program, a package, a message file or a metafile is not loaded;
+  - a package whose recorded key or grants are newer does not start;
+  - with newer settings, or newer profiles on drive C, no program starts. Another profile is `PMERR_INI_FILE_CORRUPT` to the program that opens it;
+  - an input method starts with nothing learned, and keeps nothing (told in its log);
+  - a file or folder whose state a newer Workplace Shell kept has the usual look, and changes to it are not kept;
+  - an archive of the desktop with newer profiles is not put back.
+- **A setting this Warpine does not know** is left out with a warning when a program starts. `warpine --settings` then shows the line and changes nothing.
+
+So an older Warpine from 0.9.0 on may be tried on the same folders. To go back for good, put back a copy of them made before, or remove the file that is named.
+
+---
 
 ## Environment Variables
 
@@ -2647,7 +2686,7 @@ PrfRemoveProgram (104), PrfDestroyGroup (106), PrfAddProgram (109), PrfChangePro
   the lengths including the NUL, `PMERR_BUFFER_TOO_SMALL`, `PMERR_INVALID_PARM` for another system profile, `PL_ALTERED`'s parameters (0, 0).
 - **Format.** Warpine's own text format, not OS/2's binary INI layout (which IBM does not document):
   a `; warpine-profile 1` line, then `["Application"]` sections with `"Key" = "value"` lines; names and values are quoted, with `\\`, `\"`, `\0`, `\t`, `\n`, `\r` and `\xHH` escapes, so binary data is kept exactly.
-  A file in another format (for example a binary INI shipped with a program) fails with `PMERR_INI_FILE_CORRUPT`. Each change replaces the file atomically.
+  A file in another format (for example a binary INI shipped with a program), or in a later version of this one, fails with `PMERR_INI_FILE_CORRUPT`. Each change replaces the file atomically.
 - **Queries.** Names are case-sensitive.
   A string is stored with its NUL; `PrfQueryProfileString` returns the bytes written including the NUL (truncated to the buffer, still NUL-terminated, with `PMERR_BUFFER_TOO_SMALL`) or, for a missing key, the default (no default:
   0 bytes) and records `PMERR_NOT_IN_IDX`.
@@ -3689,7 +3728,7 @@ The time calls take a signed 64-bit count of seconds since 1970-01-01 00:00 UTC 
 | 64 | `WrpNotifyHost(PWRPHOSTNOTE pNote)` | show a notification on the host's desktop (ADR-0171) from "Warpine" for 8 s, through the session's desktop server, or from the program itself with `WARPINE_DESKTOP=local`. The record (`fl` 0): `pszSummary` and `pszBody` (or NULL) in the process codepage, each cut at 255 characters, the body's `&`, `<` and `>` escaped when the host's service reads markup; `hptrIcon`, an icon of this process (`WrpLoadIcon`, `WrpLoadPackageIcon`, `WinLoadPointer`: one made from an image, at most 128 pels a side), shown as the freedesktop specification's `image-data` hint, or `NULLHANDLE`; `pszActions`, the buttons, key and label pairs, each NUL-terminated, ended by an empty string, at most 4 pairs of at most 64 bytes, or NULL. When `hwndNotify` is a window of this process, `WM_WRPHOSTNOTE` (0x0FB1) is posted to it with `mp1` = `ulUser`, as wide as a pointer, and `mp2` = MPFROM2SHORT(`WRPNOTE_ACTION`, the chosen action's number from 1) or MPFROM2SHORT(`WRPNOTE_CLOSED`, the reason: 1 expired, 2 dismissed, 3 closed, 4 undefined), for the 64 latest such notifications. `NO_ERROR` when the host showed it; `ERROR_ACCESS_DENIED` in a package's process (packages notify through `org.warpine.Notifications`); `ERROR_INVALID_PARAMETER` for a NULL or empty summary, a handle that is no such icon, buttons without a window or past their bounds, a window not of this process; `ERROR_BUSY` past 20 in 10 s in the session; `ERROR_NOT_SUPPORTED` without a host notification service or a PM desktop, or with `WARPINE_NOTIFICATIONS=desktop` (the program may show it its own way); `ERROR_GEN_FAILURE` with `WARPINE_NOTIFICATIONS=host` when the host failed (show it nowhere). The Workplace Shell's `org.warpine.Notifications` goes through it, at most 5 in 10 s from one sender, a package's with its icon at 32 pels. Sample: `host_notify_test` |
 | 65 | `WrpQueryPackage(PCSZ pszPackage, PWRPPACKAGE pPackage)` | a Warpine Application Package's identity from its manifest (ADR-0165), for the Workplace Shell, after `cb`: `szId`, `szName` (process codepage), `szVersion`, `szIcon` (an icon library name, empty for an icon file or none), `szProgram` (its path in the package), `szAssocType` and `szAssocFilter` (its `[file-types]`: the types, and `*.EXT` filters of its extensions, joined by commas in the process codepage; only whole items that fit, an item holding `,` or `;` left out), NUL-terminated and cut to their fields (65, 256, 32, 256, 260, 256, 256 bytes). `ERROR_FILE_NOT_FOUND` (or the drive's error), `ERROR_BAD_FORMAT` for a file that is no package or has no valid manifest, `ERROR_FILENAME_EXCED_RANGE` for a program path `szProgram` cannot hold whole, `ERROR_NOT_ENOUGH_MEMORY` for one over 256 MB, `ERROR_INVALID_PARAMETER` for a NULL or unwritable pointer or a `cb` too small |
 | 66 | `WrpBusGetMessage(HBUS, PWRPBUSMESSAGE pMsg, any *pArgs, ULONG ulTimeout)` | the next call or signal, waiting `ulTimeout` ms (0: not at all; `SEM_INDEFINITE_WAIT`), after `cb` (`WRPBUS_CALL` / `WRPBUS_SIGNAL`, the call's id, the sender's unique name, path, interface, member) and its arguments; `ERROR_TIMEOUT` when none came, `ERROR_INVALID_PARAMETER` for a `cb` too small |
-| 67 | `WrpAtThreadEnd(PFNTHREADEND pfn, PVOID pArg)` | `pfn(pArg)` runs on the calling thread when that thread ends (ADR-0248): by returning or `DosExit(EXIT_THREAD)`, the newest routine first, while its message queue is still there, and before the exit list when it is the last thread. Not when `DosKillThread`, or the process's end by another thread, ends it. A routine may add others, and may itself end with `DosExit(EXIT_THREAD)`. `ERROR_INVALID_PARAMETER` for a routine that is none, `ERROR_NOT_ENOUGH_MEMORY` with 1024 of them waiting. The C library destroys C++ `thread_local` objects with it |
+| 67 | `WrpAtThreadEnd(PFNTHREADEND pfn, PVOID pArg)` | `pfn(pArg)` runs on the calling thread when that thread ends (ADR-0248): by returning or `DosExit(EXIT_THREAD)`, the newest routine first, while its message queue is still there, out of its critical section if it was in one, and before the exit list when thread 1 ends as the last thread. Not when `DosKillThread`, or the process's end by another thread, ends it. A routine may add others, and may itself end with `DosExit(EXIT_THREAD)`. `ERROR_INVALID_PARAMETER` for a routine that is none, `ERROR_NOT_ENOUGH_MEMORY` with 1024 of them waiting. The C library destroys C++ `thread_local` objects with it |
 
 **Calls that have ended** (ADR-0246): 12 `WrpQueryPackageInfo`, 23 `WrpBusReceive`, 29 to 31 `WrpShowHostNotification`, `…Icon` and `…Ex`, 33 `WrpIoSubmit`, 34 `WrpIoWait`, 44 `WrpSetSessionCountry` and 45 `WrpIoSubmit2`.
 A program that needs one still starts and gets `ERROR_NOT_SUPPORTED`; what replaces each is under [What Stays the Same](#what-stays-the-same).
@@ -6184,6 +6223,7 @@ A function that is not here cannot fail, and one without an `errno` leaves it as
 | `acos*`, `acosh*`, `asin*`, `cos*`, `fmod*`, `remainder*`, `remquo*`, `sin*`, `sqrt*`, `tan*` | NaN | `EDOM` |
 | `aligned_alloc` | NULL | `EINVAL`, `ENOMEM` |
 | `atanh*` | NaN, or `±HUGE_VAL` | `EDOM`, `ERANGE` |
+| `atof`, `atoi`, `atol`, `atoll` | the nearest number of `strtol`'s, `strtoll`'s or `strtod`'s type | *`ERANGE`* |
 | `calloc`, `malloc`, `realloc` | NULL; `realloc` keeps the block | `ENOMEM` |
 | `cosh*`, `expm1*`, `fdim*`, `hypot*`, `sinh*` | `±HUGE_VAL` | `ERANGE` |
 | `ctime`, `gmtime`, `gmtime_r`, `localtime`, `localtime_r` | NULL | `EOVERFLOW` |
@@ -6200,7 +6240,7 @@ A function that is not here cannot fail, and one without an `errno` leaves it as
 | `fputc`, `fputs`, `putc` | EOF, and `ferror` | `EACCES`, `EBADF`, `EPIPE` |
 | `fread` | fewer elements, and `ferror` | `EACCES`, `EBADF`, *`EOVERFLOW`* |
 | `freopen` | NULL, with the old stream closed | `EACCES`, `EBADF`, `EEXIST`, `EINVAL`, `EMFILE`, `ENAMETOOLONG`, `ENOENT` |
-| `fscanf`, `scanf`, `vfscanf`, `vscanf` | EOF, or fewer values, and `ferror` | `EACCES`, `EBADF` |
+| `fscanf`, `scanf`, `vfscanf`, `vscanf` | EOF, or fewer values, and `ferror` | `EACCES`, `EBADF`, *`ERANGE`* |
 | `fseek` | -1, with the position kept | `EINVAL`, `EOVERFLOW`, `ESPIPE` |
 | `fsetpos` | not 0, with the position kept | `EINVAL`, `ESPIPE` |
 | `ftell` | -1 | `EOVERFLOW`, `ESPIPE` |
@@ -6224,7 +6264,7 @@ A function that is not here cannot fail, and one without an `errno` leaves it as
 | `setlocale` | NULL: no such category or locale | as it was |
 | `setvbuf` | not 0 | *`EINVAL`* |
 | `snprintf`, `sprintf`, `vsnprintf`, `vsprintf` | a negative number | `EOVERFLOW` |
-| `sscanf`, `vsscanf` | EOF, or fewer values | as it was |
+| `sscanf`, `vsscanf` | EOF, or fewer values | *`ERANGE`* |
 | `strdup` | NULL | `ENOMEM` |
 | `strftime` | 0 | `ERANGE` |
 | `strtod`, `strtof`, `strtold` | `±HUGE_VAL`, or what is left of a number too small | `ERANGE` |
@@ -6233,7 +6273,7 @@ A function that is not here cannot fail, and one without an `errno` leaves it as
 | `timespec_get` | 0: a base other than `TIME_UTC` | as it was |
 | `tmpfile` | NULL | `EMFILE` |
 | `tmpnam` | NULL | as it was |
-| `ungetc` | EOF: a byte waits already | as it was |
+| `ungetc` | EOF: a byte waits already, or a stream not opened to read | as it was |
 | every function that takes memory or calls OS/2 | | `EBUSY`, *`EEXIST`*, `EINTR`, *`EIO`*, `EMFILE`, `ENOMEM`, `ENOSPC`, `EROFS`, `EXDEV` |
 
 <!-- libc-errors:end -->
@@ -6243,6 +6283,9 @@ A function that is not here cannot fail, and one without an `errno` leaves it as
   The end of a file stays the end until `clearerr`, a seek or `ungetc`, also where more could be read.
 - **Threads:** each stream has a lock, held for the whole of a call: what one `printf` writes stays together.
   `exit` does not wait for it, and one whose thread was killed, or stopped for the exit list, goes to the next thread that wants it.
+  `malloc` has one too. A call in a critical section that has to wait for a lock leaves the section for that time, since the thread it waits for stands still.
+  A thread that `DosSuspendThread` stops in a call keeps its lock until it is resumed, and so does one that leaves a call by `longjmp` or an exception handler, until it ends.
+- **Numbers:** `printf` gives a floating-point number at most 800 digits after the point. `scanf` and `atoi` cut a whole number to the size of an `int` or less, as a cast does.
 - **Sizes:** a WE program's `malloc` gives blocks of 4 GB and more from the reservation area, as far as its memory goes (`WARPINE_HIGH_MEMORY_FRAMES`: 3 GB without it), and smaller ones above 4 GB once there is no room below.
   A 32-bit program reaches positions past 2 GB with `fgetpos` and `fsetpos`, or `DosSetFilePtrL`.
 

@@ -1091,6 +1091,9 @@ static BOOL stored_record( HOBJECT h, const void *rec, ULONG len )
 
 static void corrupt_checks( void )
 {
+    unsigned char *ea;
+    ULONG          cb = 0;
+    BOOL           saved;
     static const HOBJECT base = 0x0002FF00UL;
     unsigned char rec[64];
     ULONG         head[3], words[2];
@@ -1132,6 +1135,18 @@ static void corrupt_checks( void )
            obj && _somIsA( obj, _WPDataFile ) && strlen( _wpQueryType( (WPFileSystem *)obj ) ) < 256 );
     if( obj ) { _wpUnlockObject( obj ); _wpDelete( obj, 0 ); }
     else DosDelete( "WPSJUNK.TXT" );
+    /* A later Warpine's state (ADR-0252): a plain data file, whose state is
+     * not written over when the object is saved. */
+    make_file( "WPSNEWER.TXT", "newer" );
+    wrp_wps_write_ea( "WPSNEWER.TXT", "WARPINE.WPSTATE", "\x57\x57\x50\x4F\2\0\0\0more", 12 );
+    obj = _wpclsQueryObjectFromPath( _WPFileSystem, "WPSNEWER.TXT" );
+    saved = obj && _wpSaveImmediate( obj );
+    ea = wrp_wps_read_ea( "WPSNEWER.TXT", "WARPINE.WPSTATE", &cb );
+    check( "a later Warpine's state: a plain data file, its state left as it is",
+           obj && _somIsA( obj, _WPDataFile ) && !saved && ea && cb == 12 && memcmp( ea, "\x57\x57\x50\x4F\2\0\0\0more", 12 ) == 0 );
+    if( ea ) SOMFree( ea );
+    if( obj ) { _wpUnlockObject( obj ); _wpDelete( obj, 0 ); }
+    else DosDelete( "WPSNEWER.TXT" );
 }
 
 /* libwps's check of its shared state (wpsint.h; ADR-0191 rule 8). */
@@ -4263,6 +4278,15 @@ static void archive_failure_checks( void )
            n == 5 && wrp_wps_archive_list( when ) == 3 && exists( "C:\\OS2\\ARCHIVES\\3\\CONFIG.SYS" ) );
     check( "... and put back over the read-only one",
            wrp_wps_restore_archive( 2 ) == NO_ERROR && exists( "C:\\CONFIG.SYS" ) && !exists( "C:\\CONFIG.SYS.NEW" ) );
+    /* A later Warpine's profile (ADR-0252): no program would start with it. */
+    DosDelete( "C:\\OS2\\ARCHIVES\\3\\OS2.INI" );
+    make_file( "C:\\OS2\\ARCHIVES\\3\\OS2.INI", "; warpine-profile 9\n" );
+    n = wrp_wps_restore_archive( 3 );
+    PrfWriteProfileString( HINI_USERPROFILE, "WpsObjectTest", "AfterRestore", "there" );
+    check( "an archive with a later Warpine's profile: not put back",
+           n == ERROR_BAD_FORMAT && !exists( "C:\\OS2\\OS2.INI.NEW" )
+           && PrfQueryProfileSize( HINI_USERPROFILE, "WpsObjectTest", "AfterRestore", &n ) && n == 6 );
+    PrfWriteProfileData( HINI_USERPROFILE, "WpsObjectTest", NULL, NULL, 0 );
     DosDelete( "C:\\OS2\\ARCHIVES\\1\\WHEN" );
     check( "an archive without its time, never finished: not put back",
            wrp_wps_restore_archive( 1 ) == ERROR_FILE_NOT_FOUND );

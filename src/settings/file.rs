@@ -35,6 +35,8 @@ use super::table::{self, Setting};
 
 /// The settings file's format this Warpine reads and writes.
 pub const FORMAT: &str = "1";
+/// How the error for a later format ends.
+pub const NEWER: &str = "needs a newer Warpine";
 /// The longest volume label (`DosQueryFSInfo`'s `FSINFO.vol`).
 pub const MAX_LABEL: usize = 11;
 /// The smallest and largest desktop sides, in pels.
@@ -247,8 +249,36 @@ pub fn parse_size(s: &str) -> Option<(u32, u32)> {
     Some((side(w)?, side(h)?))
 }
 
+/// The error for a later format in the file's first bytes `data`, whatever
+/// else they hold (ADR-0252): a later file may be larger, or of more of TOML
+/// than is read here. Only a number after this one's is later; anything else
+/// is a damaged file.
+pub fn later_format(data: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(data);
+    let own = text.lines().enumerate().skip_while(|(_, l)| l.trim() != "[settings]").skip(1).take_while(|(_, l)| !l.trim_start().starts_with('['));
+    own.filter_map(|(n, l)| Some((n + 1, l.trim_start().strip_prefix("format")?.trim_start().strip_prefix('=')?))).find_map(|(n, value)| {
+        let value = value.split('#').next()?.trim().trim_matches(['"', '\'']);
+        let later = value.parse::<u32>().is_ok_and(|v| v > FORMAT.parse().expect("a number"));
+        later.then(|| format!("line {n}: format {value:?} {NEWER}"))
+    })
+}
+
 /// Parse the settings file, `Err` naming the first problem and its line.
-pub fn parse(text: &str) -> Result<Settings, String> {
+pub fn parse(text: &str) -> Result<Settings, String> { parse_with(text, &mut |why| Err(why)) }
+
+/// The same for a program's start: a table or key that is not known, a later
+/// Warpine's most likely, is left out and told in the list, and the rest
+/// holds (ADR-0252). Nothing read so may be written back.
+pub fn parse_known(text: &str) -> Result<(Settings, Vec<String>), String> {
+    let mut left_out = Vec::new();
+    let settings = parse_with(text, &mut |why| { left_out.push(why); Ok(()) })?;
+    Ok((settings, left_out))
+}
+
+/// [`parse`], where `unknown` says what becomes of a table or key that is
+/// not known.
+fn parse_with(text: &str, unknown: &mut dyn FnMut(String) -> Result<(), String>) -> Result<Settings, String> {
+    if let Some(why) = later_format(text.as_bytes()) { return Err(why); }
     // The subset's errors name WAP.TOML: given here by line alone.
     let doc = manifest::parse_document(text).map_err(|e| match e.line {
         0 => e.message,
@@ -256,13 +286,13 @@ pub fn parse(text: &str) -> Result<Settings, String> {
     })?;
     let mut settings = Settings::default();
     for (table, keys) in &doc {
-        let unknown = |key: &str, line: usize| Err(format!("line {line}: [{table}] has no key {key:?}"));
+        let no_key = |key: &str, line: usize| format!("line {line}: [{table}] has no key {key:?}");
         if table == "settings" {
             for (key, (value, line)) in keys {
                 match (key.as_str(), value) {
                     ("format", Value::Str(f)) if f == FORMAT => {}
-                    ("format", Value::Str(f)) => return Err(format!("line {line}: format {f:?} needs a newer Warpine")),
-                    _ => return unknown(key, *line),
+                    ("format", _) => return Err(format!("line {line}: [settings] format is not {FORMAT:?}")),
+                    _ => unknown(no_key(key, *line))?,
                 }
             }
         } else if let Some(drive) = drive_of_table(table) {
@@ -276,7 +306,8 @@ pub fn parse(text: &str) -> Result<Settings, String> {
                     ("label", Value::Str(l)) if is_label(l) => label = Some(l.clone()),
                     ("label", _) => return Err(format!("line {line}: [{table}] label is not a volume label")),
                     ("read-only", Value::Bool(b)) => read_only = *b,
-                    _ => return unknown(key, *line),
+                    ("read-only", _) => return Err(format!("line {line}: [{table}] read-only is not true or false")),
+                    _ => unknown(no_key(key, *line))?,
                 }
             }
             let Some(path) = path else { return Err(format!("[{table}] has no path")) };
@@ -298,7 +329,8 @@ pub fn parse(text: &str) -> Result<Settings, String> {
                         }
                         if deny { over.deny = entries.clone() } else { over.allow = entries.clone() }
                     }
-                    _ => return unknown(key, *line),
+                    ("deny" | "allow", _) => return Err(format!("line {line}: [{table}] {key} is not an array")),
+                    _ => unknown(no_key(key, *line))?,
                 }
             }
             let Some(id) = id else { return Err(format!("[{table}] has no id")) };
@@ -315,15 +347,15 @@ pub fn parse(text: &str) -> Result<Settings, String> {
                     if let Some(run) = table::SETTINGS.iter().find(|s| !s.kept() && (s.table_and_key().1 == key || s.option == key)) {
                         return Err(format!("line {line}: {key} is set for one run only, with --{} {}", run.option, run.kind.placeholder()));
                     }
-                    if table::SETTINGS.iter().any(|s| own(&s)) { return unknown(key, *line); }
-                    return Err(format!("line {line}: no table [{table}]"));
+                    unknown(if table::SETTINGS.iter().any(|s| own(&s)) { no_key(key, *line) } else { format!("line {line}: no table [{table}]") })?;
+                    continue;
                 };
                 if !setting.kind.accepts(value) {
                     return Err(format!("line {line}: [{table}] {key} is not {}", in_the_file(setting)));
                 }
                 settings.values.insert(setting.key, value.clone());
             }
-            if keys.is_empty() && !table::SETTINGS.iter().any(|s| own(&s)) { return Err(format!("no table [{table}]")); }
+            if keys.is_empty() && !table::SETTINGS.iter().any(|s| own(&s)) { unknown(format!("no table [{table}]"))?; }
         }
     }
     Ok(settings)
@@ -460,11 +492,40 @@ mod tests {
             ("[high-memory]\nframes = \"513G\"\n", "gigabytes"),
             ("[high-memory]\nsize = \"64G\"\n", "no key"),
             ("[settings]\nformat = \"2\"\n", "newer Warpine"),
+            ("[desktop]\nlater = \"x\"\n[settings]\nformat = \"2\"\n", "newer Warpine"),
             ("[network]\nmode = \"x\"\n", "no table"),
         ] {
             let e = parse(text).expect_err(text);
             assert!(e.contains(what), "{text:?}: {e}");
         }
+    }
+
+    /// A later format is known whatever else the file holds, and nothing but
+    /// a later number is one (ADR-0252).
+    #[test]
+    fn a_later_format_is_known_by_its_line_alone() {
+        for text in ["[settings]\nformat = 2\n", "# x\n\n[settings]\nnew = 1\n  format='10' # later\n", "[[later]]\na.b = { c = -1 }\n[settings]\nformat = \"2\"\n",
+                     "[settings]\r\nformat = \"2\"\r\n"] {
+            assert!(parse(text).unwrap_err().ends_with(NEWER) && parse_known(text).unwrap_err().ends_with(NEWER), "{text:?}");
+        }
+        assert!(later_format(b"[settings]\nformat = \"2\"\n[x]\n\xFF\xFF").is_some(), "not UTF-8");
+        for text in ["[settings]\nformat = \"0\"\n", "[settings]\nformat = \"\"\n", "[settings]\nformat = \"one\"\n", "[settings]\nformat = \"99999999999\"\n"] {
+            let why = parse(text).unwrap_err();
+            assert!(!why.ends_with(NEWER) && why.contains("format"), "{text:?}: {why}");
+        }
+        assert_eq!(later_format(b"[settings]\n[other]\nformat = \"2\"\n"), None, "another table's");
+    }
+
+    /// A program's start leaves out the tables and keys it does not know, and
+    /// keeps the rest, a package's denials above all.
+    #[test]
+    fn a_start_takes_what_it_knows() {
+        let text = "[desktop]\nlater = \"x\"\nscale = 1.5\n[later]\nkey = \"x\"\n[package-1]\nid = \"a.b\"\ndeny = [\"network\"]\nlater = true\n[drive-D]\npath = \"/x\"\nlater = true\n";
+        let (settings, left_out) = parse_known(text).unwrap();
+        assert_eq!(settings, parse("[desktop]\nscale = 1.5\n[package-1]\nid = \"a.b\"\ndeny = [\"network\"]\n[drive-D]\npath = \"/x\"\n").unwrap());
+        assert_eq!(left_out.len(), 4, "{left_out:?}");
+        assert!(parse(text).is_err(), "nothing is written over such a file");
+        assert!(parse_known("[package-1]\nid = \"a.b\"\ndeny = \"network\"\n").is_err(), "a known key's wrong value is an error");
     }
 
     /// Every setting the table keeps is read from the file and written

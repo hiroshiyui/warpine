@@ -30,6 +30,8 @@ use super::{CERTIFICATE_NAME, OPENPGP_NAME, SIGNATURE_NAME};
 
 /// `WAP.SIG`'s first bytes.
 pub const MAGIC: &[u8; 8] = b"WAPSIG1\0";
+/// Where the format's digit is in [`MAGIC`].
+const DIGIT: usize = 6;
 /// `WAP.SIG`'s size.
 pub const SIG_LEN: usize = MAGIC.len() + 32 + 64;
 /// What precedes the digest in the signed message, so a package's
@@ -153,6 +155,9 @@ pub fn encode(sig: &Signature) -> Vec<u8> {
 
 /// A `WAP.SIG` read back.
 pub fn parse(bytes: &[u8]) -> Result<Signature, String> {
+    if bytes.starts_with(&MAGIC[..DIGIT]) && bytes.get(DIGIT).is_some_and(|d| d.is_ascii_digit() && *d > MAGIC[DIGIT]) {
+        return Err(format!("{SIGNATURE_NAME} needs a newer Warpine"));
+    }
     if bytes.len() != SIG_LEN || !bytes.starts_with(MAGIC) {
         return Err(format!("{SIGNATURE_NAME} is not a signature of this format"));
     }
@@ -313,6 +318,8 @@ pub mod tests {
         flipped[SIG_LEN - 1] ^= 1;
         assert!(check(&Archive::parse(&with_sig(files.clone(), flipped)).unwrap()).is_err(), "a flipped bit");
         assert!(check(&Archive::parse(&with_sig(files.clone(), good[..50].to_vec())).unwrap()).unwrap_err().contains("not a signature"));
+        let newer = b"WAPSIG2\0and what comes after".to_vec();
+        assert!(check(&Archive::parse(&with_sig(files.clone(), newer)).unwrap()).unwrap_err().contains("needs a newer Warpine"));
         assert!(parse(&[0u8; SIG_LEN]).is_err(), "no magic");
     }
 

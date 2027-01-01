@@ -486,6 +486,7 @@ impl super::Loader {
         };
         let picture = match super::metafile_codec::decode(&bytes) {
             Ok(picture) => picture,
+            Err(super::metafile_codec::Refusal::Version) => { log::warn!("[pm] the metafile {name} needs a newer Warpine"); return fail(PMERR_INV_METAFILE); }
             Err(refusal) => { log::debug!("  GpiLoadMetaFile: {name}: {refusal:?}"); return fail(PMERR_INV_METAFILE); }
         };
         let mut wm = self.shared.window_mgr.lock_or_recover();

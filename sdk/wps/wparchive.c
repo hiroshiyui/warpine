@@ -21,6 +21,7 @@
 #define INCL_DOSMISC
 #define INCL_DOSDATETIME
 #define INCL_WINSHELLDATA
+#define INCL_WINWINDOWMGR
 #include <os2.h>
 #include <stdio.h>
 #include <string.h>
@@ -221,6 +222,14 @@ ULONG wrp_wps_archive_list( char when[WRP_WPS_ARCHIVES][WRP_WPS_ARCHIVE_WHEN] )
     return( count );
 }
 
+/* Whether `file` opens as a profile: not a later Warpine's, with which no
+ * program would start (ADR-0252), nor a damaged one. */
+static BOOL is_profile( const char *file )
+{
+    HINI hini = PrfOpenProfile( WinQueryAnchorBlock( HWND_DESKTOP ), (PSZ)file );
+    return( hini && PrfCloseProfile( hini ) );
+}
+
 ULONG wrp_wps_restore_archive( ULONG n )
 {
     char   from[CCHMAXPATH], to[CCHMAXPATH], fresh[CCHMAXPATH];
@@ -232,6 +241,10 @@ ULONG wrp_wps_restore_archive( ULONG n )
     /* Without its WHEN file it was never finished. */
     archive_path( from, n, ARCHIVE_WHEN );
     if( !exists( from ) ) return( ERROR_FILE_NOT_FOUND );
+    for( i = 0; i < KEPT; i++ ) {
+        archive_path( from, n, kept[i].name );
+        if( strstr( kept[i].name, ".INI" ) && exists( from ) && !is_profile( from ) ) return( ERROR_BAD_FORMAT );
+    }
     /* Each kept file the archive holds copied beside its place, every one
      * before any is put there, so a full disk changes nothing and a reader
      * finds each whole or not at all (a file the archive lacks stays as it

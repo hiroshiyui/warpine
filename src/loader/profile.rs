@@ -16,7 +16,7 @@ pub use super::profile_text::*;
 pub enum StoreError {
     /// The path is not on a mounted drive or the file cannot be read.
     Open,
-    /// The file is not a Warpine profile.
+    /// The file is not a Warpine profile, or a newer Warpine's.
     Corrupt(ParseError),
     /// The file could not be written.
     Write,
@@ -29,6 +29,11 @@ const TEMP_SUFFIX: &str = ".~wp";
 /// Read a whole file of at most [`MAX_PROFILE_FILE`] bytes; `Ok(None)` when
 /// it does not exist.
 fn read_file(backend: &dyn VfsBackend, rel: &str) -> Result<Option<Vec<u8>>, StoreError> {
+    read_start(backend, rel, usize::MAX)
+}
+
+/// The same, ending once at least `enough` bytes are read.
+fn read_start(backend: &dyn VfsBackend, rel: &str, enough: usize) -> Result<Option<Vec<u8>>, StoreError> {
     let flags = OpenFlags { exist_action: ExistAction::Open, new_action: NewAction::Fail };
     let handle = match backend.open(rel, OpenMode::ReadOnly, SharingMode::DenyNone, flags,
                                     FileAttribute::NORMAL) {
@@ -42,6 +47,7 @@ fn read_file(backend: &dyn VfsBackend, rel: &str) -> Result<Option<Vec<u8>>, Sto
     let result = loop {
         match backend.read(handle, &mut buf) {
             Ok(0) => break Ok(()),
+            _ if data.len() >= enough => break Ok(()),
             Ok(n) if data.len() + n <= MAX_PROFILE_FILE => data.extend_from_slice(&buf[..n]),
             _ => break Err(StoreError::Open),
         }
@@ -212,6 +218,22 @@ pub fn load(dm: &DriveManager, os2_path: &str) -> Result<Profile, StoreError> {
     }
 }
 
+/// The format of the profile at OS/2 path `os2_path`, when a newer Warpine
+/// wrote it (ADR-0252). Its start alone is read.
+pub fn later_at(dm: &DriveManager, os2_path: &str) -> Option<u32> {
+    let (backend, rel) = locate(dm, os2_path).ok()?;
+    later_format(&read_start(backend, &rel, PROFILE_MAGIC.len() * 2).ok()??)
+}
+
+/// The user's or the system's profile on the drive C in host folder `dir`
+/// that a newer Warpine wrote, with its format.
+pub fn newer_on(dir: &std::path::Path) -> Option<(&'static str, u32)> {
+    const DRIVE_C: u8 = 2;
+    let mut dm = DriveManager::new();
+    dm.mount(DRIVE_C, Box::new(super::vfs_hostdir::HostDirBackend::new(dir.to_path_buf()).ok()?));
+    [super::pmshapi::USER_PROFILE_PATH, super::pmshapi::SYSTEM_PROFILE_PATH].into_iter().find_map(|p| Some((p, later_at(&dm, p)?)))
+}
+
 /// Whether a file exists at OS/2 path `os2_path`.
 pub fn exists(dm: &DriveManager, os2_path: &str) -> bool {
     locate(dm, os2_path).is_ok_and(|(backend, rel)| backend.query_path_info(&rel, 1).is_ok())
@@ -244,6 +266,20 @@ mod tests {
         p.set(b"App", b"Blob", &[0, 1, 0xFF, b'"', b'\\', b'\n']);
         p.set(b"Other \"quoted\"", b"k", b"");
         p
+    }
+
+    /// A newer Warpine's profile (ADR-0252) is known by its first line.
+    #[test]
+    fn a_newer_profile_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(newer_on(dir.path()), None);
+        assert_eq!(newer_on(&dir.path().join("none")), None);
+        std::fs::create_dir(dir.path().join("OS2")).unwrap();
+        std::fs::write(dir.path().join("OS2/os2.ini"), PROFILE_MAGIC).unwrap();
+        assert_eq!(newer_on(dir.path()), None);
+        std::fs::write(dir.path().join("OS2/OS2SYS.INI"), format!("; warpine-profile 2\n{}", "\u{FF}".repeat(40_000))).unwrap();
+        assert_eq!(newer_on(dir.path()), Some((crate::loader::pmshapi::SYSTEM_PROFILE_PATH, 2)));
+        assert!(matches!(load(&drive(dir.path()), "C:\\OS2\\OS2SYS.INI"), Err(StoreError::Corrupt(ParseError { reason: NEWER, .. }))));
     }
 
     fn drive(dir: &std::path::Path) -> DriveManager {

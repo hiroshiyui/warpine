@@ -17,7 +17,7 @@
 
 use alloc::vec::Vec;
 
-const MAGIC: &[u8] = b"WBP1";
+pub const MAGIC: &[u8] = b"WBP1";
 const SUM_AT: usize = 4;
 const LENGTH_AT: usize = 8;
 const REST_AT: usize = 12;

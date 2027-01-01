@@ -33,6 +33,7 @@ pub mod po;
 mod cpp;
 pub mod texts;
 pub mod permission_store;
+pub mod kept_format;
 mod package_run;
 pub mod package_trust;
 pub mod package_update;
@@ -355,6 +356,7 @@ fn main() {
     if let Some(code) = commands::run(&args) { std::process::exit(code); }
 
     refuse_past_the_nesting_limit(&args);
+    refuse_a_newer_profile();
 
     // A TCP port only when the user asks for it (ADR-0102 addendum
     // 2026-12-13): a package's process could reach it.
@@ -389,6 +391,16 @@ fn refuse_past_the_nesting_limit(args: &[String]) {
               loader::inherit::MAX_PROCESS_DEPTH,
               args[1..].iter().find(|a| *a != settings::start::END_OF_OPTIONS).map_or("it", String::as_str));
     std::process::exit(loader::inherit::EXIT_NESTING_LIMIT);
+}
+
+/// A drive C whose profiles a newer Warpine wrote runs no program: this one
+/// could read none of its settings and desktop objects, and keep none
+/// (ADR-0252). Looked at by the first process, as `settings::read` is.
+fn refuse_a_newer_profile() {
+    if loader::inherit::StartupInfo::from_parent() || namespace::inside() { return; }
+    let Some((file, version)) = loader::profile::newer_on(&loader::vfs::DriveManager::default_drive_c_path()) else { return };
+    eprintln!("warpine: {file}: {}; not started", kept_format::needs_newer(version, loader::profile::FORMAT));
+    std::process::exit(1);
 }
 
 /// The debugger's address from `--gdb unix:PATH` / `--gdb PORT` (a port only

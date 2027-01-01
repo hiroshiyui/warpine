@@ -233,6 +233,8 @@ enum Lookup {
     Found { prefix: Vec<u8>, text: Vec<u8> },
     NoFile(NoFile),
     BadFile,
+    /// Made by a newer Warpine's tools (ADR-0252).
+    NewerFile,
     NoMessage,
 }
 
@@ -245,6 +247,7 @@ fn failure_text(lookup: &Lookup, file: &[u8], number: u32, cp: u32) -> Option<(u
         Lookup::NoFile(NoFile::Missing) => (ERROR_FILE_NOT_FOUND, say(texts::MSG_NO_FILE)),
         Lookup::NoFile(NoFile::Unreadable) => (ERROR_MR_UN_ACC_MSGF, say(texts::MSG_UNREADABLE)),
         Lookup::BadFile => (ERROR_MR_INV_MSGF_FORMAT, say(texts::MSG_BAD_FILE)),
+        Lookup::NewerFile => (ERROR_MR_INV_MSGF_FORMAT, say(texts::MSG_NEWER_FILE)),
         Lookup::NoMessage => (ERROR_MR_MID_NOT_FOUND, say(texts::MSG_NO_MESSAGE)),
     };
     Some((rc, cp_encode(&text, cp)))
@@ -298,6 +301,7 @@ pub(crate) fn message_file_on_drives(drives: &super::mutex_ext::Ordered<super::v
 pub(crate) fn compose_message(bytes: Result<&[u8], NoFile>, file: &[u8], number: u32, table: &[Vec<u8>],
                               translated: &dyn Fn() -> Option<Vec<u8>>, cp: u32) -> (u32, Vec<u8>) {
     let lookup = match bytes {
+        Ok(bytes) if super::msgfile::is_newer(bytes) => Lookup::NewerFile,
         Ok(bytes) => lookup_in(super::msgfile::parse(bytes), number),
         Err(why) => Lookup::NoFile(why),
     };
@@ -638,6 +642,21 @@ mod tests {
         let (rc, text) = get(&l, 0, 128, 1, b"OTHER.MSG");
         assert_eq!(rc, ERROR_FILE_NOT_FOUND);
         assert!(String::from_utf8_lossy(&text).contains("OTHER.MSG"));
+    }
+
+    /// A message file of a later version (ADR-0252) says that, with the
+    /// error of a file that is none.
+    #[test]
+    fn a_newer_message_file_is_named() {
+        use crate::loader::msgfile::{compile, is_newer, parse, write};
+        let mut file = write(&compile(b"APP\nAPP0001E: text\n", 437).unwrap()).unwrap();
+        assert!(!is_newer(&file));
+        file[8] = 2;
+        assert!(is_newer(&file) && parse(&file).unwrap_err().to_string().contains("version 2 needs a newer Warpine"));
+        file[8] = 0;
+        assert!(!is_newer(&file) && parse(&file).is_err());
+        let (rc, text) = failure_text(&Lookup::NewerFile, b"X.MSG", 7, 437).unwrap();
+        assert_eq!((rc, text), (ERROR_MR_INV_MSGF_FORMAT, b"SYS0319: The message file X.MSG needs a newer Warpine.\r\n".to_vec()));
     }
 
     /// ADR-0236: each message in the first of the user's languages that has

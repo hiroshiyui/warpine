@@ -808,6 +808,8 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 
 ## Other
 
+- **Files of later versions** (ADR-0252, Warpine's own): one is refused and never written over; `PMERR_INI_FILE_CORRUPT` for a profile, `ERROR_MR_INV_MSGF_FORMAT` for a message file, `PMERR_INV_METAFILE` for a metafile.
+- **A lock of the C library wanted in a critical section** (ADR-0248, Warpine's own): the section is left while it is waited for.
 - **libc++'s configuration** (ADR-0103, Warpine's own):
   `__config_site` without threads, a monotonic clock, the file system, the random device, localization, wide characters, modules and time zones;
   `type_info` compared by name (`_LIBCPP_TYPEINFO_COMPARISON_IMPLEMENTATION` 2, as `sdk/libcxx/typeinfo.cc` does across modules); the hardening mode none, a check a program turns on trapping (`__assertion_handler`);

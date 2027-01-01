@@ -14,6 +14,8 @@ mod compose;
 mod convert;
 #[path = "../../common/kept.rs"]
 mod kept;
+#[path = "../../common/newer.rs"]
+mod newer;
 mod learned;
 mod words;
 
@@ -33,12 +35,12 @@ const _: () = assert!(compose::VK_BACKSPACE as u32 == sys::VK_BACKSPACE && compo
 
 struct Files;
 impl Keeper for Files {
-    fn keep(&mut self, what: &[u8]) { kept::write(what); }
+    fn keep(&mut self, what: &[u8]) { kept::write(learned::HEAD.as_bytes(), what); }
 }
 
 fn composer() -> Result<Composer<Files>, String> {
     let words = kept::beside("WORDS.TXT", MAX_WORDS)?;
-    let learned: Option<Vec<u8>> = kept::read(|file| learned::is_whole(file).then(|| file.into()));
+    let learned: Option<Vec<u8>> = kept::read(learned::HEAD.as_bytes(), |file| learned::is_whole(file).then(|| file.into()));
     Composer::new(&words, learned.as_deref(), Files).map_err(|_| "WORDS.TXT: damaged".to_string())
 }
 

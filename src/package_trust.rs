@@ -257,6 +257,8 @@ fn trust(keys: &PackageKeys, grants: Option<&std::path::Path>, package: &str, fi
         if signer.fingerprint != fingerprint {
             return Err(format!("package {id} is signed by another key, {}", pgp::grouped(&signer.fingerprint)));
         }
+        // Grants that cannot be read stop it before anything is kept.
+        if let Some(dir) = grants { crate::permission_store::load(dir, &id)?; }
         keys.keep(&id, &signed, false)?;
         // Its grants move with the ID now: the next version may not carry
         // the old signature any more.
@@ -383,7 +385,7 @@ mod tests {
         let old = crate::loader::package_keys::store_name(&signed(None, Some(1)));
         crate::permission_store::update(&grants, ID, |s| { s.signer = old; s.allow(&["network".into()]); }).unwrap();
         assert!(said(&format!("--trust-package X.WAP {print}")).contains("is trusted"));
-        let store = crate::permission_store::load(&grants, ID);
+        let store = crate::permission_store::load(&grants, ID).unwrap();
         assert!(store.signer == crate::loader::package_keys::store_name(&good) && store.allowed == ["network"], "its grants moved: {store:?}");
         let listed = said("--list-package-keys");
         assert!(listed.contains(&print) && listed.contains("trusted: yes") && listed.contains("name:    good (the signer's own claim)") && listed.contains("2026-01-01"), "{listed}");

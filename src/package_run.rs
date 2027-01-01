@@ -43,13 +43,14 @@ fn kept_grants_text(permissions: &wap::manifest::Permissions) -> String {
 }
 
 /// What the store in `dir` grants package `id`, signed as `signed` says:
-/// nothing when the grants are another signer's. Changes nothing: the
-/// package may yet be refused.
-fn granted_before(dir: Option<&Path>, id: &str, signed: &wap::sig::Checked) -> permission_store::Store {
-    let mut store = dir.map(|d| permission_store::load(d, id)).unwrap_or_default();
+/// nothing when the grants are another signer's, an error when a newer
+/// Warpine wrote them (ADR-0252). Changes nothing: the package may yet be
+/// refused.
+fn granted_before(dir: Option<&Path>, id: &str, signed: &wap::sig::Checked) -> Result<permission_store::Store, String> {
+    let mut store = dir.map_or_else(|| Ok(Default::default()), |d| permission_store::load(d, id))?;
     loader::package_keys::move_grants(&mut store, signed);
     store.begin_run(&loader::package_keys::store_name(signed));
-    store
+    Ok(store)
 }
 
 /// The files (path, whether to write) package `id` keeps from earlier
@@ -355,8 +356,8 @@ impl<'a> Start<'a> {
     /// The same, naming the package.
     fn refuse(&self, why: impl Display) -> ! { self.fail(format_args!("{}: {why}", self.id())) }
 
-    /// The same for another version of it that is installed, told on the
-    /// desktop too.
+    /// The same for another version of it that is installed, or a newer
+    /// Warpine's record of its grants, told on the desktop too.
     fn refuse_version(&self, why: &str) -> ! {
         if self.place == Place::Desktop && let Some(s) = &self.services { package_trust::refused_on_desktop(s, &self.package.manifest.name, why); }
         self.refuse(format_args!("not started: {why}"))
@@ -413,7 +414,8 @@ impl<'a> Start<'a> {
         // and its namespace hold those files from the start. The store is
         // outside every confined process's reach: the process inside the
         // namespaces takes the list from its anchor.
-        let granted_before = granted_before(self.grants_dir.as_deref(), self.id(), &self.package.signed);
+        let granted_before = granted_before(self.grants_dir.as_deref(), self.id(), &self.package.signed)
+            .unwrap_or_else(|e| self.refuse_version(&e));
         let manifest = &mut self.package.manifest;
         let asked_for = wap::manifest::dangerous(&manifest.permissions);
         // An engine gets nothing, whatever was granted.

@@ -23,12 +23,28 @@
 // itself, `\\`, `\"`, `\0`, `\t`, `\n`, `\r` and `\xHH` for everything else,
 // so any byte sequence round-trips and the file stays ASCII. The first line
 // identifies the format; a file without it (for example a real OS/2 binary
-// INI file) is reported as corrupt rather than misread.
+// INI file) is reported as corrupt rather than misread, and so is a later
+// format's, which Warpine names at its start (ADR-0252). The version covers
+// the values Warpine itself keeps in a profile, such as the desktop's
+// objects.
 
 use std::collections::HashMap;
 
-/// First line of every profile file Warpine writes.
+use crate::kept_format::later;
+
+/// First line of every profile file Warpine writes: [`NAME`] and [`FORMAT`].
 pub const PROFILE_MAGIC: &str = "; warpine-profile 1";
+const NAME: &str = "; warpine-profile";
+/// The profile format written, and the latest read.
+pub const FORMAT: u32 = 1;
+/// Why a later format is not read.
+pub const NEWER: &str = "written by a newer Warpine";
+
+/// The format of the profile `start` begins, when it is a later one.
+pub fn later_format(start: &[u8]) -> Option<u32> {
+    let first = start.split(|&b| b == b'\n').next()?;
+    later(std::str::from_utf8(first).ok()?, NAME, FORMAT)
+}
 
 /// Largest value a key may hold: "This length should not exceed 64K bytes"
 /// (PM Reference, PrfWriteProfileData).
@@ -191,6 +207,7 @@ impl Profile {
         if text.is_empty() {
             return Ok(profile);
         }
+        if later_format(text).is_some() { return Err(ParseError { line: 1, reason: NEWER }); }
         let mut lines = text.split(|&b| b == b'\n').enumerate();
         let first = lines.next().map(|(_, l)| trim(l)).unwrap_or(&[]);
         if first != PROFILE_MAGIC.as_bytes() {
@@ -394,6 +411,10 @@ mod tests {
     fn parse_rejects_foreign_or_broken_files() {
         // A binary INI file (or anything else) is not misread.
         assert_eq!(Profile::parse(b"\xFF\xFF\xFF\xFF\x14\x00").unwrap_err().line, 1);
+        assert_eq!(Profile::parse(b"; warpine-profile 2\n\xFF\xFF").unwrap_err().reason, NEWER);
+        assert_eq!(later_format(b"; warpine-profile 2\r\n\xFF\xFF"), Some(2));
+        assert_eq!(later_format(PROFILE_MAGIC.as_bytes()), None);
+        assert_eq!(PROFILE_MAGIC, format!("{NAME} {FORMAT}"));
         let bad = |body: &str| Profile::parse(format!("{PROFILE_MAGIC}\n{body}").as_bytes());
         assert_eq!(bad("\"k\" = \"v\"").unwrap_err().reason, "key outside an application");
         assert!(bad("[\"A\"\n").is_err());

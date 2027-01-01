@@ -696,6 +696,14 @@ unsigned char *wrp_wps_record_make( WPObject *obj, ULONG *size )
     return( rec );
 }
 
+BOOL wrp_wps_record_is_newer( const unsigned char *rec, ULONG size )
+{
+    ULONG head[2];
+    if( !rec || size < sizeof( head ) ) return( FALSE );
+    memcpy( head, rec, sizeof( head ) );
+    return( head[0] == WRP_WPS_RECORD_MAGIC && head[1] > WRP_WPS_RECORD_VERSION );
+}
+
 BOOL wrp_wps_record_parse( const unsigned char *rec, ULONG size, char *name,
                            const unsigned char **part, ULONG *part_len )
 {

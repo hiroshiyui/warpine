@@ -24,13 +24,19 @@
 //! ```
 //!
 //! A store written for another signer is not the package's: it is read as
-//! empty. This file has no other dependency than `std`, so the fuzz target
-//! `permission_store` includes it by path.
+//! empty; one a newer Warpine wrote is an error, and stays as it is
+//! (ADR-0252). This file has no other dependency than `std` and
+//! `kept_format.rs`, so the fuzz target `permission_store` includes them by
+//! path.
 
 use std::path::{Path, PathBuf};
 
-/// The first line: the format's name and version.
+use crate::kept_format::{later, needs_newer};
+
+/// The first line: the format's [`NAME`] and [`FORMAT`].
 pub const HEADER: &str = "warpine-grants 1";
+const NAME: &str = "warpine-grants";
+const FORMAT: u32 = 1;
 /// A package's most grants; a new one past it drops the oldest.
 pub const MAX_GRANTS: usize = 256;
 /// A grant's path's longest length (OS/2's `CCHMAXPATH`).
@@ -91,10 +97,12 @@ fn same_path(a: &str, b: &str) -> bool {
 impl Store {
     /// Read a store's text. Lines that are not understood are left out,
     /// as are grants past [`MAX_GRANTS`]; a text without the header is an
-    /// empty store.
-    pub fn parse(text: &str) -> Store {
+    /// empty store, one of a later format an error.
+    pub fn parse(text: &str) -> Result<Store, String> {
         let mut lines = text.lines();
-        if lines.next().map(str::trim_end) != Some(HEADER) { return Store::default(); }
+        let first = lines.next().unwrap_or("");
+        if let Some(version) = later(first, NAME, FORMAT) { return Err(needs_newer(version, FORMAT)); }
+        if first.trim_end() != HEADER { return Ok(Store::default()); }
         let mut store = Store::default();
         for line in lines {
             let line = line.trim_end_matches('\r');
@@ -114,7 +122,7 @@ impl Store {
                 }
             }
         }
-        store
+        Ok(store)
     }
 
     /// The store's text.
@@ -212,28 +220,34 @@ pub fn make_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 /// Package `id`'s store in `dir`: empty when there is none, or it cannot
-/// be read. At most [`MAX_BYTES`] are read.
-pub fn load(dir: &Path, id: &str) -> Store {
+/// be read; an error, naming the file, when a newer Warpine wrote it. At
+/// most [`MAX_BYTES`] are read.
+pub fn load(dir: &Path, id: &str) -> Result<Store, String> {
     use std::io::Read;
-    if !is_store_name(id) { return Store::default(); }
-    let Ok(file) = std::fs::File::open(dir.join(id)) else { return Store::default() };
-    let mut text = String::new();
-    match file.take(MAX_BYTES as u64).read_to_string(&mut text) {
-        Ok(_) => Store::parse(&text),
-        Err(_) => Store::default(),
-    }
+    if !is_store_name(id) { return Ok(Store::default()); }
+    let path = dir.join(id);
+    let Ok(file) = std::fs::File::open(&path) else { return Ok(Store::default()) };
+    let mut text = Vec::new();
+    if file.take(MAX_BYTES as u64).read_to_end(&mut text).is_err() { return Ok(Store::default()); }
+    // The first line alone: what follows in a later format may be anything.
+    let first = text.split(|&b| b == b'\n').next().and_then(|l| std::str::from_utf8(l).ok()).unwrap_or("");
+    let read = match later(first, NAME, FORMAT) {
+        Some(version) => Err(needs_newer(version, FORMAT)),
+        None => String::from_utf8(text).map_or_else(|_| Ok(Store::default()), |t| Store::parse(&t)),
+    };
+    read.map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Change package `id`'s store in `dir` with `change`, under a lock on the
 /// directory, and give what `change` gave. The store is written only when
-/// it changed.
+/// it changed, and never over a newer Warpine's.
 pub fn update<T>(dir: &Path, id: &str, change: impl FnOnce(&mut Store) -> T) -> Result<T, String> {
     use std::os::unix::fs::OpenOptionsExt;
     if !is_store_name(id) { return Err(format!("not a package ID: {id:?}")); }
     make_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let lock = std::fs::File::open(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     lock.lock().map_err(|e| format!("{}: {e}", dir.display()))?;
-    let mut store = load(dir, id);
+    let mut store = load(dir, id)?;
     let before = store.clone();
     let out = change(&mut store);
     if store != before {
@@ -261,13 +275,13 @@ mod tests {
         assert_eq!(s.not_allowed(&["write D:".into(), "write E:".into()]), ["write E:"]);
         let text = s.render();
         assert_eq!(text, "warpine-grants 1\nsigner 12AB 34CD\nallowed network server\nallowed write D:\nkeep rw C:\\DOCS\\A B.TXT\nonce ro D:\\X.CSV\n");
-        assert_eq!(Store::parse(&text), s);
+        assert_eq!(Store::parse(&text), Ok(s));
         let odd = format!("{text}later line\nkeep rx C:\\Y\nkeep rw relative\\path\nonce ro C:\\..\\UP\nkeep ro C:\\OK.TXT\r\n");
-        let read = Store::parse(&odd);
+        let read = Store::parse(&odd).unwrap();
         assert_eq!(read.grants.len(), 3);
         assert!(read.allows("c:\\ok.txt", false) && !read.allows("C:\\OK.TXT", true));
-        assert_eq!(Store::parse("something else\nkeep rw C:\\A\n"), Store::default());
-        assert_eq!(Store::parse(""), Store::default());
+        assert_eq!(Store::parse("something else\nkeep rw C:\\A\n"), Ok(Store::default()));
+        assert_eq!(Store::parse(""), Ok(Store::default()));
     }
 
     /// Grants widen and never narrow; the oldest goes past the limit;
@@ -316,7 +330,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         assert_eq!(update(t.path(), "org.example.app", |s| { s.allow(&["network server".into()]); }), Ok(()));
         assert_eq!(update(t.path(), "org.example.app", |s| s.forget_allowed()), Ok(vec!["network server".to_string()]));
-        assert!(load(t.path(), "org.example.app").allowed.is_empty());
+        assert!(load(t.path(), "org.example.app").unwrap().allowed.is_empty());
     }
 
     /// The stores are files of a directory made for the user alone, named
@@ -328,18 +342,36 @@ mod tests {
         let dir = t.path().join("state/warpine-package-grants");
         assert_eq!(dir_beside(&t.path().join("state/warpine")).as_deref(), Some(dir.as_path()));
         assert_eq!(dir_beside(Path::new("relative/warpine")), None);
-        assert_eq!(load(&dir, "org.example.app"), Store::default());
+        assert_eq!(load(&dir, "org.example.app"), Ok(Store::default()));
         assert_eq!(update(&dir, "org.example.app", |s| { s.begin_run(UNSIGNED); s.put("C:\\A.TXT", true, true) }), Ok(true));
         assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
         assert_eq!(std::fs::metadata(dir.join("org.example.app")).unwrap().permissions().mode() & 0o777, 0o600);
-        assert!(load(&dir, "org.example.app").allows("C:\\A.TXT", true));
-        assert!(!load(&dir, "org.example.other").allows("C:\\A.TXT", false));
+        assert!(load(&dir, "org.example.app").unwrap().allows("C:\\A.TXT", true));
+        assert!(!load(&dir, "org.example.other").unwrap().allows("C:\\A.TXT", false));
         for bad in ["", "../x", "a/b", ".hidden", "a b"] {
             assert!(update(&dir, bad, |_| ()).is_err(), "{bad:?}");
-            assert_eq!(load(&dir, bad), Store::default());
+            assert_eq!(load(&dir, bad), Ok(Store::default()));
         }
         // A store longer than the bound is read up to it.
         std::fs::write(dir.join("org.example.big"), format!("{HEADER}\n{}", "keep ro C:\\F\n".repeat(MAX_BYTES / 8))).unwrap();
-        assert_eq!(load(&dir, "org.example.big").grants.len(), 1);
+        assert_eq!(load(&dir, "org.example.big").unwrap().grants.len(), 1);
+    }
+    /// A store a newer Warpine wrote, whatever follows its first line, is
+    /// neither read as empty nor written over (ADR-0252).
+    #[test]
+    fn a_newer_warpines_store_stays_as_it_is() {
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("org.example.app");
+        for rest in [&b"keep rw C:\\A.TXT\n"[..], b"\xFF\xFE", b""] {
+            let bytes = [b"warpine-grants 2\n", rest].concat();
+            std::fs::write(&file, &bytes).unwrap();
+            let e = load(t.path(), "org.example.app").unwrap_err();
+            assert!(e.contains("org.example.app: format 2 needs a newer Warpine"), "{e}");
+            assert_eq!(update(t.path(), "org.example.app", |s| s.put("C:\\B.TXT", true, true)), Err(e));
+            assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        }
+        // Damaged, it is one without grants, as before.
+        std::fs::write(&file, b"warpine-grants 1\n\xFF").unwrap();
+        assert_eq!(load(t.path(), "org.example.app"), Ok(Store::default()));
     }
 }
