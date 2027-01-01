@@ -588,6 +588,8 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **The Landlock sandbox** (ADR-0111): the display and sound paths (tested with SDL's dummy drivers only); the whole runtime directory and `/dev` writable; the library directories executable; the program's directory readable.
 - **Shared memory access** (ADR-0049):
   `ERROR_INVALID_PARAMETER` from `DosRead` / `DosWrite` for a buffer in a block not held; a get or give without `PAG_WRITE` is read-only to that process; asking again keeps the larger access; `DosQueryMem` reports an arena page the process does not hold as `PAG_FREE`.
+  A process holds a block once, however often it got or was given it: the sources disagree: the Control Program Reference's `DosFreeMem` and `DosGetSharedMem` speak of a count of references,
+  while the PM Guide's chapter on dynamic data exchange has the sender give a block, `WinDdePostMsg` give it again and the receiver free it once. A count would leak each such message's block.
 - **No address randomisation in the guest** (ADR-0125): whether OS/2 itself randomised anything is not known.
 - **The host and network databases, the resolver** (TCP32DLL 13–54):
   the host's `/etc/hosts`, `/etc/networks` and `/etc/services` when `%ETC%` has no `HOSTS`, `NETWORKS` or `SERVICES`, and `/etc/resolv.conf` when `%ETC%\RESOLV2` names no server (`RESOLV2` read in `resolv.conf`'s format;
@@ -892,7 +894,9 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   a read open of a FIFO not waiting for a writer (a read then waits for one); a write-only open without a reader retried every 100 ms (`ERROR_PIPE_NOT_CONNECTED` inside, `ERROR_INTERRUPT` on a signal).
 - **TCPIP64's lengths** (Warpine's own): a `size_t` argument above 4 GB saturates at 4 GB − 1 rather than failing with `EINVAL`.
 - **TCPIP32** (ADR-0182, Warpine's own):
-  a TCPIP32 call with a socket address setting the process's sockaddr layout to BSD 4.4, another shared call and `accept_and_recv` only when it has none yet; `tcp_h_errno1`'s place one for each thread, written by a failed look-up and read by `tcp_h_errno` and `herror`; `set_errno` taking `sock_errno`'s numbers or BSD's and 0 clearing; `inet_aton` with a NULL address only checking the string; the def names `tcpip32_<name>`.
+  a TCPIP32 call with a socket address setting the process's sockaddr layout to BSD 4.4, another shared call and `accept_and_recv` only when it has none yet;
+  `tcp_h_errno1`'s place one for each thread, written by a failed look-up and read by `tcp_h_errno` and `herror`; `set_errno` taking `sock_errno`'s numbers or BSD's and 0 clearing; `inet_aton` with a NULL address only checking the string;
+  the def names `tcpip32_<name>`.
   Step 3 (2026-12-16):
   `send_file`'s results 0 / 1 / -1 (the reference's list lost its numbers; AIX's), `file_bytes` -1 for "to the end", `MSG_CLOSE` as its close flag and the file's position kept;
   `accept_and_recv` refusing a `*sock_accex` other than -1 with `SOCEOPNOTSUPP`; `os2_ioctl`'s interface index the host's;

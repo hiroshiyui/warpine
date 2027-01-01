@@ -23,6 +23,11 @@ A source used for a new feature is added here, and named in its ADR.
   [`DosStopSession`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/cp1/1812_L2_DosStopSession.html), and in the [Guide](https://github.com/komh/komh.github.io/tree/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/cp2) `STARTDATA` (pages 531 to 552) and `STATUSDATA` (553 to 556).
   Priorities:
   the Guide's third part ([pages](https://github.com/komh/komh.github.io/tree/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/cp3) 090 and 108), and [`DosGetInfoBlocks`'s example](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/cp1/626_L2H_DosGetInfoBlocksExam.html).
+- How often a process holds a shared block (ADR-0049):
+  the *Control Program Guide and Reference*'s [`DosFreeMem`](https://www.os2.kr/komh/os2books/os2tk45/cp1/547_L2H_DosFreeMemRemarks.html) and [`DosGetSharedMem`](https://www.os2.kr/komh/os2books/os2tk45/cp1/666_L2_DosGetSharedMem.html);
+  the PM Guide on dynamic data exchange:
+  [shared memory objects](https://www.os2.kr/komh/os2books/os2tk45/pm4/1461_L3_SharedMemoryObject.html), [creating one](https://www.os2.kr/komh/os2books/os2tk45/pm4/1473_L3_CreatingaSharedMemor.html), the [client](https://www.os2.kr/komh/os2books/os2tk45/pm4/1482_L3_ClientApplicationSam.html) and [server](https://www.os2.kr/komh/os2books/os2tk45/pm4/1483_L3_ServerApplicationSam.html) samples;
+  the redbook GG24-3774 on [shared memory](https://www.os2.kr/komh/os2books/gg243774/338_L3_SharedMemory.html) (os2.kr).
 - [OS/2 manuals on bitsavers](https://bitsavers.org/pdf/ibm/pc/os2/) — the OS/2 2.0 Technical Library, the Warp 3 *PM Programming Reference*, the *Debugging Handbook* and the 1.x *Programmer's Reference*:
   the chart's dates ([`doc/compat/SOURCES.md`](compat/SOURCES.md), [ADR-0033](adr/0033-generated-compatibility-chart.md)).
 - [IBM OS/2 Warp 4 Toolkit Documents 1](https://archive.org/details/ToolkitDocs1) (Internet Archive,
@@ -93,7 +98,9 @@ the segment calls' prototypes, `DM_*`, `GPIT_*` and the segment errors, ADR-0201
 - [Web Content Accessibility Guidelines (WCAG) 2.2](https://www.w3.org/TR/WCAG22/) (W3C) — the primary accessibility rules (ADR-0208):
   the [relative luminance](https://www.w3.org/TR/WCAG22/#dfn-relative-luminance) and [contrast ratio](https://www.w3.org/TR/WCAG22/#dfn-contrast-ratio) definitions in `gui/contrast.rs`,
   success criteria 1.4.3 (4.5:1, 3:1 for large text), 1.4.11 (3:1 for marks), 1.4.1, 2.1.1 and 2.4.7 for the Shell's palettes.
-- [Open Watcom](https://github.com/open-watcom/open-watcom-v2) — its OS/2 headers and import libraries give the ordinal table ([`doc/os2_ordinals.md`](os2_ordinals.md)) and, in `os2/pmstddlg.h`, the values of the drop messages the SDK took from it (`DM_RENDERPREPARE` and others, round nine follow-ups), and in `uconv.h`, `netdb.h`, `arpa/inet.h`, `sys/socket.h` and `sys/ioctl.h` the prototypes of the rest of UCONV and of TCPIP32's own calls;
+- [Open Watcom](https://github.com/open-watcom/open-watcom-v2) — its OS/2 headers and import libraries give the ordinal table ([`doc/os2_ordinals.md`](os2_ordinals.md)) and, in `os2/pmstddlg.h`,
+  the values of the drop messages the SDK took from it (`DM_RENDERPREPARE` and others, round nine follow-ups), and in `uconv.h`, `netdb.h`, `arpa/inet.h`,
+  `sys/socket.h` and `sys/ioctl.h` the prototypes of the rest of UCONV and of TCPIP32's own calls;
   its compiler builds the test programs; its IPF compiler's [`wipfc` sources](https://github.com/open-watcom/open-watcom-v2/tree/master/bld/wipfc/cpp) and output give the INF / HLP layouts (ADR-0132,
   ADR-0146).
 - The PM Reference on printers (round seventy-four, ADR-0238):

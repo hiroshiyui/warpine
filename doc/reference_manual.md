@@ -1678,6 +1678,7 @@ two programs started on their own share them, unless one runs with `WARPINE_SESS
 they live in the shared arena, the top 32 MB of every process's guest memory (`0x0E000000`–`0x0FFFFFFF`), at the same address in each process.
 `DosGetNamedSharedMem` needs an access bit (`ERROR_INVALID_PARAMETER`) and a `\SHAREMEM\` name (`ERROR_INVALID_NAME`; an unknown name is `ERROR_FILE_NOT_FOUND`).
 `DosGetSharedMem` needs an access bit and a block allocated with `OBJ_GETTABLE` (`ERROR_ACCESS_DENIED`; an address that is not a block is `ERROR_INVALID_ADDRESS`, unverified).
+A process holds a block once, however often it got or was given it: one `DosFreeMem` lets go of it (unverified).
 `DosGiveSharedMem` reaches any live process of the session, including a child that `DosExecPgm` has just started; the giver must hold the block.
 A block lasts while some process holds it:
 `DosFreeMem` lets it go (a second time is `ERROR_INVALID_ADDRESS`), and so does the end of the process, even a killed one.
