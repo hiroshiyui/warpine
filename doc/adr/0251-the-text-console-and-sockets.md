@@ -120,3 +120,34 @@ By the twelve factors (https://12factor.net/): every wait can be ended, so a pro
 [so_cancel](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/tcppr/204_L2_so_cancel.html),
 [recv](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/tcppr/193_L2_recv.html) and the other calls' pages;
 the values of `MSG_*` from Open Watcom's `h/os2/sys/socket.h`.
+
+## Addendum 2027-01-01: as built (round 9)
+
+All eight decisions are built. `console_errors` and `socket_errors` show each error that a program can provoke at both widths; the others name a unit test.
+
+**Made exact:**
+
+- **The order of the checks:** the handle, then a program without a screen, then an open pop-up.
+- **The keyboard's bond:** a thread that has bound one handle and reads handle 0 is refused (`ERROR_KBD_FOCUS_REQUIRED`), as is its second `KbdGetFocus`. Waiting, it would wait for itself. Another thread waits, as decided.
+- **`VioModeUndo`'s reserved word** is `ERROR_VIO_BAD_RESERVE`, as its page says; its siblings' pages name other errors.
+- **`VioShowBuf` before `VioGetBuf`** is ignored, as its page says. ADR-0135 made it an error.
+- **A time limit** (`SO_RCVTIMEO`, `SO_SNDTIMEO`) holds for each wait, and not for `connect`.
+- **`SO_LINGER`:** `soclose` waits in Warpine too, until the other side has what was sent, and only for a blocking socket, as BSD's.
+- **Errors of the host without a number in `<nerrno.h>`** become the nearest one (`errno_to_soce`); what ICMP tells of an earlier packet may come from any call, and is listed once for all.
+- **A call held to the list** in a debug build:
+  a console call by its return code, a socket call by the error it set for `sock_errno` or `h_errno`, and `getaddrinfo` and `getnameinfo` by their answer.
+  A call cut short by the process's end is not looked at.
+
+**Found while the samples were written, and repaired:**
+
+- `readv` and `writev` left their `iovec`s as they were. Their pages have them move on, as `sendmsg` and `recvmsg` do.
+  They now take 16 MB a call instead of 64 KB (Warpine's own limit).
+- A name server at whose address nobody listens was waited for in full.
+- `SO_RCVLOWAT` counted only what the host still held, so that a receive could wait for bytes it had taken already.
+- `KbdOpen` took longer with every handle; opening all of them took minutes.
+
+**Left open** (`doc/TODOs.md`): a window for a detached program's pop-up; `DosExecPgm` during a pop-up, which the page forbids without naming an error; `KbdSetCustXt`'s table.
+
+**The key record a child's relay reads** (ADR-0014) is 12 bytes, as it carries the key's time.
+
+**Warpine's choices (unverified)** are in `doc/unverified.md`, *Text console, its handles and states* and *Sockets' waits*.

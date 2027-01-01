@@ -25,9 +25,8 @@ ADR-0243 says what 1.0 promises, and `targets/api_marks.toml` marks each call. W
   five of UCONV, `bsdselect` and 19 of TCPIP32.
   Each gets a prototype, or is no longer marked stable.
 - [ ] **The record's gaps:** the bodies of inline functions (the VIO, KBD and MOU wrappers), and the C++ headers.
-- [ ] **`h_errno` for WE programs:** TCPIP64 has no `tcp_h_errno`, so a WE program cannot ask why a name was not found but by `getaddrinfo`.
 - [ ] **Each stable call's parameters, limits and errors** against the public references, with tests:
-  the kernel's and PM's are done (`targets/call_errors.toml`, ADR-0247, 0249, 0250); left are console, sockets, the C library.
+  the kernel's, PM's, the console's and the sockets' are done (`targets/call_errors.toml`, ADR-0247, 0249 to 0251); left is the C library.
   A stub among them that reports success for nothing done should fail instead.
   - [ ] **Found by the calls under abuse** (ADR-0244 addendum):
     - messages to controls with wrong parameters are not made yet (`WinSendMsg` to list boxes, entry fields, containers …);
@@ -405,8 +404,10 @@ stage 7, the on-screen keyboard, since round seventy-seven)
   - [ ] The rest of the Command Reference's table (ADR-0139 addendum, round eight C7):
     the Baltic, Albanian, Bosnian, Estonian and Turkish ones (SQ, BA, EE, LV, LT, TR) need their codepages (775, 857 …) and, for the Baltic ones, the macron as a dead accent (the Latin-2 CZ, SK, HU, HR, SL, PL 214 / 457 and RO are there since round nine C2);
     the Cyrillic, Greek, Hebrew, Arabic and Thai ones (BG, MK, RU 441 / 443, SR, GK, HE, AR, TH) need a second (national) shift state; TW a DBCS input method; IS and CF a description of OS/2's own keyboard (Canada's French one has several).
-  - [ ] Reading `KbdSetCustXt`'s table (its format, the Set Code Page IOCTL's, has no public description at hand).
+  - [ ] Reading `KbdSetCustXt`'s table (its format, the Set Code Page IOCTL's, has no public description at hand); the call is provisional until then (ADR-0251).
 - [ ] **VIO**
+  - [ ] A window for a detached program's pop-up (`VioPopUp` there fails with `ERROR_VIO_DETACHED`, ADR-0251).
+  - [ ] `DosExecPgm` during a pop-up is not refused; `VioPopUp`'s page says it may not be called then, without naming an error.
   - [ ] Printing the screen (PrtSc, Ctrl+PrtSc), to the PDF printer (ADR-0202).
   - [ ] Advanced VIO's rest (round eight C9 built the presentation spaces, `avio.rs`):
     the cursor drawn in an associated window (`VioSetCurType` on a space), the attribute formats past the VGA one, `VioCreateLogFont` / `VioQueryFonts` / `VioQuerySetIds` / `VioDeleteSetId` (VIOCALLS 60, 64, 62, 57), and `WinDefAVioWindowProc`.

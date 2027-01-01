@@ -505,6 +505,13 @@ CMD's `TYPE`, redirection and joins use it; `ModuleFile::OnDrive` loads a drive'
 a length byte, then the address; a round trip through both directions). Tests:
 the module's own, `bsd44_sockaddrs_bind_and_come_back_in_their_layout`, `ipv6_datagrams_over_loopback` (skipped without `::1`), and `samples/socket44_test` (built with Open Watcom's own headers; `bsd44_sockaddrs_from_open_watcoms_headers`).
 
+`sock_io.rs` (ADR-0251) is a program's socket, `Sock`: a host descriptor that never blocks, and what the program chose for it (`Modes`: blocking, `SO_RCVTIMEO`, `SO_SNDTIMEO`, `SO_RCVLOWAT`).
+`Sock::retry` is the one way a call waits:
+the host call is made, and while it would block and the program's call waits, `poll` in slices of 100 ms, with what ends a wait (`Waiting::ends`:
+a signal, `so_cancel`, `soclose`, the process's end) looked at in between.
+The socket table holds `Arc<Sock>`s, so that a descriptor closed by another thread is not given out again while a call uses it.
+`sock_errors.rs` holds each thread's `sock_errno` and `h_errno`.
+
 `netdb_records.rs` (ADR-0181) builds the resolver's records whole in host memory, laid out at the guest address they go to:
 `hostent_image` (the record, the alias and address pointer lists, the addresses, the strings; at most `MAX_HOSTENT_ADDRS` addresses first, the name cut and aliases left out to fit).
 `Loader::write_hostent` writes it into the scratch buffer's 1 KB hostent region (`SCRATCH_HOSTENT_SIZE`); `host_lookup` (in `tcpip.rs`) asks the host's `getaddrinfo` for a name's canonical name and every address of a family; `resolver::hosts_entry_v4` / `hosts_names_by_addr` give a hosts file's.
@@ -2365,7 +2372,7 @@ bundle `id / 16 + 1`, entry `id % 16`) laid out as a USHORT codepage and 16 leng
 - **Threads and interruption:** `end_thread` calls `destroy_queue_windows` before `destroy_mq`, then `free_pending_guest_blocks`.
   The modal loop (`setup_dlg_dispatch`) ends for a killed thread (`queue_thread` → `tid_of_vcpu` → `is_killed`).
   `Conn::write` takes an `interrupt(fresh)` check made only at frame boundaries (`send_frame_or_interrupt`); `np_interrupt` uses `interrupt_restart` with nothing written, `interrupted` after.
-  `so_wait` polls a blocking socket in `SELECT_POLL_SLICE` slices before `accept` / `recv` / `recvfrom` / `send` / `sendto`.
+  A socket call waits by `Sock::retry` (`sock_io.rs`).
 - **Tests:** `pm_window.rs`, `pm_frame.rs`, `pm_paint.rs`, `pm_dialog.rs`, `pm_types.rs`, `npipe.rs`, `tcpip.rs` unit tests; `samples/pm_subclass_test` with a golden picture.
 
 ### Window coordinates and lookups
@@ -2586,7 +2593,8 @@ The renderer queues `MenuSelect` (with the command to post for a choice) and `Me
 ## Text-Mode Console Subsystem
 
 **Modules:**
-`src/loader/console.rs`, `src/loader/viocalls.rs`, `src/loader/vio_text.rs`, `src/loader/vio_lvb.rs`, `src/loader/vio_fullscreen.rs`, `src/loader/vio_font.rs`, `src/loader/kbdcalls.rs`, `src/loader/kbd_line.rs`, `src/loader/kbd_layout.rs`, `src/loader/key_codes.rs`, `src/text_screen.rs`, `src/gui/text_cells.rs`, `src/gui/vio_keys.rs`
+`src/loader/console.rs`, `src/loader/viocalls.rs`, `src/loader/vio_text.rs`, `src/loader/vio_mode.rs`, `src/loader/vio_popup.rs`, `src/loader/vio_lvb.rs`, `src/loader/vio_fullscreen.rs`, `src/loader/vio_font.rs`, `src/loader/kbdcalls.rs`,
+`src/loader/kbd_focus.rs`, `src/loader/kbd_line.rs`, `src/loader/kbd_layout.rs`, `src/loader/key_codes.rs`, `src/text_screen.rs`, `src/gui/text_cells.rs`, `src/gui/vio_keys.rs`
 
 OS/2 text-mode applications use two subsystems: **VIOCALLS** (Video I/O) for screen output and **KBDCALLS** (Keyboard) for input.
 
@@ -2595,6 +2603,8 @@ OS/2 text-mode applications use two subsystems: **VIOCALLS** (Video I/O) for scr
 `begin_popup` / `end_popup` (a `SavedScreen`), and `KbdState`, the logical keyboard's status, codepage, `KbdOpen` handles and the key `KbdPeek` took from standard input (`KbdCharIn` returns it first).
 Every VIOCALLS / KBDCALLS ordinal in the def needs its Pascal argument size in `viocalls_arg_bytes` / `kbdcalls_arg_bytes`:
 the callee removes the arguments (`every_vio_and_kbd_ordinal_has_its_argument_size`).
+
+`vio_mode.rs` has the records of `VioGetMode`, `VioSetMode`, `VioGetConfig` and the cursor's type; `vio_popup.rs` the pop-up's owner, who waits for it and which calls work during one; `kbd_focus.rs` the keyboard's bond to one handle (`KbdFocus::access` says whether a handle reads, waits or is refused), a leaf lock (ADR-0251).
 
 `vio_lvb.rs` is the logical video buffer (ADR-0135):
 `vio_get_buf` allocates one tile per process (an LDT data tile limited to the buffer) and keeps `VioManager::lvb`; `lvb_sync`, run after every VIO call (`viocalls_with`) and before `VioShowBuf`, writes the cells whose screen content differs from `Lvb::seen` into the buffer, so the program's unshown writes elsewhere stay; `vio_show_buf` shows whole cells through `write_cell_str`.
@@ -3016,7 +3026,7 @@ Sample `xcpt_thread_test`.
 - Must-complete sections (ADR-0058):
   `Threads::must_complete_step` keeps a nesting count per thread (`must_complete_by`) and thread 1's in the atomic `must_complete`, which `signal_action` and `interrupt::call_interrupted` check first; `end_thread` forgets the thread's count.
   More interruptible calls:
-  `so_waits_here` / `so_poll` split `so_wait` so `connect` (made `O_NONBLOCK`, `SO_ERROR` after `POLLOUT`) and `so_send_in_slices` (`MSG_DONTWAIT` pieces) wait in slices; `mmpm::wait_or_stop` for `DosBeep` and `MCI_WAIT`;
+  `socket calls wait in slices (`sock_io.rs`); `mmpm::wait_or_stop` for `DosBeep` and `MCI_WAIT`;
   `CmdShell::wait_child` (`try_wait` every `CHILD_POLL`, `SIGTERM`, `KILL_GRACE`) through `interrupt::call_interrupted`, for code that has only `SharedState`; 16-bit calls are bracketed by `begin_call` / `end_call` in `vcpu_loop`.
 - Not done:
   `ERROR_INVALID_PROCID` for PM programs, signals in the modal dialog loop, Ctrl+Break on a terminal (no such key; `SIGQUIT` keeps its default), session-wide focus (each Warpine process gets the keys of its own window or terminal).
@@ -4628,7 +4638,7 @@ The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named
 The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is:
 on a busy disk a session waits for it.
 
-The unit tests (5257: 4972 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 21 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (5296: 5011 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 21 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -4924,14 +4934,15 @@ samples/build_sdk.sh gcc && WARPINE_SAMPLES=gcc cargo test --test integration
 - **What it taught:**
   no access to guest memory while `vmem` or `mem_mgr` is held (`guest_write*`, `guest_output_ok` and long reads take both); no waiting for a thread under the window manager's lock; "cannot look" is no proof that something is gone.
 
-### The errors of the kernel's and PM's calls
+### The errors each call may give
 
-`targets/call_errors.toml` says what becomes of each error on a call's page (ADR-0247, 0249; its head explains the entries).
+`targets/call_errors.toml` says what becomes of each error on a call's page (ADR-0247, 0249 to 0251; its head explains the entries): the kernel's calls, PM's, the text console's and the sockets', WE's (`tcpip64_…`) in tables of their own.
 
-- **A new error** needs its entry, and a line in `samples/kernel_errors` (`E(DosOpen, ERROR_SHARING_VIOLATION, "when", DosOpen(...))`), for a PM call in `samples/pm_errors` (`P(WinSetFocus, PMERR_INVALID_HWND, "when", !WinSetFocus(...))`), or, when no program can provoke it, a unit test named in the entry.
+- **A new error** needs its entry, and a line in `samples/kernel_errors` (`E(DosOpen, ERROR_SHARING_VIOLATION, "when", DosOpen(...))`), for a PM call in `samples/pm_errors` (`P(WinSetFocus, PMERR_INVALID_HWND, "when", !WinSetFocus(...))`), for a console call in `samples/console_errors`, for a socket call in `samples/socket_errors`, or, when no program can provoke it, a unit test named in the entry.
   `tests/integration/kernel_errors.rs` compares both at both widths (`cargo test --test integration kernel_errors::`), and `gen_compat render` writes the manual's list.
 - **Debug builds end the program** at an answer the call's entry does not have (`table_checks.rs`): `DosClose answered 2 (ERROR_FILE_NOT_FOUND), which targets/call_errors.toml does not have for it`.
   Decide first whether the call or the list is wrong; the page decides.
+  A socket call is held to what it left for `sock_errno`, a look-up to `h_errno` (`sock_errors.rs`: both per thread, set by a failure only).
 - **The reader** `loader/call_errors.rs` is shared by the loader, `gen_compat` and the test through `#[path]`, so it names no other module.
 
 ### GUI regression tests
@@ -5142,7 +5153,7 @@ Ordinal-based and name-based export maps. `DllManager` in `SharedState`. `jpos2d
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 5257 unit tests, 728 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 5296 unit tests, 732 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

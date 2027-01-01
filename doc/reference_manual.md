@@ -390,6 +390,7 @@ A terminal, `/dev/null` and a socket as standard output open the window.
 - **Output:** what `DosWrite` and `VioWrtTTY` write goes to standard output as the program wrote it, its escape sequences included, in UTF-8 for the host.
   A child's output stays in its codepage, as OS/2 programs read it: its parent's screen, a file or a pipe on a drive.
 - The other VIO calls change only the 80×25 screen in memory, which the program can read back.
+  A detached program has none: its VIO, KBD and MOU calls answer `ERROR_VIO_DETACHED`, `ERROR_KBD_DETACHED` and `ERROR_MOU_DETACHED` (ADR-0251), `VioPopUp` too; `DosWrite` works.
 - **Input:**
   `DosRead`, `KbdCharIn` and `KbdStringIn` read standard input as data; its end is `DosRead`'s 0 bytes and the end of the built-in CMD.EXE (`echo dir | WARPINE_HEADLESS=1 warpine CMD.EXE`:
   standard input alone does not choose streams).
@@ -1359,8 +1360,7 @@ Two DLLs that import from each other are not linked both ways: what the one load
 The sample `kernel_errors` shows each of them at both widths; one that no program can provoke names the unit test that does.
 Where the call's behaviour and the page differ, the page wins; a later addendum wins over the book, and the remarks over the bare list of errors.
 
-These are the errors of the files' calls, without `ERROR_`; those *in italics* are Warpine's own choice, not on the call's page.
-The other kernel calls are not in the list yet.
+These are the errors, without `ERROR_`; those *in italics* are Warpine's own choice, not on the call's page.
 
 <!-- call-errors:begin (gen_compat render) -->
 
@@ -2134,8 +2134,15 @@ DosQueryCtryInfo (NLS 5), DosQueryDBCSEnv (NLS 6), DosMapCase (NLS 7), DosQueryC
 
 ### Sockets (SO32DLL 30, TCP32DLL 54 APIs)
 
-BSD socket calls on Linux sockets. `soclose` ends the calls of other threads that wait on the socket, with `SOCEBADF`.
-`sock_errno` returns `SOCBASEERR` (10000) plus the BSD error number, as `<nerrno.h>` defines the `SOCE*` codes (`SOCEWOULDBLOCK` 10035).
+BSD socket calls on Linux sockets, which never block: a call tries first, and only when it would block and the program's socket is to wait does Warpine wait and try again (`sock_io.rs`, ADR-0251).
+So a wait ends by data, a signal, `so_cancel` (both `SOCEINTR`), `soclose` in another thread (`SOCENOTSOCK`), `SO_RCVTIMEO` / `SO_SNDTIMEO` or the process's end, and a call that can never succeed fails at once.
+An accepted socket has the listening one's blocking mode and time limits.
+`soclose` with `SO_LINGER` waits likewise, and only for a blocking socket; a signal ends the wait, not the sending.
+`send` and `recv` take `MSG_OOB`, `MSG_PEEK`, `MSG_DONTROUTE`, `MSG_WAITALL` (all the bytes asked for) and `MSG_DONTWAIT` (no wait for this call).
+
+`sock_errno` returns `SOCBASEERR` (10000) plus the BSD error number, as `<nerrno.h>` defines the `SOCE*` codes (`SOCEWOULDBLOCK` 10035); `SO_ERROR` gives the same numbers.
+It and `h_errno` are the calling thread's, and only a failure sets them: after a call that succeeded they say nothing.
+A number that is no socket is `SOCENOTSOCK`; in a WE program `EBADF`, as in POSIX.
 C programs built with the SDK declare the calls through its TCP/IP headers (`<sys/socket.h>` …; TCP/IP 4.0 layouts).
 Socket options use OS/2's BSD numbering (`SOL_SOCKET` 0xFFFF, `SO_REUSEADDR`, `SO_KEEPALIVE`, `SO_LINGER`, `SO_SNDBUF` / `SO_RCVBUF`, `SO_ERROR`, `SO_TYPE`, …, and `TCP_NODELAY`) and are translated, as are `SO_SNDTIMEO` / `SO_RCVTIMEO` (0x1005 / 0x1006, a `struct timeval` of two `long`s, converted to the host's;
 a negative or short one is `SOCEINVAL`), `IPPROTO_IP`'s options as Open Watcom's `netinet/in.h` numbers them (`IP_MULTICAST_IF` 2, `IP_MULTICAST_TTL` 3, `IP_MULTICAST_LOOP` 4,
@@ -2162,7 +2169,6 @@ On return each mask keeps only its ready sockets' bits, and the result is their 
 The result is the number of ready sockets (0 after the timeout); when it is above 0, each number that was not ready is set to -1, as the TCP/IP Programming Reference says.
 Warpine's choices (unverified, ADR-0173):
 a negative count, a timeout below -1 or more than 2048 sockets in all is `SOCEINVAL`; a number that is no open socket, a -1 from an earlier call included, is `SOCENOTSOCK`; a NULL array with a count is `SOCEFAULT`; a timeout leaves the array as it was.
-`bsdselect` (SO32DLL 32, a BSD bit mask) is not provided: the mask cannot hold Warpine's socket numbers.
 
 **Socket addresses and IPv6** (ADR-0181, `sockaddr.rs`). A program's sockaddr is read in either layout:
 BSD 4.3's (a 16-bit `sa_family`, TCP/IP 4.0's and the SDK's) or BSD 4.4's (a `sa_len` byte, then an 8-bit family, as Open Watcom's own `h/os2/sys/socket.h` and `netinet/in.h` declare them), told apart by the second byte; a `sa_len` above the length given is `SOCEINVAL`.
@@ -2204,7 +2210,7 @@ a raw ICMPv6 socket sends and receives the message without an IPv6 header and th
 - SO32DLL: ioctl (8; `FIONBIO`, `FIONREAD`, `SIOCATMARK`; the interface list from the host's interfaces, IPv4, ADR-0181:
   `SIOCGIFCONF` fills `ifc_buf` with whole `ifreq`s, a 16-byte name and the address, and sets `ifc_len` to their bytes, `SIOCGIFADDR`, `SIOCGIFNETMASK`, `SIOCGIFBRDADDR`, `SIOCGIFFLAGS` (`net/if.h`'s `IFF_*`) and `SIOCGIFMTU` (`ifr_mtu`, from the host; Warpine's own number `_IOWR('i', 120, …)`, 0xC0206978, unverified:
   no header we may use numbers OS/2's) answer for the `ifreq`'s named interface, `SOCENXIO` for an unknown name and `SOCEADDRNOTAVAIL` for a broadcast address it has not, numbered as Open Watcom's `sys/sockio.h` numbers them (`_IOWR('i', 33 …)`, the older `OSIOCGIF*` with BSD 4.3's sockaddr too;
-  the SDK's `<sys/ioctl.h>` and `<net/if.h>`); others `SOCEINVAL`), readv (23), writev (24) (at most 1024 vectors and 64 KB, one receive or send), recvmsg (21) and sendmsg (22) (TCP/IP 4.0's BSD 4.3 `msghdr`, `<sys/uio.h>`:
+  the SDK's `<sys/ioctl.h>` and `<net/if.h>`); others `SOCEINVAL`), readv (23), writev (24) (at most 1024 vectors and 16 MB, one receive or send; each vector's address and length move past what was received or sent), recvmsg (21) and sendmsg (22) (TCP/IP 4.0's BSD 4.3 `msghdr`, `<sys/uio.h>`:
   the same limits, to or from `msg_name` when given, the sender written there cut to `msg_namelen`, which then holds its length; the `iovec`s moved past what was received or sent; access rights not passed, `SOCEOPNOTSUPP` for a send with some, unverified).
 - TCP32DLL:
   inet_addr (5; `a`, `a.b`, `a.b.c`, `a.b.c.d`, decimal / octal / hex parts, `INADDR_NONE` for a bad string), inet_network (9), inet_ntoa (10;
@@ -2424,14 +2430,19 @@ The ordinals are those of Open Watcom's `os2386.lib` (`VIO16*` exports), which p
 `VioWrtCellStr` writes 2-byte cells, continues on the next row and stops at the end of the screen.
 The VIO screen's codepage follows `DosSetProcessCp` and `VioSetCp`; `VioGetCp` reports it.
 
+- **Records with a length** (`VIOMODEINFO`, `VIOCONFIGINFO`): the call fills the whole fields within `cb` and says in `cb` how many bytes those are; a `cb` of 2 only asks for the full size.
+- **`VioSetMode`** sets text modes of 16 colours, puts the cursor at the top left and leaves the text; another mode is `ERROR_VIO_MODE`.
+- **`VioSetCurType`** takes scan lines, or percentages of the cell as negative numbers; a width above 1 is `ERROR_VIO_WIDTH`.
 - **Strings** (`VioWrtCharStr`, `VioWrtNChar`, `VioReadCharStr`):
   from (row, col) on, continuing at the start of the next line and stopping at the end of the screen; a write keeps the cells' attributes; `VioReadCharStr`'s length is the buffer size on entry and the count read on return.
   A start off the screen is `ERROR_VIO_ROW` / `ERROR_VIO_COL`.
 - **Scrolls** (`VioScrollUp`, `Dn`, `Lf`, `Rt`): the rectangle only; a corner or line count beyond the screen is its last row or column (so `0, 0, -1, -1, -1` fills the screen with the cell), 0 lines scroll nothing.
 - **Pop-up** (`VioPopUp` / `VioEndPopUp`):
-  the screen itself, saved and put back; option bit 1 keeps it (transparent), otherwise it starts blank with the cursor at the top left; one at a time (`ERROR_VIO_EXISTING_POPUP`, waiting or not), `ERROR_VIO_NO_POPUP` without one.
+  the screen itself, saved and put back; option bit 1 keeps it (transparent), otherwise it starts blank with the cursor at the top left; one at a time:
+  the next one waits for its end (option bit 0) or is `ERROR_VIO_EXISTING_POPUP`; `ERROR_VIO_NO_POPUP` without one.
+  While it is open only the calls its page names work, the others are `ERROR_VIO_ILLEGAL_DURING_POPUP`.
 - **Screen lock** (`VioScrLock` / `VioScrUnLock`):
-  nothing switches Warpine's screen away, so the lock only keeps other threads of the process out (status 1 for one that does not wait, `ERROR_VIO_LOCK` for one that would); `ERROR_VIO_UNLOCK` from a thread that does not hold it.
+  nothing switches Warpine's screen away, so the lock only keeps other threads of the process out (status 1 for one that does not wait, `ERROR_VIO_LOCK` for one that would); any thread of the process ends it, `ERROR_VIO_UNLOCK` without one.
 - **Fonts** (`VioGetFont` / `VioSetFont`):
   the screen's cells are 8 × 16 in modes of up to 30 rows, 8 × 14 up to 34 rows and 8 × 8 beyond (43, 50, 60 rows), or the height a `VioSetMode` record's vertical resolution names (`vres / row`:
   8, 14 or 16); DBCS code pages keep 8 × 16. `VioGetMode` reports `vres` as the rows times that height.
@@ -2444,7 +2455,7 @@ The VIO screen's codepage follows `DosSetProcessCp` and `VioSetCp`; `VioGetCp` r
   The font lasts until the process ends.
 - **Advanced VIO** (`avio.rs`):
   `VioCreatePS` (VIOCALLS 56) makes a presentation space of up to 255 × 255 cells in the VGA-compatible format (0) with one attribute byte (others:
-  `ERROR_VIO_INVALID_PARMS`; the reserved handle must be 0); the VIO calls that write, read, scroll and move the cursor take its handle as `hvio` and work on it in place of the screen (a handle no space has is the screen).
+  `ERROR_VIO_INVALID_PARMS`; the reserved handle must be 0); the VIO calls that write, read, scroll and move the cursor take its handle as `hvio` and work on it in place of the screen (a handle no space has is `ERROR_VIO_INVALID_HANDLE`).
   `VioAssociate` (55) ties it to a window's device context from `WinOpenWindowDC` (another DC: `ERROR_VIO_INVALID_PARMS`; an associated space or DC:
   `ERROR_VIO_ASSOCIATED_DC`, 499; `hdc` 0 unties it); an associated space is drawn into the window after each VIO call on it, from its top-left, in 8 × 16 cells of GNU Unifont in the CGA palette (the attribute's high bit a bright background), from the cell `VioSetOrg` (63) names (`VioGetOrg`, 59); `VioShowPS` (66) draws it again (`hvps` 0, the screen, draws itself).
   `VioGetDeviceCellSize` (58) gives 16 and 8; `VioSetDeviceCellSize` (65) keeps them, "the cell size closest to the specified size".
@@ -2485,14 +2496,14 @@ The key then types the string, for any key; an empty string gives the key back; 
   `VioGetBuf` returns the 16:16 address (an LDT tile of its own, ADR-0134) and length of a buffer of the screen's cells (character, attribute; 4000 bytes at 80 × 25); a program changes it directly and `VioShowBuf(off, cb)` shows those bytes' cells.
   Other VIO output reaches the buffer too:
   after each VIO call (and before `VioShowBuf`) the cells the screen changed are copied into it, so the program's own unshown writes elsewhere stay.
-  `VioShowBuf` before `VioGetBuf` or past the buffer is `ERROR_VIO_INVALID_PARMS`; a length past its end is cut.
+  `VioShowBuf` is ignored before `VioGetBuf`, and `ERROR_VIO_INVALID_PARMS` past the buffer; a length past its end is cut.
   The buffer holds at most 32,767 cells (65,534 bytes, the largest whole-cell length a USHORT holds), so a larger screen no longer reports length 0.
   `VioReadCellStr` refuses a start outside the screen (`ERROR_VIO_ROW` / `ERROR_VIO_COL`), returns the bytes the program wrote (a DBCS character as its lead and trail bytes) with their attributes, and continues on the next line up to the end of the screen, as `VioWrtCellStr` writes.
   `VioGetPhysBuf` returns `ERROR_VIO_EXTENDED_SG`: Warpine has no full-screen session's video memory.
 - **The full-screen protocol** (`vio_fullscreen.rs`, ADR-0135): `VioSavRedrawWait` and `VioModeWait` give their thread the function and block:
   Warpine's screens are never switched away and keep their mode, so no notification comes.
   Another thread's `VioSavRedrawUndo` / `VioModeUndo` ends the wait, taking the function over (`UNDOI_GETOWNER`) or releasing it (`UNDOI_RELEASEOWNER`); the waiting call returns `ERROR_VIO_RETURN` (`UNDOK_ERRORCODE`) or its thread ends (`UNDOK_TERMINATE`).
-  A wait while another thread owns the function is `ERROR_VIO_FUNCTION_OWNED`; an undo with no owner `ERROR_VIO_NO_SAVE_RESTORE_THD` / `ERROR_VIO_NO_MODE_THREAD`; a bad indicator or request `ERROR_VIO_INVALID_PARMS`.
+  A wait while another thread owns the function is `ERROR_VIO_FUNCTION_OWNED`; an undo with no owner `ERROR_VIO_NO_SAVE_RESTORE_THD` / `ERROR_VIO_NO_MODE_THREAD`; a bad indicator or request `ERROR_VIO_INVALID_PARMS`, `VioModeUndo`'s reserved word `ERROR_VIO_BAD_RESERVE`.
 
 ### KBDCALLS (20 APIs)
 
@@ -2530,12 +2541,16 @@ KbdSetCustXt (1), KbdGetCp (3), KbdCharIn (4), KbdSetCp (5), KbdSynch (7), KbdSt
   its call is incomplete, its state in `fsShift`; the next key's gives the accented character, Space the accent, any other key the accent (incomplete) and then the key itself.
   The Latin-2 layouts add the caron, ogonek, breve, double acute, dot above, cedilla and ring as dead accents; Shift with AltGr gives an AltGr letter's capital (PL 457's `Ą`).
   Typed keys are not translated by it: they follow the host's layout (a VIO window takes symbol keys' characters from SDL's key code for the host layout).
-- **`KbdGetHWID`:** an enhanced keyboard, ID 0xAB41, in as much of `KBDHWID` as `cb` gives (at least 4); after **`KbdSetHWID`**, the ID it set (and the word after it when its `cb` covers it).
+- **`KbdGetHWID`:** an enhanced keyboard, ID 0xAB41, in as much of `KBDHWID` as `cb` gives (at least 2); after **`KbdSetHWID`**, the ID it set (and the word after it when its `cb` covers it).
 - **`KbdSetCustXt`** installs a translation table on one handle; the table stays in the caller's memory, and `KbdSetCp` (or `KbdClose`) takes it back (KBD reference).
   Its format is the Set Code Page IOCTL's, which no source Warpine follows describes, so `KbdXlate` keeps the configured layout and the reads the host's (unverified).
 - **`KbdSetFgnd`** succeeds: the reference's priority boost for the keyboard's owner has nothing to act on with host threads (unverified).
 - **Handles:**
-  `KbdOpen` gives logical keyboard handles from 1, `KbdClose` closes them (`ERROR_KBD_INVALID_HANDLE` for others); `KbdGetFocus` / `KbdFreeFocus` check the handle, as every handle reads the one keyboard; `KbdSynch` does nothing.
+  `KbdOpen` gives logical keyboard handles from 1, `KbdClose` closes them; a handle that is neither one of them nor 0, the default keyboard, is `ERROR_KBD_INVALID_HANDLE` in every call. `KbdSynch` does nothing.
+- **Focus** (`kbd_focus.rs`, ADR-0251): `KbdGetFocus` binds the keyboard to one handle until `KbdFreeFocus`, the handle's `KbdClose` or the thread's end.
+  While another thread has it, `KbdGetFocus` waits or is `ERROR_KBD_FOCUS_ALREADY_ACTIVE`, and `KbdOpen` and `KbdClose` wait.
+  Without it handle 0 reads and a handle of `KbdOpen` is `ERROR_KBD_FOCUS_REQUIRED`. While another handle has it, a read of handle 0 that is to wait does, but in the thread that bound the other handle.
+- **`KBDKEYINFO.time`** is when the key was pressed, in milliseconds as `QSV_MS_COUNT` counts them; on streams when it was read.
 
 On streams: a waiting `KbdCharIn` / `KbdStringIn` at the end of standard input ends the process with exit code 0 (Warpine's choice; the KBD reference lists no end-of-input error).
 
@@ -2545,7 +2560,7 @@ MouGetPtrShape (1), MouSetPtrShape (2), MouGetNumMickeys (3), MouGetScaleFact (6
 MouRemovePtr (18), MouGetPtrPos (19), MouReadEventQue (20), MouSetPtrPos (21), MouGetDevStatus (22), MouGetHotKey (4), MouSetHotKey (10), MouDeRegister (14), MouSynch (23, no operation), MouRegister (24), MouSetDevStatus (25),
 MouDrawPtr (26), MouInitReal (27), MouGetThreshold (29), MouSetThreshold (30).
 Positions are text cells. Events come from the VIO window; one mouse handle, a queue of 64 events, 3 buttons.
-`MouOpen` fails with `ERROR_MOUSE_NO_DEVICE` without a window (on streams).
+`MouOpen` takes NULL or the system's pointer driver, `POINTER$` (another is `ERROR_MOUSE_INV_MODULE`), and fails with `ERROR_MOUSE_NO_DEVICE` without a window (on streams).
 The desktop's pointer is the one shown; `MouDrawPtr` and `MouRemovePtr` check their arguments and draw nothing.
 The hot key is a set of buttons 1–3 (`ERROR_MOUSE_INV_PARMS` for other bits).
 `MouGetThreshold` / `MouSetThreshold` keep a `THRESHOLD` (its `usLength` must be at least its size; the device handle 0 or the open one); the levels change nothing, as the host accelerates the pointer.

@@ -510,6 +510,12 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
 - **pm_errors** — The same for PM's calls (ADR-0249, 0250), the errors `WinGetLastError` gives:
   wrong handles, flags, names and memory, a region that clips a space, a thread without a queue; built by GCC at both widths (`pm_errors.exe`, `pm_errors_we.exe`) *Calls:*
   every stable call of PMWIN, PMGPI, PMSHAPI, PMSPL, PMDRAG, PMCTLS and HELPMGR that has an error
+- **console_errors** — The same for the text console's calls (ADR-0251), in a window, the lines in `C:\CONSOLE_ERRORS.OUT`:
+  wrong handles, records, places and memory; the program starting itself detached; threads that wait to redraw the screen or hold its lock; the keyboard's focus; GCC, both widths (`console_errors.exe`, `console_errors_we.exe`) *Calls:*
+  every stable call of VIOCALLS, KBDCALLS and MOUCALLS that has an error
+- **socket_errors** — The same for the socket calls (ADR-0251), what `sock_errno`, `h_errno` or the call itself gives:
+  streams, datagrams, options and modes, names, a name server nobody answers at (32-bit: the program starting itself with an `ETC` of its own); loopback only; GCC, both widths (`socket_errors.exe`, `socket_errors_we.exe`) *Calls:*
+  every call of SO32DLL, TCP32DLL, TCPIP32 and TCPIP64 that has an error
 - **process_control_test** — Priorities of threads, a child and its child; programs ended by one that is not their parent, by a fault and by thread 1's end, and the code each leaves; the tree of a program that waits for its child; the same of a command interpreter; a dump asked for.
   With `package FILE.WAP PROGRAM`: the same for a program in a package (21 checks). GCC, both widths (47 checks) *Calls:*
   DosSetPriority, DosGetInfoBlocks, DosExecPgm, DosWaitChild, DosKillProcess, DosKillThread, DosVerifyPidTid, DosDumpProcess

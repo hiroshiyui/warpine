@@ -33,7 +33,7 @@ A `DosExecPgm` child of a program in an SDL window gets none of its keyboard inp
 
 **Proposed:**
 - While such a child runs, with the console as the parent's handle 0, its standard input is a pipe, announced to it by `WARPINE_KBD_RELAY=<fd>`.
-- The parent moves the keys of its window's queue (`kbd_queue`) into the pipe, one 8-byte record per key:
+- The parent moves the keys of its window's queue (`kbd_queue`) into the pipe, one record per key (12 bytes since ADR-0251, which added its time):
   the character, scan code, shift state and flags of `KBDKEYINFO`. Scan codes and shift state are kept, which terminal bytes would lose.
   The parent's own `KbdCharIn` waits meanwhile.
 - The child's `KbdCharIn` and `KbdStringIn` read those records in place of terminal bytes. The end of the pipe is the end of input.

@@ -92,6 +92,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - **A drag's source hears what each target answers** (`DM_DRAGOVERNOTIFY`), and a window that takes files is asked to show it (`DM_EMPHASIZETARGET`).
   - **`DevEscape` says why it failed,** and a printer's information context what the printer can do.
   - **The errors of these calls** are listed in the manual and tested, as those of drawing, windows and the kernel are.
+- **The text console and sockets as OS/2 has them** (round 9 of the stable APIs, ADR-0251):
+  - **`KbdGetFocus` binds the keyboard to one handle,** so that two threads no longer take each other's keys; a key's record has its time.
+  - **`MSG_DONTWAIT` and `MSG_WAITALL`** work and are in the SDK's `<sys/socket.h>`.
+  - **Every wait of a socket call can be ended:** by a signal, `so_cancel`, `soclose` or the program's end, also when two threads use one socket.
+  - **A socket call's error belongs to its thread.** Another thread's call no longer changes it.
+  - **A blocking `send` goes whole,** however long it is; `readv` and `writev` take 16 MB instead of 64 KB.
+  - **The errors of these calls** are listed in the manual and tested one by one, as the kernel's are.
 
 ### Changed
 - **Nine of Warpine's own calls have ended** (ADR-0246). They were provisional. A program that uses one still starts, and the call answers `ERROR_NOT_SUPPORTED`; built again, it uses:
@@ -247,6 +254,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   | `DrgDrag` while another window has the mouse | done | `PMERR_ALREADY_DRAGGING` |
   | A help window's caption | the panel's title | the program's title, a dash and the panel's |
   | `HM_DISMISS_WINDOW` with no help shown | 0 | `HMERR_PANEL_NOT_FOUND` |
+- **Console and socket calls whose answers changed** (ADR-0251):
+
+  | | Before | Now |
+  |---|---|---|
+  | A VIO or KBD call with a handle there is not, or no memory where it reads or writes | done, or a part of it | an error |
+  | A VIO, KBD or MOU call in a detached program | text in its starter's output; a wait for ever | `ERROR_VIO_DETACHED`, `ERROR_KBD_DETACHED`, `ERROR_MOU_DETACHED` |
+  | Reading with a handle of `KbdOpen` | done | `ERROR_KBD_FOCUS_REQUIRED` without `KbdGetFocus` |
+  | A second `VioPopUp` that is to wait | an error | waits |
+  | Most VIO calls during a pop-up | done | `ERROR_VIO_ILLEGAL_DURING_POPUP` |
+  | `VioSetMode` | emptied the screen | keeps the text, with the cursor at the top left |
+  | `VioSetCurType` with a width above 1 | taken | `ERROR_VIO_WIDTH` |
+  | `VioGetConfig`'s display | 3, a monochrome one | a colour one |
+  | `VioShowBuf` before `VioGetBuf` | an error | ignored |
+  | `VioModeUndo` with a reserved word that is not 0 | `ERROR_VIO_INVALID_PARMS` | `ERROR_VIO_BAD_RESERVE` |
+  | `MouOpen` with another driver's name | done | `ERROR_MOUSE_INV_MODULE` |
+  | `sock_errno`, `h_errno` after a call that succeeded | 0 | what they were: they mean something after a failure only |
+  | A number that is no socket, in a 32-bit program | `SOCEBADF` | `SOCENOTSOCK` |
+  | `getsockopt` of `SO_ERROR` | the host's number (111) | the TCP/IP error (10061) |
+  | `socket` of a family there is not | `SOCEAFNOSUPPORT` | `SOCEPFNOSUPPORT` |
+  | `sendto` with an address on a connected socket; `connect` of a listening one | the host's answer | `SOCEISCONN`; `SOCEOPNOTSUPP` |
+  | `accept` on a datagram socket | waited for ever | `SOCEOPNOTSUPP` |
+  | `readv`, `writev` | left their list of buffers as it was | move its addresses and lengths past what was done: set it again before the next call |
+  | `gethostbyname`, `gethostbyaddr`: the host's name server does not answer | `HOST_NOT_FOUND` | `TRY_AGAIN` |
+  | `send_file` on a socket for datagrams | one datagram a part | `SOCEOPNOTSUPP` |
+  | An accepted socket | waited, without a time limit | has the listening one's mode and limits |
+- **`KbdSetCustXt`** is provisional: no public source describes its table, so Warpine keeps it and does not use it.
 
 ### Fixed
 - **The order of a program's own frames** is right at once after a call that raised one:
@@ -289,6 +322,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - `vkAllocateMemory` of more than the device has is `VK_ERROR_OUT_OF_DEVICE_MEMORY`; with some drivers the program lost its device.
 - A program that asks a running package for something (`DosSetPriority`, a signal exception, a process flag) is heard; most times it waited ten seconds and was refused.
 - A program whose timer is just due ends; it hung now and then.
+- `VioGetMode` and `VioGetConfig` with a record shorter than Warpine's no longer overwrite what is behind it.
+- `recv` on a socket with `SO_RCVLOWAT` no longer waits for more than it was asked for.
+- `soclose` of a socket with `SO_LINGER` ends its wait when the program gets a signal or ends.
+- A name server that is not running no longer holds up a look-up: the next one is asked at once.
 - `WinFillRect` and `WinInvertRect` take any numbers.
 - `DosCopy` keeps the holes of a sparse file, and stops when its program does.
 - `DosExecPgm` refuses folders and devices; `DosProtectOpen` checks where its lock goes before it opens the file; a failed `DosOpenQueue` leaves the program's own queue open.

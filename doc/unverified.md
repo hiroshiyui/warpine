@@ -304,8 +304,12 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **The MLE's undo history** (ADR-0174, 2026-12-09, Warpine's own):
   the messages `MLM_WRPSETUNDOLEVELS` … `MLM_WRPQUERYREDO` at 0x0FB2–0x0FB5, 1 to 1000 levels, 64 MiB of text, whole-text snapshots, the oldest dropped first; OS/2's single level the default.
 - **`so_cancel` and the socket list** (ADR-0173): a call that does not wait leaves `so_cancel`'s mark for a later one; `addsockettolist` / `removesocketfromlist` only record the calls (a socket stays its process's).
+- **Sockets' waits** (ADR-0251):
+  an accepted socket with the listening one's blocking mode and time limits; a time limit holding for each wait of a call, and not for `connect`; a blocking `connect` on a socket already connecting waiting for that connection; `MSG_WAITALL` meaning nothing for a datagram, with `MSG_PEEK` or `MSG_OOB`, or where the call does not wait;
+  `soclose` with `SO_LINGER` waiting on a blocking socket only; `SO_RCVLOWAT` looked at every 10 ms;
+  each error marked `own` in `targets/call_errors.toml`; a WE program's `EBADF` for a number that is no socket.
 - **Capital export names** (ADR-0173): TCP32DLL's names found in any case like SO32DLL's (only SO32DLL's capitals are shown by a source, APR).
-- **`recvmsg` / `sendmsg`** (ADR-0173): no access rights (`SOCEOPNOTSUPP` for a send with some, 0 received); 4.21's `iovec` updates for 4.0's calls; 1024 `iovec`s and 64 KB a call.
+- **`recvmsg` / `sendmsg`** (ADR-0173): no access rights (`SOCEOPNOTSUPP` for a send with some, 0 received); 4.21's `iovec` updates for 4.0's calls; 1024 `iovec`s and 16 MB a call, as for `readv` / `writev`.
 - **Pull-downs as wide as their items** (2026-12-09):
   at least 120 pels; the room around a text item (9 pels before the label, 12 between label and key text, 4 and 14 after); an owner-drawn item's width from `WM_MEASUREITEM`'s `rclItem.xRight`, the widest of a pull-down's kept; the owner draws at the pull-down's width.
 - **`GpiQueryCharBox` before `GpiSetCharBox`** (2026-12-09): the current font's `lEmInc` × `lEmHeight` (Warpine's maximum character width and line height).
@@ -720,19 +724,25 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 ## Console
 
 - **VIO text calls** (`vio_text.rs`, 2026-11-24):
-  the pop-up being the saved and restored screen, a second pop-up refused even when waiting, the screen lock only keeping other threads out (status 1 / `ERROR_VIO_LOCK`), `VioGetState`'s answers (the EGA / VGA default palette, a black overscan, intensity 1 for bright backgrounds) and refusals, `VioGetCp` reporting the process codepage.
+  the pop-up being the saved and restored screen, the screen lock only keeping other threads out (status 1 / `ERROR_VIO_LOCK`) and outliving its thread, `VioGetState`'s answers (the EGA / VGA default palette, a black overscan, intensity 1 for bright backgrounds) and refusals, `VioGetCp` reporting the process codepage.
 - **Logical video buffer** (ADR-0135, 2026-12-01):
-  the buffer following other VIO output by copying the cells the screen changed after each VIO call and before `VioShowBuf` (output by `DosWrite` at the next VIO call); `ERROR_VIO_INVALID_PARMS` for `VioShowBuf` before `VioGetBuf` or past the buffer, a length cut at its end, an odd offset starting at its cell; `VioGetPhysBuf` refused with `ERROR_VIO_EXTENDED_SG`.
+  the buffer following other VIO output by copying the cells the screen changed after each VIO call and before `VioShowBuf` (output by `DosWrite` at the next VIO call); `ERROR_VIO_INVALID_PARMS` for `VioShowBuf` past the buffer, a length cut at its end, an odd offset starting at its cell; `VioGetPhysBuf` refused with `ERROR_VIO_EXTENDED_SG`.
 - **Full-screen protocol** (ADR-0135):
   `VioSavRedrawWait` / `VioModeWait` never notified (no session switch, no mode lost to a pop-up); `ERROR_VIO_FUNCTION_OWNED` for a wait while another thread owns the function; `ERROR_VIO_RETURN` from an undone wait; an undo by any thread, also of an owner not waiting.
 - **KBD calls** (2026-11-24):
-  `KbdSetStatus` kept but not acted on, its default (echo off, binary), `KbdGetHWID`'s 0xAB41 and its 4-byte minimum, `KbdSetHWID` taking the same `KBDHWID` (the reference gives its syntax only),
+  `KbdSetStatus` kept but not acted on, `KbdGetHWID`'s 0xAB41, `KbdSetHWID` taking the same `KBDHWID` (the reference gives its syntax only),
   `KbdSetCustXt`'s table recorded but not read (its format is in the Set Code Page IOCTL's reference) and a null table refused with `ERROR_KBD_PARAMETER`, `KbdSetFgnd` doing nothing, the keyboard layouts (ADR-0139:
   Warpine's own tables of US, UK, GR, FR, SP, IT, SV and SG, and of SU (Sweden's table), DK, NO, NL, BE, PO, SF, LA and BR (today's Windows layouts as Wikipedia describes them, which OS/2's may not match:
   the ABNT2 key at scan code 0x73, none of them taking a subcountry); dead keys:
   each layout's dead accents (GR `^ ´ \``, FR `^ ¨`, SP `\` ^ ´ ¨`, SV, SG and round eight's nine all five), the Latin-2 layouts (round nine C2:
   CZ, SK, HU, HR, SL with Croatia's keys, PL 214 / 457 and RO, Warpine's own tables of today's layouts as Wikipedia describes them,
-  their AltGr digit row of `~ ˇ ^ ˘ ° ˛ \` ˙ ´ ˝ ¨ ¸` all dead but PL 457's, the ring as `°`, Romania's older QWERTZ keyboard with the cedilla letters `ş ţ` that code page 852 has, keys without a character in 852 left out, Shift with AltGr giving an AltGr letter's capital), the `fsShift` state's values (6–12 for caron, ogonek, breve, double acute, dot above, cedilla and ring), Latin-1's and Latin Extended-A's accented letters (acute also on `c n s z l r`), the accent-then-key case taking one more call, a dead key's `fbStatus` 0; Caps Lock on keys whose shifted character is the capital; only the default subcountries; `KEYB` a CMD built-in reaching CMD and its later children, its messages; an unknown `DEVINFO` layout giving US; typed keys following the host's layout, not the OS/2 one), `KbdSetCp` accepting the codepages Warpine knows, logical handles from 1 all reading one keyboard, `KbdGetFocus` / `KbdFreeFocus` / `KbdSynch` doing nothing else, `KbdPeek` on streams keeping one key read ahead; the host's lock keys overriding `KbdSetStatus`'s lock bits at the next key in an SDL or VIO window.
+  their AltGr digit row of `~ ˇ ^ ˘ ° ˛ \` ˙ ´ ˝ ¨ ¸` all dead but PL 457's, the ring as `°`, Romania's older QWERTZ keyboard with the cedilla letters `ş ţ` that code page 852 has, keys without a character in 852 left out, Shift with AltGr giving an AltGr letter's capital), the `fsShift` state's values (6–12 for caron, ogonek, breve, double acute, dot above, cedilla and ring), Latin-1's and Latin Extended-A's accented letters (acute also on `c n s z l r`), the accent-then-key case taking one more call, a dead key's `fbStatus` 0; Caps Lock on keys whose shifted character is the capital; only the default subcountries; `KEYB` a CMD built-in reaching CMD and its later children, its messages; an unknown `DEVINFO` layout giving US; typed keys following the host's layout, not the OS/2 one), `KbdSetCp` accepting the codepages Warpine knows, logical handles from 1, `KbdSynch` doing nothing, `KbdPeek` on streams keeping one key read ahead; the host's lock keys overriding `KbdSetStatus`'s lock bits at the next key in an SDL or VIO window.
+- **Text console, its handles and states** (ADR-0251):
+  - each error marked `own` in `targets/call_errors.toml`; `ERROR_VIO_DETACHED` from `VioPopUp` in a detached program, where a presentation space still works;
+  - the order of the checks: the handle, a program without a screen, an open pop-up;
+  - a mode's fields past the vertical resolution and a configuration's buffer sizes 0; a mode request without columns or rows keeping the screen's, its resolution a hint for the cells' height only;
+  - the keyboard's bond (`KbdGetFocus`) held by the process and ended with its thread or handle; any thread freeing it; a second `KbdGetFocus` of the thread that has it, and its reads of handle 0, refused instead of waiting for themselves;
+  - `KBDKEYINFO.time` on streams being the time of the read.
 - **VIO window**:
   - `SSF_TYPE_DEFAULT` and unknown application types running windowed;
   - the largest size, the maximized place, the minimum size;
@@ -750,7 +760,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - a program that asks for full screen given the window too (ADR-0221).
 - **MOUCALLS**:
   - one handle, and `MouOpen` returning it again;
-  - `MouOpen` failing without a display;
+  - `MouOpen` failing without a display, and taking the driver's name `POINTER$` in any case of letters;
   - the 64-event queue dropping the oldest;
   - a move with a button change split into two events;
   - an all-zero record with no event and no wait;
