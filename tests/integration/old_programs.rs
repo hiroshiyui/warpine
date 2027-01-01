@@ -57,8 +57,42 @@ const V0_7_0: &[Old] = &[
     Old { code: 1, ..old("we_xcpt_test", "done 29/29") },
 ];
 
+/// What v0.9.0's programs say, the first release that answers as the lists
+/// of errors say.
+const V0_9_0: &[Old] = &[
+    // 32-bit.
+    old("kernel2_test", "done 96/96"),
+    old("fs_ops_test", "done 21/21"),
+    old("npipe_test", "done 77/77"),
+    old("semquery_test", "done 84/84"),
+    old("shmem_test", "done 51/51"),
+    old("xcpt_unwind_test", "done 28/28"),
+    old("pm_profile_test", "done 110/110"),
+    old("c_pm_test", "done 54/54"),
+    old("c_socket_test", "done 24/24"),
+    old("cxx_test", "the global's destructor ran at exit"),
+    old("we_dll_lx", "we_dll_lx: done"),
+    Old { args: &["alpha", "\"beta gamma\""], ..old("c_sdk_test", "done 125/125") },
+    Old { env: IN_JAPAN, ..old("c_locale_test", "done 27/27") },
+    // WE.
+    Old { env: IN_JAPAN, ..old("c_locale_test_we", "done 27/27") },
+    old("cxx_test_we", "the global's destructor ran at exit"),
+    old("we_callin_test", "done 33/33"),
+    old("we_cnr_test", "done 28/28"),
+    old("we_dll_test", "we_dll_test: done"),
+    old("we_places", "0 failed"),
+    Old { args: &["pm"], ..old("we_places", "0 failed") },
+    old("we_pm_controls", "done 27/27"),
+    old("we_pm_test", "done 96/96"),
+    old("we_socket_test", "done 43/43"),
+    old("we_struct_test", "done 19/19"),
+    old("we_vio_test", "done 20/20"),
+    // It ends as a trap, on purpose.
+    Old { code: 1, ..old("we_xcpt_test", "done 29/29") },
+];
+
 /// The releases whose programs are kept, each a folder of [`KEPT`].
-const RELEASES: &[(&str, &[Old])] = &[("v0.7.0", V0_7_0)];
+const RELEASES: &[(&str, &[Old])] = &[("v0.7.0", V0_7_0), ("v0.9.0", V0_9_0)];
 const KEPT: &str = "tests/old_programs";
 
 /// Checks of old programs that fail and break no promise, with the reason.
@@ -110,7 +144,8 @@ fn still_run(release: &str, programs: &[Old]) {
     assert!(failed.is_empty(), "programs built with {release}'s SDK no longer run as they did:\n{}", failed.join("\n\n"));
 }
 
-/// Programs of v0.7.0, the last release before the promise: the kernel's
+/// Programs of v0.7.0, the last release before the promise, and of the later
+/// ones kept: the kernel's
 /// calls, PM, profiles, sockets, the C library, C++ with a DLL, and WE's
 /// calls with pointers at three places.
 #[test]

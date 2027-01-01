@@ -9,6 +9,8 @@
 # line with FAIL or skip in it, its last line, and its exit code; -v
 # prints its whole output first. Variables in the environment
 # (WARPINE_HIGH_MEMORY=area, WARPINE_GUI_SCRIPT, ...) reach Warpine.
+# A sample's notifications stay on Warpine's desktop, not the host's
+# (WARPINE_NOTIFICATIONS).
 #
 # A session's servers (the bus, the desktop) end by themselves some
 # seconds after their last client: the script waits for that, up to 20 s,
@@ -39,7 +41,7 @@ OUT=$(mktemp "${TMPDIR:-/tmp}/run_sample.XXXXXX.out")
 # suite, another session): only new ones are waited for and counted.
 before=" $(pgrep -x warpine | tr '\n' ' ')"
 SDL_VIDEODRIVER=${SDL_VIDEODRIVER:-dummy} SDL_AUDIODRIVER=${SDL_AUDIODRIVER:-dummy} \
-WARPINE_CRASH_DIALOG=${WARPINE_CRASH_DIALOG:-off} RUST_LOG=${RUST_LOG:-error} \
+WARPINE_NOTIFICATIONS=${WARPINE_NOTIFICATIONS:-desktop} WARPINE_CRASH_DIALOG=${WARPINE_CRASH_DIALOG:-off} RUST_LOG=${RUST_LOG:-error} \
     timeout "$seconds" "$BIN" "$@" > "$OUT" 2> "$OUT.err" < /dev/null
 code=$?
 [ $verbose -eq 1 ] && cat "$OUT"

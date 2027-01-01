@@ -42,7 +42,8 @@ BIN=$WORK/target/debug
 export LX_LINK=$BIN/lx_link OS2RC=$BIN/os2rc
 SET="CC=gcc LX_LINK=$LX_LINK OS2_RC=$OS2RC OS2_MSG=$BIN/os2msg OS2_WAP=$BIN/wap SOMIDL=$BIN/somidl"
 
-mkdir samples/kept_data_test
+# Today's: a release since 0.9.0 has one of its own.
+mkdir -p samples/kept_data_test
 cp "$ROOT/samples/kept_data_test/kept_data_test.c" samples/kept_data_test/
 OUT_TAG=old samples/build_sdk.sh gcc kept_data_test > "$WORK/log/sample"
 TEST=$WORK/tree/samples/build/old/kept_data_test/kept_data_test.exe

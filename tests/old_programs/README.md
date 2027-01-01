@@ -7,3 +7,4 @@ Each folder holds programs built with that release's own SDK (headers, C library
 | Release | Programs | Built with |
 |---|---|---|
 | v0.7.0 | 13 32-bit, 12 WE | GCC 16.2, 2026-12-27 |
+| v0.9.0 | 13 32-bit, 12 WE | GCC 16.2, 2027-01-01 |

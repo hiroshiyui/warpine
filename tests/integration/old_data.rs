@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 const KEPT: &str = "tests/old_data";
 /// The releases whose data is kept.
-pub const RELEASES: &[&str] = &["v0.7.0", "v0.8.0"];
+pub const RELEASES: &[&str] = &["v0.7.0", "v0.8.0", "v0.9.0"];
 const ID: &str = "org.warpine.tests.kept";
 const CHECKS: &str = "samples/kept_data_test/kept_data_test.exe";
 
