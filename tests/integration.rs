@@ -112,6 +112,8 @@ fn sample_path(path: impl AsRef<Path>) -> String {
     ];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
+    // One that came from here already.
+    if dir == "build" { return path; }
     let lower = rest.to_ascii_lowercase();
     if dir.starts_with("we_") || dir.starts_with("rust_") || NOT_BUILT.contains(&dir) || !(lower.ends_with(".exe") || lower.ends_with(".dll")) { return path; }
     format!("samples/build/{cc}/{rest}")
