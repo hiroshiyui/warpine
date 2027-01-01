@@ -14,27 +14,33 @@ int *__errno_location(void) __attribute__((__const__));
 
 #define EPERM    1
 #define ENOENT   2
+#define EINTR    4
 #define EIO      5
+#define ENOEXEC  8
 #define EBADF    9
 #define EAGAIN  11
 #define ENOMEM  12
 #define EACCES  13
+#define EBUSY   16
 #define EEXIST  17
+#define EXDEV   18
 #define ENOTDIR 20
 #define EISDIR  21
 #define EINVAL  22
 #define EMFILE  24
 #define ENOSPC  28
 #define ESPIPE  29
+#define EROFS   30
 #define EPIPE   32
 #define EDOM    33
 #define ERANGE  34
+#define ENAMETOOLONG 63
+#define EOVERFLOW    84
 
 #if defined(__x86_64__)
 /* WE: the socket errors TCPIP64's sock_errno() gives (ADR-0181), BSD's
  * numbers (EAGAIN keeps the runtime's 11; a socket that would block is
  * EWOULDBLOCK). */
-#define EINTR            4
 #define ENXIO           6
 #define EFAULT          14
 #define ENFILE          23

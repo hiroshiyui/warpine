@@ -37,6 +37,10 @@ mod record;
 /// The table of the calls under abuse (ADR-0244).
 #[path = "gen_api/abuse.rs"]
 mod abuse;
+/// The C library's errors (ADR-0248).
+#[cfg(test)]
+#[path = "gen_api/libc_errors.rs"]
+mod libc_errors;
 /// The generated Rust bindings compile for the host, which lays structures
 /// out as WE programs do: their `x86_64` layout assertions hold.
 #[cfg(all(test, target_arch = "x86_64"))]

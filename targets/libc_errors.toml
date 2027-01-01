@@ -1,0 +1,361 @@
+# What the C library's functions do when they fail (ADR-0248, addendum
+# 2027-01-01): what each returns, and `errno`. In the form of
+# `call_errors.toml`, whose fates these are:
+#
+#   fails = "NULL"           what it returns then; "never" when it cannot fail
+#   EINVAL = "answers: when" C99 or C11 says so, or POSIX.1-2024 where they
+#                            leave `errno` open
+#   EINVAL = "own: when"     Warpine's own choice
+#   like = "function"        the errors of that function, and those listed here
+#
+# What the standards leave undefined (a closed stream, a null pointer) is not
+# listed. A function without an `errno` here leaves it as it was.
+#
+# The sample `libc_errors` shows each, at both widths with GCC and clang, and
+# a test holds its lines and this list against each other. Another holds the
+# list against the headers and the library's source (`gen_api`).
+#
+# In [every C library function] stands what any of them may leave that
+# allocates memory or calls OS/2: a program can rarely provoke it.
+
+[every C library function]
+ENOMEM = "answers: no memory is left for what the function needs itself"
+EMFILE = "answers: the program has as many handles as `DosSetMaxFH` allows"
+ENOSPC = "answers: the disk is full"
+EROFS = "answers: a file to change on a read-only drive or in a package"
+EBUSY = "answers: the current folder, or a named pipe whose instances are all in use"
+EXDEV = "answers: a file to rename onto another drive"
+EINTR = "answers: a signal while the call waited"
+EEXIST = "own: `tmpnam` and `tmpfile`, when all 4096 names (`TMP_MAX`) are taken"
+EIO = "own: an OS/2 error that has no other number here"
+
+# Streams: opening and closing them (<stdio.h>).
+
+[fopen]
+fails = "NULL"
+EINVAL = "answers: a mode that is none, or a name with a sign that no name may have"
+ENOENT = "answers: no such file, folder or drive"
+EACCES = "answers: a folder, a read-only file to write, or a file another program keeps for itself"
+EEXIST = "answers: mode `x`, and the file is there"
+EMFILE = "answers: 32 streams are open (`FOPEN_MAX`)"
+ENAMETOOLONG = "answers: a name over 254 bytes, or a path over 259"
+
+[freopen]
+fails = "NULL, with the old stream closed"
+like = "fopen"
+EBADF = "answers: no name, and a mode that the file was not opened for"
+
+[tmpfile]
+fails = "NULL"
+EMFILE = "answers: 32 streams are open"
+
+[tmpnam]
+fails = "NULL"
+
+[fclose]
+fails = "EOF, with the stream closed"
+EBADF = "answers: one of the standard streams, closed already"
+
+# Reading and writing.
+
+[fgetc, getc]
+fails = "EOF, and `ferror`"
+EBADF = "answers: a stream not opened to read"
+EACCES = "answers: bytes another opener has locked"
+
+[getchar]
+fails = "EOF, and `ferror`"
+like = "fgetc"
+
+[fread]
+fails = "fewer elements, and `ferror`"
+like = "fgetc"
+EOVERFLOW = "own: more bytes than a `size_t` can count"
+
+[fgets]
+fails = "NULL, and `ferror`"
+like = "fgetc"
+EINVAL = "own: a buffer of no bytes"
+
+[fscanf, vfscanf, scanf, vscanf]
+fails = "EOF, or fewer values, and `ferror`"
+like = "fgetc"
+
+[sscanf, vsscanf]
+fails = "EOF, or fewer values"
+
+[ungetc]
+fails = "EOF: a byte waits already"
+
+[fwrite]
+fails = "fewer elements, and `ferror`"
+EBADF = "answers: a stream not opened to write"
+EACCES = "answers: bytes another opener has locked"
+EPIPE = "answers: a pipe nobody reads any more"
+EOVERFLOW = "own: more bytes than a `size_t` can count"
+
+[fputc, putc, fputs]
+fails = "EOF, and `ferror`"
+EBADF = "answers: a stream not opened to write"
+EPIPE = "answers: a pipe nobody reads any more"
+
+[putchar, puts]
+fails = "EOF, and `ferror`"
+EPIPE = "answers: a pipe nobody reads any more"
+
+[fprintf, vfprintf]
+fails = "a negative number, and `ferror` when it could not write"
+EBADF = "answers: a stream not opened to write"
+EPIPE = "answers: a pipe nobody reads any more"
+EOVERFLOW = "answers: more characters than an `int` can count"
+
+[printf, vprintf]
+fails = "a negative number, and `ferror` when it could not write"
+EPIPE = "answers: a pipe nobody reads any more"
+EOVERFLOW = "answers: more characters than an `int` can count"
+
+[sprintf, snprintf, vsprintf, vsnprintf]
+fails = "a negative number"
+EOVERFLOW = "answers: more characters than an `int` can count"
+
+[perror]
+fails = "nothing: `ferror(stderr)`"
+
+[setvbuf]
+fails = "not 0"
+EINVAL = "own: a mode that is none"
+
+[fflush, setbuf, feof, ferror, clearerr]
+fails = "never"
+
+# Positions.
+
+[fseek]
+fails = "-1, with the position kept"
+EINVAL = "answers: a `whence` that is none, or a position before the file's beginning"
+EOVERFLOW = "answers: a position that a `long` cannot hold (2 GB in a 32-bit program)"
+ESPIPE = "answers: a pipe or a device"
+
+[ftell]
+fails = "-1"
+EOVERFLOW = "answers: a position that a `long` cannot hold; a 32-bit program's only"
+ESPIPE = "answers: a pipe or a device"
+
+[fgetpos]
+fails = "not 0"
+ESPIPE = "answers: a pipe or a device"
+
+[fsetpos]
+fails = "not 0, with the position kept"
+EINVAL = "answers: a position before the file's beginning"
+ESPIPE = "answers: a pipe or a device"
+
+[rewind]
+fails = "nothing"
+ESPIPE = "answers: a pipe or a device"
+
+# Files by their names.
+
+[remove]
+fails = "-1"
+ENOENT = "answers: no such file, folder or drive"
+EACCES = "answers: a folder, a read-only file, or one that is open"
+EINVAL = "answers: a name with a sign that no name may have"
+ENAMETOOLONG = "answers: a name over 254 bytes, or a path over 259"
+
+[rename]
+fails = "-1, with both files as they were"
+ENOENT = "answers: no such file, folder or drive"
+EACCES = "answers: the new name is another file's"
+EINVAL = "answers: a folder to go into itself, or a name with a sign that no name may have"
+ENAMETOOLONG = "answers: a name over 254 bytes, or a path over 259"
+
+# Memory (<stdlib.h>, <string.h>).
+
+[malloc, calloc, realloc]
+fails = "NULL; `realloc` keeps the block"
+ENOMEM = "answers: more than there is, or than a `size_t` can count"
+
+[aligned_alloc]
+fails = "NULL"
+ENOMEM = "answers: more than there is"
+EINVAL = "answers: an alignment that is no power of two, or over 16"
+
+[strdup]
+fails = "NULL"
+ENOMEM = "answers: no memory for the copy"
+
+[free]
+fails = "never"
+
+# Programs and their end.
+
+[atexit, at_quick_exit, __cxa_atexit]
+fails = "not 0: no memory, or `at_quick_exit`'s 33rd function"
+
+[system]
+fails = "-1"
+ENOENT = "answers: the command processor (`COMSPEC`) is not there"
+ENOEXEC = "answers: what `COMSPEC` names is no program Warpine runs"
+
+[exit, _Exit, abort, quick_exit, __assert_fail, setjmp, longjmp, __errno_location]
+fails = "never"
+
+[getenv]
+fails = "NULL: no such variable"
+
+# Numbers.
+
+[strtol, strtoll, strtoimax, strtoul, strtoull, strtoumax]
+fails = "0, or the end of the range it went past"
+EINVAL = "answers: a base that is none (not 0, nor 2 to 36)"
+ERANGE = "answers: a number the type cannot hold"
+
+[strtod, strtof, strtold]
+fails = "`±HUGE_VAL`, or what is left of a number too small"
+ERANGE = "answers: a number the type cannot hold, or too small for its full precision"
+
+[mblen]
+fails = "-1: no bytes to look at"
+
+[atoi, atol, atoll, atof, abs, labs, llabs, imaxabs, div, ldiv, lldiv, imaxdiv, rand, srand, qsort, bsearch]
+fails = "never"
+
+# Time (<time.h>).
+
+[gmtime, gmtime_r, localtime, localtime_r, ctime]
+fails = "NULL"
+EOVERFLOW = "answers: a year that `tm_year` cannot hold"
+
+[mktime]
+fails = "-1, with the fields as they were"
+EOVERFLOW = "answers: a year that `tm_year` cannot hold, once the fields are in their ranges"
+
+[strftime]
+fails = "0"
+ERANGE = "answers: more characters than there is room for"
+
+[timespec_get]
+fails = "0: a base other than `TIME_UTC`"
+
+[time, clock, difftime, asctime]
+fails = "never"
+
+# The locale (<locale.h>), strings and characters.
+
+[setlocale]
+fails = "NULL: no such category or locale"
+
+[localeconv, strcoll, strxfrm, strerror]
+fails = "never"
+
+[memcpy, memmove, memset, memcmp, memchr, strlen, strnlen, strcpy, strncpy, strcat, strncat, strcmp, strncmp, stricmp, strnicmp, strchr, strrchr, strstr, strspn, strcspn, strpbrk, strtok, strtok_r]
+fails = "never"
+
+[wcslen, wcscmp, wcsncmp, wcschr, wmemchr, wmemcmp, wmemcpy, wmemmove, wmemset]
+fails = "never"
+
+[isdigit, isupper, islower, isalpha, isalnum, isxdigit, isspace, isblank, iscntrl, isprint, isgraph, ispunct, toupper, tolower]
+fails = "never"
+
+# The floating-point environment (<fenv.h>).
+
+[fesetround]
+fails = "not 0: a direction that is none"
+
+[feclearexcept, fegetexceptflag, feraiseexcept, fesetexceptflag, fetestexcept, fegetround, fegetenv, feholdexcept, fesetenv, feupdateenv]
+fails = "never"
+
+# Mathematics (<math.h>, `math_errhandling` is `MATH_ERRNO`): a domain error
+# is `EDOM` and a NaN; a range error `ERANGE` and `±HUGE_VAL`, or 0 for a
+# result too small to have anything left.
+
+[sqrt, sqrtf, sqrtl]
+fails = "NaN"
+EDOM = "answers: a number below 0"
+
+[fmod, fmodf, fmodl, remainder, remainderf, remainderl, remquo, remquof, remquol]
+fails = "NaN"
+EDOM = "answers: an infinity to divide, or to divide by 0"
+
+[ldexp, ldexpf, ldexpl, scalbn, scalbnf, scalbnl, scalbln, scalblnf, scalblnl]
+fails = "`±HUGE_VAL`, or 0"
+ERANGE = "answers: a result too large, or too small"
+
+[exp, expf, expl, exp2, exp2f, exp2l]
+fails = "`HUGE_VAL`, or 0"
+ERANGE = "answers: a result too large, or too small"
+
+[expm1, expm1f, expm1l, cosh, coshf, coshl, sinh, sinhf, sinhl, hypot, hypotf, hypotl, fdim, fdimf, fdiml]
+fails = "`±HUGE_VAL`"
+ERANGE = "answers: a result too large"
+
+[log, logf, logl, log2, log2f, log2l, log10, log10f, log10l, log1p, log1pf, log1pl]
+fails = "NaN, or `-HUGE_VAL`"
+EDOM = "answers: a number below 0 (`log1p`: below -1)"
+ERANGE = "answers: 0 (`log1p`: -1)"
+
+[logb, logbf, logbl]
+fails = "`-HUGE_VAL`"
+ERANGE = "answers: 0"
+
+[ilogb, ilogbf, ilogbl]
+fails = "`FP_ILOGB0`, `FP_ILOGBNAN` or `INT_MAX`"
+EDOM = "answers: 0, a NaN or an infinity"
+
+[pow, powf, powl]
+fails = "NaN, `±HUGE_VAL`, or 0"
+EDOM = "answers: a number below 0 to a power that is no integer"
+ERANGE = "answers: a result too large or too small, or 0 to a power below 0"
+
+[sin, sinf, sinl, cos, cosf, cosl, tan, tanf, tanl]
+fails = "NaN"
+EDOM = "answers: an infinity"
+
+[asin, asinf, asinl, acos, acosf, acosl]
+fails = "NaN"
+EDOM = "answers: a number outside -1 to 1"
+
+[acosh, acoshf, acoshl]
+fails = "NaN"
+EDOM = "answers: a number below 1"
+
+[atanh, atanhf, atanhl]
+fails = "NaN, or `±HUGE_VAL`"
+EDOM = "answers: a number outside -1 to 1"
+ERANGE = "answers: -1 or 1"
+
+[lrint, lrintf, lrintl, llrint, llrintf, llrintl, lround, lroundf, lroundl, llround, llroundf, llroundl]
+fails = "the type's nearest number"
+EDOM = "answers: a NaN, or a number the type cannot hold"
+
+[fma, fmaf, fmal]
+fails = "NaN, `±HUGE_VAL`, or 0"
+EDOM = "answers: an infinity times 0, or infinities of both signs to add"
+ERANGE = "answers: a result too large, or too small"
+
+[nextafter, nextafterf, nextafterl, nexttoward, nexttowardf, nexttowardl]
+fails = "`±HUGE_VAL`, or a number too small for its full precision"
+ERANGE = "answers: a result too large, or too small for its full precision"
+
+[erfc, erfcf, erfcl]
+fails = "0, or next to it"
+ERANGE = "answers: a result too small"
+
+[lgamma, lgammaf, lgammal]
+fails = "`HUGE_VAL`"
+ERANGE = "answers: 0 and the integers below it, or a result too large"
+
+[tgamma, tgammaf, tgammal]
+fails = "NaN, `±HUGE_VAL`, or 0"
+EDOM = "answers: an integer below 0, or `-HUGE_VAL`"
+ERANGE = "answers: 0, or a result too large or too small"
+
+[fabs, fabsf, fabsl, copysign, copysignf, copysignl, floor, floorf, floorl, ceil, ceilf, ceill, trunc, truncf, truncl, round, roundf, roundl, rint, rintf, rintl, nearbyint, nearbyintf, nearbyintl]
+fails = "never"
+
+[modf, modff, modfl, frexp, frexpf, frexpl, cbrt, cbrtf, cbrtl, atan, atanf, atanl, atan2, atan2f, atan2l, tanh, tanhf, tanhl, asinh, asinhf, asinhl, erf, erff, erfl]
+fails = "never"
+
+[fmin, fminf, fminl, fmax, fmaxf, fmaxl, nan, nanf, nanl]
+fails = "never"

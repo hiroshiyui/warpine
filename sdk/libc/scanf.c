@@ -14,6 +14,7 @@
 #include <stdarg.h>
 #include <ctype.h>
 #include <string.h>
+#include <limits.h>
 #include "libc_internal.h"
 
 enum { LEN_INT, LEN_CHAR, LEN_SHORT, LEN_LONG, LEN_LLONG };
@@ -177,7 +178,8 @@ static int scan(struct source *src, const char *fmt, va_list args)
         fmt++;
         int suppress = 0, width = 0, len = LEN_INT;
         if (*fmt == '*') { suppress = 1; fmt++; }
-        while (isdigit((unsigned char)*fmt)) width = width * 10 + (*fmt++ - '0');
+        for (; isdigit((unsigned char)*fmt); fmt++)
+            width = width > (INT_MAX - 9) / 10 ? INT_MAX : width * 10 + (*fmt - '0');
         if (*fmt == 'h') { len = LEN_SHORT; if (*++fmt == 'h') { len = LEN_CHAR; fmt++; } }
         else if (*fmt == 'l') { len = LEN_LONG; if (*++fmt == 'l') { len = LEN_LLONG; fmt++; } }
         char conv = *fmt;
@@ -278,7 +280,10 @@ int sscanf(const char *str, const char *fmt, ...)
 int vfscanf(FILE *f, const char *fmt, va_list args)
 {
     struct source src = { NULL, f, 0 };
-    return scan(&src, fmt, args);
+    __libc_lock_stream(f);
+    int n = scan(&src, fmt, args);
+    __libc_unlock_stream(f);
+    return n;
 }
 
 int fscanf(FILE *f, const char *fmt, ...)

@@ -6,8 +6,9 @@
  * (16 in 32-bit code, 32 in a WE program's 64-bit code), so the memory
  * handed out is 16-byte aligned. Free blocks sit on one list in address
  * order, and a freed block merges with the free neighbours it touches.
- * Requests of LARGE_SIZE or more get their own DosAllocMem object, which
- * free() releases. One lock serialises the heap across threads. */
+ * Requests of LARGE_SIZE or more get an object of their own, which free()
+ * releases: DosAllocMem's, or WrpAllocMem's from 4 GB, which a WE program
+ * may ask for. One lock serialises the heap across threads. */
 #define INCL_DOSMEMMGR
 #include <os2.h>
 #include <stdlib.h>
@@ -43,6 +44,12 @@ static size_t round_up(size_t n, size_t to) { return (n + to - 1) & ~(to - 1); }
 static void *os_alloc(size_t size)
 {
     PVOID p = NULL;
+#if SIZE_MAX > 0xFFFFFFFF
+    if (size > 0xFFFFFFFF) {
+        ULONGLONG wanted = size;
+        return WrpAllocMem(&p, &wanted, OBJ_ANY | PAG_COMMIT | PAG_READ | PAG_WRITE) == NO_ERROR ? p : NULL;
+    }
+#endif
     if (DosAllocMem(&p, size, PAG_COMMIT | PAG_READ | PAG_WRITE) != NO_ERROR) return NULL;
     return p;
 }

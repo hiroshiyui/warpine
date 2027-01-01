@@ -2,8 +2,9 @@
 //! The errors of the kernel's calls (ADR-0247), of PM's (ADR-0249), of the
 //! text console's and of the sockets' (ADR-0251): `samples/kernel_errors`,
 //! `pm_errors`, `console_errors` and `socket_errors` provoke them at both
-//! widths, and what they show is what `targets/call_errors.toml` says. A
-//! debug build also ends the program at an answer the list does not have. `samples/process_control_test` shows
+//! widths, and what they show is what `targets/call_errors.toml` says.
+//! `samples/libc_errors` does it with the C library's (ADR-0248), built by
+//! GCC and clang, for `targets/libc_errors.toml`. A debug build also ends the program at an answer the list does not have. `samples/process_control_test` shows
 //! that the calls on priorities and on other programs do what they say,
 //! `samples/session_test` that those on sessions do.
 
@@ -19,14 +20,19 @@ use call_errors::{is_for_all, CallErrors, Kind};
 const NOT_FOR_WE: [&str; 1] = ["WinCreateDlg"];
 
 /// The folder with `sample`'s program for `width` (`lx`, `we`).
-fn built(sample: &str, width: &str) -> PathBuf {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{sample}-{width}"));
+fn built(sample: &str, width: &str) -> PathBuf { built_by("gcc", sample, width) }
+
+/// The same by `compiler`.
+fn built_by(compiler: &str, sample: &str, width: &str) -> PathBuf {
+    let by = if compiler == "gcc" { String::new() } else { format!("-{compiler}") };
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{sample}-{width}{by}"));
     std::fs::create_dir_all(&folder).expect("the program's folder");
     // Another `cargo test` may build it too.
     let lock = std::fs::File::create(folder.join("lock")).expect("the build's lock");
     lock.lock().expect("lock the build");
     let out = Command::new("make").args(["-s", "-C", &format!("samples/{sample}"), width]).arg(format!("BUILD={}", folder.display()))
-        .args([shared_sdk::build("gcc"), shared_sdk::READY.to_string(), format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))])
+        .arg(format!("CC={compiler}"))
+        .args([shared_sdk::build(compiler), shared_sdk::READY.to_string(), format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))])
         .output().expect("run make");
     assert!(out.status.success(), "make:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     folder
@@ -129,11 +135,16 @@ fn errors_are_as_listed(sample: &str, width: &str, kinds: &[Kind]) {
 
 /// The lines `out` of such a sample, which ended with `code`, are the list's.
 fn lines_are_as_listed(out: &str, code: i32, width: &str, kinds: &[Kind]) {
+    let text = std::fs::read_to_string(call_errors::LIST).expect(call_errors::LIST);
+    lines_are_those_of(&CallErrors::parse(&text).expect("the list"), out, code, kinds, if width == "we" { &NOT_FOR_WE } else { &[] });
+}
+
+/// The same for `list`, whose calls `without` are not looked for.
+fn lines_are_those_of(list: &CallErrors, out: &str, code: i32, kinds: &[Kind], without: &[&str]) {
     let lines = || out.lines().filter_map(|l| l.strip_prefix("ok   "));
     assert!(code == 0 && !out.lines().any(|l| l.starts_with("FAIL")) && out.contains("done, "), "exit code {code}:\n{out}");
     let shown: BTreeSet<(&str, &str)> = lines().map(|l| l.split_once(": ").and_then(|(what, _)| what.split_once(' ')).expect("CALL ERROR: when")).collect();
-    let text = std::fs::read_to_string(call_errors::LIST).expect(call_errors::LIST);
-    let wrong = differences(&CallErrors::parse(&text).expect("the list"), &shown, kinds, if width == "we" { &NOT_FOR_WE } else { &[] });
+    let wrong = differences(list, &shown, kinds, without);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
@@ -156,7 +167,41 @@ fn console_errors_are_as_listed(width: &str) {
     lines_are_as_listed(&lines, status.code().unwrap_or(-1), width, &[Kind::Console]);
 }
 
+/// Where a 32-bit program's library can fail and a WE program's cannot: a
+/// position in a file past 2 GB, which a WE program's `long` holds.
+const LIBRARY_LX_ONLY: [(&str, &str); 1] = [("ftell", "EOVERFLOW")];
+
+/// `samples/libc_errors` by `compiler`: its errors are the list's, and what
+/// else the library promises holds, with memory for a block past 4 GB.
+fn library_errors_are_as_listed(compiler: &str, width: &str) {
+    if !can_build() || !compiler_available(compiler) { return; }
+    let file = built_by(compiler, "libc_errors", width).join(format!("libc_errors{}.exe", if width == "we" { "_we" } else { "" }));
+    let program = file.to_str().expect("a path in UTF-8");
+    let (out, code) = run_sample(program, 60);
+    let text = std::fs::read_to_string(call_errors::LIBRARY_LIST).expect(call_errors::LIBRARY_LIST);
+    let mut list = CallErrors::parse_library(&text).expect("the list");
+    for (function, error) in LIBRARY_LX_ONLY {
+        let errors = &mut list.calls.get_mut(function).expect("a function of the list").errors;
+        assert!(errors.contains_key(error), "{function} {error}");
+        if width == "we" { errors.remove(error); }
+    }
+    lines_are_those_of(&list, &out, code, &[Kind::Library], &[]);
+    let (out, code) = run_sample_args(program, &["behaviour"], 60, &[("WARPINE_HIGH_MEMORY_FRAMES", "5G")]);
+    assert!(code == 0 && !out.contains("FAIL") && out.contains("libc_errors: done, "), "exit code {code}:\n{out}");
+    // Past 4 GB, as far as this computer has the memory.
+    let large = out.contains("ok   fwrite of 4 GB and 16 bytes") || out.contains("skip malloc of 4 GB");
+    assert!(width == "lx" || large, "{out}");
+}
+
 tests! {
+    /// The C library of a 32-bit program, by GCC.
+    a_32_bit_programs_library_gives_the_listed_errors: library_errors_are_as_listed("gcc", "lx");
+    /// And by clang.
+    a_32_bit_programs_library_by_clang_gives_the_listed_errors: library_errors_are_as_listed("clang", "lx");
+    /// The C library of a WE program, by GCC.
+    a_we_programs_library_gives_the_listed_errors: library_errors_are_as_listed("gcc", "we");
+    /// And by clang.
+    a_we_programs_library_by_clang_gives_the_listed_errors: library_errors_are_as_listed("clang", "we");
     /// A 32-bit program's text console calls.
     a_32_bit_programs_console_calls_give_the_listed_errors: console_errors_are_as_listed("lx");
     /// A WE program's text console calls.

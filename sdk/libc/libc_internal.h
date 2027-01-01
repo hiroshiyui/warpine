@@ -33,6 +33,18 @@ typedef struct { volatile int held; } libc_lock;
 void __libc_lock(libc_lock *l);
 void __libc_unlock(libc_lock *l);
 
+/* A result as a double, with a range error when it is too large for one,
+ * or so small that nothing is left (math.c). */
+double __libc_narrow(long double r);
+
+/* The calling thread's id. */
+unsigned long __libc_thread_id(void);
+
+/* A stream's lock (stdio.c), which a thread may take more than once. */
+struct _WARPINE_FILE;
+void __libc_lock_stream(struct _WARPINE_FILE *f);
+void __libc_unlock_stream(struct _WARPINE_FILE *f);
+
 /* The exact decimal digits of a finite, non-negative double (dtoa.c):
  * the integer part's digits, then fraction digits until there are at
  * least `need_significant` significant ones and `need_fraction` fraction

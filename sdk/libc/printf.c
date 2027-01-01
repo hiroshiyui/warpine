@@ -9,6 +9,8 @@
 #include <string.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <limits.h>
+#include <errno.h>
 
 #include "libc_internal.h"
 
@@ -21,22 +23,35 @@
 typedef struct {
     libc_sink put;
     void     *ctx;
-    int       count;
+    long long count;   /* past INT_MAX: more than printf can say, and no more is written */
 } out;
 
 static void emit(out *o, const char *s, size_t n)
 {
-    if (n) o->put(o->ctx, s, n);
-    o->count += (int)n;
+    if (n > INT_MAX) n = (size_t)INT_MAX + 1;
+    o->count += (long long)n;
+    if (n && o->count <= INT_MAX) o->put(o->ctx, s, n);
 }
 
-static void pad(out *o, char c, int n)
+/* A width's or a precision's digits, as INT_MAX + 1 when they are too much
+ * for an int. */
+static long long number(const char **fmt)
 {
+    long long n = 0;
+    for (; **fmt >= '0' && **fmt <= '9'; ++*fmt)
+        if (n <= INT_MAX) n = n * 10 + (**fmt - '0');
+    return n <= INT_MAX ? n : (long long)INT_MAX + 1;
+}
+
+static void pad(out *o, char c, long long n)
+{
+    if (n > INT_MAX) { o->count += n; return; }
     char block[16];
     memset(block, c, sizeof block);
     while (n > 0) {
         int take = n < (int)sizeof block ? n : (int)sizeof block;
         emit(o, block, (size_t)take);
+        if (o->count > INT_MAX) return;
         n -= take;
     }
 }
@@ -44,7 +59,7 @@ static void pad(out *o, char c, int n)
 /* One integer: digits from `value`, then sign / prefix, padding and
  * precision as printf defines them. */
 static void format_int(out *o, unsigned long long value, int negative, unsigned base, int upper,
-                       int flags, int width, int prec)
+                       int flags, long long width, long long prec)
 {
     char digits[24];
     int n = 0;
@@ -61,8 +76,8 @@ static void format_int(out *o, unsigned long long value, int negative, unsigned 
     if ((flags & FL_ALT) && base == 16 && n) { prefix[plen++] = '0'; prefix[plen++] = upper ? 'X' : 'x'; }
     if ((flags & FL_ALT) && base == 8 && prec <= n) prec = n + 1;
 
-    int zeros = prec > n ? prec - n : 0;
-    int body = plen + zeros + n;
+    long long zeros = prec > n ? prec - n : 0;
+    long long body = plen + zeros + n;
     if (!(flags & FL_LEFT) && !(flags & FL_ZERO)) pad(o, ' ', width - body);
     emit(o, prefix, (size_t)plen);
     if (!(flags & FL_LEFT) && (flags & FL_ZERO)) pad(o, '0', width - body);
@@ -252,13 +267,13 @@ int __libc_format(libc_sink put, void *ctx, const char *fmt, __builtin_va_list a
             else if (*fmt == '0') flags |= FL_ZERO;
             else break;
         }
-        int width = 0;
+        long long width = 0;
         if (*fmt == '*') {
             width = __builtin_va_arg(ap, int);
             if (width < 0) { flags |= FL_LEFT; width = -width; }
             fmt++;
         } else {
-            while (*fmt >= '0' && *fmt <= '9') width = width * 10 + (*fmt++ - '0');
+            width = number(&fmt);
         }
         int prec = -1;
         if (*fmt == '.') {
@@ -268,7 +283,8 @@ int __libc_format(libc_sink put, void *ctx, const char *fmt, __builtin_va_list a
                 prec = __builtin_va_arg(ap, int);
                 fmt++;
             } else {
-                while (*fmt >= '0' && *fmt <= '9') prec = prec * 10 + (*fmt++ - '0');
+                long long digits = number(&fmt);
+                prec = digits > INT_MAX ? INT_MAX : (int)digits;
             }
         }
         int size = 0;   /* -2 hh, -1 h, 0 int, 1 long, 2 long long */
@@ -351,10 +367,11 @@ int __libc_format(libc_sink put, void *ctx, const char *fmt, __builtin_va_list a
         case 's': {
             const char *s = __builtin_va_arg(ap, const char *);
             if (!s) s = "(null)";
-            int n = (int)(prec >= 0 ? strnlen(s, (size_t)prec) : strlen(s));
-            if (!(flags & FL_LEFT)) pad(&o, ' ', width - n);
-            emit(&o, s, (size_t)n);
-            if (flags & FL_LEFT) pad(&o, ' ', width - n);
+            size_t n = prec >= 0 ? strnlen(s, (size_t)prec) : strlen(s);
+            long long fill = n < (size_t)width ? width - (long long)n : 0;
+            if (!(flags & FL_LEFT)) pad(&o, ' ', fill);
+            emit(&o, s, n);
+            if (flags & FL_LEFT) pad(&o, ' ', fill);
             break;
         }
         case '%':
@@ -365,7 +382,8 @@ int __libc_format(libc_sink put, void *ctx, const char *fmt, __builtin_va_list a
             break;
         }
     }
-    return o.count;
+    if (o.count > INT_MAX) { errno = EOVERFLOW; return -1; }
+    return (int)o.count;
 }
 
 /* ── printf into memory ─────────────────────────────────────────────── */

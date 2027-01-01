@@ -12,6 +12,10 @@ extern "C" {
 #define HUGE_VAL  __builtin_huge_val()
 #define INFINITY  __builtin_inff()
 #define NAN       __builtin_nanf("")
+/* How an error is told (C99 7.12): by errno, without an exception flag. */
+#define MATH_ERRNO       1
+#define MATH_ERREXCEPT   2
+#define math_errhandling MATH_ERRNO
 
 #define M_E        2.71828182845904523536
 #define M_LOG2E    1.44269504088896340736

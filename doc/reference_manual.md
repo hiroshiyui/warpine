@@ -6144,6 +6144,83 @@ A 32-bit program that calls it gets an error. Samples: `samples/we_vulkan_*`; `w
 ---
 
 
+## The C Library's Errors
+
+The C library of the SDK (ADR-0096, 0100) is in every C and C++ program built with it.
+Its functions fail as C99 and C11 say and, where those leave `errno` open, as POSIX.1-2024 does (ADR-0248); in italics, Warpine's own choices.
+A function that is not here cannot fail, and one without an `errno` leaves it as it was; what the standards leave undefined is not listed.
+`sin*` is `sin`, `sinf` and `sinl`.
+
+<!-- libc-errors:begin (gen_compat render) -->
+
+| Functions | Returns | `errno` |
+|---|---|---|
+| `__cxa_atexit`, `at_quick_exit`, `atexit` | not 0: no memory, or `at_quick_exit`'s 33rd function | as it was |
+| `acos*`, `acosh*`, `asin*`, `cos*`, `fmod*`, `remainder*`, `remquo*`, `sin*`, `sqrt*`, `tan*` | NaN | `EDOM` |
+| `aligned_alloc` | NULL | `EINVAL`, `ENOMEM` |
+| `atanh*` | NaN, or `±HUGE_VAL` | `EDOM`, `ERANGE` |
+| `calloc`, `malloc`, `realloc` | NULL; `realloc` keeps the block | `ENOMEM` |
+| `cosh*`, `expm1*`, `fdim*`, `hypot*`, `sinh*` | `±HUGE_VAL` | `ERANGE` |
+| `ctime`, `gmtime`, `gmtime_r`, `localtime`, `localtime_r` | NULL | `EOVERFLOW` |
+| `erfc*` | 0, or next to it | `ERANGE` |
+| `exp*`, `exp2*` | `HUGE_VAL`, or 0 | `ERANGE` |
+| `fclose` | EOF, with the stream closed | `EBADF` |
+| `fesetround` | not 0: a direction that is none | as it was |
+| `fgetc`, `getc`, `getchar` | EOF, and `ferror` | `EACCES`, `EBADF` |
+| `fgetpos` | not 0 | `ESPIPE` |
+| `fgets` | NULL, and `ferror` | `EACCES`, `EBADF`, *`EINVAL`* |
+| `fma*`, `pow*`, `tgamma*` | NaN, `±HUGE_VAL`, or 0 | `EDOM`, `ERANGE` |
+| `fopen` | NULL | `EACCES`, `EEXIST`, `EINVAL`, `EMFILE`, `ENAMETOOLONG`, `ENOENT` |
+| `fprintf`, `vfprintf` | a negative number, and `ferror` when it could not write | `EBADF`, `EOVERFLOW`, `EPIPE` |
+| `fputc`, `fputs`, `putc` | EOF, and `ferror` | `EBADF`, `EPIPE` |
+| `fread` | fewer elements, and `ferror` | `EACCES`, `EBADF`, *`EOVERFLOW`* |
+| `freopen` | NULL, with the old stream closed | `EACCES`, `EBADF`, `EEXIST`, `EINVAL`, `EMFILE`, `ENAMETOOLONG`, `ENOENT` |
+| `fscanf`, `scanf`, `vfscanf`, `vscanf` | EOF, or fewer values, and `ferror` | `EACCES`, `EBADF` |
+| `fseek` | -1, with the position kept | `EINVAL`, `EOVERFLOW`, `ESPIPE` |
+| `fsetpos` | not 0, with the position kept | `EINVAL`, `ESPIPE` |
+| `ftell` | -1 | `EOVERFLOW`, `ESPIPE` |
+| `fwrite` | fewer elements, and `ferror` | `EACCES`, `EBADF`, *`EOVERFLOW`*, `EPIPE` |
+| `getenv` | NULL: no such variable | as it was |
+| `ilogb*` | `FP_ILOGB0`, `FP_ILOGBNAN` or `INT_MAX` | `EDOM` |
+| `ldexp*`, `scalbln*`, `scalbn*` | `±HUGE_VAL`, or 0 | `ERANGE` |
+| `lgamma*` | `HUGE_VAL` | `ERANGE` |
+| `llrint*`, `llround*`, `lrint*`, `lround*` | the type's nearest number | `EDOM` |
+| `log*`, `log10*`, `log1p*`, `log2*` | NaN, or `-HUGE_VAL` | `EDOM`, `ERANGE` |
+| `logb*` | `-HUGE_VAL` | `ERANGE` |
+| `mblen` | -1: no bytes to look at | as it was |
+| `mktime` | -1, with the fields as they were | `EOVERFLOW` |
+| `nextafter*`, `nexttoward*` | `±HUGE_VAL`, or a number too small for its full precision | `ERANGE` |
+| `perror` | nothing: `ferror(stderr)` | as it was |
+| `printf`, `vprintf` | a negative number, and `ferror` when it could not write | `EOVERFLOW`, `EPIPE` |
+| `putchar`, `puts` | EOF, and `ferror` | `EPIPE` |
+| `remove` | -1 | `EACCES`, `EINVAL`, `ENAMETOOLONG`, `ENOENT` |
+| `rename` | -1, with both files as they were | `EACCES`, `EINVAL`, `ENAMETOOLONG`, `ENOENT` |
+| `rewind` | nothing | `ESPIPE` |
+| `setlocale` | NULL: no such category or locale | as it was |
+| `setvbuf` | not 0 | *`EINVAL`* |
+| `snprintf`, `sprintf`, `vsnprintf`, `vsprintf` | a negative number | `EOVERFLOW` |
+| `sscanf`, `vsscanf` | EOF, or fewer values | as it was |
+| `strdup` | NULL | `ENOMEM` |
+| `strftime` | 0 | `ERANGE` |
+| `strtod`, `strtof`, `strtold` | `±HUGE_VAL`, or what is left of a number too small | `ERANGE` |
+| `strtoimax`, `strtol`, `strtoll`, `strtoul`, `strtoull`, `strtoumax` | 0, or the end of the range it went past | `EINVAL`, `ERANGE` |
+| `system` | -1 | `ENOENT`, `ENOEXEC` |
+| `timespec_get` | 0: a base other than `TIME_UTC` | as it was |
+| `tmpfile` | NULL | `EMFILE` |
+| `tmpnam` | NULL | as it was |
+| `ungetc` | EOF: a byte waits already | as it was |
+| every function that takes memory or calls OS/2 | | `EBUSY`, *`EEXIST`*, `EINTR`, *`EIO`*, `EMFILE`, `ENOMEM`, `ENOSPC`, `EROFS`, `EXDEV` |
+
+<!-- libc-errors:end -->
+
+- **Streams:** nothing waits in a buffer to be written, so an error belongs to the call that has it.
+  After one, `ferror` stays until `clearerr`, `rewind` or a new mode, and the stream goes on.
+  The end of a file stays the end until `clearerr`, a seek or `ungetc`, also where more could be read.
+- **Threads:** each stream has a lock, held for the whole of a call: what one `printf` writes stays together.
+  `exit` does not wait for it.
+- **Sizes:** a WE program's `malloc` gives blocks of 4 GB and more from the reservation area, as far as its memory goes (`WARPINE_HIGH_MEMORY_FRAMES`: 3 GB without it).
+  A 32-bit program reaches positions past 2 GB with `fgetpos` and `fsetpos`, or `DosSetFilePtrL`.
+
 ## OS/2 Error Codes
 
 All OS/2 API calls return a `u32` error code in the EAX register. 0 = success.

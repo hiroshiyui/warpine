@@ -29,8 +29,9 @@ extern "C" {
 #define TMP_MAX  4096
 
 typedef struct _WARPINE_FILE FILE;
-/* A position fgetpos records (a byte offset: no multibyte state). */
-typedef struct { long offset; } fpos_t;
+/* A position fgetpos records: a byte offset, also past what a 32-bit
+ * program's long can say (no multibyte state). */
+typedef struct { long long offset; } fpos_t;
 
 extern FILE *stdin;
 extern FILE *stdout;

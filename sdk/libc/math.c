@@ -10,6 +10,8 @@
 #include <string.h>
 #include <errno.h>
 
+#include "libc_internal.h"
+
 static uint64_t bits_of(double x) { uint64_t b; memcpy(&b, &x, sizeof b); return b; }
 static double double_of(uint64_t b) { double x; memcpy(&x, &b, sizeof x); return x; }
 
@@ -83,12 +85,19 @@ double frexp(double x, int *exp)
     return double_of((b & ~(EXP_MASK << EXP_SHIFT)) | ((uint64_t)(EXP_BIAS - 1) << EXP_SHIFT));
 }
 
+double __libc_narrow(long double r)
+{
+    double d = (double)r;
+    if ((isinf(d) && !isinf(r)) || (d == 0 && r != 0)) errno = ERANGE;
+    return d;
+}
+
 double ldexp(double x, int exp)
 {
     long double r;
     __asm__("fscale" : "=t"(r) : "0"((long double)x), "u"((long double)exp));
     double d = (double)r;
-    if (isinf(d) && !isinf(x)) errno = ERANGE;
+    if ((isinf(d) && !isinf(x)) || (d == 0 && x != 0)) errno = ERANGE;
     return d;
 }
 
@@ -128,7 +137,7 @@ double exp(double x)
     if (isinf(x)) return x > 0 ? x : 0.0;
     if (x > 710.0) { errno = ERANGE; return HUGE_VAL; }
     if (x < -746.0) { errno = ERANGE; return 0.0; }
-    return (double)exp2l_x87((long double)x * 1.44269504088896340735992468100189214L);
+    return __libc_narrow(exp2l_x87((long double)x * 1.44269504088896340735992468100189214L));
 }
 
 double log2(double x)
@@ -177,11 +186,12 @@ double pow(double x, double y)
         negate = is_odd_integer(y);
         x = -x;
     }
+    if (isinf(x)) { double r = y > 0 ? HUGE_VAL : 0.0; return negate ? -r : r; }
     long double l = log2l_x87(x) * y;
     double r;
     if (l > 1100) { errno = ERANGE; r = HUGE_VAL; }
     else if (l < -1100) { errno = ERANGE; r = 0.0; }
-    else r = (double)exp2l_x87(l);
+    else r = __libc_narrow(exp2l_x87(l));
     return negate ? -r : r;
 }
 
@@ -259,8 +269,8 @@ double acos(double x)
     return atan2((double)sqrt((double)((1.0L - lx) * (1.0L + lx))), x);
 }
 
-double sinh(double x) { long double e = exp2l_x87(x * 1.44269504088896340736L); return (double)((e - 1.0L / e) / 2); }
-double cosh(double x) { long double e = exp2l_x87(x * 1.44269504088896340736L); return (double)((e + 1.0L / e) / 2); }
+double sinh(double x) { return __libc_narrow(sinhl(x)); }
+double cosh(double x) { return __libc_narrow(coshl(x)); }
 
 double tanh(double x)
 {
@@ -276,5 +286,5 @@ double hypot(double x, double y)
     if (isinf(x) || isinf(y)) return HUGE_VAL;
     long double s = (long double)x * x + (long double)y * y, r;
     __asm__("fsqrt" : "=t"(r) : "0"(s));
-    return (double)r;
+    return __libc_narrow(r);
 }

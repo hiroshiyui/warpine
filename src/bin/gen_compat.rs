@@ -582,6 +582,7 @@ fn manual(root: &Path) -> Result<String, String> {
         .map(|e| (e.module.as_str(), e.name.as_str())).collect();
     let manual = missing::manual_with_list(&read(root, missing::ANSWERS)?, &missing, &read(root, missing::MANUAL)?)?;
     let manual = errors::manual_with_list(&read(root, errors::LIST)?, &manual)?;
+    let manual = errors::manual_with_library(&read(root, errors::LIBRARY_LIST)?, &manual)?;
     messages::manual_with_list(&read(root, messages::LIST)?, &manual)
 }
 

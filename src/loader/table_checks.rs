@@ -42,7 +42,7 @@ fn unlisted(name: &str, rc: u32, family: impl Fn(&str) -> bool) -> Option<String
         (Kind::Pm, true) => &[&*ERROR_NUMBERS, &*PM_ERROR_NUMBERS],
         (Kind::Pm | Kind::Gpi, _) => &[&*PM_ERROR_NUMBERS],
         (Kind::Sockets, _) => &[&*SOCKET_ERROR_NUMBERS, &*RESOLVER_ERROR_NUMBERS],
-        (Kind::WeSockets, _) => &[&*ERRNO_NUMBERS, &*RESOLVER_ERROR_NUMBERS],
+        (Kind::WeSockets | Kind::Library, _) => &[&*ERRNO_NUMBERS, &*RESOLVER_ERROR_NUMBERS],
     };
     let mut errors = numbers.iter().flat_map(|n| n.iter()).filter(|&(e, &n)| n == rc && family(e)).map(|(e, _)| *e).peekable();
     let error = *errors.peek().unwrap_or(&"no error of the SDK");
@@ -383,6 +383,8 @@ mod tests {
                 Kind::Console => text_calls().any(|(_, n, _)| *n == name),
                 Kind::Sockets => ["SO32DLL", "TCP32DLL", "TCPIP32"].into_iter().any(|m| registered(m, name)),
                 Kind::WeSockets => registered("TCPIP64", name),
+                // `gen_api` holds the library's list against its headers.
+                Kind::Library => false,
             };
             assert!(known, "{name} is no call");
         }

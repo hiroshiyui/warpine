@@ -207,21 +207,28 @@ char *strerror(int errnum)
     case 0:       return "No error";
     case EPERM:   return "Operation not permitted";
     case ENOENT:  return "No such file or directory";
+    case EINTR:   return "Interrupted";
     case EIO:     return "Input/output error";
+    case ENOEXEC: return "Not a program that can be run";
     case EBADF:   return "Bad file handle";
     case EAGAIN:  return "Resource temporarily unavailable";
     case ENOMEM:  return "Not enough memory";
     case EACCES:  return "Access denied";
+    case EBUSY:   return "In use";
     case EEXIST:  return "File exists";
+    case EXDEV:   return "Not on the same drive";
     case ENOTDIR: return "Not a directory";
     case EISDIR:  return "Is a directory";
     case EINVAL:  return "Invalid argument";
     case EMFILE:  return "Too many open files";
     case ENOSPC:  return "No space left on device";
     case ESPIPE:  return "Invalid seek";
+    case EROFS:   return "Read-only drive";
     case EPIPE:   return "Broken pipe";
     case EDOM:    return "Argument out of domain";
     case ERANGE:  return "Result out of range";
+    case ENAMETOOLONG: return "File name too long";
+    case EOVERFLOW:    return "Value too large";
     default:      return "Unknown error";
     }
 }

@@ -13,7 +13,10 @@
 #include <stdint.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 #include <fenv.h>
+
+#include "libc_internal.h"
 
 /* ── The x87 ────────────────────────────────────────────────────────── */
 
@@ -161,7 +164,7 @@ long double ldexpl(long double x, int exp)
 {
     long double r;
     __asm__("fscale" : "=t"(r) : "0"(x), "u"((long double)exp));
-    if (isinf(r) && !isinf(x)) errno = ERANGE;
+    if ((isinf(r) && !isinf(x)) || (r == 0 && x != 0)) errno = ERANGE;
     return r;
 }
 long double scalbnl(long double x, int n) { return ldexpl(x, n); }
@@ -192,13 +195,20 @@ long double remainderl(long double x, long double y)
     return r;
 }
 
+/* A result that only a range error makes infinite or zero. */
+static long double in_range(long double r)
+{
+    if (isinf(r) || r == 0) errno = ERANGE;
+    return r;
+}
+
 long double exp2l(long double x)
 {
     if (isnan(x)) return x;
     if (isinf(x)) return x > 0 ? x : 0.0L;
     if (x > 16384.0L) { errno = ERANGE; return HUGE_VALL; }
     if (x < -16446.0L) { errno = ERANGE; return 0.0L; }
-    return exp2_x87(x);
+    return in_range(exp2_x87(x));
 }
 
 long double expl(long double x)
@@ -207,7 +217,7 @@ long double expl(long double x)
     if (isinf(x)) return x > 0 ? x : 0.0L;
     if (x > EXPL_OVERFLOW) { errno = ERANGE; return HUGE_VALL; }
     if (x < EXPL_UNDERFLOW) { errno = ERANGE; return 0.0L; }
-    return exp2_x87(x * LOG2E_L);
+    return in_range(exp2_x87(x * LOG2E_L));
 }
 
 /* e^x - 1: f2xm1 keeps the low bits where |x * log2(e)| < 1. */
@@ -220,7 +230,8 @@ long double expm1l(long double x)
         __asm__("f2xm1" : "=t"(r) : "0"(t));
         return r;
     }
-    return expl(x) - 1.0L;
+    /* (Nothing to see of e^x there, and no error of its own.) */
+    return x < -100.0L ? -1.0L : expl(x) - 1.0L;
 }
 
 long double log2l(long double x)
@@ -288,7 +299,7 @@ long double powl(long double x, long double y)
     long double l = log2_x87(x) * y, r;
     if (l > POWL_LIMIT) { errno = ERANGE; r = HUGE_VALL; }
     else if (l < -POWL_LIMIT) { errno = ERANGE; r = 0.0L; }
-    else r = exp2_x87(l);
+    else r = in_range(exp2_x87(l));
     return negate ? -r : r;
 }
 
@@ -392,47 +403,62 @@ long double hypotl(long double x, long double y)
     if (ax < ay) { long double t = ax; ax = ay; ay = t; }
     if (ax == 0) return 0.0L;
     long double q = ay / ax;
-    return ax * sqrtl(1 + q * q);
+    long double r = ax * sqrtl(1 + q * q);
+    if (isinf(r)) errno = ERANGE;
+    return r;
 }
 
 long double fminl(long double x, long double y) { return isnan(x) ? y : isnan(y) ? x : x < y ? x : y; }
 long double fmaxl(long double x, long double y) { return isnan(x) ? y : isnan(y) ? x : x > y ? x : y; }
-long double fdiml(long double x, long double y) { return isnan(x) || isnan(y) ? NAN : x > y ? x - y : 0.0L; }
+long double fdiml(long double x, long double y)
+{
+    if (isnan(x) || isnan(y)) return NAN;
+    long double r = x > y ? x - y : 0.0L;
+    if (isinf(r) && !isinf(x) && !isinf(y)) errno = ERANGE;
+    return r;
+}
 
-long lrintl(long double x) { return (long)rintl(x); }
-long long llrintl(long double x) { return (long long)rintl(x); }
-long lroundl(long double x) { return (long)roundl(x); }
-long long llroundl(long double x) { return (long long)roundl(x); }
+/* A rounded value as an integer: EDOM, and the nearest there is, for one
+ * that no such integer has (C99 7.12.9.5 leaves the value open). */
+static long to_long(long double r)
+{
+    if (r >= (long double)LONG_MIN && r < -(long double)LONG_MIN) return (long)r;
+    errno = EDOM;
+    return r > 0 ? LONG_MAX : LONG_MIN;
+}
+static long long to_llong(long double r)
+{
+    if (r >= (long double)LLONG_MIN && r < -(long double)LLONG_MIN) return (long long)r;
+    errno = EDOM;
+    return r > 0 ? LLONG_MAX : LLONG_MIN;
+}
+
+long lrintl(long double x) { return to_long(rintl(x)); }
+long long llrintl(long double x) { return to_llong(rintl(x)); }
+long lroundl(long double x) { return to_long(roundl(x)); }
+long long llroundl(long double x) { return to_llong(roundl(x)); }
 
 /* ── double: what math.c does not have ──────────────────────────────── */
 
 double copysign(double x, double y) { return __builtin_copysign(x, y); }
 double rint(double x) { return (double)rintl(x); }
 double nearbyint(double x) { return (double)nearbyintl(x); }
-long lrint(double x) { return (long)rintl(x); }
-long long llrint(double x) { return (long long)rintl(x); }
-long lround(double x) { return (long)round(x); }
-long long llround(double x) { return (long long)round(x); }
+long lrint(double x) { return to_long(rintl(x)); }
+long long llrint(double x) { return to_llong(rintl(x)); }
+long lround(double x) { return to_long(round(x)); }
+long long llround(double x) { return to_llong(round(x)); }
 double fmin(double x, double y) { return (double)fminl(x, y); }
 double fmax(double x, double y) { return (double)fmaxl(x, y); }
-double fdim(double x, double y) { return (double)fdiml(x, y); }
 double scalbn(double x, int n) { return ldexp(x, n); }
 double scalbln(double x, long n) { return ldexp(x, n > 100000 ? 100000 : n < -100000 ? -100000 : (int)n); }
 double remainder(double x, double y) { return (double)remainderl(x, y); }
 double logb(double x) { return (double)logbl(x); }
 int ilogb(double x) { return ilogbl(x); }
 
-/* A long double result narrowed to double, a range error when it no
- * longer fits. */
-static double narrow(long double r)
-{
-    double d = (double)r;
-    if (isinf(d) && !isinf(r)) errno = ERANGE;
-    return d;
-}
+double fdim(double x, double y) { return __libc_narrow(fdiml(x, y)); }
 
-double exp2(double x) { return narrow(exp2l(x)); }
-double expm1(double x) { return narrow(expm1l(x)); }
+double exp2(double x) { return __libc_narrow(exp2l(x)); }
+double expm1(double x) { return __libc_narrow(expm1l(x)); }
 double log1p(double x) { return (double)log1pl(x); }
 double cbrt(double x) { return (double)cbrtl(x); }
 double asinh(double x) { return (double)asinhl(x); }
@@ -444,7 +470,7 @@ double atanh(double x) { return (double)atanhl(x); }
 static float narrowf(double r)
 {
     float f = (float)r;
-    if (isinf(f) && !isinf(r)) errno = ERANGE;
+    if ((isinf(f) && !isinf(r)) || (f == 0 && r != 0)) errno = ERANGE;
     return f;
 }
 
@@ -477,7 +503,7 @@ double nextafter(double x, double y)
 {
     if (isnan(x) || isnan(y)) return x + y;
     if (x == y) return y;
-    if (x == 0) return copysign(0x1p-1074, y);
+    if (x == 0) { errno = ERANGE; return copysign(0x1p-1074, y); }
     uint64_t b;
     memcpy(&b, &x, sizeof b);
     if ((x < y) == (x > 0)) b++; else b--;
@@ -491,7 +517,7 @@ float nextafterf(float x, float y)
 {
     if (isnan(x) || isnan(y)) return x + y;
     if (x == y) return y;
-    if (x == 0) return copysignf(0x1p-149f, y);
+    if (x == 0) { errno = ERANGE; return copysignf(0x1p-149f, y); }
     uint32_t b;
     memcpy(&b, &x, sizeof b);
     if ((x < y) == (x > 0)) b++; else b--;
@@ -507,7 +533,7 @@ long double nextafterl(long double x, long double y)
 {
     if (isnan(x) || isnan(y)) return x + y;
     if (x == y) return y;
-    if (x == 0) return copysignl(0x1p-16445L, y);
+    if (x == 0) { errno = ERANGE; return copysignl(0x1p-16445L, y); }
     unsigned char bytes[sizeof(long double)];
     memcpy(bytes, &x, sizeof bytes);
     uint64_t mant;
@@ -748,8 +774,9 @@ long double lgammal(long double x)
     if (x == 1 || x == 2) return 0.0L;
     if (fabsl(x - 1) <= NEAR_ONE) return lgamma1p(x - 1);
     if (fabsl(x - 2) <= NEAR_ONE) return lgamma1p(x - 2) + log1pl(x - 2);
-    if (x < 0.5L) return logl(PI_L / fabsl(sin_pi(x))) - lgamma_pos(1 - x);
-    return lgamma_pos(x);
+    long double r = x < 0.5L ? logl(PI_L / fabsl(sin_pi(x))) - lgamma_pos(1 - x) : lgamma_pos(x);
+    if (isinf(r)) errno = ERANGE;
+    return r;
 }
 
 long double tgammal(long double x)
@@ -764,30 +791,25 @@ long double tgammal(long double x)
         for (int i = 2; i < (int)x; i++) f *= i;
         return f;
     }
-    if (x < 0.5L) return PI_L / (sin_pi(x) * tgamma_pos(1 - x));
-    return tgamma_pos(x);
+    return in_range(x < 0.5L ? PI_L / (sin_pi(x) * tgamma_pos(1 - x)) : tgamma_pos(x));
 }
 
 double lgamma(double x)
 {
-    long double r = lgammal(x);
-    if (isinf((double)r) && !isinf(r)) errno = ERANGE;
-    return (double)r;
+    return __libc_narrow(lgammal(x));
 }
-float lgammaf(float x) { return (float)lgamma(x); }
+float lgammaf(float x) { return narrowf(lgamma(x)); }
 
 double tgamma(double x)
 {
     if (x > 171.7) { errno = ERANGE; return __builtin_inf(); }
-    long double r = tgammal(x);
-    if (isinf((double)r) && !isinf(r)) errno = ERANGE;
-    return (double)r;
+    return __libc_narrow(tgammal(x));
 }
 float tgammaf(float x)
 {
     long double r = tgammal(x);
     float f = (float)r;
-    if (isinf(f) && !isinf(r)) errno = ERANGE;
+    if ((isinf(f) && !isinf(r)) || (f == 0 && r != 0)) errno = ERANGE;
     return f;
 }
 

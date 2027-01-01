@@ -1,22 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What becomes of each error on the pages of the kernel's calls (ADR-0247),
 //! of PM's (ADR-0249), of the text console's and of the sockets' (ADR-0251):
-//! `targets/call_errors.toml` read. Debug builds hold the calls' answers to
+//! `targets/call_errors.toml` read; and what the C library's functions do
+//! when they fail (ADR-0248), `targets/libc_errors.toml` in the same form. Debug builds hold the calls' answers to
 //! it (`table_checks.rs`), `gen_compat` makes the manual's lists from it and
 //! the integration test compares it with what the samples (`kernel_errors`,
-//! `pm_errors`, `console_errors`, `socket_errors`) show: each includes this
-//! file.
-#![allow(dead_code, reason = "each of the three programs that include it uses its part")]
+//! `pm_errors`, `console_errors`, `socket_errors`, `libc_errors`) show: each
+//! includes this file.
+#![allow(dead_code, reason = "each of the programs that include it uses its part")]
 
 use std::collections::BTreeMap;
 
 /// The file.
 pub const LIST: &str = "targets/call_errors.toml";
+/// The C library's.
+pub const LIBRARY_LIST: &str = "targets/libc_errors.toml";
 /// The key that names the call whose errors a call has too.
 const LIKE: &str = "like";
 
 /// The key that says whose errors a call may leave besides its own.
 const ANY: &str = "any";
+
+/// The key that says what a function of the C library returns when it fails.
+const FAILS: &str = "fails";
+/// Its value for one that cannot.
+pub const NEVER_FAILS: &str = "never";
 
 /// Whose a call is. The list has the calls of each kind after the table of
 /// what holds for every one of them ([`Kind::every`]); the kernel's come
@@ -36,10 +44,12 @@ pub enum Kind {
     Sockets,
     /// A WE program's (TCPIP64), in POSIX's names.
     WeSockets,
+    /// The C library's functions: their errors are `errno`'s.
+    Library,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 6] = [Kind::Kernel, Kind::Pm, Kind::Gpi, Kind::Console, Kind::Sockets, Kind::WeSockets];
+    pub const ALL: [Kind; 7] = [Kind::Kernel, Kind::Pm, Kind::Gpi, Kind::Console, Kind::Sockets, Kind::WeSockets, Kind::Library];
 
     /// The table whose errors are every such call's.
     pub fn every(self) -> &'static str {
@@ -50,6 +60,7 @@ impl Kind {
             Kind::Console => "every console call",
             Kind::Sockets => "every socket call",
             Kind::WeSockets => "every WE socket call",
+            Kind::Library => "every C library function",
         }
     }
 }
@@ -90,6 +101,8 @@ pub struct Call<'a> {
     pub like: Option<&'a str>,
     /// Whose errors, any of them, it may leave too: a window's it calls.
     pub any: Option<&'a str>,
+    /// What it returns when it fails (the C library's).
+    pub fails: Option<&'a str>,
     pub kind: Kind,
     pub errors: BTreeMap<&'a str, Entry<'a>>,
 }
@@ -106,14 +119,31 @@ pub struct CallErrors<'a> { pub calls: BTreeMap<&'a str, Call<'a>> }
 
 impl<'a> CallErrors<'a> {
     /// The list `text` holds. An error names its line.
-    pub fn parse(text: &'a str) -> Result<Self, String> {
+    pub fn parse(text: &'a str) -> Result<Self, String> { Self::parse_named(LIST, text) }
+
+    /// The C library's list.
+    pub fn parse_library(text: &'a str) -> Result<Self, String> {
+        let list = Self::parse_named(LIBRARY_LIST, text)?;
+        for (name, call) in list.calls.iter().filter(|(n, _)| !is_for_all(n)) {
+            let wrong = match call.fails {
+                None => "does not say what it returns when it fails",
+                Some(NEVER_FAILS) if call.like.is_some() || !call.errors.is_empty() => "has errors, and never fails",
+                Some(_) => continue,
+            };
+            return Err(format!("{LIBRARY_LIST}: [{name}] {wrong}"));
+        }
+        Ok(list)
+    }
+
+    /// The list `text`, which the file `list` holds.
+    fn parse_named(list: &str, text: &'a str) -> Result<Self, String> {
         let mut calls: BTreeMap<&str, Call> = BTreeMap::new();
         // The calls the table is for.
         let mut current: Vec<&str> = Vec::new();
         let mut kind = Kind::default();
         for (n, line) in text.lines().enumerate() {
             let line = line.trim();
-            let bad = |what: &str| format!("{LIST}:{}: {what}: {line}", n + 1);
+            let bad = |what: &str| format!("{list}:{}: {what}: {line}", n + 1);
             if line.is_empty() || line.starts_with('#') { continue; }
             if let Some(name) = line.strip_prefix('[') {
                 let name = name.strip_suffix(']').ok_or_else(|| bad("no closing bracket"))?;
@@ -127,10 +157,10 @@ impl<'a> CallErrors<'a> {
             if current.is_empty() { return Err(bad("before the first call")); }
             let (name, value) = line.split_once(" = ").ok_or_else(|| bad("not ERROR = \"fate: text\""))?;
             let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).ok_or_else(|| bad("a value not in quotes"))?;
-            if name == LIKE || name == ANY {
+            if name == LIKE || name == ANY || name == FAILS {
                 for call in &current {
                     let Some(call) = calls.get_mut(call) else { continue };
-                    let of = if name == LIKE { &mut call.like } else { &mut call.any };
+                    let of = match name { LIKE => &mut call.like, ANY => &mut call.any, _ => &mut call.fails };
                     if of.replace(value).is_some() { return Err(bad("twice")); }
                 }
                 continue;
@@ -150,7 +180,7 @@ impl<'a> CallErrors<'a> {
         for (name, call) in &calls {
             let Some(like) = call.like else { continue };
             if calls.get(like).is_none_or(|c| c.like.is_some()) || is_for_all(like) {
-                return Err(format!("{LIST}: [{name}] is like {like}, which has no table of its own"));
+                return Err(format!("{list}: [{name}] is like {like}, which has no table of its own"));
             }
         }
         Ok(CallErrors { calls })

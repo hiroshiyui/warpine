@@ -70,13 +70,31 @@ void *__libc_cxx_globals(void)
 /* ── The runtime's lock ─────────────────────────────────────────────── */
 void __libc_lock(libc_lock *l)
 {
-    while (__atomic_exchange_n(&l->held, 1, __ATOMIC_ACQUIRE))
-        DosSleep(0);
+    /* A stream's may be held for long, by a read from the keyboard: after
+     * the first tries, a wait that leaves the processor alone. */
+    for (int tries = 0; __atomic_exchange_n(&l->held, 1, __ATOMIC_ACQUIRE); tries++)
+        DosSleep(tries < 100 ? 0 : 1);
 }
 
 void __libc_unlock(libc_lock *l)
 {
     __atomic_store_n(&l->held, 0, __ATOMIC_RELEASE);
+}
+
+/* Read from the thread's information block, as FS gives it: no call of
+ * Warpine's, since every use of a stream asks. */
+unsigned long __libc_thread_id(void)
+{
+    PTIB tib;
+#if defined(__x86_64__)
+    __asm__("movq %%fs:8, %0" : "=r"(tib));
+    return tib->tib_ptib2->tib2_ultid;
+#else
+    PTIB2 tib2;
+    (void)tib;
+    __asm__("movl %%fs:%c1, %0" : "=r"(tib2) : "i"(offsetof(TIB, tib_ptib2)));
+    return tib2->tib2_ultid;
+#endif
 }
 
 int __libc_errno_of(unsigned long rc)
@@ -98,6 +116,17 @@ int __libc_errno_of(unsigned long rc)
     case ERROR_DISK_FULL:           return ENOSPC;
     case ERROR_BROKEN_PIPE:         return EPIPE;
     case ERROR_SEEK_ON_DEVICE:      return ESPIPE;
+    case ERROR_FILENAME_EXCED_RANGE: return ENAMETOOLONG;
+    case ERROR_WRITE_PROTECT:       return EROFS;
+    case ERROR_NOT_SAME_DEVICE:     return EXDEV;
+    case ERROR_CURRENT_DIRECTORY:
+    case ERROR_PIPE_BUSY:           return EBUSY;
+    case ERROR_BAD_FORMAT:
+    case ERROR_BAD_EXE_FORMAT:
+    case ERROR_INVALID_EXE_SIGNATURE: return ENOEXEC;
+    case ERROR_INTERRUPT:           return EINTR;
+    case ERROR_NEGATIVE_SEEK:
+    case ERROR_CIRCULARITY_REQUESTED:
     case ERROR_INVALID_PARAMETER:
     case ERROR_INVALID_NAME:        return EINVAL;
     default:                        return EIO;
@@ -320,8 +349,13 @@ static unsigned long long parse_number(const char *s, char **end, int base,
                                        unsigned long long limit, int *negative, int *overflow_out)
 {
     const char *p = s;
+    *negative = *overflow_out = 0;
+    if (base < 0 || base == 1 || base > 36) {
+        if (end) *end = (char *)s;
+        errno = EINVAL;
+        return 0;
+    }
     while (isspace((unsigned char)*p)) p++;
-    *negative = 0;
     if (*p == '+' || *p == '-') *negative = (*p++ == '-');
     if ((base == 0 || base == 16) && p[0] == '0' && (p[1] == 'x' || p[1] == 'X')
         && digit_value((unsigned char)p[2]) < 16) {

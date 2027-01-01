@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The reference manual's lists of the errors the kernel's calls (ADR-0247),
 //! PM's (ADR-0249, 0250), the text console's and the sockets' (ADR-0251)
-//! give, made from `targets/call_errors.toml`.
+//! give, made from `targets/call_errors.toml`, and of the C library's
+//! (ADR-0248), from `targets/libc_errors.toml`.
 
 #[path = "../../loader/call_errors.rs"]
 mod call_errors;
 
-pub use call_errors::LIST;
-use call_errors::{Call, CallErrors, Fate, Kind, is_for_all};
+pub use call_errors::{LIBRARY_LIST, LIST};
+use call_errors::{Call, CallErrors, Fate, Kind, NEVER_FAILS, is_for_all};
 
 /// What a list's marks in the manual are named after, and whose errors it
 /// has.
@@ -74,15 +75,53 @@ fn render(list: &CallErrors) -> String {
     out
 }
 
+/// The name of the list of the C library's functions.
+const LIBRARY: &str = "libc-errors";
+
+/// The functions of the C library that can fail, those that do it alike in
+/// one row; `sin*` is `sin`, `sinf` and `sinl`.
+fn render_library(list: &CallErrors) -> String {
+    let mut rows: Vec<((&str, String), Vec<&str>)> = Vec::new();
+    for (&name, call) in &list.calls {
+        let Some(fails) = call.fails.filter(|f| *f != NEVER_FAILS) else { continue };
+        // A list's row has all: what it is like is not looked up.
+        let of = call.like.and_then(|l| list.calls.get(l)).map_or_else(Call::default, |l| Call { errors: l.errors.clone(), ..Call::default() });
+        let all = Call { errors: of.errors.into_iter().chain(call.errors.iter().map(|(n, e)| (*n, *e))).collect(), ..Call::default() };
+        let what = (fails, if all.errors.is_empty() { "as it was".into() } else { given(&all) });
+        match rows.iter_mut().find(|(w, _)| *w == what) {
+            Some((_, names)) => names.push(name),
+            None => rows.push((what, vec![name])),
+        }
+    }
+    let mut out = String::from("| Functions | Returns | `errno` |\n|---|---|---|\n");
+    for ((fails, errors), names) in &rows {
+        let has = |name: &str, end: &str| names.contains(&format!("{name}{end}").as_str());
+        let shown: Vec<String> = names.iter().filter(|n| !["f", "l"].iter().any(|end| n.strip_suffix(end).is_some_and(|of| has(of, "") && has(of, "f") && has(of, "l"))))
+            .map(|n| if has(n, "f") && has(n, "l") { format!("`{n}*`") } else { format!("`{n}`") }).collect();
+        out.push_str(&format!("| {} | {fails} | {errors} |\n", shown.join(", ")));
+    }
+    if let Some(every) = list.calls.get(Kind::Library.every()) { out.push_str(&format!("| every function that takes memory or calls OS/2 | | {} |\n", given(every))); }
+    out
+}
+
+/// `manual` with `table` as its list `name`.
+fn with_table(manual: &str, name: &str, table: &str) -> Result<String, String> {
+    let (begin, end) = marks(name);
+    let (before, rest) = manual.split_once(&begin).ok_or_else(|| format!("the manual has no {begin}"))?;
+    let (_, after) = rest.split_once(&end).ok_or_else(|| format!("the manual has no {end}"))?;
+    Ok(format!("{before}{begin}\n\n{table}\n{end}{after}"))
+}
+
+/// `manual` with its list of the C library's functions made from `text`.
+pub fn manual_with_library(text: &str, manual: &str) -> Result<String, String> {
+    with_table(manual, LIBRARY, &render_library(&CallErrors::parse_library(text)?))
+}
+
 /// `manual` with its lists replaced by those of `text`.
 pub fn manual_with_list(text: &str, manual: &str) -> Result<String, String> {
     let list = CallErrors::parse(text)?;
     LISTS.iter().try_fold(manual.to_string(), |manual, &(name, kind)| {
-        let (begin, end) = marks(name);
-        let (before, rest) = manual.split_once(&begin).ok_or_else(|| format!("the manual has no {begin}"))?;
-        let (_, after) = rest.split_once(&end).ok_or_else(|| format!("the manual has no {end}"))?;
-        let table = if kind == Kind::Kernel { render(&list) } else { render_alike(&list, kind) };
-        Ok(format!("{before}{begin}\n\n{table}\n{end}{after}"))
+        with_table(&manual, name, &if kind == Kind::Kernel { render(&list) } else { render_alike(&list, kind) })
     })
 }
 
@@ -107,5 +146,18 @@ mod tests {
         assert!(new.contains("| `K` | `X` |\n\n<") && new.contains("| `L` | *`EX`* |\n\n<") && new.contains("| `l` | *`EX`* |\n\n<"), "{new}");
         assert_eq!(manual_with_list(text, &new).unwrap(), new);
         assert!(manual_with_list(text, "no list").is_err());
+    }
+
+    /// Of the C library: what fails, in rows, and the three of a function
+    /// of mathematics as one.
+    #[test]
+    fn the_librarys_rows_have_what_a_function_returns() {
+        let text = "[every C library function]\nENOMEM = \"answers: m\"\n[f]\nfails = \"NULL\"\nEX = \"answers: x\"\n[g]\nfails = \"EOF\"\nlike = \"f\"\nEY = \"own: y\"\n\
+                    [sin, sinf, sinl, ceil]\nfails = \"NaN\"\nEDOM = \"answers: d\"\n[h]\nfails = \"0\"\n[strlen]\nfails = \"never\"\n";
+        let (begin, end) = marks(LIBRARY);
+        let new = manual_with_library(text, &format!("top\n{begin}old{end}\nend\n")).unwrap();
+        assert!(new.ends_with("| Functions | Returns | `errno` |\n|---|---|---|\n| `ceil`, `sin*` | NaN | `EDOM` |\n| `f` | NULL | `EX` |\n| `g` | EOF | `EX`, *`EY`* |\n\
+                               | `h` | 0 | as it was |\n| every function that takes memory or calls OS/2 | | `ENOMEM` |\n\n<!-- libc-errors:end -->\nend\n"), "{new}");
+        for bad in ["[f]\nEX = \"answers: x\"\n", "[f]\nfails = \"never\"\nEX = \"answers: x\"\n"] { assert!(manual_with_library(bad, &new).is_err(), "{bad}"); }
     }
 }
