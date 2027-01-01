@@ -127,6 +127,134 @@ Found by holding the decision against the code. It corrects decision 2, and move
 
 The words after `%fs:0`, their size included, are Warpine's own (unverified).
 
+## Addendum 2027-01-01: thread-local storage and the C library (round 9b)
+
+How decision 2 and its first addendum are built, and the last list of errors that 1.0 needs, the C library's.
+
+### What was found first
+
+- **The compilers only ask for a distance from FS.**
+  GCC 16, clang 21 and Rust were asked for thread-local variables with the SDK's flags (`-fno-pic`, static).
+  They emit `R_X86_64_TPOFF32` for a module's own variables and `R_X86_64_GOTTPOFF` for those another source file defines, never a call of `__tls_get_addr`.
+  So a variable of a DLL too has to lie at one distance from FS in every thread.
+- **The window FS points at today cannot be used.** It is one address for all threads, so the address of one thread's variable would mean another variable in another thread.
+- **A clang object may also ask for an address through a table** (`R_X86_64_GOTPCREL`), for a C++ `extern thread_local` with a constructor.
+- **GCC reads the stack protector's value at `%fs:0x28`, clang** (for the SDK's target) **in the variable `__stack_chk_guard`.**
+- **The WE extension has just enough room:** a reserved byte and a reserved word. An earlier Warpine checks its size before its version, so the size must stay for the message "needs a newer Warpine" to come.
+
+### 1. Version 2 of the WE extension
+
+Same size, 0x28. `lx-link` writes only this version from now on.
+
+| Field | In version 1 | In version 2 |
+|---|---|---|
+| the reserved byte | not looked at | the alignment of the module's thread-local block, as a power of two (0 to 12: up to a page) |
+| the reserved word | not looked at | the object with the block's first contents, 0 for none |
+
+- The object's pages hold the first contents, its virtual size is the whole block's; what is past the pages is zero. It is read-only, and pointers in it are fixed up as in any object.
+- A wrong alignment, object or later version is refused.
+- Two fixup sources of WE's own join `SOURCE_OFFSET64`: a distance from FS in 4 and in 8 bytes. Only DLLs need them, since a program's distances are known when it is linked.
+
+### 2. A thread's memory at FS
+
+Each thread of a version 2 process gets a block of its own, below 4 GB, at least 64 KB of address space:
+
+| From low to high | |
+|---|---|
+| room for DLLs | at least 32 KB, given out downwards |
+| the program's block | ends at FS, as the psABI has it |
+| FS, at the start of a page | the fixed area of the first addendum |
+
+- **FS holds a real address**, so a pointer to a thread-local variable is good in every thread.
+- **`%fs:0x28`** is random, one value for the process.
+  The C library gives clang's `__stack_chk_guard` the same value, and both compilers their `__stack_chk_fail`, which ends the process with a message.
+  The SDK's flags stay without the protector; a program may turn it on.
+- **Warpine reads nothing back from there:** the program can write it, as it can its TIB.
+- A program does not load FS. `wrfsbase` stays an invalid instruction.
+
+### 3. Modules and threads
+
+- **A DLL gets its distance when it is loaded.** Before `DosLoadModule` returns, and before the DLL's initialization runs, its block is filled in every thread there is. Threads made later get the blocks of all loaded modules.
+  One lock covers both, so no thread is missed.
+- **No room left:** `ERROR_NOT_ENOUGH_MEMORY`. `DosFreeModule` gives a DLL's room back.
+- **A module's variables are its own.** `lx-link` refuses to import or export one; a function that returns its address does it.
+- **`lx-link`** takes the TLS sections, the two relocations above, and builds the small table for them and for `R_X86_64_GOTPCREL`. No instruction is rewritten.
+  The other TLS models (`-fPIC` code) are still refused by name, with the flag to use.
+- **Rust:** the WE target says that it has thread-local variables (`#[thread_local]`, nightly). `std`'s come with stage 2.
+
+### 4. The end of a thread
+
+C++ runs the destructors of a thread's `thread_local` objects when the thread ends. Programs call `DosCreateThread` themselves, so the C++ runtime cannot do this alone.
+
+**A new call, `WrpAtThreadEnd(pfn, arg)`** (WARPINE.67, stable, both widths): `pfn(arg)` runs on the calling thread when that thread ends. The runtime uses it for `__cxa_thread_atexit`.
+
+| The thread ends by | Its routines |
+|---|---|
+| returning, or `DosExit(EXIT_THREAD)` | run, the newest first, while its message queue is still there, and before the exit list if it is the last thread |
+| `exit()`, or returning from `main` | its objects are destroyed first, then the static ones, as C++ has it |
+| `DosKillThread`, or the process's end by another thread | do not run: the thread may hold the lock they would wait for |
+
+When a DLL is freed, the objects it has in the calling thread are destroyed. Those in other threads are not: they are forgotten, since their destructors are gone.
+
+### 5. One rule for a process
+
+- The program's version decides; for an input method engine, the engine's.
+- A DLL of the other version is refused with **`ERROR_BAD_DYNALINK` (213)**, and the log says which module to build again.
+  The number is a public one that Warpine gives nowhere else; its use here is Warpine's own (unverified).
+- Version 1 processes keep the window and `%fs:0` as the chain's head. `tests/old_programs` holds them to it.
+
+### 6. The SDK follows
+
+- **`setjmp`, `longjmp` and the unwinder** find the chain and the stack's limits through `%fs:8`. Assembler code of others that reads `%fs:0` as the chain must be changed; nothing can detect it.
+- **`errno`** becomes a thread-local variable in WE programs, the first user of all this. 32-bit programs keep their word of `DosAllocThreadLocalMemory`.
+- **The C++ runtime's count of exceptions** stays in the runtime block, which all modules share (ADR-0107).
+
+### 7. The C library's errors
+
+- **A list of its own,** `targets/libc_errors.toml`, in the form of ADR-0247's: for each function of the stable headers what it returns and what `errno` is when it fails, or that it cannot fail.
+- **Which source wins:** C99 and C11; where they leave `errno` open, [POSIX.1-2024](https://pubs.opengroup.org/onlinepubs/9799919799/). What the standards leave undefined is not listed.
+- **Held by** a sample, `libc_errors`, at both widths with GCC and clang, compared with the list; and by a unit test that finds a function without an entry, or an `errno` in the source that the list lacks.
+- **Found by reading the library, and put right in the round** (each with a test that fails today):
+
+| Today | Then |
+|---|---|
+| `malloc` of 4 GB or more in a WE program asks for the size's low 32 bits, and returns a block that is too small | a block of that size (`WrpAllocMem`), or `ENOMEM` |
+| `fseek` and `ftell` cut positions to 32 bits; `fwrite` cuts a length of 4 GB or more | 64 bits in WE programs; `EOVERFLOW` where a `long` is too small |
+| `fread` and `fwrite` multiply without a check | the product is checked |
+| `fseek` takes any `whence` as `SEEK_END` | `EINVAL` |
+| `fgets` returns a part of a line after a read error; `printf` fails for ever after one error | as C99 7.19.7.2 and 7.19.6.1 say |
+| `strtol` and its family take any base | `EINVAL` for one that is none |
+| `gmtime` of a year past an `int` gives a wrong one | NULL, `EOVERFLOW` (new in `<errno.h>`) |
+| the 129th static object with a destructor is never destroyed | no limit but memory |
+| two threads using one stream can spoil its buffer | a lock for each stream (C11 7.21.2) |
+
+### 8. The steps
+
+| | Step | Its proof |
+|---|---|---|
+| 1 | version 2, `lx-link`'s sections, relocations, table and fixups | unit tests; the extension and the fixups are in a fuzz target |
+| 2 | the loader: each thread's memory, DLLs, the rule for a process | a sample in C: many threads; a DLL loaded while they run, freed and loaded again; its room used up; a DLL of the other version. `old_programs` unchanged |
+| 3 | the SDK: `errno`, `setjmp`, the unwinder, the stack protector | the samples there are, at both widths |
+| 4 | `WrpAtThreadEnd`, C++ `thread_local`, Rust's variables | samples in C++ and Rust, each way for a thread to end |
+| 5 | the C library's corrections, its list and sample | the comparison with the list |
+
+**Twelve factors:** each thread's state lies in its own memory and goes with the thread ([processes](https://12factor.net/processes), [concurrency](https://12factor.net/concurrency)).
+
+### Not taken
+
+- **Blocks made at a variable's first use, through `__tls_get_addr`:** no limit for DLLs, but all code would need `-fPIC`, and a variable's first use could fail where nothing can report it.
+- **Rewriting `R_X86_64_GOTTPOFF` instructions** (the psABI allows it): one load less, for an editor of machine code in the linker.
+- **A new size for the extension:** room for more, but older Warpines would call the file damaged.
+- **Dropping version 1 now:** allowed before 1.0, and the two rules would become one. It costs little to keep, and the promise's test programs are of that kind.
+- **Thread-local variables for 32-bit programs:** FS is the TIB there, as on OS/2.
+
+### Left open
+
+- GDB shows a thread-local variable's address only by hand, from `fs_base`.
+- Images past 16 MB, `-fPIC` code and `std`'s thread-locals are after 1.0, as decided.
+
+**Warpine's own, unverified:** the sizes in part 2, the two fixup sources, version 2's fields, `WrpAtThreadEnd` and when it runs, the use of error 213.
+
 ## Alternatives not taken
 
 - **The host's browser in a window:** quick, but no program of the platform's, and not there where the host has none (the reason of ADR-0215).
