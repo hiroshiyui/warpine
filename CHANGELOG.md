@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.9.0] - 2027-01-01
+
+The calls that Warpine promises to keep do what their documentation says, and say what went wrong when they fail: files, processes, semaphores, windows, controls, drawing, printing, the text console, sockets and the C library.
+A test makes each of them wrongly on purpose. What you have on your disk from older versions is read by every later one.
+Some calls answer differently than before; *Changed* names each. It is the first of two versions that prepare 1.0.0.
+
 ### Added
 - **Every stable call is made wrongly, on purpose** (round three of the stable APIs, ADR-0244).
   A test program makes the 1,036 calls Warpine promises to keep, all but a few that have a reason, with wrong pointers, sizes and handles, from four threads at once, with every table full, and killed at any moment.
@@ -14,7 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **What a program needs and Warpine lacks is told** (round four of the stable APIs, ADR-0245).
   A WE program or DLL that needs a missing call or DLL does not start, and one message names everything. A 32-bit program starts, and ends when it makes such a call: the crash box names it.
   Until now a missing call answered 0, or was a jump to anywhere.
-- **A list of the missing calls,** each with its answer: 69 come before 1.0, 259 may come later, 124 are not planned (reference manual, *Calls That Are Missing*).
+- **A list of the missing calls,** each with its answer: 259 may come later, 124 are not planned. Those that ordinary programs use came with the rounds below (reference manual, *Calls That Are Missing*).
 - **`WrpQueryVersion`** tells a program which Warpine it runs on.
 - **Asynchronous I/O for large files and WE programs** (round five of the stable APIs, ADR-0246): `WrpIoStart` and `WrpIoCollect` take a 64-bit offset and give back a tag that can be a pointer. They are stable.
 - **`WrpNotifyHost`:** one call for a notification on the host's desktop, with an icon and buttons or without. What it gives the program back can be a pointer. It is stable, as is `WrpSetWindowInputType`.
