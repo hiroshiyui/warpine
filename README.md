@@ -43,7 +43,7 @@ Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Wind
 
 **Built-in controls and typing:** entry field, MLE, list box, buttons, scroll bar.
 
-![Two circular sliders, Volume at 45 and Heading at 180](doc/screenshots/pm_circslider.png)
+![Two circular sliders: Volume, whose line stands at 45, and Heading, whose point stands at the bottom](doc/screenshots/pm_circslider.png)
 
 **Circular sliders** (`WC_CIRCULARSLIDER`) turned by keys, buttons and the mouse.
 
@@ -56,7 +56,7 @@ Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Wind
 **Typography:** the embedded IBM Plex families and CJK text in four DBCS codepages.
 
 <details>
-<summary>More screenshots (15)</summary>
+<summary>More screenshots (24)</summary>
 
 ![Animation: moveme.txt dragged from one Workplace Shell folder view into another](doc/screenshots/wps_folder_drag.webp)
 
@@ -163,7 +163,7 @@ Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Wind
 - **HiDPI** — the pointer and small icons are still enlarged pels.
 - **Games and video** — Vulkan 1.3 for WE programs draws and computes, without extensions beyond its windows; OpenGL ES 3.2 draws for them too; OpenGL 1.1 with GLU and PGL draws for both kinds of programs, without colour-index modes; no DIVE. Printing makes PDF files only.
 
-_Captured between 2026-12-13 and 2026-12-26._
+_Captured between 2026-12-13 and 2027-01-01._
 <!-- screenshots:end -->
 
 ## Key features
