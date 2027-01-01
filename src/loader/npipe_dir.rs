@@ -482,6 +482,18 @@ mod tests {
         (table, Arc::new(move |pid| t.lock().unwrap().get(&pid).map_or(Life::Gone, |s| Life::Since(*s))))
     }
 
+    /// What a sweep removes, once one removes something: a program another
+    /// test is just starting holds this one's folder locks until its `exec`,
+    /// and a locked session is left for the next sweep.
+    fn swept(base: &Path, own: &Path, life: &LifeFn) -> usize {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let n = sweep(base, own, life);
+            if n > 0 || std::time::Instant::now() > until { return n; }
+            std::thread::yield_now();
+        }
+    }
+
     fn session(base: &Path, pid: u32) -> std::path::PathBuf {
         let p = base.join(format!("{SESSION_PREFIX}{}-{pid}", euid()));
         std::fs::DirBuilder::new().mode(0o700).create(&p).unwrap();
@@ -529,7 +541,7 @@ mod tests {
         join_as(&live, 30, 6);
         assert_eq!(sweep(base.path(), &own, &f), 0, "all alive");
         table.lock().unwrap().remove(&20);
-        assert_eq!(sweep(base.path(), &own, &f), 1);
+        assert_eq!(swept(base.path(), &own, &f), 1);
         assert!(!dead.exists());
         assert!(live.exists() && own.exists());
     }
@@ -548,7 +560,7 @@ mod tests {
         let (table, f) = processes(&[(60, 1)]);
         assert_eq!(sweep(base.path(), &own, &f), 0, "its process lives");
         table.lock().unwrap().clear();
-        assert_eq!(sweep(base.path(), &own, &f), 1);
+        assert_eq!(swept(base.path(), &own, &f), 1);
         assert!(!s.exists());
     }
 
@@ -564,7 +576,7 @@ mod tests {
         let (table, f) = processes(&[(40, 999), (41, 2)]);
         assert_eq!(sweep(base.path(), &own, &f), 0, "the child lives");
         table.lock().unwrap().remove(&41);
-        assert_eq!(sweep(base.path(), &own, &f), 1);
+        assert_eq!(swept(base.path(), &own, &f), 1);
     }
 
     #[test]
@@ -648,7 +660,7 @@ mod tests {
         let (table, f) = processes(&[(60, 1)]);
         assert_eq!(sweep(base.path(), &own, &f), 0);
         table.lock().unwrap().clear();
-        assert_eq!(sweep(base.path(), &own, &f), 1);
+        assert_eq!(swept(base.path(), &own, &f), 1);
     }
 
     #[test]

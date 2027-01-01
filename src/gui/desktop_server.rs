@@ -173,12 +173,13 @@ const MAX_PENDING_DAMAGE: usize = 256;
 /// change made just after a write waits for the next pass of the loop, at
 /// most `IDLE_WAIT`.
 const STATE_PERIOD: Duration = Duration::from_millis(20);
-/// The most of its time a server spends on its record, but for quick ones
-/// (`STATE_QUICK`): one part in this.
+/// The most of its time a server spends on its record, but for small ones
+/// (`STATE_SMALL`): one part in this.
 const STATE_SHARE: u32 = 20;
-/// A record that took no longer to write is written before a handle is
-/// given out; a larger one keeps to its pace.
-const STATE_QUICK: Duration = Duration::from_millis(1);
+/// The bytes of a record that is written before a handle is given out; a
+/// larger one keeps to its pace. By size, not by time: a busy disk made one
+/// write slow, and the handles after it were not in the record.
+const STATE_SMALL: usize = 64 * 1024;
 /// How often a server looks whether the programs it waits for still run.
 const RETURNING_PERIOD: Duration = Duration::from_secs(1);
 
@@ -566,8 +567,8 @@ struct Server {
     /// When the record is looked at again, and as it was last written
     /// (`None`: there is none).
     state_due: Instant,
-    /// How long that took last.
-    state_took: Duration,
+    /// Its bytes the last time.
+    state_len: usize,
     state: Option<Vec<u8>>,
     /// The deaths it remembers, and when the GUI script began.
     deaths: Vec<u64>,
@@ -713,7 +714,7 @@ impl Server {
             next_frame: now, frame_period,
             clipboard: clipboard::SessionClipboard::new(clipboard_serial, now), sys_colors: Default::default(), first_locale, locale: left.as_ref().and_then(|s| Said::parse(s.locale.as_ref()?)), settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
             started: now, ever_connected: false, last_gone: None,
-            slots, state_due: now, state_took: Duration::ZERO, state: None, deaths: left.as_ref().map(|s| s.deaths.clone()).unwrap_or_default(),
+            slots, state_due: now, state_len: 0, state: None, deaths: left.as_ref().map(|s| s.deaths.clone()).unwrap_or_default(),
             script_began, returning_due: now,
         };
         if let Some(launched) = input {
@@ -796,6 +797,7 @@ impl Server {
             self.script_began = state_clock().saturating_sub(e.as_millis() as u64);
         }
         let bytes = self.session_state().encode();
+        self.state_len = bytes.len();
         if self.state.as_ref() != Some(&bytes) {
             let kept = bytes.len() <= crate::desktop::state::MAX_STATE
                 && SessionState::keep_in(&self.dir, &bytes).inspect_err(|e| warn!("[desktop] cannot keep its record: {e}")).is_ok();
@@ -805,14 +807,13 @@ impl Server {
             self.state = (kept || bytes.len() > crate::desktop::state::MAX_STATE).then_some(bytes);
         }
         let now = Instant::now();
-        self.state_took = now - began;
-        self.state_due = now + STATE_PERIOD.max(self.state_took * STATE_SHARE);
+        self.state_due = now + STATE_PERIOD.max((now - began) * STATE_SHARE);
     }
 
     /// The record with what a program is about to be told, so that no
     /// server's death in between makes a handle another's.
     fn keep_before_answer(&mut self) {
-        if self.state_took > STATE_QUICK { return; }
+        if self.state_len > STATE_SMALL { return; }
         self.state_due = Instant::now();
         self.keep_state();
     }

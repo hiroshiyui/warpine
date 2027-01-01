@@ -81,6 +81,11 @@ What only the server holds:
 - The numbers (three deaths, a minute, 15 s, 20 ms, 256) are Warpine's own
   and untested against real crashes: servers are killed in the tests.
 
+## Addendum, 2027-01-01: a small record never waits
+
+Before a program was told a handle, the record was left for later once a write had taken more than a millisecond: on a busy disk a server that died took atoms with it that programs already had.
+Now the size decides: up to 64 KB, which nearly every session's has, is always written first; a larger one waits its turn as before.
+
 ## Alternatives considered
 
 - **The programs elect one of them to host the desktop.** No separate server
