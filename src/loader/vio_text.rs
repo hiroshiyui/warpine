@@ -97,8 +97,9 @@ pub struct KbdState {
 
 impl KbdState {
     /// Whether `hkbd` names the default keyboard or one `KbdOpen` gave out.
+    /// An `HKBD` is a USHORT: its slot's upper half is not its.
     pub fn valid(&self, hkbd: u32) -> bool {
-        hkbd == 0 || u16::try_from(hkbd).is_ok_and(|h| self.handles.contains(&h))
+        hkbd as u16 == 0 || self.handles.contains(&(hkbd as u16))
     }
 
     /// A new logical keyboard handle: the lowest number above 0 not in use.
@@ -111,8 +112,8 @@ impl KbdState {
     /// Close a handle `KbdOpen` gave out; false for any other.
     pub fn close(&mut self, hkbd: u32) -> bool {
         let before = self.handles.len();
-        self.handles.retain(|&h| u32::from(h) != hkbd);
-        self.custom_xt.retain(|&(h, _)| u32::from(h) != hkbd);
+        self.handles.retain(|&h| h != hkbd as u16);
+        self.custom_xt.retain(|&(h, _)| h != hkbd as u16);
         self.handles.len() != before
     }
 }
@@ -345,6 +346,7 @@ mod tests {
         assert!(!k.close(1), "closed already");
         assert!(!k.close(0), "the default keyboard is not closed");
         assert_eq!(k.open(), Some(1), "the lowest free number");
-        assert!(!k.valid(0x1_0001));
+        assert!(k.valid(0x1_0001), "a USHORT");
+        assert!(!k.valid(3));
     }
 }

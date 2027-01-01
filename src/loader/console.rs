@@ -126,6 +126,8 @@ pub struct VioManager {
     /// The program's font (`VioSetFont`), of `cell_h` rows a glyph;
     /// `None`: the screen's own glyphs.
     pub font: Option<std::sync::Arc<[u8]>>,
+    /// The text mode's type, as `VioSetMode` set it (`VIOMODEINFO.fbType`).
+    pub mode_kind: u8,
     /// The height of the screen's cells in pels, 8, 14 or 16: chosen by the
     /// text mode (`VioSetMode`, `vio_font::cell_height_for`, round nine C1).
     pub cell_h: u8,
@@ -179,6 +181,7 @@ impl VioManager {
             lvb: None,
             fs_waits: Default::default(),
             font: None,
+            mode_kind: super::vio_mode::VGMT_OTHER,
             cell_h: super::vio_font::FONT_CELL.1 as u8,
             tty_utf8: Default::default(),
             key_relay: false,
@@ -234,6 +237,13 @@ impl VioManager {
             self.font = None;
         }
         self.resize(rows, cols);
+    }
+
+    /// The cursor as a new mode has it: at the top left, visible, in the
+    /// cell's last two scan lines.
+    pub fn home_cursor(&mut self) {
+        (self.cursor_row, self.cursor_col, self.cursor_visible) = (0, 0, true);
+        self.set_cursor_shape(self.cell_h.saturating_sub(2), self.cell_h.saturating_sub(1));
     }
 
     /// Set cursor scan-line shape (for `VioSetCurType`).

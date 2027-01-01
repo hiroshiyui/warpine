@@ -1590,6 +1590,7 @@ pub const ERROR_VIO_COL: u32 = 359; // Column parameter out of range
 pub const ERROR_VIO_INVALID_PARMS: u32 = 421; // <bseerr.h>
 // The VIO and KBD errors of the calls in `vio_text.rs` (<bseerr.h>).
 pub const ERROR_VIO_MODE: u32 = 355;
+pub const ERROR_VIO_WIDTH: u32 = 356;
 pub const ERROR_VIO_WAIT_FLAG: u32 = 366;
 pub const ERROR_VIO_UNLOCK: u32 = 367;
 pub const ERROR_VIO_SMG_ONLY: u32 = 402;
@@ -1628,6 +1629,7 @@ pub const VMWN_POPUP: u32 = 0;
 /// The call needs a full-screen session (`VioGetPhysBuf`, <bseerr.h>).
 pub const ERROR_VIO_EXTENDED_SG: u32 = 494;
 pub const ERROR_KBD_PARAMETER: u32 = 373;
+pub const ERROR_KBD_INVALID_IOWAIT: u32 = 375;
 pub const ERROR_KBD_INVALID_LENGTH: u32 = 376;
 pub const ERROR_KBD_INVALID_ECHO_MASK: u32 = 377;
 pub const ERROR_KBD_INVALID_INPUT_MASK: u32 = 378;
@@ -1635,6 +1637,7 @@ pub const ERROR_KBD_INVALID_INPUT_MASK: u32 = 378;
 pub const ERROR_KBD_REGISTER: u32 = 410;
 pub const ERROR_KBD_DEREGISTER: u32 = 411;
 pub const ERROR_KBD_INVALID_HANDLE: u32 = 439;
+pub const ERROR_KBD_NO_MORE_HANDLE: u32 = 440;
 pub const ERROR_KBD_INVALID_CODEPAGE: u32 = 448;
 /// `VioSetAnsi` / `VioGetAnsi` states (`<bsesub.h>`).
 pub const ANSI_ON: u16 = 1;

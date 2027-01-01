@@ -198,6 +198,7 @@ pub mod ansi;
 mod kbdcalls;
 mod viocalls;
 mod vio_lvb;
+mod vio_mode;
 mod vio_fullscreen;
 pub(crate) mod vio_font;
 pub mod kbd_line;

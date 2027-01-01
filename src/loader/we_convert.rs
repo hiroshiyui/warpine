@@ -16,7 +16,7 @@ use super::mutex_ext::MutexExt;
 use super::we_args::{MAX_ARGS, REGISTER_ARGS};
 use super::we_exec::{noted_qmsg_mparams, Refusal, StackArgs};
 use super::we_structs::{narrow, widen_back, Layout, Member, WideStruct, CLASSINFO, FILEDLG_FQ_FILENAME_64, HELPINIT, ICONINFO,
-                        ICONINFO_CB_ICON_DATA_64, ICONINFO_FILE_NAME_64, ICONINFO_FORMAT_64, ICONINFO_ICON_DATA_64, POLYGON, STD_DLG_PROC_64, PRFPROFILE, PROGDETAILS, PSZ_ITEM, PSZ_LIST, QMSG, QMSG_MP1_64, VIOMODEINFO, VIOPHYSBUF, WIDE};
+                        ICONINFO_CB_ICON_DATA_64, ICONINFO_FILE_NAME_64, ICONINFO_FORMAT_64, ICONINFO_ICON_DATA_64, POLYGON, STD_DLG_PROC_64, PRFPROFILE, PROGDETAILS, PSZ_ITEM, PSZ_LIST, QMSG, QMSG_MP1_64, VIOPHYSBUF, WIDE};
 use super::ApiResult;
 
 /// A 32-bit copy of a WE call's structure (`we_struct_call`), kept with
@@ -100,8 +100,8 @@ pub(super) static STRUCT_CALLS: &[(&str, &str, &[StructArg])] = &[
     ("PMSHAPI", "WinStartApp", &[StructArg { arg: 1, layout: &PROGDETAILS, count: None, back: false, levels: None }]),
     // VIO's (ADR-0180 addendum part 17), its arguments in WE's order (the
     // Pascal slots': the handle first).
-    ("VIOCALLS", "VioGetMode", &[StructArg { arg: 1, layout: &VIOMODEINFO, count: None, back: true, levels: None }]),
-    ("VIOCALLS", "VioSetMode", &[StructArg { arg: 1, layout: &VIOMODEINFO, count: None, back: false, levels: None }]),
+    ("VIOCALLS", "VioGetMode", &[StructArg { arg: 1, layout: &WIDE, count: None, back: false, levels: None }]),
+    ("VIOCALLS", "VioSetMode", &[StructArg { arg: 1, layout: &WIDE, count: None, back: false, levels: None }]),
     ("VIOCALLS", "VioGetPhysBuf", &[StructArg { arg: 1, layout: &VIOPHYSBUF, count: None, back: true, levels: None }]),
     // PM's message queue (ADR-0188): QMSG with 64-bit MPARAMs.
     ("PMWIN", "WinGetMsg", &[StructArg { arg: 1, layout: &QMSG, count: None, back: true, levels: None }]),

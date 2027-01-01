@@ -25,7 +25,7 @@
 // screen's, whatever `VioSetDeviceCellSize` asks ("the cell size closest
 // to the specified size is used"). `VioSetOrg` names the cell of the space
 // drawn at the window's top-left corner (the reference has no page for it).
-// A handle a VIO call does not know is the screen, as before AVIO. At most
+// At most
 // `MAX_SPACES` spaces a process. The attribute byte's colours are the
 // CGA palette's, the high bit a bright background (no blinking).
 //
@@ -34,9 +34,10 @@
 // paint (`changed_cells`); `VioAssociate`, `VioSetOrg` and `VioShowPS`
 // repaint the whole. The calls that would change the screen in place of a
 // space (`SCREEN_ONLY_CALLS`: `VioSetMode`, `VioGetBuf`, `VioShowBuf`,
-// `VioSetFont`, `VioSetState`, `VioSetCp`, `VioSetAnsi`) refuse a space's
-// handle with `ERROR_VIO_INVALID_HANDLE`, and `VioSetCurType` leaves the
-// screen's cursor alone for one (a space draws no cursor yet): unverified.
+// `VioSetFont`, `VioSetState`, `VioSetCp`) refuse a space's handle with
+// `ERROR_VIO_INVALID_HANDLE`, and a space draws no cursor: unverified.
+// A handle that is neither 0 nor a space's is refused by every call
+// (ADR-0251).
 // A space whose window was destroyed is no longer associated.
 
 use std::collections::HashMap;
@@ -67,11 +68,13 @@ pub const FORMAT_VGA: u32 = 0;
 /// VioScrollLf, VioScrollDn, VioWrtCharStrAtt, VioWrtNCell, VioWrtNChar.
 pub const WRITE_CALLS: &[u32] = &[7, 10, 12, 13, 19, 26, 44, 47, 48, 52, 53];
 /// The VIO calls whose handle names the screen only, refused a space's:
-/// VioSetAnsi, VioSetMode, VioGetBuf, VioSetFont, VioSetCp, VioShowBuf,
-/// VioSetState.
-pub const SCREEN_ONLY_CALLS: &[u32] = &[5, 22, 31, 33, 42, 43, 51];
-/// VioSetCurType: no effect on a space.
-pub const SET_CUR_TYPE: u32 = 32;
+/// VioSetMode, VioGetBuf, VioSetFont, VioSetCp, VioShowBuf, VioSetState.
+pub const SCREEN_ONLY_CALLS: &[u32] = &[22, 31, 33, 42, 43, 51];
+/// The VIO calls taking the screen's handle or a space's: VioGetAnsi,
+/// VioSetAnsi, VioGetCurPos, VioSetCurPos, VioGetMode, VioReadCellStr,
+/// VioGetCurType, VioGetFont, VioReadCharStr, VioSetCurType, VioGetCp,
+/// VioGetConfig, VioGetState, VioCheckCharType; and [`WRITE_CALLS`].
+pub const ANY_SCREEN_CALLS: &[u32] = &[3, 5, 9, 15, 21, 24, 27, 29, 30, 32, 40, 46, 49, 75];
 
 /// What a space last drew into its window.
 struct Shown {
@@ -132,6 +135,9 @@ pub enum VioTarget<'a> {
     Screen(MutexGuard<'a, VioManager>),
     /// The table, locked, and the handle of a space it holds.
     Space(MutexGuard<'a, AvioTable>, u16),
+    /// A space another thread destroyed since the handle was checked: a
+    /// screen of its own, which nobody sees.
+    Gone(Box<VioManager>),
 }
 
 impl Deref for VioTarget<'_> {
@@ -140,6 +146,7 @@ impl Deref for VioTarget<'_> {
         match self {
             VioTarget::Screen(g) => g,
             // The handle was looked up under this same guard.
+            VioTarget::Gone(vio) => vio,
             VioTarget::Space(t, h) => &t.get(*h).expect("a space held under the table's lock").vio,
         }
     }
@@ -149,6 +156,7 @@ impl DerefMut for VioTarget<'_> {
     fn deref_mut(&mut self) -> &mut VioManager {
         match self {
             VioTarget::Screen(g) => g,
+            VioTarget::Gone(vio) => vio,
             VioTarget::Space(t, h) => &mut t.get_mut(*h).expect("a space held under the table's lock").vio,
         }
     }
@@ -210,13 +218,13 @@ pub fn cell_pels(vio: &VioManager, origin: (u16, u16), (rows, cols): (u16, u16),
 }
 
 impl Loader {
-    /// The screen, or the presentation space `hvio` names (a handle no
-    /// space has is the screen: unverified, see the module comment).
+    /// The screen, or the presentation space `hvio` names, which
+    /// [`Self::vio_handle_refusal`] found.
     pub(super) fn vio_of(&self, hvio: u32) -> VioTarget<'_> {
         let h = hvio as u16;
         if h != 0 {
             let table = self.shared.avio.lock_or_recover();
-            if table.get(h).is_some() { return VioTarget::Space(table, h); }
+            return if table.get(h).is_some() { VioTarget::Space(table, h) } else { VioTarget::Gone(Box::default()) };
         }
         VioTarget::Screen(self.shared.console_mgr.lock_or_recover())
     }
@@ -341,13 +349,12 @@ impl Loader {
     }
 
     /// Before VIO call `ordinal` on `hvio`: its answer when the handle is
-    /// a space's and the call works on the screen only (see the module
-    /// comment).
-    pub(super) fn avio_refusal(&self, ordinal: u32, hvio: u32) -> Option<u32> {
-        let screen_only = SCREEN_ONLY_CALLS.contains(&ordinal);
-        if !screen_only && ordinal != SET_CUR_TYPE { return None; }
-        self.space_handle(hvio)?;
-        Some(if screen_only { ERROR_VIO_INVALID_HANDLE } else { NO_ERROR })
+    /// neither the screen's nor a space's, or a space's and the call works
+    /// on the screen only (see the module comment).
+    pub(super) fn vio_handle_refusal(&self, ordinal: u32, hvio: u32) -> Option<u32> {
+        let any = WRITE_CALLS.contains(&ordinal) || ANY_SCREEN_CALLS.contains(&ordinal);
+        if (!any && !SCREEN_ONLY_CALLS.contains(&ordinal)) || hvio as u16 == 0 { return None; }
+        (!any || self.space_handle(hvio).is_none()).then_some(ERROR_VIO_INVALID_HANDLE)
     }
 
     /// After VIO call `ordinal` on `hvio`: an associated space shows the

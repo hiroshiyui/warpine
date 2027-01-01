@@ -67,8 +67,10 @@ typedef struct _VIOCURSORINFO {
     USHORT attr;   /* 0xFFFF hides the cursor */
 } VIOCURSORINFO, *PVIOCURSORINFO;
 
-/* Set cb to the bytes wanted; Warpine fills the first 10 (through
- * cbMemory) and sets cb to that. */
+/* Set cb to the bytes wanted; the call fills the whole fields within them
+ * and sets cb to how many those are. cb 2 asks for the whole size, which
+ * is more than this structure: the two lists EMAdaptersOFF and
+ * EMDisplaysOFF are offsets of follow it. */
 typedef struct _VIOCONFIGINFO {
     USHORT cb;
     USHORT adapter;

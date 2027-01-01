@@ -57,6 +57,9 @@ const CELL: u32 = 2;
 /// registers after it.
 const STATE_MIN: u32 = 6;
 const STATE_MAX: u32 = STATE_MIN + 16 * 2;
+/// `VioGetMode` / `VioSetMode`: `cb`, and the whole `VIOMODEINFO`.
+const MODE_MIN: u32 = 2;
+const MODE_MAX: u32 = super::we_structs::VIOMODEINFO.size64;
 /// `KbdStringIn`'s longest line (`kbdcalls.rs`'s own bound).
 const STRING_IN_MAX: u32 = 255;
 /// A text pointer's shape: its AND and XOR masks.
@@ -82,6 +85,9 @@ static UNSIZED: &[(&str, &str, &[Sized])] = &[
     ("VIOCALLS", "VioWrtNAttr", &[read(4, Len::Bytes(1))]),
     ("VIOCALLS", "VioWrtNCell", &[read(4, Len::Bytes(CELL))]),
     ("VIOCALLS", "VioWrtNChar", &[read(4, Len::Bytes(1))]),
+    // (hvio, pvioModeInfo): as long as its own cb.
+    ("VIOCALLS", "VioGetMode", &[written(1, Len::Own { min: MODE_MIN, max: MODE_MAX })]),
+    ("VIOCALLS", "VioSetMode", &[read(1, Len::Own { min: MODE_MIN, max: MODE_MAX })]),
     // (hvio, pfNotLocked, fWait)
     ("VIOCALLS", "VioScrLock", &[written(1, Len::Bytes(1))]),
     // (hvio, usColumn, usRow, pcb, pch): as long as *pcb.
@@ -113,7 +119,7 @@ static RETYPED: &[(&str, usize, Option<Len>, bool)] = &[
     ("VioSetCurType", 1, None, false),
     ("VioSetFont", 1, None, false),
     ("VioPopUp", 1, None, false),
-    ("VioGetConfig", 1, Some(Len::Bytes(CONFIG_WRITTEN)), true),
+    ("VioGetConfig", 1, Some(Len::Own { min: CONFIG_MIN, max: CONFIG_MAX }), true),
     ("MouSetHotKey", 1, None, false),
     ("MouSetScaleFact", 1, None, false),
     ("MouSetEventMask", 1, None, false),
@@ -124,11 +130,13 @@ static RETYPED: &[(&str, usize, Option<Len>, bool)] = &[
     ("MouSetPtrShape", 1, None, false),
     ("MouReadEventQue", 1, None, false),
 ];
-/// `KBDHWID`: `cb` and `idKbd` at least, the whole record at most.
-const HWID_MIN: u32 = 4;
+/// `KBDHWID`: `cb` at least, the whole record at most.
+const HWID_MIN: u32 = 2;
 const HWID_MAX: u32 = 8;
-/// What `VioGetConfig` writes of a `VIOCONFIGINFO`.
-const CONFIG_WRITTEN: u32 = 10;
+/// `VioGetConfig`: `cb`, and the `VIOCONFIGINFO` with its two lists
+/// (`vio_mode.rs`).
+const CONFIG_MIN: u32 = 2;
+const CONFIG_MAX: u32 = 40;
 
 /// Every pointer of `call` with its length: the row's marks, [`UNSIZED`]
 /// and its converted structures (`structs`: argument, the 64-bit
@@ -146,7 +154,8 @@ pub(crate) fn sized(call: &WeCall, structs: &[(usize, u32, bool)]) -> Vec<Sized>
     if let Some((_, _, more)) = UNSIZED.iter().find(|(m, n, _)| *m == call.module && *n == call.name) {
         all.extend_from_slice(more);
     }
-    all.extend(structs.iter().map(|&(arg, len, out)| Sized { arg, len: Len::Bytes(len), written: out }));
+    // A record its handler reads at the program's width (`WIDE`) is sized above.
+    all.extend(structs.iter().filter(|s| s.1 != 0).map(|&(arg, len, out)| Sized { arg, len: Len::Bytes(len), written: out }));
     all
 }
 
@@ -195,6 +204,7 @@ mod tests {
     /// two, and a length names arguments the call has.
     #[test]
     fn every_pointer_has_one_length() {
+        let wide = |name: &str| if matches!(name, "VioGetMode" | "VioSetMode") { 0b10 } else { 0 };
         let mut rows = 0;
         for call in subsystem() {
             rows += 1;
@@ -216,7 +226,8 @@ mod tests {
                     Len::Bytes(_) | Len::Str => {}
                 }
             }
-            assert_eq!(seen, call.pointers, "{}: its pointers and their lengths", call.name);
+            // A record read at the program's width has no mark of its own.
+            assert_eq!(seen, call.pointers | call.null_only & wide(call.name), "{}: its pointers and their lengths", call.name);
         }
         assert_eq!(rows, 95, "the subsystem calls");
         for (name, arg, _, _) in RETYPED {
@@ -227,7 +238,7 @@ mod tests {
         let of = |name: &str| sized(subsystem().find(|c| c.name == name).expect("a call"), &[]);
         assert_eq!(of("KbdSetStatus"), [read(1, Len::Bytes(10))]);
         assert_eq!(of("KbdGetStatus"), [written(1, Len::Bytes(10))]);
-        assert_eq!(of("VioGetConfig"), [written(1, Len::Bytes(10))]);
+        assert_eq!(of("VioGetConfig"), [written(1, Len::Own { min: 2, max: 40 })]);
         assert_eq!(of("MouReadEventQue"), [read(1, Len::Bytes(2)), written(2, Len::Bytes(10))]);
         for (module, name, _) in UNSIZED {
             assert!(subsystem().any(|c| c.module == *module && c.name == *name), "{name} is no call");

@@ -196,6 +196,7 @@ mod tests {
         let p_status = 0x2000u32;
         // Pascal: ESP+4=hkbd=0, ESP+8=pStatus
         setup_stack(&loader, &mut vcpu, esp, &[0, p_status]);
+        loader.guest_write::<u16>(p_status, 10).unwrap();
         let result = loader.handle_api_call_ex(&mut vcpu, 0, KBDCALLS_BASE + 10);
         assert!(matches!(result, ApiResult::Normal(0)));
         // KBDINFO.cb field should be 10
