@@ -1893,6 +1893,80 @@ fn the_pinyin_engine_types_and_learns() {
     std::fs::write(&learned, &file[..file.len() - 4]).unwrap();
     let text = tried(dir.path(), &package, "engine\nfocus text\ntext zhangtaiji\nkey space\n");
     assert!(text.contains("key space: taken, commits ") && !text.lines().any(|l| l == said), "{text}");
+    // A newer engine's file (ADR-0252) stays as it is, whatever is typed.
+    let newer = format!("WPY2{}", &file[4..]);
+    std::fs::write(&learned, &newer).unwrap();
+    typed("text zhangtaiji\nkey 3\nkey 1\ntext nihao\nkey space\n", &["key space: taken, commits 你好, mode 拼"]);
+    assert_eq!(std::fs::read_to_string(&learned).unwrap(), newer);
+    assert!(!learned.with_extension("NEW").exists());
+}
+
+/// The words an old release's engines learned are offered by today's
+/// (ADR-0252).
+#[test]
+fn what_an_old_release_learned_is_offered() {
+    use std::ffi::OsStr;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (Some(pinyin), Some(bopomofo)) = (pinyin(dir.path()), bopomofo(dir.path())) else { return };
+    let japanese = japanese(dir.path());
+    for release in super::old_data::RELEASES {
+        let home = super::old_data::Home::of(release);
+        let words = std::fs::read_to_string(home.path("state/warpine-engine-data/org.warpine.pinyin/LEARNED.DAT")).expect("the learned words");
+        let phrase = words.lines().find_map(|l| l.strip_prefix("zhang tai ji\t")).expect("the phrase").split('\t').next().unwrap();
+        // The Japanese engine is one from v0.8.0 on.
+        let chosen = std::fs::read_to_string(home.path("state/warpine-engine-data/org.warpine.japanese/LEARNED.DAT")).ok();
+        let chosen = chosen.as_deref().map(|f| f.lines().find_map(|l| l.strip_prefix("かき\t")).unwrap_or_else(|| panic!("{f}")));
+        let mut tries = vec![(&pinyin, "text zhangtaiji\nkey space\n", phrase), (&bopomofo, "text hk4g4\nkey enter\n", "側室")];
+        tries.extend(japanese.as_ref().zip(chosen).map(|(engine, word)| (engine, "text kaki\nkey space\nkey enter\n", word)));
+        for (engine, keys, commits) in tries {
+            let mut child = home.command(&[OsStr::new("--try-engine"), engine.as_os_str()]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("run warpine");
+            child.stdin.take().unwrap().write_all(format!("engine\nfocus text\n{keys}").as_bytes()).unwrap();
+            let text = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+            assert!(text.contains(&format!("taken, commits {commits}, mode ")), "{release}, {}:\n{text}", engine.display());
+        }
+    }
+}
+
+/// The desktop an old release left, shown by today's Workplace Shell
+/// (ADR-0252): no object is lost, and all opens afterwards.
+#[test]
+fn gui_an_old_releases_desktop_comes_up() {
+    if !can_run("samples/kept_data_test/kept_data_test.exe") || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (_, shell) = install_the_shell(dir.path());
+    let objects = |home: &super::old_data::Home| -> Vec<String> {
+        let profile = std::fs::read_to_string(home.drive_c().join("OS2/OS2.INI")).expect("the user profile");
+        // What is in them: a title of each kind.
+        for title in ["Kept Folder", "Kept Program", "Text Editor", "System Setup", "Trash Bin", "LaunchPad"] {
+            assert!(profile.contains(title), "no {title}:\n{profile}");
+        }
+        let records = profile.split("[\"WrpWPS:Objects\"]\n").nth(1).expect("the desktop's objects").split("\n[").next().unwrap();
+        records.lines().map(|l| l.split(" = ").next().unwrap().to_string()).collect()
+    };
+    for release in super::old_data::RELEASES {
+        let home = super::old_data::Home::of(release);
+        let before = objects(&home);
+        let place = home.drive_c().join("WARPINE/SHELL");
+        std::fs::create_dir_all(&place).unwrap();
+        for file in std::fs::read_dir(&shell).unwrap().map(|f| f.unwrap()).filter(|f| f.path().is_file()) { std::fs::copy(file.path(), place.join(file.file_name())).unwrap(); }
+        // Installed again, as an upgrade does: the shell drops the object of
+        // an application that is gone.
+        for app in ["CONFIG", "TEXTEDIT"] {
+            let folder = home.drive_c().join("WARPINE/APPS").join(app);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::copy(shell.join("WPSHELL.EXE"), folder.join(format!("{app}.EXE"))).unwrap();
+        }
+        let script = home.path("shell.script");
+        std::fs::write(&script, "8000 quit\n").unwrap();
+        let out = home.command(&[place.join("WPSHELL.EXE").as_os_str(), "/DESKTOP".as_ref()]).env("WARPINE_GUI_SCRIPT", &script)
+            .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy").output().expect("run the shell");
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(said.contains("serving"), "{release}:\n{said}");
+        let after = objects(&home);
+        let lost: Vec<&String> = before.iter().filter(|o| !after.contains(o)).collect();
+        assert!(before.len() > 2 && lost.is_empty(), "{release}: {lost:?} of {before:?} are gone\n{said}");
+        home.still_opens();
+    }
 }
 
 /// The Bopomofo engine (ADR-0229): a sentence converted, a syllable begun
@@ -5688,7 +5762,7 @@ fn checked_wps_classes_keep_their_invariants(compiler: &str) {
         .stdin(Stdio::null()).output().expect("run warpine");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains("broke an invariant") && !text.contains("FAIL"), "{compiler}, checked libwps:\n{text}");
-    assert!(text.contains("wps_object_test: done 669/669"), "{compiler}, checked libwps:\n{text}");
+    assert!(text.contains("wps_object_test: done 671/671"), "{compiler}, checked libwps:\n{text}");
     // And it stops at a break: an object listed as holding a lock it
     // was never given.
     let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_object_test_checked.exe"))
@@ -5728,7 +5802,7 @@ fn wps_object_classes_run(compiler: &str) {
         .output().expect("run warpine");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-    assert!(text.contains("wps_object_test: done 669/669"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains("wps_object_test: done 671/671"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
     let data = dir.path().join("warpine/drive_c/WARPINE/DATA");
     assert!(data.join("org.warpine.tests.icons/OPENED.TXT").exists(), "{compiler}: the package opened from a folder ran");

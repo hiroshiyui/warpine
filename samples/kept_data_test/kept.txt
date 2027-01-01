@@ -1,0 +1,3 @@
+; The message file tools/old_data.sh gives to os2msg.
+KPT
+KPT0001E: The file %1 was kept.

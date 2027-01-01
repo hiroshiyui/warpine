@@ -1,0 +1,12 @@
+# The package of tools/old_data.sh: kept_data_test with a dangerous grant the
+# user allowed (ADR-0252).
+
+[package]
+format = "2"
+id = "org.warpine.tests.kept"
+name = "Kept"
+version = "1.0.0"
+program = "KEPT.EXE"
+
+[permissions]
+network = "server"

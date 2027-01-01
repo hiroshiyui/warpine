@@ -20,6 +20,8 @@ mod commands;
 /// Programs of older releases.
 #[path = "integration/old_programs.rs"]
 mod old_programs;
+#[path = "integration/old_data.rs"]
+mod old_data;
 /// The tests that build the programs they run.
 #[path = "integration/own_builds.rs"]
 mod own_builds;
@@ -932,7 +934,7 @@ fn test_thread_end_routines() {
 /// code is the process's.
 fn check_thread_end_test(exe: &Path) {
     let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[]);
-    assert!(!out.contains("FAIL") && out.matches("ok   ").count() == 8 && out.contains("thread_end_test: done"), "{out}");
+    assert!(!out.contains("FAIL") && out.matches("ok   ").count() == 9 && out.contains("thread_end_test: done"), "{out}");
     assert_eq!(code, 7, "{out}");
 }
 

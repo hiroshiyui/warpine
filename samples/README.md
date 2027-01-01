@@ -1005,6 +1005,9 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   extended help, `HM_EXT_HELP_UNDEFINED`), `HM_EXT_HELP`, `HM_KEYS_HELP` / `HM_QUERY_KEYS_HELP`, `HM_HELP_CONTENTS`, `HM_HELP_INDEX` (`WPHELP.HLP`'s index); a non-modal message box's Help (the `HK_HELP` hook with `HLPM_WINDOW` and its id, then its subtable item); panels of `WPHELP.HLP` read back as the help window's title;
   a help instance set up while it runs: title, panel numbers, libraries, tables, the panel for *Using help*, size, and `HM_QUERY` (60 checks) *Calls:*
   WinCreateHelpInstance, WinAssociateHelpInstance, HM_SET_ACTIVE_WINDOW, HM_EXT_HELP, HM_KEYS_HELP, HM_HELP_CONTENTS, HM_HELP_INDEX
+- **kept_data_test** — what a user has on drive C, left by one Warpine and checked by another (ADR-0252):
+  values in the user profile and a private one, a window's place, a folder and a program object, a file's extended attribute and attributes, a metafile, a message file; with `package`, a package's profile and folder.
+  `tools/old_data.sh` runs `make` with an older release, the integration tests `check` what it left
 - **pm_profile_test** — PMSHAPI profiles (write, query, enumerate, delete, private INI files, PMERR_* codes, PrfQueryProfile, PrfReset to a new user profile and back with PL_ALTERED, the 1.x program list over `WPProgram` objects:
   PrfAddProgram, PrfChangeProgram, PrfRemoveProgram, PrfDestroyGroup refusing `SGH_ROOT`, PrfQueryDefinition and PrfQueryProgramTitles reading them back, sizes and too-small buffers) and the HELPMGR help-instance calls; `make we` builds it as a WE program (`we.mk`); ok/FAIL lines *Calls:*
   PrfOpenProfile, PrfCloseProfile, PrfQueryProfile, PrfReset, PrfQueryProfileInt / String / Size / Data, PrfWriteProfileString / Data, WinCreateHelpInstance, WinAssociateHelpInstance, WinQueryHelpInstance, WinDestroyHelpInstance

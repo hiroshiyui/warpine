@@ -42,6 +42,8 @@ build-bsesub32/
 *.gz
 # The icon packs' sources are kept (ADR-0164, ADR-0194)
 !/assets/src/*-icons*.tar.gz
+# What older releases left on the disk (tools/old_data.sh).
+!/tests/old_data/*.tar.gz
 # Runtime artifacts from OS/2 sample apps
 test.txt
 # The SDK runtime, one directory per compiler (sdk/Makefile)

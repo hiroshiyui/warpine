@@ -4477,6 +4477,7 @@ Small tools for steps that come up in every change. Each prints a short summary 
 | `tools/test_counts.sh [--check\|--write]` | Lists the tests without running them and prints the counts. `--check` fails when `CLAUDE.md`'s line differs, `--write` rewrites it; both list the lines of `README.md` and `doc/*.md` that still name the old totals, to be corrected by hand. |
 | `tools/doc_lines.py [--check] FILE.md…` | Breaks a document's long lines where a sentence ends, so that a search shows a sentence and not a page. The rendered page stays the same; tables, code and generated parts are left alone. |
 | `python3 tools/patch.py SPEC.py [--dry-run]` | Applies the replacements a spec names (`sub(path, old, new, count=1)`, `insert_after`, `insert_before`), all of them or none: when one text is not found as often as expected, no file is written. |
+| `tools/old_data.sh TAG` | Builds a release from its tag, uses it as a user would, and keeps what is then on the disk in `tests/old_data/TAG.tar.gz` (committed, never made again; ADR-0252). `tests/integration/old_data.rs` opens it with today's Warpine. Do it after a release that changed a kept format. |
 | `tools/old_programs.sh TAG` | Builds a few samples with a release's own SDK, from its tag, into `tests/old_programs/TAG` (committed, never built again). `old_programs_still_run` runs them; a new folder needs its table in `tests/integration/old_programs.rs`. Do it after a release that others may have built programs with, from 1.0.0 on after each minor one. |
 
 ### Building guests: command lines
@@ -4649,7 +4650,7 @@ The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named
 The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is:
 on a busy disk a session waits for it.
 
-The unit tests (5314: 5021 warpine + 62 `gen_api` + 60 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 22 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (5321: 5028 warpine + 62 `gen_api` + 60 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 22 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -4917,6 +4918,7 @@ samples/build_sdk.sh gcc && WARPINE_SAMPLES=gcc cargo test --test integration
   - `host_font`, `font_face` and `fontconfig_conf`, `src/gui/sfnt_names.rs`, `face.rs` and `fontconfig_conf.rs`: a host font's names, its faces and glyphs, and fontconfig's directories (ADR-0205);
   - `help_table`, `src/loader/help_table.rs`: a program's `HELPTABLE` / `HELPSUBTABLE` (ADR-0143);
   - `permission_store`: the files a user granted a package through the file portal (ADR-0211);
+  - `kept_format`: whether a kept file's first line is of a later version than this Warpine reads, and what is said then (ADR-0252). A reader of a kept format asks it before it takes the file for a damaged one;
   - `wap_imports`: the modules an executable in a package imports (ADR-0165);
   - `lx_link`, the whole of `src/bin/lx_link.rs`:
     `link_in_memory` reads one input (its first byte picks `.o`, `.res`, `.dll` or `.msg`; archives are told by their magic), links it, with `--gc-sections` when the byte's top bit is set, and writes the debug companion when it has DWARF.
@@ -5164,7 +5166,7 @@ Ordinal-based and name-based export maps. `DllManager` in `SharedState`. `jpos2d
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 5314 unit tests, 742 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 5321 unit tests, 748 integration tests, compatibility report (`warpine --compat`).
 
 ---
 
