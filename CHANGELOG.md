@@ -290,6 +290,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **`KbdSetCustXt`** is provisional: no public source describes its table, so Warpine keeps it and does not use it.
 - **WE programs and DLLs are built for each other** (ADR-0248): a WE program built with this SDK takes only DLLs built with it, and an older program only older ones; another is refused with `ERROR_BAD_DYNALINK`. Build both again.
   Assembler code that reads the chain of exception handlers at `%fs:0` has to go through `%fs:8`.
+- **The Rust crate `warpine-os2`:** `pm::send`, `send_item`, `default` and `default_dialog` are `unsafe`, as a message's parameters can be addresses. `pm::click` is new; the types of the controls are as they were.
+- **A child cannot use a range its parent locked** in a file both have (`DosSetFileLocks`), nor unlock it.
 - **The C library** (ADR-0248). When a program is compiled again:
   `fpos_t` has 8 bytes in a 32-bit program too, and `LONG_MAX`, `LONG_MIN` and `ULONG_MAX` are those of a 64-bit `long` in a WE program.
   `fseek` and `ftell` fail with `EOVERFLOW` where a `long` cannot hold the position; `strtol` and its kin with `EINVAL` for a base that is none; `gmtime` and its kin give NULL for a year past an `int`.
@@ -300,6 +302,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A setting Warpine does not know no longer costs all the others** when a program starts; what the file denies to packages holds.
 - **A stream or `malloc` used in a critical section no longer stops the program for ever** when a thread that the section stopped has its lock.
   A thread that ends in a critical section leaves it before its routines and destructors run.
+- **What a second look at these versions' calls found:**
+  - **Files:** `DosCopy` onto an existing file keeps that file's permissions on the host. A name that differs in case is found again after another program deleted the file.
+    A package's file cannot be put outside its drive while a folder is exchanged. Out of host descriptors, a sharing mode is refused, not forgotten.
+  - **Pipes:** a client that dies in the middle of a message no longer leaves the server waiting, and empty messages have a limit too.
+  - **Asynchronous I/O:** two requests at once no longer wait for each other.
+  - **Text consoles:** `KbdOpen` and `KbdClose` interrupted in their wait do nothing; a thread gets back only what it waited to undo.
+  - **Messages:** a system control whose answer comes from the program's own procedure gives it when a message hook is there too, and a broadcast to frames reaches their clients through them.
+    A thread that holds `WinLockVisRegions` while it waits for another's answer no longer stops both.
+  - **The clipboard:** a thread that ends while it renders closes it, and pasting what another thread of the program promised works.
+  - **Dragging:** Esc ends a drag over a program that does not answer.
+  - **Containers:** a filter, a sort or an edit no longer touches a record that the program freed meanwhile; taking out many columns or records is quick.
+  - **Notebooks:** a page whose dialog cannot be loaded stays as it was.
+  - **Menus** of more than 1,023 items are drawn and chosen from rightly.
+  - **MLEs** search and replace long texts without a wait.
+  - **The file dialog** asks about each of very many chosen files.
+  - **Texts** that do not fit are cut after a whole character.
+  - **Drawing:** very large windows, bitmaps and lines take no memory for what is not seen; `WinFillRect`, `WinDrawText` and their kind respect a space that another thread draws in (`PMERR_PS_BUSY`).
+- **Atoms and other handles outlive a crash of the desktop** on a slow disk too.
 - **The C library** (ADR-0248):
   - threads that share a stream no longer lose, repeat or mix each other's bytes: a call has the stream for itself;
   - `malloc` of 4 GB and more in a WE program gave a block too small, `fwrite` of as much wrote a part, and `fread` and `fwrite` took a size that overflows;

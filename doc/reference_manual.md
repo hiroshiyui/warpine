@@ -1602,6 +1602,7 @@ An open file is not deleted, moved or replaced, nor changed by its name, and one
   No room for the size is `ERROR_DISK_FULL`, and nothing is left behind.
   `OPEN_FLAGS_DASD` is refused: no program reads a drive's sectors.
 - **A child** (`DosExecPgm`) has its parent's files, pipes and devices under the same numbers, with one position, unless they were opened or set `OPEN_FLAGS_NOINHERIT`.
+  A range its parent locked is the parent's alone: the child cannot use it, and closing the file there unlocks nothing.
   Not passed are protected handles, and the files of a starter outside to a package or to a program with a permissions file.
 - **The limit** (`DosSetMaxFH`) counts files and pipes.
 - **`DosSetFilePtr`** refuses a position before the start (`ERROR_NEGATIVE_SEEK`) and pipes and devices (`ERROR_SEEK_ON_DEVICE`); a position past 4 GB can be told only by `DosSetFilePtrL`.
@@ -4706,7 +4707,7 @@ The second press of a double click arrives as `WM_BUTTONnDBLCLK`. Dragging a win
 
 **Messages and hooks.** `WinPostQueueMsg` posts a message for no window (`QMSG.hwnd` NULLHANDLE) to a queue.
 `WinBroadcastMsg` posts (`BMSG_POST`) or sends (`BMSG_SEND`) a message to the children of a window — the desktop's are the main windows, `HWND_OBJECT`'s the object windows —, with `BMSG_DESCENDANTS` to all its descendants (parents first),
-with `BMSG_FRAMEONLY` to frame windows (standard frames and dialogs) only — a sent broadcast reaches a frame through the frame control, or its subclass, never its client's procedure;
+with `BMSG_FRAMEONLY` to frame windows (standard frames and dialogs) only — a sent broadcast reaches a frame through the frame control, or its subclass; what that does not process it hands on to its client, as with `WinSendMsg`;
 `BMSG_POSTQUEUE` posts it to every message queue of the process instead.
 `WinWaitMsg` waits until a message in the range is in the caller's queue and leaves it there.
 A window procedure runs on the thread that sends the message (PM switches to the window's thread), so `WinInSendMsg` is TRUE while a thread runs a procedure for a message it sent to another thread's window, and `WinWaitEventSem` / `WinRequestMutexSem` wait like `DosWaitEventSem` / `DosRequestMutexSem`.

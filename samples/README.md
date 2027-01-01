@@ -1053,7 +1053,7 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   WinSetPresParam, WinQueryPresParam, WinCreateMenu, MM_INSERTITEM
 - **pm_msg_hook_test** — Input, send, message-filter and help hooks (`WinSetHook` / `WinReleaseHook`, swallowing and changing messages), the destroy-window hook after `WM_DESTROY` while the window exists,
   the code-page changed hook after `WinSetCp`, the find-word hook breaking `WinDrawText(DT_WORDBREAK)`'s line, the check-message-filter, message-input and device-context hooks, `WinPostQueueMsg`,
-  `WinBroadcastMsg` in all its modes (`BMSG_FRAMEONLY` not reaching the client's procedure), `WinInSendMsg`, `WinWaitMsg`, `WinWaitEventSem`, `WinRequestMutexSem`;
+  `WinBroadcastMsg` in all its modes (`BMSG_FRAMEONLY` reaching the client through its frame), `WinInSendMsg`, `WinWaitMsg`, `WinWaitEventSem`, `WinRequestMutexSem`;
   ok/FAIL lines *Calls:*
   WinSetHook, WinReleaseHook, WinCallMsgFilter, WinBroadcastMsg, WinPostQueueMsg, WinInSendMsg, WinWaitMsg
 - **pm_frame_accel_test** — Frame controls and layout (`WinCreateFrameControls`, `WinCalcFrameRect`, `WM_FORMATFRAME`, frame scroll bars), accelerator tables made, copied and destroyed in memory, `WinLoadMessage` / `WinLoadString` from `wrc` tables, `WinQueryVersion`, `WinSetWindowBits`, `WinSetMultWindowPos`, `WinFlashWindow`, dialog-item shorts; ok/FAIL lines *Calls:*

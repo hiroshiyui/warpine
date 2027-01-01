@@ -316,7 +316,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **`DosQueryMemState` / `DosDumpProcess`** (2026-12-09):
   committed pages `PAG_PRESENT | PAG_SWAPPABLE`, others `PAG_NPOUT`, the run of like pages as the size; process dumps off until `DDP_ENABLEPROCDUMP`, only the own process, the drive unused, a dump being Warpine's crash report, with the code of the caller.
 - **Drop help** (`pm_drag.rs` `post_drop_help`, `builtin_drop_help`, 2026-12-08, Warpine's own):
-  the PM Reference says `DM_DROPHELP` is posted to the target when F1 is pressed and the drag is cancelled; Warpine first sends the target `DM_DRAGLEAVE`, as Esc does, and posts `DM_DROPHELP` once the drag has ended;
+  the PM Reference says `DM_DROPHELP` is posted to the target when F1 is pressed and the drag is cancelled; Warpine first sends the target `DM_DRAGLEAVE`, as Esc does (which does not wait for a target that never answers), and posts `DM_DROPHELP` once the drag has ended;
   the target is the window under the pointer whether or not it accepted the drop; in the same program the `DRAGINFO` is freed by the second of the source and the target to free it;
   another program is handed it by a `WinCall::Drag` its link thread answers by posting; a container's or value set's owner is told after the message is read, and the `DRAGINFO` freed then;
   `CNRDRAGINFO.pRecord` / `VSDRAGINFO`'s item from the `DRAGINFO`'s drop point.
@@ -412,6 +412,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **Making windows, and frames** (ADR-0249, decision 4):
   - at most 32 built-in windows pass one message on; at the frame stay `WM_CHAR`, buttons, gestures, input methods, `DM_*`, `HM_*`, Warpine's own and the dialogs' messages; the rest goes to the client;
   - `WM_FORMATFRAME` is asked of a client only for `WM_UPDATEFRAME`; `WM_SETBORDERSIZE` is refused; `FI_OWNERHIDE` means that the frame has an owner; `hwndInsertBehind` 0 is the top;
+  - a window that another thread made hears `WM_DESTROY` on the thread that destroys its parent or owner;
   - a window counts as visible during its `WM_CREATE`; a client whose frame has no size hears no `WM_SIZE`, one the shell placed hears it after `WM_CREATE`;
   - the first `WinShowWindow` of a new frame activates it, `SWP_SHOW` without `SWP_ACTIVATE` only where its program has no active frame;
   - `QW_NEXTTOP` ends with 0, `QW_FRAMEOWNER` is 0 without one, other programs' frames count as unowned; a class name may be an atom; `WinRegisterClass` refuses PM's own names and `#n`; a frame without a title has an empty entry in the Window List.
@@ -423,7 +424,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
     once closed, rendered, up to 16 MB; the built-in controls wait at most 1 s for it; a copy on the host while a program has it open counts once it is closed; formats other than text are lost when the server dies; a package's inactive program gets FALSE.
 - **System pictures and pointers** (ADR-0249, decision 8):
   - `WinGetSysBitmap`: the sizes, two colours for the menus' marks, the sheet of `SBMP_CHECKBOXES`, today's pictures for `SBMP_OLD_*`, none for `SBMP_BTNCORNERS`;
-  - `WinLockVisRegions` holds the program's own threads only, for the calls that create, destroy, place, show, hide or re-parent a window; an unlock by another thread is FALSE without an error;
+  - `WinLockVisRegions` holds the program's own threads only, for the calls that create, destroy, place, show, hide or re-parent a window, and not while another thread answers a message of the one that locked; an unlock by another thread is FALSE without an error;
   - `WinQueryPointerInfo`'s bitmaps are the pointer's; pels that invert the screen come back black; a larger picture is kept beside the 32 pels for sharp displays, at most 128 pels a side; the hot spot is stretched with the picture;
   - `WinGetScreenPS` shows nothing; `WinDestroyAtomTable(NULLHANDLE)` does nothing, and answers so.
 - **What controls tell** (ADR-0249, decision 7):
@@ -491,7 +492,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **Session services that die** (ADR-0223), Warpine's own throughout:
   a waiting call gets an error and is not sent again; the service manager and the Shell go back on a new bus, after 1 to 60 s when buses do not last; a service whose end nobody saw counts as failed; a program with a session service's command line is that service, looked after but not started again.
 - **A desktop server that comes back** (ADR-0224), Warpine's own throughout (OS/2's Presentation Manager is no process of its own):
-  three deaths within a minute as too many; 15 s to reach the next server; the record written at most each 20 ms; 256 notes kept meanwhile; at most 1 MB of names a package; the clipboard's metafile, unread input and a drag in progress lost.
+  three deaths within a minute as too many; 15 s to reach the next server; the record written at most each 20 ms, one of up to 64 KB before every handle it gives out; 256 notes kept meanwhile; at most 1 MB of names a package; the clipboard's metafile, unread input and a drag in progress lost.
   Tested with killed servers only.
 - **Session clock** (ADR-0039): one offset per session in the shared semaphore segment, seeded by the process that creates the segment; a process without the segment keeps a clock of its own.
 - **Queue limits**:
@@ -526,7 +527,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - Handles:
     a plain call on a protected handle is 5, also `DosDupHandle` onto one and `WrpIoStart`; `DosQueryFileInfo` does not ask for the sharing mode its page wants; `DosResetBuffer` on a pipe does nothing, where the reference has it wait for the reader.
   - Children:
-    protected handles, console duplicates and files of a package's own view are not passed; a package started from outside, and a program with a permissions file, get no files; 1024 handles and 100 KB of their names at most; a child can use the ranges its parent locked until the parent closes the file; when the parent is killed they stay locked until the child ends.
+    protected handles, console duplicates and files of a package's own view are not passed; a package started from outside, and a program with a permissions file, get no files; 1024 handles and 100 KB of their names at most; each process locks ranges for itself, so a child cannot use those its parent locked, and lets go of none; when the parent is killed they stay locked until the child ends.
   - Copying:
     5 for an existing target without `DCPY_EXISTING`, for a file onto a folder, from a device, and onto `CLOCK$` or `KBD$`; 267 for a folder onto a file or into itself; an existing folder keeps its own EAs, dates and attributes;
     what the host refuses of dates and attributes is left out; the source is opened denying nobody, the target denying all; a source with a range locked by another is 33; hidden folders of Warpine's own are skipped;
@@ -1909,6 +1910,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   a procedure that moved the focus and answered FALSE gave the first control a stray `EN_SETFOCUS`); a modeless dialog destroyed during `WM_INITDLG` still has its handle returned by `WinLoadDlg` / `WinCreateDlg`, a modal one makes `WinDlgBox` return `DID_ERROR`.
 - **The host clipboard's re-read** (ADR-0108):
   once the host has reported an outside change, the desktop server reads the host's text for a program's `ClipboardGet` only when its copy is older than 1 s (until then, at every call), trusting the events in between; Warpine's own figure.
+  The host gets a program's text at most each 100 ms, the last one always.
   Since round nine P4 an event within 500 ms of one of the server's own sets (at most 4 waiting) is taken for that set's echo, not an outside change (`ClipboardWatch`); a host that sends no echo has its first outside event taken for one, so it is reread at every call a little longer.
 - **The package starter** (ADR-0200, Warpine's own design):
   its packets, the variables a relay passes on (a Warpine parent's, never Warpine's settings), the limits (64 arguments, variables and descriptors, numbers below 1024, 1 MB a request), the helper ending 5 s after nothing is held or running, the started package joining the relay's process group where it can, and a refused or unanswered request (15 s) falling back to running without namespaces;

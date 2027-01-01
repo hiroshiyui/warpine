@@ -174,6 +174,9 @@ The object model is SOM (ADR-0127).
     A busy table is left for a later call.
     The `session_records` fuzz target covers queue requests, thread-directory records, `/proc` stat lines (round three) and the shared semaphore slots (round four:
     their codec moved into `session_records.rs`), and since round seven the `shmem` arena table, the `queues` table and the `trees` lines (ADR-0112 addendum 2026-12-15).
+- [ ] **What the review since 0.8.0 left** (2027-01-01):
+  - another process that keeps a shared semaphore's record locked past the bound makes a call on it answer `ERROR_INVALID_HANDLE`;
+  - `arena_set_mem` whose table write fails after the pages were changed does not change them back (`shared_arena.rs`; the table's folder would have to be full).
 - [ ] **Queues between processes** (ADR-0172 addendum)
   - [ ] Package records (ADR-0172 addendum 2026-12-10, part 2) name each package's anchored process to queue owners; a process a package's process starts without namespaces (its starter already confined, so unable to write the guarded directory) has none, and there the namespace and the writer's own check remain.
 - [ ] **Pipes**: muxwait semaphores as pipe semaphores and a real `NPSS_WAIT` (on hold:
@@ -191,6 +194,10 @@ The object model is SOM (ADR-0127).
   `WM_TRANSLATEMNEMONIC`, `WM_JOURNALNOTIFY` and `WM_MOUSEMAP`; `WM_TRANSLATEACCEL` in the loops of modal dialogs and menus; an error for a full queue;
   a posted message whose built-in handling minimizes or maximizes a frame is dropped in a modal dialog's loop; a send to another program that a signal interrupts begins again from its start.
   The other messages: `targets/pm_messages.toml`, `open`.
+
+- [ ] **What the review since 0.8.0 left** (2027-01-01):
+  - a control's own Paste of what another program promised waits, for 10 seconds at most, without taking sent messages;
+  - a second program's `WinSetSysModalWindow` takes the place of the first's without telling it, and a capture of another program has no mark that it was let go.
 
 - [ ] **Windows, left by round 7b** (ADR-0249's addendum):
   - these calls do not know another program's window yet: `WinMapWindowPoints`, `WinIsChild`, `WinInvalidateRect`, `WinInvalidateRegion`, `WinEnableWindow`, `WinFlashWindow`;
@@ -376,6 +383,10 @@ stage 7, the on-screen keyboard, since round seventy-seven)
   - [ ] Display, audio and network settings in the configuration program.
 
 ## Console and multimedia
+
+- [ ] **An undo nobody hears** (review since 0.8.0, 2027-01-01):
+  a signal handler that leaves thread 1's `VioSavRedrawWait` or `VioModeWait` by `longjmp`, and another thread that undoes the wait then:
+  thread 1's next wait ends at once with `ERROR_VIO_RETURN`.
 
 - [ ] **A child's standard error in its parent's window**:
   `DosExecPgm` and CMD relay a child's standard output to the window, but its standard error goes to the host's, where nobody may see it.
