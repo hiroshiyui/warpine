@@ -129,9 +129,11 @@ TCPIP32's own calls were stable without a prototype (ADR-0243 rule 6). Found whi
 1. **The SDK's socket headers declare them**, for 32-bit programs, where Open Watcom's headers have them, with its prototypes, bound to TCPIP32 (`OS2_IMPORT(tcpip32_inet_aton)`).
    WE programs have TCPIP64, without these.
 2. **`tcp_h_errno1` (151) gives a place, not a number.** Open Watcom's `<netdb.h>` has `#define h_errno (*tcp_h_errno1())`; Warpine answered with TCP32DLL's `tcp_h_errno`, so a program that read `h_errno` read address 1.
-   Each thread has its own `int`, as the error itself is a thread's (ADR-0251). What the program writes there is taken at its next `tcp_h_errno1` or `herror`, unless a look-up failed since.
-3. **The sockaddr layout becomes BSD 4.4's only by a call that has an address** and that SO32DLL has too. Until now every TCPIP32 call changed it: an SDK program (BSD 4.3) that used `inet_aton` would have got its next address in the other layout.
+   Each thread that runs has its own `int`, as the error itself is a thread's (ADR-0251); an ended thread's is the next one's. From the first `tcp_h_errno1` on, the error is what stands there:
+   a look-up that fails writes it, the program may too, and `tcp_h_errno` and `herror` read it.
+3. **The sockaddr layout becomes BSD 4.4's by a call that has an address** and that SO32DLL has too; another call that SO32DLL or TCP32DLL has too (`socket`) makes it BSD 4.4's only while the program has shown none.
+   Until now every TCPIP32 call changed it: an SDK program (BSD 4.3) that used `inet_aton` would have got its next address in the other layout.
    `accept_and_recv`, which only TCPIP32 has, uses the layout the process's addresses have, BSD 4.4's when there is none.
 4. **`set_errno` (35) and SO32DLL's `bsdselect` (32) are provisional:** no public page or header describes them.
 
-**Tests:** `tcp_h_errno1_gives_the_threads_place`, `only_a_call_with_an_address_says_its_layout`; `samples/socket44_test`, `samples/c_socket_test`.
+**Tests:** `tcp_h_errno1_gives_the_threads_place`, `a_threads_h_errno_is_free_for_the_next_when_it_ends`, `only_a_call_with_an_address_says_its_layout`; `samples/socket44_test`, `samples/c_socket_test`.

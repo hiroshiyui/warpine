@@ -482,6 +482,7 @@ impl super::Loader {
         self.egl_thread_ended(vcpu_id);
         // The keyboard is free of its bond (kbd_focus.rs).
         self.shared.kbd_focus.thread_ended(&self.shared, tid);
+        self.shared.socket_mgr.lock_or_recover().h_errno.thread_ended(tid);
         // Mutex semaphores it still owns lose their owner (ERROR_SEM_OWNER_DIED
         // for the next requester); before its vCPU can go to a new thread.
         self.shared.sem_mgr.lock_or_recover().owner_ended(vcpu_id, tid);

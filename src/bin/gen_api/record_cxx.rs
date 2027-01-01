@@ -6,6 +6,7 @@
 
 use super::rust_sys::{run_clang_cxx, top_level_files, Arch, AST};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -39,9 +40,13 @@ impl Expanded {
             .ok_or_else(|| format!("clang does not say where {} stands", d["name"].as_str().unwrap_or("a body")))
     }
 
-    /// The body of function `d`, when it has one.
+    /// What function `d` does with its arguments, when it has a body: their
+    /// names, in their order, and the body.
     pub fn body(&self, d: &Value) -> Result<Option<String>, String> {
-        d["inner"].as_array().into_iter().flatten().find(|s| s["kind"] == "CompoundStmt").map(|body| self.of(body)).transpose()
+        let inner = || d["inner"].as_array().into_iter().flatten();
+        let Some(body) = inner().find(|s| s["kind"] == "CompoundStmt") else { return Ok(None) };
+        let names: Vec<&str> = inner().filter(|p| p["kind"] == "ParmVarDecl").map(|p| p["name"].as_str().unwrap_or("")).collect();
+        Ok(Some(format!("({}) {}", names.join(", "), self.of(body)?)))
     }
 }
 
@@ -67,6 +72,24 @@ fn tidy(text: &str) -> String {
     out.trim().to_owned()
 }
 
+/// What a template's declaration is known by: its text up to the body, or
+/// to the `=` of what it stands for. Two of one name differ in it.
+fn template_key(text: &str) -> &str {
+    let (mut open, mut before) = (0i32, ' ');
+    for (at, c) in text.char_indices() {
+        match c {
+            '<' | '(' => open += 1,
+            ')' => open -= 1,
+            '>' if before != '-' => open -= 1,
+            '{' => return text[..at].trim(),
+            '=' if open == 0 && !text[..at].ends_with("operator") => return text[..at].trim(),
+            _ => {}
+        }
+        before = c;
+    }
+    text.trim()
+}
+
 /// Add what the C++ headers `names` declare for a program of `arch`:
 /// name and type, and the text.
 pub fn read(add: &mut dyn FnMut(&str, String), clang: &str, include: &Path, arch: Arch, names: &[&str]) -> Result<(), String> {
@@ -77,11 +100,12 @@ pub fn read(add: &mut dyn FnMut(&str, String), clang: &str, include: &Path, arch
     let expanded = Expanded::new(&source, clang)?;
     let decls = expanded.declarations(files.len())?;
     let root = format!("{}/", include.display());
-    let mut reader = Reader { expanded: &expanded, add, classes: Vec::new() };
+    let mut reader = Reader { expanded: &expanded, said: BTreeMap::new(), classes: Vec::new() };
     for (d, file) in decls.iter().zip(&files) {
-        if file.strip_prefix(&root).is_some_and(|h| names.contains(&h)) { reader.declaration("", d)?; }
+        if file.strip_prefix(&root).is_some_and(|h| names.contains(&h)) { reader.declaration("", "", d)?; }
     }
-    let Reader { classes, add, .. } = reader;
+    let Reader { classes, said, .. } = reader;
+    for (name, text) in said { add(&name, text); }
     let mut asked = source;
     for (n, class) in classes.iter().enumerate() {
         let _ = writeln!(asked, "enum __wrp_{n} : unsigned long long {{ __wrp_size_{n} = sizeof({class}), __wrp_align_{n} = alignof({class}) }};");
@@ -96,10 +120,21 @@ pub fn read(add: &mut dyn FnMut(&str, String), clang: &str, include: &Path, arch
     Ok(())
 }
 
-struct Reader<'a> { expanded: &'a Expanded, add: &'a mut dyn FnMut(&str, String), classes: Vec<String> }
+struct Reader<'a> { expanded: &'a Expanded, said: BTreeMap<String, String>, classes: Vec<String> }
 
 impl Reader<'_> {
-    fn declaration(&mut self, scope: &str, d: &Value) -> Result<(), String> {
+    /// `name` is `text`. Two things of one name would hide each other.
+    fn say(&mut self, name: String, text: String) -> Result<(), String> {
+        // ` = ` ends the name in the record's file.
+        let name = name.replace(" = ", "=");
+        match self.said.get(&name) {
+            Some(other) if *other != text => Err(format!("{name} is two things: {other}, and {text}")),
+            _ => { self.said.insert(name, text); Ok(()) }
+        }
+    }
+
+    /// `access` is who may use it, for a member of a class (`public: `).
+    fn declaration(&mut self, scope: &str, access: &str, d: &Value) -> Result<(), String> {
         let name = format!("{scope}{}", d["name"].as_str().unwrap_or("").trim_start_matches("::"));
         if d["isInvalid"].as_bool() == Some(true) { return Err(format!("{name} is invalid")); }
         if d["isImplicit"].as_bool() == Some(true) { return Ok(()); }
@@ -109,8 +144,8 @@ impl Reader<'_> {
             // clang's own on `operator new` and `delete`; no header says it.
             .filter(|a| *a != "Visibility").map(|a| format!(" [{a}]")).collect();
         match d["kind"].as_str().unwrap_or("") {
-            "NamespaceDecl" => { for d in inner { self.declaration(&format!("{name}::"), d)?; } }
-            "LinkageSpecDecl" => { for d in inner { self.declaration(scope, d)?; } }
+            "NamespaceDecl" => { for d in inner { self.declaration(&format!("{name}::"), "", d)?; } }
+            "LinkageSpecDecl" => { for d in inner { self.declaration(scope, access, d)?; } }
             // What a class is, then each of its members by itself: where
             // the fields and the virtual functions stand is what other
             // code was compiled with.
@@ -119,36 +154,41 @@ impl Reader<'_> {
                 let head = text.split('{').next().unwrap_or("").trim().to_owned();
                 let order: Vec<&str> = inner.clone().filter(|m| m["kind"] == "FieldDecl" || m["virtual"].as_bool() == Some(true))
                     .filter_map(|m| m["name"].as_str()).collect();
-                (self.add)(&name, format!("{head} {{ {} }}{attributes}", order.join(", ")));
+                self.say(name.clone(), format!("{access}{head} {{ {} }}{attributes}", order.join(", ")))?;
                 self.classes.push(name.clone());
-                for d in inner { self.member(&name, d)?; }
+                let mut access = if d["tagUsed"] == "class" { "private" } else { "public" };
+                for d in inner {
+                    if d["kind"] == "AccessSpecDecl" { access = d["access"].as_str().ok_or_else(|| format!("{name}: whose is what follows?"))?; }
+                    self.member(&name, &format!("{access}: "), d)?;
+                }
             }
             kind if kind.ends_with("Decl") && kind != "AccessSpecDecl" && kind != "EmptyDecl" => {
                 let ty = d["type"]["qualType"].as_str().filter(|_| !kind.contains("Typedef")).map_or(String::new(), |t| format!(": {t}"));
                 let link = d["mangledName"].as_str().map_or(String::new(), |l| format!(" as {l}"));
                 let text = self.expanded.of(d)?;
-                // Specialisations and overloads share their name.
-                let key = if kind.contains("Template") { text.split(['{', '=']).next().unwrap_or("").trim().to_owned() } else { name };
-                let key = if kind.contains("Template") { format!("{scope}{key}") } else { format!("{key}{ty}") };
-                (self.add)(&key, format!("{text}{attributes}{link}"));
+                // Specialisations and overloads share their name, and a
+                // friend or an assertion has none.
+                let key = if kind.contains("Template") { format!("{scope}{}", template_key(&text)) }
+                    else if d["name"].as_str().is_none_or(str::is_empty) { format!("{scope}{text}") }
+                    else { format!("{name}{ty}") };
+                self.say(key, format!("{access}{text}{attributes}{link}"))?;
             }
             _ => {}
         }
         Ok(())
     }
 
-    /// A member of `class`, with who may use it.
-    fn member(&mut self, class: &str, d: &Value) -> Result<(), String> {
+    /// A member of `class`, with who may use it (`access`).
+    fn member(&mut self, class: &str, access: &str, d: &Value) -> Result<(), String> {
         // The class's own name inside it.
         if d["kind"] == "CXXRecordDecl" && d["completeDefinition"].as_bool() != Some(true) { return Ok(()); }
-        self.declaration(&format!("{class}::"), d)
+        self.declaration(&format!("{class}::"), access, d)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
 
     #[test]
     fn a_text_is_tidied_without_touching_its_strings() {
@@ -166,6 +206,8 @@ class deleted : public base { deleted(const deleted &) = delete; };
 template <class T> struct same { typedef T type; };
 template <class T> struct same<T &> { typedef T type; };
 template <class T> constexpr T twice(T a) { return a + a; }
+template <class T, class U = T> T changed(T a, U b) { return b; }
+template <class T, class U = T> T kept(T a, U b) { return a; }
 extern const int counter;
 enum class level : char { FIRST, LAST };
 using number = int;
@@ -194,8 +236,10 @@ void *operator new[](unsigned long a, int) noexcept;
             ("std::made: void ()", "void made() { (void)1; } as _ZSt4madev"),
             ("std::global", "using ::global"),
             ("sizeof std::base", "16 bytes, aligned to 8"),
-            ("std::base::what: int () const noexcept", "virtual int what() const noexcept as _ZNKSt4base4whatEv"),
+            ("std::base::what: int () const noexcept", "public: virtual int what() const noexcept as _ZNKSt4base4whatEv"),
             ("std::stop: void () noexcept", "void stop() noexcept [CXX11NoReturn] as _ZSt4stopv"),
+            ("std::base::small: short", "protected: short small"),
+            ("std::template <class T, class U=T> T kept(T a, U b)", "template <class T, class U = T> T kept(T a, U b) { return a; }"),
             ("std::template <class T> constexpr T twice(T a)", "template <class T> constexpr T twice(T a) { return a + a; }"),
         ] {
             assert_eq!(old.get(name).map(String::as_str), Some(value), "{name} in {old:#?}");
@@ -205,7 +249,7 @@ void *operator new[](unsigned long a, int) noexcept;
             ("virtual ~base(); virtual int what() const noexcept;", "virtual int what() const noexcept; virtual ~base();"),
             ("int number; protected: short small;", "short number; protected: short small;"),
             ("base() noexcept {}", "base() noexcept { number = 1; }"), ("= delete", "= default"), ("class deleted : public base", "class deleted : base"),
-            ("[[noreturn]] ", ""), ("same<T &> { typedef T type; }", "same<T &> { typedef T *type; }"), ("a + a", "a * 2"),
+            ("protected:", "private:"), ("return b;", "return a;"), ("{ return a; }", "{ return b; }"), ("[[noreturn]] ", ""), ("same<T &> { typedef T type; }", "same<T &> { typedef T *type; }"), ("a + a", "a * 2"),
             ("extern const int", "extern const short"), ("FIRST, LAST", "LAST, FIRST"), ("LOW 1", "LOW 2"), ("void name() {", "void name() { LOW;"), ("number = int", "number = short"), ("using ::global;", ""),
             ("unsigned long a, int) noexcept", "unsigned long a, int)"),
         ] {
@@ -215,5 +259,10 @@ void *operator new[](unsigned long a, int) noexcept;
         }
         assert_eq!(declared(&HEADER.replace("extern const int", "/* said\n   why */ extern  const int")).unwrap(), old, "a comment is no change");
         assert!(declared("nothing at all;\n").is_err());
+        assert_eq!(template_key("template <class T, class U = T> auto f(T a = 1) -> T { return a; }"), "template <class T, class U = T> auto f(T a = 1) -> T");
+        assert_eq!(template_key("template <class U> A &operator=(const A<U> &) = delete"), "template <class U> A &operator=(const A<U> &)");
+        let mut reader = Reader { expanded: &Expanded { text: String::new(), tree: Value::Null }, said: BTreeMap::new(), classes: Vec::new() };
+        assert!(reader.say("f".into(), "1".into()).and(reader.say("f".into(), "1".into())).is_ok());
+        assert!(reader.say("f".into(), "2".into()).is_err(), "one would hide the other");
     }
 }

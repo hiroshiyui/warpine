@@ -7,11 +7,12 @@
 //! changed or went away fails the check, and `gen-record` does not write
 //! over it: who means it deletes the line by hand, where a reviewer sees it.
 //!
-//! What a program compiles into itself, the inline functions' bodies and the
-//! C++ headers, is there as its text after the preprocessor (`record_cxx.rs`).
+//! What a program compiles into itself, the inline functions' parameters and
+//! bodies and the C++ headers, is there as its text after the preprocessor (`record_cxx.rs`).
 //!
-//! What is not in it: `const` or `volatile` of a pointer itself, and what a
-//! C header says to C++ alone.
+//! What is not in it: `const` or `volatile` of a pointer itself, a
+//! prototype's parameter names, what a C header says to C++ alone, and which
+//! C++ header declares a name.
 
 use super::marks::api_marks::{parse, Mark, Table, CONSTANTS, HEADERS, MARKS};
 use super::record_cxx::{self, Expanded, CXX};
@@ -46,7 +47,7 @@ const PREAMBLE: &str = "\
 
 /// The kinds of line, in the file's order. `mark MODULE.NAME` is a stable
 /// call, so that a mark taken away shows whatever else the record has of it;
-/// `inline` is the body of an inline function, which has its `call` too;
+/// `inline` is the parameters' names and the body of an inline function, which has its `call` too;
 /// `header A` is a stable header and `header os2.h:A` one `os2.h` includes.
 const KINDS: [&str; 11] = ["mark", "header", "call", "inline", "var", "type", "struct", "field", "const", "macro", "c++"];
 
@@ -69,6 +70,7 @@ impl Record {
     fn add(&mut self, kind: &str, name: &str, width: usize, value: String) {
         let kind = KINDS.iter().position(|k| *k == kind).expect("a kind of KINDS");
         assert!(!value.contains(" | 64: ") && !value.starts_with("32: ") && !value.starts_with("64: "), "{name}: a value like the file's own marks");
+        assert!(!name.contains(" = "), "{name}: the file would end it earlier");
         self.items.entry((kind, name.to_owned())).or_default()[width] = Some(value);
     }
 
@@ -681,7 +683,7 @@ enum { ONE = 1u, SIZED = sizeof(int), NEXT };
 struct outer { struct inner { short first, second; } in; union { int number; char *text; }; int low : 3; int : 2; int high : 4; };
 extern int counter;
 int APIENTRY Foo(const struct outer *o, CALLBACK f);
-static __inline__ int within(int a) { /* why */
+static __inline__ int within(int a, int b) { /* why */
   return a + FLAG; }
 int APIENTRY same(int a) __asm__(\"other_same\");
 #include <more.h>
@@ -706,7 +708,7 @@ int APIENTRY same(int a) __asm__(\"other_same\");
         let text = old.write();
         for line in ["const SIZED = 4 i32", "const NEXT = 5 i32", "field inner.second = at 2: i16", "var counter = i32", "macro inner_first = text in.first",
                      "header os2.h:more.h = included", "mark C.other_same = stable", "call same = (i32) -> i32 as other_same",
-                     "inline within = { return a + 2; }"] {
+                     "inline within = (a, b) { return a + 2; }"] {
             assert!(text.lines().any(|l| l == line), "no {line:?} in\n{text}");
         }
         assert_eq!(old.compare(&promised(HEADER, MORE, MARKED).unwrap()), (vec![], 0));
@@ -723,6 +725,7 @@ int APIENTRY same(int a) __asm__(\"other_same\");
             ("(x) * 2", "(x) * 3", "macro TWICE"),
             ("in.first\n", "in.second\n", "macro inner_first"),
             ("return a + FLAG", "return a - FLAG", "inline within"),
+            ("within(int a, int b)", "within(int b, int a)", "inline within"),
             ("APIENTRY __attribute__((__cdecl__))", "APIENTRY __attribute__((__regparm__(2)))", "macro APIENTRY"),
             ("*CALLBACK)(ULONG)", "*CALLBACK)(char)", "type CALLBACK"),
             ("extern int counter;", "extern short counter;", "var counter"),

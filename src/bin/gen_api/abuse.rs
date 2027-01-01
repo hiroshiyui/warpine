@@ -6,8 +6,8 @@
 //! A type alone does not say what a number is for, so its parameter's name
 //! helps: `cbBuf` is a size, `flOptions` flags, `ulTimeout` a time. What a
 //! call needs beyond that to succeed is in the sample's `hints.inc`. A call
-//! that is not made stands in [`NOT_MADE`] with its reason, or in the
-//! record's list of calls without a prototype; any other is an error.
+//! that is not made stands in [`NOT_MADE`] with its reason; any other is an
+//! error.
 
 use super::marks::api_marks::{parse, MARKS};
 use super::record::{all_headers, carried_words, Stable, CARRIED, SAME_AS};

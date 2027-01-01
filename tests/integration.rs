@@ -3204,6 +3204,7 @@ fn bsd44_sockaddrs_from_open_watcoms_headers() {
                  "ok send_file to the file's end with MSG_CLOSE closes the socket", "ok os2_ioctl(SIOSTATAT) lists the loopback's address",
                  "ok sock_strerror", "ok hstrerror", "ok gethostbyname2(AF_INET)", "ok gethostbyname2 of another family is NULL",
                  "ok h_errno says why", "ok h_errno keeps what the program sets",
+                 "ok a kept address of h_errno has the next error", "ok h_errno is a thread's own", "ok an ended thread's h_errno is the next one's",
                  "ok inet_net_pton and inet_net_ntop", "ok inet_neta", "ok inet_nsap_addr and inet_nsap_ntoa",
                  // The kernel's tables and IPv6 networks (round eight C6).
                  "ok the tables' records have Open Watcom's sizes", "ok os2_ioctl(SIOSTATIF42) lists the loopback's statistics",
@@ -4507,7 +4508,7 @@ const WE_AREA_GAPS: &str = "tests/we_area_gaps.txt";
 /// The calls samples/we_places makes: DOSCALLS', and PMWIN's with PMGPI's
 /// (its calls.inc, which `loader::we_places` writes; a call that becomes
 /// native joins it, and these counts with it).
-const WE_PLACES_DOS_CALLS: usize = 201;
+const WE_PLACES_DOS_CALLS: usize = 206;
 const WE_PLACES_PM_CALLS: usize = 302;
 
 /// The resources of a classic OS/2 .res file, by (type, name): memory

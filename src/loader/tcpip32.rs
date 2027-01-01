@@ -12,9 +12,9 @@
 // TCPIP32. One socket table, one `sock_errno`, one resolver: a socket made
 // through one module works through the other.
 //
-// TCPIP32's structures are BSD 4.4's (Open Watcom's headers), so a call
-// through it sets the process's sockaddr layout to BSD 4.4 (`sockaddr.rs`,
-// ADR-0181) before it runs.
+// TCPIP32's structures are BSD 4.4's (Open Watcom's headers), so a call it
+// shares sets the process's sockaddr layout to BSD 4.4 (`sockaddr.rs`,
+// ADR-0181) before it runs ([`Loader::tcpip32_enter`]).
 
 use super::constants::{SO32DLL_BASE, TCP32DLL_BASE, TCPIP32_BASE, OS2IM_BASE};
 use super::inet_names::{self, NetError};
@@ -26,6 +26,7 @@ use super::tcpip::{read_fd_list, OS2_FD_SET_BYTES, SOCBASEERR, SOCK_ERROR, SOCE_
                    SOCE_PROTONOSUPPORT, SOCE_SOCKTNOSUPPORT};
 use super::Loader;
 use log::debug;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::{FromRawFd, OwnedFd};
 
 /// Which entry serves a TCPIP32 ordinal.
@@ -230,9 +231,38 @@ const ERROR_TEXT_BUF: u32 = 64;
 /// every second byte, the NUL.
 const NSAP_TEXT_BUF: u32 = (2 + inet_names::MAX_NSAP * 2 + inet_names::MAX_NSAP / 2 + 1) as u32;
 
-/// A place for each thread's `h_errno`, an `int` by its thread ID.
+/// A place for the `h_errno` of each thread that runs, an `int`.
 const H_ERRNO_LEN: u32 = 4;
-const H_ERRNO_PLACES: u32 = (MAX_THREADS + 1) * H_ERRNO_LEN;
+const H_ERRNO_PLACES: u32 = MAX_THREADS + 1;
+
+/// Which threads have a place for their `h_errno`, and where. A thread's
+/// number is never used again, so the places are not by it: an ended
+/// thread's place is the next one's.
+#[derive(Default)]
+pub struct HErrnoPlaces {
+    block: Option<u32>,
+    /// A thread's place in the block.
+    of: BTreeMap<u32, u32>,
+}
+
+impl HErrnoPlaces {
+    /// Thread `tid`'s place, when it has one.
+    fn get(&self, tid: u32) -> Option<u32> {
+        let place = self.of.get(&tid)?;
+        Some(self.block? + place * H_ERRNO_LEN)
+    }
+
+    /// Give thread `tid` the first place that is free; `None` without one.
+    fn give(&mut self, tid: u32) -> Option<u32> {
+        let taken: BTreeSet<u32> = self.of.values().copied().collect();
+        let free = (0..H_ERRNO_PLACES).find(|n| !taken.contains(n))?;
+        self.of.insert(tid, free);
+        self.get(tid)
+    }
+
+    /// Thread `tid` ended.
+    pub fn thread_ended(&mut self, tid: u32) { self.of.remove(&tid); }
+}
 
 /// The calls SO32DLL's entries serve that give or take a socket address:
 /// `accept`, `bind`, `connect`, `getpeername`, `getsockname`, `ioctl`,
@@ -386,38 +416,51 @@ struct SendFile {
 }
 
 impl Loader {
-    /// Before TCPIP32's call of flat ordinal `flat`: its addresses are BSD
-    /// 4.4's (ADR-0182). Only a call that has one says so: a program with
-    /// SO32DLL's calls and its layout may use the others, such as
-    /// `inet_aton`, and keeps it.
+    /// Before TCPIP32's call of flat ordinal `flat`: whose socket addresses
+    /// the program has (ADR-0182). One that gives an address to a call TCPIP32 shares has
+    /// BSD 4.4's; one that makes another of these calls has them unless it
+    /// showed otherwise. What only TCPIP32 has, such as `inet_aton`, says
+    /// nothing: a program with SO32DLL's calls and its addresses uses it too.
     pub(crate) fn tcpip32_enter(&self, flat: u32) {
-        if ADDRESS_CALLS.contains(&flat.wrapping_sub(TCPIP32_BASE)) {
-            self.shared.socket_mgr.lock_or_recover().layout = Some(super::sockaddr::Layout::Bsd44);
+        let ordinal = flat.wrapping_sub(TCPIP32_BASE);
+        if call(ordinal).is_none_or(|c| c.serve == Serve::Own) { return; }
+        let mut sockets = self.shared.socket_mgr.lock_or_recover();
+        if ADDRESS_CALLS.contains(&ordinal) {
+            sockets.layout = Some(super::sockaddr::Layout::Bsd44);
+        } else {
+            sockets.layout.get_or_insert(super::sockaddr::Layout::Bsd44);
         }
     }
 
-    /// The calling thread's place for `h_errno`, once it has one.
+    /// Where the calling thread's `h_errno` is, once it asked.
     fn h_errno_place(&self, vcpu_id: u32) -> Option<u32> {
-        let places = self.net_buffer(|s| &mut s.h_errno_addr, H_ERRNO_PLACES)?;
-        let tid = super::threads::tid_of_vcpu(vcpu_id);
-        (tid <= MAX_THREADS).then(|| places + tid * H_ERRNO_LEN)
+        self.shared.socket_mgr.lock_or_recover().h_errno.get(super::threads::tid_of_vcpu(vcpu_id))
     }
 
-    /// What the program itself put into its `h_errno` since it was last
-    /// given the place, unless a look-up failed after that.
-    fn take_h_errno(&self, place: u32) {
-        let Some(given) = super::sock_errors::given_host_error() else { return };
-        if let Some(now) = self.guest_read::<u32>(place).filter(|now| *now != given) { super::sock_errors::store_host_error(now); }
+    /// The calling thread's resolver error: what its place holds, which the
+    /// program may have set, or the last look-up's.
+    pub(crate) fn h_errno(&self, vcpu_id: u32) -> u32 {
+        self.h_errno_place(vcpu_id).and_then(|at| self.guest_read(at)).unwrap_or_else(host_error)
+    }
+
+    /// After a socket or resolver call: a look-up that failed shows in the
+    /// thread's place too, which the program may have kept the address of.
+    pub(crate) fn tell_h_errno(&self, vcpu_id: u32) {
+        let Some(code) = super::sock_errors::take_host_news() else { return };
+        if let Some(at) = self.h_errno_place(vcpu_id) {
+            // A best effort: the block is Warpine's own and stays.
+            let _ = self.guest_write::<u32>(at, code);
+        }
     }
 
     /// tcp_h_errno1 (TCPIP32 151): where the calling thread's `h_errno`
     /// is, the resolver's last error in it; 0 without memory.
     pub fn tcpip32_tcp_h_errno1(&self, vcpu_id: u32) -> u32 {
-        let Some(place) = self.h_errno_place(vcpu_id) else { return 0 };
-        self.take_h_errno(place);
-        if self.guest_write::<u32>(place, host_error()).is_none() { return 0; }
-        super::sock_errors::give_host_error();
-        place
+        if let Some(at) = self.h_errno_place(vcpu_id) { return at; }
+        if self.net_buffer(|s| &mut s.h_errno.block, H_ERRNO_PLACES * H_ERRNO_LEN).is_none() { return 0; }
+        let Some(at) = self.shared.socket_mgr.lock_or_recover().h_errno.give(super::threads::tid_of_vcpu(vcpu_id)) else { return 0 };
+        if self.guest_write::<u32>(at, host_error()).is_none() { return 0; }
+        at
     }
 
     /// set_errno (TCPIP32 35): sets the error `sock_errno` gives. It takes
@@ -461,11 +504,8 @@ impl Loader {
     /// herror (TCPIP32 208): `s: ` (when `s` is not NULL or empty) and the
     /// last resolver error's text on standard error.
     pub fn tcpip32_herror(&self, vcpu_id: u32, s: u32) -> u32 {
-        // The program may have set it itself.
-        if super::sock_errors::given_host_error().is_some() && let Some(place) = self.h_errno_place(vcpu_id) { self.take_h_errno(place); }
         let prefix = if s == 0 { String::new() } else { self.read_guest_string(s) };
-        let code = host_error();
-        self.write_error_line(&prefix, resolver_error_text(code));
+        self.write_error_line(&prefix, resolver_error_text(self.h_errno(vcpu_id)));
         0
     }
 
@@ -948,6 +988,7 @@ mod tests {
         let l = Loader::new_mock();
         assert_eq!(forwarded(TCPIP32_BASE + 151), None, "TCP32DLL's gives the number");
         set_host_error(1);
+        l.tell_h_errno(0);
         let place = l.tcpip32_tcp_h_errno1(0);
         assert_eq!(l.guest_read::<u32>(place), Some(1));
         let other = std::thread::scope(|s| s.spawn(|| {
@@ -956,15 +997,31 @@ mod tests {
             p
         }).join().unwrap());
         assert_ne!(other, place);
-        // `h_errno = 0`, and a successful look-up leaves it.
+        // `h_errno = 0`: every call that gives it gives that.
         l.guest_write::<u32>(place, 0).unwrap();
-        assert_eq!(l.tcpip32_tcp_h_errno1(0), place);
-        assert_eq!((l.guest_read::<u32>(place), host_error()), (Some(0), 0));
-        // A failure after the program's own value is the newer one.
-        l.guest_write::<u32>(place, 3).unwrap();
+        l.tell_h_errno(0);
+        assert_eq!((l.tcpip32_tcp_h_errno1(0), l.guest_read::<u32>(place), l.net_tcp_h_errno(0)), (place, Some(0), 0));
+        // The next failure is there too, for a program that kept the address.
         set_host_error(4);
-        l.tcpip32_tcp_h_errno1(0);
-        assert_eq!(l.guest_read::<u32>(place), Some(4));
+        l.tell_h_errno(0);
+        assert_eq!((l.guest_read::<u32>(place), l.net_tcp_h_errno(0)), (Some(4), 4));
+    }
+
+    /// A program may start any number of threads, one after the other: each
+    /// has its place, and no more of them are used than threads run.
+    #[test]
+    fn a_threads_h_errno_is_free_for_the_next_when_it_ends() {
+        let l = Loader::new_mock();
+        let main = l.tcpip32_tcp_h_errno1(0);
+        let ended = |vcpu: u32| l.shared.socket_mgr.lock_or_recover().h_errno.thread_ended(super::super::threads::tid_of_vcpu(vcpu));
+        for vcpu in 2..2 * MAX_THREADS {
+            let place = l.tcpip32_tcp_h_errno1(vcpu);
+            assert_eq!(place, main + H_ERRNO_LEN, "thread {vcpu}");
+            ended(vcpu);
+        }
+        // As many as may run at once, and one that is just ending.
+        for vcpu in 2..=MAX_THREADS + 1 { assert_ne!(l.tcpip32_tcp_h_errno1(vcpu), 0, "thread {vcpu}"); }
+        assert_eq!(l.tcpip32_tcp_h_errno1(MAX_THREADS + 2), 0);
     }
 
     /// A program with SO32DLL's calls and BSD 4.3's addresses keeps them
@@ -975,6 +1032,12 @@ mod tests {
         let l = Loader::new_mock();
         l.tcpip32_enter(TCPIP32_BASE + 246);
         assert_eq!(l.sockaddr_layout(), Layout::Bsd43, "inet_aton");
+        // socket, then getaddrinfo, which TCPIP32 does not have.
+        l.tcpip32_enter(TCPIP32_BASE + 16);
+        assert_eq!(l.sockaddr_layout(), Layout::Bsd44, "socket");
+        l.shared.socket_mgr.lock_or_recover().layout = Some(Layout::Bsd43);
+        l.tcpip32_enter(TCPIP32_BASE + 16);
+        assert_eq!(l.sockaddr_layout(), Layout::Bsd43, "a program that has shown its own");
         for n in ADDRESS_CALLS {
             l.shared.socket_mgr.lock_or_recover().layout = Some(Layout::Bsd43);
             l.tcpip32_enter(TCPIP32_BASE + n);

@@ -2896,12 +2896,13 @@ the socket calls at SO32DLL's numbers (1–30), the utility routines at TCP32DLL
 Each is served by the SO32DLL or TCP32DLL call of the same function (`tcpip32.rs`'s `CALLS`, followed by `api_registry::find`), so sockets, `sock_errno` and the resolver are shared:
 a socket made through one module works through the other.
 A TCPIP32 call of a name SO32DLL has too, that gives or takes a socket address (`bind`, `accept`, `ioctl` …), makes the process's sockaddr layout BSD 4.4's (Open Watcom's headers), so addresses come back with `sin_len`.
-TCPIP32's other calls leave the layout as it is: a program with SO32DLL's calls and BSD 4.3's addresses may use them.
+Its other calls that SO32DLL or TCP32DLL has too (`socket`) do so only while the program has shown no layout.
+What only TCPIP32 has leaves the layout as it is: a program with SO32DLL's calls and BSD 4.3's addresses may use them.
 The SDK's socket headers declare TCPIP32's own calls for 32-bit programs, by their plain names (`inet_aton`, `socketpair`, `send_file` …).
 
 - **`select` (32)** takes the headers' count-and-array `fd_set` (SO32DLL's `select`); as IBM's TCP/IP 4.21 reference describes it ([`select()`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/tcppr/197_L2_select.html):
   an array, `nfds` unused); bitwiseworks libc names 32 `bsdselect` and passes a bit mask, which is not served.
-- **`tcp_h_errno1` (151)** gives the place of the calling thread's `h_errno`, where Open Watcom's `<netdb.h>` reads it (`h_errno` is `(*tcp_h_errno1())`); what the program writes there holds until the next failed look-up. TCP32DLL's `tcp_h_errno` gives the number.
+- **`tcp_h_errno1` (151)** gives the place of the calling thread's `h_errno`, where Open Watcom's `<netdb.h>` reads it (`h_errno` is `(*tcp_h_errno1())`); a look-up that fails writes it there, the program may too, and TCP32DLL's `tcp_h_errno` gives what stands there.
 - **TCPIP32's own:** `set_errno` (35, provisional: no public page or header describes it; the number as `sock_errno` gives it or BSD's own, 0 clears it), `__TCPFDIsSet` (201, the headers' `FD_ISSET`), `inet_aton` (246; 1 or 0, the address in network order).
 - **Step 3** (ADR-0182):
   - `socketpair` (254): two connected `AF_UNIX` sockets of stream or datagram type, an unnamed host pair that reaches no host path; `AF_INET` / `AF_INET6` are `SOCEOPNOTSUPP` (no pairs, as on BSD), other families `SOCEAFNOSUPPORT`.

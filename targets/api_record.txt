@@ -5128,121 +5128,121 @@ call wmemcpy = (*i32, *const i32, usize) -> *i32
 call wmemmove = (*i32, *const i32, usize) -> *i32
 call wmemset = (*i32, i32, usize) -> *i32
 call writev = (i32, *struct iovec, i32) -> i32
-inline FD_CLR = { u_short i; for (i = 0; i < set->fd_count; i++) { if (set->fd_array[i] == fd) { for (; i + 1 < set->fd_count; i++) set->fd_array[i] = set->fd_array[i + 1]; set->fd_count--; return; } } }
-inline FD_ISSET = { u_short i; for (i = 0; i < set->fd_count; i++) if (set->fd_array[i] == fd) return 1; return 0; }
-inline KbdCharIn = { return _os2p_KbdCharIn (hkbd, fWait, pkbci); }
-inline KbdClose = { return _os2p_KbdClose (hkbd); }
-inline KbdFlushBuffer = { return _os2p_KbdFlushBuffer (hkbd); }
-inline KbdFreeFocus = { return _os2p_KbdFreeFocus (hkbd); }
-inline KbdGetCp = { return _os2p_KbdGetCp (hkbd, pidCP, ulReserved); }
-inline KbdGetFocus = { return _os2p_KbdGetFocus (hkbd, fWait); }
-inline KbdGetHWID = { return _os2p_KbdGetHWID (hkbd, pkbdhwid); }
-inline KbdGetStatus = { return _os2p_KbdGetStatus (hkbd, pkbdinfo); }
-inline KbdOpen = { return _os2p_KbdOpen (phkbd); }
-inline KbdPeek = { return _os2p_KbdPeek (hkbd, pkbci); }
-inline KbdSetCp = { return _os2p_KbdSetCp (hkbd, pidCP, usReserved); }
-inline KbdSetFgnd = { return _os2p_KbdSetFgnd (); }
-inline KbdSetHWID = { return _os2p_KbdSetHWID (hkbd, pkbdhwid); }
-inline KbdSetStatus = { return _os2p_KbdSetStatus (hkbd, pkbdinfo); }
-inline KbdStringIn = { return _os2p_KbdStringIn (hkbd, fsWait, pchIn, pch); }
-inline KbdSynch = { return _os2p_KbdSynch (fWait); }
-inline KbdXlate = { return _os2p_KbdXlate (hkbd, pkbdtrans); }
-inline MouClose = { return _os2p_MouClose (hmou); }
-inline MouDeRegister = { return _os2p_MouDeRegister (); }
-inline MouDrawPtr = { return _os2p_MouDrawPtr (hmou); }
-inline MouFlushQue = { return _os2p_MouFlushQue (hmou); }
-inline MouGetDevStatus = { return _os2p_MouGetDevStatus (hmou, pfsDevStatus); }
-inline MouGetEventMask = { return _os2p_MouGetEventMask (hmou, pfsEvents); }
-inline MouGetHotKey = { return _os2p_MouGetHotKey (hmou, pfsButtons); }
-inline MouGetNumButtons = { return _os2p_MouGetNumButtons (hmou, pcButtons); }
-inline MouGetNumMickeys = { return _os2p_MouGetNumMickeys (hmou, pcMickeys); }
-inline MouGetNumQueEl = { return _os2p_MouGetNumQueEl (hmou, qmouqi); }
-inline MouGetPtrPos = { return _os2p_MouGetPtrPos (hmou, pmouLoc); }
-inline MouGetPtrShape = { return _os2p_MouGetPtrShape (hmou, pmoupsInfo, pBuf); }
-inline MouGetScaleFact = { return _os2p_MouGetScaleFact (hmou, pmouscFactors); }
-inline MouGetThreshold = { return _os2p_MouGetThreshold (hmou, pthreshold); }
-inline MouInitReal = { return _os2p_MouInitReal (pszDvrName); }
-inline MouOpen = { return _os2p_MouOpen (phmou, pszDvrName); }
-inline MouReadEventQue = { return _os2p_MouReadEventQue (hmou, pfWait, pmouevEvent); }
-inline MouRegister = { return _os2p_MouRegister (flFuncs, pszEntryName, pszModName); }
-inline MouRemovePtr = { return _os2p_MouRemovePtr (hmou, pmourtRect); }
-inline MouSetDevStatus = { return _os2p_MouSetDevStatus (hmou, pfsDevStatus); }
-inline MouSetEventMask = { return _os2p_MouSetEventMask (hmou, pfsEvents); }
-inline MouSetHotKey = { return _os2p_MouSetHotKey (hmou, pfsButtons); }
-inline MouSetPtrPos = { return _os2p_MouSetPtrPos (hmou, pmouLoc); }
-inline MouSetPtrShape = { return _os2p_MouSetPtrShape (hmou, pmoupsInfo, pBuf); }
-inline MouSetScaleFact = { return _os2p_MouSetScaleFact (hmou, pmouscFactors); }
-inline MouSetThreshold = { return _os2p_MouSetThreshold (hmou, pthreshold); }
-inline MouSynch = { return _os2p_MouSynch (fWait); }
-inline VioAssociate = { return _os2p_VioAssociate (hvps, hdc); }
-inline VioCheckCharType = { return _os2p_VioCheckCharType (hvio, usColumn, usRow, pType); }
-inline VioCreatePS = { return _os2p_VioCreatePS (hvpsReserved, sAttrs, sFormat, sWidth, sDepth, phvps); }
-inline VioDestroyPS = { return _os2p_VioDestroyPS (hvps); }
-inline VioEndPopUp = { return _os2p_VioEndPopUp (hvio); }
-inline VioGetAnsi = { return _os2p_VioGetAnsi (hvio, pfAnsi); }
-inline VioGetBuf = { return _os2p_VioGetBuf (hvio, pcbLVB, pLVB); }
-inline VioGetConfig = { return _os2p_VioGetConfig (hvio, pvioin, usConfigId); }
-inline VioGetCp = { return _os2p_VioGetCp (hvio, pIdCodePage, usReserved); }
-inline VioGetCurPos = { return _os2p_VioGetCurPos (hvio, pusColumn, pusRow); }
-inline VioGetCurType = { return _os2p_VioGetCurType (hvio, pvioCursorInfo); }
-inline VioGetDeviceCellSize = { return _os2p_VioGetDeviceCellSize (hvps, psWidth, psHeight); }
-inline VioGetFont = { return _os2p_VioGetFont (hvio, pviofi); }
-inline VioGetMode = { return _os2p_VioGetMode (hvio, pvioModeInfo); }
-inline VioGetOrg = { return _os2p_VioGetOrg (hvps, psColumn, psRow); }
-inline VioGetPhysBuf = { return _os2p_VioGetPhysBuf (usReserved, pvioPhysBuf); }
-inline VioGetState = { return _os2p_VioGetState (hvio, pState); }
-inline VioModeUndo = { return _os2p_VioModeUndo (usReserved, usKillInd, usOwnerInd); }
-inline VioModeWait = { return _os2p_VioModeWait (usReserved, pNotifyType, usReqType); }
-inline VioPopUp = { return _os2p_VioPopUp (hvio, pfWait); }
-inline VioPrtSc = { return _os2p_VioPrtSc (hvio); }
-inline VioPrtScToggle = { return _os2p_VioPrtScToggle (hvio); }
-inline VioReadCellStr = { return _os2p_VioReadCellStr (hvio, usColumn, usRow, pcb, pchCellStr); }
-inline VioReadCharStr = { return _os2p_VioReadCharStr (hvio, usColumn, usRow, pcb, pch); }
-inline VioSavRedrawUndo = { return _os2p_VioSavRedrawUndo (usReserved, usKillInd, usOwnerInd); }
-inline VioSavRedrawWait = { return _os2p_VioSavRedrawWait (usReserved, pNotifyType, usRedrawInd); }
-inline VioScrLock = { return _os2p_VioScrLock (hvio, pfNotLocked, fWait); }
-inline VioScrUnLock = { return _os2p_VioScrUnLock (hvio); }
-inline VioScrollDn = { return _os2p_VioScrollDn (hvio, pCell, cbLines, usRightCol, usBotRow, usLeftCol, usTopRow); }
-inline VioScrollLf = { return _os2p_VioScrollLf (hvio, pCell, cbCol, usRightCol, usBotRow, usLeftCol, usTopRow); }
-inline VioScrollRt = { return _os2p_VioScrollRt (hvio, pCell, cbCol, usRightCol, usBotRow, usLeftCol, usTopRow); }
-inline VioScrollUp = { return _os2p_VioScrollUp (hvio, pCell, cbLines, usRightCol, usBotRow, usLeftCol, usTopRow); }
-inline VioSetAnsi = { return _os2p_VioSetAnsi (hvio, fAnsi); }
-inline VioSetCp = { return _os2p_VioSetCp (hvio, idCodePage, usReserved); }
-inline VioSetCurPos = { return _os2p_VioSetCurPos (hvio, usColumn, usRow); }
-inline VioSetCurType = { return _os2p_VioSetCurType (hvio, pvioCursorInfo); }
-inline VioSetDeviceCellSize = { return _os2p_VioSetDeviceCellSize (hvps, sWidth, sHeight); }
-inline VioSetFont = { return _os2p_VioSetFont (hvio, pviofi); }
-inline VioSetMode = { return _os2p_VioSetMode (hvio, pvioModeInfo); }
-inline VioSetOrg = { return _os2p_VioSetOrg (hvps, sColumn, sRow); }
-inline VioSetState = { return _os2p_VioSetState (hvio, pState); }
-inline VioShowBuf = { return _os2p_VioShowBuf (hvio, cb, offLVB); }
-inline VioShowPS = { return _os2p_VioShowPS (hvps, soffCell, sWidth, sDepth); }
-inline VioWrtCellStr = { return _os2p_VioWrtCellStr (hvio, usColumn, usRow, cb, pchCellStr); }
-inline VioWrtCharStr = { return _os2p_VioWrtCharStr (hvio, usColumn, usRow, cb, pch); }
-inline VioWrtCharStrAtt = { return _os2p_VioWrtCharStrAtt (hvio, pAttr, usColumn, usRow, cb, pch); }
-inline VioWrtNAttr = { return _os2p_VioWrtNAttr (hvio, usColumn, usRow, cb, pAttr); }
-inline VioWrtNCell = { return _os2p_VioWrtNCell (hvio, usColumn, usRow, cb, pCell); }
-inline VioWrtNChar = { return _os2p_VioWrtNChar (hvio, usColumn, usRow, cb, pch); }
-inline VioWrtTTY = { return _os2p_VioWrtTTY (hvio, cb, pch); }
-inline htonl = 64: { return __builtin_bswap32(x); }
-inline htons = 64: { return __builtin_bswap16(x); }
-inline inet_makeaddr = { struct in_addr a; a.s_addr = _wrp_inet_makeaddr(net, lna); return a; }
-inline isalnum = { return isalpha(c) || isdigit(c); }
-inline isalpha = { return isupper(c) || islower(c); }
-inline isblank = { return c == ' ' || c == '\t'; }
-inline iscntrl = { return (c >= 0 && c < 0x20) || c == 0x7f; }
-inline isdigit = { return c >= '0' && c <= '9'; }
-inline isgraph = { return c > 0x20 && c < 0x7f; }
-inline islower = { return c >= 'a' && c <= 'z'; }
-inline isprint = { return c >= 0x20 && c < 0x7f; }
-inline ispunct = { return isgraph(c) && !isalnum(c); }
-inline isspace = { return c == ' ' || (c >= '\t' && c <= '\r'); }
-inline isupper = { return c >= 'A' && c <= 'Z'; }
-inline isxdigit = { return isdigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
-inline ntohl = 64: { return __builtin_bswap32(x); }
-inline ntohs = 64: { return __builtin_bswap16(x); }
-inline tolower = { return isupper(c) ? c - 'A' + 'a' : c; }
-inline toupper = { return islower(c) ? c - 'a' + 'A' : c; }
+inline FD_CLR = (fd, set) { u_short i; for (i = 0; i < set->fd_count; i++) { if (set->fd_array[i] == fd) { for (; i + 1 < set->fd_count; i++) set->fd_array[i] = set->fd_array[i + 1]; set->fd_count--; return; } } }
+inline FD_ISSET = (fd, set) { u_short i; for (i = 0; i < set->fd_count; i++) if (set->fd_array[i] == fd) return 1; return 0; }
+inline KbdCharIn = (pkbci, fWait, hkbd) { return _os2p_KbdCharIn (hkbd, fWait, pkbci); }
+inline KbdClose = (hkbd) { return _os2p_KbdClose (hkbd); }
+inline KbdFlushBuffer = (hkbd) { return _os2p_KbdFlushBuffer (hkbd); }
+inline KbdFreeFocus = (hkbd) { return _os2p_KbdFreeFocus (hkbd); }
+inline KbdGetCp = (ulReserved, pidCP, hkbd) { return _os2p_KbdGetCp (hkbd, pidCP, ulReserved); }
+inline KbdGetFocus = (fWait, hkbd) { return _os2p_KbdGetFocus (hkbd, fWait); }
+inline KbdGetHWID = (pkbdhwid, hkbd) { return _os2p_KbdGetHWID (hkbd, pkbdhwid); }
+inline KbdGetStatus = (pkbdinfo, hkbd) { return _os2p_KbdGetStatus (hkbd, pkbdinfo); }
+inline KbdOpen = (phkbd) { return _os2p_KbdOpen (phkbd); }
+inline KbdPeek = (pkbci, hkbd) { return _os2p_KbdPeek (hkbd, pkbci); }
+inline KbdSetCp = (usReserved, pidCP, hkbd) { return _os2p_KbdSetCp (hkbd, pidCP, usReserved); }
+inline KbdSetFgnd = () { return _os2p_KbdSetFgnd (); }
+inline KbdSetHWID = (pkbdhwid, hkbd) { return _os2p_KbdSetHWID (hkbd, pkbdhwid); }
+inline KbdSetStatus = (pkbdinfo, hkbd) { return _os2p_KbdSetStatus (hkbd, pkbdinfo); }
+inline KbdStringIn = (pch, pchIn, fsWait, hkbd) { return _os2p_KbdStringIn (hkbd, fsWait, pchIn, pch); }
+inline KbdSynch = (fWait) { return _os2p_KbdSynch (fWait); }
+inline KbdXlate = (pkbdtrans, hkbd) { return _os2p_KbdXlate (hkbd, pkbdtrans); }
+inline MouClose = (hmou) { return _os2p_MouClose (hmou); }
+inline MouDeRegister = () { return _os2p_MouDeRegister (); }
+inline MouDrawPtr = (hmou) { return _os2p_MouDrawPtr (hmou); }
+inline MouFlushQue = (hmou) { return _os2p_MouFlushQue (hmou); }
+inline MouGetDevStatus = (pfsDevStatus, hmou) { return _os2p_MouGetDevStatus (hmou, pfsDevStatus); }
+inline MouGetEventMask = (pfsEvents, hmou) { return _os2p_MouGetEventMask (hmou, pfsEvents); }
+inline MouGetHotKey = (pfsButtons, hmou) { return _os2p_MouGetHotKey (hmou, pfsButtons); }
+inline MouGetNumButtons = (pcButtons, hmou) { return _os2p_MouGetNumButtons (hmou, pcButtons); }
+inline MouGetNumMickeys = (pcMickeys, hmou) { return _os2p_MouGetNumMickeys (hmou, pcMickeys); }
+inline MouGetNumQueEl = (qmouqi, hmou) { return _os2p_MouGetNumQueEl (hmou, qmouqi); }
+inline MouGetPtrPos = (pmouLoc, hmou) { return _os2p_MouGetPtrPos (hmou, pmouLoc); }
+inline MouGetPtrShape = (pBuf, pmoupsInfo, hmou) { return _os2p_MouGetPtrShape (hmou, pmoupsInfo, pBuf); }
+inline MouGetScaleFact = (pmouscFactors, hmou) { return _os2p_MouGetScaleFact (hmou, pmouscFactors); }
+inline MouGetThreshold = (pthreshold, hmou) { return _os2p_MouGetThreshold (hmou, pthreshold); }
+inline MouInitReal = (pszDvrName) { return _os2p_MouInitReal (pszDvrName); }
+inline MouOpen = (pszDvrName, phmou) { return _os2p_MouOpen (phmou, pszDvrName); }
+inline MouReadEventQue = (pmouevEvent, pfWait, hmou) { return _os2p_MouReadEventQue (hmou, pfWait, pmouevEvent); }
+inline MouRegister = (pszModName, pszEntryName, flFuncs) { return _os2p_MouRegister (flFuncs, pszEntryName, pszModName); }
+inline MouRemovePtr = (pmourtRect, hmou) { return _os2p_MouRemovePtr (hmou, pmourtRect); }
+inline MouSetDevStatus = (pfsDevStatus, hmou) { return _os2p_MouSetDevStatus (hmou, pfsDevStatus); }
+inline MouSetEventMask = (pfsEvents, hmou) { return _os2p_MouSetEventMask (hmou, pfsEvents); }
+inline MouSetHotKey = (pfsButtons, hmou) { return _os2p_MouSetHotKey (hmou, pfsButtons); }
+inline MouSetPtrPos = (pmouLoc, hmou) { return _os2p_MouSetPtrPos (hmou, pmouLoc); }
+inline MouSetPtrShape = (pBuf, pmoupsInfo, hmou) { return _os2p_MouSetPtrShape (hmou, pmoupsInfo, pBuf); }
+inline MouSetScaleFact = (pmouscFactors, hmou) { return _os2p_MouSetScaleFact (hmou, pmouscFactors); }
+inline MouSetThreshold = (pthreshold, hmou) { return _os2p_MouSetThreshold (hmou, pthreshold); }
+inline MouSynch = (fWait) { return _os2p_MouSynch (fWait); }
+inline VioAssociate = (hdc, hvps) { return _os2p_VioAssociate (hvps, hdc); }
+inline VioCheckCharType = (pType, usRow, usColumn, hvio) { return _os2p_VioCheckCharType (hvio, usColumn, usRow, pType); }
+inline VioCreatePS = (phvps, sDepth, sWidth, sFormat, sAttrs, hvpsReserved) { return _os2p_VioCreatePS (hvpsReserved, sAttrs, sFormat, sWidth, sDepth, phvps); }
+inline VioDestroyPS = (hvps) { return _os2p_VioDestroyPS (hvps); }
+inline VioEndPopUp = (hvio) { return _os2p_VioEndPopUp (hvio); }
+inline VioGetAnsi = (pfAnsi, hvio) { return _os2p_VioGetAnsi (hvio, pfAnsi); }
+inline VioGetBuf = (pLVB, pcbLVB, hvio) { return _os2p_VioGetBuf (hvio, pcbLVB, pLVB); }
+inline VioGetConfig = (usConfigId, pvioin, hvio) { return _os2p_VioGetConfig (hvio, pvioin, usConfigId); }
+inline VioGetCp = (usReserved, pIdCodePage, hvio) { return _os2p_VioGetCp (hvio, pIdCodePage, usReserved); }
+inline VioGetCurPos = (pusRow, pusColumn, hvio) { return _os2p_VioGetCurPos (hvio, pusColumn, pusRow); }
+inline VioGetCurType = (pvioCursorInfo, hvio) { return _os2p_VioGetCurType (hvio, pvioCursorInfo); }
+inline VioGetDeviceCellSize = (psHeight, psWidth, hvps) { return _os2p_VioGetDeviceCellSize (hvps, psWidth, psHeight); }
+inline VioGetFont = (pviofi, hvio) { return _os2p_VioGetFont (hvio, pviofi); }
+inline VioGetMode = (pvioModeInfo, hvio) { return _os2p_VioGetMode (hvio, pvioModeInfo); }
+inline VioGetOrg = (psRow, psColumn, hvps) { return _os2p_VioGetOrg (hvps, psColumn, psRow); }
+inline VioGetPhysBuf = (pvioPhysBuf, usReserved) { return _os2p_VioGetPhysBuf (usReserved, pvioPhysBuf); }
+inline VioGetState = (pState, hvio) { return _os2p_VioGetState (hvio, pState); }
+inline VioModeUndo = (usOwnerInd, usKillInd, usReserved) { return _os2p_VioModeUndo (usReserved, usKillInd, usOwnerInd); }
+inline VioModeWait = (usReqType, pNotifyType, usReserved) { return _os2p_VioModeWait (usReserved, pNotifyType, usReqType); }
+inline VioPopUp = (pfWait, hvio) { return _os2p_VioPopUp (hvio, pfWait); }
+inline VioPrtSc = (hvio) { return _os2p_VioPrtSc (hvio); }
+inline VioPrtScToggle = (hvio) { return _os2p_VioPrtScToggle (hvio); }
+inline VioReadCellStr = (pchCellStr, pcb, usRow, usColumn, hvio) { return _os2p_VioReadCellStr (hvio, usColumn, usRow, pcb, pchCellStr); }
+inline VioReadCharStr = (pch, pcb, usRow, usColumn, hvio) { return _os2p_VioReadCharStr (hvio, usColumn, usRow, pcb, pch); }
+inline VioSavRedrawUndo = (usOwnerInd, usKillInd, usReserved) { return _os2p_VioSavRedrawUndo (usReserved, usKillInd, usOwnerInd); }
+inline VioSavRedrawWait = (usRedrawInd, pNotifyType, usReserved) { return _os2p_VioSavRedrawWait (usReserved, pNotifyType, usRedrawInd); }
+inline VioScrLock = (fWait, pfNotLocked, hvio) { return _os2p_VioScrLock (hvio, pfNotLocked, fWait); }
+inline VioScrUnLock = (hvio) { return _os2p_VioScrUnLock (hvio); }
+inline VioScrollDn = (usTopRow, usLeftCol, usBotRow, usRightCol, cbLines, pCell, hvio) { return _os2p_VioScrollDn (hvio, pCell, cbLines, usRightCol, usBotRow, usLeftCol, usTopRow); }
+inline VioScrollLf = (usTopRow, usLeftCol, usBotRow, usRightCol, cbCol, pCell, hvio) { return _os2p_VioScrollLf (hvio, pCell, cbCol, usRightCol, usBotRow, usLeftCol, usTopRow); }
+inline VioScrollRt = (usTopRow, usLeftCol, usBotRow, usRightCol, cbCol, pCell, hvio) { return _os2p_VioScrollRt (hvio, pCell, cbCol, usRightCol, usBotRow, usLeftCol, usTopRow); }
+inline VioScrollUp = (usTopRow, usLeftCol, usBotRow, usRightCol, cbLines, pCell, hvio) { return _os2p_VioScrollUp (hvio, pCell, cbLines, usRightCol, usBotRow, usLeftCol, usTopRow); }
+inline VioSetAnsi = (fAnsi, hvio) { return _os2p_VioSetAnsi (hvio, fAnsi); }
+inline VioSetCp = (usReserved, idCodePage, hvio) { return _os2p_VioSetCp (hvio, idCodePage, usReserved); }
+inline VioSetCurPos = (usRow, usColumn, hvio) { return _os2p_VioSetCurPos (hvio, usColumn, usRow); }
+inline VioSetCurType = (pvioCursorInfo, hvio) { return _os2p_VioSetCurType (hvio, pvioCursorInfo); }
+inline VioSetDeviceCellSize = (sHeight, sWidth, hvps) { return _os2p_VioSetDeviceCellSize (hvps, sWidth, sHeight); }
+inline VioSetFont = (pviofi, hvio) { return _os2p_VioSetFont (hvio, pviofi); }
+inline VioSetMode = (pvioModeInfo, hvio) { return _os2p_VioSetMode (hvio, pvioModeInfo); }
+inline VioSetOrg = (sRow, sColumn, hvps) { return _os2p_VioSetOrg (hvps, sColumn, sRow); }
+inline VioSetState = (pState, hvio) { return _os2p_VioSetState (hvio, pState); }
+inline VioShowBuf = (offLVB, cb, hvio) { return _os2p_VioShowBuf (hvio, cb, offLVB); }
+inline VioShowPS = (sDepth, sWidth, soffCell, hvps) { return _os2p_VioShowPS (hvps, soffCell, sWidth, sDepth); }
+inline VioWrtCellStr = (pchCellStr, cb, usRow, usColumn, hvio) { return _os2p_VioWrtCellStr (hvio, usColumn, usRow, cb, pchCellStr); }
+inline VioWrtCharStr = (pch, cb, usRow, usColumn, hvio) { return _os2p_VioWrtCharStr (hvio, usColumn, usRow, cb, pch); }
+inline VioWrtCharStrAtt = (pch, cb, usRow, usColumn, pAttr, hvio) { return _os2p_VioWrtCharStrAtt (hvio, pAttr, usColumn, usRow, cb, pch); }
+inline VioWrtNAttr = (pAttr, cb, usRow, usColumn, hvio) { return _os2p_VioWrtNAttr (hvio, usColumn, usRow, cb, pAttr); }
+inline VioWrtNCell = (pCell, cb, usRow, usColumn, hvio) { return _os2p_VioWrtNCell (hvio, usColumn, usRow, cb, pCell); }
+inline VioWrtNChar = (pch, cb, usRow, usColumn, hvio) { return _os2p_VioWrtNChar (hvio, usColumn, usRow, cb, pch); }
+inline VioWrtTTY = (pch, cb, hvio) { return _os2p_VioWrtTTY (hvio, cb, pch); }
+inline htonl = 64: (x) { return __builtin_bswap32(x); }
+inline htons = 64: (x) { return __builtin_bswap16(x); }
+inline inet_makeaddr = (net, lna) { struct in_addr a; a.s_addr = _wrp_inet_makeaddr(net, lna); return a; }
+inline isalnum = (c) { return isalpha(c) || isdigit(c); }
+inline isalpha = (c) { return isupper(c) || islower(c); }
+inline isblank = (c) { return c == ' ' || c == '\t'; }
+inline iscntrl = (c) { return (c >= 0 && c < 0x20) || c == 0x7f; }
+inline isdigit = (c) { return c >= '0' && c <= '9'; }
+inline isgraph = (c) { return c > 0x20 && c < 0x7f; }
+inline islower = (c) { return c >= 'a' && c <= 'z'; }
+inline isprint = (c) { return c >= 0x20 && c < 0x7f; }
+inline ispunct = (c) { return isgraph(c) && !isalnum(c); }
+inline isspace = (c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+inline isupper = (c) { return c >= 'A' && c <= 'Z'; }
+inline isxdigit = (c) { return isdigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
+inline ntohl = 64: (x) { return __builtin_bswap32(x); }
+inline ntohs = 64: (x) { return __builtin_bswap16(x); }
+inline tolower = (c) { return isupper(c) ? c - 'A' + 'a' : c; }
+inline toupper = (c) { return islower(c) ? c - 'a' + 'A' : c; }
 var in6addr_any = struct in6_addr
 var in6addr_loopback = struct in6_addr
 var stderr = *struct _WARPINE_FILE
@@ -11750,25 +11750,25 @@ c++ std::atof = using ::atof
 c++ std::atoi = using ::atoi
 c++ std::atol = using ::atol
 c++ std::bad_alloc = class bad_alloc : public exception {  }
-c++ std::bad_alloc::bad_alloc: void () noexcept = bad_alloc() noexcept {} as _ZNSt9bad_allocC1Ev
-c++ std::bad_alloc::what: const char *() const noexcept = const char *what() const noexcept override [Override] as _ZNKSt9bad_alloc4whatEv
-c++ std::bad_alloc::~bad_alloc: void () noexcept = ~bad_alloc() noexcept override [Override] as _ZNSt9bad_allocD1Ev
+c++ std::bad_alloc::bad_alloc: void () noexcept = public: bad_alloc() noexcept {} as _ZNSt9bad_allocC1Ev
+c++ std::bad_alloc::what: const char *() const noexcept = public: const char *what() const noexcept override [Override] as _ZNKSt9bad_alloc4whatEv
+c++ std::bad_alloc::~bad_alloc: void () noexcept = public: ~bad_alloc() noexcept override [Override] as _ZNSt9bad_allocD1Ev
 c++ std::bad_array_new_length = class bad_array_new_length : public bad_alloc {  }
-c++ std::bad_array_new_length::bad_array_new_length: void () noexcept = bad_array_new_length() noexcept {} as _ZNSt20bad_array_new_lengthC1Ev
-c++ std::bad_array_new_length::what: const char *() const noexcept = const char *what() const noexcept override [Override] as _ZNKSt20bad_array_new_length4whatEv
-c++ std::bad_array_new_length::~bad_array_new_length: void () noexcept = ~bad_array_new_length() noexcept override [Override] as _ZNSt20bad_array_new_lengthD1Ev
+c++ std::bad_array_new_length::bad_array_new_length: void () noexcept = public: bad_array_new_length() noexcept {} as _ZNSt20bad_array_new_lengthC1Ev
+c++ std::bad_array_new_length::what: const char *() const noexcept = public: const char *what() const noexcept override [Override] as _ZNKSt20bad_array_new_length4whatEv
+c++ std::bad_array_new_length::~bad_array_new_length: void () noexcept = public: ~bad_array_new_length() noexcept override [Override] as _ZNSt20bad_array_new_lengthD1Ev
 c++ std::bad_cast = class bad_cast : public exception {  }
-c++ std::bad_cast::bad_cast: void () noexcept = bad_cast() noexcept {} as _ZNSt8bad_castC1Ev
-c++ std::bad_cast::what: const char *() const noexcept = const char *what() const noexcept override [Override] as _ZNKSt8bad_cast4whatEv
-c++ std::bad_cast::~bad_cast: void () noexcept = ~bad_cast() noexcept override [Override] as _ZNSt8bad_castD1Ev
+c++ std::bad_cast::bad_cast: void () noexcept = public: bad_cast() noexcept {} as _ZNSt8bad_castC1Ev
+c++ std::bad_cast::what: const char *() const noexcept = public: const char *what() const noexcept override [Override] as _ZNKSt8bad_cast4whatEv
+c++ std::bad_cast::~bad_cast: void () noexcept = public: ~bad_cast() noexcept override [Override] as _ZNSt8bad_castD1Ev
 c++ std::bad_exception = class bad_exception : public exception {  }
-c++ std::bad_exception::bad_exception: void () noexcept = bad_exception() noexcept {} as _ZNSt13bad_exceptionC1Ev
-c++ std::bad_exception::what: const char *() const noexcept = const char *what() const noexcept override [Override] as _ZNKSt13bad_exception4whatEv
-c++ std::bad_exception::~bad_exception: void () noexcept = ~bad_exception() noexcept override [Override] as _ZNSt13bad_exceptionD1Ev
+c++ std::bad_exception::bad_exception: void () noexcept = public: bad_exception() noexcept {} as _ZNSt13bad_exceptionC1Ev
+c++ std::bad_exception::what: const char *() const noexcept = public: const char *what() const noexcept override [Override] as _ZNKSt13bad_exception4whatEv
+c++ std::bad_exception::~bad_exception: void () noexcept = public: ~bad_exception() noexcept override [Override] as _ZNSt13bad_exceptionD1Ev
 c++ std::bad_typeid = class bad_typeid : public exception {  }
-c++ std::bad_typeid::bad_typeid: void () noexcept = bad_typeid() noexcept {} as _ZNSt10bad_typeidC1Ev
-c++ std::bad_typeid::what: const char *() const noexcept = const char *what() const noexcept override [Override] as _ZNKSt10bad_typeid4whatEv
-c++ std::bad_typeid::~bad_typeid: void () noexcept = ~bad_typeid() noexcept override [Override] as _ZNSt10bad_typeidD1Ev
+c++ std::bad_typeid::bad_typeid: void () noexcept = public: bad_typeid() noexcept {} as _ZNSt10bad_typeidC1Ev
+c++ std::bad_typeid::what: const char *() const noexcept = public: const char *what() const noexcept override [Override] as _ZNKSt10bad_typeid4whatEv
+c++ std::bad_typeid::~bad_typeid: void () noexcept = public: ~bad_typeid() noexcept override [Override] as _ZNSt10bad_typeidD1Ev
 c++ std::bsearch = using ::bsearch
 c++ std::calloc = using ::calloc
 c++ std::ceil = using ::ceil
@@ -11781,14 +11781,14 @@ c++ std::difftime = using ::difftime
 c++ std::div = using ::div
 c++ std::div_t = using ::div_t
 c++ std::domain_error = class domain_error : public logic_error {  }
-c++ std::domain_error::domain_error: void (const char *) = explicit domain_error(const char *w) : logic_error(w) {} as _ZNSt12domain_errorC1EPKc
-c++ std::domain_error::~domain_error: void () noexcept = ~domain_error() noexcept override [Override] as _ZNSt12domain_errorD1Ev
+c++ std::domain_error::domain_error: void (const char *) = public: explicit domain_error(const char *w) : logic_error(w) {} as _ZNSt12domain_errorC1EPKc
+c++ std::domain_error::~domain_error: void () noexcept = public: ~domain_error() noexcept override [Override] as _ZNSt12domain_errorD1Ev
 c++ std::exception = class exception { ~exception, what }
-c++ std::exception::exception: void () noexcept = exception() noexcept {} as _ZNSt9exceptionC1Ev
-c++ std::exception::exception: void (const exception &) noexcept = exception(const exception &) noexcept = default as _ZNSt9exceptionC1ERKS_
-c++ std::exception::operator=: exception &(const exception &) noexcept = exception &operator=(const exception &) noexcept = default as _ZNSt9exceptionaSERKS_
-c++ std::exception::what: const char *() const noexcept = virtual const char *what() const noexcept as _ZNKSt9exception4whatEv
-c++ std::exception::~exception: void () noexcept = virtual ~exception() noexcept as _ZNSt9exceptionD1Ev
+c++ std::exception::exception: void () noexcept = public: exception() noexcept {} as _ZNSt9exceptionC1Ev
+c++ std::exception::exception: void (const exception &) noexcept = public: exception(const exception &) noexcept = default as _ZNSt9exceptionC1ERKS_
+c++ std::exception::operator=: exception &(const exception &) noexcept = public: exception &operator=(const exception &) noexcept = default as _ZNSt9exceptionaSERKS_
+c++ std::exception::what: const char *() const noexcept = public: virtual const char *what() const noexcept as _ZNKSt9exception4whatEv
+c++ std::exception::~exception: void () noexcept = public: virtual ~exception() noexcept as _ZNSt9exceptionD1Ev
 c++ std::exit = using ::exit
 c++ std::exp = using ::exp
 c++ std::fabs = using ::fabs
@@ -11825,8 +11825,8 @@ c++ std::int8_t = using ::int8_t
 c++ std::intmax_t = using ::intmax_t
 c++ std::intptr_t = using ::intptr_t
 c++ std::invalid_argument = class invalid_argument : public logic_error {  }
-c++ std::invalid_argument::invalid_argument: void (const char *) = explicit invalid_argument(const char *w) : logic_error(w) {} as _ZNSt16invalid_argumentC1EPKc
-c++ std::invalid_argument::~invalid_argument: void () noexcept = ~invalid_argument() noexcept override [Override] as _ZNSt16invalid_argumentD1Ev
+c++ std::invalid_argument::invalid_argument: void (const char *) = public: explicit invalid_argument(const char *w) : logic_error(w) {} as _ZNSt16invalid_argumentC1EPKc
+c++ std::invalid_argument::~invalid_argument: void () noexcept = public: ~invalid_argument() noexcept override [Override] as _ZNSt16invalid_argumentD1Ev
 c++ std::isalnum = using ::isalnum
 c++ std::isalpha = using ::isalpha
 c++ std::isblank = using ::isblank
@@ -11845,8 +11845,8 @@ c++ std::ldexp = using ::ldexp
 c++ std::ldiv = using ::ldiv
 c++ std::ldiv_t = using ::ldiv_t
 c++ std::length_error = class length_error : public logic_error {  }
-c++ std::length_error::length_error: void (const char *) = explicit length_error(const char *w) : logic_error(w) {} as _ZNSt12length_errorC1EPKc
-c++ std::length_error::~length_error: void () noexcept = ~length_error() noexcept override [Override] as _ZNSt12length_errorD1Ev
+c++ std::length_error::length_error: void (const char *) = public: explicit length_error(const char *w) : logic_error(w) {} as _ZNSt12length_errorC1EPKc
+c++ std::length_error::~length_error: void () noexcept = public: ~length_error() noexcept override [Override] as _ZNSt12length_errorD1Ev
 c++ std::llabs = using ::llabs
 c++ std::localeconv = using ::localeconv
 c++ std::localtime = using ::localtime
@@ -11855,12 +11855,12 @@ c++ std::log = using ::log
 c++ std::log10 = using ::log10
 c++ std::log2 = using ::log2
 c++ std::logic_error = class logic_error : public exception { msg_ }
-c++ std::logic_error::logic_error: void (const char *) = explicit logic_error(const char *what) as _ZNSt11logic_errorC1EPKc
-c++ std::logic_error::logic_error: void (const logic_error &) noexcept = logic_error(const logic_error &other) noexcept as _ZNSt11logic_errorC1ERKS_
-c++ std::logic_error::msg_: char * = char *msg_
-c++ std::logic_error::operator=: logic_error &(const logic_error &) noexcept = logic_error &operator=(const logic_error &other) noexcept as _ZNSt11logic_erroraSERKS_
-c++ std::logic_error::what: const char *() const noexcept = const char *what() const noexcept override [Override] as _ZNKSt11logic_error4whatEv
-c++ std::logic_error::~logic_error: void () noexcept = ~logic_error() noexcept override [Override] as _ZNSt11logic_errorD1Ev
+c++ std::logic_error::logic_error: void (const char *) = public: explicit logic_error(const char *what) as _ZNSt11logic_errorC1EPKc
+c++ std::logic_error::logic_error: void (const logic_error &) noexcept = public: logic_error(const logic_error &other) noexcept as _ZNSt11logic_errorC1ERKS_
+c++ std::logic_error::msg_: char * = private: char *msg_
+c++ std::logic_error::operator=: logic_error &(const logic_error &) noexcept = public: logic_error &operator=(const logic_error &other) noexcept as _ZNSt11logic_erroraSERKS_
+c++ std::logic_error::what: const char *() const noexcept = public: const char *what() const noexcept override [Override] as _ZNKSt11logic_error4whatEv
+c++ std::logic_error::~logic_error: void () noexcept = public: ~logic_error() noexcept override [Override] as _ZNSt11logic_errorD1Ev
 c++ std::malloc = using ::malloc
 c++ std::max_align_t = using ::max_align_t
 c++ std::memchr = using ::memchr
@@ -11873,14 +11873,14 @@ c++ std::modf = using ::modf
 c++ std::new_handler = typedef void (*new_handler)()
 c++ std::nothrow: const nothrow_t = extern const nothrow_t nothrow as _ZSt7nothrow
 c++ std::nothrow_t = struct nothrow_t {  }
-c++ std::nothrow_t::nothrow_t: void () = explicit nothrow_t() = default as _ZNSt9nothrow_tC1Ev
+c++ std::nothrow_t::nothrow_t: void () = public: explicit nothrow_t() = default as _ZNSt9nothrow_tC1Ev
 c++ std::nullptr_t = typedef decltype(nullptr) nullptr_t
 c++ std::out_of_range = class out_of_range : public logic_error {  }
-c++ std::out_of_range::out_of_range: void (const char *) = explicit out_of_range(const char *w) : logic_error(w) {} as _ZNSt12out_of_rangeC1EPKc
-c++ std::out_of_range::~out_of_range: void () noexcept = ~out_of_range() noexcept override [Override] as _ZNSt12out_of_rangeD1Ev
+c++ std::out_of_range::out_of_range: void (const char *) = public: explicit out_of_range(const char *w) : logic_error(w) {} as _ZNSt12out_of_rangeC1EPKc
+c++ std::out_of_range::~out_of_range: void () noexcept = public: ~out_of_range() noexcept override [Override] as _ZNSt12out_of_rangeD1Ev
 c++ std::overflow_error = class overflow_error : public runtime_error {  }
-c++ std::overflow_error::overflow_error: void (const char *) = explicit overflow_error(const char *w) : runtime_error(w) {} as _ZNSt14overflow_errorC1EPKc
-c++ std::overflow_error::~overflow_error: void () noexcept = ~overflow_error() noexcept override [Override] as _ZNSt14overflow_errorD1Ev
+c++ std::overflow_error::overflow_error: void (const char *) = public: explicit overflow_error(const char *w) : runtime_error(w) {} as _ZNSt14overflow_errorC1EPKc
+c++ std::overflow_error::~overflow_error: void () noexcept = public: ~overflow_error() noexcept override [Override] as _ZNSt14overflow_errorD1Ev
 c++ std::pow = using ::pow
 c++ std::printf = using ::printf
 c++ std::ptrdiff_t = using ::ptrdiff_t
@@ -11890,20 +11890,20 @@ c++ std::puts = using ::puts
 c++ std::qsort = using ::qsort
 c++ std::rand = using ::rand
 c++ std::range_error = class range_error : public runtime_error {  }
-c++ std::range_error::range_error: void (const char *) = explicit range_error(const char *w) : runtime_error(w) {} as _ZNSt11range_errorC1EPKc
-c++ std::range_error::~range_error: void () noexcept = ~range_error() noexcept override [Override] as _ZNSt11range_errorD1Ev
+c++ std::range_error::range_error: void (const char *) = public: explicit range_error(const char *w) : runtime_error(w) {} as _ZNSt11range_errorC1EPKc
+c++ std::range_error::~range_error: void () noexcept = public: ~range_error() noexcept override [Override] as _ZNSt11range_errorD1Ev
 c++ std::realloc = using ::realloc
 c++ std::remove = using ::remove
 c++ std::rename = using ::rename
 c++ std::rewind = using ::rewind
 c++ std::round = using ::round
 c++ std::runtime_error = class runtime_error : public exception { msg_ }
-c++ std::runtime_error::msg_: char * = char *msg_
-c++ std::runtime_error::operator=: runtime_error &(const runtime_error &) noexcept = runtime_error &operator=(const runtime_error &other) noexcept as _ZNSt13runtime_erroraSERKS_
-c++ std::runtime_error::runtime_error: void (const char *) = explicit runtime_error(const char *what) as _ZNSt13runtime_errorC1EPKc
-c++ std::runtime_error::runtime_error: void (const runtime_error &) noexcept = runtime_error(const runtime_error &other) noexcept as _ZNSt13runtime_errorC1ERKS_
-c++ std::runtime_error::what: const char *() const noexcept = const char *what() const noexcept override [Override] as _ZNKSt13runtime_error4whatEv
-c++ std::runtime_error::~runtime_error: void () noexcept = ~runtime_error() noexcept override [Override] as _ZNSt13runtime_errorD1Ev
+c++ std::runtime_error::msg_: char * = private: char *msg_
+c++ std::runtime_error::operator=: runtime_error &(const runtime_error &) noexcept = public: runtime_error &operator=(const runtime_error &other) noexcept as _ZNSt13runtime_erroraSERKS_
+c++ std::runtime_error::runtime_error: void (const char *) = public: explicit runtime_error(const char *what) as _ZNSt13runtime_errorC1EPKc
+c++ std::runtime_error::runtime_error: void (const runtime_error &) noexcept = public: runtime_error(const runtime_error &other) noexcept as _ZNSt13runtime_errorC1ERKS_
+c++ std::runtime_error::what: const char *() const noexcept = public: const char *what() const noexcept override [Override] as _ZNKSt13runtime_error4whatEv
+c++ std::runtime_error::~runtime_error: void () noexcept = public: ~runtime_error() noexcept override [Override] as _ZNSt13runtime_errorD1Ev
 c++ std::set_new_handler: new_handler (new_handler) noexcept = new_handler set_new_handler(new_handler h) noexcept as _ZSt15set_new_handlerPFvvE
 c++ std::set_terminate: terminate_handler (terminate_handler) noexcept = terminate_handler set_terminate(terminate_handler f) noexcept as _ZSt13set_terminatePFvvE
 c++ std::setlocale = using ::setlocale
@@ -11949,7 +11949,7 @@ c++ std::template <class A, class B> struct pair = template <class A, class B> s
 c++ std::template <class E> class initializer_list = template <class E> class initializer_list { const E *array_; size_t len_; constexpr initializer_list(const E *a, size_t n) noexcept : array_(a), len_(n) {} public: typedef E value_type; typedef const E &reference; typedef const E &const_reference; typedef size_t size_type; typedef const E *iterator; typedef const E *const_iterator; constexpr initializer_list() noexcept : array_(nullptr), len_(0) {} constexpr size_t size() const noexcept { return len_; } constexpr const E *begin() const noexcept { return array_; } constexpr const E *end() const noexcept { return array_ + len_; } }
 c++ std::template <class E> constexpr const E *begin(initializer_list<E> l) noexcept = template <class E> constexpr const E *begin(initializer_list<E> l) noexcept { return l.begin(); }
 c++ std::template <class E> constexpr const E *end(initializer_list<E> l) noexcept = template <class E> constexpr const E *end(initializer_list<E> l) noexcept { return l.end(); }
-c++ std::template <class T, class U = template <class T, class U = T> constexpr T exchange(T &obj, U &&value) { T old = std::move(obj); obj = std::forward<U>(value); return old; }
+c++ std::template <class T, class U=T> constexpr T exchange(T &obj, U &&value) = template <class T, class U = T> constexpr T exchange(T &obj, U &&value) { T old = std::move(obj); obj = std::forward<U>(value); return old; }
 c++ std::template <class T> constexpr T &&forward(remove_reference_t<T> &&t) noexcept = template <class T> constexpr T &&forward(remove_reference_t<T> &&t) noexcept { return static_cast<T &&>(t); }
 c++ std::template <class T> constexpr T &&forward(remove_reference_t<T> &t) noexcept = template <class T> constexpr T &&forward(remove_reference_t<T> &t) noexcept { return static_cast<T &&>(t); }
 c++ std::template <class T> constexpr T *launder(T *p) noexcept = template <class T> constexpr T *launder(T *p) noexcept { return __builtin_launder(p); }
@@ -11968,16 +11968,16 @@ c++ std::tolower = using ::tolower
 c++ std::toupper = using ::toupper
 c++ std::trunc = using ::trunc
 c++ std::type_info = class type_info { ~type_info, __type_name }
-c++ std::type_info::__type_name: const char * = const char *__type_name
-c++ std::type_info::before: bool (const type_info &) const noexcept = bool before(const type_info &other) const noexcept as _ZNKSt9type_info6beforeERKS_
-c++ std::type_info::hash_code: size_t () const noexcept = size_t hash_code() const noexcept as _ZNKSt9type_info9hash_codeEv
-c++ std::type_info::name: const char *() const noexcept = const char *name() const noexcept { return __type_name[0] == '*' ? __type_name + 1 : __type_name; } as _ZNKSt9type_info4nameEv
-c++ std::type_info::operator!=: bool (const type_info &) const noexcept = bool operator!=(const type_info &other) const noexcept { return !(*this == other); } as _ZNKSt9type_infoneERKS_
-c++ std::type_info::operator=: type_info &(const type_info &) = type_info &operator=(const type_info &) = delete as _ZNSt9type_infoaSERKS_
-c++ std::type_info::operator==: bool (const type_info &) const noexcept = bool operator==(const type_info &other) const noexcept as _ZNKSt9type_infoeqERKS_
-c++ std::type_info::type_info: void (const char *) = explicit type_info(const char *n) : __type_name(n) {} as _ZNSt9type_infoC1EPKc
-c++ std::type_info::type_info: void (const type_info &) = type_info(const type_info &) = delete as _ZNSt9type_infoC1ERKS_
-c++ std::type_info::~type_info: void () noexcept = virtual ~type_info() as _ZNSt9type_infoD1Ev
+c++ std::type_info::__type_name: const char * = protected: const char *__type_name
+c++ std::type_info::before: bool (const type_info &) const noexcept = public: bool before(const type_info &other) const noexcept as _ZNKSt9type_info6beforeERKS_
+c++ std::type_info::hash_code: size_t () const noexcept = public: size_t hash_code() const noexcept as _ZNKSt9type_info9hash_codeEv
+c++ std::type_info::name: const char *() const noexcept = public: const char *name() const noexcept { return __type_name[0] == '*' ? __type_name + 1 : __type_name; } as _ZNKSt9type_info4nameEv
+c++ std::type_info::operator!=: bool (const type_info &) const noexcept = public: bool operator!=(const type_info &other) const noexcept { return !(*this == other); } as _ZNKSt9type_infoneERKS_
+c++ std::type_info::operator=: type_info &(const type_info &) = private: type_info &operator=(const type_info &) = delete as _ZNSt9type_infoaSERKS_
+c++ std::type_info::operator==: bool (const type_info &) const noexcept = public: bool operator==(const type_info &other) const noexcept as _ZNKSt9type_infoeqERKS_
+c++ std::type_info::type_info: void (const char *) = protected: explicit type_info(const char *n) : __type_name(n) {} as _ZNSt9type_infoC1EPKc
+c++ std::type_info::type_info: void (const type_info &) = private: type_info(const type_info &) = delete as _ZNSt9type_infoC1ERKS_
+c++ std::type_info::~type_info: void () noexcept = public: virtual ~type_info() as _ZNSt9type_infoD1Ev
 c++ std::uint16_t = using ::uint16_t
 c++ std::uint32_t = using ::uint32_t
 c++ std::uint64_t = using ::uint64_t
@@ -11987,8 +11987,8 @@ c++ std::uintptr_t = using ::uintptr_t
 c++ std::uncaught_exception: bool () noexcept = bool uncaught_exception() noexcept as _ZSt18uncaught_exceptionv
 c++ std::uncaught_exceptions: int () noexcept = int uncaught_exceptions() noexcept as _ZSt19uncaught_exceptionsv
 c++ std::underflow_error = class underflow_error : public runtime_error {  }
-c++ std::underflow_error::underflow_error: void (const char *) = explicit underflow_error(const char *w) : runtime_error(w) {} as _ZNSt15underflow_errorC1EPKc
-c++ std::underflow_error::~underflow_error: void () noexcept = ~underflow_error() noexcept override [Override] as _ZNSt15underflow_errorD1Ev
+c++ std::underflow_error::underflow_error: void (const char *) = public: explicit underflow_error(const char *w) : runtime_error(w) {} as _ZNSt15underflow_errorC1EPKc
+c++ std::underflow_error::~underflow_error: void () noexcept = public: ~underflow_error() noexcept override [Override] as _ZNSt15underflow_errorD1Ev
 c++ std::ungetc = using ::ungetc
 c++ std::va_list = using ::va_list
 c++ std::vfprintf = using ::vfprintf

@@ -2444,7 +2444,7 @@ fn we_calls_answer_alike_at_three_places(compiler: &str) {
     assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let exe = dir.path().join("we_places.exe");
     // (arguments, the calls made, the fewest that succeed)
-    for (args, calls, succeed) in [(&[][..], WE_PLACES_DOS_CALLS, 138), (&["pm"][..], WE_PLACES_PM_CALLS, 160)] {
+    for (args, calls, succeed) in [(&[][..], WE_PLACES_DOS_CALLS, 142), (&["pm"][..], WE_PLACES_PM_CALLS, 160)] {
         let (out, code) = run_sample_args(exe.to_str().unwrap(), args, 60, &[("WARPINE_CRASH_DIALOG", "off")]);
         if out.contains("skip the three places") {
             assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
@@ -2458,9 +2458,12 @@ fn we_calls_answer_alike_at_three_places(compiler: &str) {
         let numbers: Vec<usize> = done.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect();
         assert_eq!((numbers[0], numbers[2]), (calls, 0), "{compiler} {args:?}: {done}");
         // Warpine's own calls whose records hold pointers read what those
-        // name: 0x32, no host desktop, only comes after every string.
-        for (name, answer) in [("WrpIoStart", 0), ("WrpIoCollect", 0), ("WrpNotifyHost", 0x32)] {
-            if args.is_empty() { break; }
+        // name: 0x32, no host desktop, only comes after every string. UCONV's
+        // need a real object, or they end before they read a pointer.
+        let own: &[(&str, u32)] = if args.is_empty() {
+            &[("UniQueryUconvObject", 0), ("UniSetUconvObject", 0), ("UniMapCpToUcsCp", 0), ("UniStrFromUcs", 0), ("UniStrToUcs", 0)]
+        } else { &[("WrpIoStart", 0), ("WrpIoCollect", 0), ("WrpNotifyHost", 0x32)] };
+        for (name, answer) in own {
             let line = format!("ok   {name}: {answer:#x} at the three places");
             assert!(out.contains(&line), "{compiler}: no \"{line}\"\n{out}");
         }
@@ -2965,7 +2968,7 @@ fn test_c_socket_headers(compiler: &str) {
     let (out, code) = run_sample(exe.to_str().unwrap(), 30);
     let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
     assert!(failures.is_empty(), "{compiler}: {failures:?}\n{out}");
-    assert!(out.contains("c_socket_test: done 35/35"), "{compiler}:\n{out}");
+    assert!(out.contains("c_socket_test: done 36/36"), "{compiler}:\n{out}");
     assert_eq!(code, 0, "{compiler}:\n{out}");
 }
 

@@ -18,7 +18,7 @@ use log::debug;
 
 use super::inet_names::{dotted, expand_name, pack_name, parse_inet_addr, parse_inet_network, skip_name, INADDR_NONE, MAX_DNAME};
 use super::mutex_ext::MutexExt;
-use super::sock_errors::{host_error, set_host_error, set_sock_error};
+use super::sock_errors::{set_host_error, set_sock_error};
 
 // ── Protocols ────────────────────────────────────────────────────────────────
 
@@ -307,8 +307,8 @@ impl super::Loader {
 
     /// tcp_h_errno: the resolver's last error (`HOST_NOT_FOUND` after a
     /// lookup that found nothing), as the `h_errno` macro reads it.
-    pub fn net_tcp_h_errno(&self) -> u32 {
-        host_error()
+    pub fn net_tcp_h_errno(&self, vcpu_id: u32) -> u32 {
+        self.h_errno(vcpu_id)
     }
 
     /// The program's own TCP/IP database file `%ETC%\<name>` (OS/2 TCP/IP
@@ -1335,9 +1335,9 @@ mod tests {
     #[test]
     fn resolver_error_and_service_walk() {
         let loader = super::super::Loader::new_mock();
-        assert_eq!(loader.net_tcp_h_errno(), 0);
+        assert_eq!(loader.net_tcp_h_errno(0), 0);
         assert_eq!(loader.so_gethostbyaddr(0, 4, 99), 0);
-        assert_eq!(loader.net_tcp_h_errno(), HOST_NOT_FOUND);
+        assert_eq!(loader.net_tcp_h_errno(0), HOST_NOT_FOUND);
         loader.net_setservent();
         let first = loader.net_getservent();
         let name = |se: u32| (se != 0).then(|| loader.guest_read::<u32>(se).unwrap()).map(|p| loader.net_string(p).unwrap());

@@ -838,7 +838,7 @@ static REGISTRY: &[ApiEntry] = &[
     ApiEntry { ordinal: TCP32DLL_BASE + 44, module: "TCP32DLL", name: "gethostname", argc: 2,
                handler: |l,_v,_i,a| ApiResult::Normal(l.so_gethostname(a[0],a[1])) },
     ApiEntry { ordinal: TCP32DLL_BASE + 51, module: "TCP32DLL", name: "tcp_h_errno", argc: 0,
-               handler: |l,_v,_i,_a| ApiResult::Normal(l.net_tcp_h_errno()) },
+               handler: |l,_v,i,_a| ApiResult::Normal(l.net_tcp_h_errno(i)) },
     ApiEntry { ordinal: TCP32DLL_BASE + 52, module: "TCP32DLL", name: "res_search", argc: 5,
                handler: |l,_v,_i,a| ApiResult::Normal(l.net_res_search(a[0],a[1],a[2],a[3],a[4])) },
     ApiEntry { ordinal: TCP32DLL_BASE + 53, module: "TCP32DLL", name: "res_query", argc: 5,

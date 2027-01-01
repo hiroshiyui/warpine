@@ -64,8 +64,19 @@ static int recv_all( int s, char *buf, int len )
 /* TCP/IP 4.21's own calls, on the listening socket s at address name. */
 static void tables_checks( int s );
 
+/* A thread's place for h_errno, and what it finds there. */
+static int *its_place[2];
+static int its_error[2];
+
+static void APIENTRY its_h_errno( ULONG n )
+{
+    its_place[n] = &h_errno;
+    its_error[n] = h_errno;
+}
+
 static void step_three( int s, struct sockaddr_in *name )
 {
+    int *place;
     int sv[2], c, rc, i, found = 0;
     long acc = -1, clen, llen;
     struct sockaddr_in cli, loc;
@@ -147,6 +158,18 @@ static void step_three( int s, struct sockaddr_in *name )
     check( "h_errno says why", h_errno == NETDB_INTERNAL );
     h_errno = NETDB_SUCCESS;
     check( "h_errno keeps what the program sets", h_errno == NETDB_SUCCESS );
+    place = &h_errno;
+    gethostbyname2( "127.0.0.1", 99 );
+    check( "a kept address of h_errno has the next error", *place == NETDB_INTERNAL );
+    /* Each thread has its own, and the next one has an ended thread's. */
+    for( i = 0; i < 2; i++ ) {
+        TID tid = 0;
+        DosCreateThread( &tid, its_h_errno, (ULONG)i, 0, 32768 );
+        DosWaitThread( &tid, DCWW_WAIT );
+    }
+    check( "h_errno is a thread's own", its_error[0] == NETDB_SUCCESS && its_error[1] == NETDB_SUCCESS
+           && its_place[0] != NULL && its_place[0] != place && *place == NETDB_INTERNAL );
+    check( "an ended thread's h_errno is the next one's", its_place[1] == its_place[0] );
 
     check( "inet_net_pton and inet_net_ntop", inet_net_pton( AF_INET, "10.1.2/23", net, sizeof( net ) ) == 23
            && net[0] == 10 && net[2] == 2 && inet_net_ntop( AF_INET, net, 23, text, sizeof( text ) ) == text

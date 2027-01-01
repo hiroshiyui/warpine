@@ -892,7 +892,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   a read open of a FIFO not waiting for a writer (a read then waits for one); a write-only open without a reader retried every 100 ms (`ERROR_PIPE_NOT_CONNECTED` inside, `ERROR_INTERRUPT` on a signal).
 - **TCPIP64's lengths** (Warpine's own): a `size_t` argument above 4 GB saturates at 4 GB − 1 rather than failing with `EINVAL`.
 - **TCPIP32** (ADR-0182, Warpine's own):
-  a TCPIP32 call with a socket address setting the process's sockaddr layout to BSD 4.4, `accept_and_recv` only when it has none yet; `tcp_h_errno1`'s place one for each thread, what the program writes there kept until the next failed look-up; `set_errno` taking `sock_errno`'s numbers or BSD's and 0 clearing; `inet_aton` with a NULL address only checking the string; the def names `tcpip32_<name>`.
+  a TCPIP32 call with a socket address setting the process's sockaddr layout to BSD 4.4, another shared call and `accept_and_recv` only when it has none yet; `tcp_h_errno1`'s place one for each thread, written by a failed look-up and read by `tcp_h_errno` and `herror`; `set_errno` taking `sock_errno`'s numbers or BSD's and 0 clearing; `inet_aton` with a NULL address only checking the string; the def names `tcpip32_<name>`.
   Step 3 (2026-12-16):
   `send_file`'s results 0 / 1 / -1 (the reference's list lost its numbers; AIX's), `file_bytes` -1 for "to the end", `MSG_CLOSE` as its close flag and the file's position kept;
   `accept_and_recv` refusing a `*sock_accex` other than -1 with `SOCEOPNOTSUPP`; `os2_ioctl`'s interface index the host's;

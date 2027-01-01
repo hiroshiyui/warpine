@@ -83,6 +83,8 @@ static void tcpip32_checks(void)
     check("gethostbyname2", h != NULL && h->h_addrtype == AF_INET && gethostbyname2("127.0.0.1", 99) == NULL);
     check("h_errno, its place and its text", h_errno == NETDB_INTERNAL && *tcp_h_errno1() == NETDB_INTERNAL
           && strcmp(hstrerror(HOST_NOT_FOUND), "Unknown host") == 0);
+    *tcp_h_errno1() = NETDB_SUCCESS;
+    check("h_errno as the program set it", h_errno == NETDB_SUCCESS);
     herror("c_socket_test herror");
     check("sock_strerror", strcmp(sock_strerror(SOCECONNREFUSED), "Connection refused") == 0);
     check("socketpair", socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);

@@ -69,7 +69,7 @@ typedef struct {
 #define IN_PLACE(arg, at) ((arg) * SLOT + (at))
 
 /* What the set-up made. */
-enum { S_FILE, S_PFILE, S_LOCK, S_HDIR, S_NPIPE, S_EVENT, S_EVENT2, S_MUTEX, S_MUX, S_HMTE, S_QUEUE,
+enum { S_FILE, S_PFILE, S_LOCK, S_HDIR, S_NPIPE, S_EVENT, S_EVENT2, S_MUTEX, S_MUX, S_HMTE, S_QUEUE, S_UCONV,
        S_HAB, S_HWND, S_FRAME, S_HPS, S_ATOMS, S_PROC, S_HBUS, S_HMQ, S_HIMI, S_PRINTER, S_HIOQ, S_COUNT };
 /* What is done before each of a call's three turns. */
 enum { B_NONE, B_REWIND, B_POST, B_FIND, B_ELEMENT, B_QUEUE, B_RESULT };
@@ -142,6 +142,8 @@ static void set_up_dos(void)
     SEMRECORD record;
     PTIB tib = NULL;
     PPIB pib = NULL;
+    UconvObject uconv = NULL;
+    UniChar none[1] = { 0 };
     char name[16];
 
     /* A message file without messages (ADR-0105): version 1, its index at 32, its size 32. */
@@ -170,8 +172,11 @@ static void set_up_dos(void)
     record.ulUser = 7;
     DosCreateMuxWaitSem((PCSZ)"\\SEM32\\PLACES\\MUX", &mux, 1, &record, DCMW_WAIT_ANY);
     DosCreateQueue(&queue, QUE_FIFO, (PCSZ)"\\QUEUES\\PLACES.QUE");
+    /* The process codepage's. */
+    UniCreateUconvObject(none, &uconv);
     DosGetInfoBlocks(&tib, &pib);
     setup[S_QUEUE] = queue;
+    setup[S_UCONV] = (ULONG_PTR)uconv;
     setup[S_FILE] = file;
     setup[S_PFILE] = pfile;
     setup[S_LOCK] = lock;
@@ -192,6 +197,7 @@ static void clean_up_dos(void)
     DosProtectClose((HFILE)setup[S_PFILE], (FHLOCK)setup[S_LOCK]);
     DosClose((HFILE)setup[S_NPIPE]);
     DosCloseQueue((HQUEUE)setup[S_QUEUE]);
+    UniFreeUconvObject((UconvObject)setup[S_UCONV]);
     DosDelete((PCSZ)"PLACES.DAT");
     DosDelete((PCSZ)"PLACES.MSG");
     for (int p = 0; p < PLACES; p++) {
