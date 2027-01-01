@@ -420,6 +420,9 @@ mod tests {
         assert_eq!(host_ni_flags(NI_NUMERICHOST | NI_NUMERICSERV), libc::NI_NUMERICHOST | libc::NI_NUMERICSERV);
         assert_eq!(guest_eai(libc::EAI_NONAME), EAI_NONAME);
         assert_eq!(guest_eai(libc::EAI_SERVICE), EAI_SERVICE);
+        for (host, guest) in [(libc::EAI_AGAIN, EAI_AGAIN), (libc::EAI_MEMORY, EAI_MEMORY), (libc::EAI_SYSTEM, EAI_SYSTEM), (libc::EAI_FAIL, EAI_FAIL)] {
+            assert_eq!(guest_eai(host), guest);
+        }
         assert_eq!(gai_text(EAI_NONAME), "Name or service not known");
     }
 

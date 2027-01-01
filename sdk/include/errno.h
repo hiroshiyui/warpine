@@ -35,7 +35,9 @@ int *__errno_location(void) __attribute__((__const__));
  * numbers (EAGAIN keeps the runtime's 11; a socket that would block is
  * EWOULDBLOCK). */
 #define EINTR            4
+#define ENXIO           6
 #define EFAULT          14
+#define ENFILE          23
 #define EWOULDBLOCK     35
 #define EINPROGRESS     36
 #define EALREADY        37
@@ -47,16 +49,19 @@ int *__errno_location(void) __attribute__((__const__));
 #define EPROTONOSUPPORT 43
 #define ESOCKTNOSUPPORT 44
 #define EOPNOTSUPP      45
+#define EPFNOSUPPORT    46
 #define EAFNOSUPPORT    47
 #define EADDRINUSE      48
 #define EADDRNOTAVAIL   49
 #define ENETDOWN        50
 #define ENETUNREACH     51
+#define ENETRESET       52
 #define ECONNABORTED    53
 #define ECONNRESET      54
 #define ENOBUFS         55
 #define EISCONN         56
 #define ENOTCONN        57
+#define ESHUTDOWN       58
 #define ETIMEDOUT       60
 #define ECONNREFUSED    61
 #define EHOSTDOWN       64

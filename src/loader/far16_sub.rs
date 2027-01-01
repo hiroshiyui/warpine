@@ -167,11 +167,13 @@ impl super::Loader {
         let read = |o: u64| -> u32 {
             o.checked_sub(4).map(|i| (i / 4) as usize).and_then(|i| slots.get(i)).copied().unwrap_or(0)
         };
-        Some(match sub {
+        let rc = match sub {
             Sub::Vio => self.viocalls_with(vcpu_id, u32::from(ord), &read),
             Sub::Kbd => self.kbdcalls_with(vcpu_id, u32::from(ord), &read),
             Sub::Mou => self.moucalls_with(u32::from(ord), &read),
-        })
+        };
+        self.check_call(vcpu_id, ordinal, super::table_checks::Watched::default(), Some(rc));
+        Some(rc)
     }
 }
 

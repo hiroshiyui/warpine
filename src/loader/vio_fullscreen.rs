@@ -135,8 +135,9 @@ impl super::Loader {
     pub(crate) fn vio_fs_undo(&self, kind: FsWaitKind, own_cmd: u32, kill: u32, handle: u32, tid: u32) -> u32 {
         let (own_cmd, kill) = (own_cmd & 0xFFFF, kill & 0xFFFF);
         if own_cmd > UNDOI_RELEASEOWNER || kill > UNDOK_TERMINATE { return ERROR_VIO_INVALID_PARMS; }
+        // VioModeUndo's page has an error for its reserved word.
         if handle & 0xFFFF != 0 {
-            return if kind == FsWaitKind::SavRedraw { ERROR_VIO_INVALID_HANDLE } else { ERROR_VIO_INVALID_PARMS };
+            return if kind == FsWaitKind::SavRedraw { ERROR_VIO_INVALID_HANDLE } else { ERROR_VIO_BAD_RESERVE };
         }
         let waiter = {
             let mut console = self.shared.console_mgr.lock_or_recover();
@@ -158,6 +159,17 @@ impl super::Loader {
 mod tests {
     use super::*;
     use FsWaitKind::*;
+
+    /// Each call's reserved word has the error of its page; before any
+    /// thread waits.
+    #[test]
+    fn a_reserved_word_is_looked_at_first() {
+        let l = super::super::Loader::new_mock();
+        assert_eq!(l.vio_fs_undo(Mode, 0, 0, 1, 1), ERROR_VIO_BAD_RESERVE);
+        assert_eq!(l.vio_fs_undo(SavRedraw, 0, 0, 1, 1), ERROR_VIO_INVALID_HANDLE);
+        assert_eq!(l.vio_fs_wait(Mode, 0, 0x2000, 1, 1), ERROR_VIO_INVALID_PARMS);
+        assert_eq!(l.vio_fs_wait(SavRedraw, 0, 0x2000, 1, 1), ERROR_VIO_INVALID_HANDLE);
+    }
 
     #[test]
     fn one_thread_owns_each_wait() {

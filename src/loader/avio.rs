@@ -417,6 +417,30 @@ impl Loader {
 mod tests {
     use super::*;
 
+    /// A space and a window go together one to one, and a space goes only
+    /// without its window (`VioAssociate`, `VioDestroyPS`).
+    #[test]
+    fn an_associated_space_is_neither_destroyed_nor_tied_again() {
+        const AT: u32 = 0x0020_0000;
+        let l = super::super::Loader::new_mock();
+        let space = || { assert_eq!(l.vio_create_ps(AT, 10, 20, 0, 1, 0), NO_ERROR); u32::from(l.guest_read::<u16>(AT).unwrap()) };
+        let (a, b) = (space(), space());
+        let [first, second] = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            wm.set_handle_slot(1);
+            wm.register_class("App".into(), 0x1000, 0);
+            let hmq = wm.create_mq(437);
+            [0; 2].map(|_| { let hwnd = wm.create_window("App".into(), HWND_DESKTOP, hmq); wm.open_dc(DeviceContext::Window(hwnd)) })
+        };
+        assert_eq!(l.vio_associate(first, a), NO_ERROR);
+        assert_eq!(l.vio_associate(first, b), ERROR_VIO_ASSOCIATED_DC, "the window");
+        assert_eq!(l.vio_associate(second, a), ERROR_VIO_ASSOCIATED_DC, "the space");
+        assert_eq!(l.vio_destroy_ps(a), ERROR_VIO_ASSOCIATED_DC);
+        assert_eq!(l.vio_associate(0, a), NO_ERROR);
+        assert_eq!(l.vio_destroy_ps(a), NO_ERROR);
+        assert_eq!(l.vio_associate(first, b), NO_ERROR);
+    }
+
     #[test]
     fn spaces_get_their_own_handles_up_to_the_bound() {
         let mut t = AvioTable::default();

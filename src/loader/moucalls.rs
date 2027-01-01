@@ -1077,6 +1077,16 @@ mod tests {
         assert_eq!(read_event(&loader, 7).0, NO_ERROR);
     }
 
+    /// A detached process has no mouse: every call but MouSynch says so.
+    #[test]
+    fn a_detached_process_has_no_mouse() {
+        let loader = Loader::new_mock();
+        loader.shared.detached.store(true, Ordering::Relaxed);
+        for ordinal in (1..=30).filter(|o| ![5, 12, 28].contains(o)) {
+            assert_eq!(call(&loader, ordinal, &[0, 0, 0]) == ERROR_MOU_DETACHED, ordinal != MOU_SYNCH, "ordinal {ordinal}");
+        }
+    }
+
     #[test]
     fn replacing_the_mouse_calls_is_refused() {
         let loader = Loader::new_mock();

@@ -1,28 +1,58 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What becomes of each error on the pages of the kernel's calls (ADR-0247)
-//! and of PM's (ADR-0249): `targets/call_errors.toml` read. Debug builds hold the calls'
-//! answers to it (`table_checks.rs`), `gen_compat` makes the manual's list
-//! from it and the integration test compares it with what the samples
-//! `kernel_errors` and `pm_errors` show: each includes this file.
+//! What becomes of each error on the pages of the kernel's calls (ADR-0247),
+//! of PM's (ADR-0249), of the text console's and of the sockets' (ADR-0251):
+//! `targets/call_errors.toml` read. Debug builds hold the calls' answers to
+//! it (`table_checks.rs`), `gen_compat` makes the manual's lists from it and
+//! the integration test compares it with what the samples (`kernel_errors`,
+//! `pm_errors`, `console_errors`, `socket_errors`) show: each includes this
+//! file.
 #![allow(dead_code, reason = "each of the three programs that include it uses its part")]
 
 use std::collections::BTreeMap;
 
 /// The file.
 pub const LIST: &str = "targets/call_errors.toml";
-/// The table whose errors are every call's.
-pub const EVERY_CALL: &str = "every call";
-/// The table whose errors are every PM call's. The calls after it are PM's:
-/// their errors are those `WinGetLastError` gives.
-pub const EVERY_PM_CALL: &str = "every PM call";
-/// The table whose errors are every GPI call's, besides every PM call's. The
-/// calls after it are GPI's.
-pub const EVERY_GPI_CALL: &str = "every GPI call";
 /// The key that names the call whose errors a call has too.
 const LIKE: &str = "like";
 
 /// The key that says whose errors a call may leave besides its own.
 const ANY: &str = "any";
+
+/// Whose a call is. The list has the calls of each kind after the table of
+/// what holds for every one of them ([`Kind::every`]); the kernel's come
+/// first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    Kernel,
+    /// PM's: their errors are those `WinGetLastError` gives.
+    Pm,
+    /// GPI's, which have every PM call's errors too.
+    Gpi,
+    /// VIOCALLS, KBDCALLS and MOUCALLS.
+    Console,
+    /// A 32-bit program's socket calls: their errors are those `sock_errno`
+    /// and `h_errno` give, or the `EAI_*` they answer.
+    Sockets,
+    /// A WE program's (TCPIP64), in POSIX's names.
+    WeSockets,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 6] = [Kind::Kernel, Kind::Pm, Kind::Gpi, Kind::Console, Kind::Sockets, Kind::WeSockets];
+
+    /// The table whose errors are every such call's.
+    pub fn every(self) -> &'static str {
+        match self {
+            Kind::Kernel => "every call",
+            Kind::Pm => "every PM call",
+            Kind::Gpi => "every GPI call",
+            Kind::Console => "every console call",
+            Kind::Sockets => "every socket call",
+            Kind::WeSockets => "every WE socket call",
+        }
+    }
+}
 
 /// What becomes of an error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,17 +90,14 @@ pub struct Call<'a> {
     pub like: Option<&'a str>,
     /// Whose errors, any of them, it may leave too: a window's it calls.
     pub any: Option<&'a str>,
-    /// Whether it is a call of PM's.
-    pub pm: bool,
-    /// Whether it is one of GPI's.
-    pub gpi: bool,
+    pub kind: Kind,
     pub errors: BTreeMap<&'a str, Entry<'a>>,
 }
 
 impl Call<'_> {
     /// Whether it is a call of PM's that answers its error (the spooler's
     /// queries), instead of leaving it for `WinGetLastError`.
-    pub fn answers_codes(&self) -> bool { self.pm && self.errors.keys().any(|e| !e.starts_with("PMERR_")) }
+    pub fn answers_codes(&self) -> bool { self.kind == Kind::Pm && self.errors.keys().any(|e| !e.starts_with("PMERR_")) }
 }
 
 /// The tables, by their calls.
@@ -83,17 +110,17 @@ impl<'a> CallErrors<'a> {
         let mut calls: BTreeMap<&str, Call> = BTreeMap::new();
         // The calls the table is for.
         let mut current: Vec<&str> = Vec::new();
+        let mut kind = Kind::default();
         for (n, line) in text.lines().enumerate() {
             let line = line.trim();
             let bad = |what: &str| format!("{LIST}:{}: {what}: {line}", n + 1);
             if line.is_empty() || line.starts_with('#') { continue; }
             if let Some(name) = line.strip_prefix('[') {
                 let name = name.strip_suffix(']').ok_or_else(|| bad("no closing bracket"))?;
-                let pm = name == EVERY_PM_CALL || calls.contains_key(EVERY_PM_CALL);
-                let gpi = name == EVERY_GPI_CALL || calls.contains_key(EVERY_GPI_CALL);
+                if let Some(begun) = Kind::ALL.into_iter().find(|k| k.every() == name) { kind = begun; }
                 current = name.split(", ").collect();
                 for &name in &current {
-                    if calls.insert(name, Call { pm, gpi, ..Call::default() }).is_some() { return Err(bad("a call twice")); }
+                    if calls.insert(name, Call { kind, ..Call::default() }).is_some() { return Err(bad("a call twice")); }
                 }
                 continue;
             }
@@ -130,13 +157,13 @@ impl<'a> CallErrors<'a> {
     }
 
     /// What the list says of `error` for `call`: the call's own line, that
-    /// of the one it is like, every GPI call's or every call's.
+    /// of the one it is like, or that of every call of its kind.
     pub fn entry(&self, call: &str, error: &str) -> Option<Entry<'a>> {
         let own = self.calls.get(call)?;
         let like = own.like.and_then(|l| self.calls.get(l));
-        let every = self.calls.get(if own.pm { EVERY_PM_CALL } else { EVERY_CALL });
-        let every_gpi = self.calls.get(EVERY_GPI_CALL).filter(|_| own.gpi);
-        [Some(own), like, every_gpi, every].into_iter().flatten().find_map(|c| c.errors.get(error)).copied()
+        let every = self.calls.get(own.kind.every());
+        let pms = self.calls.get(Kind::Pm.every()).filter(|_| own.kind == Kind::Gpi);
+        [Some(own), like, every, pms].into_iter().flatten().find_map(|c| c.errors.get(error)).copied()
     }
 }
 
@@ -144,17 +171,29 @@ impl<'a> CallErrors<'a> {
 const NERR_BASE: u32 = 2100;
 
 /// Whether the table `name` is one for all calls, instead of a call's.
-pub fn is_for_all(name: &str) -> bool { [EVERY_CALL, EVERY_PM_CALL, EVERY_GPI_CALL].contains(&name) }
+pub fn is_for_all(name: &str) -> bool { Kind::ALL.iter().any(|k| k.every() == name) }
 
-/// The names and numbers of the errors (`ERROR_*`, `PMERR_*`, `NERR_*`) in a
-/// header of the SDK.
+/// Where the sockets' errors begin (`SOCBASEERR`). Their numbers are given
+/// without it here, as Warpine keeps them.
+const SOCKET_BASE: &str = "(SOCBASEERR+";
+
+/// Whether a header's `name` is an error's.
+fn is_error(name: &str) -> bool {
+    ["ERROR_", "PMERR_", "NERR_", "SOCE", "EAI_"].iter().any(|p| name.starts_with(p))
+        || ["HOST_NOT_FOUND", "TRY_AGAIN", "NO_RECOVERY", "NO_DATA"].contains(&name)
+        || (name.starts_with('E') && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
+}
+
+/// The names and numbers of the errors (`ERROR_*`, `PMERR_*`, `NERR_*`; of
+/// sockets `SOCE*`, `E*`, `EAI_*` and `h_errno`'s) in a header of the SDK.
 pub fn numbers(header: &str) -> BTreeMap<&str, u32> {
     header.lines().filter_map(|line| {
         let mut words = line.strip_prefix("#define ")?.split_whitespace();
-        let name = words.next().filter(|n| n.starts_with("ERROR_") || n.starts_with("PMERR_") || n.starts_with("NERR_"))?;
+        let name = words.next().filter(|n| is_error(n))?;
         let number = words.next()?;
         // The network's are offsets: (NERR_BASE + 23).
         if number == "(NERR_BASE" { return Some((name, NERR_BASE + words.nth(1)?.strip_suffix(')')?.parse::<u32>().ok()?)); }
+        if let Some(n) = number.strip_prefix(SOCKET_BASE) { return Some((name, n.strip_suffix(')')?.parse().ok()?)); }
         Some((name, number.strip_prefix("0x").map_or_else(|| number.parse(), |hex| u32::from_str_radix(hex, 16)).ok()?))
     }).collect()
 }

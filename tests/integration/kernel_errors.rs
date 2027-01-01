@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The errors of the kernel's calls (ADR-0247) and of PM's (ADR-0249):
-//! `samples/kernel_errors` and `samples/pm_errors` provoke them at both
-//! widths, and what they show is what `targets/call_errors.toml` says. A debug build also ends the program at
-//! an answer the list does not have. `samples/process_control_test` shows
+//! The errors of the kernel's calls (ADR-0247), of PM's (ADR-0249), of the
+//! text console's and of the sockets' (ADR-0251): `samples/kernel_errors`,
+//! `pm_errors`, `console_errors` and `socket_errors` provoke them at both
+//! widths, and what they show is what `targets/call_errors.toml` says. A
+//! debug build also ends the program at an answer the list does not have. `samples/process_control_test` shows
 //! that the calls on priorities and on other programs do what they say,
 //! `samples/session_test` that those on sessions do.
 
@@ -11,7 +12,7 @@ use std::collections::BTreeSet;
 
 #[path = "../../src/loader/call_errors.rs"]
 mod call_errors;
-use call_errors::{is_for_all, CallErrors};
+use call_errors::{is_for_all, CallErrors, Kind};
 
 /// The calls of PM's a WE program does not have yet
 /// (`targets/missing_calls.toml`).
@@ -31,12 +32,12 @@ fn built(sample: &str, width: &str) -> PathBuf {
     folder
 }
 
-/// What the sample's lines and the list, of PM's calls when `pm` or else of
-/// the kernel's, say otherwise. The calls `without` are not looked for.
-fn differences(list: &CallErrors, shown: &BTreeSet<(&str, &str)>, pm: bool, without: &[&str]) -> Vec<String> {
+/// What the sample's lines and the list, of the calls of `kinds`, say
+/// otherwise. The calls `without` are not looked for.
+fn differences(list: &CallErrors, shown: &BTreeSet<(&str, &str)>, kinds: &[Kind], without: &[&str]) -> Vec<String> {
     let mut wrong: Vec<String> = shown.iter().filter(|(call, error)| list.entry(call, error).is_none_or(|e| !e.fate.is_given()))
         .map(|(call, error)| format!("{call} {error} is shown, and the list does not have it")).collect();
-    for (&name, call) in list.calls.iter().filter(|(n, c)| c.pm == pm && !is_for_all(n) && !without.contains(n)) {
+    for (&name, call) in list.calls.iter().filter(|(n, c)| kinds.contains(&c.kind) && !is_for_all(n) && !without.contains(n)) {
         // What one of the calls that are like each other shows holds for all.
         let alike: Vec<&str> = list.calls.iter().filter(|(n, c)| **n == name || c.like == Some(name)).map(|(n, _)| *n).collect();
         for (error, _) in call.errors.iter().filter(|(_, e)| e.fate.is_given() && e.test.is_none()) {
@@ -113,28 +114,65 @@ fn sessions_do_as_they_are_told(width: &str, program: &str) {
     assert!(!out.contains("FAIL") && out.contains("session_test: done 59, 0 failed"), "{out}");
 }
 
-/// `samples/kernel_errors` or, when `pm`, `samples/pm_errors`.
-fn errors_are_as_listed(sample: &str, width: &str, pm: bool) {
+/// `sample`'s program for `width`.
+fn errors_program(sample: &str, width: &str) -> String {
+    let file = built(sample, width).join(format!("{sample}{}.exe", if width == "we" { "_we" } else { "" }));
+    file.into_os_string().into_string().expect("a path in UTF-8")
+}
+
+/// The sample `sample` shows the errors of the calls of `kinds`.
+fn errors_are_as_listed(sample: &str, width: &str, kinds: &[Kind]) {
     if !can_build() { return; }
-    let program = built(sample, width).join(format!("{sample}{}.exe", if width == "we" { "_we" } else { "" }));
-    let (out, code) = run_sample(program.to_str().expect("a path in UTF-8"), 120);
+    let (out, code) = run_sample(&errors_program(sample, width), 120);
+    lines_are_as_listed(&out, code, width, kinds);
+}
+
+/// The lines `out` of such a sample, which ended with `code`, are the list's.
+fn lines_are_as_listed(out: &str, code: i32, width: &str, kinds: &[Kind]) {
     let lines = || out.lines().filter_map(|l| l.strip_prefix("ok   "));
     assert!(code == 0 && !out.lines().any(|l| l.starts_with("FAIL")) && out.contains("done, "), "exit code {code}:\n{out}");
     let shown: BTreeSet<(&str, &str)> = lines().map(|l| l.split_once(": ").and_then(|(what, _)| what.split_once(' ')).expect("CALL ERROR: when")).collect();
     let text = std::fs::read_to_string(call_errors::LIST).expect(call_errors::LIST);
-    let wrong = differences(&CallErrors::parse(&text).expect("the list"), &shown, pm, if width == "we" { &NOT_FOR_WE } else { &[] });
+    let wrong = differences(&CallErrors::parse(&text).expect("the list"), &shown, kinds, if width == "we" { &NOT_FOR_WE } else { &[] });
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// `samples/console_errors`, which writes its lines to a file: it runs in
+/// a window of its own, so on a terminal.
+fn console_errors_are_as_listed(width: &str) {
+    if !can_build() || !Command::new("script").arg("--version").output().is_ok_and(|o| o.status.success()) { return; }
+    let program = errors_program("console_errors", width);
+    let (dir, runtime) = (tempfile::tempdir().expect("tempdir"), runtime_dir());
+    // Nothing is typed: the script only ends a stuck run.
+    let script = dir.path().join("session.script");
+    std::fs::write(&script, "60000 quit\n").expect("write the script");
+    let status = Command::new("script").args(["-qec", &format!("timeout 90 {} {program}", warpine()), "/dev/null"])
+        .envs(PINNED_ENV.iter().copied())
+        .envs([("SDL_VIDEODRIVER", "dummy"), ("SDL_AUDIODRIVER", "dummy"), ("RUST_LOG", "error")])
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", runtime.path())
+        .env("WARPINE_GUI_SCRIPT", &script).env_remove("WARPINE_VIO").stdout(Stdio::null())
+        .status().expect("run script");
+    let lines = std::fs::read_to_string(dir.path().join("warpine/drive_c/CONSOLE_ERRORS.OUT")).expect("the sample's file");
+    lines_are_as_listed(&lines, status.code().unwrap_or(-1), width, &[Kind::Console]);
+}
+
 tests! {
+    /// A 32-bit program's text console calls.
+    a_32_bit_programs_console_calls_give_the_listed_errors: console_errors_are_as_listed("lx");
+    /// A WE program's text console calls.
+    a_we_programs_console_calls_give_the_listed_errors: console_errors_are_as_listed("we");
+    /// A 32-bit program's socket calls.
+    a_32_bit_programs_socket_calls_give_the_listed_errors: errors_are_as_listed("socket_errors", "lx", &[Kind::Sockets]);
+    /// A WE program's socket calls.
+    a_we_programs_socket_calls_give_the_listed_errors: errors_are_as_listed("socket_errors", "we", &[Kind::WeSockets]);
     /// A 32-bit program's calls.
-    a_32_bit_program_gets_the_listed_errors: errors_are_as_listed("kernel_errors", "lx", false);
+    a_32_bit_program_gets_the_listed_errors: errors_are_as_listed("kernel_errors", "lx", &[Kind::Kernel]);
     /// A WE program's calls.
-    a_we_program_gets_the_listed_errors: errors_are_as_listed("kernel_errors", "we", false);
+    a_we_program_gets_the_listed_errors: errors_are_as_listed("kernel_errors", "we", &[Kind::Kernel]);
     /// A 32-bit program's window calls.
-    gui_a_32_bit_programs_window_calls_give_the_listed_errors: errors_are_as_listed("pm_errors", "lx", true);
+    gui_a_32_bit_programs_window_calls_give_the_listed_errors: errors_are_as_listed("pm_errors", "lx", &[Kind::Pm, Kind::Gpi]);
     /// A WE program's window calls.
-    gui_a_we_programs_window_calls_give_the_listed_errors: errors_are_as_listed("pm_errors", "we", true);
+    gui_a_we_programs_window_calls_give_the_listed_errors: errors_are_as_listed("pm_errors", "we", &[Kind::Pm, Kind::Gpi]);
     /// A 32-bit program and its children.
     a_32_bit_program_controls_others: programs_are_controlled("lx", "process_control_test.exe");
     /// A WE program and its children.
@@ -153,13 +191,13 @@ tests! {
 #[test]
 fn a_difference_from_the_list_is_named() {
     let list = CallErrors::parse("[A]\nERROR_X = \"answers: x\"\nERROR_Y = \"never: y\"\nERROR_Z = \"own (t): z\"\n[B]\nlike = \"A\"\n").unwrap();
-    let kernel = |list: &CallErrors, shown| differences(list, &shown, false, &[]);
+    let kernel = |list: &CallErrors, shown| differences(list, &shown, &[Kind::Kernel], &[]);
     assert_eq!(kernel(&list, [("B", "ERROR_X")].into()), Vec::<String>::new());
     assert_eq!(kernel(&list, [("A", "ERROR_X"), ("A", "ERROR_Y")].into()),
                ["A ERROR_Y is shown, and the list does not have it", "B shows none of its errors"]);
     assert_eq!(kernel(&list, [("B", "ERROR_Z")].into()), ["A ERROR_X is in the list without a test, and not shown"]);
     // PM's calls are another sample's.
     let list = CallErrors::parse("[A]\nERROR_X = \"answers: x\"\n[every PM call]\nPMERR_E = \"own: e\"\n[W, V]\nPMERR_X = \"answers: x\"\n").unwrap();
-    assert_eq!(differences(&list, &[("W", "PMERR_X")].into(), true, &[]), ["V PMERR_X is in the list without a test, and not shown"]);
-    assert_eq!(differences(&list, &[("W", "PMERR_X"), ("W", "PMERR_E")].into(), true, &["V"]), Vec::<String>::new());
+    assert_eq!(differences(&list, &[("W", "PMERR_X")].into(), &[Kind::Pm], &[]), ["V PMERR_X is in the list without a test, and not shown"]);
+    assert_eq!(differences(&list, &[("W", "PMERR_X"), ("W", "PMERR_E")].into(), &[Kind::Pm], &["V"]), Vec::<String>::new());
 }

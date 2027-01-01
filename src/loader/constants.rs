@@ -1629,6 +1629,8 @@ pub const UNDOK_ERRORCODE: u32 = 0;
 pub const UNDOK_TERMINATE: u32 = 1;
 pub const VMWR_POPUP: u32 = 0;
 pub const VMWN_POPUP: u32 = 0;
+/// `VioModeUndo`'s reserved word is not 0 (<bseerr.h>).
+pub const ERROR_VIO_BAD_RESERVE: u32 = 486;
 /// The call needs a full-screen session (`VioGetPhysBuf`, <bseerr.h>).
 pub const ERROR_VIO_EXTENDED_SG: u32 = 494;
 pub const ERROR_KBD_PARAMETER: u32 = 373;

@@ -72,16 +72,20 @@ fn without_comments(source: &str) -> String {
     out + rest
 }
 
-/// The names in C source with an opening bracket behind them: what it
-/// declares or calls.
+/// The macro that declares a call of the text console: `(type, Name, …)`.
+const PASCAL_API: &str = "OS2_PASCAL_API(";
+
+/// The names in C source with an opening bracket behind them, or named to
+/// [`PASCAL_API`]: what it declares or calls.
 fn names_called(source: &str) -> BTreeSet<String> {
     let source = without_comments(source);
     let word = |c: char| c.is_alphanumeric() || c == '_';
+    let by_macro = source.match_indices(PASCAL_API).filter_map(|(at, _)| Some(source[at + PASCAL_API.len()..].split(',').nth(1)?.trim().to_owned()));
     source.match_indices('(').filter_map(|(at, _)| {
         let before = source[..at].trim_end();
         let name = &before[before.rfind(|c| !word(c)).map_or(0, |i| i + 1)..];
         (!name.is_empty()).then(|| name.to_owned())
-    }).collect()
+    }).chain(by_macro).collect()
 }
 
 /// A file by its path, and its text.
@@ -261,6 +265,7 @@ mod tests {
         find(FILE, CALLS, &headers(&["os2.h", "GL/gl.h"]), "som*: no such header");
         find(FILE, CALLS, &with("APIRET APIENTRY WrpX(VOID);", NAMES), "WrpX is private, which its comment does not say");
         find(FILE, CALLS, &with("MRESULT EXPENTRY WrpX( HWND h );", NAMES), "WrpX is private, which its comment does not say");
+        find(FILE, CALLS, &with("OS2_PASCAL_API(APIRET16, WrpX, (HKBD h), (ULONG h), (h))", NAMES), "WrpX is private, which its comment does not say");
         find(FILE, CALLS, &with(&format!("{HEADER}/* Private (ADR-0243): WrpY. */"), NAMES), "WrpY is called private");
         find(&FILE.replace("stable: mixed", "stable: not"), CALLS, &all, "header os2.h is stable but not mixed: WrpX");
         find(FILE, CALLS, &with("/* Private (ADR-0243): . */ void Bar(int);", NAMES), "header os2.h is not mixed");

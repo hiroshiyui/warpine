@@ -1231,7 +1231,7 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 | MSG | 4 | stable |  |
 | UCONV | 9 | stable |  |
 | VIOCALLS | 50 | stable |  |
-| KBDCALLS | 18 | stable |  |
+| KBDCALLS | 18 | stable | **provisional**, no public page describes the table, so that it is kept and not used: `KbdSetCustXt` |
 | MOUCALLS | 27 | stable |  |
 | PMWIN | 236 | stable | **provisional**, the types it registers are not used: `WinRegisterUserMsg`, `WinRegisterUserDatatype`; **provisional**, no message is held back for it: `WinSetMsgInterest`, `WinSetClassMsgInterest`, `WinSetMsgMode`, `WinSetSynchroMode`; **provisional**, what is drawn through it is not shown: `WinGetScreenPS`; **provisional**, it holds within the program: `WinLockVisRegions`; **provisional**, every screen has 16 million colours: `WinRealizePalette` |
 | PMGPI | 238 | stable | **provisional**, a stub: `GpiLoadFonts`, `GpiLoadPublicFonts`, `GpiUnloadPublicFonts` |
@@ -1257,13 +1257,14 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 | VULKAN | 217 | provisional |  |
 | WARPINE | 56 | provisional | **stable**, time: `WrpTime64`, `WrpGetDateTime64`, `WrpLocalTime64`, `WrpMakeTime64`; **stable**, memory: `WrpAllocMem`, `WrpSetMem`, `WrpQueryMem`; **stable**, the user's locale: `WrpQueryLocale`, `WrpQueryLanguages`; **stable**, which Warpine a program runs on: `WrpQueryVersion`; **stable**, asynchronous I/O: `WrpIoOpenQueue`, `WrpIoStart`, `WrpIoCollect`, `WrpIoCloseQueue`; **stable**, a notification on the host's desktop: `WrpNotifyHost`; **stable**, what a window takes of the input method: `WrpSetWindowInputType`; **stable**, for language runtimes only: `WrpRegisterUnwindTables`, `WrpDeregisterUnwindTables`, `WrpQueryUnwindTables`, `WrpQueryRuntimeBlock`, `WrpQueryCallbackCaller`, `WrpLeaveCallback`; **private**, the Workplace Shell's: `WrpSetTaskbarWindow`, `WrpSetTaskbarButtonRect`, `WrpQueryPipeClient`, `WrpGrantFile`; **private**, System Setup's: `WrpSetSessionLocale`, `WrpQueryLocaleInfo`, `WrpQueryHostLocale`, `WrpApplyInputMethods`, `WrpClearEngineData`, `WrpQueryEngineLanguages`, `WrpQueryPackageGrants`; **private**, programs get its address from PM: `WrpBuiltinWindowProc`; **retired**, WrpQueryPackage: `WrpQueryPackageInfo`; **retired**, WrpBusGetMessage: `WrpBusReceive`; **retired**, WrpSetSessionLocale: `WrpSetSessionCountry`; **retired**, WrpNotifyHost: `WrpShowHostNotification`, `WrpShowHostNotificationIcon`, `WrpShowHostNotificationEx`; **retired**, WrpIoStart: `WrpIoSubmit`, `WrpIoSubmit2`; **retired**, WrpIoCollect: `WrpIoWait` |
 
-In all 2,523 calls: 1,090 stable, 1,421 provisional, 12 private. Retired: 9.
+In all 2,523 calls: 1,089 stable, 1,422 provisional, 12 private. Retired: 9.
 
 Headers:
 
 - **stable**: `os2.h`, `os2/os2def.h`
 - **stable**, mixed, the stubs are provisional: `os2/dos.h`
-- **stable**: `os2/errors.h`, `os2/sub.h`
+- **stable**: `os2/errors.h`
+- **stable**, mixed, KbdSetCustXt is provisional: `os2/sub.h`
 - **stable**, mixed, the stubs are provisional: `os2/pm.h`
 - **stable**, mixed, the Workplace Shell's calls (PMWP) are provisional: `os2/pmctl.h`
 - **stable**: `os2/pmhelp.h`, `os2/pmshl.h`, `os2/pmspl.h`
@@ -2231,6 +2232,59 @@ a raw ICMPv6 socket sends and receives the message without an IPv6 header and th
   the host's databases when `%ETC%` has none of these files; `HOSTS` before the host's resolver; `gethostbyaddr` in `gethostbyname`'s order; no `_res` resolver state (its data export is not served), so the default options always hold.
 - The protocol database (`getprotobyname`, `getprotobynumber`, `getprotoent`) is the program's `%ETC%\PROTOCOL` (`name number aliases`; the first alias kept, names of at most 20 bytes) when it has one, else Warpine's own — ip 0, icmp 1, tcp 6, udp 17, each with its upper-case alias.
 
+**Errors of the calls of SO32DLL, TCP32DLL and TCPIP32** (ADR-0251): what `sock_errno` gives after the call, what `h_errno` gives after a look-up, or what `getaddrinfo` and `getnameinfo` answer;
+*in italics*, those not on the call's page in the *TCP/IP Programming Reference*.
+
+<!-- socket-errors:begin (gen_compat render) -->
+
+| Calls | Errors |
+|---|---|
+| `_getlong`, `_getshort`, `addsockettolist`, `bswap`, `dn_comp`, `dn_expand`, `dn_find`, `dn_skipname`, `endhostent`, `endnetent`, `endprotoent`, `endservent`, `freeaddrinfo`, `gai_strerror`, `gethostent`, `gethostid`, `getnetbyaddr`, `getnetbyname`, `getnetent`, `getprotobyname`, `getprotobynumber`, `getprotoent`, `getservent`, `htonl`, `htons`, `inet_addr`, `inet_lnaof`, `inet_makeaddr`, `inet_netof`, `inet_network`, `inet_ntoa`, `lswap`, `ntohl`, `ntohs`, `psock_errno`, `putlong`, `putshort`, `removesocketfromlist`, `res_init`, `res_mkquery`, `sethostent`, `setnetent`, `setprotoent`, `setservent`, `sock_errno`, `sock_init`, `tcp_h_errno`, `TCPFDIsSet`, `herror`, `hstrerror`, `inet_aton`, `inet_nsap_addr`, `set_errno`, `sock_strerror` | none |
+| `accept` | `ECONNABORTED`, `EFAULT`, `EINTR`, `EINVAL`, *`EMFILE`*, `ENOTSOCK`, `EOPNOTSUPP`, `EWOULDBLOCK` |
+| `bind` | *`EACCES`*, `EADDRINUSE`, `EADDRNOTAVAIL`, `EAFNOSUPPORT`, `EFAULT`, `EINVAL`, `ENOTSOCK` |
+| `bsdselect` | *`EFAULT`*, *`EINTR`*, *`EINVAL`*, *`ENOTSOCK`* |
+| `connect` | *`EACCES`*, `EADDRNOTAVAIL`, `EAFNOSUPPORT`, `EALREADY`, `ECONNREFUSED`, `EFAULT`, `EINPROGRESS`, `EINTR`, `EINVAL`, `EISCONN`, `ENETUNREACH`, `ENOTSOCK`, `EOPNOTSUPP`, `ETIMEDOUT` |
+| `getaddrinfo` | *`EAI_AGAIN`*, *`EAI_BADFLAGS`*, *`EAI_FAIL`*, *`EAI_FAMILY`*, *`EAI_MEMORY`*, *`EAI_NONAME`*, *`EAI_SERVICE`*, *`EAI_SOCKTYPE`*, *`EAI_SYSTEM`* |
+| `gethostbyaddr` | `HOST_NOT_FOUND`, `NO_DATA`, `NO_RECOVERY`, *`EAFNOSUPPORT`*, *`EFAULT`*, `TRY_AGAIN` |
+| `gethostbyname` | `HOST_NOT_FOUND`, `NO_DATA`, `NO_RECOVERY`, *`EHOSTUNREACH`*, `TRY_AGAIN` |
+| `gethostname` | *`EFAULT`*, *`EINVAL`* |
+| `getnameinfo` | *`EAI_AGAIN`*, *`EAI_FAIL`*, *`EAI_FAMILY`*, *`EAI_MEMORY`*, *`EAI_NONAME`*, *`EAI_OVERFLOW`*, *`EAI_SYSTEM`* |
+| `getpeername` | `EFAULT`, `ENOTCONN`, `ENOTSOCK` |
+| `getservbyname`, `getservbyport` | *`EINVAL`* |
+| `getsockname` | `EFAULT`, `ENOTSOCK` |
+| `getsockopt` | `EFAULT`, `ENOPROTOOPT`, `ENOTSOCK` |
+| `inet_ntop` | *`EAFNOSUPPORT`*, *`EFAULT`*, *`ENOSPC`* |
+| `inet_pton` | *`EAFNOSUPPORT`*, *`EFAULT`* |
+| `ioctl` | *`EADDRNOTAVAIL`*, `EFAULT`, `EINVAL`, `ENOTSOCK`, *`ENXIO`* |
+| `listen` | *`EADDRINUSE`*, *`EINVAL`*, `ENOTSOCK`, `EOPNOTSUPP` |
+| `os2_select` | `EFAULT`, `EINTR`, `EINVAL`, `ENOTSOCK` |
+| `readv`, `recv` | `EFAULT`, `EINTR`, `EINVAL`, *`ENOTCONN`*, `ENOTSOCK`, `EWOULDBLOCK` |
+| `recvfrom` | `EFAULT`, *`EINTR`*, `EINVAL`, *`ENOTCONN`*, `ENOTSOCK`, `EWOULDBLOCK` |
+| `recvmsg` | `EFAULT`, `EINTR`, *`EINVAL`*, `ENOTCONN`, `ENOTSOCK`, `EWOULDBLOCK` |
+| `res_query`, `res_querydomain`, `res_search` | *`HOST_NOT_FOUND`*, *`NO_DATA`*, *`NO_RECOVERY`*, *`ETIMEDOUT`*, *`TRY_AGAIN`* |
+| `res_send` | *`ETIMEDOUT`* |
+| `select` | `EFAULT`, *`EINTR`*, `EINVAL`, `ENOTSOCK` |
+| `send` | *`EDESTADDRREQ`*, `EFAULT`, `EINTR`, *`EMSGSIZE`*, *`ENOTCONN`*, `ENOTSOCK`, *`EOPNOTSUPP`*, *`EPIPE`*, `EWOULDBLOCK` |
+| `sendmsg` | *`EACCES`*, *`EAFNOSUPPORT`*, `EDESTADDRREQ`, `EFAULT`, `EINTR`, `EINVAL`, `EMSGSIZE`, `ENOTCONN`, `ENOTSOCK`, *`EOPNOTSUPP`*, *`EPIPE`*, `EWOULDBLOCK` |
+| `sendto` | *`EACCES`*, *`EAFNOSUPPORT`*, `EDESTADDRREQ`, `EFAULT`, *`EINTR`*, `EINVAL`, `EISCONN`, `EMSGSIZE`, `ENOTCONN`, `ENOTSOCK`, *`EOPNOTSUPP`*, *`EPIPE`*, `EWOULDBLOCK` |
+| `setsockopt` | *`EACCES`*, `EADDRINUSE`, *`EADDRNOTAVAIL`*, `EFAULT`, `EINVAL`, `ENOPROTOOPT`, `ENOTSOCK` |
+| `shutdown` | `EINVAL`, *`ENOTCONN`*, `ENOTSOCK` |
+| `so_cancel`, `soclose` | `ENOTSOCK` |
+| `socket` | *`EACCES`*, *`EINVAL`*, `EMFILE`, `EPFNOSUPPORT`, `EPROTONOSUPPORT`, `ESOCKTNOSUPPORT` |
+| `accept_and_recv` | `ECONNABORTED`, `ECONNRESET`, `EFAULT`, `EINTR`, `EINVAL`, `EIO`, `EMFILE`, `ENOMEM`, `ENOTSOCK`, `EOPNOTSUPP`, *`EWOULDBLOCK`* |
+| `gethostbyname2` | *`HOST_NOT_FOUND`*, *`NO_DATA`*, *`NO_RECOVERY`*, *`EAFNOSUPPORT`*, *`EHOSTUNREACH`*, *`TRY_AGAIN`* |
+| `inet_net_ntop` | *`EAFNOSUPPORT`*, *`EFAULT`*, *`EINVAL`*, *`EMSGSIZE`* |
+| `inet_net_pton` | *`EAFNOSUPPORT`*, *`EFAULT`*, *`EMSGSIZE`*, *`ENOENT`* |
+| `inet_neta` | *`EFAULT`*, *`EMSGSIZE`* |
+| `inet_nsap_ntoa` | *`EFAULT`* |
+| `os2_ioctl` | `EFAULT`, `EINVAL`, `ENOTSOCK` |
+| `send_file` | `EBADF`, `ECONNABORTED`, `ECONNRESET`, `EFAULT`, `EINTR`, `EINVAL`, `EIO`, `ENETDOWN`, `ENETUNREACH`, `ENOMEM`, `ENOTCONN`, `ENOTSOCK`, `EPIPE`, *`EWOULDBLOCK`* |
+| `socketpair` | *`EAFNOSUPPORT`*, *`EFAULT`*, *`EMFILE`*, *`EOPNOTSUPP`*, *`EPROTONOSUPPORT`*, *`ESOCKTNOSUPPORT`* |
+| `writev` | `EDESTADDRREQ`, `EFAULT`, `EINTR`, `EINVAL`, `EMSGSIZE`, *`ENOTCONN`*, `ENOTSOCK`, *`EPIPE`*, `EWOULDBLOCK` |
+| every call | *`ECONNABORTED`*, *`ECONNREFUSED`*, *`ECONNRESET`*, *`EHOSTDOWN`*, *`EHOSTUNREACH`*, *`EIO`*, *`ENETDOWN`*, *`ENETRESET`*, *`ENETUNREACH`*, `ENOBUFS`, *`ENOMEM`*, *`EPERM`*, *`ETIMEDOUT`* |
+
+<!-- socket-errors:end -->
+
 ### MSG (4 APIs)
 
 DosInsertMessage (4), DosPutMessage (5), DosGetMessage (6), DosQueryMessageCP (8) — the 32-bit ordinals of Open Watcom's `os2386.lib` (MSG.6 is `DOS32TRUEGETMESSAGE`, MSG.8 `DOS32IQUERYMESSAGECP`; the library's `DosGetMessage` passes its message segment as an extra first argument, which Warpine skips).
@@ -2497,6 +2551,68 @@ The hot key is a set of buttons 1–3 (`ERROR_MOUSE_INV_PARMS` for other bits).
 `MouGetThreshold` / `MouSetThreshold` keep a `THRESHOLD` (its `usLength` must be at least its size; the device handle 0 or the open one); the levels change nothing, as the host accelerates the pointer.
 `MouRegister` is refused (`ERROR_MOUSE_REGISTER`) and `MouDeRegister` is `ERROR_MOUSE_DEREGISTER` (ADR-0220).
 `MouInitReal` returns `ERROR_MOUSE_SMG_ONLY` (the Base Video Subsystem's call).
+
+**Errors of the VIO, KBD and MOU calls** (ADR-0251), written as the kernel's are; *in italics*, those not on the call's page in the *Control Program Programming Reference*'s part on the 16-bit calls.
+A wrong handle comes before a program without a screen, and that before an open pop-up.
+
+<!-- console-errors:begin (gen_compat render) -->
+
+| Calls | Errors |
+|---|---|
+| `KbdCharIn` | *`INVALID_FUNCTION`*, `KBD_FOCUS_REQUIRED`, `KBD_INVALID_HANDLE`, `KBD_INVALID_IOWAIT`, *`KBD_NO_DEVICE`*, *`KBD_PARAMETER`* |
+| `KbdClose` | `KBD_INVALID_HANDLE` |
+| `KbdDeRegister` | `KBD_DEREGISTER` |
+| `KbdFlushBuffer`, `KbdFreeFocus` | `KBD_FOCUS_REQUIRED`, `KBD_INVALID_HANDLE` |
+| `KbdGetCp`, `KbdGetHWID` | `KBD_INVALID_HANDLE`, `KBD_PARAMETER` |
+| `KbdGetFocus` | `KBD_FOCUS_ALREADY_ACTIVE`, `KBD_INVALID_HANDLE`, *`KBD_INVALID_IOWAIT`* |
+| `KbdGetStatus` | `KBD_INVALID_HANDLE`, `KBD_INVALID_LENGTH`, `KBD_PARAMETER` |
+| `KbdOpen` | `KBD_NO_MORE_HANDLE`, *`KBD_PARAMETER`* |
+| `KbdPeek` | `KBD_FOCUS_REQUIRED`, `KBD_INVALID_HANDLE`, *`KBD_PARAMETER`* |
+| `KbdRegister` | `KBD_REGISTER` |
+| `KbdSetCp` | `KBD_INVALID_CODEPAGE`, `KBD_INVALID_HANDLE`, *`KBD_PARAMETER`* |
+| `KbdSetFgnd`, `KbdSynch`, `MouSynch` | none |
+| `KbdSetHWID` | *`KBD_INVALID_HANDLE`*, *`KBD_PARAMETER`* |
+| `KbdSetStatus` | `KBD_INVALID_ECHO_MASK`, `KBD_INVALID_HANDLE`, `KBD_INVALID_INPUT_MASK`, `KBD_INVALID_LENGTH`, *`KBD_PARAMETER`* |
+| `KbdStringIn` | `KBD_FOCUS_REQUIRED`, `KBD_INVALID_HANDLE`, `KBD_INVALID_IOWAIT`, *`KBD_NO_DEVICE`*, `KBD_PARAMETER` |
+| `KbdXlate` | `KBD_INVALID_HANDLE`, *`KBD_PARAMETER`* |
+| `MouClose`, `MouDrawPtr`, `MouFlushQue` | *`MOUSE_INV_HANDLE`* |
+| `MouDeRegister` | `MOUSE_DEREGISTER` |
+| `MouGetDevStatus`, `MouGetEventMask`, `MouGetHotKey`, `MouGetNumButtons`, `MouGetNumMickeys`, `MouGetNumQueEl`, `MouGetPtrPos`, `MouGetScaleFact`, `MouSetHotKey` | *`MOUSE_INV_HANDLE`*, *`MOUSE_INV_PARMS`* |
+| `MouGetPtrShape`, `MouGetThreshold`, `MouRemovePtr`, `MouSetDevStatus`, `MouSetPtrPos`, `MouSetPtrShape`, `MouSetScaleFact`, `MouSetThreshold` | *`MOUSE_INV_HANDLE`*, `MOUSE_INV_PARMS` |
+| `MouInitReal` | `MOUSE_SMG_ONLY` |
+| `MouOpen` | `MOUSE_INV_MODULE`, *`MOUSE_INV_PARMS`*, `MOUSE_NO_DEVICE` |
+| `MouReadEventQue` | *`MOUSE_INV_HANDLE`*, `MOUSE_INV_PARMS`, `MOUSE_NO_DEVICE` |
+| `MouRegister` | `MOUSE_REGISTER` |
+| `MouSetEventMask` | *`MOUSE_INV_HANDLE`*, *`MOUSE_INV_MASK`*, *`MOUSE_INV_PARMS`* |
+| `VioAssociate` | `VIO_ASSOCIATED_DC`, `VIO_INVALID_HANDLE`, `VIO_INVALID_PARMS` |
+| `VioCheckCharType` | *`VIO_COL`*, *`VIO_INVALID_HANDLE`*, *`VIO_INVALID_PARMS`*, *`VIO_ROW`* |
+| `VioCreatePS` | `VIO_INVALID_PARMS` |
+| `VioDeRegister` | `VIO_DEREGISTER` |
+| `VioDestroyPS` | `VIO_ASSOCIATED_DC`, `VIO_INVALID_HANDLE` |
+| `VioEndPopUp` | `VIO_INVALID_HANDLE`, `VIO_NO_POPUP` |
+| `VioGetAnsi`, `VioGetBuf`, `VioGetCp`, `VioGetCurPos`, `VioGetCurType`, `VioGetOrg`, `VioScrollDn`, `VioScrollLf`, `VioScrollRt`, `VioScrollUp`, `VioSetAnsi`, `VioSetDeviceCellSize`, `VioShowBuf`, `VioWrtTTY` | `VIO_INVALID_HANDLE`, `VIO_INVALID_PARMS` |
+| `VioGetConfig`, `VioGetMode`, `VioGetState`, `VioSetState` | `VIO_INVALID_HANDLE`, `VIO_INVALID_LENGTH`, `VIO_INVALID_PARMS` |
+| `VioGetDeviceCellSize`, `VioShowPS` | *`VIO_INVALID_HANDLE`*, *`VIO_INVALID_PARMS`* |
+| `VioGetFont` | `VIO_FONT`, *`VIO_INVALID_HANDLE`*, `VIO_INVALID_LENGTH`, `VIO_INVALID_PARMS` |
+| `VioGetPhysBuf` | `VIO_EXTENDED_SG` |
+| `VioGlobalReg`, `VioRegister` | `VIO_REGISTER` |
+| `VioModeUndo` | `VIO_BAD_RESERVE`, `VIO_INVALID_PARMS`, `VIO_NO_MODE_THREAD` |
+| `VioModeWait` | `VIO_FUNCTION_OWNED`, `VIO_INVALID_PARMS`, `VIO_RETURN` |
+| `VioPopUp` | *`VIO_DETACHED`*, `VIO_EXISTING_POPUP`, *`VIO_INVALID_HANDLE`*, `VIO_INVALID_PARMS`, `VIO_TRANSPARENT_POPUP` |
+| `VioPrtSc`, `VioPrtScToggle` | `VIO_SMG_ONLY` |
+| `VioReadCellStr`, `VioReadCharStr`, `VioWrtCellStr`, `VioWrtCharStr`, `VioWrtCharStrAtt`, `VioWrtNAttr`, `VioWrtNCell`, `VioWrtNChar` | `VIO_COL`, `VIO_INVALID_HANDLE`, `VIO_INVALID_PARMS`, `VIO_ROW` |
+| `VioSavRedrawUndo` | *`VIO_INVALID_HANDLE`*, `VIO_INVALID_PARMS`, `VIO_NO_SAVE_RESTORE_THD` |
+| `VioSavRedrawWait` | `VIO_FUNCTION_OWNED`, `VIO_INVALID_HANDLE`, `VIO_INVALID_PARMS`, `VIO_RETURN` |
+| `VioScrLock` | `VIO_INVALID_HANDLE`, `VIO_INVALID_PARMS`, `VIO_LOCK`, `VIO_WAIT_FLAG` |
+| `VioScrUnLock` | `VIO_INVALID_HANDLE`, `VIO_UNLOCK` |
+| `VioSetCp` | `VIO_BAD_CP`, `VIO_INVALID_HANDLE`, `VIO_INVALID_PARMS` |
+| `VioSetCurPos`, `VioSetOrg` | `VIO_COL`, `VIO_INVALID_HANDLE`, `VIO_ROW` |
+| `VioSetCurType` | `VIO_INVALID_HANDLE`, `VIO_INVALID_PARMS`, `VIO_WIDTH` |
+| `VioSetFont` | `VIO_FONT`, `VIO_INVALID_HANDLE`, `VIO_INVALID_LENGTH`, `VIO_INVALID_PARMS` |
+| `VioSetMode` | `VIO_INVALID_HANDLE`, `VIO_INVALID_LENGTH`, `VIO_INVALID_PARMS`, `VIO_MODE` |
+| every call | *`INVALID_PARAMETER`*, `KBD_DETACHED`, `MOU_DETACHED`, *`NOT_ENOUGH_MEMORY`*, `VIO_DETACHED`, `VIO_ILLEGAL_DURING_POPUP` |
+
+<!-- console-errors:end -->
 
 ### PMSHAPI — profiles and the program list (16 APIs)
 
@@ -2854,6 +2970,42 @@ A failed call returns -1 (`ssize_t` and `int` results sign-extended, pointer one
 BSD's numbers (`EWOULDBLOCK` 35, `ECONNREFUSED` 61, `EBADF` 9 …), not `SOCBASEERR` + n. No `hostent`-era calls, `sendmsg` or the interface list.
 A 32-bit program calling it gets -1. Warpine's choices (unverified): the ordinals, the import names, the errno scheme, what is left out.
 `send`, `recv`, `sendto` and `recvfrom` take a data buffer in memory past 4 GB too, at most 1 MB of it a call (a longer buffer moves that much, as a short count, ADR-0210), and the other calls their addresses, option values, names and `poll` records; `select`'s sets, `ioctl`'s argument and `getaddrinfo`'s hints and result there are refused (`EFAULT`).
+
+**Errors** (ADR-0251), in `<errno.h>`'s names:
+what `sock_errno` gives after the call, or `getaddrinfo` and `getnameinfo` answer.
+
+<!-- we-socket-errors:begin (gen_compat render) -->
+
+| Calls | Errors |
+|---|---|
+| `accept` | `EBADF`, `ECONNABORTED`, `EFAULT`, `EINTR`, `EINVAL`, *`EMFILE`*, `EOPNOTSUPP`, `EWOULDBLOCK` |
+| `bind` | *`EACCES`*, `EADDRINUSE`, `EADDRNOTAVAIL`, `EAFNOSUPPORT`, `EBADF`, `EFAULT`, `EINVAL` |
+| `close` | `EBADF` |
+| `connect` | *`EACCES`*, `EADDRNOTAVAIL`, `EAFNOSUPPORT`, `EALREADY`, `EBADF`, `ECONNREFUSED`, `EFAULT`, `EINPROGRESS`, `EINTR`, `EINVAL`, `EISCONN`, `ENETUNREACH`, `EOPNOTSUPP`, `ETIMEDOUT` |
+| `freeaddrinfo`, `gai_strerror`, `if_nametoindex`, `sock_errno` | none |
+| `getaddrinfo` | *`EAI_AGAIN`*, *`EAI_BADFLAGS`*, *`EAI_FAIL`*, *`EAI_FAMILY`*, *`EAI_MEMORY`*, *`EAI_NONAME`*, *`EAI_SERVICE`*, *`EAI_SOCKTYPE`*, *`EAI_SYSTEM`* |
+| `gethostname` | *`EFAULT`*, *`EINVAL`* |
+| `getnameinfo` | *`EAI_AGAIN`*, *`EAI_FAIL`*, *`EAI_FAMILY`*, *`EAI_MEMORY`*, *`EAI_NONAME`*, *`EAI_OVERFLOW`*, *`EAI_SYSTEM`* |
+| `getpeername` | `EBADF`, `EFAULT`, `ENOTCONN` |
+| `getsockname` | `EBADF`, `EFAULT` |
+| `getsockopt` | `EBADF`, `EFAULT`, `ENOPROTOOPT` |
+| `if_indextoname` | *`EFAULT`*, *`ENXIO`* |
+| `inet_ntop` | *`EAFNOSUPPORT`*, *`EFAULT`*, *`ENOSPC`* |
+| `inet_pton` | *`EAFNOSUPPORT`*, *`EFAULT`* |
+| `ioctl` | *`EADDRNOTAVAIL`*, `EBADF`, `EFAULT`, `EINVAL`, *`ENXIO`* |
+| `listen` | *`EADDRINUSE`*, `EBADF`, *`EINVAL`*, `EOPNOTSUPP` |
+| `poll` | *`EBADF`*, *`EFAULT`*, *`EINTR`*, *`EINVAL`* |
+| `recv` | `EBADF`, `EFAULT`, `EINTR`, `EINVAL`, *`ENOTCONN`*, `EWOULDBLOCK` |
+| `recvfrom` | `EBADF`, `EFAULT`, *`EINTR`*, `EINVAL`, *`ENOTCONN`*, `EWOULDBLOCK` |
+| `select` | `EBADF`, `EFAULT`, *`EINTR`*, `EINVAL` |
+| `send` | `EBADF`, *`EDESTADDRREQ`*, `EFAULT`, `EINTR`, *`EMSGSIZE`*, *`ENOTCONN`*, *`EOPNOTSUPP`*, *`EPIPE`*, `EWOULDBLOCK` |
+| `sendto` | *`EACCES`*, *`EAFNOSUPPORT`*, `EBADF`, `EDESTADDRREQ`, `EFAULT`, *`EINTR`*, `EINVAL`, `EMSGSIZE`, `ENOTCONN`, *`EOPNOTSUPP`*, *`EPIPE`*, `EWOULDBLOCK` |
+| `setsockopt` | *`EACCES`*, `EADDRINUSE`, *`EADDRNOTAVAIL`*, `EBADF`, `EFAULT`, `EINVAL`, `ENOPROTOOPT` |
+| `shutdown` | `EBADF`, `EINVAL`, *`ENOTCONN`* |
+| `socket` | *`EACCES`*, `EAFNOSUPPORT`, *`EINVAL`*, `EMFILE`, `EPROTONOSUPPORT`, `ESOCKTNOSUPPORT` |
+| every call | *`ECONNABORTED`*, *`ECONNREFUSED`*, *`ECONNRESET`*, *`EHOSTDOWN`*, *`EHOSTUNREACH`*, *`EIO`*, *`ENETDOWN`*, *`ENETRESET`*, *`ENETUNREACH`*, `ENOBUFS`, *`ENOMEM`*, *`EPERM`*, *`ETIMEDOUT`* |
+
+<!-- we-socket-errors:end -->
 
 ### SOM — the SOM runtime kernel (ADR-0059 to ADR-0063, ADR-0070 to ADR-0073)
 

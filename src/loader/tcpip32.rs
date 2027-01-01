@@ -386,7 +386,7 @@ impl Loader {
     pub fn tcpip32_set_errno(&self, code: u32) -> u32 {
         let bsd = if code >= SOCBASEERR { code - SOCBASEERR } else { code };
         debug!("set_errno({code})");
-        set_sock_error(i32::try_from(bsd).unwrap_or(0));
+        super::sock_errors::store_sock_error(i32::try_from(bsd).unwrap_or(0));
         0
     }
 

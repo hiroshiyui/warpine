@@ -620,6 +620,19 @@ mod tests {
         assert!(loader.shared.console_mgr.lock_or_recover().buffer.iter().all(|c| c.0 == ' '));
     }
 
+    /// No program puts calls of its own in the place of VIO's or KBD's.
+    #[test]
+    fn replacing_a_text_call_is_refused() {
+        use super::super::constants::{ERROR_KBD_DEREGISTER, ERROR_KBD_REGISTER, ERROR_VIO_DEREGISTER, ERROR_VIO_REGISTER};
+        let l = Loader::new_mock();
+        for (ordinal, error) in [(45, ERROR_VIO_REGISTER), (70, ERROR_VIO_REGISTER), (6, ERROR_VIO_DEREGISTER)] {
+            assert_eq!(l.viocalls_with(0, ordinal, &|_| 0), error, "VIOCALLS {ordinal}");
+        }
+        for (ordinal, error) in [(8, ERROR_KBD_REGISTER), (20, ERROR_KBD_DEREGISTER)] {
+            assert_eq!(l.kbdcalls_with(0, ordinal, &|_| 0), error, "KBDCALLS {ordinal}");
+        }
+    }
+
     /// Write `args` to the Pascal call stack at `esp`: last arg at esp+4,
     /// second-to-last at esp+8, etc. (matches OS/2 Pascal calling convention).
     fn write_stack(loader: &Loader, esp: u32, args: &[u32]) {

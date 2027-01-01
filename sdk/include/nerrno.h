@@ -5,13 +5,19 @@
 #define WARPINE_NERRNO_H
 
 #define SOCBASEERR          10000
+#define SOCEPERM            (SOCBASEERR+1)
+#define SOCENOENT           (SOCBASEERR+2)
 #define SOCEINTR            (SOCBASEERR+4)
+#define SOCEIO              (SOCBASEERR+5)
 #define SOCENXIO            (SOCBASEERR+6)
 #define SOCEBADF            (SOCBASEERR+9)
+#define SOCENOMEM           (SOCBASEERR+12)
 #define SOCEACCES           (SOCBASEERR+13)
 #define SOCEFAULT           (SOCBASEERR+14)
 #define SOCEINVAL           (SOCBASEERR+22)
+#define SOCENFILE           (SOCBASEERR+23)
 #define SOCEMFILE           (SOCBASEERR+24)
+#define SOCENOSPC           (SOCBASEERR+28)
 #define SOCEPIPE            (SOCBASEERR+32)
 #define SOCEWOULDBLOCK      (SOCBASEERR+35)
 #define SOCEINPROGRESS      (SOCBASEERR+36)

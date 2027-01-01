@@ -857,7 +857,6 @@ H(UconvObject)
     { "DosWriteQueue", F(DosWriteQueue), M_QUECALLS, R_CODE, T_NONE, 5, { { K_HANDLE, T_HQUEUE, 0, "hq" }, { K_VALUE, T_NONE, 0, "request" }, { K_SIZE, T_NONE, 0, "cbData" }, { K_DATA, T_NONE, 0, "pbData" }, { K_VALUE, T_NONE, 0, "priority" }, } },
     { "DosOpenQueue", F(DosOpenQueue), M_QUECALLS, R_CODE, T_NONE, 3, { { K_HANDLE_OUT, T_PID, sizeof(*(PPID)0), "ppid" }, { K_HANDLE_OUT, T_HQUEUE, sizeof(*(PHQUEUE)0), "phq" }, { K_TEXT, T_NONE, 0, "pszName" }, } },
     { "DosCreateQueue", F(DosCreateQueue), M_QUECALLS, R_CODE, T_NONE, 3, { { K_HANDLE_OUT, T_HQUEUE, sizeof(*(PHQUEUE)0), "phq" }, { K_VALUE, T_NONE, 0, "priority" }, { K_TEXT, T_NONE, 0, "pszName" }, } },
-    { "KbdSetCustXt", F(KbdSetCustXt), M_KBDCALLS, R_CODE, T_NONE, 2, { { K_DATA, T_NONE, sizeof(*(PUSHORT)0), "pusTransTbl" }, { K_HANDLE, T_HKBD, 0, "hkbd" }, } },
     { "KbdGetCp", F(KbdGetCp), M_KBDCALLS, R_CODE, T_NONE, 3, { { K_VALUE, T_NONE, 0, "ulReserved" }, { K_DATA, T_NONE, sizeof(*(PUSHORT)0), "pidCP" }, { K_HANDLE, T_HKBD, 0, "hkbd" }, } },
     { "KbdCharIn", F(KbdCharIn), M_KBDCALLS, R_CODE, T_NONE, 3, { { K_DATA, T_NONE, sizeof(*(PKBDKEYINFO)0), "pkbci" }, { K_FLAGS, T_NONE, 0, "fWait" }, { K_HANDLE, T_HKBD, 0, "hkbd" }, } },
     { "KbdSetCp", F(KbdSetCp), M_KBDCALLS, R_CODE, T_NONE, 3, { { K_VALUE, T_NONE, 0, "usReserved" }, { K_VALUE, T_NONE, 0, "pidCP" }, { K_HANDLE, T_HKBD, 0, "hkbd" }, } },

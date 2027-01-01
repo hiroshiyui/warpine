@@ -51,6 +51,7 @@ mark = "stable"
 
 [KBDCALLS]
 mark = "stable"
+KbdSetCustXt = "provisional: no public page describes the table, so that it is kept and not used"
 
 [MOUCALLS]
 mark = "stable"
@@ -204,7 +205,7 @@ WrpIoWait = "retired: WrpIoCollect"
 "os2/os2def.h" = "stable"
 "os2/dos.h" = "stable: mixed, the stubs are provisional"
 "os2/errors.h" = "stable"
-"os2/sub.h" = "stable"
+"os2/sub.h" = "stable: mixed, KbdSetCustXt is provisional"
 "os2/pm.h" = "stable: mixed, the stubs are provisional"
 "os2/pmctl.h" = "stable: mixed, the Workplace Shell's calls (PMWP) are provisional"
 "os2/pmhelp.h" = "stable"

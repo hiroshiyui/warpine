@@ -17,10 +17,13 @@ struct Errors {
     sock: i32,
     /// `HOST_NOT_FOUND` …; 0 for none yet.
     host: u32,
+    /// Set since `begin_call`.
+    sock_set: bool,
+    host_set: bool,
 }
 
 thread_local! {
-    static ERRORS: Cell<Errors> = const { Cell::new(Errors { sock: 0, host: 0 }) };
+    static ERRORS: Cell<Errors> = const { Cell::new(Errors { sock: 0, host: 0, sock_set: false, host_set: false }) };
 }
 
 /// The calling thread's last socket error.
@@ -28,6 +31,11 @@ pub fn sock_error() -> i32 { ERRORS.get().sock }
 
 /// A socket call of this thread failed with `code`.
 pub fn set_sock_error(code: i32) {
+    ERRORS.set(Errors { sock: code, sock_set: true, ..ERRORS.get() });
+}
+
+/// The program sets the error itself (TCPIP32's `set_errno`).
+pub fn store_sock_error(code: i32) {
     ERRORS.set(Errors { sock: code, ..ERRORS.get() });
 }
 
@@ -36,7 +44,19 @@ pub fn host_error() -> u32 { ERRORS.get().host }
 
 /// A name lookup of this thread failed with `code`.
 pub fn set_host_error(code: u32) {
-    ERRORS.set(Errors { host: code, ..ERRORS.get() });
+    ERRORS.set(Errors { host: code, host_set: true, ..ERRORS.get() });
+}
+
+/// A call begins: nothing failed in it yet.
+pub fn begin_call() {
+    ERRORS.set(Errors { sock_set: false, host_set: false, ..ERRORS.get() });
+}
+
+/// What the call since [`begin_call`] failed with: the socket error, and
+/// the resolver's.
+pub fn of_this_call() -> (Option<i32>, Option<u32>) {
+    let e = ERRORS.get();
+    (e.sock_set.then_some(e.sock), e.host_set.then_some(e.host))
 }
 
 #[cfg(test)]
@@ -52,5 +72,12 @@ mod tests {
             set_sock_error(9);
         }).join().unwrap();
         assert_eq!((sock_error(), host_error()), (35, 1));
+        begin_call();
+        assert_eq!(of_this_call(), (None, None));
+        assert_eq!(sock_error(), 35, "the next call leaves it");
+        store_sock_error(0);
+        assert_eq!((sock_error(), of_this_call()), (0, (None, None)));
+        set_sock_error(4);
+        assert_eq!(of_this_call(), (Some(4), None));
     }
 }

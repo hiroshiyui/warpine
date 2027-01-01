@@ -3,10 +3,11 @@
 //! builds each table's invariants after a DOSCALLS call, and the tables
 //! against each other, also at the process's end; and that a call that
 //! failed changed none of them (ADR-0244 rule 4). An error a call gives,
-//! PM's too, is one of its list (ADR-0247, 0249).
+//! PM's, the text console's and a socket's too, is one of its list
+//! (ADR-0247, 0249, 0251).
 
 use super::api_trace::module_for_ordinal;
-use super::call_errors::CallErrors;
+use super::call_errors::{CallErrors, Kind};
 use super::constants::NO_ERROR;
 use super::mutex_ext::MutexExt;
 
@@ -18,17 +19,32 @@ static ERROR_NUMBERS: std::sync::LazyLock<std::collections::BTreeMap<&str, u32>>
 static PM_ERROR_NUMBERS: std::sync::LazyLock<std::collections::BTreeMap<&str, u32>> =
     std::sync::LazyLock::new(|| super::call_errors::numbers(include_str!("../../sdk/include/os2/pmctl.h")));
 
+/// The sockets' errors (`sock_errno`'s, without `SOCBASEERR`), POSIX's names
+/// of them, and the resolver's (`h_errno`'s, and `getaddrinfo`'s).
+static SOCKET_ERROR_NUMBERS: std::sync::LazyLock<std::collections::BTreeMap<&str, u32>> =
+    std::sync::LazyLock::new(|| super::call_errors::numbers(include_str!("../../sdk/include/nerrno.h")));
+static ERRNO_NUMBERS: std::sync::LazyLock<std::collections::BTreeMap<&str, u32>> =
+    std::sync::LazyLock::new(|| super::call_errors::numbers(include_str!("../../sdk/include/errno.h")));
+static RESOLVER_ERROR_NUMBERS: std::sync::LazyLock<std::collections::BTreeMap<&str, u32>> =
+    std::sync::LazyLock::new(|| super::call_errors::numbers(include_str!("../../sdk/include/netdb.h")));
+
 /// What is wrong with the call `name` answering `rc`: nothing for a call
 /// the list has no table of.
-fn unlisted_answer(name: &str, rc: u32) -> Option<String> {
+fn unlisted_answer(name: &str, rc: u32) -> Option<String> { unlisted(name, rc, |_| true) }
+
+/// [`unlisted_answer`] for an error whose name `family` accepts: a socket
+/// call's and the resolver's errors have the same numbers.
+fn unlisted(name: &str, rc: u32, family: impl Fn(&str) -> bool) -> Option<String> {
     let list = match &*CALL_ERRORS { Ok(list) => list, Err(e) => return Some(e.clone()) };
     let table = list.calls.get(name).filter(|t| rc != NO_ERROR && t.any.is_none())?;
-    let numbers: &[_] = match (table.pm, table.answers_codes()) {
-        (true, true) => &[&*ERROR_NUMBERS, &*PM_ERROR_NUMBERS],
-        (true, false) => &[&*PM_ERROR_NUMBERS],
-        _ => &[&*ERROR_NUMBERS],
+    let numbers: &[_] = match (table.kind, table.answers_codes()) {
+        (Kind::Kernel | Kind::Console, _) => &[&*ERROR_NUMBERS],
+        (Kind::Pm, true) => &[&*ERROR_NUMBERS, &*PM_ERROR_NUMBERS],
+        (Kind::Pm | Kind::Gpi, _) => &[&*PM_ERROR_NUMBERS],
+        (Kind::Sockets, _) => &[&*SOCKET_ERROR_NUMBERS, &*RESOLVER_ERROR_NUMBERS],
+        (Kind::WeSockets, _) => &[&*ERRNO_NUMBERS, &*RESOLVER_ERROR_NUMBERS],
     };
-    let mut errors = numbers.iter().flat_map(|n| n.iter()).filter(|&(_, &n)| n == rc).map(|(e, _)| *e).peekable();
+    let mut errors = numbers.iter().flat_map(|n| n.iter()).filter(|&(e, &n)| n == rc && family(e)).map(|(e, _)| *e).peekable();
     let error = *errors.peek().unwrap_or(&"no error of the SDK");
     if errors.any(|e| list.entry(name, e).is_some_and(|e| e.fate.is_given())) { return None; }
     Some(format!("{name} answered {rc} ({error}), which {} does not have for it", super::call_errors::LIST))
@@ -52,6 +68,13 @@ pub(crate) struct Watched {
 /// `WinGetLastError` is looked at after each. PMWIN's and PMGPI's
 /// sub-dispatchers look at theirs themselves ([`super::Loader::pm_checked`]).
 const PM_MODULES: [&str; 5] = ["PMCTLS", "PMSHAPI", "PMSPL", "PMDRAG", "HELPMGR"];
+
+/// The text console's modules: their calls are not in the registry.
+const CONSOLE_MODULES: [&str; 3] = ["VIOCALLS", "KBDCALLS", "MOUCALLS"];
+/// The sockets' modules: a call's error is what it left for `sock_errno`
+/// and `h_errno`, or the `EAI_*` that [`ANSWERS_EAI`] answer.
+const SOCKET_MODULES: [&str; 4] = ["SO32DLL", "TCP32DLL", "TCPIP32", "TCPIP64"];
+const ANSWERS_EAI: [&str; 4] = ["getaddrinfo", "getnameinfo", "tcpip64_getaddrinfo", "tcpip64_getnameinfo"];
 
 /// Calls that may fail (with the error named, or any) and still have ended
 /// or made something, and why.
@@ -129,6 +152,7 @@ impl super::Loader {
     /// [`Self::check_call`] compares with.
     pub(crate) fn watch_call(&self, tid: u32, ordinal: u32) -> Watched {
         if !cfg!(debug_assertions) { return Watched::default(); }
+        if SOCKET_MODULES.contains(&module_for_ordinal(ordinal)) { super::sock_errors::begin_call(); }
         let pm_errors = if PM_MODULES.contains(&module_for_ordinal(ordinal)) { self.shared.pm_errors.sets(tid) } else { 0 };
         Watched { holdings: self.kernel_holdings(ordinal), pm_errors }
     }
@@ -170,6 +194,18 @@ impl super::Loader {
             let code = rc.filter(|_| CALL_ERRORS.as_ref().is_ok_and(|l| l.calls.get(name()).is_some_and(|c| c.answers_codes())));
             if let Some(wrong) = code.and_then(|rc| unlisted_answer(name(), rc)) { panic!("{wrong}"); }
         }
+        // A call cut short (the program's end, its thread killed) or to be
+        // made again: nobody gets its answer.
+        if !self.shutting_down() && !super::interrupt::is_made_again() {
+            let wrong = if CONSOLE_MODULES.contains(&module) {
+                rc.and_then(|rc| unlisted_answer(super::api_trace::ordinal_to_name(ordinal), rc & 0xFFFF))
+            } else if SOCKET_MODULES.contains(&module) {
+                unlisted_socket_error(name(), rc)
+            } else {
+                None
+            };
+            if let Some(wrong) = wrong { panic!("{wrong}"); }
+        }
         if !is_kernel_call(ordinal) { return; }
         self.check_kernel_invariants(ordinal);
         // A call cut short by the program's end: nobody gets its answer.
@@ -181,6 +217,14 @@ impl super::Loader {
         if FAILS_AFTER_A_CHANGE.iter().any(|&(n, code, _)| n == name && code.is_none_or(|c| c == rc)) { return; }
         let now = self.holdings();
         assert!(now == before, "{name} failed with error {rc} and changed what the program holds: {before:?}, now {now:?}");
+    }
+
+    /// A 32-bit program's call of the text console, `ordinal`, made by
+    /// `call`: [`Self::check_call`] after it.
+    pub(crate) fn text_call_checked(&self, tid: u32, ordinal: u32, call: impl FnOnce() -> super::ApiResult) -> super::ApiResult {
+        let result = call();
+        if let super::ApiResult::Normal(rc) = result { self.check_call(tid, ordinal, Watched::default(), Some(rc)); }
+        result
     }
 
     /// PM's call `name` made by `call` on thread `tid`: in debug builds the
@@ -236,6 +280,19 @@ impl super::Loader {
     }
 }
 
+/// What is wrong with what the socket call `name` left for `sock_errno` and
+/// `h_errno` since [`super::sock_errors::begin_call`], and answered (`rc`).
+fn unlisted_socket_error(name: &str, rc: Option<u32>) -> Option<String> {
+    /// BIND's `NETDB_INTERNAL`: "see `errno`", which has its own line.
+    const SEE_ERRNO: u32 = u32::MAX;
+    let (sock, host) = super::sock_errors::of_this_call();
+    let eai = |e: &str| e.starts_with("EAI_");
+    let resolver = |e: &str| !eai(e) && RESOLVER_ERROR_NUMBERS.contains_key(e);
+    sock.and_then(|e| unlisted(name, e as u32, |e| !RESOLVER_ERROR_NUMBERS.contains_key(e)))
+        .or_else(|| host.filter(|&e| e != SEE_ERRNO).and_then(|e| unlisted(name, e, resolver)))
+        .or_else(|| rc.filter(|_| ANSWERS_EAI.contains(&name)).and_then(|e| unlisted(name, e, eai)))
+}
+
 /// Whether `ordinal` is a call on the kernel's tables.
 fn is_kernel_call(ordinal: u32) -> bool {
     matches!(module_for_ordinal(ordinal), "DOSCALLS" | "QUECALLS" | "SESMGR" | "NLS" | "MSG")
@@ -245,15 +302,15 @@ fn is_kernel_call(ordinal: u32) -> bool {
 mod tests {
     use super::super::mutex_ext::MutexExt;
     use super::super::Loader;
-    use super::super::call_errors::{numbers, Fate};
+    use super::super::call_errors::{numbers, Fate, Kind};
     use super::CallErrors;
     use std::collections::BTreeMap;
 
     const LIST_OF_ERRORS: &str = "# x\n[every call]\nERROR_E = \"own: any\"\n[A]\nERROR_X = \"answers: then\"\nERROR_Y = \"never: not here\"\n\
                           [B]\nlike = \"A\"\nERROR_Y = \"own (a_test): there\"\n";
 
-    /// PM's modules in the registry whose stable calls have their tables.
-    const COVERED: [&str; 5] = ["HELPMGR", "PMCTLS", "PMDRAG", "PMSHAPI", "PMSPL"];
+    /// The modules in the registry, besides the kernel's, whose stable calls have their tables.
+    const COVERED: [&str; 9] = ["HELPMGR", "PMCTLS", "PMDRAG", "PMSHAPI", "PMSPL", "SO32DLL", "TCP32DLL", "TCPIP32", "TCPIP64"];
 
     #[test]
     fn gpis_calls_have_their_own_errors_for_all() {
@@ -269,6 +326,8 @@ mod tests {
         assert!(list.calls["C"].any.is_some() && list.calls["D"].any.is_some() && list.calls["A"].any.is_none());
         assert!(CallErrors::parse("[A, A]\n").is_err() && CallErrors::parse("[A]\nany = \"x\"\nany = \"y\"\n").is_err());
         assert_eq!(numbers("#define PMERR_E 0x10\n#define ERROR_F 12\n#define OTHER 3\n"), BTreeMap::from([("ERROR_F", 12), ("PMERR_E", 16)]));
+        assert_eq!(numbers("#define SOCBASEERR 10000\n#define SOCEF (SOCBASEERR+14)\n#define EF 14\n#define E_F 1\n#define NO_DATA 4\n#define EAI_F 4\n"),
+                   BTreeMap::from([("SOCEF", 14), ("EF", 14), ("NO_DATA", 4), ("EAI_F", 4)]));
     }
 
     #[test]
@@ -309,7 +368,7 @@ mod tests {
     /// is named, for a call it has.
     #[test]
     fn a_calls_answers_are_those_of_the_list() {
-        use super::super::{api_marks::Mark, call_errors::is_for_all, descriptors::pm_dispatched};
+        use super::super::{api_marks::Mark, call_errors::is_for_all, descriptors::{pm_dispatched, text_calls}};
         let list = super::CALL_ERRORS.as_ref().expect("targets/call_errors.toml");
         let sources: Vec<String> = std::fs::read_dir("src/loader").unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "rs"))
             .map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
@@ -317,21 +376,33 @@ mod tests {
         let pmwin = pm_dispatched("PMWIN").expect("the PMWIN table");
         let gpi = pm_dispatched("PMGPI").expect("the PMGPI table");
         for (&name, call) in list.calls.iter().filter(|(n, _)| !is_for_all(n)) {
-            let known = if call.gpi { gpi.iter().any(|(n, _)| *n == name) } else if call.pm { super::PM_MODULES.iter().any(|m| registered(m, name)) || pmwin.iter().any(|(n, _)| *n == name) }
-                        else { ["DOSCALLS", "SESMGR", "QUECALLS", "NLS", "MSG"].into_iter().any(|m| registered(m, name)) };
+            let known = match call.kind {
+                Kind::Kernel => ["DOSCALLS", "SESMGR", "QUECALLS", "NLS", "MSG"].into_iter().any(|m| registered(m, name)),
+                Kind::Pm => super::PM_MODULES.iter().any(|m| registered(m, name)) || pmwin.iter().any(|(n, _)| *n == name),
+                Kind::Gpi => gpi.iter().any(|(n, _)| *n == name),
+                Kind::Console => text_calls().any(|(_, n, _)| *n == name),
+                Kind::Sockets => ["SO32DLL", "TCP32DLL", "TCPIP32"].into_iter().any(|m| registered(m, name)),
+                Kind::WeSockets => registered("TCPIP64", name),
+            };
             assert!(known, "{name} is no call");
         }
-        for (name, error, entry) in list.calls.iter().flat_map(|(n, c)| c.errors.iter().map(move |(e, entry)| (n, e, entry))) {
-            let numbers = if error.starts_with("ERROR_") { &*super::ERROR_NUMBERS } else { &*super::PM_ERROR_NUMBERS };
+        for (name, kind, error, entry) in list.calls.iter().flat_map(|(n, c)| c.errors.iter().map(move |(e, entry)| (n, c.kind, e, entry))) {
+            let numbers = match kind {
+                _ if error.starts_with("ERROR_") => &*super::ERROR_NUMBERS,
+                Kind::Sockets | Kind::WeSockets if super::RESOLVER_ERROR_NUMBERS.contains_key(error) => &*super::RESOLVER_ERROR_NUMBERS,
+                Kind::Sockets => &*super::SOCKET_ERROR_NUMBERS,
+                Kind::WeSockets => &*super::ERRNO_NUMBERS,
+                _ => &*super::PM_ERROR_NUMBERS,
+            };
             assert!(numbers.contains_key(error), "{name}: the SDK has no {error}");
             let Some(test) = entry.test else { continue };
             assert!(sources.iter().any(|s| s.contains(&format!("    #[test]\n    fn {test}()"))), "{name} {error}: no test {test}");
         }
-        // Every call of the kernel, of PM's windows and of GPI a program may count on has its table.
+        // Every call of these modules a program may count on has its table.
         let marks = super::super::api_marks::parse(super::super::api_marks::MARKS).unwrap();
         let without: Vec<&str> = super::super::api_registry::all().iter()
             .filter(|e| super::is_kernel_call(e.ordinal) || COVERED.contains(&e.module)).map(|e| (e.module, e.name)).chain(pmwin.iter().map(|(n, _)| ("PMWIN", *n)))
-            .chain(gpi.iter().map(|(n, _)| ("PMGPI", *n)))
+            .chain(gpi.iter().map(|(n, _)| ("PMGPI", *n))).chain(text_calls().map(|&(m, n, _)| (m, n)))
             .filter(|(module, name)| marks.iter().find(|t| t.name == *module).and_then(|t| t.of(name)).is_some_and(|(m, _)| m == Mark::Stable))
             .map(|(_, n)| n).filter(|n| !list.calls.contains_key(n)).collect();
         assert_eq!(without, [""; 0], "stable, and not in {}", super::super::call_errors::LIST);
@@ -340,6 +411,18 @@ mod tests {
         assert!(wrong("DosClose", 2).unwrap().contains("DosClose answered 2 (ERROR_FILE_NOT_FOUND)"), "never given");
         assert!(wrong("DosDupHandle", 9999).unwrap().contains("no error of the SDK"));
         for (name, error) in [("WinShowWindow", 0x1001), ("WinDispatchMsg", 0x1F04), ("WinIsRectEmpty", 0x1003)] { assert_eq!(wrong(name, error), None); }
+        // A socket's, the resolver's and `getaddrinfo`'s errors with the same number.
+        let left = |name, sock: i32, host, rc| {
+            super::super::sock_errors::begin_call();
+            if sock != 0 { super::super::sock_errors::set_sock_error(sock); }
+            if host != 0 { super::super::sock_errors::set_host_error(host); }
+            super::unlisted_socket_error(name, Some(rc))
+        };
+        for (name, sock, host, rc) in [("recv", 4, 0, u32::MAX), ("gethostbyname", 65, 1, 0), ("getaddrinfo", 0, 0, 8), ("recv", 0, 0, 8), ("tcpip64_recv", 9, 0, u32::MAX)] {
+            assert_eq!(left(name, sock, host, rc), None, "{name}");
+        }
+        assert!(left("listen", 13, 0, u32::MAX).unwrap().contains("listen answered 13 (SOCEACCES)"));
+        assert!(left("listen", 0, 1, u32::MAX).unwrap().contains("HOST_NOT_FOUND") && left("getaddrinfo", 0, 0, 77).is_some());
         assert!(wrong("WinShowWindow", 0x101B).unwrap().contains("WinShowWindow answered 4123 (PMERR_INVALID_HPTR)"));
     }
 

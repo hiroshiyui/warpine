@@ -88,13 +88,13 @@ impl super::Loader {
                     self.handle_pmgpi_call(vcpu, vcpu_id, o - PMGPI_BASE)
                 }
                 o if (KBDCALLS_BASE..VIOCALLS_BASE).contains(&o) => {
-                    self.handle_kbdcalls(vcpu, vcpu_id, o - KBDCALLS_BASE)
+                    self.text_call_checked(vcpu_id, o, || self.handle_kbdcalls(vcpu, vcpu_id, o - KBDCALLS_BASE))
                 }
                 o if (VIOCALLS_BASE..SESMGR_BASE).contains(&o) => {
-                    self.handle_viocalls(vcpu, vcpu_id, o - VIOCALLS_BASE)
+                    self.text_call_checked(vcpu_id, o, || self.handle_viocalls(vcpu, vcpu_id, o - VIOCALLS_BASE))
                 }
                 o if (MOUCALLS_BASE..PMSHAPI_BASE).contains(&o) => {
-                    self.handle_moucalls(vcpu, vcpu_id, o - MOUCALLS_BASE)
+                    self.text_call_checked(vcpu_id, o, || self.handle_moucalls(vcpu, vcpu_id, o - MOUCALLS_BASE))
                 }
                 // A call of Warpine's own that ended (ADR-0246).
                 o if let Some(name) = api_registry::retired(o) => {

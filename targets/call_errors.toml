@@ -9,17 +9,19 @@
 #   ERROR = "unsaid: what"    the page names no case; what Warpine does
 #   like = "Call"             the errors of that call, and those listed here
 #
-# The sample `kernel_errors` shows each error a call gives, a line each; one
-# that no program can provoke names the unit test that does: "answers
-# (test_name): when". A call `like` another shows one at least, and what it
-# shows holds for the other. [every call] is for all of them.
+# The samples `kernel_errors`, `pm_errors`, `console_errors` and
+# `socket_errors` show each error a call gives, a line each; one that no
+# program can provoke names the unit test that does: "answers (test_name):
+# when". A call `like` another shows one at least, and what it shows holds for
+# the other. [every call] is for all of the kernel's, and each kind of calls
+# after them begins with such a table of its own.
 #
 # `cargo test` holds the sample's lines and this list against each other, a
 # debug build ends the program when a listed call answers an error that its
 # table does not have (`table_checks.rs`), and `gen_compat render` makes the
 # manual's list from it. The calls on files, memory, modules, programs,
 # threads, sessions, semaphores, timers, pipes, queues, languages and
-# messages are here; PM's follow, with their own rules.
+# messages are here; PM's, the text console's and the sockets' follow.
 
 [every call]
 ERROR_INVALID_PARAMETER = "own: a pointer the program has no memory at"
@@ -3120,3 +3122,959 @@ PMERR_INV_METAFILE_LENGTH = "answers: a negative length; no memory at them"
 PMERR_INV_METAFILE_OFFSET = "answers: a negative place, or one past the end"
 PMERR_METAFILE_IN_USE = "never: a metafile has its handle once it is recorded"
 PMERR_METAFILE_LIMIT_EXCEEDED = "own (a_metafiles_bits_are_read_and_set): more bytes than a process may keep half set, or a picture there is no room for"
+
+# The text console's calls: VIOCALLS, KBDCALLS and MOUCALLS (ADR-0251),
+# which `console_errors` shows. The headers call the page's
+# ERROR_MOUSE_INV_MODULE_PT `ERROR_MOUSE_INV_MODULE`, and its
+# ERROR_MOUSE_NO_DATA `NO_ERROR_MOUSE_NO_DATA`: an empty queue is no error,
+# `MouReadEventQue` gives a record of zeros then.
+
+[every console call]
+ERROR_INVALID_PARAMETER = "own (refused_calls_answer_as_their_module_fails): a WE program's pointer to a place the call cannot take, or has no memory at"
+ERROR_NOT_ENOUGH_MEMORY = "own (refused_calls_answer_as_their_module_fails): no memory for the screen's buffer, or for a copy of a WE program's"
+ERROR_VIO_DETACHED = "answers (a_detached_process_has_no_screen): a detached program, which has no screen; its presentation spaces work"
+ERROR_KBD_DETACHED = "answers (a_detached_process_has_no_keyboard): a detached program, which has no keyboard"
+ERROR_MOU_DETACHED = "answers (a_detached_process_has_no_mouse): a detached program, which has no mouse"
+ERROR_VIO_ILLEGAL_DURING_POPUP = "answers (a_pop_up_allows_the_calls_its_page_lists): the program's pop-up is open, and `VioPopUp`'s page does not allow the call then"
+ERROR_VIO_MODE = "never: every mode is a text mode, and the call works in each"
+ERROR_VIO_EXTENDED_SG = "never: the call works wherever the program's text is shown"
+ERROR_KBD_EXTENDED_SG = "never: the call works wherever the program's text is shown"
+ERROR_MOU_EXTENDED_SG = "never: the call works wherever the program's text is shown"
+ERROR_KBD_KEYBOARD_BUSY = "never: a call waits its turn, and a keyboard bound to another handle is `ERROR_KBD_FOCUS_REQUIRED`"
+ERROR_MOUSE_NO_CONSOLE = "never: a program without a window gets no mouse from `MouOpen`"
+ERROR_MOUSE_NO_DEVICE = "never: an opened mouse stays there"
+
+# The screen.
+
+[VioWrtCellStr, VioWrtCharStr, VioWrtCharStrAtt, VioWrtNAttr, VioWrtNCell, VioWrtNChar, VioReadCellStr, VioReadCharStr]
+ERROR_VIO_ROW = "answers: a row below the screen"
+ERROR_VIO_COL = "answers: a column beyond it"
+ERROR_VIO_INVALID_HANDLE = "answers: neither 0 nor a presentation space"
+ERROR_VIO_INVALID_PARMS = "answers: no memory at a pointer"
+
+[VioSetCurPos]
+ERROR_VIO_ROW = "answers: a row below the screen"
+ERROR_VIO_COL = "answers: a column beyond it"
+ERROR_VIO_INVALID_HANDLE = "answers: neither 0 nor a presentation space"
+ERROR_VIO_INVALID_PARMS = "never: a wrong place is a wrong row or column"
+
+[VioCheckCharType]
+ERROR_VIO_ROW = "own: a row below the screen"
+ERROR_VIO_COL = "own: a column beyond it"
+ERROR_VIO_INVALID_HANDLE = "own: neither 0 nor a presentation space"
+ERROR_VIO_INVALID_PARMS = "own: no memory for the type"
+
+[VioScrollUp, VioScrollDn, VioScrollLf, VioScrollRt]
+ERROR_VIO_ROW = "never: a row below the screen is its last"
+ERROR_VIO_COL = "never: a column beyond the screen is its last"
+ERROR_VIO_INVALID_HANDLE = "answers: neither 0 nor a presentation space"
+ERROR_VIO_INVALID_PARMS = "answers: no cell to fill with"
+
+[VioWrtTTY]
+ERROR_VIO_INVALID_HANDLE = "answers: neither 0 nor a presentation space"
+ERROR_VIO_INVALID_PARMS = "answers: no memory at the text"
+
+[VioGetCurPos, VioGetCurType, VioGetAnsi]
+ERROR_VIO_INVALID_HANDLE = "answers: neither 0 nor a presentation space"
+ERROR_VIO_INVALID_PARMS = "answers: no memory for the answer"
+
+[VioSetCurType]
+ERROR_VIO_WIDTH = "answers: a width over 1"
+ERROR_VIO_INVALID_HANDLE = "answers: neither 0 nor a presentation space"
+ERROR_VIO_INVALID_PARMS = "answers: a scan line no cell has, or no record"
+
+[VioSetAnsi]
+ERROR_VIO_INVALID_HANDLE = "answers: neither 0 nor a presentation space"
+ERROR_VIO_INVALID_PARMS = "answers: neither `ANSI_ON` nor `ANSI_OFF`"
+
+[VioGetMode]
+ERROR_VIO_INVALID_HANDLE = "answers: neither 0 nor a presentation space"
+ERROR_VIO_INVALID_LENGTH = "answers: `cb` is under 2"
+ERROR_VIO_INVALID_PARMS = "answers: no record"
+
+[VioSetMode]
+ERROR_VIO_MODE = "answers: a graphics mode, colours other than 16, or more rows or columns than a screen may have"
+ERROR_VIO_INVALID_HANDLE = "answers: a handle other than 0"
+ERROR_VIO_INVALID_LENGTH = "answers: `cb` is under 3"
+ERROR_VIO_INVALID_PARMS = "answers: a reserved bit of `fbType`, or no record"
+ERROR_VIO_FONT = "never: there is a font for every mode"
+ERROR_VIO_USER_FONT = "never: a mode of other cells drops the program's font"
+
+[VioGetConfig]
+ERROR_VIO_INVALID_HANDLE = "answers: neither 0 nor a presentation space"
+ERROR_VIO_INVALID_LENGTH = "answers: `cb` is under 2"
+ERROR_VIO_INVALID_PARMS = "answers: another configuration than the current and the primary one, or no record"
+
+[VioGetState, VioSetState]
+ERROR_VIO_INVALID_HANDLE = "answers: another handle than the call takes"
+ERROR_VIO_INVALID_LENGTH = "answers: `cb` is not the request's"
+ERROR_VIO_INVALID_PARMS = "answers: a request other than for the palette, the overscan and the intensity, more registers than 16, or no record"
+
+[VioGetCp]
+ERROR_VIO_INVALID_HANDLE = "answers: neither 0 nor a presentation space"
+ERROR_VIO_INVALID_PARMS = "answers: the reserved word is not 0, or no memory for the answer"
+ERROR_VIO_USER_FONT = "never: the screen has a code page beside the program's font"
+
+[VioSetCp]
+ERROR_VIO_BAD_CP = "answers: no such code page"
+ERROR_VIO_NO_CP = "never: every code page is there, prepared or not"
+ERROR_VIO_NA_CP = "never: every code page can be used at once"
+ERROR_VIO_INVALID_HANDLE = "answers: a handle other than 0"
+ERROR_VIO_INVALID_PARMS = "answers: the reserved word is not 0"
+
+[VioGetFont]
+ERROR_VIO_FONT = "answers: a font of the ROM of a size it does not have"
+ERROR_VIO_INVALID_HANDLE = "own: neither 0 nor a presentation space"
+ERROR_VIO_INVALID_LENGTH = "answers: `cb` is under 14, or the place for the font is too small"
+ERROR_VIO_INVALID_PARMS = "answers: another request than 0 and 1, or no record"
+
+[VioSetFont]
+ERROR_VIO_FONT = "answers: a font of other cells than the screen's"
+ERROR_VIO_USER_FONT = "never: a new font replaces the program's last one"
+ERROR_VIO_INVALID_HANDLE = "answers: a handle other than 0"
+ERROR_VIO_INVALID_LENGTH = "answers: `cb` is under 14, or the font too short"
+ERROR_VIO_INVALID_PARMS = "answers: no record, or no font"
+
+[VioGetBuf]
+ERROR_VIO_INVALID_HANDLE = "answers: a handle other than 0"
+ERROR_VIO_INVALID_PARMS = "answers: no memory for the answer"
+
+[VioShowBuf]
+ERROR_VIO_INVALID_HANDLE = "answers: a handle other than 0"
+ERROR_VIO_INVALID_PARMS = "answers: cells beyond the buffer"
+
+[VioGetPhysBuf]
+ERROR_VIO_EXTENDED_SG = "answers: always; no program gets at a display's memory"
+ERROR_VIO_PTR = "never: the call fails before it looks"
+ERROR_VIO_IN_BG = "never: the call fails before it looks"
+ERROR_VIO_INVALID_HANDLE = "never: the call fails before it looks"
+
+[VioPrtSc, VioPrtScToggle]
+ERROR_VIO_SMG_ONLY = "answers: always; the call is the system's"
+ERROR_VIO_INVALID_HANDLE = "never: the call fails before it looks"
+
+# The screen's keeper: saving, restoring, pop-ups and the lock.
+
+[VioSavRedrawWait]
+ERROR_VIO_FUNCTION_OWNED = "answers: another thread waits, or keeps the function"
+ERROR_VIO_RETURN = "answers: `VioSavRedrawUndo` ended the wait"
+ERROR_VIO_INVALID_HANDLE = "answers: a handle other than 0"
+ERROR_VIO_INVALID_PARMS = "answers: a request other than 0 and 1, or no memory for the answer"
+
+[VioSavRedrawUndo]
+ERROR_VIO_NO_SAVE_RESTORE_THD = "answers: no thread waits or keeps the function"
+ERROR_VIO_FUNCTION_OWNED = "never: another program has a screen and waits of its own"
+ERROR_VIO_INVALID_HANDLE = "own: a handle other than 0"
+ERROR_VIO_INVALID_PARMS = "answers: an indicator other than 0 and 1"
+
+[VioModeWait]
+ERROR_VIO_FUNCTION_OWNED = "answers: another thread waits, or keeps the function"
+ERROR_VIO_RETURN = "answers: `VioModeUndo` ended the wait"
+ERROR_VIO_INVALID_PARMS = "answers: a request other than 0, the reserved word is not 0, or no memory for the answer"
+ERROR_SCS_INVALID_FUNCTION = "unsaid: another request is `ERROR_VIO_INVALID_PARMS`"
+ERROR_VIO_NO_SAVE_RESTORE_THD = "unsaid: the call does not ask for a thread in `VioSavRedrawWait`"
+
+[VioModeUndo]
+ERROR_VIO_NO_MODE_THREAD = "answers: no thread waits or keeps the function"
+ERROR_VIO_BAD_RESERVE = "answers: the reserved word is not 0"
+ERROR_VIO_FUNCTION_OWNED = "never: another program has a screen and waits of its own"
+ERROR_VIO_INVALID_PARMS = "answers: an indicator other than 0 and 1"
+
+[VioPopUp]
+ERROR_VIO_EXISTING_POPUP = "answers: a pop-up is open, and the call is not to wait"
+ERROR_VIO_TRANSPARENT_POPUP = "answers: a transparent pop-up while a thread waits in `VioSavRedrawWait`"
+ERROR_VIO_NO_POPUP = "unsaid: a pop-up that cannot be opened has one of the other errors"
+ERROR_VIO_INVALID_PARMS = "answers: a reserved bit, or no memory at the options"
+ERROR_VIO_INVALID_HANDLE = "own: a handle other than 0"
+ERROR_VIO_DETACHED = "own: a detached program; it has no window to open a pop-up in"
+
+[VioEndPopUp]
+ERROR_VIO_NO_POPUP = "answers: no pop-up is open"
+ERROR_VIO_INVALID_HANDLE = "answers: a handle other than 0"
+ERROR_VIO_INVALID_PARMS = "never: a wrong handle is `ERROR_VIO_INVALID_HANDLE`"
+
+[VioScrLock]
+ERROR_VIO_WAIT_FLAG = "answers: neither 0 nor 1"
+ERROR_VIO_LOCK = "answers: another thread has locked the screen, and the call is to wait"
+ERROR_VIO_INVALID_HANDLE = "answers: a handle other than 0"
+ERROR_VIO_INVALID_PARMS = "answers: no memory for the answer"
+
+[VioScrUnLock]
+ERROR_VIO_UNLOCK = "answers: the screen is not locked"
+ERROR_VIO_INVALID_HANDLE = "answers: a handle other than 0"
+ERROR_VIO_INVALID_PARMS = "never: a wrong handle is `ERROR_VIO_INVALID_HANDLE`"
+
+# Presentation spaces.
+
+[VioCreatePS]
+ERROR_VIO_INVALID_PARMS = "answers: no rows or columns or too many, another format than 0 with one attribute, a reserved handle, or no memory for the handle"
+ERROR_VIO_INVALID_HANDLE = "unsaid: a reserved handle is `ERROR_VIO_INVALID_PARMS`"
+
+[VioDestroyPS]
+ERROR_VIO_INVALID_HANDLE = "answers: no presentation space"
+ERROR_VIO_ASSOCIATED_DC = "answers (an_associated_space_is_neither_destroyed_nor_tied_again): it is associated with a window"
+ERROR_VIO_INVALID_PARMS = "never: a wrong handle is `ERROR_VIO_INVALID_HANDLE`"
+
+[VioAssociate]
+ERROR_VIO_INVALID_HANDLE = "answers: no presentation space"
+ERROR_VIO_INVALID_PARMS = "answers: no device context of a window"
+ERROR_VIO_ASSOCIATED_DC = "answers (an_associated_space_is_neither_destroyed_nor_tied_again): the space or the window is associated already"
+ERROR_VIO_NOT_PRES_MGR_SG = "never: every program may have windows"
+
+[VioSetDeviceCellSize]
+ERROR_VIO_INVALID_HANDLE = "answers: no presentation space"
+ERROR_VIO_INVALID_PARMS = "answers: a height or width of 0"
+
+[VioGetDeviceCellSize]
+ERROR_VIO_INVALID_HANDLE = "own: no presentation space"
+ERROR_VIO_INVALID_PARMS = "own: no memory for the answer"
+
+[VioGetOrg]
+ERROR_VIO_INVALID_HANDLE = "answers: no presentation space"
+ERROR_VIO_INVALID_PARMS = "answers: no memory for the answer"
+
+[VioSetOrg]
+ERROR_VIO_ROW = "answers: a row below the space"
+ERROR_VIO_COL = "answers: a column beyond it"
+ERROR_VIO_INVALID_HANDLE = "answers: no presentation space"
+ERROR_VIO_INVALID_PARMS = "never: a wrong place is a wrong row or column"
+
+[VioShowPS]
+ERROR_VIO_INVALID_HANDLE = "own: neither 0 nor a presentation space"
+ERROR_VIO_INVALID_PARMS = "own: a cell beyond the space, or a height or width of 0"
+
+# The keyboard.
+
+[KbdCharIn]
+ERROR_KBD_INVALID_IOWAIT = "answers: neither `IO_WAIT` nor `IO_NOWAIT`"
+ERROR_KBD_INVALID_HANDLE = "answers: no such handle"
+ERROR_KBD_FOCUS_REQUIRED = "answers: the keyboard is bound to another handle, and the call is not to wait or the thread bound it itself"
+ERROR_KBD_PARAMETER = "own: no memory for the key"
+ERROR_KBD_NO_DEVICE = "own (test_kbd_char_in_waiting_at_end_of_input_ends_the_process): the end of piped input, at which the program ends"
+ERROR_INVALID_FUNCTION = "own (a_kbd_char_in_waiting_for_a_key_ends_with_the_process): the program or the thread is ended during the wait"
+
+[KbdStringIn]
+ERROR_KBD_INVALID_IOWAIT = "answers: neither `IO_WAIT` nor `IO_NOWAIT`"
+ERROR_KBD_INVALID_HANDLE = "answers: no such handle"
+ERROR_KBD_FOCUS_REQUIRED = "answers: the keyboard is bound to another handle, and the call is not to wait or the thread bound it itself"
+ERROR_KBD_PARAMETER = "answers: no memory for the line or its lengths"
+ERROR_KBD_INVALID_LENGTH = "never: more than 255 bytes are 255"
+ERROR_KBD_NO_DEVICE = "own (test_kbd_string_in_at_end_of_input): the end of piped input, at which the program ends"
+
+[KbdPeek]
+ERROR_KBD_INVALID_HANDLE = "answers: no such handle"
+ERROR_KBD_FOCUS_REQUIRED = "answers: the keyboard is bound to another handle"
+ERROR_KBD_INVALID_IOWAIT = "never: the call has no such flag"
+ERROR_KBD_PARAMETER = "own: no memory for the key"
+
+[KbdFlushBuffer]
+ERROR_KBD_INVALID_HANDLE = "answers: no such handle"
+ERROR_KBD_FOCUS_REQUIRED = "answers: the keyboard is bound to another handle; the default one, 0, waits for another thread's bond"
+
+[KbdGetFocus]
+ERROR_KBD_INVALID_HANDLE = "answers: no such handle"
+ERROR_KBD_FOCUS_ALREADY_ACTIVE = "answers: the keyboard is bound, and the call is not to wait or the thread bound it itself"
+ERROR_KBD_INVALID_IOWAIT = "own: neither `IO_WAIT` nor `IO_NOWAIT`"
+
+[KbdFreeFocus]
+ERROR_KBD_INVALID_HANDLE = "answers: no such handle"
+ERROR_KBD_FOCUS_REQUIRED = "answers: the keyboard is not bound to it"
+
+[KbdOpen]
+ERROR_KBD_NO_MORE_HANDLE = "answers: the program has as many as it may"
+ERROR_KBD_CANNOT_CREATE_KCB = "never: there is room for every handle a program may have"
+ERROR_KBD_PARAMETER = "own: no memory for the handle"
+
+[KbdClose]
+ERROR_KBD_INVALID_HANDLE = "answers: no such handle, or the default one, 0"
+
+[KbdGetStatus]
+ERROR_KBD_INVALID_LENGTH = "answers: `cb` is not 10"
+ERROR_KBD_INVALID_HANDLE = "answers: no such handle"
+ERROR_KBD_FOCUS_REQUIRED = "never: only what reads keys or drops them needs the keyboard"
+ERROR_KBD_PARAMETER = "answers: no record"
+
+[KbdSetStatus]
+ERROR_KBD_INVALID_LENGTH = "answers: `cb` is not 10"
+ERROR_KBD_INVALID_ECHO_MASK = "answers: echo on and off at once"
+ERROR_KBD_INVALID_INPUT_MASK = "answers: binary and ASCII mode at once, or the reports of shift keys"
+ERROR_KBD_INVALID_HANDLE = "answers: no such handle"
+ERROR_KBD_FOCUS_REQUIRED = "never: only what reads keys or drops them needs the keyboard"
+ERROR_KBD_PARAMETER = "own: a reserved bit, or no record"
+
+[KbdGetCp]
+ERROR_KBD_PARAMETER = "answers: the reserved word is not 0, or no memory for the answer"
+ERROR_KBD_INVALID_HANDLE = "answers: no such handle"
+ERROR_KBD_FOCUS_REQUIRED = "never: only what reads keys or drops them needs the keyboard"
+
+[KbdSetCp]
+ERROR_KBD_INVALID_CODEPAGE = "answers: no such code page"
+ERROR_KBD_INVALID_HANDLE = "answers: no such handle"
+ERROR_KBD_FOCUS_REQUIRED = "never: only what reads keys or drops them needs the keyboard"
+ERROR_KBD_PARAMETER = "own: the reserved word is not 0"
+
+[KbdXlate]
+ERROR_KBD_INVALID_HANDLE = "answers: no such handle"
+ERROR_KBD_FOCUS_REQUIRED = "never: only what reads keys or drops them needs the keyboard"
+ERROR_KBD_INVALID_LENGTH = "never: the record has no length"
+ERROR_KBD_PARAMETER = "own: no record"
+
+[KbdGetHWID]
+ERROR_KBD_PARAMETER = "answers: `cb` is under 2, or no record"
+ERROR_KBD_INVALID_HANDLE = "answers: no such handle"
+
+[KbdSetHWID]
+ERROR_KBD_PARAMETER = "own: `cb` is under 4, or no record"
+ERROR_KBD_INVALID_HANDLE = "own: no such handle"
+
+[KbdSetFgnd]
+
+[KbdSynch, MouSynch]
+ERROR_SEM_TIMEOUT = "never: the call does not wait"
+
+# The mouse.
+
+[MouOpen]
+ERROR_MOUSE_NO_DEVICE = "answers (mou_open_needs_a_display_and_an_output_pointer): the program has no window"
+ERROR_MOUSE_INV_MODULE = "answers: another driver than the system's"
+ERROR_MOUSE_INV_PARMS = "own: no memory for the handle"
+
+[MouReadEventQue]
+ERROR_MOUSE_INV_PARMS = "answers: another wait flag than 0 and 1 on an empty queue, or no memory for the event"
+ERROR_MOUSE_INV_HANDLE = "own: not the handle of the open mouse"
+ERROR_MOUSE_NO_DEVICE = "answers (read_event_que_with_wait_ends_on_exit): the program or the thread is ended during the wait"
+
+[MouFlushQue, MouDrawPtr, MouClose]
+ERROR_MOUSE_INV_HANDLE = "own: not the handle of the open mouse"
+
+[MouGetPtrShape, MouSetPtrShape, MouSetPtrPos, MouSetScaleFact, MouSetDevStatus, MouRemovePtr]
+ERROR_MOUSE_INV_PARMS = "answers: a value out of its range, or no memory at a pointer"
+ERROR_MOUSE_INV_HANDLE = "own: not the handle of the open mouse"
+
+[MouGetPtrPos, MouGetNumMickeys, MouGetNumButtons, MouGetNumQueEl, MouGetEventMask, MouGetScaleFact, MouGetDevStatus, MouGetHotKey]
+ERROR_MOUSE_INV_PARMS = "own: no memory for the answer"
+ERROR_MOUSE_INV_HANDLE = "own: not the handle of the open mouse"
+
+[MouSetEventMask]
+ERROR_MOUSE_INV_MASK = "own: a reserved bit"
+ERROR_MOUSE_INV_PARMS = "own: no memory at the mask"
+ERROR_MOUSE_INV_HANDLE = "own: not the handle of the open mouse"
+
+[MouSetHotKey]
+ERROR_MOUSE_INV_PARMS = "own: another button than 1 to 3, or no memory at them"
+ERROR_MOUSE_INV_HANDLE = "own: not the handle of the open mouse"
+
+[MouGetThreshold, MouSetThreshold]
+ERROR_MOUSE_INV_PARMS = "answers: a length under 10, or no record"
+ERROR_MOUSE_INV_HANDLE = "own: neither 0 nor the handle of the open mouse"
+
+[MouRegister]
+ERROR_MOUSE_REGISTER = "answers: always; no program replaces the system's calls"
+ERROR_MOUSE_INVALID_ASCIIZ = "never: the call fails before it looks"
+ERROR_MOUSE_INVALID_MASK = "never: the call fails before it looks"
+
+[MouDeRegister]
+ERROR_MOUSE_DEREGISTER = "answers: always; no program has replaced a call"
+
+[MouInitReal]
+ERROR_MOUSE_SMG_ONLY = "answers: always; the call is the system's"
+
+# Putting a program's own calls in the place of the system's: each refuses.
+
+[VioRegister]
+ERROR_VIO_REGISTER = "answers (replacing_a_text_call_is_refused): always; no program replaces the system's calls"
+ERROR_VIO_INVALID_MASK = "never: the call fails before it looks"
+ERROR_VIO_INVALID_ASCIIZ = "never: the call fails before it looks"
+
+[VioGlobalReg]
+ERROR_VIO_REGISTER = "answers (replacing_a_text_call_is_refused): always; no program replaces the system's calls"
+ERROR_VIO_INVALID_MASK = "never: the call fails before it looks"
+ERROR_VIO_INVALID_ASCIIZ = "never: the call fails before it looks"
+
+[VioDeRegister]
+ERROR_VIO_DEREGISTER = "answers (replacing_a_text_call_is_refused): always; no program has replaced a call"
+
+[KbdRegister]
+ERROR_KBD_REGISTER = "answers (replacing_a_text_call_is_refused): always; no program replaces the system's calls"
+ERROR_KBD_INVALID_ASCIIZ = "never: the call fails before it looks"
+ERROR_KBD_INVALID_MASK = "never: the call fails before it looks"
+
+[KbdDeRegister]
+ERROR_KBD_DEREGISTER = "answers (replacing_a_text_call_is_refused): always; no program has replaced a call"
+
+# A 32-bit program's socket calls: SO32DLL, TCP32DLL and TCPIP32 (ADR-0251),
+# which `socket_errors` shows. A call's error is what `sock_errno` gives after
+# it, a name lookup's what `tcp_h_errno` gives; `getaddrinfo` and
+# `getnameinfo` answer theirs. `send_file`'s and `accept_and_recv`'s pages
+# name them as BSD does (`EFAULT`): they are the same errors here. Four of
+# theirs have no number in `<nerrno.h>` and never happen: `EINTRNODATA` and
+# `ENOREUSE`, of a connection or socket taken again, and `ENOSR` and
+# `EPROTO`, of System V's streams.
+
+[every socket call]
+SOCENOBUFS = "answers (test_errno_to_soce_bsd_extensions): the host, or the program's memory, has no room for the call"
+SOCENOMEM = "own (test_errno_to_soce_identical_low_values): the host is out of memory"
+SOCEIO = "own (test_errno_to_soce_identical_low_values): the host's device failed"
+SOCEPERM = "own (test_errno_to_soce_identical_low_values): the host's firewall or its rights forbid it"
+SOCENETDOWN = "own (test_errno_to_soce_bsd_extensions): the host's network is down"
+SOCENETUNREACH = "own (test_errno_to_soce_bsd_extensions): the host has no way to the network; also what became of an earlier packet, which the socket's next call tells"
+SOCENETRESET = "own (test_errno_to_soce_bsd_extensions): the network dropped the connection, which the socket's next call tells"
+SOCEHOSTDOWN = "own (test_errno_to_soce_bsd_extensions): the other machine is down, which the socket's next call tells"
+SOCEHOSTUNREACH = "own (test_errno_to_soce_bsd_extensions): there is no way to the other machine, which the socket's next call tells"
+SOCETIMEDOUT = "own (test_errno_to_soce_bsd_extensions): the other side stopped to answer, which the socket's next call tells"
+SOCECONNREFUSED = "own (test_errno_to_soce_bsd_extensions): nobody took an earlier datagram or connection, which the socket's next call tells"
+SOCECONNRESET = "own (test_errno_to_soce_bsd_extensions): the other side broke the connection, which the socket's next call tells"
+SOCECONNABORTED = "own (test_errno_to_soce_bsd_extensions): the connection was given up, which the socket's next call tells"
+
+# A socket's making, naming and end.
+
+[socket]
+SOCEMFILE = "answers (no_free_number_fails_every_maker): the program has as many sockets as it can"
+SOCEPROTONOSUPPORT = "answers: a protocol that is not the type's"
+SOCEPFNOSUPPORT = "answers: a family other than `AF_INET` and `AF_INET6`"
+SOCESOCKTNOSUPPORT = "answers: a type other than a stream, datagrams and raw"
+SOCEINVAL = "own: a protocol's number that no protocol has"
+SOCEACCES = "own (test_errno_to_soce_identical_low_values): a raw socket the host does not allow"
+
+[bind]
+SOCENOTSOCK = "answers: no such socket"
+SOCEFAULT = "answers: no memory at the address"
+SOCEINVAL = "answers: the socket has an address already, or the length is too short for one"
+SOCEAFNOSUPPORT = "answers: an address of another family"
+SOCEADDRINUSE = "answers: another socket has it"
+SOCEADDRNOTAVAIL = "answers: no address of this machine"
+SOCEACCES = "own (test_errno_to_soce_identical_low_values): a port the host or the package's grants keep from the program"
+
+[connect]
+SOCENOTSOCK = "answers: no such socket"
+SOCEFAULT = "answers: no memory at the address"
+SOCEINVAL = "answers: the length is too short for an address"
+SOCEAFNOSUPPORT = "answers: an address of another family"
+SOCEALREADY = "answers: the non-blocking socket is connecting already"
+SOCEINPROGRESS = "answers: a non-blocking socket begins to connect"
+SOCEISCONN = "answers: the socket is connected"
+SOCEOPNOTSUPP = "answers: the socket listens"
+SOCECONNREFUSED = "answers: nobody listens there"
+SOCEINTR = "answers: `so_cancel` or a signal while it waits; the connection goes on"
+SOCEADDRNOTAVAIL = "answers (test_errno_to_soce_bsd_extensions): the host has no free port for this end"
+SOCENETUNREACH = "answers (test_errno_to_soce_bsd_extensions): the host has no way to the network"
+SOCETIMEDOUT = "answers (test_errno_to_soce_bsd_extensions): the other side does not answer"
+SOCEACCES = "own: a broadcast address, without `SO_BROADCAST`"
+
+[listen]
+SOCENOTSOCK = "answers: no such socket"
+SOCEOPNOTSUPP = "answers: a socket for datagrams"
+SOCEINVAL = "own: the socket is connected"
+SOCEADDRINUSE = "own: another socket listens at the address"
+
+[accept]
+SOCENOTSOCK = "answers: no such socket"
+SOCEFAULT = "answers: no memory for the address or its length"
+SOCEINTR = "answers: `so_cancel` or a signal while it waits"
+SOCEINVAL = "answers: the socket does not listen"
+SOCEOPNOTSUPP = "answers: a socket for datagrams"
+SOCEWOULDBLOCK = "answers: a non-blocking socket, and nobody connects"
+SOCECONNABORTED = "answers (test_errno_to_soce_bsd_extensions): the connection was given up before it was accepted"
+SOCEMFILE = "own (no_free_number_fails_every_maker): the program has as many sockets as it can"
+
+[getpeername]
+SOCENOTSOCK = "answers: no such socket"
+SOCEFAULT = "answers: no memory for the address or its length"
+SOCENOTCONN = "answers: the socket is not connected"
+
+[getsockname]
+SOCENOTSOCK = "answers: no such socket"
+SOCEFAULT = "answers: no memory for the address or its length"
+
+[getsockopt]
+SOCENOTSOCK = "answers: no such socket"
+SOCEFAULT = "answers: no memory for the value or its length"
+SOCENOPROTOOPT = "answers: an option or a level Warpine does not have"
+SOCEADDRINUSE = "never: a query takes no address"
+
+[setsockopt]
+SOCENOTSOCK = "answers: no such socket"
+SOCEFAULT = "answers: no memory at the value"
+SOCEACCES = "own (test_errno_to_soce_identical_low_values): `SO_DEBUG`, which the host keeps for its administrator"
+SOCENOPROTOOPT = "answers: an option or a level Warpine does not have"
+SOCEADDRINUSE = "answers: the socket is in the multicast group already"
+SOCEINVAL = "answers: a value of the wrong length, or one the option cannot have"
+SOCEADDRNOTAVAIL = "own: a multicast group to leave that the socket is not in"
+
+[shutdown]
+SOCENOTSOCK = "answers: no such socket"
+SOCEINVAL = "answers: neither 0, 1 nor 2"
+SOCENOTCONN = "own: the socket is not connected"
+
+[so_cancel]
+SOCENOTSOCK = "answers: no such socket"
+
+[soclose]
+SOCENOTSOCK = "answers: no such socket"
+SOCEALREADY = "never: a socket that is connecting is closed too"
+
+# Sending and receiving.
+
+[send]
+SOCENOTSOCK = "answers: no such socket"
+SOCEFAULT = "answers: no memory at the data"
+SOCEINTR = "answers: `so_cancel` or a signal while it waits, before anything went"
+SOCEINVAL = "never: flags without a meaning are left out"
+SOCEWOULDBLOCK = "answers: no room, and the socket is non-blocking, the call has `MSG_DONTWAIT` or the time limit is over"
+SOCENOTCONN = "own: a stream that was never connected"
+SOCEPIPE = "own: a stream shut down for sending, or closed by the other side"
+SOCEDESTADDRREQ = "own: a datagram without an address, on a socket that is not connected"
+SOCEMSGSIZE = "own: a datagram longer than one can be"
+SOCEOPNOTSUPP = "own: `MSG_OOB` with a datagram"
+
+[sendto]
+SOCENOTSOCK = "answers: no such socket"
+SOCEFAULT = "answers: no memory at the data or the address"
+SOCEINVAL = "answers: the length is too short for an address, or port 0"
+SOCEISCONN = "answers: an address, and the socket is connected"
+SOCEMSGSIZE = "answers: a datagram longer than one can be"
+SOCEWOULDBLOCK = "answers: no room, and the socket is non-blocking, the call has `MSG_DONTWAIT` or the time limit is over"
+SOCENOTCONN = "answers: a stream that was never connected"
+SOCEDESTADDRREQ = "answers: no address, and the socket is not connected"
+SOCEINTR = "own: `so_cancel` or a signal while it waits, before anything went"
+SOCEPIPE = "own: a stream shut down for sending, or closed by the other side"
+SOCEAFNOSUPPORT = "own: an address of another family"
+SOCEACCES = "own: a broadcast address, without `SO_BROADCAST`"
+SOCEOPNOTSUPP = "own: `MSG_OOB` with a datagram"
+
+[sendmsg]
+SOCENOTSOCK = "answers: no such socket"
+SOCEFAULT = "answers: no memory at the header, a buffer or the address"
+SOCEINTR = "answers: `so_cancel` or a signal while it waits, before anything went"
+SOCEINVAL = "answers: no buffer, more than 1024, more than 16 MB in them, or the length is too short for an address"
+SOCEMSGSIZE = "answers: a datagram longer than one can be"
+SOCENOTCONN = "answers: a stream that was never connected"
+SOCEDESTADDRREQ = "answers: no address, and the socket is not connected"
+SOCEWOULDBLOCK = "answers: no room, and the socket is non-blocking, the call has `MSG_DONTWAIT` or the time limit is over"
+SOCEPIPE = "own: a stream shut down for sending, or closed by the other side"
+SOCEAFNOSUPPORT = "own: an address of another family"
+SOCEACCES = "own: a broadcast address, without `SO_BROADCAST`"
+SOCEOPNOTSUPP = "own: access rights, which an internet socket does not carry, or `MSG_OOB` with a datagram"
+
+[writev]
+SOCENOTSOCK = "answers: no such socket"
+SOCEFAULT = "answers: no memory at the list or a buffer"
+SOCEINTR = "answers: `so_cancel` or a signal while it waits, before anything went"
+SOCEINVAL = "answers: no buffer, more than 1024, or more than 16 MB in them"
+SOCEWOULDBLOCK = "answers: no room, and the socket is non-blocking or the time limit is over"
+SOCEMSGSIZE = "answers: a datagram longer than one can be"
+SOCEDESTADDRREQ = "answers: datagrams, and the socket is not connected"
+SOCENOTCONN = "own: a stream that was never connected"
+SOCEPIPE = "own: a stream shut down for sending, or closed by the other side"
+
+[recv]
+SOCENOTSOCK = "answers: no such socket"
+SOCEFAULT = "answers: no memory for the data"
+SOCEINTR = "answers: `so_cancel` or a signal while it waits"
+SOCEINVAL = "answers: `MSG_OOB`, and there is no urgent data"
+SOCEWOULDBLOCK = "answers: nothing came, and the socket is non-blocking, the call has `MSG_DONTWAIT` or the time limit is over"
+SOCENOTCONN = "own: a stream that is not connected"
+
+[recvfrom]
+SOCENOTSOCK = "answers: no such socket"
+SOCEFAULT = "answers: no memory for the data, the address or its length"
+SOCEINVAL = "answers: `MSG_OOB`, and there is no urgent data"
+SOCEWOULDBLOCK = "answers: nothing came, and the socket is non-blocking, the call has `MSG_DONTWAIT` or the time limit is over"
+SOCEINTR = "own: `so_cancel` or a signal while it waits"
+SOCENOTCONN = "own: a stream that is not connected"
+
+[recvmsg]
+SOCENOTSOCK = "answers: no such socket"
+SOCEFAULT = "answers: no memory for the header, a buffer or the address"
+SOCEINTR = "answers: `so_cancel` or a signal while it waits"
+SOCENOTCONN = "answers: a stream that is not connected"
+SOCEWOULDBLOCK = "answers: nothing came, and the socket is non-blocking, the call has `MSG_DONTWAIT` or the time limit is over"
+SOCEINVAL = "own: no buffer, more than 1024, more than 16 MB in them, or `MSG_OOB` and there is no urgent data"
+
+[readv]
+SOCENOTSOCK = "answers: no such socket"
+SOCEFAULT = "answers: no memory at the list or for a buffer"
+SOCEINTR = "answers: `so_cancel` or a signal while it waits"
+SOCEINVAL = "answers: no buffer, more than 1024, or more than 16 MB in them"
+SOCEWOULDBLOCK = "answers: nothing came, and the socket is non-blocking or the time limit is over"
+SOCENOTCONN = "own: a stream that is not connected"
+
+# Waiting, and the sockets' modes.
+
+[os2_select]
+SOCENOTSOCK = "answers: a number of no socket"
+SOCEFAULT = "answers: no memory at the numbers"
+SOCEINVAL = "answers: a count below 0, more than 2048 in all, or a time below -1"
+SOCEINTR = "answers: `so_cancel` or a signal while it waits"
+
+[select]
+SOCENOTSOCK = "answers: a number of no socket"
+SOCEFAULT = "answers: no memory at a set or the time"
+SOCEINVAL = "answers: a set of more than 64, or a time that is none"
+SOCEINTR = "own: `so_cancel` or a signal while it waits"
+
+[bsdselect]
+SOCENOTSOCK = "own: a number of no socket"
+SOCEFAULT = "own: no memory at a set or the time"
+SOCEINVAL = "own: a count below 0 or over 2048, or a time that is none"
+SOCEINTR = "own: `so_cancel` or a signal while it waits"
+
+[ioctl]
+SOCENOTSOCK = "answers: no such socket"
+SOCEFAULT = "answers: no memory at the data"
+SOCEINVAL = "answers: a request Warpine does not have, or a list of interfaces with a length below 0"
+SOCEOPNOTSUPP = "unsaid: a request a socket does not have is `SOCEINVAL`"
+SOCENXIO = "own: no interface of that name"
+SOCEADDRNOTAVAIL = "own: the interface has no such address"
+
+[tcpip32_os2_ioctl]
+SOCENOTSOCK = "answers: no such socket"
+SOCEFAULT = "answers: no memory for the table"
+SOCEINVAL = "answers: a table Warpine does not have"
+SOCEOPNOTSUPP = "unsaid: a request a socket does not have is `SOCEINVAL`"
+
+# What TCPIP32 adds.
+
+[tcpip32_accept_and_recv]
+SOCENOTSOCK = "answers: no such socket"
+SOCEFAULT = "answers: no memory for the new socket's number, an address, its length or the data"
+SOCEOPNOTSUPP = "answers: a socket to take the connection, which is to be -1, or a socket for datagrams"
+SOCEINVAL = "answers: the socket does not listen"
+SOCEINTR = "answers: `so_cancel` or a signal while it waits for a connection"
+SOCEMFILE = "answers (no_free_number_fails_every_maker): the program has as many sockets as it can"
+SOCECONNABORTED = "answers (test_errno_to_soce_bsd_extensions): the connection was given up before it was accepted"
+SOCECONNRESET = "answers (test_errno_to_soce_bsd_extensions): the other side broke the connection"
+SOCEISCONN = "never: a socket to take the connection is refused before"
+SOCEBADF = "never: a number of no socket is `SOCENOTSOCK`"
+SOCENFILE = "never: the host's table of files is not the program's, and a full one is `SOCEMFILE`"
+SOCEIO = "answers (test_errno_to_soce_identical_low_values): the host's device failed"
+SOCENOMEM = "answers (test_errno_to_soce_identical_low_values): the host is out of memory"
+SOCEWOULDBLOCK = "own: a non-blocking socket, and nobody connects"
+
+[tcpip32_send_file]
+SOCENOTSOCK = "answers: no such socket"
+SOCEFAULT = "answers: no memory at the socket's number, the parameters, the header or the trailer"
+SOCEBADF = "answers: no such file, or one that cannot be read"
+SOCEINVAL = "answers: an offset past the file's end, or a length below 0"
+SOCENOTCONN = "answers: the socket is not connected"
+SOCEPIPE = "answers: the stream is shut down for sending, or closed by the other side"
+SOCEINTR = "answers: `so_cancel` or a signal while it waits, before anything went"
+SOCEACCES = "never: a file opened without reading is `SOCEBADF`"
+SOCECONNABORTED = "answers (test_errno_to_soce_bsd_extensions): the connection was given up"
+SOCECONNRESET = "answers (test_errno_to_soce_bsd_extensions): the other side broke the connection"
+SOCENETDOWN = "answers (test_errno_to_soce_bsd_extensions): the host's network is down"
+SOCENETUNREACH = "answers (test_errno_to_soce_bsd_extensions): the host has no way to the network"
+SOCEIO = "answers (test_errno_to_soce_identical_low_values): the host's device failed"
+SOCENOMEM = "answers (test_errno_to_soce_identical_low_values): the host is out of memory"
+SOCEWOULDBLOCK = "own: no room, and the socket is non-blocking"
+
+[tcpip32_socketpair]
+SOCEFAULT = "own: no memory for the two numbers"
+SOCEOPNOTSUPP = "own: an internet family, which has no pairs"
+SOCEAFNOSUPPORT = "own: another family than `AF_OS2`"
+SOCESOCKTNOSUPPORT = "own: a type other than a stream and datagrams"
+SOCEPROTONOSUPPORT = "own: a protocol"
+SOCEMFILE = "own (no_free_number_fails_every_maker): the program has as many sockets as it can"
+
+# Names, addresses and the resolver.
+
+[gethostname]
+SOCEFAULT = "own: no memory for the name"
+SOCEINVAL = "own: no room for the whole name"
+
+[gethostbyname]
+SOCEHOSTUNREACH = "own: the name is not found"
+HOST_NOT_FOUND = "answers: nobody knows the name"
+TRY_AGAIN = "answers: no name server answers"
+NO_RECOVERY = "answers (answer_codes_give_their_h_errno): the name server failed"
+NO_DATA = "answers (answer_codes_give_their_h_errno): the name has no address"
+
+[tcpip32_gethostbyname2]
+SOCEHOSTUNREACH = "own: the name is not found"
+SOCEAFNOSUPPORT = "own: neither `AF_INET` nor `AF_INET6`"
+HOST_NOT_FOUND = "own: nobody knows the name"
+TRY_AGAIN = "own: no name server answers"
+NO_RECOVERY = "own (answer_codes_give_their_h_errno): the name server failed"
+NO_DATA = "own (answer_codes_give_their_h_errno): the name has no address"
+
+[gethostbyaddr]
+SOCEAFNOSUPPORT = "own: an address other than one of 4 bytes of `AF_INET`"
+SOCEFAULT = "own: no memory at the address"
+HOST_NOT_FOUND = "answers: nobody knows the address"
+TRY_AGAIN = "answers: no name server answers"
+NO_RECOVERY = "answers (answer_codes_give_their_h_errno): the name server failed"
+NO_DATA = "answers (answer_codes_give_their_h_errno): the address has no name"
+
+[getservbyname, getservbyport]
+SOCEINVAL = "own: no such service"
+
+[res_send]
+SOCETIMEDOUT = "own: no name server answers"
+
+[res_query, res_search, res_querydomain]
+SOCETIMEDOUT = "own: no name server answers"
+TRY_AGAIN = "own: no name server answers"
+HOST_NOT_FOUND = "own (answer_codes_give_their_h_errno): the name server knows no such name"
+NO_RECOVERY = "own: the name cannot be asked for, there is no memory for the answer, or the name server failed"
+NO_DATA = "own (answer_codes_give_their_h_errno): the name has nothing of that type"
+
+[getaddrinfo]
+EAI_NONAME = "own: nobody knows the name, neither a name nor a service, or no memory at one"
+EAI_BADFLAGS = "own: a flag that `<netdb.h>` does not have"
+EAI_FAMILY = "own: a family other than `AF_INET` and `AF_INET6`"
+EAI_SOCKTYPE = "own: a type of socket that is none"
+EAI_SERVICE = "own: no such service for the type of socket"
+EAI_FAIL = "own: no memory at the hints or for the answer, or the host's resolver failed"
+EAI_AGAIN = "own (flags_and_errors_translate): no name server answers, or a signal"
+EAI_MEMORY = "own (flags_and_errors_translate): no memory for the answer's records"
+EAI_SYSTEM = "own (flags_and_errors_translate): the host's resolver cannot work"
+
+[getnameinfo]
+EAI_NONAME = "own: neither a name nor a service is asked for, or `NI_NAMEREQD` and the address has no name"
+EAI_FAMILY = "own: an address of another family, or one too short"
+EAI_FAIL = "own: no memory at the address or for a name, or the host's resolver failed"
+EAI_OVERFLOW = "own: no room for the whole name"
+EAI_AGAIN = "own (flags_and_errors_translate): no name server answers, or a signal"
+EAI_MEMORY = "own (flags_and_errors_translate): the host is out of memory"
+EAI_SYSTEM = "own (flags_and_errors_translate): the host's resolver cannot work"
+
+[inet_pton]
+SOCEAFNOSUPPORT = "own: neither `AF_INET` nor `AF_INET6`"
+SOCEFAULT = "own: no memory for the address"
+
+[inet_ntop]
+SOCEAFNOSUPPORT = "own: neither `AF_INET` nor `AF_INET6`"
+SOCEFAULT = "own: no memory at the address or for the text"
+SOCENOSPC = "own: no room for the whole text"
+
+[tcpip32_inet_neta]
+SOCEMSGSIZE = "own: no room for the whole text"
+SOCEFAULT = "own: no memory for the text"
+
+[tcpip32_inet_net_ntop]
+SOCEAFNOSUPPORT = "own: neither `AF_INET` nor `AF_INET6`"
+SOCEFAULT = "own: no memory at the address or for the text"
+SOCEMSGSIZE = "own: no room for the whole text"
+SOCEINVAL = "own: more bits than an address has"
+
+[tcpip32_inet_net_pton]
+SOCEAFNOSUPPORT = "own: neither `AF_INET` nor `AF_INET6`"
+SOCENOENT = "own: text that is no network"
+SOCEMSGSIZE = "own: no room for the whole address"
+SOCEFAULT = "own: no memory for the address"
+
+[tcpip32_inet_nsap_ntoa]
+SOCEFAULT = "own: no memory at the address or for the text"
+
+# These leave no error. The ones that fail say so with what they answer.
+
+[addsockettolist, removesocketfromlist, sock_init, sock_errno, psock_errno, gethostid]
+[tcp_h_errno, tcpip32_set_errno, tcpip32_sock_strerror, tcpip32_hstrerror, tcpip32_herror, tcpip32_TCPFDIsSet]
+[lswap, bswap, htonl, htons, ntohl, ntohs]
+[inet_addr, inet_network, inet_ntoa, inet_lnaof, inet_netof, inet_makeaddr, tcpip32_inet_aton, tcpip32_inet_nsap_addr]
+[sethostent, gethostent, endhostent, setnetent, getnetent, endnetent, getnetbyname, getnetbyaddr]
+[setprotoent, getprotoent, endprotoent, getprotobyname, getprotobynumber, setservent, getservent, endservent]
+[dn_comp, dn_expand, dn_find, dn_skipname, _getshort, _getlong, putshort, putlong]
+[res_init, res_mkquery, freeaddrinfo, gai_strerror]
+
+# A WE program's socket calls (TCPIP64, ADR-0251), which `socket_errors`
+# shows too. POSIX names them, and their errors in `<errno.h>`'s names are
+# those `sock_errno` gives; the ones the page of the 32-bit call lists are
+# "answers" here too. What never happens is said there.
+
+[every WE socket call]
+ENOBUFS = "answers (test_errno_to_soce_bsd_extensions): the host, or the program's memory, has no room for the call"
+ENOMEM = "own (test_errno_to_soce_identical_low_values): the host is out of memory"
+EIO = "own (test_errno_to_soce_identical_low_values): the host's device failed"
+EPERM = "own (test_errno_to_soce_identical_low_values): the host's firewall or its rights forbid it"
+ENETDOWN = "own (test_errno_to_soce_bsd_extensions): the host's network is down"
+ENETUNREACH = "own (test_errno_to_soce_bsd_extensions): the host has no way to the network; also what became of an earlier packet, which the socket's next call tells"
+ENETRESET = "own (test_errno_to_soce_bsd_extensions): the network dropped the connection, which the socket's next call tells"
+EHOSTDOWN = "own (test_errno_to_soce_bsd_extensions): the other machine is down, which the socket's next call tells"
+EHOSTUNREACH = "own (test_errno_to_soce_bsd_extensions): there is no way to the other machine, which the socket's next call tells"
+ETIMEDOUT = "own (test_errno_to_soce_bsd_extensions): the other side stopped to answer, which the socket's next call tells"
+ECONNREFUSED = "own (test_errno_to_soce_bsd_extensions): nobody took an earlier datagram or connection, which the socket's next call tells"
+ECONNRESET = "own (test_errno_to_soce_bsd_extensions): the other side broke the connection, which the socket's next call tells"
+ECONNABORTED = "own (test_errno_to_soce_bsd_extensions): the connection was given up, which the socket's next call tells"
+
+[tcpip64_socket]
+EMFILE = "answers (no_free_number_fails_every_maker): the program has as many sockets as it can"
+EPROTONOSUPPORT = "answers: a protocol that is not the type's"
+EAFNOSUPPORT = "answers: a family other than `AF_INET` and `AF_INET6`"
+ESOCKTNOSUPPORT = "answers: a type other than a stream, datagrams and raw"
+EINVAL = "own: a protocol's number that no protocol has"
+EACCES = "own (test_errno_to_soce_identical_low_values): a raw socket the host does not allow"
+
+[tcpip64_bind]
+EBADF = "answers: no such socket"
+EFAULT = "answers: no memory at the address"
+EINVAL = "answers: the socket has an address already, or the length is too short for one"
+EAFNOSUPPORT = "answers: an address of another family"
+EADDRINUSE = "answers: another socket has it"
+EADDRNOTAVAIL = "answers: no address of this machine"
+EACCES = "own (test_errno_to_soce_identical_low_values): a port the host or the package's grants keep from the program"
+
+[tcpip64_connect]
+EBADF = "answers: no such socket"
+EFAULT = "answers: no memory at the address"
+EINVAL = "answers: the length is too short for an address"
+EAFNOSUPPORT = "answers: an address of another family"
+EALREADY = "answers: the non-blocking socket is connecting already"
+EINPROGRESS = "answers: a non-blocking socket begins to connect"
+EISCONN = "answers: the socket is connected"
+EOPNOTSUPP = "answers: the socket listens"
+ECONNREFUSED = "answers: nobody listens there"
+EINTR = "answers (blocking_socket_calls_are_interrupted): a signal while it waits; the connection goes on"
+EADDRNOTAVAIL = "answers (test_errno_to_soce_bsd_extensions): the host has no free port for this end"
+ENETUNREACH = "answers (test_errno_to_soce_bsd_extensions): the host has no way to the network"
+ETIMEDOUT = "answers (test_errno_to_soce_bsd_extensions): the other side does not answer"
+EACCES = "own: a broadcast address, without `SO_BROADCAST`"
+
+[tcpip64_listen]
+EBADF = "answers: no such socket"
+EOPNOTSUPP = "answers: a socket for datagrams"
+EINVAL = "own: the socket is connected"
+EADDRINUSE = "own: another socket listens at the address"
+
+[tcpip64_accept]
+EBADF = "answers: no such socket"
+EFAULT = "answers: no memory for the address or its length"
+EINTR = "answers (blocking_socket_calls_are_interrupted): a signal while it waits"
+EINVAL = "answers: the socket does not listen"
+EOPNOTSUPP = "answers: a socket for datagrams"
+EWOULDBLOCK = "answers: a non-blocking socket, and nobody connects"
+ECONNABORTED = "answers (test_errno_to_soce_bsd_extensions): the connection was given up before it was accepted"
+EMFILE = "own (no_free_number_fails_every_maker): the program has as many sockets as it can"
+
+[tcpip64_getpeername]
+EBADF = "answers: no such socket"
+EFAULT = "answers: no memory for the address or its length"
+ENOTCONN = "answers: the socket is not connected"
+
+[tcpip64_getsockname]
+EBADF = "answers: no such socket"
+EFAULT = "answers: no memory for the address or its length"
+
+[tcpip64_getsockopt]
+EBADF = "answers: no such socket"
+EFAULT = "answers: no memory for the value or its length"
+ENOPROTOOPT = "answers: an option or a level Warpine does not have"
+
+[tcpip64_setsockopt]
+EBADF = "answers: no such socket"
+EFAULT = "answers: no memory at the value"
+EACCES = "own (test_errno_to_soce_identical_low_values): `SO_DEBUG`, which the host keeps for its administrator"
+ENOPROTOOPT = "answers: an option or a level Warpine does not have"
+EADDRINUSE = "answers: the socket is in the multicast group already"
+EINVAL = "answers: a value of the wrong length, or one the option cannot have"
+EADDRNOTAVAIL = "own: a multicast group to leave that the socket is not in"
+
+[tcpip64_shutdown]
+EBADF = "answers: no such socket"
+EINVAL = "answers: neither 0, 1 nor 2"
+ENOTCONN = "own: the socket is not connected"
+
+[tcpip64_close]
+EBADF = "answers: no such socket"
+
+[tcpip64_send]
+EBADF = "answers: no such socket"
+EFAULT = "answers: no memory at the data"
+EINTR = "answers (a_blocking_send_stops_at_a_signal): a signal while it waits, before anything went"
+EWOULDBLOCK = "answers: no room, and the socket is non-blocking, the call has `MSG_DONTWAIT` or the time limit is over"
+ENOTCONN = "own: a stream that was never connected"
+EPIPE = "own: a stream shut down for sending, or closed by the other side"
+EDESTADDRREQ = "own: a datagram without an address, on a socket that is not connected"
+EMSGSIZE = "own: a datagram longer than one can be"
+EOPNOTSUPP = "own: `MSG_OOB` with a datagram"
+
+[tcpip64_sendto]
+EBADF = "answers: no such socket"
+EFAULT = "answers: no memory at the data or the address"
+EINVAL = "answers: the length is too short for an address, or port 0"
+EISCONN = "never: the address of a connected stream is left out, and a datagram goes to its own"
+EMSGSIZE = "answers: a datagram longer than one can be"
+EWOULDBLOCK = "answers: no room, and the socket is non-blocking, the call has `MSG_DONTWAIT` or the time limit is over"
+ENOTCONN = "answers: a stream that was never connected"
+EDESTADDRREQ = "answers: no address, and the socket is not connected"
+EINTR = "own (a_blocking_send_stops_at_a_signal): a signal while it waits, before anything went"
+EPIPE = "own: a stream shut down for sending, or closed by the other side"
+EAFNOSUPPORT = "own: an address of another family"
+EACCES = "own: a broadcast address, without `SO_BROADCAST`"
+EOPNOTSUPP = "own: `MSG_OOB` with a datagram"
+
+[tcpip64_recv]
+EBADF = "answers: no such socket"
+EFAULT = "answers: no memory for the data"
+EINTR = "answers (blocking_socket_calls_are_interrupted): a signal while it waits"
+EINVAL = "answers: `MSG_OOB`, and there is no urgent data"
+EWOULDBLOCK = "answers: nothing came, and the socket is non-blocking, the call has `MSG_DONTWAIT` or the time limit is over"
+ENOTCONN = "own: a stream that is not connected"
+
+[tcpip64_recvfrom]
+EBADF = "answers: no such socket"
+EFAULT = "answers: no memory for the data, the address or its length"
+EINVAL = "answers: `MSG_OOB`, and there is no urgent data"
+EWOULDBLOCK = "answers: nothing came, and the socket is non-blocking, the call has `MSG_DONTWAIT` or the time limit is over"
+EINTR = "own (blocking_socket_calls_are_interrupted): a signal while it waits"
+ENOTCONN = "own: a stream that is not connected"
+
+[tcpip64_poll]
+EFAULT = "own: no memory at the records"
+EINVAL = "own: more than 2048 records"
+EINTR = "own (blocking_socket_calls_are_interrupted): a signal while it waits"
+EBADF = "own (closing_a_socket_ends_the_calls_that_wait_on_it): another thread closes the socket while it waits; a number of no socket is `POLLNVAL`"
+
+[tcpip64_select]
+EBADF = "answers: a number of no socket"
+EFAULT = "answers: no memory at a set or the time"
+EINVAL = "answers: a set of more than 64, or a time that is none"
+EINTR = "own (blocking_socket_calls_are_interrupted): a signal while it waits"
+
+[tcpip64_ioctl]
+EBADF = "answers: no such socket"
+EFAULT = "answers: no memory at the data"
+EINVAL = "answers: a request Warpine does not have, or a list of interfaces with a length below 0"
+ENXIO = "own: no interface of that name"
+EADDRNOTAVAIL = "own: the interface has no such address"
+
+[tcpip64_gethostname]
+EFAULT = "own: no memory for the name"
+EINVAL = "own: no room for the whole name"
+
+[tcpip64_if_indextoname]
+ENXIO = "own: no interface of that number"
+EFAULT = "own: no memory for the name"
+
+[tcpip64_inet_pton]
+EAFNOSUPPORT = "own: neither `AF_INET` nor `AF_INET6`"
+EFAULT = "own: no memory for the address"
+
+[tcpip64_inet_ntop]
+EAFNOSUPPORT = "own: neither `AF_INET` nor `AF_INET6`"
+EFAULT = "own: no memory at the address or for the text"
+ENOSPC = "own: no room for the whole text"
+
+[tcpip64_getaddrinfo]
+EAI_NONAME = "own: nobody knows the name, neither a name nor a service, or no memory at one"
+EAI_BADFLAGS = "own: a flag that `<netdb.h>` does not have"
+EAI_FAMILY = "own: a family other than `AF_INET` and `AF_INET6`"
+EAI_SOCKTYPE = "own: a type of socket that is none"
+EAI_SERVICE = "own: no such service for the type of socket"
+EAI_FAIL = "own: no memory at the hints or for the answer, or the host's resolver failed"
+EAI_AGAIN = "own (flags_and_errors_translate): no name server answers, or a signal"
+EAI_MEMORY = "own (flags_and_errors_translate): no memory for the answer's records"
+EAI_SYSTEM = "own (flags_and_errors_translate): the host's resolver cannot work"
+
+[tcpip64_getnameinfo]
+EAI_NONAME = "own: neither a name nor a service is asked for, or `NI_NAMEREQD` and the address has no name"
+EAI_FAMILY = "own: an address of another family, or one too short"
+EAI_FAIL = "own: no memory at the address or for a name, or the host's resolver failed"
+EAI_OVERFLOW = "own: no room for the whole name"
+EAI_AGAIN = "own (flags_and_errors_translate): no name server answers, or a signal"
+EAI_MEMORY = "own (flags_and_errors_translate): the host is out of memory"
+EAI_SYSTEM = "own (flags_and_errors_translate): the host's resolver cannot work"
+
+# These leave no error.
+
+[tcpip64_freeaddrinfo, tcpip64_if_nametoindex, tcpip64_gai_strerror, tcpip64_sock_errno]

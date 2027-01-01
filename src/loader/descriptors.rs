@@ -31,7 +31,7 @@ const REFUSED_TEXT_CALLS: &[(&str, &str, u32)] = &[
 ];
 
 /// The calls of the text modules, `(module, name, ordinal)`.
-fn text_calls() -> impl Iterator<Item = &'static (&'static str, &'static str, u32)> {
+pub(crate) fn text_calls() -> impl Iterator<Item = &'static (&'static str, &'static str, u32)> {
     text_names::TEXT_NAMES.iter().chain(REFUSED_TEXT_CALLS)
 }
 

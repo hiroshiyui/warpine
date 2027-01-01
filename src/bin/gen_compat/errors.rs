@@ -1,28 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The reference manual's lists of the errors the kernel's calls (ADR-0247)
-//! and PM's (ADR-0249, 0250) give, made from `targets/call_errors.toml`.
+//! The reference manual's lists of the errors the kernel's calls (ADR-0247),
+//! PM's (ADR-0249, 0250), the text console's and the sockets' (ADR-0251)
+//! give, made from `targets/call_errors.toml`.
 
 #[path = "../../loader/call_errors.rs"]
 mod call_errors;
 
 pub use call_errors::LIST;
-use call_errors::{Call, CallErrors, EVERY_CALL, EVERY_GPI_CALL, EVERY_PM_CALL, Fate, is_for_all};
+use call_errors::{Call, CallErrors, Fate, Kind, is_for_all};
 
-/// Whose errors a list of the manual has.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Of { Kernel, Windows, Gpi }
-
-/// Where a list stands in the manual, and whose errors it has.
-const LISTS: [(&str, &str, Of); 3] = [
-    ("<!-- call-errors:begin (gen_compat render) -->", "<!-- call-errors:end -->", Of::Kernel),
-    ("<!-- pm-errors:begin (gen_compat render) -->", "<!-- pm-errors:end -->", Of::Windows),
-    ("<!-- gpi-errors:begin (gen_compat render) -->", "<!-- gpi-errors:end -->", Of::Gpi),
+/// What a list's marks in the manual are named after, and whose errors it
+/// has.
+const LISTS: [(&str, Kind); 6] = [
+    ("call-errors", Kind::Kernel),
+    ("pm-errors", Kind::Pm),
+    ("gpi-errors", Kind::Gpi),
+    ("console-errors", Kind::Console),
+    ("socket-errors", Kind::Sockets),
+    ("we-socket-errors", Kind::WeSockets),
 ];
+
+/// The marks a list stands between.
+fn marks(name: &str) -> (String, String) {
+    (format!("<!-- {name}:begin (gen_compat render) -->"), format!("<!-- {name}:end -->"))
+}
 
 /// The errors a call gives, those its page does not list in italics.
 fn given(call: &Call) -> String {
     let names: Vec<String> = call.errors.iter().filter(|(_, e)| e.fate.is_given()).map(|(name, e)| {
-        let name = name.trim_start_matches("PM").trim_start_matches("ERR_").trim_start_matches("ERROR_");
+        let name = ["PMERR_", "ERROR_", "SOC"].iter().find_map(|p| name.strip_prefix(p)).unwrap_or(name);
         if e.fate == Fate::Own { format!("*`{name}`*") } else { format!("`{name}`") }
     }).collect();
     let any = call.any.map(str::to_string);
@@ -30,19 +36,19 @@ fn given(call: &Call) -> String {
     if all.is_empty() { "none".into() } else { all.join(", ") }
 }
 
-/// PM's calls, those of GPI or the others, that give the same errors in one
-/// row: there are many.
-fn render_pm(list: &CallErrors, gpi: bool) -> String {
+/// The calls of `kind` that give the same errors in one row: there are many.
+fn render_alike(list: &CallErrors, kind: Kind) -> String {
     let mut rows: Vec<(String, Vec<String>)> = Vec::new();
-    for (name, call) in list.calls.iter().filter(|(n, c)| c.pm && c.gpi == gpi && !is_for_all(n)) {
+    for (name, call) in list.calls.iter().filter(|(n, c)| c.kind == kind && !is_for_all(n)) {
+        // A call's name in a program, without what the import's begins with.
+        let name = ["tcpip64_", "tcpip32_"].iter().find_map(|p| name.strip_prefix(p)).unwrap_or(name);
         let (name, errors) = (format!("`{name}`"), given(call));
         match rows.iter_mut().find(|(e, _)| *e == errors) {
             Some((_, names)) => names.push(name),
             None => rows.push((errors, vec![name])),
         }
     }
-    let every = if gpi { EVERY_GPI_CALL } else { EVERY_PM_CALL };
-    if let Some(every) = list.calls.get(every) { rows.push((given(every), vec!["every call".into()])); }
+    if let Some(every) = list.calls.get(kind.every()).filter(|e| !e.errors.is_empty()) { rows.push((given(every), vec!["every call".into()])); }
     let rows: String = rows.iter().map(|(errors, names)| format!("| {} | {errors} |\n", names.join(", "))).collect();
     format!("{HEAD}{rows}")
 }
@@ -53,7 +59,7 @@ const HEAD: &str = "| Calls | Errors |\n|---|---|\n";
 /// error of their own.
 fn render(list: &CallErrors) -> String {
     let mut out = String::from(HEAD);
-    for (name, call) in list.calls.iter().filter(|(n, c)| !c.pm && !is_for_all(n)) {
+    for (name, call) in list.calls.iter().filter(|(n, c)| c.kind == Kind::Kernel && !is_for_all(n)) {
         let (names, errors) = match call.like {
             Some(_) if call.errors.is_empty() => continue,
             Some(like) => (format!("`{name}`"), format!("as `{like}`, and {}", given(call))),
@@ -64,17 +70,18 @@ fn render(list: &CallErrors) -> String {
         };
         out.push_str(&format!("| {names} | {errors} |\n"));
     }
-    if let Some(every) = list.calls.get(EVERY_CALL) { out.push_str(&format!("| every call | {} |\n", given(every))); }
+    if let Some(every) = list.calls.get(Kind::Kernel.every()) { out.push_str(&format!("| every call | {} |\n", given(every))); }
     out
 }
 
 /// `manual` with its lists replaced by those of `text`.
 pub fn manual_with_list(text: &str, manual: &str) -> Result<String, String> {
     let list = CallErrors::parse(text)?;
-    LISTS.iter().try_fold(manual.to_string(), |manual, &(begin, end, of)| {
-        let (before, rest) = manual.split_once(begin).ok_or_else(|| format!("the manual has no {begin}"))?;
-        let (_, after) = rest.split_once(end).ok_or_else(|| format!("the manual has no {end}"))?;
-        let table = if of == Of::Kernel { render(&list) } else { render_pm(&list, of == Of::Gpi) };
+    LISTS.iter().try_fold(manual.to_string(), |manual, &(name, kind)| {
+        let (begin, end) = marks(name);
+        let (before, rest) = manual.split_once(&begin).ok_or_else(|| format!("the manual has no {begin}"))?;
+        let (_, after) = rest.split_once(&end).ok_or_else(|| format!("the manual has no {end}"))?;
+        let table = if kind == Kind::Kernel { render(&list) } else { render_alike(&list, kind) };
         Ok(format!("{before}{begin}\n\n{table}\n{end}{after}"))
     })
 }
@@ -88,13 +95,16 @@ mod tests {
         let text = "[every call]\nERROR_E = \"own: e\"\n[A]\nERROR_X = \"answers: x\"\nERROR_Y = \"never: y\"\nERROR_Z = \"own: z\"\n\
                     [B]\nlike = \"A\"\n[C]\nlike = \"A\"\nERROR_W = \"own: w\"\n[D]\n\
                     [every PM call]\nPMERR_E = \"own: e\"\n[P, Q]\nPMERR_X = \"answers: x\"\n[R]\nany = \"its window's\"\n[S]\nPMERR_X = \"answers: other words\"\n\
-                    [every GPI call]\nPMERR_G = \"own: g\"\n[U]\nPMERR_X = \"answers: x\"\n";
-        let [(begin, end, _), (pm_begin, pm_end, _), (gpi_begin, gpi_end, _)] = LISTS;
-        let new = manual_with_list(text, &format!("top\n{begin}\nold\n{end}\nmid\n{pm_begin}\nold\n{pm_end}\n{gpi_begin}\nold\n{gpi_end}\nend\n")).unwrap();
+                    [every GPI call]\nPMERR_G = \"own: g\"\n[U]\nPMERR_X = \"answers: x\"\n\
+                    [every console call]\n[K]\nERROR_X = \"answers: x\"\n[every socket call]\n[L]\nSOCEX = \"own: x\"\n\
+                    [every WE socket call]\n[tcpip64_l]\nEX = \"own: x\"\n";
+        let old: String = LISTS.iter().map(|(name, _)| { let (begin, end) = marks(name); format!("{begin}\nold\n{end}\n") }).collect();
+        let new = manual_with_list(text, &format!("top\n{old}end\n")).unwrap();
         assert!(new.starts_with("top\n") && new.ends_with("\nend\n") && !new.contains("old"));
         assert!(new.contains("| `A`, `B` | `X`, *`Z`* |\n| `C` | as `A`, and *`W`* |\n| `D` | none |\n| every call | *`E`* |\n"), "{new}");
         assert!(new.contains("| `P`, `Q`, `S` | `X` |\n| `R` | its window's |\n| every call | *`E`* |\n"), "{new}");
         assert!(new.contains("| `U` | `X` |\n| every call | *`G`* |\n"), "{new}");
+        assert!(new.contains("| `K` | `X` |\n\n<") && new.contains("| `L` | *`EX`* |\n\n<") && new.contains("| `l` | *`EX`* |\n\n<"), "{new}");
         assert_eq!(manual_with_list(text, &new).unwrap(), new);
         assert!(manual_with_list(text, "no list").is_err());
     }
