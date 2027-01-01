@@ -1,6 +1,6 @@
 # 0253. Modules that import each other
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2027-01-02
 - **Relates to:** ADR-0059 and ADR-0063 (`_DLL_InitTerm`), ADR-0219 (loading modules from any thread), ADR-0245 (missing imports), ADR-0247 (modules by path)
 - **Sources:** *Control Program Programming Guide*,
