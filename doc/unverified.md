@@ -499,9 +499,9 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   a queue holds at most 65,536 elements, and `DosWriteQueue` answers `ERROR_QUE_NO_MEMORY` past that (OS/2 bounds a queue by the memory of its element records).
   The reader gets the writer's own address and count, as on OS/2 (a queue belongs to its process, so the address is the reader's too).
 - **Reading a queue:**
-  `hevSem` that is no event semaphore is `ERROR_INVALID_PARAMETER`; the first one given stays the queue's until it is closed, then another may take its place; `ERROR_QUE_PREV_AT_END` also from a peek that may wait;
-  another process's handle goes by the queue's name, so it reaches a new queue of that name, where the reference has `ERROR_QUE_INVALID_HANDLE`.
+  `hevSem` that is no event semaphore is `ERROR_INVALID_PARAMETER`; the first one given stays the queue's until it is closed, then another may take its place; `ERROR_QUE_PREV_AT_END` also from a peek that may wait.
 - **Named pipes** (what the reference leaves open or says twice):
+  - `DosResetBuffer` whose reader closes without reading all is `ERROR_DISCARDED`, and `ERROR_PIPE_NOT_CONNECTED` when the server disconnects; an anonymous pipe is not waited for;
   - a call that waits on an end whose last handle another thread closes is `ERROR_INVALID_HANDLE` (`DosConnectNPipe`: `ERROR_BAD_PIPE`, as its page says);
   - `DosPeekNPipe` on a server's end without a client succeeds and tells the state, and `DosSetNPipeSem` takes such an end;
   - `DosCallNPipe`'s timeout is `ERROR_INTERRUPT` with every instance in use, `ERROR_PIPE_BUSY` with none that listens;
@@ -525,7 +525,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
     a method other than 0, 1 and 2 is 1, for pipes too; a 32-bit pointer that would pass 4 GB, with a place for it, is 131 and stays; the size of a pipe or a device cannot be set (5); growth past the free space is 112, before anything is written.
   - Locks: a cancelled wait is 95; the same range may be locked twice by one handle; a read-only handle's exclusive lock is shared at the host.
   - Handles:
-    a plain call on a protected handle is 5, also `DosDupHandle` onto one and `WrpIoStart`; `DosQueryFileInfo` does not ask for the sharing mode its page wants; `DosResetBuffer` on a pipe does nothing, where the reference has it wait for the reader.
+    a plain call on a protected handle is 5, also `DosDupHandle` onto one and `WrpIoStart`; `DosQueryFileInfo` does not ask for the sharing mode its page wants.
   - Children:
     protected handles, console duplicates and files of a package's own view are not passed; a package started from outside, and a program with a permissions file, get no files; 1024 handles and 100 KB of their names at most; each process locks ranges for itself, so a child cannot use those its parent locked, and lets go of none; when the parent is killed they stay locked until the child ends.
   - Copying:

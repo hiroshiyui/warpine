@@ -50,6 +50,7 @@ use log::{debug, warn};
 use super::managers::{PipeHandle, PipeObject};
 use super::mutex_ext::MutexExt;
 use super::npipe::{self, PipeSpec};
+use super::npipe_unread::Unread;
 use super::constants::{FIRST_CHILD_PROCESS_ID, MAX_PROCESS_ID, NO_PARENT_PROCESS_ID, PROCESS_ID};
 use super::session_threads::Reservation;
 
@@ -931,8 +932,9 @@ pub struct Inherited {
 pub enum Passed {
     /// An end of an anonymous pipe, or NUL.
     Pipe,
-    /// The client end of a named pipe, and its instance.
-    Client(PipeSpec, u32),
+    /// The client end of a named pipe, its instance, and the descriptor of
+    /// its counter of unread data.
+    Client(PipeSpec, u32, RawFd),
     /// A file: its drive, which open file it is, and its path.
     File { drive: u8, file: u64, path: String },
 }
@@ -950,7 +952,7 @@ fn encode_handle(i: &Inherited) -> String {
     let (handle, fd, state) = (i.handle, i.fd, i.fh_state);
     match &i.of {
         Passed::Pipe => format!("{handle},{fd},a,{state}"),
-        Passed::Client(s, cur) => format!("{handle},{fd},c,{state},{},{},{},{},{},{cur},{}",
+        Passed::Client(s, cur, count) => format!("{handle},{fd},c,{state},{},{},{},{},{},{cur},{count},{}",
             s.open_mode, s.pipe_mode, s.cb_out, s.cb_in, s.timeout, hex(s.name.as_bytes())),
         Passed::File { drive, file, path } => format!("{handle},{fd},f,{state},{drive},{file},{}", hex(path.as_bytes())),
     }
@@ -972,10 +974,10 @@ pub fn decode_handles(s: &str) -> Vec<Inherited> {
         let of = match *f.get(2)? {
             "a" if f.len() == 4 => Passed::Pipe,
             "f" if f.len() == 7 => Passed::File { drive: u8::try_from(n(4)?).ok()?, file: f[5].parse().ok()?, path: String::from_utf8(unhex(f[6])?).ok()? },
-            "c" if f.len() == 11 => {
-                let name = String::from_utf8(unhex(f[10])?).ok().filter(|n| npipe::is_pipe_name(n))?;
+            "c" if f.len() == 12 => {
+                let name = String::from_utf8(unhex(f[11])?).ok().filter(|n| npipe::is_pipe_name(n))?;
                 Passed::Client(PipeSpec { name, open_mode: n(4)?, pipe_mode: n(5)?, cb_out: n(6)?,
-                                          cb_in: n(7)?, timeout: n(8)? }, n(9)?)
+                                          cb_in: n(7)?, timeout: n(8)? }, n(9)?, n(10)? as RawFd)
             }
             _ => return None,
         };
@@ -1082,14 +1084,21 @@ impl super::Loader {
         drop(hm);
         entries.sort_by_key(|(h, _)| *h);
         for (h, e) in entries.into_iter().take(MAX_INHERITED) {
-            let (dup, of): (std::io::Result<OwnedFd>, _) = match &e.obj {
+            let (dup, of): (std::io::Result<OwnedFd>, Passed) = match &e.obj {
                 PipeObject::Host(_) if h <= 2 => {
                     out.list.push(Inherited { handle: h, fd: h as RawFd, fh_state: e.fh_state, of: Passed::Pipe });
                     continue;
                 }
                 PipeObject::Host(f) => (f.try_clone().map(OwnedFd::from), Passed::Pipe),
-                PipeObject::Client(c) => (c.conn.try_clone_socket().map(OwnedFd::from),
-                                          Passed::Client(c.spec.clone(), c.cur_inst)),
+                PipeObject::Client(c) => match c.conn.try_clone_end() {
+                    Ok((sock, unread)) => {
+                        let unread = unread.into_fd();
+                        let of = Passed::Client(c.spec.clone(), c.cur_inst, unread.as_raw_fd());
+                        out.owned.push(unread);
+                        (Ok(sock.into()), of)
+                    }
+                    Err(e) => (Err(e), Passed::Pipe),
+                },
                 // The server end stays in its process.
                 PipeObject::Server(_) => continue,
             };
@@ -1185,8 +1194,12 @@ impl super::Loader {
             let obj = match &i.of {
                 Passed::File { .. } => continue,
                 Passed::Pipe => PipeObject::Host(Arc::new(std::fs::File::from(fd))),
-                Passed::Client(spec, cur) => {
-                    let Ok(conn) = npipe::Conn::inherited(std::os::unix::net::UnixStream::from(fd)) else { continue };
+                Passed::Client(spec, cur, count) => {
+                    let unread = own_descriptor(*count, &mut taken).and_then(|fd| Unread::of(fd).ok());
+                    let Some(Ok(conn)) = unread.map(|u| npipe::Conn::inherited(std::os::unix::net::UnixStream::from(fd), u)) else {
+                        warn!("inherited handle {}: no counter with the pipe", i.handle);
+                        continue;
+                    };
                     PipeObject::Client(Arc::new(npipe::client_end(spec.clone(), *cur, conn)))
                 }
             };
@@ -1506,7 +1519,7 @@ mod tests {
             Inherited { handle: 0, fd: 0, fh_state: 0, of: Passed::Pipe },
             Inherited { handle: 0x1003, fd: 7, fh_state: 2, of: Passed::Client(PipeSpec {
                 name: "\\PIPE\\A,B".into(), open_mode: 2, pipe_mode: 0x401, cb_out: 1, cb_in: 2, timeout: 50,
-            }, 1) },
+            }, 1, 9) },
             Inherited { handle: 5, fd: 8, fh_state: 0x42, of: Passed::File { drive: 2, file: 1 << 40, path: "a;b,ü".into() } },
         ];
         assert_eq!(decode_handles(&encode_handles(&list)), list);

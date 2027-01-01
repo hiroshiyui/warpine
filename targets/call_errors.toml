@@ -156,6 +156,9 @@ ERROR_FILE_NOT_FOUND = "unsaid: never"
 ERROR_ACCESS_DENIED = "answers (host_errors_have_their_os2_ones): the disk fails"
 ERROR_DISK_FULL = "own (host_errors_have_their_os2_ones): a host that finds only now that the disk is full"
 ERROR_INVALID_HANDLE = "answers: the handle is not open"
+ERROR_DISCARDED = "own (a_reset_ends_with_the_reader): the other end of a named pipe closed without reading all"
+ERROR_PIPE_NOT_CONNECTED = "own (a_reset_ends_with_the_reader): the server disconnected a named pipe before all was read"
+ERROR_INTERRUPT = "own (a_reset_waits_until_all_is_read): the program ends while the call waits"
 
 [DosSetFilePtr]
 ERROR_INVALID_FUNCTION = "answers: a method other than 0, 1 and 2"

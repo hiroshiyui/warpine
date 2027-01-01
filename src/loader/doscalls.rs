@@ -1188,7 +1188,8 @@ impl super::Loader {
     }
 
     /// DosResetBuffer (ordinal 254): what was written to `hf` (0xFFFFFFFF:
-    /// to every open file) is on the disk when the call returns.
+    /// to every open file) is on the disk when the call returns; what was
+    /// written to a named pipe, read by its other end.
     pub fn dos_reset_buffer(&self, hf: u32) -> u32 {
         const ALL_HANDLES: u32 = 0xFFFF_FFFF;
         debug!("DosResetBuffer(hf={})", hf);
@@ -1198,8 +1199,9 @@ impl super::Loader {
         } else {
             match self.handle_target(hf) {
                 None => return ERROR_INVALID_HANDLE,
-                // Warpine buffers nothing of a pipe or the console.
-                Some(HandleTarget::Pipe | HandleTarget::Console(_)) => return NO_ERROR,
+                Some(HandleTarget::Pipe) => return self.np_end(hf).map_or(NO_ERROR, |(end, _)| self.np_reset(&end)),
+                // Warpine buffers nothing of the console.
+                Some(HandleTarget::Console(_)) => return NO_ERROR,
                 Some(HandleTarget::File) => match self.shared.drive_mgr.lock_or_recover().io_target(hf) {
                     Ok(t) => vec![t],
                     Err(e) => return e.0,

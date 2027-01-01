@@ -13,6 +13,8 @@
  *   child stdout     write to standard output (a pipe)
  *   child env        exit code 0 when its environment holds what the
  *                    parent passed
+ *   child drain      read one message from \PIPE\NPTEST\DRAIN, late, and
+ *                    leave the next one there
  *   child named      talk to the parent's named pipe \PIPE\NPTEST\XPROC:
  *                    DosOpen + DosWrite + DosRead, then DosWaitNPipe +
  *                    DosCallNPipe; the exit code is the number of failures
@@ -44,6 +46,9 @@ APIRET APIENTRY DosRawReadNPipe(HPIPE hPipe, PVOID pBuffer, ULONG cbRead, PULONG
 APIRET APIENTRY DosRawWriteNPipe(HPIPE hPipe, PVOID pBuffer, ULONG cbWrite, PULONG pcbActual);
 
 #define XPROC_PIPE  "\\PIPE\\NPTEST\\XPROC"
+#define DRAIN_PIPE  "\\PIPE\\NPTEST\\DRAIN"
+/* How long the child of the drain pipe lets its parent wait. */
+#define DRAIN_MS     300
 #define LOCAL_PIPE  "\\PIPE\\NPTEST\\LOCAL"
 #define SHMEM_NAME  "\\SHAREMEM\\NPTEST"
 
@@ -163,6 +168,18 @@ static int child_main(int argc, char **argv)
     }
     if (argc >= 3 && strcmp(argv[2], "named") == 0)
         return child_named();
+    if (argc >= 3 && strcmp(argv[2], "drain") == 0) {
+        HFILE h;
+        ULONG action;
+        if (DosOpen((PSZ)DRAIN_PIPE, &h, &action, 0, 0, OPEN_ACTION_OPEN_IF_EXISTS,
+                    OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL) != NO_ERROR)
+            return 1;
+        DosSleep(DRAIN_MS);
+        if (DosRead(h, buf, sizeof(buf), &n) != NO_ERROR || n != 4)
+            return 2;
+        DosSleep(DRAIN_MS);
+        return DosClose(h) == NO_ERROR ? 0 : 3;
+    }
     if (argc >= 3 && strcmp(argv[2], "env") == 0) {
         PCSZ v = NULL;
         return DosScanEnv((PCSZ)"NPIPE_TEST_CHILD", (PSZ *)&v) == NO_ERROR && strcmp(v, "1") == 0 ? 0 : 1;
@@ -285,6 +302,30 @@ static void test_child_stdout(void)
         got += n;
     DosClose(r);
     check_str("child wrote to its piped stdout", buf, "child-stdout");
+}
+
+/* DosResetBuffer waits until the child has read what it was sent; what the
+ * child leaves there when it closes ends the wait with ERROR_DISCARDED. */
+static void test_reset_waits_for_the_reader(void)
+{
+    HPIPE h;
+    RESULTCODES res;
+    ULONG n, before, after, rc;
+    rc = DosCreateNPipe((PSZ)DRAIN_PIPE, &h, NP_ACCESS_DUPLEX, NP_WAIT | 1, 512, 512, 0);
+    check("DosCreateNPipe(drain)", rc, NO_ERROR);
+    check("DosResetBuffer without a client", DosResetBuffer(h), NO_ERROR);
+    check("DosExecPgm(drain)", start_child(EXEC_ASYNCRESULT, "drain", &res), NO_ERROR);
+    check("DosConnectNPipe(drain)", DosConnectNPipe(h), NO_ERROR);
+    check("DosResetBuffer, nothing written", DosResetBuffer(h), NO_ERROR);
+    DosQuerySysInfo(QSV_MS_COUNT, QSV_MS_COUNT, &before, sizeof(before));
+    check("DosWrite(drain)", DosWrite(h, "read", 4, &n), NO_ERROR);
+    check("DosResetBuffer", DosResetBuffer(h), NO_ERROR);
+    DosQuerySysInfo(QSV_MS_COUNT, QSV_MS_COUNT, &after, sizeof(after));
+    check("  it waited for the child's read", after - before >= DRAIN_MS / 2, 1);
+    check("DosWrite(left)", DosWrite(h, "left", 4, &n), NO_ERROR);
+    check("DosResetBuffer, the child leaves it", DosResetBuffer(h), ERROR_DISCARDED);
+    check("drain child failures", wait_child(res.codeTerminate), 0);
+    DosClose(h);
 }
 
 /* A named pipe served here, used by a child process. */
@@ -472,6 +513,7 @@ int main(void)
     test_child_stdout();
     test_child_env();
     test_named_across_processes();
+    test_reset_waits_for_the_reader();
     printf("npipe_test: done %d/%d\n", n_passed, n_checks);
     return n_passed == n_checks ? 0 : 1;
 }

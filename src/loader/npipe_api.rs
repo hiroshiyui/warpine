@@ -242,6 +242,20 @@ impl super::Loader {
         }
     }
 
+    /// `DosResetBuffer` on a named-pipe end: waits until the other end has
+    /// read all that was written to this one, also on a non-blocking end.
+    /// Without a client nothing waits to be read.
+    pub(crate) fn np_reset(&self, end: &NpEnd) -> u32 {
+        let Ok(conn) = end.conn() else { return NO_ERROR };
+        let _blocked = BlockedGuard::new(end.blocked());
+        let obj = end.object();
+        match conn.wait_until_read(&|| self.pipe_closed(&obj) || self.np_stop() || self.np_interrupt(true)) {
+            Ok(()) => NO_ERROR,
+            Err(ERROR_INTERRUPT) if self.pipe_closed(&obj) => ERROR_INVALID_HANDLE,
+            Err(rc) => rc,
+        }
+    }
+
     /// DosCreateNPipe (ordinal 243): create an instance of a named pipe
     /// (state disconnected).
     #[allow(clippy::too_many_arguments)]
@@ -1267,6 +1281,37 @@ mod tests {
         t.join().unwrap();
         while l.dos_read(hc, BUF2, 4096, PCB) == NO_ERROR && l.guest_read::<u32>(PCB) != Some(0) {}
         assert_eq!(l.dos_read(hc, BUF2, 4096, PCB), ERROR_PIPE_NOT_CONNECTED);
+    }
+
+    /// `DosResetBuffer` returns once the other end has read all, from both
+    /// ends of a pipe opened by its name; not waiting for a handle that is
+    /// closed meanwhile, or without a client.
+    #[test]
+    fn a_pipe_is_flushed_when_the_other_end_has_read() {
+        let (l, _d) = loader();
+        let l = Arc::new(l);
+        let alone = create(&l, "\\PIPE\\F\\ALONE", NP_ACCESS_DUPLEX, NP_NOWAIT | 1).unwrap();
+        assert_eq!(l.dos_reset_buffer(alone), NO_ERROR);
+        let (hs, hc) = message_pair(&l, "\\PIPE\\F\\BOTH", NP_ACCESS_DUPLEX);
+        for (from, to) in [(hs, hc), (hc, hs)] {
+            assert_eq!(l.dos_reset_buffer(from), NO_ERROR);
+            assert_eq!(write(&l, from, b"read me"), NO_ERROR);
+            let (done, ended) = std::sync::mpsc::channel();
+            let l2 = l.clone();
+            let t = std::thread::spawn(move || done.send(l2.dos_reset_buffer(from)).unwrap());
+            assert!(ended.recv_timeout(Duration::from_millis(100)).is_err(), "it waits");
+            assert_eq!(read(&l, to, 64), (NO_ERROR, b"read me".to_vec()));
+            assert_eq!(ended.recv_timeout(Duration::from_secs(5)), Ok(NO_ERROR));
+            t.join().unwrap();
+        }
+        assert_eq!(write(&l, hc, b"never read"), NO_ERROR);
+        let (done, ended) = std::sync::mpsc::channel();
+        let l2 = l.clone();
+        let t = std::thread::spawn(move || done.send(l2.dos_reset_buffer(hc)).unwrap());
+        assert!(ended.recv_timeout(Duration::from_millis(100)).is_err());
+        assert_eq!(l.dos_close(hc), NO_ERROR);
+        assert_eq!(ended.recv_timeout(Duration::from_secs(5)), Ok(ERROR_INVALID_HANDLE));
+        t.join().unwrap();
     }
 
     /// A duplicated handle shares the end; the end closes with its last

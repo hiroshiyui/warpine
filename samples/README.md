@@ -436,7 +436,7 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
 - **npipe_cut_test** — A named-pipe write blocked in the middle of a 512 KB message (ADR-0093) in 15 ok/FAIL checks:
   DosKillThread ends the writer and a signal interrupts thread 1, and either way the reader gets the message whole, with later messages after it *Calls:*
   DosCreateNPipe, DosWrite, DosRead, DosKillThread, DosSendSignalException, DosSetExceptionHandler
-- **npipe_test** — Named pipes (byte and message, instances, blocking and non-blocking, DosTransactNPipe / DosCallNPipe / DosPeekNPipe, raw records with DosRawReadNPipe / DosRawWriteNPipe) within a process and with a child process, inherited anonymous pipes, the child's arguments and environment, DosGiveSharedMem and `\SHAREMEM\` names; ok/FAIL lines.
+- **npipe_test** — Named pipes (byte and message, instances, blocking and non-blocking, DosTransactNPipe / DosCallNPipe / DosPeekNPipe, raw records with DosRawReadNPipe / DosRawWriteNPipe) within a process and with a child process, inherited anonymous pipes, the child's arguments and environment, DosResetBuffer that waits for the child's read, DosGiveSharedMem and `\SHAREMEM\` names; ok/FAIL lines.
   Run as `FIND.EXE` it is a minimal FIND filter for the shell pipeline test *Calls:*
   DosCreateNPipe, DosConnectNPipe, DosOpen("\PIPE\…"), DosTransactNPipe, DosCallNPipe, DosWaitNPipe, DosQueryNPHState, DosExecPgm
 - **start_session_test** — CMD's `START` sessions on the session's desktop, run as `C:\SST.EXE` by a CMD.EXE in a window:

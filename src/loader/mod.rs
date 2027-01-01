@@ -263,6 +263,7 @@ pub mod npipe;
 mod npipe_dir;
 mod npipe_api;
 mod npipe_sem;
+mod npipe_unread;
 pub mod inherit;
 mod child_start;
 pub mod sessions;

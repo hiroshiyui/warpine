@@ -1513,7 +1513,7 @@ These are the errors, without `ERROR_`; those *in italics* are Warpine's own cho
 | `DosReadQueue` | *`INTERRUPT`*, `INVALID_PARAMETER`, `QUE_ELEMENT_NOT_EXIST`, `QUE_EMPTY`, `QUE_INVALID_HANDLE`, `QUE_INVALID_WAIT`, `QUE_PROC_NOT_OWNED` |
 | `DosReleaseMutexSem` | `INVALID_HANDLE`, `NOT_OWNER`, *`SEM_BUSY`* |
 | `DosRequestMutexSem` | `INTERRUPT`, `INVALID_HANDLE`, *`SEM_BUSY`*, `SEM_OWNER_DIED`, `TIMEOUT`, `TOO_MANY_SEM_REQUESTS` |
-| `DosResetBuffer` | `ACCESS_DENIED`, *`DISK_FULL`*, `INVALID_HANDLE` |
+| `DosResetBuffer` | `ACCESS_DENIED`, *`DISCARDED`*, *`DISK_FULL`*, *`INTERRUPT`*, `INVALID_HANDLE`, *`PIPE_NOT_CONNECTED`* |
 | `DosResetEventSem` | `ALREADY_RESET`, `INVALID_HANDLE`, *`SEM_BUSY`* |
 | `DosResumeThread` | `INVALID_THREADID`, `NOT_FROZEN` |
 | `DosScanEnv` | `ENVVAR_NOT_FOUND` |
@@ -1891,12 +1891,13 @@ A server's end without a client gives no data, its state and `NO_ERROR` (the ref
 A server that goes instead of answering is `ERROR_PIPE_NOT_CONNECTED`.
 `DosWaitNPipe` waits until an instance listens (`ERROR_SEM_TIMEOUT`; 0 = the pipe's default timeout, `NP_INDEFINITE_WAIT` = forever).
 A name nobody serves is `ERROR_FILE_NOT_FOUND` (`DosOpen`, `DosWaitNPipe`, `DosCallNPipe`), an instance limit reached or no listening instance `ERROR_PIPE_BUSY`, a call on a handle that is no named pipe `ERROR_BAD_PIPE`.
+`DosResetBuffer` waits until the other end has read everything that was written to this one, also on a non-blocking end; with no client it returns at once.
 Named pipes reach across the processes of one Warpine session:
 by default every Warpine program of the user's login (ADR-0163), or, with `WARPINE_SESSION=private`, one program and the children it starts; other host programs and other users do not see them.
 Warpine's own choices (unverified):
 reads and writes on a server that is not connected are `ERROR_PIPE_NOT_CONNECTED`; a non-blocking write puts a message whole or, when the pipe is full, not at all (0 bytes, `NO_ERROR`), and of bytes as many as fit;
 `DosCallNPipe` ends its timeout with `ERROR_INTERRUPT` when every instance has its client, with `ERROR_PIPE_BUSY` when there is one whose server does not listen; a message is at most 1 MiB;
-`DosResetBuffer` on a pipe returns at once (the reference has it wait until the other end has read everything);
+`DosResetBuffer` ends with `ERROR_DISCARDED` when the other end closes without reading all, and with `ERROR_PIPE_NOT_CONNECTED` when the server disconnects;
 the client's `PIPEINFO` instance count is the one when it connected.
 `DosSetNPipeSem` attaches an event semaphore, or a muxwait semaphore of events, with a key (a USHORT; larger:
 `ERROR_INVALID_PARAMETER`) to one pipe end, replacing the one there; it is posted when data arrives for that end, when the other end closes (or the server disconnects) and when a write that found the pipe full has room again.
@@ -2157,7 +2158,7 @@ With `DCWW_WAIT` both wait for an element; with `DCWW_NOWAIT` they return `ERROR
 - **The event semaphore** (`hevSem`): `DCWW_NOWAIT` needs one, and always the same for a queue until it is closed (else `ERROR_INVALID_PARAMETER`). Each element that is written posts it. With `DCWW_WAIT` it is not looked at.
 - `DosPeekQueue` after the last element is `ERROR_QUE_PREV_AT_END`, also with `DCWW_WAIT` (unverified).
 - A queue its owner closed is `ERROR_QUE_INVALID_HANDLE` for everybody, also for a read that waits.
-  Another process's handle goes by the queue's name: a new queue of the same name is reached through an old handle.
+  Another process's handle is good for the queue it was opened for: once that is closed, a new queue of the same name needs a new `DosOpenQueue`.
 - A priority over 15 counts as 15.
 
 ### NLS (4 APIs)
