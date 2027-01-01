@@ -49,7 +49,7 @@
 /// `HostNote::user` of 64 bits, ADR-0246; 50 `PostQueue`, and `Clip` in
 /// place of the calls of 28, 33 and 34, ADR-0249; 51 `DragLook` and
 /// `StrGive`, ADR-0249).
-pub const PROTOCOL_VERSION: u32 = 51;
+pub const PROTOCOL_VERSION: u32 = 52;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -571,6 +571,10 @@ pub enum ClipCall {
     /// `WM_DRAWCLIPBOARD`. Passed on, and answered when the window's
     /// procedure returned or after `calls::CALL_EXPIRY`.
     Tell { hwnd: u32, msg: u32, fmt: u32 },
+    /// The thread ended: [`Self::Close`], also while the program is asked
+    /// for a format, whose own opening and closing counts for nothing then
+    /// (protocol 52).
+    Ended { tid: u32 },
 }
 
 /// A format as `ClipReply::Formats` lists it.
@@ -1101,6 +1105,7 @@ impl Writer {
             ClipCall::Gone { hwnds } => { self.u8(10); self.handles_max(hwnds, MAX_HANDLES); }
             ClipCall::Owes { hwnd } => { self.u8(11); self.u32(*hwnd); }
             ClipCall::Tell { hwnd, msg, fmt } => { self.u8(12); self.u32(*hwnd); self.u32(*msg); self.u32(*fmt); }
+            ClipCall::Ended { tid } => { self.u8(13); self.u32(*tid); }
         }
     }
 
@@ -1380,6 +1385,7 @@ impl<'a> Reader<'a> {
             10 => ClipCall::Gone { hwnds: self.handles_max(MAX_HANDLES)? },
             11 => ClipCall::Owes { hwnd: self.u32()? },
             12 => ClipCall::Tell { hwnd: self.u32()?, msg: self.u32()?, fmt: self.u32()? },
+            13 => ClipCall::Ended { tid: self.u32()? },
             _ => return Err(DecodeError::BadValue),
         })
     }
@@ -2158,7 +2164,7 @@ mod tests {
         let mut calls = vec![ClipCall::Open { tid: 1 }, ClipCall::Close { tid: 2 }, ClipCall::Empty { tid: 3 }, ClipCall::Put { tid: 4 },
                              ClipCall::Get { tid: 5, fmt: 1, known: u32::MAX }, ClipCall::List { tid: 6 }, ClipCall::Windows,
                              ClipCall::SetOwner { hwnd: 0x20_1000 }, ClipCall::SetViewer { hwnd: 0 }, ClipCall::Gone { hwnds: vec![1, 2] },
-                             ClipCall::Owes { hwnd: 7 }, ClipCall::Tell { hwnd: 8, msg: 0x60, fmt: 0xC001 }];
+                             ClipCall::Owes { hwnd: 7 }, ClipCall::Tell { hwnd: 8, msg: 0x60, fmt: 0xC001 }, ClipCall::Ended { tid: 9 }];
         let whats = [ClipWhat::Promised, ClipWhat::Painted, ClipWhat::Kept].into_iter().chain(ClipForm::ALL.map(ClipWhat::Data));
         calls.extend(whats.map(|what| ClipCall::Set { tid: 9, fmt: 0xFFFF, flags: 0x8000, what }));
         for c in calls {

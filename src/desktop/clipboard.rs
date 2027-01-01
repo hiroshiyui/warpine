@@ -142,7 +142,7 @@ impl Clipboard {
     /// has, and to give what it promised.
     pub fn always_allowed(&self, slot: u32, call: &ClipCall, now: Instant) -> bool {
         match call {
-            ClipCall::Close { .. } | ClipCall::Gone { .. } | ClipCall::Owes { .. } => true,
+            ClipCall::Close { .. } | ClipCall::Ended { .. } | ClipCall::Gone { .. } | ClipCall::Owes { .. } => true,
             ClipCall::Open { .. } => self.is_rendering(slot, now),
             ClipCall::Set { fmt, .. } => self.owes(slot, *fmt),
             _ => false,
@@ -174,6 +174,12 @@ impl Clipboard {
         ClipReply::Tell { hwnd }
     }
 
+    /// Nobody has it open any more: the reply to program `slot`, which had.
+    fn closed(&mut self, slot: u32) -> ClipReply {
+        (self.opener, self.rendering) = (None, None);
+        if std::mem::take(&mut self.changed) { self.tell(slot, self.viewer, WM_DRAWCLIPBOARD) } else { ClipReply::Done }
+    }
+
     /// Program `slot` makes `call`, its data in `blob`.
     pub fn serve(&mut self, slot: u32, call: &ClipCall, blob: Option<Blob>, now: Instant) -> (ClipReply, Option<Blob>, Outcome) {
         let mut out = Outcome::default();
@@ -198,10 +204,10 @@ impl Clipboard {
                 } else if self.opener != Some((slot, tid)) {
                     ClipReply::None
                 } else {
-                    (self.opener, self.rendering) = (None, None);
-                    if std::mem::take(&mut self.changed) { self.tell(slot, self.viewer, WM_DRAWCLIPBOARD) } else { ClipReply::Done }
+                    self.closed(slot)
                 }
             }
+            ClipCall::Ended { tid } => if self.opener == Some((slot, tid)) { self.closed(slot) } else { ClipReply::None },
             ClipCall::Empty { tid } => {
                 if !self.free_for(slot, tid) { return (ClipReply::Busy, None, out); }
                 // An owner that empties it while it is asked for something is
@@ -431,6 +437,22 @@ mod tests {
             blob.map(|b| b.read().unwrap())
         }
         fn formats(&self) -> Vec<u32> { self.c.formats().iter().map(|f| f.fmt).collect() }
+    }
+
+    /// A thread that ends while its program is asked for a format it
+    /// promised leaves the clipboard closed: nobody else closes it.
+    #[test]
+    fn a_thread_that_ends_while_rendering_closes_it() {
+        let mut f = Fx::new();
+        f.call(A, ClipCall::Open { tid: 1 });
+        f.call(A, ClipCall::SetOwner { hwnd: window(A) });
+        f.promise(A, CF_TEXT);
+        assert_eq!(f.call(A, ClipCall::Get { tid: 1, fmt: CF_TEXT, known: 0 }), ClipReply::Promised { owner: window(A) });
+        assert_eq!(f.call(A, ClipCall::Close { tid: 1 }), ClipReply::Done);
+        assert_eq!(f.call(B, ClipCall::Open { tid: 1 }), ClipReply::Busy, "the answering window's closing counts for nothing");
+        assert_eq!(f.call(A, ClipCall::Ended { tid: 2 }), ClipReply::None, "another thread");
+        assert_eq!(f.call(A, ClipCall::Ended { tid: 1 }), ClipReply::Done);
+        assert!(matches!(f.call(B, ClipCall::Open { tid: 1 }), ClipReply::Formats(_)));
     }
 
     #[test]

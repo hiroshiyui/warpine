@@ -24,6 +24,11 @@ use crate::loader::pm_types::handle_slot;
 /// The longest text the host's clipboard gets, in bytes (Warpine's own).
 const MAX_HOST_TEXT: usize = 16 << 20;
 
+/// How often the host's clipboard gets a text (Warpine's own): a program
+/// that copies without end gave the host each of up to [`MAX_HOST_TEXT`].
+/// The last one is what it has in the end.
+const HOST_TEXT_PERIOD: Duration = Duration::from_millis(100);
+
 /// How old the server's copy of the host clipboard may be before a
 /// program's `WinOpenClipbrd` reads it again, once the host sends clipboard
 /// events (Warpine's own; round eight R4).
@@ -108,6 +113,8 @@ pub(super) struct SessionClipboard {
     host: String,
     /// The host is to get the session's text once the clipboard is closed.
     host_due: bool,
+    /// Not before.
+    host_next: Instant,
     /// The host's text is to be read once the clipboard is closed.
     read_due: bool,
 }
@@ -115,7 +122,7 @@ pub(super) struct SessionClipboard {
 impl SessionClipboard {
     /// `serial`: the last one the server before this one gave out.
     pub fn new(serial: u32, now: Instant) -> SessionClipboard {
-        SessionClipboard { rules: Clipboard::after(serial), watch: ClipboardWatch::new(now), host: String::new(), host_due: false, read_due: false }
+        SessionClipboard { rules: Clipboard::after(serial), watch: ClipboardWatch::new(now), host: String::new(), host_due: false, host_next: now, read_due: false }
     }
 
     pub fn serial(&self) -> u32 { self.rules.serial() }
@@ -208,8 +215,9 @@ impl Server {
 
     /// Give the host and the programs the session's text, when it has
     /// changed and nobody has the clipboard open.
-    fn give_host_text(&mut self) {
+    pub(super) fn give_host_text(&mut self) {
         if self.clipboard.rules.opener().is_some() { return; }
+        if self.clipboard.host_due && Instant::now() < self.clipboard.host_next { return; }
         let read_due = std::mem::take(&mut self.clipboard.read_due);
         if !std::mem::take(&mut self.clipboard.host_due) {
             if read_due { self.sync_clipboard(); }
@@ -217,6 +225,7 @@ impl Server {
         }
         let text = self.clipboard.rules.text(MAX_HOST_TEXT).unwrap_or_default();
         if text == self.clipboard.host { return; }
+        self.clipboard.host_next = Instant::now() + HOST_TEXT_PERIOD;
         match self.video.clipboard().set_clipboard_text(&text) {
             Ok(()) => self.clipboard.watch.set_by_us(Instant::now()),
             Err(e) => warn!("[desktop] cannot set the host clipboard: {e}"),

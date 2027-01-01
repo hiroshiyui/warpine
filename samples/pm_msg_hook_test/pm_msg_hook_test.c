@@ -568,7 +568,7 @@ int main( void )
     bcast_calls = 0;
     check( "WinBroadcastMsg(BMSG_SEND | BMSG_FRAMEONLY)",
            WinBroadcastMsg( HWND_DESKTOP, MSG_BCAST, 0, 0, BMSG_SEND | BMSG_FRAMEONLY ), TRUE );
-    check( "-> the client's procedure not called with the frame", bcast_calls, 0 );
+    check( "-> the frame hands it on to its client, once", bcast_calls == 1 && bcast_hwnd == client, TRUE );
 
     /* ---- bad arguments ---- */
     check( "WinSetHook(bad hmq)", WinSetHook( hab, (HMQ)0xDEAD, HK_INPUT, (PFN)InputHook, NULLHANDLE ), FALSE );

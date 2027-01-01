@@ -180,6 +180,8 @@ const STATE_SHARE: u32 = 20;
 /// larger one keeps to its pace. By size, not by time: a busy disk made one
 /// write slow, and the handles after it were not in the record.
 const STATE_SMALL: usize = 64 * 1024;
+/// The most processes remembered whose hold on the input the user ended.
+const MAX_LET_GO: usize = 64;
 /// How often a server looks whether the programs it waits for still run.
 const RETURNING_PERIOD: Duration = Duration::from_secs(1);
 
@@ -560,6 +562,9 @@ struct Server {
     script_backlog: VecDeque<gui_script::Input>,
     dump: Option<Dump>,
     quitting: Option<Instant>,
+    /// The processes whose hold on the session's input the user ended: on a
+    /// new connection they get none again either.
+    let_go: VecDeque<Identity>,
     started: Instant,
     ever_connected: bool,
     last_gone: Option<Instant>,
@@ -712,7 +717,7 @@ impl Server {
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: random_start(), damage: Vec::new(), full: true, veil: None, veiled_for: None, effects: animated.then(|| effects::ServerEffects::new(stepped)), motion, backlog: false,
             next_frame: now, frame_period,
-            clipboard: clipboard::SessionClipboard::new(clipboard_serial, now), sys_colors: Default::default(), first_locale, locale: left.as_ref().and_then(|s| Said::parse(s.locale.as_ref()?)), settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
+            clipboard: clipboard::SessionClipboard::new(clipboard_serial, now), sys_colors: Default::default(), first_locale, locale: left.as_ref().and_then(|s| Said::parse(s.locale.as_ref()?)), settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None, let_go: VecDeque::new(),
             started: now, ever_connected: false, last_gone: None,
             slots, state_due: now, state_len: 0, state: None, deaths: left.as_ref().map(|s| s.deaths.clone()).unwrap_or_default(),
             script_began, returning_due: now,
@@ -880,6 +885,7 @@ impl Server {
             self.check_stall();
             self.look_at_processes();
             self.look_after_returning();
+            self.give_host_text();
             self.keep_state();
             self.advance_dump();
             if Instant::now() >= self.next_frame {
@@ -1332,6 +1338,7 @@ impl Server {
                     self.model.confine(slot);
                 }
                 let c = Client::new(conn, peer, confined);
+                if c.process.is_some_and(|p| self.let_go.contains(&p)) { self.model.keep_from_holding(slot); }
                 // A confined client gets the clipboard once it is active.
                 // One that came back keeps the text it has while the
                 // server has none.
@@ -1712,7 +1719,13 @@ impl Server {
     /// Tell the programs of a new system-modal window, or that it is over,
     /// and one whose hold the user ended of that.
     fn tell_system_modal(&mut self) {
-        if let Some(c) = self.model.take_newly_let_go().and_then(|c| self.clients.get(&c)) { c.send(&ServerMsg::SystemModalEnded); }
+        if let Some(c) = self.model.take_newly_let_go().and_then(|c| self.clients.get(&c)) {
+            c.send(&ServerMsg::SystemModalEnded);
+            if let Some(p) = c.process && !self.let_go.contains(&p) {
+                if self.let_go.len() >= MAX_LET_GO { self.let_go.pop_front(); }
+                self.let_go.push_back(p);
+            }
+        }
         let window = self.model.modal_window();
         if window != self.announced_modal {
             self.announced_modal = window;
@@ -2724,6 +2737,11 @@ mod tests {
         assert!(!model.set_system_modal(2, boxed(2), boxed(2)));
         assert!(model.set_system_modal(2, 0, 0), "to end it is no wish");
         assert_eq!((model.system_modal(), model.modal_window()), (None, 0));
+        // Nor on another connection.
+        model.remove_client(2);
+        model.keep_from_holding(4);
+        model.update(4, &update(4, 200, 0, true), |f| f >> 20 == 4);
+        assert!(!model.set_system_modal(4, boxed(4), boxed(4)));
         // A package's process is refused.
         model.update(3, &update(3, 400, 0, true), |f| f >> 20 == 3);
         model.confine(3);

@@ -3018,6 +3018,27 @@ fn setup_dlg_dispatch(
     go_on(vcpu, loader, callback_stack, GoOn::Modal(modal), saved_rip, saved_rsp)
 }
 
+/// `step`, a part of a chain of vCPU `vcpu_id` that Warpine does itself, as
+/// a call of its thread: what it asks the program, records and waits for is
+/// that thread's. (Between two calls no thread is known, and thread 1 had it.)
+fn as_a_call<R>(vcpu_id: u32, step: impl FnOnce() -> R) -> R {
+    super::interrupt::begin_call(tid_of_vcpu(vcpu_id), false);
+    let result = step();
+    super::interrupt::end_call();
+    result
+}
+
+/// `chain`'s step sent a built-in window a message whose handling goes on
+/// with calls of the program (`result`): first those, then the chain.
+fn builtin_goes_on(loader: &super::Loader, chain: Box<super::pm_hook::CallChain>, hwnd: u32, result: ApiResult) -> GoOn {
+    let tid = chain.tid;
+    match loader.step_goes_on(chain, hwnd, result) {
+        ApiResult::CallChain(inner) => GoOn::Chain(inner),
+        // Never: what goes on is a chain.
+        _ => loader.unpark_chain(tid).map_or(GoOn::Guest, GoOn::Chain),
+    }
+}
+
 /// Go on with a chain of guest calls (`pm_hook.rs`): make its next call
 /// under a `FrameKind::CallChain` frame — a structure the call passes just
 /// below the API caller's stack (`saved_rsp`), the return address and the
@@ -3110,9 +3131,9 @@ fn call_chain_steps(
                     continue; // destroyed by an earlier call (ADR-0191)
                 }
                 super::we_exec::drop_whole_result();
-                match loader.dispatch_builtin_at_once(hwnd, msg, mp1, mp2) {
+                match as_a_call(chain.tid, || loader.dispatch_builtin_at_once(hwnd, msg, mp1, mp2)) {
                     ApiResult::Normal(v) => chain.returned_wide(super::we_exec::take_whole_result(v), v, false),
-                    other => debug!("call chain: built-in result {:?} of msg 0x{:X} for {} dropped", other, msg, hwnd),
+                    other => return builtin_goes_on(loader, chain, hwnd, other),
                 }
             }
             // The same with a pointer into the reservation area kept
@@ -3122,11 +3143,12 @@ fn call_chain_steps(
                     continue;
                 }
                 super::we_exec::drop_whole_result();
-                match loader.with_builtin_message(hwnd, msg, mp1, mp2, |a, b| loader.dispatch_builtin_at_once(hwnd, msg, a, b)) {
+                match as_a_call(chain.tid, || loader.with_builtin_message(hwnd, msg, mp1, mp2, |a, b| loader.dispatch_builtin_at_once(hwnd, msg, a, b))) {
                     // A value kept for the program comes back whole
                     // (ADR-0214).
                     Some(ApiResult::Normal(v)) => chain.returned_wide(super::we_exec::take_whole_result(v), v, false),
-                    other => debug!("call chain: built-in result {:?} of msg 0x{:X} for {} dropped", other, msg, hwnd),
+                    Some(other) => return builtin_goes_on(loader, chain, hwnd, other),
+                    None => debug!("call chain: msg 0x{msg:X} for {hwnd} has pointers that are none"),
                 }
             }
             CallStep::Guest { proc_addr, mut args, block, block_arg, stop_on_true, window, wide, raised, qmsg, whole, second } => {
@@ -3597,6 +3619,36 @@ pub(super) mod tests {
         continue_call_chain(&mut vcpu, &loader, &mut stack, chain(), 0x4242, ok_rsp);
         assert_eq!(stack.len(), 1, "with room: the call is made");
         assert_eq!(vcpu.get_regs().unwrap().rip, 0x1_0000);
+    }
+
+    /// A message a chain sends a frame asks the client, a part of that
+    /// chain on its own thread, and the client's answer is the message's:
+    /// thread 1's queue was asked, and another thread waited for ever.
+    #[test]
+    fn a_frame_in_a_chain_asks_its_client_on_the_chains_thread() {
+        use super::super::constants::WM_UPDATEFRAME;
+        use super::super::pm_hook::{CallChain, CallStep, ChainThen};
+        const THERE: u32 = 5;
+        let l = super::super::Loader::new_mock();
+        let (frame, client, _, _) = super::super::pm_win::tests::window_with_entry(&l);
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let there = wm.create_mq(437);
+            wm.tid_to_hmq.insert(THERE, there);
+            for w in [frame, client] { wm.get_window_mut(w).unwrap().hmq = there; }
+        }
+        let asks = CallStep::Builtin { hwnd: frame, msg: WM_UPDATEFRAME, mp1: 0, mp2: 0 };
+        let chain = Box::new(CallChain::new(THERE, vec![asks], false, ChainThen::ReturnLast));
+        let (mut vcpu, mut stack) = (MockVcpu::new(), Vec::new());
+        continue_call_chain(&mut vcpu, &l, &mut stack, chain, 0x4242, 0x8_0000);
+        assert_eq!(vcpu.get_regs().unwrap().rip, 0x1234, "the client's procedure");
+        let Some(CallbackFrame { kind: FrameKind::CallChain { mut chain, .. }, .. }) = stack.pop() else { panic!("its call") };
+        assert_eq!(chain.tid, THERE);
+        chain.returned(77, false);
+        continue_call_chain(&mut vcpu, &l, &mut stack, chain, 0x4242, 0x8_0000);
+        let r = vcpu.get_regs().unwrap();
+        assert_eq!((stack.len(), r.rip, r.rax), (0, 0x4242, 77), "its answer is the chain's");
+        assert!(super::super::interrupt::current_vcpu().is_none());
     }
 
     /// Round forty-six: what a SOM call's chain makes on the way (here

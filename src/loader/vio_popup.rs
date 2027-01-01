@@ -202,7 +202,7 @@ mod tests {
         l.guest_write::<u16>(AT, POPUP_TRANSPARENT).unwrap();
         l.shared.console_mgr.lock_or_recover().fs_waits.begin(FsWaitKind::SavRedraw, 2).unwrap();
         assert_eq!(l.vio_pop_up(AT, 0), ERROR_VIO_TRANSPARENT_POPUP);
-        l.shared.console_mgr.lock_or_recover().fs_waits.end(FsWaitKind::SavRedraw);
+        l.shared.console_mgr.lock_or_recover().fs_waits.end(FsWaitKind::SavRedraw, 2);
         assert_eq!(l.vio_pop_up(AT, 0), NO_ERROR);
     }
 

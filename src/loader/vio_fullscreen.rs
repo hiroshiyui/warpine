@@ -55,8 +55,8 @@ impl FsWaitKind {
 struct Slot {
     owner: Option<u32>,
     waiting: bool,
-    /// Set by an undo: what the waiting call returns.
-    undone: Option<u32>,
+    /// The threads whose waiting call an undo ended and has not returned.
+    undone: Vec<u32>,
 }
 
 /// Both waits of a process (kept in the console, `VioManager::fs_waits`).
@@ -67,28 +67,32 @@ pub struct FsWaits {
 
 impl FsWaits {
     /// Thread `tid` starts waiting: refused while another thread owns the
-    /// function.
+    /// function. A call made again after a signal handler goes on with its
+    /// wait, which may have been undone meanwhile.
     pub fn begin(&mut self, kind: FsWaitKind, tid: u32) -> Result<(), u32> {
         let s = &mut self.slots[kind.index()];
+        if s.undone.contains(&tid) { return Ok(()); }
         if s.owner.is_some_and(|o| o != tid) { return Err(ERROR_VIO_FUNCTION_OWNED); }
-        *s = Slot { owner: Some(tid), waiting: true, undone: None };
+        (s.owner, s.waiting) = (Some(tid), true);
         Ok(())
     }
 
-    /// The waiting call's answer once it was undone; the wait ends.
-    pub fn take_undone(&mut self, kind: FsWaitKind) -> Option<u32> {
+    /// The answer of thread `tid`'s waiting call once it was undone.
+    pub fn take_undone(&mut self, kind: FsWaitKind, tid: u32) -> Option<u32> {
         let s = &mut self.slots[kind.index()];
-        let rc = s.undone.take()?;
-        s.waiting = false;
-        Some(rc)
+        let at = s.undone.iter().position(|&t| t == tid)?;
+        s.undone.swap_remove(at);
+        Some(ERROR_VIO_RETURN)
     }
 
     /// Whether a thread waits in the call of `kind`.
     pub fn is_waiting(&self, kind: FsWaitKind) -> bool { self.slots[kind.index()].waiting }
 
-    /// The wait ended without an undo (the process is ending).
-    pub fn end(&mut self, kind: FsWaitKind) {
-        self.slots[kind.index()].waiting = false;
+    /// Thread `tid`'s wait ended without an undo (it is ending).
+    pub fn end(&mut self, kind: FsWaitKind, tid: u32) {
+        let s = &mut self.slots[kind.index()];
+        s.undone.retain(|&t| t != tid);
+        if s.owner == Some(tid) { s.waiting = false; }
     }
 
     /// Thread `caller` undoes the function: the waiting thread, if any,
@@ -99,7 +103,7 @@ impl FsWaits {
         let s = &mut self.slots[kind.index()];
         let Some(owner) = s.owner else { return Err(kind.no_thread()) };
         let waiter = s.waiting.then_some(owner);
-        if s.waiting { s.undone = Some(ERROR_VIO_RETURN); }
+        if std::mem::take(&mut s.waiting) { s.undone.push(owner); }
         s.owner = if release { None } else { Some(caller) };
         Ok(waiter)
     }
@@ -119,11 +123,14 @@ impl super::Loader {
         if let Err(e) = console.fs_waits.begin(kind, tid) { return e; }
         debug!("  {kind:?} wait by thread {tid}");
         loop {
-            if let Some(rc) = console.fs_waits.take_undone(kind) { return rc; }
-            if self.stop_or_restart() || self.shared.threads.table.lock_or_recover().is_killed(tid) {
-                console.fs_waits.end(kind);
+            if let Some(rc) = console.fs_waits.take_undone(kind, tid) { return rc; }
+            if self.shutting_down() || self.shared.threads.table.lock_or_recover().is_killed(tid) {
+                console.fs_waits.end(kind, tid);
                 return ERROR_VIO_RETURN;
             }
+            // A signal handler first: the call is made again, its wait still
+            // there for an undo.
+            if self.interrupt_restart() { return ERROR_VIO_RETURN; }
             // Look at the exit and kill flags every 50 ms.
             console = self.shared.vio_cond
                 .wait_timeout(console, Duration::from_millis(50))
@@ -183,9 +190,9 @@ mod tests {
     fn an_undo_ends_the_wait_with_an_error_and_moves_ownership() {
         let mut w = FsWaits::default();
         w.begin(SavRedraw, 2).unwrap();
-        assert_eq!(w.take_undone(SavRedraw), None);
+        assert_eq!(w.take_undone(SavRedraw, 2), None);
         assert_eq!(w.undo(SavRedraw, 1, false), Ok(Some(2)));
-        assert_eq!(w.take_undone(SavRedraw), Some(ERROR_VIO_RETURN));
+        assert_eq!(w.take_undone(SavRedraw, 2), Some(ERROR_VIO_RETURN));
         assert_eq!(w.begin(SavRedraw, 2), Err(ERROR_VIO_FUNCTION_OWNED), "thread 1 owns it now");
         assert_eq!(w.begin(SavRedraw, 1), Ok(()));
     }
@@ -195,9 +202,24 @@ mod tests {
         let mut w = FsWaits::default();
         w.begin(Mode, 2).unwrap();
         assert_eq!(w.undo(Mode, 1, true), Ok(Some(2)));
-        w.take_undone(Mode);
+        w.take_undone(Mode, 2);
         assert_eq!(w.undo(Mode, 1, true), Err(ERROR_VIO_NO_MODE_THREAD));
         assert_eq!(w.begin(Mode, 3), Ok(()));
+    }
+
+    /// A wait left for a signal handler is undone all the same, and a wait
+    /// that began since is another's.
+    #[test]
+    fn a_wait_made_again_hears_of_its_undo() {
+        let mut w = FsWaits::default();
+        w.begin(Mode, 2).unwrap();
+        assert!(w.is_waiting(Mode), "its thread runs a handler");
+        assert_eq!(w.undo(Mode, 1, true), Ok(Some(2)));
+        w.begin(Mode, 3).unwrap();
+        assert_eq!(w.take_undone(Mode, 3), None);
+        assert_eq!((w.begin(Mode, 2), w.take_undone(Mode, 2)), (Ok(()), Some(ERROR_VIO_RETURN)));
+        assert_eq!(w.begin(Mode, 2), Err(ERROR_VIO_FUNCTION_OWNED));
+        assert!(w.is_waiting(Mode));
     }
 
     #[test]
@@ -211,7 +233,7 @@ mod tests {
     fn an_owner_not_waiting_is_undone_without_a_waiter() {
         let mut w = FsWaits::default();
         w.begin(SavRedraw, 2).unwrap();
-        w.end(SavRedraw);
+        w.end(SavRedraw, 2);
         assert_eq!(w.undo(SavRedraw, 1, true), Ok(None));
     }
 }

@@ -2272,10 +2272,13 @@ impl Loader {
     /// it: a window that had been asked `DM_DRAGOVER`, and neither told of
     /// the drop nor that the drag left it, hears `DM_DRAGLEAVE` later
     /// ([`Self::leave_later`]).
-    pub(super) fn drag_left(&self, tid: u32, unmade: usize) {
+    pub(super) fn drag_left(&self, tid: u32, unmade: usize) { let _ = self.drag_give_up(tid, unmade); }
+
+    /// [`Self::drag_left`], and what the drag's call returns.
+    fn drag_give_up(&self, tid: u32, unmade: usize) -> ApiResult {
         let (s, asked, waiting) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            let Some(s) = wm.drag.session.filter(|s| s.tid == tid) else { return };
+            let Some(s) = wm.drag.session.filter(|s| s.tid == tid) else { return ApiResult::Normal(0) };
             // F1 before it: no DM_DROPHELP for a drag given up.
             wm.drag.help = None;
             let run = &mut wm.drag.run;
@@ -2286,7 +2289,7 @@ impl Loader {
         };
         if let (Some(id), Some(link)) = (waiting, self.shared.desktop_link.get()) { link.abandon_call(id); }
         if asked { self.leave_later(&s); }
-        self.drag_end(0);
+        self.drag_end(0)
     }
 
     /// Tell the window under drag `s` `DM_DRAGLEAVE` without waiting: another
@@ -2450,8 +2453,8 @@ impl Loader {
     /// Go on with the messages of the current step: a run of messages to
     /// this program's windows is a call chain ([`ChainThen::Drag`]); a
     /// message to another program's window is a call waited for without a
-    /// time limit, running the messages sent to the dragging thread
-    /// meanwhile. Once all are made, the step ends
+    /// time limit (Esc ends the wait), running the messages sent to the
+    /// dragging thread meanwhile. Once all are made, the step ends
     /// ([`Self::drag_step_done`]).
     fn drag_advance(&self) -> ApiResult {
         let Some(tid) = self.shared.window_mgr.lock_or_recover().drag.session.map(|s| s.tid) else {
@@ -2484,6 +2487,15 @@ impl Loader {
                     CallState::Gone => Some((DOR_NEVERDROP, false)),
                     CallState::Waiting => None,
                 };
+                // Esc: a target that never answers would hold the program's
+                // mouse for good. One that has the drop already counts as
+                // one that failed in it.
+                let is_cancelled = reply.is_none() && std::mem::take(&mut self.shared.drag_channel.feed.lock_or_recover().cancelled);
+                if is_cancelled && self.shared.window_mgr.lock_or_recover().drag.run.stage == DRAG_STAGE_OVER {
+                    return self.drag_give_up(tid, 0);
+                }
+                if is_cancelled && let Some(link) = link { link.abandon_call(id); }
+                let reply = if is_cancelled { Some((DOR_NEVERDROP, true)) } else { reply };
                 if let Some((v, is_refused)) = reply {
                     let run = &mut self.shared.window_mgr.lock_or_recover().drag.run;
                     (run.waiting, run.last, run.is_refused) = (None, v, is_refused);
@@ -3350,6 +3362,48 @@ mod tests {
         }
         assert_eq!(ok(l.drag_step_done(DRAG_STAGE_DROP, DOR_NEVERDROP)), 0);
         assert_eq!(heard.join().unwrap(), [(TARGET, vec![3, 9, 7], false), (TARGET, vec![3, 9, 7], true)]);
+    }
+
+    /// Esc ends the wait for another program's window that never answers:
+    /// it held the program's mouse until that program ended. Before the
+    /// drop the drag is over; a window that has the drop counts as one that
+    /// failed in it.
+    #[test]
+    fn esc_ends_a_drag_over_a_window_that_never_answers() {
+        use crate::desktop::proto::{ServerMsg, PROTOCOL_VERSION};
+        const TARGET: u32 = 0x20_1001;
+        for stage in [DRAG_STAGE_OVER, DRAG_STAGE_DROP] {
+            let l = Loader::new_mock();
+            let (_, client, _cnr) = desk(&l);
+            let pd = ok(l.drg_alloc_draginfo(0, 1));
+            let (ours, server) = crate::desktop::transport::Conn::pair().unwrap();
+            let silent = std::thread::spawn(move || {
+                server.recv().unwrap();
+                server.send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 1, width: 800, height: 600, frame_ns: 16_666_667,
+                                                  scale: 1000, text_scale: 1000 }.encode(), None).unwrap();
+                while let Ok(Some(_)) = server.recv() {}
+            });
+            let link = crate::desktop::client::DesktopLink::handshake(ours).unwrap();
+            assert!(l.shared.desktop_link.set(link).is_ok());
+            l.shared.window_mgr.lock_or_recover().drag.session = Some(DragSession {
+                source: client, pdinfo: pd, button: 2, target: TARGET, reply: DOR_DROP, never: false, default_op: DO_DEFAULT,
+                pointer: 0, tid: 0, target_pid: 7, awaiting: stage == DRAG_STAGE_OVER, files: false });
+            l.shared.drag_channel.feed.lock_or_recover().active = true;
+            let msg = if stage == DRAG_STAGE_OVER { DM_DRAGOVER } else { DM_DROP };
+            let (said, hears) = std::sync::mpsc::channel();
+            let drag = Loader { shared: Arc::clone(&l.shared), ..Loader::new_mock() };
+            let waits = std::thread::spawn(move || {
+                let call = DragAction::Remote { hwnd: TARGET, call: WinCall::Drag { msg, pdinfo: pd, x: 0, y: 0 } };
+                said.send(ok(drag.drag_run(vec![call], stage))).unwrap();
+            });
+            assert!(hears.recv_timeout(std::time::Duration::from_millis(100)).is_err(), "it waits without a limit");
+            assert!(l.shared.drag_channel.cancel());
+            assert_eq!(hears.recv_timeout(std::time::Duration::from_secs(10)), Ok(0), "no drop (stage {stage})");
+            waits.join().unwrap();
+            assert!(l.shared.window_mgr.lock_or_recover().drag.session.is_none() && !l.shared.drag_channel.active());
+            drop(l);
+            drop(silent);
+        }
     }
 
     /// WinDefWindowProc: DM_DROP frees a DRAGINFO that is not this

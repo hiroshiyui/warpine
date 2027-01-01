@@ -555,6 +555,10 @@ impl DesktopModel {
         held.is_some()
     }
 
+    /// Client `c` is a process whose hold the user ended on an earlier
+    /// connection.
+    pub fn keep_from_holding(&mut self, c: ClientId) { self.let_go.insert(c); }
+
     /// The client to be told that the user ended its hold.
     pub fn take_newly_let_go(&mut self) -> Option<ClientId> { self.newly_let_go.take() }
 

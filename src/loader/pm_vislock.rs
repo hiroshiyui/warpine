@@ -4,8 +4,9 @@
 //! copies what is on the screen (PM Reference).
 //!
 //! A thread that would show, hide, move, make or destroy a window meanwhile
-//! waits at that call. It still answers what is sent to it, so the thread
-//! that holds the lock cannot hang on it. The lock counts, and goes when
+//! waits at that call. It still answers what is sent to it, and while it
+//! answers the thread that holds the lock nobody waits, so that neither hangs
+//! on the other. The lock counts, and goes when
 //! its thread ends.
 //!
 //! Warpine's choices (`doc/unverified.md`): it holds within the program;
@@ -58,7 +59,10 @@ impl Loader {
     /// `Some` is what the call returns now instead (a message sent to this
     /// thread to be run first, after which the call is made again).
     pub(super) fn wait_for_vis_regions(&self, tid: u32, ordinal: u32) -> Option<ApiResult> {
-        let held = || self.shared.window_mgr.lock_or_recover().vis_lock.is_some_and(|(t, _)| t != tid);
+        let held = || {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            wm.vis_lock.is_some_and(|(t, _)| t != tid && !wm.awaits_an_answer(t))
+        };
         if !held() || !(CHANGING_CALLS.contains(&ordinal) || super::pm_win::WINDOW_MAKING_CALLS.contains(&ordinal))
             || self.remote_resuming(tid) {
             return None;
@@ -123,5 +127,27 @@ mod tests {
             assert!(waits.join().unwrap());
         });
         assert_eq!(lock(&l, 2, true), 1);
+        // While another thread answers its thread's message nobody waits
+        // for it: that answer may need the call. Before it has begun, the
+        // one that waits is to take the message first.
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let begun = wm.a_send_of(2);
+            assert!(wm.awaits_an_answer(2));
+            wm.not_begun(begun);
+            assert!(!wm.awaits_an_answer(2));
+            drop(wm);
+            l.forget_own_send(begun);
+        }
+        let awaits = l.shared.window_mgr.lock_or_recover().a_send_of(2);
+        assert!(l.wait_for_vis_regions(1, SHOW).is_none());
+        l.forget_own_send(awaits);
+        std::thread::scope(|s| {
+            let waits = s.spawn(|| l.wait_for_vis_regions(1, SHOW).is_none());
+            std::thread::sleep(Duration::from_millis(30));
+            assert!(!waits.is_finished());
+            assert_eq!(lock(&l, 2, false), 1);
+            assert!(waits.join().unwrap());
+        });
     }
 }

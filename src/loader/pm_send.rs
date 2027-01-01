@@ -77,6 +77,11 @@ type Wake = (Arc<Condvar>, Arc<Mutex<bool>>);
 
 /// One send waiting for its answer.
 struct OwnSend {
+    /// The thread that waits for another's answer; `None`: its own, which
+    /// goes on with a built-in window's handling.
+    from: Option<u32>,
+    /// The thread it was sent to has begun with it.
+    begun: bool,
     what: OwnSent,
     answer: Option<OwnAnswer>,
     /// Set with the answer: looked at without the window manager's lock.
@@ -163,9 +168,29 @@ impl WindowManager {
         let s = &mut self.own_sends;
         s.next += 1;
         let send = s.next;
-        s.sends.insert(send, OwnSend { what, answer: None, done: Default::default(), wake });
+        s.sends.insert(send, OwnSend { from: Some(tid), begun: false, what, answer: None, done: Default::default(), wake });
         self.queue_sent(hmq, SentMessage { id: None, hwnd, kind: SentKind::Own { send } });
         send
+    }
+
+    /// A message of thread `tid`'s that waits for its answer (tests).
+    #[cfg(test)]
+    pub(super) fn a_send_of(&mut self, tid: u32) -> u64 {
+        let send = self.begin_own_send(tid, 0, 1, OwnSent::Message { hwnd: 1, msg: 0, mp1: 0, mp2: 0 });
+        self.own_sends.sends.get_mut(&send).unwrap().begun = true;
+        send
+    }
+
+    /// `send` still waits in its thread's queue (tests).
+    #[cfg(test)]
+    pub(super) fn not_begun(&mut self, send: u64) {
+        self.own_sends.sends.get_mut(&send).unwrap().begun = false;
+    }
+
+    /// Whether thread `tid` waits for another's answer to a message that one
+    /// has begun with.
+    pub(super) fn awaits_an_answer(&self, tid: u32) -> bool {
+        self.own_sends.sends.values().any(|s| s.from == Some(tid) && s.begun && s.answer.is_none())
     }
 
     /// The answer to `send`, taken when it came. `None`: the sender waits
@@ -266,7 +291,10 @@ impl Loader {
     /// Run `send` on thread `tid`, which its window belongs to, then answer
     /// and go on as `after` says: a chain.
     pub(super) fn run_own_sent(&self, tid: u32, send: u64, after: AfterSent) -> ApiResult {
-        let what = self.shared.window_mgr.lock_or_recover().own_sends.sends.get(&send).map(|s| s.what.clone());
+        let what = self.shared.window_mgr.lock_or_recover().own_sends.sends.get_mut(&send).map(|s| {
+            s.begun = true;
+            s.what.clone()
+        });
         match what {
             // Its sender gave up: nothing to run, on with the thread.
             None => self.start_chain(CallChain::new(tid, Vec::new(), false, answered(send, 0, after, 0))),
@@ -313,6 +341,29 @@ impl Loader {
         chain.inter_thread_send = true;
         chain.owner_calls = true;
         self.start_chain(*chain)
+    }
+
+    /// A step of `chain` sent a message to built-in window `hwnd`, whose
+    /// handling is not done at once: what it goes on with (`result`), after
+    /// which `chain` has its result and goes on.
+    pub(super) fn step_goes_on(&self, mut chain: Box<CallChain>, hwnd: u32, result: ApiResult) -> ApiResult {
+        let tid = chain.tid;
+        let send = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let s = &mut wm.own_sends;
+            s.next += 1;
+            let send = s.next;
+            let what = OwnSent::Message { hwnd, msg: 0, mp1: 0, mp2: 0 };
+            s.sends.insert(send, OwnSend { from: None, begun: true, what, answer: None, done: Default::default(), wake: Default::default() });
+            send
+        };
+        let mut goes_on = self.result_chain(tid, result);
+        // Parts of one call are one thread's.
+        goes_on.tid = tid;
+        goes_on.answers = Some(Answers { send, after: AfterSent::Chain, error: 0 });
+        chain.steps.push_front(CallStep::Await { send, window: hwnd, stops: false });
+        self.park_chain(chain);
+        self.start_chain(*goes_on)
     }
 
     /// `WinSendMsg`'s result as a chain that ends with it.
@@ -499,6 +550,37 @@ mod tests {
         assert_eq!(l.finish_chain(&run), ChainEnd::Rerun(ORD_WAIT_MSG));
         assert!(matches!(l.win_in_send_msg(HERE), ApiResult::Normal(0)));
         assert_eq!(answer(&l, send), OwnAnswer { taken: true, wide: 0x77, value: 0x77, error: 0, block: Vec::new() }, "a 32-bit program's MRESULT");
+    }
+
+    /// A built-in window's handling that goes on with calls of the program
+    /// is a part of the chain whose step asked for it: its result was lost,
+    /// and the calls were not made.
+    #[test]
+    fn a_step_goes_on_with_what_its_window_began() {
+        let (l, window, list) = setup();
+        {
+            // Its thread is not the first one: that one's number is 0, as
+            // a chain's made by nobody.
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let there = wm.tid_to_hmq[&THERE];
+            for w in [window, list] { wm.get_window_mut(w).unwrap().hmq = there; }
+        }
+        let inner = l.start_chain(CallChain::new(HERE, vec![CallStep::send(PROC, window, WM_USER, 1, 2)], false, ChainThen::ReturnLast));
+        let outer = Box::new(CallChain::new(THERE, vec![CallStep::send(PROC, window, WM_USER, 3, 4)], false, ChainThen::ReturnLast));
+        let mut run = chain(l.step_goes_on(outer, list, inner));
+        assert_eq!(run.steps.pop_front(), Some(CallStep::send(PROC, window, WM_USER, 1, 2)), "the window's first");
+        assert_eq!(run.tid, THERE);
+        assert!(matches!(l.win_in_send_msg(THERE), ApiResult::Normal(0)), "no other thread sent it");
+        run.returned(7, false);
+        let ChainEnd::Next(mut goes_on) = l.finish_chain(&run) else { panic!("the chain it was a step of") };
+        let Some(CallStep::Await { send, stops: false, .. }) = goes_on.steps.pop_front() else { panic!("its answer") };
+        let Awaited::Answer(a) = l.await_own(THERE, send) else { panic!("there already") };
+        assert_eq!((a.taken, a.value), (true, 7));
+        goes_on.returned_wide(a.wide, a.value, false);
+        assert_eq!(goes_on.steps.pop_front(), Some(CallStep::send(PROC, window, WM_USER, 3, 4)));
+        goes_on.returned(9, false);
+        assert_eq!(l.finish_chain(&goes_on), ChainEnd::Return(9));
+        assert!(l.shared.window_mgr.lock_or_recover().own_sends.sends.is_empty() && l.unpark_chain(THERE).is_none() && l.unpark_chain(HERE).is_none());
     }
 
     /// The send hooks of the window's queue run on its thread too, told of

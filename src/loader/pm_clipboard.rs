@@ -353,7 +353,7 @@ impl Loader {
                 if !self.shared.window_mgr.lock_or_recover().bitmap_room(h.cx, h.cy) { return None; }
                 let mut s = Surface::new(h.cx, h.cy);
                 for (y, row) in rows.enumerate() { s.put_row(y as i32, &row); }
-                (self.shared.window_mgr.lock_or_recover().create_bitmap(s, h.bit_count, h.planes), Form::Bitmap)
+                (self.shared.window_mgr.lock_or_recover().fit_bitmap(s, h.bit_count, h.planes)?, Form::Bitmap)
             }
             ClipForm::Metafile => (self.metafile_of(&bytes)?, Form::Metafile),
             ClipForm::Palette => {
@@ -486,7 +486,7 @@ impl Loader {
     pub(super) fn clip_thread_ended(&self, tid: u32) {
         self.clip_report_gone();
         if !self.shared.window_mgr.lock_or_recover().clip.opened.remove(&tid) { return; }
-        if let Some((ClipReply::Tell { hwnd }, _)) = self.clip(ClipCall::Close { tid }, None) {
+        if let Some((ClipReply::Tell { hwnd }, _)) = self.clip(ClipCall::Ended { tid }, None) {
             // Nobody is left to wait for the viewer.
             match self.shared.desktop_link.get() {
                 Some(link) => link.clip_tell_later(hwnd, WM_DRAWCLIPBOARD),
@@ -508,7 +508,9 @@ impl Loader {
     }
 
     /// What a control's Paste gets, the clipboard not opened for it. A text
-    /// another program's window promised is waited for.
+    /// another program's window promised is waited for; one of another
+    /// thread of this program is asked for by messages, which this thread
+    /// answers meanwhile.
     pub(super) fn clip_paste(&self) -> Paste {
         let tid = super::interrupt::own_vcpu().unwrap_or(0);
         for _ in 0..2 {
@@ -516,12 +518,9 @@ impl Loader {
                 Some((ClipReply::Data { form: ClipForm::Text, .. }, Some(blob))) =>
                     return Paste::Text(blob.read().ok().and_then(|b| String::from_utf8(b).ok()).unwrap_or_default()),
                 Some((ClipReply::Promised { owner }, _)) => {
-                    // The server gives another thread's window its time.
-                    let elsewhere = {
-                        let wm = self.shared.window_mgr.lock_or_recover();
-                        wm.is_foreign(owner) || wm.elsewhere(tid, owner).is_some()
-                    };
-                    if !elsewhere || self.shared.desktop_link.get().is_none() { return Paste::Ask { owner }; }
+                    // The server gives another program's window its time.
+                    let foreign = self.shared.window_mgr.lock_or_recover().is_foreign(owner);
+                    if !foreign || self.shared.desktop_link.get().is_none() { return Paste::Ask { owner }; }
                     self.clip(ClipCall::Tell { hwnd: owner, msg: WM_RENDERFMT, fmt: CF_TEXT }, None);
                 }
                 _ => break,

@@ -117,7 +117,7 @@ impl super::Loader {
     /// thread has the keyboard.
     pub(super) fn kbd_open(&self, p_hkbd: u32, tid: u32) -> u32 {
         if !self.guest_output_ok(p_hkbd, 2) { return ERROR_KBD_PARAMETER; }
-        self.wait_for_others_focus(tid);
+        if !self.wait_for_others_focus(tid) { return ERROR_INTERRUPT; }
         let Some(h) = self.shared.console_mgr.lock_or_recover().kbd.open() else { return ERROR_KBD_NO_MORE_HANDLE };
         debug!("  KbdOpen -> {h}");
         self.write_out::<u16>(p_hkbd, h);
@@ -130,7 +130,7 @@ impl super::Loader {
         debug!("  KbdClose({hkbd})");
         let h = hkbd as u16;
         if h == 0 || !self.shared.console_mgr.lock_or_recover().kbd.valid(hkbd) { return ERROR_KBD_INVALID_HANDLE; }
-        self.wait_for_others_focus(tid);
+        if !self.wait_for_others_focus(tid) { return ERROR_INTERRUPT; }
         if !self.shared.console_mgr.lock_or_recover().kbd.close(hkbd) { return ERROR_KBD_INVALID_HANDLE; }
         self.shared.kbd_focus.end(&self.shared, |b| b.hkbd == h);
         NO_ERROR
@@ -151,11 +151,16 @@ impl super::Loader {
         }
     }
 
-    /// Wait until no thread but `tid` has the keyboard (or the wait is to
-    /// end: the call is then made again or never returns).
-    fn wait_for_others_focus(&self, tid: u32) {
+    /// Wait until no thread but `tid` has the keyboard. False when the wait
+    /// is to end: the call, which has done nothing yet, is then made again or
+    /// never returns.
+    fn wait_for_others_focus(&self, tid: u32) -> bool {
         let mut bond = self.shared.kbd_focus.bond.lock_or_recover();
-        while bond.is_some_and(|b| b.tid != tid) && !self.stop_or_restart() { bond = self.focus_wait(bond); }
+        while bond.is_some_and(|b| b.tid != tid) {
+            if self.stop_or_restart() { return false; }
+            bond = self.focus_wait(bond);
+        }
+        true
     }
 
     /// One wait for the bond's end; the exit and kill flags are looked at
@@ -244,6 +249,21 @@ mod tests {
             assert_eq!(waiting.join().unwrap(), NO_ERROR, "ordinal {ordinal}");
             if ordinal == 4 { assert_eq!(l.guest_read::<u8>(AT + 64), Some(b'k')); }
         }
+    }
+
+    /// KbdOpen and KbdClose whose wait is to end, as for a signal, have done
+    /// nothing.
+    #[test]
+    fn a_wait_that_is_to_end_does_nothing() {
+        let l = Loader::new_mock();
+        let (h, other) = (opened(&l), opened(&l));
+        assert_eq!(call(&l, 1, 12, &[h, WAIT]), NO_ERROR);
+        // As for a signal handler: the call is made again after it.
+        l.shared.exit_requested.store(true, Ordering::Relaxed);
+        l.guest_write::<u16>(AT + 64, 0xFFFF).unwrap();
+        assert_eq!((call(&l, 2, 23, &[AT + 64]), call(&l, 2, 17, &[other])), (ERROR_INTERRUPT, ERROR_INTERRUPT));
+        assert_eq!(l.guest_read::<u16>(AT + 64), Some(0xFFFF), "none opened");
+        assert!(l.shared.console_mgr.lock_or_recover().kbd.valid(other), "nor closed");
     }
 
     /// The thread with the bond opens and closes without waiting; closing
