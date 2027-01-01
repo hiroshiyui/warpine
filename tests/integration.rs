@@ -826,6 +826,53 @@ fn dlls_load_from_any_thread() {
     assert!(!out.contains("slowbad: terminated"), "never initialized:\n{out}");
 }
 
+/// What dll_circle_test and dll_circle_start say (ADR-0253), at either
+/// width: each of a pair reaches the other, the one asked for is
+/// initialized last and terminated first, and one that fails takes the
+/// other with it.
+const CIRCLE_OUTPUT: &str = "\
+pairb: initialized, its partner is 1
+paira: initialized, its partner is 2
+ok   one of a pair loads
+ok   and the other with it
+ok   each calls the other
+ok   only a load of its own can be freed
+paira: terminated, its partner is 2
+pairb: terminated, its partner is 1
+ok   both go with the load
+paira: initialized, its partner is 2
+pairb: initialized, its partner is 1
+ok   the other way round too
+ok   both stay while the program uses one
+pairb: terminated, its partner is 1
+paira: terminated, its partner is 2
+ok   and go then
+badb: initialized, its partner is 1
+bada: fails, its partner is 2
+badb: terminated, its partner is 1
+ok   one fails: the pair does not load
+ok   nor stays anything of it
+bada: fails, its partner is 2
+ok   nor by the other one's name
+dll_circle_test: done
+";
+const CIRCLE_START_OUTPUT: &str = "\
+pairb: initialized, its partner is 1
+paira: initialized, its partner is 2
+ok   a program starts with a pair it imports
+dll_circle_start: done
+";
+
+#[test]
+fn dlls_import_from_each_other() {
+    for (program, want) in [("dll_circle_test", CIRCLE_OUTPUT), ("dll_circle_start", CIRCLE_START_OUTPUT)] {
+        let sample = format!("samples/dll_circle_test/{program}.exe");
+        if !can_run(&sample) || !sample_exists("samples/dll_circle_test/badb.dll") { return; }
+        let (out, code) = run_sample(&sample, 15);
+        assert_eq!((out.replace("\r\n", "\n").as_str(), code), (want, 0), "{program}");
+    }
+}
+
 /// alloc_test: DosAllocMem / DosFreeMem round-trip.
 #[test]
 fn test_alloc_test() {

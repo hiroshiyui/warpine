@@ -730,7 +730,10 @@ Each directory is an OS/2 path on a mounted drive, with `.` meaning the current 
 - `DosQueryModuleHandle` does not wait.
   A `_DLL_InitTerm` that waits for a thread which loads the same DLL blocks for ever, and one left by `longjmp` counts as an initialization that failed at its thread's next call; until then other threads' loads of the DLL wait.
 - A module counts one use for each load and one for each loaded module that imports it.
-  With the last one it goes, then the imports nothing else uses, each one's `_DLL_InitTerm(hmod, 1)` called first, the freed module's before its imports'.
+  It goes when neither the program nor a module that stays uses it, with the imports nothing else uses. Each one's `_DLL_InitTerm(hmod, 1)` is called first, in the reverse order of their initialization: a module's before its imports'.
+- **DLLs that import from each other** load together (ADR-0253). A DLL is initialized after those it imports; of such a pair, the one that was asked for, or that the program imports first, is initialized last.
+  While the other's `_DLL_InitTerm` runs it can take addresses in it, and call what needs no initialization: not the C library, nor a function compiled with Open Watcom's stack checks (`-s` leaves them out).
+  If one fails, neither is loaded. Both go when the program uses neither.
   A program that uses a DLL's code must have loaded it itself, or keep its importer loaded.
 - A load that fails leaves nothing loaded: neither a module whose `_DLL_InitTerm` returned FALSE (`ERROR_INIT_ROUTINE_FAILED`, for every thread that waited for it too), nor the imports it brought. Trying again loads it anew.
 
@@ -1465,7 +1468,7 @@ These are the errors, without `ERROR_`; those *in italics* are Warpine's own cho
 | `DosKillProcess` | `INVALID_DATA`, `INVALID_PROCID`, `NOT_DESCENDANT`, `ZOMBIE_PROCESS` |
 | `DosKillThread` | `INVALID_THREADID` |
 | `DosListIO`, `DosListIOL` | `ACCESS_DENIED`, *`DISK_FULL`*, *`INVALID_FUNCTION`*, `INVALID_HANDLE`, `INVALID_PARAMETER`, `LOCK_VIOLATION`, *`NEGATIVE_SEEK`*, *`SEEK_ON_DEVICE`*, `WRITE_FAULT` |
-| `DosLoadModule` | `ACCESS_DENIED`, *`BAD_DYNALINK`*, *`BAD_EXE_FORMAT`*, `BAD_FORMAT`, `EXE_MARKED_INVALID`, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, `INIT_ROUTINE_FAILED`, `INTERRUPT`, `INVALID_EXE_SIGNATURE`, `INVALID_MODULETYPE`, `INVALID_NAME`, `INVALID_ORDINAL`, `INVALID_SEGMENT_NUMBER`, *`MOD_NOT_FOUND`*, `NOT_ENOUGH_MEMORY`, `PATH_NOT_FOUND`, `PROC_NOT_FOUND`, `SHARING_VIOLATION`, `TOO_MANY_OPEN_FILES` |
+| `DosLoadModule` | `ACCESS_DENIED`, *`BAD_DYNALINK`*, *`BAD_EXE_FORMAT`*, `BAD_FORMAT`, `EXE_MARKED_INVALID`, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, `INIT_ROUTINE_FAILED`, `INTERRUPT`, `INVALID_EXE_SIGNATURE`, `INVALID_MODULETYPE`, `INVALID_NAME`, `INVALID_ORDINAL`, `INVALID_SEGMENT_NUMBER`, `NOT_ENOUGH_MEMORY`, `PATH_NOT_FOUND`, `PROC_NOT_FOUND`, `SHARING_VIOLATION`, `TOO_MANY_OPEN_FILES` |
 | `DosMapCase` | `CODE_PAGE_NOT_FOUND`, `NLS_NO_CTRY_CODE` |
 | `DosMove` | `ACCESS_DENIED`, `CIRCULARITY_REQUESTED`, `DIRECTORY_IN_CDS`, *`DISK_FULL`*, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, *`INVALID_NAME`*, `INVALID_PARAMETER`, `NOT_SAME_DEVICE`, `PATH_NOT_FOUND`, `SHARING_VIOLATION`, *`WRITE_PROTECT`* |
 | `DosOpen`, `DosOpenL`, `DosProtectOpen`, `DosProtectOpenL` | `ACCESS_DENIED`, `DISK_FULL`, *`EA_LIST_INCONSISTENT`*, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, *`INTERRUPT`*, `INVALID_ACCESS`, *`INVALID_EA_NAME`*, *`INVALID_NAME`*, `INVALID_PARAMETER`, *`LOCK_VIOLATION`*, `OPEN_FAILED`, `PATH_NOT_FOUND`, `PIPE_BUSY`, `SHARING_VIOLATION`, `TOO_MANY_OPEN_FILES`, *`WRITE_PROTECT`* |

@@ -671,6 +671,26 @@ tests! {
     test_we_missing_calls_from_clang: test_we_missing_calls("clang");
 }
 
+/// ADR-0253: WE DLLs that import from each other, as the 32-bit ones
+/// (samples/dll_circle_test, we.mk).
+fn test_we_dll_circle(compiler: &str) {
+    if !kvm_available() || !compiler_available(compiler) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let out = Command::new("make").args(["-s", "-C", "samples/dll_circle_test", "-f", "we.mk", &format!("CC={compiler}"), &shared_sdk::build(compiler),
+                                         shared_sdk::READY, &format!("BUILD={}", dir.path().display()), &format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))])
+        .output().expect("run make");
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    for (program, want) in [("dll_circle_test.exe", CIRCLE_OUTPUT), ("dll_circle_start.exe", CIRCLE_START_OUTPUT)] {
+        let (out, code) = run_and_hear(&dir.path().join(program), dir.path());
+        assert_eq!((out.replace("\r\n", "\n").as_str(), code), (want, 0), "{compiler}: {program}");
+    }
+}
+
+tests! {
+    we_dlls_import_from_each_other_from_gcc: test_we_dll_circle("gcc");
+    we_dlls_import_from_each_other_from_clang: test_we_dll_circle("clang");
+}
+
 /// A freestanding WE program from `body` (C after the OS/2 declarations,
 /// with `_start`), compiled by GCC and linked by `lx-link --we` in `dir`.
 fn build_we_program(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {

@@ -587,7 +587,6 @@ ERROR_RELOCSRC_CHAIN_EXCEEDS_SEGLIMIT = "never: a condition of 16-bit modules"
 ERROR_FILENAME_EXCED_RANGE = "answers: a name longer than a path may be"
 ERROR_INIT_ROUTINE_FAILED = "answers (a_failed_initialization_gives_back_what_the_load_loaded): its `_DLL_InitTerm`, or that of a module it imports, failed"
 ERROR_BAD_EXE_FORMAT = "own: a module of the other width, a 16-bit one, or one for a later processor"
-ERROR_MOD_NOT_FOUND = "own (a_missing_import_stops_or_fails): modules that import each other"
 ERROR_BAD_DYNALINK = "own (a_dll_that_takes_fs_for_another_thing_is_refused): a WE module made before thread-local storage in a program made after it, or the other way round"
 
 [DosFreeModule]

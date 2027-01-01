@@ -2,15 +2,13 @@
 
 use super::MutexExt;
 use super::constants::*;
-use super::managers::LoadedDll;
 use crate::lx::LxFile;
 use crate::lx::header::FixupTarget;
-use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Seek};
 use std::path::Path;
 use std::sync::Arc;
-use log::{debug, info, warn};
+use log::{debug, info};
 
 /// The largest module Warpine reads into memory from a drive without a
 /// host file (a package, ADR-0165).
@@ -134,7 +132,7 @@ impl From<&str> for ModuleFile {
 /// Whether `module` (upper case) is built in: handled by the API thunks,
 /// never loaded from a drive. The modules with an ordinal base are exactly
 /// these, so `module_base` is the one list.
-fn is_builtin_module(module: &str) -> bool {
+pub(super) fn is_builtin_module(module: &str) -> bool {
     module_base(module).is_some()
 }
 
@@ -146,7 +144,7 @@ fn is_builtin_module(module: &str) -> bool {
 /// absolute symbols (`DOS32TIB`, `DosLocalInfo`, `DosGlobalInfo`) are
 /// selectors themselves: their value is the selector, at offset 0 (code
 /// review 2026-12-09: they got the thunk tile's).
-fn far16_target(lx_file: &crate::lx::LxFile, target: &FixupTarget, target_addr: u32) -> (u16, u16) {
+pub(super) fn far16_target(lx_file: &crate::lx::LxFile, target: &FixupTarget, target_addr: u32) -> (u16, u16) {
     if let FixupTarget::ExternalOrdinal { module_ordinal, proc_ordinal } = target {
         let module = lx_file.imported_modules.get((*module_ordinal as usize).wrapping_sub(1)).map(|s| s.as_str()).unwrap_or("");
         if super::descriptors::is_absolute_import(module, *proc_ordinal) {
@@ -171,7 +169,7 @@ fn far16_target(lx_file: &crate::lx::LxFile, target: &FixupTarget, target_addr: 
 /// `far16_target`) and offset; one in a 32-bit object the flat code
 /// selector (executable) or the flat data selector, at ring 3, with the
 /// flat address; an import the flat code selector.
-fn far32_target(lx_file: &crate::lx::LxFile, target: &FixupTarget, target_addr: u32) -> (u32, u16) {
+pub(super) fn far32_target(lx_file: &crate::lx::LxFile, target: &FixupTarget, target_addr: u32) -> (u32, u16) {
     let flat_code = super::ring::user_selector(0x08);
     let flat_data = super::ring::user_selector(0x10);
     let FixupTarget::Internal { object_num, .. } = target else { return (target_addr, flat_code) };
@@ -192,23 +190,11 @@ impl super::Loader {
     /// Load page `pm` of `lx_file` from `file` to `target`: as stored (at
     /// most a page), expanded, or not at all (zeros, or no data: the
     /// object's memory starts zeroed).
-    fn load_page<R: Read + Seek + ?Sized>(&self, file: &mut R, lx_file: &LxFile, pm: &crate::lx::header::ObjectPageMapEntry,
+    pub(super) fn load_page<R: Read + Seek + ?Sized>(&self, file: &mut R, lx_file: &LxFile, pm: &crate::lx::header::ObjectPageMapEntry,
                                           target: u32) -> Result<(), String> {
         let Some(page) = page_bytes(file, lx_file, pm)? else { return Ok(()) };
         self.guest_write_bytes(target, &page).ok_or_else(|| format!("page 0x{target:08X} lies outside guest memory"))
     }
-}
-
-impl super::lx_fixup::FixupHost for super::Loader {
-    fn import(&self, lx: &LxFile, target: &FixupTarget) -> Result<Option<u32>, String> {
-        let (module, entry) = (super::missing::module_of(lx, target), super::missing::entry_of(lx, target));
-        // One that leads nowhere has a place too: `check_imports` has
-        // refused a WE module for it, and told of a 32-bit one's.
-        Ok(Some(self.find_import(&module, &entry).unwrap_or_else(|why| self.missing_import(module, entry, why))))
-    }
-    fn far16(&self, lx: &LxFile, target: &FixupTarget, addr: u32) -> (u16, u16) { far16_target(lx, target, addr) }
-    fn far32(&self, lx: &LxFile, target: &FixupTarget, addr: u32) -> (u32, u16) { far32_target(lx, target, addr) }
-    fn write(&self, at: u32, bytes: &[u8]) -> bool { self.guest_write_bytes(at, bytes).is_some() }
 }
 
 impl super::Loader {
@@ -385,11 +371,10 @@ impl super::Loader {
 
         // The DLLs the program imports, before its fixups refer to them.
         // They stay as long as it runs.
-        self.load_dependencies("the program", &lx_file.imported_modules, &mut HashSet::new(), &mut Vec::new())
+        let imports = self.load_program_imports(&lx_file.imported_modules)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.message))?;
-        self.check_imports(&path.file_name().to_ascii_uppercase(), lx_file, &HashSet::new())
-            .map_err(|e| io::Error::new(io::ErrorKind::Unsupported, e.message))?;
-        self.apply_fixups(lx_file, &object_bases, tls_start).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        self.link_program(&path.file_name().to_ascii_uppercase(), lx_file, &object_bases, tls_start, &imports)
+            .map_err(|e| io::Error::new(if e.rc == ERROR_BAD_FORMAT { io::ErrorKind::InvalidData } else { io::ErrorKind::Unsupported }, e.message))?;
         if let Some(start) = tls_start && !self.fill_thread_local(lx_file, start, &object_bases) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "the thread-local variables' first contents cannot be read"));
         }
@@ -399,82 +384,6 @@ impl super::Loader {
         self.protect_objects(&objects);
         self.set_code_tiles(&objects);
         Ok(())
-    }
-
-    /// Load the modules of `imported` that are neither built in nor loaded
-    /// yet (and theirs, recursively), for module `owner`; `loading` guards
-    /// against cycles. A module found but refused (a damaged file, the
-    /// other width, a resource past its object) fails the load, naming it
-    /// (code review of round eleven: it was only logged, the importer
-    /// starting with its imports from it left at 0); a module not found is
-    /// told of with what is imported from it (`check_imports`). The handles of those loaded go into
-    /// `imports`, a use counted for each (ADR-0219).
-    fn load_dependencies(&self, owner: &str, imported: &[String], loading: &mut HashSet<String>,
-                         imports: &mut Vec<u32>) -> Result<(), DllLoadError> {
-        // Built-in emulated modules are handled by the thunk mechanism;
-        // each other one once (lx_image.rs, fuzzed as loader_image).
-        for dep_upper in super::lx_image::modules_to_load(imported, is_builtin_module) {
-            // Already loaded: one use more (fixups will resolve via dll_mgr).
-            {
-                let mut dll_mgr = self.shared.dll_mgr.lock_or_recover();
-                if let Some(h) = dll_mgr.find_by_name(&dep_upper).map(|d| d.handle) {
-                    dll_mgr.increment_refcount(h);
-                    imports.push(h);
-                    continue;
-                }
-            }
-            // Cycle guard.
-            if loading.contains(&dep_upper) {
-                debug!("DLL '{}': circular import '{}'", owner, dep_upper);
-                continue;
-            }
-            match self.find_dll_path(&dep_upper) {
-                Some(dep_path) => {
-                    match self.load_dll_impl(&dep_upper, &dep_path, false, loading) {
-                        Ok(h) => imports.push(h),
-                        Err(e) => {
-                            warn!("'{}': dependency '{}' failed: {}", owner, dep_upper, e);
-                            let message = format!("{owner}: its module {dep_upper}: {}", e.message);
-                            return Err(DllLoadError { message, ..e }.of(&dep_upper));
-                        }
-                    }
-                }
-                None => debug!("'{}': dependency '{}' not found on host", owner, dep_upper),
-            }
-        }
-        Ok(())
-    }
-
-    /// One use less of each of `imports`, for a module that did not load:
-    /// those loaded for it go, uninitialized. (One that was initialized
-    /// before, and whose other uses ended during this load, goes without
-    /// its termination call: no call can be made here.)
-    fn drop_imports(&self, imports: Vec<u32>) {
-        for h in imports {
-            let gone = self.shared.dll_mgr.lock_or_recover().release(h);
-            self.unload_now(gone);
-        }
-    }
-
-    /// Apply LX fixup records using the given per-object base addresses
-    /// (`lx_fixup.rs`, with this loader's imports, selectors and memory).
-    ///
-    /// `object_bases[i]` is the guest flat address of object `i+1` (1-based in LX);
-    /// `tls_start` where its thread-local block starts, from FS.
-    fn apply_fixups(&self, lx_file: &LxFile, object_bases: &[u32], tls_start: Option<i32>) -> Result<(), super::lx_fixup::FixupError> {
-        super::lx_fixup::apply_fixups(lx_file, object_bases, tls_start, self)
-    }
-
-    /// Load a user DLL into guest memory by file path.
-    ///
-    /// If the DLL is already loaded its reference count is incremented and the
-    /// existing handle is returned immediately (no re-parse).  Otherwise the LX
-    /// file is parsed, all imported user-DLL dependencies are loaded recursively,
-    /// pages are mapped, fixups applied, and the result registered in `dll_mgr`.
-    ///
-    /// Returns the HMODULE handle on success.
-    pub(crate) fn load_dll(&self, dll_name: &str, dll_path: &ModuleFile) -> Result<u32, DllLoadError> {
-        self.load_dll_impl(dll_name, dll_path, false, &mut HashSet::new())
     }
 
     /// Load the module `name`, as `DosLoadModule` takes it. A plain name of
@@ -488,275 +397,17 @@ impl super::Loader {
             }
         }
         let found = self.find_module_file(name)?;
-        self.load_dll_impl(&found.module, &found.file, found.by_path, &mut HashSet::new())
+        self.load_file(&found.module, &found.file, found.by_path)
     }
 
     /// The OS/2 path of module `name`'s file (`DosQueryModuleName`).
-    fn path_of_module(&self, name: &str, file: &ModuleFile) -> String {
+    pub(super) fn path_of_module(&self, name: &str, file: &ModuleFile) -> String {
         match file {
             ModuleFile::Host(host) => self.dll_os2_path(name, host),
             ModuleFile::Drive(path) | ModuleFile::OnDrive { os2: path, .. } => path.clone(),
             // Programs only are named through a package (ADR-0170 addendum).
             ModuleFile::InPackage { .. } => file.to_string(),
         }
-    }
-
-    /// Internal recursive implementation — `loading` is the set of module names
-    /// currently on the call stack, used to break import cycles.
-    /// Read DLL `dll_path`'s pages from its file into its objects at
-    /// `object_bases`.
-    fn load_dll_pages(&self, lx_file: &LxFile, object_bases: &[u32], file: &mut dyn ModuleReader,
-                      dll_path: &ModuleFile) -> Result<(), String> {
-        for (i, &base) in object_bases.iter().enumerate().take(lx_file.object_table.len()) {
-            for (at, pm) in object_pages(lx_file, i) {
-                self.load_page(&mut *file, lx_file, pm, base.wrapping_add(at)).map_err(|e| format!("{dll_path}: {e}"))?;
-            }
-        }
-        Ok(())
-    }
-
-    /// `by_path`: this very file, whatever module of the name is loaded.
-    fn load_dll_impl(
-        &self,
-        dll_name: &str,
-        dll_path: &ModuleFile,
-        by_path: bool,
-        loading: &mut HashSet<String>,
-    ) -> Result<u32, DllLoadError> {
-        let dll_name_upper = dll_name.to_ascii_uppercase();
-        let os2_path = self.path_of_module(&dll_name_upper, dll_path);
-
-        // Fast path: already loaded — bump refcount and return existing handle.
-        {
-            let mut dll_mgr = self.shared.dll_mgr.lock_or_recover();
-            let there = if by_path { dll_mgr.find_by_file(&os2_path, dll_path.host()) } else { dll_mgr.find_by_name(&dll_name_upper) };
-            let maybe_handle = there.map(|d| d.handle);
-            if let Some(h) = maybe_handle {
-                dll_mgr.increment_refcount(h);
-                return Ok(h);
-            }
-        }
-
-        info!("DLL load: '{}' from '{}'", dll_name_upper, dll_path);
-
-        // 1. Parse the DLL LX file
-        let mut file = dll_path.open(&self.shared)
-            .map_err(|e| DllLoadError::new(super::vfs::Os2Error::of_host(&e).0, format!("Cannot open DLL '{dll_path}': {e}")))?;
-        // A 16-bit DLL is no longer loaded, by a program of any width
-        // (ADR-0220).
-        match super::program_file::new_header_signature(&mut *file).as_ref() {
-            Some(b"LX" | b"WE") => {}
-            Some(b"NE") => return Err(DllLoadError::new(ERROR_BAD_EXE_FORMAT,
-                format!("DLL '{dll_name_upper}' is a 16-bit OS/2 1.x DLL, which Warpine no longer loads"))),
-            _ => return Err(DllLoadError::new(ERROR_INVALID_EXE_SIGNATURE, format!("'{dll_path}' is no OS/2 module"))),
-        }
-        // An LX or a WE DLL: held to the process's width below.
-        let lx_file = LxFile::parse_any(&mut file)
-            .map_err(|e| DllLoadError::new(ERROR_BAD_FORMAT, format!("Failed to parse DLL '{dll_path}': {e}")))?;
-
-        // A module of the process's width only (ADR-0198): a WE process
-        // loads WE DLLs, a 32-bit or 16-bit one LX DLLs.
-        if lx_file.we.is_some() != self.is_we() {
-            let (dll, process) = if lx_file.we.is_some() { ("a WE DLL", "a 32-bit") } else { ("an LX DLL", "a WE") };
-            return Err(DllLoadError::new(ERROR_BAD_EXE_FORMAT,
-                format!("DLL '{dll_name_upper}' is {dll}: {process} process cannot load it")));
-        }
-        // A WE DLL needing a CPU the host cannot give is refused as the
-        // program is (code review 2026-12-14: it loaded, then trapped at
-        // its first instruction of a later level).
-        if let Some(we) = &lx_file.we && we.cpu_level > self.vm.we_cpu_level() {
-            return Err(DllLoadError::new(ERROR_BAD_EXE_FORMAT,
-                format!("DLL '{dll_name_upper}' needs x86-64-v{}, this computer gives x86-64-v{}", we.cpu_level, self.vm.we_cpu_level())));
-        }
-
-        // Every resource inside its object (round eleven K3), before any
-        // memory is taken for it.
-        if let Err(e) = check_resources(&lx_file) {
-            return Err(DllLoadError::new(ERROR_BAD_FORMAT, format!("{dll_path}: {e}")));
-        }
-
-        // A library, and one the linker was content with (ADR-0247).
-        let flags = lx_file.header.module_flags;
-        if flags & crate::lx::MODULE_LINK_ERRORS != 0 {
-            return Err(DllLoadError::new(ERROR_EXE_MARKED_INVALID, format!("'{dll_path}' was linked with errors")));
-        }
-        if !matches!(flags & crate::lx::MODULE_TYPE, crate::lx::MODULE_LIBRARY | crate::lx::MODULE_PROTECTED_LIBRARY) {
-            return Err(DllLoadError::new(ERROR_INVALID_MODULETYPE, format!("'{dll_path}' is no library")));
-        }
-        // One of the process's rule for FS (ADR-0248).
-        if let Some(we) = &lx_file.we && let Some(why) = self.other_fs_rule(we.version) {
-            return Err(DllLoadError::new(ERROR_BAD_DYNALINK, format!("DLL '{dll_name_upper}' {why}")));
-        }
-
-        // 2. Allocate guest memory for each object, zeroed: its zero-filled
-        //    pages and the rest of partial pages must not show what an
-        //    earlier module or allocation left there.
-        //    Each takes its virtual size or its pages, whichever is more
-        //    (its pages are loaded whole), and at least one page.
-        let mut object_bases: Vec<u32> = Vec::new();
-        let mut object_bytes: Vec<u32> = Vec::new();
-        for obj in &lx_file.object_table {
-            let pages = obj.page_count.saturating_mul(PAGE_SIZE);
-            let size = obj.size.max(pages).max(PAGE_SIZE);
-            // An executable object takes whole tiles, as on OS/2, where
-            // objects start on 64 KB boundaries: its tiles become code
-            // (`set_code_tiles`), and no other block may share them.
-            let exec = obj.flags & super::vmem::LX_OBJECT_EXEC != 0;
-            // A 16-bit object (no OBJBIGDEF) starts a tile, so that one
-            // tiled selector reaches all of it (16:16 entries, ADR-0138).
-            let addr = if exec {
-                let whole = size.checked_next_multiple_of(TILE_SIZE).unwrap_or(size);
-                let tile = self.shared.mem_mgr.lock_or_recover().alloc_tile_kept(whole);
-                tile.filter(|&a| self.guest_write_bytes(a, &vec![0u8; whole as usize]).is_some())
-            } else if obj.flags & super::vmem::LX_OBJECT_BIG == 0 && size <= TILE_SIZE {
-                let tile = self.shared.mem_mgr.lock_or_recover().alloc_tile_kept(size);
-                tile.filter(|&a| self.guest_write_bytes(a, &vec![0u8; size as usize]).is_some())
-            } else {
-                self.alloc_zeroed_kept(size)
-            };
-            let Some(addr) = addr else {
-                self.free_module_objects(object_bases);
-                return Err(DllLoadError::new(ERROR_NOT_ENOUGH_MEMORY, format!("Out of guest memory for DLL '{dll_name_upper}'")));
-            };
-            // Freed with the module only (ADR-0193 rule 3; marked as made),
-            // but the program's to change.
-            self.shared.mem_mgr.lock_or_recover().let_program_change(addr);
-            object_bytes.push(size);
-            object_bases.push(addr);
-            debug!("  DLL object: size=0x{:X} → guest 0x{:08X}", size, addr);
-        }
-
-        // 3. Load pages into guest memory; on an error the objects go back
-        //    (code review 2026-12-04: each failed attempt lost them).
-        if let Err(e) = self.load_dll_pages(&lx_file, &object_bases, &mut file, dll_path) {
-            self.free_module_objects(object_bases);
-            return Err(DllLoadError::new(ERROR_BAD_FORMAT, e));
-        }
-
-        // 3.5. Recursively load imported user-DLL dependencies before applying
-        //      fixups, so that `find_import` finds them in `dll_mgr`.
-        loading.insert(dll_name_upper.clone());
-        //      A load that fails from here on gives them back.
-        let mut imports = Vec::new();
-        if let Err(e) = self.load_dependencies(&dll_name_upper, &lx_file.imported_modules, loading, &mut imports) {
-            loading.remove(&dll_name_upper);
-            self.free_module_objects(object_bases);
-            self.drop_imports(imports);
-            return Err(e);
-        }
-
-        // 4. Its thread-local variables' place, which its fixups need; then
-        //    they, using the allocated (rebased) object addresses.
-        //    Dependencies are now in `dll_mgr`, so `find_import` can find them.
-        let mut tls_start = None;
-        let linked = self.check_imports(&format!("{dll_name_upper}.DLL"), &lx_file, loading).and_then(|()| {
-            tls_start = self.reserve_thread_local(&lx_file).map_err(|()| DllLoadError::new(ERROR_NOT_ENOUGH_MEMORY,
-                format!("no room left in each thread for the thread-local variables of DLL '{dll_name_upper}'")))?;
-            self.apply_fixups(&lx_file, &object_bases, tls_start).map_err(|e| DllLoadError::new(match e {
-                super::lx_fixup::FixupError::NoObject(_) => ERROR_INVALID_SEGMENT_NUMBER,
-                super::lx_fixup::FixupError::Damaged(_) => ERROR_BAD_FORMAT,
-            }, format!("DLL fixup error for '{dll_name_upper}': {e}")))?;
-            // In every thread, before its initialization can run.
-            match tls_start {
-                Some(start) if !self.fill_thread_local(&lx_file, start, &object_bases) => Err(DllLoadError::new(ERROR_BAD_FORMAT,
-                    format!("the thread-local variables of DLL '{dll_name_upper}' cannot be set up"))),
-                _ => Ok(()),
-            }
-        });
-        if let Err(e) = linked {
-            loading.remove(&dll_name_upper);
-            self.release_thread_local(tls_start);
-            self.free_module_objects(object_bases);
-            self.drop_imports(imports);
-            return Err(e);
-        }
-        // Objects without the write flag are read-only from now on (ADR-0114).
-        let objects: Vec<(u32, u32, u32)> = lx_file.object_table.iter().enumerate()
-            .map(|(i, o)| (object_bases[i], object_bytes[i], o.flags)).collect();
-        self.protect_objects(&objects);
-        self.set_code_tiles(&objects);
-
-        // 5. Build export map from entry table + resident and non-resident
-        // names tables
-        let mut exports_by_ordinal: HashMap<u32, u32> = HashMap::new();
-        for exp in &lx_file.exports {
-            let obj_idx = (exp.object_num as usize).wrapping_sub(1);
-            if obj_idx < object_bases.len() {
-                let guest_addr = object_bases[obj_idx].wrapping_add(exp.offset);
-                exports_by_ordinal.insert(exp.ordinal, guest_addr);
-            }
-        }
-
-        let mut exports_by_name: HashMap<String, u32> = HashMap::new();
-        for (ordinal, name) in lx_file.resident_names.iter().chain(&lx_file.nonresident_names) {
-            if let Some(&addr) = exports_by_ordinal.get(ordinal) {
-                exports_by_name.insert(name.clone(), addr);
-            }
-        }
-
-        info!("DLL '{}': {} exports, {} named exports",
-              dll_name_upper, exports_by_ordinal.len(), exports_by_name.len());
-
-        // 6. Compute INITTERM entry address (if present).
-        let initterm_addr = if lx_file.header.eip_object != 0 {
-            let obj_idx = (lx_file.header.eip_object as usize).wrapping_sub(1);
-            if obj_idx < object_bases.len() {
-                let addr = object_bases[obj_idx].wrapping_add(lx_file.header.eip);
-                debug!("DLL '{}': has INITTERM entry at 0x{:08X}", dll_name_upper, addr);
-                Some(addr)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-
-        // Kept for step 8: `object_bases` moves into the DLL record.
-        let object_bases_for_res = object_bases.clone();
-
-        // 7. Register in dll_mgr, with its OS/2 path (DosQueryModuleName).
-        let handle = {
-            let mut dll_mgr = self.shared.dll_mgr.lock_or_recover();
-            let handle = dll_mgr.alloc_handle();
-            dll_mgr.register(LoadedDll {
-                name: dll_name_upper.clone(),
-                handle,
-                object_bases,
-                object_sizes: lx_file.object_table.iter().map(object_extent).collect(),
-                exports_by_ordinal,
-                exports_by_name,
-                ref_count: 1,
-                initterm_addr,
-                is_builtin: false,
-                imports,
-            });
-            dll_mgr.set_module_path(handle, os2_path);
-            if let Some(host) = dll_path.host() { dll_mgr.set_host_file(handle, std::path::PathBuf::from(host)); }
-            // Its _DLL_InitTerm runs after those of the modules it imports
-            // (loaded above): at process start, or in DosLoadModule.
-            if let Some(entry) = initterm_addr { dll_mgr.add_pending_init(handle, entry); }
-            handle
-        };
-
-        // 8. Its resources, found by module handle (GpiLoadBitmap,
-        //    WinLoadString, DosGetResource … with this hmod).
-        {
-            let mut res_mgr = self.shared.resource_mgr.lock_or_recover();
-            for res in &lx_file.resources {
-                let obj_idx = (res.object_num as usize).wrapping_sub(1);
-                if let Some(&base) = object_bases_for_res.get(obj_idx) {
-                    res_mgr.add(handle, res.type_id, res.name_id, base.wrapping_add(res.offset), res.size);
-                }
-            }
-        }
-        self.load_translations(handle, dll_path);
-
-        // A debugger attached to a running program reads the new module
-        // list at the next stop (ADR-0104).
-        if let Some(gdb) = self.shared.gdb_state.as_ref() { gdb.libraries_changed(); }
-
-        loading.remove(&dll_name_upper);
-        Ok(handle)
     }
 
     /// The module name and host file of `name` as `DosLoadModule` takes
@@ -997,6 +648,11 @@ mod tests {
         }
     }
 
+    /// Link `lx` as a program that imports no DLL.
+    fn apply_fixups(l: &Loader, lx: &crate::lx::LxFile, bases: &[u32], tls_start: Option<i32>) -> Result<(), super::DllLoadError> {
+        l.link_program("TEST.EXE", lx, bases, tls_start, &Default::default())
+    }
+
     /// A module of two one-page objects at `bases` with one 32-bit fixup
     /// at offset 0x10 of the first, to `target`; entry ordinal 5 is
     /// object 2, offset 0x40.
@@ -1027,14 +683,14 @@ mod tests {
         let mut module = module_with_fixup(FixupTarget::Internal { object_num: 2, target_offset: 0x40 });
         module.fixup_records_by_page[0][0].source_type = SOURCE_OFFSET64;
         l.guest_write::<u64>(bases[0] + 0x10, u64::MAX).unwrap();
-        l.apply_fixups(&module, &bases, None).unwrap();
+        apply_fixups(&l, &module, &bases, None).unwrap();
         assert_eq!(l.guest_read::<u64>(bases[0] + 0x10).unwrap(), u64::MAX, "not an LX source type");
         module.we = Some(WeExtension { stack_reserve: 0x10000, stack_commit: 0x1000, ..Default::default() });
-        l.apply_fixups(&module, &bases, None).unwrap();
+        apply_fixups(&l, &module, &bases, None).unwrap();
         assert_eq!(l.guest_read::<u64>(bases[0] + 0x10).unwrap(), u64::from(bases[1] + 0x40), "all 8 bytes");
         // A source whose 8 bytes pass its object's end is refused.
         module.fixup_records_by_page[0][0].source_offsets = vec![0xFFC];
-        assert!(l.apply_fixups(&module, &bases, None).is_err());
+        assert!(apply_fixups(&l, &module, &bases, None).is_err());
     }
 
     /// Code review 2026-12-08: a fixup to an internal entry (target type
@@ -1050,21 +706,21 @@ mod tests {
         let l = Loader::new_mock();
         let bases = [0x0001_0000u32, 0x0002_0000];
         let word = || l.guest_read::<u32>(bases[0] + 0x10).unwrap();
-        l.apply_fixups(&module_with_fixup(FixupTarget::InternalEntry { entry_ordinal: 5 }), &bases, None).unwrap();
+        apply_fixups(&l, &module_with_fixup(FixupTarget::InternalEntry { entry_ordinal: 5 }), &bases, None).unwrap();
         assert_eq!(word(), bases[1] + 0x40);
-        l.apply_fixups(&module_with_fixup(FixupTarget::ExternalOrdinal { module_ordinal: 1, proc_ordinal: 234 }), &bases, None).unwrap();
+        apply_fixups(&l, &module_with_fixup(FixupTarget::ExternalOrdinal { module_ordinal: 1, proc_ordinal: 234 }), &bases, None).unwrap();
         assert_eq!(word(), MAGIC_API_BASE as u32 + 234);
-        l.apply_fixups(&module_with_fixup(FixupTarget::ExternalOrdinal { module_ordinal: 2, proc_ordinal: 3000 }), &bases, None)
+        apply_fixups(&l, &module_with_fixup(FixupTarget::ExternalOrdinal { module_ordinal: 2, proc_ordinal: 3000 }), &bases, None)
             .expect("SOM has 4096 ordinals");
         for bad in [FixupTarget::InternalEntry { entry_ordinal: 6 },
                     FixupTarget::Internal { object_num: 3, target_offset: 0 }] {
-            let err = l.apply_fixups(&module_with_fixup(bad.clone()), &bases, None).expect_err(&format!("{bad:?} refused"));
-            assert_eq!(matches!(err, FixupError::NoObject(3)), matches!(bad, FixupTarget::Internal { .. }), "{err}");
+            let err = apply_fixups(&l, &module_with_fixup(bad.clone()), &bases, None).expect_err(&format!("{bad:?} refused"));
+            assert_eq!(err.message == FixupError::NoObject(3).to_string(), matches!(bad, FixupTarget::Internal { .. }), "{err}");
         }
         // SOM.3000 took the first place: no call has that ordinal.
         for (at, proc_ordinal) in (1..).zip([0, EXIT_TRAP_ADDR - MAGIC_API_BASE as u32, 2048 + 909]) {
             let module = module_with_fixup(FixupTarget::ExternalOrdinal { module_ordinal: 1, proc_ordinal });
-            l.apply_fixups(&module, &bases, None).unwrap();
+            apply_fixups(&l, &module, &bases, None).unwrap();
             assert_eq!(word(), MAGIC_API_BASE as u32 + MISSING_BASE + at, "DOSCALLS.{proc_ordinal}");
             assert!(l.missing_call(MISSING_BASE + at).is_some());
         }

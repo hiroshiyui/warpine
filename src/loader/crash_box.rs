@@ -27,7 +27,7 @@ use super::crash_dump::{CrashContext, CrashReport};
 use super::mutex_ext::MutexExt;
 use super::pm_msgbox::BoxSpec;
 use super::ApiResult;
-use super::missing::Why;
+use super::missing::Lack;
 use crate::texts;
 
 /// The pseudo thread id of the crash box's message queue: no vCPU has it.
@@ -60,9 +60,9 @@ pub fn crash_summary(exe: &str, context: &CrashContext, dump_path: &str) -> Stri
             texts::CRASH_PASSED_ON.shown(), &[("what", &format!("{} (0x{exception:08X})", super::crash_dump::xcpt_name(*exception))), ("place", &format!("{address:08X}"))]),
         CrashContext::MissingCall { call, why } => {
             let text = match why {
-                Why::NoCall => &texts::CRASH_MISSING_CALL,
-                Why::NoExport => &texts::CRASH_MISSING_EXPORT,
-                Why::NoModule | Why::Circle => &texts::CRASH_MISSING_MODULE,
+                Lack::Call => &texts::CRASH_MISSING_CALL,
+                Lack::Export => &texts::CRASH_MISSING_EXPORT,
+                Lack::Module => &texts::CRASH_MISSING_MODULE,
             };
             texts::fill(text.shown(), &[("call", call), ("version", &env!("CARGO_PKG_VERSION"))])
         }
@@ -227,7 +227,7 @@ mod tests {
         let s = crash_summary("x.exe", &passed, "r.txt");
         assert!(s.contains("XCPT_ACCESS_VIOLATION (0xC0000005) at 00010040, which its exception handlers passed on"), "{s}");
         assert_eq!(program_name(""), "The program");
-        let missing = CrashContext::MissingCall { call: "PMGPI.366 GpiCorrelateChain".into(), why: Why::NoCall };
+        let missing = CrashContext::MissingCall { call: "PMGPI.366 GpiCorrelateChain".into(), why: Lack::Call };
         let s = crash_summary("x.exe", &missing, "r.txt");
         assert!(s.contains(&format!("it called PMGPI.366 GpiCorrelateChain, which Warpine {} does not have.", env!("CARGO_PKG_VERSION"))), "{s}");
     }

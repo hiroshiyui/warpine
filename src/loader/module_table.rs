@@ -6,7 +6,7 @@
 //! the fuzz target `loader_runtime` drives it through load, free and
 //! load-again sequences the input chooses (ADR-0112 addendum 2026-12-19).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// The next handle from `*next` that `in_use` does not claim, counting up
@@ -128,7 +128,8 @@ pub struct LoadedDll {
     /// ([`LoadedDll::export_by_name`] finds one)
     pub exports_by_name: HashMap<String, u32>,
     /// Its uses: one for each load by the program, one for each loaded
-    /// module that imports it. At 0 it is unloaded.
+    /// module that imports it. It is unloaded when none is left but those
+    /// of modules that nothing else uses either (ADR-0253).
     pub ref_count: u32,
     /// Guest flat address of the DLL's `_DLL_InitTerm` entry point, if present
     /// (LX header eip_object != 0).  `None` for DLLs without an init routine.
@@ -183,6 +184,7 @@ const FIRST_MODULE_HANDLE: u32 = 0x1000;
 
 /// Tracks all user DLLs loaded into guest memory.
 pub struct DllManager {
+    /// In the order of their initialization.
     dlls: Vec<LoadedDll>,
     next_handle: u32,
     /// How often the program loaded each module (`DosLoadModule`,
@@ -469,16 +471,6 @@ impl DllManager {
         self.dlls.iter().find(|d| d.handle == handle)
     }
 
-    /// Resolve an import by module name + ordinal → guest flat address.
-    pub fn resolve_ordinal(&self, module: &str, ordinal: u32) -> Option<u32> {
-        self.find_by_name(module)?.exports_by_ordinal.get(&ordinal).copied()
-    }
-
-    /// Resolve an import by module name + export name → guest flat address.
-    pub fn resolve_name(&self, module: &str, name: &str) -> Option<u32> {
-        self.find_by_name(module)?.export_by_name(name)
-    }
-
     /// Increment the reference count of the DLL identified by `handle`.
     /// Returns `true` if the handle was found, `false` otherwise.
     pub fn increment_refcount(&mut self, handle: u32) -> bool {
@@ -493,19 +485,19 @@ impl DllManager {
     }
 
     /// One use of module `handle` less (none for an unknown one). The
-    /// modules that go with it, an importing one before those it imports:
-    /// at its last use it leaves the table, and so do the modules it
-    /// imports that nothing else uses. The caller frees their objects,
-    /// after calling [`Unloaded::terminate`].
+    /// modules that go with it leave the table, the last one loaded first,
+    /// so that one that imports another goes before it (ADR-0253). The
+    /// caller frees their objects, after calling [`Unloaded::terminate`].
     pub fn release(&mut self, handle: u32) -> Vec<Unloaded> {
+        let Some(dll) = self.dlls.iter_mut().find(|d| d.handle == handle) else { return Vec::new() };
+        dll.ref_count = dll.ref_count.saturating_sub(1);
+        // Uses left, and no circle that could be them.
+        if dll.ref_count > 0 && dll.imports.is_empty() { return Vec::new(); }
         let mut gone = Vec::new();
-        let mut uses = VecDeque::from([handle]);
-        while let Some(h) = uses.pop_front() {
+        for h in self.unused_from(handle) {
             let Some(at) = self.dlls.iter().position(|d| d.handle == h) else { continue };
-            let count = &mut self.dlls[at].ref_count;
-            *count = count.saturating_sub(1);
-            if *count > 0 { continue; }
             let dll = self.dlls.remove(at);
+            for d in self.dlls.iter_mut().filter(|d| dll.imports.contains(&d.handle)) { d.ref_count = d.ref_count.saturating_sub(1); }
             self.paths.remove(&h);
             self.loads.remove(&h);
             self.host_files.remove(&h);
@@ -518,11 +510,22 @@ impl DllManager {
             let running = self.claims.iter().any(|c| c.modules.contains(&h));
             let failed = self.failed.remove(&h);
             let terminate = dll.initterm_addr.filter(|_| !waiting && !running && !failed);
-            uses.extend(dll.imports);
             let object_bases = if self.kept.remove(&h) { Vec::new() } else { dll.object_bases };
             gone.push(Unloaded { handle: h, object_bases, terminate });
         }
         gone
+    }
+
+    /// Of `handle` and the modules it imports, directly or not, those that
+    /// nothing outside them reaches any more, the last one loaded first. A
+    /// use that none of them is, is the program's, a load's that is not
+    /// over, or another module's, which stays: what it imports stays too.
+    fn unused_from(&self, handle: u32) -> Vec<u32> {
+        let all = self.with_imports(handle);
+        let of_theirs = |h: u32| self.dlls.iter().filter(|d| all.contains(&d.handle)).flat_map(|d| &d.imports).filter(|&&i| i == h).count();
+        let used = self.dlls.iter().filter(|d| all.contains(&d.handle) && d.ref_count as usize > of_theirs(d.handle));
+        let stay: HashSet<u32> = used.flat_map(|d| self.with_imports(d.handle)).collect();
+        self.dlls.iter().rev().map(|d| d.handle).filter(|h| all.contains(h) && !stay.contains(h)).collect()
     }
 }
 
@@ -698,6 +701,39 @@ mod tests {
         assert_eq!(gone, [(top, None), (left, None), (base, Some(0x1010))]);
         assert!(!m.uses_failed(EXE_MODULE_KEY), "the marks go with the modules");
         assert!(!m.finish_inits(top, 9, 9), "a module that is gone is not ready");
+    }
+
+    /// ADR-0253: modules that import each other go together, when nothing
+    /// outside reaches one of them, the last one loaded first; what they
+    /// import goes with them, unless something else uses it.
+    #[test]
+    fn a_circle_goes_when_nothing_outside_reaches_it() {
+        let mut m = DllManager::new();
+        let mut handles = Vec::new();
+        // BASE; PAIRB and PAIRA import each other, PAIRB also BASE; USER
+        // imports PAIRB; OWN itself.
+        for (name, uses, imports) in [("BASE", 1, vec![]), ("PAIRB", 2, vec![2, 0]), ("PAIRA", 2, vec![1]), ("USER", 1, vec![1]), ("OWN", 2, vec![4])] {
+            let handle = m.alloc_handle();
+            let mut d = make_dll(handle, name, vec![]);
+            (d.initterm_addr, d.ref_count) = (Some(handle), uses);
+            d.imports = imports.into_iter().map(|i: u32| FIRST_MODULE_HANDLE + i).collect();
+            m.register(d);
+            handles.push(handle);
+        }
+        let [base, pair_b, pair_a, user, own] = handles[..] else { panic!() };
+        let gone = |u: Vec<Unloaded>| -> Vec<u32> { u.into_iter().map(|u| { assert_eq!(u.terminate, Some(u.handle)); u.handle }).collect() };
+        // PAIRA was asked for (its other use is PAIRB's).
+        assert!(gone(m.release(pair_a)).is_empty(), "USER reaches both");
+        assert_eq!(m.find_by_handle(pair_a).map(|d| d.ref_count), Some(1));
+        m.increment_refcount(pair_a);
+        assert_eq!(gone(m.release(user)), [user], "the program has PAIRA");
+        assert_eq!(m.find_by_handle(pair_b).map(|d| d.ref_count), Some(1), "USER's use is given back");
+        m.increment_refcount(base);
+        assert_eq!(gone(m.release(pair_a)), [pair_a, pair_b], "BASE has another use");
+        assert_eq!(m.find_by_handle(base).map(|d| d.ref_count), Some(1));
+        assert_eq!(gone(m.release(own)), [own], "its use of itself keeps it not");
+        assert_eq!(gone(m.release(base)), [base]);
+        assert!(m.dlls.is_empty());
     }
 
     /// A load waits for the modules another thread initializes, imports of

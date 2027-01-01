@@ -40,34 +40,31 @@ mod public_names {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Entry { Ordinal(u32), Name(String) }
 
-/// Why an import leads nowhere.
+/// What is missing when an import leads nowhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Why {
+pub enum Lack {
     /// One of Warpine's own modules, without that call.
-    NoCall,
+    Call,
     /// A module that was loaded, without that export.
-    NoExport,
+    Export,
     /// The module was not found.
-    NoModule,
-    /// The module is being loaded: it imports this one in turn.
-    Circle,
+    Module,
 }
 
-impl Why {
+impl Lack {
     /// As a crash report says it after the call's name.
     pub fn words(self) -> &'static str {
         match self {
-            Why::NoCall => concat!("which Warpine ", env!("CARGO_PKG_VERSION"), " does not have"),
-            Why::NoExport => "which its module does not have",
-            Why::NoModule => "whose module was not found",
-            Why::Circle => "whose module needs its caller's in turn, which Warpine cannot load",
+            Lack::Call => concat!("which Warpine ", env!("CARGO_PKG_VERSION"), " does not have"),
+            Lack::Export => "which its module does not have",
+            Lack::Module => "whose module was not found",
         }
     }
 }
 
 /// An import that leads nowhere.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Missing { module: String, entry: Entry, pub why: Why }
+pub(crate) struct Missing { module: String, entry: Entry, pub why: Lack }
 
 /// `name` out of a program's file, as a message shows it: no control or
 /// direction characters, and no more than [`MAX_NAME_SHOWN`].
@@ -93,7 +90,7 @@ fn name_of(module: &str, ordinal: u32) -> Option<&'static str> {
 
 impl Missing {
     /// Any of those that share the last thunk.
-    fn one_of_many() -> Missing { Missing { module: String::new(), entry: Entry::Name(String::new()), why: Why::NoCall } }
+    fn one_of_many() -> Missing { Missing { module: String::new(), entry: Entry::Name(String::new()), why: Lack::Call } }
 
     /// `PMGPI.366 GpiCorrelateChain`, `MYLIB.7`, `MYLIB.Open`.
     pub(crate) fn call(&self) -> String {
@@ -111,8 +108,7 @@ impl Missing {
     /// The error of a module that needs it.
     fn code(&self) -> u32 {
         match (self.why, &self.entry) {
-            (Why::NoModule, _) => ERROR_FILE_NOT_FOUND,
-            (Why::Circle, _) => ERROR_MOD_NOT_FOUND,
+            (Lack::Module, _) => ERROR_FILE_NOT_FOUND,
             (_, Entry::Ordinal(_)) => ERROR_INVALID_ORDINAL,
             (_, Entry::Name(_)) => ERROR_PROC_NOT_FOUND,
         }
@@ -133,7 +129,7 @@ impl Missing {
 /// The message that refuses `owner`, which needs `missing`.
 fn refusal(owner: &str, missing: &[Missing]) -> String {
     let owner = shown_file(owner);
-    let lines = |of: &[Why], line: &dyn Fn(&Missing) -> String| -> Vec<String> {
+    let lines = |of: &[Lack], line: &dyn Fn(&Missing) -> String| -> Vec<String> {
         // A file can name very many: each looked up, not compared with all.
         let mut seen = HashSet::new();
         let mut out: Vec<String> = missing.iter().filter(|m| of.contains(&m.why)).map(line).filter(|text| seen.insert(text.clone())).collect();
@@ -146,11 +142,9 @@ fn refusal(owner: &str, missing: &[Missing]) -> String {
     let mut part = |head: String, lines: Vec<String>, end: &str| {
         if !lines.is_empty() { parts.push(format!("{owner} needs {head}:\n  {}{end}", lines.join("\n  "))); }
     };
-    part(format!("calls that Warpine {} does not have", env!("CARGO_PKG_VERSION")), lines(&[Why::NoCall], &Missing::call), "\nA newer Warpine may have them.");
-    part("what its modules do not have".into(), lines(&[Why::NoExport], &Missing::call), "");
-    part("modules that cannot be loaded".into(), lines(&[Why::NoModule, Why::Circle], &|m| {
-        format!("{}.DLL, {}", shown(&m.module), if m.why == Why::Circle { "which needs it in turn" } else { "which was not found" })
-    }), "");
+    part(format!("calls that Warpine {} does not have", env!("CARGO_PKG_VERSION")), lines(&[Lack::Call], &Missing::call), "\nA newer Warpine may have them.");
+    part("what its modules do not have".into(), lines(&[Lack::Export], &Missing::call), "");
+    part("modules that cannot be loaded".into(), lines(&[Lack::Module], &|m| format!("{}.DLL, which was not found", shown(&m.module))), "");
     parts.join("\n")
 }
 
@@ -174,6 +168,10 @@ impl Default for Imports {
 }
 
 impl Imports {
+    /// How many imports are missing.
+    #[cfg(test)]
+    pub(crate) fn count(&self) -> usize { self.list.len() }
+
     /// The ordinal of `missing`'s thunk, the same each time. The last one
     /// is all others' once the rest are taken, and names none of them.
     fn place(&mut self, missing: Missing) -> u32 {
@@ -219,7 +217,7 @@ pub(crate) fn refused_program(name: &str, lx: &LxFile) -> Option<(u32, String)> 
         let (module, entry) = (module_of(lx, t), entry_of(lx, t));
         module_base(&module)?;
         descriptors::builtin_ordinal(&module, &entry).filter(|&o| has_builtin(true, &module, o)).is_none()
-            .then_some(Missing { module, entry, why: Why::NoCall })
+            .then_some(Missing { module, entry, why: Lack::Call })
     }).take(MAX_MISSING).collect();
     Some((missing.first()?.code(), refusal(name, &missing)))
 }
@@ -235,28 +233,23 @@ fn has_builtin(we: bool, module: &str, ordinal: u32) -> bool {
 impl Loader {
     /// The address import `entry` of `module` (in capitals) leads to, or
     /// why it leads nowhere.
-    pub(crate) fn find_import(&self, module: &str, entry: &Entry) -> Result<u32, Why> {
+    pub(crate) fn find_import(&self, module: &str, entry: &Entry) -> Result<u32, Lack> {
         if module_base(module).is_some() {
-            let ordinal = descriptors::builtin_ordinal(module, entry).filter(|&o| has_builtin(self.is_we(), module, o)).ok_or(Why::NoCall)?;
+            let ordinal = descriptors::builtin_ordinal(module, entry).filter(|&o| has_builtin(self.is_we(), module, o)).ok_or(Lack::Call)?;
             return Ok(self.resolve_import(module, ordinal) as u32);
         }
         let modules = self.shared.dll_mgr.lock_or_recover();
-        match entry {
-            Entry::Ordinal(n) => modules.resolve_ordinal(module, *n),
-            Entry::Name(name) => modules.resolve_name(module, name),
-        }.ok_or_else(|| if modules.find_by_name(module).is_some() { Why::NoExport } else { Why::NoModule })
+        super::load_set::export_of(modules.find_by_name(module).ok_or(Lack::Module)?, entry).ok_or(Lack::Export)
     }
 
-    /// Look at what module `lx`, `owner`, imports, its own modules loaded
-    /// but those in `loading`, which are being loaded: a WE module that
-    /// needs what is missing is refused, a 32-bit one goes on, the log
-    /// naming it.
-    pub(crate) fn check_imports(&self, owner: &str, lx: &LxFile, loading: &HashSet<String>) -> Result<(), DllLoadError> {
+    /// Look at what module `lx`, `owner`, imports, which `find` finds: a WE
+    /// module that needs what is missing is refused, a 32-bit one goes on,
+    /// the log naming it.
+    pub(crate) fn check_imports(&self, owner: &str, lx: &LxFile, find: &dyn Fn(&str, &Entry) -> Result<u32, Lack>) -> Result<(), DllLoadError> {
         let mut missing = Vec::new();
         for target in super::lx_fixup::imports(lx) {
             let (module, entry) = (module_of(lx, target), entry_of(lx, target));
-            let Err(why) = self.find_import(&module, &entry) else { continue };
-            let why = if why == Why::NoModule && loading.contains(&module) { Why::Circle } else { why };
+            let Err(why) = find(&module, &entry) else { continue };
             missing.push(Missing { module, entry, why });
             if missing.len() == MAX_MISSING { break; }
         }
@@ -271,7 +264,7 @@ impl Loader {
 
     /// The address an import gets that leads nowhere: its own thunk, past
     /// the modules'.
-    pub(crate) fn missing_import(&self, module: String, entry: Entry, why: Why) -> u32 {
+    pub(crate) fn missing_import(&self, module: String, entry: Entry, why: Lack) -> u32 {
         MAGIC_API_BASE as u32 + self.shared.missing_imports.lock_or_recover().place(Missing { module, entry, why })
     }
 
@@ -303,11 +296,11 @@ impl Loader {
 mod tests {
     use super::*;
 
-    fn missing(module: &str, entry: Entry, why: Why) -> Missing { Missing { module: module.into(), entry, why } }
+    fn missing(module: &str, entry: Entry, why: Lack) -> Missing { Missing { module: module.into(), entry, why } }
 
     #[test]
     fn a_missing_call_is_named() {
-        let call = |module, entry| missing(module, entry, Why::NoCall).call();
+        let call = |module, entry| missing(module, entry, Lack::Call).call();
         assert_eq!(call("PMGPI", Entry::Ordinal(366)), "PMGPI.366 GpiCorrelateChain");
         assert_eq!(call("DOSCALLS", Entry::Ordinal(981)), "DOSCALLS.981 DosOpenL");
         assert_eq!(call("MYLIB", Entry::Ordinal(7)), "MYLIB.7");
@@ -318,13 +311,12 @@ mod tests {
     #[test]
     fn a_refusal_names_everything_once() {
         let text = refusal("TOOL.EXE", &[
-            missing("PMGPI", Entry::Ordinal(366), Why::NoCall), missing("MYLIB", Entry::Ordinal(1), Why::NoModule),
-            missing("MYLIB", Entry::Ordinal(2), Why::NoModule), missing("OTHER", Entry::Name("Gone".into()), Why::NoExport),
-            missing("BACK", Entry::Ordinal(2), Why::Circle)]);
+            missing("PMGPI", Entry::Ordinal(366), Lack::Call), missing("MYLIB", Entry::Ordinal(1), Lack::Module),
+            missing("MYLIB", Entry::Ordinal(2), Lack::Module), missing("OTHER", Entry::Name("Gone".into()), Lack::Export)]);
         assert_eq!(text, format!("TOOL.EXE needs calls that Warpine {} does not have:\n  PMGPI.366 GpiCorrelateChain\nA newer Warpine may have them.\n\
             TOOL.EXE needs what its modules do not have:\n  OTHER.Gone\n\
-            TOOL.EXE needs modules that cannot be loaded:\n  MYLIB.DLL, which was not found\n  BACK.DLL, which needs it in turn", env!("CARGO_PKG_VERSION")));
-        let many: Vec<Missing> = (0..100).map(|n| missing("MYLIB", Entry::Ordinal(n), Why::NoExport)).collect();
+            TOOL.EXE needs modules that cannot be loaded:\n  MYLIB.DLL, which was not found", env!("CARGO_PKG_VERSION")));
+        let many: Vec<Missing> = (0..100).map(|n| missing("MYLIB", Entry::Ordinal(n), Lack::Export)).collect();
         assert!(refusal("A", &many).ends_with("\n  and 60 more"));
         // Neither the file's own name reaches the terminal as it is.
         assert!(refusal("\u{202e}\x1b[2J\u{e4}.EXE", &many).starts_with("??[2J\u{e4}.EXE needs "));
@@ -346,22 +338,22 @@ mod tests {
         };
         let (code, text) = refused_program("MANY.EXE", &lx).expect("refused");
         assert_eq!((code, text.lines().count()), (ERROR_INVALID_ORDINAL, MAX_LINES + 3));
-        assert_eq!(missing("DOSCALLS", Entry::Name("DosNoSuch".into()), Why::NoCall).code(), ERROR_PROC_NOT_FOUND, "one needed by its name");
+        assert_eq!(missing("DOSCALLS", Entry::Name("DosNoSuch".into()), Lack::Call).code(), ERROR_PROC_NOT_FOUND, "one needed by its name");
         assert!(text.contains(&format!("\n  and {} more\n", MAX_MISSING - MAX_LINES)), "{text}");
         let l = Loader::new_mock();
-        l.check_imports("MANY.EXE", &lx, &HashSet::new()).expect("a 32-bit program goes on");
+        l.check_imports("MANY.EXE", &lx, &|module, entry| l.find_import(module, entry)).expect("a 32-bit program goes on");
         assert_eq!(l.shared.missing_imports.lock_or_recover().list.len() as u32, LAST_SLOT);
     }
 
     #[test]
     fn each_missing_import_has_its_own_thunk_until_they_are_taken() {
         let mut imports = Imports { fails: false, list: Vec::new(), places: HashMap::new() };
-        let one = missing("A", Entry::Ordinal(1), Why::NoModule);
+        let one = missing("A", Entry::Ordinal(1), Lack::Module);
         assert_eq!(imports.place(one.clone()), MISSING_BASE);
-        assert_eq!(imports.place(missing("A", Entry::Ordinal(2), Why::NoModule)), MISSING_BASE + 1);
+        assert_eq!(imports.place(missing("A", Entry::Ordinal(2), Lack::Module)), MISSING_BASE + 1);
         assert_eq!(imports.place(one), MISSING_BASE);
-        for n in 0..MISSING_SLOTS { imports.place(missing("B", Entry::Ordinal(n), Why::NoModule)); }
-        assert_eq!(imports.place(missing("C", Entry::Ordinal(1), Why::NoModule)), MISSING_BASE + LAST_SLOT);
+        for n in 0..MISSING_SLOTS { imports.place(missing("B", Entry::Ordinal(n), Lack::Module)); }
+        assert_eq!(imports.place(missing("C", Entry::Ordinal(1), Lack::Module)), MISSING_BASE + LAST_SLOT);
         assert_eq!(imports.list.len() as u32, LAST_SLOT);
         // The shared one names no call: any it named would be a wrong one.
         let l = Loader::new_mock();
@@ -384,11 +376,11 @@ mod tests {
         assert_eq!(find("DOSCALLS", Entry::Ordinal(DOSCALLS_DOS32TIB)), Ok(u32::from(TIB_SEL)), "a value, no call");
         let at = |r: Result<u32, u32>| r.unwrap_err() - MAGIC_API_BASE as u32;
         for (module, entry, call, why, failure) in [
-            ("PMGPI", Entry::Ordinal(366), "PMGPI.366 GpiCorrelateChain", Why::NoCall, 0),
-            ("PMWIN", Entry::Ordinal(5000), "PMWIN.5000", Why::NoCall, 0),
-            ("PMSPL", Entry::Name("SplSetJob".into()), "PMSPL.SplSetJob", Why::NoCall, ERROR_INVALID_FUNCTION),
-            ("DOSCALLS", Entry::Name("DosNoSuch".into()), "DOSCALLS.DosNoSuch", Why::NoCall, ERROR_INVALID_FUNCTION),
-            ("MYLIB", Entry::Ordinal(3), "MYLIB.3", Why::NoModule, 0)] {
+            ("PMGPI", Entry::Ordinal(366), "PMGPI.366 GpiCorrelateChain", Lack::Call, 0),
+            ("PMWIN", Entry::Ordinal(5000), "PMWIN.5000", Lack::Call, 0),
+            ("PMSPL", Entry::Name("SplSetJob".into()), "PMSPL.SplSetJob", Lack::Call, ERROR_INVALID_FUNCTION),
+            ("DOSCALLS", Entry::Name("DosNoSuch".into()), "DOSCALLS.DosNoSuch", Lack::Call, ERROR_INVALID_FUNCTION),
+            ("MYLIB", Entry::Ordinal(3), "MYLIB.3", Lack::Module, 0)] {
             let ordinal = at(find(module, entry));
             assert!((MISSING_BASE..STUB_AREA_SIZE).contains(&ordinal), "{call}");
             let Some(CrashContext::MissingCall { call: named, why: because }) = l.missing_call(ordinal) else { panic!("{call} goes on") };

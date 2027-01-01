@@ -45,7 +45,7 @@ pub enum CrashContext {
     /// registers are those of its context record.
     PassedOn { exception: u32, address: u32 },
     /// It called an import that leads nowhere (ADR-0245, `missing.rs`).
-    MissingCall { call: String, why: super::missing::Why },
+    MissingCall { call: String, why: super::missing::Lack },
 }
 
 // ── Report struct ─────────────────────────────────────────────────────────────

@@ -287,7 +287,7 @@ When the LX loader encounters an import fixup for a known module, `resolve_impor
 - `find_import` is the one way from a module and an ordinal or name to an address, for fixups and `DosQueryProcAddr` alike.
   For a built-in module `descriptors::builtin_ordinal` finds the ordinal of a name, and `has_call` says whether the program's width has the call:
   `we_exec::route` for WE, the registry and the sub-dispatchers for 32-bit programs.
-- What is not found has a reason (`Why`: no call, no export, no module, a circle). `check_imports` runs before the fixups of every module: it refuses a WE module and names what a 32-bit one lacks.
+- What is not found has a reason (`Lack`: of the call, the export or the module). `check_imports` runs before the fixups of every module: it refuses a WE module and names what a 32-bit one lacks.
 - `missing_import` gives each missing import of a 32-bit module a thunk of its own past the modules' (`MISSING_BASE`, `MISSING_SLOTS`), and `Imports` in `SharedState` remembers which.
   `vcpu.rs` asks `missing_call` at such a thunk and ends the program; with `calls.missing = "fail"` the dispatcher answers `missing_answer`.
 - An ordinal at or past its module's thunks (`builtin_ordinal_limit`: 1024, SOM 4096, DOSCALLS and PMWP 1023) is no call, so that it cannot reach another module's.
@@ -3900,16 +3900,18 @@ IBM's own SOM 3.0 FTP directory (`ftp.software.ibm.com/publications/clubod/som30
 - **Loading (same ADR):**
   `LxFile` reads the import procedure name table up to the end of the fixup section; `module_name_of` drops `.DLL` from imported module names; `apply_fixups` adds an import's additive value.
   Fixup application is `lx_fixup.rs`, with no `Loader` in it:
-  `apply_fixups(lx, bases, &impl FixupHost)`, `lx_loader.rs` implementing `FixupHost` (imports, far16 / far32 selectors, guest writes), so the fuzz target `lx_fixup` runs the loader's own code.
+  `apply_fixups(lx, bases, &impl FixupHost)`, `load_set.rs` implementing `FixupHost` (imports, far16 / far32 selectors, guest writes), so the fuzz target `lx_fixup` runs the loader's own code.
   A fixup to an internal entry (target type 3) is resolved through the entry table to the entry's object and offset (`internal_entry_target`); a fixup naming a missing entry or object fails the load, and a fixup source past 4 GB is refused.
   `object_extent` takes an object's virtual size or its pages, whichever is larger, in whole pages (at least one), for the EXE's `exe_objects` and a DLL's `object_sizes` (`DosQueryModFromEIP`, `module_key_at`, `find_object`);
-  `Loader::load` calls `load_dependencies` (shared with `load_dll_impl`); `DllManager::pending_init` lists `(handle, entry)` of loaded modules with `_DLL_InitTerm`, dependencies first;
+  **`load_set.rs`** (ADR-0253) is one load, a program's imports (`load_program_imports`) or a DLL with its own (`load_dll`): `LoadSet` maps every module that is not loaded yet, then links them, then registers all at once.
+  Until then nobody else finds one, and dropping the set gives everything back. An import is looked up by the handle the load noted for its module, among those loaded and those mapped, so modules may import each other.
+  `DllManager::pending_init` lists `(handle, entry)` of loaded modules with `_DLL_InitTerm`, dependencies first, in a circle the one reached first last;
   `create_initial_vcpu` starts the program at `WARPINE.6` (`start_process`, then the chain returns into the entry point) when any are waiting; a load by the running program goes through `module_load.rs` (*Loads and frees*, next).
 - **Loads and frees (ADR-0219, `module_load.rs`):**
   `begin_load` takes `SharedState::module_loads` (first in the lock order, held only while files are read), loads, and claims the pending initializations for the thread (`DllManager::begin_inits`); then it waits on `module_ready` while `DllManager::must_wait` finds another thread initializing the module or one it imports (`LoadedDll::imports`), but not in a circle.
   `init_chain` makes the calls (`CallChain::inits` of them count as initializations:
   the first FALSE ends them) and ends in `load_module_done`, `load_library_done`, `som_module_loaded` or `som_class_loaded`.
-  `DllManager::release` takes one use back and answers which modules go, an importer before its imports; `unload` terminates the initialized ones in a chain, then frees their objects.
+  `DllManager::release` takes one use back and answers which modules go (those nothing outside them reaches: a circle does not keep itself), the last one loaded first; `unload` terminates the initialized ones in a chain, then frees their objects.
   A thread's end (`end_thread_loads`) fails what it was initializing. The fuzz target `loader_runtime` holds the tables to a model.
 - **C++ bindings (ADR-0061):**
   `samples/som_test/include/som.xh` — SOM classes as C++ classes with only the method-table word and inline methods; `SOM_CPP_CLASS(cls)` gives each `operator new` (`somNewNoInit`), a constructor calling `somDefaultInit` only for a SOM object of exactly that class (base constructors do nothing) and `operator delete` (`somDestruct(1)`).
@@ -4657,6 +4659,7 @@ The unit tests (5347: 5051 warpine + 64 `gen_api` + 60 `lx_link` + 21 `os2rc` + 
 | `src/lx/header.rs` | LX header parsing, object table entry parsing, resource entry parsing |
 | `src/lx.rs` | MZ validation, LX signature detection, rejection of malformed binaries (excessive object/page counts, invalid EIP object, invalid page offset shift), parsing of a real `hello.exe` |
 | `src/loader/managers.rs` | MemoryManager allocation, 4KB alignment, free-list reuse, top-of-heap coalescing, overflow/limit rejection, SharedMemManager name lookup |
+| `src/loader/load_set.rs` | One load's modules: a pair that imports each other, a load that fails in its second module, the uses given back |
 | `src/loader/module_load.rs` | Loads and frees by the running program (ADR-0219): waiting for another thread's initialization, a failed one given back, terminations, a load an exception left |
 | `src/loader/module_table.rs` | DllManager handles, uses by loads and importers (`release`), pending and claimed `_DLL_InitTerm`s, who waits for whom, loaded files; ResourceManager find operations by module |
 | `src/loader/console.rs` | VioManager screen buffer operations (scroll up/down, read cell str, defaults), key mapping (enter, printable, backspace → OS/2 charcode/scancode) |

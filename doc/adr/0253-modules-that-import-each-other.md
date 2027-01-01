@@ -38,7 +38,7 @@ Mending the loader alone would leave three questions. The public references do n
    A module that only modules of its own circle still import goes, and the circle with it.
 6. **The order of termination is the reverse of the order of initialization,** for every free and every failed load.
    It gives a pair an order, and a module that imports another still goes before it.
-7. **`Why::Circle` goes,** with its texts: an import from a module of the circle is there, or is missing like any other (`NoExport`).
+7. **`Why::Circle` goes,** with its texts: an import from a module of the circle is there, or is missing like any other. (What is left of `Why` is now called `Lack`.)
 
 The factor followed is [*Disposability*](https://12factor.net/disposability): a module starts whole or not at all, and goes whole.
 
@@ -55,6 +55,8 @@ The factor followed is [*Disposability*](https://12factor.net/disposability): a 
 - A pair runs, as 32-bit and as WE.
 - Loading `A` or `B` first changes which is initialized first. A pair whose routines need each other works in one order at most, here as anywhere.
 - All files of a load are read before the first is linked, so their tables are in the host's memory together. A DLL that is not found is told of a little later than before, still before any code runs.
-- A program's imports that were terminated in the order of their file (`A` then `B`) are now terminated in the reverse one.
+- A freed module's imports that were terminated in the order of its file (`A` then `B`) are now terminated in the reverse one.
 - A program and a DLL that import each other stay as they were: a DLL cannot import from the program.
 - Warpine's own choices (3 to 6) go into `doc/unverified.md`.
+- What `B` may call in `A` before `A` is initialized (3) is less than it looks: Open Watcom's stack checks need the C library of the DLL they are in.
+  A pair that calls each other from its initialization is compiled without them (`-s`), as the sample is.

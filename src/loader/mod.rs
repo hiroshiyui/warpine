@@ -110,6 +110,7 @@ mod api_marks;
 mod kvm_backend;
 mod guest_mem;
 mod guest_ptr;
+pub(crate) mod load_set;
 pub(crate) mod lx_loader;
 pub(crate) mod lx_fixup;
 pub(crate) mod lx_image;

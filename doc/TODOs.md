@@ -18,7 +18,6 @@ Every item below serves these goals, in this order:
 
 ADR-0243 says what 1.0 promises, and `targets/api_marks.toml` marks each call. What makes the promise true, in this order:
 
-- [ ] **Two DLLs that import from each other:** what the one loaded second needs of the first counts as missing, so a WE pair is refused and a 32-bit one ends at the call. OS/2 links them.
 - [ ] **What the lists of errors left open** (`targets/call_errors.toml`, `targets/libc_errors.toml`): a stub that reports success for nothing done should fail instead.
   - [ ] Stubs a program may count on: `DosDevIOCtl` (no device has any function), `DosQuerySysState`.
   - [ ] **Sessions:** the icon of a text program's window (`IconFile`), tracing (`TraceOpt`, with `DosDebug`).

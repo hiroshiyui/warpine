@@ -541,7 +541,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - `DosFSCtl`: the order of its checks, and a file system found by the name that `DosQueryFSAttach` gives.
 - **Memory and modules** (ADR-0247), beside each `own` and `unsaid` entry of `targets/call_errors.toml`:
   a shared block's committed pages are every holder's, their access each program's own; a shared block is not decommitted (5); an unnamed block that can be neither given nor got, and a named one that could, are 87;
-  a module with a path is compared by its file, so that a second module of one name is loaded; modules that import each other are 126; `DosFreeModule` of one only imported is 12.
+  a module with a path is compared by its file, so that a second module of one name is loaded; `DosFreeModule` of one only imported is 12.
 - **Finding and starting programs** (ADR-0247):
   the current folder before `PATH`, folders of the name passed over, for `DosExecPgm`, `DosQueryAppType`, `WinStartApp` and `DosStartSession` alike; a name with a sign that no file may have is 2; a 16-bit program is 193;
   `DosQueryAppType` adds `.EXE`, `DosExecPgm` does not; a file that the program's own handle keeps from reading is not read by name either.
@@ -721,6 +721,8 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   a 32-bit program that calls a 16-bit entry point Warpine does not provide ended with a report naming it (exit list with `TC_EXCEPTION`, exit code 1);
   `VioRegister`, `VioGlobalReg`, `KbdRegister` and `MouRegister` always refused as already registered, and the `DeRegister` calls as with nothing registered; a handler `DosSetSigHandler` sets kept but never called, and a process flag ignored;
   a signal exception taken in a Far16 thunk's 16-bit code, its handlers run flat.
+- **Modules that import each other** (ADR-0253, Warpine's own):
+  the one a load reaches first initialized last; one that fails taking every module of its circle with it; a circle unloaded when nothing outside it uses it; terminations in the reverse order of initialization, for every free.
 - **Loading modules from several threads** (ADR-0219, Warpine's own):
   a load waiting for another thread's initialization of the module or an import, and failing with it; the last of a circle of threads going on without waiting; a module's uses counted by loads and importers, its imports terminated after it and unloaded with it; the first failing `_DLL_InitTerm` ending the calls; a SOM class file with neither entry point given back before its code runs.
 

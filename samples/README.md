@@ -884,6 +884,9 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
 - **dllload_test** — Loading from any thread (ADR-0219): seven DLLs from one source, `loaddll.c`, whose initializations take a while, fail or load one another.
   Two threads load one DLL (initialized once, ready for both), two DLLs, a DLL and its import, a failing one (neither gets it), and two that load each other (neither blocks); a failing import leaves nothing loaded; imports go with their last importer, terminated after it (13 checks) *Calls:*
   DosLoadModule, DosFreeModule, DosQueryModuleHandle, DosCreateThread
+- **dll_circle_test** — DLLs that import from each other (ADR-0253): two pairs from one source, `pair.c`, each DLL saying when it is initialized and terminated and what its partner answers then.
+  `dll_circle_test.exe` loads either of a pair, frees it, and loads one whose initialization fails (11 checks); `dll_circle_start.exe` imports one itself. `make -f we.mk` builds them as WE *Calls:*
+  DosLoadModule, DosFreeModule, DosQueryProcAddr, DosQueryModuleHandle
 - **dllinit_test** — Module lifecycle (ADR-0063, Warpine's own):
   `goodinit.dll` and `badinit.dll` report their initialization through Open Watcom's `__dll_initialize`.
   `dllinit.exe` imports `goodinit.dll` (initialized before `main`), fails to load `badinit.dll` (`ERROR_INIT_ROUTINE_FAILED`), loads `C:\LIBS\GOODINIT.DLL` by its OS/2 path (the test copies it to drive C) and gets the loaded module, finds `GoodValue` by name, and is refused names leading out of drive C; `badstart.exe` imports `badinit.dll` and must not start *Calls:*

@@ -304,7 +304,7 @@ impl super::Loader {
 mod tests {
     use super::*;
     use super::super::mutex_ext::MutexExt;
-    use super::super::missing::{Entry, Why};
+    use super::super::missing::{Entry, Lack};
 
     /// Code review 2026-12-08: an import past a built-in module's
     /// ordinals resolves to nothing, not to the next module's thunks or
@@ -345,13 +345,13 @@ mod tests {
         let find = |module: &str, name: &str| l.find_import(module, &Entry::Name(name.into()));
         assert_eq!(find("LIBCN0", "___read"), Ok(0x0203_0040));
         assert_eq!(find("LIBCN0", "___READ"), Ok(0x0203_0040), "another case: the one match");
-        assert_eq!(find("LIBCN0", "___write"), Err(Why::NoExport));
+        assert_eq!(find("LIBCN0", "___write"), Err(Lack::Export));
         // Names differing only in case keep their own addresses (code review 2026-12-09).
         assert_eq!((find("LIBCN0", "Twin"), find("LIBCN0", "TWIN")), (Ok(0x0203_0050), Ok(0x0203_0060)));
-        assert_eq!(find("LIBCN0", "twin"), Err(Why::NoExport), "ambiguous in another case");
-        assert_eq!(find("LIBCX0", "___read"), Err(Why::NoModule));
+        assert_eq!(find("LIBCN0", "twin"), Err(Lack::Export), "ambiguous in another case");
+        assert_eq!(find("LIBCX0", "___read"), Err(Lack::Module));
         assert_eq!(find("DOSCALLS", "DosSleep"), Ok(MAGIC_API_BASE as u32 + 229), "built-in modules as before");
-        assert_eq!(find("DOSCALLS", "DosNoSuchCall"), Err(Why::NoCall));
+        assert_eq!(find("DOSCALLS", "DosNoSuchCall"), Err(Lack::Call));
     }
 
     /// DOS32TIB (DOSCALLS 419) is an absolute symbol: an import gets the

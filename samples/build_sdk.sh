@@ -152,6 +152,29 @@ build_special() {
             cc "$out/dllload_test.o" "$src/dllload_test.c"
             program "$out/dllload_test.exe" "$out/dllload_test.o"
             ;;
+        dll_circle_test)
+            # Each pair: the second as a stand-in, with which the first is
+            # linked, then the second with the first.
+            local x y fails
+            for v in Pair: Bad:FAILS; do
+                local stem=${v%%:*}
+                fails=${v#*:}
+                x=$(echo "${stem}a" | tr '[:upper:]' '[:lower:]') y=$(echo "${stem}b" | tr '[:upper:]' '[:lower:]')
+                local ofa=(-DNUMBER="${stem}aNumber" -DASKS="${stem}aAsks" -DVALUE=1 -DPARTNER="${stem}bNumber" "-DNAME=\"$x\"" ${fails:+-D$fails})
+                local ofb=(-DNUMBER="${stem}bNumber" -DASKS="${stem}bAsks" -DVALUE=2 -DPARTNER="${stem}aNumber" "-DNAME=\"$y\"")
+                mkdir -p "$out/stand_ins"
+                cc "$out/stand_ins/$y.o" "$src/pair.c" "${ofb[@]}" -DSTAND_IN
+                "$LX_LINK" --dll --export "${stem}bNumber.1" "$out/stand_ins/$y.o" -o "$out/stand_ins/$y.dll"
+                cc "$out/$x.o" "$src/pair.c" "${ofa[@]}"
+                dll "$out/$x.dll" "${stem}aNumber.1,${stem}aAsks.2" "$out/$x.o" "$out/stand_ins/$y.dll"
+                cc "$out/$y.o" "$src/pair.c" "${ofb[@]}"
+                dll "$out/$y.dll" "${stem}bNumber.1,${stem}bAsks.2" "$out/$y.o" "$out/$x.dll"
+            done
+            cc "$out/dll_circle_test.o" "$src/dll_circle_test.c"
+            program "$out/dll_circle_test.exe" "$out/dll_circle_test.o"
+            cc "$out/dll_circle_start.o" "$src/dll_circle_test.c" -DSTARTED
+            program "$out/dll_circle_start.exe" "$out/dll_circle_start.o" "$out/paira.dll"
+            ;;
         exitlist_test)
             cc "$out/exitlist_test.o" "$src/exitlist_test.c"
             program "$out/exitlist_test.exe" "$out/exitlist_test.o"

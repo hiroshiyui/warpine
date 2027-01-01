@@ -211,7 +211,7 @@ impl Loader {
     }
 
     /// Unload `gone`: the chain of their `_DLL_InitTerm(hmod, 1)` calls,
-    /// an importing module before those it imports, whose end frees the
+    /// the last one loaded first, whose end frees the
     /// objects of all and returns `rc`; `None` when there is none to call
     /// and they are freed.
     fn unload(&self, tid: u32, mut gone: Vec<Unloaded>, rc: u32) -> Option<CallChain> {
