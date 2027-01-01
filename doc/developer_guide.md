@@ -4939,8 +4939,9 @@ samples/build_sdk.sh gcc && WARPINE_SAMPLES=gcc cargo test --test integration
 
 - **The table** `calls.inc` is generated from the SDK's headers (`cargo run --bin gen_api -- gen-abuse`, in `ci/gen.sh`). A new stable call is in it by itself.
   What the call needs beyond its types to succeed is a line in `hints.inc`; a call that must not be made has its reason there (`SKIP`) or in `NOT_MADE` of `src/bin/gen_api/abuse.rs`.
+- **The messages** are in `messages.inc`, by hand: `M(WINDOW, MESSAGE, RESULT, MP1, MP2)`, a row for each kind of window. A message new in `targets/pm_messages.toml` needs one (`every_message_is_abused`); its hints are in `hints.inc` too.
 - **By hand:**
-  `api_abuse MODE SEED STEPS [PART]`, with the mode `single`, `random`, `threads`, `full` or `killed` and the part `BASE`, `CONSOLE`, `SOCKETS` or `PM` (`api_abuse_pm`).
+  `api_abuse MODE SEED STEPS [PART]`, with the mode `single`, `random`, `threads`, `full` or `killed` and the part `BASE`, `CONSOLE`, `SOCKETS`, or `PM` or `MESSAGES` (`api_abuse_pm`; `single` alone keeps the two apart).
   Use a scratch drive C, and `unshare -rn` for the sockets. `C:\ABUSE.LOG` names each thread's last call.
 - **A seed that found a bug** may be kept in `tests/abuse_seeds.txt`. The same seed makes the same calls; what several threads do also depends on their timing.
 - **The weekly run** (`ci/run.sh abuse`, `ABUSE_SEEDS` new seeds of each kind) prints its seeds.

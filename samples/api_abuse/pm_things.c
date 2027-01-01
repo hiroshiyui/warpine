@@ -4,6 +4,7 @@
  * calls need, for api_abuse_pm (ADR-0244)
  */
 #include "abuse.h"
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -64,11 +65,120 @@ static HBITMAP bitmap(HPS hps, LONG height)
     return GpiCreateBitmap(hps, &head, 0, NULL, NULL);
 }
 
+/* PM's control classes, and what one is made with. */
+static const struct { unsigned char kind; PCSZ class; ULONG style; const char *text; } controls[] = {
+    { T_BUTTON, WC_BUTTON, BS_AUTORADIOBUTTON, "~button" },
+    { T_STATIC, WC_STATIC, SS_TEXT, "static" },
+    { T_ENTRY, WC_ENTRYFIELD, ES_MARGIN | ES_AUTOSCROLL, "some words" },
+    { T_LIST, WC_LISTBOX, LS_MULTIPLESEL, "" },
+    { T_COMBO, WC_COMBOBOX, CBS_DROPDOWN, "chosen" },
+    { T_MLE, WC_MLE, MLS_VSCROLL | MLS_HSCROLL | MLS_BORDER, "one line\nand another\n\tthe third" },
+    { T_SCROLL, WC_SCROLLBAR, SBS_VERT, "" },
+    { T_SPIN, WC_SPINBUTTON, SPBS_MASTER, "" },
+    { T_CONTAINER, WC_CONTAINER, CCS_EXTENDSEL, "" },
+    { T_NOTEBOOK, WC_NOTEBOOK, 0, "" },
+    { T_SLIDER, WC_SLIDER, SLS_HORIZONTAL, "" },
+    { T_CIRCULAR, WC_CIRCULARSLIDER, 0, "round" },
+    { T_VALUESET, WC_VALUESET, VS_TEXT, "" },
+    { T_TITLEBAR, WC_TITLEBAR, 0, "title" } };
+#define CONTROLS ((int)(sizeof controls / sizeof controls[0]))
+#define CONTROL_ID 90
+
+int is_control(int kind)
+{
+    for (int i = 0; i < CONTROLS; i++) if (controls[i].kind == kind) return 1;
+    return kind == T_MENU;
+}
+
+/* A container's contents: three records, one below another, two columns;
+ * and the view after that of the container before it. */
+static void fill_container(HWND h)
+{
+    static const ULONG views[] = { CV_ICON, CV_DETAIL | CA_DETAILSVIEWTITLES, CV_TREE | CV_ICON | CA_TREELINE, CV_TEXT | CV_FLOW, CV_NAME, CV_ICON | CV_GRID };
+    static ULONG made;
+    PRECORDCORE record = PVOIDFROMMR(WinSendMsg(h, CM_ALLOCRECORD, MPFROMLONG(8), MPFROMSHORT(3))), parent = NULL;
+    PFIELDINFO column = PVOIDFROMMR(WinSendMsg(h, CM_ALLOCDETAILFIELDINFO, MPFROMSHORT(2), NULL)), last = column;
+    FIELDINFOINSERT columns = { sizeof columns, (PFIELDINFO)CMA_END, FALSE, 2 };
+    CNRINFO info;
+    while (record) {
+        PRECORDCORE next = record->preccNextRecord;
+        RECORDINSERT in = { sizeof in, (PRECORDCORE)CMA_END, next ? NULL : parent, FALSE, CMA_TOP, 1 };
+        record->preccNextRecord = NULL;
+        record->pszIcon = record->pszText = record->pszName = record->pszTree = (PSZ)(next ? "record" : "below one");
+        WinSendMsg(h, CM_INSERTRECORD, MPFROMP(record), MPFROMP(&in));
+        parent = record;
+        record = next;
+    }
+    for (; last; last = last->pNextFieldInfo) {
+        last->flData = CFA_STRING;
+        last->pTitleData = (PVOID)"column";
+        last->offStruct = offsetof(RECORDCORE, pszText);
+    }
+    if (column) WinSendMsg(h, CM_INSERTDETAILFIELDINFO, MPFROMP(column), MPFROMP(&columns));
+    memset(&info, 0, sizeof info);
+    info.cb = sizeof info;
+    info.flWindowAttr = views[made++ % (sizeof views / sizeof views[0])];
+    WinSendMsg(h, CM_SETCNRINFO, MPFROMP(&info), MPFROMLONG(CMA_FLWINDOWATTR));
+}
+
+static ULONG_PTR control(THREAD *t, int which)
+{
+    int kind = controls[which].kind;
+    HWND frame = (HWND)thing(t, T_FRAME), h;
+    SLDCDATA slider = { sizeof slider, 10, 5, 10, 5 };
+    VSCDATA values = { sizeof values, 2, 2 };
+    PVOID data = kind == T_SLIDER ? (PVOID)&slider : kind == T_VALUESET ? (PVOID)&values : NULL;
+    ULONG page;
+
+    h = WinCreateWindow(frame, controls[which].class, (PCSZ)controls[which].text, controls[which].style | WS_VISIBLE, 5, 5, 150, 80,
+                        frame, HWND_TOP, CONTROL_ID + (ULONG)which, data, NULL);
+    switch (kind) {
+    case T_LIST: case T_COMBO:
+        for (int i = 0; i < 3; i++) WinSendMsg(h, LM_INSERTITEM, MPFROMSHORT(LIT_END), MPFROMP("an item"));
+        break;
+    case T_SPIN: WinSendMsg(h, SPBM_SETLIMITS, MPFROMLONG(50), MPFROMLONG(0)); break;
+    case T_SCROLL: WinSendMsg(h, SBM_SETSCROLLBAR, MPFROMSHORT(3), MPFROM2SHORT(0, 10)); break;
+    case T_VALUESET: WinSendMsg(h, VM_SETITEM, MPFROM2SHORT(1, 1), MPFROMP("one")); break;
+    case T_CONTAINER: fill_container(h); break;
+    case T_NOTEBOOK:
+        WinSendMsg(h, BKM_SETDIMENSIONS, MPFROM2SHORT(40, 15), MPFROMSHORT(BKA_MAJORTAB));
+        page = LONGFROMMR(WinSendMsg(h, BKM_INSERTPAGE, NULL, MPFROM2SHORT(BKA_MAJOR | BKA_STATUSTEXTON, BKA_LAST)));
+        WinSendMsg(h, BKM_SETTABTEXT, MPFROMLONG(page), MPFROMP("tab"));
+        break;
+    default: break;
+    }
+    return (ULONG_PTR)h;
+}
+
+/* A record or a column of the container, in it or not. */
+static ULONG_PTR of_container(THREAD *t, int kind)
+{
+    HWND h = (HWND)thing(t, T_CONTAINER);
+    if (kind == T_RECORD || kind == T_NEWRECORD) {
+        PRECORDCORE record = PVOIDFROMMR(WinSendMsg(h, CM_ALLOCRECORD, MPFROMLONG(8), MPFROMSHORT(1)));
+        RECORDINSERT in = { sizeof in, (PRECORDCORE)CMA_END, NULL, TRUE, CMA_TOP, 1 };
+        if (!record) return 0;
+        record->pszIcon = record->pszText = record->pszName = record->pszTree = (PSZ)"record";
+        if (kind == T_RECORD) WinSendMsg(h, CM_INSERTRECORD, MPFROMP(record), MPFROMP(&in));
+        return (ULONG_PTR)record;
+    } else {
+        PFIELDINFO field = PVOIDFROMMR(WinSendMsg(h, CM_ALLOCDETAILFIELDINFO, MPFROMSHORT(1), NULL));
+        FIELDINFOINSERT in = { sizeof in, (PFIELDINFO)CMA_END, TRUE, 1 };
+        if (!field) return 0;
+        field->flData = CFA_STRING;
+        field->pTitleData = (PVOID)"column";
+        field->offStruct = offsetof(RECORDCORE, pszText);
+        if (kind == T_FIELD) WinSendMsg(h, CM_INSERTDETAILFIELDINFO, MPFROMP(field), MPFROMP(&in));
+        return (ULONG_PTR)field;
+    }
+}
+
 /* One of a kind of PM's; 0: none, or no PM kind. */
 ULONG_PTR make_pm_thing(THREAD *t, int kind)
 {
     SIZEL whole = { 0, 0 };
 
+    for (int i = 0; i < CONTROLS; i++) if (controls[i].kind == kind) return control(t, i);
     switch (kind) {
     case T_HAB: return (ULONG_PTR)(t->hab = WinInitialize(0));
     case T_HMQ: {
@@ -86,6 +196,13 @@ ULONG_PTR make_pm_thing(THREAD *t, int kind)
     case T_HWND:
         return (ULONG_PTR)WinCreateWindow((HWND)thing(t, T_FRAME), (PCSZ)CLASS, (PCSZ)"child", WS_VISIBLE, 10, 10, 60, 40,
                                           (HWND)thing(t, T_FRAME), HWND_TOP, 99, NULL, NULL);
+    case T_RECORD: case T_NEWRECORD: case T_FIELD: case T_NEWFIELD: return of_container(t, kind);
+    case T_IMWINDOW: {
+        HWND field = (HWND)thing(t, T_ENTRY), h = NULLHANDLE;
+        WinSetFocus(HWND_DESKTOP, field);
+        return ImQueryDefaultIMWindow(field, &h) ? 0 : (ULONG_PTR)h;
+    }
+    case T_BOOKPAGE: return (ULONG)LONGFROMMR(WinSendMsg((HWND)thing(t, T_NOTEBOOK), BKM_QUERYPAGEID, NULL, MPFROM2SHORT(BKA_FIRST, 0)));
     case T_HDC: return (ULONG_PTR)open_dc(t, OD_MEMORY);
     case T_HPS: {
         /* One with segments, over a device context and a bitmap of its own. */
@@ -218,13 +335,16 @@ void end_waiting(THREAD *t)
 
 int pm_still_there(THREAD *t, int kind, ULONG_PTR h)
 {
-    return (kind != T_HWND && kind != T_FRAME && kind != T_MENU) || WinIsWindow(t->hab, (HWND)h);
+    return (kind != T_HWND && kind != T_FRAME && !is_control(kind)) || WinIsWindow(t->hab, (HWND)h);
 }
 
 void end_pm_thing(THREAD *t, int kind, ULONG_PTR h)
 {
-    switch (kind) {
-    case T_HWND: case T_FRAME: case T_MENU:
+    /* What lies in a container or a notebook goes with it. */
+    if (kind == T_CONTAINER) for (int k = T_RECORD; k <= T_NEWFIELD; k++) memset(t->things->live[k], 0, sizeof t->things->live[k]);
+    if (kind == T_NOTEBOOK) memset(t->things->live[T_BOOKPAGE], 0, sizeof t->things->live[T_BOOKPAGE]);
+    switch (is_control(kind) ? T_HWND : kind) {
+    case T_HWND: case T_FRAME:
         /* Only its own thread ends a window. */
         if (!WinDestroyWindow((HWND)h) && WinIsWindow(t->hab, (HWND)h)) others_window((HWND)h);
         break;

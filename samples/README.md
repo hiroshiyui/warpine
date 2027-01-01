@@ -330,7 +330,7 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
 - **pm_longjmp_test** — Calls into a program that it leaves by `longjmp` (ADR-0110, 12 checks, `we.mk` builds it as a WE program):
   a window procedure and an exception handler left 600 times are still called, a dialog left that way is gone and its owner enabled, and a procedure that returns after a `longjmp` returns to its caller *Calls:*
   WinSendMsg, WinDlgBox, DosSetExceptionHandler, DosRaiseException
-- **api_abuse** — Every stable call made with wrong pointers, sizes, handles and flags (ADR-0244), built by GCC at both widths as `api_abuse*.exe` and, for PM's calls, `api_abuse_pm*.exe`:
+- **api_abuse** — Every stable call and every message to a window made with wrong pointers, sizes, handles and flags (ADR-0244), built by GCC at both widths as `api_abuse*.exe` and, for PM's calls, `api_abuse_pm*.exe`:
   one by one, in a random order, from four threads, with the tables full, and killed at any moment; its witness runs beside it and must notice nothing.
   How to run it: developer guide, *The calls under abuse* *Calls:* all stable calls
 - **libcxx_test** — LLVM's libc++ as the standard library (ADR-0103), built by clang++ with `$(OS2_STDCXXFLAGS)` and `$(OS2_LIBSTDCXX)` after `./vendor/setup_libcxx.sh` and `make -C sdk stdcxx CC=clang`:

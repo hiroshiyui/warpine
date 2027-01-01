@@ -40,19 +40,25 @@ const DESKTOP_LOG: &str = "desktop.log";
 /// The parts of Warpine whose calls are made together, and how much of each
 /// mode with the seeds that never change.
 #[derive(Clone, Copy, PartialEq)]
-enum Part { Base, Console, Sockets, Pm }
+enum Part {
+    Base, Console, Sockets, Pm,
+    /// PM's messages, each to the windows that take it. (Calls in any
+    /// order have them among PM's.)
+    Messages,
+}
 
+/// The parts calls in any order are of.
 const PARTS: [Part; 4] = [Part::Base, Part::Console, Part::Sockets, Part::Pm];
 
 impl Part {
     /// Its word for the program.
     fn name(self) -> &'static str {
-        match self { Part::Base => "BASE", Part::Console => "CONSOLE", Part::Sockets => "SOCKETS", Part::Pm => "PM" }
+        match self { Part::Base => "BASE", Part::Console => "CONSOLE", Part::Sockets => "SOCKETS", Part::Pm => "PM", Part::Messages => "MESSAGES" }
     }
     /// Its program for `width`: the Presentation Manager's calls have one
     /// of their own, as a program that imports them has no text screen.
     fn program(self, width: &str) -> &'static str {
-        match (self == Part::Pm, width) {
+        match (matches!(self, Part::Pm | Part::Messages), width) {
             (false, "lx") => "api_abuse.exe",
             (false, _) => "api_abuse_we.exe",
             (true, "lx") => "api_abuse_pm.exe",
@@ -118,7 +124,7 @@ fn start(home: &Path, part: Part, args: &[&str]) -> std::process::Child {
     if part == Part::Sockets { command.args(UNSHARE).arg(OWN_NETWORK); }
     match part {
         Part::Console => command.env("WARPINE_VIO", "window").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy"),
-        Part::Pm => command.env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy"),
+        Part::Pm | Part::Messages => command.env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy"),
         _ => command.env("WARPINE_HEADLESS", "1"),
     };
     command.arg(warpine()).arg(drive.join("API_ABUSE.EXE")).args(args).current_dir(&drive)
@@ -286,12 +292,16 @@ fn count(line: &str, of: &str) -> usize {
 /// Each call by itself, right first and then with each argument wrong in
 /// each way. Enough are right that their work is tested, not their refusal
 /// alone.
-fn one_by_one(width: &str) {
-    for (part, calls, succeed) in [(Part::Base, 10_000, 5_000), (Part::Console, 4_000, 1_700), (Part::Sockets, 1_800, 900), (Part::Pm, 4_000, 1_000)] {
+fn one_by_one(width: &str, parts: &[(Part, usize, usize)]) {
+    for &(part, calls, succeed) in parts {
         let Some((done, _)) = abuse(width, part, &["single", part.name()], End::Itself) else { continue };
         assert!(count(&done, "calls") > calls && count(&done, "succeed") > succeed, "{}: {done}", part.name());
     }
 }
+
+/// The fewest calls of each part, and the fewest of them that succeed.
+const CALLS: [(Part, usize, usize); 4] = [(Part::Base, 10_000, 5_000), (Part::Console, 4_000, 1_700), (Part::Sockets, 1_800, 900), (Part::Pm, 4_000, 1_000)];
+const MESSAGES: [(Part, usize, usize); 1] = [(Part::Messages, 30_000, 4_000)];
 
 /// How many new seeds of each kind `ABUSE_SEEDS` asks for.
 fn new_seeds() -> u64 { std::env::var("ABUSE_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(0) }
@@ -341,8 +351,10 @@ fn with_seeds(width: &str, mode: &str, steps: u32) {
 const BY_THE_HOST: &str = "sigkill";
 
 tests! {
-    each_call_one_by_one_lx: one_by_one("lx");
-    each_call_one_by_one_we: one_by_one("we");
+    each_call_one_by_one_lx: one_by_one("lx", &CALLS);
+    each_call_one_by_one_we: one_by_one("we", &CALLS);
+    each_message_one_by_one_lx: one_by_one("lx", &MESSAGES);
+    each_message_one_by_one_we: one_by_one("we", &MESSAGES);
     in_a_random_order_lx: with_seeds("lx", "random", 4000);
     in_a_random_order_we: with_seeds("we", "random", 4000);
     from_four_threads_lx: with_seeds("lx", "threads", 6000);
@@ -364,4 +376,23 @@ fn the_seeds_that_found_bugs() {
         let [width, mode, seed, steps, part] = line.split_whitespace().collect::<Vec<_>>()[..] else { panic!("abuse_seeds.txt: {line}") };
         one_seed(width, mode, seed, steps, Part::of(part));
     }
+}
+
+/// Every message that Warpine has (`targets/pm_messages.toml`) is in the
+/// program's table, but the names that are only a range's ends and the
+/// first number of a program's own.
+#[test]
+fn every_message_is_abused() {
+    const NOT_THERE: [&str; 3] = ["WM_DDE_FIRST", "WM_DDE_LAST", "WM_USER"];
+    const PREFIXES: [&str; 18] = ["WM_", "BM_", "SM_", "EM_", "LM_", "CBM_", "MM_", "MLM_", "SBM_", "SPBM_", "CM_", "BKM_", "SLM_", "CSM_", "VM_", "TBM_", "DM_", "HM_"];
+    let table = include_str!("../../samples/api_abuse/messages.inc");
+    let sent: std::collections::HashSet<&str> = table.split("M(").skip(1).filter_map(|row| row.split(", ").nth(1)).collect();
+    let mut missing = Vec::new();
+    for line in include_str!("../../targets/pm_messages.toml").lines() {
+        let Some((names, fate)) = line.split_once(" = \"").filter(|(n, _)| !n.starts_with('#')) else { continue };
+        if fate.starts_with("missing") { continue; }
+        missing.extend(names.trim_matches(['[', ']']).split(", ")
+            .filter(|n| PREFIXES.iter().any(|p| n.starts_with(p)) && !sent.contains(n) && !NOT_THERE.contains(n)));
+    }
+    assert!(missing.is_empty(), "not in samples/api_abuse/messages.inc: {missing:?}");
 }

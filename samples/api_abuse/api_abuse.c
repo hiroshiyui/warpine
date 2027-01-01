@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * api_abuse.c - misuses every stable call (ADR-0244)
+ * api_abuse.c - misuses every stable call and message (ADR-0244)
  *
  *   api_abuse single [MODULE|CALL...]    each call with right arguments, then
  *                                        with each wrong value in each argument
@@ -15,10 +15,11 @@
  *
  * After SEED and the number come the calls meant: the words BASE, CONSOLE,
  * SOCKETS, or a module's or a call's name; BASE without any. The same
- * sources make api_abuse_pm, whose calls are the Presentation Manager's (PM).
+ * sources make api_abuse_pm, whose calls are the Presentation Manager's (PM)
+ * and its messages to windows (MESSAGES; `single PM` is without them).
  *
  * calls.inc has the calls and their arguments (from the SDK's headers),
- * hints.inc what a call needs to succeed, things.c makes the handles.
+ * messages.inc the messages, hints.inc what each needs to succeed, things.c makes the handles.
  * Each argument's data lies at the end of a page with a hole behind it, so
  * that a call going past its buffer meets a wrong address.
  *
@@ -58,13 +59,17 @@ static void say(const char *format, ...)
 
 static const CALL calls[] = {
 #include "calls.inc"
+#ifdef ABUSE_PM
+#include "messages.inc"
+#endif
 };
 #define CALLS ((int)(sizeof calls / sizeof calls[0]))
 
 static const char *const module_names[M_COUNT] = {
     "DOSCALLS", "QUECALLS", "NLS", "MSG", "UCONV", "LIBUNI", "SESMGR", "WARPINE", "KBDCALLS", "VIOCALLS", "MOUCALLS",
-    "SO32DLL", "TCP32DLL", "TCPIP32", "TCPIP64", "PMWIN", "PMGPI", "PMSHAPI", "PMSPL", "PMCTLS", "PMDRAG", "HELPMGR" };
+    "SO32DLL", "TCP32DLL", "TCPIP32", "TCPIP64", "PMWIN", "PMGPI", "PMSHAPI", "PMSPL", "PMCTLS", "PMDRAG", "HELPMGR", "MESSAGES" };
 static unsigned char wanted[M_COUNT];
+static int at_random;                   /* the calls come in any order */
 static char **named;                    /* the calls asked for by name */
 
 /* The modules by the parts of Warpine they are: what the words BASE,
@@ -79,8 +84,10 @@ static void want(char **words)
     for (; *words; words++) {
         for (int m = 0; m < M_COUNT; m++) if (!strcmp(*words, module_names[m])) wanted[m] = 1;
         for (int p = 0; p < 4; p++) if (!strcmp(*words, parts[p].name)) memset(wanted + parts[p].first, 1, parts[p].last - parts[p].first + 1);
-        /* The windows' program has those of Warpine's calls that are about them. */
+        /* The windows' program has those of Warpine's calls that are about
+         * them, and sends messages among its calls. */
         if (!strcmp(*words, "PM")) wanted[M_WARPINE] = 1;
+        if (!strcmp(*words, "PM") && at_random) wanted[M_MESSAGES] = 1;
     }
 }
 
@@ -128,6 +135,7 @@ static const HINT_OP *hint_of(const CALL *c)
     const char *name = c->name;
     if (!strncmp(name, "tcpip64_", 8)) name += 8;       /* SO32DLL's, for WE programs */
     if (!strncmp(name, "tcpip32_", 8)) name += 8;
+    if (c->module == M_MESSAGES) name = strchr(name, '/') + 1;
     h = none;
     for (unsigned i = 0; i < sizeof hints / sizeof hints[0]; i++) {
         if (!strcmp(hints[i].name, name)) h = hints[i].op;
@@ -259,6 +267,9 @@ static int is_ender(const char *n)
     return has(n, parts);
 }
 
+/* Kinds of things that are addresses in the program's memory. */
+static int is_address(int kind) { return kind == T_MEMORY || kind == T_SHARED || (kind >= T_RECORD && kind <= T_NEWFIELD); }
+
 static int is_socket_call(const CALL *c) { return c->module >= M_SO32DLL && c->module <= M_TCPIP64; }
 
 static int gives_memory(const char *n)
@@ -280,6 +291,8 @@ typedef struct {
     ULONG size[MAX_ARGS];
     ULONG_PTR given[MAX_ARGS];      /* a handle, as it was before a wrong value */
     unsigned char wrong[MAX_ARGS], keep[MAX_ARGS], word[MAX_ARGS], thing[MAX_ARGS];
+    HWND window;                    /* what a message is sent to */
+    int posted;                     /* or only posted */
 } ARGS;
 
 /* Data of `size` bytes for argument `i`, zeroed, ending where its page does. */
@@ -392,6 +405,7 @@ static void right(THREAD *t, const CALL *c, ARGS *a)
 
     memset(a, 0, sizeof *a);
     for (k = 0; k < MAX_OPS && h[k].op; k++) if (h[k].op == O_BEFORE) before(t, c, (int)h[k].value);
+    if (c->module == M_MESSAGES) a->window = (HWND)thing(t, c->window);
     for (i = 0; i < c->argc; i++) a->size[i] = c->arg[i].size ? c->arg[i].size : PLAIN_DATA;
     for (k = 0; k < MAX_OPS && h[k].op; k++) {
         if (h[k].op == O_SIZE) a->size[h[k].arg] = (ULONG)h[k].value;
@@ -422,13 +436,19 @@ static void right(THREAD *t, const CALL *c, ARGS *a)
     }
     for (k = 0; k < MAX_OPS && h[k].op; k++) {
         const HINT_OP *o = &h[k];
-        ULONG_PTR v = o->value;
+        ULONG_PTR v = o->value, address;
         ULONG w = (ULONG)v;
         i = o->arg;
         switch (o->op) {
         case O_VALUE: a->value[i] = v; a->data[i] = NULL; break;
         case O_THING: a->thing[i] = (unsigned char)v; a->value[i] = thing(t, (int)v); a->data[i] = NULL; break;
-        case O_WORD_THING: w = (ULONG)thing(t, (int)v); /* fall through */
+        case O_WORD_THING:
+            address = thing(t, (int)v);
+            if (is_address((int)v)) {
+                if (a->data[i] && o->at + sizeof address <= a->size[i]) memcpy(a->data[i] + o->at, &address, sizeof address);
+                break;
+            }
+            w = (ULONG)address; /* fall through */
         case O_WORD: if (a->data[i] && o->at + sizeof w <= a->size[i]) memcpy(a->data[i] + o->at, &w, sizeof w); break;
         case O_POINTER: {
             /* The string at the start of the argument's page. */
@@ -507,6 +527,9 @@ static const ULONG words[] = { 0, 1, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0xFFFF 
 #define WORDS ((int)(sizeof words / sizeof words[0]))
 static const ULONG_PTR numbers[] = { 0, 1, 2, 3, 5, 0x7F, 0xFF, 0x100, 0x7FFF, 0xFFFF, 0x10000, 0x7FFFFFFF, 0x80000000UL, 0xFFFFFFFFUL };
 #define NUMBERS ((int)(sizeof numbers / sizeof numbers[0]))
+/* For each half of a message's parameter. */
+static const USHORT halves[] = { 0, 1, 2, 0x7F, 0x7FFF, 0x8000, 0xFFFE, 0xFFFF };
+#define HALVES ((int)(sizeof halves / sizeof halves[0]))
 static const char *const texts[] = { "", "C:\\", "\\", ":", "..\\..\\..\\..\\X", "a:b*?<>|\"", "\x01\x7F\xFF\x81", "%s%n%lu", "\\SEM32\\", "\\QUEUES\\",
                                      "\\PIPE\\", "\\SHAREMEM\\", "C:\\NO\\SUCH\\PATH", "NUL", "CON", "COM1", "999999999999999999999" };
 #define TEXTS ((int)(sizeof texts / sizeof texts[0]))
@@ -517,13 +540,14 @@ enum { T_LONG300 = 0, T_LONG4000, T_NO_END, LONG_TEXTS };
 static int ways(const CALL *c, const ARGS *a, int i)
 {
     if (a->keep[i]) return 0;
-    if (a->thing[i] == T_MEMORY || a->thing[i] == T_SHARED) return pointer_count + 2;
+    if (is_address(a->thing[i])) return pointer_count + 2;
     if (a->thing[i] && c->arg[i].kind != K_HANDLE_OUT) return 6 + KEPT;
     switch (c->arg[i].kind) {
     case K_VALUE: return NUMBERS;
     case K_SIZE: return NUMBERS + 3;
     case K_FLAGS: return 34;
     case K_TIME: return 3;
+    case K_PAIR: return HALVES * 2;
     case K_WIDE: return NUMBERS * 2;
     case K_FUNCTION: return pointer_count;
     case K_TEXT: return pointer_count + NEAR_WAYS + TEXTS + LONG_TEXTS;
@@ -540,7 +564,7 @@ static int ways(const CALL *c, const ARGS *a, int i)
 static void make_wrong(THREAD *t, const CALL *c, ARGS *a, int i, int w)
 {
     a->wrong[i] = 1;
-    if (a->thing[i] == T_MEMORY || a->thing[i] == T_SHARED) {
+    if (is_address(a->thing[i])) {
         a->value[i] = w < pointer_count ? pointers[w] : a->value[i] + (w == pointer_count ? 4 : PAGE);
         /* These would be freed, and something else be given their place. */
         for (int k = 0; k < 2; k++) if ((ULONG)a->value[i] - (ULONG)kept_blocks[k] < 2 * PAGE) a->value[i] = 0;
@@ -564,6 +588,10 @@ static void make_wrong(THREAD *t, const CALL *c, ARGS *a, int i, int w)
     case K_SIZE: a->value[i] = w < NUMBERS ? numbers[w] : w == NUMBERS ? a->value[i] - 1 : w == NUMBERS + 1 ? a->value[i] + 1 : a->value[i] * 2; return;
     case K_FLAGS: a->value[i] = w < 32 ? a->value[i] ^ ((ULONG_PTR)1 << w) : w == 32 ? 0xFFFFFFFFUL : 0; return;
     case K_TIME: a->value[i] = w == 0 ? 0 : w == 1 ? 2 : 5; return;
+    case K_PAIR:
+        if (w < HALVES) a->value[i] = (a->value[i] & 0xFFFF0000UL) | halves[w];
+        else a->value[i] = (a->value[i] & 0xFFFF) | (ULONG_PTR)halves[w - HALVES] << 16;
+        return;
     case K_WIDE: if (w < NUMBERS) a->value[i] = numbers[w]; else a->high[i] = numbers[w - NUMBERS]; return;
     case K_FUNCTION: a->value[i] = pointers[w]; return;
     default: break;
@@ -644,18 +672,23 @@ static int make(THREAD *t, const CALL *c, ARGS *a)
         return -1;
     }
     t->guarded = 1;
+#ifdef ABUSE_PM
+    if (c->module == M_MESSAGES) rc = a->posted ? WinPostMsg(a->window, c->message, (MPARAM)w[0], (MPARAM)w[1]) : (ULONG_PTR)WinSendMsg(a->window, c->message, (MPARAM)w[0], (MPARAM)w[1]);
+    else
+#endif
     rc = c->fn(w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13], w[14], w[15]);
     t->guarded = 0;
     t->since = 0;
     t->answer = rc;
-    ok = c->result == R_CODE ? (ULONG)rc == NO_ERROR : c->result == R_NONE ? 1 : (ULONG)rc != 0;
+    ok = c->result == R_CODE ? (ULONG)rc == NO_ERROR : c->result == R_INDEX ? (SHORT)rc >= 0 : c->result == R_NONE ? 1 : (ULONG)rc != 0;
     if (is_socket_call(c) && c->result == R_VALUE) {
         static const char *const zero_is_none[] = { "inet_pton", "inet_aton", "inet_nsap_addr", "if_nametoindex", NULL };
         ok = strstr(c->name, "info") ? !rc : (ULONG)rc != 0xFFFFFFFFUL && (rc || !has(c->name, zero_is_none));
     }
 #ifdef ABUSE_PM
-    if (strstr(c->name, "MessageBox")) ok = (ULONG)rc != MBID_ERROR;
+    if (strstr(c->name, "MessageBox")) ok = (ULONG)rc != (ULONG)MBID_ERROR;
 #endif
+    if (c->module == M_MESSAGES && c->result == R_NONE) return 0;    /* (what it answers says nothing about that) */
     if (!ok) return 0;
     t->good++;
 #ifdef ABUSE_PM
@@ -771,6 +804,13 @@ static void after(THREAD *t, const CALL *c)
                     ULONG_PTR h = t->things->live[kind][0];
                     if (h) { forget(t, kind, h); end_thing(t, kind, h); }
                 }
+            }
+            /* A window goes with what the message made of it. Some stay for
+             * more: among random ones, and where any window gets it. */
+            int stays = strstr(c->name, "_QUERY") || (at_random || strstr(c->name, "/WM_") ? t->step % 4 : 0);
+            if (c->module == M_MESSAGES && c->window != T_HELP && c->window != T_IMWINDOW && !stays) {
+                ULONG_PTR h = t->things->live[c->window][0];
+                if (h) { forget(t, c->window, h); end_thing(t, c->window, h); }
             }
             /* The others wait for the clipboard: open for one call more. */
             if (t->clipboard) WinCloseClipbrd(t->hab);
@@ -942,6 +982,7 @@ static void random_calls(THREAD *t, ULONG steps)
         t->guarded = 1;
         right(t, c, &a);
         t->guarded = 0;
+        a.posted = c->module == M_MESSAGES && !any(t, 4);
         n = any(t, 5);              /* none wrong, or one, or two */
         begin(t, c, -1, 0);
         for (n = n < 2 ? 0 : n < 4 ? 1 : 2; n && c->argc; n--) {
@@ -1101,6 +1142,7 @@ int main(int argc, char **argv)
 
     /* A bad program or drive is told by an error, not in a window. */
     DosError(FERR_DISABLEHARDERR | FERR_DISABLEEXCEPTION);
+    at_random = strcmp(mode, "single");
     want(words);
     DosOpen((PCSZ)"ABUSE.LOG", &log_file, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
             OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL);

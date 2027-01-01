@@ -135,10 +135,18 @@ a WE program's `OBJ_ANY` memory is held to the same rule, the records' reserve i
 
 ### Left open
 
-- **Messages to controls** with wrong parameters are not made: a message is a number to the table (round seven).
+- **Messages to controls** with wrong parameters were not made (until 2027-01-02: the addendum below).
 - **Which error a call gives** is not judged (rounds six to nine).
 - Reads of less than 64 KB from memory the program does not have gave old bytes or zeros instead of failing (until 2027-01-02: now a read of any length fails).
 
 **Warpine's choices (unverified):**
 `soclose` ends the calls waiting on the socket with `SOCEBADF`; the close of a pipe's last handle ends `DosConnectNPipe` with `ERROR_BAD_PIPE`; an interrupted `DosCopy` is `ERROR_INTERRUPT`;
 `WinProcessDlg` refuses another thread's dialog, and the file and font dialogs a parent or owner that is no window, with `PMERR_INVALID_HWND`; an exception's records have 64 KB of the program's memory in reserve.
+
+## Addendum: messages (2027-01-02)
+
+Each message Warpine has is sent with wrong parameters too, to each kind of window that takes it: about 300 messages, 34 of them to every kind.
+
+- **A table by hand,** `messages.inc`: the headers say what a call's arguments are, but a message's are only on its page. A test holds the table against `targets/pm_messages.toml`, so a message Warpine gets later is missing until it has its row.
+- **A message is a call** to the rest of the program: its parameters are made, replaced and recorded alike. In any order, one in four is posted.
+- **What it found:** an item put into a menu with a text at no memory was accepted, without one; `(MPARAM)LIT_END` in a WE program, a number below 0 widened to 64 bits, was refused; a control told its owner of something after another thread had ended it.
