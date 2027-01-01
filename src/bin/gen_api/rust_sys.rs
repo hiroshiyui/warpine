@@ -107,17 +107,30 @@ impl Arch {
 /// Run `clang` on `source` (C, from standard input) for `arch` with the
 /// SDK's headers, returning its standard output.
 pub fn run_clang(clang: &str, include: &Path, arch: Arch, source: &str, extra: &[&str]) -> Result<String, String> {
+    run_clang_as(clang, include, arch, source, &[&["-std=gnu2x"], extra].concat(), "c")
+}
+
+fn run_clang_as(clang: &str, include: &Path, arch: Arch, source: &str, extra: &[&str], language: &str) -> Result<String, String> {
     use std::io::Write;
     let mut child = Command::new(clang)
-        .args([arch.flag(), "-std=gnu2x", "-ffreestanding", "-fsyntax-only", "-ferror-limit=0", "-w", "-I"])
-        .arg(include)
+        .args([arch.flag(), "-ffreestanding", "-fsyntax-only", "-ferror-limit=0", "-w"])
         .args(extra)
-        .args(["-x", "c", "-"])
+        .arg("-I").arg(include)
+        .args(["-x", language, "-"])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
         .spawn().map_err(|e| format!("{clang}: {e}"))?;
     child.stdin.take().ok_or("no stdin")?.write_all(source.as_bytes()).map_err(|e| e.to_string())?;
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     String::from_utf8(out.stdout).map_err(|e| e.to_string())
+}
+
+/// What makes clang print its tree as JSON.
+pub const AST: [&str; 2] = ["-Xclang", "-ast-dump=json"];
+
+/// [`run_clang`] on C++, the headers of `cxx` before the C ones, as
+/// `sdk/os2.mk`'s OS2_CXXFLAGS have it.
+pub fn run_clang_cxx(clang: &str, include: &Path, arch: Arch, source: &str, cxx: &Path, extra: &[&str]) -> Result<String, String> {
+    run_clang_as(clang, include, arch, source, &[&["-nostdinc++", "-std=gnu++17", "-I", &cxx.to_string_lossy()], extra].concat(), "c++")
 }
 
 /// The installed clang's major version (`clang --version`).

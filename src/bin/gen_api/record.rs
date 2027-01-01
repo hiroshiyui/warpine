@@ -7,12 +7,16 @@
 //! changed or went away fails the check, and `gen-record` does not write
 //! over it: who means it deletes the line by hand, where a reviewer sees it.
 //!
-//! What is not in it: the bodies of inline functions, the C++ headers, and
-//! `const` or `volatile` of a pointer itself.
+//! What a program compiles into itself, the inline functions' bodies and the
+//! C++ headers, is there as its text after the preprocessor (`record_cxx.rs`).
+//!
+//! What is not in it: `const` or `volatile` of a pointer itself, and what a
+//! C header says to C++ alone.
 
 use super::marks::api_marks::{parse, Mark, Table, CONSTANTS, HEADERS, MARKS};
+use super::record_cxx::{self, Expanded, CXX};
 use super::marks::{covers, files_below, HEADER_MIXED};
-use super::rust_sys::{builtin, parse_type, run_clang, top_level_files, Arch, CTy};
+use super::rust_sys::{builtin, parse_type, run_clang, top_level_files, Arch, CTy, AST};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -42,8 +46,9 @@ const PREAMBLE: &str = "\
 
 /// The kinds of line, in the file's order. `mark MODULE.NAME` is a stable
 /// call, so that a mark taken away shows whatever else the record has of it;
+/// `inline` is the body of an inline function, which has its `call` too;
 /// `header A` is a stable header and `header os2.h:A` one `os2.h` includes.
-const KINDS: [&str; 9] = ["mark", "header", "call", "var", "type", "struct", "field", "const", "macro"];
+const KINDS: [&str; 11] = ["mark", "header", "call", "inline", "var", "type", "struct", "field", "const", "macro", "c++"];
 
 /// The header that includes the others.
 const MAIN_HEADER: &str = "os2.h";
@@ -293,7 +298,7 @@ fn probe(clang: &str, include: &Path, arch: Arch, source: &str, asks: &[Ask], ty
         let _ = writeln!(text, "enum : unsigned long long {{ __wrp_n_{n} = (unsigned long long)({value}) }};");
     }
     for (n, name) in typed.iter().enumerate() { let _ = writeln!(text, "typedef __typeof__({name}) __wrp_t_{n};"); }
-    let json: Value = serde_json::from_str(&run_clang(clang, include, arch, &text, &["-Xclang", "-ast-dump=json"])?).map_err(|e| format!("clang's JSON: {e}"))?;
+    let json: Value = serde_json::from_str(&run_clang(clang, include, arch, &text, &AST)?).map_err(|e| format!("clang's JSON: {e}"))?;
     let (mut values, mut types) = (HashMap::new(), HashMap::new());
     for d in json["inner"].as_array().into_iter().flatten().filter(|d| d["isInvalid"].as_bool() != Some(true)) {
         if d["kind"] == "EnumDecl" {
@@ -352,8 +357,9 @@ fn read_headers(record: &mut Record, clang: &str, include: &Path, arch: Arch, st
     let width = usize::from(arch == Arch::X86_64);
     let root = format!("{}/", include.display());
     let header_of = |file: &str| file.strip_prefix(&root).map(str::to_owned);
-    let json = run_clang(clang, include, arch, source, &["-Xclang", "-ast-dump=json"])?;
+    let json = run_clang(clang, include, arch, source, &AST)?;
     let files = top_level_files(&json);
+    let expanded = Expanded::new(source, |source, extra| run_clang(clang, include, arch, source, extra))?;
     let tu: Value = serde_json::from_str(&json).map_err(|e| format!("clang's JSON: {e}"))?;
     let decls = tu["inner"].as_array().ok_or("no declarations")?;
     let mut seen = Seen { arch, decls: Vec::new(), typedefs: HashMap::new() };
@@ -372,12 +378,14 @@ fn read_headers(record: &mut Record, clang: &str, include: &Path, arch: Arch, st
     // when a stable one names it.
     let mut structs: BTreeMap<String, (bool, &Value)> = BTreeMap::new();
     let mut named = String::new();
+    let same = expanded.declarations(decls.len())?;
     for (i, (header, d)) in seen.decls.iter().enumerate() {
         let Some(header) = header else { continue };
         let name = d["name"].as_str().unwrap_or("");
         let link = d["mangledName"].as_str().unwrap_or(name);
         match d["kind"].as_str().unwrap_or("") {
             "FunctionDecl" if (!name.starts_with("__") || stable.calls.iter().any(|c| c.1 == link)) && stable.function(header, name, link) => {
+                if let Some(body) = expanded.body(&same[i])? { record.add("inline", name, width, body); }
                 let link = if link == name { String::new() } else { format!(" as {link}") };
                 let value = seen.plain_of(d)? + &link;
                 named.push_str(&format!(" {value} "));
@@ -506,12 +514,23 @@ fn now(clang: &str, calls: &[(&str, &str, u32)], include: &Path, marks: &str) ->
     let tables = parse(marks)?;
     let stable = Stable { tables: &tables, calls, carried: carried_words(Path::new(CARRIED))? };
     let source = all_headers(&tables, include)?;
+    let mut cxx = files_below(include).map_err(|e| format!("{}: {e}", include.display()))?;
+    cxx.retain(|h| h.starts_with(CXX) && stable.header(h));
+    cxx.sort();
     let mut record = ordinals(calls);
     // Each width by itself, at the same time.
     let widths = std::thread::scope(|s| {
         let runs = Arch::ALL.map(|arch| s.spawn({
-            let (stable, source) = (&stable, &source);
-            move || { let mut r = Record::default(); read_headers(&mut r, clang, include, arch, stable, source).map(|()| r) }
+            let (stable, source, cxx) = (&stable, &source, &cxx);
+            move || {
+                let mut r = Record::default();
+                read_headers(&mut r, clang, include, arch, stable, source)?;
+                let width = usize::from(arch == Arch::X86_64);
+                let names: Vec<&str> = cxx.iter().map(String::as_str).collect();
+                for h in &names { r.add("header", h, width, "stable".to_owned()); }
+                if !names.is_empty() { record_cxx::read(&mut |name, value| r.add("c++", name, width, value), clang, include, arch, &names)?; }
+                Ok(r)
+            }
         }));
         runs.map(|r| r.join().unwrap_or_else(|_| Err("a pass over the headers panicked".to_owned())))
     });
@@ -662,6 +681,8 @@ enum { ONE = 1u, SIZED = sizeof(int), NEXT };
 struct outer { struct inner { short first, second; } in; union { int number; char *text; }; int low : 3; int : 2; int high : 4; };
 extern int counter;
 int APIENTRY Foo(const struct outer *o, CALLBACK f);
+static __inline__ int within(int a) { /* why */
+  return a + FLAG; }
 int APIENTRY same(int a) __asm__(\"other_same\");
 #include <more.h>
 ";
@@ -684,7 +705,8 @@ int APIENTRY same(int a) __asm__(\"other_same\");
         let old = promised(HEADER, MORE, MARKED).unwrap();
         let text = old.write();
         for line in ["const SIZED = 4 i32", "const NEXT = 5 i32", "field inner.second = at 2: i16", "var counter = i32", "macro inner_first = text in.first",
-                     "header os2.h:more.h = included", "mark C.other_same = stable", "call same = (i32) -> i32 as other_same"] {
+                     "header os2.h:more.h = included", "mark C.other_same = stable", "call same = (i32) -> i32 as other_same",
+                     "inline within = { return a + 2; }"] {
             assert!(text.lines().any(|l| l == line), "no {line:?} in\n{text}");
         }
         assert_eq!(old.compare(&promised(HEADER, MORE, MARKED).unwrap()), (vec![], 0));
@@ -700,6 +722,7 @@ int APIENTRY same(int a) __asm__(\"other_same\");
             ("\"flag\"", "\"flap\"", "const FLAG_NAME"),
             ("(x) * 2", "(x) * 3", "macro TWICE"),
             ("in.first\n", "in.second\n", "macro inner_first"),
+            ("return a + FLAG", "return a - FLAG", "inline within"),
             ("APIENTRY __attribute__((__cdecl__))", "APIENTRY __attribute__((__regparm__(2)))", "macro APIENTRY"),
             ("*CALLBACK)(ULONG)", "*CALLBACK)(char)", "type CALLBACK"),
             ("extern int counter;", "extern short counter;", "var counter"),

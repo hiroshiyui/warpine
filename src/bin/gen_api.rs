@@ -34,6 +34,8 @@ mod marks;
 /// What is promised, written down (ADR-0243).
 #[path = "gen_api/record.rs"]
 mod record;
+#[path = "gen_api/record_cxx.rs"]
+mod record_cxx;
 /// The table of the calls under abuse (ADR-0244).
 #[path = "gen_api/abuse.rs"]
 mod abuse;
