@@ -403,7 +403,7 @@ impl Loader {
         // negative descriptor is ignored, its `revents` 0 (POSIX; event
         // loops switch entries off with -1, code review 2026-12-10).
         let ignored = |s: u32| (s as i32) < 0;
-        let held: Vec<Option<std::sync::Arc<std::os::fd::OwnedFd>>> = entries.iter().map(|&(s, _)| self.socket_fd(s)).collect();
+        let held: Vec<Option<std::sync::Arc<super::sock_io::Sock>>> = entries.iter().map(|&(s, _)| self.socket_fd(s)).collect();
         let mut polls: Vec<libc::pollfd> = Vec::new();
         for (&(_, events), sock) in entries.iter().zip(&held) {
             if let Some(sock) = sock {

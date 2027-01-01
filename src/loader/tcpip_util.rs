@@ -752,9 +752,8 @@ impl super::Loader {
         let result = match req {
             SocketIoctl::NonBlocking => {
                 let Some(on) = self.guest_read::<u32>(data) else { return self.socket_failure(SOCE_FAULT) };
-                let mut flag: libc::c_int = i32::from(on != 0);
-                // SAFETY: FIONBIO reads one int from a live local.
-                unsafe { libc::ioctl(fd, libc::FIONBIO, &mut flag) }
+                sock.set_nonblocking(on != 0);
+                0
             }
             SocketIoctl::BytesWaiting | SocketIoctl::AtMark => {
                 let mut value: libc::c_int = 0;

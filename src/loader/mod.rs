@@ -229,6 +229,7 @@ pub mod api_ring;
 pub mod gdb_stub;
 pub mod uconv;
 pub mod tcpip;
+mod sock_io;
 pub mod tcpip_icmp;
 pub mod rexx_sock;
 pub mod inet_names;

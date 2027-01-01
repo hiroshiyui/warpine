@@ -61,6 +61,8 @@ typedef unsigned short sa_family_t;
 #define MSG_OOB        0x1
 #define MSG_PEEK       0x2
 #define MSG_DONTROUTE  0x4
+#define MSG_WAITALL    0x80
+#define MSG_DONTWAIT   0x100
 
 #define SOMAXCONN      5
 
