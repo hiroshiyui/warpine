@@ -3,6 +3,7 @@
 #include <limits.h>
 #include <stdint.h>
 #include <string.h>
+#include <math.h>
 #include "libc_errors.h"
 
 #define NO_FILE   "C:\\LIBCERR.NO"
@@ -164,6 +165,7 @@ static void positions(void)
     fgetc(f);
 #if LONG_MAX > 0x7FFFFFFF
     E(fseek, EOVERFLOW, "a position no long can hold", fseek(f, LONG_MIN, SEEK_CUR) == -1);
+    E(fseek, EOVERFLOW, "past the largest position", fseek(f, LONG_MAX, SEEK_CUR) == -1);
 #else
     /* A file of 3 GB, of which the disk holds nothing. */
     FILE *large = fopen(NEW_NAME, "w+");
@@ -181,6 +183,18 @@ static void positions(void)
     fclose(large);
 #endif
     fclose(f);
+
+    /* Numbers. */
+    double number = 0;
+    f = fopen(TEXT_FILE, "w+");
+    fputs("1e400 1e400", f);
+    rewind(f);
+    E(fscanf, ERANGE, "too large", fscanf(f, "%lf", &number) == 1 && isinf(number));
+    E(vfscanf, ERANGE, "too large", vfs(f, "%lf", &number) == 1 && isinf(number));
+    fclose(f);
+    holds("stdin is that file", freopen(TEXT_FILE, "r", stdin) == stdin);
+    E(scanf, ERANGE, "too large", scanf("%lf", &number) == 1 && isinf(number));
+    E(vscanf, ERANGE, "too large", vsc("%lf", &number) == 1 && isinf(number));
 
     /* A pipe, as stdin. */
     HFILE pipe = pipe_to_read(), zero = 0;

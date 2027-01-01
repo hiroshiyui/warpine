@@ -427,7 +427,7 @@ int getchar(void)    { return fgetc(stdin); }
 
 static int do_ungetc(int c, FILE *f)
 {
-    if (c == EOF || f->unget != EOF) return EOF;
+    if (c == EOF || f->unget != EOF || !(f->flags & F_READ)) return EOF;
     f->unget = (unsigned char)c;
     f->flags &= ~F_EOF;
     return (unsigned char)c;
@@ -539,7 +539,12 @@ static int do_seek(FILE *f, LONGLONG offset, int whence, LONGLONG most)
     LONGLONG before, where;
     if (whence != SEEK_SET && whence != SEEK_CUR && whence != SEEK_END) { errno = EINVAL; return -1; }
     if (whence == SEEK_CUR && __builtin_sub_overflow(offset, ahead(f), &offset)) { errno = EOVERFLOW; return -1; }
-    if (move_to(f, 0, FILE_CURRENT, &before) != 0 || move_to(f, offset, methods[whence], &where) != 0) return -1;
+    if (move_to(f, 0, FILE_CURRENT, &before) != 0) return -1;
+    if (move_to(f, offset, methods[whence], &where) != 0) {
+        /* OS/2 has one error for both ends. */
+        if (errno == EINVAL && offset > 0) errno = EOVERFLOW;
+        return -1;
+    }
     if (where > most) {
         move_to(f, before, FILE_BEGIN, &where);
         errno = EOVERFLOW;

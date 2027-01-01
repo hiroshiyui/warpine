@@ -289,13 +289,16 @@ long double powl(long double x, long double y)
         if (ax == 1) return 1.0L;
         return (ax > 1) == (y > 0) ? HUGE_VALL : 0.0L;
     }
+    if (isinf(x)) {
+        long double r = y > 0 ? HUGE_VALL : 0.0L;
+        return x < 0 && is_odd_integer_l(y) ? -r : r;
+    }
     int negate = 0;
     if (x < 0) {
         if (!is_integer_l(y)) { errno = EDOM; return NAN; }
         negate = is_odd_integer_l(y);
         x = -x;
     }
-    if (isinf(x)) { long double r = y > 0 ? HUGE_VALL : 0.0L; return negate ? -r : r; }
     long double l = log2_x87(x) * y, r;
     if (l > POWL_LIMIT) { errno = ERANGE; r = HUGE_VALL; }
     else if (l < -POWL_LIMIT) { errno = ERANGE; r = 0.0L; }

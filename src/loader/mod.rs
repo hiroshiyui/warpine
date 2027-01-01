@@ -708,7 +708,8 @@ pub struct SharedState {
     pub audio: crate::gui::audio::AudioService,
     pub dll_mgr: Mutex<DllManager>,
     /// Each thread's memory at FS and the modules' places in it
-    /// (`we_tls.rs`). No other lock is taken under it.
+    /// (`we_tls.rs`). Under it only those of the page states and the memory
+    /// managers are taken, to write the blocks.
     pub thread_locals: Mutex<we_tls::ThreadLocals>,
     /// What each thread runs when it ends (`WrpAtThreadEnd`). No other lock
     /// is taken under it.

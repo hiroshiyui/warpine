@@ -180,13 +180,16 @@ double pow(double x, double y)
         if (ax == 1) return 1.0;
         return (ax > 1) == (y > 0) ? HUGE_VAL : 0.0;
     }
+    if (isinf(x)) {
+        double r = y > 0 ? HUGE_VAL : 0.0;
+        return x < 0 && is_odd_integer(y) ? -r : r;
+    }
     int negate = 0;
     if (x < 0) {
         if (!is_integer(y)) { errno = EDOM; return NAN; }
         negate = is_odd_integer(y);
         x = -x;
     }
-    if (isinf(x)) { double r = y > 0 ? HUGE_VAL : 0.0; return negate ? -r : r; }
     long double l = log2l_x87(x) * y;
     double r;
     if (l > 1100) { errno = ERANGE; r = HUGE_VAL; }

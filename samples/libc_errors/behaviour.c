@@ -195,6 +195,24 @@ static TID waiting_thread(HFILE *write_end)
     return tid;
 }
 
+/* A critical section stops a thread that has a stream: who wants the stream
+ * in the section lets it finish, and is in the section again afterwards. */
+static void in_a_section(void)
+{
+    HFILE end;
+    ULONG done;
+    TID tid = waiting_thread(&end);
+    DosEnterCritSec();
+    DosEnterCritSec();
+    DosWrite(end, "ab", 2, &done);
+    int c = getchar();
+    APIRET first = DosExitCritSec(), second = DosExitCritSec(), third = DosExitCritSec();
+    holds("a stream that a thread has whom a critical section stops", c == 'b');
+    holds("and the section goes on", first == NO_ERROR && second == NO_ERROR && third == ERROR_CRITSEC_UNDERFLOW);
+    DosWaitThread(&tid, DCWW_WAIT);
+    DosClose(end);
+}
+
 /* A stream whose thread was killed in it is free again. */
 static void killed(void)
 {
@@ -206,6 +224,19 @@ static void killed(void)
     DosWrite(end, "k", 1, &done);
     holds("a stream after its thread was killed", getchar() == 'k');
     DosClose(end);
+}
+
+static void only_written(void)
+{
+    char text[8] = "";
+    FILE *f = fopen(TEXT_FILE, "w");
+    fputs("abc", f);
+    holds("ungetc to a stream to write", ungetc('x', f) == EOF);
+    fputs("d", f);
+    fclose(f);
+    f = fopen(TEXT_FILE, "r");
+    holds("and what is written is whole", fgets(text, sizeof text, f) && strcmp(text, "abcd") == 0);
+    fclose(f);
 }
 
 static VOID APIENTRY last(ULONG reason)
@@ -240,5 +271,7 @@ void behaviour(void)
     printing();
     much();
     threads();
+    only_written();
+    in_a_section();
     killed();
 }

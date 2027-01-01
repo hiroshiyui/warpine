@@ -176,7 +176,7 @@ Each thread of a version 2 process gets a block of its own, below 4 GB, at least
 
 - **A DLL gets its distance when it is loaded.** Before `DosLoadModule` returns, and before the DLL's initialization runs, its block is filled in every thread there is. Threads made later get the blocks of all loaded modules.
   One lock covers both, so no thread is missed.
-- **No room left:** `ERROR_NOT_ENOUGH_MEMORY`. `DosFreeModule` gives a DLL's room back.
+- **No room left:** `ERROR_NOT_ENOUGH_MEMORY`. `DosFreeModule` gives a DLL's room back. A DLL whose initialization is left by an exception keeps its room, as it keeps its memory (ADR-0207).
 - **A module's variables are its own.** `lx-link` refuses to import or export one; a function that returns its address does it.
 - **`lx-link`** takes the TLS sections, the two relocations above, and builds the small table for them and for `R_X86_64_GOTPCREL`. No instruction is rewritten.
   The other TLS models (`-fPIC` code) are still refused by name, with the flag to use.
@@ -190,7 +190,7 @@ C++ runs the destructors of a thread's `thread_local` objects when the thread en
 
 | The thread ends by | Its routines |
 |---|---|
-| returning, or `DosExit(EXIT_THREAD)` | run, the newest first, while its message queue is still there, and before the exit list if it is the last thread |
+| returning, or `DosExit(EXIT_THREAD)` | run, the newest first, while its message queue is still there, out of its critical section, and before the exit list if thread 1 ends as the last thread (with another as the last, no exit list runs) |
 | `exit()`, or returning from `main` | its objects are destroyed first, then the static ones, as C++ has it |
 | `DosKillThread`, or the process's end by another thread | do not run: the thread may hold the lock they would wait for |
 
@@ -226,7 +226,7 @@ When a DLL is freed, the objects it has in the calling thread are destroyed. Tho
 | `strtol` and its family take any base | `EINVAL` for one that is none |
 | `gmtime` of a year past an `int` gives a wrong one | NULL, `EOVERFLOW` (new in `<errno.h>`) |
 | the 129th static object with a destructor is never destroyed | no limit but memory |
-| two threads using one stream can spoil its buffer | a lock for each stream (C11 7.21.2) |
+| two threads using one stream can spoil its buffer | a lock for each stream (C11 7.21.2); who waits for one in a critical section leaves the section meanwhile |
 
 ### 8. The steps
 

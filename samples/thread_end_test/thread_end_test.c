@@ -7,6 +7,8 @@
  *     them may end with DosExit( EXIT_THREAD ), another add one more;
  *   - so does one that calls DosExit( EXIT_THREAD );
  *   - DosWaitThread returns after them;
+ *   - one that ends in a critical section leaves it first: its routines may
+ *     wait for other threads;
  *   - one that DosKillThread ends runs none;
  *   - routines are each thread's own; one at address 0 is refused, and so
  *     is the 1025th;
@@ -111,13 +113,31 @@ static void APIENTRY exits( WORD_ARG arg )
     deep( 20 );
 }
 
-static volatile int waiting;
+static volatile int waiting, answered;
 static void APIENTRY is_killed( WORD_ARG arg )
 {
     (void)arg;
     WrpAtThreadEnd( note, (PVOID)WIDE( 'k' ) );
     waiting = 1;
     for( ;; ) DosSleep( 10 );
+}
+
+/* Wait for thread 1's answer, for 2 seconds. */
+static VOID APIENTRY ask( PVOID arg )
+{
+    int i;
+    (void)arg;
+    waiting = 1;
+    for( i = 0; i < 400 && !answered; i++ ) DosSleep( 5 );
+    strcpy( said, answered ? "answered" : "not" );
+}
+
+static void APIENTRY ends_in_a_section( WORD_ARG arg )
+{
+    (void)arg;
+    WrpAtThreadEnd( ask, NULL );
+    DosEnterCritSec();
+    DosExit( EXIT_THREAD, 0 );
 }
 
 static APIRET last_rc;
@@ -159,6 +179,11 @@ int main( void )
 
     tid = run( exits, 1 );
     check( !strcmp( said, "xe" ) && ran_on == tid, "so does one that calls DosExit" );
+
+    tid = run( ends_in_a_section, 0 );
+    answered = 1;
+    DosWaitThread( &tid, DCWW_WAIT );
+    check( !strcmp( said, "answered" ), "one that ends in a critical section leaves it before they run" );
 
     tid = run( is_killed, 0 );
     DosKillThread( tid );

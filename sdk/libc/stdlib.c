@@ -76,6 +76,17 @@ static int has_ended(unsigned long tid)
     return DosSetPriority(PRTYS_THREAD, PRTYC_NOCHANGE, 0, tid) == ERROR_INVALID_THREADID;
 }
 
+/* A moment for the other threads. In a critical section they stand still,
+ * the lock's owner among them, which would be waited for for ever: the
+ * section is left for that moment, as often as it was entered. */
+static void let_others_run(void)
+{
+    int entered = 0;
+    while (DosExitCritSec() == NO_ERROR) entered++;
+    DosSleep(1);
+    while (entered-- > 0) DosEnterCritSec();
+}
+
 void __libc_lock(libc_lock *l)
 {
     const unsigned long self = __libc_thread_id();
@@ -87,7 +98,7 @@ void __libc_lock(libc_lock *l)
          * wait that leaves the processor alone. Or for ever, by a thread
          * that was killed in a call. */
         if (has_ended(owner) && __atomic_compare_exchange_n(&l->owner, &owner, self, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
-        DosSleep(1);
+        let_others_run();
     }
 }
 

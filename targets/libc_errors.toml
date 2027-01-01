@@ -80,12 +80,14 @@ EINVAL = "own: a buffer of no bytes"
 [fscanf, vfscanf, scanf, vscanf]
 fails = "EOF, or fewer values, and `ferror`"
 like = "fgetc"
+ERANGE = "own: a number that a `long long` or a `double` cannot hold; it is counted"
 
 [sscanf, vsscanf]
 fails = "EOF, or fewer values"
+ERANGE = "own: a number that a `long long` or a `double` cannot hold; it is counted"
 
 [ungetc]
-fails = "EOF: a byte waits already"
+fails = "EOF: a byte waits already, or a stream not opened to read"
 
 [fwrite]
 fails = "fewer elements, and `ferror`"
@@ -222,7 +224,11 @@ ERANGE = "answers: a number the type cannot hold, or too small for its full prec
 [mblen]
 fails = "-1: no bytes to look at"
 
-[atoi, atol, atoll, atof, abs, labs, llabs, imaxabs, div, ldiv, lldiv, imaxdiv, rand, srand, qsort, bsearch]
+[atoi, atol, atoll, atof]
+fails = "the nearest number of `strtol`'s, `strtoll`'s or `strtod`'s type"
+ERANGE = "own: a number that type cannot hold"
+
+[abs, labs, llabs, imaxabs, div, ldiv, lldiv, imaxdiv, rand, srand, qsort, bsearch]
 fails = "never"
 
 # Time (<time.h>).

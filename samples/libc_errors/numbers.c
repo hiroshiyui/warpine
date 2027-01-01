@@ -7,6 +7,7 @@
 #include <locale.h>
 #include <fenv.h>
 #include <math.h>
+#include <stdarg.h>
 #include <string.h>
 #include <time.h>
 #include "libc_errors.h"
@@ -41,6 +42,8 @@ static void memory(void)
     free(s);
 }
 
+static int vss(const char *s, const char *fmt, ...) { va_list ap; va_start(ap, fmt); int n = vsscanf(s, fmt, ap); va_end(ap); return n; }
+
 static void parsing(void)
 {
     char *end;
@@ -61,6 +64,13 @@ static void parsing(void)
     E(strtod, ERANGE, "too small for all its digits", strtod("1.23456789012345678e-310", &end) > 0);
     E(strtof, ERANGE, "too large", isinf(strtof("1e39", &end)));
     E(strtold, ERANGE, "too large", isinf(strtold("-1e5000", &end)));
+    long long wide;
+    E(sscanf, ERANGE, "too large", sscanf(MANY, "%lld", &wide) == 1 && wide == LLONG_MAX);
+    E(vsscanf, ERANGE, "too large", vss(MANY, "%lld", &wide) == 1 && wide == LLONG_MAX);
+    E(atoi, ERANGE, "too large", atoi(MANY) == (int)LONG_MAX);
+    E(atol, ERANGE, "too large", atol(MANY) == LONG_MAX);
+    E(atoll, ERANGE, "too large", atoll(MANY) == LLONG_MAX);
+    E(atof, ERANGE, "too large", atof("1e400") == HUGE_VAL);
     holds("a number without digits leaves errno", (errno = 0, strtol("x", &end, 10) == 0 && errno == 0 && *end == 'x'));
 }
 
@@ -200,6 +210,7 @@ static void no_errors(void)
     const double inf = INFINITY;
     errno = 0;
     holds("exp of an infinity", exp(inf) == inf && exp(-inf) == 0 && errno == 0);
+    holds("pow of a negative infinity to a broken power", pow(-inf, 0.5) == inf && pow(-inf, -0.5) == 0 && !signbit(pow(-inf, -0.5)) && errno == 0);
     holds("pow of an infinity", pow(inf, 2) == inf && pow(-inf, 3) == -inf && pow(inf, -2) == 0 && errno == 0);
     holds("sinh and cosh of an infinity", sinh(-inf) == -inf && cosh(-inf) == inf && errno == 0);
     holds("expm1 far below 0", expm1(-1e9) == -1 && expm1l(-1e9) == -1 && errno == 0);

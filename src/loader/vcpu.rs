@@ -349,9 +349,13 @@ impl super::Loader {
         // Its stacking changes go in the Report after each call (ADR-0108).
         super::pm_types::set_api_thread(true);
         let end = self.vcpu_loop(&mut *vcpu, vcpu_id, initial_esp, false);
-        // Its routines (`WrpAtThreadEnd`), while it still has all it had.
+        // Its routines (`WrpAtThreadEnd`), while it still has all it had but
+        // a critical section: they may wait for another thread.
         let end = match end {
-            ThreadEnd::Thread(rc) => self.run_thread_end_routines(&mut *vcpu, vcpu_id, initial_esp, rc),
+            ThreadEnd::Thread(rc) => {
+                self.shared.threads.release_crit_sec(tid_of_vcpu(vcpu_id));
+                self.run_thread_end_routines(&mut *vcpu, vcpu_id, initial_esp, rc)
+            }
             ThreadEnd::Process => end,
         };
         // A WE thread's handler calls in progress end with it.
