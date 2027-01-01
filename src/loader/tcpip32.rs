@@ -19,6 +19,7 @@
 use super::constants::{SO32DLL_BASE, TCP32DLL_BASE, TCPIP32_BASE, OS2IM_BASE};
 use super::inet_names::{self, NetError};
 use super::mutex_ext::MutexExt;
+use super::sock_errors::{host_error, set_host_error, set_sock_error};
 use super::tcpip::{read_fd_list, OS2_FD_SET_BYTES, SOCBASEERR, SOCK_ERROR, SOCE_AFNOSUPPORT, SOCE_BADF,
                    SOCE_FAULT, SOCE_INVAL, SOCE_MFILE, SOCE_MSGSIZE, SOCE_NOTSOCK, SOCE_OPNOTSUPP,
                    SOCE_PROTONOSUPPORT, SOCE_SOCKTNOSUPPORT};
@@ -385,11 +386,7 @@ impl Loader {
     pub fn tcpip32_set_errno(&self, code: u32) -> u32 {
         let bsd = if code >= SOCBASEERR { code - SOCBASEERR } else { code };
         debug!("set_errno({code})");
-        let sockets = self.shared.socket_mgr.lock_or_recover();
-        match i32::try_from(bsd) {
-            Ok(0) | Err(_) => sockets.clear_errno(),
-            Ok(n) => sockets.set_errno(n),
-        }
+        set_sock_error(i32::try_from(bsd).unwrap_or(0));
         0
     }
 
@@ -405,7 +402,7 @@ impl Loader {
 
     /// Record socket error `e` and return -1.
     fn tcpip32_fail(&self, e: i32) -> u32 {
-        self.shared.socket_mgr.lock_or_recover().set_errno(e);
+        set_sock_error(e);
         SOCK_ERROR
     }
 
@@ -424,7 +421,7 @@ impl Loader {
     /// last resolver error's text on standard error.
     pub fn tcpip32_herror(&self, s: u32) -> u32 {
         let prefix = if s == 0 { String::new() } else { self.read_guest_string(s) };
-        let code = self.shared.socket_mgr.lock_or_recover().h_errno;
+        let code = host_error();
         self.write_error_line(&prefix, resolver_error_text(code));
         0
     }
@@ -438,9 +435,8 @@ impl Loader {
             AF_INET => self.so_gethostbyname(name_ptr),
             AF_INET6 => self.gethostbyname6(name_ptr),
             _ => {
-                let mut sockets = self.shared.socket_mgr.lock_or_recover();
-                sockets.set_errno(SOCE_AFNOSUPPORT);
-                sockets.h_errno = NETDB_INTERNAL;
+                set_sock_error(SOCE_AFNOSUPPORT);
+                set_host_error(NETDB_INTERNAL);
                 0
             }
         }
@@ -457,9 +453,8 @@ impl Loader {
             std::net::IpAddr::V4(_) => None,
         }).collect()).unwrap_or_default();
         if addrs.is_empty() {
-            let mut sockets = self.shared.socket_mgr.lock_or_recover();
-            sockets.set_errno(super::tcpip::SOCE_HOSTUNREACH);
-            sockets.h_errno = super::tcpip_util::HOST_NOT_FOUND;
+            set_sock_error(super::tcpip::SOCE_HOSTUNREACH);
+            set_host_error(super::tcpip_util::HOST_NOT_FOUND);
             return 0;
         }
         let official = found.and_then(|(c, _)| c).filter(|c| !c.is_empty()).unwrap_or_else(|| hostname.clone());
@@ -582,15 +577,14 @@ impl Loader {
         let Some(first) = sockets.alloc(fds[0]) else {
             // SAFETY: the pair's second end, ours alone; `alloc` closed the first.
             drop(unsafe { OwnedFd::from_raw_fd(fds[1]) });
-            sockets.set_errno(SOCE_MFILE);
+            set_sock_error(SOCE_MFILE);
             return SOCK_ERROR;
         };
         let Some(second) = sockets.alloc(fds[1]) else {
             if let Some(fd) = sockets.remove(first) { let _ = super::tcpip::close_socket(fd); }
-            sockets.set_errno(SOCE_MFILE);
+            set_sock_error(SOCE_MFILE);
             return SOCK_ERROR;
         };
-        sockets.clear_errno();
         drop(sockets);
         let mut out = first.to_le_bytes().to_vec();
         out.extend_from_slice(&second.to_le_bytes());
@@ -682,7 +676,6 @@ impl Loader {
                     self.so_close(s);
                     self.sf_put(socket_ptr, SOCK_ERROR);
                 }
-                self.shared.socket_mgr.lock_or_recover().clear_errno();
                 SEND_FILE_DONE
             }
             Err(rc) => rc,
@@ -801,7 +794,6 @@ impl Loader {
         // 2026-12-16).
         let Some(img) = img else { return self.tcpip32_fail(SOCE_INVAL) };
         if self.guest_write_bytes(data, &img).is_none() { return self.tcpip32_fail(SOCE_FAULT); }
-        self.shared.socket_mgr.lock_or_recover().clear_errno();
         0
     }
 
@@ -1006,7 +998,7 @@ mod tests {
         }
         assert_eq!(l.tcpip32_gethostbyname2(0x9000, 7), 0);
         assert_eq!(l.so_sock_errno(), SOCBASEERR + SOCE_AFNOSUPPORT as u32);
-        assert_eq!(l.shared.socket_mgr.lock_or_recover().h_errno, NETDB_INTERNAL);
+        assert_eq!(host_error(), NETDB_INTERNAL);
     }
 
     #[test]

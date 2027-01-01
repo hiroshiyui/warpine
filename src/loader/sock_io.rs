@@ -141,6 +141,10 @@ impl Sock {
         self.modes.lock_or_recover().receive_low = low.max(1);
     }
 
+    /// `SO_ERROR`: the host's `errno` of what went wrong, 0 for nothing;
+    /// reading it clears it.
+    pub fn take_error(&self) -> i32 { int_option(self.as_raw_fd(), libc::SO_ERROR).unwrap_or_else(errno) }
+
     /// Whether a call with `flags` waits on this socket.
     pub fn waits(&self, flags: u32, waiting: Waiting) -> bool {
         waiting.background || (flags & OS2_MSG_DONTWAIT == 0 && !self.modes().nonblocking)
@@ -208,6 +212,8 @@ impl Sock {
                     Err(libc::EAGAIN)
                 }
                 libc::EISCONN if begun => Ok(()),
+                // A listening socket has no peer: `SOCEOPNOTSUPP`, as BSD's.
+                libc::EISCONN if int_option(self.as_raw_fd(), libc::SO_ACCEPTCONN) == Some(1) => Err(libc::EOPNOTSUPP),
                 // Linux's word for "no local port is free".
                 libc::EAGAIN => Err(libc::EADDRNOTAVAIL),
                 e => Err(e),
@@ -231,7 +237,11 @@ impl Sock {
                 let n = unsafe {
                     libc::sendto(self.as_raw_fd(), rest.as_ptr().cast(), rest.len(), host, addr.cast(), addr_len as libc::socklen_t)
                 };
-                if n < 0 { Err(errno()) } else { Ok(n as usize) }
+                match errno() {
+                    _ if n >= 0 => Ok(n as usize),
+                    libc::EPIPE if self.was_never_connected() => Err(libc::ENOTCONN),
+                    e => Err(e),
+                }
             });
             match sent {
                 Ok(n) => done += n,
@@ -240,6 +250,21 @@ impl Sock {
             }
             if done >= data.len() || !whole { return Ok(done); }
         }
+    }
+
+    /// Whether the socket has a peer.
+    pub fn has_peer(&self) -> bool {
+        // SAFETY: an all-zero sockaddr_storage is valid.
+        let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+        let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+        // SAFETY: `storage` and `len` are live locals of the sizes passed.
+        unsafe { libc::getpeername(self.as_raw_fd(), (&raw mut storage).cast(), &mut len) == 0 }
+    }
+
+    /// Whether this stream never had a peer: Linux answers a send on it as
+    /// on one shut down (`EPIPE`), but a receive only on it with `ENOTCONN`.
+    fn was_never_connected(&self) -> bool {
+        self.receive_once(&mut [0], libc::MSG_PEEK | libc::MSG_DONTWAIT).is_err_and(|e| e == libc::ENOTCONN)
     }
 
     /// Receive up to `len` bytes with the program's `flags`: the bytes, and

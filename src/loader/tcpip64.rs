@@ -27,6 +27,7 @@
 use super::constants::NO_ERROR;
 use super::guest_ptr::{GuestPtr, Span, NO_MEMORY};
 use super::mutex_ext::MutexExt;
+use super::sock_errors::sock_error;
 use super::netdb_records::PtrWidth;
 use super::tcpip::{TimevalWidth, SOCE_FAULT, SOCE_INVAL, SOCE_NXIO};
 use super::Loader;
@@ -385,7 +386,7 @@ impl Loader {
             25 => self.so_gethostname(a[0], a[1]),
             26 => self.t64_if_nametoindex(a[0]),
             27 => self.t64_if_indextoname(a[0], a[1]),
-            28 => self.shared.socket_mgr.lock_or_recover().last_sock_errno.load(std::sync::atomic::Ordering::Relaxed) as u32,
+            28 => sock_error() as u32,
             _ => NOT_FOR_32_BIT,
         }
     }
@@ -403,7 +404,7 @@ impl Loader {
         // negative descriptor is ignored, its `revents` 0 (POSIX; event
         // loops switch entries off with -1, code review 2026-12-10).
         let ignored = |s: u32| (s as i32) < 0;
-        let held: Vec<Option<std::sync::Arc<super::sock_io::Sock>>> = entries.iter().map(|&(s, _)| self.socket_fd(s)).collect();
+        let held: Vec<Option<std::sync::Arc<super::sock_io::Sock>>> = entries.iter().map(|&(s, _)| self.shared.socket_mgr.lock_or_recover().lookup(s)).collect();
         let mut polls: Vec<libc::pollfd> = Vec::new();
         for (&(_, events), sock) in entries.iter().zip(&held) {
             if let Some(sock) = sock {

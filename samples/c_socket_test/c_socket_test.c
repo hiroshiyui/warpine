@@ -105,8 +105,8 @@ static void socket_checks(void)
     check("ioctl SIOCGIFCONF lists the loopback, SIOCGIFFLAGS and SIOCGIFMTU", has_loopback(cli));
     check("a non-blocking recv: SOCEWOULDBLOCK", recv(cli, buf, sizeof(buf), 0) == -1 && sock_errno() == SOCEWOULDBLOCK);
     check("soclose", soclose(conn) == 0 && soclose(cli) == 0 && soclose(srv) == 0);
-    check("a closed socket: SOCENOTSOCK or SOCEBADF", soclose(srv) == -1
-          && (sock_errno() == SOCENOTSOCK || sock_errno() == SOCEBADF));
+    check("a closed socket: SOCENOTSOCK", soclose(srv) == -1
+          && sock_errno() == SOCENOTSOCK);
 }
 
 /* The interface list (<net/if.h>, ADR-0181): an ifreq for 127.0.0.1,

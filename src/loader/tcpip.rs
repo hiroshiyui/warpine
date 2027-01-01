@@ -32,19 +32,20 @@
 // call returns.
 //
 // # sock_errno()
-// OS/2's `sock_errno()` returns the error from the last failed socket call.
-// We store it in `SocketManager::last_sock_errno` and reset it to 0 on success.
+// OS/2's `sock_errno()` returns the thread's error from its last failed
+// socket call (`sock_errors.rs`); a success leaves it.
 //
 // # SOCE* error codes (from OS/2 Warp TCP/IP toolkit <nerrno.h>)
 //   These mirror BSD errno values but diverge at EWOULDBLOCK and above.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::Ordering;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::sync::Arc;
 
 use tracing::{debug, warn};
 
+use super::sock_errors::{set_host_error, set_sock_error, sock_error};
 use super::sock_io::{Modes, Sock, Waiting, Way, OS2_MSG_PEEK, OS2_MSG_WAITALL};
 use super::MutexExt;
 
@@ -58,12 +59,13 @@ pub const FIRST_SOCKET: u32 = 1;
 /// `MAXSOCKETS` (Open Watcom's `types.h`): socket numbers stay below it.
 pub const MAXSOCKETS: u32 = 32768;
 /// The largest guest sockaddr written back (`sockaddr_storage`, 128 bytes).
-const MAX_GUEST_SOCKADDR: usize = 128;
+pub(crate) const MAX_GUEST_SOCKADDR: usize = 128;
 /// `BSDMAXSOCKETS` (Open Watcom's `types.h`): the most bits a BSD
 /// `select` mask (`bsdselect`) holds.
 pub const BSDMAXSOCKETS: u32 = 2048;
 pub const SOCE_INTR:           i32 = 4;
 pub const SOCE_NOSPC:          i32 = 28;
+pub const SOCE_PIPE:           i32 = 32;
 pub const SOCE_NXIO:           i32 = 6;
 pub const SOCE_BADF:           i32 = 9;
 pub const SOCE_ACCES:          i32 = 13;
@@ -81,16 +83,19 @@ pub const SOCE_NOPROTOOPT:     i32 = 42;
 pub const SOCE_PROTONOSUPPORT: i32 = 43;
 pub const SOCE_SOCKTNOSUPPORT: i32 = 44;
 pub const SOCE_OPNOTSUPP:      i32 = 45;
+pub const SOCE_PFNOSUPPORT:    i32 = 46;
 pub const SOCE_AFNOSUPPORT:    i32 = 47;
 pub const SOCE_ADDRINUSE:      i32 = 48;
 pub const SOCE_ADDRNOTAVAIL:   i32 = 49;
 pub const SOCE_NETDOWN:        i32 = 50;
 pub const SOCE_NETUNREACH:     i32 = 51;
+pub const SOCE_NETRESET:       i32 = 52;
 pub const SOCE_CONNABORTED:    i32 = 53;
 pub const SOCE_CONNRESET:      i32 = 54;
 pub const SOCE_NOBUFS:         i32 = 55;
 pub const SOCE_ISCONN:         i32 = 56;
 pub const SOCE_NOTCONN:        i32 = 57;
+pub const SOCE_SHUTDOWN:       i32 = 58;
 pub const SOCE_TIMEDOUT:       i32 = 60;
 pub const SOCE_CONNREFUSED:    i32 = 61;
 pub const SOCE_HOSTDOWN:       i32 = 64;
@@ -382,7 +387,6 @@ pub struct SocketManager {
     /// descriptor opened elsewhere).
     sockets: HashMap<u32, Arc<Sock>>,
     /// Error code from the last failed socket call (returned by sock_errno).
-    pub last_sock_errno: AtomicI32,
     /// Scratch guest memory address for gethostbyname/getservbyname results.
     /// Allocated once from mem_mgr on first use; 256 bytes.
     pub scratch_addr: Option<u32>,
@@ -392,8 +396,6 @@ pub struct SocketManager {
     pub protoent_addr: Option<u32>,
     /// `getprotoent`'s place in the protocol database.
     pub proto_cursor: usize,
-    /// The resolver's last error (`tcp_h_errno`: `HOST_NOT_FOUND` …).
-    pub h_errno: u32,
     /// The services database `setservent` / `getservent` walk (name, port
     /// in network order, protocol), read once from the host's.
     pub services: Option<Vec<(String, i32, String)>>,
@@ -444,12 +446,10 @@ impl SocketManager {
     pub fn new() -> Self {
         Self {
             sockets: HashMap::new(),
-            last_sock_errno: AtomicI32::new(0),
             scratch_addr: None,
             ntoa_addr: None,
             protoent_addr: None,
             proto_cursor: 0,
-            h_errno: 0,
             services: None,
             serv_cursor: 0,
             hosts: None,
@@ -548,15 +548,11 @@ impl SocketManager {
 
     /// Why a call waiting on `fd` ends now: `so_cancel` (`SOCEINTR`), or
     /// its socket was closed, which answers as the next call on it would
-    /// (`SOCEBADF`; ADR-0244, unverified).
-    pub(crate) fn wait_ends(&mut self, fd: i32) -> Option<i32> {
+    /// (`no_socket`; ADR-0244, unverified).
+    pub(crate) fn wait_ends(&mut self, fd: i32, no_socket: i32) -> Option<i32> {
         if self.take_cancel(fd) { return Some(SOCE_INTR); }
-        self.is_closed(fd).then_some(SOCE_BADF)
+        self.closed.contains(&fd).then_some(no_socket)
     }
-
-    /// Whether descriptor `fd`, which a call still uses, is of a socket
-    /// closed since.
-    pub(crate) fn is_closed(&self, fd: i32) -> bool { self.closed.contains(&fd) }
 
     /// `removesocketfromlist` (TRUE) / `addsockettolist` (FALSE) for socket
     /// `h`: whether it was done (`h` a socket of this process, and on the
@@ -569,16 +565,6 @@ impl SocketManager {
     /// Whether handle `h` is a raw ICMP socket kept as a ping socket.
     pub fn is_ping(&self, h: u32) -> bool {
         self.ping.contains_key(&h)
-    }
-
-    /// Set the last socket error code.
-    pub fn set_errno(&self, code: i32) {
-        self.last_sock_errno.store(code, Ordering::Relaxed);
-    }
-
-    /// Clear the last socket error code (call on success).
-    pub fn clear_errno(&self) {
-        self.last_sock_errno.store(0, Ordering::Relaxed);
     }
 }
 
@@ -701,16 +687,19 @@ pub fn errno_to_soce(errno: i32) -> i32 {
         libc::EPROTONOSUPPORT => SOCE_PROTONOSUPPORT,
         libc::ESOCKTNOSUPPORT => SOCE_SOCKTNOSUPPORT,
         libc::EOPNOTSUPP     => SOCE_OPNOTSUPP,
+        libc::EPFNOSUPPORT   => SOCE_PFNOSUPPORT,
         libc::EAFNOSUPPORT   => SOCE_AFNOSUPPORT,
         libc::EADDRINUSE     => SOCE_ADDRINUSE,
         libc::EADDRNOTAVAIL  => SOCE_ADDRNOTAVAIL,
         libc::ENETDOWN       => SOCE_NETDOWN,
         libc::ENETUNREACH    => SOCE_NETUNREACH,
+        libc::ENETRESET      => SOCE_NETRESET,
         libc::ECONNABORTED   => SOCE_CONNABORTED,
         libc::ECONNRESET     => SOCE_CONNRESET,
         libc::ENOBUFS        => SOCE_NOBUFS,
         libc::EISCONN        => SOCE_ISCONN,
         libc::ENOTCONN       => SOCE_NOTCONN,
+        libc::ESHUTDOWN      => SOCE_SHUTDOWN,
         libc::ETIMEDOUT      => SOCE_TIMEDOUT,
         libc::ECONNREFUSED   => SOCE_CONNREFUSED,
         libc::EHOSTDOWN      => SOCE_HOSTDOWN,
@@ -750,8 +739,8 @@ impl super::Loader {
 
     /// Look up the Linux fd for OS/2 handle `s`.
     ///
-    /// Returns `Some(fd)` on success. On failure, stores `SOCE_BADF` in
-    /// `socket_mgr.last_sock_errno` and returns `None`.
+    /// Returns `Some(fd)` on success. On failure, sets the error of
+    /// [`Self::no_socket`] and returns `None`.
     ///
     /// # Deadlock avoidance
     /// The MutexGuard from `lock_or_recover()` used for the lookup is **dropped
@@ -760,10 +749,15 @@ impl super::Loader {
     pub(super) fn so_fd(&self, s: u32) -> Option<Arc<Sock>> {
         let fd_opt = self.shared.socket_mgr.lock_or_recover().lookup(s);
         // ^^^ MutexGuard dropped at the semicolon (Option<i32> is an owned value).
-        if fd_opt.is_none() {
-            self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_BADF);
-        }
+        if fd_opt.is_none() { set_sock_error(self.no_socket()); }
         fd_opt
+    }
+
+    /// The error for a number that is no socket: `SOCENOTSOCK` ("The s
+    /// parameter is not a valid socket descriptor", the pages of every
+    /// call); a WE program's, POSIX's `EBADF` (ADR-0251, decision 7).
+    pub(crate) fn no_socket(&self) -> i32 {
+        if self.is_we() { SOCE_BADF } else { SOCE_NOTSOCK }
     }
 
 
@@ -776,7 +770,6 @@ impl super::Loader {
 
     pub fn so_sock_init(&self) -> u32 {
         debug!("sock_init()");
-        self.shared.socket_mgr.lock_or_recover().clear_errno();
         SOCK_SUCCESS
     }
 
@@ -789,7 +782,7 @@ impl super::Loader {
     /// The last socket error as programs see it: `SOCBASEERR` plus the BSD
     /// number (`SOCEWOULDBLOCK` is 10035, <nerrno.h>), 0 for none.
     pub fn so_sock_errno(&self) -> u32 {
-        let code = self.shared.socket_mgr.lock_or_recover().last_sock_errno.load(Ordering::Relaxed);
+        let code = sock_error();
         debug!("sock_errno() → {}", code);
         if code == 0 { 0 } else { SOCBASEERR + code as u32 }
     }
@@ -806,7 +799,7 @@ impl super::Loader {
     /// `perror` does (its form Warpine's, unverified; it only logged).
     pub fn so_psock_errno(&self, msg_ptr: u32) -> u32 {
         let msg = if msg_ptr == 0 { String::new() } else { self.read_guest_string(msg_ptr) };
-        let code = self.shared.socket_mgr.lock_or_recover().last_sock_errno.load(Ordering::Relaxed);
+        let code = sock_error();
         debug!("psock_errno(\"{}\") errno={}", msg, code);
         self.write_error_line(&msg, &super::tcpip32::socket_error_text(code as u32));
         SOCK_SUCCESS
@@ -838,10 +831,9 @@ impl super::Loader {
         // netlink, nor pass Linux socket flags.
         let host_domain = match check_socket_kind(domain, sock_type) {
             Ok(d) => d,
-            Err(e) => {
-                self.shared.socket_mgr.lock_or_recover().set_errno(e);
-                return SOCK_ERROR;
-            }
+            // `socket`'s page has it as the protocol family.
+            Err(SOCE_AFNOSUPPORT) if !self.is_we() => return self.so_fail(SOCE_PFNOSUPPORT),
+            Err(e) => return self.so_fail(e),
         };
         // SAFETY: domain/type/protocol are valid i32 values passed from guest args.
         // Close-on-exec: a child process (DosExecPgm) must not keep the
@@ -857,27 +849,25 @@ impl super::Loader {
             && let Ok(fd) = if v6 { super::tcpip_icmp::open_ping_socket6() } else { super::tcpip_icmp::open_ping_socket() } {
             let mut mgr = self.shared.socket_mgr.lock_or_recover();
             let Some(h) = mgr.alloc(fd) else {
-                mgr.set_errno(SOCE_MFILE);
+                set_sock_error(SOCE_MFILE);
                 return SOCK_ERROR;
             };
-            mgr.clear_errno();
             mgr.ping.insert(h, super::tcpip_icmp::PingSocket { ident: None, v6 });
             debug!("  → handle 0x{:X} (fd {}, a ping socket for raw ICMP)", h, fd);
             return h;
         }
         if fd < 0 {
             let e = errno_to_soce(last_errno());
-            self.shared.socket_mgr.lock_or_recover().set_errno(e);
+            set_sock_error(e);
             debug!("  → error {}", e);
             return SOCK_ERROR;
         }
         let mut mgr = self.shared.socket_mgr.lock_or_recover();
         let Some(h) = mgr.alloc(fd) else {
-            mgr.set_errno(SOCE_MFILE);
+            set_sock_error(SOCE_MFILE);
             debug!("  → no free socket number");
             return SOCK_ERROR;
         };
-        mgr.clear_errno();
         debug!("  → socket {} (fd {})", h, fd);
         h
     }
@@ -893,16 +883,12 @@ impl super::Loader {
         let fd_opt = self.shared.socket_mgr.lock_or_recover().remove(s);
         let fd = match fd_opt {
             Some(fd) => fd,
-            None => {
-                self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_BADF);
-                return SOCK_ERROR;
-            }
+            None => return self.so_fail(self.no_socket()),
         };
         if let Err(e) = close_socket(fd) {
-            self.shared.socket_mgr.lock_or_recover().set_errno(errno_to_soce(e));
+            set_sock_error(errno_to_soce(e));
             return SOCK_ERROR;
         }
-        self.shared.socket_mgr.lock_or_recover().clear_errno();
         SOCK_SUCCESS
     }
 
@@ -919,10 +905,9 @@ impl super::Loader {
         debug!("so_cancel(s=0x{:X})", s);
         let mut mgr = self.shared.socket_mgr.lock_or_recover();
         if mgr.cancel(s) {
-            mgr.clear_errno();
             SOCK_SUCCESS
         } else {
-            mgr.set_errno(SOCE_NOTSOCK);
+            set_sock_error(SOCE_NOTSOCK);
             SOCK_ERROR
         }
     }
@@ -1011,7 +996,7 @@ impl super::Loader {
         let addr_bytes = match self.read_sockaddr(name_ptr, namelen) {
             Ok(a) => a,
             Err(e) => {
-                self.shared.socket_mgr.lock_or_recover().set_errno(e);
+                set_sock_error(e);
                 return SOCK_ERROR;
             }
         };
@@ -1019,7 +1004,7 @@ impl super::Loader {
         // binds no port of its choosing: it would take what others send
         // there, as a server (code review 2026-12-06).
         if super::inherit::client_network_only() && super::sockaddr::port(&addr_bytes) != 0 {
-            self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_ACCES);
+            set_sock_error(SOCE_ACCES);
             return SOCK_ERROR;
         }
         // SAFETY: addr_bytes is a host buffer, its own length passed.
@@ -1071,10 +1056,10 @@ impl super::Loader {
     //   Returns new OS/2 socket handle on success, SOCK_ERROR on failure.
 
     /// What ends a wait on `sock` now, as a socket error: `so_cancel`
-    /// (`SOCEINTR`), a close by another thread (`SOCEBADF`), a signal, a
+    /// (`SOCEINTR`), a close by another thread (`no_socket`), a signal, a
     /// kill or the process's end (`SOCEINTR`, ADR-0035).
     fn so_ends(&self, sock: &Sock) -> Option<i32> {
-        let told = self.shared.socket_mgr.lock_or_recover().wait_ends(sock.as_raw_fd());
+        let told = self.shared.socket_mgr.lock_or_recover().wait_ends(sock.as_raw_fd(), self.no_socket());
         told.or_else(|| (self.interrupted() || self.shutting_down()).then_some(SOCE_INTR))
     }
 
@@ -1082,7 +1067,6 @@ impl super::Loader {
     fn so_done(&self, result: Result<u32, i32>) -> u32 {
         match result {
             Ok(value) => {
-                self.shared.socket_mgr.lock_or_recover().clear_errno();
                 value
             }
             Err(e) => self.so_fail(e),
@@ -1091,7 +1075,7 @@ impl super::Loader {
 
     /// Record socket error `e` and fail.
     fn so_fail(&self, e: i32) -> u32 {
-        self.shared.socket_mgr.lock_or_recover().set_errno(e);
+        set_sock_error(e);
         SOCK_ERROR
     }
 
@@ -1133,7 +1117,6 @@ impl super::Loader {
     pub(crate) fn socket_recv_from(&self, s: u32, len: usize, flags: u32) -> Result<(Vec<u8>, Vec<u8>), u32> {
         let Some(sock) = self.so_fd(s) else { return Err(SOCK_ERROR); };
         let received = self.so_receive(s, &sock, len.min(MAX_SOCKET_BUF), flags).map_err(|e| self.so_fail(e))?;
-        self.shared.socket_mgr.lock_or_recover().clear_errno();
         Ok(received)
     }
 
@@ -1190,6 +1173,9 @@ impl super::Loader {
         debug!("sendto(s=0x{:X}, len={}, flags={}, tolen={})", s, len, flags, tolen);
         let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
         let to = if to_ptr != 0 && tolen > 0 {
+            // "This call was preceded by a connect() call ... but the dst
+            // parameter is not NULL." POSIX lets a WE program's through.
+            if !self.is_we() && sock.has_peer() { return self.so_fail(SOCE_ISCONN); }
             match self.read_sockaddr(to_ptr, tolen) {
                 Ok(a) => Some(a),
                 Err(e) => return self.so_fail(e),
@@ -1345,11 +1331,10 @@ impl super::Loader {
         };
         if rc != 0 {
             let e = errno_to_soce(last_errno());
-            self.shared.socket_mgr.lock_or_recover().set_errno(e);
+            set_sock_error(e);
             return SOCK_ERROR;
         }
         self.write_sockaddr(storage_bytes(&storage, len), name_ptr, namelen_ptr);
-        self.shared.socket_mgr.lock_or_recover().clear_errno();
         SOCK_SUCCESS
     }
 
@@ -1369,11 +1354,10 @@ impl super::Loader {
         };
         if rc != 0 {
             let e = errno_to_soce(last_errno());
-            self.shared.socket_mgr.lock_or_recover().set_errno(e);
+            set_sock_error(e);
             return SOCK_ERROR;
         }
         self.write_sockaddr(storage_bytes(&storage, len), name_ptr, namelen_ptr);
-        self.shared.socket_mgr.lock_or_recover().clear_errno();
         SOCK_SUCCESS
     }
 
@@ -1393,11 +1377,11 @@ impl super::Loader {
         let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
         let fd = sock.as_raw_fd();
         let Some((level, optname, kind)) = linux_sockopt_value(level, optname) else {
-            self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_NOPROTOOPT);
+            set_sock_error(SOCE_NOPROTOOPT);
             return SOCK_ERROR;
         };
         if optlen > MAX_SOCKOPT_LEN {
-            self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_INVAL);
+            set_sock_error(SOCE_INVAL);
             return SOCK_ERROR;
         }
         let optval = self.read_guest_bytes(optval_ptr, optlen as usize);
@@ -1436,7 +1420,7 @@ impl super::Loader {
         let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
         let fd = sock.as_raw_fd();
         let Some((level, optname, kind)) = linux_sockopt_value(level, optname) else {
-            self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_NOPROTOOPT);
+            set_sock_error(SOCE_NOPROTOOPT);
             return SOCK_ERROR;
         };
         if kind == SockoptValue::Timeval {
@@ -1447,19 +1431,25 @@ impl super::Loader {
                 tv_usec: libc::suseconds_t::from(limit.subsec_micros()),
             };
             let value = timeval_to_guest(&tv, width);
-            let room = (self.guest_read::<u32>(optlen_ptr).unwrap_or(0) as usize).min(value.len());
-            if self.guest_write_bytes(optval_ptr, &value[..room]).is_none()
-                || self.guest_write::<u32>(optlen_ptr, room as u32).is_none() {
-                return self.so_fail(SOCE_FAULT);
-            }
-            self.shared.socket_mgr.lock_or_recover().clear_errno();
-            return SOCK_SUCCESS;
+            let Some(room) = self.option_room(value.len(), optval_ptr, optlen_ptr) else { return self.so_fail(SOCE_FAULT) };
+            return self.write_option(&value[..room], optval_ptr, optlen_ptr);
+        }
+        if (level, optname) == (libc::SOL_SOCKET, libc::SO_ERROR) {
+            // Reading it clears it: the outputs first.
+            let Some(room) = self.option_room(4, optval_ptr, optlen_ptr) else { return self.so_fail(SOCE_FAULT) };
+            // The program's number, as `sock_errno` gives it, not the host's.
+            let error = match sock.take_error() {
+                0 => 0,
+                e if self.is_we() => errno_to_soce(e) as u32,
+                e => SOCBASEERR + errno_to_soce(e) as u32,
+            };
+            return self.write_option(&error.to_le_bytes()[..room], optval_ptr, optlen_ptr);
         }
         let buf_len = self.guest_read::<u32>(optlen_ptr).unwrap_or(0);
         // The length is written back: checked as an output first.
         if !self.guest_output_ok(optlen_ptr, 4) { return self.so_fail(SOCE_FAULT); }
         let Some(mut buf) = self.guest_slice_mut(optval_ptr, buf_len as usize) else {
-            self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_FAULT);
+            set_sock_error(SOCE_FAULT);
             return SOCK_ERROR;
         };
         let mut actual_len = buf_len as libc::socklen_t;
@@ -1472,11 +1462,24 @@ impl super::Loader {
         drop(buf);
         if rc != 0 {
             let e = errno_to_soce(last_errno());
-            self.shared.socket_mgr.lock_or_recover().set_errno(e);
+            set_sock_error(e);
             return SOCK_ERROR;
         }
         self.write_out::<u32>(optlen_ptr, actual_len as u32);
-        self.shared.socket_mgr.lock_or_recover().clear_errno();
+        SOCK_SUCCESS
+    }
+
+    /// The bytes of an option of `size` bytes that fit at `optval_ptr`, or
+    /// `None` when it or the length at `optlen_ptr` cannot be written.
+    fn option_room(&self, size: usize, optval_ptr: u32, optlen_ptr: u32) -> Option<usize> {
+        let room = (self.guest_read::<u32>(optlen_ptr)? as usize).min(size);
+        (self.guest_output_ok(optlen_ptr, 4) && (room == 0 || self.guest_output_ok(optval_ptr, room))).then_some(room)
+    }
+
+    /// Give an option's `value`, and its length.
+    fn write_option(&self, value: &[u8], optval_ptr: u32, optlen_ptr: u32) -> u32 {
+        if !value.is_empty() { self.write_out_bytes(optval_ptr, value); }
+        self.write_out::<u32>(optlen_ptr, value.len() as u32);
         SOCK_SUCCESS
     }
 
@@ -1517,11 +1520,10 @@ impl super::Loader {
     fn so_select_result(&self, result: Result<u32, i32>) -> u32 {
         match result {
             Ok(n) => {
-                self.shared.socket_mgr.lock_or_recover().clear_errno();
                 n
             }
             Err(e) => {
-                self.shared.socket_mgr.lock_or_recover().set_errno(e);
+                set_sock_error(e);
                 SOCK_ERROR
             }
         }
@@ -1693,7 +1695,7 @@ impl super::Loader {
             let mgr = self.shared.socket_mgr.lock_or_recover();
             for (list, events) in kinds.iter().zip(EVENTS) {
                 for s in list.iter() {
-                    let sock = mgr.sockets.get(s).ok_or(SOCE_NOTSOCK)?.clone();
+                    let sock = mgr.sockets.get(s).ok_or_else(|| self.no_socket())?.clone();
                     polls.push(libc::pollfd { fd: sock.as_raw_fd(), events, revents: 0 });
                     held.push(sock);
                 }
@@ -1717,7 +1719,7 @@ impl super::Loader {
             // so does one another thread closed.
             {
                 let mut mgr = self.shared.socket_mgr.lock_or_recover();
-                if let Some(e) = polls.iter().find_map(|p| mgr.wait_ends(p.fd)) {
+                if let Some(e) = polls.iter().find_map(|p| mgr.wait_ends(p.fd, self.no_socket())) {
                     return Err(e);
                 }
             }
@@ -1758,7 +1760,6 @@ impl super::Loader {
     pub fn so_gethostid(&self) -> u32 {
         debug!("gethostid()");
         let id = unsafe { libc::gethostid() };
-        self.shared.socket_mgr.lock_or_recover().clear_errno();
         id as u32
     }
 
@@ -1769,7 +1770,7 @@ impl super::Loader {
     pub fn so_gethostname(&self, name_ptr: u32, namelen: u32) -> u32 {
         debug!("gethostname(namelen={})", namelen);
         let Some(mut buf) = self.guest_slice_mut(name_ptr, namelen as usize) else {
-            self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_FAULT);
+            set_sock_error(SOCE_FAULT);
             return SOCK_ERROR;
         };
         let rc = unsafe {
@@ -1822,9 +1823,8 @@ impl super::Loader {
             return match found {
                 Some((name, aliases, addrs)) => self.write_hostent(&name, &aliases, &addrs),
                 None => {
-                    let mut sockets = self.shared.socket_mgr.lock_or_recover();
-                    sockets.set_errno(SOCE_HOSTUNREACH);
-                    sockets.h_errno = error;
+                    set_sock_error(SOCE_HOSTUNREACH);
+                    set_host_error(error);
                     0
                 }
             };
@@ -1842,9 +1842,8 @@ impl super::Loader {
         let stop = || self.interrupted() || self.shutting_down();
         let found = super::resolver::interruptible(move || host_lookup(&name, libc::AF_INET, true).ok(), &stop).flatten();
         let Some((canon, addrs)) = found.filter(|(_, a)| !a.is_empty()) else {
-            let mut sockets = self.shared.socket_mgr.lock_or_recover();
-            sockets.set_errno(SOCE_HOSTUNREACH);
-            sockets.h_errno = super::tcpip_util::HOST_NOT_FOUND;
+            set_sock_error(SOCE_HOSTUNREACH);
+            set_host_error(super::tcpip_util::HOST_NOT_FOUND);
             return 0;
         };
         let official = canon.filter(|c| !c.is_empty()).unwrap_or_else(|| hostname.clone());
@@ -1860,14 +1859,13 @@ impl super::Loader {
         debug!("gethostbyaddr(addr=0x{:X}, len={}, type={})", addr_ptr, len, addr_type);
         // Only support AF_INET (type=2), 4-byte addresses.
         if addr_type != libc::AF_INET as u32 || len < 4 {
-            let mut sockets = self.shared.socket_mgr.lock_or_recover();
-            sockets.set_errno(SOCE_AFNOSUPPORT);
-            sockets.h_errno = super::tcpip_util::HOST_NOT_FOUND;
+            set_sock_error(SOCE_AFNOSUPPORT);
+            set_host_error(super::tcpip_util::HOST_NOT_FOUND);
             return 0;
         }
         let ip_bytes = self.read_guest_bytes(addr_ptr, 4);
         if ip_bytes.len() < 4 {
-            self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_FAULT);
+            set_sock_error(SOCE_FAULT);
             return 0;
         }
         let ip: [u8; 4] = [ip_bytes[0], ip_bytes[1], ip_bytes[2], ip_bytes[3]];
@@ -1892,7 +1890,7 @@ impl super::Loader {
             return match found {
                 Some((hostname, aliases)) => self.write_hostent(&hostname, &aliases, &[ip]),
                 None => {
-                    self.shared.socket_mgr.lock_or_recover().h_errno = error;
+                    set_host_error(error);
                     0
                 }
             };
@@ -1903,8 +1901,7 @@ impl super::Loader {
         match own.or_else(host) {
             Some((hostname, aliases)) => self.write_hostent(&hostname, &aliases, &[ip]),
             None => {
-                let mut sockets = self.shared.socket_mgr.lock_or_recover();
-                sockets.h_errno = super::tcpip_util::HOST_NOT_FOUND;
+                set_host_error(super::tcpip_util::HOST_NOT_FOUND);
                 0
             }
         }
@@ -1938,7 +1935,7 @@ impl super::Loader {
         if let Ok(own) = self.etc_service_by_name(&svc_name, &proto_str) {
             return match own {
                 Some((name, port, proto)) => self.write_servent_to_scratch(&name, port, &proto),
-                None => { self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_INVAL); 0 }
+                None => { set_sock_error(SOCE_INVAL); 0 }
             };
         }
         let c_name  = std::ffi::CString::new(svc_name.as_str()).unwrap_or_default();
@@ -1952,7 +1949,7 @@ impl super::Loader {
         let found = super::tcpip_util::host_service(|| unsafe { libc::getservbyname(c_name.as_ptr(), c_proto) });
         let Some((host_name, port, host_proto)) = found else {
             warn!("getservbyname(\"{}\") not found", svc_name);
-            self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_INVAL);
+            set_sock_error(SOCE_INVAL);
             return 0;
         };
         self.write_servent_to_scratch(&host_name, port, &host_proto)
@@ -1968,7 +1965,7 @@ impl super::Loader {
         if let Ok(own) = self.etc_service_by_port(port as i32, &proto_str) {
             return match own {
                 Some((name, port, proto)) => self.write_servent_to_scratch(&name, port, &proto),
-                None => { self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_INVAL); 0 }
+                None => { set_sock_error(SOCE_INVAL); 0 }
             };
         }
 
@@ -1981,7 +1978,7 @@ impl super::Loader {
         // SAFETY: the protocol is a live CString or NULL.
         let found = super::tcpip_util::host_service(|| unsafe { libc::getservbyport(port as i32, c_proto) });
         let Some((host_name, resolved_port, host_proto)) = found else {
-            self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_INVAL);
+            set_sock_error(SOCE_INVAL);
             return 0;
         };
         self.write_servent_to_scratch(&host_name, resolved_port, &host_proto)
@@ -2029,12 +2026,11 @@ impl super::Loader {
         let base = scratch.wrapping_add(SCRATCH_HOSTENT);
         match image(base, SCRATCH_HOSTENT_SIZE as usize) {
             Some(img) if scratch != 0 && self.guest_write_bytes(base, &img).is_some() => {
-                self.shared.socket_mgr.lock_or_recover().clear_errno();
                 debug!("  → hostent at 0x{:X}", base);
                 base
             }
             _ => {
-                self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_NOBUFS);
+                set_sock_error(SOCE_NOBUFS);
                 0
             }
         }
@@ -2050,7 +2046,7 @@ impl super::Loader {
     pub(crate) fn write_servent_to_scratch(&self, svc_name: &str, port: i32, proto_name: &str) -> u32 {
         let scratch = self.ensure_hostent_scratch();
         if scratch == 0 {
-            self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_NOBUFS);
+            set_sock_error(SOCE_NOBUFS);
             return 0;
         }
 
@@ -2088,11 +2084,10 @@ impl super::Loader {
         image.extend(host_proto.bytes().chain(std::iter::once(0)));
         // Warpine's own scratch block; a failure is reported as no buffer.
         if self.guest_write_bytes(servent_base, &image).is_none() {
-            self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_NOBUFS);
+            set_sock_error(SOCE_NOBUFS);
             return 0;
         }
 
-        self.shared.socket_mgr.lock_or_recover().clear_errno();
         debug!("  → servent at 0x{:X}, port={}", servent_base, i16::from_be(port as i16));
         servent_base
     }
@@ -2116,10 +2111,9 @@ impl super::Loader {
     fn translate_rc(&self, rc: i32, ok_val: u32) -> u32 {
         if rc != 0 {
             let e = errno_to_soce(last_errno());
-            self.shared.socket_mgr.lock_or_recover().set_errno(e);
+            set_sock_error(e);
             SOCK_ERROR
         } else {
-            self.shared.socket_mgr.lock_or_recover().clear_errno();
             ok_val
         }
     }
@@ -2130,7 +2124,7 @@ impl super::Loader {
     pub(crate) fn write_netent_to_scratch(&self, name: &str, net: u32) -> u32 {
         let scratch = self.ensure_hostent_scratch();
         if scratch == 0 {
-            self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_NOBUFS);
+            set_sock_error(SOCE_NOBUFS);
             return 0;
         }
         let base = scratch + SCRATCH_NETENT;
@@ -2143,10 +2137,9 @@ impl super::Loader {
         }
         image.extend(name.bytes().take(room).chain(std::iter::once(0)));
         if self.guest_write_bytes(base, &image).is_none() {
-            self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_NOBUFS);
+            set_sock_error(SOCE_NOBUFS);
             return 0;
         }
-        self.shared.socket_mgr.lock_or_recover().clear_errno();
         base
     }
 
@@ -2297,7 +2290,7 @@ mod tests {
             let waits = Loader { vm: loader.vm.clone(), shared: loader.shared.clone() };
             let t = std::thread::spawn(move || {
                 let rc = wait(&waits, s);
-                done.send((rc, waits.shared.socket_mgr.lock_or_recover().last_sock_errno.load(Ordering::Relaxed))).unwrap();
+                done.send((rc, sock_error())).unwrap();
             });
             // Until it waits, twice a slice.
             let started = std::time::Instant::now();
@@ -2306,7 +2299,7 @@ mod tests {
             std::thread::sleep(SELECT_POLL_SLICE * 2);
             assert!(ended.try_recv().is_err(), "it waits");
             assert_eq!(loader.so_close(s), SOCK_SUCCESS);
-            assert_eq!(ended.recv_timeout(std::time::Duration::from_secs(5)), Ok((SOCK_ERROR, SOCE_BADF)));
+            assert_eq!(ended.recv_timeout(std::time::Duration::from_secs(5)), Ok((SOCK_ERROR, SOCE_NOTSOCK)));
             t.join().unwrap();
             // The number is free for a socket that is not closed.
             let again = loader.so_socket(2, 2, 0);
@@ -2377,16 +2370,6 @@ mod tests {
     }
 
     #[test]
-    fn test_socket_manager_errno() {
-        let mgr = SocketManager::new();
-        assert_eq!(mgr.last_sock_errno.load(Ordering::Relaxed), 0);
-        mgr.set_errno(SOCE_CONNREFUSED);
-        assert_eq!(mgr.last_sock_errno.load(Ordering::Relaxed), SOCE_CONNREFUSED);
-        mgr.clear_errno();
-        assert_eq!(mgr.last_sock_errno.load(Ordering::Relaxed), 0);
-    }
-
-    #[test]
     fn test_socket_manager_remove_unknown_returns_none() {
         let mut mgr = SocketManager::new();
         assert!(mgr.remove(0xDEAD).is_none());
@@ -2411,7 +2394,7 @@ mod tests {
         let loader = Loader::new_mock();
         // soclose on an invalid handle → sets sock_errno to SOCE_BADF.
         loader.so_close(0xDEAD);
-        assert_eq!(loader.so_sock_errno(), SOCBASEERR + SOCE_BADF as u32);
+        assert_eq!(loader.so_sock_errno(), SOCBASEERR + SOCE_NOTSOCK as u32);
     }
 
     /// Sockets are close-on-exec: a child process started by DosExecPgm
@@ -2989,14 +2972,14 @@ mod tests {
         begin_call(MAIN_TID, true);
         let start = std::time::Instant::now();
         assert_eq!(loader.so_accept(h, 0, 0), SOCK_ERROR);
-        assert_eq!(loader.shared.socket_mgr.lock_or_recover().last_sock_errno.load(Ordering::Relaxed), SOCE_INTR);
+        assert_eq!(sock_error(), SOCE_INTR);
         assert!(start.elapsed() < std::time::Duration::from_secs(2), "it did not hang in accept");
         end_call();
         // Non-blocking: accept fails at once with the call's own error.
         loader.socket_fd(h).unwrap().set_nonblocking(true);
         begin_call(MAIN_TID, true);
         assert_eq!(loader.so_accept(h, 0, 0), SOCK_ERROR);
-        assert_ne!(loader.shared.socket_mgr.lock_or_recover().last_sock_errno.load(Ordering::Relaxed), SOCE_INTR, "not waited for");
+        assert_ne!(sock_error(), SOCE_INTR, "not waited for");
         end_call();
     }
 
@@ -3021,7 +3004,7 @@ mod tests {
         let sent = loader.so_send(h, 0x0200_0000, BIG, 0);
         assert!(sent > 0 && sent < BIG, "what fitted: {sent}");
         assert_eq!(loader.so_send(h, 0x0200_0000, BIG, 0), SOCK_ERROR, "no room left");
-        assert_eq!(loader.shared.socket_mgr.lock_or_recover().last_sock_errno.load(Ordering::Relaxed), SOCE_INTR);
+        assert_eq!(sock_error(), SOCE_INTR);
         assert!(start.elapsed() < std::time::Duration::from_secs(2));
         end_call();
         // SAFETY: closing the peer created above.
@@ -3046,7 +3029,7 @@ mod tests {
             if rc == SOCK_ERROR { break; }
         }
         assert_eq!(rc, SOCK_ERROR, "the buffer filled");
-        assert_eq!(loader.shared.socket_mgr.lock_or_recover().last_sock_errno.load(Ordering::Relaxed), SOCE_WOULDBLOCK);
+        assert_eq!(sock_error(), SOCE_WOULDBLOCK);
         assert!(start.elapsed() < std::time::Duration::from_secs(5), "never waited");
         // SAFETY: closing the peer created above.
         unsafe { libc::close(fds[1]) };
@@ -3123,6 +3106,58 @@ mod tests {
         assert!(loader.socket_fd(new).unwrap().modes().nonblocking, "the same properties as s");
     }
 
+    /// ADR-0251, decision 7: the errors the pages name, in the program's
+    /// numbers.
+    #[test]
+    fn socket_errors_are_the_pages_and_the_programs_numbers() {
+        let loader = Loader::new_mock();
+        let fails = |rc: u32, soce: i32, what: &str| {
+            assert_eq!(rc, SOCK_ERROR, "{what}");
+            assert_eq!(loader.so_sock_errno(), SOCBASEERR + soce as u32, "{what}");
+        };
+        let (buf, name, len) = (0x3000u32, 0x3100u32, 0x3200u32);
+        fails(loader.so_listen(77, 1), SOCE_NOTSOCK, "no such socket");
+        fails(loader.so_close(77), SOCE_NOTSOCK, "close of none");
+        fails(loader.so_socket(77, 1, 0), SOCE_PFNOSUPPORT, "an unknown protocol family");
+        let s = loader.so_socket(2, 1, 0);
+        assert_eq!(loader.so_sock_errno(), SOCBASEERR + SOCE_PFNOSUPPORT as u32, "a success leaves the error");
+        fails(loader.so_send(s, buf, 4, 0), SOCE_NOTCONN, "send, never connected");
+        fails(loader.so_recv(s, buf, 4, 0), SOCE_NOTCONN, "recv, never connected");
+        // A refused connection, by SO_ERROR: 10061, and then nothing.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let sin = |port: u16| [&[2u8, 0][..], &port.to_be_bytes(), &[127, 0, 0, 1], &[0; 8]].concat();
+        loader.guest_write_bytes(name, &sin(port)).unwrap();
+        loader.socket_fd(s).unwrap().set_nonblocking(true);
+        fails(loader.so_connect(s, name, 16), SOCE_INPROGRESS, "a connect that does not wait");
+        for _ in 0..200 {
+            let mut p = libc::pollfd { fd: loader.socket_fd(s).unwrap().as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+            // SAFETY: one live pollfd.
+            if unsafe { libc::poll(&mut p, 1, 50) } > 0 { break; }
+        }
+        loader.guest_write::<u32>(len, 4).unwrap();
+        assert_eq!(loader.so_getsockopt(s, OS2_SOL_SOCKET, OS2_SO_ERROR, 0xFFFF_0000, len), SOCK_ERROR);
+        assert_eq!(loader.so_getsockopt(s, OS2_SOL_SOCKET, OS2_SO_ERROR, buf, len), 0, "a bad address took nothing");
+        assert_eq!(loader.guest_read::<u32>(buf), Some(SOCBASEERR + SOCE_CONNREFUSED as u32));
+        assert_eq!(loader.so_getsockopt(s, OS2_SOL_SOCKET, OS2_SO_ERROR, buf, len), 0);
+        assert_eq!(loader.guest_read::<u32>(buf), Some(0), "once");
+        // A listening socket connects nowhere.
+        let l = loader.so_socket(2, 1, 0);
+        assert_eq!(loader.so_listen(l, 1), 0);
+        fails(loader.so_connect(l, name, 16), SOCE_OPNOTSUPP, "connect of a listener");
+        // A datagram socket with a peer takes no other address.
+        let d = loader.so_socket(2, 2, 0);
+        fails(loader.so_send(d, buf, 4, 0), SOCE_DESTADDRREQ, "no address");
+        assert_eq!(loader.so_sendto(d, buf, 4, 0, name, 16), 4);
+        assert_eq!(loader.so_connect(d, name, 16), 0);
+        fails(loader.so_sendto(d, buf, 4, 0, name, 16), SOCE_ISCONN, "an address and a peer");
+        // A WE program has errno.h's numbers.
+        loader.shared.we_program.store(true, Ordering::Relaxed);
+        assert_eq!(loader.so_listen(77, 1), SOCK_ERROR);
+        assert_eq!(sock_error(), SOCE_BADF);
+        assert_eq!(loader.so_socket(77, 1, 0), SOCK_ERROR);
+        assert_eq!(sock_error(), SOCE_AFNOSUPPORT);
+    }
+
     // ── Only Internet sockets reach the host ─────────────────────────────
 
     #[test]
@@ -3140,7 +3175,7 @@ mod tests {
     fn a_guest_cannot_open_or_reach_a_unix_socket() {
         let loader = Loader::new_mock();
         assert_eq!(loader.so_socket(1, 1, 0), SOCK_ERROR);
-        assert_eq!(loader.so_sock_errno(), SOCBASEERR + SOCE_AFNOSUPPORT as u32);
+        assert_eq!(loader.so_sock_errno(), SOCBASEERR + SOCE_PFNOSUPPORT as u32);
         // An Internet socket connecting to a sockaddr_un is refused before
         // the host sees it.
         let s = loader.so_socket(2, 1, 0);

@@ -286,7 +286,7 @@ impl super::Loader {
         let kept = matches!(op, WRPIO_READ | WRPIO_WRITE) && self.plain(handle, || NO_ERROR) != NO_ERROR;
         let kind = if file.is_some() { Some(super::doscalls::HandleTarget::File) } else { self.handle_target(handle) };
         let stream = match op {
-            WRPIO_RECV | WRPIO_SEND => self.so_fd(handle).map(Stream::Socket),
+            WRPIO_RECV | WRPIO_SEND => self.shared.socket_mgr.lock_or_recover().lookup(handle).map(Stream::Socket),
             _ if file.is_none() && matches!(self.handle_target(handle), Some(super::doscalls::HandleTarget::Pipe)) => {
                 match self.np_end(handle) {
                     Some((end, fh_state)) => Some(Stream::Named(end, fh_state)),
@@ -497,25 +497,25 @@ impl super::Loader {
         }
     }
 
-    /// What ends a background request's wait on `sock`: its queue's close or
-    /// the process's end (`SOCEINTR`), or the socket's close (`SOCEBADF`).
-    fn io_sock_ends(&self, sock: &super::sock_io::Sock, cancelled: &dyn Fn() -> bool) -> Option<i32> {
-        if cancelled() { return Some(super::tcpip::SOCE_INTR); }
-        self.shared.socket_mgr.lock_or_recover().is_closed(sock.as_raw_fd()).then_some(super::tcpip::SOCE_BADF)
+    /// How a background request waits on a socket: until its queue closes
+    /// or the process ends. It keeps its socket though the program closes
+    /// it meanwhile (ADR-0193 rule 1).
+    fn io_ends(cancelled: &dyn Fn() -> bool) -> Option<i32> {
+        cancelled().then_some(super::tcpip::SOCE_INTR)
     }
 
     /// A receive on a socket; its error is a socket error (`SOCE*`).
     fn io_recv(&self, req: &Request, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>, u32> {
-        let Some(Stream::Socket(sock)) = &req.stream else { return Err(super::tcpip::SOCE_NOTSOCK as u32) };
-        let ends = || self.io_sock_ends(sock, cancelled);
+        let Some(Stream::Socket(sock)) = &req.stream else { return Err(self.no_socket() as u32) };
+        let ends = || Self::io_ends(cancelled);
         let waiting = super::sock_io::Waiting { ends: &ends, background: true };
         sock.receive(req.len.min(super::tcpip::MAX_SOCKET_BUF), 0, waiting).map(|(data, _)| data).map_err(|e| e as u32)
     }
 
     /// A send on a socket, whole unless the connection fails partway.
     fn io_send(&self, req: &Request, cancelled: &dyn Fn() -> bool) -> Result<u32, u32> {
-        let Some(Stream::Socket(sock)) = &req.stream else { return Err(super::tcpip::SOCE_NOTSOCK as u32) };
-        let ends = || self.io_sock_ends(sock, cancelled);
+        let Some(Stream::Socket(sock)) = &req.stream else { return Err(self.no_socket() as u32) };
+        let ends = || Self::io_ends(cancelled);
         let waiting = super::sock_io::Waiting { ends: &ends, background: true };
         sock.send(&req.data, 0, None, waiting).map(|n| n as u32).map_err(|e| e as u32)
     }

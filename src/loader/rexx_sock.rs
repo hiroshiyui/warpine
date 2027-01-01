@@ -13,11 +13,11 @@
 use super::mutex_ext::MutexExt;
 use super::rexx::interp::{HostEntry, SockAddr, SockCall, SockReply};
 use super::sock_io::{Sock, Waiting, Way};
-use super::tcpip::{check_socket_kind, errno_to_soce, AF_INET, SOCE_INTR};
+use super::tcpip::{check_socket_kind, errno_to_soce, AF_INET, SOCE_INTR, SOCE_NOTSOCK};
 use super::SharedState;
 
-/// BSD's EBADF, as `errno_to_soce` gives it.
-const EBADF: u32 = 9;
+/// A number that is no socket, as SO32DLL's calls answer it.
+const ENOTSOCK: u32 = SOCE_NOTSOCK as u32;
 /// The resolver's HOST_NOT_FOUND.
 const HOST_NOT_FOUND: u32 = 1;
 /// The longest datagram or read taken at once.
@@ -77,7 +77,7 @@ pub fn perform(shared: &SharedState, stop: &dyn Fn() -> bool, call: SockCall) ->
     // What ends a wait on a socket: HALT, `so_cancel` or another thread's
     // close (the sockets are the process's, and its C code may use them).
     let ends = |sock: &Sock| {
-        let told = shared.socket_mgr.lock_or_recover().wait_ends(std::os::fd::AsRawFd::as_raw_fd(sock));
+        let told = shared.socket_mgr.lock_or_recover().wait_ends(std::os::fd::AsRawFd::as_raw_fd(sock), SOCE_NOTSOCK);
         told.or_else(|| stop().then_some(SOCE_INTR))
     };
     match call {
@@ -92,7 +92,7 @@ pub fn perform(shared: &SharedState, stop: &dyn Fn() -> bool, call: SockCall) ->
             }
         }
         SockCall::Bind { s, addr } | SockCall::Connect { s, addr } => {
-            let Some(sock) = fd_of(s) else { return fail(EBADF) };
+            let Some(sock) = fd_of(s) else { return fail(ENOTSOCK) };
             let fd = std::os::fd::AsRawFd::as_raw_fd(&*sock);
             let sa = sockaddr(addr);
             let len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
@@ -111,13 +111,13 @@ pub fn perform(shared: &SharedState, stop: &dyn Fn() -> bool, call: SockCall) ->
             }
         }
         SockCall::Listen { s, backlog } => {
-            let Some(sock) = fd_of(s) else { return fail(EBADF) };
+            let Some(sock) = fd_of(s) else { return fail(ENOTSOCK) };
             let fd = std::os::fd::AsRawFd::as_raw_fd(&*sock);
             // SAFETY: listen on our own descriptor.
             if unsafe { libc::listen(fd, backlog) } == 0 { ok(0) } else { fail(errno()) }
         }
         SockCall::Accept { s } => {
-            let Some(sock) = fd_of(s) else { return fail(EBADF) };
+            let Some(sock) = fd_of(s) else { return fail(ENOTSOCK) };
             let ends = || ends(&sock);
             match sock.retry(Way::Receive, 0, Waiting { ends: &ends, background: false }, || shared.socket_mgr.lock_or_recover().accept(&sock)) {
                 Ok((h, peer)) => SockReply { rc: i64::from(h), addr: from_bytes(&peer), ..Default::default() },
@@ -125,32 +125,32 @@ pub fn perform(shared: &SharedState, stop: &dyn Fn() -> bool, call: SockCall) ->
             }
         }
         SockCall::Send { s, data, flags } => {
-            let Some(sock) = fd_of(s) else { return fail(EBADF) };
+            let Some(sock) = fd_of(s) else { return fail(ENOTSOCK) };
             match sock.send(&data, flags as u32, None, Waiting { ends: &|| ends(&sock), background: false }) {
                 Ok(n) => ok(n as i64),
                 Err(e) => refused(e),
             }
         }
         SockCall::Recv { s, len, flags } => {
-            let Some(sock) = fd_of(s) else { return fail(EBADF) };
+            let Some(sock) = fd_of(s) else { return fail(ENOTSOCK) };
             match sock.receive(len.min(MAX_RECV), flags as u32, Waiting { ends: &|| ends(&sock), background: false }) {
                 Ok((data, _)) => SockReply { rc: data.len() as i64, data, ..Default::default() },
                 Err(e) => refused(e),
             }
         }
         SockCall::Shutdown { s, how } => {
-            let Some(sock) = fd_of(s) else { return fail(EBADF) };
+            let Some(sock) = fd_of(s) else { return fail(ENOTSOCK) };
             let fd = std::os::fd::AsRawFd::as_raw_fd(&*sock);
             // SAFETY: shutdown on our own descriptor.
             if unsafe { libc::shutdown(fd, how) } == 0 { ok(0) } else { fail(errno()) }
         }
         SockCall::Close { s } => {
             let fd = u32::try_from(s).ok().and_then(|h| shared.socket_mgr.lock_or_recover().remove(h));
-            let Some(fd) = fd else { return fail(EBADF) };
+            let Some(fd) = fd else { return fail(ENOTSOCK) };
             match super::tcpip::close_socket(fd) { Ok(()) => ok(0), Err(e) => fail(errno_to_soce(e).max(0) as u32) }
         }
         SockCall::PeerName { s } | SockCall::SockName { s } => {
-            let Some(sock) = fd_of(s) else { return fail(EBADF) };
+            let Some(sock) = fd_of(s) else { return fail(ENOTSOCK) };
             let fd = std::os::fd::AsRawFd::as_raw_fd(&*sock);
             // SAFETY: an all-zero sockaddr_in is valid; its size is passed.
             let mut sa: libc::sockaddr_in = unsafe { std::mem::zeroed() };

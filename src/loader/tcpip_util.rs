@@ -18,6 +18,7 @@ use log::debug;
 
 use super::inet_names::{dotted, expand_name, pack_name, parse_inet_addr, parse_inet_network, skip_name, INADDR_NONE, MAX_DNAME};
 use super::mutex_ext::MutexExt;
+use super::sock_errors::{host_error, set_host_error, set_sock_error};
 
 // ── Protocols ────────────────────────────────────────────────────────────────
 
@@ -291,7 +292,7 @@ impl super::Loader {
     /// tcp_h_errno: the resolver's last error (`HOST_NOT_FOUND` after a
     /// lookup that found nothing), as the `h_errno` macro reads it.
     pub fn net_tcp_h_errno(&self) -> u32 {
-        self.shared.socket_mgr.lock_or_recover().h_errno
+        host_error()
     }
 
     /// The program's own TCP/IP database file `%ETC%\<name>` (OS/2 TCP/IP
@@ -540,7 +541,7 @@ impl super::Loader {
         let (servers, _) = self.resolver_config();
         let stop = || self.interrupted() || self.shutting_down();
         let answer = super::resolver::exchange(msg, &servers, super::resolver::server_wait(), &stop);
-        if answer.is_none() { self.shared.socket_mgr.lock_or_recover().set_errno(super::tcpip::SOCE_TIMEDOUT); }
+        if answer.is_none() { set_sock_error(super::tcpip::SOCE_TIMEDOUT); }
         answer
     }
 
@@ -560,7 +561,7 @@ impl super::Loader {
     /// type, `TRY_AGAIN` without an answer, `NO_RECOVERY` for other errors).
     fn res_query_name(&self, name: &str, class: u32, qtype: u32, answer: u32, anslen: u32) -> u32 {
         let id = super::resolver::random_query_id();
-        let set = |e: u32| { self.shared.socket_mgr.lock_or_recover().h_errno = e; u32::MAX };
+        let set = |e: u32| { set_host_error(e); u32::MAX };
         let Some(q) = super::resolver::make_query(id, name.as_bytes(), class as u16, qtype as u16) else { return set(NO_RECOVERY) };
         let Some(a) = self.res_exchange(&q) else { return set(TRY_AGAIN) };
         let n = a.len().min(anslen as usize);
@@ -819,23 +820,31 @@ impl super::Loader {
 
     /// The guest `iovec`s at `iov`: (base, len) each, at most `MAX_IOVEC`
     /// and `MAX_SOCKET_BUF` bytes in all.
-    fn net_iovecs(&self, iov: u32, count: u32) -> Option<Vec<(u32, u32)>> {
-        if count == 0 || count > MAX_IOVEC { return None; }
+    /// `Err` holds the socket error: `SOCEINVAL` for a bad count or sum,
+    /// `SOCEFAULT` for an array that cannot be read.
+    fn net_iovecs(&self, iov: u32, count: u32) -> Result<Vec<(u32, u32)>, i32> {
+        use super::tcpip::{SOCE_FAULT, SOCE_INVAL};
+        if count == 0 || count > MAX_IOVEC { return Err(SOCE_INVAL); }
         let mut out = Vec::new();
         let mut total = 0u64;
         for i in 0..count {
-            let at = iov.checked_add(i * IOVEC_SIZE)?;
-            let (base, len) = (self.guest_read::<u32>(at)?, self.guest_read::<u32>(at.wrapping_add(4))?);
+            let at = iov.checked_add(i * IOVEC_SIZE).ok_or(SOCE_FAULT)?;
+            let (Some(base), Some(len)) = (self.guest_read::<u32>(at), self.guest_read::<u32>(at.wrapping_add(4))) else { return Err(SOCE_FAULT) };
             total += u64::from(len);
-            if total > super::tcpip::MAX_SOCKET_BUF as u64 { return None; }
+            if total > super::tcpip::MAX_SOCKET_BUF as u64 { return Err(SOCE_INVAL); }
             out.push((base, len));
         }
-        Some(out)
+        Ok(out)
+    }
+
+    /// Whether the program may write every buffer of `vecs`.
+    fn net_iovecs_writable(&self, vecs: &[(u32, u32)]) -> bool {
+        vecs.iter().all(|&(base, len)| len == 0 || self.guest_output_ok(base, len as usize))
     }
 
     /// writev: send the `iovec`s' bytes as one `send`.
     pub fn net_writev(&self, s: u32, iov: u32, count: u32) -> u32 {
-        let Some(vecs) = self.net_iovecs(iov, count) else { return self.socket_failure(super::tcpip::SOCE_INVAL) };
+        let vecs = match self.net_iovecs(iov, count) { Ok(v) => v, Err(e) => return self.socket_failure(e) };
         let mut data = Vec::new();
         for (base, len) in vecs {
             let Some(part) = self.guest_read_buffer(base, len as usize) else {
@@ -877,12 +886,12 @@ impl super::Loader {
     /// what was sent. Warpine's own (unverified): access rights
     /// (`msg_accrightslen` not 0) are `SOCEOPNOTSUPP`.
     pub fn net_sendmsg(&self, s: u32, msg: u32, flags: u32) -> u32 {
-        use super::tcpip::{SOCE_FAULT, SOCE_INVAL, SOCE_OPNOTSUPP};
+        use super::tcpip::{SOCE_FAULT, SOCE_OPNOTSUPP};
         let Some(m) = self.net_msghdr(msg) else { return self.socket_failure(SOCE_FAULT) };
         let w = |off: u32| m[(off / 4) as usize];
         if w(MSGHDR_ACCRIGHTSLEN) != 0 { return self.socket_failure(SOCE_OPNOTSUPP); }
         let (iov, count) = (w(MSGHDR_IOV), w(MSGHDR_IOVLEN));
-        let Some(vecs) = self.net_iovecs(iov, count) else { return self.socket_failure(SOCE_INVAL) };
+        let vecs = match self.net_iovecs(iov, count) { Ok(v) => v, Err(e) => return self.socket_failure(e) };
         let mut data = Vec::new();
         for &(base, len) in &vecs {
             let Some(part) = self.guest_read_buffer(base, len as usize) else { return self.socket_failure(SOCE_FAULT) };
@@ -908,11 +917,18 @@ impl super::Loader {
     /// Warpine's own (unverified): no access rights are received
     /// (`msg_accrightslen` set to 0).
     pub fn net_recvmsg(&self, s: u32, msg: u32, flags: u32) -> u32 {
-        use super::tcpip::{SOCE_FAULT, SOCE_INVAL};
+        use super::tcpip::SOCE_FAULT;
         let Some(m) = self.net_msghdr(msg) else { return self.socket_failure(SOCE_FAULT) };
         let w = |off: u32| m[(off / 4) as usize];
         let (iov, count) = (w(MSGHDR_IOV), w(MSGHDR_IOVLEN));
-        let Some(vecs) = self.net_iovecs(iov, count) else { return self.socket_failure(SOCE_INVAL) };
+        let vecs = match self.net_iovecs(iov, count) { Ok(v) => v, Err(e) => return self.socket_failure(e) };
+        // Every output before the datagram is taken (ADR-0193 rule 6).
+        let (name, namelen) = (w(MSGHDR_NAME), w(MSGHDR_NAMELEN));
+        let name_room = (namelen as usize).min(super::tcpip::MAX_GUEST_SOCKADDR);
+        if !self.net_iovecs_writable(&vecs) || !self.guest_output_ok(iov, count as usize * IOVEC_SIZE as usize)
+            || !self.guest_output_ok(msg, MSGHDR_SIZE) || (name != 0 && name_room > 0 && !self.guest_output_ok(name, name_room)) {
+            return self.socket_failure(SOCE_FAULT);
+        }
         let total: u32 = vecs.iter().map(|v| v.1).sum();
         let (data, from) = match self.socket_recv_from(s, total as usize, flags) {
             Ok(r) => r,
@@ -926,7 +942,6 @@ impl super::Loader {
             if rest.is_empty() { break; }
         }
         if !self.net_advance_iovecs(iov, &vecs, data.len() as u32) { return self.socket_failure(SOCE_FAULT); }
-        let (name, namelen) = (w(MSGHDR_NAME), w(MSGHDR_NAMELEN));
         if name != 0 {
             let cut = from.len().min(namelen as usize);
             if self.guest_write_bytes(name, &from[..cut]).is_none()
@@ -942,7 +957,8 @@ impl super::Loader {
 
     /// readv: one `recv` of up to the `iovec`s' total, spread over them.
     pub fn net_readv(&self, s: u32, iov: u32, count: u32) -> u32 {
-        let Some(vecs) = self.net_iovecs(iov, count) else { return self.socket_failure(super::tcpip::SOCE_INVAL) };
+        let vecs = match self.net_iovecs(iov, count) { Ok(v) => v, Err(e) => return self.socket_failure(e) };
+        if !self.net_iovecs_writable(&vecs) { return self.socket_failure(super::tcpip::SOCE_FAULT); }
         let total: u32 = vecs.iter().map(|v| v.1).sum();
         let data = match self.socket_recv_bytes(s, total as usize) {
             Ok(d) => d,
