@@ -18,18 +18,11 @@ Every item below serves these goals, in this order:
 
 ADR-0243 says what 1.0 promises, and `targets/api_marks.toml` marks each call. What makes the promise true, in this order:
 
-- [ ] **69 missing calls that cannot wait until after 1.0** (`before 1.0` in `targets/missing_calls.toml`, ADR-0245), each with its area:
-  6 of the kernel and its sessions, 15 of windows, 48 of drawing (kept segments the largest part); and in `[WE]` 14 that only WE programs lack.
 - [ ] **Two DLLs that import from each other:** what the one loaded second needs of the first counts as missing, so a WE pair is refused and a 32-bit one ends at the call. OS/2 links them.
-- [ ] **25 stable calls are in no header** (`NO_PROTOTYPE` in `src/bin/gen_api/record.rs`):
-  five of UCONV, `bsdselect` and 19 of TCPIP32.
-  Each gets a prototype, or is no longer marked stable.
-- [ ] **The record's gaps:** the bodies of inline functions (the VIO, KBD and MOU wrappers), and the C++ headers.
 - [ ] **What the lists of errors left open** (`targets/call_errors.toml`, `targets/libc_errors.toml`): a stub that reports success for nothing done should fail instead.
   - [ ] **Found by the calls under abuse** (ADR-0244 addendum):
     - messages to controls with wrong parameters are not made yet (`WinSendMsg` to list boxes, entry fields, containers …);
     - reads of less than 64 KB from memory the program does not have give old bytes or zeros instead of failing, but in `DosWrite`;
-    - `WinFillRect` and `WinInvertRect` with an empty rectangle draw a row of pels;
     - how often a process holds a shared block that it got several times (once, ADR-0049).
   - [ ] **Two answers that differ from the reference:**
     - `DosResetBuffer` on a named pipe returns at once; it should wait until the other end has read everything. That needs a counter both ends share:

@@ -93,7 +93,7 @@ the segment calls' prototypes, `DM_*`, `GPIT_*` and the segment errors, ADR-0201
 - [Web Content Accessibility Guidelines (WCAG) 2.2](https://www.w3.org/TR/WCAG22/) (W3C) — the primary accessibility rules (ADR-0208):
   the [relative luminance](https://www.w3.org/TR/WCAG22/#dfn-relative-luminance) and [contrast ratio](https://www.w3.org/TR/WCAG22/#dfn-contrast-ratio) definitions in `gui/contrast.rs`,
   success criteria 1.4.3 (4.5:1, 3:1 for large text), 1.4.11 (3:1 for marks), 1.4.1, 2.1.1 and 2.4.7 for the Shell's palettes.
-- [Open Watcom](https://github.com/open-watcom/open-watcom-v2) — its OS/2 headers and import libraries give the ordinal table ([`doc/os2_ordinals.md`](os2_ordinals.md)) and, in `os2/pmstddlg.h`, the values of the drop messages the SDK took from it (`DM_RENDERPREPARE` and others, round nine follow-ups);
+- [Open Watcom](https://github.com/open-watcom/open-watcom-v2) — its OS/2 headers and import libraries give the ordinal table ([`doc/os2_ordinals.md`](os2_ordinals.md)) and, in `os2/pmstddlg.h`, the values of the drop messages the SDK took from it (`DM_RENDERPREPARE` and others, round nine follow-ups), and in `uconv.h`, `netdb.h`, `arpa/inet.h`, `sys/socket.h` and `sys/ioctl.h` the prototypes of the rest of UCONV and of TCPIP32's own calls;
   its compiler builds the test programs; its IPF compiler's [`wipfc` sources](https://github.com/open-watcom/open-watcom-v2/tree/master/bld/wipfc/cpp) and output give the INF / HLP layouts (ADR-0132,
   ADR-0146).
 - The PM Reference on printers (round seventy-four, ADR-0238):

@@ -180,7 +180,8 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   `inet_pton` / `inet_ntop` (RFC 5952's form), `in6addr_loopback`, `getaddrinfo` / `getnameinfo` / `freeaddrinfo` / `gai_strerror` and their errors, then (where the host has `::1`) `AF_INET6` TCP with `sockaddr_in6` and `IPV6_V6ONLY`, and an IPv4 datagram arriving at a dual-stack socket as a v4-mapped address; 21 checks *Calls:*
   inet_pton, inet_ntop, getaddrinfo, freeaddrinfo, getnameinfo, gai_strerror, socket, setsockopt (IPV6_V6ONLY), bind, getsockname, listen, connect, accept, send, recv, sendto, recvfrom, soclose
 - **c_socket_test** — The TCP/IP calls through the SDK's socket headers, built by GCC or clang and linked by name (ADR-0123, ADR-0173):
-  utilities, then a loopback TCP connection with `select` and `os2_select`, the interface list (`SIOCGIFCONF`, `SIOCGIFFLAGS`, `SIOCGIFMTU`); 24 checks *Calls:*
+  utilities, then a loopback TCP connection with `select` and `os2_select`, the interface list (`SIOCGIFCONF`, `SIOCGIFFLAGS`, `SIOCGIFMTU`), and TCPIP32's own calls; 35 checks *Calls:*
+  inet_aton, inet_neta, inet_net_ntop, inet_net_pton, inet_nsap_addr, inet_nsap_ntoa, gethostbyname2, herror, hstrerror, tcp_h_errno1, sock_strerror, socketpair, send_file, accept_and_recv, os2_ioctl, __TCPFDIsSet,
   sock_init, socket, setsockopt, bind, getsockname, listen, connect, accept, writev, select (`FD_SET` / `FD_ISSET`), ioctl (FIONREAD, FIONBIO), readv, send, recv, sock_errno (SOCEWOULDBLOCK), soclose, inet_addr, inet_ntoa, inet_makeaddr, inet_netof / inet_lnaof, htons / ntohs, getprotobyname, dn_comp / dn_expand
 - **pm_icon_library_test** — Warpine's icon library (ADR-0164):
   Breeze icons by name through `WrpLoadIcon` (WARPINE.11, by `DosQueryProcAddr`) at 32 and 16 pels (read back as the hot spot), an alias name, an unknown name failing with `PMERR_RESOURCE_NOT_FOUND`, `WinDestroyPointer`;
@@ -559,8 +560,9 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   run with `--language zh_TW --country JP --codepage 1208`, its texts are Taiwanese Mandarin, its dates and money Japanese; it reads `LANG` and `LC_…` in its environment, asks for each aspect, previews another locale and changes the session's, a bad text refused whole.
   `we.mk` builds it as a WE program. 21 ok/FAIL lines *Calls:* WrpSetSessionLocale, WrpQueryLocale, WrpQueryLocaleInfo, DosQueryCtryInfo, DosScanEnv
 - **uni_test** — LIBUNI (ADR-0234, 0235), for a reader of Taiwanese Mandarin in Japan (`--language zh_TW --country JP --codepage 1208`):
-  the environment's six locales and their name, items, `UniLconv`, tokens, the list of locales, names of languages and countries, what characters are, case with Turkish's i, transforms, the string calls, and dates, money, numbers and sorting in Chinese, Japanese and German.
-  `we.mk` builds it as a WE program. 64 ok/FAIL lines *Calls:*
+  the environment's six locales and their name, items, `UniLconv`, tokens, the list of locales, names of languages and countries, what characters are, case with Turkish's i, transforms, the string calls, and dates, money, numbers and sorting in Chinese, Japanese and German; UCONV's names, whole strings and attributes.
+  `we.mk` builds it as a WE program. 72 ok/FAIL lines *Calls:*
+  UniMapCpToUcsCp, UniStrToUcs, UniStrFromUcs, UniQueryUconvObject, UniSetUconvObject,
   UniStrftime, UniStrfmon, UniStrcoll, UniCreateLocaleObject, UniQueryLocaleItem, UniQueryLocaleInfo, UniQueryCharType, UniScanForAttr, UniTransformStr, UniStrupr
 - **nls_test** — National Language Support, the currency by code page *Calls:* DosQueryCtryInfo, DosQueryCp, DosMapCase, DosQueryDBCSEnv, DosQueryCollate
 - **screen_test** — VIO screen buffer and cursor *Calls:* VioGetMode, VioSetCurPos, VioWrtTTY
@@ -1266,7 +1268,7 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
 - **socket44_test** — Sockets from a program built with Open Watcom's own OS/2 TCP/IP headers (`h/os2/sys/socket.h`, `netinet/in.h`:
   BSD 4.4's `sin_len` and 8-bit `sin_family`), linked with Open Watcom's `tcpip32.lib`, so its calls go through TCPIP32 (ADR-0182):
   bind, connect and accept over loopback, `select` and `FD_ISSET` on the headers' count-and-array `fd_set`, `inet_aton`, addresses given back in that layout, an `AF_UNIX` address refused, `IP_TTL` and `SO_RCVTIMEO` by the headers' numbers (a `recv` timing out), `SIOCGIFCONF` listing the loopback, `AF_INET6` = 24 (ADR-0181);
-  TCPIP32's own calls (step 3), `os2_ioctl`'s tables in the headers' packed records (`ifmib`, `rtentries`, `oarptab`; `SIOSTATSO` refused) and `inet_net_*` of `AF_INET6`; ok/FAIL lines *Calls:*
+  TCPIP32's own calls (step 3), `os2_ioctl`'s tables in the headers' packed records (`ifmib`, `rtentries`, `oarptab`; `SIOSTATSO` refused) `inet_net_*` of `AF_INET6`, and `h_errno` as the headers read and set it; ok/FAIL lines *Calls:*
   socket, bind, getsockname, listen, connect, accept, select, __TCPFDIsSet, send, recv, inet_aton, setsockopt, getsockopt, ioctl (SIOCGIFCONF), os2_ioctl, inet_net_pton, inet_net_ntop, soclose, sock_errno (TCPIP32)
 - **socket_test** — TCP/IP smoke test over loopback through SO32DLL and TCP32DLL loaded with DosLoadModule, their calls found by TCP/IP 4.0's public ordinals (ADR-0173):
   socket, options, bind, listen, select, os2_select, bsdselect on BSD bit masks, socket numbers from 1 with a closed one given again (ADR-0183), connect, accept, send / recv, so_cancel (a thread woken from recv), the socket list, name lookup *Calls:*

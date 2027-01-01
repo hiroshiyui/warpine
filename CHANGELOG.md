@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+- **Every stable call is declared.** The SDK's headers have the rest of UCONV (`UniMapCpToUcsCp`, `UniStrToUcs`, `UniStrFromUcs`, `UniQueryUconvObject`, `UniSetUconvObject`) and TCPIP32's own calls (`inet_aton`, `socketpair`, `send_file`, `accept_and_recv`, `gethostbyname2`, `os2_ioctl` …).
+- **WE programs have the whole of UCONV.**
+- **The record of what is promised** holds the bodies of the headers' inline functions and the C++ headers too, so that a change of them is seen.
+
+### Changed
+- `bsdselect` (SO32DLL) and `tcpip32_set_errno` are provisional: no public page or header describes them.
+- `UniStrToUcs` and `UniStrFromUcs` refuse a negative size, and `UniStrToUcs` no longer cuts a character of two UniChars in half.
+- `DosError` is no longer listed as a stub: it does what it says since 0.9.0.
+
+### Fixed
+- **`h_errno` in a program built with Open Watcom** read address 1 after a failed look-up: TCPIP32's `tcp_h_errno1` gave the number instead of its place.
+- **A program built with Warpine's SDK that used one of TCPIP32's own calls** got its next socket addresses in another layout.
+
 ## [0.9.0] - 2027-01-01
 
 The calls that Warpine promises to keep do what their documentation says, and say what went wrong when they fail: files, processes, semaphores, windows, controls, drawing, printing, the text console, sockets and the C library.

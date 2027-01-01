@@ -4650,7 +4650,7 @@ The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named
 The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is:
 on a busy disk a session waits for it.
 
-The unit tests (5342: 5048 warpine + 62 `gen_api` + 60 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 23 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (5346: 5050 warpine + 64 `gen_api` + 60 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 23 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -5166,7 +5166,7 @@ Ordinal-based and name-based export maps. `DllManager` in `SharedState`. `jpos2d
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 5342 unit tests, 748 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 5346 unit tests, 748 integration tests, compatibility report (`warpine --compat`).
 
 ---
 
@@ -5203,9 +5203,10 @@ Subcommands:
   - `gen-record` adds what is new. A line that changed or is missing is a broken promise: both commands name it and write nothing.
     If it is meant, delete the line by hand and run `gen-record`: the diff then shows it. An ordinal that is given up stays as `MODULE.N NAME gone: why`.
   - A constant of a header that is not stable is stable when `[constants]` in `api_marks.toml` names it, or when `sdk/libc` uses it. A structure is when a stable prototype or structure names it.
-  - `NO_PROTOTYPE` lists the stable calls that no header declares yet; it may only get shorter.
+  - A stable call that no header declares fails.
   - A macro that is an expression for one kind of program and mere text for the other fails: it names something the other lacks.
-  - Not recorded: the bodies of inline functions, and the C++ headers.
+  - What a program compiles into itself is recorded as its text after the preprocessor (`record_cxx.rs`): an inline function's body (`inline FD_ISSET = { … }`), and each declaration of the C++ headers (`c++ std::exception::what: … = …`), a class with its size and the order of its fields and virtual functions.
+  - Not recorded: `const` or `volatile` of a pointer itself, and what a C header says to C++ alone.
 - `gen-we-calls` / `check-we-calls` — write (or check) `src/loader/we_calls.rs`, the calls WE programs may make (ADR-0180), from the SDK headers (`src/bin/gen_api/we_calls.rs`).
   Every `APIENTRY` prototype's parameters are classified by the headers' typedefs and structures:
   a 32-bit value; a pointer to data laid out alike in 32- and 64-bit code (bytes, scalars, structures of them), checked below 4 GB; a pointer to a data or code pointer the call writes (the calls of `POINTER_OUT_CALLS`;

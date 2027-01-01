@@ -164,3 +164,14 @@ A name's type is written resolved (`HWND` is `u32`), so a changed typedef shows 
 
 **Tests:**
 `record.rs`'s `a_record_reads_as_it_was_written`, `what_is_new_is_counted_only`, `what_changed_or_went_away_is_named`, `a_change_of_a_header_or_a_mark_breaks_the_record`, `a_missing_record_is_an_error`; `gen_api`'s `what_is_promised_is_kept`; `old_programs_still_run`, `every_release_kept_is_run`.
+
+## Addendum (2027-01-01): what is promised is declared and recorded
+
+1. **No stable call is without a prototype.** UCONV's five and 17 of TCPIP32's are in the headers now, `bsdselect` and `tcpip32_set_errno` are provisional (ADR-0182 addendum). `NO_PROTOTYPE` is gone: such a call fails the check.
+2. **What a program compiles into itself is recorded as its text:** the body of each inline function of a stable header (`inline`), and each declaration of the C++ headers (`c++`), with the sizes of their classes and the order of their fields and virtual functions.
+   The text is that after the preprocessor: no comments or line ends, and constants and macros as what they stand for. An old program keeps the old text; a new text must still do what it did with the same calls, so that a change is a line a reviewer sees.
+3. **UCONV is whole for WE programs,** by the handlers of 32-bit programs, which now take their pointers at both widths.
+
+**Left out:** `const` or `volatile` of a pointer itself, and what a C header says to C++ alone.
+
+**Tests:** `record_cxx.rs`'s `a_text_is_tidied_without_touching_its_strings`, `a_change_of_a_cxx_header_shows`; `samples/uni_test` as a 32-bit and a WE program.
