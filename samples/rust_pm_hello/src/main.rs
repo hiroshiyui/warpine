@@ -56,7 +56,8 @@ unsafe extern "C" fn client_proc(hwnd: sys::HWND, msg: sys::ULONG, mp1: sys::MPA
             pm::post(hwnd, sys::WM_QUIT);
             core::ptr::null_mut()
         }
-        _ => pm::default(hwnd, msg, mp1, mp2),
+        // SAFETY: the message's own parameters.
+        _ => unsafe { pm::default(hwnd, msg, mp1, mp2) },
     }
 }
 

@@ -851,8 +851,13 @@ pub mod pm {
     }
 
     /// The default processing of a message (`WinDefWindowProc`).
-    pub fn default(hwnd: sys::HWND, msg: sys::ULONG, mp1: sys::MPARAM, mp2: sys::MPARAM) -> sys::MRESULT {
-        // SAFETY: the message's own parameters, passed on.
+    ///
+    /// # Safety
+    ///
+    /// The parameters are those of a message the procedure was called with,
+    /// or what such a message takes (see [`send`]).
+    pub unsafe fn default(hwnd: sys::HWND, msg: sys::ULONG, mp1: sys::MPARAM, mp2: sys::MPARAM) -> sys::MRESULT {
+        // SAFETY: the caller's promise.
         unsafe { sys::WinDefWindowProc(hwnd, msg, mp1, mp2) }
     }
 
@@ -932,10 +937,26 @@ pub mod pm {
     }
 
     /// Send `msg` to `hwnd` and wait for its result (`WinSendMsg`).
-    pub fn send(hwnd: sys::HWND, msg: sys::ULONG, mp1: sys::MPARAM, mp2: sys::MPARAM) -> sys::MRESULT {
-        // SAFETY: plain values; a message whose parameters are pointers is
-        // the caller's to get right, as in C.
+    ///
+    /// # Safety
+    ///
+    /// `mp1` and `mp2` are what the message takes: a parameter that is an
+    /// address leads to what its receiver reads and writes there. The
+    /// controls' own types ([`Mle`], …) send their messages without this.
+    pub unsafe fn send(hwnd: sys::HWND, msg: sys::ULONG, mp1: sys::MPARAM, mp2: sys::MPARAM) -> sys::MRESULT {
+        // SAFETY: the caller's promise.
         unsafe { sys::WinSendMsg(hwnd, msg, mp1, mp2) }
+    }
+
+    /// `send`, for the functions here: each gives its message what it takes.
+    fn ask(hwnd: sys::HWND, msg: sys::ULONG, mp1: sys::MPARAM, mp2: sys::MPARAM) -> sys::MRESULT {
+        // SAFETY: as said, from this module alone.
+        unsafe { send(hwnd, msg, mp1, mp2) }
+    }
+
+    /// Click `button`, as a user does (`BM_CLICK`).
+    pub fn click(button: sys::HWND) {
+        ask(button, sys::BM_CLICK, mp_from_long(1), core::ptr::null_mut());
     }
 
     /// Set `hwnd`'s text (a frame's title, a control's label or content).
@@ -990,7 +1011,7 @@ pub mod pm {
         /// The number of its own items, not its submenus'
         /// (`MM_QUERYITEMCOUNT`).
         pub fn item_count(&self) -> u32 {
-            long_from_mp(send(self.0, sys::MM_QUERYITEMCOUNT, core::ptr::null_mut(), core::ptr::null_mut()))
+            long_from_mp(ask(self.0, sys::MM_QUERYITEMCOUNT, core::ptr::null_mut(), core::ptr::null_mut()))
         }
 
         /// Item `id`'s text, with its `~` mnemonic marker, into `buf`: the
@@ -998,17 +1019,17 @@ pub mod pm {
         pub fn item_text<'b>(&self, id: u16, buf: &'b mut [u8]) -> &'b [u8] {
             let max = u16::try_from(buf.len()).unwrap_or(u16::MAX);
             // The text and its NUL go into `buf`, at most `max` bytes.
-            let n = long_from_mp(send(self.0, sys::MM_QUERYITEMTEXT, mp_from_2short(id, max), buf.as_mut_ptr().cast()));
+            let n = long_from_mp(ask(self.0, sys::MM_QUERYITEMTEXT, mp_from_2short(id, max), buf.as_mut_ptr().cast()));
             &buf[..(n as usize).min(buf.len())]
         }
 
         fn set_attr(&self, id: u16, mask: u32, on: bool) -> bool {
             let value = if on { mask } else { 0 };
-            long_from_mp(send(self.0, sys::MM_SETITEMATTR, mp_from_2short(id, 1), mp_from_2short(mask as u16, value as u16))) != 0
+            long_from_mp(ask(self.0, sys::MM_SETITEMATTR, mp_from_2short(id, 1), mp_from_2short(mask as u16, value as u16))) != 0
         }
 
         fn attr(&self, id: u16, mask: u32) -> bool {
-            long_from_mp(send(self.0, sys::MM_QUERYITEMATTR, mp_from_2short(id, 1), mp_from_long(mask))) & mask != 0
+            long_from_mp(ask(self.0, sys::MM_QUERYITEMATTR, mp_from_2short(id, 1), mp_from_long(mask))) & mask != 0
         }
 
         /// Check or uncheck item `id` (`MIA_CHECKED`).
@@ -1036,7 +1057,7 @@ pub mod pm {
         pub fn push_item(&self, id: u16, text: &CStr) -> Option<u16> {
             let item = sys::MENUITEM { iPosition: sys::MIT_END as i16, afStyle: sys::MIS_TEXT as u16, afAttribute: 0, id,
                                        hwndSubMenu: 0, hItem: 0 };
-            let at = long_from_mp(send(self.0, sys::MM_INSERTITEM, mp_from_ptr(&item as *const sys::MENUITEM),
+            let at = long_from_mp(ask(self.0, sys::MM_INSERTITEM, mp_from_ptr(&item as *const sys::MENUITEM),
                                        mp_from_ptr(text.as_ptr()))) as u16 as i16;
             u16::try_from(at).ok()
         }
@@ -1045,21 +1066,21 @@ pub mod pm {
         /// too): the program's own value, pointer-sized (ADR-0214), so a
         /// pointer fits at either width.
         pub fn set_item_handle(&self, id: u16, handle: usize) -> bool {
-            long_from_mp(send(self.0, sys::MM_SETITEMHANDLE, mp_from_long(u32::from(id)), handle as sys::MPARAM)) != 0
+            long_from_mp(ask(self.0, sys::MM_SETITEMHANDLE, mp_from_long(u32::from(id)), handle as sys::MPARAM)) != 0
         }
 
         /// Item `id`'s handle (`MM_QUERYITEM`'s `hItem`, searched in
         /// submenus too), whole; `None` for no such item.
         pub fn item_handle(&self, id: u16) -> Option<usize> {
             let mut item = sys::MENUITEM { iPosition: 0, afStyle: 0, afAttribute: 0, id: 0, hwndSubMenu: 0, hItem: 0 };
-            let found = long_from_mp(send(self.0, sys::MM_QUERYITEM, mp_from_2short(id, 1),
+            let found = long_from_mp(ask(self.0, sys::MM_QUERYITEM, mp_from_2short(id, 1),
                                           mp_from_ptr(core::ptr::addr_of_mut!(item).cast_const())));
             (found != 0).then_some(item.hItem as usize)
         }
 
         /// Item `id`'s text (`MM_SETITEMTEXT`, searched in submenus too).
         pub fn set_item_text(&self, id: u16, text: &CStr) -> bool {
-            long_from_mp(send(self.0, sys::MM_SETITEMTEXT, mp_from_long(u32::from(id)), mp_from_ptr(text.as_ptr()))) != 0
+            long_from_mp(ask(self.0, sys::MM_SETITEMTEXT, mp_from_long(u32::from(id)), mp_from_ptr(text.as_ptr()))) != 0
         }
 
         /// Remove item `id`, a submenu of its own destroyed with it
@@ -1067,7 +1088,7 @@ pub mod pm {
         /// this menu itself then has (unchanged when the item was in a
         /// submenu, or was not found).
         pub fn delete_item(&self, id: u16) -> u32 {
-            u32::from(short1_from_mp(send(self.0, sys::MM_DELETEITEM, mp_from_2short(id, 1), core::ptr::null_mut())))
+            u32::from(short1_from_mp(ask(self.0, sys::MM_DELETEITEM, mp_from_2short(id, 1), core::ptr::null_mut())))
         }
 
         /// The program's menu resource `id` as a menu of its own, to show
@@ -1168,8 +1189,13 @@ pub mod pm {
 
     /// The default processing of a dialog's message (`WinDefDlgProc`): a
     /// push button's `WM_COMMAND` dismisses the dialog with its id.
-    pub fn default_dialog(dialog: sys::HWND, msg: sys::ULONG, mp1: sys::MPARAM, mp2: sys::MPARAM) -> sys::MRESULT {
-        // SAFETY: the message's own parameters, passed on.
+    ///
+    /// # Safety
+    ///
+    /// The parameters are those of a message the procedure was called with,
+    /// or what such a message takes (see [`send`]).
+    pub unsafe fn default_dialog(dialog: sys::HWND, msg: sys::ULONG, mp1: sys::MPARAM, mp2: sys::MPARAM) -> sys::MRESULT {
+        // SAFETY: the caller's promise.
         unsafe { sys::WinDefDlgProc(dialog, msg, mp1, mp2) }
     }
 
@@ -1189,8 +1215,12 @@ pub mod pm {
     }
 
     /// Send `msg` to `dialog`'s item `id` (`WinSendDlgItemMsg`).
-    pub fn send_item(dialog: sys::HWND, id: u32, msg: sys::ULONG, mp1: sys::MPARAM, mp2: sys::MPARAM) -> sys::MRESULT {
-        // SAFETY: as in `send`.
+    ///
+    /// # Safety
+    ///
+    /// As for [`send`].
+    pub unsafe fn send_item(dialog: sys::HWND, id: u32, msg: sys::ULONG, mp1: sys::MPARAM, mp2: sys::MPARAM) -> sys::MRESULT {
+        // SAFETY: the caller's promise.
         unsafe { sys::WinSendDlgItemMsg(dialog, id, msg, mp1, mp2) }
     }
 
@@ -1215,39 +1245,39 @@ pub mod pm {
         /// `MLM_INSERT`: `text` in place of the selection, at the cursor;
         /// how many characters went in.
         pub fn insert(self, text: &CStr) -> u32 {
-            long_from_mp(send(self.0, sys::MLM_INSERT, mp_from_ptr(text.as_ptr()), core::ptr::null_mut()))
+            long_from_mp(ask(self.0, sys::MLM_INSERT, mp_from_ptr(text.as_ptr()), core::ptr::null_mut()))
         }
 
         /// `MLM_QUERYTEXTLENGTH`: how many characters it holds.
         pub fn text_length(self) -> u32 {
-            long_from_mp(send(self.0, sys::MLM_QUERYTEXTLENGTH, core::ptr::null_mut(), core::ptr::null_mut()))
+            long_from_mp(ask(self.0, sys::MLM_QUERYTEXTLENGTH, core::ptr::null_mut(), core::ptr::null_mut()))
         }
 
         /// `MLM_SETSEL`: the selection from `anchor` to `cursor`.
         pub fn set_selection(self, anchor: u32, cursor: u32) -> bool {
-            send(self.0, sys::MLM_SETSEL, mp_from_long(anchor), mp_from_long(cursor)) as usize != 0
+            ask(self.0, sys::MLM_SETSEL, mp_from_long(anchor), mp_from_long(cursor)) as usize != 0
         }
 
         /// `MLM_QUERYSEL`: the selection's start and end (`MLFQS_MINSEL`,
         /// `MLFQS_MAXSEL`).
         pub fn selection(self) -> (u32, u32) {
-            let at = |which| long_from_mp(send(self.0, sys::MLM_QUERYSEL, mp_from_long(which), core::ptr::null_mut()));
+            let at = |which| long_from_mp(ask(self.0, sys::MLM_QUERYSEL, mp_from_long(which), core::ptr::null_mut()));
             (at(sys::MLFQS_MINSEL), at(sys::MLFQS_MAXSEL))
         }
 
         /// `MLM_SETREADONLY`; whether it was read-only before.
         pub fn set_read_only(self, on: bool) -> bool {
-            send(self.0, sys::MLM_SETREADONLY, mp_from_long(u32::from(on)), core::ptr::null_mut()) as usize != 0
+            ask(self.0, sys::MLM_SETREADONLY, mp_from_long(u32::from(on)), core::ptr::null_mut()) as usize != 0
         }
 
         /// `MLM_QUERYREADONLY`.
         pub fn is_read_only(self) -> bool {
-            send(self.0, sys::MLM_QUERYREADONLY, core::ptr::null_mut(), core::ptr::null_mut()) as usize != 0
+            ask(self.0, sys::MLM_QUERYREADONLY, core::ptr::null_mut(), core::ptr::null_mut()) as usize != 0
         }
 
         /// `MLM_DELETE`: `count` characters from `at`; how many went.
         pub fn delete(self, at: u32, count: u32) -> u32 {
-            long_from_mp(send(self.0, sys::MLM_DELETE, mp_from_long(at), mp_from_long(count)))
+            long_from_mp(ask(self.0, sys::MLM_DELETE, mp_from_long(at), mp_from_long(count)))
         }
     }
 
@@ -1264,55 +1294,55 @@ pub mod pm {
 
         /// `LM_INSERTITEM`: `text` at the end (`LIT_END`); its index.
         pub fn push(self, text: &CStr) -> Option<u32> {
-            let i = long_result(send(self.0, sys::LM_INSERTITEM, mp_from_long(sys::LIT_END as u32), mp_from_ptr(text.as_ptr())));
+            let i = long_result(ask(self.0, sys::LM_INSERTITEM, mp_from_long(sys::LIT_END as u32), mp_from_ptr(text.as_ptr())));
             u32::try_from(i).ok()
         }
 
         /// `LM_QUERYITEMCOUNT`.
         pub fn count(self) -> u32 {
-            long_from_mp(send(self.0, sys::LM_QUERYITEMCOUNT, core::ptr::null_mut(), core::ptr::null_mut()))
+            long_from_mp(ask(self.0, sys::LM_QUERYITEMCOUNT, core::ptr::null_mut(), core::ptr::null_mut()))
         }
 
         /// `LM_SETITEMHANDLE`: item `i`'s handle, the program's own value,
         /// pointer-sized (ADR-0214), so a pointer fits at either width.
         pub fn set_item_handle(self, i: u32, handle: usize) -> bool {
-            Self::index(i).is_some_and(|i| send(self.0, sys::LM_SETITEMHANDLE, i, handle as sys::MPARAM) as usize != 0)
+            Self::index(i).is_some_and(|i| ask(self.0, sys::LM_SETITEMHANDLE, i, handle as sys::MPARAM) as usize != 0)
         }
 
         /// `LM_QUERYITEMHANDLE`: item `i`'s handle, whole; 0 for an item
         /// given none or not there.
         pub fn item_handle(self, i: u32) -> usize {
-            Self::index(i).map_or(0, |i| send(self.0, sys::LM_QUERYITEMHANDLE, i, core::ptr::null_mut()) as usize)
+            Self::index(i).map_or(0, |i| ask(self.0, sys::LM_QUERYITEMHANDLE, i, core::ptr::null_mut()) as usize)
         }
 
         /// `LM_QUERYITEMTEXT`: item `i`'s text, in `buf`.
         pub fn item_text<'b>(self, i: u32, buf: &'b mut [u8]) -> &'b [u8] {
             let Some(cch) = u16::try_from(buf.len()).ok().filter(|&n| n > 0) else { return &[] };
             let Ok(i) = u16::try_from(i) else { return &[] };
-            let n = long_from_mp(send(self.0, sys::LM_QUERYITEMTEXT, mp_from_2short(i, cch), mp_from_ptr(buf.as_mut_ptr())));
+            let n = long_from_mp(ask(self.0, sys::LM_QUERYITEMTEXT, mp_from_2short(i, cch), mp_from_ptr(buf.as_mut_ptr())));
             &buf[..(n as usize).min(buf.len())]
         }
 
         /// `LM_SELECTITEM`: item `i` selected (or not).
         pub fn select(self, i: u32, on: bool) -> bool {
-            Self::index(i).is_some_and(|i| send(self.0, sys::LM_SELECTITEM, i, mp_from_long(u32::from(on))) as usize != 0)
+            Self::index(i).is_some_and(|i| ask(self.0, sys::LM_SELECTITEM, i, mp_from_long(u32::from(on))) as usize != 0)
         }
 
         /// `LM_QUERYSELECTION` from the first (`LIT_FIRST`): the first
         /// selected item.
         pub fn selection(self) -> Option<u32> {
-            u32::try_from(long_result(send(self.0, sys::LM_QUERYSELECTION, mp_from_long(sys::LIT_FIRST as u32),
+            u32::try_from(long_result(ask(self.0, sys::LM_QUERYSELECTION, mp_from_long(sys::LIT_FIRST as u32),
                                            core::ptr::null_mut()))).ok()
         }
 
         /// `LM_DELETEITEM`: item `i` removed; how many are left.
         pub fn remove(self, i: u32) -> Option<u32> {
-            Self::index(i).map(|i| long_from_mp(send(self.0, sys::LM_DELETEITEM, i, core::ptr::null_mut())))
+            Self::index(i).map(|i| long_from_mp(ask(self.0, sys::LM_DELETEITEM, i, core::ptr::null_mut())))
         }
 
         /// `LM_DELETEALL`.
         pub fn clear(self) -> bool {
-            send(self.0, sys::LM_DELETEALL, core::ptr::null_mut(), core::ptr::null_mut()) as usize != 0
+            ask(self.0, sys::LM_DELETEALL, core::ptr::null_mut(), core::ptr::null_mut()) as usize != 0
         }
     }
 
@@ -1324,33 +1354,33 @@ pub mod pm {
     impl EntryField {
         /// `EM_SETTEXTLIMIT`: at most `limit` characters.
         pub fn set_limit(self, limit: u16) -> bool {
-            send(self.0, sys::EM_SETTEXTLIMIT, mp_from_long(u32::from(limit)), core::ptr::null_mut()) as usize != 0
+            ask(self.0, sys::EM_SETTEXTLIMIT, mp_from_long(u32::from(limit)), core::ptr::null_mut()) as usize != 0
         }
 
         /// `EM_SETSEL`: characters `start` to `end` selected.
         pub fn set_selection(self, start: u16, end: u16) -> bool {
-            send(self.0, sys::EM_SETSEL, mp_from_2short(start, end), core::ptr::null_mut()) as usize != 0
+            ask(self.0, sys::EM_SETSEL, mp_from_2short(start, end), core::ptr::null_mut()) as usize != 0
         }
 
         /// `EM_QUERYSEL`: the selection's start and end.
         pub fn selection(self) -> (u16, u16) {
-            let r = send(self.0, sys::EM_QUERYSEL, core::ptr::null_mut(), core::ptr::null_mut());
+            let r = ask(self.0, sys::EM_QUERYSEL, core::ptr::null_mut(), core::ptr::null_mut());
             (short1_from_mp(r), short2_from_mp(r))
         }
 
         /// `EM_SETREADONLY`; whether it was read-only before.
         pub fn set_read_only(self, on: bool) -> bool {
-            send(self.0, sys::EM_SETREADONLY, mp_from_long(u32::from(on)), core::ptr::null_mut()) as usize != 0
+            ask(self.0, sys::EM_SETREADONLY, mp_from_long(u32::from(on)), core::ptr::null_mut()) as usize != 0
         }
 
         /// `EM_QUERYREADONLY`.
         pub fn is_read_only(self) -> bool {
-            send(self.0, sys::EM_QUERYREADONLY, core::ptr::null_mut(), core::ptr::null_mut()) as usize != 0
+            ask(self.0, sys::EM_QUERYREADONLY, core::ptr::null_mut(), core::ptr::null_mut()) as usize != 0
         }
 
         /// `EM_QUERYCHANGED`: whether its text changed since last asked.
         pub fn changed(self) -> bool {
-            send(self.0, sys::EM_QUERYCHANGED, core::ptr::null_mut(), core::ptr::null_mut()) as usize != 0
+            ask(self.0, sys::EM_QUERYCHANGED, core::ptr::null_mut(), core::ptr::null_mut()) as usize != 0
         }
     }
 
@@ -1375,18 +1405,18 @@ pub mod pm {
     impl SpinButton {
         /// `SPBM_SETLIMITS`: the values from `lower` to `upper`.
         pub fn set_limits(self, lower: i32, upper: i32) -> bool {
-            send(self.0, sys::SPBM_SETLIMITS, mp_from_long(upper as u32), mp_from_long(lower as u32)) as usize != 0
+            ask(self.0, sys::SPBM_SETLIMITS, mp_from_long(upper as u32), mp_from_long(lower as u32)) as usize != 0
         }
 
         /// `SPBM_SETCURRENTVALUE`.
         pub fn set_value(self, value: i32) -> bool {
-            send(self.0, sys::SPBM_SETCURRENTVALUE, mp_from_long(value as u32), core::ptr::null_mut()) as usize != 0
+            ask(self.0, sys::SPBM_SETCURRENTVALUE, mp_from_long(value as u32), core::ptr::null_mut()) as usize != 0
         }
 
         /// `SPBM_QUERYVALUE` (`SPBQ_DONOTUPDATE`): the value it shows.
         pub fn value(self) -> Option<i32> {
             let mut v: sys::LONG = 0;
-            let ok = send(self.0, sys::SPBM_QUERYVALUE, mp_from_ptr(&mut v as *mut sys::LONG),
+            let ok = ask(self.0, sys::SPBM_QUERYVALUE, mp_from_ptr(&mut v as *mut sys::LONG),
                           mp_from_2short(0, sys::SPBQ_DONOTUPDATE as u16)) as usize != 0;
             ok.then_some(v)
         }
@@ -1417,13 +1447,13 @@ pub mod pm {
         /// `SLM_SETSLIDERINFO` (`SMA_SLIDERARMPOSITION`,
         /// `SMA_INCREMENTVALUE`): the arm at increment `at`.
         pub fn set_position(self, at: u16) -> bool {
-            send(self.0, sys::SLM_SETSLIDERINFO, mp_from_2short(sys::SMA_SLIDERARMPOSITION as u16, sys::SMA_INCREMENTVALUE as u16),
+            ask(self.0, sys::SLM_SETSLIDERINFO, mp_from_2short(sys::SMA_SLIDERARMPOSITION as u16, sys::SMA_INCREMENTVALUE as u16),
                  mp_from_long(u32::from(at))) as usize != 0
         }
 
         /// `SLM_QUERYSLIDERINFO`: the arm's increment.
         pub fn position(self) -> u16 {
-            short1_from_mp(send(self.0, sys::SLM_QUERYSLIDERINFO,
+            short1_from_mp(ask(self.0, sys::SLM_QUERYSLIDERINFO,
                                 mp_from_2short(sys::SMA_SLIDERARMPOSITION as u16, sys::SMA_INCREMENTVALUE as u16),
                                 core::ptr::null_mut()))
         }
@@ -1438,7 +1468,7 @@ pub mod pm {
         /// `BKM_INSERTPAGE`: a major tab's page after the last
         /// (`BKA_LAST`, `BKA_AUTOPAGESIZE`) with a status line; its id.
         pub fn push_page(self) -> Option<u32> {
-            let id = long_from_mp(send(self.0, sys::BKM_INSERTPAGE, core::ptr::null_mut(),
+            let id = long_from_mp(ask(self.0, sys::BKM_INSERTPAGE, core::ptr::null_mut(),
                                        mp_from_2short((sys::BKA_MAJOR | sys::BKA_AUTOPAGESIZE | sys::BKA_STATUSTEXTON) as u16, sys::BKA_LAST as u16)));
             (id != 0).then_some(id)
         }
@@ -1446,7 +1476,7 @@ pub mod pm {
         /// `BKM_SETPAGEDATA`: page `page`'s data, the program's own value,
         /// pointer-sized (ADR-0214), so a pointer fits at either width.
         pub fn set_page_data(self, page: u32, data: usize) -> bool {
-            send(self.0, sys::BKM_SETPAGEDATA, mp_from_long(page), data as sys::MPARAM) as usize != 0
+            ask(self.0, sys::BKM_SETPAGEDATA, mp_from_long(page), data as sys::MPARAM) as usize != 0
         }
 
         /// `BKM_QUERYPAGEDATA`: page `page`'s data, whole; `None` for no
@@ -1454,13 +1484,13 @@ pub mod pm {
         /// cannot be told from: a program that keeps that value asks
         /// with [`Self::page_info_of`]).
         pub fn page_data(self, page: u32) -> Option<usize> {
-            let data = send(self.0, sys::BKM_QUERYPAGEDATA, mp_from_long(page), core::ptr::null_mut()) as usize;
+            let data = ask(self.0, sys::BKM_QUERYPAGEDATA, mp_from_long(page), core::ptr::null_mut()) as usize;
             (data != sys::BOOKERR_INVALID_PARAMETERS as u32 as usize).then_some(data)
         }
 
         /// `BKM_SETTABTEXT`: page `page`'s tab text (the notebook copies it).
         pub fn set_tab_text(self, page: u32, text: &CStr) -> bool {
-            send(self.0, sys::BKM_SETTABTEXT, mp_from_long(page), mp_from_ptr(text.as_ptr())) as usize != 0
+            ask(self.0, sys::BKM_SETTABTEXT, mp_from_long(page), mp_from_ptr(text.as_ptr())) as usize != 0
         }
 
         /// `BKM_QUERYTABTEXT` (its `BOOKTEXT`): page `page`'s tab text, in
@@ -1469,7 +1499,7 @@ pub mod pm {
             let bt = sys::BOOKTEXT { pString: buf.as_mut_ptr().cast(), textLen: u32::try_from(buf.len()).unwrap_or(u32::MAX) };
             // The text and its NUL go into `buf`, at most `textLen` bytes;
             // a failed query answers `BOOKERR_INVALID_PARAMETERS` (-1).
-            let n = long_from_mp(send(self.0, sys::BKM_QUERYTABTEXT, mp_from_long(page), mp_from_ptr(&bt as *const sys::BOOKTEXT)));
+            let n = long_from_mp(ask(self.0, sys::BKM_QUERYTABTEXT, mp_from_long(page), mp_from_ptr(&bt as *const sys::BOOKTEXT)));
             if n == u32::MAX { return &[]; }
             &buf[..(n as usize).min(buf.len())]
         }
@@ -1495,7 +1525,7 @@ pub mod pm {
             info.ulPageData = data as sys::ULONG_PTR;
             info.cbStatusLine = u32::try_from(status.to_bytes().len()).unwrap_or(u32::MAX);
             info.pszStatusLine = status.as_ptr().cast_mut().cast();
-            send(self.0, sys::BKM_SETPAGEINFO, mp_from_long(page), mp_from_ptr(&info as *const sys::BOOKPAGEINFO)) as usize != 0
+            ask(self.0, sys::BKM_SETPAGEINFO, mp_from_long(page), mp_from_ptr(&info as *const sys::BOOKPAGEINFO)) as usize != 0
         }
 
         /// `BKM_QUERYPAGEINFO`: page `page`'s data, and its status
@@ -1505,7 +1535,7 @@ pub mod pm {
             let mut info = Self::page_info(sys::BFA_PAGEDATA | sys::BFA_STATUSLINE);
             info.cbStatusLine = u32::try_from(buf.len()).unwrap_or(u32::MAX);
             info.pszStatusLine = buf.as_mut_ptr().cast();
-            if send(self.0, sys::BKM_QUERYPAGEINFO, mp_from_long(page), mp_from_ptr(&info as *const sys::BOOKPAGEINFO)) as usize == 0 {
+            if ask(self.0, sys::BKM_QUERYPAGEINFO, mp_from_long(page), mp_from_ptr(&info as *const sys::BOOKPAGEINFO)) as usize == 0 {
                 return None;
             }
             let n = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
@@ -1514,27 +1544,27 @@ pub mod pm {
 
         /// `BKM_SETPAGEWINDOWHWND`: the window page `page` shows.
         pub fn set_page_window(self, page: u32, window: sys::HWND) -> bool {
-            send(self.0, sys::BKM_SETPAGEWINDOWHWND, mp_from_long(page), window as usize as sys::MPARAM) as usize != 0
+            ask(self.0, sys::BKM_SETPAGEWINDOWHWND, mp_from_long(page), window as usize as sys::MPARAM) as usize != 0
         }
 
         /// `BKM_QUERYPAGECOUNT` from the first page to the last (0, `BKA_END`).
         pub fn page_count(self) -> u32 {
-            u32::from(short1_from_mp(send(self.0, sys::BKM_QUERYPAGECOUNT, core::ptr::null_mut(), mp_from_2short(sys::BKA_END as u16, 0))))
+            u32::from(short1_from_mp(ask(self.0, sys::BKM_QUERYPAGECOUNT, core::ptr::null_mut(), mp_from_2short(sys::BKA_END as u16, 0))))
         }
 
         /// `BKM_TURNTOPAGE`: page `page` shown.
         pub fn turn_to(self, page: u32) -> bool {
-            send(self.0, sys::BKM_TURNTOPAGE, mp_from_long(page), core::ptr::null_mut()) as usize != 0
+            ask(self.0, sys::BKM_TURNTOPAGE, mp_from_long(page), core::ptr::null_mut()) as usize != 0
         }
 
         /// `BKM_DELETEPAGE` (`BKA_SINGLE`): page `page` removed.
         pub fn remove_page(self, page: u32) -> bool {
-            send(self.0, sys::BKM_DELETEPAGE, mp_from_long(page), mp_from_long(sys::BKA_SINGLE)) as usize != 0
+            ask(self.0, sys::BKM_DELETEPAGE, mp_from_long(page), mp_from_long(sys::BKA_SINGLE)) as usize != 0
         }
 
         /// `BKM_QUERYPAGEID` (`BKA_TOP`): the page shown.
         pub fn top_page(self) -> Option<u32> {
-            let id = long_from_mp(send(self.0, sys::BKM_QUERYPAGEID, core::ptr::null_mut(),
+            let id = long_from_mp(ask(self.0, sys::BKM_QUERYPAGEID, core::ptr::null_mut(),
                                        mp_from_2short(sys::BKA_TOP as u16, 0)));
             (id != 0).then_some(id)
         }
@@ -1613,14 +1643,14 @@ pub mod pm {
             let mut info: sys::CNRINFO = unsafe { core::mem::zeroed() };
             info.cb = core::mem::size_of::<sys::CNRINFO>() as u32;
             fill(&mut info);
-            send(self.0, sys::CM_SETCNRINFO, mp_from_ptr(&info as *const sys::CNRINFO), mp_from_long(what)) as usize != 0
+            ask(self.0, sys::CM_SETCNRINFO, mp_from_ptr(&info as *const sys::CNRINFO), mp_from_long(what)) as usize != 0
         }
 
         fn info(self) -> Option<sys::CNRINFO> {
             // SAFETY: as in `set_info`.
             let mut info: sys::CNRINFO = unsafe { core::mem::zeroed() };
             let cb = core::mem::size_of::<sys::CNRINFO>() as u32;
-            let got = long_from_mp(send(self.0, sys::CM_QUERYCNRINFO, mp_from_ptr(&mut info as *mut sys::CNRINFO), mp_from_long(cb)));
+            let got = long_from_mp(ask(self.0, sys::CM_QUERYCNRINFO, mp_from_ptr(&mut info as *mut sys::CNRINFO), mp_from_long(cb)));
             (got != 0).then_some(info)
         }
 
@@ -1653,14 +1683,14 @@ pub mod pm {
 
         /// `CM_ARRANGE`: the icons in rows.
         pub fn arrange(self) -> bool {
-            send(self.0, sys::CM_ARRANGE, core::ptr::null_mut(), core::ptr::null_mut()) as usize != 0
+            ask(self.0, sys::CM_ARRANGE, core::ptr::null_mut(), core::ptr::null_mut()) as usize != 0
         }
 
         /// Give the details view its columns (`CM_INSERTDETAILFIELDINFO`),
         /// once, before the first record: a record has a place for each.
         pub fn set_columns(self, columns: &[Column]) -> bool {
             if columns.is_empty() || columns.len() > MAX_COLUMNS || self.count() != 0 || !self.columns().is_empty() { return false; }
-            let first = send(self.0, sys::CM_ALLOCDETAILFIELDINFO, mp_from_long(columns.len() as u32), core::ptr::null_mut()) as sys::PFIELDINFO;
+            let first = ask(self.0, sys::CM_ALLOCDETAILFIELDINFO, mp_from_long(columns.len() as u32), core::ptr::null_mut()) as sys::PFIELDINFO;
             if first.is_null() { return false; }
             let mut field = first;
             let mut fields = alloc::vec::Vec::with_capacity(columns.len());
@@ -1686,8 +1716,8 @@ pub mod pm {
             ins.pFieldInfoOrder = sys::CMA_FIRST as usize as sys::PFIELDINFO;
             ins.fInvalidateFieldInfo = 1;
             ins.cFieldInfoInsert = columns.len() as u32;
-            if long_from_mp(send(self.0, sys::CM_INSERTDETAILFIELDINFO, first.cast(), mp_from_ptr(&ins as *const sys::FIELDINFOINSERT))) != 0 { return true; }
-            send(self.0, sys::CM_FREEDETAILFIELDINFO, mp_from_ptr(fields.as_ptr()), mp_from_2short(columns.len() as u16, 0));
+            if long_from_mp(ask(self.0, sys::CM_INSERTDETAILFIELDINFO, first.cast(), mp_from_ptr(&ins as *const sys::FIELDINFOINSERT))) != 0 { return true; }
+            ask(self.0, sys::CM_FREEDETAILFIELDINFO, mp_from_ptr(fields.as_ptr()), mp_from_2short(columns.len() as u16, 0));
             false
         }
 
@@ -1701,7 +1731,7 @@ pub mod pm {
         /// What its columns show, in order, as the container has them.
         fn columns(self) -> alloc::vec::Vec<ColumnKind> {
             if !self.is_there() { return alloc::vec::Vec::new(); }
-            let ask = |from: sys::PFIELDINFO, which: u32| send(self.0, sys::CM_QUERYDETAILFIELDINFO, from.cast(), mp_from_long(which)) as sys::PFIELDINFO;
+            let ask = |from: sys::PFIELDINFO, which: u32| ask(self.0, sys::CM_QUERYDETAILFIELDINFO, from.cast(), mp_from_long(which)) as sys::PFIELDINFO;
             let mut kinds = alloc::vec::Vec::new();
             let mut field = ask(core::ptr::null_mut(), sys::CMA_FIRST);
             while !field.is_null() && field as usize as u32 != u32::MAX && kinds.len() < MAX_COLUMNS {
@@ -1731,9 +1761,9 @@ pub mod pm {
             if row.cells.len() > columns.len() || row.cells.iter().zip(&columns).any(|(c, k)| c.kind() != *k) { return None; }
             if parent.is_some_and(|p| !self.has(p)) { return None; }
             let more = (columns.len() * CELL_BYTES) as u32;
-            let rec = send(self.0, sys::CM_ALLOCRECORD, mp_from_long(more), mp_from_long(1)) as sys::PRECORDCORE;
+            let rec = ask(self.0, sys::CM_ALLOCRECORD, mp_from_long(more), mp_from_long(1)) as sys::PRECORDCORE;
             if rec.is_null() { return None; }
-            let free = |mut rec: sys::PRECORDCORE| { send(self.0, sys::CM_FREERECORD, mp_from_ptr(&mut rec as *mut sys::PRECORDCORE), mp_from_2short(1, 0)); };
+            let free = |mut rec: sys::PRECORDCORE| { ask(self.0, sys::CM_FREERECORD, mp_from_ptr(&mut rec as *mut sys::PRECORDCORE), mp_from_2short(1, 0)); };
             if !Self::is_whole(rec) {
                 free(rec);
                 return None;
@@ -1761,7 +1791,7 @@ pub mod pm {
             ins.zOrder = sys::CMA_TOP;
             ins.cRecordsInsert = 1;
             ins.fInvalidateRecord = 1;
-            let count = long_from_mp(send(self.0, sys::CM_INSERTRECORD, rec.cast(), mp_from_ptr(&ins as *const sys::RECORDINSERT)));
+            let count = long_from_mp(ask(self.0, sys::CM_INSERTRECORD, rec.cast(), mp_from_ptr(&ins as *const sys::RECORDINSERT)));
             if count == 0 {
                 free(rec);
                 return None;
@@ -1829,7 +1859,7 @@ pub mod pm {
             if self.columns().get(i) != Some(&cell.kind()) || !self.has(rec) { return false; }
             Self::write_cell(rec.0, i, &cell);
             let mut rec = rec.0;
-            send(self.0, sys::CM_INVALIDATERECORD, mp_from_ptr(&mut rec as *mut sys::PRECORDCORE), mp_from_2short(1, sys::CMA_TEXTCHANGED as u16)) as usize != 0
+            ask(self.0, sys::CM_INVALIDATERECORD, mp_from_ptr(&mut rec as *mut sys::PRECORDCORE), mp_from_2short(1, sys::CMA_TEXTCHANGED as u16)) as usize != 0
         }
 
         /// `CM_QUERYCNRINFO`: how many records it holds.
@@ -1839,7 +1869,7 @@ pub mod pm {
         fn ask(self, rec: Option<Record>, which: u32) -> Option<Record> {
             if !self.is_there() { return None; }
             let from = rec.map_or(core::ptr::null_mut(), |r| r.0);
-            let found = send(self.0, sys::CM_QUERYRECORD, from.cast(), mp_from_2short(which as u16, sys::CMA_ITEMORDER as u16)) as sys::PRECORDCORE;
+            let found = ask(self.0, sys::CM_QUERYRECORD, from.cast(), mp_from_2short(which as u16, sys::CMA_ITEMORDER as u16)) as sys::PRECORDCORE;
             (!Self::no_record(found)).then_some(Record(found))
         }
 
@@ -1847,7 +1877,7 @@ pub mod pm {
         /// made: it answers for no other.
         fn has(self, rec: Record) -> bool {
             if !self.is_there() { return false; }
-            let found = send(self.0, sys::CM_QUERYRECORD, rec.0.cast(), mp_from_2short(sys::CMA_PARENT as u16, sys::CMA_ITEMORDER as u16));
+            let found = ask(self.0, sys::CM_QUERYRECORD, rec.0.cast(), mp_from_2short(sys::CMA_PARENT as u16, sys::CMA_ITEMORDER as u16));
             found as usize as u32 != u32::MAX && Self::is_whole(rec.0)
         }
 
@@ -1862,7 +1892,7 @@ pub mod pm {
         /// Open or close `rec` in the tree view (`CM_EXPANDTREE`,
         /// `CM_COLLAPSETREE`).
         pub fn expand(self, rec: Record, open: bool) -> bool {
-            self.has(rec) && send(self.0, if open { sys::CM_EXPANDTREE } else { sys::CM_COLLAPSETREE }, rec.0.cast(), core::ptr::null_mut()) as usize != 0
+            self.has(rec) && ask(self.0, if open { sys::CM_EXPANDTREE } else { sys::CM_COLLAPSETREE }, rec.0.cast(), core::ptr::null_mut()) as usize != 0
         }
 
         /// Whether `rec` has `emphasis` (`CRA_EXPANDED`, `CRA_SELECTED`,
@@ -1871,7 +1901,7 @@ pub mod pm {
             if !self.has(rec) { return false; }
             // The container brings the record up to date first.
             let mut p = rec.0;
-            send(self.0, sys::CM_QUERYRECORDINFO, mp_from_ptr(&mut p as *mut sys::PRECORDCORE), mp_from_long(1));
+            ask(self.0, sys::CM_QUERYRECORDINFO, mp_from_ptr(&mut p as *mut sys::PRECORDCORE), mp_from_long(1));
             // SAFETY: a record of this container.
             unsafe { core::ptr::addr_of!((*rec.0).flRecordAttr).read_unaligned() & emphasis != 0 }
         }
@@ -1919,14 +1949,14 @@ pub mod pm {
         /// `CM_SETRECORDEMPHASIS` (`CRA_SELECTED`): select record `index`,
         /// or take its selection away.
         pub fn select(self, index: u32, on: bool) -> bool {
-            self.record(index).is_some_and(|rec| send(self.0, sys::CM_SETRECORDEMPHASIS, rec.0.cast(), mp_from_2short(u16::from(on), sys::CRA_SELECTED as u16)) as usize != 0)
+            self.record(index).is_some_and(|rec| ask(self.0, sys::CM_SETRECORDEMPHASIS, rec.0.cast(), mp_from_2short(u16::from(on), sys::CRA_SELECTED as u16)) as usize != 0)
         }
 
         /// `CM_QUERYRECORDEMPHASIS` (`CRA_SELECTED`): the first selected
         /// record's text, in `buf`; `None` when none is selected.
         pub fn selected<'b>(self, buf: &'b mut [u8]) -> Option<&'b [u8]> {
             if !self.is_there() { return None; }
-            let rec = send(self.0, sys::CM_QUERYRECORDEMPHASIS, mp_from_long(sys::CMA_FIRST), mp_from_long(sys::CRA_SELECTED))
+            let rec = ask(self.0, sys::CM_QUERYRECORDEMPHASIS, mp_from_long(sys::CMA_FIRST), mp_from_long(sys::CRA_SELECTED))
                 as sys::PRECORDCORE;
             if Self::no_record(rec) { return None; }
             Some(self.text_of(Record(rec), buf))
@@ -1941,14 +1971,14 @@ pub mod pm {
             if !self.has(rec) { return false; }
             let mut rec = rec.0;
             // -1 says the record was not removed.
-            long_from_mp(send(self.0, sys::CM_REMOVERECORD, mp_from_ptr(&mut rec as *mut sys::PRECORDCORE),
+            long_from_mp(ask(self.0, sys::CM_REMOVERECORD, mp_from_ptr(&mut rec as *mut sys::PRECORDCORE),
                               mp_from_2short(1, (sys::CMA_FREE | sys::CMA_INVALIDATE) as u16))) as i32 != -1
         }
 
         /// `CM_REMOVERECORD` of every record, freed (`CMA_FREE`); how many
         /// are left.
         pub fn clear(self) -> u32 {
-            long_from_mp(send(self.0, sys::CM_REMOVERECORD, core::ptr::null_mut(),
+            long_from_mp(ask(self.0, sys::CM_REMOVERECORD, core::ptr::null_mut(),
                               mp_from_2short(0, (sys::CMA_FREE | sys::CMA_INVALIDATE) as u16)))
         }
     }
@@ -1982,7 +2012,7 @@ pub mod pm {
         /// `VS_TEXT` value set. `'static`: the API lets a control keep
         /// the pointer.
         pub fn set_text(self, row: u16, column: u16, text: &'static CStr) -> bool {
-            send(self.0, sys::VM_SETITEM, mp_from_2short(row, column), mp_from_ptr(text.as_ptr())) as usize != 0
+            ask(self.0, sys::VM_SETITEM, mp_from_2short(row, column), mp_from_ptr(text.as_ptr())) as usize != 0
         }
 
         /// `VM_QUERYITEM` (its `VSTEXT`): the text of the item at (`row`,
@@ -1991,19 +2021,19 @@ pub mod pm {
             let vt = sys::VSTEXT { pszItemText: buf.as_mut_ptr().cast(), ulBufLen: u32::try_from(buf.len()).unwrap_or(u32::MAX) };
             // The text and its NUL go into `buf`, at most `ulBufLen` bytes;
             // a failed query answers -1.
-            let n = long_from_mp(send(self.0, sys::VM_QUERYITEM, mp_from_2short(row, column), mp_from_ptr(&vt as *const sys::VSTEXT)));
+            let n = long_from_mp(ask(self.0, sys::VM_QUERYITEM, mp_from_2short(row, column), mp_from_ptr(&vt as *const sys::VSTEXT)));
             if n == u32::MAX { return &[]; }
             &buf[..(n as usize).min(buf.len())]
         }
 
         /// `VM_SELECTITEM`: the item at (`row`, `column`) selected.
         pub fn select(self, row: u16, column: u16) -> bool {
-            send(self.0, sys::VM_SELECTITEM, mp_from_2short(row, column), core::ptr::null_mut()) as usize != 0
+            ask(self.0, sys::VM_SELECTITEM, mp_from_2short(row, column), core::ptr::null_mut()) as usize != 0
         }
 
         /// `VM_QUERYSELECTEDITEM`: the selected item's row and column.
         pub fn selected(self) -> (u16, u16) {
-            let r = send(self.0, sys::VM_QUERYSELECTEDITEM, core::ptr::null_mut(), core::ptr::null_mut());
+            let r = ask(self.0, sys::VM_QUERYSELECTEDITEM, core::ptr::null_mut(), core::ptr::null_mut());
             (short1_from_mp(r), short2_from_mp(r))
         }
     }

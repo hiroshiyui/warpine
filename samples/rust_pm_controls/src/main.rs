@@ -95,9 +95,11 @@ unsafe extern "C" fn dialog_proc(hwnd: sys::HWND, msg: sys::ULONG, mp1: sys::MPA
                 let mut buf = [0u8; 32];
                 TYPED_OK.store(pm::item_text(hwnd, ID_DLG_EDIT, &mut buf) == b"Rust", Ordering::Relaxed);
             }
-            pm::default_dialog(hwnd, msg, mp1, mp2)
+            // SAFETY: the message's own parameters.
+            unsafe { pm::default_dialog(hwnd, msg, mp1, mp2) }
         }
-        _ => pm::default_dialog(hwnd, msg, mp1, mp2),
+        // SAFETY: the message's own parameters.
+        _ => unsafe { pm::default_dialog(hwnd, msg, mp1, mp2) },
     }
 }
 
@@ -147,7 +149,8 @@ unsafe extern "C" fn client_proc(hwnd: sys::HWND, msg: sys::ULONG, mp1: sys::MPA
             pm::post(hwnd, sys::WM_QUIT);
             core::ptr::null_mut()
         }
-        _ => pm::default(hwnd, msg, mp1, mp2),
+        // SAFETY: the message's own parameters.
+        _ => unsafe { pm::default(hwnd, msg, mp1, mp2) },
     }
 }
 
@@ -182,7 +185,8 @@ fn modeless_checks(frame: sys::HWND) {
     report("WinSetDlgItemText / WinQueryDlgItemText (entry field)",
            pm::set_item_text(dialog, ID_DLG_EDIT, c"in a dialog") && pm::item_text(dialog, ID_DLG_EDIT, &mut buf) == b"in a dialog");
     report("WinSendDlgItemMsg: the OK button is the default one",
-           pm::long_from_mp(pm::send_item(dialog, sys::DID_OK, sys::WM_QUERYDLGCODE, core::ptr::null_mut(), core::ptr::null_mut()))
+           // SAFETY: WM_QUERYDLGCODE takes nothing.
+           pm::long_from_mp(unsafe { pm::send_item(dialog, sys::DID_OK, sys::WM_QUERYDLGCODE, core::ptr::null_mut(), core::ptr::null_mut()) })
                & sys::DLGC_DEFAULT != 0);
     report("WinDestroyWindow (the modeless dialog)", pm::destroy(dialog));
 }
@@ -306,7 +310,7 @@ pub extern "C" fn os2_main() -> u32 {
     let set = entry.is_some_and(|e| pm::set_text(e, c"typed by Rust"));
     report("WinSetWindowText / WinQueryWindowText (entry field)",
            set && entry.is_some_and(|e| pm::text(e, &mut buf) == b"typed by Rust"));
-    if let Some(b) = button { pm::send(b, sys::BM_CLICK, pm::mp_from_long(1), core::ptr::null_mut()); }
+    if let Some(b) = button { pm::click(b); }
     menu_checks(frame);
     modeless_checks(frame);
     control_checks(client, entry);
