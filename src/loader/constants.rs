@@ -1811,6 +1811,8 @@ pub const WRP_OBJ_AREA: u32 = 0x4000_0000;
 pub const ERROR_MOUSE_NO_DEVICE: u32 = 385;
 pub const ERROR_MOUSE_INV_HANDLE: u32 = 386;
 pub const ERROR_MOUSE_INV_PARMS: u32 = 387;
+/// `MouOpen`: no pointer draw driver of the name given.
+pub const ERROR_MOUSE_INV_MODULE_PT: u32 = 390;
 pub const ERROR_MOUSE_INV_MASK: u32 = 392;
 /// A detached process has no mouse (`<bseerr.h>` ERROR_MOU_DETACHED).
 pub const ERROR_MOU_DETACHED: u32 = 466;

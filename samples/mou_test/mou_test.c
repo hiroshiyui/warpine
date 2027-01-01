@@ -133,6 +133,8 @@ int main(void)
 
     put("=== MOUCALLS test ===\r\n");
 
+    rc = MouOpen("NOSUCH$", &hmou);
+    check("MouOpen of another pointer driver", rc == 390, rc);
     rc = MouOpen(NULL, &hmou);
     check("MouOpen", rc == 0, rc);
 

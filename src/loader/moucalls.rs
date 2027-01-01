@@ -18,11 +18,15 @@
 //   resetting the state; a call with another or a closed handle fails with
 //   `ERROR_MOUSE_INV_HANDLE`; `MouOpen` fails with `ERROR_MOUSE_NO_DEVICE`
 //   when the program has no window (no mouse source: it runs on streams);
+// - `MouOpen` takes NULL or the name of the system's pointer draw driver,
+//   `POINTER$` (as `MouInitReal`'s page calls it), in any case of letters:
+//   another driver is not in the system (`ERROR_MOUSE_INV_MODULE_PT`);
 // - the queue holds `MOU_QUEUE_MAX` events and drops the oldest when full;
 // - a pointer that moves and changes a button in one host event is queued as
 //   a motion event followed by a button event without motion;
 // - `MouReadEventQue` without wait on an empty queue returns `NO_ERROR` with
-//   an all-zero record (the reference says "a NULL record");
+//   an all-zero record (the reference says "a NULL record", and lists
+//   `ERROR_MOUSE_NO_DATA`, which is so never given);
 // - mickey mode reports, for motion events, the motion in mickeys computed
 //   from the cell motion (8 × 16 pels per cell) and the scale factors
 //   (mickeys per 8 pels); button events report 0, 0;
@@ -60,6 +64,9 @@ use super::mutex_ext::MutexExt;
 use super::vm_backend::VcpuBackend;
 use super::SharedState;
 
+/// The pointer draw driver's name, and the longest name looked at.
+const POINTER_DRIVER: &[u8] = b"POINTER$";
+const MAX_DRIVER_NAME: usize = 260;
 /// The handle `MouOpen` returns.
 pub const MOU_HANDLE: u16 = 1;
 /// Events the queue holds at most.
@@ -453,20 +460,27 @@ impl super::Loader {
         if hmou != 0 && let Err(e) = mou.check(hmou) { return e; }
         let len = (ptr != 0).then(|| self.guest_read::<u16>(ptr)).flatten();
         if len.is_none_or(|l| l < THRESHOLD_SIZE) { return ERROR_MOUSE_INV_PARMS; }
-        let field = |i: u32| ptr.wrapping_add(2 + 2 * i);
+        let levels = ptr.wrapping_add(2);
         if set {
-            let mut t = [0u16; 4];
-            for (i, v) in t.iter_mut().enumerate() {
-                let Some(x) = self.guest_read::<u16>(field(i as u32)) else { return ERROR_MOUSE_INV_PARMS };
-                *v = x;
-            }
+            let Some(t) = self.read_words(levels) else { return ERROR_MOUSE_INV_PARMS };
             mou.set_threshold(t);
-        } else {
-            for (i, v) in mou.threshold().iter().enumerate() {
-                if self.guest_write::<u16>(field(i as u32), *v).is_none() { return ERROR_MOUSE_INV_PARMS; }
-            }
+            return NO_ERROR;
         }
-        NO_ERROR
+        if self.write_words(levels, mou.threshold()) { NO_ERROR } else { ERROR_MOUSE_INV_PARMS }
+    }
+
+    /// The `N` USHORTs at `ptr`, when all can be read.
+    fn read_words<const N: usize>(&self, ptr: u32) -> Option<[u16; N]> {
+        let bytes = (ptr != 0).then(|| self.guest_read_bytes(ptr, 2 * N)).flatten()?;
+        Some(std::array::from_fn(|i| u16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]])))
+    }
+
+    /// Write `words` to `ptr`, all or none; false when they cannot be.
+    fn write_words<const N: usize>(&self, ptr: u32, words: [u16; N]) -> bool {
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        if !self.guest_output_ok(ptr, bytes.len()) { return false; }
+        self.write_out_bytes(ptr, &bytes);
+        true
     }
 
     /// The VIO screen size: rows, columns.
@@ -510,32 +524,29 @@ impl super::Loader {
             if let Err(e) = mou.check(hmou) { return e; }
             f(&mou)
         };
-        if ptr == 0 || self.guest_write::<u16>(ptr, a).and(self.guest_write::<u16>(ptr.wrapping_add(2), b)).is_none() {
-            return ERROR_MOUSE_INV_PARMS;
-        }
-        NO_ERROR
+        if self.write_words(ptr, [a, b]) { NO_ERROR } else { ERROR_MOUSE_INV_PARMS }
     }
 
     /// Read a pair of USHORTs from `ptr` and pass them to `f`.
     fn mou_set_pair(&self, ptr: u32, hmou: u16, f: impl FnOnce(&mut MouManager, u16, u16) -> Result<(), u32>) -> u32 {
-        let pair = (ptr != 0).then(|| {
-            Some((self.guest_read::<u16>(ptr)?, self.guest_read::<u16>(ptr.wrapping_add(2))?))
-        }).flatten();
-        let Some((a, b)) = pair else {
+        let Some([a, b]) = self.read_words(ptr) else {
             return self.mou_with(hmou, |_| Err(ERROR_MOUSE_INV_PARMS));
         };
         self.mou_with(hmou, |m| f(m, a, b))
     }
 
-    /// MouOpen (ordinal 17). The driver name is not used: Warpine has one
-    /// pointer driver.
+    /// MouOpen (ordinal 17), with the system's pointer draw driver, NULL or
+    /// by its name.
     fn mou_open(&self, psz_driver: u32, phmou: u32) -> u32 {
         debug!("  MouOpen(driver=0x{:08X})", psz_driver);
         if !self.shared.use_sdl_text.load(Ordering::Relaxed) {
             // No window, so no pointer: the program runs on its streams.
             return ERROR_MOUSE_NO_DEVICE;
         }
-        if phmou == 0 { return ERROR_MOUSE_INV_PARMS; }
+        let known = |name: &[u8]| name.eq_ignore_ascii_case(POINTER_DRIVER);
+        if psz_driver != 0 && !self.guest_cstr(psz_driver, MAX_DRIVER_NAME).is_some_and(|n| known(&n)) {
+            return ERROR_MOUSE_INV_MODULE_PT;
+        }
         let (rows, cols) = self.vio_screen_size();
         // Write the handle before the device is opened, so a bad pointer
         // leaves it closed.
@@ -546,11 +557,8 @@ impl super::Loader {
 
     /// MouReadEventQue (ordinal 20).
     fn mou_read_event_que(&self, p_event: u32, p_read_type: u32, hmou: u16) -> u32 {
-        let read_type = if p_read_type == 0 { None } else { self.guest_read::<u16>(p_read_type) };
-        let wait = match read_type {
-            Some(MOU_NOWAIT) => false,
-            Some(MOU_WAIT) => true,
-            _ => return self.mou_with(hmou, |_| Err(ERROR_MOUSE_INV_PARMS)),
+        let Some([read_type]) = self.read_words(p_read_type) else {
+            return self.mou_with(hmou, |_| Err(ERROR_MOUSE_INV_PARMS));
         };
         // Checked as an output before an event is taken (ADR-0193 rule 6).
         if p_event == 0 || !self.guest_output_ok(p_event, MOUEVENTINFO_SIZE as usize) {
@@ -562,7 +570,13 @@ impl super::Loader {
                 return e;
             }
             if let Some(ev) = mou.read() { break ev; }
-            if !wait { break MouEvent::default(); }
+            // "If the mouse event queue is not empty, this parameter is not
+            // examined."
+            match read_type {
+                MOU_NOWAIT => break MouEvent::default(),
+                MOU_WAIT => {}
+                _ => return ERROR_MOUSE_INV_PARMS,
+            }
             if self.stop_or_restart() { return ERROR_MOUSE_NO_DEVICE; }
             // Wait for an event; look at the exit flag every 50 ms.
             mou.readers += 1;
@@ -589,9 +603,10 @@ impl super::Loader {
 
     /// MouRemovePtr (ordinal 18): read NOPTRRECT.
     fn mou_remove_ptr(&self, p_rect: u32, hmou: u16) -> u32 {
-        let rd = |off: u32| self.guest_read::<u16>(p_rect.wrapping_add(off));
-        let rect = (p_rect != 0).then(|| Some(CellRect { row: rd(0)?, col: rd(2)?, row2: rd(4)?, col2: rd(6)? })).flatten();
-        let Some(rect) = rect else { return self.mou_with(hmou, |_| Err(ERROR_MOUSE_INV_PARMS)); };
+        let Some([row, col, row2, col2]) = self.read_words(p_rect) else {
+            return self.mou_with(hmou, |_| Err(ERROR_MOUSE_INV_PARMS));
+        };
+        let rect = CellRect { row, col, row2, col2 };
         let (rows, cols) = self.vio_screen_size();
         self.mou_with(hmou, |_| MouManager::check_area(rect, rows, cols))
     }
@@ -1025,6 +1040,41 @@ mod tests {
         loader.guest_write::<u16>(T, 4).unwrap();
         assert_eq!(call(&loader, 29, &[T, 0]), ERROR_MOUSE_INV_PARMS, "too short");
         assert_eq!(call(&loader, 29, &[0, 0]), ERROR_MOUSE_INV_PARMS);
+    }
+
+    /// A place only half within memory gets nothing at all.
+    #[test]
+    fn a_record_is_written_whole_or_not() {
+        let loader = opened();
+        let end = loader.shared.guest_mem.region_end(0x3000).unwrap();
+        loader.guest_write::<u16>(end - 2, 0x5A5A).unwrap();
+        for ordinal in [6, 13, 19] {
+            assert_eq!(call(&loader, ordinal, &[end - 2, MOU_HANDLE as u32]), ERROR_MOUSE_INV_PARMS, "ordinal {ordinal}");
+        }
+        loader.guest_write::<u16>(end - 4, THRESHOLD_SIZE).unwrap();
+        assert_eq!(call(&loader, 29, &[end - 4, 0]), ERROR_MOUSE_INV_PARMS);
+        assert_eq!(loader.guest_read::<u16>(end - 2), Some(0x5A5A));
+    }
+
+    /// MouOpen knows the system's pointer draw driver alone.
+    #[test]
+    fn mou_open_knows_one_pointer_driver() {
+        let loader = Loader::new_mock();
+        loader.shared.use_sdl_text.store(true, Ordering::Relaxed);
+        loader.guest_write_bytes(0x3000, b"MYPTR$\0").unwrap();
+        assert_eq!(call(&loader, 17, &[0x3000, 0x3100]), ERROR_MOUSE_INV_MODULE_PT);
+        assert!(!loader.shared.mou_mgr.lock_or_recover().is_open());
+        loader.guest_write_bytes(0x3000, b"pointer$\0").unwrap();
+        assert_eq!(call(&loader, 17, &[0x3000, 0x3100]), NO_ERROR);
+    }
+
+    /// The wait flag counts on an empty queue alone.
+    #[test]
+    fn a_bad_wait_flag_matters_on_an_empty_queue() {
+        let loader = opened();
+        assert_eq!(read_event(&loader, 7).0, ERROR_MOUSE_INV_PARMS);
+        mouse_moved(&loader.shared, 3, 4);
+        assert_eq!(read_event(&loader, 7).0, NO_ERROR);
     }
 
     #[test]
