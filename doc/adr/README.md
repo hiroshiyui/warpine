@@ -258,3 +258,4 @@ A changed decision gets a new record that supersedes the old one; the old record
 | [0248](0248-servo-on-warpine.md) | Porting Servo, and what WE needs for it | Accepted | 2026-12-29 |
 | [0249](0249-windows-messages-and-controls.md) | Windows, messages and controls: their errors, order and promises | Accepted | 2026-12-30 |
 | [0250](0250-segments-keep-calls.md) | Segments keep what was asked for, not what was drawn | Accepted | 2026-12-31 |
+| [0251](0251-the-text-console-and-sockets.md) | The text console and sockets: their errors, waits and promises | Accepted | 2027-01-01 |
