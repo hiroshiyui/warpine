@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeSet;
 
 use super::console::VioManager;
 
@@ -82,7 +83,9 @@ pub struct KbdState {
     pub peeked: Option<super::key_codes::Key>,
     /// The logical keyboard handles `KbdOpen` gave out (0, the default
     /// keyboard, is always valid).
-    pub handles: Vec<u16>,
+    handles: BTreeSet<u16>,
+    /// Every number above 0 and below it is in use: where `open` looks from.
+    first_free: u16,
     /// `KBDHWID.idKbd` and the word after it, as `KbdSetHWID` set them
     /// (`KbdGetHWID` reports them).
     pub hwid: (u16, u16),
@@ -104,17 +107,19 @@ impl KbdState {
 
     /// A new logical keyboard handle: the lowest number above 0 not in use.
     pub fn open(&mut self) -> Option<u16> {
-        let h = (1..=u16::MAX).find(|h| !self.handles.contains(h))?;
-        self.handles.push(h);
+        let h = (self.first_free..=u16::MAX).find(|h| !self.handles.contains(h))?;
+        self.handles.insert(h);
+        self.first_free = h;
         Some(h)
     }
 
     /// Close a handle `KbdOpen` gave out; false for any other.
     pub fn close(&mut self, hkbd: u32) -> bool {
-        let before = self.handles.len();
-        self.handles.retain(|&h| h != hkbd as u16);
-        self.custom_xt.retain(|&(h, _)| h != hkbd as u16);
-        self.handles.len() != before
+        let hkbd = hkbd as u16;
+        self.custom_xt.retain(|&(h, _)| h != hkbd);
+        if !self.handles.remove(&hkbd) { return false; }
+        self.first_free = self.first_free.min(hkbd);
+        true
     }
 }
 
@@ -139,7 +144,8 @@ impl Default for KbdState {
             shift: 0,
             codepage: 0,
             peeked: None,
-            handles: Vec::new(),
+            handles: BTreeSet::new(),
+            first_free: 1,
             hwid: (ENHANCED_KEYBOARD_ID, 0),
             custom_xt: Vec::new(),
             layout: None,
@@ -332,6 +338,16 @@ mod tests {
         assert_eq!(k.mask, KEYBOARD_ECHO_ON | KEYBOARD_ASCII_MODE);
         assert_eq!(k.turnaround, 0x0D);
         assert_eq!(k.peeked, None);
+    }
+
+    /// Handles run out, and that soon; the lowest closed one is given again.
+    #[test]
+    fn the_keyboards_handles_run_out() {
+        let mut k = KbdState::default();
+        for h in 1..=u16::MAX { assert_eq!(k.open(), Some(h)); }
+        assert_eq!(k.open(), None);
+        assert!(k.close(9) && k.close(7) && !k.close(7) && !k.close(0));
+        assert_eq!((k.open(), k.open(), k.open()), (Some(7), Some(9), None));
     }
 
     #[test]

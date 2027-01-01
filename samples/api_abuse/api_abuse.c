@@ -369,6 +369,18 @@ static void request(THREAD *t, WRPIOREQUEST *r)
     r->llOffset = is_file ? 0 : WRPIO_POSITION;
 }
 
+/* What the console call `c` needs done first: a pop-up or a lock to end,
+ * the keyboard bound to the handle. `after` undoes what is left of it. */
+static const char *const reads[] = { "KbdCharIn", "KbdStringIn", "KbdPeek", "KbdFlushBuffer", "KbdFreeFocus", NULL };
+static void first(const CALL *c, const ARGS *a)
+{
+    USHORT at_once = 0;
+    UCHAR locked;
+    if (!strcmp(c->name, "VioEndPopUp")) VioPopUp(&at_once, 0);
+    if (!strcmp(c->name, "VioScrUnLock")) VioScrLock(0, &locked, 0);
+    if (has(c->name, reads)) KbdGetFocus(IO_NOWAIT, (HKBD)a->value[c->argc - 1]);
+}
+
 /* Every argument right, as far as the headers and the hints say. */
 static void right(THREAD *t, const CALL *c, ARGS *a)
 {
@@ -392,7 +404,7 @@ static void right(THREAD *t, const CALL *c, ARGS *a)
         case K_TIME: a->value[i] = 1; break;
         case K_HANDLE:
             /* 0 is the screen, and the keyboard every program has. */
-            a->value[i] = g->thing == T_HVIO || (g->thing == T_HKBD && any(t, 2)) ? 0 : thing(t, g->thing);
+            a->value[i] = g->thing == T_HVIO || (g->thing == T_HKBD && strcmp(c->name, "KbdClose") && any(t, 2)) ? 0 : thing(t, g->thing);
             break;
         case K_FUNCTION: a->value[i] = (ULONG_PTR)nothing; break;
         case K_TEXT: case K_INPUT: case K_DATA: case K_HANDLE_OUT: case K_POINTER_OUT:
@@ -437,6 +449,7 @@ static void right(THREAD *t, const CALL *c, ARGS *a)
         }
     }
     for (i = 0; i < c->argc; i++) a->given[i] = a->value[i];
+    first(c, a);
 }
 
 /* Pointers that are wrong, made once. */
@@ -699,6 +712,14 @@ static void keep_own_files(void)
     }
 }
 
+/* Others wait for the keyboard, and every other handle is refused it: the
+ * bond to what KbdGetFocus may have bound ends. */
+static void give_keyboard_back(THREAD *t)
+{
+    KbdFreeFocus(0);
+    for (int i = 0; i < KEPT; i++) if (t->things->live[T_HKBD][i]) KbdFreeFocus((HKBD)t->things->live[T_HKBD][i]);
+}
+
 /* Whether several threads make calls. */
 static int several;
 
@@ -754,8 +775,9 @@ static void after(THREAD *t, const CALL *c)
         t->since = 0;
     }
 #endif
-    if (!strcmp(c->name, "VioPopUp")) VioEndPopUp(0);
-    if (!strcmp(c->name, "VioScrLock")) VioScrUnLock(0);
+    if (strstr(c->name, "PopUp")) VioEndPopUp(0);
+    if (!strcmp(c->name, "VioScrLock") || !strcmp(c->name, "VioScrUnLock")) VioScrUnLock(0);
+    if (!strcmp(c->name, "KbdGetFocus") || has(c->name, reads)) give_keyboard_back(t);
     if (!strcmp(c->name, "DosSuspendThread")) {
         for (int i = 0; i < KEPT; i++) if (t->things->live[T_TID][i]) while (DosResumeThread((TID)t->things->live[T_TID][i]) == NO_ERROR) {}
     }

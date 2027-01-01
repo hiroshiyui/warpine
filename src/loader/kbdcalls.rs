@@ -25,6 +25,9 @@ const KBDTRANS_WRITTEN: usize = 16;
 /// KbdSetStatus, KbdGetFocus, KbdFlushBuffer, KbdXlate, KbdFreeFocus,
 /// KbdPeek, KbdGetHWID, KbdSetHWID (KbdClose looks itself).
 const HANDLE_CALLS: &[u32] = &[1, 3, 4, 5, 9, 10, 11, 12, 13, 14, 18, 22, 24, 25];
+/// The calls that read keys or drop them: KbdCharIn, KbdStringIn,
+/// KbdFlushBuffer, KbdPeek.
+const READS: &[u32] = &[4, 9, 13, 22];
 /// The calls whose pages name no error for a detached process: KbdSynch,
 /// KbdSetFgnd.
 const NO_SESSION_CALLS: &[u32] = &[7, 21];
@@ -65,6 +68,7 @@ impl super::Loader {
             return ERROR_KBD_INVALID_HANDLE;
         }
         let tid = super::threads::tid_of_vcpu(vcpu_id);
+        if READS.contains(&ordinal) && self.shared.kbd_focus.is_own_way(read_stack(4) as u16, tid) { return ERROR_KBD_FOCUS_REQUIRED; }
 
         // KBDCALLS uses Pascal calling convention: last arg at ESP+4.
         match ordinal {
@@ -1086,8 +1090,8 @@ mod tests {
         assert!(loader.shared.console_mgr.lock().unwrap().ansi_reply.is_empty());
     }
 
-    /// A keyboard handle is 0 or one of `KbdOpen`'s in every call (ADR-0251:
-    /// the reads and KbdGetStatus took any), and a wait flag 0 or 1.
+    /// A detached process has no keyboard: every call but KbdSynch and
+    /// KbdSetFgnd says so.
     #[test]
     fn a_detached_process_has_no_keyboard() {
         use super::super::constants::ERROR_KBD_DETACHED;
@@ -1099,6 +1103,8 @@ mod tests {
         }
     }
 
+    /// A keyboard handle is 0 or one of `KbdOpen`'s in every call (ADR-0251:
+    /// the reads and KbdGetStatus took any), and a wait flag 0 or 1.
     #[test]
     fn an_unknown_keyboard_handle_or_wait_flag_is_refused() {
         use super::super::constants::*;

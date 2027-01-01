@@ -13,8 +13,9 @@
 // with its thread; a thread that has it and asks again gets
 // `ERROR_KBD_FOCUS_ALREADY_ACTIVE` even if it is to wait, as nothing else
 // would end its wait; a read of handle 0 while another handle has the bond
-// waits if it is to wait for a key, else fails with
-// `ERROR_KBD_FOCUS_REQUIRED`; any thread may free the bond by its handle.
+// waits if it is to wait for a key, else, and in the thread that has the
+// bond, fails with `ERROR_KBD_FOCUS_REQUIRED`; any thread may free the bond
+// by its handle.
 
 #![forbid(unsafe_code)]
 
@@ -59,6 +60,12 @@ impl KbdFocus {
             Some(_) if hkbd == 0 => Access::Waits,
             _ => Access::Refused,
         }
+    }
+
+    /// Whether thread `tid`'s own bond keeps it from the default keyboard:
+    /// it would wait for itself.
+    pub fn is_own_way(&self, hkbd: u16, tid: u32) -> bool {
+        hkbd == 0 && self.bond.lock_or_recover().is_some_and(|b| b.tid == tid && b.hkbd != 0)
     }
 
     /// End the bond when `of` says it is the one meant.
@@ -182,7 +189,7 @@ mod tests {
             l.shared.kbd_queue.lock_or_recover().push_back(KbdKeyInfo { ch: b'k', scan: 0, state: 0, time: 0 });
             l.guest_write::<u32>(AT, 4).unwrap();
             let all = [call(&l, 1, 22, &[h, AT + 8]), call(&l, 1, 4, &[h, IO_NOWAIT, AT + 8]),
-                       call(&l, 1, 9, &[h, IO_NOWAIT, AT, AT + 16]), if h == 0 { NO_ERROR } else { call(&l, 1, 13, &[h]) }];
+                       call(&l, 1, 9, &[h, IO_NOWAIT, AT, AT + 16]), call(&l, 1, 13, &[h])];
             l.shared.kbd_queue.lock_or_recover().clear();
             all
         };
@@ -191,7 +198,9 @@ mod tests {
         assert_eq!(reads(h), [ERROR_KBD_FOCUS_REQUIRED; 4]);
         assert_eq!(call(&l, 1, 12, &[h, WAIT]), NO_ERROR);
         assert_eq!(reads(h), [NO_ERROR; 4]);
-        assert_eq!(reads(0)[..3], [ERROR_KBD_FOCUS_REQUIRED; 3]);
+        assert_eq!(reads(0), [ERROR_KBD_FOCUS_REQUIRED; 4]);
+        assert_eq!(call(&l, 1, 4, &[0, WAIT, AT]), ERROR_KBD_FOCUS_REQUIRED, "it would wait for itself");
+        assert_eq!(call(&l, 1, 9, &[0, WAIT, AT, AT + 16]), ERROR_KBD_FOCUS_REQUIRED, "it would wait for itself");
         assert_eq!(call(&l, 2, 12, &[0, IO_NOWAIT]), ERROR_KBD_FOCUS_ALREADY_ACTIVE);
         assert_eq!(call(&l, 1, 12, &[h, WAIT]), ERROR_KBD_FOCUS_ALREADY_ACTIVE, "its own");
         assert_eq!(call(&l, 1, 12, &[h, 2]), ERROR_KBD_INVALID_IOWAIT);
