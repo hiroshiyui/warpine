@@ -188,6 +188,10 @@ fn library_errors_are_as_listed(compiler: &str, width: &str) {
     lines_are_those_of(&list, &out, code, &[Kind::Library], &[]);
     let (out, code) = run_sample_args(program, &["behaviour"], 60, &[("WARPINE_HIGH_MEMORY_FRAMES", "5G")]);
     assert!(code == 0 && !out.contains("FAIL") && out.contains("libc_errors: done, "), "exit code {code}:\n{out}");
+    // The program's end, while a thread waits in a stream and others open and
+    // close theirs.
+    let (ending, code) = run_sample_args(program, &["ending"], 60, &[]);
+    assert!(code == 0 && ending.ends_with("ok   the exit list has the stream of a stopped thread\n") && !ending.contains("FAIL"), "exit code {code}:\n{ending}");
     // Past 4 GB, as far as this computer has the memory.
     let large = out.contains("ok   fwrite of 4 GB and 16 bytes") || out.contains("skip malloc of 4 GB");
     assert!(width == "lx" || large, "{out}");

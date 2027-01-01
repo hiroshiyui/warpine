@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* libc_errors.c - each errno that a function of the C library leaves, one
  * line each (targets/libc_errors.toml); with the argument `behaviour`, what
- * else the library promises where it can go wrong. */
+ * else the library promises where it can go wrong; with `ending`, while the
+ * program ends. */
 #include <string.h>
 #include "libc_errors.h"
 
@@ -60,7 +61,9 @@ int main(int argc, char **argv)
     if (argc > 1 && strcmp(argv[1], "no-shell") == 0) { errno = 0; return system("ver") == -1 ? 100 + errno : 1; }
     report = (HFILE)-1;
     if (DosDupHandle(1, &report) != NO_ERROR) return 2;
-    all = argc > 1 && strcmp(argv[1], "behaviour") == 0;
+    int is_ending = argc > 1 && strcmp(argv[1], "ending") == 0;
+    all = is_ending || (argc > 1 && strcmp(argv[1], "behaviour") == 0);
+    if (is_ending) { ending(); return 0; }
     if (all) behaviour();
     else { streams(); numbers(); }
     DosDelete(TEXT_FILE);

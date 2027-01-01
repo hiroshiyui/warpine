@@ -24,7 +24,7 @@
 #define F_EOF     0x08
 #define F_ERR     0x10
 #define F_OPEN    0x20
-#define F_STATIC  0x40   /* stdin / stdout / stderr: never freed */
+#define F_STATIC  0x40   /* stdin / stdout / stderr */
 
 struct _WARPINE_FILE {
     HFILE  handle;
@@ -33,9 +33,9 @@ struct _WARPINE_FILE {
     size_t pos, len;      /* the unread part of `buf` */
     unsigned char buf[BUFSIZ];
     char  *tmp_path;      /* tmpfile's file, removed when it closes */
-    libc_lock lock;       /* held by `owner`, `depth` times */
-    ULONG  owner;
+    libc_lock lock;       /* its thread has it `depth` times */
     int    depth;
+    int    used;          /* of `open_files`: not free for another */
 };
 
 static FILE std_streams[3] = {
@@ -47,26 +47,26 @@ FILE *stdin  = &std_streams[0];
 FILE *stdout = &std_streams[1];
 FILE *stderr = &std_streams[2];
 
+/* The streams fopen gave. One that is closed stays here for the next: its
+ * memory is never given back, since exit looks at all of them while other
+ * threads run. */
 static FILE *open_files[FOPEN_MAX];
 static libc_lock files_lock;
 
 /* The stream's lock. A thread may take it again while it has it: fputs
- * from a printf of its own, or after a longjmp out of one. */
+ * from a printf of its own. */
 void __libc_lock_stream(FILE *f)
 {
-    ULONG self = __libc_thread_id();
-    if (__atomic_load_n(&f->owner, __ATOMIC_RELAXED) != self) {
+    if (__atomic_load_n(&f->lock.owner, __ATOMIC_RELAXED) != __libc_thread_id()) {
         __libc_lock(&f->lock);
-        __atomic_store_n(&f->owner, self, __ATOMIC_RELAXED);
+        f->depth = 0;    /* not so when its last thread ended with it */
     }
     f->depth++;
 }
 
 void __libc_unlock_stream(FILE *f)
 {
-    if (--f->depth) return;
-    __atomic_store_n(&f->owner, 0, __ATOMIC_RELAXED);
-    __libc_unlock(&f->lock);
+    if (--f->depth == 0) __libc_unlock(&f->lock);
 }
 
 /* `expression`'s value, worked out with the stream's lock held. */
@@ -129,36 +129,39 @@ static APIRET open_path(const char *path, ULONG access, ULONG action_flags, HFIL
     return rc;
 }
 
-/* A new stream in a free slot, its file opened; NULL with errno set,
- * and DosOpen's error in *rc_out. */
+/* A stream that is free, or a new one; NULL with errno set. */
+static FILE *take_stream(void)
+{
+    FILE *f = NULL;
+    int error = EMFILE;
+    __libc_lock(&files_lock);
+    for (int i = 0; i < FOPEN_MAX && !f; i++) {
+        if (!open_files[i]) {
+            FILE *made = calloc(1, sizeof *made);
+            if (!made) { error = ENOMEM; break; }
+            __atomic_store_n(&open_files[i], made, __ATOMIC_RELEASE);
+        }
+        if (!open_files[i]->used) { f = open_files[i]; f->used = 1; }
+    }
+    __libc_unlock(&files_lock);
+    if (!f) errno = error;
+    return f;
+}
+
+/* A closed stream of its own given up. */
+static void release(FILE *f) { __atomic_store_n(&f->used, 0, __ATOMIC_RELEASE); }
+
+/* A stream with its file opened; NULL with errno set, and DosOpen's error
+ * in *rc_out. */
 static FILE *open_stream(const char *path, ULONG access, ULONG action_flags, int flags, APIRET *rc_out)
 {
     *rc_out = NO_ERROR;
-    FILE *f = malloc(sizeof *f);
+    FILE *f = take_stream();
     if (!f) return NULL;
-    memset(f, 0, sizeof *f);
-    /* A slot first: a stream past FOPEN_MAX would be one nothing tracks,
-     * left unflushed at exit (code review 2026-12-03). */
-    int slot = -1;
-    __libc_lock(&files_lock);
-    for (int i = 0; i < FOPEN_MAX; i++)
-        if (!open_files[i]) { open_files[i] = f; slot = i; break; }
-    __libc_unlock(&files_lock);
-    if (slot < 0) {
-        free(f);
-        errno = EMFILE;
-        return NULL;
-    }
-    if ((*rc_out = open_path(path, access, action_flags, &f->handle)) != NO_ERROR) {
-        __libc_lock(&files_lock);
-        open_files[slot] = NULL;
-        __libc_unlock(&files_lock);
-        free(f);
-        return NULL;
-    }
+    if ((*rc_out = open_path(path, access, action_flags, &f->handle)) != NO_ERROR) { release(f); return NULL; }
     f->unget = EOF;
     f->pos = f->len = 0;
-    f->flags = flags;
+    __atomic_store_n(&f->flags, flags, __ATOMIC_RELEASE);
     return f;
 }
 
@@ -171,31 +174,22 @@ FILE *fopen(const char *path, const char *mode)
     return open_stream(path, access, action_flags, flags, &rc);
 }
 
-/* A closed stream of its own given up: its slot and its memory. */
-static void release(FILE *f)
-{
-    __libc_lock(&files_lock);
-    for (int i = 0; i < FOPEN_MAX; i++)
-        if (open_files[i] == f) open_files[i] = NULL;
-    __libc_unlock(&files_lock);
-    free(f);
-}
-
 /* A temporary file's name removed, once its stream no longer needs it. */
 static void drop_tmp(FILE *f)
 {
-    if (!f->tmp_path) return;
-    DosDelete(f->tmp_path);
-    free(f->tmp_path);
-    f->tmp_path = NULL;
+    char *path = __atomic_exchange_n(&f->tmp_path, NULL, __ATOMIC_ACQ_REL);
+    if (!path) return;
+    DosDelete(path);
+    free(path);
 }
 
-/* The stream closed: DosClose's answer. What the program had of it is
- * gone, whatever that is. */
+/* The stream closed, if it is open: DosClose's answer. What the program had
+ * of it is gone, whatever that is. Of two threads, one of them in exit, only
+ * one closes the handle, whose number may be another file's then. */
 static APIRET do_close(FILE *f)
 {
-    APIRET rc = DosClose(f->handle);
-    f->flags &= ~F_OPEN;
+    APIRET rc = NO_ERROR;
+    if (__atomic_fetch_and(&f->flags, ~F_OPEN, __ATOMIC_ACQ_REL) & F_OPEN) rc = DosClose(f->handle);
     drop_tmp(f);
     return rc;
 }
@@ -210,14 +204,14 @@ static FILE *do_freopen(const char *path, const char *mode, FILE *f)
     ULONG access, action_flags;
     int flags;
     if (parse_mode(mode, &access, &action_flags, &flags) != 0) {
-        if (f->flags & F_OPEN) do_close(f);
+        do_close(f);
         errno = EINVAL;
         return NULL;
     }
     if (!path) {
         int want = flags & (F_READ | F_WRITE);
         if (!(f->flags & F_OPEN) || (f->flags & want) != want) {
-            if (f->flags & F_OPEN) do_close(f);
+            do_close(f);
             errno = EBADF;
             return NULL;
         }
@@ -229,9 +223,8 @@ static FILE *do_freopen(const char *path, const char *mode, FILE *f)
     int was_open = f->flags & F_OPEN;
     /* A standard stream's handle stays open until DosDupHandle replaces
      * it, so DosOpen cannot hand its number back for the new file. */
-    if (was_open && !(f->flags & F_STATIC)) DosClose(f->handle);
+    if (!(f->flags & F_STATIC)) do_close(f);
     f->flags &= F_STATIC;
-    drop_tmp(f);
     f->pos = f->len = 0;
     f->unget = EOF;
     if (open_path(path, access, action_flags, &h) != NO_ERROR) {
@@ -330,11 +323,13 @@ int fclose(FILE *f)
 
 /* Without the streams' locks: a thread that waits in one (a read from the
  * keyboard) must not keep the program from ending. Nothing waits to be
- * written, and the memory stays, for such a thread's sake. */
+ * written. */
 void __libc_close_streams(void)
 {
-    for (int i = 0; i < FOPEN_MAX; i++)
-        if (open_files[i] && (open_files[i]->flags & F_OPEN)) do_close(open_files[i]);
+    for (int i = 0; i < FOPEN_MAX; i++) {
+        FILE *f = __atomic_load_n(&open_files[i], __ATOMIC_ACQUIRE);
+        if (f) do_close(f);
+    }
 }
 
 static int out_error(FILE *f, int error)

@@ -41,6 +41,8 @@ static libc_lock heap_lock;
 
 static size_t round_up(size_t n, size_t to) { return (n + to - 1) & ~(to - 1); }
 
+/* Below 4 GB first. A WE program's goes on in its memory above, where a
+ * program has more of it. */
 static void *os_alloc(size_t size)
 {
     PVOID p = NULL;
@@ -50,8 +52,11 @@ static void *os_alloc(size_t size)
         return WrpAllocMem(&p, &wanted, OBJ_ANY | PAG_COMMIT | PAG_READ | PAG_WRITE) == NO_ERROR ? p : NULL;
     }
 #endif
-    if (DosAllocMem(&p, size, PAG_COMMIT | PAG_READ | PAG_WRITE) != NO_ERROR) return NULL;
-    return p;
+    if (DosAllocMem(&p, size, PAG_COMMIT | PAG_READ | PAG_WRITE) == NO_ERROR) return p;
+#if SIZE_MAX > 0xFFFFFFFF
+    if (DosAllocMem(&p, size, OBJ_ANY | PAG_COMMIT | PAG_READ | PAG_WRITE) == NO_ERROR) return p;
+#endif
+    return NULL;
 }
 
 /* Put `b` on the free list in address order, merged with its neighbours. */

@@ -97,20 +97,24 @@ EOVERFLOW = "own: more bytes than a `size_t` can count"
 [fputc, putc, fputs]
 fails = "EOF, and `ferror`"
 EBADF = "answers: a stream not opened to write"
+EACCES = "answers: bytes another opener has locked"
 EPIPE = "answers: a pipe nobody reads any more"
 
 [putchar, puts]
 fails = "EOF, and `ferror`"
+EACCES = "answers: bytes another opener has locked"
 EPIPE = "answers: a pipe nobody reads any more"
 
 [fprintf, vfprintf]
 fails = "a negative number, and `ferror` when it could not write"
 EBADF = "answers: a stream not opened to write"
+EACCES = "answers: bytes another opener has locked"
 EPIPE = "answers: a pipe nobody reads any more"
 EOVERFLOW = "answers: more characters than an `int` can count"
 
 [printf, vprintf]
 fails = "a negative number, and `ferror` when it could not write"
+EACCES = "answers: bytes another opener has locked"
 EPIPE = "answers: a pipe nobody reads any more"
 EOVERFLOW = "answers: more characters than an `int` can count"
 

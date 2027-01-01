@@ -68,17 +68,32 @@ void *__libc_cxx_globals(void)
 }
 
 /* ── The runtime's lock ─────────────────────────────────────────────── */
+/* Whether thread `tid` will not run again: it has ended, or the exit list
+ * runs, which stopped it. A change of priority that is none asks it, and
+ * an id is not given twice. */
+static int has_ended(unsigned long tid)
+{
+    return DosSetPriority(PRTYS_THREAD, PRTYC_NOCHANGE, 0, tid) == ERROR_INVALID_THREADID;
+}
+
 void __libc_lock(libc_lock *l)
 {
-    /* A stream's may be held for long, by a read from the keyboard: after
-     * the first tries, a wait that leaves the processor alone. */
-    for (int tries = 0; __atomic_exchange_n(&l->held, 1, __ATOMIC_ACQUIRE); tries++)
-        DosSleep(tries < 100 ? 0 : 1);
+    const unsigned long self = __libc_thread_id();
+    for (int tries = 0;; tries++) {
+        unsigned long owner = 0;
+        if (__atomic_compare_exchange_n(&l->owner, &owner, self, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
+        if (tries < 100) { DosSleep(0); continue; }
+        /* A stream's may be held for long, by a read from the keyboard: a
+         * wait that leaves the processor alone. Or for ever, by a thread
+         * that was killed in a call. */
+        if (has_ended(owner) && __atomic_compare_exchange_n(&l->owner, &owner, self, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
+        DosSleep(1);
+    }
 }
 
 void __libc_unlock(libc_lock *l)
 {
-    __atomic_store_n(&l->held, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&l->owner, 0, __ATOMIC_RELEASE);
 }
 
 /* Read from the thread's information block, as FS gives it: no call of

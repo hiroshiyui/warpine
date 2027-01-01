@@ -509,12 +509,15 @@ static void test_c99_conversions(void)
 {
     char *end;
     errno = 0;
-    float f1 = strtof("0.1", &end), fmax = strtof("3.4028234663852886e38", NULL), fmin = strtof("1.4e-45", NULL);
+    float f1 = strtof("0.1", &end), fmax = strtof("3.4028234663852886e38", NULL);
     /* Just above the half-way point between 1 and the next float: read
      * through double it lands on the half-way point and ties to even. */
     float fdr = strtof("1.00000005960464477550", NULL);
-    check(bitsf(f1) == 0x3DCCCCCDU && *end == 0 && bitsf(fmax) == 0x7F7FFFFFU && bitsf(fmin) == 0x00000001U
-          && bitsf(fdr) == 0x3F800001U && errno == 0, "strtof correctly rounded (not through double)");
+    int in_range = errno == 0;
+    /* The least float: what is left of a number with more digits. */
+    float fmin = strtof("1.4e-45", NULL);
+    check(bitsf(f1) == 0x3DCCCCCDU && *end == 0 && bitsf(fmax) == 0x7F7FFFFFU && in_range
+          && bitsf(fdr) == 0x3F800001U && bitsf(fmin) == 0x00000001U && errno == ERANGE, "strtof correctly rounded (not through double)");
     errno = 0;
     float fbig = strtof("3.5e38", NULL);
     int fbig_range = isinf(fbig) && errno == ERANGE;
@@ -524,8 +527,8 @@ static void test_c99_conversions(void)
     errno = 0;
     check(strtold("0.1", NULL) == 0.1L && strtold("1e4000", NULL) == 1e4000L
           && strtold("1.18973149535723176502e+4932", NULL) == 1.18973149535723176502e+4932L
-          && strtold("3.64519953188247460253e-4951", NULL) == 3.64519953188247460253e-4951L
-          && strtold("123456789012345678901234567890", NULL) == 123456789012345678901234567890.0L && errno == 0,
+          && strtold("123456789012345678901234567890", NULL) == 123456789012345678901234567890.0L && errno == 0
+          && strtold("3.64519953188247460253e-4951", NULL) == 3.64519953188247460253e-4951L && errno == ERANGE,
           "strtold to long double's precision and range");
     errno = 0;
     long double lbig = strtold("1e5000", NULL);

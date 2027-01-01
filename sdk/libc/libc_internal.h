@@ -28,8 +28,9 @@ void __libc_close_streams(void);
 /* An OS/2 error code as an errno value. */
 int __libc_errno_of(unsigned long rc);
 
-/* A process-wide lock for the runtime's own state. */
-typedef struct { volatile int held; } libc_lock;
+/* A process-wide lock for the runtime's own state: the thread that has it,
+ * or 0. One whose thread has ended goes to the next that wants it. */
+typedef struct { volatile unsigned long owner; } libc_lock;
 void __libc_lock(libc_lock *l);
 void __libc_unlock(libc_lock *l);
 
@@ -40,7 +41,7 @@ double __libc_narrow(long double r);
 /* The calling thread's id. */
 unsigned long __libc_thread_id(void);
 
-/* A stream's lock (stdio.c), which a thread may take more than once. */
+/* A stream's lock (stdio.c), which a thread may take while it has it. */
 struct _WARPINE_FILE;
 void __libc_lock_stream(struct _WARPINE_FILE *f);
 void __libc_unlock_stream(struct _WARPINE_FILE *f);

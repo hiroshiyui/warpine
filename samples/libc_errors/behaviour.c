@@ -2,8 +2,10 @@
 /* behaviour.c - what the library does around its errors: a stream goes on
  * after one, sizes and positions past 4 GB, threads that share a stream. */
 #include <limits.h>
+#include <locale.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 #include "libc_errors.h"
 
 /* The C++ ABI's: the objects of one module destroyed. */
@@ -62,6 +64,21 @@ static void texts(void)
     int named = 1;
     for (size_t k = 0; k < sizeof all / sizeof *all; k++) named = named && strcmp(strerror(all[k]), strerror(-1)) != 0;
     holds("strerror names each of the library's errors", named);
+}
+
+static void in_a_language(void)
+{
+    char buf[40];
+    time_t now = 0;
+    holds("the language", setlocale(LC_TIME, "de_DE") != NULL);
+    errno = 0;
+    holds("strftime in a language, with room", strftime(buf, sizeof buf, "%B", gmtime(&now)) == 6 && strcmp(buf, "Januar") == 0 && errno == 0);
+    holds("strftime in a language, without", strftime(buf, 4, "%B", gmtime(&now)) == 0 && errno == ERANGE);
+    errno = 0;
+    holds("strftime in a language, of no bytes", strftime(buf, 0, "%B", gmtime(&now)) == 0 && errno == ERANGE);
+    errno = 0;
+    holds("strftime of nothing", strftime(buf, sizeof buf, "", gmtime(&now)) == 0 && errno == 0);
+    setlocale(LC_TIME, "C");
 }
 
 static void printing(void)
@@ -160,11 +177,68 @@ static void threads(void)
     remove(SHARED);
 }
 
+/* A thread that waits for a byte of stdin, which is a pipe. */
+static VOID APIENTRY waits(ULONG_PTR arg)
+{
+    (void)arg;
+    getchar();
+}
+
+static TID waiting_thread(HFILE *write_end)
+{
+    HFILE in, zero = 0;
+    TID tid = 0;
+    holds("a pipe as stdin", DosCreatePipe(&in, write_end, 512) == NO_ERROR && DosDupHandle(in, &zero) == NO_ERROR);
+    DosClose(in);
+    holds("a thread that waits in a stream", DosCreateThread(&tid, waits, 0, CREATE_READY, 65536) == NO_ERROR);
+    DosSleep(100);
+    return tid;
+}
+
+/* A stream whose thread was killed in it is free again. */
+static void killed(void)
+{
+    HFILE end;
+    ULONG done;
+    TID tid = waiting_thread(&end);
+    DosKillThread(tid);
+    DosWaitThread(&tid, DCWW_WAIT);
+    DosWrite(end, "k", 1, &done);
+    holds("a stream after its thread was killed", getchar() == 'k');
+    DosClose(end);
+}
+
+static VOID APIENTRY last(ULONG reason)
+{
+    (void)reason;
+    clearerr(stdin);
+    holds("the exit list has the stream of a stopped thread", !feof(stdin));
+    DosExitList(EXLST_EXIT, NULL);
+}
+
+static VOID APIENTRY opens_and_closes(ULONG_PTR arg)
+{
+    (void)arg;
+    for (;;) { FILE *f = tmpfile(); if (f) fclose(f); }
+}
+
+void ending(void)
+{
+    HFILE end;
+    TID tid;
+    waiting_thread(&end);
+    DosExitList(EXLST_ADD, last);
+    for (int i = 0; i < THREADS; i++) DosCreateThread(&tid, opens_and_closes, 0, CREATE_READY, 65536);
+    DosSleep(50);
+}
+
 void behaviour(void)
 {
     after_an_error();
     texts();
+    in_a_language();
     printing();
     much();
     threads();
+    killed();
 }

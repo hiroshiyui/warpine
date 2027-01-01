@@ -4512,6 +4512,10 @@ pub(super) mod tests {
         assert!(!loader.shutting_down(), "the exit-list thread goes on");
         assert!(loader.runs_exit_list(MAIN_VCPU_ID));
         assert!(loader.stopped_by_exit_list(FIRST_CREATED_TID));
+        // For the program they have ended.
+        start_thread(&loader, FIRST_CREATED_TID);
+        const PRTYS_THREAD: u32 = 2;
+        assert_eq!([FIRST_CREATED_TID, MAIN_TID].map(|tid| loader.dos_set_priority(MAIN_VCPU_ID, PRTYS_THREAD, 0, 0, tid)), [ERROR_INVALID_THREADID, NO_ERROR]);
         // Other host threads give up their waits.
         assert!(std::thread::scope(|s| s.spawn(|| loader.shutting_down()).join().unwrap()));
         for pfn in [ROUTINE_B, ROUTINE_C, ROUTINE_A] {

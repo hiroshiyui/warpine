@@ -40,5 +40,6 @@ HFILE pipe_to_read(void);
 void streams(void);
 void numbers(void);
 void behaviour(void);
+void ending(void);
 
 #endif

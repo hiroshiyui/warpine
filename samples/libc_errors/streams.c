@@ -35,6 +35,9 @@ static void opening(void)
     E(freopen, EBADF, "a file opened to read, to write", !freopen(NULL, "w", f));
 }
 
+static int vf(FILE *f, const char *fmt, ...) { va_list ap; va_start(ap, fmt); int n = vfprintf(f, fmt, ap); va_end(ap); return n; }
+static int vp(const char *fmt, ...) { va_list ap; va_start(ap, fmt); int n = vprintf(fmt, ap); va_end(ap); return n; }
+
 static void reading(void)
 {
     char buf[40];
@@ -58,6 +61,26 @@ static void reading(void)
     E(fgetc, EACCES, "bytes another handle has locked", fgetc(f) == EOF);
     E(getc, EACCES, "bytes another handle has locked", getc(f) == EOF);
     E(fwrite, EACCES, "bytes another handle has locked", fwrite("x", 1, 1, f) == 0 && ferror(f));
+    E(fputc, EACCES, "bytes another handle has locked", fputc('x', f) == EOF);
+    E(putc, EACCES, "bytes another handle has locked", putc('x', f) == EOF);
+    E(fputs, EACCES, "bytes another handle has locked", fputs("x", f) == EOF);
+    E(fprintf, EACCES, "bytes another handle has locked", fprintf(f, "x") < 0);
+    E(vfprintf, EACCES, "bytes another handle has locked", vf(f, "x") < 0);
+    /* The file as stdout. */
+    HFILE writes, one = 1, kept = (HFILE)-1;
+    LONGLONG at;
+    DosDupHandle(1, &kept);
+    DosOpen(TEXT_FILE, &writes, &action, 0, 0, OPEN_ACTION_OPEN_IF_EXISTS, OPEN_SHARE_DENYNONE | OPEN_ACCESS_WRITEONLY, NULL);
+    DosSetFilePtrL(writes, 1024, FILE_BEGIN, &at);
+    holds("the file as stdout", DosDupHandle(writes, &one) == NO_ERROR);
+    E(putchar, EACCES, "bytes another handle has locked", putchar('x') == EOF);
+    E(puts, EACCES, "bytes another handle has locked", puts("x") == EOF);
+    E(printf, EACCES, "bytes another handle has locked", printf("x") < 0);
+    E(vprintf, EACCES, "bytes another handle has locked", vp("x") < 0);
+    DosDupHandle(kept, &one);
+    DosClose(kept);
+    DosClose(writes);
+    clearerr(stdout);
     DosSetFileLocks(hf, &half, &none, 0, 0);
     DosClose(hf);
     E(fread, EOVERFLOW, "more than memory can hold", fread(buf, SIZE_MAX / 2, 3, f) == 0 && ferror(f));
@@ -70,8 +93,6 @@ static void reading(void)
     E(fclose, EBADF, "a stream closed already", fclose(stdin) == 0 && fclose(stdin) == EOF);
 }
 
-static int vf(FILE *f, const char *fmt, ...) { va_list ap; va_start(ap, fmt); int n = vfprintf(f, fmt, ap); va_end(ap); return n; }
-static int vp(const char *fmt, ...) { va_list ap; va_start(ap, fmt); int n = vprintf(fmt, ap); va_end(ap); return n; }
 static int vs(char *s, const char *fmt, ...) { va_list ap; va_start(ap, fmt); int n = vsprintf(s, fmt, ap); va_end(ap); return n; }
 static int vsn(char *s, size_t size, const char *fmt, ...) { va_list ap; va_start(ap, fmt); int n = vsnprintf(s, size, fmt, ap); va_end(ap); return n; }
 static int vfs(FILE *f, const char *fmt, ...) { va_list ap; va_start(ap, fmt); int n = vfscanf(f, fmt, ap); va_end(ap); return n; }

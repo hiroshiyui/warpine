@@ -152,12 +152,12 @@ static fpval round_to(const big *m, int k, int sticky, int negative, const fpfmt
         v.e2 = e2;
         return v;
     }
+    /* Fewer digits than the type has, and some of the number's lost. */
+    if (half || sticky) errno = ERANGE;
     mant += (uint64_t)up;
     if (mant >> (f->mant_bits - 1)) {             /* rounded up to the smallest normal */
         v.normal = 1;
         v.e2 = f->min_exp2;
-    } else if (mant == 0) {
-        errno = ERANGE;
     }
     v.mant = mant;
     return v;

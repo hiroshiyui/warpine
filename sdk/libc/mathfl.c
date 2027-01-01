@@ -481,8 +481,10 @@ FLOAT1(sqrt) FLOAT1(floor) FLOAT1(ceil) FLOAT1(trunc) FLOAT1(round) FLOAT1(rint)
 FLOAT1(exp) FLOAT1(exp2) FLOAT1(expm1) FLOAT1(log) FLOAT1(log2) FLOAT1(log10) FLOAT1(log1p) FLOAT1(logb) FLOAT1(cbrt)
 FLOAT1(sin) FLOAT1(cos) FLOAT1(tan) FLOAT1(asin) FLOAT1(acos) FLOAT1(atan)
 FLOAT1(sinh) FLOAT1(cosh) FLOAT1(tanh) FLOAT1(asinh) FLOAT1(acosh) FLOAT1(atanh)
-FLOAT2(fmod) FLOAT2(remainder) FLOAT2(pow) FLOAT2(atan2) FLOAT2(hypot) FLOAT2(fmin) FLOAT2(fmax) FLOAT2(fdim)
+FLOAT2(fmod) FLOAT2(remainder) FLOAT2(pow) FLOAT2(hypot) FLOAT2(fmin) FLOAT2(fmax) FLOAT2(fdim)
 
+/* An angle too small is no error, as in atan2. */
+float atan2f(float y, float x) { return (float)atan2(y, x); }
 float fabsf(float x) { return __builtin_fabsf(x); }
 float copysignf(float x, float y) { return __builtin_copysignf(x, y); }
 float modff(float x, float *iptr) { double i; double f = modf(x, &i); *iptr = (float)i; return (float)f; }
@@ -802,7 +804,7 @@ float lgammaf(float x) { return narrowf(lgamma(x)); }
 
 double tgamma(double x)
 {
-    if (x > 171.7) { errno = ERANGE; return __builtin_inf(); }
+    if (x > 171.7 && !isinf(x)) { errno = ERANGE; return __builtin_inf(); }
     return __libc_narrow(tgammal(x));
 }
 float tgammaf(float x)

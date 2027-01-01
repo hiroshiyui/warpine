@@ -196,7 +196,8 @@ impl super::Loader {
         }
         // A call cut short (the program's end, its thread killed) or to be
         // made again: nobody gets its answer.
-        if !self.shutting_down() && !super::interrupt::is_made_again() {
+        let has_answer = !self.shutting_down() && !super::interrupt::is_made_again();
+        if has_answer {
             let wrong = if CONSOLE_MODULES.contains(&module) {
                 rc.and_then(|rc| unlisted_answer(super::api_trace::ordinal_to_name(ordinal), rc & 0xFFFF))
             } else if SOCKET_MODULES.contains(&module) {
@@ -208,8 +209,7 @@ impl super::Loader {
         }
         if !is_kernel_call(ordinal) { return; }
         self.check_kernel_invariants(ordinal);
-        // A call cut short by the program's end: nobody gets its answer.
-        if self.shutting_down() { return; }
+        if !has_answer { return; }
         let Some(rc) = rc.filter(|&rc| rc != NO_ERROR) else { return };
         let name = name();
         if let Some(wrong) = unlisted_answer(name, rc) { panic!("{wrong}"); }

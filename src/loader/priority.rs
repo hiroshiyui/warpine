@@ -124,7 +124,11 @@ impl Priorities {
 
     pub fn thread_ended(&mut self, tid: u32) { self.own.remove(&tid); }
 
-    fn change_thread(&mut self, tid: u32, by: Change) { self.own.insert(tid, self.of(tid).changed(by)); }
+    /// A change that is none leaves the thread among those the process's
+    /// default is for: a program asks so whether a thread is there.
+    fn change_thread(&mut self, tid: u32, by: Change) {
+        if (by.class, by.delta) != (PRTYC_NOCHANGE, 0) { self.own.insert(tid, self.of(tid).changed(by)); }
+    }
 
     /// The children being started that will hear of it.
     fn change_all(&mut self, by: Change) -> Vec<u32> {
@@ -145,8 +149,12 @@ impl super::Loader {
         if scope > PRTYS_THREAD { return ERROR_INVALID_SCOPE; }
         let by = match Change::new(class, delta as i32, scope == PRTYS_PROCESSTREE) { Ok(by) => by, Err(e) => return e };
         if scope == PRTYS_THREAD {
-            let tid = if target == 0 { tid_of_vcpu(vcpu_id) } else { target };
-            if !self.shared.threads.table.lock_or_recover().is_running(tid) { return ERROR_INVALID_THREADID; }
+            let own = tid_of_vcpu(vcpu_id);
+            let tid = if target == 0 { own } else { target };
+            // The others will not run on once the exit list runs, though one
+            // may still be on its way out of a call.
+            let is_gone = tid != own && self.runs_exit_list(vcpu_id);
+            if is_gone || !self.shared.threads.table.lock_or_recover().is_running(tid) { return ERROR_INVALID_THREADID; }
             self.shared.threads.priorities.lock_or_recover().change_thread(tid, by);
             self.show_priorities();
             return NO_ERROR;
@@ -261,6 +269,8 @@ mod tests {
     fn class_and_level_are_kept_and_shown() {
         let l = with_a_second_thread();
         let set = |scope, class, delta: i32, target| assert_eq!(l.dos_set_priority(MAIN_VCPU_ID, scope, class, delta as u32, target), NO_ERROR);
+        set(PRTYS_THREAD, 0, 0, 2);
+        assert!(l.shared.threads.priorities.lock_or_recover().own.is_empty(), "no change is none");
         set(PRTYS_THREAD, 3, 15, 0);
         assert_eq!([shown(&l, TIB_BASE), shown(&l, TIB)], [0x030F, 0x0200], "the reference's example");
         set(PRTYS_THREAD, 0, 31, 0);

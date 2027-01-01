@@ -372,8 +372,10 @@ int main(int argc, char **argv)
         check("a constructor's members are destroyed when it throws", v == 5 && member_cleanups == 1);
     }
 
+    // More than a program of the width can have (volatile, as below).
+    volatile std::size_t too_much = sizeof(void *) == 8 ? SIZE_MAX / 4 : 0x7FFFFFF0u;
     try {
-        void *huge = ::operator new(0x7FFFFFF0u);
+        void *huge = ::operator new(too_much);
         ::operator delete(huge);
         check("operator new throws std::bad_alloc", false);
     } catch (const std::bad_alloc &e) {
@@ -405,7 +407,7 @@ int main(int argc, char **argv)
         check("aligned operator new: an alignment not a power of two throws std::bad_alloc", odd);
     }
     // Kept in a volatile pointer: an unused allocation may be left out.
-    char *volatile nothrow_block = new (std::nothrow) char[0x7FFFFFF0u];
+    char *volatile nothrow_block = new (std::nothrow) char[too_much];
     check("new (std::nothrow) returns null", nothrow_block == nullptr);
     delete[] nothrow_block;
 

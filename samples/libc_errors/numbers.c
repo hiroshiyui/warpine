@@ -58,6 +58,7 @@ static void parsing(void)
     E(strtoumax, ERANGE, "too large", strtoumax(MANY, &end, 10) == UINTMAX_MAX);
     E(strtod, ERANGE, "too large", strtod("1e400", &end) == HUGE_VAL);
     E(strtod, ERANGE, "too small", strtod("1e-400", &end) == 0);
+    E(strtod, ERANGE, "too small for all its digits", strtod("1.23456789012345678e-310", &end) > 0);
     E(strtof, ERANGE, "too large", isinf(strtof("1e39", &end)));
     E(strtold, ERANGE, "too large", isinf(strtold("-1e5000", &end)));
     holds("a number without digits leaves errno", (errno = 0, strtol("x", &end, 10) == 0 && errno == 0 && *end == 'x'));
@@ -203,6 +204,9 @@ static void no_errors(void)
     holds("sinh and cosh of an infinity", sinh(-inf) == -inf && cosh(-inf) == inf && errno == 0);
     holds("expm1 far below 0", expm1(-1e9) == -1 && expm1l(-1e9) == -1 && errno == 0);
     holds("hypot of an infinity", hypot(inf, 1) == inf && hypotl(inf, 1) == inf && errno == 0);
+    holds("tgamma of an infinity", tgamma(inf) == inf && errno == 0);
+    holds("atan2f of an angle too small", atan2f(1e-30f, 1e30f) == 0 && errno == 0);
+    holds("strtod of a small number whose digits all fit", strtod("0x1p-1070", NULL) == 0x1p-1070 && errno == 0);
     holds("rounding in range", lround(-2.5) == -3 && llrint(0x1p62) == 1LL << 62 && errno == 0);
     holds("sinh and cosh", fabs(sinh(1) - 1.1752011936438014) < 1e-15 && fabs(cosh(1) - 1.5430806348152437) < 1e-15 && errno == 0);
 }

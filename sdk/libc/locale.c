@@ -4,6 +4,7 @@
  * follow the locale find these through __libc_locale (string.c), which is
  * NULL in the C locale. */
 #include <locale.h>
+#include <errno.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,7 +69,8 @@ static size_t locale_strftime(char *buf, size_t size, const char *fmt, const str
 {
     /* LIBUNI has no %z: the C locale's is put in first. */
     size_t n = 0;
-    char *format = size ? malloc(strlen(fmt) * (ZONE_BYTES / 2) + 1) : NULL;
+    if (!size) { errno = ERANGE; return 0; }
+    char *format = malloc(strlen(fmt) * (ZONE_BYTES / 2) + 1);
     if (!format) return 0;
     for (const char *f = fmt; *f; f++) {
         if (f[0] == '%' && f[1] == 'z') {
@@ -84,8 +86,13 @@ static size_t locale_strftime(char *buf, size_t size, const char *fmt, const str
     /* A text has no more characters than bytes. */
     size_t room = n < size / LONGEST_CONVERSION ? n * LONGEST_CONVERSION + 1 : size, written = 0, lost;
     UniChar *pattern = to_unicode(format), *text = malloc((room + 1) * sizeof *text);
-    if (pattern && text && UniStrftime(object, text, room, pattern, tm) && from_unicode(text, buf, size, &lost)) written = strlen(buf);
-    else buf[0] = '\0';
+    buf[0] = '\0';
+    if (pattern && text) {
+        /* 0 is a text of nothing too, which has its NUL. */
+        text[0] = 1;
+        if ((UniStrftime(object, text, room, pattern, tm) || !text[0]) && from_unicode(text, buf, size, &lost)) written = strlen(buf);
+        else { buf[0] = '\0'; errno = ERANGE; }
+    }
     free(text);
     free(pattern);
     free(format);
