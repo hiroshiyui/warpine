@@ -1641,6 +1641,10 @@ pub const ERROR_KBD_REGISTER: u32 = 410;
 pub const ERROR_KBD_DEREGISTER: u32 = 411;
 pub const ERROR_KBD_INVALID_HANDLE: u32 = 439;
 pub const ERROR_KBD_NO_MORE_HANDLE: u32 = 440;
+/// The keyboard is bound to another handle, or to one already
+/// (`KbdGetFocus`).
+pub const ERROR_KBD_FOCUS_REQUIRED: u32 = 445;
+pub const ERROR_KBD_FOCUS_ALREADY_ACTIVE: u32 = 446;
 /// A detached process has no keyboard.
 pub const ERROR_KBD_DETACHED: u32 = 464;
 pub const ERROR_KBD_INVALID_CODEPAGE: u32 = 448;

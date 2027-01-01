@@ -42,7 +42,7 @@ static RELAY_FD: AtomicI32 = AtomicI32::new(libc::STDIN_FILENO);
 /// would go into that program's input.
 pub const KBD_RELAY_NOECHO_ENV: &str = "WARPINE_KBD_RELAY_NOECHO";
 /// A record's size.
-pub const RECORD_SIZE: usize = 8;
+pub const RECORD_SIZE: usize = 12;
 /// `fbStatus` of a character key, and of an extended one (as the SDL
 /// windows report them, `kbdcalls.rs`).
 const STATUS_CHAR: u8 = 0x40;
@@ -51,16 +51,21 @@ const STATUS_EXTENDED: u8 = 0x02;
 const RELAY_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// The record of key `ki`: `chChar`, `chScan`, `fbStatus`, `bNlsShift` (0),
-/// `fsState` (little-endian), two reserved zero bytes.
+/// `fsState` (little-endian), two reserved zero bytes, when it was pressed
+/// (`ms_count`, the host's clock, so the child's too).
 pub fn encode(ki: &KbdKeyInfo) -> [u8; RECORD_SIZE] {
     let status = if super::kbd_line::is_extended(ki.ch, ki.scan) { STATUS_EXTENDED } else { STATUS_CHAR };
     let [lo, hi] = ki.state.to_le_bytes();
-    [ki.ch, ki.scan, status, 0, lo, hi, 0, 0]
+    let [t0, t1, t2, t3] = ki.time.to_le_bytes();
+    [ki.ch, ki.scan, status, 0, lo, hi, 0, 0, t0, t1, t2, t3]
 }
 
 /// The key of record `rec`.
 pub fn decode(rec: &[u8; RECORD_SIZE]) -> super::key_codes::Key {
-    super::key_codes::Key { ch: rec[0], scan: rec[1], state: u16::from_le_bytes([rec[4], rec[5]]) }
+    super::key_codes::Key {
+        ch: rec[0], scan: rec[1], state: u16::from_le_bytes([rec[4], rec[5]]),
+        time: u32::from_le_bytes([rec[8], rec[9], rec[10], rec[11]]),
+    }
 }
 
 /// The next key of the window's queue for this process's own reads: none
@@ -345,13 +350,13 @@ mod tests {
 
     #[test]
     fn records_keep_the_character_scan_code_and_shift_state() {
-        let ki = KbdKeyInfo { ch: b'a', scan: 0x1E, state: 0x0102 };
+        let ki = KbdKeyInfo { ch: b'a', scan: 0x1E, state: 0x0102, time: 0x0403_0201 };
         let rec = encode(&ki);
-        assert_eq!(rec, [b'a', 0x1E, STATUS_CHAR, 0, 0x02, 0x01, 0, 0]);
+        assert_eq!(rec, [b'a', 0x1E, STATUS_CHAR, 0, 0x02, 0x01, 0, 0, 1, 2, 3, 4]);
         let key = decode(&rec);
-        assert_eq!((key.ch, key.scan, key.state), (b'a', 0x1E, 0x0102));
-        assert_eq!(encode(&KbdKeyInfo { ch: 0xE0, scan: 0x48, state: 0 })[2], STATUS_EXTENDED, "↑");
-        assert_eq!(encode(&KbdKeyInfo { ch: 0xE0, scan: 0, state: 0 })[2], STATUS_CHAR, "a character byte 0xE0");
+        assert_eq!((key.ch, key.scan, key.state, key.time), (b'a', 0x1E, 0x0102, 0x0403_0201));
+        assert_eq!(encode(&KbdKeyInfo { ch: 0xE0, scan: 0x48, state: 0, time: 0 })[2], STATUS_EXTENDED, "↑");
+        assert_eq!(encode(&KbdKeyInfo { ch: 0xE0, scan: 0, state: 0, time: 0 })[2], STATUS_CHAR, "a character byte 0xE0");
     }
 
     /// While a relay runs the parent's own reads find no key; the keys go
@@ -365,8 +370,8 @@ mod tests {
         let (read, relay) = start(&shared).expect("relay");
         {
             let mut q = shared.kbd_queue.lock_or_recover();
-            q.push_back(KbdKeyInfo { ch: b'x', scan: 0x2D, state: 0 });
-            q.push_back(KbdKeyInfo { ch: 0, scan: 0x3B, state: 0 });
+            q.push_back(KbdKeyInfo { ch: b'x', scan: 0x2D, state: 0, time: 0 });
+            q.push_back(KbdKeyInfo { ch: 0, scan: 0x3B, state: 0, time: 0 });
             assert_eq!(take_key(&shared, &mut q), None, "the parent waits");
             assert_eq!(peek_key(&shared, &q), None);
         }
@@ -381,7 +386,7 @@ mod tests {
         pipe.read_to_end(&mut rest).unwrap();
         assert!(rest.is_empty(), "the pipe ends with the relay");
         let mut q = shared.kbd_queue.lock_or_recover();
-        q.push_back(KbdKeyInfo { ch: b'y', scan: 0x15, state: 0 });
+        q.push_back(KbdKeyInfo { ch: b'y', scan: 0x15, state: 0, time: 0 });
         assert_eq!(take_key(&shared, &mut q).map(|k| k.ch), Some(b'y'), "the parent's again");
     }
 
@@ -402,7 +407,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(!relaying(&shared), "the relay ended with its child");
-        let ki = KbdKeyInfo { ch: b'k', scan: 0x25, state: 0 };
+        let ki = KbdKeyInfo { ch: b'k', scan: 0x25, state: 0, time: 0 };
         shared.kbd_queue.lock_or_recover().push_back(ki);
         assert_eq!(take_key(&shared, &mut shared.kbd_queue.lock_or_recover()).map(|k| k.ch), Some(b'k'), "the parent's");
     }
@@ -418,7 +423,7 @@ mod tests {
         {
             // More records than a pipe holds (64 KB).
             let mut q = shared.kbd_queue.lock_or_recover();
-            for _ in 0..20_000 { q.push_back(KbdKeyInfo { ch: b'k', scan: 0x25, state: 0 }); }
+            for _ in 0..20_000 { q.push_back(KbdKeyInfo { ch: b'k', scan: 0x25, state: 0, time: 0 }); }
         }
         shared.kbd_cond.notify_all();
         std::thread::sleep(std::time::Duration::from_millis(200));

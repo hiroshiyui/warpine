@@ -311,10 +311,10 @@
 <text xml:space="preserve" text-anchor="start" x="963.88" y="-2030.67" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/console.rs, loader/ansi.rs, loader/viocalls.rs</text>
 <text xml:space="preserve" text-anchor="start" x="957.5" y="-2022.67" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vio_text.rs, loader/vio_utf8.rs, loader/vio_lvb.rs</text>
 <text xml:space="preserve" text-anchor="start" x="937.25" y="-2014.67" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vio_mode.rs, loader/vio_popup.rs, loader/vio_fullscreen.rs</text>
-<text xml:space="preserve" text-anchor="start" x="961.25" y="-2006.67" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vio_font.rs, loader/avio.rs, loader/kbd_line.rs</text>
-<text xml:space="preserve" text-anchor="start" x="938.75" y="-1998.67" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/kbd_reading.rs, loader/key_relay.rs, loader/kbd_layout.rs</text>
-<text xml:space="preserve" text-anchor="start" x="948.88" y="-1990.67" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/key_codes.rs, loader/kbdcalls.rs, loader/moucalls.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1017.5" y="-1982.67" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vio_frame.rs</text>
+<text xml:space="preserve" text-anchor="start" x="957.88" y="-2006.67" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vio_font.rs, loader/avio.rs, loader/kbd_focus.rs</text>
+<text xml:space="preserve" text-anchor="start" x="943.25" y="-1998.67" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/kbd_line.rs, loader/kbd_reading.rs, loader/key_relay.rs</text>
+<text xml:space="preserve" text-anchor="start" x="945.12" y="-1990.67" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/kbd_layout.rs, loader/key_codes.rs, loader/kbdcalls.rs</text>
+<text xml:space="preserve" text-anchor="start" x="983" y="-1982.67" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/moucalls.rs, loader/vio_frame.rs</text>
 </g>
 <!-- dispatch&#45;&gt;textmode -->
 <g id="edge11" class="edge">

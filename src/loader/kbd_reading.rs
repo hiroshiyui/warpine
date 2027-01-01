@@ -231,7 +231,7 @@ mod tests {
     use super::*;
     use super::super::KbdKeyInfo;
 
-    fn key(ch: u8) -> KbdKeyInfo { KbdKeyInfo { ch, scan: 0, state: 0 } }
+    fn key(ch: u8) -> KbdKeyInfo { KbdKeyInfo { ch, scan: 0, state: 0, time: 0 } }
 
     #[test]
     fn a_program_waits_once_it_took_every_key() {

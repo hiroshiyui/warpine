@@ -10,6 +10,7 @@ use std::time::Duration;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::console::KeyInput;
+use super::kbd_focus::Access;
 use super::key_codes::Key;
 use super::kbd_line::{KeyIn, LineEditor};
 
@@ -43,26 +44,27 @@ const KBDHWID_ID: u16 = 4;
 pub(crate) const KEY_WAIT_SAFETY: Duration = Duration::from_secs(1);
 
 impl super::Loader {
-    pub(crate) fn handle_kbdcalls(&self, vcpu: &mut dyn VcpuBackend, _vcpu_id: u32, ordinal: u32) -> super::ApiResult {
+    pub(crate) fn handle_kbdcalls(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32) -> super::ApiResult {
         let Ok(regs) = vcpu.get_regs() else { return super::api_dispatch::host_failure() };
         let esp = regs.rsp;
         // An argument past the end of guest memory reads 0, never a host
         // panic (code review 2026-12-03).
         let read_stack = |off: u64| -> u32 { self.guest_read::<u32>((esp.wrapping_add(off)) as u32).unwrap_or(0) };
-        super::ApiResult::Normal(self.kbdcalls_with(ordinal, &read_stack))
+        super::ApiResult::Normal(self.kbdcalls_with(vcpu_id, ordinal, &read_stack))
     }
 
     /// The call `ordinal` with its arguments read by `read_stack(offset)`
     /// as Pascal stack slots (the last argument at offset 4): from a
     /// 32-bit caller's stack, or a 16-bit caller's arguments widened
     /// (`far16_sub.rs`).
-    pub(crate) fn kbdcalls_with(&self, ordinal: u32, read_stack: &dyn Fn(u64) -> u32) -> u32 {
+    pub(crate) fn kbdcalls_with(&self, vcpu_id: u32, ordinal: u32, read_stack: &dyn Fn(u64) -> u32) -> u32 {
         // The handle is the last parameter, at offset 4, of these calls.
         if self.shared.is_detached() && !NO_SESSION_CALLS.contains(&ordinal) { return ERROR_KBD_DETACHED; }
         if HANDLE_CALLS.contains(&ordinal)
             && !self.shared.console_mgr.lock_or_recover().kbd.valid(read_stack(4)) {
             return ERROR_KBD_INVALID_HANDLE;
         }
+        let tid = super::threads::tid_of_vcpu(vcpu_id);
 
         // KBDCALLS uses Pascal calling convention: last arg at ESP+4.
         match ordinal {
@@ -71,15 +73,15 @@ impl super::Loader {
             8 => ERROR_KBD_REGISTER,
             20 => ERROR_KBD_DEREGISTER,
             // KbdCharIn(pKeyInfo, wait, hkbd) → ESP+4=hkbd, +8=wait, +12=pKeyInfo
-            4  => self.kbd_char_in(read_stack(12), read_stack(8)),
+            4  => self.kbd_char_in(read_stack(12), read_stack(8), read_stack(4)),
             // KbdGetStatus(pInfo, hkbd) → ESP+4=hkbd, +8=pInfo
             10 => self.kbd_get_status(read_stack(8)),
             // KbdStringIn(pBuf, pLen, wait, hkbd) → ESP+4=hkbd, +8=wait, +12=pLen, +16=pBuf
-            9  => self.kbd_string_in(read_stack(16), read_stack(12), read_stack(8)),
+            9  => self.kbd_string_in(read_stack(16), read_stack(12), read_stack(8), read_stack(4)),
             // KbdPeek(pKeyInfo, hkbd) → ESP+4=hkbd, +8=pKeyInfo
-            22 => self.kbd_peek(read_stack(8)),
+            22 => self.kbd_peek(read_stack(8), read_stack(4)),
             // KbdFlushBuffer(hkbd) → ESP+4=hkbd
-            13 => self.kbd_flush_buffer(),
+            13 => self.kbd_flush_buffer(read_stack(4)),
             // KbdSetStatus(pInfo, hkbd) → ESP+4=hkbd, +8=pInfo
             11 => self.kbd_set_status(read_stack(8)),
             // KbdGetCp(ulReserved, pidCP, hkbd) → ESP+4=hkbd, +8=pidCP, +12=ulReserved
@@ -96,12 +98,12 @@ impl super::Loader {
             // host threads have no such boost, so nothing to do (unverified).
             21 => { debug!("  KbdSetFgnd"); NO_ERROR },
             // KbdOpen(phkbd) → ESP+4=phkbd
-            23 => self.kbd_open(read_stack(4)),
+            23 => self.kbd_open(read_stack(4), tid),
             // KbdClose(hkbd) → ESP+4=hkbd
-            17 => self.kbd_close(read_stack(4)),
+            17 => self.kbd_close(read_stack(4), tid),
             // KbdGetFocus(fWait, hkbd) → ESP+4=hkbd, +8=fWait; KbdFreeFocus(hkbd) → ESP+4=hkbd
-            12 => self.kbd_focus(read_stack(4)),
-            18 => self.kbd_focus(read_stack(4)),
+            12 => self.kbd_get_focus(read_stack(8), read_stack(4), tid),
+            18 => self.kbd_free_focus(read_stack(4)),
             // KbdXlate(pKbdTrans, hkbd) → ESP+4=hkbd, +8=pKbdTrans
             14 => self.kbd_xlate(read_stack(8)),
             // KbdSynch(fWait) → ESP+4=fWait
@@ -125,7 +127,7 @@ impl super::Loader {
     /// KbdCharIn (ordinal 4): read a character from the keyboard.
     /// Fills KBDKEYINFO struct: charcode(u8), scancode(u8), status(u8), reserved(u8),
     /// shift state(u16), time(u32) at +6 — total 10 bytes.
-    fn kbd_char_in(&self, p_key_info: u32, wait: u32) -> u32 {
+    fn kbd_char_in(&self, p_key_info: u32, wait: u32, hkbd: u32) -> u32 {
         let wait = wait & 0xFFFF;
         debug!("  KbdCharIn(wait={})", wait);
         if wait > IO_NOWAIT { return ERROR_KBD_INVALID_IOWAIT; }
@@ -133,10 +135,12 @@ impl super::Loader {
         // a key read into a record that cannot be written would be lost.
         if !self.key_info_ok(p_key_info) { return ERROR_KBD_PARAMETER; }
         super::kbd_reading::reads_key(&self.shared);
+        let access = self.shared.kbd_focus.access(hkbd as u16);
+        if access == Access::Refused || access == Access::Waits && wait == IO_NOWAIT { return ERROR_KBD_FOCUS_REQUIRED; }
         // A cursor position report (`ESC[6n`) comes before any key.
-        let reply = self.shared.console_mgr.lock_or_recover().ansi_reply.pop_front();
+        let reply = if access == Access::Reads { self.shared.console_mgr.lock_or_recover().ansi_reply.pop_front() } else { None };
         if let Some(b) = reply {
-            self.write_key_info(p_key_info, b, 0, 0x40, 0);
+            self.write_key(p_key_info, super::key_codes::Key { ch: b, scan: 0, state: 0, time: 0 });
             return NO_ERROR;
         }
 
@@ -145,10 +149,13 @@ impl super::Loader {
             let mut queue = self.shared.kbd_queue.lock().unwrap();
             let ki = loop {
                 if self.stop_or_restart() { return ERROR_INVALID_FUNCTION; }
-                if let Some(ki) = super::key_relay::take_key(&self.shared, &mut queue) { break ki; }
+                // Another thread may bind the keyboard during the wait.
+                let access = self.shared.kbd_focus.access(hkbd as u16);
+                if access == Access::Refused { return ERROR_KBD_FOCUS_REQUIRED; }
+                if access == Access::Reads && let Some(ki) = super::key_relay::take_key(&self.shared, &mut queue) { break ki; }
                 if wait == 1 {
                     // IO_NOWAIT: return immediately with status 0 (no char)
-                    self.write_key_info(p_key_info, 0, 0, 0, 0);
+                    self.write_no_key(p_key_info);
                     return NO_ERROR;
                 }
                 // IO_WAIT: sleep on the condvar, which a key, the process's
@@ -163,18 +170,16 @@ impl super::Loader {
             // together with chChar == 0 to distinguish extended keys: when both are
             // true it returns (chScan | 0x100) so arrow keys and F-keys are
             // recognised.  Regular printable keys and backspace keep 0x40.
-            let fb_status: u8 = if ki.ch == 0 { 0x02 } else { 0x40 };
-            self.write_key_info(p_key_info, ki.ch, ki.scan, fb_status, ki.state);
+            self.write_window_key(p_key_info, ki);
             return NO_ERROR;
         }
 
         // Standard input as data. A key KbdPeek read is the next one.
-        let peeked = self.shared.console_mgr.lock_or_recover().kbd.peeked.take();
-        if let Some(key) = peeked {
-            self.write_key(p_key_info, key);
-            return NO_ERROR;
-        }
-        self.kbd_char_in_host(p_key_info, wait, || self.shared.console_mgr.lock_or_recover().read_key())
+        self.kbd_char_in_host(p_key_info, wait, hkbd, || {
+            let mut console = self.shared.console_mgr.lock_or_recover();
+            let peeked = console.kbd.peeked.take();
+            peeked.map_or_else(|| console.read_key(), KeyInput::Key)
+        })
     }
 
     /// End the process because a waiting keyboard read found the end of
@@ -195,12 +200,14 @@ impl super::Loader {
 
     /// `KbdCharIn` from the host's standard input (`read` gives a key or
     /// says why it has none).
-    fn kbd_char_in_host(&self, p_key_info: u32, wait: u32, mut read: impl FnMut() -> KeyInput) -> u32 {
+    fn kbd_char_in_host(&self, p_key_info: u32, wait: u32, hkbd: u32, mut read: impl FnMut() -> KeyInput) -> u32 {
         let since = std::time::Instant::now();
         loop {
             if self.stop_or_restart() { return ERROR_INVALID_FUNCTION; }
 
-            let key = match read() {
+            let access = self.shared.kbd_focus.access(hkbd as u16);
+            if access == Access::Refused { return ERROR_KBD_FOCUS_REQUIRED; }
+            let key = match if access == Access::Reads { read() } else { KeyInput::Empty } {
                 // Ctrl+C is a signal, not a character (cooked mode).
                 KeyInput::Key(k) if !k.is_ext() && self.keyboard_signal(k.ch) => None,
                 KeyInput::Key(k) => Some(k),
@@ -216,7 +223,7 @@ impl super::Loader {
             }
 
             if wait == IO_NOWAIT {
-                self.write_key_info(p_key_info, 0, 0, 0, 0);
+                self.write_no_key(p_key_info);
                 return NO_ERROR;
             }
 
@@ -241,38 +248,47 @@ impl super::Loader {
     /// Fill a `KBDKEYINFO` with a key from the host's input: fbStatus
     /// `KBDTRF_FINAL_CHAR_IN`, or 0x02 for an extended key, as the SDL
     /// windows report them.
-    fn write_key(&self, p: u32, key: Key) {
-        let status = if key.is_ext() { 0x02 } else { 0x40 };
-        self.write_key_info(p, key.ch, key.scan, status, key.state);
+    fn write_key(&self, p: u32, key: Key) { self.write_key_info(p, key, if key.is_ext() { 0x02 } else { 0x40 }); }
+
+    /// Fill a `KBDKEYINFO` with a key of this process's window.
+    fn write_window_key(&self, p: u32, ki: super::KbdKeyInfo) {
+        let key = Key { ch: ki.ch, scan: ki.scan, state: ki.state, time: ki.time };
+        self.write_key_info(p, key, if ki.ch == 0 { 0x02 } else { 0x40 });
     }
+
+    /// Fill a `KBDKEYINFO` for no key: zeros, so fbStatus 0.
+    fn write_no_key(&self, p: u32) { self.write_out_bytes(p, &[0; KBDKEYINFO_SIZE]); }
 
     /// Whether a `KBDKEYINFO` at `p` can take a key.
     fn key_info_ok(&self, p: u32) -> bool { self.guest_output_ok(p, KBDKEYINFO_SIZE) }
 
     /// Fill a `KBDKEYINFO` (chChar, chScan, fbStatus, bNlsShift, fsState,
     /// time; 10 bytes), checked by [`Self::key_info_ok`] first.
-    fn write_key_info(&self, p: u32, ch: u8, scan: u8, status: u8, shift: u16) {
-        let mut rec = [ch, scan, status, 0, 0, 0, 0, 0, 0, 0];
-        rec[4..6].copy_from_slice(&shift.to_le_bytes());
+    fn write_key_info(&self, p: u32, key: Key, status: u8) {
+        let mut rec = [key.ch, key.scan, status, 0, 0, 0, 0, 0, 0, 0];
+        rec[4..6].copy_from_slice(&key.state.to_le_bytes());
+        let time = if key.time != 0 { key.time } else { super::stubs::ms_count() };
+        rec[6..10].copy_from_slice(&time.to_le_bytes());
         self.write_out_bytes(p, &rec);
     }
 
     /// KbdPeek (ordinal 22): the next key without taking it; a record of
     /// zeros (fbStatus 0) when none is waiting.
-    fn kbd_peek(&self, p_key_info: u32) -> u32 {
+    fn kbd_peek(&self, p_key_info: u32, hkbd: u32) -> u32 {
         debug!("  KbdPeek");
         if !self.key_info_ok(p_key_info) { return ERROR_KBD_PARAMETER; }
+        if self.shared.kbd_focus.access(hkbd as u16) != Access::Reads { return ERROR_KBD_FOCUS_REQUIRED; }
         super::kbd_reading::reads_key(&self.shared);
         let reply = self.shared.console_mgr.lock_or_recover().ansi_reply.front().copied();
         if let Some(b) = reply {
-            self.write_key_info(p_key_info, b, 0, 0x40, 0);
+            self.write_key(p_key_info, Key { ch: b, scan: 0, state: 0, time: 0 });
             return NO_ERROR;
         }
         if self.shared.use_sdl_text.load(Ordering::Relaxed) {
             let next = super::key_relay::peek_key(&self.shared, &self.shared.kbd_queue.lock().unwrap());
             match next {
-                Some(ki) => self.write_key_info(p_key_info, ki.ch, ki.scan, if ki.ch == 0 { 0x02 } else { 0x40 }, ki.state),
-                None => self.write_key_info(p_key_info, 0, 0, 0, 0),
+                Some(ki) => self.write_window_key(p_key_info, ki),
+                None => self.write_no_key(p_key_info),
             }
             return NO_ERROR;
         }
@@ -281,20 +297,23 @@ impl super::Loader {
             && let KeyInput::Key(key) = console.read_key()
             && (key.is_ext() || !self.keyboard_signal(key.ch))
         {
-            console.kbd.peeked = Some(key);
+            // The KbdCharIn after it gives the same record.
+            console.kbd.peeked = Some(Key { time: if key.time != 0 { key.time } else { super::stubs::ms_count() }, ..key });
         }
         let peeked = console.kbd.peeked;
         drop(console);
         match peeked {
             Some(key) => self.write_key(p_key_info, key),
-            None => self.write_key_info(p_key_info, 0, 0, 0, 0),
+            None => self.write_no_key(p_key_info),
         }
         NO_ERROR
     }
 
-    /// KbdFlushBuffer (ordinal 13): drop every key typed ahead.
-    fn kbd_flush_buffer(&self) -> u32 {
+    /// KbdFlushBuffer (ordinal 13): drop every key typed ahead, once `hkbd`
+    /// "has access to the physical keyboard".
+    fn kbd_flush_buffer(&self, hkbd: u32) -> u32 {
         debug!("  KbdFlushBuffer");
+        if let Some(rc) = self.kbd_focus_refusal(hkbd, true) { return rc; }
         self.shared.kbd_queue.lock().unwrap().clear();
         let mut console = self.shared.console_mgr.lock_or_recover();
         console.kbd.peeked = None;
@@ -461,33 +480,9 @@ impl super::Loader {
         NO_ERROR
     }
 
-    /// KbdOpen (ordinal 23): a new logical keyboard handle. Every handle
-    /// reads the one keyboard.
-    fn kbd_open(&self, p_hkbd: u32) -> u32 {
-        if !self.guest_output_ok(p_hkbd, 2) { return ERROR_KBD_PARAMETER; }
-        let Some(h) = self.shared.console_mgr.lock_or_recover().kbd.open() else { return ERROR_KBD_NO_MORE_HANDLE };
-        debug!("  KbdOpen -> {h}");
-        self.write_out::<u16>(p_hkbd, h);
-        NO_ERROR
-    }
-
-    /// KbdClose (ordinal 17): close a handle `KbdOpen` gave out.
-    fn kbd_close(&self, hkbd: u32) -> u32 {
-        debug!("  KbdClose({hkbd})");
-        if self.shared.console_mgr.lock_or_recover().kbd.close(hkbd) { NO_ERROR } else { ERROR_KBD_INVALID_HANDLE }
-    }
-
-    /// KbdGetFocus (ordinal 12) / KbdFreeFocus (ordinal 18): bind the
-    /// physical keyboard to a logical one and free it. With one keyboard
-    /// for the process the binding is always there; the handle is checked.
-    fn kbd_focus(&self, hkbd: u32) -> u32 {
-        debug!("  Kbd focus({hkbd})");
-        NO_ERROR
-    }
-
     /// KbdStringIn (ordinal 9): read a string from keyboard.
     /// Uses repeated KbdCharIn with echo.
-    fn kbd_string_in(&self, p_buf: u32, p_length: u32, wait: u32) -> u32 {
+    fn kbd_string_in(&self, p_buf: u32, p_length: u32, wait: u32, hkbd: u32) -> u32 {
         let wait = wait & 0xFFFF;
         debug!("  KbdStringIn(wait={wait})");
         if wait > IO_NOWAIT { return ERROR_KBD_INVALID_IOWAIT; }
@@ -499,11 +494,15 @@ impl super::Loader {
         if !self.guest_output_ok(p_length, 4) || (room > 0 && !self.guest_output_ok(p_buf, room)) {
             return ERROR_KBD_PARAMETER;
         }
+        if let Some(rc) = self.kbd_focus_refusal(hkbd, wait == IO_WAIT) { return rc; }
+        // While another handle has the keyboard the line gets no keys.
+        let reads = || self.shared.kbd_focus.access(hkbd as u16) == Access::Reads;
         let _read = super::kbd_reading::reads_line(&self.shared, self.line_reading());
         if self.shared.use_sdl_text.load(Ordering::Relaxed) {
             // An SDL window: the keys it queued, by scan code.
             let binary = self.string_in_binary();
             return self.kbd_string_in_keys(p_buf, p_length, max_len, wait, || {
+                if !reads() { return KeyIn::Empty; }
                 let next = super::key_relay::take_key(&self.shared, &mut self.shared.kbd_queue.lock().unwrap());
                 match next {
                     Some(ki) => super::kbd_line::sdl_key(ki.ch, ki.scan, binary).unwrap_or(KeyIn::Empty),
@@ -513,7 +512,7 @@ impl super::Loader {
         }
 
         self.kbd_string_in_host(p_buf, p_length, max_len, wait,
-                                || self.shared.console_mgr.lock_or_recover().read_key())
+                                || if reads() { self.shared.console_mgr.lock_or_recover().read_key() } else { KeyInput::Empty })
     }
 
     /// How a line is read now, as `KbdSetStatus` set the keyboard: in binary
@@ -649,12 +648,12 @@ mod tests {
         const BAD: u32 = 0xFFFF_FFF0;
         let loader = Loader::new_mock();
         loader.shared.use_sdl_text.store(true, Ordering::Relaxed);
-        loader.shared.kbd_queue.lock().unwrap().push_back(KbdKeyInfo { ch: b'A', scan: 0x1E, state: 0 });
-        assert_eq!(loader.kbd_char_in(BAD, 0), super::super::constants::ERROR_KBD_PARAMETER);
-        assert_eq!(loader.kbd_peek(BAD), super::super::constants::ERROR_KBD_PARAMETER);
+        loader.shared.kbd_queue.lock().unwrap().push_back(KbdKeyInfo { ch: b'A', scan: 0x1E, state: 0, time: 0 });
+        assert_eq!(loader.kbd_char_in(BAD, 0, 0), super::super::constants::ERROR_KBD_PARAMETER);
+        assert_eq!(loader.kbd_peek(BAD, 0), super::super::constants::ERROR_KBD_PARAMETER);
         assert_eq!(loader.shared.kbd_queue.lock().unwrap().len(), 1, "the key was not taken");
         // A record that can be written takes it.
-        assert_eq!(loader.kbd_char_in(0x2000, 0), 0);
+        assert_eq!(loader.kbd_char_in(0x2000, 0, 0), 0);
         assert_eq!(loader.guest_read::<u8>(0x2000), Some(b'A'));
         assert!(loader.shared.kbd_queue.lock().unwrap().is_empty());
     }
@@ -722,11 +721,11 @@ mod tests {
         loader.guest_write::<u16>(sib.wrapping_add(2), 3).unwrap(); // the template: "dir"
         {
             let mut q = loader.shared.kbd_queue.lock().unwrap();
-            q.push_back(KbdKeyInfo { ch: 0, scan: 0x3D, state: 0 }); // F3
-            q.push_back(KbdKeyInfo { ch: b'!', scan: 0x02, state: 0 });
-            q.push_back(KbdKeyInfo { ch: b'\r', scan: 0x1C, state: 0 });
+            q.push_back(KbdKeyInfo { ch: 0, scan: 0x3D, state: 0, time: 0 }); // F3
+            q.push_back(KbdKeyInfo { ch: b'!', scan: 0x02, state: 0, time: 0 });
+            q.push_back(KbdKeyInfo { ch: b'\r', scan: 0x1C, state: 0, time: 0 });
         }
-        assert_eq!(loader.kbd_string_in(buf, sib, 0), 0);
+        assert_eq!(loader.kbd_string_in(buf, sib, 0, 0), 0);
         assert_eq!(loader.guest_read::<u16>(sib.wrapping_add(2)), Some(4));
         assert_eq!(loader.guest_read_bytes(buf, 4).unwrap(), b"dir!");
     }
@@ -743,7 +742,7 @@ mod tests {
         crate::gui::vio_keys::kbd_text_input(&loader.shared, "अ");
         let key = 0x0020_2000u32;
         for b in [0xE0u8, 0xA4, 0x85] {
-            assert_eq!(loader.kbd_char_in(key, 0), 0);
+            assert_eq!(loader.kbd_char_in(key, 0, 0), 0);
             assert_eq!(loader.guest_read::<u8>(key), Some(b));
             assert_eq!(loader.guest_read::<u8>(key.wrapping_add(2)), Some(0x40), "a character, not an extended key");
         }
@@ -753,11 +752,11 @@ mod tests {
         crate::gui::vio_keys::kbd_text_input(&loader.shared, "日é");
         {
             let mut q = loader.shared.kbd_queue.lock().unwrap();
-            q.push_back(KbdKeyInfo { ch: 0x08, scan: 0x0E, state: 0 });
-            q.push_back(KbdKeyInfo { ch: b'x', scan: 0x2D, state: 0 });
-            q.push_back(KbdKeyInfo { ch: b'\r', scan: 0x1C, state: 0 });
+            q.push_back(KbdKeyInfo { ch: 0x08, scan: 0x0E, state: 0, time: 0 });
+            q.push_back(KbdKeyInfo { ch: b'x', scan: 0x2D, state: 0, time: 0 });
+            q.push_back(KbdKeyInfo { ch: b'\r', scan: 0x1C, state: 0, time: 0 });
         }
-        assert_eq!(loader.kbd_string_in(buf, sib, 0), 0);
+        assert_eq!(loader.kbd_string_in(buf, sib, 0, 0), 0);
         assert_eq!(loader.guest_read::<u16>(sib.wrapping_add(2)), Some(4));
         assert_eq!(loader.guest_read_bytes(buf, 4).unwrap(), "日x".as_bytes());
     }
@@ -795,7 +794,7 @@ mod tests {
         // Pre-queue a key before the call
         {
             let mut q = loader.shared.kbd_queue.lock().unwrap();
-            q.push_back(KbdKeyInfo { ch: b'A', scan: 0x1E, state: 0x0020 });
+            q.push_back(KbdKeyInfo { ch: b'A', scan: 0x1E, state: 0x0020, time: 0 });
         }
         loader.shared.kbd_cond.notify_all();
         let esp = 0x1000u32;
@@ -822,7 +821,7 @@ mod tests {
         {
             let mut q = loader.shared.kbd_queue.lock().unwrap();
             // Up-arrow: ch=0, scan=0x48
-            q.push_back(KbdKeyInfo { ch: 0, scan: 0x48, state: 0 });
+            q.push_back(KbdKeyInfo { ch: 0, scan: 0x48, state: 0, time: 0 });
         }
         loader.shared.kbd_cond.notify_all();
         let esp = 0x1000u32;
@@ -850,7 +849,7 @@ mod tests {
         loader.shared.exit_code.store(99, Ordering::Relaxed);
         let mut reads = keys(vec![HostInput::Empty, HostInput::EndOfInput]);
         interrupt::begin_call(super::super::threads::MAIN_TID, true);
-        let rc = loader.kbd_char_in_host(0x2000, IO_WAIT, &mut reads);
+        let rc = loader.kbd_char_in_host(0x2000, IO_WAIT, 0, &mut reads);
         assert!(interrupt::end_call(), "thread 1 goes on to its exit list");
         assert_ne!(rc, 0);
         let mut signals = loader.shared.threads.signals.lock().unwrap();
@@ -860,7 +859,7 @@ mod tests {
         // With thread 1 gone, the process ends at once.
         let loader = Loader::new_mock();
         loader.shared.threads.table.lock().unwrap().end(super::super::threads::MAIN_TID);
-        let rc = loader.kbd_char_in_host(0x2000, IO_WAIT, || KeyInput::End);
+        let rc = loader.kbd_char_in_host(0x2000, IO_WAIT, 0, || KeyInput::End);
         assert_ne!(rc, 0);
         assert!(loader.shared.exit_requested.load(Ordering::Relaxed));
         assert_eq!(loader.shared.exit_code.load(Ordering::Relaxed), EXIT_CODE_KBD_END_OF_INPUT);
@@ -873,7 +872,7 @@ mod tests {
         let loader = Loader::new_mock();
         let p = 0x2000u32;
         let mut reads = keys(vec![HostInput::Byte(0x03), HostInput::Byte(b'x')]);
-        assert_eq!(loader.kbd_char_in_host(p, IO_WAIT, &mut reads), 0);
+        assert_eq!(loader.kbd_char_in_host(p, IO_WAIT, 0, &mut reads), 0);
         assert_eq!(loader.guest_read::<u8>(p), Some(b'x'));
         let mut signals = loader.shared.threads.signals.lock().unwrap();
         assert_eq!(signals.take(), Some(super::super::constants::XCPT_SIGNAL_INTR));
@@ -885,7 +884,7 @@ mod tests {
         let loader = Loader::new_mock();
         let p = 0x2000u32;
         loader.guest_write::<u32>(p, 0xFFFF_FFFF).unwrap();
-        let rc = loader.kbd_char_in_host(p, IO_NOWAIT, || KeyInput::End);
+        let rc = loader.kbd_char_in_host(p, IO_NOWAIT, 0, || KeyInput::End);
         assert_eq!(rc, 0);
         assert_eq!(loader.guest_read::<u32>(p), Some(0), "zeroed KBDKEYINFO");
         assert!(!loader.shared.exit_requested.load(Ordering::Relaxed));
@@ -895,7 +894,7 @@ mod tests {
     fn test_kbd_char_in_delivers_a_piped_byte() {
         let loader = Loader::new_mock();
         let p = 0x2000u32;
-        let rc = loader.kbd_char_in_host(p, IO_WAIT, || KeyInput::Key(super::super::key_codes::char_key(b'q')));
+        let rc = loader.kbd_char_in_host(p, IO_WAIT, 0, || KeyInput::Key(super::super::key_codes::char_key(b'q')));
         assert_eq!(rc, 0);
         assert_eq!(loader.guest_read::<u8>(p), Some(b'q'));
         assert_eq!(loader.guest_read::<u8>(p.wrapping_add(2)), Some(0x40), "final character");
@@ -1033,13 +1032,13 @@ mod tests {
         assert_eq!(loader.shared.console_mgr.lock_or_recover().kbd.custom_xt, vec![(0, p)]);
         assert_eq!(loader.kbd_set_cp(0, 0, 0), NO_ERROR);
         assert!(loader.shared.console_mgr.lock_or_recover().kbd.custom_xt.is_empty(), "KbdSetCp undoes it");
-        assert_eq!(loader.kbdcalls_with(21, &|_| 0), NO_ERROR, "KbdSetFgnd");
+        assert_eq!(loader.kbdcalls_with(0, 21, &|_| 0), NO_ERROR, "KbdSetFgnd");
 
-        assert_eq!(loader.kbd_open(p), NO_ERROR);
+        assert_eq!(loader.kbd_open(p, 1), NO_ERROR);
         let h = u32::from(loader.guest_read::<u16>(p).unwrap());
-        assert_eq!(loader.kbd_focus(h), NO_ERROR);
-        assert_eq!(loader.kbd_close(h), NO_ERROR);
-        assert_eq!(loader.kbd_close(h), ERROR_KBD_INVALID_HANDLE);
+        assert_eq!(loader.kbd_get_focus(IO_WAIT, h, 1), NO_ERROR);
+        assert_eq!(loader.kbd_close(h, 1), NO_ERROR);
+        assert_eq!(loader.kbd_close(h, 1), ERROR_KBD_INVALID_HANDLE);
     }
 
     /// KbdPeek leaves the key for KbdCharIn (the SDL key queue).
@@ -1050,14 +1049,14 @@ mod tests {
         let loader = Loader::new_mock();
         loader.shared.use_sdl_text.store(true, Ordering::Relaxed);
         let p = 0x0020_0000;
-        assert_eq!(loader.kbd_peek(p), NO_ERROR);
+        assert_eq!(loader.kbd_peek(p, 0), NO_ERROR);
         assert_eq!(loader.guest_read::<u8>(p.wrapping_add(2)), Some(0), "no key: fbStatus 0");
-        loader.shared.kbd_queue.lock().unwrap().push_back(KbdKeyInfo { ch: b'q', scan: 0x10, state: 0 });
-        assert_eq!(loader.kbd_peek(p), NO_ERROR);
+        loader.shared.kbd_queue.lock().unwrap().push_back(KbdKeyInfo { ch: b'q', scan: 0x10, state: 0, time: 0 });
+        assert_eq!(loader.kbd_peek(p, 0), NO_ERROR);
         assert_eq!(loader.guest_read::<u8>(p), Some(b'q'));
         assert_eq!(loader.guest_read::<u8>(p.wrapping_add(2)), Some(0x40));
         assert_eq!(loader.shared.kbd_queue.lock().unwrap().len(), 1, "still there");
-        assert_eq!(loader.kbd_flush_buffer(), NO_ERROR);
+        assert_eq!(loader.kbd_flush_buffer(0), NO_ERROR);
         assert!(loader.shared.kbd_queue.lock().unwrap().is_empty());
     }
 
@@ -1069,21 +1068,21 @@ mod tests {
         use super::super::KbdKeyInfo;
         let loader = Loader::new_mock();
         loader.shared.use_sdl_text.store(true, Ordering::Relaxed);
-        loader.shared.kbd_queue.lock().unwrap().push_back(KbdKeyInfo { ch: b'q', scan: 0x10, state: 0 });
+        loader.shared.kbd_queue.lock().unwrap().push_back(KbdKeyInfo { ch: b'q', scan: 0x10, state: 0, time: 0 });
         loader.shared.console_mgr.lock().unwrap().ansi_reply.extend(b"\x1b[1;2R");
         let p = 0x0020_0000;
-        assert_eq!(loader.kbd_peek(p), NO_ERROR);
+        assert_eq!(loader.kbd_peek(p, 0), NO_ERROR);
         assert_eq!(loader.guest_read::<u8>(p), Some(0x1B));
         let mut got = Vec::new();
         for _ in 0..6 {
-            assert_eq!(loader.kbd_char_in(p, IO_WAIT), NO_ERROR);
+            assert_eq!(loader.kbd_char_in(p, IO_WAIT, 0), NO_ERROR);
             got.push(loader.guest_read::<u8>(p).unwrap());
         }
         assert_eq!(got, b"\x1b[1;2R");
-        assert_eq!(loader.kbd_char_in(p, IO_WAIT), NO_ERROR);
+        assert_eq!(loader.kbd_char_in(p, IO_WAIT, 0), NO_ERROR);
         assert_eq!(loader.guest_read::<u8>(p), Some(b'q'), "then the key");
         loader.shared.console_mgr.lock().unwrap().ansi_reply.extend(b"\x1b[1;1R");
-        assert_eq!(loader.kbd_flush_buffer(), NO_ERROR);
+        assert_eq!(loader.kbd_flush_buffer(0), NO_ERROR);
         assert!(loader.shared.console_mgr.lock().unwrap().ansi_reply.is_empty());
     }
 
@@ -1095,7 +1094,7 @@ mod tests {
         let loader = Loader::new_mock();
         loader.shared.detached.store(true, std::sync::atomic::Ordering::Relaxed);
         for ordinal in (1..=25).filter(|o| ![2, 6, 15, 16, 19].contains(o)) {
-            let refused = loader.kbdcalls_with(ordinal, &|_| 0) == ERROR_KBD_DETACHED;
+            let refused = loader.kbdcalls_with(0, ordinal, &|_| 0) == ERROR_KBD_DETACHED;
             assert_eq!(refused, ![7, 21].contains(&ordinal), "ordinal {ordinal}");
         }
     }
@@ -1105,7 +1104,7 @@ mod tests {
         use super::super::constants::*;
         use super::HANDLE_CALLS;
         let loader = Loader::new_mock();
-        let call = |ordinal: u32, handle: u32| loader.kbdcalls_with(ordinal, &|at| if at == 4 { handle } else { 0 });
+        let call = |ordinal: u32, handle: u32| loader.kbdcalls_with(0, ordinal, &|at| if at == 4 { handle } else { 0 });
         for &ordinal in HANDLE_CALLS.iter().chain(&[17]) {
             assert_eq!(call(ordinal, 0x77), ERROR_KBD_INVALID_HANDLE, "ordinal {ordinal}");
         }
@@ -1113,7 +1112,7 @@ mod tests {
             assert_eq!(call(ordinal, 0), ERROR_KBD_PARAMETER, "a NULL pointer, ordinal {ordinal}");
         }
         for ordinal in [4, 9] {
-            assert_eq!(loader.kbdcalls_with(ordinal, &|at| if at == 8 { 2 } else { 0 }), ERROR_KBD_INVALID_IOWAIT);
+            assert_eq!(loader.kbdcalls_with(0, ordinal, &|at| if at == 8 { 2 } else { 0 }), ERROR_KBD_INVALID_IOWAIT);
         }
     }
 

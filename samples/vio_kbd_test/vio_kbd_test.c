@@ -262,6 +262,7 @@ static void kbd_checks(void)
     KBDKEYINFO key;
     USHORT cp = 0;
     HKBD h = 0;
+    ULONG now = 0;
 
     info.cb = sizeof(info);
     check("KbdGetStatus", KbdGetStatus(&info, 0) == 0 && info.cb == 10);
@@ -303,7 +304,9 @@ static void kbd_checks(void)
     check("KbdSetFgnd", KbdSetFgnd() == 0);
 
     check("KbdOpen", KbdOpen(&h) == 0 && h != 0);
+    check("-> it reads nothing without the keyboard", KbdPeek(&key, h) == 445 && KbdFreeFocus(h) == 445);
     check("KbdGetFocus", KbdGetFocus(IO_WAIT, h) == 0);
+    check("-> once only", KbdGetFocus(IO_NOWAIT, 0) == 446);
     check("KbdFreeFocus", KbdFreeFocus(h) == 0);
     check("KbdClose", KbdClose(h) == 0);
     check("a closed handle", KbdClose(h) == 439);
@@ -320,6 +323,8 @@ static void kbd_checks(void)
     check("KbdPeek sees the first key", KbdPeek(&key, 0) == 0 && key.chChar == 'a' && (key.fbStatus & 0x40));
     check("KbdPeek leaves it", KbdPeek(&key, 0) == 0 && key.chChar == 'a');
     check("KbdCharIn takes it", KbdCharIn(&key, IO_WAIT, 0) == 0 && key.chChar == 'a');
+    DosQuerySysInfo(QSV_MS_COUNT, QSV_MS_COUNT, &now, sizeof(now));
+    check("-> its time is now", key.time != 0 && now - key.time < 60000);
     check("then the next key", KbdCharIn(&key, IO_WAIT, 0) == 0 && key.chChar == 'b');
     {
         static const char blank[4] = { ' ', ' ', ' ', ' ' };

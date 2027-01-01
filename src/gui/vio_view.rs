@@ -421,7 +421,8 @@ pub fn rect_text(cells: &[(char, u8)], kinds: &[CellKind], cols: u16, rect: Cell
 /// are Warpine's choice.
 pub fn paste_keys(text: &str, cp: u32) -> Vec<KbdKeyInfo> {
     use crate::loader::codepage::cp_encode;
-    let key = |(ch, scan): (u8, u8)| KbdKeyInfo { ch, scan, state: 0 };
+    let time = crate::loader::stubs::ms_count();
+    let key = |(ch, scan): (u8, u8)| KbdKeyInfo { ch, scan, state: 0, time };
     let mut keys = Vec::new();
     let mut chars = text.chars().peekable();
     let mut buf = [0u8; 4];

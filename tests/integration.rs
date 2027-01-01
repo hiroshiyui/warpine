@@ -3046,7 +3046,7 @@ fn test_vio_text_and_keyboard_calls() {
                                             &[("WARPINE_KBD_RELAY", "0")], &keys);
     let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAILED")).collect();
     assert!(failures.is_empty(), "failures {failures:?} (exit {code}):\n{out}");
-    assert!(out.contains("Passed: 109"), "vio_kbd_test did not run every check (exit {code}):\n{out}");
+    assert!(out.contains("Passed: 112"), "vio_kbd_test did not run every check (exit {code}):\n{out}");
 }
 
 /// Keys as a window has them.
@@ -3058,13 +3058,14 @@ enum Typed {
 }
 
 /// `keys` as the records a parent's window passes to its child
-/// (`key_relay.rs`): character, scan code, status, 0, shift state, 0, 0.
+/// (`key_relay.rs`): character, scan code, status, 0, shift state, 0, 0,
+/// and the time it was pressed, here 0: not known, so that of the read.
 fn key_records(keys: &[Typed]) -> Vec<u8> {
     let mut out = Vec::new();
     for key in keys {
         match *key {
-            Typed::Text(s) => for b in s.bytes() { out.extend([b, 0, 0x40, 0, 0, 0, 0, 0]); },
-            Typed::Ext(scan, state) => out.extend([0, scan, 0x02, 0, state as u8, (state >> 8) as u8, 0, 0]),
+            Typed::Text(s) => for b in s.bytes() { out.extend([b, 0, 0x40, 0, 0, 0, 0, 0, 0, 0, 0, 0]); },
+            Typed::Ext(scan, state) => out.extend([0, scan, 0x02, 0, state as u8, (state >> 8) as u8, 0, 0, 0, 0, 0, 0]),
         }
     }
     out

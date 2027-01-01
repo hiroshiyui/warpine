@@ -64,7 +64,7 @@ impl super::Loader {
     /// "wait", bit 1 "transparent". While another is open, it waits for that
     /// one's end or is `ERROR_VIO_EXISTING_POPUP`; a transparent one is
     /// refused while a thread waits in `VioSavRedrawWait`.
-    pub(super) fn vio_pop_up(&self, p_options: u32, hvio: u32, tid: u32) -> u32 {
+    pub(super) fn vio_pop_up(&self, p_options: u32, hvio: u32) -> u32 {
         if hvio & 0xFFFF != 0 { return ERROR_VIO_INVALID_HANDLE; }
         let Some(options) = self.guest_read::<u16>(p_options) else { return ERROR_VIO_INVALID_PARMS };
         debug!("  VioPopUp(options=0x{options:04X})");
@@ -73,8 +73,7 @@ impl super::Loader {
         let mut console = self.shared.console_mgr.lock_or_recover();
         if transparent && console.fs_waits.is_waiting(FsWaitKind::SavRedraw) { return ERROR_VIO_TRANSPARENT_POPUP; }
         while console.popup.is_some() {
-            let ends = self.stop_or_restart() || self.shared.threads.table.lock_or_recover().is_killed(tid);
-            if ends || options & POPUP_WAIT == 0 { return ERROR_VIO_EXISTING_POPUP; }
+            if options & POPUP_WAIT == 0 || self.stop_or_restart() { return ERROR_VIO_EXISTING_POPUP; }
             // Look at the exit and kill flags every 50 ms.
             console = self.shared.vio_cond
                 .wait_timeout(console, Duration::from_millis(50))
@@ -186,9 +185,9 @@ mod tests {
     fn a_waiting_pop_up_follows_the_first() {
         let l = Loader::new_mock();
         l.guest_write::<u16>(AT, POPUP_WAIT).unwrap();
-        assert_eq!(l.vio_pop_up(AT, 0, 1), NO_ERROR);
+        assert_eq!(l.vio_pop_up(AT, 0), NO_ERROR);
         let second = Loader { shared: std::sync::Arc::clone(&l.shared), ..Loader::new_mock() };
-        let waiting = std::thread::spawn(move || second.vio_pop_up(AT, 0, 2));
+        let waiting = std::thread::spawn(move || second.vio_pop_up(AT, 0));
         std::thread::sleep(Duration::from_millis(20));
         assert!(!waiting.is_finished());
         assert_eq!(l.vio_end_pop_up(0), NO_ERROR);
@@ -202,9 +201,9 @@ mod tests {
         let l = Loader::new_mock();
         l.guest_write::<u16>(AT, POPUP_TRANSPARENT).unwrap();
         l.shared.console_mgr.lock_or_recover().fs_waits.begin(FsWaitKind::SavRedraw, 2).unwrap();
-        assert_eq!(l.vio_pop_up(AT, 0, 1), ERROR_VIO_TRANSPARENT_POPUP);
+        assert_eq!(l.vio_pop_up(AT, 0), ERROR_VIO_TRANSPARENT_POPUP);
         l.shared.console_mgr.lock_or_recover().fs_waits.end(FsWaitKind::SavRedraw);
-        assert_eq!(l.vio_pop_up(AT, 0, 1), NO_ERROR);
+        assert_eq!(l.vio_pop_up(AT, 0), NO_ERROR);
     }
 
     /// The lock keeps other threads out; any thread of the process ends it,

@@ -36,12 +36,14 @@ pub fn lock_bits(caps: bool, num: bool, scroll: bool) -> u16 {
 }
 
 const ESC: u8 = 0x1B;
-/// One key: `KBDKEYINFO`'s `chChar`, `chScan` and `fsState`.
+/// One key: `KBDKEYINFO`'s `chChar`, `chScan`, `fsState` and `time` (0 when
+/// not known: standard input gives none).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Key {
     pub ch: u8,
     pub scan: u8,
     pub state: u16,
+    pub time: u32,
 }
 
 impl Key {
@@ -89,7 +91,7 @@ fn char_scan(b: u8) -> u8 {
 /// A character byte as a key (DEL 0x7F is Backspace).
 pub fn char_key(b: u8) -> Key {
     let ch = if b == 0x7F { 0x08 } else { b };
-    Key { ch, scan: char_scan(b), state: 0 }
+    Key { ch, scan: char_scan(b), state: 0, time: 0 }
 }
 
 /// The function, cursor and editing keys.
@@ -121,7 +123,7 @@ pub fn named_key(k: Named, mods: u8) -> Option<Key> {
         Named::Ins => edit(0x52, 0x92, 0xA2),
         Named::Del => edit(0x53, 0x93, 0xA3),
     };
-    Some(Key { ch: 0, scan, state })
+    Some(Key { ch: 0, scan, state, time: 0 })
 }
 
 /// The named key of a Set-1 make code (an SDL window's extended keys:
@@ -154,9 +156,9 @@ mod tests {
 
     #[test]
     fn characters_keep_their_scan_codes() {
-        assert_eq!(char_key(b'a'), Key { ch: b'a', scan: 0x1E, state: 0 });
-        assert_eq!(char_key(0x0D), Key { ch: 0x0D, scan: 0x1C, state: 0 });
-        assert_eq!(char_key(0x7F), Key { ch: 0x08, scan: 0x0E, state: 0 }, "DEL is Backspace");
+        assert_eq!(char_key(b'a'), Key { ch: b'a', scan: 0x1E, state: 0, time: 0 });
+        assert_eq!(char_key(0x0D), Key { ch: 0x0D, scan: 0x1C, state: 0, time: 0 });
+        assert_eq!(char_key(0x7F), Key { ch: 0x08, scan: 0x0E, state: 0, time: 0 }, "DEL is Backspace");
         assert_eq!(char_key(0x03).scan, 0x2E, "Ctrl+C: the C key");
         assert_eq!(char_key(b'1').scan, 0x02);
         assert_eq!(char_key(b'0').scan, 0x0B);

@@ -125,7 +125,7 @@ impl super::Loader {
             // VioGetCp(reserved, pIdCodePage, hvio) → ESP+4=hvio, +8=pIdCodePage, +12=reserved
             40 => self.vio_get_cp(read_stack(12), read_stack(8)),
             // VioPopUp(pfWait, hvio) → ESP+4=hvio, +8=pfWait
-            11 => self.vio_pop_up(read_stack(8), read_stack(4), super::threads::tid_of_vcpu(vcpu_id)),
+            11 => self.vio_pop_up(read_stack(8), read_stack(4)),
             // VioEndPopUp(hvio) → ESP+4=hvio
             1  => self.vio_end_pop_up(read_stack(4)),
             // VioScrLock(fWait, pfNotLocked, hvio) → ESP+4=hvio, +8=pfNotLocked, +12=fWait
@@ -1274,7 +1274,7 @@ mod tests {
         assert_eq!(loader.guest_read::<u16>(pcb), Some(3));
         assert_eq!((0..3).map(|i| loader.guest_read::<u8>(buf + i).unwrap()).collect::<Vec<_>>(), b"abc");
         loader.guest_write::<u16>(buf, 0x0004).unwrap();
-        assert_eq!(loader.vio_pop_up(buf, 0, 1), ERROR_VIO_INVALID_PARMS, "a reserved bit");
+        assert_eq!(loader.vio_pop_up(buf, 0), ERROR_VIO_INVALID_PARMS, "a reserved bit");
         assert_eq!(loader.vio_end_pop_up(0), ERROR_VIO_NO_POPUP);
         // VIOPALSTATE for registers 6 and 7.
         for (off, v) in [(0u32, 10u16), (2, 0), (4, 6)] { loader.guest_write::<u16>(buf + off, v).unwrap(); }

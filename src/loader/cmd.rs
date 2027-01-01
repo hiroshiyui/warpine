@@ -832,9 +832,9 @@ mod tests {
         loader.shared.kbd_cond.notify_all();
     }
 
-    fn key_char(ch: u8) -> KbdKeyInfo { KbdKeyInfo { ch, scan: 0, state: 0 } }
-    fn key_scan(scan: u8) -> KbdKeyInfo { KbdKeyInfo { ch: 0, scan, state: 0 } }
-    fn key_enter() -> KbdKeyInfo { KbdKeyInfo { ch: 0x0D, scan: SCAN_ENTER, state: 0 } }
+    fn key_char(ch: u8) -> KbdKeyInfo { KbdKeyInfo { ch, scan: 0, state: 0, time: 0 } }
+    fn key_scan(scan: u8) -> KbdKeyInfo { KbdKeyInfo { ch: 0, scan, state: 0, time: 0 } }
+    fn key_enter() -> KbdKeyInfo { KbdKeyInfo { ch: 0x0D, scan: SCAN_ENTER, state: 0, time: 0 } }
 
     fn screen_text(loader: &Loader) -> String {
         let vio = loader.shared.console_mgr.lock_or_recover();
@@ -922,7 +922,7 @@ mod tests {
         // Type "exiz", backspace to correct to "exit", enter
         push_keys(&loader, &[
             key_char(b'e'), key_char(b'x'), key_char(b'i'), key_char(b'z'),
-            KbdKeyInfo { ch: 0x08, scan: SCAN_BACKSPACE, state: 0 },
+            KbdKeyInfo { ch: 0x08, scan: SCAN_BACKSPACE, state: 0, time: 0 },
             key_char(b't'), key_enter(),
         ]);
         let rc = loader.run_builtin_cmd(0, 0, 0);
@@ -1652,7 +1652,7 @@ mod tests {
         *shell.input_source.borrow_mut() = InputSource::Kbd;
         push_keys(&loader, &[
             key_char(0x82), key_char(0xA0), key_char(0x82), key_char(0xA2),
-            KbdKeyInfo { ch: 0x08, scan: SCAN_BACKSPACE, state: 0 }, key_char(b'a'), key_enter(),
+            KbdKeyInfo { ch: 0x08, scan: SCAN_BACKSPACE, state: 0, time: 0 }, key_char(b'a'), key_enter(),
         ]);
         assert!(matches!(shell.read_line(), ReadResult::Line(l) if l == "あa"));
     }

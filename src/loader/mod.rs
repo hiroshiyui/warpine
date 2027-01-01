@@ -202,6 +202,7 @@ mod vio_mode;
 mod vio_popup;
 mod vio_fullscreen;
 pub(crate) mod vio_font;
+mod kbd_focus;
 pub mod kbd_line;
 pub mod kbd_reading;
 pub mod key_relay;
@@ -338,11 +339,14 @@ use crate::gui::surface::{DrawOp, Mix};
 /// - `ch`    — `chChar`: ASCII character code (0 for extended keys)
 /// - `scan`  — `chScan`: OS/2 scan code
 /// - `state` — `fsState`: shift-state flags (Shift/Ctrl/Alt bitmask)
+/// - `time` — when it was pressed (`ms_count`); 0 when not known, which a
+///   read answers with its own time
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KbdKeyInfo {
     pub ch: u8,
     pub scan: u8,
     pub state: u16,
+    pub time: u32,
 }
 
 /// CPU context saved at the time of a hardware fault or software exception raise.
@@ -804,6 +808,8 @@ pub struct SharedState {
     /// Keyboard event queue of a text program's window.
     /// The VCPU thread blocks on `kbd_cond` when `use_sdl_text` is set.
     pub kbd_queue: Mutex<VecDeque<KbdKeyInfo>>,
+    /// The logical keyboard `KbdGetFocus` bound the keyboard to.
+    pub kbd_focus: kbd_focus::KbdFocus,
     /// Condvar paired with `kbd_queue` to wake `KbdCharIn` when a key arrives.
     pub kbd_cond: Condvar,
     /// Children getting the window's keys now (`key_relay.rs`, ADR-0014
@@ -1066,6 +1072,7 @@ impl Loader {
             active_codepage: { codepage.store(locale.codepage, std::sync::atomic::Ordering::Relaxed); codepage },
             locale: Mutex::new(locale),
             kbd_queue: Mutex::new(VecDeque::new()),
+            kbd_focus: Default::default(),
             kbd_cond: Condvar::new(),
             kbd_relays: AtomicU32::new(0),
             kbd_reading: Default::default(),
@@ -1240,6 +1247,7 @@ impl Loader {
             locale:       Mutex::new(locale::Os2Locale::default()),
             active_codepage: { codepage.store(437, std::sync::atomic::Ordering::Relaxed); codepage },
             kbd_queue:    Mutex::new(VecDeque::new()),
+            kbd_focus:    Default::default(),
             kbd_cond:     Condvar::new(),
             kbd_relays:   AtomicU32::new(0), kbd_reading: Default::default(),
             io_pool:      Default::default(),

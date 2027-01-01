@@ -169,7 +169,7 @@ impl super::Loader {
         };
         Some(match sub {
             Sub::Vio => self.viocalls_with(vcpu_id, u32::from(ord), &read),
-            Sub::Kbd => self.kbdcalls_with(u32::from(ord), &read),
+            Sub::Kbd => self.kbdcalls_with(vcpu_id, u32::from(ord), &read),
             Sub::Mou => self.moucalls_with(u32::from(ord), &read),
         })
     }

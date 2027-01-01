@@ -64,11 +64,12 @@ pub fn kbd_key_down(shared: &SharedState, kc: sdl3::keyboard::Keycode, sc: sdl3:
     // A key reassigned by `ESC[…p` types its string instead.
     let key = if crate::loader::kbd_line::is_extended(ch, scan) { AnsiKey::Ext(scan) } else { AnsiKey::Char(ch) };
     let string = shared.console_mgr.lock_or_recover().key_map.get(&key).cloned();
+    let time = crate::loader::stubs::ms_count();
     {
         let mut queue = shared.kbd_queue.lock_or_recover();
         match string {
-            Some(string) => queue.extend(string.into_iter().map(|b| KbdKeyInfo { ch: b, scan: 0, state: 0 })),
-            None => queue.push_back(KbdKeyInfo { ch, scan, state }),
+            Some(string) => queue.extend(string.into_iter().map(|b| KbdKeyInfo { ch: b, scan: 0, state: 0, time })),
+            None => queue.push_back(KbdKeyInfo { ch, scan, state, time }),
         }
     }
     // Every reader: a string may be several keys, for several waiting
@@ -86,10 +87,11 @@ pub fn kbd_text_input(shared: &SharedState, text: &str) {
         return;
     }
     let cp = shared.active_codepage.load(Ordering::Relaxed);
+    let time = crate::loader::stubs::ms_count();
     {
         let mut q = shared.kbd_queue.lock_or_recover();
         for byte in cp_encode(text, cp) {
-            q.push_back(KbdKeyInfo { ch: byte, scan: 0, state: 0 });
+            q.push_back(KbdKeyInfo { ch: byte, scan: 0, state: 0, time });
         }
     }
     shared.kbd_cond.notify_all();
@@ -243,7 +245,7 @@ mod tests {
     fn kbd_queue_push_pop() {
         let shared = make_shared();
         shared.kbd_queue.lock().unwrap()
-            .push_back(KbdKeyInfo { ch: b'A', scan: 0x1E, state: 0 });
+            .push_back(KbdKeyInfo { ch: b'A', scan: 0x1E, state: 0, time: 0 });
         shared.kbd_cond.notify_one();
         let ki = shared.kbd_queue.lock().unwrap().pop_front().unwrap();
         assert_eq!(ki.ch, b'A');
@@ -255,8 +257,8 @@ mod tests {
         let shared = make_shared();
         {
             let mut q = shared.kbd_queue.lock().unwrap();
-            q.push_back(KbdKeyInfo { ch: b'H', scan: 0x23, state: 0 });
-            q.push_back(KbdKeyInfo { ch: b'i', scan: 0x17, state: 0 });
+            q.push_back(KbdKeyInfo { ch: b'H', scan: 0x23, state: 0, time: 0 });
+            q.push_back(KbdKeyInfo { ch: b'i', scan: 0x17, state: 0, time: 0 });
         }
         shared.kbd_cond.notify_all();
         let mut q = shared.kbd_queue.lock().unwrap();

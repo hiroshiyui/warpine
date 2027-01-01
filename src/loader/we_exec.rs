@@ -658,7 +658,7 @@ impl super::Loader {
         };
         match module {
             "VIOCALLS" => self.viocalls_with(vcpu_id, ordinal, &slot),
-            "KBDCALLS" => self.kbdcalls_with(ordinal, &slot),
+            "KBDCALLS" => self.kbdcalls_with(vcpu_id, ordinal, &slot),
             _ => self.moucalls_with(ordinal, &slot),
         }
     }

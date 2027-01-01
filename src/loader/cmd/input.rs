@@ -44,11 +44,11 @@ impl CmdShell {
                     return None;
                 }
                 if crate::loader::host_signal::take_interrupt() {
-                    return Some(KbdKeyInfo { ch: CTRL_C, scan: 0, state: 0 });
+                    return Some(KbdKeyInfo { ch: CTRL_C, scan: 0, state: 0, time: 0 });
                 }
                 let key = self.shared.console_mgr.lock_or_recover().read_key();
                 match key {
-                    crate::loader::console::KeyInput::Key(k) => return Some(KbdKeyInfo { ch: k.ch, scan: k.scan, state: k.state }),
+                    crate::loader::console::KeyInput::Key(k) => return Some(KbdKeyInfo { ch: k.ch, scan: k.scan, state: k.state, time: k.time }),
                     crate::loader::console::KeyInput::Empty =>
                         std::thread::sleep(crate::loader::interrupt::pause_between_looks(since)),
                     crate::loader::console::KeyInput::End => return None,
