@@ -266,8 +266,10 @@ impl WindowManager {
     }
 
     /// Queue `call` without a look for the same one: a notification, or a
-    /// drawing whose waiting calls were taken out.
+    /// drawing whose waiting calls were taken out. None for a control that
+    /// is gone: another thread may end it while a handler works on it.
     pub(crate) fn push_owner_call(&mut self, call: OwnerCall) -> bool {
+        if !self.names_a_live_window(call.control) { return false; }
         if self.owner_calls.len() >= MAX_OWNER_CALLS {
             tracing::warn!("owner calls: {MAX_OWNER_CALLS} wait already, one of window {:#x} is lost", call.control);
             return false;
@@ -290,7 +292,7 @@ impl WindowManager {
     /// is whole when its notebook's owner hears of it.
     pub(crate) fn queue_dialog_item(&mut self, dialog: u32) -> bool {
         let call = OwnerCall { control: dialog, kind: OwnerCallKind::DialogItem };
-        if self.owner_calls.contains(&call) || self.owner_calls.len() >= MAX_OWNER_CALLS { return false; }
+        if self.owner_calls.contains(&call) || self.owner_calls.len() >= MAX_OWNER_CALLS || !self.names_a_live_window(call.control) { return false; }
         self.owner_calls.push_front(call);
         true
     }
@@ -1181,6 +1183,10 @@ mod tests {
         // Drawn again: in place of what waited.
         wm.queue_owner_draws(button, |k| matches!(k, OwnerCallKind::DrawListItem { .. }), [OwnerCallKind::DrawListItem { index: 7 }]);
         assert_eq!(wm.owner_calls.len(), before + 3);
+        // None for a window that ended while a handler worked on it.
+        wm.destroy_window(page);
+        let gone = OwnerCall { control: page, kind: OwnerCallKind::UserButton };
+        assert!(!wm.queue_owner_call(gone) && !wm.queue_dialog_item(page) && wm.check_invariants().is_ok());
     }
 
     #[test]

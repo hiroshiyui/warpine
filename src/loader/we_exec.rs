@@ -1001,9 +1001,11 @@ impl super::Loader {
     /// built-in control's, a frame's, `WinDefWindowProc`'s), which reads
     /// 32 bits (ADR-0188 addendum 2): as it is when it fits; past 32 bits,
     /// a pointer into the high-memory window, lowered (ADR-0187), as no
-    /// built-in message takes a wider integer; None for any other.
+    /// built-in message takes a wider integer, or a number below 0 as C
+    /// widens it (`(MPARAM)LIT_END`; no program has memory there); None
+    /// for any other.
     pub(crate) fn builtin_mparam(&self, v: u64) -> Option<u32> {
-        u32::try_from(v).ok().or_else(|| self.we_lower(v))
+        u32::try_from(v).ok().or_else(|| i32::try_from(v as i64).ok().map(|n| n as u32)).or_else(|| self.we_lower(v))
     }
 
     /// Whether a message's whole parameters hold a pointer into the
@@ -2567,6 +2569,8 @@ mod tests {
         let text = 0x0010_0000u32;
         l.guest_write_bytes(text, b"one\0").unwrap();
         assert!(matches!(call("WinSendMsg", &[u64::from(list), u64::from(LM_INSERTITEM), u64::from(LIT_END), u64::from(text)]), (ApiResult::Normal(0), None)));
+        // `(MPARAM)LIT_END`, widened with its sign.
+        assert!(matches!(call("WinSendMsg", &[u64::from(list), u64::from(LM_INSERTITEM), -1i64 as u64, u64::from(text)]), (ApiResult::Normal(1), None)));
         let pool = u64::from(WE_POOL_BASE) + 0x1000;
         assert_ne!(l.we_raise(pool as u32), pool, "a pointer result of this value would be raised");
         for handle in [pool, 0xFEDC_BA98_7654_3210, WE_HIGH_BASE + 0x2000, 7] {
@@ -2576,7 +2580,7 @@ mod tests {
                 other => panic!("{handle:#x}: {other:?}"),
             }
             // The next call's result is its own.
-            assert!(matches!(call("WinSendMsg", &[u64::from(list), u64::from(LM_QUERYITEMCOUNT), 0, 0]), (ApiResult::Normal(1), None)));
+            assert!(matches!(call("WinSendMsg", &[u64::from(list), u64::from(LM_QUERYITEMCOUNT), 0, 0]), (ApiResult::Normal(2), None)));
         }
         // A posted query's note is dropped: a later taker gets its own.
         note_whole_result(0x1_0000_0005);

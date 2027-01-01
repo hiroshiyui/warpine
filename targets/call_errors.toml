@@ -3004,6 +3004,7 @@ PMERR_COORDINATE_OVERFLOW = "answers: a point that lies past 32 bits then"
 [GpiConvertWithMatrix]
 PMERR_INV_LENGTH_OR_COUNT = "answers: a negative number of points, or more than 9 elements"
 PMERR_INV_COORDINATE = "answers: no memory at the points"
+PMERR_INV_MATRIX_ELEMENT = "own: a third column other than 0, 0, 1, or no memory at the elements"
 PMERR_COORDINATE_OVERFLOW = "answers: a point that lies past 32 bits then"
 
 [GpiQueryDefViewingLimits, GpiQueryGraphicsField, GpiQueryPageViewport, GpiQueryViewingLimits]

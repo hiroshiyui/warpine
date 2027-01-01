@@ -47,7 +47,7 @@ static void matrices(void)
 
 static void spaces_between(void)
 {
-    MATRIXLF large = { 0x7FFFFFFF, 0, 0, 0, 0x7FFFFFFF, 0, 0, 0, 1 };
+    MATRIXLF large = { 0x7FFFFFFF, 0, 0, 0, 0x7FFFFFFF, 0, 0, 0, 1 }, tilted = { ONE, 0, 1, 0, ONE, 0, 0, 0, 1 };
     POINTL pt = { 1, 1 }, huge = { 0x7FFFFFFF, 0x7FFFFFFF };
     RECTL turned = { 9, 9, 0, 0 }, wide = { 0, 0, 0x20000000, 9 }, out;
     HPS window;
@@ -57,6 +57,7 @@ static void spaces_between(void)
     P(GpiConvert, PMERR_INV_COORDINATE, "no memory at the points", !GpiConvert(hps, CVTC_WORLD, CVTC_DEVICE, 1, NOWHERE));
     P(GpiConvertWithMatrix, PMERR_INV_LENGTH_OR_COUNT, "a negative number of points, or more than 9 elements", !GpiConvertWithMatrix(hps, -1, &pt, 9, &unity));
     P(GpiConvertWithMatrix, PMERR_INV_COORDINATE, "no memory at the points", !GpiConvertWithMatrix(hps, 1, NOWHERE, 9, &unity));
+    P(GpiConvertWithMatrix, PMERR_INV_MATRIX_ELEMENT, "a third column other than 0, 0, 1, or no memory at the elements", !GpiConvertWithMatrix(hps, 1, &pt, 9, &tilted) && !GpiConvertWithMatrix(hps, 1, &pt, 9, NOWHERE));
     P(GpiConvertWithMatrix, PMERR_COORDINATE_OVERFLOW, "a point that lies past 32 bits then", !GpiConvertWithMatrix(hps, 1, &huge, 9, &large));
     needs("a large scale", GpiSetModelTransformMatrix(hps, 9, &large, TRANSFORM_REPLACE));
     P(GpiConvert, PMERR_COORDINATE_OVERFLOW, "a point that lies past 32 bits then", !GpiConvert(hps, CVTC_WORLD, CVTC_DEVICE, 1, &huge));

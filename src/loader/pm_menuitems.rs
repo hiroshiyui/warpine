@@ -606,7 +606,7 @@ impl Loader {
             }
             MM_SETITEMTEXT => {
                 if mp2 == 0 { return ok(false); }
-                let text = self.string_cp_at(super::we_exec::message_pointer(2, mp2), cp);
+                let Some(text) = self.given_text(super::we_exec::message_pointer(2, mp2), cp) else { return ok(false) };
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 wm.menu_list_mut(menu).is_some_and(|l| {
                     let Some(path) = item_path(l, id, true) else { return false };
@@ -866,7 +866,8 @@ impl Loader {
         let (style, attr, id) = (word(MENUITEM_STYLE), word(MENUITEM_ATTR), word(MENUITEM_ID));
         let sub = u32::from_le_bytes(raw[MENUITEM_SUBMENU as usize..MENUITEM_SUBMENU as usize + 4].try_into().unwrap_or([0; 4]));
         let text = if style & MIS_TEXT != 0 || style & (MIS_BITMAP | MIS_SEPARATOR | MIS_OWNERDRAW) == 0 {
-            if ptext.is_null() { String::new() } else { self.string_cp_at(ptext, cp) }
+            let Some(text) = self.given_text(ptext, cp) else { return MIT_ERROR_REPLY };
+            text
         } else { String::new() };
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let given = wm.submenu_items(sub, menu);
@@ -891,6 +892,7 @@ impl Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::loader::guest_ptr::NO_MEMORY;
 
     fn item(id: u16, attr: u16, children: Vec<MenuItem>) -> MenuItem {
         MenuItem { id, style: MIS_TEXT | if children.is_empty() { 0 } else { MIS_SUBMENU }, attr,
@@ -1024,6 +1026,7 @@ mod tests {
         assert_eq!(l.guest_read_bytes(buf, 5).unwrap(), b"~Ite\0");
         l.guest_write_bytes(buf, b"~Renamed\0").unwrap();
         assert_eq!(send(&l, menu, MM_SETITEMTEXT, 11, buf), 1);
+        assert_eq!(send(&l, menu, MM_SETITEMTEXT, 11, NO_MEMORY), 0, "no text there");
         assert_eq!(send(&l, menu, MM_QUERYITEMTEXTLENGTH, 11, 0), 8);
         // MM_QUERYITEM: an item with a submenu names its pull-down's
         // handle (ADR-0155), the same one each time.
@@ -1053,6 +1056,7 @@ mod tests {
         mi.extend_from_slice(&[0; 8]);
         l.guest_write_bytes(pitem, &mi).unwrap();
         l.guest_write_bytes(ptext, b"~Recent\0").unwrap();
+        assert_eq!(send(&l, sub, MM_INSERTITEM, pitem, NO_MEMORY), MIT_ERROR_REPLY, "no text there");
         assert_eq!(send(&l, sub, MM_INSERTITEM, pitem, ptext), 1, "between the rows");
         assert_eq!(send(&l, sub, MM_QUERYITEMCOUNT, 0, 0), 3);
         assert_eq!(send(&l, menu, MM_QUERYITEMCOUNT, 0, 0), bar, "the bar is unchanged");

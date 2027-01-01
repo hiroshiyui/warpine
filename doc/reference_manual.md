@@ -5552,7 +5552,7 @@ Samples: `pm_send_test`, `pm_focus_test`, `pm_input_test`, `pm_queue_test`, `pm_
 | `GpiCloseSegment` | `AREA_INCOMPLETE`, `NOT_IN_SEG`, `PATH_INCOMPLETE` |
 | `GpiCombineRegion` | `INV_HRGN`, `INV_REGION_MIX_MODE`, `REGION_IS_CLIP_REGION` |
 | `GpiConvert` | `COORDINATE_OVERFLOW`, `INV_COORDINATE`, `INV_COORD_SPACE`, `INV_LENGTH_OR_COUNT` |
-| `GpiConvertWithMatrix` | `COORDINATE_OVERFLOW`, `INV_COORDINATE`, `INV_LENGTH_OR_COUNT` |
+| `GpiConvertWithMatrix` | `COORDINATE_OVERFLOW`, `INV_COORDINATE`, `INV_LENGTH_OR_COUNT`, *`INV_MATRIX_ELEMENT`* |
 | `GpiCopyMetaFile` | `INV_HMF`, `TOO_MANY_METAFILES_IN_USE` |
 | `GpiCreateBitmap` | `INV_INFO_TABLE`, `INV_USAGE_PARM` |
 | `GpiCreateEllipticRegion` | *`INV_COORDINATE`*, *`INV_RECT`* |
@@ -6069,7 +6069,7 @@ Dialogs (`WinDlgBox`, `WinLoadDlg`), menus from the program's resources, control
 | It is given to | It arrives |
 |---|---|
 | the program's own window procedures, in any thread (sent, posted, broadcast, through the `QMSG` loop and dialogs) | whole |
-| Warpine's own handling: a built-in control, `WinDefWindowProc`, the built-in procedure a subclass passes on to | as a pointer, read where it points, in the reservation area too; or as a value the control keeps (below); a value that is neither fails the message with 0 and `PMERR_PARAMETER_OUT_OF_RANGE` |
+| Warpine's own handling: a built-in control, `WinDefWindowProc`, the built-in procedure a subclass passes on to | as a pointer, read where it points, in the reservation area too; or as a value the control keeps (below); a number below 0 that C widened with its sign (`(MPARAM)LIT_END`) as its 32 bits; any other value fails the message with 0 and `PMERR_PARAMETER_OUT_OF_RANGE` |
 | another program's window procedures | whole to a WE program, its low half to a 32-bit one; a sent message's `MRESULT` comes back by the same rule |
 
 - **Structures:** `QMSG` is the 40-byte 64-bit one, and `CLASSINFO` the 16-byte one (`WinQueryClassInfo` gives the window procedure back whole).
