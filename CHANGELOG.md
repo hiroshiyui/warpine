@@ -20,6 +20,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   journals record and play what `WinGetPhysKeyState` and `WinQueryQueueStatus` told (`WM_JOURNALNOTIFY`), and `WM_MOUSEMAP`;
   a frame does what every `SC_` value of `WM_SYSCOMMAND` says.
 - **Frames can be made maximized or minimized** (`WS_MAXIMIZED`, `WS_MINIMIZED`), and windows of a class with `CS_FRAME` count as frames for broadcasts and DDE.
+- **Text controls and lists do the rest of what their pages say:**
+  list boxes scroll sideways (`LS_HORZSCROLL`, `LM_SETITEMWIDTH`, `LN_SCROLL`); the Insert key switches to overtyping in entry fields and MLEs; `ES_SBCS`, `ES_DBCS` and `ES_MIXED`;
+  an MLE asks its owner (`MLN_MARGIN`, `MLN_SEARCHPAUSE`), tells what failed (`MLN_CLPBDFAIL`, `MLN_MEMERROR`, `MLN_UNDOOVERFLOW`), names what it can undo, and undoes fonts and colours.
 - **The record of what is promised** holds the bodies of the headers' inline functions and the C++ headers too, so that a change of them is seen.
 
 ### Changed
@@ -33,6 +36,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **DLLs are terminated in the reverse order of their initialization** when `DosFreeModule` unloads several.
 - **`WinRegisterClass` refuses `CS_PUBLIC`:** public classes are the shell's. It was taken, without effect.
 - **Left at the beginning of a menu bar** opens the system menu, and Right at its end, too. They went round in the menu bar.
+- **A line break in an MLE is one character,** in every insertion point, length and count. It was two. The text a program gets has CR LF, as before.
+- **Text limits count bytes** of the queue's codepage in entry fields and MLEs, as documented. They counted characters.
+- **An entry field without `ES_MARGIN` has no border,** and a spin button with `SPBS_NOBORDER` none either.
+- **`SBCDATA` gives a scroll bar's slider its size only with `SBS_THUMBSIZE` or `SBS_AUTOSIZE`.** `SBM_SETTHUMBSIZE` needs neither.
+- `MLM_QUERYUNDO` answers what can be undone or redone, not 1.
 - `MM_INSERTITEM` and `MM_SETITEMTEXT` fail when the item's text is at a bad address. They made an item without a text.
 
 ### Fixed

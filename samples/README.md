@@ -769,6 +769,8 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   the visible region of a window, and `WM_VRNDISABLED` and `WM_VRNENABLED` when it changes.
 - **pm_asked_test** — What PM's windows answer about themselves (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
   `WM_QUERYCTLTYPE`, `WM_QUERYCONVERTPOS`, a frame's help instance by message, and `WM_NEXTMENU` from the menu bar to the system menu and back.
+- **pm_fields_test** — What controls of text and lists tell and take (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
+  a list box that scrolls sideways, overtyping, `ES_SBCS` and `ES_DBCS`, `MLN_MARGIN`, `MLN_SEARCHPAUSE`, what `MLM_QUERYUNDO` names, the sizes in `SBCDATA`, and the styles of spin buttons.
 - **pm_journal_test** — What a journal holds besides the input (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
   `WM_JOURNALNOTIFY` recorded and played for `WinGetPhysKeyState` and `WinQueryQueueStatus`, and `WM_MOUSEMAP`.
 - **pm_class_test** — Classes, styles and system commands (ADR-0249), as a 32-bit and as a WE program (`we.mk`):

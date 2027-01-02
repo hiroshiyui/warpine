@@ -342,7 +342,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   the PM Reference's `MLN_OVERFLOW` page names the messages and says a font, tab stop or word-wrap change "is rejected", not when the owner hears or what a text change does:
   Warpine refuses a text change too, and tells the owner before the message returns;
   a change is refused only when the text passes a limited dimension further than before; `MLM_CLEAR` counted with `MLM_CUT`;
-  `MLM_INSERT` and `MLM_SEARCH`'s change-all not checked against the rectangle (the page does not name them), the second refused silently at the text limit; `nBytesOver` and `MLN_TEXTOVERFLOW`'s count in characters, like the text limit;
+  `MLM_INSERT` and `MLM_SEARCH`'s change-all not checked against the rectangle (the page does not name them), the second refused silently at the text limit;
   the refused undo keeping its step; `MLFEFR_RESIZE` never sent (a rectangle following the window has no limits in Warpine).
 - **MLE tabs, fonts and colours** (`pm_mle.rs`, `pm_controls.rs`, 2026-12-08, Warpine's own):
   the Tab key typing a tab into an MLE without `MLS_IGNORETAB` (the PM guide says only that with it the MLE passes the key to its owner); tab stops counted from each row's start;
@@ -462,21 +462,26 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - a picture's number given as bytes is kept as "#n" in the text; "#n" of a resource that is not there is drawn as text on a button.
 - **Entry fields** (ADR-0249, decision 7):
   - `EM_COPY` and `EM_CUT` with nothing selected, or of a password, are FALSE, `EM_CLEAR` is TRUE; `EM_PASTE` of an empty clipboard is FALSE and leaves the selection;
-  - a limit of 0 or below is none; a text set is cut at it, one given at the creation is not; `EN_OVERFLOW` comes once a try, for `EM_PASTE` too;
+  - a limit of 0 or below is none, and counts bytes in the queue's codepage; a text set is cut at it, one given at the creation is not; `EN_OVERFLOW` comes once a try, for `EM_PASTE` too;
   - reading the text (`WinQueryWindowText`, its length, the calls on dialog items) also clears what `EM_QUERYCHANGED` tells;
   - what `EM_SETFIRSTCHAR` shows stays until the caret or the text moves; without `ES_AUTOSCROLL` the field still follows the caret, just far enough;
-  - `ES_AUTOTAB` gives the owner a Tab key when the limit is reached at the end of the text.
+  - `ES_AUTOTAB` gives the owner a Tab key when the limit is reached at the end of the text;
+  - in the UTF-8 codepage a double-byte character is a wide one; what is pasted or set loses the characters an `ES_SBCS` or `ES_DBCS` field does not take, without a sound;
+  - overtyping: the Insert key is taken by the field with the focus; a line under the character to be replaced shows the mode, in an MLE too, whose page has that character selected; `EM_SETINSERTMODE` and the key set the system's mode (`SV_INSERTMODE`).
 - **List and combination boxes** (ADR-0249, decision 7):
   - an item put at the place after the last is appended, past it is `LIT_ERROR`; NULL is an empty text; items equal in the collating order go behind those there; `LM_INSERTMULTITEMS` stops at the first text it cannot read; a search in an empty list is `LIT_NONE`;
   - `LM_SELECTITEM` to a combination box does not drop its list, against its page;
   - a field is completed to the first item that begins so, whatever its case, never past the limit, and the list's selection stays; `CBN_ENTER` comes after the list closed; when the item shown is deleted, the list's top item takes its place;
-  - `WM_MEASUREITEM` is sent once for many items put in together.
+  - `WM_MEASUREITEM` is sent once for many items put in together;
+  - with `LS_HORZSCROLL` the scroll bar is always there; a line is 8 pels, a page the view's width, and the arrow keys do not scroll sideways; `CBN_LBSCROLL` is told for up and down, too; without `LS_NOADJUSTPOS` a list box keeps its size and draws whole items only.
 - **MLEs and spin buttons** (ADR-0249, decision 7):
-  - points and limits count characters, a line break as two; `MLM_FORMAT` with a wrong format answers the one that stays; tab stops from 1 to 32767; `MLM_INSERT` past the limit inserts nothing;
+  - points count characters, a line break as one (two when it came as CR LF with `MLFIE_NOTRANS`), limits bytes; `MLM_FORMAT` with a wrong format answers the one that stays; tab stops from 1 to 32767; `MLM_INSERT` past the limit inserts nothing;
   - `MLM_SEARCH` with a stop not after the start goes round the end, a match across it is not found; change all writes the end into `iptStart` and leaves the caret at its text;
   - Page Up and Page Down move the caret too; a word is what stands between spaces, Chinese and Japanese too; a double click ends the drag; while drawing is off, keys and clicks beep (`WA_WARNING`) and are dropped;
   - a spin button's limit of 0 is 255; zeros fill it up to its limit, at most 11; a string twice in its array keeps the index; letters pasted into a numeric one are dropped; its limits at the creation count only when low is below high, and nobody is told of them then;
-  - `SPBS_FASTSPIN`'s rate; `SBS_THUMBSIZE` and `SBS_AUTOSIZE` change nothing; the parts of a disabled combination box or spin button are disabled.
+  - `MLN_MARGIN`: the margins are as wide as the text's inset, a drag that began in the text asks nothing; `MLN_SEARCHPAUSE` comes every 65536 characters;
+  - `MLM_QUERYUNDO` names the nearest of the page's operations (`MLM_INSERT` as `WM_CHAR`, an import as `MLM_PASTE`); a text above 32 MB is not kept to be undone (`MLN_UNDOOVERFLOW`); the numbers of `MLFCPBD_*`, which no public header has;
+  - `SPBS_FASTSPIN` steps twice as far every two seconds; `SBS_THUMBSIZE` and `SBS_AUTOSIZE` both let `SBCDATA` give the slider's size; the parts of a disabled combination box or spin button are disabled.
 - **The system-modal window and physical input** (ADR-0249, decision 3):
   - a hidden or minimized one holds nothing until it is shown; the active window stays when it is set; the focus cannot be set outside it; a message box keeps the state against an activation and gives it back; the frame of one that is a child is not moved or closed by the user;
   - another program's window is `PMERR_INVALID_HWND`; NULLHANDLE by a program that holds nothing changes nothing in the session; where the server refuses, the call answers TRUE and the state holds within the program; a capture outside the window counts for nothing;
@@ -1538,7 +1543,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   the whole view scrolling sideways by pels; the last line scrolling to the top without `MLS_LIMITVSCROLL`; `MLN_VSCROLL` / `MLN_HSCROLL` only for scrolls the caret did not cause; `MLM_CHARFROMLINE` past the last line answering the last;
   `MLM_QUERYLINELENGTH` counting the whole line with its break; lines counted as rows shown; the 1 MB limit of a window text.
 - **MLE text messages** (ADR-0148, 2026-12-03):
-  one level of undo with a typed run as one step and undo again as redo; `MLM_QUERYUNDO` answering TRUE without an operation type; no default text limit; `WinSetWindowText` leaving the changed flag alone; insertion points counted in characters; `MLN_CHANGE` posted, not sent.
+  one level of undo with a typed run as one step and undo again as redo; no default text limit; `WinSetWindowText` leaving the changed flag alone; insertion points counted in characters; `MLN_CHANGE` posted, not sent.
 - **Workplace Shell associations** (ADR-0129):
   `WPDataFile`'s default view `OPEN_RUNNING`, a file without an associated program opening its Settings notebook;
   `wpQueryAssociatedProgram` searching the stored program objects by type before name filter, the lowest handle first, filters comma-separated with `*` / `?` and no case, the system default type "Plain Text", the program returned unlocked;

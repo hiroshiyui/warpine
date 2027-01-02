@@ -265,3 +265,19 @@ every stable call of PMSHAPI, PMSPL, PMDRAG and HELPMGR, and PMGPI's three on pr
 **Breaks:** `WinRegisterClass` refuses `CS_PUBLIC` with `PMERR_INVALID_FLAG`, as its page reserves it for the shell process.
 
 Warpine's own choices: `doc/unverified.md`.
+
+## Addendum 2027-01-02: fields, lists, MLEs, scroll bars and spin buttons
+
+**Done:** decision 7 for what round 7c left of these controls; no line of their sections in `targets/pm_messages.toml` is `missing` or `provisional`.
+
+- **A line break in an MLE is one character** (`pm_mle.rs`): it is joined when the text comes in and CR LF again when it goes out, so insertion points, lengths and lines agree with the pages.
+- **Limits count bytes** of the queue's codepage, as the pages say (`pm_fieldtext.rs`).
+- **The questions of an MLE** (`MLN_MARGIN`, `MLN_SEARCHPAUSE`) are chains of calls that go on with the answer (`pm_mlenotice.rs`).
+  A search is asked about by the characters done, not by the clock, so that a program sees the same each time.
+- **The undo of an MLE keeps fonts and colours too,** as `MLM_QUERYUNDO` has names for them.
+
+**Entries of the kind `never`:** `EN_MEMERROR` and `CBN_MEMERROR` (a text limit needs no memory here), and `ES_COMMAND` (its page leaves command help to the Help Manager, and no page describes that).
+
+**Breaks:** what a program counted in an MLE with two characters a line break; an entry field's border without `ES_MARGIN`; the slider size in `SBCDATA` without its style.
+
+Warpine's own choices: `doc/unverified.md`.

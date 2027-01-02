@@ -1280,7 +1280,7 @@ The menu delays (`pm_menubar.rs`) read the same values and count only while `VK_
 `WindowManager::focus_hwnd` is the PM focus window (`WinSetFocus` / `WinQueryFocus`); `key_target()` sends keys to it, falling back to the active frame's client.
 When a pointer event is read (`pm_input.rs`), `WindowManager::window_under_pointer()` delivers it to the deepest window under the pointer — a built-in control, a child window of any class — otherwise to the client (ADR-0058).
 `pm_controls.rs` handles those messages for `WC_ENTRYFIELD`, `WC_MLE` and `WC_LISTBOX` — click-to-focus, caret, typing, Backspace/Delete/arrows/Home/End, Enter and Up/Down in the MLE, list-box selection and scrolling — and notifies the owner with `WM_CONTROL` (`EN_CHANGE`, `MLN_CHANGE`, `LN_SELECT`).
-What belongs to one kind only is in `pm_entry.rs` (entry fields), `pm_listbox.rs` and `pm_mle.rs`.
+What belongs to one kind only is in `pm_entry.rs` (entry fields), `pm_listbox.rs` with `pm_listscroll.rs` (sideways), and `pm_mle.rs` with `pm_mlenotice.rs` (what an MLE asks its owner); what entry fields take, and overtyping, in `pm_fieldtext.rs`.
 **Notifications** (`pm_notice.rs`, ADR-0249):
 `WindowManager::notify_owner(hwnd, code, data)` only notes them; they are sent as calls of the guest at the end of the API call or call chain that caused them (`send_owed`, `owed_after_chain`), and before another thread's sent message is answered.
 Never post a `WM_CONTROL` from a handler.
@@ -2025,10 +2025,10 @@ at most `MAX_SPIN_ITEMS` strings of up to 256 bytes, FALSE for 0 or a NULL array
 notifications only), the group member last focused, the held arrow. `spun` wraps round at the ends (unverified).
 `SPBM_SETCURRENTVALUE` (FALSE out of range), `SPBM_SPINUP` / `SPINDOWN` (FALSE without values), `SPBM_QUERYLIMITS`, `SPBM_SETTEXTLIMIT` (the field's `EM_SETTEXTLIMIT`, also the `SPBS_PADWITHZEROS` width), `SPBM_QUERYVALUE` (mp2 = `MPFROM2SHORT(size, SPBQ_*)`:
 a number in range or an array item, compared without case — unverified — is valid; `UPDATEIFVALID` / `ALWAYSUPDATE` take it, `ALWAYSUPDATE` also puts the last valid value, or the limit nearer to it, back into an invalid field; size 0 writes a LONG, else the text; one that cannot be written changes nothing).
-An arrow press spins the group member that last had the focus (`spin_target`) once, then `WM_TIMER(TID_SCROLL)` (`post_drag_scroll` knows spin buttons) repeats it while the pointer stays on the arrow, doubling the step every `FAST_SPIN_REPEATS` with `SPBS_FASTSPIN` (Warpine's own rate); release sends `SPBN_ENDSPIN`.
+An arrow press spins the group member that last had the focus (`spin_target`) once, then `WM_TIMER(TID_SCROLL)` (`post_drag_scroll` knows spin buttons) repeats it while the pointer stays on the arrow, doubling the step every two seconds (`FAST_SPIN_DOUBLES_MS`) with `SPBS_FASTSPIN`; release sends `SPBN_ENDSPIN`.
 Up / Down in the field spin it through its master. `SPBS_NUMERICONLY` fields take digits and a leading minus (`spin_refuses_char`). Notifications:
 `SPBN_UPARROW` / `DOWNARROW` / `ENDSPIN` from the master with mp2 = the member spun, `SPBN_CHANGE` (mp2 = the spin button) when the field's text changes, `SPBN_SETFOCUS` (mp2 = the spin button), `SPBN_KILLFOCUS` (mp2 = NULLHANDLE), all from the EDM2 `WM_CONTROL` page.
-`SPBS_NOBORDER` is accepted, not drawn differently.
+With `SPBS_NOBORDER` the field has no `ES_MARGIN`.
 
 **Owner drawing** (`src/loader/pm_owner.rs`).
 Built-in controls paint on the host, in the middle of other APIs, where guest code cannot run; owner drawing needs a synchronous call to the owner's window procedure.
@@ -4653,7 +4653,7 @@ The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named
 The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is:
 on a busy disk a session waits for it.
 
-The unit tests (5386: 5090 warpine + 64 `gen_api` + 60 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 23 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (5403: 5107 warpine + 64 `gen_api` + 60 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 23 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -5171,7 +5171,7 @@ Ordinal-based and name-based export maps. `DllManager` in `SharedState`. `jpos2d
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 5386 unit tests, 763 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 5403 unit tests, 765 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

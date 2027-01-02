@@ -190,12 +190,10 @@ The object model is SOM (ADR-0127).
   - drawing through `WinGetScreenPS` shown on the screen.
 
 - [ ] **Dialogs, menus and controls, left by round 7c** (ADR-0249's addendum):
-  - list boxes that scroll sideways (`LS_HORZSCROLL`, `LM_SETITEMWIDTH`, `LN_SCROLL`), `CBN_LBSCROLL`, `LS_NOADJUSTPOS`;
-  - overtyping (`EM_SETINSERTMODE`, `EN_INSERTMODETOGGLE`), `ES_SBCS` / `ES_DBCS` / `ES_MIXED`, `ES_COMMAND`;
-  - in an MLE: a line break as one character, `MLN_MARGIN`, `MLN_SEARCHPAUSE`, what `MLM_QUERYUNDO` names, the wait pointer while drawing is off;
+  - list boxes draw no vertical scroll bar;
+  - in an MLE: the wait pointer while drawing is off;
   - in menus: pictures (`MIS_BITMAP`), several columns (`MIS_BREAK*`), `MIS_BUTTONSEPARATOR`, `MIA_FRAMED`, `MS_VERTICALFLIP`, `MS_TITLEBUTTON`, items of the bar and of pop-up menus drawn by their owner;
-  - a control's data asked for with `WM_QUERYWINDOWPARAMS` (sliders and value sets have it);
-  - `SPBS_NOBORDER` drawn without a border.
+  - a control's data asked for with `WM_QUERYWINDOWPARAMS` (sliders, value sets and scroll bars have it).
 
 - [ ] **Containers and notebooks, left by round 7d** (ADR-0249's addendum):
   - `CM_ARRANGE` with `CMA_ARRANGESELECTED`: the user points at the place for the selected records;

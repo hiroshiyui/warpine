@@ -4067,15 +4067,15 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 |---|---|---|
 | `EM_QUERYCHANGED` | stable | since the last time it was asked |
 | `EM_QUERYSEL`, `EM_SETSEL` | stable | the selection, in characters |
-| `EM_SETTEXTLIMIT` | stable | in characters; 0: none |
+| `EM_SETTEXTLIMIT` | stable | in bytes of the queue's codepage; 0: none |
 | `EM_CUT`, `EM_COPY`, `EM_CLEAR`, `EM_PASTE` | stable | TRUE when something was moved; a read-only field obeys its program |
 | `EM_QUERYFIRSTCHAR`, `EM_SETFIRSTCHAR` | stable | the first character seen |
 | `EM_QUERYREADONLY`, `EM_SETREADONLY` | stable | for its user |
-| `EM_SETINSERTMODE`, `EN_INSERTMODETOGGLE` | missing | typing always inserts |
+| `EM_SETINSERTMODE`, `EN_INSERTMODETOGGLE` | stable | typing inserts or replaces, by the system's SV_INSERTMODE; the Insert key was pressed |
 | `EN_SETFOCUS`, `EN_KILLFOCUS`, `EN_CHANGE` | stable | sent, before the call that caused it returns |
 | `EN_SCROLL` | stable | the text moved in the field |
 | `EN_OVERFLOW` | stable | past the limit: with TRUE it is tried again |
-| `EN_MEMERROR` | missing | there is always room |
+| `EN_MEMERROR` | never | no memory is asked for when EM_SETTEXTLIMIT sets a limit, so none can be lacking |
 | `ES_LEFT`, `ES_CENTER`, `ES_RIGHT` | stable | the text's place |
 | `ES_READONLY` | stable | for the user; the program changes it all the same |
 | `ES_UNREADABLE` | stable | asterisks, and nothing to copy |
@@ -4083,8 +4083,8 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `ES_MARGIN` | stable | a border around it |
 | `ES_AUTOTAB` | stable | the last character that fits goes to the next field |
 | `ES_AUTOSIZE` | stable | a width or height of -1 is that of the contents |
-| `ES_ANY`, `ES_SBCS`, `ES_DBCS`, `ES_MIXED` | missing | a field takes characters of every width |
-| `ES_COMMAND` | missing | for a command line |
+| `ES_ANY`, `ES_SBCS`, `ES_DBCS`, `ES_MIXED` | stable | characters of one byte, of two, or both; ES_MIXED counts shift characters in the limit |
+| `ES_COMMAND` | never | the Help Manager gives command help for the field, its page says, and no page says what that is |
 
 **List boxes**
 
@@ -4098,14 +4098,14 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `LM_SELECTITEM`, `LM_QUERYSELECTION` | stable | a list of one selection ignores where to start |
 | `LM_SETITEMTEXT`, `LM_QUERYITEMTEXT`, `LM_QUERYITEMTEXTLENGTH`, `LM_SETITEMHANDLE`, `LM_QUERYITEMHANDLE`, `LM_SETITEMHEIGHT`, `LM_SETTOPINDEX`, `LM_QUERYTOPINDEX` | stable | an item's text and handle, the items' height, the first one seen |
 | `LM_SEARCHSTRING` | stable | from an item round to it |
-| `LM_SETITEMWIDTH`, `LS_HORZSCROLL`, `LN_SCROLL` | missing | a list box does not scroll sideways |
+| `LM_SETITEMWIDTH`, `LS_HORZSCROLL`, `LN_SCROLL` | stable | a list box scrolls sideways as far as its items go |
 | `LN_SELECT`, `LN_SETFOCUS` | stable | sent, before the call that caused it returns |
 | `LN_KILLFOCUS` | stable | as LN_SETFOCUS |
 | `LN_ENTER` | stable | Enter, or a double click |
 | `LS_MULTIPLESEL` | stable | several selections |
 | `LS_EXTENDEDSEL` | stable | with Shift and Ctrl |
 | `LS_OWNERDRAW` | stable | the owner measures and draws the items |
-| `LS_NOADJUSTPOS` | provisional | a list box keeps the size it is given, with it or without |
+| `LS_NOADJUSTPOS` | stable | the last item is drawn in part; a list box keeps the size it is given, with it or without |
 
 **Combination boxes**
 
@@ -4117,8 +4117,8 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `CBN_LBSELECT`, `CBN_ENTER` | stable | an item chosen; picked with the pointer or Enter |
 | `CBN_SHOWLIST` | stable | the list is about to drop |
 | `CBN_EFSCROLL` | stable | told with EN_SCROLL of the field |
-| `CBN_LBSCROLL` | missing | the list scrolls unheard |
-| `CBN_MEMERROR` | missing | there is always room |
+| `CBN_LBSCROLL` | stable | the list scrolled |
+| `CBN_MEMERROR` | never | as EN_MEMERROR of its field |
 | `CBS_SIMPLE`, `CBS_DROPDOWN`, `CBS_DROPDOWNLIST` | stable | the list always shown, dropped, or the only way to choose |
 
 **Menus**
@@ -4154,13 +4154,13 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `MLM_SETREADONLY`, `MLM_QUERYREADONLY`, `MLS_READONLY` | stable | for its user; the program changes it all the same |
 | `MLM_SETSEL`, `MLM_QUERYSEL` | stable | the anchor and the cursor; a point below 0 leaves that one |
 | `MLM_CUT`, `MLM_COPY`, `MLM_PASTE`, `MLM_CLEAR`, `MLM_DELETE` | stable | the bytes, or for MLM_DELETE the characters |
-| `MLM_INSERT` | provisional | a line break counts as two characters, as everywhere in an MLE |
+| `MLM_INSERT` | stable | a line break counts as one character, as everywhere in an MLE |
 | `MLM_SETTEXTLIMIT`, `MLM_QUERYTEXTLIMIT` | stable | how far the text is past a limit that is refused |
 | `MLM_QUERYCHANGED`, `MLM_SETCHANGED`, `MLM_QUERYTEXTLENGTH` | stable | the changed flag, the length |
-| `MLM_UNDO`, `MLM_QUERYUNDO`, `MLM_RESETUNDO` | provisional | of the last change, whatever it was; MLM_QUERYUNDO does not name it |
+| `MLM_UNDO`, `MLM_QUERYUNDO`, `MLM_RESETUNDO` | stable | of the last change, to the text, the font or a colour; MLM_QUERYUNDO names it |
 | `MLM_SEARCH` | stable | from a point round to it; change all |
 | `MLM_QUERYLINECOUNT`, `MLM_CHARFROMLINE`, `MLM_LINEFROMCHAR` | stable | the rows as they are shown |
-| `MLM_QUERYLINELENGTH` | provisional | from the point to the row's end, a line break as two |
+| `MLM_QUERYLINELENGTH` | stable | from the point to the row's end, a line break as one |
 | `MLM_QUERYFIRSTCHAR`, `MLM_SETFIRSTCHAR` | stable | the upper left character, scrolled sideways too |
 | `MLM_SETFORMATRECT`, `MLM_QUERYFORMATRECT` | stable | where the text must fit |
 | `MLM_SETTABSTOP`, `MLM_QUERYTABSTOP`, `MLM_FORMAT`, `MLM_QUERYSELTEXT` | stable | below 0, or the format as it was, for what is not possible |
@@ -4176,8 +4176,8 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `MLN_CHANGE` | stable | sent, before the call that caused it returns |
 | `MLN_SETFOCUS`, `MLN_KILLFOCUS` | stable | as those of an entry field |
 | `MLN_VSCROLL`, `MLN_HSCROLL` | stable | the text moved in the window |
-| `MLN_MARGIN`, `MLN_SEARCHPAUSE` | missing | the owner is not asked |
-| `MLN_MEMERROR`, `MLN_UNDOOVERFLOW`, `MLN_CLPBDFAIL` | missing | there is always room |
+| `MLN_MARGIN`, `MLN_SEARCHPAUSE` | stable | the owner may take a mouse message in the margins, and stop a search |
+| `MLN_MEMERROR`, `MLN_UNDOOVERFLOW`, `MLN_CLPBDFAIL` | stable | more text than an MLE holds, than is kept to be undone, or than the clipboard takes |
 | `MLS_BORDER`, `MLS_VSCROLL`, `MLS_HSCROLL` | stable | a border, scroll bars |
 | `MLS_IGNORETAB` | stable | Tab goes to the owner |
 | `MLS_DISABLEUNDO` | stable | nothing is undone |
@@ -4189,7 +4189,7 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 |---|---|---|
 | `SBM_SETSCROLLBAR`, `SBM_SETPOS`, `SBM_QUERYPOS`, `SBM_QUERYRANGE` | stable | the slider keeps within its range |
 | `SBM_SETTHUMBSIZE` | stable | how much of the whole is seen: the slider's size |
-| `SBS_THUMBSIZE`, `SBS_AUTOSIZE` | provisional | the slider shows how much is seen, with them or without |
+| `SBS_THUMBSIZE`, `SBS_AUTOSIZE` | stable | SBCDATA gives the slider's size; without them only SBM_SETTHUMBSIZE does |
 | `SBS_HORZ`, `SBS_VERT` | stable | its direction |
 | `SBS_AUTOTRACK` | stable | the slider follows the pointer; without it, an outline |
 | `SB_LINEUP`, `SB_LINELEFT`, `SB_LINEDOWN`, `SB_LINERIGHT`, `SB_PAGEUP`, `SB_PAGELEFT`, `SB_PAGEDOWN`, `SB_PAGERIGHT` | stable | an arrow, the shaft, or a key |
@@ -4210,9 +4210,9 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `SPBN_SETFOCUS`, `SPBN_KILLFOCUS` | stable | of its field |
 | `SPBS_NUMERICONLY` | stable | digits, and a minus sign first |
 | `SPBS_READONLY` | stable | nothing is typed |
-| `SPBS_NOBORDER` | provisional | drawn as with one |
+| `SPBS_NOBORDER` | stable | its field has none |
 | `SPBS_JUSTLEFT`, `SPBS_JUSTRIGHT`, `SPBS_JUSTCENTER` | stable | its field's text |
-| `SPBS_FASTSPIN` | provisional | further at a time the longer the arrow is held, at Warpine's own rate |
+| `SPBS_FASTSPIN` | stable | twice as far at a time after every two seconds the arrow is held |
 
 **Containers**
 
@@ -4558,7 +4558,9 @@ Another value fails with `PMERR_INVALID_FLAG`.
 **Text controls.**
 Entry fields and MLEs support selection — Shift with the movement keys, or dragging with mouse button 1 — which typing, Backspace and Delete replace or remove, and the clipboard through the CUA keys (Ctrl+Insert copy, Shift+Delete cut, Shift+Insert paste) and `EM_CUT` / `EM_COPY` / `EM_PASTE` / `EM_CLEAR` (`MLM_*` for the MLE); the PM clipboard is shared with the host's.
 An `ES_UNREADABLE` entry field (a password) shows an asterisk for each character, copies none of them, and tells the host's input method it takes a password while it has the focus (ADR-0197).
-`EM_SETSEL` / `EM_QUERYSEL` and `MLM_SETSEL` / `MLM_QUERYSEL` set and report the selection in characters.
+`EM_SETSEL` / `EM_QUERYSEL` and `MLM_SETSEL` / `MLM_QUERYSEL` set and report the selection in characters, a line break as one.
+**Overtyping:** the Insert key and `EM_SETINSERTMODE` change the system's insert mode (`SV_INSERTMODE`) for entry fields and MLEs; with it off a typed character replaces the next one. The owner of an entry field hears `EN_INSERTMODETOGGLE`.
+`ES_SBCS` and `ES_DBCS` fields take characters of one or of two bytes only; `ES_MIXED` counts a byte more in the limit at each change between them. Without `ES_MARGIN` a field has no border.
 Shift+click extends the selection; dragging above or below an MLE or list box scrolls it.
 PageUp / PageDown move by the visible rows less one in the MLE and list box.
 A read-only field (`ES_READONLY` / `MLS_READONLY`, or `EM_SETREADONLY` / `MLM_SETREADONLY`, queried with `EM_QUERYREADONLY` / `MLM_QUERYREADONLY`) can be selected and copied but not changed.
@@ -4567,6 +4569,7 @@ The owner is told about focus changes with `EN_SETFOCUS` / `EN_KILLFOCUS`, `MLN_
 An MLE with `MLS_WORDWRAP` (switched with `MLM_SETWRAP`, reported by `MLM_QUERYWRAP`) wraps its lines at word boundaries.
 A list box with `LS_MULTIPLESEL` toggles an item per click or Space and moves only its cursor with the arrow keys; one with `LS_EXTENDEDSEL` selects ranges with Shift+click or Shift+arrows and toggles items with Ctrl+click.
 `LM_QUERYSELECTION` walks the selected items (from `LIT_FIRST`; `LIT_CURSOR` gives the cursor item).
+With `LS_HORZSCROLL` a list box has a scroll bar for items wider than itself: as wide as the widest text, as `LM_SETITEMWIDTH` says, or as the owner answers in `WM_MEASUREITEM`'s high word; `LN_SCROLL` tells that they moved.
 Enter or a double-click on an item sends `LN_ENTER`; a focused list box outlines its cursor item.
 A double click's second press arrives as `WM_BUTTON1DBLCLK` (`WM_BUTTON2DBLCLK` / `WM_BUTTON3DBLCLK` for the other buttons).
 The caret of the focused text control blinks at `SV_CURSORRATE` milliseconds (500 by default; `WinSetSysValue` changes it;
@@ -4576,9 +4579,10 @@ Holding the pointer still past the edge of a control while selecting keeps it sc
 
 **MLE text messages** (ADR-0148, `pm_mle.rs`).
 `MLM_QUERYCHANGED` / `MLM_SETCHANGED` (the changed flag, set by every change; `MLM_SETCHANGED` returns the old one); `MLM_QUERYUNDO` / `MLM_UNDO` / `MLM_RESETUNDO` (one level:
-undo puts back the text and selection before the last change, undoing again redoes; characters typed in a row are one change; with Warpine's own `MLM_WRPSETUNDOLEVELS` (`<os2/warpine.h>`, ADR-0174; mp1 1 to 1000, returns the levels before;
+`MLM_QUERYUNDO` names the change in its low word, `WM_CHAR` or the message that made it, with TRUE in the high one when it can be undone and FALSE when redone;
+undo puts back the text and selection, or the font or colour, before the last change, undoing again redoes; characters typed in a row are one change; with Warpine's own `MLM_WRPSETUNDOLEVELS` (`<os2/warpine.h>`, ADR-0174; mp1 1 to 1000, returns the levels before;
 `MLM_WRPQUERYUNDOLEVELS` gives them) `MLM_UNDO` steps back one change at a time instead, `MLM_WRPREDO` steps forward again, `MLM_WRPQUERYREDO` tells whether it can, a new change ends redo, and the histories keep at most 64 MiB of text, the oldest going first);
-`MLM_QUERYTEXTLENGTH` (bytes in the window's codepage); `MLM_SETTEXTLIMIT` / `MLM_QUERYTEXTLIMIT` (characters, 0 none; a limit below the text is refused with the number of characters over it, 0 is success); `MLM_INSERT` (mp1 a string, replacing the selection; bytes inserted);
+`MLM_QUERYTEXTLENGTH` (bytes in the window's codepage); `MLM_SETTEXTLIMIT` / `MLM_QUERYTEXTLIMIT` (bytes, 0 none; a limit below the text is refused with the number of bytes over it, 0 is success); `MLM_INSERT` (mp1 a string, replacing the selection; bytes inserted);
 `MLM_DELETE` (mp1 the insertion point, mp2 the count); `MLM_SEARCH` (mp1 `MLFSEARCH_*`, mp2 `MLE_SEARCHDATA`:
 found from `iptStart` up to `iptStop`, -1 the end, or round the end of the text when the stop is not after the start; case ignored unless `MLFSEARCH_CASESENSITIVE`; `iptStart` and `cchFound` set, the match selected with `MLFSEARCH_SELECTMATCH`, every match replaced with `MLFSEARCH_CHANGEALL`).
 Transfers:
@@ -4599,6 +4603,8 @@ Messages that would take the text past the rectangle's limits are refused and th
 A key past the text limit (a character, or Shift+Ins pasting) is refused and the owner sent `MLN_TEXTOVERFLOW` (mp2 the bytes over); TRUE, having made room, has it typed again.
 Shift+Del and Shift+Ins past the rectangle send `MLN_PIXVERTOVERFLOW` / `MLN_PIXHORZOVERFLOW` as typing does.
 `MLM_INSERT` past the text limit inserts nothing and sends `MLN_OVERFLOW`.
+The owner is asked with `MLN_MARGIN` (mp2 → an `MLEMARGSTRUCT`) for a mouse message in the margins, TRUE taking it, and with `MLN_SEARCHPAUSE` now and then during a long search, TRUE ending it.
+It hears `MLN_UNDOOVERFLOW` when a change is too large to be undone, `MLN_MEMERROR` when a text is longer than an MLE holds, and `MLN_CLPBDFAIL` when the clipboard did not take what was cut or copied.
 `MLM_SETREADONLY` and `MLS_READONLY` bind the user; the program changes the text all the same.
 Tab characters are drawn at the tab stops, and the Tab key types one unless the MLE has `MLS_IGNORETAB` (then the owner gets the key).
 `MLM_SETFONT` / `MLM_QUERYFONT` (mp1 a `FATTRS`; the font is the MLE's own `PP_FONTNAMESIZE`, NULL the system font, for which the query answers TRUE;
@@ -4613,7 +4619,7 @@ Once the selection or the text changes, the view follows the caret again. The wh
 The last line can scroll up to the top of the view; with `MLS_LIMITVSCROLL` only to its bottom. Lines are rows as shown:
 with word wrap a long paragraph is several.
 `MLM_QUERYLINECOUNT` counts them; `MLM_CHARFROMLINE` (mp1 the line, -1 the cursor's; past the last, the last) gives the insertion point of a line's first character; `MLM_LINEFROMCHAR` (mp1 an insertion point, -1 the cursor) its line;
-`MLM_QUERYLINELENGTH` (the same mp1) the characters from there to its line's end, the line break included; `MLM_QUERYFIRSTCHAR` the first character in view; `MLM_SETFIRSTCHAR` (mp1 an insertion point) scrolls it to the upper left corner.
+`MLM_QUERYLINELENGTH` (the same mp1) the characters from there to its line's end, the line break included as one; `MLM_QUERYFIRSTCHAR` the first character in view; `MLM_SETFIRSTCHAR` (mp1 an insertion point) scrolls it to the upper left corner.
 `WinSetWindowText` takes texts up to 1 MB (`samples/pm_mle_scroll_test`).
 
 **Codepages.** PM text follows the codepage of the message queue (`WinSetCp`), not the process codepage:
@@ -5068,7 +5074,7 @@ There are no calls yet that tell a program about the fingers themselves.
 
 **Scroll bars.** A `WC_SCROLLBAR` window is vertical with `SBS_VERT`, else horizontal.
 `SBM_SETSCROLLBAR` (mp1 = position, mp2 = `MPFROM2SHORT(first, last)`) sets its range and slider position, `SBM_SETPOS` moves the slider (a position outside the range goes to its nearest end), `SBM_QUERYPOS` and `SBM_QUERYRANGE` (`MRFROM2SHORT(first, last)`) report them, and `SBM_SETTHUMBSIZE` (`MPFROM2SHORT(visible, total)`) makes the slider proportional.
-`SBCDATA` control data given to `WinCreateWindow` sets the initial range, position and thumb size.
+`SBCDATA` control data given to `WinCreateWindow` sets the initial range and position, and with `SBS_THUMBSIZE` or `SBS_AUTOSIZE` the thumb size; `WM_QUERYWINDOWPARAMS` gives them back.
 A bar without a range, or whose visible part is the whole, is disabled: grey arrows, no slider, and it ignores the mouse.
 Clicking an arrow sends `SB_LINEUP` / `SB_LINEDOWN` (`SB_LINELEFT` / `SB_LINERIGHT`), clicking the shaft on either side of the slider `SB_PAGEUP` / `SB_PAGEDOWN` (`SB_PAGELEFT` / `SB_PAGERIGHT`), and releasing the button `SB_ENDSCROLL`; holding an arrow or the shaft repeats its command while the pointer stays on it.
 Dragging the slider sends `SB_SLIDERTRACK` whenever its position changes and `SB_SLIDERPOSITION` with the final position on release (no `SB_ENDSCROLL`).
@@ -5083,7 +5089,7 @@ It comes once the control has handled the message, on the owner's thread; a chan
 A text the program sets on an entry field, MLE, combination box or spin button is a change too. Sample `pm_notice_test`.
 
 **Entry fields.**
-- **The limit** (`EM_SETTEXTLIMIT`, `ENTRYFDATA.cchEditLimit`; 0 none) holds for what is typed, pasted and set. Past it the owner is sent `EN_OVERFLOW`; TRUE, having made room, has the key or paste tried again.
+- **The limit** (`EM_SETTEXTLIMIT`, `ENTRYFDATA.cchEditLimit`; in bytes of the queue's codepage, 0 none) holds for what is typed, pasted and set. Past it the owner is sent `EN_OVERFLOW`; TRUE, having made room, has the key or paste tried again.
 - **`EM_CUT`, `EM_COPY`, `EM_CLEAR`, `EM_PASTE`** answer whether they moved something. A read-only field obeys its program, not its user.
 - **`EM_QUERYCHANGED`** tells whether the text changed since it was last asked, or since the text was last read.
 - **`EM_SETFIRSTCHAR` / `EM_QUERYFIRSTCHAR`** set and tell the first character seen; the owner is sent `EN_SCROLL` when the text moves in the field.
@@ -5103,8 +5109,8 @@ The owner gets `WM_CONTROL` with `CBN_EFCHANGE`, `CBN_EFSCROLL`, `CBN_LBSELECT`,
 A `WC_SPINBUTTON` is a spin field with up and down arrows (`SPBS_MASTER`) or without (a servant, joined to a master with `SPBM_SETMASTER`; the master's arrows spin the member that last had the focus).
 Values are a numeric range (`SPBM_SETLIMITS`, `SPBM_OVERRIDESETLIMITS`, `SPBM_QUERYLIMITS`) or an array of strings (`SPBM_SETARRAY`); `SPBM_SETCURRENTVALUE`, `SPBM_SPINUP` / `SPBM_SPINDOWN` (wrapping round at the ends), `SPBM_QUERYVALUE` with `SPBQ_UPDATEIFVALID` / `SPBQ_ALWAYSUPDATE` / `SPBQ_DONOTUPDATE`, `SPBM_SETTEXTLIMIT` (255 at most).
 Spinning goes on from the number or string just typed.
-Holding an arrow repeats (faster with `SPBS_FASTSPIN`); Up / Down in the field spin it.
-`SPBS_NUMERICONLY`, `SPBS_READONLY`, `SPBS_JUSTLEFT` / `JUSTRIGHT` / `JUSTCENTER` and `SPBS_PADWITHZEROS` are honoured. Notifications:
+Holding an arrow repeats (with `SPBS_FASTSPIN` twice as far after every two seconds); Up / Down in the field spin it.
+`SPBS_NUMERICONLY`, `SPBS_READONLY`, `SPBS_NOBORDER`, `SPBS_JUSTLEFT` / `JUSTRIGHT` / `JUSTCENTER` and `SPBS_PADWITHZEROS` are honoured. Notifications:
 `SPBN_UPARROW`, `SPBN_DOWNARROW`, `SPBN_ENDSPIN`, `SPBN_CHANGE`, `SPBN_SETFOCUS`, `SPBN_KILLFOCUS`.
 
 **A keyboard on the screen** (ADR-0215 stage 7).
