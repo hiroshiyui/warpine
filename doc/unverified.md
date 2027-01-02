@@ -832,6 +832,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **VIO buffers**: `VioReadCellStr` goes on at the next line and stops at the end of the screen, as `VioWrtCellStr` does; `VioGetBuf`'s buffer holds at most 32,767 cells (65,534 bytes).
 - **UCONV part-way conversions**:
   `UniUconvToUcs` returns `ULS_ILLEGALSEQUENCE` for a multi-byte sequence cut short at the end of the input, the pointers left at its start; no separate "more input needed" code is used.
+  `UniStrToUcs` gives `ULS_INVALID` for such a one, as its page has both codes; what comes before it is converted, without a NUL.
 
 ## Other
 

@@ -21,7 +21,7 @@
 
 use std::collections::HashMap;
 use tracing::debug;
-use super::codepage::{cp_decode, cp_decode_strict, cp_encode, cp_encode_counted};
+use super::codepage::{cp_decode_strict, cp_encode, cp_encode_counted};
 use super::guest_ptr::GuestPtr;
 use super::MutexExt;
 
@@ -61,6 +61,12 @@ fn decode_strict(bytes: &[u8], cp: u32) -> Option<String> {
 fn first_char(bytes: &[u8], cp: u32) -> Option<(usize, String)> {
     (1..=bytes.len().min(MAX_CHAR_BYTES))
         .find_map(|len| decode_strict(&bytes[..len], cp).filter(|t| !t.is_empty()).map(|t| (len, t)))
+}
+
+/// Whether `rest`, no character of codepage `cp`, is the beginning of one.
+fn is_cut_short(rest: &[u8], cp: u32) -> bool {
+    if cp == CP_UTF8 { std::str::from_utf8(rest).is_err_and(|e| e.valid_up_to() == 0 && e.error_len().is_none()) }
+    else { matches!(rest, [lead] if super::locale::is_dbcs_lead_byte(*lead, cp)) }
 }
 
 /// `UniUconvToUcs`'s conversion of `bytes` from codepage `cp` into at most
@@ -468,12 +474,10 @@ impl super::Loader {
         self.uni_uconv_from_ucs_at(uobj, Conversion::narrow([pp_in, p_in_left, pp_out, p_out_left, p_subs]))
     }
 
-    /// UniUconvFromUcs with its places at the caller's width.
+    /// UniUconvFromUcs with its places at the caller's width. Its page has
+    /// `ULS_INVALID` for what is no conversion object, unlike the others'.
     pub(crate) fn uni_uconv_from_ucs_at(&self, uobj: u32, c: Conversion) -> u32 {
-        let cp = match self.shared.uconv_mgr.lock_or_recover().lookup(uobj) {
-            Some(cp) => cp,
-            None => return ULS_BADOBJECT,
-        };
+        let Some(cp) = self.shared.uconv_mgr.lock_or_recover().lookup(uobj) else { return ULS_INVALID };
         let Some(state) = self.conversion_state(&c) else { return ULS_INVALID };
         let [in_ptr, in_left, out_ptr, out_left] = state;
         debug!("UniUconvFromUcs uobj=0x{:X} cp={} in=0x{:X} inLeft={} out=0x{:X} outLeft={}",
@@ -505,7 +509,8 @@ impl super::Loader {
 
     pub(crate) fn uni_map_cp_to_ucs_cp(&self, cp: u32, out: GuestPtr, max_chars: u64) -> u32 {
         if out.is_null() { return ULS_INVALID; }
-        let name: Vec<u16> = cp_to_ibm_name(cp).encode_utf16().chain([0]).collect();
+        let Some(name) = cp_to_ibm_name(cp) else { return ULS_INVALID };
+        let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
         if name.len() as u64 > max_chars { return ULS_BUFFERFULL; }
         if self.write_bytes_at(out, &ucs2_bytes(&name)).is_none() { return ULS_INVALID; }
         ULS_SUCCESS
@@ -517,23 +522,21 @@ impl super::Loader {
     //
     // The NUL-terminated `str`, its NUL included, as UniChars in `ucsbuf`
     // (room for `size` UniChars); a short buffer gets what fits, cut before
-    // the character that would not, and `ULS_BUFFERFULL`.
+    // the character that would not, and `ULS_BUFFERFULL`. Bytes the codepage
+    // does not have stop it with `ULS_ILLEGALSEQUENCE`, a character cut short
+    // at the end with `ULS_INVALID`; what came before is converted.
 
     pub(crate) fn uni_str_to_ucs(&self, uobj: u32, ucsbuf: GuestPtr, text: GuestPtr, size: u32) -> u32 {
         let Some(cp) = self.shared.uconv_mgr.lock_or_recover().lookup(uobj) else { return ULS_BADOBJECT };
         let Ok(room) = usize::try_from(size as i32) else { return ULS_INVALID };
         if ucsbuf.is_null() { return ULS_INVALID; }
-        let Some(bytes) = self.cstr_at(text, MAX_UNI_STRING) else { return ULS_INVALID };
-        let text = if cp == CP_UTF8 { String::from_utf8_lossy(&bytes).into_owned() } else { cp_decode(&bytes, cp) };
-        let mut units = Vec::new();
-        let mut full = false;
-        for ch in text.chars().chain(['\0']) {
-            if units.len() + ch.len_utf16() > room { full = true; break; }
-            units.extend_from_slice(ch.encode_utf16(&mut [0; MAX_CHAR_UNITS as usize]));
-        }
+        let Some(mut bytes) = self.cstr_at(text, MAX_UNI_STRING) else { return ULS_INVALID };
+        let len = bytes.len();
+        bytes.push(0);
+        let (taken, units, rc) = to_ucs_part(&bytes, cp, room);
         debug!("UniStrToUcs uobj=0x{uobj:X} cp={cp} -> {} UniChars", units.len());
         if self.write_bytes_at(ucsbuf, &ucs2_bytes(&units)).is_none() { return ULS_INVALID; }
-        if full { ULS_BUFFERFULL } else { ULS_SUCCESS }
+        if rc == ULS_ILLEGALSEQUENCE && is_cut_short(&bytes[taken..len], cp) { ULS_INVALID } else { rc }
     }
 
     // ── UniStrFromUcs (ordinal 11) ────────────────────────────────────────────
@@ -635,7 +638,7 @@ impl super::Loader {
 ///   - `"IBM-437"`, `"IBM-850"`, … (IBM-NNN / IBM-NNNN)
 ///   - `"IBM437"`, `"IBM850"`, …
 ///   - `"CP437"`, `"CP-437"`, …
-///   - `"UTF-8"`, `"UTF8"` → CP_UTF8 sentinel
+///   - `"UTF-8"`, `"UTF8"`, `"IBM-1208"` → CP_UTF8 sentinel
 fn parse_uconv_name(name: &str) -> Option<u32> {
     let upper = name.to_ascii_uppercase();
     let s = upper.trim();
@@ -659,21 +662,19 @@ fn parse_uconv_name(name: &str) -> Option<u32> {
 
     let cp: u32 = digits.trim().parse().ok()?;
 
-    // Validate: only accept codepages warpine can actually convert.
-    match cp {
-        437 | 850 | 852 | 932 | 936 | 942 | 943 | 949 | 950 | 1381 | 1386 |
-        1250 | 1251 | 1252 | 1253 | 1254 | 1255 | 1256 | 1257 | 1258 => Some(cp),
-        _ => None,
-    }
+    // Only codepages Warpine can convert.
+    if cp == CP_UTF8_NUMBER { return Some(CP_UTF8); }
+    super::stubs::SUPPORTED_CODEPAGES.contains(&cp).then_some(cp)
 }
 
 /// UniChars as they lie in the guest's memory.
 fn ucs2_bytes(units: &[u16]) -> Vec<u8> { units.iter().flat_map(|u| u.to_le_bytes()).collect() }
 
-/// Map a warpine codepage number to its canonical IBM name string,
-/// used as the UCS-2 codepage identifier in UniMapCpToUcsCp.
-fn cp_to_ibm_name(cp: u32) -> String {
-    if cp == CP_UTF8 { "UTF-8".to_string() } else { format!("IBM-{}", cp) }
+/// The name of codepage `cp` that `UniCreateUconvObject` takes; `None` for
+/// one it does not have.
+fn cp_to_ibm_name(cp: u32) -> Option<String> {
+    let name = format!("IBM-{cp}");
+    parse_uconv_name(&name).map(|_| name)
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -1159,7 +1160,7 @@ mod tests {
 
         assert_eq!(
             loader.uni_uconv_from_ucs(0xDEAD, dummy, in_left, pp_out, out_left, 0),
-            ULS_BADOBJECT
+            ULS_INVALID
         );
     }
 
@@ -1187,6 +1188,19 @@ mod tests {
         let loader = Loader::new_mock();
         assert_eq!(loader.uni_map_cp_to_ucs_cp(437, at(0), 16), ULS_INVALID);
         assert_eq!(loader.uni_map_cp_to_ucs_cp(437, at(0xFFFF_FFF0), 16), ULS_INVALID, "unwritable");
+        let buf = alloc(&loader, 32);
+        assert_eq!(loader.uni_map_cp_to_ucs_cp(999, at(buf), 16), ULS_INVALID, "no such code page");
+    }
+
+    /// `UniMapCpToUcsCp`'s name is one `UniCreateUconvObject` takes, for each
+    /// code page a program may have (866 and UTF-8 had none).
+    #[test]
+    fn every_code_page_has_a_name_that_makes_an_object() {
+        for &cp in super::super::stubs::SUPPORTED_CODEPAGES.iter().chain([&CP_UTF8_NUMBER]) {
+            let name = cp_to_ibm_name(cp).unwrap_or_else(|| panic!("{cp} has no name"));
+            assert!(parse_uconv_name(&name).is_some_and(|p| p == cp || p == CP_UTF8), "{name}");
+        }
+        assert_eq!(cp_to_ibm_name(999), None);
     }
 
     /// Code review 2026-12-04: output that cannot be written fails, and
@@ -1275,6 +1289,24 @@ mod tests {
         assert_eq!(loader.uni_str_to_ucs(h8, at(ucs), at(src), 2), ULS_BUFFERFULL);
         assert_eq!((loader.guest_read::<u16>(ucs), loader.guest_read::<u16>(ucs + 2)), (Some(0x41), Some(0x5555)));
         assert_eq!(loader.uni_str_from_ucs(0x1234, at(out), at(ucs), 16), ULS_BADOBJECT);
+    }
+
+    /// The page of `UniStrToUcs`: bytes that are no character, and a
+    /// character cut short at the end, are told apart. They were replaced.
+    #[test]
+    fn a_strings_bad_bytes_are_told() {
+        let loader = Loader::new_mock();
+        let (src, ucs) = (alloc(&loader, 16), alloc(&loader, 32));
+        let convert = |cp: &str, text: &[u8]| {
+            loader.guest_write_bytes(src, text).unwrap();
+            loader.guest_write_bytes(ucs, &[0x55; 32]).unwrap();
+            let rc = loader.uni_str_to_ucs(object(&loader, cp), at(ucs), at(src), 8);
+            (rc, [0, 2].map(|i| loader.guest_read::<u16>(ucs + i).unwrap()))
+        };
+        for (cp, text, want) in [("UTF-8", &b"A\xFFB\0"[..], ULS_ILLEGALSEQUENCE), ("UTF-8", b"A\xE3\x81\0", ULS_INVALID), ("UTF-8", b"A\xE3B\0", ULS_ILLEGALSEQUENCE),
+                                 ("IBM-943", b"A\x82\0", ULS_INVALID), ("IBM-943", b"A\x82\x20\0", ULS_ILLEGALSEQUENCE), ("IBM-950", b"A\xA4\0", ULS_INVALID)] {
+            assert_eq!(convert(cp, text), (want, [0x41, 0x5555]), "{cp} {text:x?}");
+        }
     }
 
     #[test]

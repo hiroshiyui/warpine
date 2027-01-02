@@ -316,7 +316,8 @@ APIRET APIENTRY WrpNotifyHost(PWRPHOSTNOTE pNote);
  *
  * WrpIoCollect: up to cMax results, waiting up to msTimeout
  * (SEM_INDEFINITE_WAIT, SEM_IMMEDIATE_RETURN) for the first: ERROR_TIMEOUT
- * when none came, ERROR_INVALID_HANDLE when another thread closed the queue.
+ * when none came, ERROR_INTERRUPT for a signal, ERROR_INVALID_HANDLE when
+ * another thread closed the queue.
  *
  * WrpIoCloseQueue: cancels what is in flight; its results are dropped. */
 typedef ULONG HIOQ;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The reference manual's lists of the errors the kernel's calls (ADR-0247),
-//! PM's (ADR-0249, 0250), the text console's and the sockets' (ADR-0251)
-//! give, made from `targets/call_errors.toml`, and of the C library's
+//! Warpine's own, PM's (ADR-0249, 0250), the text console's and the sockets'
+//! (ADR-0251), and Unicode's give, made from `targets/call_errors.toml`, and of the C library's
 //! (ADR-0248), from `targets/libc_errors.toml`.
 
 #[path = "../../loader/call_errors.rs"]
@@ -12,13 +12,14 @@ use call_errors::{Call, CallErrors, Fate, Kind, NEVER_FAILS, is_for_all};
 
 /// What a list's marks in the manual are named after, and whose errors it
 /// has.
-const LISTS: [(&str, Kind); 6] = [
+const LISTS: [(&str, Kind); 7] = [
     ("call-errors", Kind::Kernel),
     ("pm-errors", Kind::Pm),
     ("gpi-errors", Kind::Gpi),
     ("console-errors", Kind::Console),
     ("socket-errors", Kind::Sockets),
     ("we-socket-errors", Kind::WeSockets),
+    ("uls-errors", Kind::Uls),
 ];
 
 /// The marks a list stands between.
@@ -29,7 +30,7 @@ fn marks(name: &str) -> (String, String) {
 /// The errors a call gives, those its page does not list in italics.
 fn given(call: &Call) -> String {
     let names: Vec<String> = call.errors.iter().filter(|(_, e)| e.fate.is_given()).map(|(name, e)| {
-        let name = ["HMERR_DDF_", "PMERR_", "ERROR_", "SOC"].iter().find_map(|p| name.strip_prefix(p)).unwrap_or(name);
+        let name = ["HMERR_DDF_", "PMERR_", "ERROR_", "SOC", "ULS_"].iter().find_map(|p| name.strip_prefix(p)).unwrap_or(name);
         if e.fate == Fate::Own { format!("*`{name}`*") } else { format!("`{name}`") }
     }).collect();
     let any = call.any.map(str::to_string);
@@ -136,7 +137,7 @@ mod tests {
                     [every PM call]\nPMERR_E = \"own: e\"\n[P, Q]\nPMERR_X = \"answers: x\"\n[R]\nany = \"its window's\"\n[S]\nPMERR_X = \"answers: other words\"\n\
                     [every GPI call]\nPMERR_G = \"own: g\"\n[U]\nPMERR_X = \"answers: x\"\n\
                     [every console call]\n[K]\nERROR_X = \"answers: x\"\n[every socket call]\n[L]\nSOCEX = \"own: x\"\n\
-                    [every WE socket call]\n[tcpip64_l]\nEX = \"own: x\"\n";
+                    [every WE socket call]\n[tcpip64_l]\nEX = \"own: x\"\n[every ULS call]\nULS_E = \"own: e\"\n[V]\n[W]\nULS_X = \"answers: x\"\n";
         let old: String = LISTS.iter().map(|(name, _)| { let (begin, end) = marks(name); format!("{begin}\nold\n{end}\n") }).collect();
         let new = manual_with_list(text, &format!("top\n{old}end\n")).unwrap();
         assert!(new.starts_with("top\n") && new.ends_with("\nend\n") && !new.contains("old"));
@@ -144,6 +145,7 @@ mod tests {
         assert!(new.contains("| `P`, `Q`, `S` | `X` |\n| `R` | its window's |\n| every call | *`E`* |\n"), "{new}");
         assert!(new.contains("| `U` | `X` |\n| every call | *`G`* |\n"), "{new}");
         assert!(new.contains("| `K` | `X` |\n\n<") && new.contains("| `L` | *`EX`* |\n\n<") && new.contains("| `l` | *`EX`* |\n\n<"), "{new}");
+        assert!(new.contains("| `V` | none |\n| `W` | `X` |\n| every call | *`E`* |\n\n<"), "{new}");
         assert_eq!(manual_with_list(text, &new).unwrap(), new);
         assert!(manual_with_list(text, "no list").is_err());
     }

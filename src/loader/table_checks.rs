@@ -3,8 +3,8 @@
 //! builds each table's invariants after a DOSCALLS call, and the tables
 //! against each other, also at the process's end; and that a call that
 //! failed changed none of them (ADR-0244 rule 4). An error a call gives,
-//! PM's, the text console's and a socket's too, is one of its list
-//! (ADR-0247, 0249, 0251).
+//! PM's, the text console's, a socket's, Unicode's and Warpine's own too, is
+//! one of its list (ADR-0247, 0249, 0251).
 
 use super::api_trace::module_for_ordinal;
 use super::call_errors::{CallErrors, Kind};
@@ -31,6 +31,9 @@ static ERRNO_NUMBERS: std::sync::LazyLock<std::collections::BTreeMap<&str, u32>>
     std::sync::LazyLock::new(|| super::call_errors::numbers(include_str!("../../sdk/include/errno.h")));
 static RESOLVER_ERROR_NUMBERS: std::sync::LazyLock<std::collections::BTreeMap<&str, u32>> =
     std::sync::LazyLock::new(|| super::call_errors::numbers(include_str!("../../sdk/include/netdb.h")));
+/// Universal Language Support's.
+static ULS_ERROR_NUMBERS: std::sync::LazyLock<std::collections::BTreeMap<&str, u32>> =
+    std::sync::LazyLock::new(|| super::call_errors::numbers(include_str!("../../sdk/include/os2/ulserrno.h")));
 
 /// What is wrong with the call `name` answering `rc`: nothing for a call
 /// the list has no table of.
@@ -40,12 +43,14 @@ fn unlisted_answer(name: &str, rc: u32) -> Option<String> { unlisted(name, rc, |
 /// call's and the resolver's errors have the same numbers.
 fn unlisted(name: &str, rc: u32, family: impl Fn(&str) -> bool) -> Option<String> {
     let list = match &*CALL_ERRORS { Ok(list) => list, Err(e) => return Some(e.clone()) };
-    let table = list.calls.get(name).filter(|t| rc != NO_ERROR && t.any.is_none())?;
+    // A call of Unicode's without errors answers no code: `UniStrlen`.
+    let table = list.calls.get(name).filter(|t| rc != NO_ERROR && t.any.is_none() && (t.kind != Kind::Uls || !t.errors.is_empty()))?;
     let numbers: &[_] = match (table.kind, table.answers_codes()) {
         (Kind::Kernel | Kind::Console, _) => &[&*ERROR_NUMBERS],
         (Kind::Pm, true) => &[&*ERROR_NUMBERS, &*PM_ERROR_NUMBERS],
         (Kind::Pm | Kind::Gpi, _) => &[&*PM_ERROR_NUMBERS],
         (Kind::Sockets, _) => &[&*SOCKET_ERROR_NUMBERS, &*RESOLVER_ERROR_NUMBERS],
+        (Kind::Uls, _) => &[&*ULS_ERROR_NUMBERS],
         (Kind::WeSockets | Kind::Library, _) => &[&*ERRNO_NUMBERS, &*RESOLVER_ERROR_NUMBERS],
     };
     let mut errors = numbers.iter().flat_map(|n| n.iter()).filter(|&(e, &n)| n == rc && family(e)).map(|(e, _)| *e).peekable();
@@ -78,6 +83,9 @@ const CONSOLE_MODULES: [&str; 3] = ["VIOCALLS", "KBDCALLS", "MOUCALLS"];
 /// The sockets' modules: a call's error is what it left for `sock_errno`
 /// and `h_errno`, or the `EAI_*` that [`ANSWERS_EAI`] answer.
 const SOCKET_MODULES: [&str; 4] = ["SO32DLL", "TCP32DLL", "TCPIP32", "TCPIP64"];
+/// The modules whose calls answer their error, besides the kernel's: what
+/// one answers that has a table is looked at.
+const ANSWERING_MODULES: [&str; 3] = ["WARPINE", "UCONV", "LIBUNI"];
 const ANSWERS_EAI: [&str; 4] = ["getaddrinfo", "getnameinfo", "tcpip64_getaddrinfo", "tcpip64_getnameinfo"];
 
 /// Calls that may fail (with the error named, or any) and still have ended
@@ -206,6 +214,8 @@ impl super::Loader {
                 rc.and_then(|rc| unlisted_answer(super::api_trace::ordinal_to_name(ordinal), rc & 0xFFFF))
             } else if SOCKET_MODULES.contains(&module) {
                 unlisted_socket_error(name(), rc)
+            } else if ANSWERING_MODULES.contains(&module) {
+                rc.and_then(|rc| unlisted_answer(name(), rc))
             } else {
                 None
             };
@@ -313,9 +323,6 @@ mod tests {
     const LIST_OF_ERRORS: &str = "# x\n[every call]\nERROR_E = \"own: any\"\n[A]\nERROR_X = \"answers: then\"\nERROR_Y = \"never: not here\"\n\
                           [B]\nlike = \"A\"\nERROR_Y = \"own (a_test): there\"\n";
 
-    /// The modules in the registry, besides the kernel's, whose stable calls have their tables.
-    const COVERED: [&str; 10] = ["HELPMGR", "PMCTLS", "PMDRAG", "PMMERGE", "PMSHAPI", "PMSPL", "SO32DLL", "TCP32DLL", "TCPIP32", "TCPIP64"];
-
     #[test]
     fn gpis_calls_have_their_own_errors_for_all() {
         let list = CallErrors::parse("[every PM call]\nPMERR_E = \"own: any\"\n[A]\n[every GPI call]\nPMERR_G = \"own: any\"\n[B]\n").unwrap();
@@ -375,18 +382,20 @@ mod tests {
         use super::super::{api_marks::Mark, call_errors::is_for_all, descriptors::{pm_dispatched, text_calls}};
         let list = super::CALL_ERRORS.as_ref().expect("targets/call_errors.toml");
         let sources: Vec<String> = std::fs::read_dir("src/loader").unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "rs"))
-            .map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
+            .map(|e| e.path()).chain(["src/hostbus/notifier.rs", "src/loader/libuni/locales.rs"].map(Into::into))
+            .map(|path| std::fs::read_to_string(path).unwrap()).collect();
         let registered = |module, name| super::super::api_registry::find_by_module_and_name(module, name).is_some();
         let pmwin = pm_dispatched("PMWIN").expect("the PMWIN table");
         let gpi = pm_dispatched("PMGPI").expect("the PMGPI table");
         for (&name, call) in list.calls.iter().filter(|(n, _)| !is_for_all(n)) {
             let known = match call.kind {
-                Kind::Kernel => ["DOSCALLS", "SESMGR", "QUECALLS", "NLS", "MSG"].into_iter().any(|m| registered(m, name)),
+                Kind::Kernel => ["DOSCALLS", "SESMGR", "QUECALLS", "NLS", "MSG", "WARPINE"].into_iter().any(|m| registered(m, name)),
                 Kind::Pm => super::PM_MODULES.iter().any(|m| registered(m, name)) || pmwin.iter().any(|(n, _)| *n == name),
                 Kind::Gpi => gpi.iter().any(|(n, _)| *n == name),
                 Kind::Console => text_calls().any(|(_, n, _)| *n == name),
                 Kind::Sockets => ["SO32DLL", "TCP32DLL", "TCPIP32"].into_iter().any(|m| registered(m, name)),
                 Kind::WeSockets => registered("TCPIP64", name),
+                Kind::Uls => ["UCONV", "LIBUNI"].into_iter().any(|m| registered(m, name)),
                 // `gen_api` holds the library's list against its headers.
                 Kind::Library => false,
             };
@@ -398,16 +407,17 @@ mod tests {
                 Kind::Sockets | Kind::WeSockets if super::RESOLVER_ERROR_NUMBERS.contains_key(error) => &*super::RESOLVER_ERROR_NUMBERS,
                 Kind::Sockets => &*super::SOCKET_ERROR_NUMBERS,
                 Kind::WeSockets => &*super::ERRNO_NUMBERS,
+                Kind::Uls => &*super::ULS_ERROR_NUMBERS,
                 _ => &*super::PM_ERROR_NUMBERS,
             };
             assert!(numbers.contains_key(error), "{name}: the SDK has no {error}");
             let Some(test) = entry.test else { continue };
             assert!(sources.iter().any(|s| s.contains(&format!("    #[test]\n    fn {test}()"))), "{name} {error}: no test {test}");
         }
-        // Every call of these modules a program may count on has its table.
+        // Every call a program may count on has its table.
         let marks = super::super::api_marks::parse(super::super::api_marks::MARKS).unwrap();
         let without: Vec<&str> = super::super::api_registry::all().iter()
-            .filter(|e| super::is_kernel_call(e.ordinal) || COVERED.contains(&e.module)).map(|e| (e.module, e.name)).chain(pmwin.iter().map(|(n, _)| ("PMWIN", *n)))
+            .map(|e| (e.module, e.name)).chain(pmwin.iter().map(|(n, _)| ("PMWIN", *n)))
             .chain(gpi.iter().map(|(n, _)| ("PMGPI", *n))).chain(text_calls().map(|&(m, n, _)| (m, n)))
             .filter(|(module, name)| marks.iter().find(|t| t.name == *module).and_then(|t| t.of(name)).is_some_and(|(m, _)| m == Mark::Stable))
             .map(|(_, n)| n).filter(|n| !list.calls.contains_key(n)).collect();
@@ -429,6 +439,9 @@ mod tests {
         }
         assert!(left("listen", 37, 0, u32::MAX).unwrap().contains("listen answered 37 (SOCEALREADY)"));
         assert!(left("listen", 0, 1, u32::MAX).unwrap().contains("HOST_NOT_FOUND") && left("getaddrinfo", 0, 0, 77).is_some());
+        // Unicode's, and a length that is no code; Warpine's own, and a handle.
+        for (name, rc) in [("UniFreeUconvObject", 0x2040F), ("UniStrlen", 7), ("WrpTime64", 87), ("WrpLoadIcon", 0x8001)] { assert_eq!(wrong(name, rc), None, "{name}"); }
+        assert!(wrong("UniFreeUconvObject", 0x20412).unwrap().contains("answered 132114 (ULS_BUFFERFULL)") && wrong("WrpTime64", 6).is_some());
         assert!(wrong("WinShowWindow", 0x101B).unwrap().contains("WinShowWindow answered 4123 (PMERR_INVALID_HPTR)"));
     }
 

@@ -768,6 +768,21 @@ mod tests {
         assert_eq!(std::fs::read(dir.path().join("A.TXT")).unwrap(), b"kept");
     }
 
+    #[test]
+    fn a_wait_on_a_queue_ends_with_a_signal() {
+        use super::super::interrupt;
+        let l = Loader::new_mock();
+        assert_eq!(l.wrp_io_open_queue(OUT, 8, 0), NO_ERROR);
+        let q = l.guest_read::<u32>(OUT).unwrap();
+        l.guest_write::<u32>(OUT + 4, 99).unwrap();
+        l.dos_set_signal_exception_focus(SIG_SETFOCUS, 0);
+        l.post_signal(super::super::constants::XCPT_SIGNAL_BREAK);
+        interrupt::begin_call(super::super::threads::MAIN_TID, true);
+        let rc = collect(&l, q, 1, OUT + 4, 30_000);
+        interrupt::end_call();
+        assert_eq!((rc, l.guest_read::<u32>(OUT + 4)), (ERROR_INTERRUPT, Some(0)));
+    }
+
     /// An idle worker that was woken is counted as idle until it runs: a
     /// second request by then gets a worker of its own, or it would wait
     /// behind the first, which may wait for it.

@@ -476,8 +476,13 @@ impl super::Loader {
     /// there is `ERROR_GEN_FAILURE`, shown nowhere (ADR-0171 step 3;
     /// TODO(unverified): Warpine's own call).
     pub(crate) fn wrp_notify_host(&self, p_note: GuestPtr) -> u32 {
+        self.notify_host_as(super::inherit::guest_read_only(), p_note)
+    }
+
+    /// The same, for a package's program (`is_package`) or another one.
+    fn notify_host_as(&self, is_package: bool, p_note: GuestPtr) -> u32 {
         use crate::hostbus::notifier;
-        if super::inherit::guest_read_only() { return ERROR_ACCESS_DENIED; }
+        if is_package { return ERROR_ACCESS_DENIED; }
         let Some(mut r) = self.sized_record(p_note, WRPHOSTNOTE_SIZES) else { return ERROR_INVALID_PARAMETER };
         let (flags, summary, body, actions) = (r.long(), r.pointer(), r.pointer(), r.pointer());
         let (hptr, hwnd, user) = (r.long(), r.long(), r.word());
@@ -711,6 +716,13 @@ mod tests {
     /// buttons nobody hears of are refused. One that is right gets as far
     /// as the desktop, which the mock has none of; so does a later
     /// Warpine's record that uses nothing of what was added.
+    #[test]
+    fn a_packages_program_notifies_no_host() {
+        let l = Loader::new_mock();
+        assert_eq!(l.notify_host_as(true, GuestPtr::narrow(0)), ERROR_ACCESS_DENIED);
+        assert_eq!(l.notify_host_as(false, GuestPtr::narrow(0)), ERROR_INVALID_PARAMETER);
+    }
+
     #[test]
     fn a_notification_is_taken_from_its_record() {
         const NOTE: u32 = OUT;

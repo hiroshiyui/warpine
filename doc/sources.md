@@ -245,7 +245,7 @@ the segment calls' prototypes, `DM_*`, `GPIT_*` and the segment errors, ADR-0201
   from the npm packages `cldr-core`, `cldr-dates-full`, `cldr-localenames-full`, `cldr-misc-full` and `cldr-numbers-full` 49.1.0, by `vendor/setup_cldr.sh`).
 - **LIBUNI** (ADR-0234, 0235):
   IBM's *Unicode Programming Reference*,
-  [the calls, items and structures](https://www.os2.kr/komh/os2books/os2tk45/uniapi.htm); Open Watcom's `unidef.h`, `ulsitem.h` and `ulserrno.h` (constants) and `libuls.lib` (ordinals);
+  [the calls, UCONV's too, with their errors, the items and structures](https://www.os2.kr/komh/os2books/os2tk45/uniapi.htm); Open Watcom's `unidef.h`, `ulsitem.h` and `ulserrno.h` (constants) and `libuls.lib` (ordinals);
   [ICU4X](https://github.com/unicode-org/icu4x) 2.4 (Unicode-3.0;
   the crates `icu_properties`, `icu_casemap`, `icu_normalizer`, `icu_collator`) for what Unicode says about characters, and for the order of texts, with [UAX #15](https://www.unicode.org/reports/tr15/) for runs of marks;
   POSIX.1-2024 for what IBM leaves open, and for `<locale.h>`:

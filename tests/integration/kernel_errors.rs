@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The errors of the kernel's calls (ADR-0247), of PM's (ADR-0249), of the
+//! The errors of the kernel's calls, Warpine's own and those of LIBUNI and
+//! UCONV (ADR-0247), of PM's (ADR-0249), of the
 //! text console's and of the sockets' (ADR-0251): `samples/kernel_errors`,
 //! `pm_errors`, `console_errors` and `socket_errors` provoke them at both
 //! widths, and what they show is what `targets/call_errors.toml` says.
@@ -215,9 +216,9 @@ tests! {
     /// A WE program's socket calls.
     a_we_programs_socket_calls_give_the_listed_errors: errors_are_as_listed("socket_errors", "we", &[Kind::WeSockets]);
     /// A 32-bit program's calls.
-    a_32_bit_program_gets_the_listed_errors: errors_are_as_listed("kernel_errors", "lx", &[Kind::Kernel]);
+    a_32_bit_program_gets_the_listed_errors: errors_are_as_listed("kernel_errors", "lx", &[Kind::Kernel, Kind::Uls]);
     /// A WE program's calls.
-    a_we_program_gets_the_listed_errors: errors_are_as_listed("kernel_errors", "we", &[Kind::Kernel]);
+    a_we_program_gets_the_listed_errors: errors_are_as_listed("kernel_errors", "we", &[Kind::Kernel, Kind::Uls]);
     /// A 32-bit program's window calls.
     gui_a_32_bit_programs_window_calls_give_the_listed_errors: errors_are_as_listed("pm_errors", "lx", &[Kind::Pm, Kind::Gpi]);
     /// A WE program's window calls.

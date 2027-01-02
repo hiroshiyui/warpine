@@ -1014,4 +1014,17 @@ mod tests {
         assert_eq!(p.text(p.word(place).into()), "日本語");
         assert_eq!(p.call("UniQueryLanguageName", &[no, ja, place]), u64::from(ULS_INVALID));
     }
+
+    /// The program's memory is used up to the last page.
+    #[test]
+    fn a_full_memory_gives_no_locale_texts() {
+        let mut p = Program::new();
+        let (german, place) = (p.locale("de_DE"), p.put(""));
+        let ask = |p: &Program| [p.call("UniQueryLocaleItem", &[german, 1, place]), p.call("UniQueryLocaleInfo", &[german, place]),
+                                 p.call("UniQueryLocaleObject", &[german, 1, UCS, place])];
+        assert_eq!(ask(&p), [0; 3]);
+        let mut size = 1 << 30;
+        while size >= 4096 { if p.l.alloc_for_warpine(size).is_none() { size /= 2; } }
+        assert_eq!(ask(&p), [u64::from(ULS_NOMEMORY); 3]);
+    }
 }

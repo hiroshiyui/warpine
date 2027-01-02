@@ -1396,6 +1396,7 @@ A program that can do without a call asks for it with `DosQueryProcAddr`, which 
 ### What the kernel's calls answer
 
 [`targets/call_errors.toml`](../targets/call_errors.toml) says for each error on a kernel call's page in the *Control Program Programming Reference* when the call gives it, or why it does not (ADR-0247).
+It has those of Warpine's own calls (`os2/warpine.h`) too, which are in the table below.
 The sample `kernel_errors` shows each of them at both widths; one that no program can provoke names the unit test that does.
 Where the call's behaviour and the page differ, the page wins; a later addendum wins over the book, and the remarks over the bare list of errors.
 
@@ -1566,6 +1567,29 @@ These are the errors, without `ERROR_`; those *in italics* are Warpine's own cho
 | `DosWaitThread` | `INTERRUPT`, `INVALID_THREADID`, `THREAD_NOT_TERMINATED` |
 | `DosWrite`, `DosProtectWrite` | `ACCESS_DENIED`, `BROKEN_PIPE`, `DISCARDED`, `DISK_FULL`, *`INTERRUPT`*, `INVALID_HANDLE`, `INVALID_PARAMETER`, `LOCK_VIOLATION`, *`PIPE_NOT_CONNECTED`*, `WRITE_FAULT` |
 | `DosWriteQueue` | *`ACCESS_DENIED`*, *`INTERRUPT`*, `QUE_INVALID_HANDLE`, `QUE_NO_MEMORY` |
+| `WrpAllocMem` | as `DosAllocMem`, and `INVALID_PARAMETER`, `NOT_ENOUGH_MEMORY` |
+| `WrpAtThreadEnd` | `INVALID_PARAMETER`, `NOT_ENOUGH_MEMORY` |
+| `WrpDeregisterUnwindTables` | `INVALID_ADDRESS` |
+| `WrpGetDateTime64` | `INVALID_PARAMETER` |
+| `WrpIoCloseQueue` | `INVALID_HANDLE` |
+| `WrpIoCollect` | *`INTERRUPT`*, `INVALID_HANDLE`, `INVALID_PARAMETER`, `TIMEOUT` |
+| `WrpIoOpenQueue` | `INVALID_HANDLE`, `INVALID_PARAMETER`, `TOO_MANY_HANDLES` |
+| `WrpIoStart` | `INVALID_HANDLE`, `INVALID_PARAMETER`, `NOT_ENOUGH_MEMORY` |
+| `WrpLeaveCallback` | `INVALID_PARAMETER`, `NOT_SUPPORTED` |
+| `WrpLocalTime64` | `INVALID_PARAMETER` |
+| `WrpMakeTime64` | `INVALID_PARAMETER`, `TS_DATETIME` |
+| `WrpNotifyHost` | `ACCESS_DENIED`, `BUSY`, `GEN_FAILURE`, `INVALID_PARAMETER`, `NOT_SUPPORTED` |
+| `WrpQueryCallbackCaller` | `INVALID_PARAMETER`, `NOT_SUPPORTED` |
+| `WrpQueryLanguages` | `BUFFER_OVERFLOW`, `INVALID_PARAMETER` |
+| `WrpQueryLocale` | `BUFFER_OVERFLOW`, `INVALID_PARAMETER` |
+| `WrpQueryMem` | as `DosQueryMem`, and `INVALID_PARAMETER` |
+| `WrpQueryRuntimeBlock` | `INVALID_PARAMETER` |
+| `WrpQueryUnwindTables` | `INVALID_ADDRESS`, `INVALID_PARAMETER` |
+| `WrpQueryVersion` | `INVALID_PARAMETER` |
+| `WrpRegisterUnwindTables` | `INVALID_ADDRESS` |
+| `WrpSetMem` | as `DosSetMem`, and `INVALID_PARAMETER` |
+| `WrpSetWindowInputType` | `INVALID_HANDLE`, `INVALID_PARAMETER` |
+| `WrpTime64` | `INVALID_PARAMETER` |
 | every call | *`INVALID_PARAMETER`*, *`NOT_ENOUGH_MEMORY`*, *`TOO_MANY_OPEN_FILES`* |
 
 <!-- call-errors:end -->
@@ -2399,15 +2423,16 @@ Device type: `waveaudio` (WAV files: uncompressed 8/16/24/32-bit PCM or 32-bit f
 
 UniCreateUconvObject (12289), UniUconvToUcs (12290), UniUconvFromUcs (12291), UniFreeUconvObject (12292), UniQueryUconvObject (12295), UniSetUconvObject (12296), UniMapCpToUcsCp (12298), UniStrFromUcs (12299), UniStrToUcs (12300) — UCONV 1–4, 7, 8 and 10–12, the ordinals of Open Watcom's `libconv.lib`.
 
-UCS-2 name parser accepts `"IBM-NNN"`, `"CP-NNN"`, and `"UTF-8"` (case-insensitive); an empty name is the process codepage (as IBM's ULS reference describes), `ULS_INVALID` when that is one UCONV cannot convert.
-Conversion delegates to `cp_decode`/`cp_encode` in `codepage.rs`.
-Return codes are `<ulserrno.h>`'s (`ULS_INVALID` 0x2040E, `ULS_BADOBJECT` 0x2040F, `ULS_BUFFERFULL` 0x20412, `ULS_BADATTR` 0x20415); an unknown codepage name is `ULS_INVALID`.
+A codepage's name is `IBM-NNN`, `CP-NNN` or `UTF-8` (`IBM-1208`), in letters of either case, for every codepage a program may have; any other name is `ULS_INVALID`. An empty name is the process codepage.
+`UniMapCpToUcsCp` gives such a name for a codepage's number.
+Return codes are those of `<os2/ulserrno.h>`, listed under [LIBUNI](#what-uconvs-and-libunis-calls-answer).
 `UniUconvToUcs` / `UniUconvFromUcs` convert what they can:
 at an invalid sequence (or one cut short at the end of the input) they stop with `ULS_ILLEGALSEQUENCE` (0x20402), at a character that does not fit with `ULS_BUFFERFULL`, and in either case `*ppIn`, `*pInLeft`, `*ppOut` and `*pOutLeft` are advanced past what was converted (a surrogate pair counts 2 UniChars).
 A call reads only as much input as its output can take (`to_ucs_window`, `from_ucs_window`), so a long text converted through a small buffer takes linear time, and an `*pInLeft` past readable memory converts as long as the output fills first.
 
 - **`UniStrToUcs(uobj, ucsbuf, str, size)` / `UniStrFromUcs(uobj, outbuf, ucsstr, size)`:**
   a NUL-terminated string converted with its NUL; `size` is the room in UniChars / bytes; a short buffer gets the characters that fit whole and `ULS_BUFFERFULL`.
+  Bytes that are no character of the codepage stop `UniStrToUcs` with `ULS_ILLEGALSEQUENCE`, a character cut short at the end with `ULS_INVALID`; what comes before is converted.
   `UniStrFromUcs` always substitutes what the codepage lacks.
 - **`UniQueryUconvObject` / `UniSetUconvObject`:** the object's `uconv_attribute_t` (version 0, 60 bytes):
   the lengths and `esid` computed from the codepage (SBCS PC 1 / 1, mixed DBCS 1 / 2, UTF-8 1 / 3), the settable fields as `UniSetUconvObject` left them (substitution `UCONV_OPTION_SUBSTITUTE_FROM_UNICODE`, `?` and U+FFFD, `DSPMASK_DATA` at first); `first` gives each byte's character length as a first byte, `other` whether it can follow one; no user-defined ranges.
@@ -2462,6 +2487,32 @@ A 32-bit program that calls one of these gets `ULS_NOTIMPLEMENTED`, or 0 from th
 - **Case** changes one character into one, so `ß` stays. `UniTransUpper`, `UniTransLower` and the transforms `upper` and `lower` know Turkish's two letters i, when they get its locale.
 - **`UniStrtok`** knows one string and ends its first token; there is no way to ask for the next.
 - **A string that cannot be read,** or has no end within 16 million characters, gives the call's failure (NULL, 0 or `ULS_INVALID`). OS/2 would end the program.
+
+#### What UCONV's and LIBUNI's calls answer
+
+The codes a stable call gives, without `ULS_`, as in [the kernel's list](#what-the-kernels-calls-answer); *in italics* those that are Warpine's own choice. `kernel_errors` shows them.
+
+<!-- uls-errors:begin (gen_compat render) -->
+
+| Calls | Errors |
+|---|---|
+| `UniCreateLocaleObject` | `INVALID`, `NOMEMORY`, `UNSUPPORTED` |
+| `UniCreateUconvObject` | `INVALID`, *`NOMEMORY`* |
+| `UniFreeLocaleInfo`, `UniFreeLocaleObject`, `UniFreeMem`, `UniFreeUconvObject` | `BADOBJECT` |
+| `UniMapCpToUcsCp` | *`BUFFERFULL`*, `INVALID` |
+| `UniQueryLocaleInfo` | `BADOBJECT`, *`NOMEMORY`* |
+| `UniQueryLocaleItem` | *`BADOBJECT`*, `INVALID`, *`NOMEMORY`* |
+| `UniQueryLocaleObject` | `INVALID`, *`NOMEMORY`*, `UNSUPPORTED` |
+| `UniQueryUconvObject` | *`BADOBJECT`*, *`INVALID`* |
+| `UniSetUconvObject` | `BADATTR`, *`BADOBJECT`* |
+| `UniStrFromUcs` | `BADOBJECT`, `BUFFERFULL`, *`INVALID`* |
+| `UniStrToUcs` | `BADOBJECT`, `BUFFERFULL`, `ILLEGALSEQUENCE`, `INVALID` |
+| `UniStrcoll`, `UniStrftime`, `UniStrlen`, `UniStrxfrm` | none |
+| `UniUconvFromUcs` | `BUFFERFULL`, `ILLEGALSEQUENCE`, `INVALID` |
+| `UniUconvToUcs` | *`BADOBJECT`*, `BUFFERFULL`, `ILLEGALSEQUENCE`, `INVALID` |
+| every call | *`INVALID`* |
+
+<!-- uls-errors:end -->
 
 ### VIOCALLS (53 APIs)
 

@@ -21,7 +21,8 @@
 # table does not have (`table_checks.rs`), and `gen_compat render` makes the
 # manual's list from it. The calls on files, memory, modules, programs,
 # threads, sessions, semaphores, timers, pipes, queues, languages and
-# messages are here; PM's, the text console's and the sockets' follow.
+# messages are here, then Warpine's own; PM's, the text console's, the
+# sockets' and Unicode's follow.
 
 [every call]
 ERROR_INVALID_PARAMETER = "own: a pointer the program has no memory at"
@@ -1215,6 +1216,101 @@ ERROR_MR_INV_IVCOUNT = "answers: more than nine strings to put in"
 like = "DosWrite"
 ERROR_INVALID_HANDLE = "answers: no such handle, for an empty message too"
 ERROR_MR_UN_PERFORM = "answers: a pipe that is not to be waited for has no room"
+
+# Warpine's own calls (the module WARPINE, `<os2/warpine.h>`): what the
+# header says of each is its page here.
+[WrpTime64]
+ERROR_INVALID_PARAMETER = "answers: no place for it"
+
+[WrpGetDateTime64]
+ERROR_INVALID_PARAMETER = "answers: a place missing"
+
+[WrpLocalTime64]
+ERROR_INVALID_PARAMETER = "answers: a place missing, or a year outside 1 to 9999"
+
+[WrpMakeTime64]
+ERROR_INVALID_PARAMETER = "answers: a place missing, or a year outside 1 to 9999"
+ERROR_TS_DATETIME = "answers: a day or time there is not"
+
+[WrpAllocMem]
+like = "DosAllocMem"
+ERROR_INVALID_PARAMETER = "answers: no bytes, no place for the size or the block, both at one place, or what `DosAllocMem` refuses"
+ERROR_NOT_ENOUGH_MEMORY = "answers: no free stretch of the program's memory is that large; 4 GB or more in a 32-bit program, or outside a WE program's reservation area"
+
+[WrpSetMem]
+like = "DosSetMem"
+ERROR_INVALID_PARAMETER = "answers: no place to read the size at, or what `DosSetMem` refuses"
+
+[WrpQueryMem]
+like = "DosQueryMem"
+ERROR_INVALID_PARAMETER = "answers: no bytes, or no place for the size or the flags"
+
+[WrpQueryLocale]
+ERROR_INVALID_PARAMETER = "answers: no such category, or no buffer"
+ERROR_BUFFER_OVERFLOW = "answers: a buffer too small for the name"
+
+[WrpQueryLanguages]
+ERROR_INVALID_PARAMETER = "answers: no buffer, or a list of more than 1,023 bytes"
+ERROR_BUFFER_OVERFLOW = "answers: a buffer too small for the list"
+
+[WrpQueryVersion]
+ERROR_INVALID_PARAMETER = "answers: no record, or one without room for the first number"
+
+[WrpAtThreadEnd]
+ERROR_INVALID_PARAMETER = "answers: no routine"
+ERROR_NOT_ENOUGH_MEMORY = "answers: 1,024 routines wait for the thread's end"
+
+[WrpIoOpenQueue]
+ERROR_INVALID_PARAMETER = "answers: no place for the handle, or a depth of 0 or more than 1,024"
+ERROR_INVALID_HANDLE = "answers: no such event semaphore"
+ERROR_TOO_MANY_HANDLES = "answers: the process has 16 queues"
+
+[WrpIoStart]
+ERROR_INVALID_HANDLE = "answers: no such queue"
+ERROR_INVALID_PARAMETER = "answers: a request that is not well formed; those before it are started"
+ERROR_NOT_ENOUGH_MEMORY = "answers (writes_are_bounded_and_a_full_pipe_does_not_hold_a_worker): the process's writes would hold more than 128 MB; those before it are started"
+
+[WrpIoCollect]
+ERROR_INVALID_HANDLE = "answers: no such queue, or another thread closed it"
+ERROR_INVALID_PARAMETER = "answers: no results asked for, or no place for them"
+ERROR_TIMEOUT = "answers: no result came in time"
+ERROR_INTERRUPT = "own (a_wait_on_a_queue_ends_with_a_signal): a signal arrives"
+
+[WrpIoCloseQueue]
+ERROR_INVALID_HANDLE = "answers: no such queue"
+
+[WrpNotifyHost]
+ERROR_INVALID_PARAMETER = "answers: no record, or something in it that is not as `<os2/warpine.h>` says"
+ERROR_NOT_SUPPORTED = "answers: the host shows none, or the program has no desktop"
+ERROR_ACCESS_DENIED = "answers (a_packages_program_notifies_no_host): the program is a package's"
+ERROR_BUSY = "answers (the_worker_reports_and_the_session_limit_refuses): past 20 in 10 s in the session"
+ERROR_GEN_FAILURE = "answers (the_target_is_read_and_shapes_the_answer): the host failed, and it is to be shown nowhere else (`WARPINE_NOTIFICATIONS=host`)"
+
+[WrpSetWindowInputType]
+ERROR_INVALID_PARAMETER = "answers: no such type"
+ERROR_INVALID_HANDLE = "answers: no such window"
+
+# For language runtimes.
+[WrpRegisterUnwindTables]
+ERROR_INVALID_ADDRESS = "answers: no module holds it"
+
+[WrpDeregisterUnwindTables]
+ERROR_INVALID_ADDRESS = "answers: no module registered it"
+
+[WrpQueryUnwindTables]
+ERROR_INVALID_PARAMETER = "answers: no place for it"
+ERROR_INVALID_ADDRESS = "answers: no module holds the code, or it registered none"
+
+[WrpQueryRuntimeBlock]
+ERROR_INVALID_PARAMETER = "answers: no place for it"
+
+[WrpQueryCallbackCaller]
+ERROR_INVALID_PARAMETER = "answers: no call into the program returns there, or no place for the answer"
+ERROR_NOT_SUPPORTED = "answers (the_refused_kinds_have_their_reasons): a call that cannot be left"
+
+[WrpLeaveCallback]
+ERROR_INVALID_PARAMETER = "answers: no call into the program returns there"
+ERROR_NOT_SUPPORTED = "answers (the_refused_kinds_have_their_reasons): a call that cannot be left"
 
 # PM's calls (ADR-0249): the errors WinGetLastError gives after them, as the
 # Presentation Manager Programming Reference lists them. The sample
@@ -4188,3 +4284,84 @@ EAI_SYSTEM = "own (flags_and_errors_translate): the host's resolver cannot work"
 # These leave no error.
 
 [tcpip64_freeaddrinfo, tcpip64_if_nametoindex, tcpip64_gai_strerror, tcpip64_sock_errno]
+
+# The calls of Universal Language Support (UCONV, LIBUNI) a program may count
+# on, which `kernel_errors` shows too. Their pages are those of the Unicode
+# API reference; `ULS_*` are the codes of `<os2/ulserrno.h>`.
+
+[every ULS call]
+ULS_INVALID = "own: a place the program has no memory at"
+
+[UniCreateUconvObject]
+ULS_INVALID = "answers: a name that is no code page's, or of one Warpine cannot convert"
+ULS_NOMEMORY = "own (conversion_objects_are_bounded_and_handles_unique): the process has 4,096 conversion objects"
+
+[UniFreeUconvObject]
+ULS_BADOBJECT = "answers: no such conversion object"
+
+[UniQueryUconvObject]
+ULS_BADOBJECT = "own: no such conversion object"
+ULS_INVALID = "own: a size that is less than the attributes'"
+
+[UniSetUconvObject]
+ULS_BADATTR = "answers: an attribute that cannot be"
+ULS_BADOBJECT = "own: no such conversion object"
+
+[UniMapCpToUcsCp]
+ULS_INVALID = "answers: no code page Warpine converts, or no buffer"
+ULS_BUFFERFULL = "own: a buffer too small for the name"
+
+[UniUconvToUcs]
+ULS_BUFFERFULL = "answers: no room for the next character; what came before is converted"
+ULS_ILLEGALSEQUENCE = "answers: bytes the code page does not have, or a character cut short at the end; what came before is converted"
+ULS_INVALID = "answers: a place missing, or more than 16 MB to convert"
+ULS_BADOBJECT = "own: no such conversion object"
+
+[UniUconvFromUcs]
+ULS_BUFFERFULL = "answers: no room for the next character; what came before is converted"
+ULS_ILLEGALSEQUENCE = "answers: half of a surrogate pair; what came before is converted"
+ULS_INVALID = "answers: no such conversion object, a place missing, or more than 16 MB to convert"
+
+[UniStrToUcs]
+ULS_BADOBJECT = "answers: no such conversion object"
+ULS_BUFFERFULL = "answers: no room for the next character or the NUL; what came before is converted"
+ULS_ILLEGALSEQUENCE = "answers: bytes the code page does not have; what came before is converted"
+ULS_INVALID = "answers: a character cut short at the end, a place missing, or a size less than 0"
+
+[UniStrFromUcs]
+ULS_BADOBJECT = "answers: no such conversion object"
+ULS_BUFFERFULL = "answers: no room for the next character or the NUL; what came before is converted"
+ULS_ILLEGALSEQUENCE = "never: what the code page lacks is substituted"
+ULS_INVALID = "own: a place missing, or a size less than 0"
+
+[UniCreateLocaleObject]
+ULS_INVALID = "answers: a text that is no locale's name, no such kind of name, or a place missing"
+ULS_UNSUPPORTED = "answers: a locale Warpine does not have"
+ULS_NOMEMORY = "answers (objects_are_bounded_and_handles_come_round): the process has 65,536 objects"
+
+[UniFreeLocaleObject]
+ULS_BADOBJECT = "answers: no such locale object"
+
+[UniQueryLocaleObject]
+ULS_INVALID = "answers: no such locale object, category or kind of name, or a place missing"
+ULS_UNSUPPORTED = "answers: a token for six locales that differ"
+ULS_OTHER = "never: Warpine has no LOCALE.DLL to miss"
+ULS_NOMEMORY = "own (a_full_memory_gives_no_locale_texts): no memory for the name"
+
+[UniFreeMem]
+ULS_BADOBJECT = "answers: no memory that a call of LIBUNI gave, or freed already"
+
+[UniQueryLocaleInfo]
+ULS_BADOBJECT = "answers: no such locale object"
+ULS_NOMEMORY = "own (a_full_memory_gives_no_locale_texts): no memory for it"
+
+[UniFreeLocaleInfo]
+ULS_BADOBJECT = "answers: nothing that `UniQueryLocaleInfo` gave, or freed already"
+
+[UniQueryLocaleItem]
+ULS_INVALID = "answers: no such item"
+ULS_BADOBJECT = "own: no such locale object"
+ULS_NOMEMORY = "own (a_full_memory_gives_no_locale_texts): no memory for the text"
+
+# These answer a length or an order, and no error.
+[UniStrcoll, UniStrftime, UniStrlen, UniStrxfrm]

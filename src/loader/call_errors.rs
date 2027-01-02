@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What becomes of each error on the pages of the kernel's calls (ADR-0247),
-//! of PM's (ADR-0249), of the text console's and of the sockets' (ADR-0251):
+//! of Warpine's own, of PM's (ADR-0249), of the text console's and of the
+//! sockets' (ADR-0251), and of Unicode's:
 //! `targets/call_errors.toml` read; and what the C library's functions do
 //! when they fail (ADR-0248), `targets/libc_errors.toml` in the same form. Debug builds hold the calls' answers to
 //! it (`table_checks.rs`), `gen_compat` makes the manual's lists from it and
@@ -44,12 +45,14 @@ pub enum Kind {
     Sockets,
     /// A WE program's (TCPIP64), in POSIX's names.
     WeSockets,
+    /// UCONV's and LIBUNI's (Universal Language Support), in `ULS_*`.
+    Uls,
     /// The C library's functions: their errors are `errno`'s.
     Library,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 7] = [Kind::Kernel, Kind::Pm, Kind::Gpi, Kind::Console, Kind::Sockets, Kind::WeSockets, Kind::Library];
+    pub const ALL: [Kind; 8] = [Kind::Kernel, Kind::Pm, Kind::Gpi, Kind::Console, Kind::Sockets, Kind::WeSockets, Kind::Uls, Kind::Library];
 
     /// The table whose errors are every such call's.
     pub fn every(self) -> &'static str {
@@ -60,6 +63,7 @@ impl Kind {
             Kind::Console => "every console call",
             Kind::Sockets => "every socket call",
             Kind::WeSockets => "every WE socket call",
+            Kind::Uls => "every ULS call",
             Kind::Library => "every C library function",
         }
     }
@@ -214,13 +218,13 @@ const DDF_ERROR: &str = "HMERR_DDF_";
 /// the `Ddf…` calls: the others are what its messages answer, and share
 /// PM's numbers.)
 fn is_error(name: &str) -> bool {
-    ["ERROR_", "PMERR_", DDF_ERROR, "NERR_", "SOCE", "EAI_"].iter().any(|p| name.starts_with(p))
+    ["ERROR_", "PMERR_", DDF_ERROR, "NERR_", "SOCE", "EAI_", "ULS_"].iter().any(|p| name.starts_with(p))
         || ["HOST_NOT_FOUND", "TRY_AGAIN", "NO_RECOVERY", "NO_DATA"].contains(&name)
         || (name.starts_with('E') && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
 }
 
-/// The names and numbers of the errors (`ERROR_*`, `PMERR_*`, `NERR_*`; of
-/// sockets `SOCE*`, `E*`, `EAI_*` and `h_errno`'s) in a header of the SDK.
+/// The names and numbers of the errors (`ERROR_*`, `PMERR_*`, `NERR_*`,
+/// `ULS_*`; of sockets `SOCE*`, `E*`, `EAI_*` and `h_errno`'s) in a header of the SDK.
 pub fn numbers(header: &str) -> BTreeMap<&str, u32> {
     header.lines().filter_map(|line| {
         let mut words = line.strip_prefix("#define ")?.split_whitespace();

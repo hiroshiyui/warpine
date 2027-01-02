@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* kernel_errors.c - every error the kernel's calls answer that a program
- * can provoke, a line each (ADR-0247 decision 1). The lines and
- * targets/call_errors.toml say the same, which the integration test checks
- * at both widths. */
+/* kernel_errors.c - every error that the kernel's calls, Warpine's own, and
+ * those on Unicode and locales answer and that a program can provoke, a
+ * line each (ADR-0247 decision 1). The lines and targets/call_errors.toml
+ * say the same, which the integration test checks at both widths. */
 #include <stdio.h>
 #include <string.h>
 #include "kernel_errors.h"
@@ -65,6 +65,8 @@ int main(void)
     pipes();
     queues();
     languages();
+    warpines_own();
+    unicode();
     printf("kernel_errors: done, %d shown, %d failed\n", shown, failed);
     return failed ? 1 : 0;
 }

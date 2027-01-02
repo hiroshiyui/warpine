@@ -33,11 +33,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   A program whose objects are dropped on it or on the Trash Bin can print or discard them itself (`DM_PRINTOBJECT`, `DM_DISCARDOBJECT`).
 - **Help text that a program makes** (ADR-0254): the `Ddf…` calls fill the places a help panel leaves for it (`:ddf.`), with text, fonts, lists, links and pictures (`HM_QUERY_DDF_DATA`, `HM_INVALIDATE_DDF_DATA`, `HM_SET_OBJCOM_WINDOW`).
 - **The help window tells its program what happens** (`HM_NOTIFY`), has the help file's push buttons (`HM_CONTROL`), takes a menu bar of the program's own (`HM_ACTIONBAR_COMMAND`) and offers its tutorial (`HM_TUTORIAL`). `HM_SET_USERDATA` keeps a value with it.
+- **The errors of Warpine's own calls, of UCONV's and of LIBUNI's stable ones are listed** and shown by a sample, as those of all other stable calls.
 - **The record of what is promised** holds the bodies of the headers' inline functions and the C++ headers too, so that a change of them is seen.
 
 ### Changed
 - `bsdselect` (SO32DLL) and `tcpip32_set_errno` are provisional: no public page or header describes them.
 - `UniStrToUcs` and `UniStrFromUcs` refuse a negative size, and `UniStrToUcs` no longer cuts a character of two UniChars in half.
+- **UCONV's errors are those of its pages:** `UniUconvFromUcs` answers `ULS_INVALID` for what is no conversion object (`ULS_BADOBJECT` before), and `UniMapCpToUcsCp` for a codepage it has no name for.
+  `UniStrToUcs` stops at bytes that are no character (`ULS_ILLEGALSEQUENCE`, `ULS_INVALID`); it replaced them. `UniCreateUconvObject` takes every codepage a program may have, 866 and `IBM-1208` too.
 - `DosError` is no longer listed as a stub: it does what it says since 0.9.0.
 - **A call that reads memory the program does not have fails** with its documented error at any length. It got zeros or old bytes, unless it read more than 64 KB.
   `DosSetExtLIBPATH`, the spooler's calls with a computer's name, `WinMessageBox`, `WinMessageBox2` and `WinCreateFrameControls` took such a text for one not given; they fail now.

@@ -228,3 +228,9 @@ Left out, in `doc/TODOs.md`:
 - **Each queue has a number** that its owner gives once. Another process's handle keeps it, so it does not reach a new queue of the same name.
 - **A read of memory the program does not have** fails at any length, page by page as writes do.
 - **A shared block got several times** stays held once: IBM's pages disagree, and counting would leak the block of every DDE message.
+
+## Addendum (2027-01-02): Warpine's own calls and Unicode's
+
+A module by module look before the freeze found stable calls that no list held: those of `WARPINE.DLL`, and the stable ones of UCONV and LIBUNI.
+They are in `targets/call_errors.toml` now, Warpine's own beside the kernel's, Unicode's as a kind of their own (`[every ULS call]`), and `kernel_errors` shows both. No stable call is without its list (`table_checks.rs` holds it).
+Three answers of UCONV were not those of its pages, and changed.

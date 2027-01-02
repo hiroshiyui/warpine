@@ -66,7 +66,9 @@ impl super::Loader {
                 let at = u32::try_from(i.checked_mul(8)?).ok()?.checked_add(4 * (1 + 4))?.checked_add(esp as u32)?;
                 self.guest_read::<f64>(at)
             };
-            ApiResult::Normal(self.libuni(ordinal, words, &amount) as u32)
+            let rc = self.libuni(ordinal, words, &amount) as u32;
+            self.check_call(vcpu_id, ordinal, super::table_checks::Watched::default(), Some(rc));
+            ApiResult::Normal(rc)
         } else if let Some(entry) = entry {
             if super::tcpip32::is_tcpip32(ordinal) {
                 self.tcpip32_enter(ordinal); // whose socket addresses it has (ADR-0182)

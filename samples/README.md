@@ -512,7 +512,7 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   then what DosOpen refuses and gives a new file, the pointer and the size, locks and a wait for one cancelled, handle states, protected handles, the limit of handles; a child with its parent's files; copies with each option, of folders and to devices; names, wildcards, folders, searches and extended attributes *Calls:*
   DosCopy, DosEditName, DosCreateDir, DosDeleteDir, DosFindFirst, DosFindNext, DosEnumAttribute, DosFSCtl, DosOpen, DosClose, DosDelete, DosMove, DosQueryPathInfo, DosSetPathInfo, DosExecPgm, DosSetFilePtr(L), DosSetFileSize(L),
   DosSetFileLocks, DosCancelLockRequest, DosQueryFHState, DosSetFHState, DosDupHandle, DosListIO, DosProtectOpen, DosProtectRead, DosProtectClose, DosResetBuffer, DosDevIOCtl, DosCreatePipe
-- **kernel_errors** — Each error of the kernel's calls provoked (ADR-0247), a line each: `ok   CALL ERROR: when`; built by GCC at both widths (`kernel_errors.exe`, `kernel_errors_we.exe`).
+- **kernel_errors** — Each error of the kernel's calls, Warpine's own, UCONV's and LIBUNI's provoked (ADR-0247), a line each: `ok   CALL ERROR: when`; built by GCC at both widths (`kernel_errors.exe`, `kernel_errors_we.exe`).
   Its test holds the lines against `targets/call_errors.toml` *Calls:*
   those on files, folders, extended attributes and drives, memory, modules, programs, threads and sessions
 - **pm_errors** — The same for PM's calls (ADR-0249, 0250), the errors `WinGetLastError` gives:
