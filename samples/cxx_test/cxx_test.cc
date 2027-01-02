@@ -89,6 +89,7 @@ static int live_objects;
 
 struct Shape {
     Shape() { live_objects++; }
+    Shape(const Shape &) { live_objects++; }
     virtual ~Shape() { live_objects--; }
     virtual int sides() const = 0;
 };
@@ -98,6 +99,25 @@ struct Square : Shape { int sides() const override { return 4; } };
 
 struct Named { virtual ~Named() {} virtual const char *name() const { return "named"; } };
 struct NamedSquare : Square, Named { const char *name() const override { return "square"; } };
+struct HiddenSquare : private Square, Named { Shape *shape() { return this; } };
+struct FirstName : Named {};
+struct SecondName : Named {};
+struct TwoNames : Square, FirstName, SecondName {};
+
+// 1: a handler of Named took it; 2: only catch (...) did.
+template <class T>
+static int caught_as(const T &thrown)
+{
+    try {
+        throw thrown;
+    } catch (const Named &) {
+        return 1;
+    } catch (const Named *) {
+        return 1;
+    } catch (...) {
+        return 2;
+    }
+}
 
 // ── Exceptions ─────────────────────────────────────────────────────────
 struct Error : std::runtime_error {
@@ -271,6 +291,16 @@ int main(int argc, char **argv)
     Named *cross = dynamic_cast<Named *>(as_shape);
     check("dynamic_cast across bases", cross != nullptr && std::strcmp(cross->name(), "square") == 0);
     check("dynamic_cast<void *> finds the whole object", dynamic_cast<void *>(cross) == static_cast<void *>(&ns));
+    HiddenSquare hidden;
+    Shape *shown = hidden.shape();
+    check("dynamic_cast not through a private base", dynamic_cast<HiddenSquare *>(shown) == nullptr
+          && dynamic_cast<Named *>(shown) == nullptr && dynamic_cast<Square *>(shown) != nullptr);
+    TwoNames two;
+    check("nor to a base it has twice", dynamic_cast<Named *>(static_cast<Square *>(&two)) == nullptr
+          && dynamic_cast<FirstName *>(static_cast<Square *>(&two)) == &two);
+    check("nor does a handler take one", caught_as(two) == 2 && caught_as(static_cast<TwoNames *>(nullptr)) == 2
+          && caught_as(ns) == 1 && caught_as(static_cast<NamedSquare *>(nullptr)) == 1);
+
     try {
         Triangle &t = dynamic_cast<Triangle &>(*as_shape);
         (void)t;

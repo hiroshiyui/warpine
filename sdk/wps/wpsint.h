@@ -227,6 +227,10 @@ BOOL      wrp_wps_print_text( PPRINTDEST pd, const char *path, const char *title
  * characters no file name can have made '_' (wpfsys.c). */
 #define WRP_WPS_LEAD_BYTES 14
 void      wrp_wps_lead_bytes( ULONG cp, UCHAR *lead );
+/* Pop-up menu `menu` is shown next: the one this thread showed before goes
+ * (nothing else ends it: closed, a pop-up menu is only hidden). */
+void      wrp_wps_popup( HWND menu );
+ULONG     wrp_wps_setup_char( const char *p, const UCHAR *lead );
 ULONG     wrp_wps_character( const char *s, ULONG left, ULONG cp, const UCHAR *lead, LONG *columns );
 void      wrp_wps_usable_name( char *name, ULONG cp );
 BOOL      wrp_wps_is_plain_name( const char *name );

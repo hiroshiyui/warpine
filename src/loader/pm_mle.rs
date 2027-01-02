@@ -529,9 +529,10 @@ pub fn scroll_x_to(caret_x: i32, offset: i32, view_w: i32) -> i32 {
 }
 
 /// The furthest top line of `lines` lines `rows` at a time: the last line
-/// at the top, or at the bottom with `MLS_LIMITVSCROLL`.
+/// at the top, or at the bottom with `MLS_LIMITVSCROLL` (an MLE too low for
+/// a line counts as one of a line).
 pub fn max_top(style: u32, lines: usize, rows: usize) -> usize {
-    if style & MLS_LIMITVSCROLL != 0 { lines.saturating_sub(rows) } else { lines.saturating_sub(1) }
+    if style & MLS_LIMITVSCROLL != 0 { lines.saturating_sub(rows.max(1)) } else { lines.saturating_sub(1) }
 }
 
 /// The line of `lines` (character ranges without their breaks, as
@@ -2130,6 +2131,7 @@ pub(in crate::loader) mod tests {
         assert_eq!(max_top(0, 10, 3), 9);
         assert_eq!(max_top(MLS_LIMITVSCROLL, 10, 3), 7);
         assert_eq!(max_top(MLS_LIMITVSCROLL, 2, 3), 0);
+        assert_eq!(max_top(MLS_LIMITVSCROLL, 10, 0), 9, "a line there is");
     }
 
 

@@ -148,16 +148,21 @@ static void flag( WPProgramData *somThis, WPProgram *somSelf, PSZ setup, const c
  * semicolon in a value). */
 static void set_items( WPProgramData *somThis, const char *setup )
 {
+    UCHAR lead[WRP_WPS_LEAD_BYTES];
+    wrp_wps_lead_bytes( 0, lead );
     while( *setup ) {
         char        item[PGM_VALUE_MAX];
         size_t      n = 0;
         const char *p = setup;
-        while( *p && *p != ';' && n + 1 < sizeof( item ) ) {
+        ULONG       k;
+        while( *p && *p != ';' ) {
             if( *p == '^' && p[1] == ';' ) p++;
-            item[n++] = *p++;
+            for( k = wrp_wps_setup_char( p, lead ); k > 0; k-- ) {
+                if( n + 1 < sizeof( item ) ) item[n++] = *p;
+                p++;
+            }
         }
         item[n] = '\0';
-        while( *p && *p != ';' ) p++;
         if( *p == ';' ) p++;
         if( n > 4 && ( item[0] | 32 ) == 's' && ( item[1] | 32 ) == 'e' && ( item[2] | 32 ) == 't' && ( item[3] == ' ' || item[3] == '=' ) ) {
             add_env( somThis, item + 4 );
@@ -290,16 +295,19 @@ SOM_Scope BOOL SOMLINK wppg_wpSaveState( WPProgram *somSelf )
 
 static void restore_string( WPProgram *somSelf, ULONG key, PSZ *field )
 {
-    char  v[PGM_VALUE_MAX];
-    ULONG cb = sizeof( v );
+    char *v;
+    ULONG cb = 0;
+    /* As long as it was saved: wpSetProgDetails takes any length. */
+    if( !_wpRestoreString( somSelf, PGM_CLASS, key, NULL, &cb ) || !cb || !( v = (char *)SOMMalloc( cb ) ) ) return;
     if( _wpRestoreString( somSelf, PGM_CLASS, key, v, &cb ) ) set_string( field, v );
+    SOMFree( v );
 }
 
 SOM_Scope BOOL SOMLINK wppg_wpRestoreState( WPProgram *somSelf, ULONG ulReserved )
 {
     WPProgramData *somThis = WPProgramGetData( somSelf );
-    char           env[PGM_ENV_MAX];
-    ULONG          v, cb = sizeof( env );
+    char           env[PGM_ENV_MAX + 2];
+    ULONG          v, cb = PGM_ENV_MAX;
     if( !WPProgram_parent_WPAbstract_wpRestoreState( somSelf, ulReserved ) ) return( FALSE );
     if( _wpRestoreLong( somSelf, PGM_CLASS, PGM_KEY_TYPE, &v ) ) _progc = v;
     if( _wpRestoreLong( somSelf, PGM_CLASS, PGM_KEY_FLAGS, &v ) ) _startFlags = v;
@@ -309,7 +317,8 @@ SOM_Scope BOOL SOMLINK wppg_wpRestoreState( WPProgram *somSelf, ULONG ulReserved
     restore_string( somSelf, PGM_KEY_FILTER, &_assocFilter );
     restore_string( somSelf, PGM_KEY_ASSOC, &_assocType );
     if( _wpRestoreData( somSelf, PGM_CLASS, PGM_KEY_ENV, (PBYTE)env, &cb ) && cb ) {
-        env[cb - 1] = '\0';
+        /* Its end is there whatever the record says. */
+        env[cb] = env[cb + 1] = '\0';
         set_env( somThis, env );
     }
     return( TRUE );

@@ -523,8 +523,8 @@ pub struct DragTable {
     run: DragRun,
     /// Host files dropped on a window, waiting for its thread
     /// ([`Loader::host_drop_draginfo`]): OS/2 paths, whether each is a
-    /// directory.
-    pub host_drops: HashMap<u32, Vec<(String, bool)>>,
+    /// directory. By the drop's number, with its window.
+    pub host_drops: HashMap<u32, (u32, Vec<(String, bool)>)>,
     /// The `DRAGINFO`s of host drops whose `DM_DROP` has not come yet: the
     /// system, their source, has them, and a window that frees one it was
     /// asked about lets only its own access go.
@@ -735,7 +735,7 @@ impl DragTable {
     /// for them, a container's pending emphasis.
     pub fn forget_windows(&mut self, doomed: &[u32]) {
         self.accept_files.retain(|h, _| !doomed.contains(h));
-        self.host_drops.retain(|h, _| !doomed.contains(h));
+        self.host_drops.retain(|_, (h, _)| !doomed.contains(h));
         for h in doomed {
             self.lost.extend(self.file_drags.remove(h).map(LostConversation::Source));
             self.lost.extend(self.file_drops.remove(h).map(LostConversation::Target));
@@ -1746,7 +1746,9 @@ impl Loader {
             Some(r) if tries < MAX_DROP_RETRIES => (item, Some(r)),
             _ => { self.end_conversation(pdinfo, item, DMFL_TARGETFAIL); (item + 1, None) }
         };
-        super::helpmgr::chain_end(self.drop_files_from(chain.tid, hwnd, pdinfo, next, retry, tries + 1))
+        // The next file has tries of its own.
+        let tries = if retry.is_some() { tries + 1 } else { 0 };
+        super::helpmgr::chain_end(self.drop_files_from(chain.tid, hwnd, pdinfo, next, retry, tries))
     }
 
     /// No more files of the drop of `pdinfo` on window `hwnd`, from `item`
@@ -2812,7 +2814,7 @@ impl WindowManager {
         };
         let s = SentMessage { id: None, hwnd, kind: SentKind::HostDrop { drop, x, y, stage: HOST_DROP_OVER, pdinfo: 0 } };
         if !self.queue_sent(hmq, s) { return false; }
-        self.drag.host_drops.insert(drop, files);
+        self.drag.host_drops.insert(drop, (hwnd, files));
         true
     }
 }
@@ -2822,7 +2824,7 @@ impl Loader {
     /// point `pos`, made on the window's thread `tid`; 0 when it is gone or
     /// cannot be made.
     pub(super) fn host_drop_draginfo(&self, tid: u32, drop: u32, pos: (i32, i32)) -> u32 {
-        let Some(files) = self.shared.window_mgr.lock_or_recover().drag.host_drops.remove(&drop) else { return 0 };
+        let Some((_, files)) = self.shared.window_mgr.lock_or_recover().drag.host_drops.remove(&drop) else { return 0 };
         let cp = self.thread_codepage(tid);
         let items: Vec<FileItem> = files.into_iter().map(|(path, dir)| FileItem {
             path: super::codepage::cp_encode(&path, cp), kind: None, target: None, dir,
@@ -3340,9 +3342,23 @@ mod tests {
         assert_eq!(msgs(&calls), [DM_DRAGERROR, DM_DRAGERROR], "both tried");
         let (calls, _) = run(&l, drop(&["D.TXT", "E.TXT"]), &|c| if c[1] == DM_DRAGERROR { DME_IGNOREABORT } else { 0 });
         assert_eq!(msgs(&calls), [DM_DRAGERROR], "the rest not tried");
+        // Two files: each has its tries, whatever the one before took.
+        let (calls, _) = run(&l, drop(&["D.TXT", "E.TXT"]), &|c| if c[1] == DM_DRAGERROR { DME_RETRY } else { 0 });
+        assert_eq!(calls.len() as u32, 2 * (MAX_DROP_RETRIES + 1));
         // DME_RETRY for ever: given up after MAX_DROP_RETRIES more tries.
         let (calls, _) = run(&l, drop(&["D.TXT"]), &|c| if c[1] == DM_DRAGERROR { DME_RETRY } else { 0 });
         assert_eq!(calls.len() as u32, MAX_DROP_RETRIES + 1);
+    }
+
+    /// A window's host drops go with it, and no other's.
+    #[test]
+    fn a_destroyed_windows_host_drops_go() {
+        let mut t = DragTable::default();
+        let (gone, stays) = (0x1001, 0x1002);
+        t.host_drops.insert(1, (gone, Vec::new()));
+        t.host_drops.insert(gone, (stays, Vec::new())); // a number like a window's
+        t.forget_windows(&[gone]);
+        assert_eq!(t.host_drops.keys().collect::<Vec<_>>(), [&gone]);
     }
 
     /// Run drag chains, answering each guest call with `answer(msg)`; the

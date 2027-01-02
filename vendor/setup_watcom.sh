@@ -54,6 +54,11 @@ fi
 
 if [ "$REFRESH" = 0 ] && [ -d "$WATCOM_DIR" ]; then
     echo "Open Watcom v2 already exists in $WATCOM_DIR"
+    have="$(cat "$WATCOM_DIR/.snapshot" 2>/dev/null || true)"
+    if [ "$have" != "$SNAPSHOT_TAG" ]; then
+        echo "WARNING: it is ${have:-of an unknown date}, and $SNAPSHOT_TAG is pinned (CI builds with that)."
+        echo "         Run ./vendor/setup_watcom.sh --refresh, then rebuild the samples."
+    fi
     check_startup
     exit 0
 fi
@@ -79,6 +84,8 @@ rm -rf "$WATCOM_DIR.new"
 mkdir -p "$WATCOM_DIR.new"
 tar --no-same-owner -xJf "$DOWNLOAD" -C "$WATCOM_DIR.new"
 [ -x "$WATCOM_DIR.new/binl64/wcl386" ] || { echo "error: the snapshot has no binl64/wcl386"; exit 1; }
+# Which one it is, for the next run.
+echo "$SNAPSHOT_TAG" > "$WATCOM_DIR.new/.snapshot"
 
 # Clean up the archive
 rm "$DOWNLOAD"

@@ -287,9 +287,13 @@ static void paint( HWND hwnd )
  * itself as items go in), its top on the bar's bottom edge. */
 static void popup_below( HWND hwnd, HWND menu, LONG x )
 {
-    SWP swp;
+    /* Closed, a pop-up menu is only hidden: the one before goes now. */
+    static HWND shown;
+    SWP         swp;
     LONG y = 0;
     if( WinQueryWindowPos( menu, &swp ) && swp.cy > 0 ) y = -swp.cy;
+    if( shown && WinIsWindow( WinQueryAnchorBlock( hwnd ), shown ) ) WinDestroyWindow( shown );
+    shown = menu;
     WinPopupMenu( hwnd, hwnd, menu, x, y, 0, PU_NONE | PU_MOUSEBUTTON1 | PU_KEYBOARD );
 }
 

@@ -730,6 +730,9 @@ impl EditBuffer {
     }
 }
 
+/// How far [`wrap_rows`] looks at first for a row's end, in characters.
+const WRAP_LOOK: usize = 128;
+
 /// Break `chars[range]` (one line of text, without its line break) into rows
 /// at most `width` pixels wide as measured by `measure`: a row breaks after
 /// the spaces following the last word that fits (spaces may hang past the
@@ -740,30 +743,25 @@ pub fn wrap_rows(chars: &[char], range: Range<usize>, width: i32,
                  measure: &dyn Fn(&str) -> i32) -> Vec<Range<usize>> {
     let mut rows = Vec::new();
     let mut row_start = range.start;
-    // Where the row may break: just after the last space run seen in it.
-    let mut last_break = None;
-    let mut i = range.start;
-    while i < range.end {
-        let ch = chars[i];
-        if ch == ' ' || ch == '\t' {
-            i += 1;
-            last_break = Some(i);
-            continue;
-        }
-        let row_w = measure(&chars[row_start..=i].iter().collect::<String>());
-        if row_w > width && i > row_start {
-            let brk = match last_break {
-                Some(b) if b > row_start => b,
-                _ => i,
-            };
-            rows.push(row_start..brk);
-            row_start = brk;
-            last_break = None;
-            // Re-measure the moved word against the new row.
-            i = brk;
-            continue;
-        }
-        i += 1;
+    let blank = |i: usize| matches!(chars[i], ' ' | '\t');
+    let too_wide = |from: usize, last: usize| measure(&chars[from..=last].iter().collect::<String>()) > width;
+    while row_start < range.end {
+        // The first character that does not fit, looked for no further
+        // than twice as far as the row goes: a paragraph of a megabyte was
+        // measured once for each of its characters.
+        let (mut from, mut reach) = (row_start + 1, WRAP_LOOK);
+        let over = loop {
+            let end = row_start.saturating_add(reach).min(range.end);
+            let at = first_where(from..end.max(from), |i| too_wide(row_start, i));
+            if at < end || end == range.end { break at; }
+            (from, reach) = (at, reach * 2);
+        };
+        // (Spaces may hang past the width.)
+        let Some(over) = (over..range.end).find(|&i| !blank(i)) else { break };
+        // After the last spaces in the row, if it has any.
+        let brk = (row_start..over).rev().find(|&i| blank(i)).map_or(over, |i| i + 1);
+        rows.push(row_start..brk);
+        row_start = brk;
     }
     rows.push(row_start..range.end);
     rows
@@ -1060,6 +1058,45 @@ mod tests {
         assert_ne!(MeasureKey::new(face(CjkRegion::Korean), 8), MeasureKey::new(face(CjkRegion::Korean), 9));
     }
 
+    /// The rows are those of a look at each character, and a long
+    /// paragraph is measured a few times a row.
+    #[test]
+    fn rows_are_found_without_measuring_each_character() {
+        let w = |c: char| if c == 'i' { 3 } else { 7 };
+        let each = |chars: &[char], width: i32| {
+            let (mut rows, mut start, mut last_break, mut i) = (Vec::new(), 0, None, 0);
+            while i < chars.len() {
+                if chars[i] == ' ' { i += 1; last_break = Some(i); continue; }
+                if chars[start..=i].iter().map(|&c| w(c)).sum::<i32>() > width && i > start {
+                    let brk = last_break.unwrap_or(i);
+                    rows.push(start..brk);
+                    (start, last_break, i) = (brk, None, brk);
+                    continue;
+                }
+                i += 1;
+            }
+            rows.push(start..chars.len());
+            rows
+        };
+        let calls = std::cell::Cell::new(0);
+        let measure = |s: &str| { calls.set(calls.get() + 1); s.chars().map(w).sum() };
+        let mut seed = 7u32;
+        for n in 0..400 {
+            let chars: Vec<char> = (0..n).map(|_| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                match (seed >> 16) % 8 { 0..=1 => ' ', 2..=3 => 'i', _ => 'm' }
+            }).collect();
+            for width in [1, 9, 40, 300, 1200] {
+                assert_eq!(wrap_rows(&chars, 0..n, width, &measure), each(&chars, width), "{n} characters in {width}: {chars:?}");
+            }
+        }
+        let long = vec!['m'; 200_000];
+        calls.set(0);
+        let rows = wrap_rows(&long, 0..long.len(), 700, &measure);
+        assert_eq!(rows.len(), 2000);
+        assert!(calls.get() <= 10 * rows.len(), "{} measured for {} rows", calls.get(), rows.len());
+    }
+
     /// Wrapped lines and line widths are kept by their text: measured the
     /// first time, found again after (an edit elsewhere leaves them), and
     /// measured anew for another key or width; the rows are those
@@ -1098,7 +1135,7 @@ mod tests {
         let mut w = EditBuffer::new(&text, 0, true);
         w.set_wrap_cached(140, key, counting(&calls));
         w.lines();
-        assert!(calls.get() > 20);
+        assert!(calls.get() > 0);
         // Widths too.
         let line: Vec<char> = para.chars().collect();
         let n = Cell::new(0);

@@ -1504,17 +1504,17 @@ impl Loader {
             if key_up {
                 return true;
             }
+            // A read-only control takes the key but keeps its text and
+            // selection when the key would change the text.
+            if changed && is_read_only(win) {
+                return true;
+            }
             // The format rectangle's limits: typing that would take the
             // text below it (MLFFMTRECT_LIMITVERT) or a line past its
             // width without word wrap (MLFFMTRECT_LIMITHORZ) is refused,
             // and the owner hears by how many pels (control_char).
             if let Some(over) = typing_overflow(win, &buf, face, rows_before, widest_before).filter(|_| multiline && changed) {
                 win.mle.overflow = Some(over);
-                return true;
-            }
-            // A read-only control takes the key but keeps its text and
-            // selection when the key would change the text.
-            if changed && is_read_only(win) {
                 return true;
             }
             // EM_SETTEXTLIMIT: typing stops at the limit, and the owner
@@ -3642,6 +3642,10 @@ bbbb");
         fx.vkey(mle, VK_DOWN);
         assert_eq!(fx.text(mle), "ab\r\ncd");
         assert_eq!(fx.caret(mle), 4, "movement still works");
+        // At its limits too nothing is typed, so nothing is too much.
+        fx.with(mle, |w| w.text_limit = 1);
+        fx.type_text(mle, "z");
+        assert!(fx.with(mle, |w| w.mle.overflow.is_none()));
         // The entry-field message does not apply to an MLE.
         assert_eq!(fx.send(mle, EM_SETREADONLY, 0, 0), 0);
         assert_eq!(fx.send(mle, MLM_QUERYREADONLY, 0, 0), 1);

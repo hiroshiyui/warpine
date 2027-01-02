@@ -362,7 +362,8 @@ pub extern "C" fn os2_main() -> u32 {
     if let Some(anchor) = pm::Anchor::new() { let _ = KEPT.anchor.set(anchor); }
     let Some(anchor) = KEPT.anchor.get() else { report("WinInitialize", false); return 1 };
     let Some(queue) = pm::Queue::new(anchor) else { report("WinCreateMsgQueue", false); return 1 };
-    report("WinRegisterClass", anchor.register_class(c"RustPmData", client_proc, sys::CS_SIZEREDRAW));
+    // SAFETY: `client_proc` is a window procedure.
+    report("WinRegisterClass", unsafe { anchor.register_class(c"RustPmData", client_proc, sys::CS_SIZEREDRAW) });
     if is_target() { return target_program(anchor, &queue); }
     let Some((frame, client)) = pm::create_std_window(c"RustPmData", c"Rows, trees and pictures from Rust", sys::FCF_TITLEBAR | sys::FCF_SHELLPOSITION | sys::FCF_SYSMENU | sys::FCF_SIZEBORDER)
     else { report("WinCreateStdWindow", false); return 1 };

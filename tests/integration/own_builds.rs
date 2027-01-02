@@ -3369,7 +3369,7 @@ fn test_cxx_we(compiler: &str) {
     let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
     let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
     assert!(failures.is_empty(), "{cxx}: {failures:?}\n{out}");
-    assert!(out.contains(&format!("cxx_test: built by {cxx}")) && out.contains("cxx_test: done 51/51"), "{cxx}:\n{out}");
+    assert!(out.contains(&format!("cxx_test: built by {cxx}")) && out.contains("cxx_test: done 54/54"), "{cxx}:\n{out}");
     assert!(out.ends_with("cxx_test: the global's destructor ran at exit\n"), "{cxx}: destructors at exit\n{out}");
     assert_eq!(code, 0, "{cxx}:\n{out}");
     let (out, code) = run_sample_args(exe.to_str().unwrap(), &["uncaught"], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
@@ -5785,7 +5785,7 @@ fn checked_wps_classes_keep_their_invariants(compiler: &str) {
         .stdin(Stdio::null()).output().expect("run warpine");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains("broke an invariant") && !text.contains("FAIL"), "{compiler}, checked libwps:\n{text}");
-    assert!(text.contains("wps_object_test: done 692/692"), "{compiler}, checked libwps:\n{text}");
+    assert!(text.contains("wps_object_test: done 694/694"), "{compiler}, checked libwps:\n{text}");
     // And it stops at a break: an object listed as holding a lock it
     // was never given.
     let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_object_test_checked.exe"))
@@ -5825,7 +5825,7 @@ fn wps_object_classes_run(compiler: &str) {
         .output().expect("run warpine");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-    assert!(text.contains("wps_object_test: done 692/692"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains("wps_object_test: done 694/694"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
     let data = dir.path().join("warpine/drive_c/WARPINE/DATA");
     assert!(data.join("org.warpine.tests.icons/OPENED.TXT").exists(), "{compiler}: the package opened from a folder ran");
@@ -6095,7 +6095,7 @@ fn workplace_shell_process(we: bool) {
     assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 7/7"), "bus:\n{text}");
     let out = run_at(&apps.join("Shell.wap"), Some("buspkg")).output().expect("the bus services from a package");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 77/77"), "buspkg:\n{text}");
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 79/79"), "buspkg:\n{text}");
     // Session records (ADR-0199 addendum), the profile marked as at Shut
     // down: one package's programs share its 4 places.
     assert!(run("wps_shell_test.exe", Some("mark")).status().expect("mark the profile").success());
@@ -6149,6 +6149,7 @@ fn workplace_shell_process(we: bool) {
                  "bus create WPShadow <PKG_org.warpine.tests.shell_MEMO> for org.warpine.tests.shell -> ",
                  "bus create WPFolder refused to org.warpine.tests.shell", "bus set <PKG_org.warpine.tests.shell_MEMO> -> 1",
                  "bus set <PKG_org.warpine.tests.shell_MEMO> refused to org.warpine.tests.shell: a shadow's title is its object's name",
+                 "bus create WPProgram refused to org.warpine.tests.shell: the object is of another class",
                  "bus destroy <WP_DESKTOP> refused to org.warpine.tests.shell", "bus destroy <PKG_org.warpine.tests.shell_MEMO> -> 1",
                  // ADR-0170 step 2: a program object of its own program, its .WAP in APPS.
                  "bus create WPProgram <PKG_org.warpine.tests.shell_RUN> for org.warpine.tests.shell -> ",

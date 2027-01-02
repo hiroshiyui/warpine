@@ -80,6 +80,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **An exception that leaves a message during `WinTrackRect`** ends the tracking. It kept the pointer, and every later tracking of the thread failed.
 - **After the desktop was resized,** `WinSetPointerPos`, `WinWindowFromPoint` and a frame's tracking went by the size it had at the start.
 - `WinDdeInitiate` and `WinDdeRespond` no longer leave a block of shared memory behind for a program that could not be reached.
+- **The standard font dialog** ended the program when it was asked for fixed and for proportional fonts only; it shows none then. So did an MLE lower than one line that was scrolled.
+- **Setup strings with Japanese, Chinese or Korean text** are read by character: a character whose second byte is `^` swallowed what came after it, a `;` too.
+- **A long text in an entry field or an MLE** no longer takes seconds to wrap after each change.
+- **Files of the host dropped on a window** get as many tries to be taken as they should, each, and go to the window they were dropped on.
+- **A read-only entry field** that is full no longer tells that there is no room (`EN_OVERFLOW`).
+- **Pop-up menus of the desktop, folders, the LaunchPad and the Task Bar** are freed. Each one that was opened stayed until the shell ended.
+- **Program objects keep long settings:** parameters, a directory or associations of 1024 characters or more were lost at the next start.
+- **`scanf`** reads numbers of any length whole, and knows `%p`, `%a`, `%A`, `%F` and the sizes `j`, `z`, `t` and `L`.
+- **`dynamic_cast` and `catch`** go by the C++ rules for private bases and for bases that an object has twice.
+- **The Rust crate:** `thread::create`, `Anchor::register_class`, `dialog_box` and `load_dialog` are `unsafe`, as they call what they are given; a socket's time limit below a microsecond is no longer none at all.
+- **`DosRead` of a pipe that two programs read** no longer blocks past the end of the program when the other one took the data.
+- **A named pipe made again at once** after its last instance was closed has the type that was asked for. It got the old one's.
+- **Two programs that open a new profile at the same moment** keep what the other wrote, and a profile that another program holds for long is waited for once, without stopping this program's file calls.
+- **A failed write of the session's table of shared memory pools** no longer ends the program, and a pool is used only by programs that hold its memory.
+- `C:NUL` and the other devices are found with a drive before them. They made a file.
+- A session's folder is removed although a program was killed while it wrote there, and a busy host no longer makes a pipe's server use a whole processor.
 - **Text with a zero character in it, copied to the host's clipboard,** ended the desktop server. It is cut there.
 
 ### Security
@@ -88,6 +104,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   It becomes active by itself once for each start, not once for each connection.
 - **Ctrl+Alt+Esc also takes the input back** from a menu or other overlay that holds it.
 - **A message from another program** to a built-in window names only shared memory in eleven more messages (`WM_QUERYCONVERTPOS`, `WM_WINDOWPOSCHANGED`, `HM_SET_HELP_WINDOW_TITLE` …). Their pointers were followed wherever they led.
+- **A package cannot rename the user's files** through its own shadows: creating one again (`CO_UPDATEIFEXISTS`) let it change the title, and so the file's name. A shadow never leads to another shadow now, which could hide what is opened or end the shell.
+- **A folder that holds one kept from programs** is not renamed by them, such as `C:\WARPINE` with the shell in it.
 - **A package's folders are bounded:** a name has at most 32 parts and a package at most 65536 folders. A package of a few megabytes took all of the memory when it was opened.
 - **A grant such as `C:\WARPINE.`** (with a dot or a space at the end) named Warpine's own folder and passed the check.
 - **A drive cannot be mapped to the folder of the grants the user allowed,** and a write grant of something inside Warpine's state directory, or of a program's own permissions file, is refused.

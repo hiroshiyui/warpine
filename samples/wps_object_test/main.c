@@ -3132,6 +3132,21 @@ static void view_checks( void )
         check( "SHADOWID: linked by the object's ID, titled with its title",
                sh3 && _wpQueryShadowedObject( (WPShadow *)sh3, FALSE ) == card && strcmp( _wpQueryTitle( sh3 ), "Renamed" ) == 0 );
         if( sh3 ) _wpFree( sh3 );
+        {
+            /* A shadow whose object is gone is no object to link to: a
+             * shadow of a shadow, or a circle of them, never comes to be. */
+            WPObject *gone = _wpclsNew( _somGetClass( card ), "Gone", "OBJECTID=<WP_GONECARD>", NULL, FALSE );
+            WPObject *first = gone ? _wpCreateShadowObject( gone, NULL, FALSE ) : NULL;
+            WPObject *second = _wpCreateShadowObject( card, NULL, FALSE );
+            if( gone ) _wpFree( gone );
+            check( "a shadow without its object is linked to by none",
+                   first && second && !_wpQueryShadowedObject( (WPShadow *)first, FALSE )
+                   && !_wpSetLinkToObject( (WPShadow *)second, first ) && !_wpSetLinkToObject( (WPShadow *)first, second ) == 0
+                   && _wpQueryShadowedObject( (WPShadow *)first, FALSE ) == card
+                   && _wpQueryShadowedObject( (WPShadow *)second, FALSE ) == card );
+            if( first ) _wpFree( first );
+            if( second ) _wpFree( second );
+        }
         check( "wpCreateShadowObject: NULL for an object without a handle", _wpCreateShadowObject( note, NULL, FALSE ) == NULL );
         _wpSetStyle( card, _wpQueryStyle( card ) | OBJSTYLE_NOLINK );
         check( "... and for OBJSTYLE_NOLINK", _wpCreateShadowObject( card, NULL, FALSE ) == NULL );
@@ -5821,6 +5836,13 @@ int main( int argc, char **argv )
     cb = 2;
     check( "wpScanSetupString: a buffer too small",
            !_wpScanSetupString( note, "TITLE=Abc", "TITLE", buf, &cb ) && cb == 4 );
+    cb = sizeof( buf );
+    DosSetProcessCp( 932 );
+    memset( buf, 0, sizeof( buf ) );
+    check( "wpScanSetupString: a double-byte character that ends in a caret",
+           _wpScanSetupString( note, "TITLE=\x83\x5E;X=1", "TITLE", buf, &cb ) && strcmp( buf, "\x83\x5E" ) == 0
+           && ( cb = sizeof( buf ), _wpScanSetupString( note, "TITLE=\x83\x5E;X=1", "X", buf, &cb ) ) && strcmp( buf, "1" ) == 0 );
+    DosSetProcessCp( 850 );
     cb = sizeof( buf );
     check( "wpScanSetupString: no such key", !_wpScanSetupString( note, "TITLE=Abc", "TEXT", buf, &cb ) );
 

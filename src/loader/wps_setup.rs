@@ -59,44 +59,67 @@ pub fn handle_key(h: u32) -> String {
     format!("{h:08X}")
 }
 
+/// Whether a byte begins a double-byte character of the codepage the text
+/// is in. The second byte of one may be the caret that escapes a semicolon.
+pub type IsLead<'a> = &'a dyn Fn(u8) -> bool;
+
+/// The lowest second byte of a double-byte character: above `;` and `=`.
+const FIRST_TRAIL: u8 = 0x40;
+
+/// How many bytes the character at `s[i]` has.
+fn step(s: &[u8], i: usize, is_lead: IsLead) -> usize {
+    if is_lead(s[i]) && s.get(i + 1).is_some_and(|&b| b >= FIRST_TRAIL) { 2 } else { 1 }
+}
+
+/// Whether an escaped semicolon is at `s[i]`, a character's first byte.
+fn is_escaped(s: &[u8], i: usize) -> bool {
+    s[i] == b'^' && s.get(i + 1) == Some(&b';')
+}
+
 /// The value of `key` in setup string `setup` (unescaped; its last
 /// occurrence); `None` when it is not there.
-pub fn scan(setup: &[u8], key: &[u8]) -> Option<Vec<u8>> {
+pub fn scan(setup: &[u8], key: &[u8], is_lead: IsLead) -> Option<Vec<u8>> {
     let mut found = None;
     let mut i = 0;
     while i < setup.len() {
         // One "NAME=value" item, up to an unescaped ';'.
         let start = i;
         let mut eq = None;
+        let mut value = Vec::new();
         while i < setup.len() && setup[i] != b';' {
-            if setup[i] == b'^' && setup.get(i + 1) == Some(&b';') {
-                i += 1;
-            } else if setup[i] == b'=' && eq.is_none() {
-                eq = Some(i);
-            }
-            i += 1;
+            if setup[i] == b'=' && eq.is_none() { eq = Some(i); i += 1; continue; }
+            if is_escaped(setup, i) { i += 1; }
+            let n = step(setup, i, is_lead);
+            if eq.is_some() { value.extend_from_slice(&setup[i..i + n]); }
+            i += n;
         }
-        if let Some(eq) = eq && setup[start..eq].eq_ignore_ascii_case(key) {
-            let mut value = Vec::new();
-            let mut j = eq + 1;
-            while j < i {
-                if setup[j] == b'^' && setup.get(j + 1) == Some(&b';') { j += 1; }
-                value.push(setup[j]);
-                j += 1;
-            }
-            found = Some(value);
-        }
+        if let Some(eq) = eq && setup[start..eq].eq_ignore_ascii_case(key) { found = Some(value); }
         i += 1;
     }
     found
 }
 
+/// `text` without a first byte of a double-byte character whose second is
+/// missing: it would take the byte that follows it.
+pub fn whole_characters(text: &[u8], is_lead: IsLead) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        let n = step(text, i, is_lead);
+        if n == 2 || !is_lead(text[i]) { out.extend_from_slice(&text[i..i + n]); }
+        i += n;
+    }
+    out
+}
+
 /// `value` written for a setup string: each `;` as `^;`. A value that
 /// ends in `^` cannot be followed by another item (the `;` after it would
 /// read as `^;`): [`title_value`] drops such carets from a title.
-pub fn escape(value: &[u8]) -> Vec<u8> {
+pub fn escape(value: &[u8], is_lead: IsLead) -> Vec<u8> {
+    let value = whole_characters(value, is_lead);
     let mut out = Vec::with_capacity(value.len());
-    for &b in value {
+    // (No second byte is a semicolon.)
+    for b in value {
         if b == b';' { out.push(b'^'); }
         out.push(b);
     }
@@ -105,16 +128,25 @@ pub fn escape(value: &[u8]) -> Vec<u8> {
 
 /// A title as `WinCreateObject` queues it: escaped, without carets at its
 /// end, which would join it to the next item.
-pub fn title_value(title: &[u8]) -> Vec<u8> {
-    let end = title.iter().rposition(|&b| b != b'^').map_or(0, |i| i + 1);
-    escape(&title[..end])
+pub fn title_value(title: &[u8], is_lead: IsLead) -> Vec<u8> {
+    let (mut i, mut end) = (0, 0);
+    while i < title.len() {
+        let caret = title[i] == b'^';
+        i += step(title, i, is_lead);
+        if !caret { end = i; }
+    }
+    escape(&title[..end], is_lead)
 }
 
 /// `more` queued after the setup string `queued`, a `;` between them
 /// unless `queued` already ends an item (an escaped `^;` does not).
-pub fn append(queued: &[u8], more: &[u8]) -> Vec<u8> {
+pub fn append(queued: &[u8], more: &[u8], is_lead: IsLead) -> Vec<u8> {
     let mut out = queued.to_vec();
-    let ends_item = out.ends_with(b";") && !out.ends_with(b"^;");
+    let (mut i, mut ends_item) = (0, false);
+    while i < out.len() {
+        ends_item = out[i] == b';';
+        i += if is_escaped(&out, i) { 2 } else { step(&out, i, is_lead) };
+    }
     if !out.is_empty() && !ends_item && !more.is_empty() { out.push(b';'); }
     out.extend_from_slice(more);
     out
@@ -213,7 +245,7 @@ const PGM_KEY_DIR: u32 = 5;
 /// queued for it (`pending`, applied after the saved values, as libwps
 /// applies them when it awakens the object). `None` when the record is
 /// not a `WPProgram`'s or is unreadable.
-pub fn program_fields(record: &[u8], pending: &[u8]) -> Option<ProgramFields> {
+pub fn program_fields(record: &[u8], pending: &[u8], is_lead: IsLead) -> Option<ProgramFields> {
     let (class, values) = record_values(record)?;
     if class != WPPROGRAM_CLASS { return None; }
     let mut f = ProgramFields::default();
@@ -229,17 +261,43 @@ pub fn program_fields(record: &[u8], pending: &[u8]) -> Option<ProgramFields> {
             _ => {}
         }
     }
-    if let Some(t) = scan(pending, b"TITLE") { f.title = t; }
-    if let Some(e) = scan(pending, b"EXENAME") { f.exe = e; }
-    if let Some(p) = scan(pending, b"PARAMETERS") { f.params = p; }
-    if let Some(d) = scan(pending, b"STARTUPDIR") { f.dir = d; }
-    if let Some(t) = scan(pending, b"PROGTYPE") { f.progtype = Some(t); f.progc = None; }
+    if let Some(t) = scan(pending, b"TITLE", is_lead) { f.title = t; }
+    if let Some(e) = scan(pending, b"EXENAME", is_lead) { f.exe = e; }
+    if let Some(p) = scan(pending, b"PARAMETERS", is_lead) { f.params = p; }
+    if let Some(d) = scan(pending, b"STARTUPDIR", is_lead) { f.dir = d; }
+    if let Some(t) = scan(pending, b"PROGTYPE", is_lead) { f.progtype = Some(t); f.progc = None; }
     Some(f)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn none(_: u8) -> bool { false }
+    fn sjis(b: u8) -> bool { matches!(b, 0x81..=0x9F | 0xE0..=0xFC) }
+    fn scan(s: &[u8], k: &[u8]) -> Option<Vec<u8>> { super::scan(s, k, &none) }
+    fn append(q: &[u8], m: &[u8]) -> Vec<u8> { super::append(q, m, &none) }
+    fn title_value(t: &[u8]) -> Vec<u8> { super::title_value(t, &none) }
+    fn escape(t: &[u8]) -> Vec<u8> { super::escape(t, &none) }
+    fn program_fields(r: &[u8], p: &[u8]) -> Option<ProgramFields> { super::program_fields(r, p, &none) }
+
+    /// Codepage 932's KATAKANA TA ends in a caret (0x5E): it
+    /// escapes nothing, and is not dropped from a title's end.
+    #[test]
+    fn a_double_byte_character_ending_in_a_caret_stays_whole() {
+        const BAR: &[u8] = b"\x83\x5E";
+        let mut queued = b"TITLE=".to_vec();
+        queued.extend(super::title_value(BAR, &sjis));
+        assert_eq!(queued, b"TITLE=\x83\x5E");
+        let queued = super::append(&queued, b"OBJECTID=<A>", &sjis);
+        assert_eq!(super::scan(&queued, b"TITLE", &sjis).as_deref(), Some(BAR));
+        assert_eq!(super::scan(&queued, b"OBJECTID", &sjis).as_deref(), Some(&b"<A>"[..]));
+        assert_eq!(super::append(b"K=\x83\x5E;", b"Z=1", &sjis), b"K=\x83\x5E;Z=1", "the item has ended");
+        assert_eq!(super::scan(b"T=\x83\x5E^;a;B=2", b"T", &sjis).as_deref(), Some(&b"\x83\x5E;a"[..]));
+        // Half a character would take what follows it.
+        assert_eq!(super::title_value(b"a\x83", &sjis), b"a");
+        assert_eq!(super::escape(b"\x83;", &sjis), b"^;");
+    }
 
     #[test]
     fn setup_strings_scan_as_libwps_does() {

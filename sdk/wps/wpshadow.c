@@ -39,13 +39,27 @@ WPObject *wrp_wps_new_shadow( WPObject *of, WPObject *folder, BOOL fLock )
     return( sh );
 }
 
+/* The most shadows followed to an object: a shadow is made of the object
+ * itself, so only a changed or damaged profile has one of a shadow, or a
+ * circle of them. */
+#define SHD_DEPTH_MAX 16
+
+/* The object, never another shadow: whoever asks goes by what it is. */
 SOM_Scope WPObject *SOMLINK wpsh_wpQueryShadowedObject( WPShadow *somSelf, BOOL fLock )
 {
     HOBJECT   link = WPShadowGetData( somSelf )->link;
     WPObject *obj;
-    if( !link || !( obj = _wpclsQueryObject( _WPObject, link ) ) ) return( 0 );
-    if( !fLock ) _wpUnlockObject( obj );
-    return( obj );
+    int       depth;
+    for( depth = 0; depth < SHD_DEPTH_MAX; depth++ ) {
+        if( !link || !( obj = _wpclsQueryObject( _WPObject, link ) ) ) return( 0 );
+        if( !_somIsA( obj, _WPShadow ) ) {
+            if( !fLock ) _wpUnlockObject( obj );
+            return( obj );
+        }
+        link = WPShadowGetData( obj )->link;
+        _wpUnlockObject( obj );
+    }
+    return( 0 );
 }
 
 SOM_Scope BOOL SOMLINK wpsh_wpSetLinkToObject( WPShadow *somSelf, WPObject *FromObject )
@@ -53,8 +67,7 @@ SOM_Scope BOOL SOMLINK wpsh_wpSetLinkToObject( WPShadow *somSelf, WPObject *From
     HOBJECT h;
     /* A shadow of a shadow is a shadow of the original. */
     if( FromObject && _somIsA( FromObject, _WPShadow ) ) {
-        WPObject *orig = _wpQueryShadowedObject( (WPShadow *)FromObject, FALSE );
-        if( orig ) FromObject = orig;
+        FromObject = _wpQueryShadowedObject( (WPShadow *)FromObject, FALSE );
     }
     if( !FromObject || FromObject == (WPObject *)somSelf || !( h = _wpQueryHandle( FromObject ) ) ) return( FALSE );
     WPShadowGetData( somSelf )->link = h;

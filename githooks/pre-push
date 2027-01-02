@@ -56,7 +56,7 @@ fi
 samples=$(printf '%s\n' "${files[@]}" | sed -n 's|^samples/\([^/]*\)/.*|\1|p' | sort -u \
     | while read -r name; do [[ ! -f samples/$name/Makefile ]] || echo "$name"; done | tr '\n' ' ')
 sdk_changed=""
-if printf '%s\n' "${files[@]}" | grep -qE '^(sdk/(include/|libc/|Makefile$)|samples/build_sdk\.sh|src/bin/(lx_link|os2rc))'; then sdk_changed=1; fi
+if printf '%s\n' "${files[@]}" | grep -qE '^(sdk/|crates/warpine-os2/|samples/build_sdk\.sh|src/bin/(lx_link|os2rc|somidl))'; then sdk_changed=1; fi
 
 # In CI's pinned image (ADR-0106 addendum 2026-12-17), so that the SDK and
 # the samples are built by CI's compilers: the host's, newer, had passed what

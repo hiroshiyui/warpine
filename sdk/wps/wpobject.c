@@ -117,14 +117,29 @@ static char *copy_string( const char *s )
 
 /* The key's last occurrence wins: a setup string queued in parts
  * (WinCreateObject, then WinSetObjectData) has the latest value last. */
+/* The bytes of the character at p in a setup string (lead:
+ * wrp_wps_lead_bytes of the process's codepage): two for a double-byte one,
+ * whose second byte may be a '^' that escapes nothing. */
+ULONG wrp_wps_setup_char( const char *p, const UCHAR *lead )
+{
+    UCHAR b = (UCHAR)*p;
+    ULONG i;
+    for( i = 0; lead[i] || lead[i + 1]; i += 2 ) {
+        if( b >= lead[i] && b <= lead[i + 1] ) return( (UCHAR)p[1] >= 0x40 ? 2 : 1 );
+    }
+    return( 1 );
+}
+
 SOM_Scope BOOL SOMLINK wpobj_wpScanSetupString( WPObject *somSelf, PSZ pszSetupString, PSZ pszKey,
                                                 PSZ pszValue, PULONG pcbValue )
 {
     const char *p = pszSetupString, *from = 0, *to = 0, *v;
     size_t      keylen;
-    ULONG       need = 1, i = 0;
+    ULONG       need = 1, i = 0, n;
+    UCHAR       lead[WRP_WPS_LEAD_BYTES];
     (void)somSelf;
     if( !p || !pszKey || !pcbValue ) return( FALSE );
+    wrp_wps_lead_bytes( 0, lead );
     keylen = strlen( pszKey );
     while( *p ) {
         const char *name = p, *eq = 0;
@@ -132,18 +147,18 @@ SOM_Scope BOOL SOMLINK wpobj_wpScanSetupString( WPObject *somSelf, PSZ pszSetupS
         while( *p && *p != ';' ) {
             if( *p == '^' && p[1] == ';' ) p++;
             else if( *p == '=' && !eq ) eq = p;
-            p++;
+            p += wrp_wps_setup_char( p, lead );
         }
         if( eq && (size_t)( eq - name ) == keylen && same_key( name, pszKey, keylen ) ) { from = eq + 1; to = p; }
         if( *p == ';' ) p++;
     }
     if( !from ) return( FALSE );
-    for( v = from; v < to; v++ ) { if( *v == '^' && v[1] == ';' ) v++; need++; }
+    for( v = from; v < to; v += n ) { if( *v == '^' && v[1] == ';' ) v++; n = wrp_wps_setup_char( v, lead ); need += n; }
     if( !pszValue ) { *pcbValue = need; return( TRUE ); }
     if( *pcbValue < need ) { *pcbValue = need; return( FALSE ); }
-    for( v = from; v < to; v++ ) {
+    for( v = from; v < to; ) {
         if( *v == '^' && v[1] == ';' ) v++;
-        pszValue[i++] = *v;
+        for( n = wrp_wps_setup_char( v, lead ); n > 0; n-- ) pszValue[i++] = *v++;
     }
     pszValue[i] = '\0';
     *pcbValue = need;
@@ -2254,6 +2269,22 @@ BOOL wrp_wps_folder_menu( HWND menu, ULONG type )
     return( TRUE );
 }
 
+void wrp_wps_popup( HWND menu )
+{
+    static HWND shown;
+    static TID  by;
+    PTIB        tib;
+    PPIB        pib;
+    HWND        old = NULLHANDLE;
+    DosGetInfoBlocks( &tib, &pib );
+    DosEnterCritSec();
+    if( shown && by == tib->tib_ptib2->tib2_ultid ) old = shown;
+    shown = menu;
+    by = tib->tib_ptib2->tib2_ultid;
+    DosExitCritSec();
+    if( old && old != menu && WinIsWindow( WinQueryAnchorBlock( old ), old ) ) WinDestroyWindow( old );
+}
+
 SOM_Scope HWND SOMLINK wpobj_wpDisplayMenu( WPObject *somSelf, HWND hwndOwner, HWND hwndClient, PPOINTL ptlPopupPt,
                                             ULONG ulMenuType, ULONG ulReserved )
 {
@@ -2306,6 +2337,7 @@ SOM_Scope HWND SOMLINK wpobj_wpDisplayMenu( WPObject *somSelf, HWND hwndOwner, H
             x = 0;
             y = r.yTop;
         }
+        wrp_wps_popup( menu );
         if( !WinPopupMenu( hwndClient ? hwndClient : HWND_DESKTOP, hwndOwner, menu, x, y, 0, 0 ) ) {
             WinDestroyWindow( menu );
             return( NULLHANDLE );

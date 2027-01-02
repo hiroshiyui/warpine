@@ -21,6 +21,7 @@ use super::constants::HINI_USERPROFILE;
 use super::mutex_ext::MutexExt;
 use super::pmshapi::ProfileTable;
 use super::vfs::DriveManager;
+use super::locale::is_dbcs_lead_byte;
 use super::wps_setup::{self as setup, APP_FILE_HANDLES, APP_LOCATIONS, APP_FILE_PATHS, APP_HANDLES, APP_OBJECTS, APP_OBJECT_IDS,
                        APP_PENDING, APP_CLASSES, APP_REPLACEMENTS, FILE_HANDLE_CLASS, FIRST_FILE_HANDLE, FIRST_HANDLE, KEY_NEXT, KEY_NEXT_FILE};
 use super::Loader;
@@ -430,7 +431,7 @@ impl Store<'_> {
     fn program_fields(&self, h: u32) -> Option<setup::ProgramFields> {
         let key = setup::handle_key(h);
         let record = self.get(APP_OBJECTS, key.as_bytes())?;
-        setup::program_fields(&record, &self.get(APP_PENDING, key.as_bytes()).unwrap_or_default())
+        setup::program_fields(&record, &self.get(APP_PENDING, key.as_bytes()).unwrap_or_default(), &self.is_lead())
     }
 
     fn stored(&self, h: u32) -> bool {
@@ -549,11 +550,13 @@ impl Store<'_> {
             .collect()
     }
 
+    fn is_lead(&self) -> impl Fn(u8) -> bool { let cp = self.cp; move |b| is_dbcs_lead_byte(b, cp) }
+
     /// `more` queued for object `h` (nothing to queue writes nothing).
     fn queue(&self, h: u32, more: &[u8]) -> bool {
         if more.is_empty() { return true; }
         let key = setup::handle_key(h);
-        let queued = setup::append(&self.get(APP_PENDING, key.as_bytes()).unwrap_or_default(), more);
+        let queued = setup::append(&self.get(APP_PENDING, key.as_bytes()).unwrap_or_default(), more, &self.is_lead());
         queued.len() <= MAX_QUEUED && self.put(APP_PENDING, key.as_bytes(), Some(&queued))
     }
 
@@ -1149,14 +1152,15 @@ impl<S: ShellStarter> Workplace<'_, S> {
             }
         }
         let Some(record) = setup::new_record(class) else { return 0 };
+        let is_lead = |b: u8| is_dbcs_lead_byte(b, self.cp);
         // The title first, so the setup string's own TITLE (later) wins.
         let mut queued = Vec::new();
         if !title.is_empty() {
             queued.extend_from_slice(b"TITLE=");
-            queued.extend(setup::title_value(title));
+            queued.extend(setup::title_value(title, &is_lead));
         }
-        let queued = setup::append(&queued, setup_string);
-        let id = setup::scan(setup_string, b"OBJECTID").filter(|i| !i.is_empty());
+        let queued = setup::append(&queued, setup_string, &is_lead);
+        let id = setup::scan(setup_string, b"OBJECTID", &is_lead).filter(|i| !i.is_empty());
         let folder = self.folder_handle(location);
         self.with_store(|s| {
             if let Some(old) = id.as_deref().and_then(|i| s.by_id(i)) {

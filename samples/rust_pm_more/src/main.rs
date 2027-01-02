@@ -348,7 +348,8 @@ fn region_checks() {
 pub extern "C" fn os2_main() -> u32 {
     let Some(anchor) = pm::Anchor::new() else { report("WinInitialize", false); return 1 };
     let Some(queue) = pm::Queue::new(&anchor) else { report("WinCreateMsgQueue", false); return 1 };
-    report("WinRegisterClass", anchor.register_class(c"RustPmMore", client_proc, sys::CS_SIZEREDRAW));
+    // SAFETY: `client_proc` is a window procedure.
+    report("WinRegisterClass", unsafe { anchor.register_class(c"RustPmMore", client_proc, sys::CS_SIZEREDRAW) });
     let Some((frame, client)) = pm::create_std_window_from(c"RustPmMore", c"More of PM from Rust",
                                                             sys::FCF_TITLEBAR | sys::FCF_SHELLPOSITION | sys::FCF_SYSMENU | sys::FCF_SIZEBORDER
                                                                 | sys::FCF_MENU, ID_MAIN)

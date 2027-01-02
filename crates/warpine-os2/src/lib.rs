@@ -575,7 +575,12 @@ pub mod thread {
     /// thread's own data fits wherever that memory lies.
     /// `stack_size`: requested stack size in bytes; 0 uses the system default.
     /// Returns `Ok(tid)` or `Err(rc)` on failure.
-    pub fn create(
+    ///
+    /// # Safety
+    /// `func` may be called once, on another thread, with `param`; what
+    /// `param` points to stays valid, and is not used elsewhere without
+    /// care for that thread, until it has ended.
+    pub unsafe fn create(
         func: unsafe extern "C" fn(sys::ULONG_PTR),
         param: usize,
         stack_size: u32,
@@ -746,9 +751,14 @@ pub mod pm {
         }
 
         /// Register a window class of this program, served by `proc`.
-        pub fn register_class(&self, name: &CStr, proc: WindowProc, style: u32) -> bool {
+        ///
+        /// # Safety
+        /// `proc` is a window procedure: it may be called with any message,
+        /// also while another call of it has not returned, and trusts a
+        /// message's parameters no further than the message's page says.
+        pub unsafe fn register_class(&self, name: &CStr, proc: WindowProc, style: u32) -> bool {
             // SAFETY: `name` is NUL-terminated and outlives the call (PM
-            // copies it); `proc` is a window procedure.
+            // copies it); `proc` is a window procedure, as the caller says.
             unsafe { sys::WinRegisterClass(self.0, name.as_ptr().cast(), Some(proc), style, 0) != 0 }
         }
 
@@ -1159,7 +1169,11 @@ pub mod pm {
     /// `proc`, run until it is dismissed (`WinDlgBox`): the result given
     /// to [`dismiss`] (by [`default_dialog`], the id of the button that
     /// ended it), or `DID_ERROR`.
-    pub fn dialog_box(owner: sys::HWND, proc: WindowProc, id: u32) -> u32 {
+    ///
+    /// # Safety
+    /// `proc` is a dialog procedure, with what
+    /// [`register_class`](Anchor::register_class) asks of one.
+    pub unsafe fn dialog_box(owner: sys::HWND, proc: WindowProc, id: u32) -> u32 {
         // SAFETY: plain values; `proc` is a window procedure; module 0 is
         // the program; no creation parameters.
         unsafe { sys::WinDlgBox(sys::HWND_DESKTOP, owner, Some(proc), 0, id, core::ptr::null_mut()) }
@@ -1168,7 +1182,10 @@ pub mod pm {
     /// The program's dialog resource `id` as a modeless window owned by
     /// `owner` (`WinLoadDlg`), for [`process_dialog`] or the program's
     /// own message loop; [`destroy`] it.
-    pub fn load_dialog(owner: sys::HWND, proc: WindowProc, id: u32) -> Option<sys::HWND> {
+    ///
+    /// # Safety
+    /// As for [`dialog_box`].
+    pub unsafe fn load_dialog(owner: sys::HWND, proc: WindowProc, id: u32) -> Option<sys::HWND> {
         // SAFETY: as in `dialog_box`.
         let hwnd = unsafe { sys::WinLoadDlg(sys::HWND_DESKTOP, owner, Some(proc), 0, id, core::ptr::null_mut()) };
         (hwnd != 0).then_some(hwnd)
@@ -3388,7 +3405,11 @@ pub mod net {
         fn set_timeout(&self, name: i32, timeout: Option<Duration>) -> Result<()> {
             let tv = match timeout {
                 Some(d) if d.is_zero() => return Err(NetError::InvalidInput),
-                Some(d) => so::timeval { tv_sec: d.as_secs().min(i32::MAX as u64) as _, tv_usec: d.subsec_micros() as _ },
+                // Less than a microsecond is one: 0 would mean no timeout.
+                Some(d) => {
+                    let d = d.max(Duration::from_micros(1));
+                    so::timeval { tv_sec: d.as_secs().min(i32::MAX as u64) as _, tv_usec: d.subsec_micros() as _ }
+                }
                 None => so::timeval { tv_sec: 0, tv_usec: 0 },
             };
             self.set_option(SOL_SOCKET, name, &tv)

@@ -192,8 +192,11 @@ pub fn family_name(f: FontFamily) -> String {
 }
 
 /// The families the dialog offers under `fl`, in list order: IBM Plex's,
-/// then the host's (ADR-0205).
+/// then the host's (ADR-0205). Both filters at once leave none out: each
+/// family is one or the other, and the dialog shows one.
 pub fn families(fl: u32) -> Vec<FontFamily> {
+    const BOTH: u32 = FNTS_PROPORTIONALONLY | FNTS_FIXEDWIDTHONLY;
+    let fl = if fl & BOTH == BOTH { fl & !BOTH } else { fl };
     FontFamily::all().into_iter()
         .filter(|f| if f.fixed() { fl & FNTS_PROPORTIONALONLY == 0 } else { fl & FNTS_FIXEDWIDTHONLY == 0 })
         .collect()
@@ -1048,7 +1051,7 @@ mod tests {
         assert_eq!(families(0), [FontFamily::Mono, FontFamily::Sans, FontFamily::Serif]);
         assert_eq!(families(FNTS_FIXEDWIDTHONLY), [FontFamily::Mono]);
         assert_eq!(families(FNTS_PROPORTIONALONLY), [FontFamily::Sans, FontFamily::Serif]);
-        assert!(families(FNTS_FIXEDWIDTHONLY | FNTS_PROPORTIONALONLY).is_empty());
+        assert_eq!(families(FNTS_FIXEDWIDTHONLY | FNTS_PROPORTIONALONLY), families(0), "a dialog without a family ended the program");
         assert_eq!(family_name(FontFamily::Serif), "IBM Plex Serif");
     }
 

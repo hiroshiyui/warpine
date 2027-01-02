@@ -69,47 +69,78 @@ static tinfo_kind kind_of(const std::type_info *t)
     return static_cast<const __shim_type_info *>(t)->kind();
 }
 
-// The offset of a base class subobject: fixed, or for a virtual base read
-// from the derived object's virtual table.
-static const char *base_address(const char *obj, long offset_flags)
+// Where a subobject is: its address, or for a null pointer, which has no
+// virtual table to read, its offset in the virtual base `virt` (an object
+// has one of each), else in the whole object.
+struct place {
+    const char *obj;
+    const std::type_info *virt;
+    ptrdiff_t offset;
+
+    bool operator==(const place &o) const
+    {
+        if (obj || o.obj) return obj == o.obj;
+        return offset == o.offset && (virt == o.virt || (virt && o.virt && *virt == *o.virt));
+    }
+};
+
+static place base_place(const place &p, const __base_class_type_info &b)
 {
-    long offset = offset_flags >> __base_class_type_info::__offset_shift;
-    if (offset_flags & __base_class_type_info::__virtual_mask) {
-        const char *vtable = *reinterpret_cast<const char *const *>(obj);
+    long offset = b.__offset_flags >> __base_class_type_info::__offset_shift;
+    bool is_virtual = b.__offset_flags & __base_class_type_info::__virtual_mask;
+    if (!p.obj) return is_virtual ? place{nullptr, b.__base_type, 0} : place{nullptr, p.virt, p.offset + offset};
+    if (is_virtual) {
+        const char *vtable = *reinterpret_cast<const char *const *>(p.obj);
         offset = *reinterpret_cast<const ptrdiff_t *>(vtable + offset);
     }
-    return obj + offset;
+    return place{p.obj + offset, nullptr, 0};
 }
 
-// Search the class `type` at `obj` for a public base of type `target`;
-// `obj` may be null (only whether there is one is asked, with no virtual
-// bases to read). Returns the first one found.
-static bool find_public_base(const __class_type_info *type, const char *obj, const std::type_info *target,
-                             const char **found)
+// Calls `met(place, is_public)` for every subobject of type `target` in
+// the class `type` at `p`, once for each way to it: a virtual base may be
+// met several times. `is_public`: that way goes through public bases only.
+template <class F>
+static void each_subobject(const __class_type_info *type, const place &p, const std::type_info &target, bool is_public,
+                           F &met)
 {
-    if (*type == *target) { *found = obj; return true; }
-    switch (type->kind()) {
-    case tinfo_kind::si_class: {
-        auto si = static_cast<const __si_class_type_info *>(type);
-        return find_public_base(si->__base_type, obj, target, found);
-    }
-    case tinfo_kind::vmi_class: {
+    if (*type == target) { met(p, is_public); return; }
+    if (type->kind() == tinfo_kind::si_class) {
+        each_subobject(static_cast<const __si_class_type_info *>(type)->__base_type, p, target, is_public, met);
+    } else if (type->kind() == tinfo_kind::vmi_class) {
         auto vmi = static_cast<const __vmi_class_type_info *>(type);
         for (unsigned i = 0; i < vmi->__base_count; i++) {
             const __base_class_type_info &b = vmi->__base_info[i];
-            if (!(b.__offset_flags & __base_class_type_info::__public_mask)) continue;
-            if (!obj && (b.__offset_flags & __base_class_type_info::__virtual_mask)) {
-                if (find_public_base(b.__base_type, nullptr, target, found)) return true;
-                continue;
-            }
-            const char *base = obj ? base_address(obj, b.__offset_flags) : nullptr;
-            if (find_public_base(b.__base_type, base, target, found)) return true;
+            each_subobject(b.__base_type, base_place(p, b), target,
+                           is_public && (b.__offset_flags & __base_class_type_info::__public_mask), met);
         }
-        return false;
     }
-    default:
-        return false;
+}
+
+// The one subobject that was met, when it was one.
+struct only {
+    place at{};
+    bool any = false, several = false, is_public = false;
+
+    void met(const place &p, bool pub)
+    {
+        if (!any) at = p;
+        else if (!(p == at)) several = true;
+        any = true;
+        is_public |= pub;
     }
+    bool good() const { return any && !several && is_public; }
+};
+
+// The public base of type `target` of the class `type` at `obj` (null: of
+// a null pointer, which stays one), when there is exactly one.
+static bool find_public_base(const __class_type_info *type, const char *obj, const std::type_info *target,
+                             const char **found)
+{
+    only base;
+    auto met = [&](const place &p, bool pub) { base.met(p, pub); };
+    each_subobject(type, place{obj, nullptr, 0}, *target, true, met);
+    if (base.good()) *found = base.at.obj;
+    return base.good();
 }
 
 // Pointer conversions a handler accepts: the same type with at least the
@@ -167,40 +198,6 @@ bool can_catch(const std::type_info *catch_type, const std::type_info *thrown_ty
     return false;
 }
 
-// Every subobject of type `target` in the class `type` at `obj`, reached
-// through public bases only when `public_only`; up to `max` of them.
-static int collect(const __class_type_info *type, const char *obj, const __class_type_info *target, bool public_path,
-                   const char **out, int n, int max)
-{
-    if (*type == *target && public_path) {
-        for (int i = 0; i < n; i++) if (out[i] == obj) return n;   // a virtual base met twice
-        if (n < max) out[n++] = obj;
-        return n;
-    }
-    if (type->kind() == tinfo_kind::si_class) {
-        return collect(static_cast<const __si_class_type_info *>(type)->__base_type, obj, target, public_path, out, n, max);
-    }
-    if (type->kind() == tinfo_kind::vmi_class) {
-        auto vmi = static_cast<const __vmi_class_type_info *>(type);
-        for (unsigned i = 0; i < vmi->__base_count; i++) {
-            const __base_class_type_info &b = vmi->__base_info[i];
-            bool pub = public_path && (b.__offset_flags & __base_class_type_info::__public_mask);
-            n = collect(b.__base_type, base_address(obj, b.__offset_flags), target, pub, out, n, max);
-        }
-    }
-    return n;
-}
-
-// Whether the subobject `sub` of type `sub_type` is a public base inside
-// the subobject `obj` of type `type`.
-static bool contains(const __class_type_info *type, const char *obj, const __class_type_info *sub_type, const char *sub)
-{
-    const char *found[8];
-    int n = collect(type, obj, sub_type, true, found, 0, 8);
-    for (int i = 0; i < n; i++) if (found[i] == sub) return true;
-    return false;
-}
-
 extern "C" void *__dynamic_cast(const void *src_ptr, const __class_type_info *src_type,
                                 const __class_type_info *dst_type, ptrdiff_t src2dst)
 {
@@ -211,20 +208,27 @@ extern "C" void *__dynamic_cast(const void *src_ptr, const __class_type_info *sr
     ptrdiff_t to_top = reinterpret_cast<const ptrdiff_t *>(vtable)[-2];
     const __class_type_info *whole_type = reinterpret_cast<const __class_type_info *const *>(vtable)[-1];
     const char *whole = static_cast<const char *>(src_ptr) + to_top;
-    if (*whole_type == *dst_type) return const_cast<char *>(whole);
+    const place top{whole, nullptr, 0}, src{static_cast<const char *>(src_ptr), nullptr, 0};
 
-    const char *found[8];
-    int n = collect(whole_type, whole, dst_type, true, found, 0, 8);
-    if (n == 1) return const_cast<char *>(found[0]);
-    // Several: a downcast to the one holding the source subobject.
-    const char *pick = nullptr;
-    for (int i = 0; i < n; i++) {
-        if (contains(dst_type, found[i], src_type, static_cast<const char *>(src_ptr))) {
-            if (pick) return nullptr;
-            pick = found[i];
-        }
-    }
-    return const_cast<char *>(pick);
+    // [expr.dynamic.cast]: the one object of the target type that the
+    // source is a base of, when it is a public one ...
+    only derived;
+    auto each_target = [&](const place &t, bool) {
+        bool is_base = false, pub = false;
+        auto met = [&](const place &p, bool way) { if (p == src) { is_base = true; pub |= way; } };
+        each_subobject(dst_type, t, *src_type, true, met);
+        if (is_base) derived.met(t, pub);
+    };
+    each_subobject(whole_type, top, *dst_type, true, each_target);
+    if (derived.good()) return const_cast<char *>(derived.at.obj);
+
+    // ... else, from a public base of the whole object, its one public
+    // base of the target type.
+    bool from_public = false;
+    auto each_source = [&](const place &p, bool way) { from_public |= way && p == src; };
+    each_subobject(whole_type, top, *src_type, true, each_source);
+    const char *found = nullptr;
+    return from_public && find_public_base(whole_type, whole, dst_type, &found) ? const_cast<char *>(found) : nullptr;
 }
 
 } // namespace __cxxabiv1

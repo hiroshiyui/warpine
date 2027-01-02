@@ -115,7 +115,8 @@ unsafe extern "C" fn client_proc(hwnd: sys::HWND, msg: sys::ULONG, mp1: sys::MPA
                 // The menu's Dialog item: the dialog from the resources.
                 MENU_PICKED.store(true, Ordering::Relaxed);
                 MODAL.store(true, Ordering::Relaxed);
-                DIALOG_RESULT.store(pm::dialog_box(hwnd, dialog_proc, ID_DLG), Ordering::Relaxed);
+                // SAFETY: `dialog_proc` is a dialog procedure.
+                DIALOG_RESULT.store(unsafe { pm::dialog_box(hwnd, dialog_proc, ID_DLG) }, Ordering::Relaxed);
                 let mut buf = [0u8; 260];
                 let file = pm::file_dialog(hwnd, c"Save as", true, c"C:\\RUST.TXT", &mut buf);
                 FILE_OK.store(file.is_some_and(|f| f.eq_ignore_ascii_case(b"C:\\RUST.TXT")), Ordering::Relaxed);
@@ -176,7 +177,8 @@ fn menu_checks(frame: sys::HWND) {
 /// The dialog of `controls.rc`, loaded modelessly: its items from the
 /// resources, one changed and read back.
 fn modeless_checks(frame: sys::HWND) {
-    let dialog = pm::load_dialog(frame, dialog_proc, ID_DLG);
+    // SAFETY: `dialog_proc` is a dialog procedure.
+    let dialog = unsafe { pm::load_dialog(frame, dialog_proc, ID_DLG) };
     report("WinLoadDlg: the dialog from the resources", dialog.is_some());
     let Some(dialog) = dialog else { return };
     let mut buf = [0u8; 32];
@@ -293,7 +295,8 @@ fn more_controls(client: sys::HWND) {
 pub extern "C" fn os2_main() -> u32 {
     let Some(anchor) = pm::Anchor::new() else { report("WinInitialize", false); return 1 };
     let Some(queue) = pm::Queue::new(&anchor) else { report("WinCreateMsgQueue", false); return 1 };
-    report("WinRegisterClass", anchor.register_class(c"RustPmControls", client_proc, sys::CS_SIZEREDRAW));
+    // SAFETY: `client_proc` is a window procedure.
+    report("WinRegisterClass", unsafe { anchor.register_class(c"RustPmControls", client_proc, sys::CS_SIZEREDRAW) });
     let Some((frame, client)) = pm::create_std_window_from(c"RustPmControls", c"Rust PM controls",
                                                             sys::FCF_TITLEBAR | sys::FCF_SHELLPOSITION | sys::FCF_SYSMENU | sys::FCF_SIZEBORDER
                                                                 | sys::FCF_MENU, ID_MAIN)

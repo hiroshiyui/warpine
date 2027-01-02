@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* scanf.c - Warpine's small C runtime (ADR-0101): the scanf family.
- * Conversions d i u o x X s c [ ] n % and e f g (by strtod), with widths,
- * `*` and the length modifiers hh h l ll; whitespace in the format skips
+ * Conversions d i u o x X p s c [ ] n % and a e f g (by strtod), with widths,
+ * `*` and the length modifiers hh h l ll j z t L; whitespace in the format skips
  * any whitespace, other characters must match.
  *
  * One engine reads from a source (round nine T3): a string for sscanf, a
@@ -15,9 +15,11 @@
 #include <ctype.h>
 #include <string.h>
 #include <limits.h>
+#include <stdint.h>
+#include <stddef.h>
 #include "libc_internal.h"
 
-enum { LEN_INT, LEN_CHAR, LEN_SHORT, LEN_LONG, LEN_LLONG };
+enum { LEN_INT, LEN_CHAR, LEN_SHORT, LEN_LONG, LEN_LLONG, LEN_MAX, LEN_SIZE, LEN_PTRDIFF, LEN_LDOUBLE, LEN_POINTER };
 
 /* Where the characters come from: `s` for a string, else `f`. */
 struct source {
@@ -72,6 +74,10 @@ static void store_int(va_list *ap, int len, unsigned long long v)
     case LEN_SHORT: *va_arg(*ap, short *) = (short)v; break;
     case LEN_LONG:  *va_arg(*ap, long *) = (long)v; break;
     case LEN_LLONG: *va_arg(*ap, long long *) = (long long)v; break;
+    case LEN_MAX:   *va_arg(*ap, intmax_t *) = (intmax_t)v; break;
+    case LEN_SIZE:  *va_arg(*ap, size_t *) = (size_t)v; break;
+    case LEN_PTRDIFF: *va_arg(*ap, ptrdiff_t *) = (ptrdiff_t)v; break;
+    case LEN_POINTER: *va_arg(*ap, void **) = (void *)(uintptr_t)v; break;
     default:        *va_arg(*ap, int *) = (int)v; break;
     }
 }
@@ -83,52 +89,99 @@ static int is_digit_of(int c, int base)
     return isdigit(c);
 }
 
-/* An integer's characters, at most `limit`, into tmp (NUL-ended); its
- * length. *base 0 (%i) becomes the base the prefix names. */
-static size_t take_integer(struct source *src, char *tmp, size_t limit, int *base)
+/* A number's characters, NUL-ended: in `small`, or allocated when there are
+ * more. One that finds no memory is `cut`: the conversion fails. */
+struct number {
+    char *p;
+    size_t n, cap;
+    int cut;
+    char small[128];
+};
+
+static void begin(struct number *t)
 {
-    size_t k = 0;
+    t->p = t->small;
+    t->n = 0;
+    t->cap = sizeof t->small;
+    t->cut = 0;
+}
+
+static void finish(struct number *t)
+{
+    if (t->p != t->small) free(t->p);
+}
+
+static void put(struct number *t, int c)
+{
+    if (t->n + 1 >= t->cap) {
+        size_t cap = t->cap * 2;
+        char *p = t->cut || cap < t->cap ? NULL : malloc(cap);
+        if (!p) { t->cut = 1; return; }
+        memcpy(p, t->p, t->n);
+        finish(t);
+        t->p = p;
+        t->cap = cap;
+    }
+    t->p[t->n++] = (char)c;
+}
+
+/* An integer's characters, at most `limit`, into t. *base 0 (%i) becomes
+ * the base the prefix names. */
+static void take_integer(struct source *src, struct number *t, size_t limit, int *base)
+{
     int c = get(src);
-    if (k < limit && (c == '+' || c == '-')) { tmp[k++] = (char)c; c = get(src); }
-    if (k < limit && c == '0' && (*base == 0 || *base == 16)) {
-        tmp[k++] = (char)c;
+    if (t->n < limit && (c == '+' || c == '-')) { put(t, c); c = get(src); }
+    if (t->n < limit && c == '0' && (*base == 0 || *base == 16)) {
+        put(t, c);
         c = get(src);
-        if (k < limit && (c == 'x' || c == 'X')) { tmp[k++] = (char)c; c = get(src); *base = 16; }
+        if (t->n < limit && (c == 'x' || c == 'X')) { put(t, c); c = get(src); *base = 16; }
         else if (*base == 0) *base = 8;
     }
     if (*base == 0) *base = 10;
-    while (k < limit && c != EOF && is_digit_of(c, *base)) { tmp[k++] = (char)c; c = get(src); }
+    while (!t->cut && t->n < limit && c != EOF && is_digit_of(c, *base)) { put(t, c); c = get(src); }
     unget(src, c);
-    tmp[k] = '\0';
-    return k;
+    t->p[t->n] = '\0';
 }
 
-/* A floating-point number's characters (a decimal one, or inf / nan
- * spelled out), at most `limit`, into tmp; its length. */
-static size_t take_float(struct source *src, char *tmp, size_t limit)
+/* The digits of a floating-point number of `base` and its point: c, the
+ * first character after them. */
+static int take_digits(struct source *src, struct number *t, size_t limit, int base, int c)
 {
-    size_t k = 0;
+    int point = 0;
+    while (!t->cut && t->n < limit && c != EOF) {
+        if (!point && c == (unsigned char)__libc_point()) point = 1;
+        else if (!is_digit_of(c, base)) break;
+        put(t, c);
+        c = get(src);
+    }
+    return c;
+}
+
+/* A floating-point number's characters (a decimal or hexadecimal one, or
+ * inf / nan spelled out), at most `limit`, into t. */
+static void take_float(struct source *src, struct number *t, size_t limit)
+{
     int c = get(src);
-    if (k < limit && (c == '+' || c == '-')) { tmp[k++] = (char)c; c = get(src); }
+    if (t->n < limit && (c == '+' || c == '-')) { put(t, c); c = get(src); }
     if (c != EOF && isalpha(c) && c != 'e' && c != 'E') {
-        while (k < limit && c != EOF && isalpha(c)) { tmp[k++] = (char)c; c = get(src); }
+        while (!t->cut && t->n < limit && c != EOF && isalpha(c)) { put(t, c); c = get(src); }
     } else {
-        while (k < limit && c != EOF && isdigit(c)) { tmp[k++] = (char)c; c = get(src); }
-        if (k < limit && c == (unsigned char)__libc_point()) {
-            tmp[k++] = (char)c;
+        int base = 10;
+        if (t->n < limit && c == '0') {
+            put(t, c);
             c = get(src);
-            while (k < limit && c != EOF && isdigit(c)) { tmp[k++] = (char)c; c = get(src); }
+            if (t->n < limit && (c == 'x' || c == 'X')) { put(t, c); c = get(src); base = 16; }
         }
-        if (k < limit && (c == 'e' || c == 'E')) {
-            tmp[k++] = (char)c;
+        c = take_digits(src, t, limit, base, c);
+        if (t->n < limit && (base == 16 ? c == 'p' || c == 'P' : c == 'e' || c == 'E')) {
+            put(t, c);
             c = get(src);
-            if (k < limit && (c == '+' || c == '-')) { tmp[k++] = (char)c; c = get(src); }
-            while (k < limit && c != EOF && isdigit(c)) { tmp[k++] = (char)c; c = get(src); }
+            if (t->n < limit && (c == '+' || c == '-')) { put(t, c); c = get(src); }
+            while (!t->cut && t->n < limit && c != EOF && isdigit(c)) { put(t, c); c = get(src); }
         }
     }
     unget(src, c);
-    tmp[k] = '\0';
-    return k;
+    t->p[t->n] = '\0';
 }
 
 /* A %[ set: the format after '[', its characters marked in `in`; where
@@ -158,7 +211,6 @@ static int scan(struct source *src, const char *fmt, va_list args)
     va_list ap;
     va_copy(ap, args);
     int assigned = 0, converted_any = 0;
-    char tmp[128];
 
     for (; *fmt; fmt++) {
         if (isspace((unsigned char)*fmt)) {
@@ -182,6 +234,10 @@ static int scan(struct source *src, const char *fmt, va_list args)
             width = width > (INT_MAX - 9) / 10 ? INT_MAX : width * 10 + (*fmt - '0');
         if (*fmt == 'h') { len = LEN_SHORT; if (*++fmt == 'h') { len = LEN_CHAR; fmt++; } }
         else if (*fmt == 'l') { len = LEN_LONG; if (*++fmt == 'l') { len = LEN_LLONG; fmt++; } }
+        else if (*fmt == 'j') { len = LEN_MAX; fmt++; }
+        else if (*fmt == 'z') { len = LEN_SIZE; fmt++; }
+        else if (*fmt == 't') { len = LEN_PTRDIFF; fmt++; }
+        else if (*fmt == 'L') { len = LEN_LDOUBLE; fmt++; }
         char conv = *fmt;
         if (!conv) break;
 
@@ -226,18 +282,24 @@ static int scan(struct source *src, const char *fmt, va_list args)
         }
 
         /* Numbers: their characters (at most `width`), then converted. */
-        size_t limit = width ? (size_t)width : sizeof tmp - 1;
-        if (limit > sizeof tmp - 1) limit = sizeof tmp - 1;
-        char *end;
-        size_t taken;
-        if (conv == 'e' || conv == 'f' || conv == 'g' || conv == 'E' || conv == 'G') {
-            taken = take_float(src, tmp, limit);
-            double d = strtod(tmp, &end);
-            if (end == tmp) { retreat(src, taken); break; }
-            if (!suppress) {
-                if (len == LEN_LONG) *va_arg(ap, double *) = d;
-                else *va_arg(ap, float *) = (float)d;
-                assigned++;
+        size_t limit = width ? (size_t)width : SIZE_MAX;
+        struct number t;
+        char *end = NULL;
+        int ok;
+        begin(&t);
+        if (strchr("aefgAEFG", conv)) {
+            take_float(src, &t, limit);
+            if (len == LEN_LDOUBLE) {
+                long double d = strtold(t.p, &end);
+                ok = end != t.p && !t.cut;
+                if (ok && !suppress) *va_arg(ap, long double *) = d;
+            } else {
+                double d = strtod(t.p, &end);
+                ok = end != t.p && !t.cut;
+                if (ok && !suppress) {
+                    if (len == LEN_LONG) *va_arg(ap, double *) = d;
+                    else *va_arg(ap, float *) = (float)d;
+                }
             }
         } else {
             int base;
@@ -246,16 +308,21 @@ static int scan(struct source *src, const char *fmt, va_list args)
             case 'i': base = 0; break;
             case 'o': base = 8; break;
             case 'x': case 'X': base = 16; break;
+            /* What %p of printf writes: 0x and hexadecimal digits. */
+            case 'p': base = 16; len = LEN_POINTER; break;
             default: va_end(ap); return assigned;
             }
             int signed_conv = conv == 'd' || conv == 'i';
-            taken = take_integer(src, tmp, limit, &base);
-            unsigned long long v = signed_conv ? (unsigned long long)strtoll(tmp, &end, base)
-                                               : strtoull(tmp, &end, base);
-            if (end == tmp) { retreat(src, taken); break; }
-            if (!suppress) { store_int(&ap, len, v); assigned++; }
+            take_integer(src, &t, limit, &base);
+            unsigned long long v = signed_conv ? (unsigned long long)strtoll(t.p, &end, base)
+                                               : strtoull(t.p, &end, base);
+            ok = end != t.p && !t.cut;
+            if (ok && !suppress) store_int(&ap, len, v);
         }
-        retreat(src, taken - (size_t)(end - tmp));
+        retreat(src, ok ? t.n - (size_t)(end - t.p) : t.n);
+        finish(&t);
+        if (!ok) break;
+        if (!suppress) assigned++;
         converted_any = 1;
     }
     va_end(ap);

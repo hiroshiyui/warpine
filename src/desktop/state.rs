@@ -358,7 +358,7 @@ mod tests {
     fn a_record_of_too_much_still_reads_back() {
         let mut s = sample();
         let n = MAX_STRINGS as u32 + 10;
-        s.tables.strings = (1..=n).map(|h| (h, 1, b"x".to_vec())).collect();
+        s.tables.strings = (1..=n).map(|h| (h, 1, format!("s{h}").into_bytes())).collect();
         s.tables.next_string = n + 1;
         s.tables.held = [1, n].map(|handle| Held { by: HeldBy::Unnamed, string: true, handle, count: 1 }).into();
         let back = SessionState::decode(&s.encode()).unwrap();

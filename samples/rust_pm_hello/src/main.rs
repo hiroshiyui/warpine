@@ -68,7 +68,8 @@ pub extern "C" fn os2_main() -> u32 {
     report("WinInitialize", true);
     let Some(queue) = pm::Queue::new(&anchor) else { report("WinCreateMsgQueue", false); return 1 };
     report("WinCreateMsgQueue", true);
-    report("WinRegisterClass", anchor.register_class(c"RustPmHello", client_proc, sys::CS_SIZEREDRAW));
+    // SAFETY: `client_proc` is a window procedure.
+    report("WinRegisterClass", unsafe { anchor.register_class(c"RustPmHello", client_proc, sys::CS_SIZEREDRAW) });
     let title = c"Rust on PM";
     let Some((frame, client)) = pm::create_std_window(c"RustPmHello", title,
                                                        sys::FCF_TITLEBAR | sys::FCF_SHELLPOSITION | sys::FCF_SYSMENU | sys::FCF_SIZEBORDER | sys::FCF_TASKLIST)

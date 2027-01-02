@@ -683,6 +683,27 @@ static void test_scanf_streams(void)
     check(sscanf("0x1F 017", "%i %i", &a, &b) == 2 && a == 31 && b == 15
           && sscanf("[^]]", "[%[^]]]", set) == 1 && !strcmp(set, "^"), "sscanf's %i bases and a negated set");
     check(sscanf("", "%d", &a) == EOF && sscanf("x", "%d", &a) == 0, "sscanf: EOF at the end, 0 on no match");
+    {
+        static char digits[400];
+        long long wide = 0;
+        size_t size = 0;
+        ptrdiff_t diff = 0;
+        intmax_t max = 0;
+        long double ld = 0;
+        void *ptr = NULL, *back = NULL;
+        float f = 0;
+        memset(digits, '0', 300);
+        strcpy(digits + 300, "42 7");
+        check(sscanf(digits, "%lld %d", &wide, &a) == 2 && wide == 42 && a == 7
+              && sscanf(digits, "%lf %d", &d, &a) == 2 && d == 42.0 && a == 7, "sscanf reads a number of any length whole");
+        check(sscanf("5 -6 7 0.5", "%zu %td %jd %Lf", &size, &diff, &max, &ld) == 4 && size == 5 && diff == -6 && max == 7
+              && ld == 0.5L, "sscanf's z t j and L");
+        ptr = digits;
+        char at[24];
+        snprintf(at, sizeof at, "%p", ptr);
+        check(sscanf(at, "%p", &back) == 1 && back == ptr && sscanf("0x1.8p1z", "%a%c", &f, chars) == 2 && f == 3.0f
+              && chars[0] == 'z' && sscanf("2.5", "%F", &f) == 1 && f == 2.5f, "sscanf's %p, %a and %F");
+    }
 
     const char *path = "C:\\SCANF.TXT", *other = "C:\\FREOPEN.TXT";
     FILE *f = fopen(path, "w");

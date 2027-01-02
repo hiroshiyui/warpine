@@ -256,6 +256,7 @@ static MRESULT EXPENTRY drawer_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp
         WinSendMsg( menu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( TR( "~Remove from drawer" ) ) );
         /* By handle: the drawer may change while the menu is open. */
         WinSetWindowULong( hwnd, QW_DRAWER_BTN + sizeof( ULONG ), d->drawers[b * DRAWER_MAX + k] );
+        wrp_wps_popup( menu );
         WinPopupMenu( hwnd, hwnd, menu, SHORT1FROMMP( mp1 ), SHORT2FROMMP( mp1 ), 0, PU_NONE | PU_MOUSEBUTTON1 | PU_KEYBOARD );
         return( (MRESULT)TRUE );
     }
@@ -481,6 +482,7 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         /* The button's object, by handle: the buttons may change while the
          * menu is open (code review 2026-12-12). */
         WinSetWindowULong( hwnd, sizeof( PVOID ), i < d->count ? d->handles[i] : 0 );
+        wrp_wps_popup( menu );
         WinPopupMenu( hwnd, hwnd, menu, SHORT1FROMMP( mp1 ), SHORT2FROMMP( mp1 ), 0, PU_NONE | PU_MOUSEBUTTON1 | PU_KEYBOARD );
         return( (MRESULT)TRUE );
     }

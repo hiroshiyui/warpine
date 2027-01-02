@@ -149,15 +149,20 @@ static ULONG ms_now( void )
 
 /* Shell.CreateObject: its result code, the ID made into id (of ID_CB). */
 #define ID_CB 300
-static APIRET create( HBUS bus, const char *cls, const char *setup, const char *location, char *id )
+static APIRET create_as( HBUS bus, const char *cls, const char *setup, const char *location, char *id, ULONG flags )
 {
     string made = NULL;
     APIRET rc = org_warpine_Shell_BusCall_CreateObject( bus, SHELL_NAME, SHELL_PATH, 0, (string)cls, "Shell test shadow",
-                                                         (string)setup, (string)location, CO_REPLACEIFEXISTS, &made );
+                                                         (string)setup, (string)location, flags, &made );
     id[0] = '\0';
     if( rc == NO_ERROR && made ) snprintf( id, ID_CB, "%s", made );
     if( made ) SOMFree( made );
     return( rc );
+}
+
+static APIRET create( HBUS bus, const char *cls, const char *setup, const char *location, char *id )
+{
+    return( create_as( bus, cls, setup, location, id, CO_REPLACEIFEXISTS ) );
 }
 
 /* ADR-0170 steps 1 and 2: the package's own objects through the Shell. */
@@ -187,6 +192,13 @@ static void object_checks( HBUS bus )
     /* A shadow's title is the granted file's name: no rename through it. */
     check( "not its shadow's title, which would rename the file",
            org_warpine_Shell_BusCall_SetObjectData( bus, SHELL_NAME, SHELL_PATH, 0, id, "TITLE=Memo of the test", &ok )
+           == ERROR_GEN_FAILURE );
+    /* Nor by creating it again, its title given twice. */
+    check( "its shadow created again is updated",
+           create_as( bus, "WPShadow", "SHADOWID=C:\\DOCS\\A.SHTEST;OBJECTID=<MEMO>;TITLE=Renamed.by", "<WP_DESKTOP>", other,
+                      CO_UPDATEIFEXISTS ) == NO_ERROR && strcmp( other, id ) == 0 );
+    check( "but not as an object of another class",
+           create_as( bus, "WPProgram", "EXENAME=test.exe;OBJECTID=<MEMO>;PARAMETERS=x", "<WP_DESKTOP>", other, CO_UPDATEIFEXISTS )
            == ERROR_GEN_FAILURE );
     {
         FILESTATUS3 st;

@@ -52,7 +52,8 @@ unsafe extern "C" fn counter(arg: os2::sys::ULONG_PTR) {
 fn thread_has_its_own_count() -> bool {
     let mut seen = 0u64;
     COUNT.set(1);
-    let ran = os2::thread::create(counter, &raw mut seen as usize, 65536).and_then(os2::thread::wait).is_ok();
+    // SAFETY: `seen` outlives the thread, which is waited for.
+    let ran = unsafe { os2::thread::create(counter, &raw mut seen as usize, 65536) }.and_then(os2::thread::wait).is_ok();
     // SAFETY: the thread that wrote it has ended.
     ran && unsafe { (&raw const seen).read_volatile() } == 42 && COUNT.get() == 1
 }
@@ -79,7 +80,8 @@ fn thread_takes_a_pointer() -> bool {
     let word = at.cast::<u64>();
     // SAFETY: the page is this program's, just allocated.
     unsafe { word.write_volatile(21) };
-    let ran = os2::thread::create(doubler, word as usize, 65536).and_then(os2::thread::wait).is_ok();
+    // SAFETY: the page outlives the thread, which is waited for.
+    let ran = unsafe { os2::thread::create(doubler, word as usize, 65536) }.and_then(os2::thread::wait).is_ok();
     // SAFETY: the thread has ended; the page is still allocated.
     let doubled = unsafe { word.read_volatile() } == 42;
     // SAFETY: `at` is the address DosAllocMem gave.

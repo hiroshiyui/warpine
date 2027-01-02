@@ -490,13 +490,17 @@ static int object_class( HOBJECT h )
 }
 
 /* Checks a package's setup string `setup` for an object of class `cls`
- * (FOR_SHADOW or FOR_PROGRAM) and writes the one the Shell gives (`out`,
+ * (FOR_SHADOW or FOR_PROGRAM; `creating`: NOT_CREATED when it is there,
+ * CREATED, or UPDATED by being created again) and writes the one the Shell gives (`out`,
  * SETUP_MAX): only package_keys of that class, an OBJECTID made its own
  * (into `id`, ID_MAX; when `creating`, one is made when none is given), a
  * SHADOWID naming its own object or a file its grants or data folder hold,
  * an EXENAME naming the package's own program (written as its .WAP in
  * C:\WARPINE\APPS) or another of its programs (written as its path
  * through the .WAP). NULL when allowed, else why not. */
+#define NOT_CREATED  0
+#define CREATED      1
+#define UPDATED      2
 static const char *package_setup( const char *pkg, const char *setup, int cls, int creating, char *out, char *id )
 {
     char   buf[SETUP_MAX], *item, *next;
@@ -521,7 +525,9 @@ static const char *package_setup( const char *pkg, const char *setup, int cls, i
         if( package_keys[known].yes_only && !same_text( value, "YES", 4 ) ) return( "a style a package may only set" );
         /* A shadow's title is its object's name: changing it renames the
          * object (wpSetTitle), which a package's grant may only let it
-         * read. At creation it names the shadow alone. */
+         * read. At creation it names the shadow alone; created again, it
+         * keeps the title it has. */
+        if( creating == UPDATED && cls == FOR_SHADOW && strcmp( package_keys[known].key, "TITLE" ) == 0 ) continue;
         if( !creating && cls == FOR_SHADOW && strcmp( package_keys[known].key, "TITLE" ) == 0 )
             return( "a shadow's title is its object's name" );
         if( strcmp( package_keys[known].key, "OBJECTID" ) == 0 ) {
@@ -654,8 +660,9 @@ SOM_Scope string SOMLINK wrpshl_CreateObject( org_warpine_Shell *somSelf, Enviro
     const char *pkg = caller_package(), *why = NULL;
     static char made_setup[SETUP_MAX];
     char        id[ID_MAX] = "";
-    HOBJECT     h, there;
+    HOBJECT     h, there = NULLHANDLE;
     WPObject   *obj;
+    int         cls = strcmp( className, "WPProgram" ) == 0 ? FOR_PROGRAM : FOR_SHADOW;
     (void)somSelf;
     if( !pkg ) {
         /* A program outside packages: as WinCreateObject; its OBJECTID. */
@@ -672,9 +679,16 @@ SOM_Scope string SOMLINK wrpshl_CreateObject( org_warpine_Shell *somSelf, Enviro
     else if( strcmp( location, "<WP_DESKTOP>" ) != 0 && strcmp( location, "<WP_TOOLS>" ) != 0 )
         why = "a package's objects go on the desktop or in Productivity";
     else if( flags > CO_UPDATEIFEXISTS ) why = "unknown flags";
-    else why = package_setup( pkg, setup, strcmp( className, "WPProgram" ) == 0 ? FOR_PROGRAM : FOR_SHADOW, 1, made_setup, id );
+    else why = package_setup( pkg, setup, cls, CREATED, made_setup, id );
     if( !why && ( there = WinQueryObject( id ) ) != NULLHANDLE && !owned_by( id, pkg ) ) why = "an object ID not the package's own";
     if( !why && !there && owned_count( pkg ) >= PKG_OBJECTS ) why = "the package keeps 64 objects already";
+    if( !why && there && flags == CO_UPDATEIFEXISTS ) {
+        /* The object that is there is set up: by its own class, whatever
+         * this call names, and a shadow's title is its object's. */
+        if( object_class( there ) != cls ) why = "the object is of another class";
+        else why = package_setup( pkg, setup, cls, UPDATED, made_setup, id );
+        if( cls == FOR_SHADOW ) title = "";
+    }
     if( why ) {
         refuse( ev, "create", className, pkg, why );
         return( answer_string( "" ) );
@@ -700,7 +714,7 @@ SOM_Scope boolean SOMLINK wrpshl_SetObjectData( org_warpine_Shell *somSelf, Envi
     (void)somSelf;
     if( pkg ) {
         if( !may_touch( id, pkg, h ) ) why = "an object not the package's own";
-        else why = package_setup( pkg, setup, object_class( h ), 0, made_setup, unused );
+        else why = package_setup( pkg, setup, object_class( h ), NOT_CREATED, made_setup, unused );
         if( why ) {
             refuse( ev, "set", id, pkg, why );
             return( FALSE );
