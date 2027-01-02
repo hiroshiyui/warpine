@@ -56,7 +56,11 @@ Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Wind
 **Typography:** the embedded IBM Plex families and CJK text in four DBCS codepages.
 
 <details>
-<summary>More screenshots (24)</summary>
+<summary>More screenshots (26)</summary>
+
+![A menu bar in two rows with a picture and a coloured field the program draws, and its File menu open in three columns with a picture, a check mark and a separator](doc/screenshots/pm_menulook.png)
+
+**Menus with all their styles** (ADR-0249): bitmaps, several rows and columns, framed items, and items the program draws itself.
 
 ![Animation: moveme.txt dragged from one Workplace Shell folder view into another](doc/screenshots/wps_folder_drag.webp)
 
@@ -77,6 +81,10 @@ Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Wind
 ![The help viewer showing a panel with underlined links under its menu bar](doc/screenshots/pm_helpview.png)
 
 **The help viewer:** INF / HLP panels, links, search, contents and index.
+
+![A help panel whose text the program made: coloured and larger words, links, a list of threads and memory, a picture, and a row of push buttons below](doc/screenshots/pm_ddf.png)
+
+**Help text a program makes** while it runs (ADR-0254), and the help file's own push buttons.
 
 ![The Text Editor showing the Universal Declaration of Human Rights, with its toolbar](doc/screenshots/textedit.png)
 
@@ -163,7 +171,7 @@ Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Wind
 - **HiDPI** — the pointer and small icons are still enlarged pels.
 - **Games and video** — Vulkan 1.3 for WE programs draws and computes, without extensions beyond its windows; OpenGL ES 3.2 draws for them too; OpenGL 1.1 with GLU and PGL draws for both kinds of programs, without colour-index modes; no DIVE. Printing makes PDF files only.
 
-_Captured between 2026-12-13 and 2027-01-01._
+_Captured between 2026-12-13 and 2027-01-02._
 <!-- screenshots:end -->
 
 ## Key features

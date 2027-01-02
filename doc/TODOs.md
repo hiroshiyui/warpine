@@ -369,6 +369,7 @@ stage 7, the on-screen keyboard)
 - [ ] **A character typed at a terminal is not turned into the program's codepage**: output is UTF-8 there, input goes in as it is (`é` at codepage 437 is two characters).
 - [ ] **A child in another codepage than its parent's** (a `--utf8` program started from CMD at 437): its output is shown in the parent's codepage.
 
+- [ ] **`DEVESC_ENDDOC` without `DEVESC_STARTDOC`** writes a print job (full review, 2027-01-02, suspected only): find what the reference says of it.
 - [ ] **MCI, what is left** (full review, 2027-01-02): a play or stop leaves the position where the play began, so that the next play repeats it; the MMPM/2 reference lets it go on from there.
   `MCI_TO_START` / `MCI_TO_END` of `MCI_SEEK` and the time formats of `MCI_SET` are taken without effect.
 - [ ] **Recording**:

@@ -1245,7 +1245,7 @@ What a program may count on in a later Warpine (ADR-0243). Every call and every 
 
 A fourth, **retired**, is for a call of Warpine's own that has ended: no header declares it and `DosQueryProcAddr` does not find it. A program that needs it still starts, and the call answers `ERROR_NOT_SUPPORTED` (ADR-0246).
 
-**Until 1.0.0 the marks are the goal.** A minor version may still change anything, and a call that is not robust and sound by 1.0.0 is released as provisional.
+**Since 0.10.0 what is stable is frozen,** as a trial of 1.0.0: it changes only for the two reasons below. A stable call that the trial shows not to be robust and sound is released in 1.0.0 as provisional.
 
 - **Stable covers** the module, name and ordinal; the prototype, the constants' values and the structures' layouts at both widths; the behaviour this manual describes, error codes included; and for WE programs the format, the calling convention, the data model and the rules on where memory and code may lie ([The WE Platform](#the-we-platform)).
 - **It is written down.**

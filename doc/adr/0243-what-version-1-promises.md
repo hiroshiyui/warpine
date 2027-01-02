@@ -175,3 +175,9 @@ A name's type is written resolved (`HWND` is `u32`), so a changed typedef shows 
 **Left out:** `const` or `volatile` of a pointer itself, a prototype's parameter names, what a C header says to C++ alone, and which C++ header declares a name.
 
 **Tests:** `record_cxx.rs`'s `a_text_is_tidied_without_touching_its_strings`, `a_change_of_a_cxx_header_shows`; `samples/uni_test` as a 32-bit and a WE program.
+
+## Addendum (2027-01-02): 0.10.0 is the trial
+
+Decision 8 let any minor version before 1.0.0 change anything. From 0.10.0 on, what is stable changes only for the two reasons of decision 7, as if 1.0.0 were out, so that a fault in the promise shows before it is given for good.
+A stable call that turns out not to be robust and sound may still become provisional in 1.0.0; after that no call can.
+What is provisional or private is as free as before.
