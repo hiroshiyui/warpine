@@ -1014,6 +1014,15 @@ pub struct OS2Queue {
     pub cond_lock: Arc<Mutex<bool>>,
 }
 
+/// What a closed queue handle stood for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ClosedQueue {
+    /// This process's own, which leaves the session's table.
+    Own { name: String, serial: u64 },
+    /// Another process's.
+    Remote,
+}
+
 pub struct QueueManager {
     queues: HashMap<u32, Arc<Mutex<OS2Queue>>>,
     /// Queues of other processes opened here (`queue_remote.rs`): their
@@ -1102,11 +1111,13 @@ impl QueueManager {
     pub fn get_remote(&self, h: u32) -> Option<Arc<super::queue_remote::RemoteQueue>> {
         self.remote.get(&h).cloned()
     }
-    /// Close handle `h`: the name of the queue it closed when it was this
-    /// process's own (to leave the session's table), else empty.
-    pub fn close(&mut self, h: u32) -> Option<String> {
-        if let Some(q) = self.queues.remove(&h) { return Some(q.lock_or_recover().name.clone()); }
-        self.remote.remove(&h).map(|_| String::new())
+    /// Close handle `h`; None when there is none.
+    pub fn close(&mut self, h: u32) -> Option<ClosedQueue> {
+        if let Some(q) = self.queues.remove(&h) {
+            let q = q.lock_or_recover();
+            return Some(ClosedQueue::Own { name: q.name.clone(), serial: q.serial });
+        }
+        self.remote.remove(&h).map(|_| ClosedQueue::Remote)
     }
     pub fn find_by_name(&self, name: &str) -> Option<u32> {
         for (&h, q_arc) in &self.queues {

@@ -98,6 +98,10 @@ impl Links<'_> {
     }
 }
 
+/// A module whose imports are being mapped: those left to look at, and the
+/// ones found.
+struct Importing { importer: Importer, left: std::vec::IntoIter<String>, found: Vec<(String, u32)> }
+
 impl FixupHost for Links<'_> {
     fn import(&self, lx: &LxFile, target: &FixupTarget) -> Result<Option<u32>, String> {
         let (module, entry) = (missing::module_of(lx, target), missing::entry_of(lx, target));
@@ -125,26 +129,43 @@ impl<'a> LoadSet<'a> {
     /// found but refused (a damaged file, the other width, a resource past
     /// its object) fails the load, which names it; one not found is told
     /// of with what is imported from it (`check_imports`).
+    ///
+    /// However long a chain of files is, it takes no more of the stack.
     fn map_imports(&mut self, importer: Importer, imported: &[String]) -> Result<Vec<(String, u32)>, DllLoadError> {
-        let mut imports = Vec::new();
         // Each once (lx_image.rs, fuzzed as loader_image).
-        for name in modules_to_load(imported, is_builtin_module) {
-            let handle = if let Some(loaded) = self.hold(&name) {
-                loaded
+        let open = |importer, imported: &[String]| Importing { importer, left: modules_to_load(imported, is_builtin_module).into_iter(), found: Vec::new() };
+        let mut above = Vec::new();
+        let mut now = open(importer, imported);
+        loop {
+            let Some(name) = now.left.next() else {
+                if let Importer::Module(at) = now.importer { self.has_imports(at, &now.found); }
+                match above.pop() { Some(importing) => now = importing, None => return Ok(now.found) }
+                continue;
+            };
+            if let Some(loaded) = self.hold(&name) {
+                now.found.push((name, loaded));
             } else if let Some(m) = self.modules.iter_mut().find(|m| m.dll.name == name) {
                 m.dll.ref_count += 1;
-                m.dll.handle
+                now.found.push((name, m.dll.handle));
+            } else if let Some(file) = self.loader.find_dll_path(&name) {
+                let at = self.map(&name, &file, now.importer)
+                    .map_err(|e| self.told(now.importer, of_import(&self.name_of(now.importer), &name, e)))?;
+                let m = &self.modules[at];
+                now.found.push((name, m.dll.handle));
+                let importing = open(Importer::Module(at), &m.lx.imported_modules);
+                above.push(std::mem::replace(&mut now, importing));
             } else {
-                let owner = self.name_of(importer);
-                let Some(file) = self.loader.find_dll_path(&name) else {
-                    debug!("'{owner}': dependency '{name}' not found on host");
-                    continue;
-                };
-                self.map(&name, &file, importer).map_err(|e| of_import(&owner, &name, e))?
-            };
-            imports.push((name, handle));
+                debug!("'{}': dependency '{name}' not found on host", self.name_of(now.importer));
+            }
         }
-        Ok(imports)
+    }
+
+    /// Every module that `at` imports is mapped, or in the middle of it.
+    fn has_imports(&mut self, at: usize, found: &[(String, u32)]) {
+        let m = &mut self.modules[at];
+        m.dll.imports = found.iter().map(|&(_, h)| h).collect();
+        m.imports = found.iter().cloned().collect();
+        self.order.push(at);
     }
 
     fn name_of(&self, importer: Importer) -> String {
@@ -152,6 +173,17 @@ impl<'a> LoadSet<'a> {
             Importer::Load | Importer::Program => "the program".into(),
             Importer::Module(at) => self.modules[at].dll.name.clone(),
         }
+    }
+
+    /// `error` of a module that `importer` needs, as those that led to it
+    /// import one another.
+    fn told(&self, mut importer: Importer, mut error: DllLoadError) -> DllLoadError {
+        while let Importer::Module(at) = importer {
+            importer = self.modules[at].importer;
+            if matches!(importer, Importer::Load) { break; }
+            error = of_import(&self.name_of(importer), &self.modules[at].dll.name, error);
+        }
+        error
     }
 
     /// Loaded module `name`, if there is one: one use more, the load's.
@@ -163,8 +195,8 @@ impl<'a> LoadSet<'a> {
         Some(handle)
     }
 
-    /// Map module `name` (in capitals) from `file`, and those it imports.
-    fn map(&mut self, name: &str, file: &ModuleFile, importer: Importer) -> Result<u32, DllLoadError> {
+    /// Map module `name` (in capitals) from `file`: which of `modules` it is.
+    fn map(&mut self, name: &str, file: &ModuleFile, importer: Importer) -> Result<usize, DllLoadError> {
         info!("DLL load: '{name}' from '{file}'");
         let (mut reader, lx) = self.loader.read_dll(name, file)?;
         let (object_bases, object_bytes) = self.loader.place_objects(name, &lx)?;
@@ -177,7 +209,7 @@ impl<'a> LoadSet<'a> {
         };
         debug!("DLL '{name}': {} exports, INITTERM entry {:x?}", dll.exports_by_ordinal.len(), dll.initterm_addr);
         // In the load from here on: what fails gives its memory back.
-        let (at, handle) = (self.modules.len(), dll.handle);
+        let at = self.modules.len();
         let os2_path = self.loader.path_of_module(name, file);
         self.modules.push(Mapped { dll: LoadedDll { object_bases, ..dll }, lx, object_bytes, file: file.clone(), os2_path, tls_start: None, imports: Imports::new(), importer });
         let m = &self.modules[at];
@@ -187,29 +219,15 @@ impl<'a> LoadSet<'a> {
                     .map_err(|e| DllLoadError::new(ERROR_BAD_FORMAT, format!("{file}: {e}")))?;
             }
         }
-        drop(reader);
-
-        let imported = m.lx.imported_modules.clone();
-        let imports = self.map_imports(Importer::Module(at), &imported)?;
-        let m = &mut self.modules[at];
-        m.dll.imports = imports.iter().map(|&(_, h)| h).collect();
-        m.imports = imports.into_iter().collect();
-        self.order.push(at);
-        Ok(handle)
+        Ok(at)
     }
 
     /// Link every module of the load. An error is told as the modules that
     /// led to it import one another.
     fn link(&mut self) -> Result<(), DllLoadError> {
         for i in 0..self.order.len() {
-            let mut at = self.order[i];
-            let Err(mut error) = self.link_module(at) else { continue };
-            loop {
-                let m = &self.modules[at];
-                if matches!(m.importer, Importer::Load) { return Err(error); }
-                error = of_import(&self.name_of(m.importer), &m.dll.name, error);
-                match m.importer { Importer::Module(by) => at = by, _ => return Err(error) }
-            }
+            let at = self.order[i];
+            self.link_module(at).map_err(|e| self.told(Importer::Module(at), e))?;
         }
         Ok(())
     }
@@ -351,7 +369,9 @@ impl Loader {
             }
         }
         let mut load = LoadSet::new(self);
-        let handle = load.map(&name, file, Importer::Load)?;
+        let at = load.map(&name, file, Importer::Load)?;
+        let (handle, imported) = (load.modules[at].dll.handle, load.modules[at].lx.imported_modules.clone());
+        load.map_imports(Importer::Module(at), &imported)?;
         load.link()?;
         load.register();
         Ok(handle)
@@ -521,7 +541,38 @@ mod tests {
             assert!(modules.find_by_name("PAIRA").is_none() && modules.find_by_name("PAIRB").is_none() && !modules.has_pending_init());
             drop(modules);
             assert_eq!(next_page(&l), before);
+            // The other way round PAIRA is linked already, its code no
+            // longer to be written, when PAIRB cannot be.
+            assert_eq!(load(&l, "PAIRB").map_err(|e| e.rc), Err(rc));
+            assert_eq!(next_page(&l), before);
+            const BOTH: u32 = 16 * TILE_SIZE;
+            let at = l.shared.mem_mgr.lock_or_recover().alloc(BOTH).unwrap();
+            assert_eq!(at, before);
+            assert!(l.guest_write_bytes(at, &vec![1; BOTH as usize]).is_some(), "memory as any other");
         }
+    }
+
+    /// A chain of files, each importing the next, however long, needs no
+    /// more of the stack.
+    #[test]
+    fn a_long_chain_of_imports_loads() {
+        const LONG: usize = 400;
+        const SMALL_STACK: usize = 512 * 1024;
+        let Some((l, dir)) = beside_a_pair(|_| ()) else { return };
+        let file = std::fs::read(dir.path().join("paira.dll")).unwrap();
+        let at = file.windows(6).position(|w| w == b"\x05PAIRB").expect("its import") + 1;
+        for n in 0..LONG {
+            let mut link = file.clone();
+            link[at..at + 5].copy_from_slice(format!("L{:04}", n + 1).as_bytes());
+            std::fs::write(dir.path().join(format!("L{n:04}.DLL")), link).unwrap();
+        }
+        std::thread::scope(|s| {
+            let loads = std::thread::Builder::new().stack_size(SMALL_STACK).spawn_scoped(s, || load(&l, "L0000").map_err(|e| e.to_string()));
+            loads.unwrap().join().unwrap().expect("loads");
+        });
+        let mut modules = l.shared.dll_mgr.lock_or_recover();
+        assert_eq!(modules.take_pending_init().len(), LONG);
+        assert!(modules.find_by_name(&format!("L{:04}", LONG - 1)).is_some());
     }
 
     /// What was loaded before keeps its uses when a load that imports it

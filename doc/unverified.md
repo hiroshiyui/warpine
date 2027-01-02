@@ -501,7 +501,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **Reading a queue:**
   `hevSem` that is no event semaphore is `ERROR_INVALID_PARAMETER`; the first one given stays the queue's until it is closed, then another may take its place; `ERROR_QUE_PREV_AT_END` also from a peek that may wait.
 - **Named pipes** (what the reference leaves open or says twice):
-  - `DosResetBuffer` whose reader closes without reading all is `ERROR_DISCARDED`, and `ERROR_PIPE_NOT_CONNECTED` when the server disconnects; an anonymous pipe is not waited for;
+  - `DosResetBuffer` whose reader closes without reading all is `ERROR_DISCARDED`, and `ERROR_PIPE_NOT_CONNECTED` when the server disconnects; an end that several programs share has read what one of them took; an anonymous pipe is not waited for;
   - a call that waits on an end whose last handle another thread closes is `ERROR_INVALID_HANDLE` (`DosConnectNPipe`: `ERROR_BAD_PIPE`, as its page says);
   - `DosPeekNPipe` on a server's end without a client succeeds and tells the state, and `DosSetNPipeSem` takes such an end;
   - `DosCallNPipe`'s timeout is `ERROR_INTERRUPT` with every instance in use, `ERROR_PIPE_BUSY` with none that listens;

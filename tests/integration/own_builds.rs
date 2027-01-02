@@ -682,7 +682,7 @@ fn test_we_dll_circle(compiler: &str) {
     assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     for (program, want) in [("dll_circle_test.exe", CIRCLE_OUTPUT), ("dll_circle_start.exe", CIRCLE_START_OUTPUT)] {
         let (out, code) = run_and_hear(&dir.path().join(program), dir.path());
-        assert_eq!((out.replace("\r\n", "\n").as_str(), code), (want, 0), "{compiler}: {program}");
+        assert_eq!((out.as_str(), code), (want, 0), "{compiler}: {program}");
     }
 }
 

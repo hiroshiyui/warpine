@@ -362,7 +362,7 @@ A one-shot timer leaves the table once it has posted, a timer whose semaphore wa
 `;`, `"…"` quotes a `;`, empty elements dropped, at most 256), puts `.` first for `SEARCH_CUR_DIRECTORY`, reads the path from the environment block (`env_value`, bounded to 64 KB) for `SEARCH_ENVIRONMENT`, and tries each element through the `DriveManager` like `DosOpen`:
 `resolve_path` (elements that do not resolve are skipped), then `query_path_info` (files only) or, for a name with `*` / `?`, `find_first` with hidden / system files.
 The result is `qualify`d (`X:\DIR\NAME`, `.` / `..` removed, the caller's spelling of the name, wildcards kept) and written only when it fits `cbBuf` with its NUL (`ERROR_BUFFER_OVERFLOW`).
-`DosQueryModuleName` names module handle 0 — the handle Warpine gives the executable (`EXE_MODULE_HANDLE`) — as its command-line name `os2_exe_path()` (`C:\NAME.EXE`, also used by `setup_guest`), a loaded DLL by the OS/2 path `load_dll_impl` records (`DllManager::set_module_path`, dropped by the last `DosFreeModule`; `dll_os2_path`:
+`DosQueryModuleName` names module handle 0 — the handle Warpine gives the executable (`EXE_MODULE_HANDLE`) — as its command-line name `os2_exe_path()` (`C:\NAME.EXE`, also used by `setup_guest`), a loaded DLL by the OS/2 path `load_set.rs` records (`DllManager::set_module_path`, dropped by the last `DosFreeModule`; `dll_os2_path`:
 beside the executable → `C:\FILE`, on a drive → `DriveManager::host_to_os2_path` (canonicalised), else `C:\OS2\DLL\FILE`), and a built-in module loaded with `DosLoadModule` as `C:\OS2\DLL\NAME.DLL`; a name that does not fit `cbName` is `ERROR_BAD_LENGTH`.
 
 #### Memory suballocation (src/loader/suballoc.rs)
@@ -3152,7 +3152,7 @@ Exception handlers are called with the return address `XCPT_RET_TRAP` (0x010003F
   `PageMap::fault` sends a touch below a stack's committed part to `grow_stack`, which commits every page up to the committed part, moves the guard, and returns `FaultKind::StackExhausted` once for the bottom two pages, which the vCPU loop raises as `XCPT_UNABLE_TO_GROW_STACK`;
   `end_thread` gives the stack's page states up with `free_page_states`.
   At ring 0 a fault on the stack cannot be delivered (no stack switch), so stacks stay committed whole there. Phase 3:
-  `ensure_process_tables` also writes four tables for the program area (`EXE_CHUNKS`, the low 64 KB not present), so paging blocks have no low table of their own; `load` and `load_dll_impl` call `protect_objects` after their fixups (`read_only_pages`:
+  `ensure_process_tables` also writes four tables for the program area (`EXE_CHUNKS`, the low 64 KB not present), so paging blocks have no low table of their own; `load` and `LoadSet::link_module` call `protect_objects` after their fixups (`read_only_pages`:
   objects without `LX_OBJECT_WRITE`), and every path that frees a DLL's objects goes through `free_module_objects`, which makes them writable first; `apply_page_changes` writes the tables before the first change.
   Phase 4:
   the allocator's region starts not present;
@@ -3957,7 +3957,7 @@ IBM's own SOM 3.0 FTP directory (`ftp.software.ibm.com/publications/clubod/som30
   a DLL's handle, or `EXE_MODULE_KEY` for the program's objects), dropped with the DLL in `release`; `wrp_register_unwind_tables` / `wrp_deregister_unwind_tables` / `wrp_query_unwind_tables` / `wrp_query_runtime_block` (`warpine_api.rs`) serve WARPINE.7–10.
   `RUNTIME_BLOCK` is `TLM_PAGE + 0x800`, beyond the `TLM_WORDS` `DosAllocThreadLocalMemory` hands out, so it is per thread like them.
 - **Module lifecycle (same ADR):**
-  `MemoryManager::alloc_reporting` returns the block and how much of it may be stale (a reused free block, or bump memory below `high_water`); `Loader::alloc_zeroed` clears that part and serves `DosAllocMem`, `DosAllocSharedMem` (outside the arena) and `load_dll_impl`'s objects.
+  `MemoryManager::alloc_reporting` returns the block and how much of it may be stale (a reused free block, or bump memory below `high_water`); `Loader::alloc_zeroed` clears that part and serves `DosAllocMem`, `DosAllocSharedMem` (outside the arena) and a DLL's objects.
   `Loader::find_module_file` resolves a plain name by `find_dll_path`, anything else through `DriveManager::resolve_to_host_path`, whose `HostDirBackend::to_host_path` now goes through `resolve_existing` / `enforce_sandbox`.
   `WrpStartProcess` ends `ChainThen::StartProcess` → `start_inits_done`:
   a 0 from a `_DLL_InitTerm` gives `ChainEnd::Exit(ERROR_INIT_ROUTINE_FAILED)`, which `continue_call_chain` turns into a call of `DosExit(EXIT_PROCESS, …)` (`ORD_DOS_EXIT`) from the chain's return point.
@@ -4653,14 +4653,14 @@ The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named
 The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is:
 on a busy disk a session waits for it.
 
-The unit tests (5359: 5063 warpine + 64 `gen_api` + 60 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 23 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (5360: 5064 warpine + 64 `gen_api` + 60 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 23 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
 | `src/lx/header.rs` | LX header parsing, object table entry parsing, resource entry parsing |
 | `src/lx.rs` | MZ validation, LX signature detection, rejection of malformed binaries (excessive object/page counts, invalid EIP object, invalid page offset shift), parsing of a real `hello.exe` |
 | `src/loader/managers.rs` | MemoryManager allocation, 4KB alignment, free-list reuse, top-of-heap coalescing, overflow/limit rejection, SharedMemManager name lookup |
-| `src/loader/load_set.rs` | One load's modules: a pair that imports each other, a load that fails in its second module, the uses given back |
+| `src/loader/load_set.rs` | One load's modules: a pair that imports each other, a load that fails in its second module, a chain of 400 files, the uses given back |
 | `src/loader/module_load.rs` | Loads and frees by the running program (ADR-0219): waiting for another thread's initialization, a failed one given back, terminations, a load an exception left |
 | `src/loader/module_table.rs` | DllManager handles, uses by loads and importers (`release`), pending and claimed `_DLL_InitTerm`s, who waits for whom, loaded files; ResourceManager find operations by module |
 | `src/loader/console.rs` | VioManager screen buffer operations (scroll up/down, read cell str, defaults), key mapping (enter, printable, backspace → OS/2 charcode/scancode) |
@@ -5171,7 +5171,7 @@ Ordinal-based and name-based export maps. `DllManager` in `SharedState`. `jpos2d
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 5359 unit tests, 754 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 5360 unit tests, 755 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

@@ -2,7 +2,7 @@
 //! Loading and freeing a program's DLLs as a whole (ADR-0219): the
 //! `_DLL_InitTerm` calls a load makes, what a failed load gives back, and
 //! the `_DLL_InitTerm(hmod, 1)` calls of the modules a free unloads. The
-//! tables are `module_table.rs`'s; the files are read by `lx_loader.rs`.
+//! tables are `module_table.rs`'s; the files are read by `load_set.rs`.
 //!
 //! A module counts one use for each load by the program and one for each
 //! loaded module that imports it, so a module goes with the last of both.

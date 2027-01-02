@@ -404,7 +404,12 @@ struct Rx {
     unread_there: bool,
     /// This is a server's end: nobody disconnects it.
     is_servers: bool,
-    /// Messages taken whole since the count of them was last told
+    /// Another process has this end too (a child inherits a client's), so
+    /// this one's close is not the connection's, and what this one takes from the
+    /// socket counts as read then: nobody else can read it any more, and
+    /// this process may end at any moment without a word.
+    shared: bool,
+    /// Messages read since the count of them was last told
     /// ([`Conn::tell_read`]).
     taken: usize,
 }
@@ -430,6 +435,7 @@ impl Rx {
             if kind == FRAME_DATA {
                 self.bytes += body.len();
                 self.msgs.push_back(body);
+                if self.shared { self.taken += 1; }
             } else if kind == FRAME_UNREAD {
                 self.unread_there = true;
             } else {
@@ -458,6 +464,12 @@ impl Rx {
         !self.msgs.is_empty() && self.bytes + self.msgs.len() * MESSAGE_COST >= RX_CAP
     }
 
+    /// The first `n` messages are read.
+    fn pop_read(&mut self, n: usize) {
+        self.msgs.drain(..n);
+        if !self.shared { self.taken += n; }
+    }
+
     /// Unread bytes of the front message.
     fn front_left(&self) -> usize {
         self.msgs.front().map_or(0, |m| m.len() - self.front_off)
@@ -475,7 +487,7 @@ impl Rx {
             let more = n < left.len();
             if consume {
                 self.bytes -= n;
-                if more { self.front_off += n } else { self.msgs.pop_front(); self.front_off = 0; self.taken += 1; }
+                if more { self.front_off += n } else { self.pop_read(1); self.front_off = 0; }
             }
             return (out, more);
         }
@@ -490,8 +502,7 @@ impl Rx {
         }
         if consume {
             self.bytes -= out.len();
-            self.msgs.drain(..idx);
-            self.taken += idx;
+            self.pop_read(idx);
             self.front_off = off;
         }
         (out, false)
@@ -519,7 +530,7 @@ impl Rx {
             out.extend_from_slice(&(n as u16).to_le_bytes());
             out.extend_from_slice(&left[..n]);
             self.bytes -= n;
-            if n == left.len() { self.msgs.pop_front(); self.front_off = 0; self.taken += 1; } else { self.front_off += n; }
+            if n == left.len() { self.pop_read(1); self.front_off = 0; } else { self.front_off += n; }
             if n < whole {
                 return (out, true);
             }
@@ -566,9 +577,6 @@ pub struct Conn {
     pub write_blocked: std::sync::atomic::AtomicBool,
     /// [`Self::disconnect`] waits for `tx`: a blocked writer gives up.
     ending: std::sync::atomic::AtomicBool,
-    /// Another process has the same end (a child inherits a client's), so
-    /// this one's close is not the connection's.
-    shared: std::sync::atomic::AtomicBool,
 }
 
 impl Conn {
@@ -578,8 +586,7 @@ impl Conn {
         Ok(Conn { sock, unread, rx: Mutex::new(Rx::default()), tx: Mutex::new(Vec::new()),
                   flushing: std::sync::atomic::AtomicBool::new(false),
                   write_blocked: std::sync::atomic::AtomicBool::new(false),
-                  ending: std::sync::atomic::AtomicBool::new(false),
-                  shared: std::sync::atomic::AtomicBool::new(false) })
+                  ending: std::sync::atomic::AtomicBool::new(false) })
     }
 
     /// The server's end of a client that came.
@@ -592,7 +599,7 @@ impl Conn {
     /// The end a child inherited, which its parent may hold as well.
     pub fn inherited(sock: UnixStream, unread: Unread) -> std::io::Result<Self> {
         let conn = Self::new(sock, unread)?;
-        conn.shared.store(true, Ordering::Relaxed);
+        conn.rx.lock_or_recover().shared = true;
         Ok(conn)
     }
 
@@ -635,7 +642,10 @@ impl Conn {
     /// close-on-exec).
     pub fn try_clone_end(&self) -> std::io::Result<(UnixStream, Unread)> {
         let end = (self.sock.try_clone()?, self.unread.try_clone()?);
-        self.shared.store(true, Ordering::Relaxed);
+        let mut rx = self.rx.lock_or_recover();
+        if !rx.shared { rx.taken += rx.msgs.len(); }
+        rx.shared = true;
+        self.tell_read(&mut rx);
         Ok(end)
     }
 
@@ -667,24 +677,35 @@ impl Conn {
         let mut look = *READ_LOOK_MS.start();
         loop {
             // Asked before the count: a last read comes before the close.
-            // (The queue does not tell of it while it is full.)
             let hung_up = poll_revents(self.raw_fd(), 0, 0) & libc::POLLHUP != 0;
             if self.unread.left(me) == 0 { return Ok(()); }
-            if self.ending.load(Ordering::Acquire) || self.disconnected() { return Err(ERROR_PIPE_NOT_CONNECTED); }
-            if hung_up { return Err(ERROR_DISCARDED); }
+            if self.ending.load(Ordering::Acquire) { return Err(ERROR_PIPE_NOT_CONNECTED); }
+            if hung_up { return Err(if self.ended_by_disconnect() { ERROR_PIPE_NOT_CONNECTED } else { ERROR_DISCARDED }); }
             if interrupt() { return Err(ERROR_INTERRUPT); }
             poll_fd(self.raw_fd(), 0, look);
             look = (look * 2).min(*READ_LOOK_MS.end());
         }
     }
 
+    /// Whether the connection, which is over, was ended by the server's
+    /// `DosDisConnectNPipe`. Its frame comes after all data, so that is
+    /// taken first, also by a full queue: no more comes. Not from a socket
+    /// that another process has too, which may still read it there.
+    fn ended_by_disconnect(&self) -> bool {
+        let mut rx = self.rx.lock_or_recover();
+        if !rx.shared { self.take_while(&mut rx, |_| true); }
+        rx.cut_off()
+    }
+
     /// Move what the socket holds into the queue (never blocks).
-    fn drain_locked(&self, rx: &mut Rx) {
+    fn drain_locked(&self, rx: &mut Rx) { self.take_while(rx, |rx| !rx.is_full()); }
+
+    fn take_while(&self, rx: &mut Rx, room: impl Fn(&Rx) -> bool) {
         let mut buf = [0u8; 16 * 1024];
         let mut taken = 0;
         // Not for ever, whatever a peer that keeps up sends: the next call
         // goes on.
-        while !rx.eof && !rx.is_full() && taken < MOST_AT_ONCE {
+        while !rx.eof && room(rx) && taken < MOST_AT_ONCE {
             match (&self.sock).read(&mut buf) {
                 Ok(0) => rx.eof = true,
                 Ok(n) => { taken += n; rx.raw.extend_from_slice(&buf[..n]); rx.parse(); }
@@ -697,6 +718,7 @@ impl Conn {
                 }
             }
         }
+        self.tell_read(rx);
     }
 
     pub fn drain(&self) {
@@ -1027,15 +1049,12 @@ fn push_frame(out: &mut Vec<u8>, kind: u8, body: &[u8]) {
 impl Drop for Conn {
     /// The end closes: the other one is told when data was left unread here
     /// (`ERROR_DISCARDED`). What the socket itself still holds the host tells.
-    /// An end that another process has too goes on there, and says nothing;
-    /// what this one had taken from the socket nobody will read any more.
+    /// An end that another process has too goes on there, and says nothing.
     fn drop(&mut self) {
         let rx = self.rx.get_mut().unwrap_or_else(|e| e.into_inner());
-        let (left, me) = (rx.msgs.len(), Self::side(rx));
-        let unread = left > 0;
-        if *self.shared.get_mut() { self.unread.done(me.other(), left); }
+        let (unread, shared) = (!rx.msgs.is_empty(), rx.shared);
         let clean = self.tx.get_mut().unwrap_or_else(|e| e.into_inner()).is_empty();
-        if unread && clean && !*self.shared.get_mut() {
+        if unread && clean && !shared {
             let mut frame = Vec::with_capacity(FRAME_HEADER);
             push_frame(&mut frame, FRAME_UNREAD, &[]);
             let _ = self.send_now(&frame);
@@ -1408,7 +1427,10 @@ fn serve_request(pipe: &Arc<ServerPipe>, mut stream: UnixStream) {
             };
             let s = &pipe.spec;
             // The counter goes with the first byte, then the rest.
-            let Ok(unread) = Unread::new() else { return };
+            let unread = match Unread::new() {
+                Ok(unread) => unread,
+                Err(e) => { warn!("pipe {}: a client is turned away: no counter for it: {e}", s.name); return }
+            };
             let Ok(link) = stream.try_clone().map(|s| PacketConn::from_fd(s.into())) else { return };
             let mut reply = Vec::new();
             for v in [s.open_mode, s.pipe_mode, s.cb_out, s.cb_in, s.timeout, live.len() as u32] {
@@ -1765,6 +1787,10 @@ mod tests {
         assert_eq!(server.wait_until_read(&|| true), Err(ERROR_INTERRUPT));
         assert_eq!(child.read(64, false, false, &no_stop).unwrap().data, b"more");
         assert_eq!(server.wait_until_read(&|| false), Ok(()), "the child read it");
+        for _ in 0..2 { server.write(b"taken", true, false, &no_stop, &|_| false).unwrap(); }
+        child.read(64, true, false, &no_stop).unwrap();
+        assert!(child.has_unread());
+        assert_eq!(server.wait_until_read(&|| false), Ok(()), "a process that is killed does not say what it had taken");
         drop(child);
         assert!(server.hears_the_close() && !server.peer_left_data());
     }
@@ -1790,7 +1816,8 @@ mod tests {
             let long = vec![1u8; 3 * BYTE_CHUNK];
             while from.write(&long, false, true, &no_stop, &|_| false) == Ok(long.len()) {}
             assert!(waits());
-            while to.has_unread() || from.tail_len() > 0 { to.read(MAX_MESSAGE, false, true, &no_stop).ok(); }
+            // (The rest first: once it is sent, the look at the queue finds it.)
+            while from.tail_len() > 0 || to.has_unread() { to.read(MAX_MESSAGE, false, true, &no_stop).ok(); }
             assert_eq!(from.wait_until_read(&|| false), Ok(()));
         }
     }
@@ -1810,6 +1837,15 @@ mod tests {
         assert!(start.elapsed() >= Duration::from_millis(90));
         reader.join().unwrap();
 
+        // A wait takes nothing from a socket that another process reads.
+        let (server, client) = Conn::pair();
+        let (sock, unread) = client.try_clone_end().unwrap();
+        let child = Conn::inherited(sock, unread).unwrap();
+        client.write(b"question", true, false, &no_stop, &|_| false).unwrap();
+        server.write(b"answer", true, false, &no_stop, &|_| false).unwrap();
+        assert_eq!(client.wait_until_read(&|| true), Err(ERROR_INTERRUPT));
+        assert_eq!(child.read(64, true, true, &no_stop).unwrap().data, b"answer");
+
         // Closed with data unread, also when this end's own queue is full.
         for full in [false, true] {
             let (a, b) = Conn::pair();
@@ -1819,10 +1855,17 @@ mod tests {
             assert_eq!(a.wait_until_read(&|| false), Err(ERROR_DISCARDED), "full: {full}");
         }
 
-        let (server, client) = Conn::pair();
-        for end in [&server, &client] { end.write(b"lost", true, false, &no_stop, &|_| false).unwrap(); }
-        server.disconnect();
-        for end in [&server, &client] { assert_eq!(end.wait_until_read(&|| false), Err(ERROR_PIPE_NOT_CONNECTED)); }
+        for full in [false, true] {
+            let (server, client) = Conn::pair();
+            client.write(b"lost", true, false, &no_stop, &|_| false).unwrap();
+            loop {
+                server.write(&[0; BYTE_CHUNK], true, true, &no_stop, &|_| false).unwrap();
+                if full { client.drain(); }
+                if !full || client.rx.lock_or_recover().is_full() { break; }
+            }
+            server.disconnect();
+            for end in [&server, &client] { assert_eq!(end.wait_until_read(&|| false), Err(ERROR_PIPE_NOT_CONNECTED), "full: {full}"); }
+        }
     }
 
     /// Message pipes keep message boundaries; a short buffer leaves the

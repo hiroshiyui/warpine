@@ -6,11 +6,14 @@
  *   - each stays while the program uses either, and both go then;
  *   - when one's initialization fails, neither stays.
  * With STARTED it is a program that imports one of the pair itself.
+ * "dll_circle_test threads": two threads load and free the two of a pair at
+ * the same time, over and over.
  */
 #define INCL_DOS
 #define INCL_DOSERRORS
 #include <os2.h>
 #include <stdio.h>
+#include <string.h>
 
 static int failed;
 
@@ -53,11 +56,56 @@ static ULONG ask( HMODULE h, ULONG ordinal )
     return( DosQueryProcAddr( h, ordinal, NULL, &fn ) == 0 ? ((number_fn *)fn)() : 0 );
 }
 
-int main( void )
+#define ROUNDS 40
+
+#ifdef __WATCOMC__
+#define ULONG_PTR ULONG /* WE's is 64-bit */
+#endif
+
+/* What a thread loads, in every round, and what it found wrong. */
+typedef struct { const char *name; ULONG number; APIRET expected; ULONG wrong; } LOADER;
+
+static void APIENTRY loads( ULONG_PTR param )
+{
+    LOADER *l = (LOADER *)param;
+    HMODULE h;
+    int i;
+
+    for( i = 0; i < ROUNDS; i++ ) {
+        if( load( l->name, &h ) != l->expected ) l->wrong++;
+        else if( h != 0 && (ask( h, 1 ) != l->number || ask( h, 2 ) != 3 - l->number || DosFreeModule( h ) != 0) ) l->wrong++;
+    }
+}
+
+static int at_once( const char *first, const char *second, APIRET expected )
+{
+    LOADER l[2];
+    TID tid[2];
+    int i;
+
+    for( i = 0; i < 2; i++ ) {
+        l[i].name = i == 0 ? first : second;
+        l[i].number = i + 1;
+        l[i].expected = expected;
+        l[i].wrong = 0;
+        if( DosCreateThread( &tid[i], loads, (ULONG_PTR)&l[i], 0, 65536 ) != 0 ) return( 0 );
+    }
+    for( i = 0; i < 2; i++ ) DosWaitThread( &tid[i], DCWW_WAIT );
+    return( l[0].wrong == 0 && l[1].wrong == 0 && !loaded( first ) && !loaded( second ) );
+}
+
+int main( int argc, char **argv )
 {
     HMODULE a, b;
 
     setvbuf( stdout, NULL, _IONBF, 0 );
+
+    if( argc > 1 && strcmp( argv[1], "threads" ) == 0 ) {
+        check( "two threads load the two of a pair", at_once( "PAIRA", "PAIRB", 0 ) );
+        check( "neither gets one of a pair that fails", at_once( "BADA", "BADB", ERROR_INIT_ROUTINE_FAILED ) );
+        printf( "dll_circle_test: %s\n", failed ? "FAILED" : "done" );
+        return( failed );
+    }
 
     check( "one of a pair loads", load( "PAIRA", &a ) == 0 && a != 0 );
     check( "and the other with it", DosQueryModuleHandle( (PSZ)"PAIRB", &b ) == 0 && b != a );

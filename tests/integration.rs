@@ -873,6 +873,16 @@ fn dlls_import_from_each_other() {
     }
 }
 
+/// Two threads load the two of a pair at the same time: each waits until
+/// both are ready, or gets neither.
+#[test]
+fn two_threads_load_dlls_that_import_from_each_other() {
+    let sample = "samples/dll_circle_test/dll_circle_test.exe";
+    if !can_run(sample) || !sample_exists("samples/dll_circle_test/badb.dll") { return; }
+    let (out, code) = run_sample_args(sample, &["threads"], 60, &[]);
+    assert!(code == 0 && !out.contains("FAIL") && out.matches("ok   ").count() == 2, "{code}: {out}");
+}
+
 /// alloc_test: DosAllocMem / DosFreeMem round-trip.
 #[test]
 fn test_alloc_test() {

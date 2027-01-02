@@ -621,16 +621,17 @@ impl super::Loader {
         Ok(())
     }
 
-    /// Take queue `name` (this process's, closed) out of the session's
-    /// table.
-    pub(crate) fn unregister_queue(&self, name: &str) {
+    /// Take queue `name` (this process's numbered `serial`, closed) out of
+    /// the session's table. Another thread may have made a new one of the
+    /// name meanwhile, which stays.
+    pub(crate) fn unregister_queue(&self, name: &str, serial: u64) {
         let slots = self.shared.thread_slots.lock_or_recover();
         let Some(t) = slots.session().and_then(|s| s.tables().ok()) else { return };
         let me = t.me();
         // A table that cannot be read is left alone (see `register_queue`).
         let Ok(table) = t.read(QUEUE_TABLE, MAX_TABLE_BYTES) else { return };
         let entries: Vec<Named> = table.map(|b| parse_table(&b)).unwrap_or_default().into_iter()
-            .filter(|e| t.is_alive(e.owner) && !(e.owner == me && e.name.eq_ignore_ascii_case(name))).collect();
+            .filter(|e| t.is_alive(e.owner) && !(e.owner == me && e.serial == serial && e.name.eq_ignore_ascii_case(name))).collect();
         let _ = t.write(QUEUE_TABLE, &format_table(&entries));
     }
 
@@ -1018,13 +1019,19 @@ mod tests {
         big.resize(MAX_TABLE_BYTES + 1, b'#');
         std::fs::write(&path, &big).unwrap();
         assert_eq!(l.register_queue("\\QUEUES\\NEW", 1), Err(ERROR_QUE_NO_MEMORY));
-        l.unregister_queue("\\QUEUES\\KEEP");
+        l.unregister_queue("\\QUEUES\\KEEP", 1);
         assert_eq!(std::fs::read(&path).unwrap(), big, "neither written over nor removed");
         // Within its bound again: names are taken.
         std::fs::write(&path, &mine).unwrap();
         assert_eq!(l.register_queue("\\QUEUES\\NEW", 1), Ok(()));
         let names: Vec<String> = parse_table(&std::fs::read(&path).unwrap()).into_iter().map(|e| e.name).collect();
         assert_eq!(names, ["\\QUEUES\\KEEP", "\\QUEUES\\NEW"]);
+        // Closed: by its number, so a new one of the name is left.
+        let left = |serial| {
+            l.unregister_queue("\\QUEUES\\NEW", serial);
+            parse_table(&std::fs::read(&path).unwrap()).len()
+        };
+        assert_eq!((left(2), left(1)), (2, 1));
     }
 
     /// Code review 2026-12-08, round 2: one package's processes together

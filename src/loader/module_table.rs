@@ -379,9 +379,11 @@ impl DllManager {
     }
 
     /// `handle` and the modules it imports, directly or not.
-    fn with_imports(&self, handle: u32) -> HashSet<u32> {
+    fn with_imports(&self, handle: u32) -> HashSet<u32> { self.all_imports(vec![handle]) }
+
+    /// The modules of `next` and those they import, directly or not.
+    fn all_imports(&self, mut next: Vec<u32>) -> HashSet<u32> {
         let mut seen = HashSet::new();
-        let mut next = vec![handle];
         while let Some(h) = next.pop() {
             if seen.insert(h) && let Some(d) = self.find_by_handle(h) { next.extend(&d.imports); }
         }
@@ -491,13 +493,14 @@ impl DllManager {
     pub fn release(&mut self, handle: u32) -> Vec<Unloaded> {
         let Some(dll) = self.dlls.iter_mut().find(|d| d.handle == handle) else { return Vec::new() };
         dll.ref_count = dll.ref_count.saturating_sub(1);
-        // Uses left, and no circle that could be them.
-        if dll.ref_count > 0 && dll.imports.is_empty() { return Vec::new(); }
+        // Uses left, and no circle that could be all of them.
+        if dll.ref_count > 0 && (dll.imports.is_empty() || self.loads.contains_key(&handle)) { return Vec::new(); }
         let mut gone = Vec::new();
+        let mut imported: HashMap<u32, u32> = HashMap::new();
         for h in self.unused_from(handle) {
             let Some(at) = self.dlls.iter().position(|d| d.handle == h) else { continue };
             let dll = self.dlls.remove(at);
-            for d in self.dlls.iter_mut().filter(|d| dll.imports.contains(&d.handle)) { d.ref_count = d.ref_count.saturating_sub(1); }
+            for &i in &dll.imports { *imported.entry(i).or_default() += 1; }
             self.paths.remove(&h);
             self.loads.remove(&h);
             self.host_files.remove(&h);
@@ -513,6 +516,7 @@ impl DllManager {
             let object_bases = if self.kept.remove(&h) { Vec::new() } else { dll.object_bases };
             gone.push(Unloaded { handle: h, object_bases, terminate });
         }
+        for d in &mut self.dlls { d.ref_count = d.ref_count.saturating_sub(imported.get(&d.handle).copied().unwrap_or(0)); }
         gone
     }
 
@@ -522,9 +526,11 @@ impl DllManager {
     /// over, or another module's, which stays: what it imports stays too.
     fn unused_from(&self, handle: u32) -> Vec<u32> {
         let all = self.with_imports(handle);
-        let of_theirs = |h: u32| self.dlls.iter().filter(|d| all.contains(&d.handle)).flat_map(|d| &d.imports).filter(|&&i| i == h).count();
-        let used = self.dlls.iter().filter(|d| all.contains(&d.handle) && d.ref_count as usize > of_theirs(d.handle));
-        let stay: HashSet<u32> = used.flat_map(|d| self.with_imports(d.handle)).collect();
+        let theirs = || self.dlls.iter().filter(|d| all.contains(&d.handle));
+        let mut of_theirs: HashMap<u32, u32> = HashMap::new();
+        for &i in theirs().flat_map(|d| &d.imports) { *of_theirs.entry(i).or_default() += 1; }
+        let used = theirs().filter(|d| d.ref_count > of_theirs.get(&d.handle).copied().unwrap_or(0));
+        let stay = self.all_imports(used.map(|d| d.handle).collect());
         self.dlls.iter().rev().map(|d| d.handle).filter(|h| all.contains(h) && !stay.contains(h)).collect()
     }
 }

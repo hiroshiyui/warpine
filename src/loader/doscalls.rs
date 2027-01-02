@@ -731,9 +731,6 @@ impl super::Loader {
     pub fn dos_write(&self, fd: u32, buf_ptr: u32, len: u32, actual_ptr: u32) -> u32 {
         // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
         if actual_ptr != 0 && !self.guest_output_ok(actual_ptr, 4) { return ERROR_INVALID_PARAMETER; }
-        // A buffer that is no memory of the program's, however short (a long
-        // one is looked at by `guest_read_buffer`), would be written as zeros.
-        if len > 0 && !self.guest_pages_there(buf_ptr, len as usize) { return ERROR_INVALID_PARAMETER; }
         let Some(data) = self.guest_read_buffer(buf_ptr, len as usize) else { return ERROR_INVALID_PARAMETER };
         match self.write_handle(fd, &data) {
             Ok(n) => {
@@ -2838,8 +2835,8 @@ impl super::Loader {
         }
         match closed {
             // This process's own queue leaves the session's table.
-            Some(name) if !name.is_empty() => { self.unregister_queue(&name); NO_ERROR }
-            Some(_) => NO_ERROR,
+            Some(ClosedQueue::Own { name, serial }) => { self.unregister_queue(&name, serial); NO_ERROR }
+            Some(ClosedQueue::Remote) => NO_ERROR,
             None => ERROR_QUE_INVALID_HANDLE,
         }
     }
