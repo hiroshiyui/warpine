@@ -386,13 +386,19 @@ impl AudioService {
         self.voices.lock_or_recover().contains_key(&voice)
     }
 
+    /// The bytes of `voice` not played yet; `None` when it has ended.
+    pub fn queued(&self, voice: u32) -> Option<u32> {
+        self.voices.lock_or_recover().get(&voice).copied()
+    }
+
     /// Wait until `voice` finishes, `cancel` is set or `timeout` passes.
     pub fn wait(&self, voice: u32, cancel: Option<&AtomicBool>, timeout: Duration) -> WaitEnd {
         let deadline = Instant::now() + timeout;
         let mut voices = self.voices.lock_or_recover();
         loop {
-            if !voices.contains_key(&voice) { return WaitEnd::Finished; }
+            // Who cancels also stops the voice: a voice gone so has not finished.
             if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) { return WaitEnd::Cancelled; }
+            if !voices.contains_key(&voice) { return WaitEnd::Finished; }
             let now = Instant::now();
             if now >= deadline { return WaitEnd::TimedOut; }
             let step = (deadline - now).min(CANCEL_POLL);

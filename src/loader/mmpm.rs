@@ -161,6 +161,8 @@ pub struct MciDevice {
     pub mode: MciMode,
     /// The voice playing this device's audio (`AudioService`), if any.
     pub voice: Option<u32>,
+    /// The byte offset in `pcm` at which that voice ends.
+    pub voice_end: u32,
     /// Decoded PCM data of the element (empty if none was loaded).
     pub pcm: Vec<u8>,
     /// Format of `pcm`.
@@ -189,6 +191,7 @@ impl MciDevice {
             alias: alias.to_string(),
             mode: MciMode::Stopped,
             voice: None,
+            voice_end: 0,
             pcm,
             spec,
             current_position: 0,
@@ -258,6 +261,29 @@ fn device_mode(dev: &MciDevice, audio: &AudioService) -> MciMode {
         Some(v) if audio.is_playing(v) => MciMode::Playing,
         _ if dev.mode == MciMode::NotReady => MciMode::NotReady,
         _ => MciMode::Stopped,
+    }
+}
+
+/// Where a device is in its samples, in bytes: what it plays now, else
+/// where the next play starts.
+fn device_position(dev: &MciDevice, audio: &AudioService) -> u32 {
+    dev.voice.and_then(|v| audio.queued(v)).map_or(dev.current_position, |left| dev.voice_end.saturating_sub(left))
+}
+
+/// Ends what a device does: its playback, whose watcher is told first, and
+/// its recording, which keeps what it has.
+pub(super) fn end_activity(dev: &mut MciDevice, audio: &AudioService) {
+    if let Some(cancel) = dev.notify_cancel.take() { cancel.store(true, Ordering::Relaxed); }
+    if let Some(v) = dev.voice.take() { audio.stop(v); }
+    if dev.recording.is_some() { super::mci_record::pull(dev, audio, true); }
+    dev.mode = MciMode::Stopped;
+}
+
+/// The number after `key` in a command string's words, `None` without it.
+fn word_number(tokens: &[&str], key: &str) -> Result<Option<u32>, u32> {
+    match tokens.iter().position(|&t| t == key) {
+        None => Ok(None),
+        Some(i) => tokens.get(i + 1).and_then(|v| v.parse().ok()).map(Some).ok_or(MCIERR_MISSING_PARAMETER),
     }
 }
 
@@ -587,8 +613,17 @@ impl super::Loader {
                 rc
             }
 
+            // play <alias> [from <ms>] [to <ms>] [wait] [notify]
             "play" => {
                 let dev_id = self.mci_resolve_alias(tokens.get(1).copied().unwrap_or(""));
+                let (from_ms, to_ms) = match (word_number(&tokens, "from"), word_number(&tokens, "to")) {
+                    (Ok(f), Ok(t)) => (f, t),
+                    (Err(e), _) | (_, Err(e)) => return e,
+                };
+                if let Some(from) = from_ms {
+                    let rc = self.mci_seek_to(dev_id as u32, from);
+                    if rc != MCIERR_SUCCESS { return rc; }
+                }
                 let wait   = tokens.contains(&"wait");
                 let notify = tokens.contains(&"notify");
                 let mut flags = 0u32;
@@ -596,7 +631,7 @@ impl super::Loader {
                 if notify { flags |= MCI_NOTIFY; }
                 // Build a synthetic MCI_PLAY_PARMS on the host stack (no guest pointer needed
                 // for the string path — pass hwnd_callback as a special param via notify_hwnd).
-                self.mci_play_with_notify(dev_id as u32, flags, user_parm as u16, hwnd_callback)
+                self.mci_play_with_notify(dev_id as u32, flags, user_parm as u16, hwnd_callback, to_ms)
             }
 
             "stop" => {
@@ -607,13 +642,7 @@ impl super::Loader {
             // record <alias> [from <ms>] [to <ms>] [insert | overwrite] [wait] [notify]
             "record" => {
                 let dev_id = self.mci_resolve_alias(tokens.get(1).copied().unwrap_or(""));
-                let number = |key: &str| -> Result<Option<u32>, u32> {
-                    match tokens.iter().position(|&t| t == key) {
-                        None => Ok(None),
-                        Some(i) => tokens.get(i + 1).and_then(|v| v.parse().ok()).map(Some).ok_or(MCIERR_MISSING_PARAMETER),
-                    }
-                };
-                let (from_ms, to_ms) = match (number("from"), number("to")) {
+                let (from_ms, to_ms) = match (word_number(&tokens, "from"), word_number(&tokens, "to")) {
                     (Ok(f), Ok(t)) => (f, t),
                     (Err(e), _) | (_, Err(e)) => return e,
                 };
@@ -643,13 +672,15 @@ impl super::Loader {
                 self.mci_close(dev_id as u32)
             }
 
-            // seek <alias> to <position_ms>
+            // seek <alias> to <position_ms> | start | end
             "seek" => {
                 let dev_id = self.mci_resolve_alias(tokens.get(1).copied().unwrap_or(""));
-                let pos_ms: u32 = tokens.get(3)
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(0);
-                self.mci_seek_to(dev_id as u32, pos_ms)
+                match tokens.iter().skip(2).find(|t| **t != "to").copied() {
+                    Some("start") => self.mci_seek_to(dev_id as u32, 0),
+                    Some("end") => self.mci_seek_to(dev_id as u32, u32::MAX),
+                    Some(ms) => ms.parse().map_or(MCIERR_MISSING_PARAMETER, |ms| self.mci_seek_to(dev_id as u32, ms)),
+                    None => MCIERR_MISSING_PARAMETER,
+                }
             }
 
             // set <alias> audio volume to <level>
@@ -670,23 +701,25 @@ impl super::Loader {
             "status" => {
                 let dev_id = self.mci_resolve_alias(tokens.get(1).copied().unwrap_or(""));
                 let item_str = tokens.get(2).copied().unwrap_or("");
-                let (mode, length) = {
+                let (mode, length, position) = {
                     let mut mgr = self.shared.mmpm_mgr.lock_or_recover();
                     match mgr.devices.get_mut(&dev_id) {
                         Some(d) => {
                             if d.recording.is_some() { super::mci_record::pull(d, &self.shared.audio, false); }
-                            (Some(device_mode(d, &self.shared.audio)), byte_offset_to_ms(d.pcm.len() as u32, d.spec))
+                            (Some(device_mode(d, &self.shared.audio)), byte_offset_to_ms(d.pcm.len() as u32, d.spec),
+                             byte_offset_to_ms(device_position(d, &self.shared.audio), d.spec))
                         }
-                        None => (None, 0),
+                        None => (None, 0, 0),
                     }
                 };
-                let length = length.to_string();
+                let (length, position) = (length.to_string(), position.to_string());
                 let result = match (item_str, mode) {
                     ("mode", Some(MciMode::Playing))  => "playing",
                     ("mode", Some(MciMode::Recording)) => "recording",
                     ("mode", Some(MciMode::Stopped))  => "stopped",
                     ("mode", _)                       => "not ready",
                     ("length", Some(_))               => &length,
+                    ("position", Some(_))             => &position,
                     _ => "",
                 };
                 write_ret(result);
@@ -908,9 +941,8 @@ impl super::Loader {
 
     fn mci_close(&self, device_id: u32) -> u32 {
         let removed = self.shared.mmpm_mgr.lock_or_recover().devices.remove(&(device_id as u16));
-        if let Some(dev) = removed {
-            if let Some(v) = dev.voice { self.shared.audio.stop(v); }
-            if let Some(rec) = dev.recording { self.shared.audio.stop_recording(rec.id); }
+        if let Some(mut dev) = removed {
+            end_activity(&mut dev, &self.shared.audio);
             debug!("mciClose: closed device {}", device_id);
             MCIERR_SUCCESS
         } else {
@@ -920,8 +952,8 @@ impl super::Loader {
 
     /// MCI_PLAY — dispatched from mci_send_command.
     ///
-    /// Reads hwndCallback from MCI_PLAY_PARMS.hwndCallback at param2+0,
-    /// and optional ulFrom at param2+4 when MCI_FROM flag is set.
+    /// Reads MCI_PLAY_PARMS at param2: its window, and ulFrom and ulTo as
+    /// the flags MCI_FROM and MCI_TO say.
     fn mci_play(&self, device_id: u32, param1: u32, param2: u32, user_parm: u16) -> u32 {
         // MCI_PLAY_PARMS: +0 hwndCallback, +4 ulFrom, +8 ulTo
         let hwnd_callback = if param2 != 0 {
@@ -929,17 +961,27 @@ impl super::Loader {
         } else {
             0
         };
-        // If MCI_FROM is set, seek to that position before playing.
-        if param1 & MCI_FROM != 0 && param2 != 0 {
-            let from_ms = self.guest_read::<u32>(param2.wrapping_add(4)).unwrap_or(0);
-            let _ = self.mci_seek_to(device_id, from_ms);
+        let read = |flag: u32, off: u32| -> Result<Option<u32>, u32> {
+            if param1 & flag == 0 { return Ok(None); }
+            if param2 == 0 { return Err(MCIERR_MISSING_PARAMETER); }
+            self.guest_read::<u32>(param2.wrapping_add(off)).map(Some).ok_or(MCIERR_INVALID_BUFFER)
+        };
+        let (from_ms, to_ms) = match (read(MCI_FROM, 4), read(super::mci_record::MCI_TO, 8)) {
+            (Ok(f), Ok(t)) => (f, t),
+            (Err(e), _) | (_, Err(e)) => return e,
+        };
+        if let (Some(from), Some(to)) = (from_ms, to_ms) && to < from { return MCIERR_OUTOFRANGE; }
+        // From there, not from where the device is.
+        if let Some(from) = from_ms {
+            let rc = self.mci_seek_to(device_id, from);
+            if rc != MCIERR_SUCCESS { return rc; }
         }
-        self.mci_play_with_notify(device_id, param1, user_parm, hwnd_callback)
+        self.mci_play_with_notify(device_id, param1, user_parm, hwnd_callback, to_ms)
     }
 
     /// Core play implementation; `hwnd_callback` is extracted by the caller.
     ///
-    /// The PCM from the current position is handed to the audio service; with
+    /// The PCM from the current position (to `to_ms`, else its end) is handed to the audio service; with
     /// `MCI_WAIT` the call blocks until it has played, with `MCI_NOTIFY` a
     /// watcher thread posts `MM_MCINOTIFY` when it finishes (or
     /// `MCI_NOTIFY_SUPERSEDED` when stopped / replaced first).
@@ -949,10 +991,11 @@ impl super::Loader {
         param1: u32,
         user_parm: u16,
         hwnd_callback: u32,
+        to_ms: Option<u32>,
     ) -> u32 {
         let audio = &self.shared.audio;
         // Take what to play, and replace any earlier playback, under the lock.
-        let (pcm, spec, volume, old_voice) = {
+        let (pcm, spec, volume, end) = {
             let mut mgr = self.shared.mmpm_mgr.lock_or_recover();
             let Some(dev) = mgr.devices.get_mut(&(device_id as u16)) else {
                 return MCIERR_INVALID_DEVICE_ID;
@@ -961,14 +1004,12 @@ impl super::Loader {
             if dev.pcm.is_empty() {
                 return MCIERR_CANNOT_LOAD_DRIVER;
             }
-            if let Some(ref old_cancel) = dev.notify_cancel {
-                old_cancel.store(true, Ordering::Relaxed);
-            }
-            dev.notify_cancel = None;
             let start = (dev.current_position as usize).min(dev.pcm.len());
-            (dev.pcm[start..].to_vec(), dev.spec, dev.volume, dev.voice.take())
+            let end = to_ms.map_or(dev.pcm.len(), |to| (ms_to_byte_offset(to, dev.spec) as usize).min(dev.pcm.len()));
+            if end < start { return MCIERR_OUTOFRANGE; }
+            end_activity(dev, audio);
+            (dev.pcm[start..end].to_vec(), dev.spec, dev.volume, end as u32)
         };
-        if let Some(v) = old_voice { audio.stop(v); }
         if pcm.is_empty() {
             return MCIERR_SUCCESS; // nothing to play (seeked past end)
         }
@@ -977,23 +1018,29 @@ impl super::Loader {
             warn!("mciPlay: no audio output");
             return MCIERR_CANNOT_LOAD_DRIVER;
         };
+        // With `MCI_NOTIFY` its watcher's flag goes in with the voice: who
+        // stops the one sets the other.
+        let watcher = (param1 & (MCI_NOTIFY | MCI_WAIT) == MCI_NOTIFY && hwnd_callback != 0).then(|| Arc::new(AtomicBool::new(false)));
         // Another thread's play may have stored its voice meanwhile (the
         // lock was let go to start this one): that one stops, so no voice
         // plays on that MCI_STOP and MCI_CLOSE cannot reach (code review
         // 2026-12-06). A device closed meanwhile stops this one.
-        let displaced = {
+        {
             let mut mgr = self.shared.mmpm_mgr.lock_or_recover();
             match mgr.devices.get_mut(&(device_id as u16)) {
                 Some(dev) => {
-                    let earlier = dev.voice.replace(voice);
+                    end_activity(dev, audio);
+                    (dev.voice, dev.voice_end) = (Some(voice), end);
                     dev.mode = MciMode::Playing;
                     dev.notify_hwnd = hwnd_callback;
-                    earlier
+                    dev.notify_cancel = watcher.clone();
                 }
-                None => Some(voice),
+                None => {
+                    if let Some(w) = &watcher { w.store(true, Ordering::Relaxed); }
+                    audio.stop(voice);
+                }
             }
-        };
-        if let Some(v) = displaced { audio.stop(v); }
+        }
         // The longest the voice can take, plus slack.
         let max_wait = std::time::Duration::from_millis(
             (len * 1000).checked_div(spec.bytes_per_sec() as u64).unwrap_or(0) + PLAY_SLACK_MS);
@@ -1006,25 +1053,22 @@ impl super::Loader {
                 WaitEnd::Cancelled => return MCIERR_SUCCESS,
                 _ => {}
             }
-            self.mci_stop(device_id);
+            // Another thread's play may have taken the device over: only what
+            // is this call's ends.
+            if let Some(dev) = self.shared.mmpm_mgr.lock_or_recover().devices.get_mut(&(device_id as u16))
+                && dev.voice == Some(voice) { end_activity(dev, audio); }
             if param1 & MCI_NOTIFY != 0 && hwnd_callback != 0 {
                 post_pm_msg(&self.shared, hwnd_callback, MM_MCINOTIFY,
                             notify_mp1(MCI_NOTIFY_SUCCESSFUL, user_parm), notify_mp2(device_id, MCI_PLAY));
             }
-        } else if param1 & MCI_NOTIFY != 0 && hwnd_callback != 0 {
-            let cancel = Arc::new(AtomicBool::new(false));
-            let cancel_clone = Arc::clone(&cancel);
-            {
-                let mut mgr = self.shared.mmpm_mgr.lock_or_recover();
-                if let Some(dev) = mgr.devices.get_mut(&(device_id as u16)) {
-                    dev.notify_cancel = Some(cancel);
-                }
-            }
+        } else if let Some(cancel) = watcher {
             let shared = Arc::clone(&self.shared);
             // A thread the host refuses leaves the play without its
             // notification rather than aborting the process.
             let notifier = std::thread::Builder::new().spawn(move || {
-                let code = match shared.audio.wait(voice, Some(&cancel_clone), max_wait) {
+                let code = match shared.audio.wait(voice, Some(&cancel), max_wait) {
+                    // Closed, or stopped or played anew.
+                    WaitEnd::Cancelled if !shared.mmpm_mgr.lock_or_recover().devices.contains_key(&(device_id as u16)) => MCI_NOTIFY_ABORTED,
                     WaitEnd::Cancelled => MCI_NOTIFY_SUPERSEDED,
                     WaitEnd::Finished | WaitEnd::TimedOut => {
                         shared.audio.stop(voice);
@@ -1052,16 +1096,7 @@ impl super::Loader {
     fn mci_stop(&self, device_id: u32) -> u32 {
         let mut mgr = self.shared.mmpm_mgr.lock_or_recover();
         if let Some(dev) = mgr.devices.get_mut(&(device_id as u16)) {
-            // Cancel any in-flight notify watcher.
-            if let Some(ref cancel) = dev.notify_cancel {
-                cancel.store(true, Ordering::Relaxed);
-            }
-            dev.notify_cancel = None;
-            if let Some(v) = dev.voice.take() {
-                self.shared.audio.stop(v);
-            }
-            if dev.recording.is_some() { super::mci_record::pull(dev, &self.shared.audio, true); }
-            dev.mode = MciMode::Stopped;
+            end_activity(dev, &self.shared.audio);
             debug!("mciStop: device {} stopped", device_id);
             MCIERR_SUCCESS
         } else {
@@ -1165,7 +1200,7 @@ impl super::Loader {
                     MciMode::NotReady => MCI_MODE_NOT_READY,
                 },
                 MCI_STATUS_LENGTH => byte_offset_to_ms(dev.pcm.len() as u32, dev.spec),
-                MCI_STATUS_POSITION => byte_offset_to_ms(dev.current_position, dev.spec),
+                MCI_STATUS_POSITION => byte_offset_to_ms(device_position(dev, &self.shared.audio), dev.spec),
                 MCI_STATUS_VOLUME => u32::from(dev.volume[0]) | u32::from(dev.volume[1]) << 16,
                 _ => 0,
             };
@@ -1305,7 +1340,7 @@ mod tests {
             volume: [100, 100],
             notify_hwnd: 0,
             notify_cancel: std::option::Option::None,
-            recording: None,
+            recording: None, voice_end: 0,
         };
         drop(dev);
     }
@@ -1327,7 +1362,7 @@ mod tests {
             volume: [100, 100],
             notify_hwnd: 1,
             notify_cancel: std::option::Option::Some(cancel),
-            recording: None,
+            recording: None, voice_end: 0,
         };
         assert!(!cancel_probe.load(Ordering::Relaxed));
         drop(dev);
@@ -1600,14 +1635,14 @@ mod tests {
                 device_type: "waveaudio".into(), element_name: "t.wav".into(), alias: "t".into(),
                 mode: MciMode::Stopped, voice: None,
                 pcm: (0..=255u8).collect(), spec: PcmSpec { freq: 1000, channels: 1, format: SampleFormat::U8 },
-                current_position: 0, volume: [100, 100], notify_hwnd: 0, notify_cancel: None, recording: None,
+                current_position: 0, volume: [100, 100], notify_hwnd: 0, notify_cancel: None, recording: None, voice_end: 0,
             });
             7u32
         };
         assert_eq!(loader.mci_resolve_alias("T"), 7, "aliases are case-insensitive");
         assert_eq!(loader.mci_resolve_alias("7"), 7);
         assert_eq!(loader.mci_seek_to(id, 100), MCIERR_SUCCESS); // 100 ms = 100 bytes
-        assert_eq!(loader.mci_play_with_notify(id, 0, 0, 0), MCIERR_SUCCESS);
+        assert_eq!(loader.mci_play_with_notify(id, 0, 0, 0, None), MCIERR_SUCCESS);
         let cmds = audio.take_commands();
         let [AudioCommand::Play { voice, data, levels, .. }] = cmds.as_slice() else { panic!("{cmds:?}") };
         assert_eq!((data.len(), data[0], *levels), (156, 100, FULL_LEVELS));
@@ -1624,15 +1659,78 @@ mod tests {
         assert_eq!(loader.mci_stop(id), MCIERR_SUCCESS);
         assert_eq!(loader.mci_close(id), MCIERR_SUCCESS);
         assert_eq!(loader.mci_close(id), MCIERR_INVALID_DEVICE_ID);
+        // A part of it, and where it is: 40 of the 60 bytes are left.
+        loader.shared.mmpm_mgr.lock_or_recover().devices.insert(7, MciDevice::new("waveaudio", "t.wav", "t",
+            PcmSpec { freq: 1000, channels: 1, format: SampleFormat::U8 }, vec![5; 256]));
+        audio.take_commands();
+        let parms = 0x5200u32;
+        for (i, v) in [0u32, 100, 160].into_iter().enumerate() { loader.guest_write::<u32>(parms + 4 * i as u32, v).unwrap(); }
+        let both = MCI_FROM | crate::loader::mci_record::MCI_TO;
+        assert_eq!(loader.mci_play(id, both, parms, 0), MCIERR_SUCCESS);
+        let cmds = audio.take_commands();
+        let [AudioCommand::Play { voice, data, .. }] = cmds.as_slice() else { panic!("{cmds:?}") };
+        assert_eq!(data.len(), 60);
+        audio.update(*voice, 40);
+        assert_eq!(device_position(&loader.shared.mmpm_mgr.lock_or_recover().devices[&7], audio), 120);
+        assert_eq!(loader.mci_play(id, both, 0, 0), MCIERR_MISSING_PARAMETER);
+        loader.guest_write::<u32>(parms + 8, 50).unwrap();
+        assert_eq!(loader.mci_play(id, both, parms, 0), MCIERR_OUTOFRANGE, "it would end before it starts");
+        assert_eq!(loader.mci_close(id), MCIERR_SUCCESS);
         // Without a backend, play fails cleanly.
         audio.detach();
         loader.shared.mmpm_mgr.lock_or_recover().devices.insert(8, MciDevice {
             device_type: "waveaudio".into(), element_name: String::new(), alias: String::new(),
             mode: MciMode::Stopped,
             voice: None, pcm: vec![0; 4], spec: DEFAULT_SPEC, current_position: 0, volume: [100, 100],
-            notify_hwnd: 0, notify_cancel: None, recording: None,
+            notify_hwnd: 0, notify_cancel: None, recording: None, voice_end: 0,
         });
-        assert_eq!(loader.mci_play_with_notify(8, 0, 0, 0), MCIERR_CANNOT_LOAD_DRIVER);
+        assert_eq!(loader.mci_play_with_notify(8, 0, 0, 0, None), MCIERR_CANNOT_LOAD_DRIVER);
+    }
+
+    /// A play that is stopped is superseded, one whose device is closed
+    /// aborted: neither says it was successful. A waiting play that ends
+    /// leaves what another thread started on the device.
+    #[test]
+    fn a_play_ended_early_does_not_say_it_succeeded() {
+        let loader = super::super::Loader::new_mock();
+        loader.shared.audio.attach(Box::new(|| {}));
+        let spec = PcmSpec { freq: 1000, channels: 1, format: SampleFormat::U8 };
+        let (hwnd, hmq) = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            wm.register_class("App".into(), 0x1000, 0);
+            let hmq = wm.create_mq(437);
+            (wm.create_window("App".into(), super::super::constants::HWND_DESKTOP, hmq), hmq)
+        };
+        let open = || { loader.shared.mmpm_mgr.lock_or_recover().devices.insert(7, MciDevice::new("waveaudio", "", "", spec, vec![1; 60_000])); };
+        let told = || -> u32 {
+            let mq = loader.shared.window_mgr.lock_or_recover().get_mq(hmq).unwrap();
+            for _ in 0..500 {
+                {
+                    let mut mq = mq.lock_or_recover();
+                    let at = mq.messages.iter().position(|m| m.msg == MM_MCINOTIFY);
+                    if let Some(m) = at.and_then(|at| mq.messages.remove(at)) { return m.mp1 & 0xFFFF; }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("no notification");
+        };
+        open();
+        assert_eq!(loader.mci_play_with_notify(7, MCI_NOTIFY, 0, hwnd, None), MCIERR_SUCCESS);
+        loader.mci_stop(7);
+        assert_eq!(told(), MCI_NOTIFY_SUPERSEDED);
+        assert_eq!(loader.mci_play_with_notify(7, MCI_NOTIFY, 0, hwnd, None), MCIERR_SUCCESS);
+        loader.mci_close(7);
+        assert_eq!(told(), MCI_NOTIFY_ABORTED);
+        // A waiting play displaced by another one.
+        open();
+        std::thread::scope(|s| {
+            let waiting = s.spawn(|| loader.mci_play_with_notify(7, MCI_WAIT, 0, 0, None));
+            let voice = || loader.shared.mmpm_mgr.lock_or_recover().devices[&7].voice;
+            while voice().is_none() { std::thread::sleep(std::time::Duration::from_millis(1)); }
+            assert_eq!(loader.mci_play_with_notify(7, 0, 0, 0, None), MCIERR_SUCCESS);
+            assert_eq!(waiting.join().unwrap(), MCIERR_SUCCESS);
+            assert!(voice().is_some_and(|v| loader.shared.audio.is_playing(v)), "the second play goes on");
+        });
     }
 
     /// `open … alias <name> wait` registers the alias (and `wait`, which
@@ -1651,6 +1749,11 @@ mod tests {
         assert_eq!(send("open type waveaudio wait alias Chime"), MCIERR_SUCCESS);
         assert_eq!(send("status chime mode"), MCIERR_SUCCESS);
         assert_eq!(loader.read_guest_string(ret), "stopped");
+        assert_eq!(send("status chime position"), MCIERR_SUCCESS);
+        assert_eq!(loader.read_guest_string(ret), "0");
+        assert_eq!(send("seek chime to end"), MCIERR_SUCCESS);
+        assert_eq!(send("seek chime to nowhere"), MCIERR_MISSING_PARAMETER);
+        assert_eq!(send("play chime from"), MCIERR_MISSING_PARAMETER);
         assert_eq!(send("set chime audio volume to 30"), MCIERR_SUCCESS);
         assert_eq!(send("status nosuch mode"), MCIERR_INVALID_DEVICE_ID);
         assert_eq!(send("close chime"), MCIERR_SUCCESS);
@@ -1761,7 +1864,7 @@ mod tests {
             device_type: "waveaudio".into(), element_name: String::new(), alias: String::new(),
             mode: MciMode::Stopped, voice: None, pcm: Vec::new(),
             spec: PcmSpec { freq: 1000, channels: 1, format: SampleFormat::U8 },
-            current_position: 0, volume: [100, 100], notify_hwnd: 0, notify_cancel: None, recording: None,
+            current_position: 0, volume: [100, 100], notify_hwnd: 0, notify_cancel: None, recording: None, voice_end: 0,
         });
         assert_eq!(loader.mci_get_error_string((9 << 16) | MCIERR_FILE_NOT_FOUND, buf, 128), MCIERR_SUCCESS);
     }
@@ -1775,7 +1878,7 @@ mod tests {
             device_type: "waveaudio".into(), element_name: "x.wav".into(), alias: "Tune".into(),
             mode: MciMode::Stopped, voice: None, pcm: Vec::new(),
             spec: PcmSpec { freq: 1000, channels: 1, format: SampleFormat::U8 },
-            current_position: 0, volume: [100, 100], notify_hwnd: 0, notify_cancel: None, recording: None,
+            current_position: 0, volume: [100, 100], notify_hwnd: 0, notify_cancel: None, recording: None, voice_end: 0,
         });
         loader.guest_write_bytes(p, b"TUNE\0").unwrap();
         assert_eq!(loader.mci_get_device_id(p), 5);

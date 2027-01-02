@@ -108,6 +108,9 @@ fn ms_bytes(ms: u32, spec: crate::gui::audio::PcmSpec) -> usize {
     (u64::from(spec.bytes_per_sec()) * u64::from(ms) / 1000 / frame * frame) as usize
 }
 
+/// Names tried for the new file of an MCI_SAVE.
+const MAX_SAVE_NAMES: u32 = 1000;
+
 /// A WAV file of `pcm` in `spec`.
 pub fn wav_file(spec: crate::gui::audio::PcmSpec, pcm: &[u8]) -> Vec<u8> {
     let mut out = crate::gui::audio_capture::wav_header(spec, u32::try_from(pcm.len()).unwrap_or(u32::MAX)).to_vec();
@@ -148,21 +151,15 @@ impl super::Loader {
     /// ends, with `notify` `MM_MCINOTIFY` to `hwnd` then.
     pub(crate) fn mci_record_with(&self, device_id: u32, req: RecordRequest, hwnd: u32, user_parm: u16) -> u32 {
         let audio = &self.shared.audio;
-        let (old_voice, spec) = {
-            let mut mgr = self.shared.mmpm_mgr.lock_or_recover();
-            let Some(dev) = mgr.devices.get_mut(&(device_id as u16)) else { return MCIERR_INVALID_DEVICE_ID };
-            // An earlier recording ends here, and playback stops.
-            if dev.recording.is_some() { pull(dev, audio, true); }
-            if let Some(c) = dev.notify_cancel.take() { c.store(true, Ordering::Relaxed); }
-            (dev.voice.take(), dev.spec)
-        };
-        if let Some(v) = old_voice { audio.stop(v); }
+        let mut mgr = self.shared.mmpm_mgr.lock_or_recover();
+        let Some(dev) = mgr.devices.get_mut(&(device_id as u16)) else { return MCIERR_INVALID_DEVICE_ID };
+        // An earlier recording ends here, and playback stops.
+        super::mmpm::end_activity(dev, audio);
+        let spec = dev.spec;
         if !audio.can_record() {
             warn!("mciRecord: nothing to record from (no recording device or {})", crate::gui::audio_record::SOURCE_ENV);
             return MCIERR_UNSUPPORTED_FUNCTION;
         }
-        let mut mgr = self.shared.mmpm_mgr.lock_or_recover();
-        let Some(dev) = mgr.devices.get_mut(&(device_id as u16)) else { return MCIERR_INVALID_DEVICE_ID };
         let at = req.from_ms.map_or(dev.current_position as usize, |ms| ms_bytes(ms, spec)).min(dev.pcm.len());
         let cap = MAX_RECORDING_BYTES / spec.bytes_per_frame().max(1) as usize * spec.bytes_per_frame().max(1) as usize;
         let left = match req.to_ms {
@@ -227,7 +224,7 @@ impl super::Loader {
             if name.is_empty() { return MCIERR_MISSING_PARAMETER; }
             (name, wav_file(dev.spec, &dev.pcm))
         };
-        if let Err(e) = self.write_file_via_vfs(&name, &bytes) {
+        if let Err(e) = self.save_file_via_vfs(&name, &bytes) {
             warn!("mciSave: cannot write '{name}': {e}");
             return MCIERR_FILE_NOT_FOUND;
         }
@@ -235,6 +232,30 @@ impl super::Loader {
             dev.element_name = name;
         }
         MCIERR_SUCCESS
+    }
+
+    /// Write `bytes` to the OS/2 file `os2_path`. They go into a new file
+    /// beside it, which then takes its name: a full disk leaves the old
+    /// file as it was. Where no file can be made beside it (a package's
+    /// grant of this file alone), it is written itself.
+    fn save_file_via_vfs(&self, os2_path: &str, bytes: &[u8]) -> Result<(), String> {
+        let folder = &os2_path[..os2_path.rfind(['\\', '/', ':']).map_or(0, |i| i + 1)];
+        let free = |n: &u32| {
+            let name = format!("{folder}MCI{n:05}.TMP");
+            self.shared.drive_mgr.lock_or_recover().query_path_info(&name, 1).is_err().then_some(name)
+        };
+        let Some(temporary) = (0..MAX_SAVE_NAMES).find_map(|n| free(&n)) else { return self.write_file_via_vfs(os2_path, bytes) };
+        if let Err(e) = self.write_file_via_vfs(&temporary, bytes) {
+            let made = self.shared.drive_mgr.lock_or_recover().delete_file(&temporary).is_ok();
+            return if made { Err(e) } else { self.write_file_via_vfs(os2_path, bytes) };
+        }
+        let dm = self.shared.drive_mgr.lock_or_recover();
+        let replaced = if dm.query_path_info(os2_path, 1).is_ok() { dm.delete_file(os2_path) } else { Ok(()) };
+        replaced.and_then(|()| dm.rename_file(&temporary, os2_path)).map_err(|e| {
+            // Best effort: what could not be put in place goes again.
+            let _ = dm.delete_file(&temporary);
+            format!("{e:?}")
+        })
     }
 
     /// Write `bytes` to the OS/2 file `os2_path` through the drives, as a
@@ -255,10 +276,10 @@ impl super::Loader {
 fn record_until_end(shared: &Arc<super::SharedState>, device_id: u32, id: u32, cancel: &AtomicBool,
                     give_up: &dyn Fn() -> bool) -> Option<u32> {
     loop {
-        if cancel.load(Ordering::Relaxed) { return Some(MCI_NOTIFY_SUPERSEDED); }
         {
             let mut mgr = shared.mmpm_mgr.lock_or_recover();
             let Some(dev) = mgr.devices.get_mut(&(device_id as u16)) else { return Some(MCI_NOTIFY_ABORTED) };
+            if cancel.load(Ordering::Relaxed) { return Some(MCI_NOTIFY_SUPERSEDED); }
             if dev.recording.map(|r| r.id) != Some(id) { return Some(MCI_NOTIFY_SUPERSEDED); }
             if pull(dev, &shared.audio, false) {
                 dev.notify_cancel = None;
@@ -345,6 +366,26 @@ mod tests {
         assert!(pull(&mut dev, &audio, false), "full: the recording ends");
         assert_eq!(dev.pcm.len(), MAX_RECORDING_BYTES);
         assert_eq!(dev.pcm[..2], [5, 5], "what fitted was inserted");
+    }
+
+    /// A save takes the old file's place only once it is whole, and leaves
+    /// nothing beside it.
+    #[test]
+    fn a_save_replaces_the_file_when_it_is_written() {
+        let loader = super::super::Loader::new_mock();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("A.WAV"), b"old").unwrap();
+        {
+            let mut dm = loader.shared.drive_mgr.lock_or_recover();
+            dm.mount(2, Box::new(crate::loader::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        }
+        assert_eq!(loader.save_file_via_vfs("C:\\A.WAV", b"new"), Ok(()));
+        assert_eq!(std::fs::read(dir.path().join("A.WAV")).unwrap(), b"new");
+        assert_eq!(loader.save_file_via_vfs("C:\\B.WAV", b"made"), Ok(()));
+        let mut names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        assert_eq!(names, ["A.WAV", "B.WAV"]);
+        assert!(loader.save_file_via_vfs("C:\\NONE\\B.WAV", b"made").is_err());
     }
 
     #[test]
