@@ -1331,4 +1331,21 @@ mod tests {
         assert_eq!(l.dos_close(hd), NO_ERROR);
         assert_eq!(read(&l, hs, 64), (NO_ERROR, vec![]), "the client end is closed");
     }
+
+    /// A process that ends without closing the end it shares with another
+    /// one leaves nothing for the server to wait for.
+    #[test]
+    fn the_end_of_a_process_settles_its_pipes() {
+        let l = Loader::new_mock();
+        let (server, parent) = npipe::Conn::pair();
+        let (sock, unread) = parent.try_clone_end().unwrap();
+        let spec = PipeSpec { name: "\\PIPE\\X".into(), open_mode: 2, pipe_mode: 1, cb_out: 64, cb_in: 64, timeout: 0 };
+        let child = Arc::new(npipe::client_end(spec, 1, npipe::Conn::inherited(sock, unread).unwrap()));
+        l.add_pipe_handle(PipeHandle { obj: PipeObject::Client(child.clone()), fh_state: 0 }).unwrap();
+        server.write(b"taken", true, false, &|| false, &|_| false).unwrap();
+        assert!(child.conn.has_unread());
+        assert!(server.wait_until_read(&|| true).is_err());
+        l.shared.end_pipes();
+        assert_eq!(server.wait_until_read(&|| true), Ok(()));
+    }
 }

@@ -523,7 +523,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **Reading a queue:**
   `hevSem` that is no event semaphore is `ERROR_INVALID_PARAMETER`; the first one given stays the queue's until it is closed, then another may take its place; `ERROR_QUE_PREV_AT_END` also from a peek that may wait.
 - **Named pipes** (what the reference leaves open or says twice):
-  - `DosResetBuffer` whose reader closes without reading all is `ERROR_DISCARDED`, and `ERROR_PIPE_NOT_CONNECTED` when the server disconnects; what one of several programs that share an end took from the connection and did not read, as it was killed, counts as unread until the connection ends; an anonymous pipe is not waited for;
+  - `DosResetBuffer` whose reader closes without reading all is `ERROR_DISCARDED`, and `ERROR_PIPE_NOT_CONNECTED` when the server disconnects; what one of several programs that share an end took from the connection and did not read counts as read when that program closes the end or ends, and as unread until the connection ends when the host killed it; an anonymous pipe is not waited for;
   - a call that waits on an end whose last handle another thread closes is `ERROR_INVALID_HANDLE` (`DosConnectNPipe`: `ERROR_BAD_PIPE`, as its page says);
   - `DosPeekNPipe` on a server's end without a client succeeds and tells the state, and `DosSetNPipeSem` takes such an end;
   - `DosCallNPipe`'s timeout is `ERROR_INTERRUPT` with every instance in use, `ERROR_PIPE_BUSY` with none that listens;
@@ -1446,7 +1446,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   `WinQueryObject` (PMWP 252) giving a handle only while its record exists.
 - **`DrgAcceptDroppedFiles`** (2026-12-02):
   the drop messages answered before the window's procedure in a drag and before `WinDefWindowProc`'s owner forwarding; any acceptable item making the window take the drop; `DOR_NODROPOP` for `DO_LINK`; the target name used when the item has one; `DM_DRAGFILECOMPLETE` sent in one chain after the files handled up to a failure, `DM_DRAGERROR` sent at the failure and its answer awaited (2026-12-03):
-  FALSE taken as `DME_IGNORECONTINUE`, `DME_REPLACE` deleting the file at the destination before the retry, a new name replacing the target name only, the same file tried at most 16 more times (`MAX_DROP_RETRIES`) and then given up, `DME_IGNOREABORT` posting `DMFL_TARGETFAIL` for the item and every later one;
+  FALSE taken as `DME_IGNORECONTINUE`, `DME_REPLACE` copying over the file at the destination, or moving there with that file put back when the move fails, and refused (`ERROR_ACCESS_DENIED`) for a file dropped where it is, a new name replacing the target name only, the same file tried at most 16 more times (`MAX_DROP_RETRIES`) and then given up, `DME_IGNOREABORT` posting `DMFL_TARGETFAIL` for the item and every later one;
   `DM_ENDCONVERSATION` posted, also with `DMFL_TARGETSUCCESSFUL`; FALSE without `PMERR_*` for a bad window, `PMERR_INVALID_PARAMETERS` for another default operation; the registration kept until the program changes it.
 - **Conversations about dragged files** (ADR-0249 addendum 2027-01-02):
   `DrgDragFiles` with `fSourceRender` naming no source files, so that a target must ask (the page says only that the caller receives a `DM_RENDERFILE` for each file); `hwndSource` the caller's window and `hwndItem` the conversation's;

@@ -23,7 +23,8 @@
 #define RENDER_RMF   "<DRM_OS2FILE,DRF_UNKNOWN>"
 
 /* A file on its way: where it goes, and whom to tell. */
-typedef struct {
+typedef struct RENDER {
+    struct RENDER *next;     /* in `on_their_way` */
     WPFolder *folder;   /* locked */
     HWND      cnr;      /* the view it is shown in, or NULLHANDLE */
     HWND      source;   /* DRAGITEM's hwndItem and ulItemID */
@@ -32,6 +33,21 @@ typedef struct {
     ULONG     dir;      /* how much of `path` is the folder and a backslash */
     char      path[CCHMAXPATH];
 } RENDER;
+
+/* The files on their way, in a critical section: their names are taken,
+ * though the files are not there yet. */
+static RENDER *on_their_way;
+
+/* Whether a file is on its way to `path`. */
+BOOL wrp_wps_is_on_its_way( const char *path )
+{
+    const RENDER *r;
+    BOOL          is_it = FALSE;
+    DosEnterCritSec();
+    for( r = on_their_way; r && !is_it; r = r->next ) is_it = stricmp( r->path, path ) == 0;
+    DosExitCritSec();
+    return( is_it );
+}
 
 /* A file whose source keeps its name to itself, so that it is asked to
  * make the file (the Guide: that prevents native rendering). */
@@ -59,6 +75,11 @@ static void free_transfer( PDRAGTRANSFER t )
 
 static void forget_render( RENDER *r )
 {
+    RENDER **at;
+    DosEnterCritSec();
+    for( at = &on_their_way; *at && *at != r; at = &( *at )->next ) {}
+    if( *at ) *at = r->next;
+    DosExitCritSec();
     if( r->transfer ) free_transfer( r->transfer );
     _wpUnlockObject( r->folder );
     free( r );
@@ -105,7 +126,8 @@ static MRESULT EXPENTRY render_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp
 }
 
 /* The file's name in the folder: the one its source suggests, numbered
- * where the folder has a file of that name, as its own copies are. */
+ * where the folder has a file of that name or is to get one, as its own
+ * copies are. */
 static BOOL target_path( WPFolder *folder, PDRAGITEM it, RENDER *r )
 {
     char name[CCHMAXPATH], chosen[CCHMAXPATH];
@@ -133,6 +155,10 @@ BOOL wrp_wps_ask_to_render( WPFolder *folder, HWND cnr, PDRAGITEM it, USHORT op 
         return( FALSE );
     }
     _wpLockObject( folder );
+    DosEnterCritSec();
+    r->next = on_their_way;
+    on_their_way = r;
+    DosExitCritSec();
     r->folder = folder;
     r->cnr = cnr;
     r->source = it->hwndItem;

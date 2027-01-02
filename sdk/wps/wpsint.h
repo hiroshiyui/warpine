@@ -230,6 +230,7 @@ void      wrp_wps_lead_bytes( ULONG cp, UCHAR *lead );
 ULONG     wrp_wps_character( const char *s, ULONG left, ULONG cp, const UCHAR *lead, LONG *columns );
 void      wrp_wps_usable_name( char *name, ULONG cp );
 BOOL      wrp_wps_is_plain_name( const char *name );
+BOOL      wrp_wps_is_on_its_way( const char *path );
 BOOL      wrp_wps_free_name_in( WPFolder *Folder, const char *name, BOOL dir, BOOL sanitize, char *chosen, char *path );
 /* The next printed line of `text` (`len` bytes, codepage `cp`), of at most
  * `cols` columns: its bytes into `line` (512 of room), their number into

@@ -877,7 +877,7 @@ fn run_vio_session(shared: Arc<loader::SharedState>, title: &str,
     shared.exit_requested.store(true, Ordering::Relaxed);
     shared.kbd_cond.notify_all();
     shared.mou_cond.notify_all();
-    shared.npipes.lock_or_recover().close_all();
+    shared.end_pipes();
     // SAF_STARTCHILDAPP applications end with it (round seven P6).
     loader::pm_startapp::end_child_apps(&shared);
     shared.leave_thread_session();
@@ -1262,7 +1262,7 @@ fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: l
         // a timer due just then waited for it, and the end for the timer).
         let timers = shared.window_mgr.lock_or_recover().stop_all_timers();
         for t in timers { let _ = t.join(); }
-        shared.npipes.lock_or_recover().close_all();
+        shared.end_pipes();
         // SAF_STARTCHILDAPP applications end with it (round seven P6).
         loader::pm_startapp::end_child_apps(&shared);
         shared.leave_thread_session();

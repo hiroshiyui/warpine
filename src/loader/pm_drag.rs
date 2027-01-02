@@ -540,6 +540,9 @@ pub struct DragTable {
     /// `DRAGINFO`s dropped on a window of this program whose `DrgDragFiles`
     /// window went before the conversation's end: the target's to free.
     pub(super) left_to_target: std::collections::HashSet<u32>,
+    /// `DRAGINFO`s of `DrgDragFiles` whose target in this program freed them,
+    /// while its window still has them: nobody frees them once more.
+    pub(super) freed_by_target: std::collections::HashSet<u32>,
     /// `DRAGINFO`s that queued `DM_DRAGLEAVE`s still name
     /// ([`Loader::leave_later`]).
     late_leaves: HashMap<u32, LateLeaves>,
@@ -1295,6 +1298,7 @@ impl Loader {
     pub(crate) fn drg_free_draginfo(&self, vcpu: u32, pdinfo: u32) -> ApiResult {
         let freed = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
+            if wm.drag.is_of_files(pdinfo) { wm.drag.freed_by_target.insert(pdinfo); }
             if wm.drag.in_drag(pdinfo) { drop(wm); return self.pm_fail(vcpu, PMERR_SOURCE_SAME_AS_TARGET); }
             // The system's until the drop: it stays.
             if wm.drag.host_infos.contains(&pdinfo) { return ApiResult::Normal(1); }
@@ -1640,6 +1644,7 @@ impl Loader {
         let source = self.drag_header(pdinfo).map_or(0, |h| h.hwnd_source);
         let is_freed = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
+            if wm.drag.is_of_files(pdinfo) { wm.drag.freed_by_target.insert(pdinfo); }
             let is_ours = wm.drag.in_drag(pdinfo) || source != 0 && !wm.is_foreign(source) && !wm.drag.left_to_target.contains(&pdinfo);
             !is_ours && wm.forget_draginfo(pdinfo)
         };

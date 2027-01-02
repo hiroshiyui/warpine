@@ -199,6 +199,7 @@ impl WindowManager {
         }
         self.drag.forget_heard(pdinfo);
         self.drag.left_to_target.remove(&pdinfo);
+        self.drag.freed_by_target.remove(&pdinfo);
         self.drag.infos.remove(&pdinfo).is_some()
     }
 

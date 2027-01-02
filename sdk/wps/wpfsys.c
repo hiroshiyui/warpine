@@ -894,7 +894,7 @@ static BOOL numbered_name( const char *name, ULONG n, BOOL dir, char *out, size_
     return( w > 0 && (size_t)w < cap );
 }
 
-/* A name Folder has no entry for: `name` itself, else the first free of
+/* A name Folder has no entry for, nor a dropped file on its way: `name` itself, else the first free of
  * "Name (2).ext", "Name (3).ext" ... (numbered_name). The name chosen goes
  * to `chosen` (MAX_PATH), its qualified path to `path` (MAX_PATH); with
  * `sanitize`, the path has the name's unusable characters as '_' (a title
@@ -912,7 +912,7 @@ BOOL wrp_wps_free_name_in( WPFolder *Folder, const char *name, BOOL dir, BOOL sa
         strcpy( file, chosen );
         if( sanitize ) wrp_wps_usable_name( file, process_cp() );
         if( !path_in( Folder, file, path ) ) return( FALSE );
-        if( !query_status( path, &st ) ) return( TRUE );
+        if( !query_status( path, &st ) && !wrp_wps_is_on_its_way( path ) ) return( TRUE );
     }
     return( FALSE );
 }

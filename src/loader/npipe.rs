@@ -1040,18 +1040,33 @@ fn push_frame(out: &mut Vec<u8>, kind: u8, body: &[u8]) {
     out.extend_from_slice(body);
 }
 
+impl Conn {
+    /// What this process took from an end that another has too, and did not
+    /// read, nobody will: it is no longer waited for. At this end's close,
+    /// and at the process's end, which closes nothing.
+    fn give_up_unread(&self, rx: &mut Rx) {
+        if !rx.shared { return; }
+        self.unread.done(Self::side(rx).other(), rx.msgs.len());
+        rx.msgs.clear();
+        (rx.front_off, rx.bytes) = (0, 0);
+    }
+
+    /// [`Self::give_up_unread`] as the process ends.
+    pub fn process_ends(&self) { self.give_up_unread(&mut self.rx.lock_or_recover()); }
+}
+
 impl Drop for Conn {
     /// The end closes: the other one is told when data was left unread here
     /// (`ERROR_DISCARDED`). What the socket itself still holds the host tells.
     /// An end that another process has too goes on there, and says nothing;
     /// what it had taken is no longer waited for.
     fn drop(&mut self) {
-        let rx = self.rx.get_mut().unwrap_or_else(|e| e.into_inner());
-        let (unread, shared) = (!rx.msgs.is_empty(), rx.shared);
-        if shared {
-            let other = Self::side(rx).other();
-            self.unread.done(other, rx.msgs.len());
-        }
+        let (unread, shared) = {
+            let mut rx = self.rx.lock_or_recover();
+            let was = (!rx.msgs.is_empty(), rx.shared);
+            self.give_up_unread(&mut rx);
+            was
+        };
         let clean = self.tx.get_mut().unwrap_or_else(|e| e.into_inner()).is_empty();
         if unread && clean && !shared {
             let mut frame = Vec::with_capacity(FRAME_HEADER);
@@ -1796,9 +1811,16 @@ mod tests {
         assert_eq!(server.wait_until_read(&|| true), Err(ERROR_INTERRUPT), "the second is not read");
         child.read(64, true, false, &no_stop).unwrap();
         assert_eq!(server.wait_until_read(&|| false), Ok(()));
+        // The process that took them ends, which closes nothing (code review
+        // 2027-01-02: the server waited for ever); its end counts them once.
+        for _ in 0..2 { server.write(b"taken", true, false, &no_stop, &|_| false).unwrap(); }
+        assert!(child.has_unread());
+        child.process_ends();
+        assert_eq!(server.wait_until_read(&|| true), Ok(()));
         server.write(b"left", true, false, &no_stop, &|_| false).unwrap();
         assert!(child.has_unread());
         drop(child);
+        assert_eq!(server.wait_until_read(&|| true), Ok(()));
         assert!(server.hears_the_close() && !server.peer_left_data());
     }
 

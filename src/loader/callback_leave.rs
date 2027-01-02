@@ -375,7 +375,7 @@ impl Loader {
             ChainThen::DropFileError { hwnd, pdinfo, item, .. } => self.give_up_drop(hwnd, pdinfo, item),
             ChainThen::HelpAsked(asked) => self.help_ask_left(asked),
             ChainThen::DropRender { hwnd, pdinfo, item, .. } => self.give_up_drop(hwnd, pdinfo, item),
-            ChainThen::DragFile { hwnd, item, ask } => self.drag_file_left(tid, hwnd, item, ask),
+            ChainThen::DragFile { hwnd, item, ask } => self.drag_file_left(hwnd, item, ask),
             // The pointer event that waited for the answer is dropped.
             ChainThen::HitTest { hwnd, after } => {
                 self.shared.window_mgr.lock_or_recover().hit_test_answered(hwnd, super::pm_input::HT_DISCARD);

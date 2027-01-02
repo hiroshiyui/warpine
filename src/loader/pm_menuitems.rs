@@ -341,12 +341,9 @@ impl WindowManager {
         let Some(w) = self.get_window(menu) else { return };
         let own = || w.menu_items.iter().filter(|i| i.style & MIS_OWNERDRAW != 0);
         if own().next().is_none() { return; }
-        // Of items with one identity, the first is the one asked about.
-        let mut sizes = std::collections::HashMap::new();
-        for (i, r) in w.menu_items.iter().zip(&bar_layout(&w.menu_items, self.menu_face(menu)).items) {
-            sizes.entry(i.id).or_insert(bar_item_size(r));
-        }
-        let new: Vec<MenuItem> = own().filter(|i| all || i.drawn_at.is_none() || i.drawn_at != sizes.get(&i.id).copied())
+        // At the size its owner is asked to draw: of items with one identity,
+        // the first one's, which may be in a pull-down.
+        let new: Vec<MenuItem> = own().filter(|i| all || i.drawn_at.is_none() || i.drawn_at != self.owner_item_size(menu, i.id))
             .map(|i| MenuItem { id: i.id, style: i.style, measured: i.measured, ..MenuItem::default() }).collect();
         for kind in super::pm_menubar::list_owner_calls(&new) {
             let call = super::pm_owner::OwnerCall { control: menu, kind };
@@ -1148,6 +1145,15 @@ mod tests {
         assert_eq!(wm.owner_item_size(menu, 4).map(|s| s.1), Some(60), "as high as its owner said");
         assert_eq!(wm.owner_item_size(menu, 3).map(|(w, _)| w >= 40), Some(true));
         assert_eq!(wm.owner_item_size(menu, 9), None);
+        // One whose identity an item in a pull-down before it has too, which
+        // is as large as it is there (code review 2027-01-02: the owner was
+        // asked for ever).
+        let mut twice = [item(5, 0, vec![drawn(6, Some((90, 30)))]), drawn(6, Some((10, 10)))];
+        wm.get_window_mut(menu).unwrap().menu_items = twice.to_vec();
+        let size = wm.owner_item_size(menu, 6);
+        (twice[0].children[0].drawn_at, twice[1].drawn_at) = (size, size);
+        wm.get_window_mut(menu).unwrap().menu_items = twice.to_vec();
+        assert_eq!(asked(&mut wm, false), []);
     }
 
     /// A pop-up menu that waits to be shown has its items drawn at the size

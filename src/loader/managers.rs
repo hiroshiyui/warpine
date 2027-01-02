@@ -506,6 +506,15 @@ impl HandleManager {
         self.handles.remove(&h).is_some()
     }
 
+    /// The connections its named-pipe handles lead to.
+    pub fn connections(&self) -> Vec<Arc<super::npipe::Conn>> {
+        self.handles.values().filter_map(|e| match &e.obj {
+            PipeObject::Host(_) => None,
+            PipeObject::Server(s) => s.conn(),
+            PipeObject::Client(c) => Some(c.conn.clone()),
+        }).collect()
+    }
+
     /// The numbers it holds, sorted.
     pub fn numbers(&self) -> Vec<u32> {
         let mut n: Vec<u32> = self.handles.keys().copied().collect();

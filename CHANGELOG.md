@@ -71,6 +71,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A negative number in a message of a WE program,** such as `LIT_END`, was refused by the built-in controls when C had widened it to 64 bits.
 - **The source of a drag in another program never heard `DM_ENDCONVERSATION`** from a `DrgAcceptDroppedFiles` window, nor from a folder, the Trash Bin or the LaunchPad.
 - **Several things dropped at once on the icon of the Trash Bin or the LaunchPad:** only the first was taken.
+- **`DME_REPLACE` deleted the only copy of a file** that was dropped on the folder it is in.
 - A control that another thread ended could still ask its owner for something.
 
 ## [0.9.0] - 2027-01-01

@@ -499,6 +499,15 @@ impl super::SharedState {
         }
     }
 
+    /// The process ends: its named pipes do, and nobody waits for what it
+    /// took from one that another process has too.
+    pub fn end_pipes(&self) {
+        self.pipe_sems.lock_or_recover().stop_all();
+        let connections = self.handle_mgr.lock_or_recover().connections();
+        for c in connections { c.process_ends(); }
+        self.npipes.lock_or_recover().close_all();
+    }
+
     /// How this process ends, for its parent.
     pub fn end(&self) -> super::exit_report::End {
         use std::sync::atomic::Ordering;

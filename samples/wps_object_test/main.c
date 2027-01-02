@@ -1688,12 +1688,28 @@ static void trash_checks( void )
 /* A program's own window as the source of a drag: what it was asked, and
  * what it answers. */
 #define RENDER_AT_ONCE 2            /* done before it answers, as MADE2.TXT */
+#define RENDER_LATER   3            /* kept for finish_later */
 static struct {
     ULONG answer;                  /* to DM_RENDER, or a DRR_* value */
     int   renders, ends, taken, discards, prints;
     BOOL  got_file;                /* DM_ENDCONVERSATION said so */
     char  printer[64];
+    PDRAGTRANSFER later[2];
+    int   n_later;
 } source;
+
+/* The files the source was asked for and took its time with. */
+static void finish_later( void )
+{
+    int i;
+    for( i = 0; i < source.n_later; i++ ) {
+        char          to[CCHMAXPATH];
+        PDRAGTRANSFER t = source.later[i];
+        DrgQueryStrName( t->hstrRenderToName, sizeof( to ), to );
+        WinPostMsg( t->hwndClient, DM_RENDERCOMPLETE, MPFROMP( t ),
+                    MPFROMSHORT( make_file( to, "made by its source" ) ? DMFL_RENDEROK : DMFL_RENDERFAIL ) );
+    }
+}
 
 static MRESULT EXPENTRY source_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
@@ -1704,6 +1720,11 @@ static MRESULT EXPENTRY source_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp
         source.renders++;
         if( !source.answer ) return( (MRESULT)FALSE );
         DrgQueryStrName( t->hstrRenderToName, sizeof( to ), to );
+        if( source.answer == RENDER_LATER ) {
+            if( source.n_later == 2 ) return( (MRESULT)FALSE );
+            source.later[source.n_later++] = t;
+            return( (MRESULT)TRUE );
+        }
         if( source.answer == RENDER_AT_ONCE ) {
             strcpy( strrchr( to, '\\' ) + 1, "MADE2.TXT" );
             DrgDeleteStrHandle( t->hstrRenderToName );
@@ -1801,6 +1822,15 @@ static void folder_asks_source( HAB hab, HWND from )
     for( i = 0; i < 40 && !source.ends; i++ ) { pump( hab ); DosSleep( 25 ); }
     check( "... made under a name of its own where the folder has one", source.renders == 1 && source.got_file
            && file_size( "WPSMADE\\MADE.TXT" ) == 4 && file_size( "WPSMADE\\MADE (2).TXT" ) == 18 );
+    /* Two of one name, the first not there yet as the second is asked for. */
+    source.answer = RENDER_LATER;
+    source.ends = source.taken = 0;
+    dropped( to, pdi );
+    dropped( to, pdi );
+    finish_later();
+    for( i = 0; i < 40 && source.ends < 2; i++ ) { pump( hab ); DosSleep( 25 ); }
+    check( "... two on their way at once have a name each", source.taken == 2
+           && file_size( "WPSMADE\\MADE (3).TXT" ) == 18 && file_size( "WPSMADE\\MADE (4).TXT" ) == 18 );
     source.renders = 1;
     source.answer = RENDER_AT_ONCE;
     source.ends = 0;

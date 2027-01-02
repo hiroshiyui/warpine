@@ -1921,7 +1921,7 @@ A server that goes instead of answering is `ERROR_PIPE_NOT_CONNECTED`.
 `DosWaitNPipe` waits until an instance listens (`ERROR_SEM_TIMEOUT`; 0 = the pipe's default timeout, `NP_INDEFINITE_WAIT` = forever).
 A name nobody serves is `ERROR_FILE_NOT_FOUND` (`DosOpen`, `DosWaitNPipe`, `DosCallNPipe`), an instance limit reached or no listening instance `ERROR_PIPE_BUSY`, a call on a handle that is no named pipe `ERROR_BAD_PIPE`.
 `DosResetBuffer` waits until the other end has read everything that was written to this one, also on a non-blocking end; with no client it returns at once.
-When several programs share the other end (a child inherits it), what one of them has taken from the pipe counts as read.
+When several programs share the other end (a child inherits it), what one of them has taken from the pipe and not read counts as read once it closes its end or ends.
 Named pipes reach across the processes of one Warpine session:
 by default every Warpine program of the user's login (ADR-0163), or, with `WARPINE_SESSION=private`, one program and the children it starts; other host programs and other users do not see them.
 Warpine's own choices (unverified):
