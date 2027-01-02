@@ -532,6 +532,10 @@ pub(crate) enum ChainThen {
     /// A message to be auto-dispatched was sent (`pm_interest.rs`): the API
     /// `ordinal` runs again.
     Again { ordinal: u32 },
+    /// As `Again`, for a call that goes on with the calls to other programs
+    /// (`remote`) or the semaphore wait (`sem`) it had begun: what this
+    /// chain runs may make such calls itself, and they are others.
+    Resume { ordinal: u32, remote: bool, sem: bool },
     /// The journal-playback hook was asked for its current message, at
     /// `buf` (`pm_journal.rs`): posted as input when due, then `ordinal`
     /// (`WinGetMsg`) runs again, or with `modal` (`[dlg_proc, hwnd_dlg,
@@ -1073,6 +1077,11 @@ impl Loader {
             ChainThen::ReturnWide(v) => ChainEnd::Return(v as u32),
             ChainThen::MsgInterest { buf } => ChainEnd::Return(self.msg_interest_done(chain.tid, buf)),
             ChainThen::Again { ordinal } => ChainEnd::Rerun(ordinal),
+            ChainThen::Resume { ordinal, remote, sem } => {
+                if remote { self.shared.window_mgr.lock_or_recover().remote_sends.mark_resume(chain.tid); }
+                if sem { self.resume_sem_wait(chain.tid); }
+                ChainEnd::Rerun(ordinal)
+            }
             ChainThen::FindWord { ordinal, buf, len } => {
                 self.find_word_done(chain.tid, chain.stopped, buf, len);
                 ChainEnd::Rerun(ordinal)

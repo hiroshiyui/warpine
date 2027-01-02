@@ -29,7 +29,7 @@ const HMQW_COVERPAGE: u32 = 1;
 const HMQW_INDEX: u32 = 2;
 const HMQW_TOC: u32 = 3;
 const HMQW_SEARCH: u32 = 4;
-const HMQW_VIEWPORT: u32 = 7;
+pub(super) const HMQW_VIEWPORT: u32 = 7;
 const HMQW_OBJCOM_WINDOW: u32 = 8;
 const HMQW_INSTANCE: u32 = 9;
 const HMQW_ACTIVEVIEWPORT: u32 = 10;
@@ -72,7 +72,7 @@ pub(super) fn help_caption(inst: &HelpInstance, page: &ViewPage) -> String {
 /// The window `HM_QUERY`'s first parameter asks for: its high word, or the
 /// low one alone for the instance, as the samples of the PM Reference's
 /// `Ddf…` pages ask for it.
-fn asked_for(mp1: u32) -> u32 { if mp1 == HMQW_INSTANCE { HMQW_INSTANCE } else { mp1 >> 16 } }
+pub(super) fn asked_for(mp1: u32) -> u32 { if mp1 == HMQW_INSTANCE { HMQW_INSTANCE } else { mp1 >> 16 } }
 
 impl WindowManager {
     /// What the desktop window answers thread `tid`'s `HM_QUERY`: the help

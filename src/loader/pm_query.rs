@@ -253,7 +253,7 @@ impl WindowManager {
             x >= ox && y >= oy && (x as i64) < ox as i64 + w.cx as i64 && (y as i64) < oy as i64 + w.cy as i64
         };
         let inside = if is_desktop(parent) {
-            let (dw, dh) = desktop_size();
+            let (dw, dh) = self.screen_size();
             (0..dw as i32).contains(&x) && (0..dh as i32).contains(&y)
         } else {
             contains(parent)

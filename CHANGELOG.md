@@ -75,6 +75,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **Several things dropped at once on the icon of the Trash Bin or the LaunchPad:** only the first was taken.
 - **`DME_REPLACE` deleted the only copy of a file** that was dropped on the folder it is in.
 - A control that another thread ended could still ask its owner for something.
+- **A program whose first frame has no client** (`WinCreateStdWindow` without a class) ended, and so did one that tracked a rectangle or placed a window near the ends of the coordinates.
+- **A call that waited for another program,** and ran a message meanwhile that changed the focus, could get the answer of a call made in between.
+- **An exception that leaves a message during `WinTrackRect`** ends the tracking. It kept the pointer, and every later tracking of the thread failed.
+- **After the desktop was resized,** `WinSetPointerPos`, `WinWindowFromPoint` and a frame's tracking went by the size it had at the start.
+- `WinDdeInitiate` and `WinDdeRespond` no longer leave a block of shared memory behind for a program that could not be reached.
 - **Text with a zero character in it, copied to the host's clipboard,** ended the desktop server. It is cut there.
 
 ### Security
@@ -82,6 +87,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   it has at most 128 connections to the desktop server (all packages 512), starts at most 4 services at once, and what waits for a client is bounded in bytes too; connections that only begin no longer keep everyone else out.
   It becomes active by itself once for each start, not once for each connection.
 - **Ctrl+Alt+Esc also takes the input back** from a menu or other overlay that holds it.
+- **A message from another program** to a built-in window names only shared memory in eleven more messages (`WM_QUERYCONVERTPOS`, `WM_WINDOWPOSCHANGED`, `HM_SET_HELP_WINDOW_TITLE` …). Their pointers were followed wherever they led.
 - **A package's folders are bounded:** a name has at most 32 parts and a package at most 65536 folders. A package of a few megabytes took all of the memory when it was opened.
 - **A grant such as `C:\WARPINE.`** (with a dot or a space at the end) named Warpine's own folder and passed the check.
 - **A drive cannot be mapped to the folder of the grants the user allowed,** and a write grant of something inside Warpine's state directory, or of a program's own permissions file, is refused.

@@ -84,7 +84,7 @@ fn leave_of_chain(then: &ChainThen) -> Leave {
         // A result given back, a call made again, a panel shown or a key
         // typed after the answer: nothing was begun.
         ChainThen::Return(_) | ChainThen::ReturnRaised(_) | ChainThen::ReturnWide(_) | ChainThen::ReturnLast
-        | ChainThen::ReturnStopped | ChainThen::Again { .. } | ChainThen::SendHooked { .. } | ChainThen::MinMaxAsked { .. } | ChainThen::FrameAsked { .. } | ChainThen::PlaceAdjusted | ChainThen::PlaceMeasured | ChainThen::Message { .. }
+        | ChainThen::ReturnStopped | ChainThen::Again { .. } | ChainThen::Resume { .. } | ChainThen::SendHooked { .. } | ChainThen::MinMaxAsked { .. } | ChainThen::FrameAsked { .. } | ChainThen::PlaceAdjusted | ChainThen::PlaceMeasured | ChainThen::Message { .. }
         | ChainThen::Accelerator { .. } | ChainThen::Substituted { .. }
         | ChainThen::DialogMnemonic { .. } | ChainThen::EditOverflow { .. } | ChainThen::MleMargin { .. } | ChainThen::MleSearch { .. } | ChainThen::SomStoreLast { .. }
         | ChainThen::SomFindClassNamed { .. } | ChainThen::SomFindInFile { .. }
@@ -262,13 +262,22 @@ impl Loader {
     /// `WM_HITTEST` that was left: the exception goes through it too.
     fn after_left(&self, tid: u32, after: AfterSent) {
         match after {
-            AfterSent::Rerun(_) => {}
+            AfterSent::Rerun(ordinal) => self.call_again_left(tid, ordinal),
             AfterSent::ModalLoop { hwnd_dlg, .. } => self.dialog_left(hwnd_dlg, false),
             AfterSent::Resume(_) => self.own_send_left(tid),
             AfterSent::Drag => self.drag_left(tid, 0),
             AfterSent::Chain => if let Some(c) = self.unpark_chain(tid) { self.let_go_chain(&c); },
             AfterSent::SemWait(_) => self.sem_wait_left(tid),
         }
+    }
+
+    /// Call `ordinal` of thread `tid` is not made again: a tracking it was
+    /// to go on with ends, as with [`ChainThen::TrackFilter`]. (It kept the
+    /// pointer, and each later one on the thread failed.)
+    fn call_again_left(&self, tid: u32, ordinal: u32) {
+        if !matches!(ordinal, super::pm_track::ORD_WIN_TRACK_RECT | super::pm_track::ORD_WIN_DEF_WINDOW_PROC) { return; }
+        let track = self.shared.window_mgr.lock_or_recover().tracks.get(&tid).copied();
+        if let Some(s) = track.filter(|s| s.resuming()) { self.finish_track(tid, &s); }
     }
 
     /// What chain `chain` holds, let go, and what its API had begun,
@@ -279,11 +288,17 @@ impl Loader {
         let free = |block: u32| if block != 0 { self.shared.mem_mgr.lock_or_recover().free(block); };
         match chain.then {
             ChainThen::Return(_) | ChainThen::ReturnRaised(_) | ChainThen::ReturnWide(_) | ChainThen::ReturnLast
-            | ChainThen::ReturnStopped | ChainThen::Again { .. } | ChainThen::SendHooked { .. } | ChainThen::MinMaxAsked { .. } | ChainThen::FrameAsked { .. } | ChainThen::PlaceAdjusted | ChainThen::PlaceMeasured | ChainThen::Message { .. } | ChainThen::Accelerator { .. } | ChainThen::Substituted { .. }
+            | ChainThen::ReturnStopped | ChainThen::SendHooked { .. } | ChainThen::MinMaxAsked { .. } | ChainThen::FrameAsked { .. } | ChainThen::PlaceAdjusted | ChainThen::PlaceMeasured | ChainThen::Message { .. } | ChainThen::Accelerator { .. } | ChainThen::Substituted { .. }
             | ChainThen::DialogMnemonic { .. } | ChainThen::EditOverflow { .. } | ChainThen::MleMargin { .. } | ChainThen::MleSearch { .. } | ChainThen::SomStoreLast { .. }
             | ChainThen::SomFindClassNamed { .. } | ChainThen::SomFindInFile { .. }
             | ChainThen::SomIrRepository { .. } | ChainThen::HelpSubitemNotFound { .. } | ChainThen::HelpKeys { .. }
             | ChainThen::HelpAfterHooks { .. } | ChainThen::StartProcess => {}
+            ChainThen::Again { ordinal } => self.call_again_left(tid, ordinal),
+            ChainThen::Resume { ordinal, remote, sem } => {
+                if remote { self.own_send_left(tid); }
+                if sem { self.sem_wait_left(tid); }
+                self.call_again_left(tid, ordinal);
+            }
             // The interpreter waits for an answer that does not come.
             ChainThen::Rexx { session } => self.rexx_left(session),
             ChainThen::Drag => self.drag_left(tid, chain.steps.len()),
@@ -294,7 +309,10 @@ impl Loader {
                 wm.mult_minmax.retain(|_, calls| !calls.is_empty());
             }
             // The message stays in the queue, and is asked about again.
-            ChainThen::FilterChecked { .. } => { self.shared.window_mgr.lock_or_recover().filter_checks.remove(&tid); }
+            ChainThen::FilterChecked { ordinal } => {
+                self.shared.window_mgr.lock_or_recover().filter_checks.remove(&tid);
+                self.call_again_left(tid, ordinal);
+            }
             // The interest stays as it was.
             ChainThen::MsgInterest { buf } => {
                 free(buf);
@@ -508,7 +526,7 @@ pub(super) mod tests {
         assert!(leavable(&FrameKind::DlgRunLoop { dlg_proc: 1, hwnd_dlg: 2, hmq: 3 }), "a dialog's loop (round thirty-one)");
     }
 
-    fn chain_frame(tid: u32, then: ChainThen) -> CallbackFrame {
+    pub(crate) fn chain_frame(tid: u32, then: ChainThen) -> CallbackFrame {
         frame(0x9000, FrameKind::CallChain { chain: Box::new(pm_hook::CallChain::new(tid, Vec::new(), false, then)), stops: false })
     }
 
@@ -604,6 +622,19 @@ pub(super) mod tests {
         }
         l.let_go(chain_frame(0, ChainThen::SomWalkDone { ctrl: 0, obj: 0x6000, result: 0 }));
         assert!(!l.shared.som.lock_or_recover().freeing.contains(&0x6000));
+    }
+
+    /// What a call was to go on with waits while its chain's end tells the
+    /// windows of a change; left there, it is given up as well.
+    #[test]
+    fn leaving_what_follows_a_resumed_call_gives_its_batch_and_its_wait_up() {
+        const TID: u32 = 3;
+        let l = Loader::new_mock();
+        l.shared.window_mgr.lock_or_recover().remote_sends.begin(TID, Vec::new());
+        l.let_go(chain_frame(TID, ChainThen::Resume { ordinal: 1, remote: false, sem: true }));
+        assert_eq!(l.shared.window_mgr.lock_or_recover().remote_sends.depth(TID), 1);
+        l.let_go(chain_frame(TID, ChainThen::Resume { ordinal: 1, remote: true, sem: false }));
+        assert_eq!(l.shared.window_mgr.lock_or_recover().remote_sends.depth(TID), 0);
     }
 
     /// Round eighty-one: the thread's own call to another program, left by

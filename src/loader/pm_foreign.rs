@@ -14,11 +14,17 @@
 // pointers, or that names a procedure, is not taken at all.
 
 use super::constants::*;
+use super::help_instance::{HMQW_VIEWPORT, asked_for};
+use super::im32::WM_IMECONTROL;
 use super::mutex_ext::MutexExt;
+use super::pm_asked::WM_QUERYCONVERTPOS;
 use super::pm_container as cnr;
+use super::pm_dragfiles::DM_FILERENDERED;
+use super::pm_frame::WM_QUERYBORDERSIZE;
 use super::pm_hook::CallStep;
 use super::pm_notebook as book;
 use super::pm_paint_style::WM_ERASEBACKGROUND;
+use super::pm_place::WM_WINDOWPOSCHANGED;
 use super::pm_types::WindowManager;
 use super::shared_arena::in_arena;
 use super::we_exec::is_wide;
@@ -36,10 +42,10 @@ enum Params {
 const MP1: u8 = 0b01;
 const MP2: u8 = 0b10;
 
-/// The parameters of `msg` to a window of `class` (`mp2`, for the one whose
-/// first depends on it), by the PM Reference's message pages. The controls'
+/// The parameters of `msg` to a window of `class` (`mp1` and `mp2`, for those
+/// where one says what the other is), by the PM Reference's message pages. The controls'
 /// numbers overlap from 0x353 on.
-fn params(class: &str, msg: u32, mp2: u64) -> Params {
+fn params(class: &str, msg: u32, mp1: u64, mp2: u64) -> Params {
     use Params::{Pointers, Refused};
     if class == book::CLASS_NOTEBOOK {
         return match msg {
@@ -57,21 +63,26 @@ fn params(class: &str, msg: u32, mp2: u64) -> Params {
         | cnr::CM_FILTER | cnr::CM_SORTRECORD | cnr::CM_SETCNRINFO | cnr::CM_INSERTRECORD | cnr::CM_INSERTRECORDARRAY
         | cnr::CM_INSERTDETAILFIELDINFO | cnr::CM_SEARCHSTRING | cnr::CM_OPENEDIT | cnr::CM_QUERYGRIDINFO
         | cnr::CM_SETGRIDINFO => Refused,
+        // Its table has pointers of its own, and is kept.
+        HM_CREATE_HELP_TABLE => Refused,
         CSM_SETBITMAPDATA | SPBM_SETARRAY | LM_INSERTMULTITEMS | WM_TRANSLATEACCEL => Refused,
         // A text item's VSTEXT.
         VM_QUERYITEM if mp2 != 0 => Refused,
         WM_FORMATFRAME | MLM_EXPORT | SPBM_QUERYLIMITS | CSM_QUERYRANGE | CSM_QUERYINCREMENT
         | cnr::CM_QUERYRECORDRECT => Pointers(MP1 | MP2),
-        WM_CALCFRAMERECT | WM_MINMAXFRAME | MLM_SETFORMATRECT | MLM_QUERYFORMATRECT | MLM_SETIMPORTEXPORT | MLM_IMPORT
+        WM_CALCFRAMERECT | WM_MINMAXFRAME | WM_QUERYBORDERSIZE | WM_WINDOWPOSCHANGED | WM_QUERYCONVERTPOS
+        | HM_SET_HELP_WINDOW_TITLE | HM_SET_HELP_LIBRARY_NAME | HM_SET_COVERPAGE_SIZE | DM_FILERENDERED | cnr::CM_QUERYRECORDINFO | MLM_SETFORMATRECT | MLM_QUERYFORMATRECT | MLM_SETIMPORTEXPORT | MLM_IMPORT
         | MLM_INSERT | MLM_QUERYSELTEXT | MLM_QUERYFONT | MLM_SETFONT | SPBM_QUERYVALUE | CSM_QUERYVALUE
         | CSM_QUERYRADIUS | cnr::CM_ERASERECORD | cnr::CM_FREERECORD | cnr::CM_FREEDETAILFIELDINFO
         | cnr::CM_INVALIDATERECORD | cnr::CM_REMOVERECORD | cnr::CM_REMOVEDETAILFIELDINFO | cnr::CM_QUERYCNRINFO
         | cnr::CM_QUERYVIEWPORTRECT | cnr::CM_MOVETREE | cnr::CM_QUERYDRAGIMAGE | cnr::CM_SNAPTOGRID => Pointers(MP1),
-        WM_QUERYTRACKINFO | WM_ERASEBACKGROUND | LM_INSERTITEM | LM_SETITEMTEXT | LM_QUERYITEMTEXT | LM_SEARCHSTRING
+        WM_QUERYTRACKINFO | WM_IMECONTROL | WM_ERASEBACKGROUND | LM_INSERTITEM | LM_SETITEMTEXT | LM_QUERYITEMTEXT | LM_SEARCHSTRING
         | MM_QUERYITEM | MM_SETITEM | MM_QUERYITEMTEXT | MM_SETITEMTEXT | MM_QUERYITEMRECT | MLM_QUERYIMPORTEXPORT
         | cnr::CM_QUERYRECORDFROMRECT | SLM_QUERYSCALETEXT
         | SLM_SETSCALETEXT | VM_SETITEM => Pointers(MP2),
         MM_INSERTITEM => Pointers(MP1 | MP2),
+        // The panel looked for.
+        HM_QUERY if asked_for(mp1 as u32) == HMQW_VIEWPORT => Pointers(MP2),
         // A panel's name, not its number.
         HM_DISPLAY_HELP if mp2 == u64::from(HM_PANELNAME) => Pointers(MP1),
         _ => Pointers(0),
@@ -84,7 +95,7 @@ fn params(class: &str, msg: u32, mp2: u64) -> Params {
 fn pointers_taken(wm: &WindowManager, hwnd: u32, msg: u32, mp1: u64, mp2: u64) -> Option<u8> {
     let class = wm.get_window(hwnd).map_or("", |w| w.class_name.as_str());
     let shared = |v: u64| v == 0 || u32::try_from(v).is_ok_and(in_arena);
-    match params(class, msg, mp2) {
+    match params(class, msg, mp1, mp2) {
         Params::Pointers(of) if (of & MP1 == 0 || shared(mp1)) && (of & MP2 == 0 || shared(mp2)) => Some(of),
         _ => {
             tracing::warn!("message {msg:#x} of another program to window {hwnd}: its pointers mean nothing here");
@@ -151,6 +162,18 @@ mod tests {
         let nb = l.shared.window_mgr.lock_or_recover().create_window(book::CLASS_NOTEBOOK.into(), 0, 0);
         assert!(l.foreign_step(nb, book::BKM_INSERTPAGE, 0, 1).is_some());
         assert_eq!(l.foreign_step(nb, book::BKM_QUERYTABTEXT, 1, shared), None);
+        // Those the built-in windows answer since: a rectangle, a border and
+        // a text were written and read wherever the message said.
+        for msg in [WM_QUERYCONVERTPOS, WM_QUERYBORDERSIZE, WM_WINDOWPOSCHANGED, HM_SET_HELP_WINDOW_TITLE,
+                    HM_SET_HELP_LIBRARY_NAME, HM_SET_COVERPAGE_SIZE, DM_FILERENDERED, cnr::CM_QUERYRECORDINFO] {
+            assert_eq!(step(msg, 0x20_0000, 0), None, "{msg:#x}");
+            assert!(step(msg, shared, 0).is_some(), "{msg:#x}");
+        }
+        assert_eq!(step(WM_IMECONTROL, 0, 0x20_0000), None);
+        assert_eq!(step(HM_CREATE_HELP_TABLE, shared, 0), None);
+        let viewport = u64::from(HMQW_VIEWPORT) << 16;
+        assert_eq!(step(HM_QUERY, viewport | 1, 0x20_0000), None);
+        assert!(step(HM_QUERY, (u64::from(HMQW_VIEWPORT) + 1) << 16, 0x20_0000).is_some(), "a window's handle");
         assert!(step(HM_DISPLAY_HELP, 0x20_0000, 0).is_some());
         assert_eq!(step(HM_DISPLAY_HELP, 0x20_0000, u64::from(HM_PANELNAME)), None);
     }

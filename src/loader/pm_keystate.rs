@@ -322,7 +322,7 @@ impl super::pm_types::WindowManager {
     /// Move the pointer to desktop point `(x, y)`, kept on the desktop, the
     /// host's too: where it is now.
     pub(super) fn move_pointer(&mut self, x: i32, y: i32) -> (i32, i32) {
-        let (dw, dh) = desktop_size();
+        let (dw, dh) = self.screen_size();
         let pos = (x.clamp(0, dw as i32 - 1), y.clamp(0, dh as i32 - 1));
         self.key_state.pointer.set(pos);
         if let Some(tx) = &self.gui_tx {

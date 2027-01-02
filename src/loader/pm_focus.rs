@@ -658,7 +658,15 @@ impl Loader {
             // A modal loop tells them before it reads the next message.
             _ => return None,
         };
-        let mut next = self.owed_chain(chain.tid, || then)?;
+        let mut next = self.owed_chain(chain.tid, || match then {
+            // What the call goes on with waits for its turn.
+            ChainThen::Again { ordinal } => {
+                let mut wm = self.shared.window_mgr.lock_or_recover();
+                let (remote, sem) = (wm.remote_sends.take_resume(chain.tid), wm.own_sends.take_resumed(chain.tid));
+                if remote || sem { ChainThen::Resume { ordinal, remote, sem } } else { then }
+            }
+            _ => then,
+        })?;
         next.we_args = chain.we_args;
         next.stand_ins = chain.stand_ins.clone();
         Some(next)

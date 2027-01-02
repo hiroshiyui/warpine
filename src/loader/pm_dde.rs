@@ -205,6 +205,23 @@ impl super::Loader {
         self.give_shared_block(size, |at| ddeinit_bytes(at, app, topic, context, we, true), pid)
     }
 
+    /// The `DDEINIT` that `call` to window `hwnd` of another program gives
+    /// its process: the block and the process.
+    pub(super) fn ddeinit_given(&self, tid: u32, hwnd: u32, call: &WinCall) -> Option<(u32, u32)> {
+        let &WinCall::Send { msg: WM_DDE_INITIATE | WM_DDE_INITIATEACK, mp2, .. } = call else { return None };
+        let block = u32::try_from(mp2).ok().filter(|&p| super::shared_arena::in_arena(p))?;
+        Some((block, self.describe_remote(tid, hwnd)?.pid))
+    }
+
+    /// The block another process was given and never heard of: its hold
+    /// goes again.
+    pub(super) fn take_ddeinit_back(&self, given: Option<(u32, u32)>) {
+        let Some((block, pid)) = given else { return };
+        let _ = self.shared.with_arena_table(|t, _, freed| {
+            if let Some(Some(range)) = t.release(block - SHARED_ARENA_BASE, pid) { freed.push(range); }
+        });
+    }
+
     /// mp2 of a `WM_DDE_INITIATE` / `WM_DDE_INITIATEACK` another program
     /// sent: a `DDEINIT` Warpine gave this process at the sender's width
     /// is rewritten in place at this program's (every one has the room,
@@ -482,12 +499,7 @@ impl super::Loader {
         if !posted {
             // The receiver never learns of the block: its hold goes again
             // (code review 2026-12-04: each failed post left one).
-            if pddes != 0 {
-                let offset = pddes - SHARED_ARENA_BASE;
-                let _ = self.shared.with_arena_table(|t, _, freed| {
-                    if let Some(Some(range)) = t.release(offset, info.pid) { freed.push(range); }
-                });
-            }
+            if pddes != 0 { self.take_ddeinit_back(Some((pddes, info.pid))); }
             return self.pm_fail(tid, PMERR_INVALID_HWND);
         }
         if pddes != 0 && fl & DDEPM_NOFREE == 0 {

@@ -136,15 +136,17 @@ impl WindowManager {
     /// without a size when the program waits for messages:
     /// `place_unplaced`, pm_place.rs.)
     fn init_std_frame(&mut self, h_frame: u32, args: &StdWindowArgs, frame: &StdFrame, start: Option<&StartOptions>) {
+        // The frames made before (one without a client is not counted).
+        let before = self.frame_to_client.len().saturating_sub(1);
         let place = match start.and_then(|s| s.swp) {
             Some((_, x, y, cx, cy)) if cx > 0 && cy > 0 => (x, y, cx, cy),
             _ if frame.flags & FCF_SHELLPOSITION != 0 => {
                 let (cx, cy) = (FRAME_DEFAULT_CX, FRAME_DEFAULT_CY);
-                let (x, y) = default_frame_pos(self.frame_to_client.len() - 1, cx, cy, self.work_area());
+                let (x, y) = default_frame_pos(before, cx, cy, self.work_area());
                 (x, y, cx, cy)
             }
             _ => {
-                self.made_without_place(h_frame, self.frame_to_client.len() - 1);
+                self.made_without_place(h_frame, before);
                 (0, 0, 0, 0)
             }
         };
@@ -674,6 +676,26 @@ mod tests {
         let frame = wm.client_to_frame(client);
         assert_eq!(wm.get_window(frame).unwrap().menu_hwnd, 0);
         assert_eq!(wm.get_window(client).unwrap().cy, 480 - chrome_title_height());
+    }
+
+    /// The first frame of a program may have no client: there is none
+    /// before it to be placed after.
+    #[test]
+    fn the_first_frame_without_a_client_has_its_place() {
+        use super::super::constants::{FCF_SHELLPOSITION, FCF_TITLEBAR, HWND_DESKTOP};
+        for flags in [FCF_SHELLPOSITION, FCF_TITLEBAR] {
+            let loader = Loader::new_mock();
+            {
+                let mut wm = loader.shared.window_mgr.lock_or_recover();
+                let hmq = wm.create_mq(TEST_CODEPAGE);
+                wm.tid_to_hmq.insert(0, hmq);
+            }
+            let p_flags: u32 = 0x6100;
+            loader.guest_write::<u32>(p_flags, flags).unwrap();
+            let frame = call_pmwin(&loader, &mut MockVcpu::new(), 908, &[HWND_DESKTOP, 0, p_flags, 0, 0, 0, 0, 0, 0]);
+            let wm = loader.shared.window_mgr.lock_or_recover();
+            assert_eq!(wm.get_window(frame).expect("a frame").cx != 0, flags == FCF_SHELLPOSITION);
+        }
     }
 
     /// WinCreateWindow(WC_MENU) makes a menu ("#Menu") from the template

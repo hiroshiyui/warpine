@@ -472,7 +472,7 @@ impl Loader {
                                wait: impl Fn(u32) -> u32) -> ApiResult {
         let (mq, ends) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            let resumed = wm.own_sends.resumed.remove(&tid).then(|| wm.own_sends.end_sem_wait(tid)).flatten();
+            let resumed = wm.own_sends.take_resumed(tid).then(|| wm.own_sends.end_sem_wait(tid)).flatten();
             let ends = resumed.unwrap_or_else(|| (msec != u32::MAX).then(|| Instant::now() + Duration::from_millis(msec.into())));
             (wm.thread_queue(tid).and_then(|h| wm.get_mq(h)), ends)
         };
@@ -523,6 +523,12 @@ impl OwnSends {
         let ends = waits.pop();
         if waits.is_empty() { self.sem_waits.remove(&tid); }
         ends
+    }
+
+    /// Take the mark that thread `tid`'s next such call goes on with its
+    /// wait; whether there was one.
+    pub(super) fn take_resumed(&mut self, tid: u32) -> bool {
+        self.resumed.remove(&tid)
     }
 
     /// Thread `tid` ended, its calls let go before.

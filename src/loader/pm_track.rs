@@ -89,7 +89,9 @@ pub struct TrackSession {
 /// call being made again (`AfterSent::Rerun`), as `WinTrackRect`'s does.
 /// A subclass passing `WM_TRACKFRAME` on through `WrpBuiltinWindowProc`
 /// has the same arguments.
-const ORD_WIN_DEF_WINDOW_PROC: u32 = 911;
+pub(super) const ORD_WIN_DEF_WINDOW_PROC: u32 = 911;
+/// `WinTrackRect`'s.
+pub(super) const ORD_WIN_TRACK_RECT: u32 = 890;
 
 /// The pointer-and-keyboard message range the tracking takes.
 const TRACK_FIRST: u32 = WM_MOUSEMOVE;
@@ -144,6 +146,9 @@ impl super::pm_types::WindowManager {
 }
 
 impl TrackSession {
+    /// Whether its call is being made again after a message the thread ran.
+    pub(super) fn resuming(&self) -> bool { self.resuming }
+
     /// Whether its outline is the compositor's, on the desktop: a
     /// `WinTrackRect` there without a presentation space.
     pub(super) fn on_desktop(&self) -> bool {
@@ -229,7 +234,7 @@ impl super::Loader {
         if !writable { return 0; }
         let border = self.shared.window_mgr.lock_or_recover().get_window(frame)
             .map_or(1, |w| frame_border_width(w.frame_flags).max(1));
-        let (dw, dh) = super::constants::desktop_size();
+        let (dw, dh) = self.shared.window_mgr.lock_or_recover().screen_size();
         let (dw, dh) = (dw as i32, dh as i32);
         let step = super::track::FRAME_TRACK_STEP;
         let min = super::track::FRAME_MIN_TRACK_SIZE;
@@ -376,10 +381,10 @@ impl super::Loader {
         };
         let pointer = self.track_start_pointer(hmq);
         let Some(capture) = capture else { return self.pm_fail(vcpu, PMERR_INVALID_HWND) };
-        let mut tracker = Tracker::new(info, (pointer.0 - origin.0, pointer.1 - origin.1));
+        let mut tracker = Tracker::new(info, (pointer.0.saturating_sub(origin.0), pointer.1.saturating_sub(origin.1)));
         if info.fs & TF_SETPOINTERPOS != 0 {
             let at = tracker.pointer_start();
-            let _ = self.win_set_pointer_pos(vcpu, HWND_DESKTOP, at.0 + origin.0, at.1 + origin.1);
+            let _ = self.win_set_pointer_pos(vcpu, HWND_DESKTOP, at.0.saturating_add(origin.0), at.1.saturating_add(origin.1));
             tracker = Tracker::new(info, at);
         }
         let (ps, own_ps) = match hps {
@@ -865,6 +870,32 @@ mod tests {
         assert_eq!(l.finish_chain(&chain), ChainEnd::Rerun(890));
         assert_eq!(val(l.win_track_rect(0, 890, RET, hwnd, 0, GuestPtr::narrow(PTI))), 1, "accepted by the release let through");
         assert_eq!(rect(&l), [10, 10, 60, 40], "the swallowed move moved nothing");
+    }
+
+    /// A message that ran during the tracking and was left by an exception
+    /// ends it: the pointer goes back, and the thread can track again.
+    #[test]
+    fn a_tracking_left_during_a_message_ends() {
+        use super::super::callback_leave::tests::chain_frame;
+        use super::super::pm_hook::ChainThen;
+        use super::super::pm_remote::{AfterSent, SentFinish};
+        let sent = |after| ChainThen::AnswerSent { id: None, hwnd: 1, after, finish: SentFinish::Reply, calls: 1 };
+        for then in [sent(AfterSent::Rerun(890)), ChainThen::Again { ordinal: 890 }, ChainThen::FilterChecked { ordinal: 890 }] {
+            let (l, hwnd) = setup(TF_MOVE, &[]);
+            {
+                let mut wm = l.shared.window_mgr.lock_or_recover();
+                let hmq = wm.tid_to_hmq[&0];
+                assert!(wm.hooks.set(hmq, super::super::pm_hook::HK_MSGFILTER, 0x7100));
+                wm.post_msg(hwnd, WM_MOUSEMOVE, 0, 0);
+            }
+            assert!(matches!(l.win_track_rect(0, 890, RET, hwnd, 0, GuestPtr::narrow(PTI)), ApiResult::CallChain(_)));
+            // Another call's chain, made inside it, leaves it.
+            l.let_go(chain_frame(0, ChainThen::Again { ordinal: 915 }));
+            assert_eq!(l.shared.window_mgr.lock_or_recover().capture.hwnd(), hwnd);
+            l.let_go(chain_frame(0, then));
+            let wm = l.shared.window_mgr.lock_or_recover();
+            assert!(wm.tracks.is_empty() && wm.capture.hwnd() == 0, "{then:?}");
+        }
     }
 
     /// A WE program's message past 32 bits (posted by its own code) reaches

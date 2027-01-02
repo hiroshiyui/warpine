@@ -492,7 +492,7 @@ impl WindowManager {
 /// Messages of the frame control (`<pmwin.h>`).
 const WM_FLASHWINDOW: u32 = 0x0040;
 const WM_SETBORDERSIZE: u32 = 0x0044;
-const WM_QUERYBORDERSIZE: u32 = 0x004D;
+pub(super) const WM_QUERYBORDERSIZE: u32 = 0x004D;
 use super::pm_nextmenu::WM_NEXTMENU;
 const WM_QUERYFRAMEINFO: u32 = 0x0050;
 /// `WM_QUERYFRAMEINFO`'s answer.

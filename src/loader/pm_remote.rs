@@ -265,17 +265,24 @@ struct Batch {
     rest: VecDeque<(u32, WinCall)>,
     /// The answers so far (`None`: none came).
     replies: Vec<Option<WinReply>>,
+    /// The `DDEINIT` the call waited for gives a process: where, to which.
+    given: Option<(u32, u32)>,
 }
 
 impl RemoteSends {
     pub(super) fn begin(&mut self, tid: u32, calls: Vec<(u32, WinCall)>) {
-        self.stacks.entry(tid).or_default().push(Batch { current: None, rest: calls.into(), replies: Vec::new() });
+        self.stacks.entry(tid).or_default().push(Batch { current: None, rest: calls.into(), replies: Vec::new(), given: None });
     }
 
     /// Whether thread `tid` goes on with its innermost batch (its call is
     /// made again after running a sent message) rather than starting one.
     fn resumed(&mut self, tid: u32) -> bool {
-        self.resume.remove(&tid) && self.stacks.get(&tid).is_some_and(|s| !s.is_empty())
+        self.take_resume(tid) && self.stacks.get(&tid).is_some_and(|s| !s.is_empty())
+    }
+
+    /// Take thread `tid`'s mark; whether there was one.
+    pub(super) fn take_resume(&mut self, tid: u32) -> bool {
+        self.resume.remove(&tid)
     }
 
     /// Whether thread `tid`'s next call goes on with a batch (without
@@ -284,7 +291,7 @@ impl RemoteSends {
         self.resume.contains(&tid)
     }
 
-    fn mark_resume(&mut self, tid: u32) {
+    pub(super) fn mark_resume(&mut self, tid: u32) {
         self.resume.insert(tid);
     }
 
@@ -612,12 +619,18 @@ impl Loader {
                 (Some(id), _) => id,
                 (None, None) => return Ok(self.shared.window_mgr.lock_or_recover().remote_sends.end(tid)),
                 (None, Some((hwnd, call))) => {
+                    let given = self.ddeinit_given(tid, hwnd, &call);
                     let id = link.begin_call(hwnd, call, wake.clone());
                     let mut wm = self.shared.window_mgr.lock_or_recover();
                     let Some(b) = wm.remote_sends.top(tid) else { return Ok(Vec::new()) };
                     match id {
-                        Some(id) => { b.current = Some(id); id }
-                        None => { b.replies.push(None); continue; }
+                        Some(id) => { (b.current, b.given) = (Some(id), given); id }
+                        None => {
+                            b.replies.push(None);
+                            drop(wm);
+                            self.take_ddeinit_back(given);
+                            continue;
+                        }
                     }
                 }
             };
@@ -631,11 +644,16 @@ impl Loader {
                 CallState::Waiting => None,
             };
             if let Some(reply) = reply {
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                if let Some(b) = wm.remote_sends.top(tid) {
-                    b.current = None;
-                    b.replies.push(reply);
-                }
+                let undelivered = matches!(reply, None | Some(WinReply::Failed));
+                let given = {
+                    let mut wm = self.shared.window_mgr.lock_or_recover();
+                    wm.remote_sends.top(tid).and_then(|b| {
+                        b.current = None;
+                        b.replies.push(reply);
+                        b.given.take()
+                    })
+                };
+                if undelivered { self.take_ddeinit_back(given); }
                 continue;
             }
             // Messages sent to this thread meanwhile run first.
@@ -1479,6 +1497,31 @@ mod tests {
         let mut wm = loader.shared.window_mgr.lock_or_recover();
         assert!(wm.remote_sends.resumed(TID));
         assert!(!wm.remote_sends.resumed(TID), "a later call starts a batch of its own");
+    }
+
+    /// A message that ran while the thread waited changed the focus: the
+    /// procedures told of it may call other programs themselves, and such a
+    /// call is not the one that waits.
+    #[test]
+    fn a_call_that_goes_on_waits_for_what_its_windows_are_told() {
+        let (loader, _, frame) = setup();
+        let s = SentMessage::message(Some(3), frame, 1, 0, 0);
+        loader.shared.window_mgr.lock_or_recover().remote_sends.begin(TID, vec![(frame, WinCall::Activate)]);
+        let c = chain(loader.run_sent(TID, s, AfterSent::Resume(ORD_SET_WINDOW_POS)));
+        let end = loader.finish_chain(&c);
+        super::super::interrupt::begin_call(super::super::threads::tid_of_vcpu(TID), false);
+        {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let list = wm.create_window(super::super::pm_controls::CLASS_LISTBOX.into(), frame, 0);
+            wm.get_window_mut(list).unwrap().owner = frame;
+            wm.notify_owner(list, LN_SELECT, list);
+        }
+        super::super::interrupt::end_call();
+        let told = loader.owed_after_chain(&c, &end).expect("a chain that tells them");
+        assert!(!loader.remote_resuming(TID), "a call made meanwhile is another");
+        assert_eq!(told.then, ChainThen::Resume { ordinal: ORD_SET_WINDOW_POS, remote: true, sem: false });
+        assert_eq!(loader.finish_chain(&told), ChainEnd::Rerun(ORD_SET_WINDOW_POS));
+        assert!(loader.remote_resuming(TID), "and then it goes on");
     }
 
     #[test]

@@ -1799,12 +1799,12 @@ impl WindowManager {
         while let Some(win) = self.windows.get(&h) {
             if self.is_top_dialog(h) {
                 if h != hwnd {
-                    ax -= super::constants::frame_border_width(win.frame_flags);
+                    ax = ax.saturating_sub(super::constants::frame_border_width(win.frame_flags));
                 }
                 break;
             }
-            ax += win.x;
-            ay += win.y;
+            ax = ax.saturating_add(win.x);
+            ay = ay.saturating_add(win.y);
             let parent = win.parent;
             if parent == 0 { break; }
             if self.frames_its_children(parent) { break; }

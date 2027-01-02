@@ -446,29 +446,20 @@ impl super::Loader {
         new.begin_session();
         debug!("WinStartApp: {} {:?}", prog_path.module(), String::from_utf8_lossy(&params));
         let child_app = start.options & SAF_STARTCHILDAPP != 0;
+        // Its watcher first: an application nobody waits for would stay in
+        // the table, and the program is told that none was started.
+        let (tell, told) = std::sync::mpsc::channel();
+        let shared = Arc::clone(&self.shared);
+        std::thread::Builder::new().name("app-watcher".into()).spawn(move || {
+            if let Ok(happ) = told.recv() { watch_app(&shared, happ); }
+        }).map_err(|_| PMERR_CANNOT_START)?;
         let spawned = if child_app { new.spawn_following(libc::SIGKILL) } else { new.spawn() };
         let child = spawned.map_err(|e| {
             warn!("WinStartApp: cannot start {}: {e}", prog_path.module());
             PMERR_CANNOT_START
         })?;
         let happ = self.shared.window_mgr.lock_or_recover().apps.insert(child, notify, child_app);
-        let shared = Arc::clone(&self.shared);
-        std::thread::Builder::new().name(format!("app-{happ:x}")).spawn(move || loop {
-            std::thread::sleep(APP_POLL);
-            let mut wm = shared.window_mgr.lock_or_recover();
-            if !wm.apps.contains(happ) { break; }
-            if let Some((host, status, hwnd)) = wm.apps.poll(happ) {
-                // Its whole return code (exit_report.rs); the report's pipe closes either way.
-                let rc = match status {
-                    Some(s) => shared.child_exit_code(host, s).unwrap_or(KILLED_RC),
-                    None => { shared.exit_reports.lock_or_recover().remove(&host); KILLED_RC }
-                };
-                if hwnd != 0 && wm.get_window(hwnd).is_some() {
-                    wm.post_msg(hwnd, WM_APPTERMINATENOTIFY, happ, rc);
-                }
-                break;
-            }
-        }).map_err(|_| PMERR_CANNOT_START)?;
+        let _ = tell.send(happ);
         Ok(happ)
     }
 
@@ -479,6 +470,26 @@ impl super::Loader {
             Err(code) => { self.pm_error(tid, code); 0 }
         }
     }
+}
+
+/// Wait for application `happ` to end, then tell the window it was started
+/// for (`WM_APPTERMINATENOTIFY`).
+fn watch_app(shared: &super::SharedState, happ: u32) {
+    let (host, status, hwnd) = loop {
+        std::thread::sleep(APP_POLL);
+        let mut wm = shared.window_mgr.lock_or_recover();
+        if !wm.apps.contains(happ) { return; }
+        if let Some(end) = wm.apps.poll(happ) { break end; }
+    };
+    // Its whole return code (exit_report.rs); the report's pipe closes
+    // either way. Read without the window manager's lock: it waits for the
+    // session's.
+    let rc = match status {
+        Some(s) => shared.child_exit_code(host, s).unwrap_or(KILLED_RC),
+        None => { shared.exit_reports.lock_or_recover().remove(&host); KILLED_RC }
+    };
+    let wm = shared.window_mgr.lock_or_recover();
+    if hwnd != 0 && wm.get_window(hwnd).is_some() { wm.post_msg(hwnd, WM_APPTERMINATENOTIFY, happ, rc); }
 }
 
 /// A program to start (`WinStartApp`'s `PROGDETAILS`, read).
