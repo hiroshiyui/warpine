@@ -459,6 +459,7 @@ impl Loader {
     /// [`Self::make_dialog`]'s.
     pub(super) fn start_dialog(&self, vcpu_id: u32, made: (u32, u32), pfn_dlg_proc: u32,
                                p_create_params: u64, modal: bool) -> ApiResult {
+        let pfn_dlg_proc = if pfn_dlg_proc == 0 { self.builtin_window_proc() } else { pfn_dlg_proc };
         match self.dialog_chain(vcpu_id, made, pfn_dlg_proc, p_create_params, modal) {
             Some(chain) => self.start_chain(chain),
             None => ApiResult::Normal(if modal { DID_ERROR } else { 0 }),
@@ -516,6 +517,7 @@ impl Loader {
         if matches!(step, DialogStep::Done { .. }) {
             self.apply_user_presparams_on_create(dialog);
             self.fit_dialog_controls(dialog);
+            self.shared.window_mgr.lock_or_recover().made_in_state(dialog);
         }
         step
     }
@@ -650,6 +652,10 @@ impl Loader {
             None => Place { base: 0, size, far: Some(self.mparam_of(place)) },
         });
         let codepage = self.thread_codepage(vcpu_id);
+        // Without a procedure: the language support one (pm_language.rs).
+        // Warpine's own dialogs have no template of the program's.
+        let no_procedure = pfn_dlg_proc == 0 && at.is_some();
+        let pfn_dlg_proc = if no_procedure { self.builtin_window_proc() } else { pfn_dlg_proc };
         // Another thread may have destroyed them since the caller looked.
         let Some(mut wm) = self.checked_hwnds(vcpu_id, &[(hwnd_parent, true), (hwnd_owner, true)]) else { return (0, 0) };
         let hmq = wm.tid_to_hmq.get(&vcpu_id).copied().unwrap_or(0);
@@ -668,6 +674,7 @@ impl Loader {
         let h = wm.create_window(super::pm_types::WindowManager::DIALOG_CLASS.to_string(), hwnd_parent, hmq);
         if let Some(win) = wm.get_window_mut(h) {
             win.pfn_wp = pfn_dlg_proc;
+            win.no_procedure = no_procedure;
             win.owner = hwnd_owner;
             // "Unless window style WS_VISIBLE is specified … the dialog
             // window is created as an invisible window"; Warpine's own are

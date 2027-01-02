@@ -33,7 +33,7 @@ use super::mutex_ext::MutexExt;
 use super::pm_hook::{CallChain, CallStep, ChainEnd, ChainThen, HK_MSGINPUT, QMSG_BYTES, QMSG_MP1, QMSG_MP2, QMSG_MSG,
                      QMSG_PTL_X, QMSG_PTL_Y, QMSG_TIME};
 use super::pm_input::InputEvent;
-use super::pm_journal::{played_event, ORD_WIN_PEEK_MSG};
+use super::pm_journal::ORD_WIN_PEEK_MSG;
 use super::pm_types::WindowManager;
 use super::ApiResult;
 
@@ -172,7 +172,8 @@ impl super::Loader {
     /// is posted as input, and the call, or the modal loop, reads again.
     pub(super) fn message_input_done(&self, chain: &CallChain, ordinal: u32, buf: u32, modal: Option<[u32; 3]>) -> ChainEnd {
         let field = |off: u32| self.guest_read::<u32>(buf + off).unwrap_or(0);
-        let ev = played_event(field(QMSG_MSG), field(QMSG_MP1), field(QMSG_MP2), field(QMSG_PTL_X) as i32, field(QMSG_PTL_Y) as i32);
+        let (msg, mps) = (field(QMSG_MSG), (field(QMSG_MP1), field(QMSG_MP2)));
+        let (x, y) = (field(QMSG_PTL_X) as i32, field(QMSG_PTL_Y) as i32);
         let no_record = field(NO_RECORD) != 0;
         self.shared.mem_mgr.lock_or_recover().free(buf);
         {
@@ -182,7 +183,7 @@ impl super::Loader {
                 // The call that stopped the chain is its last one made.
                 let gave = chain.results.len().checked_sub(1 + usize::from(skipped)).and_then(|i| hooks.get(i)).copied();
                 wm.message_input.advance = gave;
-                if let Some(ev) = ev { wm.post_simulated_input(ev, no_record); }
+                if let Some(ev) = wm.played(msg, mps, x, y) { wm.post_simulated_input(ev, no_record); }
             }
             // A peek asks once; the others until there is no more.
             if !chain.stopped || (modal.is_none() && ordinal == ORD_WIN_PEEK_MSG) { wm.message_input.asked.insert(chain.tid); }

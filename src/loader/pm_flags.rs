@@ -16,8 +16,9 @@ const WS_MULTISELECT: u32 = 0x0004_0000;
 pub(super) const WINDOW_STYLES: u32 = 0xFFFF | WS_VISIBLE | WS_DISABLED | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | WS_PARENTCLIP
     | WS_SAVEBITS | WS_SYNCPAINT | WS_MINIMIZED | WS_MAXIMIZED | WS_ANIMATE | WS_MULTISELECT | WS_TABSTOP | WS_GROUP;
 
-/// `flStyle` of `WinRegisterClass`.
-pub(super) const CLASS_STYLES: u32 = CS_MOVENOTIFY | CS_SIZEREDRAW | super::pm_input::CS_HITTEST | CS_PUBLIC | CS_FRAME
+/// `flStyle` of `WinRegisterClass`. `CS_PUBLIC` "must only be specified for
+/// the shell process", which registers none: no program may.
+pub(super) const CLASS_STYLES: u32 = CS_MOVENOTIFY | CS_SIZEREDRAW | super::pm_input::CS_HITTEST | CS_FRAME
     | CS_SYNCPAINT | CS_SAVEBITS | CS_PARENTCLIP | CS_CLIPSIBLINGS | CS_CLIPCHILDREN;
 
 const FCF_SCREENALIGN: u32 = 0x0002_0000;

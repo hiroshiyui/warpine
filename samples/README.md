@@ -769,6 +769,11 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   the visible region of a window, and `WM_VRNDISABLED` and `WM_VRNENABLED` when it changes.
 - **pm_asked_test** — What PM's windows answer about themselves (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
   `WM_QUERYCTLTYPE`, `WM_QUERYCONVERTPOS`, a frame's help instance by message, and `WM_NEXTMENU` from the menu bar to the system menu and back.
+- **pm_journal_test** — What a journal holds besides the input (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
+  `WM_JOURNALNOTIFY` recorded and played for `WinGetPhysKeyState` and `WinQueryQueueStatus`, and `WM_MOUSEMAP`.
+- **pm_class_test** — Classes, styles and system commands (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
+  a class and a dialog without a procedure and the `WM_P…` messages they post, `CS_PUBLIC`, `CS_FRAME`, frames made with `WS_MAXIMIZED` or `WS_MINIMIZED`;
+  `SC_NEXT`, `SC_NEXTFRAME`, `SC_NEXTWINDOW` and the three help commands, and the messages only programs send.
 - **pm_ctlcolor_test** — The colours of controls (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
   `WinSetControlColors` for the application, globally and for one field, what `WinQueryControlColors` tells and the fields are drawn in, and `WM_CTLCOLORCHANGE`.
 - **pm_clipshare_test** — The clipboard belongs to the session (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
@@ -890,7 +895,8 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   Two threads load one DLL (initialized once, ready for both), two DLLs, a DLL and its import, a failing one (neither gets it), and two that load each other (neither blocks); a failing import leaves nothing loaded; imports go with their last importer, terminated after it (13 checks) *Calls:*
   DosLoadModule, DosFreeModule, DosQueryModuleHandle, DosCreateThread
 - **dll_circle_test** — DLLs that import from each other (ADR-0253): two pairs from one source, `pair.c`, each DLL saying when it is initialized and terminated and what its partner answers then.
-  `dll_circle_test.exe` loads either of a pair, frees it, and loads one whose initialization fails (11 checks); with `threads`, two threads load the two of a pair at the same time, 40 times; `dll_circle_start.exe` imports one itself. `make -f we.mk` builds them as WE *Calls:*
+  `dll_circle_test.exe` loads either of a pair, frees it, and loads one whose initialization fails (11 checks); with `threads`, two threads load the two of a pair at the same time, 40 times; `dll_circle_start.exe` imports one itself.
+  `make -f we.mk` builds them as WE *Calls:*
   DosLoadModule, DosFreeModule, DosQueryProcAddr, DosQueryModuleHandle
 - **dllinit_test** — Module lifecycle (ADR-0063, Warpine's own):
   `goodinit.dll` and `badinit.dll` report their initialization through Open Watcom's `__dll_initialize`.

@@ -1010,6 +1010,7 @@ impl Loader {
             }
             // The window list (pm_switch.rs), the system menu and keyboard
             // move / size (pm_sysmenu.rs).
+            WM_SYSCOMMAND if let Some(r) = self.outward_syscommand(tid, hwnd, mp1 & 0xFFFF, mp2) => r,
             WM_SYSCOMMAND => {
                 let cmd = mp1 & 0xFFFF;
                 // No caller thread here: the dialog's.
@@ -1042,10 +1043,6 @@ impl Loader {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn win_dlg_box(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, pfn_dlg_proc: u32, hmod: u32, id_dlg: u32,
                    create_params: GuestPtr) -> ApiResult {
-        if pfn_dlg_proc == 0 {
-            self.pm_error(vcpu_id, PMERR_INVALID_PARAMETERS);
-            return ApiResult::Normal(DID_ERROR);
-        }
         let hwnd_owner = self.shared.window_mgr.lock_or_recover().dialog_owner(hwnd_parent, hwnd_owner);
         let made = self.make_dialog(vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, hmod, id_dlg);
         // No dialog made (a parent or owner that is gone): no loop.

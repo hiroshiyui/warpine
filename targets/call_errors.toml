@@ -1722,7 +1722,6 @@ PMERR_RESOURCE_NOT_FOUND = "answers: the module has no such template"
 PMERR_INVALID_INTEGER_ATOM = "answers (an_item_without_a_class_makes_no_dialog): an item of a system class by a number no class has"
 PMERR_INVALID_ATOM_NAME = "unsaid: any other name is `PMERR_ATOM_NAME_NOT_FOUND`"
 PMERR_ATOM_NAME_NOT_FOUND = "answers (an_item_without_a_class_makes_no_dialog): an item of a class nobody registered"
-PMERR_INVALID_PARAMETERS = "own: no dialog procedure"
 
 [WinCreateDlg]
 PMERR_INVALID_HWND = "answers: no such parent or owner"

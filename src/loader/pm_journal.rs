@@ -18,7 +18,8 @@
 //! message plays the next one: it advances the hook past the message it
 //! played last, then asks it for the current one in a `QMSG` of Warpine's;
 //! a delay of 0 posts it as input (`WM_CHAR` as a key, the pointer messages
-//! at the `QMSG`'s point, others not played) and the call reads again; a
+//! at the `QMSG`'s point, `WM_JOURNALNOTIFY` and `WM_MOUSEMAP` as
+//! `pm_journalnotify.rs` has it, others not played) and the call reads again; a
 //! longer delay waits up to [`PLAYBACK_POLL_MS`] and asks again. One thread
 //! plays at a time. `WinPeekMsg` (round eight P2), which never waits, plays
 //! once a call: a due message is posted and the queue read again without
@@ -83,6 +84,7 @@ impl super::Loader {
             if wm.hooks.in_hook(tid) { return None; }
             let Some(hook) = wm.hooks.playback() else {
                 wm.playback = Playback::default();
+                wm.journalled.playback_ended();
                 return None;
             };
             if wm.playback.playing.is_some_and(|t| t != tid) { return None; }
@@ -120,7 +122,7 @@ impl super::Loader {
             wm.playback.playing = None;
             if delay == 0 && wm.hooks.playback().is_some() {
                 wm.playback.advance = true;
-                if let Some(ev) = played_event(msg, mp1, mp2, x, y) { wm.post_played_input(ev); }
+                if let Some(ev) = wm.played(msg, (mp1, mp2), x, y) { wm.post_played_input(ev); }
             }
             if peek { wm.playback.peek_played = Some(chain.tid); }
         }

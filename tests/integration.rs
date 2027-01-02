@@ -9372,6 +9372,22 @@ fn gui_pm_asked_test_asks_the_windows() {
 pub(crate) const ASKED_STEPS: &str = "1500 key f10\n1700 key left\n2000 key right\n2300 key enter\n\
     2700 key f10\n2900 key right\n3100 key right\n3400 key left\n3700 key enter\n9000 quit\n";
 
+/// pm_journal_test (ADR-0249): what WinGetPhysKeyState and
+/// WinQueryQueueStatus tell is recorded and played, and the buttons of the
+/// mouse are mapped.
+#[test]
+fn gui_pm_journal_test_records_and_plays_more_than_input() {
+    assert_sample_checks_pass("samples/pm_journal_test/pm_journal_test.exe", "pm_journal_test", 20);
+}
+
+/// pm_class_test (ADR-0249): classes and dialogs without a procedure, class
+/// and window styles, the commands a frame looks beyond itself for, and the
+/// messages only programs send.
+#[test]
+fn gui_pm_class_test_registers_classes_and_looks_beyond_a_frame() {
+    assert_scripted_checks_pass("samples/pm_class_test/pm_class_test.exe", "pm_class_test", 46, "15000 quit\n");
+}
+
 /// pm_ctlcolor_test (ADR-0249): the colours of controls, for the application
 /// and globally, and WM_CTLCOLORCHANGE.
 #[test]

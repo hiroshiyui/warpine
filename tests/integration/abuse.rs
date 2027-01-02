@@ -390,7 +390,7 @@ fn every_message_is_abused() {
     let mut missing = Vec::new();
     for line in include_str!("../../targets/pm_messages.toml").lines() {
         let Some((names, fate)) = line.split_once(" = \"").filter(|(n, _)| !n.starts_with('#')) else { continue };
-        if fate.starts_with("missing") { continue; }
+        if fate.starts_with("missing") || fate.starts_with("never:") { continue; }
         missing.extend(names.trim_matches(['[', ']']).split(", ")
             .filter(|n| PREFIXES.iter().any(|p| n.starts_with(p)) && !sent.contains(n) && !NOT_THERE.contains(n)));
     }

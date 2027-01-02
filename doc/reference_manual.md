@@ -3841,7 +3841,7 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `WinDestroyMsgQueue`, `WinPostQueueMsg`, `WinQueryCp` | `INVALID_HMQ` |
 | `WinDestroyPointer`, `WinQueryPointerInfo` | `INVALID_HPTR` |
 | `WinDispatchMsg` | *`PARAMETER_OUT_OF_RANGE`*, the window's own |
-| `WinDlgBox` | `ATOM_NAME_NOT_FOUND`, `INVALID_HWND`, `INVALID_INTEGER_ATOM`, *`INVALID_PARAMETERS`*, `RESOURCE_NOT_FOUND` |
+| `WinDlgBox`, `WinLoadDlg` | `ATOM_NAME_NOT_FOUND`, `INVALID_HWND`, `INVALID_INTEGER_ATOM`, `RESOURCE_NOT_FOUND` |
 | `WinDrawBitmap` | `INVALID_FLAG`, *`INV_HBITMAP`*, *`INV_HPS`* |
 | `WinDrawBorder` | `INVALID_FLAG`, `INV_DRAW_BORDER_OPTION`, *`INV_HPS`* |
 | `WinDrawPointer` | `INVALID_FLAG`, `INVALID_HPTR`, *`INV_HPS`* |
@@ -3857,7 +3857,6 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `WinGetSysBitmap` | *`INSUFFICIENT_MEMORY`*, `INVALID_HWND`, `PARAMETER_OUT_OF_RANGE`, `RESOURCE_NOT_FOUND` |
 | `WinInvalidateRegion`, `WinScrollWindow`, `WinValidateRegion` | `HRGN_BUSY`, `INVALID_FLAG`, `INVALID_HWND`, *`INV_HRGN`* |
 | `WinLoadAccelTable` | *`HEAP_OUT_OF_MEMORY`*, `RESOURCE_NOT_FOUND` |
-| `WinLoadDlg` | `ATOM_NAME_NOT_FOUND`, `INVALID_HWND`, `INVALID_INTEGER_ATOM`, `RESOURCE_NOT_FOUND` |
 | `WinLoadMenu` | *`INVALID_HWND`*, *`RESOURCE_NOT_FOUND`* |
 | `WinLoadMessage` | *`INVALID_PARAMETERS`*, *`RESOURCE_NOT_FOUND`* |
 | `WinLoadPointer` | `INVALID_HWND`, `RESOURCE_NOT_FOUND` |
@@ -3905,6 +3904,7 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 
 **Messages and styles** (ADR-0249), by the chapters of the *Presentation Manager Guide and Reference*, from [`targets/pm_messages.toml`](../targets/pm_messages.toml), which also names the test that holds each.
 A *stable* one keeps its behaviour, a *provisional* one works and may still change, a *missing* one is not sent or not acted on.
+A *never* one is missing for good: programs send it and not PM, its page describes nothing that could be built, or there is nothing it could tell; the table says which.
 The chapters of the controls, dialogs, dynamic data exchange and dragging are not in the tables yet.
 
 <!-- pm-messages:begin (gen_compat render) -->
@@ -3934,7 +3934,7 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `WM_DRAWITEM`, `WM_MEASUREITEM` | stable | owner drawing |
 | `WM_ENABLE` | stable | a window was enabled or disabled |
 | `WM_FLASHWINDOW` | stable | WinFlashWindow was called |
-| `WM_ERROR` | missing | its page names no case |
+| `WM_ERROR` | never | its page says an error was detected and names none: programs hear of errors by WinGetLastError |
 | `WM_FOCUSCHANGE`, `WM_SETFOCUS`, `WM_SETSELECTION` | stable | sent when the focus changes, in the order of the pages |
 | `WM_FORMATFRAME` | stable | the frame places its controls; sent to a subclassed frame |
 | `WM_HELP` | stable | F1, or a help button |
@@ -3942,17 +3942,17 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `WM_HSCROLL`, `WM_VSCROLL` | stable | a scroll bar tells its owner |
 | `WM_INITDLG` | stable | a dialog was made |
 | `WM_INITMENU`, `WM_MENUSELECT`, `WM_MENUEND` | stable | a menu opens, an item is highlighted, a menu closes |
-| `WM_JOURNALNOTIFY` | missing | a journal hook records no key states |
+| `WM_JOURNALNOTIFY` | stable | to the journal-record hooks: WinQueryQueueStatus or WinGetPhysKeyState told something new; played, they answer so again |
 | `WM_MATCHMNEMONIC` | stable | a dialog asks a control for its mnemonic |
 | `WM_MINMAXFRAME` | stable | TRUE keeps the frame as it is |
-| `WM_MOUSEMAP` | missing | the buttons are swapped by SV_SWAPBUTTON only |
+| `WM_MOUSEMAP` | stable | played by a hook: a button of the mouse counts as another |
 | `WM_MOUSEMOVE` | stable | several moves waiting are one |
 | `WM_MOVE` | stable | a window moved within its parent, and those in it with CS_MOVENOTIFY |
 | `WM_SIZE` | stable | sent by the default handling of WM_WINDOWPOSCHANGED |
 | `WM_MSGBOXINIT`, `WM_MSGBOXDISMISS` | stable | to the owner of a box of WinMessageBox2 that is not modal |
 | `WM_NEXTMENU` | stable | the arrow keys went past an end of the menu bar or the system menu: the frame names the other one |
 | `WM_NULL` | stable | does nothing |
-| `WM_PACTIVATE`, `WM_PCONTROL`, `WM_PPAINT`, `WM_PSETFOCUS`, `WM_PSIZE`, `WM_PSYSCOLORCHANGE` | missing | for languages without callbacks: a class needs a window procedure |
+| `WM_PACTIVATE`, `WM_PCONTROL`, `WM_PPAINT`, `WM_PSETFOCUS`, `WM_PSIZE`, `WM_PSYSCOLORCHANGE` | stable | posted to a window of a class without a procedure, or a dialog without one, once it handled the message of the name |
 | `WM_PAINT` | stable | while something of the window is not painted |
 | `WM_PRESPARAMCHANGED` | stable | a presentation parameter was set or removed |
 | `WM_QUERYACCELTABLE`, `WM_SETACCELTABLE`, `WM_TRANSLATEACCEL` | stable | the accelerators of a window and its frame |
@@ -3962,16 +3962,16 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `WM_QUERYTRACKINFO`, `WM_TRACKFRAME` | stable | a frame is moved or sized by the user |
 | `WM_QUERYWINDOWPARAMS`, `WM_SETWINDOWPARAMS` | stable | the text, control data and parameters of a window |
 | `WM_QUIT` | stable | WinGetMsg answers FALSE |
-| `WM_REALIZEPALETTE` | missing | the desktop has all colours |
+| `WM_REALIZEPALETTE` | never | a palette of the display changed: the desktop shows every colour, and no palette changes another program's |
 | `WM_SAVEAPPLICATION` | provisional | at Shut down, to the programs of the Window List |
 | `WM_SEM1`, `WM_SEM2`, `WM_SEM3`, `WM_SEM4` | stable | one of a kind waits, at its place |
 | `WM_SHOW` | stable | sent by the default handling of WM_WINDOWPOSCHANGED |
 | `WM_SUBSTITUTESTRING` | stable | what stands for %0 to %9 in a text of a dialog template, and for WinSubstituteStrings |
 | `WM_SYSCOLORCHANGE` | stable | posted, to every program |
-| `WM_SYSCOMMAND` | provisional | a frame does not act on every SC_ value |
-| `WM_SYSVALUECHANGED` | missing | for the program to post, which its page asks of it |
+| `WM_SYSCOMMAND` | stable | a command of the system menu: a frame does what the page says of each SC_ value |
+| `WM_SYSVALUECHANGED` | never | its page has the program that changes a value post it: it arrives as it was posted |
 | `WM_TIMER` | stable | a stopped timer sends no more |
-| `WM_TRANSLATEMNEMONIC` | missing | a frame looks its mnemonics up itself |
+| `WM_TRANSLATEMNEMONIC` | never | no public header has its number, so no program can name it; a frame looks its mnemonics up itself |
 | `WM_UPDATEFRAME` | stable | a frame control was made or destroyed; the client is asked first |
 | `WM_VRNDISABLED`, `WM_VRNENABLED` | stable | WinSetVisibleRegionNotify: what of the window is to be seen changed |
 | `WM_WINDOWPOSCHANGED` | stable | a window was moved, sized, shown, hidden or put elsewhere among the others |
@@ -3983,23 +3983,23 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `CS_SIZEREDRAW` | stable | a sized window is painted whole |
 | `CS_SYNCPAINT`, `CS_CLIPCHILDREN`, `CS_CLIPSIBLINGS`, `CS_PARENTCLIP`, `CS_SAVEBITS` | stable | its windows get the WS_ style of the name |
 | `CS_MOVENOTIFY` | stable | a window hears WM_MOVE when one it is in moves |
-| `CS_PUBLIC` | provisional | accepted, the class is the program's own |
+| `CS_PUBLIC` | stable | for the shell process only: a program's class with it is refused |
 | `CS_HITTEST` | stable | its windows get WM_HITTEST |
-| `CS_FRAME` | provisional | accepted, a class for frames is not told apart |
+| `CS_FRAME` | stable | its windows count as frames for WinBroadcastMsg and WinDdeInitiate |
 
 **Window styles**
 
 | Names | | What |
 |---|---|---|
 | `WS_SYNCPAINT` | stable | painted before the call returns |
-| `WS_ANIMATE` | missing | the setting of the effects holds for every window |
+| `WS_ANIMATE` | stable | taken; whether windows open and close with an effect the user sets for all of them |
 | `WS_CLIPCHILDREN` | stable | what a window draws stays out of its children |
 | `WS_CLIPSIBLINGS` | stable | what a window draws stays out of those before it |
 | `WS_PARENTCLIP` | provisional | kept; a window never draws outside its rectangle |
 | `WS_SAVEBITS` | provisional | kept; the desktop has every frame's picture |
 | `WS_VISIBLE` | stable | the window is shown |
 | `WS_DISABLED` | stable | the window takes no input |
-| `WS_MAXIMIZED`, `WS_MINIMIZED` | provisional | set by the calls; given at the creation they place nothing |
+| `WS_MAXIMIZED`, `WS_MINIMIZED` | stable | a frame is made so, but by WinCreateStdWindow, and a maximized or minimized one has them |
 | `WS_GROUP`, `WS_TABSTOP` | stable | the arrow keys and Tab in a dialog |
 
 **Clipboard, dynamic data exchange, frame controls**
@@ -4010,7 +4010,7 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `WM_RENDERALLFMTS` | stable | the owner goes and still owes a format |
 | `WM_DESTROYCLIPBOARD` | stable | WinEmptyClipbrd, to the owner |
 | `WM_DRAWCLIPBOARD` | stable | the clipboard is closed after a change, to the viewer |
-| `WM_PAINTCLIPBOARD`, `WM_SIZECLIPBOARD`, `WM_HSCROLLCLIPBOARD`, `WM_VSCROLLCLIPBOARD` | missing | for a viewer to send to the owner of a CFI_OWNERDISPLAY format, which its page asks of it |
+| `WM_PAINTCLIPBOARD`, `WM_SIZECLIPBOARD`, `WM_HSCROLLCLIPBOARD`, `WM_VSCROLLCLIPBOARD` | never | their pages have a clipboard viewer send them to the owner of a CFI_OWNERDISPLAY format: they arrive as they were sent |
 | `WM_DDE_INITIATE`, `WM_DDE_INITIATEACK`, `WM_DDE_TERMINATE` | stable | sent by WinDdeInitiate and WinDdeRespond; the talk's end |
 | `WM_DDE_REQUEST`, `WM_DDE_DATA`, `WM_DDE_ADVISE`, `WM_DDE_UNADVISE`, `WM_DDE_POKE`, `WM_DDE_EXECUTE`, `WM_DDE_ACK` | stable | posted by WinDdePostMsg, with a DDESTRUCT the receiver frees |
 | `WM_DDE_FIRST`, `WM_DDE_LAST` | stable | WinDdePostMsg posts nothing outside these |
@@ -4408,7 +4408,7 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `HM_TUTORIAL`, `HM_ACTIONBAR_COMMAND` | missing | the help window's menu bar has neither a Tutorial nor items of the program's (`HELPINIT.idActionBar`) |
 | `HM_CONTROL`, `HM_NOTIFY` | missing | the help window has no push buttons, and does not tell what it shows |
 | `HM_SET_OBJCOM_WINDOW`, `HM_UPDATE_OBJCOM_WINDOW_CHAIN`, `HM_QUERY_DDF_DATA`, `HM_INVALIDATE_DDF_DATA` | missing | a program does not make panels itself (the Ddf* calls) |
-| `HM_SET_USERDATA` | missing | no public header names what HM_QUERY gives it back by |
+| `HM_SET_USERDATA` | missing | the value is not kept for HM_QUERY with USERDATA |
 
 <!-- pm-messages:end -->
 
@@ -4757,15 +4757,20 @@ Other hook types are refused with `PMERR_INVALID_PARAMETERS`, as Warpine never c
 an unknown type or a null procedure fails (`PMERR_PARAMETER_OUT_OF_RANGE`), as does releasing a hook that is not set.
 No hooks are called for what a hook procedure does. Warpine's own choices where the reference is silent are listed in the developer guide.
 
+**More a journal holds:** the record hooks also get `WM_JOURNALNOTIFY` when `WinQueryQueueStatus` or `WinGetPhysKeyState` tells something new; played, it makes these calls answer so again until the playback ends.
+A played `WM_MOUSEMAP` makes a button of the mouse count as another.
+
 **System menu and keyboard move / size.**
 A frame with `FCF_SYSMENU` opens its system menu on a click on the icon, Alt+Space, Shift+Esc or `WM_SYSCOMMAND(SC_SYSMENU)`:
 Restore, Move, Size, Minimize, Maximize, Hide, Close and Window list, greyed by the frame's state and buttons (Window list is always greyed).
 A choice is posted as `WM_SYSCOMMAND(SC_*)` with `CMDSRC_MENU` to the client, which may handle it; `WinDefWindowProc` / `WinDefDlgProc` carry it out.
+Programs may send the other values too: `SC_NEXT`, `SC_NEXTFRAME` and `SC_NEXTWINDOW` activate another window, `SC_HELPKEYS`, `SC_HELPINDEX` and `SC_HELPEXTENDED` ask the help instance.
 Move and Size (also Alt+F7 / Alt+F8; no Size without `FCF_SIZEBORDER` or outside the normal state, no Move when maximized) take the arrow keys — sizing first picks an edge or corner — then Enter keeps and Esc restores.
 While a frame is moved or sized, by the keyboard or by dragging its title bar or sizing border, its text controls draw no caret and its text cursor (`WinCreateCursor`) is hidden.
 `WinPopupMenu` shows a loaded menu's items at a point in the parent window (`PU_POSITIONONITEM`, `PU_SELECTITEM`) and posts `WM_COMMAND` to the owner (`WM_SYSCOMMAND` / `WM_HELP` for `MIS_SYSCOMMAND` / `MIS_HELP` items).
 A submenu opens as a cascade beside its row, up to three levels deep:
 Right, Enter or the item's mnemonic open it, and so does the pointer resting on the row; Left or Esc closes one level.
+Past an end of a frame's menu bar Left and Right ask the owner for the next menu (`WM_NEXTMENU`): a frame names its system menu, and from there the menu bar again.
 In a conditional cascade menu (`MS_CONDITIONALCASCADE` with `MM_SETDEFAULTITEMID`), choosing the row whose cascade holds the default chooses that default, which is drawn with a check mark; Right or the resting pointer still opens the cascade (`samples/pm_popupcascade_test`).
 The menu's owner becomes `hwndOwner`, which gets `WM_INITMENU(id, hwndMenu)` before the menu shows (changes it makes there show), `WM_MENUSELECT(MPFROM2SHORT(id, FALSE), hwndMenu)` as the highlight moves,
 `WM_MENUSELECT(MPFROM2SHORT(id, TRUE), hwndMenu)` for the item chosen (its command posted only when the owner answers TRUE, as `WinDefWindowProc` does) and `WM_MENUEND(id, hwndMenu)` when the menu closes;
@@ -4904,6 +4909,16 @@ A main window and a dialog are placed on the desktop; a standard frame's client 
 `WinQueryClassName` writes "#1" for a frame or dialog, "#3" for a button and so on ("#" and the value of the `WC_*` constant), the registered name for an application class.
 `WinQueryClassInfo` reports an application class (style, window procedure, `cbWindowData`) or a preregistered one by its `WC_*` constant or "#nnnnn" name (`CS_PUBLIC`, `WinDefWindowProc` as the procedure:
 Warpine's built-in controls run in the host).
+
+**Windows without a procedure, and what PM's windows tell of themselves.**
+A class registered with a NULL procedure, and a dialog made with one, post what they handled to their queue:
+`WM_PPAINT`, `WM_PSETFOCUS`, `WM_PSYSCOLORCHANGE`, `WM_PSIZE`, `WM_PACTIVATE` and `WM_PCONTROL` (whose mp2 is 0 where it was a pointer).
+`CS_PUBLIC` is refused to programs; windows of a class with `CS_FRAME` get `BMSG_FRAMEONLY` broadcasts and `WM_DDE_INITIATE`.
+`WM_QUERYCTLTYPE` gives a control's `CCT_*` type, `WM_QUERYCONVERTPOS` a field's cursor for an input method, `WM_QUERYHELPINFO` / `WM_SETHELPINFO` a frame's help instance.
+**Visible regions:** `WinQueryVisibleRegion` gives what of a window can be drawn; after `WinSetVisibleRegionNotify` the window gets `WM_VRNDISABLED` and `WM_VRNENABLED` when that changed (`samples/pm_place_test`).
+**Control colours:**
+`WinSetControlColors` sets the colours of a type of control (`CCT_*`, `CCI_*`) for the program (`CCF_APPLICATION`) or the session (`CCF_GLOBAL`); a presentation parameter comes before both, and every window gets `WM_CTLCOLORCHANGE`.
+`WinQueryControlColors` reads them.
 
 **Input state.**
 `WinGetKeyState` answers as of the input message the calling thread's queue read last (each queue its own; a queue that has read no input answers the latest state):

@@ -142,6 +142,8 @@ pub struct WindowClass {
     /// Bytes of window words the class reserves (`cbWindowData` of
     /// `WinRegisterClass`); `None` when not known.
     pub cb_window_data: Option<u32>,
+    /// Registered without a procedure (`pm_language.rs`).
+    pub no_procedure: bool,
 }
 
 pub struct OS2Window {
@@ -216,6 +218,9 @@ pub struct OS2Window {
     /// The program runs the dialog's loop itself (`WinGetDlgMsg`), its
     /// owner disabled since the first message.
     pub own_loop: bool,
+    /// Its class has no procedure, or the dialog was made without one
+    /// (`pm_language.rs`).
+    pub no_procedure: bool,
     /// A frame or dialog: the window in it that had the focus when it went
     /// to another frame's, which gets it back when that one closes.
     pub focus_saved: u32,
@@ -863,6 +868,8 @@ pub struct WindowManager {
     pub find_word: HashMap<u32, Option<usize>>,
     /// The process's journal playback (`pm_journal.rs`).
     pub playback: super::pm_journal::Playback,
+    /// What a journal holds besides the input (`pm_journalnotify.rs`).
+    pub journalled: super::pm_journalnotify::Journalled,
     /// The message-input hooks' simulated input (`pm_msginput.rs`).
     pub message_input: super::pm_msginput::MessageInput,
     pub(super) accel_tables: HashMap<u32, Vec<AccelEntry>>,
@@ -1225,6 +1232,7 @@ impl WindowManager {
             interest_asked: HashMap::new(),
             find_word: HashMap::new(),
             playback: Default::default(),
+            journalled: Default::default(),
             tracks: HashMap::new(),
             desktop_outline: None,
             desktop_outline_changed: false,
@@ -1335,7 +1343,11 @@ impl WindowManager {
         }
     }
     pub fn register_class(&mut self, name: String, pfn_wp: u32, style: u32) {
-        self.classes.insert(name.clone(), WindowClass { name, pfn_wp, style, cb_window_data: None });
+        self.classes.insert(name.clone(), WindowClass { name, pfn_wp, style, cb_window_data: None, no_procedure: false });
+    }
+    /// Class `name` was registered without a procedure.
+    pub fn set_class_without_procedure(&mut self, name: &str) {
+        if let Some(c) = self.classes.get_mut(name) { c.no_procedure = true; }
     }
     /// Record the `cbWindowData` class `name` was registered with.
     pub fn set_class_window_data(&mut self, name: &str, cb: u32) {
@@ -1349,7 +1361,7 @@ impl WindowManager {
         // A handle given again is no destroyed window: its stand-ins are
         // not to be released (code review of round thirty-six).
         if !self.destroyed.is_empty() { self.destroyed.retain(|&d| d != h); }
-        let pfn_wp = self.classes.get(&class_name).map(|c| c.pfn_wp).unwrap_or(0);
+        let (pfn_wp, no_procedure) = self.classes.get(&class_name).map_or((0, false), |c| (c.pfn_wp, c.no_procedure));
         self.windows.insert(h, OS2Window {
             handle: h, class_name, pfn_wp, parent, hmq,
             text: String::new(),
@@ -1379,6 +1391,7 @@ impl WindowManager {
             modal_owner: 0,
             show_when_idle: false,
             own_loop: false,
+            no_procedure,
             focus_saved: 0,
             destroy_on_dismiss: false,
             frame_flags: 0,
@@ -3457,7 +3470,7 @@ mod tests {
             input_seq: _, session_work_area: _, handle_slot: _, activation_claimed: _, remote_sends: _, own_sends: _,
             session_link: _, input_tag: _, input_tag_used: _, input_ack: _, handling: _, vio_screen: _, vio_cell: _, vio_screen_cell_h: _,
             session_scale: _, system_modal: _, sys_colors: _, control_colors: _, key_state: _, pending_guest_frees: _, pending_pointer_frees: _, frame_resources: _, destroyed: _, owner_drawing: _,
-            loaded_procedures: _, hooks: _, atoms: _, vis_lock: _, start_options: _, start_given: _, playback: _, queue_accel: _, dde_inits: _,
+            loaded_procedures: _, hooks: _, atoms: _, vis_lock: _, start_options: _, start_given: _, playback: _, journalled: _, queue_accel: _, dde_inits: _,
         } = &wm;
     }
 

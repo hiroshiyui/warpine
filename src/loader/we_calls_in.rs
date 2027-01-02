@@ -184,6 +184,8 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
     shared("WM_HITTEST from another program", ("pm_remote.rs", "fn hit_test_chain"), "values", VALUES),
     shared("a format rectangle's WM_CONTROL", ("pm_controls.rs", "CallStep::send"), "values", VALUES),
     shared("a focus change's WM_FOCUSCHANGE, WM_SETFOCUS, WM_SETSELECTION and WM_ACTIVATE", ("pm_focus.rs", "CallStep::send"), "values", VALUES),
+    shared("WM_JOURNALNOTIFY to the journal-record hooks", ("pm_journalnotify.rs", "CallStep::hook_with_block"), "hab, a 64-bit QMSG",
+           "its QMSG copied by the same code as HK_JOURNALRECORD's own; pm_journal_test checks it as a WE program"),
     shared("WM_CTLCOLORCHANGE and the windows told of a colour or a parameter", ("pm_ctlcolor.rs", "CallStep::send"), "values", VALUES),
     shared("a control's WM_CONTROL", ("pm_notice.rs", "CallStep::send"), "values", VALUES),
     shared("a dialog's WM_MATCHMNEMONIC, BM_CLICK and BM_SETCHECK to the program's controls", ("pm_dialog.rs", "CallStep::send"),
@@ -578,7 +580,7 @@ mod tests {
     fn the_kinds_stand_as_counted() {
         let count = |f: fn(&We) -> bool| CALLS_IN.iter().filter(|r| f(&r.we)).count();
         assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 89);
-        assert_eq!(count(|w| matches!(w, We::Made(Check::Shared(_)))), 12);
+        assert_eq!(count(|w| matches!(w, We::Made(Check::Shared(_)))), 13);
         assert_eq!(count(|w| matches!(w, We::Refused(_))), 7);
         assert_eq!(count(|w| matches!(w, We::NotReached(_))), 2);
     }

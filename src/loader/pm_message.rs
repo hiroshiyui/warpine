@@ -47,6 +47,12 @@ pub(super) fn is_desktop(hwnd: u32) -> bool {
 }
 
 impl WindowManager {
+    /// Whether `hwnd` is of a class the program registered with `CS_FRAME`:
+    /// its windows "are expected to behave as frame windows".
+    fn is_of_frame_class(&self, hwnd: u32) -> bool {
+        self.get_window(hwnd).and_then(|w| self.get_class(&w.class_name)).is_some_and(|c| c.style & CS_FRAME != 0)
+    }
+
     /// The windows `WinBroadcastMsg` reaches below `parent`: its children
     /// (the desktop's: the main windows; `HWND_OBJECT`'s: the object
     /// windows), with `descendants` all windows below it in pre-order, with
@@ -70,7 +76,7 @@ impl WindowManager {
             if !self.is_window(h) || !seen.insert(h) {
                 continue;
             }
-            if !frame_only || self.is_frame(h) {
+            if !frame_only || self.is_frame(h) || self.is_of_frame_class(h) {
                 out.push(h);
             }
             if descendants {

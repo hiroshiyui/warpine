@@ -33,6 +33,8 @@ enum Fate {
     Provisional,
     /// Not sent, or not acted on.
     Missing,
+    /// As missing, and that is final: the text says why.
+    Never,
     /// Warpine's own, on no page.
     Own,
     /// Not gone through yet.
@@ -40,7 +42,7 @@ enum Fate {
 }
 
 impl Fate {
-    const ALL: [(Fate, &str); 5] = [(Fate::Stable, "stable"), (Fate::Provisional, "provisional"), (Fate::Missing, "missing"),
+    const ALL: [(Fate, &str); 6] = [(Fate::Stable, "stable"), (Fate::Provisional, "provisional"), (Fate::Missing, "missing"), (Fate::Never, "never"),
                                     (Fate::Own, "own"), (Fate::Open, "open")];
     fn word(self) -> &'static str { Fate::ALL.iter().find(|(f, _)| *f == self).map_or("", |(_, w)| w) }
 }
@@ -72,7 +74,7 @@ fn parse(text: &str) -> Result<Vec<(&str, Vec<Line<'_>>)>, String> {
         };
         let fate = Fate::ALL.iter().find(|(_, w)| *w == word).ok_or_else(|| bad("no such fate"))?.0;
         if fate == Fate::Stable && test.is_none() { return Err(bad("stable, and no test holds it")); }
-        if test.is_some() && !matches!(fate, Fate::Stable | Fate::Provisional) { return Err(bad("a test of what is not there")); }
+        if test.is_some() && !matches!(fate, Fate::Stable | Fate::Provisional | Fate::Never) { return Err(bad("a test of what is not there")); }
         chapters.last_mut().ok_or_else(|| bad("before the first chapter"))?.1.push(Line { names, fate, test, text });
     }
     Ok(chapters)
@@ -142,7 +144,7 @@ pub fn problems(text: &str, headers: &[String], sources: &[String], programs: &[
         format!("{LIST}: the test {} has nothing of {n}", l.test.unwrap_or_default())
     }));
     let unlisted = defined.iter().filter(|n| !named.contains_key(*n)).map(|n| format!("{LIST} does not have {n} of the SDK's headers"));
-    let unnamed = named.iter().filter(|(n, fate)| **fate != Fate::Missing && !defined.contains(*n) && LISTED.iter().any(|p| n.starts_with(p)))
+    let unnamed = named.iter().filter(|(n, fate)| !matches!(fate, Fate::Missing | Fate::Never) && !defined.contains(*n) && LISTED.iter().any(|p| n.starts_with(p)))
         .map(|(n, _)| format!("{LIST} has {n}, which the SDK's headers do not"));
     Ok(tests.chain(unheld).chain(unlisted).chain(unnamed).collect())
 }
@@ -168,7 +170,7 @@ pub fn manual_with_list(text: &str, manual: &str) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    const TEXT: &str = "# words\n[Messages]\nWM_A = \"stable (holds_a): sent\"\n[WM_B, WM_C] = \"provisional: posted\"\nWM_D = \"missing: not sent\"\n\
+    const TEXT: &str = "# words\n[Messages]\nWM_A = \"stable (holds_a): sent\"\n[WM_B, WM_C] = \"provisional: posted\"\nWM_D = \"missing: not sent\"\nWM_G = \"never: a program sends it\"\n\
                         [Later]\nWM_E = \"open: of later\"\n";
 
     #[test]
@@ -176,7 +178,7 @@ mod tests {
         let manual = format!("top\n{BEGIN}\nold\n{END}\nend\n");
         let new = manual_with_list(TEXT, &manual).unwrap();
         assert!(new.contains("**Messages**\n\n| Names | | What |\n|---|---|---|\n| `WM_A` | stable | sent |\n| `WM_B`, `WM_C` | provisional | posted |\n\
-                              | `WM_D` | missing | not sent |\n\n<!--"), "{new}");
+                              | `WM_D` | missing | not sent |\n| `WM_G` | never | a program sends it |\n\n<!--"), "{new}");
         assert!(!new.contains("old") && !new.contains("WM_E") && !new.contains("Later"), "{new}");
         assert_eq!(manual_with_list(TEXT, &new).unwrap(), new);
         assert!(manual_with_list(TEXT, "no table").is_err());

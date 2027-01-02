@@ -548,7 +548,7 @@ impl super::Loader {
         let w = wm.get_window_mut(hwnd)?;
         let is_builtin = WindowManager::is_builtin_class(&w.class_name) || frame;
         let old = if w.pfn_wp == 0 && is_builtin { builtin } else { w.pfn_wp };
-        w.pfn_wp = if pfn == builtin && is_builtin { 0 } else { pfn };
+        w.pfn_wp = if pfn == builtin && is_builtin && !w.no_procedure { 0 } else { pfn };
         Some(old)
     }
 
@@ -556,6 +556,7 @@ impl super::Loader {
     /// host's procedure of built-in window `hwnd`, as `WinDispatchMsg`
     /// runs it for a window that is not subclassed.
     pub(crate) fn wrp_builtin_window_proc(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> ApiResult {
+        if let Some(r) = self.language_support(hwnd, msg, mp1, mp2) { return r; }
         if msg == super::constants::WM_PAINT && self.paint_builtin_control(hwnd) {
             // Painted: nothing left to paint (a subclass passing WM_PAINT
             // on would otherwise be sent it again and again).

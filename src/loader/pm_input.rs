@@ -444,6 +444,7 @@ impl WindowManager {
         // held the next programs' clicks and keys for up to 5 s (its token,
         // not taken, is acknowledged at once).
         if self.vio_frame != 0 && self.msg_queues.is_empty() { return; }
+        let ev = self.journalled.mapped(ev);
         if self.input.len() >= MAX_INPUT_EVENTS && !self.make_input_room(&ev) {
             log::warn!("system input queue full: event dropped");
             return;

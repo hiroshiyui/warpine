@@ -270,7 +270,7 @@ impl super::Loader {
     pub(super) fn win_get_phys_key_state(&self, tid: u32, hwnd: u32, sc: u32) -> ApiResult {
         if !self.check_desktop_arg(tid, hwnd) { return ApiResult::Normal(0); }
         if sc > 0xFF { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE); }
-        ApiResult::Normal(self.shared.window_mgr.lock_or_recover().key_state.phys_key_state(sc))
+        self.journalled_key_state(tid, sc)
     }
 
     /// The `(time, pointer position)` of the message the calling thread's

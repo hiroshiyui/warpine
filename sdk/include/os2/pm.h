@@ -106,6 +106,12 @@ typedef struct _SIZEL  { LONG cx; LONG cy; } SIZEL, *PSIZEL;
 #define WM_ACTIVATE            0x000D
 #define WM_SETFOCUS            0x000F
 #define WM_SETSELECTION        0x0010
+#define WM_PPAINT              0x0011
+#define WM_PSETFOCUS           0x0012
+#define WM_PSYSCOLORCHANGE     0x0013
+#define WM_PSIZE               0x0014
+#define WM_PACTIVATE           0x0015
+#define WM_PCONTROL            0x0016
 #define WM_COMMAND             0x0020
 #define WM_SYSCOMMAND          0x0021
 #define WM_HELP                0x0022
@@ -118,6 +124,7 @@ typedef struct _SIZEL  { LONG cx; LONG cy; } SIZEL, *PSIZEL;
 #define WM_CLOSE               0x0029
 #define WM_QUIT                0x002A
 #define WM_SYSCOLORCHANGE      0x002B
+#define WM_SYSVALUECHANGED     0x002D
 #define WM_APPTERMINATENOTIFY  0x002E
 #define WM_PRESPARAMCHANGED    0x002F
 #define WM_CONTROL             0x0030
@@ -169,6 +176,10 @@ typedef struct _SIZEL  { LONG cx; LONG cy; } SIZEL, *PSIZEL;
 #define WM_BUTTON3UP           0x0078
 #define WM_BUTTON3DBLCLK       0x0079
 #define WM_CHAR                0x007A
+#define WM_JOURNALNOTIFY       0x007C
+#define JRN_QUEUESTATUS        1
+#define JRN_PHYSKEYSTATE       2
+#define WM_MOUSEMAP            0x007D
 #define WM_VRNDISABLED         0x007E
 #define WM_VRNENABLED          0x007F
 #define WM_QUERYCONVERTPOS     0x00B0
@@ -215,6 +226,7 @@ typedef struct _SIZEL  { LONG cx; LONG cy; } SIZEL, *PSIZEL;
 #define WS_SYNCPAINT     0x02000000
 #define WS_MINIMIZED     0x01000000
 #define WS_MAXIMIZED     0x00800000
+#define WS_ANIMATE       0x00400000
 #define WS_TABSTOP       0x00020000
 #define WS_GROUP         0x00010000
 
@@ -426,10 +438,16 @@ typedef struct _MB2INFO {
 #define SC_MINIMIZE     0x8002
 #define SC_MAXIMIZE     0x8003
 #define SC_CLOSE        0x8004
+#define SC_NEXT         0x8005
 #define SC_APPMENU      0x8006
 #define SC_SYSMENU      0x8007
 #define SC_RESTORE      0x8008
+#define SC_NEXTFRAME    0x8009
+#define SC_NEXTWINDOW   0x8010
 #define SC_TASKMANAGER  0x8011
+#define SC_HELPKEYS     0x8012
+#define SC_HELPINDEX    0x8013
+#define SC_HELPEXTENDED 0x8014
 #define SC_HIDE         0x802A
 
 /* WinDrawText */

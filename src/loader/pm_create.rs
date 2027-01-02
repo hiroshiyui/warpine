@@ -202,8 +202,11 @@ impl super::Loader {
         if cb_window_data > super::pm_words::MAX_CLASS_WINDOW_DATA {
             return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);
         }
+        // Without a procedure: the language support one (pm_language.rs).
+        let proc = if pfn_wp == 0 { self.builtin_window_proc() } else { pfn_wp };
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        wm.register_class(name.clone(), pfn_wp, style);
+        wm.register_class(name.clone(), proc, style);
+        if pfn_wp == 0 { wm.set_class_without_procedure(&name); }
         wm.set_class_window_data(&name, cb_window_data);
         ApiResult::Normal(1) // TRUE
     }
@@ -494,7 +497,11 @@ impl super::Loader {
         self.init_new_control(hwnd, &class_name, ctl_ptr);
         self.fit_new_control(hwnd, asked_size);
         if let Some(c) = frame_controls { self.add_frame_controls(vcpu_id, hwnd, &c, None); }
-        self.shared.window_mgr.lock_or_recover().stack_new_frame(hwnd, insert_behind);
+        {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            wm.stack_new_frame(hwnd, insert_behind);
+            wm.made_in_state(hwnd);
+        }
 
         // A visible new window is invalid: it draws itself on creation.
         if fl_style & WS_VISIBLE != 0 {

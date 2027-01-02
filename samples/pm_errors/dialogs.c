@@ -13,7 +13,6 @@ static void boxes(void)
     P(WinLoadDlg, PMERR_INVALID_HWND, "no such owner", WinLoadDlg(HWND_DESKTOP, BAD_HWND, WinDefDlgProc, NULLHANDLE, 1, NULL) == NULLHANDLE);
     P(WinLoadDlg, PMERR_RESOURCE_NOT_FOUND, "no such template", WinLoadDlg(HWND_DESKTOP, frame, WinDefDlgProc, NULLHANDLE, 999, NULL) == NULLHANDLE);
     P(WinDlgBox, PMERR_INVALID_HWND, "no such parent", WinDlgBox(BAD_HWND, frame, WinDefDlgProc, NULLHANDLE, 1, NULL) == (ULONG)DID_ERROR);
-    P(WinDlgBox, PMERR_INVALID_PARAMETERS, "no dialog procedure", WinDlgBox(HWND_DESKTOP, frame, NULL, NULLHANDLE, 1, NULL) == (ULONG)DID_ERROR);
     P(WinDlgBox, PMERR_RESOURCE_NOT_FOUND, "no such template", WinDlgBox(HWND_DESKTOP, frame, WinDefDlgProc, NULLHANDLE, 999, NULL) == (ULONG)DID_ERROR);
     P(WinCreateDlg, PMERR_INVALID_HWND, "no such parent", WinCreateDlg(BAD_HWND, frame, WinDefDlgProc, nothing, NULL) == NULLHANDLE);
     P(WinCreateDlg, PMERR_INVALID_PARAMETERS, "no template", WinCreateDlg(HWND_DESKTOP, frame, WinDefDlgProc, NULL, NULL) == NULLHANDLE);

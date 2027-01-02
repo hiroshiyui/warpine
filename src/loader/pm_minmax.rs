@@ -567,6 +567,17 @@ impl WindowManager {
         })
     }
 
+    /// Window `hwnd` was made with its style: a frame made with
+    /// `WS_MINIMIZED` or `WS_MAXIMIZED` takes that state, and is restored to
+    /// where it was made. Both given, it is minimized (Warpine's own
+    /// reading); in another window they say nothing.
+    pub(super) fn made_in_state(&mut self, hwnd: u32) {
+        let state = self.minmax_state(hwnd);
+        if state == 0 { return; }
+        if let Some(w) = self.get_window_mut(hwnd) { w.style &= !(WS_MINIMIZED | WS_MAXIMIZED); }
+        self.set_minmax(hwnd, if state & WS_MINIMIZED != 0 { SWP_MINIMIZE } else { SWP_MAXIMIZE });
+    }
+
     /// Hide `frame` (`WM_SYSCOMMAND(SC_HIDE)`, its hide button): the frames
     /// it owns are hidden with it and, if it was the active window, another
     /// frame becomes active. Returns whether it was visible.

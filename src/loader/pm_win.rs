@@ -1020,9 +1020,7 @@ impl super::Loader {
                 // WinQueryQueueStatus(HWND hwndDesktop) → ULONG: the QS_*
                 // kinds in the caller's queue (high word) and those added
                 // since the last call (low word; pm_input.rs).
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                let hmq = wm.thread_queue(vcpu_id).unwrap_or(0);
-                ApiResult::Normal(wm.queue_status(hmq))
+                self.win_query_queue_status(vcpu_id)
             }
             // ── System colours (pm_syscolor.rs) ──
             826 => {

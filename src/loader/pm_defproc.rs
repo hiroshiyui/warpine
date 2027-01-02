@@ -73,6 +73,8 @@ impl super::Loader {
         match msg {
             // The system menu and keyboard move / size (pm_sysmenu.rs).
             WM_SYSCOMMAND if self.frame_syscommand(hwnd, mp1 & 0xFFFF, mp2) => {}
+            // The next window, and help (pm_syscommand.rs).
+            WM_SYSCOMMAND if let Some(r) = self.outward_syscommand(vcpu_id, hwnd, mp1 & 0xFFFF, mp2) => return r,
             // F10 / Alt: keyboard menu mode on the menu bar (pm_menubar.rs).
             WM_SYSCOMMAND if mp1 & 0xFFFF == SC_APPMENU => self.app_menu(hwnd),
             // The window list and its items (pm_switch.rs).
@@ -124,7 +126,7 @@ impl super::Loader {
             }
             // As WinBeginPaint + WinEndPaint would: the window is valid.
             // (Its children keep their own update rectangles.)
-            WM_PAINT => { self.shared.window_mgr.lock_or_recover().begin_paint(hwnd); }
+            WM_PAINT | super::pm_language::WM_PPAINT => { self.shared.window_mgr.lock_or_recover().begin_paint(hwnd); }
             // Frame controls changed: show the frame's current menu, a
             // standard frame's or a dialog's (one given an FID_MENU child
             // by WinLoadMenu or WinSetParent).
