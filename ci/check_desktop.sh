@@ -336,11 +336,15 @@ run() {
 # needs not: the devices are there (granted with a display of its own,
 # `sandbox::nvidia_display_devices`) and drawing goes on. A run passing
 # here can still draw nothing: look at pkg-local's window.
-EXPECTED='^(openat (/proc/self/task/[0-9]+/comm|[^ ]*/\.cache/(nvidia|mesa_shader_cache[^/ ]*|radv_builtin_shaders[^/ ]*)/[^ ]*)|chmod /dev/nvidia[a-z0-9-]*|execve [^ ]*/nvidia-modprobe) '
+# A program reaches no D-Bus (ADR-0111 addendum 2027-01-02): PipeWire's
+# library asks it for real-time threads and goes on without. The desktop
+# server asks whether a new program is a package's in a way that Landlock
+# refuses for any program, and then goes by what the program sends it.
+EXPECTED='^(openat (/proc/self/task/[0-9]+/comm|[^ ]*/\.cache/(nvidia|mesa_shader_cache[^/ ]*|radv_builtin_shaders[^/ ]*)/[^ ]*)|chmod /dev/nvidia[a-z0-9-]*|execve [^ ]*/nvidia-modprobe|connect /run/(user/[0-9]+/bus|dbus/system_bus_socket)|openat /proc/[0-9]+/ns/mnt) '
 # The graphics process's (ADR-0217), in its own checks only: the driver
-# looks for a display, which it never gets, for layers in the home
+# looks for a display, which it never gets (it can make no socket), for layers in the home
 # directory, a way to share memory with one, and its application's file.
-EXPECTED_GPU='^(connect /tmp/\.X11-unix/X[0-9]+|openat (/dev/udmabuf|[^ ]*/\.local/share/vulkan/[^ ]*|[^ ]*/target/debug/warpine)) '
+EXPECTED_GPU='^(socket |connect /tmp/\.X11-unix/X[0-9]+|openat (/dev/udmabuf|[^ ]*/\.local/share/vulkan/[^ ]*|[^ ]*/target/debug/warpine)) '
 
 # The number of colours in a picture (0 when it cannot be read).
 colours() { magick "$1" -format %k info: 2>/dev/null || echo 0; }

@@ -93,3 +93,44 @@ The code review of 2026-12-03 named a consequence this record left unstated.
   - a seccomp rule refusing `connect` on `AF_UNIX` after those sockets are open.
 
   All three need care with SDL3's Wayland, X11 and PipeWire paths. They are recorded in `doc/TODOs.md` under Host confinement.
+
+## Addendum (2027-01-02): a process connects only to its own sockets, and writes neither the runtime directory nor `/dev`
+
+This closes what the addendum of 2026-12-03 left open, and changes two of this record's choices: the whole runtime directory and all of `/dev` are no longer granted.
+
+**Sources:** the kernel's Landlock documentation, *Pathname UNIX sockets (ABI < 9)*: `LANDLOCK_ACCESS_FS_RESOLVE_UNIX` holds a process to the path sockets its rules name, and to those made inside its own domain.
+
+**Decision:**
+
+- **Sockets.** `Policy` has a list `connect`. Where the kernel has ABI 9, a process connects to these only:
+  - a program: its session's directories, the sound sockets, and the resolver's (`/run/systemd/resolve`, `/run/nscd`, `/run/avahi-daemon`);
+  - a package: its session's, as its namespaces show them, and the sound sockets with that grant;
+  - the desktop server: its session's, the display's, the sound sockets and the user's D-Bus (notifications, input methods on X11);
+  - the message bus: its session's. The graphics process and the input service: none.
+- **The runtime directory.** A process writes only the session's directories in it, made before it is confined, as a rule is for a directory and not for its name.
+  Of the runtime directory itself it may remove empty directories, as a session's last process removes the session's.
+- **Devices.** KVM, `null`, `zero`, `full`, `random`, `urandom` and `tty`; sound's with sound; the GPU's only for who draws. No input device, no `/dev/uinput`.
+- **Who starts the servers.** Landlock's rules are inherited, so a desktop server or a graphics process that a program started had no more than that program.
+  The same holds for the message bus, whose launcher starts programs: they had the rules of whoever used the bus first.
+  The package starter (ADR-0200), which no sandbox holds, starts all three now, and a program needs neither the display nor the GPU.
+  Where the host switched it off (`WARPINE_PACKAGE_STARTER=off`, `WARPINE_NAMESPACES=off`), or a variable names another host file than the starter knows, the program starts them itself.
+  It then has what they need, the GPU and the whole runtime directory with its sockets, as before.
+  A starter that should answer and does not is no such reason: a program that broke out can see to that, and the next one would have the wide rules. It then has no desktop, and a warning says so.
+- **The key to the X server** (`.Xauthority`, `XAUTHORITY`, and `/run`, where some desktops keep it) is read only by who draws.
+- **The login's services directory** stays, empty, until the logout: the rule of a program that runs holds to that directory, and would not hold to one made later under its name.
+
+**What it costs:** a program reaches no D-Bus, so PipeWire's library cannot ask RealtimeKit for a real-time thread, and sound may stutter sooner on a loaded machine.
+The system's bus would also lead to the services that mount disks and start units, so it stays closed.
+
+**Seen on a desktop** (`ci/check_desktop.sh`, 2027-01-02: Wayland, PipeWire 1.6.12, NVIDIA): the same video and sound drivers as without the sandbox; Vulkan draws on the card, from a program and from a package.
+
+**What stays open:**
+
+- Kernels before ABI 9 do not restrict sockets; the rest holds there.
+- Abstract sockets are kept only from packages (the scope of ABI 6), as the message bus and X11 use them. So an escaped program outside packages reaches an X server, where there is one.
+- The desktop server reaches the user's D-Bus. It runs no guest code.
+- **The process keeper** (ADR-0231) has no Landlock domain: a process in one may not look at processes outside it, which is the keeper's work.
+
+**Warpine's choices (unverified):** the resolver's sockets; the list of devices; NVIDIA's first 32 cards looked for by name.
+
+**Tests:** `a_confined_process_reaches_only_its_own_sockets` (`--sandbox-check connect:PATH ROLE`, `write:PATH ROLE`), `each_kind_of_process_connects_to_its_own_sockets`, `gui_the_starter_starts_the_desktop_server`.

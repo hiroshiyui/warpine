@@ -138,16 +138,24 @@ fn desktop_server(rest: &[String]) -> i32 {
     let locale = loader::locale::Os2Locale::of_session();
     // The on-screen keyboard has the keys of the session's.
     let layout = loader::kbd_layout::of_session();
-    // The server reaches the session and the display only (ADR-0111): its
-    // services directory granted by name, as it may lie outside the runtime
-    // directory (`WARPINE_PIPE_DIR`).
-    sandbox::confine_process(&[(dir.to_path_buf(), false)], None, syscall_filter::Role::DesktopServer);
+    // The server reaches the session and the display only (ADR-0111).
+    sandbox::confine_process(&[], &server_session(dir), Some(sandbox::Program::DesktopServer), syscall_filter::Role::DesktopServer);
     // It ends on SIGTERM / SIGINT / SIGHUP even while blocked (before any
     // other thread starts, so all inherit the blocked signals).
     if let Err(e) = desktop::shutdown::start(gui::desktop_server::SIGNAL_GRACE) {
         eprintln!("warpine: desktop server cannot watch for signals: {e}");
     }
     gui::desktop_server::run(dir, input, keeper, locale, layout)
+}
+
+/// What a server of the session reaches of it: its services directory `dir`,
+/// the session's own, and the records of which process is which package's.
+fn server_session(dir: &Path) -> sandbox::Session {
+    let threads = env::var_os(loader::session_threads::THREAD_DIR_ENV).filter(|d| !d.is_empty()).map(PathBuf::from);
+    let mut own = vec![dir.to_path_buf()];
+    own.extend(loader::npipe::session_of_services_dir(dir));
+    own.extend(threads.into_iter().flat_map(|t| [loader::session_threads::guarded_of_session(&t), t]));
+    sandbox::Session { own, connect: Vec::new() }
 }
 
 /// The input service (ADR-0215), started by its launcher with their link as
@@ -199,7 +207,7 @@ fn bus_server(rest: &[String]) -> i32 {
     };
     // Its end of the launcher's pair, if the starter started one.
     let launcher = bus::launcher::inherited_end();
-    sandbox::confine_process(&[(dir.to_path_buf(), false)], None, syscall_filter::Role::BusServer);
+    sandbox::confine_process(&[], &server_session(dir), Some(sandbox::Program::BusServer), syscall_filter::Role::BusServer);
     sandbox::filter_network(syscall_filter::Network::None);
     let Some(address) = rest.get(1) else {
         return refused(format_args!("{} needs the bus's address", bus::client::SERVER_SWITCH));
@@ -231,7 +239,10 @@ fn gpu_server() -> ! {
 
 /// `warpine --gpu-check`: the devices programs find through it.
 fn gpu_check() -> i32 {
-    sandbox::confine_process(&[], None, syscall_filter::Role::Guest);
+    // It starts the graphics process itself.
+    let env = |name: &str| env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Err(e) = sandbox::confine(&sandbox::bare_policy(&sandbox::Session::default(), true, &env)) { log::warn!("sandbox: {e}"); }
+    sandbox::filter_syscalls(syscall_filter::Role::Guest);
     gpu::check()
 }
 
@@ -272,14 +283,17 @@ fn service_manager(rest: &[String]) -> i32 {
 /// [BODY]`.
 fn host_notification(rest: &[String]) -> i32 {
     let Some(summary) = rest.first() else { return refused(format_args!("{} needs a summary", hostbus::NOTIFY_SWITCH)) };
-    sandbox::confine_process(&[], None, syscall_filter::Role::DesktopServer);
+    sandbox::confine_process(&[], &sandbox::Session::default(), Some(sandbox::Program::DesktopServer), syscall_filter::Role::DesktopServer);
     hostbus::notify_once(summary, rest.get(1).map_or("", String::as_str))
 }
 
 /// Whether the sandbox works here (ADR-0111): confine as a program with no
 /// drives would, then try to read the path. As others, by the next word:
 /// `input-service`, which is granted nothing; `gpu`, a graphics process;
-/// `package <session dir>`, a package's process.
+/// `desktop-server` and `bus-server <services dir>`; `package <session
+/// dir>`, a package's process; `program <session dir>...`, one whose servers
+/// the session's starter starts. `connect:<path>` connects to a socket,
+/// `write:<path>` opens a file to write.
 fn sandbox_check(rest: &[String]) -> i32 {
     let Some(path) = rest.first() else { return refused(format_args!("{} needs a path", sandbox::CHECK_SWITCH)) };
     let env = |name: &str| env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
@@ -287,11 +301,21 @@ fn sandbox_check(rest: &[String]) -> i32 {
         (Some("package"), Some(session)) => return sandbox_check_as_package(path, session, &env),
         (Some("input-service"), _) => sandbox::links_only(),
         (Some("gpu"), _) => sandbox::gpu_policy(),
-        _ => sandbox::policy(&[], None, &env),
+        (Some("desktop-server"), Some(dir)) => sandbox::policy(&[], &server_session(Path::new(dir)), Some(sandbox::Program::DesktopServer), &env),
+        (Some("bus-server"), Some(dir)) => sandbox::policy(&[], &server_session(Path::new(dir)), Some(sandbox::Program::BusServer), &env),
+        (Some("program"), _) => {
+            let session = sandbox::Session { own: rest[2..].iter().map(PathBuf::from).collect(), connect: Vec::new() };
+            sandbox::bare_policy(&session, false, &env)
+        }
+        _ => sandbox::policy(&[], &sandbox::Session::default(), None, &env),
     };
     let outcome = sandbox::confine(&policy);
     let found = if let Some(pid) = path.strip_prefix("signal:") {
         if crate::may_signal(pid) { "made" } else { "denied" }
+    } else if let Some(socket) = path.strip_prefix("connect:") {
+        if std::os::unix::net::UnixStream::connect(socket).is_ok() { "made" } else { "denied" }
+    } else if let Some(file) = path.strip_prefix("write:") {
+        if std::fs::File::options().append(true).open(file).is_ok() { "made" } else { "denied" }
     } else if std::fs::read_dir(path).is_ok() || std::fs::File::open(path).is_ok() { "readable" } else { "denied" };
     println!("{outcome:?}: {found}");
     0
@@ -308,10 +332,12 @@ fn sandbox_check(rest: &[String]) -> i32 {
 fn sandbox_check_as_package(path: &str, session: &str, env: &dyn Fn(&str) -> Option<PathBuf>) -> i32 {
     use std::os::linux::net::SocketAddrExt;
     use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
-    let drives = [(PathBuf::from(session), false)];
-    let outcome = sandbox::confine(&sandbox::policy(&drives, Some(sandbox::Program::Package(Path::new("/"))), env));
+    let session = sandbox::Session { own: vec![PathBuf::from(session)], connect: Vec::new() };
+    let outcome = sandbox::confine(&sandbox::policy(&[], &session, Some(sandbox::Program::Package(Path::new("/"))), env));
     let made = if let Some(pid) = path.strip_prefix("signal:") {
         crate::may_signal(pid)
+    } else if let Some(socket) = path.strip_prefix("connect:") {
+        UnixStream::connect(socket).is_ok()
     } else if let Some(name) = path.strip_prefix("abstract:") {
         SocketAddr::from_abstract_name(name.as_bytes()).and_then(|a| UnixStream::connect_addr(&a)).is_ok()
     } else if path.ends_with(".sock") {

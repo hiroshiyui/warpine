@@ -30,6 +30,7 @@ fuzz_target!(|data: &[u8]| {
             Err(_) => return,
         }
         if let Some(id) = request::input_engine(packet) { assert!(id.len() <= 64 && !id.contains('/') && !id.starts_with('-')); }
+        if let Some(vars) = request::block(packet, ALLOWED) { assert!(vars.len() <= ALLOWED.len() && vars.iter().all(|(_, v)| !v.contains(&0))); }
         let _ = request::answer(packet);
         let _ = request::signal(packet);
     }

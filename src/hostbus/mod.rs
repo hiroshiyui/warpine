@@ -79,6 +79,11 @@ pub fn unix_addresses(address: &str) -> Vec<(bool, String)> {
     }).collect()
 }
 
+/// The socket files among the addresses of `address`, a session bus's.
+pub fn socket_files(address: Option<&str>) -> Vec<std::path::PathBuf> {
+    unix_addresses(address.unwrap_or_default()).into_iter().filter(|(is_abstract, _)| !is_abstract).map(|(_, name)| name.into()).collect()
+}
+
 /// An address value's `%xx` escapes undone.
 fn unescape(v: &str) -> Option<String> {
     let b = v.as_bytes();

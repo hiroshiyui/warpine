@@ -7,10 +7,12 @@
 //! [`confine`] before guest code runs. From then on the kernel lets it
 //! reach only:
 //! - **read and write:** the drives' host directories (read only for a
-//!   read-only drive), the runtime
-//!   directory (the session's sockets and lock files), `/dev` (KVM, the
-//!   GPU, sound; Unix permissions still apply), the crash-dump directory,
+//!   read-only drive), the session's own directories ([`Session`]), the
+//!   devices its kind of process needs, the crash-dump directory,
 //!   and the files a GUI script or `WARPINE_DESKTOP_LOG` names;
+//! - **connect to:** the sockets of its session, and those of the desktop
+//!   its kind of process needs (Landlock ABI 9; before it, any socket it
+//!   can name);
 //! - **read:** the system's files (`/usr`, `/etc`, `/sys`, `/proc`,
 //!   `/run`), the program's own directory (its DLLs), and the few files
 //!   in the home directory the display and sound need;
@@ -25,9 +27,16 @@
 //! sound's with the `sound` grant, the GPU's for a display of its own),
 //! of `/run` only the resolver's file, and the X authority file, cursor
 //! themes and PulseAudio's cookie only with the grant that uses them.
-//! Landlock does not mediate `connect` on a Unix socket, so a package run
-//! without namespaces (ADR-0169) can still connect to a socket it can
-//! name; its namespace keeps such sockets out of its sight.
+//!
+//! **Which servers start outside it:** a process inherits the rules of the
+//! one that starts it. The package starter, which no sandbox holds, starts
+//! the desktop server and the graphics processes, so a program needs neither
+//! the display's sockets nor the GPU. Where the host switched the starter
+//! off it starts them, and
+//! the message bus whose launcher starts programs, itself
+//! (`package_starter::starts_servers_itself`): it then has what they need, the runtime
+//! directory among it, in which they make the directories of later sessions.
+//!
 //! `WARPINE_SANDBOX=off` leaves the process unconfined; a kernel without
 //! Landlock leaves it unconfined with a warning.
 
@@ -47,6 +56,9 @@ pub const CHECK_SWITCH: &str = "--sandbox-check";
 /// The Landlock ABI the policy is written for; older kernels apply what
 /// they know of it (best effort).
 const POLICY_ABI: ABI = ABI::V5;
+/// The ABI that holds a process to the Unix sockets it may connect to. It is
+/// asked for only where the kernel has it ([`landlock_abi`]).
+pub const CONNECT_ABI: i64 = 9;
 
 /// System directories read, never written.
 const SYSTEM_READ: &[&str] = &["/usr", "/etc", "/sys", "/proc", "/run", "/var/lib/dbus", "/bin", "/sbin"];
@@ -69,29 +81,28 @@ const DISPLAY_DEVICES: &[&str] = &["/dev/dri", "/dev/shm"];
 
 /// NVIDIA's own driver draws through device files of its own beside
 /// `/dev/dri`: its control file, its mode-setting file and one per GPU
-/// (`nvidia0` …). Without them its GL fails inside a package's namespaces
+/// (`nvidia0` …), here those that are there: looked for by name, as a process
+/// in another's sandbox cannot list `/dev`. Without them its GL fails inside a package's namespaces
 /// and the window stays blank (found by `ci/check_desktop.sh`'s
 /// `pkg-local`, 2026-12-11). Its compute files (`nvidia-uvm*`) are left
 /// out: drawing does not use them.
-fn nvidia_display_devices(names: impl IntoIterator<Item = String>) -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = names.into_iter()
-        .filter(|n| n == "nvidiactl" || n == "nvidia-modeset"
-            || n.strip_prefix("nvidia").is_some_and(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit())))
-        .map(|n| Path::new("/dev").join(n))
-        .collect();
-    found.sort_unstable();
-    found
+fn nvidia_display_devices(exists: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
+    ["nvidiactl".to_string(), "nvidia-modeset".into()].into_iter().chain((0..MAX_NVIDIA_CARDS).map(|n| format!("nvidia{n}")))
+        .map(|n| Path::new("/dev").join(n)).filter(|d| exists(d)).collect()
 }
+
+/// The most of NVIDIA's cards its driver has files for.
+const MAX_NVIDIA_CARDS: u32 = 32;
+
 /// Library directories, from which the dynamic loader maps and runs code
 /// (the interpreter of Warpine's own binary when it starts its children).
 const LIBRARIES: &[&str] = &["/lib", "/lib32", "/lib64", "/libx32", "/usr/lib", "/usr/lib32", "/usr/lib64",
                              "/usr/libexec"];
 /// Files and directories under the home directory the display and sound
 /// read: the X authority file, cursor themes, PulseAudio's cookie.
-const HOME_READ: &[&str] = &[".Xauthority", ".icons", ".local/share/icons", ".config/pulse"];
-/// Of [`HOME_READ`], what the display reads.
+/// What the display reads of it.
 const HOME_READ_DISPLAY: &[&str] = &[".Xauthority", ".icons", ".local/share/icons"];
-/// Of [`HOME_READ`], what sound reads.
+/// What sound reads of it.
 const HOME_READ_SOUND: &[&str] = &[".config/pulse"];
 
 /// The file `/etc/resolv.conf` leads to when that is under `/run`
@@ -99,6 +110,25 @@ const HOME_READ_SOUND: &[&str] = &[".config/pulse"];
 /// without `/run`, still reads for its names.
 fn resolver_file() -> Option<PathBuf> {
     std::fs::canonicalize("/etc/resolv.conf").ok().filter(|f| f.starts_with("/run"))
+}
+
+/// The devices beside a program's own that the desktop server opens: none
+/// of KVM's, as it runs no guest.
+const SERVER_DEVICES: &[&str] = &["/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom"];
+
+/// The sockets by which the C library finds a host's address, where the host
+/// has such services. They answer questions, and do nothing else for a caller.
+const RESOLVER_SOCKETS: &[&str] = &["/run/systemd/resolve", "/run/nscd", "/run/avahi-daemon"];
+
+/// The directories of the session a process is in.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Session {
+    /// Read and written, its sockets connected to. They exist before the
+    /// process is confined: a rule is for the directory itself, not for one
+    /// made later under its name.
+    pub own: Vec<PathBuf>,
+    /// Only connected to: a package's process makes nothing there.
+    pub connect: Vec<PathBuf>,
 }
 
 /// What a process may reach.
@@ -111,6 +141,11 @@ pub struct Policy {
     pub read_write: Vec<PathBuf>,
     pub read: Vec<PathBuf>,
     pub execute: Vec<PathBuf>,
+    /// Unix sockets, or directories of them, it may connect to.
+    pub connect: Vec<PathBuf>,
+    /// Directories in which it may remove empty ones: the runtime
+    /// directory, where the last process of a session removes the session's.
+    pub tidy: Vec<PathBuf>,
 }
 
 /// What [`confine`] did.
@@ -149,7 +184,7 @@ pub fn missing_shader_switches(sandbox: Option<&std::ffi::OsStr>, get: &dyn Fn(&
 pub type Drive = (PathBuf, bool);
 
 /// The host file a process runs, which it may read.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Program<'a> {
     /// An executable: it and its directory (the DLLs beside it).
     Exe(&'a Path),
@@ -161,9 +196,14 @@ pub enum Program<'a> {
     /// A package (ADR-0165): only its file. The process reads it, and so
     /// do the programs it starts from the package, which keep its rules.
     Package(&'a Path),
+    /// The session's desktop server: the display, the GPU, sound, and the
+    /// user's message bus for notifications and input methods.
+    DesktopServer,
+    /// The session's message bus: its session and the system's files.
+    BusServer,
 }
 
-/// The runtime directory the policy grants a process outside packages:
+/// The runtime directory, which holds the session's directories:
 /// `$XDG_RUNTIME_DIR`, else the temporary directory.
 pub fn runtime_dir(env: &dyn Fn(&str) -> Option<PathBuf>) -> PathBuf {
     env("XDG_RUNTIME_DIR").unwrap_or_else(std::env::temp_dir)
@@ -188,41 +228,67 @@ fn holds(outer: &Path, inner: &Path) -> bool {
     inner.starts_with(outer) || real(inner).starts_with(real(outer))
 }
 
-pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> Option<PathBuf>) -> Policy {
+pub fn policy(drives: &[Drive], session: &Session, program: Option<Program>, env: &dyn Fn(&str) -> Option<PathBuf>) -> Policy {
+    policy_with(drives, session, program, crate::package_starter::starts_servers_itself(), env)
+}
+
+/// The policy of a program of `session` without drives (`--sandbox-check`,
+/// `--gpu-check`), which `starts_servers` itself or has the session's starter
+/// do it.
+pub fn bare_policy(session: &Session, starts_servers: bool, env: &dyn Fn(&str) -> Option<PathBuf>) -> Policy {
+    policy_with(&[], session, None, starts_servers, env)
+}
+
+/// [`policy`] for a process that `starts_servers` itself, or does not.
+fn policy_with(drives: &[Drive], session: &Session, program: Option<Program>, starts_servers: bool,
+               env: &dyn Fn(&str) -> Option<PathBuf>) -> Policy {
     let mut p = Policy::default();
+    p.read_write.extend(session.own.iter().cloned());
+    p.connect.extend(session.own.iter().chain(&session.connect).cloned());
     for (dir, read_only) in drives {
         if *read_only { p.read.push(dir.clone()) } else { p.read_write.push(dir.clone()) }
     }
-    // The runtime directory, but for a package's process (ADR-0167
-    // amendment): it gets its session directory alone (among the drives
-    // `run_package` passes), so it can make no file in the services
-    // directory beside it, where the bus and the desktop server live.
-    if !matches!(program, Some(Program::Package(_))) {
-        p.read_write.push(runtime_dir(env));
-    }
     let package = matches!(program, Some(Program::Package(_)));
+    let server = matches!(program, Some(Program::DesktopServer | Program::BusServer));
     p.scoped = package;
+    // A session directory given to a package by its anchor is among the
+    // drives `run_package` passes; the runtime directory itself is nobody's
+    // (ADR-0111 addendum 2027-01-02).
+    if !package { p.tidy.push(runtime_dir(env)); }
+    let starts_servers = starts_servers && !package && !server;
+    if starts_servers {
+        p.read_write.push(runtime_dir(env));
+        p.connect.push(runtime_dir(env));
+    }
     // A package's grants, as its process set them before it is confined:
     // sound unless kept from it, a display of its own with
     // `WARPINE_DESKTOP=local`.
-    let sound = !crate::loader::inherit::sound_kept() && env(crate::loader::inherit::NO_SOUND_ENV).is_none_or(|v| v.as_os_str() == "0");
-    let display = env(crate::desktop::client::DESKTOP_ENV).is_some_and(|v| v == Path::new("local"));
-    if package {
-        p.read_write.extend(PACKAGE_DEVICES.iter().map(PathBuf::from));
-        let mut more: Vec<&str> = Vec::new();
-        if sound { more.extend(SOUND_DEVICES); }
-        if display { more.extend(DISPLAY_DEVICES); }
-        more.sort_unstable();
-        more.dedup();
-        p.read_write.extend(more.into_iter().map(PathBuf::from));
-        if display {
-            let names = std::fs::read_dir("/dev").into_iter().flatten().flatten()
-                .filter_map(|e| e.file_name().into_string().ok());
-            p.read_write.extend(nvidia_display_devices(names));
-        }
-    } else {
-        p.read_write.push(PathBuf::from("/dev"));
+    let sound = program != Some(Program::BusServer)
+        && !crate::loader::inherit::sound_kept() && env(crate::loader::inherit::NO_SOUND_ENV).is_none_or(|v| v.as_os_str() == "0");
+    let local = env(crate::desktop::client::DESKTOP_ENV).is_some_and(|v| v == Path::new("local"));
+    // What starts a server has what that needs: its rules are inherited.
+    let display = match program {
+        Some(Program::DesktopServer) => true,
+        Some(Program::BusServer) => false,
+        Some(Program::Package(_)) => local,
+        _ => local || starts_servers,
+    };
+    let mut devices = if server { SERVER_DEVICES.to_vec() } else { PACKAGE_DEVICES.to_vec() };
+    if sound { devices.extend(SOUND_DEVICES); }
+    if display { devices.extend(DISPLAY_DEVICES); }
+    devices.sort_unstable();
+    devices.dedup();
+    p.read_write.extend(devices.into_iter().map(PathBuf::from));
+    if display {
+        p.read_write.extend(nvidia_display_devices(&|d| d.exists()));
+        // Its graphics processes' Vulkan opens these too.
+        if !package { p.read_write.extend(NVIDIA_COMPUTE.iter().map(PathBuf::from)); }
     }
+    let text = |name: &str| env(name).and_then(|v| v.into_os_string().into_string().ok());
+    let runtime = runtime_dir(env);
+    p.connect.extend(crate::namespace::desktop_sockets(Some(&runtime), sound, display, &text));
+    if display && !package { p.connect.extend(crate::hostbus::socket_files(text(crate::hostbus::ADDRESS_ENV).as_deref())); }
+    if !server { p.connect.extend(RESOLVER_SOCKETS.iter().map(PathBuf::from)); }
     let crash = crate::loader::crash_dump::crash_dir();
     // Nor for a program confined to its permissions file's grants.
     if !matches!(program, Some(Program::Package(_) | Program::Confined(_))) || !holds(&crash, &crate::loader::vfs::DriveManager::default_drive_c_path()) { p.read_write.push(crash); }
@@ -280,14 +346,17 @@ pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> 
         p.read.extend(PACKAGE_SYSTEM_READ.iter().map(PathBuf::from));
         p.read.extend(resolver_file());
     } else {
-        p.read.extend(SYSTEM_READ.iter().map(PathBuf::from));
+        // `/run` whole, where some desktops keep the key to the X server,
+        // only for who draws.
+        p.read.extend(SYSTEM_READ.iter().filter(|d| display || **d != "/run").map(PathBuf::from));
+        if !display {
+            p.read.extend(RESOLVER_SOCKETS.iter().map(PathBuf::from));
+            p.read.extend(resolver_file());
+        }
     }
-    let home_read: Vec<&str> = if !package { HOME_READ.to_vec() } else {
-        let mut files = Vec::new();
-        if display { files.extend(HOME_READ_DISPLAY); }
-        if sound { files.extend(HOME_READ_SOUND); }
-        files
-    };
+    let mut home_read: Vec<&str> = Vec::new();
+    if display { home_read.extend(HOME_READ_DISPLAY); }
+    if sound { home_read.extend(HOME_READ_SOUND); }
     if let Some(home) = env("HOME") {
         p.read.extend(home_read.iter().map(|f| home.join(f)));
     }
@@ -297,14 +366,14 @@ pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> 
     if !package {
         p.read.extend(crate::gui::host_fonts::directories(&|n| env(n).map(PathBuf::into_os_string)));
     }
-    if !package || display { p.read.extend(env("XAUTHORITY")); }
+    if display { p.read.extend(env("XAUTHORITY")); }
     match program {
         Some(Program::Exe(program) | Program::Confined(program)) => {
             p.read.extend(program.parent().map(|d| if d.as_os_str().is_empty() { PathBuf::from(".") } else { d.to_path_buf() }));
             p.read.push(program.to_path_buf());
         }
         Some(Program::Package(package)) => p.read.push(package.to_path_buf()),
-        None => {}
+        Some(Program::DesktopServer | Program::BusServer) | None => {}
     }
     p.execute.extend(LIBRARIES.iter().map(PathBuf::from));
     p.execute.extend(std::env::current_exe().ok());
@@ -334,12 +403,16 @@ pub fn confine(policy: &Policy) -> Result<Outcome, String> {
         let _ = crate::permission_store::make_dir(&grants);
     }
     let all = AccessFs::from_all(POLICY_ABI);
+    // Sockets only where the kernel knows the right, so that what an older
+    // one enforces still counts as the whole policy.
+    let connects = landlock_abi() >= CONNECT_ABI;
+    let connect = BitFlags::from(AccessFs::ResolveUnix);
     let read = AccessFs::ReadFile | AccessFs::ReadDir;
     let execute = read | AccessFs::Execute;
     // A rule for a single file takes only the rights that apply to files.
     let rules = |paths: &[PathBuf], access: BitFlags<AccessFs>| {
         paths.iter().filter_map(|p| {
-            let rights = if p.is_dir() { access } else { access & AccessFs::from_file(POLICY_ABI) };
+            let rights = if p.is_dir() { access } else { access & (AccessFs::from_file(POLICY_ABI) | AccessFs::ResolveUnix) };
             PathFd::new(p).ok().map(|fd| (fd, rights))
         })
         .map(|(fd, rights)| Ok::<_, landlock::RulesetError>(PathBeneath::new(fd, rights)))
@@ -347,7 +420,7 @@ pub fn confine(policy: &Policy) -> Result<Outcome, String> {
     };
     let handled = Ruleset::default()
         .set_compatibility(CompatLevel::BestEffort)
-        .handle_access(all).map_err(|e| e.to_string())?;
+        .handle_access(if connects { all | connect } else { all }).map_err(|e| e.to_string())?;
     // A package's processes reach no abstract socket outside their domain
     // (ADR-0167 amendment) and signal no process outside it (ADR-0169,
     // decision 5): its own threads and the processes it starts stay in
@@ -362,6 +435,8 @@ pub fn confine(policy: &Policy) -> Result<Outcome, String> {
         .add_rules(rules(&policy.read_write, all)).map_err(|e| e.to_string())?
         .add_rules(rules(&policy.read, read)).map_err(|e| e.to_string())?
         .add_rules(rules(&policy.execute, execute)).map_err(|e| e.to_string())?
+        .add_rules(rules(&policy.tidy, AccessFs::RemoveDir.into())).map_err(|e| e.to_string())?
+        .add_rules(rules(if connects { &policy.connect } else { &[] }, connect)).map_err(|e| e.to_string())?
         .restrict_self().map_err(|e| e.to_string())?;
     Ok(match status.ruleset {
         RulesetStatus::FullyEnforced => Outcome::Confined { fully: true },
@@ -373,9 +448,9 @@ pub fn confine(policy: &Policy) -> Result<Outcome, String> {
 /// [`policy`] and [`confine`] for this process, then the system-call
 /// filter for `role` (ADR-0124), reporting what happened: a failure or a
 /// kernel without Landlock is a warning, not an error.
-pub fn confine_process(drives: &[Drive], program: Option<Program>, role: crate::syscall_filter::Role) {
+pub fn confine_process(drives: &[Drive], session: &Session, program: Option<Program>, role: crate::syscall_filter::Role) {
     let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    match confine(&policy(drives, program, &env)) {
+    match confine(&policy(drives, session, program, &env)) {
         Ok(Outcome::Confined { fully }) => log::debug!("sandbox: Landlock confines this process{}",
                                                        if fully { "" } else { " (partly: an older kernel)" }),
         Ok(Outcome::Disabled) => {
@@ -412,20 +487,15 @@ const GPU_DEVICES: &[&str] = &["/dev/dri", "/dev/shm", "/dev/null", "/dev/zero",
 /// NVIDIA's compute files, which its Vulkan opens as well.
 const NVIDIA_COMPUTE: &[&str] = &["/dev/nvidia-uvm", "/dev/nvidia-uvm-tools"];
 
-/// The graphics process's policy (ADR-0217): the GPU's devices (`devices`:
-/// the names in `/dev`) and the system's files, its drivers among them. No
-/// drive, nothing of the home directory, no other device and nothing of `/run`.
-fn gpu_policy_with(devices: impl IntoIterator<Item = String>) -> Policy {
+/// The graphics process's policy (ADR-0217): the GPU's devices and the
+/// system's files, its drivers among them. No drive, nothing of the home
+/// directory, no other device, no socket and nothing of `/run`.
+pub fn gpu_policy() -> Policy {
     let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
     let mut read_write = paths(GPU_DEVICES);
-    read_write.extend(nvidia_display_devices(devices));
+    read_write.extend(nvidia_display_devices(&|d| d.exists()));
     read_write.extend(paths(NVIDIA_COMPUTE));
-    Policy { scoped: true, read_write, read: paths(PACKAGE_SYSTEM_READ), execute: paths(LIBRARIES) }
-}
-
-/// [`gpu_policy_with`] this host's devices.
-pub fn gpu_policy() -> Policy {
-    gpu_policy_with(std::fs::read_dir("/dev").into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()))
+    Policy { scoped: true, read_write, read: paths(PACKAGE_SYSTEM_READ), execute: paths(LIBRARIES), ..Policy::default() }
 }
 
 /// Confine the graphics process to [`gpu_policy`], its role's system calls
@@ -469,6 +539,12 @@ pub fn filter_syscalls(role: crate::syscall_filter::Role) {
 mod tests {
     use super::*;
 
+    /// [`super::policy`] of a program whose servers the starter starts, in no
+    /// session.
+    fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> Option<PathBuf>) -> Policy {
+        policy_with(drives, &Session::default(), program, false, env)
+    }
+
     /// The shader-cache switches are added only when the sandbox is on, and
     /// one the user set stays as it is (ADR-0111 addendum).
     #[test]
@@ -484,8 +560,8 @@ mod tests {
     /// The graphics process reaches the GPU, and no KVM, drive, sound or home.
     #[test]
     fn the_gpu_policy_is_the_gpu_alone() {
-        let p = gpu_policy_with(["nvidia0", "kvm", "snd"].map(String::from));
-        for there in ["/dev/dri", "/dev/nvidia0"] { assert!(p.read_write.contains(&PathBuf::from(there)), "{there}"); }
+        let p = gpu_policy();
+        for there in ["/dev/dri", "/dev/nvidia-uvm"] { assert!(p.read_write.contains(&PathBuf::from(there)), "{there}"); }
         for kept in ["/dev", "/dev/kvm", "/dev/snd", "/run", "/run/user/1000", "/home"] {
             assert!(!p.read_write.iter().chain(&p.read).any(|g| g == Path::new(kept)), "{kept}");
         }
@@ -514,13 +590,16 @@ mod tests {
         let p = policy(&[(PathBuf::from("/home/u/.local/share/warpine/drive_c"), false),
                          (PathBuf::from("/mnt/cd"), true)],
                        Some(Program::Exe(Path::new("/home/u/apps/prog.exe"))), &env);
-        for rw in ["/home/u/.local/share/warpine/drive_c", "/run/user/1000", "/dev"] {
+        for rw in ["/home/u/.local/share/warpine/drive_c", "/dev/kvm", "/dev/snd"] {
             assert!(p.read_write.contains(&PathBuf::from(rw)), "{rw} read-write");
+        }
+        for not in ["/run/user/1000", "/dev", "/dev/dri", "/dev/uinput"] {
+            assert!(!p.read_write.contains(&PathBuf::from(not)), "{not}");
         }
         assert!(p.read.contains(&PathBuf::from("/mnt/cd")) && !p.read_write.contains(&PathBuf::from("/mnt/cd")),
                 "a read-only drive is read only");
         assert!(p.read.contains(&PathBuf::from("/home/u/apps")), "the program's directory, for its DLLs");
-        assert!(p.read.contains(&PathBuf::from("/home/u/.Xauthority")));
+        for key in ["/home/u/.Xauthority", "/run"] { assert!(!p.read.contains(&PathBuf::from(key)), "{key}: the X server's key"); }
         for fonts in ["/home/u/.local/share/fonts", "/home/u/.fonts"] {
             assert!(p.read.contains(&PathBuf::from(fonts)) && !p.read_write.contains(&PathBuf::from(fonts)),
                     "{fonts}: the user's fonts read only (ADR-0205)");
@@ -532,6 +611,45 @@ mod tests {
                 "never the whole home directory");
         assert!(p.execute.contains(&PathBuf::from("/usr/lib")));
         assert!(!p.execute.iter().any(|d| d == Path::new("/usr/bin")), "no other program to run");
+    }
+
+    /// The sockets each kind of process connects to, and who has the
+    /// display's: the desktop server, and a program only when it starts that
+    /// server itself or has a desktop of its own.
+    #[test]
+    fn each_kind_of_process_connects_to_its_own_sockets() {
+        let run = tempfile::tempdir().unwrap();
+        let at = |n: &str| run.path().join(n);
+        std::fs::create_dir(at("pulse")).unwrap();
+        for n in ["pulse/native", "wayland-0", "bus", "other"] { std::fs::write(at(n), "").unwrap(); }
+        let base = |name: &str| match name {
+            "XDG_RUNTIME_DIR" => Some(run.path().to_path_buf()),
+            "DBUS_SESSION_BUS_ADDRESS" => Some(PathBuf::from(format!("unix:path={},guid=1", at("bus").display()))),
+            _ => None,
+        };
+        let local = |name: &str| if name == crate::desktop::client::DESKTOP_ENV { Some(PathBuf::from("local")) } else { base(name) };
+        let session = Session { own: vec![at("s"), at("s-services")], connect: Vec::new() };
+        let inside = |p: &Policy| p.connect.iter().filter(|c| c.starts_with(run.path())).map(|c| c.file_name().unwrap().to_str().unwrap().to_string()).collect::<Vec<_>>();
+        let exe = Some(Program::Exe(Path::new("/x/p.exe")));
+        let program = policy_with(&[], &session, exe, false, &base);
+        assert_eq!(inside(&program), ["s", "s-services", "native"]);
+        assert!(program.read_write.contains(&at("s")) && program.tidy == [run.path()]);
+        let alone = policy_with(&[], &session, exe, true, &base);
+        assert!(alone.connect.contains(&run.path().into()) && alone.read_write.contains(&run.path().into()), "it starts the servers itself");
+        for p in [policy_with(&[], &session, exe, false, &local), policy_with(&[], &session, Some(Program::DesktopServer), false, &base)] {
+            assert_eq!(inside(&p), ["s", "s-services", "native", "wayland-0", "bus"]);
+            assert!(p.read_write.contains(&PathBuf::from("/dev/dri")));
+        }
+        let server = policy_with(&[], &session, Some(Program::DesktopServer), false, &base);
+        assert!(!server.read_write.contains(&PathBuf::from("/dev/kvm")), "it runs no guest");
+        let bus = policy_with(&[], &session, Some(Program::BusServer), true, &base);
+        assert_eq!(inside(&bus), ["s", "s-services"]);
+        assert!(!bus.read_write.iter().any(|d| d == Path::new("/dev/snd") || d == Path::new("/dev/dri") || d == Path::new("/dev/kvm")));
+        let connects = Session { own: Vec::new(), connect: vec![at("s")] };
+        let package = policy_with(&[], &connects, Some(Program::Package(Path::new("/x.wap"))), true, &base);
+        assert_eq!(inside(&package), ["s", "native"], "never the display's, nor the bus");
+        assert!(!package.read_write.contains(&at("s")) && package.tidy.is_empty());
+        assert!(links_only().connect.is_empty() && gpu_policy().connect.is_empty());
     }
 
     /// A package's process gets no runtime directory (ADR-0167 amendment):
@@ -594,18 +712,17 @@ mod tests {
         assert!(!p.read.contains(&PathBuf::from("/home/u/.config/pulse")));
         // The resolver's file, when /etc/resolv.conf leads into /run.
         if let Some(f) = resolver_file() { assert!(p.read.contains(&f)); }
-        // Other programs keep all of /dev, /run and the home files.
-        let other = policy(&[], Some(Program::Exe(Path::new("/x/p.exe"))), &no_sound);
-        assert!(other.read_write.contains(&PathBuf::from("/dev")) && other.read.contains(&PathBuf::from("/run")));
+        // Other programs too, and all of /run with a display of their own.
+        let other = policy(&[], Some(Program::Exe(Path::new("/x/p.exe"))), &|n: &str| if n == crate::desktop::client::DESKTOP_ENV { Some(PathBuf::from("local")) } else { base(n) });
+        assert!(other.read.contains(&PathBuf::from("/run")));
         assert!(other.read.contains(&PathBuf::from("/home/u/.config/pulse")) && other.read.contains(&PathBuf::from("/home/u/.Xauthority-other")));
     }
 
     #[test]
     fn a_display_of_its_own_gets_nvidia_s_drawing_devices_only() {
-        let names = ["nvidiactl", "nvidia-modeset", "nvidia0", "nvidia1", "nvidia-uvm", "nvidia-uvm-tools",
-                     "nvidia", "nvidiax", "null", "dri"].map(String::from);
-        let got = nvidia_display_devices(names);
-        let want: Vec<PathBuf> = ["/dev/nvidia-modeset", "/dev/nvidia0", "/dev/nvidia1", "/dev/nvidiactl"]
+        let there = ["nvidiactl", "nvidia-modeset", "nvidia0", "nvidia1", "nvidia-uvm", "nvidia-uvm-tools", "nvidia", "nvidiax", "null", "dri"];
+        let got = nvidia_display_devices(&|d| d.strip_prefix("/dev").is_ok_and(|n| there.iter().any(|t| n == Path::new(t))));
+        let want: Vec<PathBuf> = ["/dev/nvidiactl", "/dev/nvidia-modeset", "/dev/nvidia0", "/dev/nvidia1"]
             .iter().map(PathBuf::from).collect();
         assert_eq!(got, want);
     }

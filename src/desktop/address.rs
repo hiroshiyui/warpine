@@ -16,6 +16,9 @@ pub struct Address {
     pub prefix: &'static str,
 }
 
+/// The most bytes of an address file.
+const MAX_ADDRESS: u64 = 128;
+
 impl Address {
     /// A new address.
     pub fn new_one(&self) -> std::io::Result<String> {
@@ -26,7 +29,12 @@ impl Address {
 
     /// The address in `dir`, checked to be one of ours.
     pub fn read(&self, dir: &Path) -> std::io::Result<String> {
-        let text = std::fs::read_to_string(dir.join(self.file))?;
+        // Programs write the directory: no link, no pipe to wait at, no more
+        // than an address (the package starter reads it unconfined).
+        let file = std::fs::File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(dir.join(self.file))?;
+        if !file.metadata()?.is_file() { return Err(Error::other(format!("{} is no file", self.file))); }
+        let mut text = String::new();
+        file.take(MAX_ADDRESS).read_to_string(&mut text)?;
         let a = text.trim();
         let ok = a.strip_prefix(self.prefix).is_some_and(|h| h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit()));
         if !ok { return Err(Error::other(format!("a bad address in {}", self.file))); }
@@ -59,5 +67,13 @@ mod tests {
         assert!(Address { prefix: "warpine-y-", ..place }.read(dir.path()).is_err(), "another server's");
         std::fs::write(dir.path().join("x.address"), "warpine-x-nothex").unwrap();
         assert!(Address { file: "x.address", prefix: "warpine-x-" }.read(dir.path()).is_err());
+        std::fs::remove_file(dir.path().join("x.address")).unwrap();
+        for endless in ["/dev/zero", "/dev/tty"] {
+            std::os::unix::fs::symlink(endless, dir.path().join("x.address")).unwrap();
+            assert!(place.read(dir.path()).is_err(), "{endless}");
+            std::fs::remove_file(dir.path().join("x.address")).unwrap();
+        }
+        assert!(std::process::Command::new("mkfifo").arg(dir.path().join("x.address")).status().unwrap().success());
+        assert!(place.read(dir.path()).is_err(), "a pipe nobody writes to");
     }
 }

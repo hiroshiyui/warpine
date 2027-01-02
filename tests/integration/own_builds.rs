@@ -989,6 +989,8 @@ fn run_and_lose_the_gpu(program: &str, args: &[&str], home: &Path) -> (String, i
                 holds("cmdline", "--gpu-server") && holds("environ", home.to_str().unwrap())
             }).collect();
         assert_eq!(ours.len(), 1, "one graphics process a program: {ours:?}\n{out}");
+        // (A package's is its anchor's, outside its namespaces.)
+        if !program.to_ascii_lowercase().ends_with(".wap") { assert!(is_by_the_starter(ours[0] as i32), "in no program's sandbox"); }
         assert!(Command::new("kill").args(["-KILL", &ours[0].to_string()]).status().unwrap().success());
     }
     (out, child.wait().unwrap().code().unwrap_or(-1))
@@ -6455,6 +6457,19 @@ fn workplace_shell_process(we: bool) {
     let out = run("wps_shell_test.exe", Some("bus")).output().expect("the bus services, no shell running");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 7/7"), "bus, activated:\n{text}");
+    // So the Shell has its own rules, not this program's: what starts it has
+    // no program's system call filter, which is inherited as Landlock's
+    // rules are. (By its parent it cannot be told: the bus outlives it.)
+    let launchers = || session_processes(&home, Some("--bus-launcher")).into_iter().map(is_filtered).collect::<Vec<_>>();
+    assert_eq!(launchers(), [false], "one launcher, in no program's sandbox");
+    assert!(String::from_utf8_lossy(&stop().stdout).contains("wpshell: stopped"), "a bus call started the shell");
+    // The same where the program starts the bus itself, in whose rules the
+    // Shell then runs (ADR-0111 addendum 2027-01-02).
+    end_session(&home);
+    let out = run("wps_shell_test.exe", Some("bus")).env("WARPINE_PACKAGE_STARTER", "off").output().expect("the bus services, no starter");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 7/7"), "bus, activated without a starter:\n{text}");
+    assert_eq!(launchers(), [true], "one launcher, in the program's sandbox");
     assert!(String::from_utf8_lossy(&stop().stdout).contains("wpshell: stopped"), "a bus call started the shell");
 
     // REXXUTIL's object functions in the built-in CMD.EXE (ADR-0084
@@ -7170,11 +7185,7 @@ fn gui_a_swatch_dropped_on_a_font_dialogs_sample_is_the_dialogs_colour() {
     let mut program = in_the_session(&home, Path::new(&sample_path(SAMPLE)), &["font"], None).spawn().expect("start the sample");
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     while program.try_wait().expect("wait").is_none() && std::time::Instant::now() < deadline { std::thread::sleep(Duration::from_millis(200)); }
-    for p in [&shell, &program] {
-        // SAFETY: killpg(2) on a process group this test made (its other
-        // members: the desktop server, the bus).
-        unsafe { libc::killpg(p.id() as i32, libc::SIGKILL); }
-    }
+    end_session(&home);
     let _ = shell.wait();
     let out = program.wait_with_output().expect("the sample's output");
     let text = String::from_utf8_lossy(&out.stdout);
@@ -7211,11 +7222,7 @@ fn gui_the_color_palette_colours_another_programs_window_and_keeps_it() {
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     while !first.exists() && std::time::Instant::now() < deadline { std::thread::sleep(Duration::from_millis(200)); }
     std::thread::sleep(Duration::from_millis(500));
-    for p in [&shell, &program] {
-        // SAFETY: killpg(2) on a process group this test made (its other
-        // members: the desktop server, the bus).
-        unsafe { libc::killpg(p.id() as i32, libc::SIGKILL); }
-    }
+    end_session(&home);
     let _ = (shell.wait(), program.wait());
     assert!(serving.contains("wpshell: serving"), "the shell's first line: {serving}");
     let shot = parse_ppm(&std::fs::read(&first).expect("the first dump"));
@@ -7348,9 +7355,7 @@ fn gui_the_desktop_archives_and_restores_its_profile() {
         let mut shell = c.spawn().expect("start the shell");
         let mut lines = std::io::BufRead::lines(std::io::BufReader::new(shell.stdout.take().unwrap()));
         let first = lines.next().and_then(Result::ok).unwrap_or_default();
-        // SAFETY: killpg(2) on the process group this test made (the shell,
-        // its desktop server and bus).
-        unsafe { libc::killpg(shell.id() as i32, libc::SIGKILL); }
+        end_session(&home);
         let _ = shell.wait();
         first
     };
@@ -7397,9 +7402,7 @@ fn gui_the_desktop_archives_and_restores_its_profile() {
         .stdin(Stdio::null()).output().expect("WPSHELL /Q");
     let waited = started.elapsed();
     let mut log = String::new();
-    // SAFETY: killpg(2) on the process group this test made (the shell,
-    // its desktop server and bus).
-    unsafe { libc::killpg(shell.id() as i32, libc::SIGKILL); }
+    end_session(&home);
     let _ = std::io::Read::read_to_string(&mut shell.stdout.take().unwrap(), &mut log);
     let _ = shell.wait();
     let said = String::from_utf8_lossy(&stop.stdout);
@@ -7454,10 +7457,7 @@ fn the_shell_and_its_programs_end_with_the_session_s_desktop() {
         if program_end.is_none() { program_end = program.try_wait().unwrap(); }
         std::thread::sleep(Duration::from_millis(100));
     }
-    for p in [&shell, &program] {
-        // SAFETY: killpg(2) on a process group this test made.
-        unsafe { libc::killpg(p.id() as i32, libc::SIGKILL); }
-    }
+    end_session(&home);
     let _ = (shell.wait(), program.wait());
     let rest = rest.join().unwrap_or_default();
     assert!(program_end.is_some(), "the program did not end with the session's desktop");
@@ -7598,7 +7598,7 @@ fn gui_the_shells_desktop_opened_again_shows_the_same_launchpad() {
             .env("RUST_LOG", "error").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
             .env("WARPINE_GUI_SCRIPT", &script)
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        // A group of its own, ended whole below.
+        // A group of its own: no signal of the test's terminal.
         std::os::unix::process::CommandExt::process_group(&mut c, 0);
         let mut shell = c.spawn().expect("start the shell");
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
@@ -7607,9 +7607,7 @@ fn gui_the_shells_desktop_opened_again_shows_the_same_launchpad() {
             end = shell.try_wait().unwrap();
             std::thread::sleep(Duration::from_millis(100));
         }
-        // SAFETY: killpg(2) on a process group this test made (its other
-        // members: the desktop server, the bus).
-        unsafe { libc::killpg(shell.id() as i32, libc::SIGKILL); }
+        end_session(&home);
         let _ = shell.wait();
         assert!(end.is_some(), "session {n}: the shell did not end with its desktop");
         parse_ppm(&std::fs::read(&dump).unwrap_or_else(|e| panic!("session {n}: no dump: {e}")))
@@ -7662,7 +7660,7 @@ fn gui_the_shells_desktop_stays_below_other_programs() {
             .env("RUST_LOG", "error").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         if scripted { c.env("WARPINE_GUI_SCRIPT", &script); } else { c.env_remove("WARPINE_GUI_SCRIPT"); }
-        // A group of its own, ended whole below.
+        // A group of its own: no signal of the test's terminal.
         std::os::unix::process::CommandExt::process_group(&mut c, 0);
         c
     };
@@ -7684,11 +7682,7 @@ fn gui_the_shells_desktop_stays_below_other_programs() {
         if program_end.is_none() { program_end = program.try_wait().unwrap(); }
         std::thread::sleep(Duration::from_millis(100));
     }
-    for p in [&shell, &program] {
-        // SAFETY: killpg(2) on a process group this test made (its other
-        // members: the desktop server, the bus).
-        unsafe { libc::killpg(p.id() as i32, libc::SIGKILL); }
-    }
+    end_session(&home);
     let _ = (shell.wait(), program.wait());
     let rest = rest.join().unwrap_or_default();
     assert!(first.contains("the desktop open"), "the shell's first line: {first}");
@@ -7743,14 +7737,9 @@ fn gui_the_shell_restores_the_programs_of_the_last_session() {
             .env("WARPINE_NAMESPACES", "off")
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         if scripted { c.env("WARPINE_GUI_SCRIPT", &script); } else { c.env_remove("WARPINE_GUI_SCRIPT"); }
-        // A group of its own, ended whole below.
+        // A group of its own: no signal of the test's terminal.
         std::os::unix::process::CommandExt::process_group(&mut c, 0);
         c
-    };
-    let end_group = |p: &std::process::Child| {
-        // SAFETY: killpg(2) on a process group this test made (its other
-        // members: the desktop server, the bus, programs it started).
-        unsafe { libc::killpg(p.id() as i32, libc::SIGKILL); }
     };
     let shell_exe = shell_dir.join("WPSHELL.EXE");
     let profile = drive_c.join("OS2/OS2.INI");
@@ -7770,7 +7759,7 @@ fn gui_the_shell_restores_the_programs_of_the_last_session() {
         if package_end.is_none() { package_end = package.try_wait().unwrap(); }
         std::thread::sleep(Duration::from_millis(100));
     }
-    for p in [&shell, &program, &package] { end_group(p); }
+    end_session(&home);
     let _ = (shell.wait(), program.wait(), package.wait());
     let rest = rest.join().unwrap_or_default();
     assert!(first.contains("no session to restore"), "the shell's first line: {first}");
@@ -7810,7 +7799,7 @@ fn gui_the_shell_restores_the_programs_of_the_last_session() {
         // SAFETY: kill(2) on a program this test's shell started.
         unsafe { libc::kill(pid, libc::SIGKILL); }
     }
-    end_group(&shell);
+    end_session(&home);
     let _ = shell.wait();
     assert!(first.contains("2 of 2 programs of the last session restored"), "the shell's first line: {first}");
     assert!(running.is_some(), "the program was not started again");
@@ -7821,7 +7810,7 @@ fn gui_the_shell_restores_the_programs_of_the_last_session() {
 }
 
 /// `program` in the session of the Shell installed at `home`, in a process
-/// group of its own (for `killpg`); the one that starts the desktop server
+/// group of its own; the one that starts the desktop server
 /// is given the GUI `script`.
 fn on_the_shells_drive(home: &Path, program: &Path, args: &[&str], script: Option<&Path>) -> Command {
     let mut c = Command::new(warpine());
@@ -7880,8 +7869,7 @@ fn shell_speaks(language: &str, codepage: &str, name: &str, folder_x: i32, we: b
         .env("WARPINE_LANGUAGE", language).env("WARPINE_CODEPAGE", codepage).stdout(Stdio::null()).spawn().expect("start the shell");
     let deadline = std::time::Instant::now() + Duration::from_secs(120);
     while shell.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline { std::thread::sleep(Duration::from_millis(100)); }
-    // SAFETY: killpg(2) on the process group this test made.
-    unsafe { libc::killpg(shell.id() as i32, libc::SIGKILL); }
+    end_session(&home);
     let _ = shell.wait();
     for (n, what) in ["menu", "view_page", "general_page"].iter().enumerate() {
         let (w, h, mut rgb) = parse_ppm(&std::fs::read(picture(n)).unwrap_or_else(|e| panic!("{what}: {e}")));
@@ -7980,10 +7968,7 @@ fn minimized_window_columns(home: &Path, shell_dir: &Path, program: &str, at: u6
     let mut program = start(Path::new(&sample_path(program)), &[], None);
     let deadline = std::time::Instant::now() + Duration::from_millis(at + 25000);
     while std::time::Instant::now() < deadline && shell.try_wait().unwrap().is_none() { std::thread::sleep(Duration::from_millis(100)); }
-    for p in [&shell, &program] {
-        // SAFETY: killpg(2) on a process group this test made.
-        unsafe { libc::killpg(p.id() as i32, libc::SIGKILL); }
-    }
+    end_session(home);
     let _ = (shell.wait(), program.wait());
     if let Some(keep) = std::env::var_os("WARPINE_GOLDEN_DUMP_DIR") {
         let _ = std::fs::copy(&away, Path::new(&keep).join("wps_minimize.ppm"));
@@ -8042,12 +8027,10 @@ fn gui_a_packages_signer_is_asked_about_on_the_desktop() {
         while !seen.exists() && std::time::Instant::now() < deadline { std::thread::sleep(Duration::from_millis(100)); }
         // The dump is written whole within a moment.
         std::thread::sleep(Duration::from_millis(500));
-        // SAFETY: killpg(2) on a process group this test made.
-        unsafe { libc::killpg(shell.id() as i32, libc::SIGKILL); }
+        end_session(&home);
         let _ = shell.wait();
         let mut said = String::new();
         let _ = std::io::Read::read_to_string(&mut log, &mut said);
-        end_session(&home);
         if let Some(keep) = std::env::var_os("WARPINE_GOLDEN_DUMP_DIR") {
             let _ = std::fs::copy(&seen, Path::new(&keep).join(format!("signer_{}.ppm", key.replace(' ', "_"))));
         }
@@ -8193,11 +8176,9 @@ fn gui_a_packages_update_is_asked_about_on_the_desktop() {
         let mut said = String::new();
         std::io::BufRead::read_line(&mut log, &mut said).expect("the Shell's first line");
         let out = on_the_shells_drive(&home, &new, &["child", "exit", "7"], None).stderr(Stdio::piped()).output().expect("the package");
-        // SAFETY: killpg(2) on a process group this test made.
-        unsafe { libc::killpg(shell.id() as i32, libc::SIGKILL); }
+        end_session(&home);
         let _ = shell.wait();
         let _ = std::io::Read::read_to_string(&mut log, &mut said);
-        end_session(&home);
         if let Some(keep) = std::env::var_os("WARPINE_GOLDEN_DUMP_DIR") {
             let _ = std::fs::copy(&seen, Path::new(&keep).join(format!("update_{}.ppm", key.replace(' ', "_"))));
         }
@@ -8294,11 +8275,7 @@ fn shells_task_bar(we: bool) {
         if program_end.is_none() { program_end = program.try_wait().unwrap(); }
         std::thread::sleep(Duration::from_millis(100));
     }
-    for p in [&shell, &program] {
-        // SAFETY: killpg(2) on a process group this test made (its other
-        // members: the desktop server, the bus).
-        unsafe { libc::killpg(p.id() as i32, libc::SIGKILL); }
-    }
+    end_session(&home);
     let _ = (shell.wait(), program.wait());
     let rest = rest.join().unwrap_or_default();
     assert!(first.contains("the desktop open") && !first.contains("no Task Bar"), "the shell's first line: {first}");
@@ -8549,10 +8526,7 @@ fn gui_the_task_bar_shows_the_input_methods_mode() {
     let out = read_while_it_runs(program.stdout.take());
     let deadline = std::time::Instant::now() + Duration::from_secs(40);
     while program.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline { std::thread::sleep(Duration::from_millis(50)); }
-    for p in [&shell, &program] {
-        // SAFETY: killpg(2) on a process group this test made.
-        unsafe { libc::killpg(p.id() as i32, libc::SIGKILL); }
-    }
+    end_session(&home);
     let _ = (shell.wait(), program.wait());
     let out = out.join().unwrap();
     let shots: Vec<_> = (0..3).map(|i| parse_ppm(&std::fs::read(dump(i)).unwrap_or_else(|e| panic!("no dump {i}: {e}\n{out}")))).collect();

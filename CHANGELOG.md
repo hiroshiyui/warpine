@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Security
+- **Code that broke out of its guest finds fewer ways on** (ADR-0111, ADR-0124 addenda):
+  - with Linux's Landlock ABI 9, a Warpine process connects only to those Unix sockets in the file system that belong to its session and the services it needs. Before, it could ask the user's D-Bus to start a program outside the sandbox;
+  - on every kernel with Landlock, it writes only its session's directories, not all of the runtime directory, and has the devices it needs, not all of `/dev`;
+  - programs have neither the GPU nor, but for X11's abstract socket, the display, nor the key to an X server: the session's package starter starts the desktop server and the graphics processes, and the message bus;
+  - the graphics process makes no sockets, and the message bus connects nowhere.
+
+### Changed
+- `warpine --sandbox-check` also tells of sockets (`connect:PATH`) and of writing (`write:PATH`).
+- Ctrl+C in the terminal of a session's first program no longer ends the desktop that other programs are on.
+- Sound threads are no longer real-time ones, as a program cannot ask for them over D-Bus: under heavy load sound may stutter sooner.
+- Log out once after updating: a program does not use the desktop helper of an older Warpine that still runs.
+- The login's services directory stays in the runtime directory until the logout, empty.
+
+### Fixed
+- A private session leaves no services directory behind.
+- A program that the message bus starts (the Workplace Shell, a package with a service) no longer has the restrictions of the program that used the bus first.
+
 ## [0.10.0] - 2027-01-02
 
 The second of two versions that prepare 1.0.0, and its trial: from here on, what is marked stable changes only for safety, for soundness, or where a public source shows that OS/2 does otherwise.

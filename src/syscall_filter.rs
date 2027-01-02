@@ -41,8 +41,8 @@ pub enum Role {
     /// no guest code, no children.
     DesktopServer,
     /// The session's message bus (ADR-0166): routes messages between
-    /// processes; no guest code, no children (and, by a second filter, no
-    /// network).
+    /// processes; no guest code, no children, connecting to nobody (and, by
+    /// a second filter, no network).
     BusServer,
     /// The input service (ADR-0215): reads what is typed and what an engine
     /// answers; no guest code, no children, no files and no sockets of its
@@ -53,8 +53,8 @@ pub enum Role {
     /// sockets of its own.
     ProcessKeeper,
     /// The graphics process (ADR-0217): runs the host's GPU driver on the
-    /// calls programs send it; no guest code, no children (and, by a second
-    /// filter, no network).
+    /// calls programs send it; no guest code, no children and no sockets of
+    /// its own.
     Gpu,
 }
 
@@ -113,8 +113,8 @@ const DENIED: &[i64] = &[
     libc::SYS_sethostname, libc::SYS_setdomainname, libc::SYS_open_by_handle_at,
 ];
 
-/// What the input service and the process keeper refuse besides: they are
-/// given their links, and make and reach none themselves.
+/// What the input service, the process keeper and the graphics process refuse
+/// besides: they are given their links, and make and reach none themselves.
 const DENIED_LINKS_ONLY: &[i64] = &[libc::SYS_socket, libc::SYS_connect, libc::SYS_bind, libc::SYS_listen];
 
 /// The system calls only the servers (the desktop's, the bus's, the input
@@ -145,11 +145,15 @@ pub fn program(role: Role) -> Vec<sock_filter> {
         p.push(jump(BPF_JMP_JEQ_K, nr(call), 0, 1));
         p.push(stmt(BPF_RET_K, eperm));
     }
-    if matches!(role, Role::InputService | Role::ProcessKeeper) {
-        for &call in DENIED_LINKS_ONLY {
-            p.push(jump(BPF_JMP_JEQ_K, nr(call), 0, 1));
-            p.push(stmt(BPF_RET_K, eperm));
-        }
+    let links: &[i64] = match role {
+        Role::InputService | Role::ProcessKeeper | Role::Gpu => DENIED_LINKS_ONLY,
+        // It listens; nobody is called.
+        Role::BusServer => &[libc::SYS_connect],
+        Role::Guest | Role::DesktopServer => &[],
+    };
+    for &call in links {
+        p.push(jump(BPF_JMP_JEQ_K, nr(call), 0, 1));
+        p.push(stmt(BPF_RET_K, eperm));
     }
     p.push(jump(BPF_JMP_JEQ_K, nr(libc::SYS_clone3), 0, 1));
     p.push(stmt(BPF_RET_K, enosys));
@@ -354,11 +358,11 @@ mod tests {
     }
 
     #[test]
-    fn the_input_service_makes_no_socket() {
+    fn who_is_given_its_links_makes_no_socket() {
         for nr in [libc::SYS_socket, libc::SYS_connect, libc::SYS_bind, libc::SYS_listen] {
-            assert_eq!(call(Role::InputService, nr, [0; 6]), EPERM, "{nr}");
-            assert_eq!(call(Role::ProcessKeeper, nr, [0; 6]), EPERM, "{nr}");
-            assert_ne!(call(Role::BusServer, nr, [0; 6]), EPERM, "{nr}");
+            for role in [Role::InputService, Role::ProcessKeeper, Role::Gpu] { assert_eq!(call(role, nr, [0; 6]), EPERM, "{role:?} {nr}"); }
+            assert_eq!(call(Role::BusServer, nr, [0; 6]), if nr == libc::SYS_connect { EPERM } else { RET_ALLOW }, "the bus listens: {nr}");
+            assert_eq!(call(Role::DesktopServer, nr, [0; 6]), RET_ALLOW, "{nr}");
         }
     }
 

@@ -133,6 +133,7 @@ cp ../vendor/ibm-plex/IBMPlexMono-Regular.ttf corpus/font_face/plex-mono
 # its descriptor flag).
 printf '\000A/home/u/APP.WAP\377\000Aexit 7\377\000EWARPINE_PID=12\377\001F\001\000\000\000\377\001P\377\000G\005\000\000\000' \
     > corpus/package_starter/request
+printf '\000WARPINE_PID=12\000WARPINE_OS2ARGS=-x a\000' > corpus/package_starter/block
 # wap_imports: the samples' programs and DLLs; cpp: the SDK's headers and
 # the resource scripts.
 while IFS= read -r -d '' f; do

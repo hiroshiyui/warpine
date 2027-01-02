@@ -264,3 +264,16 @@ Left open: asking on the desktop when a package starts an unsigned one the user 
 The starter's signals reach the package's anchor, which only waited for the program inside: one to end it killed both, any other was lost.
 The anchor now listens as a program does and passes each on (`host_signal::pass_requests_on`), so the program runs its handlers and its exit list. `SIGKILL` and the relay's end still end both at once.
 Test: `a_32_bit_program_controls_a_package`, and its WE twin.
+
+## Addendum (2027-01-02): it starts the desktop server, the message bus and the graphics processes too
+
+Landlock's rules are inherited, so what a confined program starts has no more than it. ADR-0111's addendum of this day takes the display and the GPU from programs, and the helper starts who needs them:
+
+- **The desktop server** (`D`) and **the message bus** with its launcher (`B`) for the helper's own session, and **a graphics process** (`V`) with the link the program sends.
+  The bus takes nothing from the program: its address lies in the services directory.
+- **What is believed.** The program sends settings by name: those of the settings' table, the locale, the desktop's colours, and the display if the helper has none of its own, in its usual form.
+  A variable that names a host file (a GUI script, a log, a dump) is not taken from it: the helper serves a program only when these are as the helper was started with, and says so when the program takes hold (`HOLD`).
+  A switch that turns a protection off is never taken.
+  The thread directory must be this session's by name and place. The log and the bus's address lie where programs write, so they are opened as regular files only, no link followed.
+- **The graphics process has the environment the helper was started with,** not the program's: `DRI_PRIME` or `VK_DRIVER_FILES` count when the session's first program has them.
+- **Every program of the session holds the helper now,** those that confined programs start too, so it takes 512 connections; requests of packages have 32 beside them.

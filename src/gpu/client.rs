@@ -3,6 +3,7 @@
 //! A program's side of the link to its graphics process (ADR-0217), which
 //! it starts when it first needs one.
 
+use crate::loader::host_signal::ProcessHandle;
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -88,30 +89,53 @@ fn hello(conn: Conn, first: Handle) -> std::io::Result<GpuLink> {
     Ok(GpuLink { first, next: AtomicU64::new(first), lost: AtomicBool::new(false), inner: Mutex::new(Inner { conn, buffer }), batch: Mutex::default(), waiting: AtomicUsize::new(0) })
 }
 
+/// What a graphics process is started with, whoever starts it.
+pub fn prepare(cmd: &mut std::process::Command) {
+    // (A group of its own: Ctrl+C at a terminal is the program's.)
+    std::os::unix::process::CommandExt::process_group(cmd, 0).stderr(std::process::Stdio::null());
+    // No layer the host adds to every Vulkan program (an overlay, a
+    // recorder) runs in it.
+    cmd.env("VK_LOADER_LAYERS_DISABLE", "~all~");
+}
+
+/// How long one wait for a graphics process's end takes; then it is waited
+/// for again.
+const WATCH_STEP: Duration = Duration::from_secs(60);
+
+/// A graphics process, by who started it.
+enum Started { Here(std::process::Child), ByTheStarter(u32) }
+
 /// Start `warpine --gpu-server`, whose standard input is its end of the
-/// link, reaped by a thread of this process.
+/// link: by the session's starter, in no program's sandbox, or else here. A
+/// thread of this process waits for its end.
 fn start() -> std::io::Result<Conn> {
-    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     let room = |n: usize| (n < MAX_PROCESSES).then_some(n + 1);
     if PROCESSES.try_update(Ordering::AcqRel, Ordering::Acquire, room).is_err() { return Err(std::io::Error::other("too many graphics processes")); }
     // Its reaper first: a process nobody waits for would keep its place.
-    let (give, take) = std::sync::mpsc::channel::<std::process::Child>();
+    let (give, take) = std::sync::mpsc::channel::<Started>();
     std::thread::Builder::new().name("gpu-reaper".into()).spawn(move || {
-        if let Ok(mut child) = take.recv() { let _ = child.wait(); }
+        match take.recv() {
+            Ok(Started::Here(mut child)) => { let _ = child.wait(); }
+            Ok(Started::ByTheStarter(pid)) => if let Some(process) = ProcessHandle::open(pid) { while !process.wait_exit(WATCH_STEP) {} },
+            Err(_) => {}
+        }
         PROCESSES.fetch_sub(1, Ordering::AcqRel);
     }).inspect_err(|_| { PROCESSES.fetch_sub(1, Ordering::AcqRel); })?;
     Conn::pair().and_then(|(ours, theirs)| {
+        if crate::package_starter::serves() {
+            let pid = crate::package_starter::start_graphics(std::os::fd::AsFd::as_fd(&theirs.into_fd()))
+                .ok_or_else(|| std::io::Error::other("the session's starter started none"))?;
+            let _ = give.send(Started::ByTheStarter(pid));
+            return Ok(ours);
+        }
         let mut cmd = Command::new(std::env::current_exe()?);
-        // (A group of its own: Ctrl+C at a terminal is the program's.)
-        cmd.arg(super::SERVER_SWITCH).stdin(theirs.into_fd()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
+        cmd.arg(super::SERVER_SWITCH).stdin(theirs.into_fd()).stdout(Stdio::null());
         for var in crate::bus::launcher::PROCESS_ENV { cmd.env_remove(var); }
         crate::settings::pass_to_child(&mut cmd);
         crate::settings::start::without_run_only(&mut cmd);
-        // No layer the host adds to every Vulkan program (an overlay, a
-        // recorder) runs in it.
-        cmd.env("VK_LOADER_LAYERS_DISABLE", "~all~");
-        let _ = give.send(cmd.spawn()?);
+        prepare(&mut cmd);
+        let _ = give.send(Started::Here(cmd.spawn()?));
         Ok(ours)
     })
 }

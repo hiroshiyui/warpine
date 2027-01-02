@@ -309,24 +309,32 @@ impl SessionDir {
     /// `WARPINE_THREAD_DIR`, else the login's (one for every Warpine
     /// program of this user, ADR-0163 addendum 2026-12-11) or, with
     /// `WARPINE_SESSION=private`, a new one for this process; both under
-    /// `$XDG_RUNTIME_DIR` (or the temporary directory).
+    /// `$XDG_RUNTIME_DIR` (or the temporary directory). Removes what killed
+    /// private sessions left behind there (never the login's directory, whose
+    /// name has no process id).
     pub fn from_env() -> Self {
+        let (own, base) = Self::named_by_env();
+        if let Some(base) = base {
+            let life: LifeFn = Arc::new(proc_life);
+            sweep_stale(&base, &own.path, &life);
+        }
+        own
+    }
+
+    /// [`from_env`](Self::from_env)'s directory, and the one it lies in
+    /// unless `WARPINE_THREAD_DIR` names it. Touches nothing.
+    pub fn named_by_env() -> (Self, Option<PathBuf>) {
         // An input method engine's package: as `PipeDir::from_env`.
         let own_session = crate::input::engine::own_session();
         if !own_session && let Some(p) = std::env::var_os(THREAD_DIR_ENV).filter(|p| !p.is_empty()) {
-            return Self::at(PathBuf::from(p));
+            return (Self::at(PathBuf::from(p)), None);
         }
         let base = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute() && p.is_dir())
             .unwrap_or_else(std::env::temp_dir);
         let private = own_session || std::env::var_os(super::npipe::SESSION_ENV).is_some_and(|v| v == super::npipe::SESSION_PRIVATE);
-        let own = session_dir_in(&base, private, std::process::id());
-        // Remove what killed private sessions left behind (never the
-        // login's directory, whose name has no process id).
-        let life: LifeFn = Arc::new(proc_life);
-        sweep_stale(&base, &own, &life);
-        Self::at(own)
+        (Self::at(session_dir_in(&base, private, std::process::id())), Some(base))
     }
 
     /// Whether this is the login's directory (`warpine-threads-<uid>`),

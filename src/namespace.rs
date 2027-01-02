@@ -107,18 +107,24 @@ impl Plan {
 
 /// The desktop's sockets a package may use (ADR-0169 step 4), where they
 /// exist: with `sound`, PipeWire's and PulseAudio's in the runtime
-/// directory; for a display of its own (`WARPINE_DESKTOP=local`),
+/// directory, or where `PIPEWIRE_REMOTE` and `PULSE_SERVER` say; for a display of its own (`WARPINE_DESKTOP=local`),
 /// Wayland's (`WAYLAND_DISPLAY`, `wayland-0` by default) and X11's
 /// (`/tmp/.X11-unix/X<n>` for `DISPLAY` `:n`). Bound read only: a
 /// read-only mount refuses writes, not connections.
 pub fn desktop_sockets(runtime: Option<&Path>, sound: bool, display: bool, env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
     let mut sockets = Vec::new();
     if let Some(run) = runtime {
-        if sound { sockets.extend([run.join("pipewire-0"), run.join("pulse/native")]); }
+        if sound { sockets.extend([run.join(env("PIPEWIRE_REMOTE").unwrap_or_else(|| "pipewire-0".into())), run.join("pulse/native")]); }
         if display {
             let wayland = env("WAYLAND_DISPLAY").unwrap_or_else(|| "wayland-0".into());
             sockets.push(if Path::new(&wayland).is_absolute() { PathBuf::from(wayland) } else { run.join(wayland) });
         }
+    }
+    // `{machine}unix:/path` or `/path`, several with spaces between; what is
+    // on another machine is no socket here.
+    if sound && let Some(servers) = env("PULSE_SERVER") {
+        sockets.extend(servers.split_whitespace().map(|s| s.rsplit_once('}').map_or(s, |(_, s)| s))
+            .map(|s| Path::new(s.strip_prefix("unix:").unwrap_or(s))).filter(|s| s.is_absolute()).map(Path::to_path_buf));
     }
     if display && let Some(n) = env("DISPLAY").and_then(|d| d.strip_prefix(':').map(|n| n.split('.').next().unwrap_or("").to_string()))
         && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) {
@@ -611,6 +617,7 @@ mod tests {
             execute: ["/lib", "/lib64", "/usr/lib"].iter().map(PathBuf::from).collect(),
             read_write: vec![grant.clone(), PathBuf::from("/dev")],
             scoped: false,
+            ..Default::default()
         };
         let plan = plan(&policy, Some(&run), Some(&session), Some(&services), &[], true, false);
         assert!(plan.runtime_binds.iter().any(|b| b.path == services && !b.write));
@@ -667,6 +674,14 @@ mod tests {
         assert_eq!(desktop_sockets(Some(run), true, false, &env), vec![run.join("pipewire-0"), run.join("pulse/native")]);
         // X9's socket does not exist here, so only Wayland's.
         assert_eq!(desktop_sockets(Some(run), false, true, &env), vec![run.join("wayland-1")]);
+        // Sound where the variables say, if that is on this machine.
+        for f in ["pw-other", "pa-1", "pa-2"] { std::fs::write(run.join(f), "").unwrap(); }
+        let elsewhere = |name: &str| match name {
+            "PIPEWIRE_REMOTE" => Some("pw-other".to_string()),
+            "PULSE_SERVER" => Some(format!("{{abc}}unix:{0}/pa-1 tcp:host:4713 host unix:pa-2 {0}/pa-2", run.display())),
+            _ => None,
+        };
+        assert_eq!(desktop_sockets(Some(run), true, false, &elsewhere), ["pw-other", "pulse/native", "pa-1", "pa-2"].map(|f| run.join(f)));
         let none = |_: &str| None;
         assert!(desktop_sockets(Some(run), false, true, &none).is_empty(), "wayland-0 is not there");
     }

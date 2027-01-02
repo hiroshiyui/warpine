@@ -16,6 +16,10 @@
 //!   the signals it gets and ends as the package ends.
 //! - [`start_input`]: the desktop server's input methods (ADR-0215) are
 //!   looked after outside its sandbox too.
+//! - [`start_desktop`], [`start_graphics`]: the session's desktop server and a
+//!   program's graphics process, which have to reach the display and the GPU,
+//!   are in no program's sandbox, so that no program's sandbox needs to let
+//!   them (ADR-0111 addendum 2027-01-02). Each closes its own.
 
 pub mod request;
 
@@ -44,9 +48,9 @@ pub const LOCK_NAME: &str = "package-starter.lock";
 pub const IDLE: Duration = Duration::from_secs(5);
 /// How long a request may take to come whole.
 const REQUEST_WAIT: Duration = Duration::from_secs(10);
-/// Connections served at once (holds and running packages); more are
-/// closed at once.
-const MAX_CONNECTIONS: usize = 64;
+/// Connections served at once: one for each program of the session that
+/// runs, and the packages running. More are closed at once.
+const MAX_CONNECTIONS: usize = 512;
 /// The pause after a failed accept.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 /// The refusal when this host keeps namespaces from being made: the relay
@@ -102,23 +106,86 @@ fn wanted() -> bool {
 pub fn hold(dir: &Path) {
     if !wanted() { return; }
     let conn = reach(dir);
-    if conn.is_none() { log::warn!("[package starter] no helper: packages started by programs run without namespaces"); }
-    *HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = conn.map(|c| (c, dir.to_path_buf()));
+    if conn.is_none() { log::warn!("[package starter] no helper: this program can start no desktop, no graphics process and no package in namespaces"); }
+    keep(conn, dir);
+}
+
+/// Hold the session's helper if one runs: a program another one started,
+/// which may outlive it and need the helper then.
+pub fn join(dir: &Path) {
+    if wanted() { keep(connect(dir), dir); }
+}
+
+fn keep(conn: Option<Held>, dir: &Path) {
+    *HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = conn.map(|h| (h, dir.to_path_buf()));
+}
+
+/// Whether the helper this process holds starts its desktop server and its
+/// graphics process.
+pub fn serves() -> bool {
+    HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().is_some_and(|(h, _)| h.serves)
+}
+
+/// Whether this process starts its servers itself, by the host's word alone:
+/// its switches, or a file it named for this program ([`FILE_ENV`]). A helper
+/// that does not answer is no reason: a program that broke out could see to
+/// that, and the next one would have wide rules.
+pub fn starts_servers_itself() -> bool {
+    !serves() && (!wanted() || !crate::namespace::wanted() || FILE_ENV.iter().any(|v| std::env::var_os(v).is_some()))
+}
+
+/// The services directory of the helper, when it [`serves`].
+fn serving() -> Option<std::path::PathBuf> {
+    HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().filter(|(h, _)| h.serves).map(|(_, d)| d.clone())
+}
+
+/// A connection held, and whether the helper starts this process's servers.
+struct Held { conn: Conn, serves: bool }
+
+/// The variables of the desktop server that name files of the host. Its
+/// sandbox opens them, so no program may choose one: the helper takes only
+/// those it was itself started with, by the host.
+const FILE_ENV: [&str; 6] = [
+    crate::gui::gui_script::SCRIPT_ENV, crate::gui::sdl_renderer::HOST_DUMP_ENV, crate::desktop::client::DESKTOP_LOG_ENV,
+    crate::input::client::ENGINE_ENV, crate::gui::host_fonts::HOST_FONT_DIRS_ENV, crate::gui::audio_capture::CAPTURE_ENV,
+];
+
+/// Environment block of those of `names` this process has.
+fn own_block<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut block = Vec::new();
+    for name in names {
+        let Some(value) = std::env::var_os(name) else { continue };
+        block.extend_from_slice(name.as_bytes());
+        block.push(b'=');
+        block.extend_from_slice(value.as_bytes());
+        block.push(0);
+    }
+    block
+}
+
+/// Whether each file `vars` names is the one this process was started with.
+fn files_are_the_hosts(vars: &[(&str, &[u8])], own: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    vars.iter().filter(|(n, _)| FILE_ENV.contains(n)).all(|(n, v)| own(n).is_some_and(|o| o.as_bytes() == *v))
+}
+
+/// A hold on the helper of `dir` if one runs. It counts once the helper has
+/// answered it: one that is ending answers none.
+fn connect(dir: &Path) -> Option<Held> {
+    let conn = Conn::connect_named(dir, SOCKET_NAME).ok()?;
+    conn.send(&request::packet(request::HOLD, &own_block(FILE_ENV)), None).ok()?;
+    conn.set_recv_timeout(Some(HOLD_WAIT)).ok()?;
+    let (answer, _) = conn.recv().ok()??;
+    conn.set_recv_timeout(None).ok()?;
+    (answer.first() == Some(&request::HOLD)).then(|| Held { conn, serves: answer[1..] == *SERVES })
 }
 
 /// A hold on the helper of `dir`, started if none runs.
-fn reach(dir: &Path) -> Option<Conn> {
-    // A hold counts once the helper has answered it: one that is ending
-    // answers none.
-    let connect = || Conn::connect_named(dir, SOCKET_NAME).ok().filter(|c| {
-        c.send(&request::packet(request::HOLD, b""), None).is_ok()
-            && c.set_recv_timeout(Some(HOLD_WAIT)).is_ok()
-            && matches!(c.recv(), Ok(Some((p, _))) if p.first() == Some(&request::HOLD))
-            && c.set_recv_timeout(None).is_ok()
-    });
+fn reach(dir: &Path) -> Option<Held> {
     // Until one listens (it binds within a moment); started again while
     // an ending one still holds the lock.
-    connect().or_else(|| {
+    connect(dir).or_else(|| {
         let begun = Instant::now();
         let mut spawns = 0;
         while begun.elapsed() < START_WAIT {
@@ -127,7 +194,7 @@ fn reach(dir: &Path) -> Option<Conn> {
                 spawns += 1;
             }
             std::thread::sleep(START_POLL);
-            if let Some(c) = connect() { return Some(c); }
+            if let Some(c) = connect(dir) { return Some(c); }
         }
         None
     })
@@ -298,15 +365,90 @@ pub fn start_keeper(dir: &Path, threads: &Path, link: std::os::fd::BorrowedFd) -
         && matches!(conn.recv(), Ok(Some((p, _))) if matches!(request::answer(&p), Some((request::STARTED, _))))
 }
 
+/// Ask this process's helper to start the session's desktop server with
+/// `colors`, its saved system colours. Its process ID; `None` when it does
+/// not serve this process, or refuses.
+pub fn start_desktop(colors: Option<&str>) -> Option<u32> {
+    let dir = serving()?;
+    let mut block = own_block(desktop_vars().into_iter().filter(|v| *v != crate::desktop::client::DESKTOP_COLORS_ENV
+                                                                  && *v != crate::loader::session_threads::THREAD_DIR_ENV));
+    for (name, value) in [(crate::desktop::client::DESKTOP_COLORS_ENV, colors.map(str::to_owned)),
+                          (crate::loader::session_threads::THREAD_DIR_ENV,
+                           crate::loader::session_threads::SessionDir::named_by_env().0.path().to_str().map(str::to_owned))] {
+        if let Some(value) = value { block.extend_from_slice(format!("{name}={value}\0").as_bytes()); }
+    }
+    asked(&Conn::connect_named(&dir, SOCKET_NAME).ok()?, &request::packet(request::DESKTOP, &block), None)
+}
+
+/// Ask this process's helper to start a graphics process with `link`. Its
+/// process ID, as [`start_desktop`]'s.
+pub fn start_graphics(link: std::os::fd::BorrowedFd) -> Option<u32> {
+    asked(&Conn::connect_named(&serving()?, SOCKET_NAME).ok()?, &[request::GRAPHICS], Some(link))
+}
+
+/// Ask this process's helper to start the message bus of `dir`, whose address
+/// is written there, with its launcher. False when it did not.
+pub fn start_bus(dir: &Path) -> bool {
+    serving().is_some_and(|d| d == dir) && Conn::connect_named(dir, SOCKET_NAME).is_ok_and(|c| asked(&c, &[request::BUS], None).is_some())
+}
+
+/// The process started for `packet`, sent on `conn`.
+fn asked(conn: &Conn, packet: &[u8], link: Option<std::os::fd::BorrowedFd>) -> Option<u32> {
+    conn.send(packet, link).ok()?;
+    conn.set_recv_timeout(Some(HOLD_WAIT)).ok()?;
+    let (said, _) = conn.recv().ok()??;
+    match request::answer(&said) {
+        Some((request::STARTED, pid)) => u32::try_from(pid).ok(),
+        _ => { log::warn!("[package starter] refused: {}", String::from_utf8_lossy(&said)); None }
+    }
+}
+
+/// What the desktop server takes from the program that has it started: the
+/// settings that are plain values, the session's locale, and the files the
+/// host named ([`FILE_ENV`]).
+fn desktop_vars() -> Vec<&'static str> {
+    use crate::settings::table::{Kind, SETTINGS};
+    let plain = |k: Kind| !matches!(k, Kind::Directories | Kind::Path | Kind::PackageId | Kind::Debugger);
+    let mut vars: Vec<&'static str> = SETTINGS.iter().filter(|s| plain(s.kind) && !s.is_run_protection()).flat_map(|s| s.variables()).collect();
+    vars.extend(crate::loader::locale::LOCALE_VARS);
+    vars.extend(FILE_ENV);
+    vars.extend(DISPLAY_ENV);
+    vars.extend([crate::desktop::client::DESKTOP_COLORS_ENV, crate::loader::session_threads::THREAD_DIR_ENV]);
+    vars.sort_unstable();
+    vars.dedup();
+    vars
+}
+
+/// Where the display is: taken from a program only by a helper that was
+/// started without one (from a remote login, say).
+const DISPLAY_ENV: [&str; 3] = ["WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY"];
+
+/// Whether `value` is a display on this host by its usual name (Wayland's by
+/// its socket in the runtime directory, X11's `:0`), or the X authority file
+/// in a directory where login managers put it.
+fn is_a_display(name: &str, value: &[u8], runtime: &Path, home: Option<&Path>) -> bool {
+    let Ok(text) = std::str::from_utf8(value) else { return false };
+    match name {
+        "WAYLAND_DISPLAY" => !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+        "DISPLAY" => text.strip_prefix(':').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit() || b == b'.')),
+        "XAUTHORITY" => {
+            let file = Path::new(text);
+            let named = file.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().contains("auth"));
+            named && file.parent().is_some_and(|d| d == runtime || d == std::env::temp_dir() || Some(d) == home)
+        }
+        _ => false,
+    }
+}
+
 /// This process's hold on the helper.
-static HELD: Mutex<Option<(Conn, std::path::PathBuf)>> = Mutex::new(None);
+static HELD: Mutex<Option<(Held, std::path::PathBuf)>> = Mutex::new(None);
 /// The pause between two looks for a helper that is starting: every
 /// session's first program waits for it (it listens after about 15 ms), so
 /// as short as the desktop server's and the broker's.
 const START_POLL: Duration = Duration::from_millis(10);
 /// How long the helper is waited for before it is given up, and how long
 /// before another is started.
-const START_WAIT: Duration = Duration::from_secs(2);
+const START_WAIT: Duration = Duration::from_secs(10);
 const SPAWN_AGAIN: Duration = Duration::from_millis(500);
 /// How long a holder waits for the helper's answer.
 const HOLD_WAIT: Duration = Duration::from_secs(2);
@@ -317,18 +459,20 @@ const HOLD_WAIT: Duration = Duration::from_secs(2);
 /// about to ask it for a package, the helper ends by its idle rule instead
 /// (code review 2026-12-17: the package then ran without namespaces).
 pub fn release(children: bool) {
-    let Some((conn, dir)) = HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() else { return };
+    let Some((Held { conn, .. }, dir)) = HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() else { return };
     if children { return; }
     if conn.send(&request::packet(request::RELEASE, b""), None).is_ok() && conn.set_recv_timeout(Some(HOLD_WAIT)).is_ok()
         && let Ok(Some((answer, _))) = conn.recv() && answer == request::packet(request::RELEASE, ENDED) {
         // It ended with its files gone: the services directory goes too
         // when nothing else is in it (a failure is harmless).
-        let _ = std::fs::remove_dir(&dir);
+        crate::loader::npipe::remove_services_dir(&dir);
     }
 }
 
 /// `RELEASE`'s answer when the helper ends with it.
 const ENDED: &[u8] = b"ended";
+/// `HOLD`'s answer when the helper starts the holder's servers.
+const SERVES: &[u8] = b"serves";
 
 fn spawn_helper(dir: &Path) {
     let Ok(exe) = std::env::current_exe() else { return };
@@ -506,7 +650,8 @@ fn serve_for(conn: &Conn, life: &Life, dir: &Path, package_passes: Option<Vars>)
         if packet.first() == Some(&request::HOLD) && fds.is_empty() && package.is_none() && !inside {
             // Held until the holder ends: it says so (`RELEASE`), or its
             // connection closes.
-            if conn.send(&request::packet(request::HOLD, b""), None).is_err() || conn.set_recv_timeout(None).is_err() { return; }
+            let serves = request::block(&packet[1..], &FILE_ENV).is_some_and(|files| files_are_the_hosts(&files, &|n| std::env::var_os(n)));
+            if conn.send(&request::packet(request::HOLD, if serves { SERVES } else { b"" }), None).is_err() || conn.set_recv_timeout(None).is_err() { return; }
             while let Ok(Some((p, _))) = conn.recv() {
                 if p.first() != Some(&request::RELEASE) { continue; }
                 // The last hold, nothing running: end with it.
@@ -544,6 +689,18 @@ fn serve_for(conn: &Conn, life: &Life, dir: &Path, package_passes: Option<Vars>)
             }
             return;
         }
+        if let Some(&kind @ (request::DESKTOP | request::GRAPHICS | request::BUS)) = packet.first() && fds.is_empty() && package.is_none() && !inside {
+            let started = match kind {
+                request::DESKTOP => launch_desktop(conn, dir, &packet, fd),
+                request::GRAPHICS => launch_graphics(conn, dir, &packet, fd),
+                _ => launch_bus(conn, dir, &packet, fd),
+            };
+            match started {
+                Ok(pid) => { let _ = conn.send(&request::packet(request::STARTED, &pid.to_le_bytes()), None); }
+                Err(why) => refuse(conn, &why),
+            }
+            return;
+        }
         match reader.push(&packet, fd.is_some()) {
             Ok(Step::More(None)) => {}
             Ok(Step::More(Some(u32::MAX))) => package = fd,
@@ -563,10 +720,9 @@ fn serve_for(conn: &Conn, life: &Life, dir: &Path, package_passes: Option<Vars>)
     }
 }
 
-/// Requests of packages served at once: some of [`MAX_CONNECTIONS`] stay for
-/// the programs outside them, whose packages would else run without
-/// namespaces.
-const MAX_FOR_PACKAGES: usize = MAX_CONNECTIONS / 2;
+/// Requests of packages served at once, few beside [`MAX_CONNECTIONS`]: the
+/// programs outside them need theirs.
+const MAX_FOR_PACKAGES: usize = 32;
 static FOR_PACKAGES: AtomicUsize = AtomicUsize::new(0);
 
 /// A package's request its anchor brought: the relay's connection and what
@@ -608,7 +764,7 @@ fn launch_input(conn: &Conn, dir: &Path, packet: &[u8], link: Option<OwnedFd>) -
     not_from_a_package(conn, dir).map_err(|()| "a package asks for the input methods")?;
     let mut args = vec![crate::input::launcher::LAUNCHER_SWITCH.into(), dir.as_os_str().to_owned()];
     args.extend((!id.is_empty()).then(|| id.into()));
-    launch_own(&INPUT_LAUNCHERS, MAX_INPUT_LAUNCHERS, &args, link)
+    launch_own(&INPUT_LAUNCHERS, MAX_INPUT_LAUNCHERS, &args, |cmd| { cmd.stdin(link); Ok(()) })
 }
 
 /// Start the process keeper (ADR-0231), which a desktop server inside a
@@ -622,7 +778,95 @@ fn launch_keeper(conn: &Conn, dir: &Path, packet: &[u8], link: Option<OwnedFd>) 
     not_from_a_package(conn, dir).map_err(|()| "a package asks for the process keeper")?;
     let threads = Path::new(std::ffi::OsStr::from_bytes(&packet[1..]));
     if !is_thread_dir(threads) { return Err("no thread directory of this user".into()); }
-    launch_own(&KEEPERS, MAX_KEEPERS, &[crate::keeper::KEEPER_SWITCH.into(), dir.into(), threads.into()], link)
+    launch_own(&KEEPERS, MAX_KEEPERS, &[crate::keeper::KEEPER_SWITCH.into(), dir.into(), threads.into()], |cmd| { cmd.stdin(link); Ok(()) })
+}
+
+/// The most desktop servers at once (one may end as the next starts), and
+/// those running.
+const MAX_DESKTOPS: usize = MAX_INPUT_LAUNCHERS;
+static DESKTOPS: AtomicUsize = AtomicUsize::new(0);
+/// The most graphics processes at once, and those running.
+const MAX_GRAPHICS: usize = 64;
+static GRAPHICS: AtomicUsize = AtomicUsize::new(0);
+/// The processes of a message bus (the broker and its launcher), the most of
+/// them at once, and those running.
+const BUS_PROCESSES: usize = 2;
+const MAX_BUSES: usize = BUS_PROCESSES * MAX_DESKTOPS;
+static BUSES: AtomicUsize = AtomicUsize::new(0);
+
+/// Start the session's message bus at the address in `dir`, and its launcher,
+/// whose programs so are held by their own rules and by no other program's.
+fn launch_bus(conn: &Conn, dir: &Path, packet: &[u8], fd: Option<OwnedFd>) -> Result<u32, String> {
+    if packet.len() != 1 || fd.is_some() { return Err("the message bus takes nothing".into()); }
+    not_from_a_package(conn, dir).map_err(|()| "a package asks for the message bus")?;
+    let address = crate::bus::client::ADDRESS.read(dir).map_err(|e| e.to_string())?;
+    if Conn::connect_abstract(&address).is_ok() { return Err("it runs already".into()); }
+    if BUSES.try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n + BUS_PROCESSES <= MAX_BUSES).then_some(n + BUS_PROCESSES)).is_err() {
+        return Err("too many of them".into());
+    }
+    let children = crate::bus::client::spawn_broker(dir, &address, false);
+    BUSES.fetch_sub(BUS_PROCESSES - children.as_ref().map_or(0, Vec::len), Ordering::AcqRel);
+    let children = children.map_err(|e| e.to_string())?;
+    let pid = children[0].id();
+    for mut child in children {
+        let _ = std::thread::Builder::new().name("bus-reaper".into()).spawn(move || {
+            let _ = child.wait();
+            BUSES.fetch_sub(1, Ordering::AcqRel);
+        });
+    }
+    Ok(pid)
+}
+
+/// Start the session's desktop server, for a program in whose sandbox it
+/// would reach no display. It takes the program's settings, this session's
+/// thread directory, and no file but the host's ([`FILE_ENV`]).
+fn launch_desktop(conn: &Conn, dir: &Path, packet: &[u8], fd: Option<OwnedFd>) -> Result<u32, String> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::process::Stdio;
+    if fd.is_some() { return Err("the desktop server takes no descriptor".into()); }
+    let allowed = desktop_vars();
+    let vars = request::block(&packet[1..], &allowed).ok_or("a variable the desktop server does not take")?;
+    not_from_a_package(conn, dir).map_err(|()| "a package asks for the desktop server")?;
+    if !files_are_the_hosts(&vars, &|n| std::env::var_os(n)) { return Err("a file the host did not name".into()); }
+    let value = |name: &str| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| std::ffi::OsStr::from_bytes(v));
+    let threads = value(crate::loader::session_threads::THREAD_DIR_ENV).map(Path::new);
+    if !threads.is_some_and(|t| is_this_sessions(t, dir)) { return Err("a thread directory not of this session".into()); }
+    let have_display = ["WAYLAND_DISPLAY", "DISPLAY"].iter().any(|v| std::env::var_os(v).is_some());
+    let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+    let (runtime, home) = (crate::sandbox::runtime_dir(&env), env("HOME"));
+    let log = value(crate::desktop::client::DESKTOP_LOG_ENV);
+    launch_own(&DESKTOPS, MAX_DESKTOPS, &[crate::desktop::client::SERVER_SWITCH.into(), dir.into()], |cmd| {
+        for name in &allowed { if !DISPLAY_ENV.contains(name) { cmd.env_remove(name); } }
+        for (name, v) in &vars {
+            if DISPLAY_ENV.contains(name) && (have_display || !is_a_display(name, v, &runtime, home.as_deref())) { continue; }
+            cmd.env(name, std::ffi::OsStr::from_bytes(v));
+        }
+        cmd.stdin(Stdio::null());
+        cmd.stderr(match log {
+            Some(file) => open_log(Path::new(file)).map_or_else(|e| { log::warn!("[package starter] no desktop log: {e}"); Stdio::null() }, Stdio::from),
+            None => Stdio::null(),
+        });
+        Ok(())
+    })
+}
+
+/// The desktop server's log to append to. Programs may write its directory,
+/// so what lies there is no way to another file, and not waited for.
+fn open_log(file: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let log = std::fs::File::options().create(true).append(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(file)?;
+    if log.metadata()?.is_file() { Ok(log) } else { Err(std::io::Error::other("no regular file")) }
+}
+
+/// Start a program's graphics process (ADR-0217) with the link it brought.
+fn launch_graphics(conn: &Conn, dir: &Path, packet: &[u8], link: Option<OwnedFd>) -> Result<u32, String> {
+    let link = link.filter(|_| packet.len() == 1).ok_or("no link for the graphics process")?;
+    not_from_a_package(conn, dir).map_err(|()| "a package asks for a graphics process")?;
+    launch_own(&GRAPHICS, MAX_GRAPHICS, &[crate::gpu::SERVER_SWITCH.into()], |cmd| {
+        crate::gpu::client::prepare(cmd);
+        cmd.stdin(link);
+        Ok(())
+    })
 }
 
 /// Whether the process at the other end is outside every package, those run
@@ -632,12 +876,17 @@ fn not_from_a_package(conn: &Conn, dir: &Path) -> Result<(), ()> {
     let pid = conn.peer_pid().map_err(|_| ())?;
     let guarded = guarded_dirs(dir, &request::Request::default());
     let package = |p: u32| package_among(&guarded, p);
-    if ancestry(pid, std::process::id(), &session_threads::proc_parent, &package) == Ancestry::Outside { Ok(()) } else { Err(()) }
+    let outside = ancestry(pid, std::process::id(), &session_threads::proc_parent, &package) == Ancestry::Outside;
+    // Looked at while the peer still ran: one that has ended has no parent.
+    let gone = conn.peer_pidfd().is_ok_and(|fd| ended(&fd));
+    if outside && !gone { Ok(()) } else { Err(()) }
 }
 
-/// Start one of Warpine's own processes with `args`, `link` its standard
-/// input, unless `most` of `running` run. Its process ID.
-fn launch_own(running: &'static AtomicUsize, most: usize, args: &[std::ffi::OsString], link: OwnedFd) -> Result<u32, String> {
+/// Start one of Warpine's own processes with `args`, its standard input and
+/// what else it needs set by `with`, unless `most` of `running` run. Its
+/// process ID.
+fn launch_own(running: &'static AtomicUsize, most: usize, args: &[std::ffi::OsString],
+              with: impl FnOnce(&mut std::process::Command) -> std::io::Result<()>) -> Result<u32, String> {
     let count = |n: usize| (n < most).then_some(n + 1);
     if running.try_update(Ordering::AcqRel, Ordering::Acquire, count).is_err() { return Err("too many of them".into()); }
     let over = || { running.fetch_sub(1, Ordering::AcqRel); };
@@ -646,7 +895,8 @@ fn launch_own(running: &'static AtomicUsize, most: usize, args: &[std::ffi::OsSt
         for var in crate::bus::launcher::PROCESS_ENV { cmd.env_remove(var); }
         for var in NOT_PASSED_ENV { cmd.env_remove(var); }
         cmd.env_remove(crate::namespace::STARTED_CONFINED_ENV);
-        cmd.args(args).stdin(link).stdout(std::process::Stdio::null());
+        cmd.args(args).stdout(std::process::Stdio::null());
+        with(&mut cmd)?;
         cmd.spawn()
     });
     let mut child = started.map_err(|e| { over(); e.to_string() })?;
@@ -666,6 +916,18 @@ const RESTRICTION_ENV: [&str; 5] = crate::loader::inherit::RESTRICTIONS;
 /// What a package's anchor says of the packages it starts: those, and
 /// whether the session's programs have the desktop to themselves.
 const ANCHOR_ENV: [&str; 6] = [RESTRICTION_ENV[0], RESTRICTION_ENV[1], RESTRICTION_ENV[2], RESTRICTION_ENV[3], RESTRICTION_ENV[4], crate::desktop::client::DESKTOP_ENV];
+/// Whether `threads` is a thread directory of the session whose services
+/// directory is `dir`: named as Warpine names them, beside its pipes or in
+/// the runtime directory, or the one the host started this helper with. The
+/// desktop server gets it whole.
+fn is_this_sessions(threads: &Path, dir: &Path) -> bool {
+    if std::env::var_os(crate::loader::session_threads::THREAD_DIR_ENV).is_some_and(|own| own == threads.as_os_str()) { return true; }
+    let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+    let pipes = crate::loader::npipe::session_of_services_dir(dir);
+    let places = [pipes.as_deref().and_then(Path::parent).map(Path::to_path_buf), Some(crate::sandbox::runtime_dir(&env))];
+    places.iter().flatten().any(|p| threads.parent() == Some(p)) && is_thread_dir(threads)
+}
+
 /// The most ancestors looked at for a package's process.
 const MAX_ANCESTRY: usize = 64;
 /// The most bytes of a process's environment read.
@@ -1204,6 +1466,71 @@ fn send_request(conn: &Conn, file: &Path, args: &[&str]) -> std::io::Result<()> 
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    /// The desktop server takes a program's settings, no path and no
+    /// protection switched off; a file only as the host named it.
+    #[test]
+    fn the_desktop_server_takes_settings_and_no_file_of_a_programs() {
+        let vars = desktop_vars();
+        for taken in ["WARPINE_SCALE", "WARPINE_DESKTOP_W", "WARPINE_LANGUAGE", "WAYLAND_DISPLAY", "WARPINE_THREAD_DIR"] { assert!(vars.contains(&taken), "{taken}"); }
+        for not in ["WARPINE_SANDBOX", "WARPINE_NAMESPACES", "WARPINE_SETTINGS_FILE", "XDG_RUNTIME_DIR", "HOME", "LD_PRELOAD", "DBUS_SESSION_BUS_ADDRESS"] {
+            assert!(!vars.contains(&not), "{not}");
+        }
+        let own = |n: &str| (n == "WARPINE_GUI_SCRIPT").then(|| "/t/a.script".into());
+        assert!(files_are_the_hosts(&[], &own));
+        assert!(files_are_the_hosts(&[("WARPINE_GUI_SCRIPT", b"/t/a.script"), ("WARPINE_SCALE", b"2")], &own));
+        assert!(!files_are_the_hosts(&[("WARPINE_GUI_SCRIPT", b"/home/u/x")], &own));
+        assert!(!files_are_the_hosts(&[("WARPINE_HOST_DUMP", b"/home/u/x")], &own), "one the host did not name");
+    }
+
+    /// A folder of the user's that only looks like a session's is not given
+    /// to the desktop server.
+    #[test]
+    fn the_desktop_server_gets_this_sessions_thread_directory_only() {
+        let t = tempfile::tempdir().unwrap();
+        let services = t.path().join("warpine-pipes-1-services");
+        let name = format!("{}{}", crate::loader::session_threads::SESSION_PREFIX, crate::desktop::transport::own_uid());
+        let make = |p: std::path::PathBuf| { std::fs::DirBuilder::new().recursive(true).create(&p).unwrap(); std::fs::set_permissions(&p, PermissionsExt::from_mode(0o700)).unwrap(); p };
+        let (own, ssh, inside) = (make(t.path().join(&name)), make(t.path().join(".ssh")), make(services.join(&name)));
+        assert!(is_this_sessions(&own, &services));
+        assert!(!is_this_sessions(&ssh, &services), "another private folder");
+        assert!(!is_this_sessions(&inside, &services), "a place programs write");
+        let link = t.path().join(format!("{name}-7"));
+        std::os::unix::fs::symlink(&ssh, &link).unwrap();
+        assert!(!is_this_sessions(&link, &services), "a link");
+    }
+
+    #[test]
+    fn the_desktops_log_is_no_way_to_another_file() {
+        let t = tempfile::tempdir().unwrap();
+        let (log, other) = (t.path().join("log"), t.path().join("other"));
+        std::io::Write::write_all(&mut open_log(&log).unwrap(), b"a").unwrap();
+        std::io::Write::write_all(&mut open_log(&log).unwrap(), b"b").unwrap();
+        assert_eq!(std::fs::read(&log).unwrap(), b"ab");
+        std::fs::write(&other, "").unwrap();
+        std::fs::remove_file(&log).unwrap();
+        std::os::unix::fs::symlink(&other, &log).unwrap();
+        assert!(open_log(&log).is_err(), "a link");
+        std::fs::remove_file(&log).unwrap();
+        make_fifo(&log);
+        assert!(open_log(&log).is_err(), "a pipe, not waited for");
+    }
+
+    fn make_fifo(path: &Path) {
+        assert!(std::process::Command::new("mkfifo").arg(path).status().unwrap().success());
+    }
+
+    #[test]
+    fn a_display_is_taken_by_its_usual_name_only() {
+        let (run, home) = (Path::new("/run/user/1000"), Some(Path::new("/home/u")));
+        let is = |n: &str, v: &str| is_a_display(n, v.as_bytes(), run, home);
+        assert!(is("WAYLAND_DISPLAY", "wayland-0") && is("DISPLAY", ":1") && is("DISPLAY", ":0.0"));
+        assert!(is("XAUTHORITY", "/run/user/1000/xauth_JbnILd") && is("XAUTHORITY", "/home/u/.Xauthority"));
+        for (n, v) in [("WAYLAND_DISPLAY", "/tmp/w"), ("WAYLAND_DISPLAY", "../w"), ("WAYLAND_DISPLAY", ""), ("DISPLAY", "host:0"), ("DISPLAY", ":"),
+                       ("XAUTHORITY", "/home/u/.ssh/auth"), ("XAUTHORITY", "/home/u/secret"), ("LD_PRELOAD", "x")] {
+            assert!(!is(n, v), "{n}={v}");
+        }
+    }
 
     /// Who asks a package that runs reads from the relay's status that it
     /// takes signals: all the time it waits, and each comes with its value.

@@ -559,7 +559,7 @@ fn confine_program(loader: &loader::Loader, file_path: &str, args: &[&str], perm
         std::process::exit(1);
     };
     hold_package_starter(loader);
-    let mut granted = {
+    let granted = {
         let dm = loader.shared.drive_mgr.lock_or_recover();
         let granted = loader::vfs_package::granted_host_paths(&dm, &file.permissions, None);
         match dm.resolve_to_host_path(loader::vfs_package::WARPINE_FOLDER) {
@@ -578,7 +578,7 @@ fn confine_program(loader: &loader::Loader, file_path: &str, args: &[&str], perm
     if loader::vfs_package::grants_reach_file(&granted, folder, &own) {
         fail("its write grants reach its own folder, where its permissions file lies, or that file".into());
     }
-    granted.extend(session_dirs(loader));
+    let session = session_dirs(loader);
     if !file.permissions.devices.iter().any(|d| d == "sound") {
         loader::inherit::keep_from_sound();
         loader.shared.audio.refuse();
@@ -588,7 +588,7 @@ fn confine_program(loader: &loader::Loader, file_path: &str, args: &[&str], perm
     loader::inherit::protect_from_guest(&mut loader.shared.drive_mgr.lock_or_recover(), &loader::vfs_package::kept_from_program())
         .unwrap_or_else(|e| fail(e));
     loader.shared.npipes.lock_or_recover().close_warpine_pipes();
-    sandbox::confine_process(&granted, Some(sandbox::Program::Confined(program)), syscall_filter::Role::Guest);
+    sandbox::confine_process(&granted, &session, Some(sandbox::Program::Confined(program)), syscall_filter::Role::Guest);
     use wap::manifest::Network;
     let network = match file.permissions.network {
         Network::None | Network::Loopback => syscall_filter::Network::None,
@@ -614,11 +614,11 @@ fn nx_for(format: &ExeFormat) -> bool {
 /// code runs.
 fn confine(loader: &loader::Loader, program: Option<sandbox::Program>) {
     hold_package_starter(loader);
-    let mut granted: Vec<sandbox::Drive> = {
+    let granted: Vec<sandbox::Drive> = {
         let dm = loader.shared.drive_mgr.lock_or_recover();
         (0..26).filter_map(|d| dm.drive_config(d).map(|c| (c.host_path.clone(), c.read_only))).collect()
     };
-    granted.extend(session_dirs(loader));
+    let session = session_dirs(loader);
     // The capture directory (round eight C10) is made before Landlock,
     // which leaves out a path that does not exist yet.
     let capture = audio_capture_dir(program);
@@ -626,7 +626,7 @@ fn confine(loader: &loader::Loader, program: Option<sandbox::Program>) {
         log::warn!("[audio] cannot make the capture directory {}: {e}", dir.display());
     }
     load_audio_source(loader, program);
-    sandbox::confine_process(&granted, program, syscall_filter::Role::Guest);
+    sandbox::confine_process(&granted, &session, program, syscall_filter::Role::Guest);
     if let Some(dir) = capture {
         let shared = loader.get_shared();
         // Marked before the thread starts, so the main loop's SDL backend,
@@ -673,16 +673,17 @@ fn audio_capture_dir(program: Option<sandbox::Program>) -> Option<std::path::Pat
 
 /// The package starter (ADR-0200): a program the host started (no
 /// parent's, no package's) holds the session's helper, starting it first
-/// when none runs, before it confines itself.
+/// when none runs, before it confines itself; one that a confined process
+/// started holds the helper that runs.
 fn hold_package_starter(loader: &loader::Loader) {
-    if loader::inherit::StartupInfo::from_parent() || loader::inherit::guest_read_only() || namespace::started_confined()
+    if loader::inherit::guest_read_only()
         // An input method engine starts no program.
         || input::engine::running()
         || !namespace::wanted() || sandbox::disabled_by(std::env::var_os(sandbox::SANDBOX_ENV).as_deref()) {
         return;
     }
     let Some(dir) = loader.shared.npipes.lock_or_recover().services_dir() else { return };
-    package_starter::hold(&dir);
+    if loader::inherit::StartupInfo::from_parent() || namespace::started_confined() { package_starter::join(&dir) } else { package_starter::hold(&dir) }
 }
 
 /// The session's services (ADR-0186): a program started from outside
@@ -713,20 +714,20 @@ fn start_session_services(loader: &loader::Loader, program: Option<(&std::path::
     if left || manager::has_session_services(&services) { manager::spawn_manager(&dir, runs); }
 }
 
-/// The session's directory and its services directory (ADR-0163, ADR-0167
-/// amendment) when they lie outside the runtime directory, which the
-/// policy grants (`WARPINE_PIPE_DIR` elsewhere): made now, as Landlock
-/// leaves out a path that does not exist yet, and granted by name, so a
-/// process outside packages reaches its pipes, the bus and the desktop
-/// server there. Under the runtime directory nothing is made early.
-fn session_dirs(loader: &loader::Loader) -> Vec<sandbox::Drive> {
-    let mut pipes = loader.shared.npipes.lock_or_recover();
-    let Some(session) = pipes.dir.path().cloned() else { return Vec::new() };
-    let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
-    if session.starts_with(sandbox::runtime_dir(&env)) {
-        return Vec::new();
+/// The session's directories, made now, as Landlock leaves out a path that
+/// does not exist yet: its pipes', its services' (the bus and the desktop
+/// server, ADR-0167 amendment), and its thread accounting's with the two
+/// beside it.
+fn session_dirs(loader: &loader::Loader) -> sandbox::Session {
+    let mut own = Vec::new();
+    {
+        let mut pipes = loader.shared.npipes.lock_or_recover();
+        own.extend([pipes.session_dir(), pipes.services_dir()].into_iter().flatten());
     }
-    [pipes.session_dir(), pipes.services_dir()].into_iter().flatten().map(|d| (d, false)).collect()
+    if let Some(threads) = loader.shared.thread_slots.lock_or_recover().session().map(|s| s.dir_path().to_path_buf()) {
+        own.extend([loader::session_threads::guarded_dir(&threads), loader::npipe::services_dir(&threads), threads]);
+    }
+    sandbox::Session { own, connect: Vec::new() }
 }
 
 /// Enter the session's `THREADS=` accounting with thread 1, or end with

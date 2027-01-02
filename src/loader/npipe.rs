@@ -181,6 +181,16 @@ pub fn services_dir(session: &std::path::Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Remove services directory `dir` once it is empty, but never the login's:
+/// its programs come and go, and the sandbox of one that runs holds to the
+/// directory itself, not to one made later under its name. It goes with the
+/// runtime directory, at the logout.
+pub fn remove_services_dir(dir: &std::path::Path) {
+    let login = session_of_services_dir(dir).is_some_and(|s| s.file_name() == session_dir_in(std::path::Path::new("/"), false, 0).file_name());
+    // A failure is harmless: something is in it still.
+    if !login { let _ = std::fs::remove_dir(dir); }
+}
+
 /// The session directory whose services directory is `services` (its name
 /// without [`SERVICES_SUFFIX`]).
 pub fn session_of_services_dir(services: &std::path::Path) -> Option<PathBuf> {
@@ -337,6 +347,7 @@ impl PipeDir {
             if !p.exists() || std::fs::remove_dir(p).is_ok() {
                 self.created = false;
                 self.dir = None;
+                remove_services_dir(&services_dir(p));
             }
         }
     }

@@ -35,14 +35,14 @@ ADR-0243 says what 1.0 promises, and `targets/api_marks.toml` marks each call. W
   - [ ] Step 3: the desktop server and the Workplace Shell on the same check.
   - [ ] `ci/check_desktop.sh` sees a blank window only with `CHECK_SHOTS=1` on KDE (`spectacle`, 2026-12-11):
     a screenshot tool for X11, GNOME and wlroots desktops, and a `wps-desktop` check (the shell's desktop below a program on a real display).
-  - [ ] Packages run without namespaces can still `connect` to any Unix socket they can name (Landlock does not mediate `connect`, a seccomp filter cannot read the address):
+  - [ ] Packages run without namespaces can still `connect` to any Unix socket they can name on kernels before Landlock ABI 9:
     since ADR-0200 only where no package starter answers (`WARPINE_PACKAGE_STARTER=off`, a confined program that outlived every program the host started by more than 5 s), under `--gdb`, with `WARPINE_NAMESPACES=off`, or where the kernel refuses namespaces (then refused unless started by a confined process).
 - [ ] **The desktop server and packages** (ADR-0169 addendum, code review 2026-12-08)
   - [ ] A package run without namespaces is known to the server only by its own `Confine`; a process that opens a second connection without it is not confined there (its link's own checks still apply).
     Only namespaces close this: since ADR-0200 they are made for packages that confined programs start too, so this is left only in the cases of the item above.
 - [ ] **Per-application permissions** (packages' manifests are enforced since ADR-0165 step 6; this item is for programs outside packages and for asking the user)
   - [ ] **A program's permissions file: what is left** (`PROG.PERMISSIONS`, ADR-0211 addendum, step 6 built). It runs in no namespaces:
-    `network = "loopback"` narrows to no network, and it can `connect` to a Unix socket it can name. It gets no bus (no ID to hold a policy to).
+    `network = "loopback"` narrows to no network. It gets no bus (no ID to hold a policy to).
     Its children's user profile is read-only where its own is not (`ProfileTable::confine`). A file on the host beside the program only:
     none for a program inside a drive's `.WAP`, and no System Setup page writes one.
   - [ ] The desktop server asking the user when a program reaches for more.
@@ -77,8 +77,8 @@ ADR-0243 says what 1.0 promises, and `targets/api_marks.toml` marks each call. W
   - [ ] **Conditional grants** (Flatpak 1.17's `--socket-if` / `--device-if`): only if a real package needs one; otherwise left out.
 - [ ] **Host confinement** (Landlock ADR-0111, seccomp ADR-0124; `ci/check_desktop.sh` passed on Wayland with PipeWire and NVIDIA, all five checks, the desktop server compositing on the GPU; the shader cache and `/proc` thread naming stay refused, ADR-0111 addendum)
   - [ ] Run it on X11, native PulseAudio and other GPU drivers, widening the policy where it reports a difference; namespaces only if those leave gaps.
-  - [ ] Close the runtime directory's Unix sockets to an escaped process (the user's D-Bus can start an unconfined unit; ADR-0111 addendum 2026-12-03):
-    Landlock socket scoping, a narrower read-write rule, or a seccomp `connect` rule after the display and audio sockets are open.
+  - [ ] Abstract sockets are kept only from packages: the message bus and X11 use them, so an escaped program outside packages reaches an X server.
+  - [ ] The desktop server reaches the user's D-Bus, for notifications and input methods on X11. Another way for these, or a filtering proxy, would close it.
 - [ ] **Fuzzing** (ADR-0112)
   - [ ] Font readers, once Warpine reads guest-supplied fonts (none today).
   - [ ] The `ipf_file` target grows with the INF / HLP reader (ADR-0132).
@@ -138,7 +138,6 @@ The object model is SOM (ADR-0127).
     Until it is answered, no other question is asked.
   - [ ] A Workplace Shell object shows an updated package's title and icon only at the Shell's next start.
   - [ ] The Shell's Package page shows the signer's fingerprint, not the name the signer claims, nor whether the user trusts the key.
-  - [ ] A private session's `-services` directory stays in the runtime directory with its lock files until logout (`npipe_dir::sweep` takes the session's directory only).
   - [ ] Asking the user on the desktop when a package starts an unsigned one of another ID:
     the user allows it beforehand (`warpine --allow-package-start STARTER TARGET`), and the refusal names that command; a box shown at the start (Warpine's own, beyond a package's reach, as the crash box) would ask instead.
 

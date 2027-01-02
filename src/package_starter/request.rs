@@ -21,7 +21,9 @@
 //! own: the input methods' launcher (ADR-0215), the descriptor its link to
 //! the desktop server. The answer is `S` or `N`. `T` + the session's thread
 //! directory, with a descriptor, is the same for the process keeper
-//! (ADR-0231).
+//! (ADR-0231), and `V`, with a descriptor, for a graphics process
+//! (ADR-0217). `D` + an environment block starts the desktop server, and `B`
+//! alone the message bus with its launcher; neither takes a descriptor.
 
 /// The most arguments, variables and descriptors of one request.
 pub const MAX_ARGS: usize = 64;
@@ -48,6 +50,9 @@ pub const SIGNAL: u8 = b'K';
 pub const EXITED: u8 = b'X';
 pub const INPUT: u8 = b'I';
 pub const KEEPER: u8 = b'T';
+pub const GRAPHICS: u8 = b'V';
+pub const DESKTOP: u8 = b'D';
+pub const BUS: u8 = b'B';
 /// A request from inside a package's namespaces (ADR-0200 addendum
 /// 2026-12-25), brought by the package's anchor: the descriptor is the
 /// relay's connection, the body the restrictions the package passes on, an
@@ -161,6 +166,20 @@ pub fn input_engine(packet: &[u8]) -> Option<&str> {
     std::str::from_utf8(id).ok().filter(|_| sound)
 }
 
+/// The variables of an environment block (`NAME=value`, each ended by a
+/// NUL): each name one of `allowed` and named once; `None` for any other.
+pub fn block<'a>(body: &'a [u8], allowed: &[&str]) -> Option<Vec<(&'a str, &'a [u8])>> {
+    if body.is_empty() { return Some(Vec::new()); }
+    let mut vars: Vec<(&str, &[u8])> = Vec::new();
+    for entry in body.strip_suffix(&[0])?.split(|&b| b == 0) {
+        let eq = entry.iter().position(|&b| b == b'=')?;
+        let name = std::str::from_utf8(&entry[..eq]).ok()?;
+        if !allowed.contains(&name) || vars.iter().any(|(n, _)| *n == name) { return None; }
+        vars.push((name, &entry[eq + 1..]));
+    }
+    Some(vars)
+}
+
 /// `kind` + `body`.
 pub fn packet(kind: u8, body: &[u8]) -> Vec<u8> {
     let mut p = Vec::with_capacity(1 + body.len());
@@ -250,6 +269,16 @@ mod tests {
         let mut many = vec![(packet(ARG, b"/a/B.WAP"), false)];
         many.extend((0..MAX_ARGS).map(|_| (packet(ARG, b"x"), false)));
         assert!(refused(&many));
+    }
+
+    #[test]
+    fn a_block_has_only_the_allowed_names_each_once() {
+        const NAMES: &[&str] = &["A", "B"];
+        assert_eq!(block(b"", NAMES), Some(Vec::new()));
+        assert_eq!(block(b"A=1\0B=x=y\0", NAMES), Some(vec![("A", &b"1"[..]), ("B", &b"x=y"[..])]));
+        for bad in [&b"A=1"[..], b"\0", b"A\0", b"C=1\0", b"A=1\0A=2\0", b"A=1\0\0", b"=1\0"] {
+            assert_eq!(block(bad, NAMES), None, "{bad:?}");
+        }
     }
 
     #[test]

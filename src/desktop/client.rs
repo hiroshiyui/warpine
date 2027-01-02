@@ -71,6 +71,9 @@ const INPUT_METHODS_TIMEOUT: Duration = Duration::from_secs(10);
 /// ([`DesktopLink::await_greeting`]).
 const GREETING_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// How long one wait for the server's end takes; then it is waited for again.
+const WATCH_STEP: Duration = Duration::from_secs(60);
+
 /// Answers the calls other programs make on this program's windows.
 pub trait Responder: Send + Sync {
     /// Make `call` (the server's call `id`) on window `hwnd` of this
@@ -783,9 +786,23 @@ pub const DESKTOP_COLORS_ENV: &str = "WARPINE_DESKTOP_COLORS";
 /// standard handles; its log goes to `WARPINE_DESKTOP_LOG` if set. It
 /// starts with `colors` as the session's system colours, if given.
 ///
+/// The session's starter starts it, so that it is in no program's sandbox
+/// (ADR-0111 addendum 2027-01-02); without one this process does.
+///
 /// What is returned becomes true when that process has ended.
 fn start_server(dir: &Path, colors: Option<Vec<u32>>) -> std::io::Result<Arc<AtomicBool>> {
     use std::process::{Command, Stdio};
+    if crate::package_starter::serves() {
+        let pid = crate::package_starter::start_desktop(colors.as_deref().map(crate::loader::pm_syscolor::colors_to_text).as_deref())
+            .ok_or_else(|| std::io::Error::other("the session's starter started none"))?;
+        let Some(server) = crate::loader::host_signal::ProcessHandle::open(pid) else { return Ok(Arc::new(AtomicBool::new(true))) };
+        let ended = Arc::new(AtomicBool::new(false));
+        std::thread::Builder::new().name("desktop-watch".into()).spawn({
+            let ended = ended.clone();
+            move || { while !server.wait_exit(WATCH_STEP) {} ended.store(true, Ordering::Release); }
+        })?;
+        return Ok(ended);
+    }
     let exe = std::env::current_exe()?;
     let log = match std::env::var_os(DESKTOP_LOG_ENV) {
         Some(p) => Stdio::from(File::options().create(true).append(true).open(PathBuf::from(p))?),

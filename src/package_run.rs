@@ -627,6 +627,16 @@ impl<'a> Start<'a> {
         Session { dir, guarded }
     }
 
+    /// The sockets of the session its processes connect to: pipes and queues,
+    /// the desktop server that took the place of one that died, and whoever
+    /// hands over the session's shared memory. Its directories are among
+    /// what is granted already.
+    fn sockets_of(&self, session: &Session) -> sandbox::Session {
+        let threads = self.loader.shared.thread_slots.lock_or_recover().session().map(|s| loader::npipe::services_dir(s.dir_path()));
+        let services = session.dir.as_deref().filter(|_| !self.engine).map(loader::npipe::services_dir);
+        sandbox::Session { own: Vec::new(), connect: session.dir.iter().cloned().chain(services).chain(threads).collect() }
+    }
+
     /// Record that process `pid` is this package's.
     fn record_package(&self, session: &Session, pid: u32) {
         if let Some(g) = &session.guarded
@@ -756,7 +766,7 @@ impl<'a> Start<'a> {
 
     /// What it reaches inside its namespaces, `absolute` being its file.
     fn policy_inside(&self, granted: &[sandbox::Drive], absolute: &Path) -> sandbox::Policy {
-        let mut policy = sandbox::policy(granted, Some(sandbox::Program::Package(absolute)), &path_from_env);
+        let mut policy = sandbox::policy(granted, &sandbox::Session::default(), Some(sandbox::Program::Package(absolute)), &path_from_env);
         // The empty folder its package is mounted at (made by `admit`; the drive
         // shows the package there, so it is found from its parent), where
         // the process inside mounts it again.
@@ -842,7 +852,7 @@ impl<'a> Start<'a> {
             self.loader.shared.drive_mgr.lock_or_recover().set_portal(loader::portal::client(conn));
         }
         self.loader.vulkan_before_the_sandbox();
-        sandbox::confine_process(granted, Some(sandbox::Program::Package(Path::new(self.file.path))), syscall_filter::Role::Guest);
+        sandbox::confine_process(granted, &self.sockets_of(session), Some(sandbox::Program::Package(Path::new(self.file.path))), syscall_filter::Role::Guest);
         // Its network, narrowed after the debugger's socket is bound (ADR-0165
         // addendum: `--gdb` no longer leaves it open).
         let network = match self.package.manifest.permissions.network {

@@ -385,6 +385,15 @@ fn stop_process(pid: i32) {
     }
 }
 
+/// The login's services folder stays until the logout, with nothing in it:
+/// the sandbox of a program that runs holds to the folder itself (ADR-0111
+/// addendum 2027-01-02).
+fn is_the_logins_empty_services_folder(path: &Path) -> bool {
+    // SAFETY: a plain call without arguments.
+    let login = format!("warpine-pipes-{}-services", unsafe { libc::getuid() });
+    path.file_name().is_some_and(|n| n == login.as_str()) && std::fs::read_dir(path).is_ok_and(|mut d| d.next().is_none())
+}
+
 /// Kill the processes of the session in `home`, all started by this test.
 fn end_session(home: &Path) {
     for pid in session_processes(home, None) {
@@ -405,6 +414,28 @@ fn session_processes(home: &Path, switch: Option<&str>) -> Vec<i32> {
         .filter(|pid| switch.is_none_or(|s| std::fs::read_to_string(format!("/proc/{pid}/cmdline"))
             .is_ok_and(|c| c.split('\0').nth(1) == Some(s))))
         .collect()
+}
+
+/// The parent of process `pid`.
+fn parent_of(pid: i32) -> i32 {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("the process's status");
+    stat.rsplit_once(") ").unwrap().1.split(' ').nth(1).unwrap().parse().unwrap()
+}
+
+/// Whether process `pid` has a system call filter that this test has not
+/// (a container gives every process one): its own, or its parent's.
+fn is_filtered(pid: i32) -> bool {
+    let filters = |pid: &str| -> u32 {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).expect("the process's status");
+        status.lines().find_map(|l| l.strip_prefix("Seccomp_filters:")).expect("its filters").trim().parse().unwrap()
+    };
+    filters(&pid.to_string()) > filters("self")
+}
+
+/// Whether the session's package starter started process `pid`, which so is
+/// in no program's sandbox (ADR-0111 addendum 2027-01-02).
+fn is_by_the_starter(pid: i32) -> bool {
+    std::fs::read_to_string(format!("/proc/{}/cmdline", parent_of(pid))).is_ok_and(|c| c.split('\0').nth(1) == Some("--package-starter"))
 }
 
 /// Kill the one process of `home`'s session started with `switch`, waiting
@@ -4035,6 +4066,61 @@ fn the_sandbox_keeps_the_home_directory_out_of_reach() {
     assert_eq!(out.trim(), "Ok(Confined { fully: true }): denied", "the home directory");
     assert_eq!(check(std::path::Path::new("/usr"), None).trim(), "Ok(Confined { fully: true }): readable");
     assert_eq!(check(&home, Some("off")).trim(), "Ok(Disabled): readable");
+}
+
+/// Which sockets and devices a process reaches should its guest escape
+/// (ADR-0111 addendum 2027-01-02): a program its session's, and nobody
+/// else's in the runtime directory, where it writes nothing either. The
+/// sockets need Landlock ABI 9; the rest holds on every kernel that has it.
+#[test]
+fn a_confined_process_reaches_only_its_own_sockets() {
+    let runtime = tempfile::tempdir().expect("tempdir");
+    let at = |n: &str| runtime.path().join(n);
+    for d in ["warpine-pipes-1", "warpine-pipes-1-services", "systemd"] { std::fs::create_dir(at(d)).unwrap(); }
+    std::fs::write(at("systemd/a.service"), "").unwrap();
+    std::fs::write(at("warpine-pipes-1/f"), "").unwrap();
+    let names = ["warpine-pipes-1/np-1", "warpine-pipes-1-services/desktop.sock", "bus", "systemd/private", "wayland-0"];
+    let _listeners: Vec<_> = names.iter().map(|n| std::os::unix::net::UnixListener::bind(at(n)).unwrap()).collect();
+    let check = |what: &str, role: &[&str]| {
+        let out = Command::new(warpine()).args(["--sandbox-check", what]).args(role).env("RUST_LOG", "error")
+            .env("XDG_RUNTIME_DIR", runtime.path()).env("WAYLAND_DISPLAY", "wayland-0").env_remove("DISPLAY")
+            .env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}", at("bus").display())).env_remove("WARPINE_SANDBOX").output().expect("run warpine");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let (session, services) = (at("warpine-pipes-1"), at("warpine-pipes-1-services"));
+    let (session, services) = (session.to_str().unwrap(), services.to_str().unwrap());
+    let program = ["program", session, services];
+    let write = |f: &str, role: &[&str]| check(&format!("write:{}", at(f).display()), role);
+    let first = write("warpine-pipes-1/f", &program);
+    if first.starts_with("Ok(Unsupported)") { return; }
+    assert_eq!(first, "Ok(Confined { fully: true }): made");
+    assert_eq!(write("systemd/a.service", &program), "Ok(Confined { fully: true }): denied", "what the user's service manager reads");
+    for device in ["/dev/dri", "/dev/uinput", "/dev/input"] {
+        assert_eq!(check(device, &program), "Ok(Confined { fully: true }): denied", "{device}");
+    }
+    // That no starter answers widens nothing, as who broke out could see to
+    // that: only the host's word does.
+    let alone = |off: bool| {
+        let mut c = Command::new(warpine());
+        c.args(["--sandbox-check", &format!("write:{}", at("systemd/a.service").display())]).env("RUST_LOG", "error")
+            .env("XDG_RUNTIME_DIR", runtime.path()).env_remove("WARPINE_SANDBOX").env_remove("WARPINE_GUI_SCRIPT").env_remove("WARPINE_PACKAGE_STARTER");
+        if off { c.env("WARPINE_PACKAGE_STARTER", "off"); }
+        String::from_utf8_lossy(&c.output().expect("run warpine").stdout).trim().to_string()
+    };
+    assert_eq!(alone(false), "Ok(Confined { fully: true }): denied", "no starter answers");
+    assert_eq!(alone(true), "Ok(Confined { fully: true }): made", "the host switched it off");
+    if landlock_abi() < 9 { return; }
+    let may = |role: &[&str]| -> Vec<bool> {
+        names.iter().map(|n| match check(&format!("connect:{}", at(n).display()), role).rsplit(": ").next() {
+            Some("made") => true, Some("denied") => false, other => panic!("{n} {role:?}: {other:?}"),
+        }).collect()
+    };
+    assert_eq!(may(&program), [true, true, false, false, false], "a program");
+    assert_eq!(may(&["desktop-server", services]), [true, true, true, false, true], "the desktop server");
+    assert_eq!(may(&["bus-server", services]), [true, true, false, false, false], "the bus (its system-call filter refuses these too)");
+    assert_eq!(may(&["package", session]), [true, false, false, false, false], "a package");
+    assert_eq!(may(&["gpu"]), [false; 5], "a graphics process");
+    assert_eq!(may(&["input-service"]), [false; 5], "the input service");
 }
 
 /// A package's process makes no file beside its session directory
@@ -8276,6 +8362,37 @@ fn gui_an_option_too_late_for_the_session_s_desktop_is_told() {
     assert!(!own.contains(TOLD) && !quiet.contains(TOLD), "{own}{quiet}");
 }
 
+/// The session's package starter starts the desktop server, the first and the
+/// one after it died, so that no program has the display (ADR-0111 addendum
+/// 2027-01-02). Without a starter the program starts it.
+#[test]
+fn gui_the_starter_starts_the_desktop_server() {
+    let sample = "samples/pm_bitmap_test/pm_bitmap_test.exe";
+    if !kvm_available() || !sample_exists(sample) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut child = spawn_in_session(sample, &[], dir.path(), &[]);
+    let first = session_server_pid(dir.path());
+    std::thread::sleep(Duration::from_secs(2)); // The program is on it.
+    let starter = parent_of(first);
+    let by_the_starter = is_by_the_starter(first);
+    kill_server(first);
+    let second = session_server_pid(dir.path());
+    let again = parent_of(second);
+    end_session(dir.path());
+    let _ = child.wait();
+    assert!(by_the_starter, "the first server's parent is {starter}, the program {}", child.id());
+    assert!(second != first && again == starter, "the next server's parent: {again}, not {starter}");
+
+    for (name, value) in [("WARPINE_PACKAGE_STARTER", "off"), ("WARPINE_NAMESPACES", "off")] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut child = spawn_in_session(sample, &[], dir.path(), &[(name, value)]);
+        let parent = parent_of(session_server_pid(dir.path()));
+        end_session(dir.path());
+        let _ = child.wait();
+        assert_eq!(parent, child.id() as i32, "{name}={value}: the program starts it");
+    }
+}
+
 /// A desktop server that dies is followed by another (ADR-0224):
 /// pm_bitmap_test's window comes back; the third death within a minute
 /// ends the program, soon and not by a time-out, with exit code 1 and the
@@ -9012,7 +9129,10 @@ fn test_threads_limit_from_config_sys() {
     }
     // CONFIG.SYS is only read; the session directory is gone.
     assert_eq!(std::fs::read(drive_c.join("CONFIG.SYS")).unwrap(), config);
-    assert_eq!(std::fs::read_dir(run.path()).unwrap().count(), 0);
+    // (The login's services directory stays until the logout.)
+    let left: Vec<_> = std::fs::read_dir(run.path()).unwrap().flatten().map(|e| e.path())
+        .filter(|p| !is_the_logins_empty_services_folder(p)).collect();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 /// `WARPINE_THREADS` overrides CONFIG.SYS (and is clamped to 64 … 4095).

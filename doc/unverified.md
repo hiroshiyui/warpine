@@ -612,7 +612,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - a closed member giving `ERROR_INVALID_HANDLE`;
   - wait-all returning the last record's user value;
   - a shared muxwait list (ADR-0050): private members `ERROR_WRONG_TYPE`; members waited on by a process that never opened them; `DC_SEM_SHARED` in `DosQueryMuxWaitSem` for every shared list.
-- **The Landlock sandbox** (ADR-0111): the display and sound paths (tested with SDL's dummy drivers only); the whole runtime directory and `/dev` writable; the library directories executable; the program's directory readable.
+- **The Landlock sandbox** (ADR-0111): the display and sound paths (tested on Wayland with PipeWire and NVIDIA, else with SDL's dummy drivers); the list of devices, NVIDIA's first 32 cards by name; the resolver's sockets (`/run/systemd/resolve`, `/run/nscd`, `/run/avahi-daemon`); the library directories executable; the program's directory readable.
 - **Shared memory access** (ADR-0049):
   `ERROR_INVALID_PARAMETER` from `DosRead` / `DosWrite` for a buffer in a block not held; a get or give without `PAG_WRITE` is read-only to that process; asking again keeps the larger access; `DosQueryMem` reports an arena page the process does not hold as `PAG_FREE`.
   A process holds a block once, however often it got or was given it: the sources disagree: the Control Program Reference's `DosFreeMem` and `DosGetSharedMem` speak of a count of references,
@@ -1205,7 +1205,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **Arcs through their exact points at a display scale** (ADR-0159): `f32` points, at most `MAX_SHAPE_POINTS`, each mapped to the cell centre of its position.
 - **Arcs, areas and wide lines at a display scale** (ADR-0159):
   points mapped to cell centres (rounded down) or, by the top-left rule, to `g(x)` and `g(y + 1) − 1`; widths `round(width · dp)`; only solid outlines and fills drawn again.
-- **`--gdb unix:PATH`** (ADR-0102): the `unix:` prefix, mode 0600, an existing file refused unless it is a socket nobody listens on (2026-12-10), the file removed once the one client is in.
+- **`--gdb unix:PATH`** (ADR-0102): the `unix:` prefix, mode 0600, an existing file refused unless it is a socket nobody listens on (2026-12-10), the file removed once the one client is in, where the sandbox lets the program: in the runtime directory it stays, and the next run replaces it.
 - **The frames behind the high-memory area** (ADR-0210):
   `[high-memory] frames`, `WARPINE_HIGH_MEMORY_FRAMES`, 1 to 512 GB, 3 by default; regions of 4 GB from guest-physical 16 GB, added at a commit; the setting lowered to what the session's memory limit, its cgroups and the machine's memory leave one program, and to what its physical addresses reach.
   Past 36 bits a program's CPUID names the width its memory needs, not the machine's (ADR-0242).

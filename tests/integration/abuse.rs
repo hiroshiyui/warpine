@@ -254,7 +254,7 @@ fn abuse(width: &str, part: Part, args: &[&str], end: End) -> Option<(String, Ve
         std::thread::sleep(Duration::from_millis(100));
     }
     let left: Vec<_> = std::fs::read_dir(home.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| !LEFT.contains(&n.as_str())).collect();
+        .filter(|n| !LEFT.contains(&n.as_str()) && !is_the_logins_empty_services_folder(&home.path().join(n))).collect();
     let inside: Vec<_> = left.iter().map(|f| (f, std::fs::read_dir(home.path().join(f)).into_iter().flatten().flatten().map(|e| e.file_name()).collect::<Vec<_>>())).collect();
     assert!(left.is_empty(), "{what}: left in the session's folder: {inside:?}");
     let desktop = std::fs::read(home.path().join(DESKTOP_LOG)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();

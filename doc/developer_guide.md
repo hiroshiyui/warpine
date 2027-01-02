@@ -4264,8 +4264,10 @@ Behind the VFS's own checks, the kernel confines each Warpine process (`src/sand
 - `main.rs` calls `confine` in every role right after the loader joins the session (a program, CMD.EXE headless and windowed), before any guest code runs.
   `commands.rs` confines the desktop server, the bus server, the input service and the graphics process at their start, and gives the process keeper its system-call filter; the launchers, the package starter and the service manager stay unconfined, as what they start confines itself.
   Landlock is inherited, so children start confined.
+  So the package starter starts the desktop server, the message bus and the graphics processes (`package_starter::start_desktop`, `start_bus`, `start_graphics`); only when it does not serve this program (`package_starter::serves`) does the program start them, and its policy then has the display, the GPU and the runtime directory.
 - `sandbox::policy` grants:
-  - every right on each drive's host directory (read only for a read-only drive), the runtime directory, `/dev`, `crash_dump::crash_dir()`, and the directories of `WARPINE_DESKTOP_LOG` and a GUI script's dumps;
+  - connecting to the sockets of `Policy::connect`, from `CONNECT_ABI` (9) on: a new host service a process talks to goes in there;
+  - every right on each drive's host directory (read only for a read-only drive), the session's directories (`sandbox::Session`, which `main.rs`'s `session_dirs` makes first), the devices of its kind of process, `crash_dump::crash_dir()`, and the directories of `WARPINE_DESKTOP_LOG` and a GUI script's dumps;
   - reading on the system's directories, the program's own directory and file, the GUI script, and `.Xauthority` / `.icons` / `.local/share/icons` / `.config/pulse` in the home directory;
   - for a package's process less (ADR-0165):
     of `/dev` only `PACKAGE_DEVICES` (`/dev/kvm`, `null`, `zero`, `full`, `random`, `urandom`, `tty`), with `/dev/snd` and `/dev/shm` for the `sound` grant and `/dev/dri` and `/dev/shm` for a display of its own (`WARPINE_DESKTOP=local`);
@@ -4275,10 +4277,10 @@ Behind the VFS's own checks, the kernel confines each Warpine process (`src/sand
 
   A rule for a single file gets file rights only (else the ruleset is only partly enforced), and paths that do not exist are left out.
 - `WARPINE_SANDBOX=off` skips it; a kernel without Landlock logs a warning.
-  `warpine --sandbox-check <path>` confines like a program with no drives and prints whether `path` is readable; `the_sandbox_keeps_the_home_directory_out_of_reach` uses it.
+  `warpine --sandbox-check [connect:|write:]<path> [role]` confines like a program with no drives, or as the role, and prints whether `path` is readable, a socket it may connect to, or writable (`the_sandbox_keeps_the_home_directory_out_of_reach`, `a_confined_process_reaches_only_its_own_sockets`).
 
 **The system-call filter** (ADR-0124, `src/syscall_filter.rs`):
-`sandbox::confine_process` takes a `syscall_filter::Role` (`Guest` for programs and CMD.EXE, `DesktopServer`, `BusServer`, `InputService` and `ProcessKeeper`, which are refused sockets too, the keeper having no Landlock domain (ADR-0231)) and, after Landlock, calls `filter_syscalls`, which installs `syscall_filter::program(role)` with `seccompiler::apply_filter_all_threads` (`TSYNC`).
+`sandbox::confine_process` takes a `syscall_filter::Role` (`Guest` for programs and CMD.EXE, `DesktopServer`, `BusServer`, `InputService` and `ProcessKeeper`, which are refused sockets too, as the graphics process is; the bus server connects nowhere; the keeper having no Landlock domain (ADR-0231)) and, after Landlock, calls `filter_syscalls`, which installs `syscall_filter::program(role)` with `seccompiler::apply_filter_all_threads` (`TSYNC`).
 The program is hand-written classic BPF:
 the architecture must be x86-64 and the number below the x32 bit (else `KILL_PROCESS`); each call of `DENIED` (and `DENIED_DESKTOP_SERVER`) returns `ERRNO(EPERM)`;
 a package's second filter (`network_program`) allows `socket` only for `AF_UNIX` with `network = "none"` (netlink, `AF_VSOCK`, packet and the other families get `EPERM`) and refuses `listen` and `AF_VSOCK` with `client`;
@@ -4669,7 +4671,7 @@ The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named
 The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is:
 on a busy disk a session waits for it.
 
-The unit tests (5529: 5231 warpine + 64 `gen_api` + 60 `lx_link` + 22 `os2rc` + 32 `somidl` + 6 `os2msg` + 59 `wap` + 6 `gen_arch` + 23 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (5535: 5237 warpine + 64 `gen_api` + 60 `lx_link` + 22 `os2rc` + 32 `somidl` + 6 `os2msg` + 59 `wap` + 6 `gen_arch` + 23 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -5189,7 +5191,7 @@ Ordinal-based and name-based export maps. `DllManager` in `SharedState`. `jpos2d
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 5529 unit tests, 772 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 5535 unit tests, 774 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

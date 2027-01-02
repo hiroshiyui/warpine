@@ -39,7 +39,7 @@ pub const SERVER_SWITCH: &str = "--bus-server";
 /// process (ADR-0167 amendment): a process a package started.
 pub const LINK_FD_ENV: &str = "WARPINE_BUS_FD";
 /// The bus's address.
-const ADDRESS: Address = Address { file: ADDRESS_NAME, prefix: "warpine-bus-" };
+pub const ADDRESS: Address = Address { file: ADDRESS_NAME, prefix: "warpine-bus-" };
 
 /// The most delivered messages waiting to be read.
 pub const MAX_INBOX: usize = 256;
@@ -420,13 +420,30 @@ impl Drop for BusLink {
 /// one end of their private pair; reaped by threads of ours. Without a
 /// launcher (`WARPINE_BUS_LAUNCHER=off`, or one that cannot start) the
 /// broker runs alone and callers start providers themselves.
+///
+/// What the launcher starts has the rules of who started the launcher, so the
+/// session's package starter does this where it serves this process
+/// (ADR-0111 addendum 2027-01-02).
 fn start_broker(dir: &Path, address: &str) -> std::io::Result<()> {
+    if launcher_wanted() && crate::package_starter::serves() {
+        return if crate::package_starter::start_bus(dir) { Ok(()) } else { Err(std::io::Error::other("the session's starter started no message bus")) };
+    }
+    for mut child in spawn_broker(dir, address, true)? {
+        std::thread::Builder::new().name("bus-reaper".into()).spawn(move || { let _ = child.wait(); })?;
+    }
+    Ok(())
+}
+
+fn launcher_wanted() -> bool { std::env::var_os(super::launcher::LAUNCHER_ENV).is_none_or(|v| v != "off") }
+
+/// The two processes of [`start_broker`], started by this one, which is
+/// `confined` or the package starter.
+pub fn spawn_broker(dir: &Path, address: &str, confined: bool) -> std::io::Result<Vec<std::process::Child>> {
     use std::os::fd::AsRawFd;
     use std::process::{Command, Stdio};
-    use super::launcher::{LAUNCH_FD_ENV, LAUNCHER_ENV, LAUNCHER_SWITCH, PROCESS_ENV};
+    use super::launcher::{LAUNCH_FD_ENV, LAUNCHER_SWITCH, PROCESS_ENV};
     let exe = std::env::current_exe()?;
-    let launch = std::env::var_os(LAUNCHER_ENV).is_none_or(|v| v != "off");
-    let pair = if launch { Conn::pair().map_err(|e| log::warn!("[bus] no launcher: {e}")).ok() } else { None };
+    let pair = if launcher_wanted() { Conn::pair().map_err(|e| log::warn!("[bus] no launcher: {e}")).ok() } else { None };
     let (ours, theirs) = match pair { Some((a, b)) => (Some(a.into_fd()), Some(b.into_fd())), None => (None, None) };
     let command = |switch: &str, end: Option<&std::os::fd::OwnedFd>| {
         let mut cmd = Command::new(&exe);
@@ -435,7 +452,7 @@ fn start_broker(dir: &Path, address: &str) -> std::io::Result<()> {
         cmd.env_remove(LAUNCH_FD_ENV);
         // Started by a Warpine process, whose seccomp filter the launcher
         // and what it starts inherit (ADR-0169 addendum).
-        cmd.env(crate::namespace::STARTED_CONFINED_ENV, "1");
+        if confined { cmd.env(crate::namespace::STARTED_CONFINED_ENV, "1"); } else { cmd.env_remove(crate::namespace::STARTED_CONFINED_ENV); }
         // The launcher and its services cannot read the settings file when
         // this process, confined, starts it (code review 2026-12-23).
         crate::settings::pass_to_child(&mut cmd);
@@ -454,10 +471,7 @@ fn start_broker(dir: &Path, address: &str) -> std::io::Result<()> {
     }
     // Our copies of the ends close here: only the two processes hold them.
     drop((ours, theirs));
-    for mut child in children {
-        std::thread::Builder::new().name("bus-reaper".into()).spawn(move || { let _ = child.wait(); })?;
-    }
-    Ok(())
+    Ok(children)
 }
 
 /// Pass descriptor `raw` to the process `cmd` starts, named in

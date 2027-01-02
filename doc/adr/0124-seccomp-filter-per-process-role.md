@@ -60,3 +60,12 @@ Warpine has two kinds of process: guest processes (LX and NE programs, CMD.EXE),
 The second filter a package's process takes for its manifest's network (ADR-0165 step 6, `syscall_filter::network_program`) refused `AF_INET` / `AF_INET6` sockets for `network = "none"`, a deny list that left netlink, `AF_VSOCK`, packet, Bluetooth and `AF_ALG` sockets open.
 For `none` it is now an allow list: `socket` only for `AF_UNIX`, anything else `EPERM`. `network = "client"` also refuses `AF_VSOCK` (netlink stays:
 the resolver's interface query). Test: `syscall_filter.rs` `a_packages_network_is_narrowed`.
+
+## Addendum (2027-01-02): the graphics process and the message bus make no way out
+
+- **The graphics process** makes no socket, and connects, binds and listens nowhere.
+  A driver there works on what a program sends, so it is the likeliest to be broken into. Its link to the program is given to it.
+  Mesa's and NVIDIA's Vulkan try an X server's socket and go on without it.
+- **The message bus** connects nowhere: programs come to it.
+
+Tests: `who_is_given_its_links_makes_no_socket`; `warpine --gpu-check` lists the cards under this filter.

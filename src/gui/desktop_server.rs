@@ -2077,7 +2077,7 @@ impl Server {
         let _ = std::fs::remove_file(self.dir.join(crate::desktop::client::LOCK_NAME));
         drop(lock);
         // Empty once the session's last process left (ADR-0032).
-        let _ = std::fs::remove_dir(&self.dir);
+        crate::loader::npipe::remove_services_dir(&self.dir);
         true
     }
 }
