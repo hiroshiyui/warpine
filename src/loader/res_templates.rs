@@ -426,6 +426,9 @@ pub struct MenuItem {
     /// The width and height the owner of a `MIS_OWNERDRAW` item answered
     /// to `WM_MEASUREITEM`; `None`: not asked yet (`pm_owner.rs`).
     pub measured: Option<(i32, i32)>,
+    /// The size its owner was last asked to draw it at (`WM_DRAWITEM`),
+    /// whatever it answered.
+    pub drawn_at: Option<(i32, i32)>,
     /// The item handle (`hItem`): a bitmap for `MIS_BITMAP`, the
     /// program's own value for `MIS_OWNERDRAW` (`MM_SETITEMHANDLE`); a WE
     /// program's is pointer-sized (ADR-0214).

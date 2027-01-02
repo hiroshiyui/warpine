@@ -405,9 +405,8 @@ struct Rx {
     /// This is a server's end: nobody disconnects it.
     is_servers: bool,
     /// Another process has this end too (a child inherits a client's), so
-    /// this one's close is not the connection's, and what this one takes from the
-    /// socket counts as read then: nobody else can read it any more, and
-    /// this process may end at any moment without a word.
+    /// this one's close is not the connection's. What this one took from the
+    /// socket nobody else can read: at its close that counts as read.
     shared: bool,
     /// Messages read since the count of them was last told
     /// ([`Conn::tell_read`]).
@@ -435,7 +434,6 @@ impl Rx {
             if kind == FRAME_DATA {
                 self.bytes += body.len();
                 self.msgs.push_back(body);
-                if self.shared { self.taken += 1; }
             } else if kind == FRAME_UNREAD {
                 self.unread_there = true;
             } else {
@@ -467,7 +465,7 @@ impl Rx {
     /// The first `n` messages are read.
     fn pop_read(&mut self, n: usize) {
         self.msgs.drain(..n);
-        if !self.shared { self.taken += n; }
+        self.taken += n;
     }
 
     /// Unread bytes of the front message.
@@ -642,10 +640,7 @@ impl Conn {
     /// close-on-exec).
     pub fn try_clone_end(&self) -> std::io::Result<(UnixStream, Unread)> {
         let end = (self.sock.try_clone()?, self.unread.try_clone()?);
-        let mut rx = self.rx.lock_or_recover();
-        if !rx.shared { rx.taken += rx.msgs.len(); }
-        rx.shared = true;
-        self.tell_read(&mut rx);
+        self.rx.lock_or_recover().shared = true;
         Ok(end)
     }
 
@@ -718,7 +713,6 @@ impl Conn {
                 }
             }
         }
-        self.tell_read(rx);
     }
 
     pub fn drain(&self) {
@@ -1049,10 +1043,15 @@ fn push_frame(out: &mut Vec<u8>, kind: u8, body: &[u8]) {
 impl Drop for Conn {
     /// The end closes: the other one is told when data was left unread here
     /// (`ERROR_DISCARDED`). What the socket itself still holds the host tells.
-    /// An end that another process has too goes on there, and says nothing.
+    /// An end that another process has too goes on there, and says nothing;
+    /// what it had taken is no longer waited for.
     fn drop(&mut self) {
         let rx = self.rx.get_mut().unwrap_or_else(|e| e.into_inner());
         let (unread, shared) = (!rx.msgs.is_empty(), rx.shared);
+        if shared {
+            let other = Self::side(rx).other();
+            self.unread.done(other, rx.msgs.len());
+        }
         let clean = self.tx.get_mut().unwrap_or_else(|e| e.into_inner()).is_empty();
         if unread && clean && !shared {
             let mut frame = Vec::with_capacity(FRAME_HEADER);
@@ -1780,6 +1779,7 @@ mod tests {
         let child = Conn::inherited(sock, unread).unwrap();
         server.write(b"looked at", false, false, &no_stop, &|_| false).unwrap();
         assert!(parent.has_unread());
+        assert_eq!(server.wait_until_read(&|| true), Err(ERROR_INTERRUPT), "it may read that yet");
         drop(parent);
         assert!(!server.peer_left_data());
         assert_eq!(server.wait_until_read(&|| false), Ok(()), "what it took nobody will read");
@@ -1787,10 +1787,17 @@ mod tests {
         assert_eq!(server.wait_until_read(&|| true), Err(ERROR_INTERRUPT));
         assert_eq!(child.read(64, false, false, &no_stop).unwrap().data, b"more");
         assert_eq!(server.wait_until_read(&|| false), Ok(()), "the child read it");
+        // The server waits for the last message, however many the first read
+        // took from the socket (code review 2027-01-02: it did not, and its
+        // DosDisConnectNPipe then threw the second away).
         for _ in 0..2 { server.write(b"taken", true, false, &no_stop, &|_| false).unwrap(); }
         child.read(64, true, false, &no_stop).unwrap();
         assert!(child.has_unread());
-        assert_eq!(server.wait_until_read(&|| false), Ok(()), "a process that is killed does not say what it had taken");
+        assert_eq!(server.wait_until_read(&|| true), Err(ERROR_INTERRUPT), "the second is not read");
+        child.read(64, true, false, &no_stop).unwrap();
+        assert_eq!(server.wait_until_read(&|| false), Ok(()));
+        server.write(b"left", true, false, &no_stop, &|_| false).unwrap();
+        assert!(child.has_unread());
         drop(child);
         assert!(server.hears_the_close() && !server.peer_left_data());
     }

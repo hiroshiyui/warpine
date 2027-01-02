@@ -523,7 +523,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **Reading a queue:**
   `hevSem` that is no event semaphore is `ERROR_INVALID_PARAMETER`; the first one given stays the queue's until it is closed, then another may take its place; `ERROR_QUE_PREV_AT_END` also from a peek that may wait.
 - **Named pipes** (what the reference leaves open or says twice):
-  - `DosResetBuffer` whose reader closes without reading all is `ERROR_DISCARDED`, and `ERROR_PIPE_NOT_CONNECTED` when the server disconnects; an end that several programs share has read what one of them took; an anonymous pipe is not waited for;
+  - `DosResetBuffer` whose reader closes without reading all is `ERROR_DISCARDED`, and `ERROR_PIPE_NOT_CONNECTED` when the server disconnects; what one of several programs that share an end took from the connection and did not read, as it was killed, counts as unread until the connection ends; an anonymous pipe is not waited for;
   - a call that waits on an end whose last handle another thread closes is `ERROR_INVALID_HANDLE` (`DosConnectNPipe`: `ERROR_BAD_PIPE`, as its page says);
   - `DosPeekNPipe` on a server's end without a client succeeds and tells the state, and `DosSetNPipeSem` takes such an end;
   - `DosCallNPipe`'s timeout is `ERROR_INTERRUPT` with every instance in use, `ERROR_PIPE_BUSY` with none that listens;
@@ -1449,7 +1449,8 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   `DM_ENDCONVERSATION` posted, also with `DMFL_TARGETSUCCESSFUL`; FALSE without `PMERR_*` for a bad window, `PMERR_INVALID_PARAMETERS` for another default operation; the registration kept until the program changes it.
 - **Conversations about dragged files** (ADR-0249 addendum 2027-01-02):
   `DrgDragFiles` with `fSourceRender` naming no source files, so that a target must ask (the page says only that the caller receives a `DM_RENDERFILE` for each file); `hwndSource` the caller's window and `hwndItem` the conversation's;
-  the file made by the system where the caller answers FALSE; a file that is being made already not asked for twice; `DF_MOVE` of a `DO_DEFAULT` drag from whether the source file is gone; `DME_IGNOREABORT` refusing every later file;
+  the file made by the system where the caller answers FALSE; a file that is being made already not asked for twice; a file that is there already told with `DM_DRAGERROR` and `ERROR_ACCESS_DENIED`; `DM_RENDER` refused before the drop;
+  a `DRAGINFO` whose source's window goes after the drop left to the target; `DF_MOVE` of a `DO_DEFAULT` drag from whether the source file is gone; `DME_IGNOREABORT` refusing every later file;
   a file dropped on a folder taking the item's target name, a name with a path refused; the sizes at which a `PRINTDEST` is refused.
 - **Printer objects** (Warpine's own): one, in the System folder, opening `C:\SPOOL`; what has a Print item in its menu can be dropped; `DM_DISCARDOBJECT` sent once a drag, for the first item's mechanisms.
 - **Message boxes** (2026-12-02):

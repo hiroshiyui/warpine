@@ -230,6 +230,15 @@ fn measured(items: &mut [MenuItem], id: u16, size: (i32, i32)) {
     }
 }
 
+/// The owner is asked to draw item `id` of `items` at `size`: noted on every
+/// one it draws with that identity, as in [`measured`].
+fn asked_to_draw(items: &mut [MenuItem], id: u16, size: (i32, i32)) {
+    for item in items {
+        if item.id == id && item.style & MIS_OWNERDRAW != 0 { item.drawn_at = Some(size); }
+        asked_to_draw(&mut item.children, id, size);
+    }
+}
+
 /// One owner call waiting to be made: `kind` for control `control`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OwnerCall {
@@ -681,6 +690,7 @@ impl Loader {
         let mut surface = Surface::new(w as u32, h as u32);
         surface.draw(DrawOp::Box { x1: 0, y1: 0, x2: w - 1, y2: h - 1, color: super::CONTROL_FACE_COLOR,
                                    fill: true, mix: Mix::Overpaint });
+        if let Some(items) = wm.menu_list_mut(menu) { asked_to_draw(items, id, (w, h)); }
         // When only the highlight changes, the owner finds what it drew.
         if hilite.is_some() && let Some(p) = had.filter(|p| (p.w, p.h) == (w as u32, h as u32)) {
             for (y, row) in p.pels.chunks_exact(p.w as usize).enumerate() { surface.put_row(h - 1 - y as i32, row); }
@@ -1031,9 +1041,6 @@ mod tests {
         match s { OwnerSetup::Call { block, .. } => block.clone(), OwnerSetup::Skip => Vec::new() }
     }
 
-    /// ADR-0214: `OWNERITEM.hItem` is pointer-sized. A WE program's
-    /// structure ends with the handle's two words (52 bytes), a 32-bit
-    /// program's with its one (48).
     /// A space for an owner call takes the device context with it that
     /// `GpiQueryDevice` gave (code review 2026-12-31: one stayed for each
     /// call).
@@ -1232,6 +1239,71 @@ mod tests {
         wm.destroy_window(page);
         let gone = OwnerCall { control: page, kind: OwnerCallKind::UserButton };
         assert!(!wm.queue_owner_call(gone) && !wm.queue_dialog_item(page) && wm.check_invariants().is_ok());
+    }
+
+    /// A bar whose owner leaves its items to the menu, and sends the menu
+    /// messages of its own while it is asked: it is asked once for each, not
+    /// for ever (code review 2027-01-02: `MM_QUERYITEM` did, and so did a
+    /// check mark set to what it was). Two items may have one identity.
+    #[test]
+    fn an_owner_that_looks_at_its_item_is_asked_once() {
+        let fx = fixture();
+        let l = &fx.loader;
+        let menu = fx.control("#Menu", 0, (0, 0, 200, 20), FID_MENU);
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let own = |id| MenuItem { id, style: MIS_OWNERDRAW | MIS_TEXT, text: "x".into(), ..Default::default() };
+            let frame = wm.get_window(fx.client).unwrap().parent;
+            wm.get_window_mut(frame).unwrap().menu_hwnd = menu;
+            let m = wm.get_window_mut(menu).unwrap();
+            (m.menu_items, m.parent, m.owner) = (vec![own(5), own(6), own(6)], frame, frame);
+            wm.ask_about_bar(menu, false);
+        }
+        const ITEM: u32 = 0x0008_0000;
+        l.guest_write_bytes(ITEM + 0x100, b"x\0").unwrap();
+        for result in [0, 1] {
+            let draws = std::cell::Cell::new(0);
+            let sent = fx.run(|s| {
+                let OwnerSetup::Call { msg: WM_DRAWITEM, .. } = s else { return (20, vec![0; 12]) };
+                draws.set(draws.get() + 1);
+                assert!(draws.get() < 10, "it never ends");
+                let b = block_of(s);
+                let id = b[10];
+                assert_eq!(fx.send(menu, MM_QUERYITEM, id, ITEM), 1);
+                assert_eq!(fx.send(menu, MM_SETITEMATTR, id, u32::from(MIA_CHECKED)), 1);
+                assert_eq!(fx.send(menu, MM_SETITEMHANDLE, id, 0), 1);
+                assert_eq!(fx.send(menu, MM_SETITEMTEXT, id, ITEM + 0x100), 1);
+                (result, b)
+            });
+            assert!(sent.iter().any(|s| s.1 == WM_DRAWITEM));
+            assert!(draws.get() <= 3, "{} for three items", draws.get());
+            // A change does ask, for that item.
+            assert_eq!(fx.send(menu, MM_SETITEMATTR, 5, u32::from(MIA_CHECKED) | u32::from(MIA_CHECKED) << 16), 1);
+            let waiting: Vec<_> = l.shared.window_mgr.lock_or_recover().owner_calls.iter().map(|c| c.kind).collect();
+            assert_eq!(waiting, [OwnerCallKind::DrawMenuItem { id: 5, hilite: None }]);
+        }
+    }
+
+    /// A pull-down the program shows as a pop-up menu itself: an item in it
+    /// that changes is drawn anew, and lit where the pointer is.
+    #[test]
+    fn an_item_of_a_pull_down_shown_by_itself_is_drawn_anew() {
+        let fx = fixture();
+        let l = &fx.loader;
+        let menu = fx.control("#Menu", 0, (0, 0, 200, 20), FID_MENU);
+        let own = MenuItem { id: 11, style: MIS_OWNERDRAW, measured: Some((30, 20)), ..Default::default() };
+        let sub = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            wm.get_window_mut(menu).unwrap().menu_items = vec![MenuItem { id: 10, style: MIS_SUBMENU, children: vec![own], ..Default::default() }];
+            let sub = wm.pulldown_handle(menu, 10).unwrap();
+            wm.popup_menu_selected(sub, Some(11));
+            sub
+        };
+        assert_eq!(fx.send(sub, MM_SETITEMATTR, 11, u32::from(MIA_CHECKED) | u32::from(MIA_CHECKED) << 16), 1);
+        let wm = l.shared.window_mgr.lock_or_recover();
+        let call = OwnerCall { control: sub, kind: OwnerCallKind::DrawMenuItem { id: 11, hilite: None } };
+        assert!(wm.owner_calls.contains(&call), "{:?}", wm.owner_calls);
+        assert!(wm.menu_item_is_lit(sub, 11));
     }
 
     /// Who shows an item's highlight: the menu by inverting it while the

@@ -159,11 +159,18 @@ pub fn tree_count(items: &[MenuItem]) -> usize {
 }
 
 /// `MM_SETITEMATTR`: the `mask` bits of item `id` become those of `data`.
-pub fn set_attr(items: &mut [MenuItem], id: u16, deep: bool, mask: u16, data: u16) -> bool {
-    let Some(path) = item_path(items, id, deep) else { return false };
-    let Some(item) = item_at(items, &path) else { return false };
-    item.attr = (item.attr & !mask) | (data & mask);
-    true
+/// Whether that changed it; `None`: there is no such item.
+pub fn set_attr(items: &mut [MenuItem], id: u16, deep: bool, mask: u16, data: u16) -> Option<bool> {
+    let path = item_path(items, id, deep)?;
+    let item = item_at(items, &path)?;
+    let attr = (item.attr & !mask) | (data & mask);
+    Some(std::mem::replace(&mut item.attr, attr) != attr)
+}
+
+/// What an owner draws of a menu bar's item at `r`: not the room beside it,
+/// nor the line below the bar.
+fn bar_item_size(r: &crate::gui::damage::Rect) -> (i32, i32) {
+    (r.width() - MENU_BAR_ITEM_PAD, r.height() - super::menu_layout::BAR_LINE_H)
 }
 
 /// `MM_ISITEMVALID`: the item exists and can be chosen — it is enabled, and
@@ -326,12 +333,20 @@ impl WindowManager {
     }
 
     /// The owner measures (once) and draws what it draws of menu bar
-    /// `menu`: every such item when `all`, else those it has not drawn, or
-    /// not at the size they have now.
+    /// `menu`: every such item when `all`, else those it was not asked to
+    /// draw yet, or not at the size they have now. What it answered does
+    /// not count: an owner that leaves an item to the menu, and looks at it
+    /// with a message of its own while it is asked, is not asked for ever.
     pub fn ask_about_bar(&mut self, menu: u32, all: bool) {
         let Some(w) = self.get_window(menu) else { return };
-        let drawn = |i: &MenuItem| i.picture.as_ref().is_some_and(|p| self.owner_item_size(menu, i.id) == Some((p.w as i32, p.h as i32)));
-        let new: Vec<MenuItem> = w.menu_items.iter().filter(|i| all || !drawn(i))
+        let own = || w.menu_items.iter().filter(|i| i.style & MIS_OWNERDRAW != 0);
+        if own().next().is_none() { return; }
+        // Of items with one identity, the first is the one asked about.
+        let mut sizes = std::collections::HashMap::new();
+        for (i, r) in w.menu_items.iter().zip(&bar_layout(&w.menu_items, self.menu_face(menu)).items) {
+            sizes.entry(i.id).or_insert(bar_item_size(r));
+        }
+        let new: Vec<MenuItem> = own().filter(|i| all || i.drawn_at.is_none() || i.drawn_at != sizes.get(&i.id).copied())
             .map(|i| MenuItem { id: i.id, style: i.style, measured: i.measured, ..MenuItem::default() }).collect();
         for kind in super::pm_menubar::list_owner_calls(&new) {
             let call = super::pm_owner::OwnerCall { control: menu, kind };
@@ -351,22 +366,28 @@ impl WindowManager {
     /// the one the user is at, or the bar item whose pull-down that is in.
     pub(super) fn menu_item_is_lit(&self, menu: u32, id: u16) -> bool {
         use super::pm_owner::OwnerCallKind::DrawMenuItem;
-        let root = self.menu_root(menu);
+        let root = self.shown_menu(menu);
         let untold = |c: &super::pm_owner::OwnerCall| (c.control == menu || c.control == root)
             && matches!(c.kind, DrawMenuItem { id: of, hilite: Some(_) } if of == id);
         if self.owner_calls.iter().any(untold) { return false; }
-        self.menu_selection(root).is_some_and(|sel| self.get_window(root)
-            .and_then(|w| item_path(&w.menu_items, id, true)).is_some_and(|p| sel == p || p.len() == 1 && sel[0] == p[0] && !self.menu_is_popup(root)))
+        self.menu_selection(root).is_some_and(|sel| self.menu_list(root)
+            .and_then(|l| item_path(l, id, true)).is_some_and(|p| sel == p || p.len() == 1 && sel[0] == p[0] && !self.menu_is_popup(root)))
     }
 
     /// Item `id` of menu `menu` changed: its owner draws it again where it
     /// draws it and it is to be seen.
     fn draw_owned_item(&mut self, menu: u32, id: u16) {
-        let root = self.menu_root(menu);
+        let root = self.shown_menu(menu);
         if self.owner_draws(menu, id) && self.menu_shows(root, id) {
             let call = super::pm_owner::OwnerCall { control: root, kind: super::pm_owner::OwnerCallKind::DrawMenuItem { id, hilite: None } };
             if !self.owner_calls.contains(&call) { self.queue_owner_call(call); }
         }
+    }
+
+    /// The menu that shows what `menu` stands for: a pull-down's handle that
+    /// the program shows as a pop-up menu itself, else its menu window.
+    fn shown_menu(&self, menu: u32) -> u32 {
+        if self.menu_is_popup(menu) { menu } else { self.menu_root(menu) }
     }
 
     /// Whether item `id` of menu `root` is to be seen: one of a bar, or in
@@ -411,9 +432,8 @@ impl WindowManager {
         }
         let face = self.menu_face(menu);
         let Some(parent) = item_along(list, above) else {
-            // (Not the line below the bar.)
             let r = bar_layout(list, face).items[last];
-            return Some((r.width() - MENU_BAR_ITEM_PAD, r.height() - super::menu_layout::BAR_LINE_H));
+            return Some(bar_item_size(&r));
         };
         let r = pulldown_layout(parent, face).items[last];
         Some((r.width() - 2, r.height()))
@@ -560,7 +580,7 @@ impl WindowManager {
         use super::pm_menubar::{cascade_chain, MenuMode, HOVER_ROW_KEY, MENU_MODE_KEY, OPEN_ITEM_KEY};
         let w = self.get_window(root)?;
         let state = |k| w.control_state.get(&k).copied().unwrap_or(0) as usize;
-        if let Some(&lit) = w.control_state.get(&POPUP_SELECTED_KEY) { return item_path(&w.menu_items, lit.checked_sub(1)? as u16, true); }
+        if let Some(&lit) = w.control_state.get(&POPUP_SELECTED_KEY) { return item_path(self.menu_list(root)?, lit.checked_sub(1)? as u16, true); }
         let chain = cascade_chain(&w.control_state);
         if let Some(m) = w.control_state.get(&MENU_MODE_KEY).copied().and_then(MenuMode::decode) {
             let m = m.with_chain(&chain);
@@ -754,11 +774,11 @@ impl Loader {
             }
             MM_SETITEMATTR => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
-                let done = wm.menu_list_mut(menu).is_some_and(|l| set_attr(l, id, deep, mp2 as u16, (mp2 >> 16) as u16));
+                let changed = wm.menu_list_mut(menu).and_then(|l| set_attr(l, id, deep, mp2 as u16, (mp2 >> 16) as u16));
                 // "When the checked attribute of an owner-drawn menu item
                 // changes, the system sends a WM_DRAWITEM message".
-                if done { wm.draw_owned_item(menu, id); }
-                done
+                if changed == Some(true) { wm.draw_owned_item(menu, id); }
+                changed.is_some()
             }
             MM_QUERYITEMTEXTLENGTH | MM_QUERYITEMTEXT => {
                 let text = {
@@ -785,12 +805,16 @@ impl Loader {
                 if mp2 == 0 { return ok(false); }
                 let Some(text) = self.given_text(super::we_exec::message_pointer(2, mp2), cp) else { return ok(false) };
                 let mut wm = self.shared.window_mgr.lock_or_recover();
-                let done = wm.menu_list_mut(menu).is_some_and(|l| {
-                    let Some(path) = item_path(l, id, true) else { return false };
-                    item_at(l, &path).map(|i| i.text = text).is_some()
+                let changed = wm.menu_list_mut(menu).and_then(|l| {
+                    let path = item_path(l, id, true)?;
+                    item_at(l, &path).map(|i| {
+                        let is_new = i.text != text;
+                        i.text = text;
+                        is_new
+                    })
                 });
-                if done { wm.draw_owned_item(menu, id); }
-                done
+                if changed == Some(true) { wm.draw_owned_item(menu, id); }
+                changed.is_some()
             }
             MM_ITEMPOSITIONFROMID => {
                 let wm = self.shared.window_mgr.lock_or_recover();
@@ -823,20 +847,22 @@ impl Loader {
                 b.extend_from_slice(&sub.to_le_bytes());
                 // hItem at the program's width, whole (ADR-0214).
                 b.extend_from_slice(&handle.to_le_bytes()[..self.menuitem_size() - MENUITEM_HANDLE]);
-                self.write_bytes_at(super::we_exec::message_pointer(2, mp2), &b).is_some()
+                // (It asks only: nothing of the menu changed.)
+                return ok(self.write_bytes_at(super::we_exec::message_pointer(2, mp2), &b).is_some());
             }
             MM_INSERTITEM => return Some(ApiResult::Normal(self.menu_insert_item(menu, message_pointer(1, mp1), message_pointer(2, mp2), cp))),
             MM_SETITEM => self.menu_set_item(menu, deep, message_pointer(2, mp2)),
             MM_SETITEMHANDLE => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
-                let done = wm.menu_list_mut(menu).is_some_and(|l| {
-                    let Some(path) = item_path(l, id, true) else { return false };
-                    // The program's value as given, a WE program's whole
-                    // (ADR-0214).
-                    item_at(l, &path).map(|i| i.handle = super::we_exec::message_value(2, mp2)).is_some()
+                // The program's value as given, a WE program's whole
+                // (ADR-0214).
+                let handle = super::we_exec::message_value(2, mp2);
+                let changed = wm.menu_list_mut(menu).and_then(|l| {
+                    let path = item_path(l, id, true)?;
+                    item_at(l, &path).map(|i| std::mem::replace(&mut i.handle, handle) != handle)
                 });
-                if done { wm.draw_owned_item(menu, id); }
-                done
+                if changed == Some(true) { wm.draw_owned_item(menu, id); }
+                changed.is_some()
             }
             MM_SELECTITEM => return ok(self.menu_select_item(root, id, root_deep, (mp2 >> 16) as u16 != 0)),
             MM_QUERYSELITEMID => {
@@ -918,7 +944,8 @@ impl Loader {
         let Some(path) = item_path(l, id, deep) else { return false };
         let Some(item) = item_at(l, &path) else { return false };
         // Another thing to draw: its owner is asked again.
-        if (item.style, item.handle) != (style, handle) { (item.picture, item.measured) = (None, None); }
+        if (item.style, item.handle) != (style, handle) { (item.picture, item.measured, item.drawn_at) = (None, None, None); }
+        let is_marked_anew = item.attr != attr;
         (item.style, item.attr, item.handle) = (style, attr, handle);
         // Its submenu goes when another comes, or none is left to it; one
         // the program has the window of lives on there.
@@ -933,6 +960,7 @@ impl Loader {
             && let Some(item) = item_path(l, id, deep).and_then(|path| item_at(l, &path)) { item.children = c; }
         if given && wm.is_loose_menu(sub, root) { wm.adopt_submenu(sub, root, id); }
         wm.prune_pulldown_handles(root);
+        if is_marked_anew { wm.draw_owned_item(menu, id); }
         true
     }
 
@@ -1092,7 +1120,7 @@ mod tests {
     }
 
     /// The owner of a menu bar measures each item it draws once, and draws
-    /// it; asked again, only those without a picture.
+    /// it; asked again, only those it was not asked about.
     #[test]
     fn the_owner_is_asked_about_the_bar_items_it_draws() {
         use super::super::pm_owner::OwnerCallKind::{DrawMenuItem, MeasureMenuItem};
@@ -1110,8 +1138,8 @@ mod tests {
         assert_eq!(asked(&mut wm, true), [MeasureMenuItem { id: 1 }, one, three]);
         let bar = &mut wm.get_window_mut(menu).unwrap().menu_items;
         bar[0].measured = Some((9, 9));
-        let (w, h) = wm.owner_item_size(menu, 3).map(|(w, h)| (w as u32, h as u32)).unwrap();
-        wm.get_window_mut(menu).unwrap().menu_items[2].picture = Some(MenuPicture::new(w, h, vec![0; (w * h) as usize]));
+        let size = wm.owner_item_size(menu, 3);
+        wm.get_window_mut(menu).unwrap().menu_items[2].drawn_at = size;
         assert_eq!(asked(&mut wm, false), [one]);
         assert_eq!(asked(&mut wm, true), [one, three]);
         // A taller item comes: what was drawn for lower ones is asked for again.
@@ -1227,11 +1255,12 @@ mod tests {
     #[test]
     fn attributes_are_set_under_their_mask_and_validity_follows_the_bar_item() {
         let mut b = bar();
-        assert!(set_attr(&mut b, 11, true, MIA_CHECKED | MIA_DISABLED, MIA_CHECKED));
+        assert_eq!(set_attr(&mut b, 11, true, MIA_CHECKED | MIA_DISABLED, MIA_CHECKED), Some(true));
+        assert_eq!(set_attr(&mut b, 11, true, MIA_CHECKED, MIA_CHECKED), Some(false), "as it was");
         assert_eq!(b[0].children[0].attr, MIA_CHECKED);
-        assert!(set_attr(&mut b, 11, true, MIA_CHECKED, 0));
+        assert_eq!(set_attr(&mut b, 11, true, MIA_CHECKED, 0), Some(true));
         assert_eq!(b[0].children[0].attr, 0, "only the masked bits change");
-        assert!(!set_attr(&mut b, 11, false, MIA_CHECKED, MIA_CHECKED), "not found without submenus");
+        assert_eq!(set_attr(&mut b, 11, false, MIA_CHECKED, MIA_CHECKED), None, "not found without submenus");
         assert!(is_valid(&b, 12, true));
         assert!(!is_valid(&b, 21, true), "its bar item is disabled");
         assert!(!is_valid(&b, 99, true));

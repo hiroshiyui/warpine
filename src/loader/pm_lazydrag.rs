@@ -198,6 +198,7 @@ impl WindowManager {
             self.abandon_lazy_drag();
         }
         self.drag.forget_heard(pdinfo);
+        self.drag.left_to_target.remove(&pdinfo);
         self.drag.infos.remove(&pdinfo).is_some()
     }
 

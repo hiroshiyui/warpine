@@ -1213,11 +1213,7 @@ impl Loader {
             }
             // No target left to render the files: the source hears that
             // this item and the rest failed.
-            ChainThen::DropFileError { pdinfo, item, .. } => {
-                self.fail_drop_items_from(pdinfo, item);
-                ChainEnd::Return(0)
-            }
-            ChainThen::DropRender { hwnd, pdinfo, item, .. } => {
+            ChainThen::DropFileError { hwnd, pdinfo, item, .. } | ChainThen::DropRender { hwnd, pdinfo, item, .. } => {
                 self.give_up_drop(hwnd, pdinfo, item);
                 ChainEnd::Return(0)
             }

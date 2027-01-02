@@ -537,6 +537,9 @@ pub struct DragTable {
     /// the first of the source and the target to free one only lets go of
     /// it, the second frees it.
     help_holds: std::collections::HashSet<u32>,
+    /// `DRAGINFO`s dropped on a window of this program whose `DrgDragFiles`
+    /// window went before the conversation's end: the target's to free.
+    pub(super) left_to_target: std::collections::HashSet<u32>,
     /// `DRAGINFO`s that queued `DM_DRAGLEAVE`s still name
     /// ([`Loader::leave_later`]).
     late_leaves: HashMap<u32, LateLeaves>,
@@ -770,6 +773,19 @@ impl DragTable {
 
     /// Whether `pdinfo` is what is dragged now.
     pub(super) fn is_dragged(&self, pdinfo: u32) -> bool { self.session.is_some_and(|s| s.pdinfo == pdinfo) }
+
+    /// `source` drags `pdinfo`, or drops it just now (tests).
+    #[cfg(test)]
+    pub(super) fn begin_for_test(&mut self, source: u32, pdinfo: u32, is_drop: bool) {
+        self.session = Some(DragSession { source, pdinfo, button: 2, target: 0, reply: 0, never: false, default_op: DO_DEFAULT,
+                                          pointer: 0, tid: 0, target_pid: 0, awaiting: false, files: true });
+        self.run = DragRun { active: is_drop, stage: if is_drop { DRAG_STAGE_DROP } else { DRAG_STAGE_OVER }, ..DragRun::default() };
+    }
+
+    /// Whether `pdinfo` is dragged and was not dropped yet.
+    pub(super) fn is_before_drop(&self, pdinfo: u32) -> bool {
+        self.is_dragged(pdinfo) && !(self.run.active && self.run.stage == DRAG_STAGE_DROP)
+    }
 
     /// The queued `DM_DRAGLEAVE` for `pdinfo` is about to run.
     pub fn late_leave_runs(&mut self, pdinfo: u32) {
@@ -1195,7 +1211,7 @@ impl Loader {
         self.drag_files_begin(window, pdinfo);
         let r = self.start_drag(vcpu, hwnd, pdinfo, vk, Some(hptr), DragPicture::default());
         // Refused: the DRAGINFO and the window go (again: no harm).
-        if matches!(r, ApiResult::Normal(0)) { self.drag_files_over(pdinfo, false); }
+        if matches!(r, ApiResult::Normal(0)) { self.drag_files_over(pdinfo, None); }
         r
     }
 
@@ -1605,15 +1621,14 @@ impl Loader {
     }
 
     /// Post `DM_RENDERCOMPLETE` with the record at `p` to window `client`
-    /// that sent it. Another program's: this one is done with it.
-    pub(super) fn tell_render_complete(&self, tid: u32, client: u32, p: u32, flags: u32) {
+    /// that sent it.
+    pub(super) fn tell_render_complete(&self, client: u32, p: u32, flags: u32) {
         self.drg_transfer_reset(DM_RENDERCOMPLETE, p);
         if !self.shared.window_mgr.lock_or_recover().is_foreign(client) {
             self.post_to_window(client, DM_RENDERCOMPLETE, p, flags);
             return;
         }
         self.tell_window(client, DM_RENDERCOMPLETE, self.transfer_for_sender(p), flags);
-        let _ = self.drg_free_dragtransfer(tid, p);
     }
 
     /// A target is done with the drop of `pdinfo`: it deletes the items'
@@ -1625,7 +1640,7 @@ impl Loader {
         let source = self.drag_header(pdinfo).map_or(0, |h| h.hwnd_source);
         let is_freed = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            let is_ours = wm.drag.in_drag(pdinfo) || source != 0 && !wm.is_foreign(source);
+            let is_ours = wm.drag.in_drag(pdinfo) || source != 0 && !wm.is_foreign(source) && !wm.drag.left_to_target.contains(&pdinfo);
             !is_ours && wm.forget_draginfo(pdinfo)
         };
         if is_freed { self.drag_block_free(pdinfo); }
@@ -1931,6 +1946,21 @@ impl Loader {
         self.shared.window_mgr.lock_or_recover().drag.transfers.iter()
             .find(|&(&b, &n)| pdxfer >= b && pdxfer < b.saturating_add(n * one))
             .map(|(&b, _)| b)
+    }
+
+    /// The `DRAGTRANSFER` array the record at `p` lies in: one of this
+    /// process's (a copy of another width's array too), or another
+    /// program's in the session's arena that this process holds.
+    pub(super) fn transfer_array(&self, p: u32) -> Option<std::ops::Range<u32>> {
+        if let Some(start) = self.transfer_block(p) {
+            let n = self.shared.window_mgr.lock_or_recover().drag.transfers.get(&start).copied()?;
+            return Some(start..start.saturating_add(n.saturating_mul(self.dragtransfer_size())));
+        }
+        if !in_arena(p) { return None; }
+        let me = self.shared.process_id();
+        self.shared.with_arena_table(|t, _, _| {
+            t.containing(p - super::constants::SHARED_ARENA_BASE).filter(|b| b.held_by(me)).map(|b| b.addr()..b.addr().saturating_add(b.size))
+        }).ok().flatten()
     }
 
     /// A `DRAGTRANSFER`'s size at this program's width (round nine W4).
@@ -2404,7 +2434,7 @@ impl Loader {
         // DrgDragFiles says that the drag began; its DRAGINFO goes with the
         // conversation after the drop, whose strings are the target's.
         if let Some(s) = session.filter(|s| s.files) {
-            self.drag_files_over(s.pdinfo, result != 0);
+            self.drag_files_over(s.pdinfo, (result != 0).then_some(s.target_pid));
             return ApiResult::Normal(1);
         }
         ApiResult::Normal(result)
@@ -3049,12 +3079,15 @@ mod tests {
         let (_frame, client, _cnr) = desk(&l);
         let pd = ok(l.drg_alloc_draginfo(0, 3));
         l.write_out::<u32>(pd.wrapping_add(DI_HWND_SOURCE), client);
+        let name = l.hstr_add(0, b"A.TXT").unwrap();
+        l.write_out::<u32>(pd.wrapping_add(DRAGINFO_SIZE + DIT_TARGET), name);
         let then = ChainThen::DropFileError { hwnd: client, pdinfo: pd, item: 1, tries: 0 };
         l.let_go(left_chain(Box::new(CallChain::new(0, Vec::new(), false, then))));
         let wm = l.shared.window_mgr.lock_or_recover();
         let mq = wm.get_mq(wm.thread_queue(0).unwrap()).unwrap();
         let told = mq.lock_or_recover().messages.iter().filter(|m| m.msg == DM_ENDCONVERSATION && m.mp2 == DMFL_TARGETFAIL).count();
         assert_eq!(told, 2, "the second and the third");
+        assert!(wm.drag.strings.is_empty(), "the drop is over: its strings went");
     }
 
     #[test]
@@ -4182,6 +4215,8 @@ mod tests {
                     let (told, _) = run(&l, l.dispatch_builtin_control(window, DM_ENDCONVERSATION, i, DMFL_TARGETSUCCESSFUL), &|_| 0);
                     assert_eq!(told.len(), 1, "DM_DRAGFILECOMPLETE");
                 }
+                assert_eq!(ok(l.drg_access_draginfo(0, pd)), 1, "under the target that is telling so");
+                ok(l.dispatch_builtin_control(window, WM_CLOSE, 0, 0));
             }
             assert_eq!(ok(l.drg_access_draginfo(0, pd)), 0, "its DRAGINFO goes with the conversation");
         }

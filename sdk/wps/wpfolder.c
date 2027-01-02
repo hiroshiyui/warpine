@@ -969,8 +969,12 @@ static MRESULT view_drag( WPFolder *folder, HWND cnr, USHORT code, PCNRDRAGINFO 
             _wpSetNextIconPos( folder, &at );
         }
         for( i = 0; i < n; i++ ) {
-            LONG rc = LONGFROMMR( _wpDrop( target, cnr, pdi, DrgQueryDragitemPtr( pdi, i ) ) );
-            if( rc == RC_DROP_DROPCOMPLETE || rc == RC_DROP_ERROR ) break;
+            PDRAGITEM it = DrgQueryDragitemPtr( pdi, i );
+            LONG      rc = LONGFROMMR( _wpDrop( target, cnr, pdi, it ) );
+            /* A file still to come ends its own (wpdrag.c). */
+            if( rc != RC_DROP_RENDERING ) wrp_wps_end_conversation( it, rc != RC_DROP_ERROR );
+            if( rc != RC_DROP_DROPCOMPLETE && rc != RC_DROP_ERROR ) continue;
+            while( ++i < n ) wrp_wps_end_conversation( DrgQueryDragitemPtr( pdi, i ), rc == RC_DROP_DROPCOMPLETE );
         }
         if( target == (WPObject *)folder ) _wpSetNextIconPos( folder, NULL );
         DrgDeleteDraginfoStrHandles( pdi );

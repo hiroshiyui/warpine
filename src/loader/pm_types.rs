@@ -1535,6 +1535,8 @@ impl WindowManager {
         self.defer_notices(vcpu);
         self.interest_asked.remove(&vcpu);
         self.enums.forget_thread(vcpu);
+        self.help.ddf.forget_thread(vcpu);
+        self.help_views.forget_thread(vcpu);
         self.find_word.remove(&vcpu);
         if self.playback.playing == Some(vcpu) { self.playback.playing = None; }
         if self.playback.peek_played == Some(vcpu) { self.playback.peek_played = None; }

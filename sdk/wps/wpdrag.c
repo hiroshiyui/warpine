@@ -29,6 +29,7 @@ typedef struct {
     HWND      source;   /* DRAGITEM's hwndItem and ulItemID */
     ULONG     item;
     PDRAGTRANSFER transfer;  /* what the source was asked with, or NULL */
+    ULONG     dir;      /* how much of `path` is the folder and a backslash */
     char      path[CCHMAXPATH];
 } RENDER;
 
@@ -37,6 +38,16 @@ typedef struct {
 BOOL wrp_wps_is_rendered_by_source( PDRAGITEM it )
 {
     return( it && it->hwndItem && !it->hstrSourceName && DrgVerifyRMF( it, "DRM_OS2FILE", NULL ) );
+}
+
+/* The source of `it` hears that its target is done with it: one that waits
+ * for that has a window and the names of the drag until then. Nobody waits
+ * for the items of a Workplace view, whose hwndItem is its container. */
+void wrp_wps_end_conversation( PDRAGITEM it, BOOL is_taken )
+{
+    if( it && it->hwndItem )
+        WinPostMsg( it->hwndItem, DM_ENDCONVERSATION, MPFROMLONG( it->ulItemID ),
+                    MPFROMLONG( is_taken ? DMFL_TARGETSUCCESSFUL : DMFL_TARGETFAIL ) );
 }
 
 static void free_transfer( PDRAGTRANSFER t )
@@ -57,10 +68,9 @@ static void forget_render( RENDER *r )
  * for, when the user chose that, but in the same folder. */
 static void take_rendered_name( RENDER *r )
 {
-    char  path[CCHMAXPATH];
-    ULONG dir = (ULONG)( strrchr( r->path, '\\' ) - r->path ) + 1;
+    char path[CCHMAXPATH];
     if( !DrgQueryStrName( r->transfer->hstrRenderToName, sizeof( path ), path ) ) return;
-    if( strnicmp( path, r->path, dir ) == 0 && path[dir] && !strpbrk( path + dir, "\\/:" ) ) strcpy( r->path, path );
+    if( strnicmp( path, r->path, r->dir ) == 0 && wrp_wps_is_plain_name( path + r->dir ) ) strcpy( r->path, path );
 }
 
 /* The source is done: the file's object made and shown, the source told. */
@@ -94,20 +104,16 @@ static MRESULT EXPENTRY render_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp
     return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
 }
 
-/* The file's name in the folder: the one its source suggests. */
-static BOOL target_path( WPFolder *folder, PDRAGITEM it, char *path )
+/* The file's name in the folder: the one its source suggests, numbered
+ * where the folder has a file of that name, as its own copies are. */
+static BOOL target_path( WPFolder *folder, PDRAGITEM it, RENDER *r )
 {
-    char  name[CCHMAXPATH];
-    ULONG n;
-    if( !it->hstrTargetName || !DrgQueryStrName( it->hstrTargetName, sizeof( name ), name ) || !*name ) return( FALSE );
+    char name[CCHMAXPATH], chosen[CCHMAXPATH];
+    if( !it->hstrTargetName || !DrgQueryStrName( it->hstrTargetName, sizeof( name ), name ) ) return( FALSE );
     /* A name, not a path to somewhere else. */
-    if( strpbrk( name, "\\/:" ) ) return( FALSE );
-    if( !_wpQueryFilename( (WPFileSystem *)folder, path, TRUE ) ) return( FALSE );
-    n = (ULONG)strlen( path );
-    if( !n ) return( FALSE );
-    if( n + strlen( name ) + 2 > CCHMAXPATH ) return( FALSE );
-    if( path[n - 1] != '\\' ) strcat( path, "\\" );
-    strcat( path, name );
+    if( !wrp_wps_is_plain_name( name ) ) return( FALSE );
+    if( !wrp_wps_free_name_in( folder, name, ( it->fsControl & DC_CONTAINER ) != 0, FALSE, chosen, r->path ) ) return( FALSE );
+    r->dir = (ULONG)( strlen( r->path ) - strlen( chosen ) );
     return( TRUE );
 }
 
@@ -122,7 +128,7 @@ BOOL wrp_wps_ask_to_render( WPFolder *folder, HWND cnr, PDRAGITEM it, USHORT op 
     HWND          hwnd;
     BOOL          is_coming;
     if( !( r = (RENDER *)calloc( 1, sizeof( *r ) ) ) ) return( FALSE );
-    if( !target_path( folder, it, r->path ) ) {
+    if( !target_path( folder, it, r ) ) {
         free( r );
         return( FALSE );
     }

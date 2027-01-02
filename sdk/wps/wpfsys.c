@@ -521,6 +521,17 @@ static ULONG process_cp( void )
     return( cp[0] );
 }
 
+/* A file's name, in the process's codepage: not empty, and nothing in it
+ * that a name cannot have, such as the folder of a path. */
+BOOL wrp_wps_is_plain_name( const char *name )
+{
+    char usable[MAX_PATH];
+    if( !*name || strlen( name ) >= sizeof( usable ) ) return( FALSE );
+    strcpy( usable, name );
+    wrp_wps_usable_name( usable, process_cp() );
+    return( strcmp( usable, name ) == 0 && strcmp( name, "." ) != 0 && strcmp( name, ".." ) != 0 );
+}
+
 /* The file renamed to the title (unusable characters as '_'), then the
  * title set (saved: .LONGNAME when it differs from the name). */
 SOM_Scope BOOL SOMLINK wpfs_wpSetTitleAndRenameFile( WPFileSystem *somSelf, PSZ pszNewTitle, ULONG fConfirmations )
@@ -888,7 +899,7 @@ static BOOL numbered_name( const char *name, ULONG n, BOOL dir, char *out, size_
  * to `chosen` (MAX_PATH), its qualified path to `path` (MAX_PATH); with
  * `sanitize`, the path has the name's unusable characters as '_' (a title
  * made a name). FALSE without a folder, or when nothing free fits. */
-static BOOL free_name_in( WPFolder *Folder, const char *name, BOOL dir, BOOL sanitize, char *chosen, char *path )
+BOOL wrp_wps_free_name_in( WPFolder *Folder, const char *name, BOOL dir, BOOL sanitize, char *chosen, char *path )
 {
     ULONG n;
     for( n = 1; n <= MAX_NUMBERED; n++ ) {
@@ -910,7 +921,7 @@ static BOOL free_name_in( WPFolder *Folder, const char *name, BOOL dir, BOOL san
  * title (its unusable characters as '_'), made as the Reference's
  * wpclsNew makes an object, its state written to its EAs and the object
  * added to the folder's content. A title the folder has a name for is
- * numbered, "Title (2)" (free_name_in), the title with it. NULL without a
+ * numbered, "Title (2)" (wrp_wps_free_name_in), the title with it. NULL without a
  * folder, or when the file cannot be made or its setup fails (the file
  * goes). */
 SOM_Scope WPObject *SOMLINK wpfsM_wpclsNew( M_WPFileSystem *somSelf, PSZ pszTitle, PSZ pszSetupEnv,
@@ -922,7 +933,7 @@ SOM_Scope WPObject *SOMLINK wpfsM_wpclsNew( M_WPFileSystem *somSelf, PSZ pszTitl
     BOOL          taken = FALSE;
     given = ( pszTitle && *pszTitle ) ? pszTitle : _wpclsQueryTitle( somSelf );
     if( !given || !*given || strlen( given ) >= WP_MAX_TITLE ) return( 0 );
-    if( !free_name_in( Folder, given, _somDescendedFrom( somSelf, _WPFolder ), TRUE, title, path )
+    if( !wrp_wps_free_name_in( Folder, given, _somDescendedFrom( somSelf, _WPFolder ), TRUE, title, path )
         || strlen( title ) >= WP_MAX_TITLE ) return( 0 );
     if( _somDescendedFrom( somSelf, _WPFolder ) ) {
         if( DosCreateDir( path, NULL ) != NO_ERROR ) return( 0 );
@@ -1000,7 +1011,9 @@ static BOOL path_in( WPFolder *Folder, const char *name, char *out )
     size_t len, n = strlen( name );
     if( !Folder || !_somIsA( Folder, _WPFolder ) || !_wpQueryRealName( Folder, dir, &cb, TRUE ) ) return( FALSE );
     len = strlen( dir );
-    if( len && dir[len - 1] == '\\' ) len--;
+    /* A drive's root has the backslash; the last byte of another folder's
+     * name may be half a character. */
+    if( len == sizeof( "C:\\" ) - 1 && dir[len - 1] == '\\' ) len--;
     if( len + 1 + n >= MAX_PATH ) return( FALSE );
     memcpy( out, dir, len );
     out[len] = '\\';
@@ -1036,7 +1049,7 @@ static BOOL copy_tree( const char *src, const char *dst )
 /* The file copied into Folder under its name (DosCopy: its EAs go with
  * it), or a directory with everything in it (copy_tree), its object given
  * this one's state. A name the folder has is numbered, "Name (2).ext"
- * (free_name_in). Not a folder into itself. */
+ * (wrp_wps_free_name_in). Not a folder into itself. */
 SOM_Scope WPObject *SOMLINK wpfs_wpCopyObject( WPFileSystem *somSelf, WPFolder *Folder, BOOL fLock )
 {
     WPFileSystemData *somThis = WPFileSystemGetData( somSelf );
@@ -1044,7 +1057,7 @@ SOM_Scope WPObject *SOMLINK wpfs_wpCopyObject( WPFileSystem *somSelf, WPFolder *
     WPObject         *copy;
     if( ( _wpQueryStyle( somSelf ) & OBJSTYLE_NOCOPY ) || !_realName ) return( 0 );
     BOOL              dir = _somIsA( somSelf, _WPFolder );
-    if( !free_name_in( Folder, last_part( _realName ), dir, FALSE, name, dest ) ) return( 0 );
+    if( !wrp_wps_free_name_in( Folder, last_part( _realName ), dir, FALSE, name, dest ) ) return( 0 );
     if( dir ) {
         /* Not into itself: dest's folder is the directory or under it. */
         if( under( dest, _realName ) || !copy_tree( _realName, dest ) ) return( 0 );

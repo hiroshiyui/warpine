@@ -432,6 +432,8 @@ pub struct HelpView {
     pub asks: std::collections::VecDeque<super::help_ask::Ask>,
     /// A question was sent and not answered yet.
     pub asking: Option<super::help_ask::Ask>,
+    /// The thread that asks it.
+    pub asking_thread: u32,
     pub showing: u32,
 }
 
@@ -668,6 +670,15 @@ impl HelpViews {
 
     pub fn forget_windows(&mut self, doomed: &[u32]) {
         self.views.retain(|h, _| !doomed.contains(h));
+    }
+
+    /// Thread `tid` ended, maybe in a question: a page that waits for its
+    /// answer would never ask again.
+    pub fn forget_thread(&mut self, tid: u32) {
+        for v in self.views.values_mut().filter(|v| v.asking.is_some() && v.asking_thread == tid) {
+            v.asks.clear();
+            v.asking = None;
+        }
     }
 }
 

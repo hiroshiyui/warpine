@@ -229,6 +229,8 @@ BOOL      wrp_wps_print_text( PPRINTDEST pd, const char *path, const char *title
 void      wrp_wps_lead_bytes( ULONG cp, UCHAR *lead );
 ULONG     wrp_wps_character( const char *s, ULONG left, ULONG cp, const UCHAR *lead, LONG *columns );
 void      wrp_wps_usable_name( char *name, ULONG cp );
+BOOL      wrp_wps_is_plain_name( const char *name );
+BOOL      wrp_wps_free_name_in( WPFolder *Folder, const char *name, BOOL dir, BOOL sanitize, char *chosen, char *path );
 /* The next printed line of `text` (`len` bytes, codepage `cp`), of at most
  * `cols` columns: its bytes into `line` (512 of room), their number into
  * *n, what ended it into *end; the bytes of the text it took. */
@@ -463,6 +465,7 @@ void wrp_wps_close_programs( HWND frame );
 void wrp_wps_shut_down( HWND frame );
 /* What is asked of a drag's source (wpdrag.c). */
 BOOL  wrp_wps_is_rendered_by_source( PDRAGITEM it );
+void  wrp_wps_end_conversation( PDRAGITEM it, BOOL is_taken );
 BOOL  wrp_wps_ask_to_render( WPFolder *folder, HWND cnr, PDRAGITEM it, USHORT op );
 ULONG wrp_wps_ask_to_discard( PDRAGINFO pdi );
 BOOL  wrp_wps_prints_itself( PDRAGITEM it );

@@ -125,6 +125,11 @@ impl DdfTexts {
         Some(DdfPart { lines, fonts, pictures })
     }
 
+    /// Thread `tid` ended: its questions have no answer.
+    pub(super) fn forget_thread(&mut self, tid: u32) {
+        while let Some(id) = self.questions.iter().rev().find(|q| q.tid == tid).map(|q| q.id) { self.answered(id, 0); }
+    }
+
     /// The help instances `doomed` are gone.
     pub(super) fn forget_windows(&mut self, doomed: &[u32]) {
         self.texts.retain(|_, t| !doomed.contains(&t.help));

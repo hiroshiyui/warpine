@@ -142,11 +142,13 @@ impl<'a> LoadSet<'a> {
                 match above.pop() { Some(importing) => now = importing, None => return Ok(now.found) }
                 continue;
             };
-            if let Some(loaded) = self.hold(&name) {
-                now.found.push((name, loaded));
-            } else if let Some(m) = self.modules.iter_mut().find(|m| m.dll.name == name) {
+            // This load's own first: a module loaded by its path, and what
+            // it imports, mean one another, not an older one of that name.
+            if let Some(m) = self.modules.iter_mut().find(|m| m.dll.name == name) {
                 m.dll.ref_count += 1;
                 now.found.push((name, m.dll.handle));
+            } else if let Some(loaded) = self.hold(&name) {
+                now.found.push((name, loaded));
             } else if let Some(file) = self.loader.find_dll_path(&name) {
                 let at = self.map(&name, &file, now.importer)
                     .map_err(|e| self.told(now.importer, of_import(&self.name_of(now.importer), &name, e)))?;
@@ -573,6 +575,29 @@ mod tests {
         let mut modules = l.shared.dll_mgr.lock_or_recover();
         assert_eq!(modules.take_pending_init().len(), LONG);
         assert!(modules.find_by_name(&format!("L{:04}", LONG - 1)).is_some());
+    }
+
+    /// A pair loaded by its path, while an older module of the one's name is
+    /// there: the two mean one another (code review 2027-01-02: the second
+    /// was given the older one).
+    #[test]
+    fn a_pair_loaded_by_its_path_is_linked_to_itself() {
+        let Some((l, dir)) = beside_a_pair(|_| ()) else { return };
+        let old = dir.path().join("OLD");
+        std::fs::create_dir(&old).unwrap();
+        let mut file = std::fs::read(dir.path().join("paira.dll")).unwrap();
+        let at = file.windows(6).position(|w| w == b"\x05PAIRB").expect("its import") + 1;
+        file[at..at + 5].copy_from_slice(b"NOPEB");
+        std::fs::write(old.join("PAIRA.DLL"), file).unwrap();
+        let mount = crate::loader::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap();
+        l.shared.drive_mgr.lock_or_recover().mount(2, Box::new(mount));
+        let older = load(&l, "C:\\OLD\\PAIRA.DLL").expect("loads");
+        let newer = load(&l, "C:\\PAIRA.DLL").expect("loads");
+        assert_ne!(older, newer);
+        let modules = l.shared.dll_mgr.lock_or_recover();
+        let b = modules.find_by_name("PAIRB").expect("loaded");
+        assert_eq!(b.imports, [newer]);
+        assert_eq!(modules.find_by_handle(newer).unwrap().imports, [b.handle]);
     }
 
     /// What was loaded before keeps its uses when a load that imports it

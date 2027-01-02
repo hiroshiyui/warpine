@@ -54,9 +54,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **Right and Left in a menu with columns** go to the next column before they leave the menu.
 - **The menu inverts a highlighted item its program drew**, as the PM Reference says, unless the program makes `fsAttribute` and `fsAttributeOld` of `OWNERITEM` equal: that tells it that the highlight is drawn.
 - **The files of `DrgDragFiles` with `fSourceRender` have no source name,** so that a target asks for them. A target that read them by name without asking gets none.
+- **A dropped file no longer replaces one of its name without a word,** whether the target or `DrgDragFiles` makes it: the program is asked (`DM_DRAGERROR`), and `DME_REPLACE` does it. A file that a folder has its source make gets a name of its own there, `NAME (2).EXT`.
+- **Programs of 0.9.0 and of this version do not run in one session.** End every Warpine program before you update.
 - `MLM_QUERYUNDO` answers what can be undone or redone, not 1.
 - `MM_INSERTITEM` and `MM_SETITEMTEXT` fail when the item's text is at a bad address. They made an item without a text.
-
 - **A frame passes the help manager's messages (`HM_…`) on to its client.** They ended at the frame, unless the client was the window the program named.
 
 ### Fixed
@@ -65,7 +66,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **`h_errno` in a program built with Open Watcom** read address 1 after a failed look-up: TCPIP32's `tcp_h_errno1` gave the number instead of its place.
 - **A program built with Warpine's SDK that used one of TCPIP32's own calls** got its next socket addresses in another layout.
 - **A negative number in a message of a WE program,** such as `LIT_END`, was refused by the built-in controls when C had widened it to 64 bits.
-- **The source of a drag in another program never heard `DM_ENDCONVERSATION`** from a `DrgAcceptDroppedFiles` window.
+- **The source of a drag in another program never heard `DM_ENDCONVERSATION`** from a `DrgAcceptDroppedFiles` window, nor from a folder, the Trash Bin or the LaunchPad.
+- **Several things dropped at once on the icon of the Trash Bin or the LaunchPad:** only the first was taken.
 - A control that another thread ended could still ask its owner for something.
 
 ## [0.9.0] - 2027-01-01

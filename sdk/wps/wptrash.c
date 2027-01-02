@@ -438,7 +438,7 @@ SOM_Scope MRESULT SOMLINK wptr_wpDrop( WPTrashBin *somSelf, HWND hwndCnr, PDRAGI
     if( !obj ) return( (MRESULT)RC_DROP_ERROR );
     ok = !wrp_wps_drag_is_foreign( pdrgInfo, pdrgItem ) && wrp_wps_trash_object( obj );
     if( awoken ) _wpUnlockObject( obj );
-    return( (MRESULT)( ok ? RC_DROP_DROPCOMPLETE : RC_DROP_ERROR ) );
+    return( (MRESULT)( ok ? RC_DROP_ITEMCOMPLETE : RC_DROP_ERROR ) );
 }
 
 /* Empty Trash Bin after Open. */

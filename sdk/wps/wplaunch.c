@@ -287,6 +287,7 @@ static MRESULT EXPENTRY drawer_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp
                 _wpAddToDrawer( lp, b, obj );
                 if( awoken ) _wpUnlockObject( obj );
             }
+            wrp_wps_end_conversation( DrgQueryDragitemPtr( di, i ), obj != NULL );
         }
         DrgDeleteDraginfoStrHandles( di );
         DrgFreeDraginfo( di );
@@ -536,16 +537,18 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         }
         for( i = 0; i < n; i++ ) {
             PDRAGITEM it = DrgQueryDragitemPtr( di, i );
-            if( prog ) _wpDrop( prog, NULLHANDLE, di, it );
-            else if( on_arrow && b < d->count ) {
+            LONG      rc = RC_DROP_ERROR;
+            if( !prog && on_arrow && b < d->count ) {
                 BOOL      awoken;
                 WPObject *obj = wrp_wps_drag_object( di, it, &awoken );
                 if( obj ) {
                     _wpAddToDrawer( lp, b, obj );
                     if( awoken ) _wpUnlockObject( obj );
+                    rc = RC_DROP_ITEMCOMPLETE;
                 }
             }
-            else _wpDrop( lp, NULLHANDLE, di, it );
+            else rc = LONGFROMMR( _wpDrop( prog ? prog : (WPObject *)lp, NULLHANDLE, di, it ) );
+            wrp_wps_end_conversation( it, rc != RC_DROP_ERROR );
         }
         if( prog ) _wpUnlockObject( prog );
         DrgDeleteDraginfoStrHandles( di );
@@ -832,7 +835,7 @@ SOM_Scope MRESULT SOMLINK wplp_wpDrop( WPLaunchPad *somSelf, HWND hwndCnr, PDRAG
     if( !obj ) return( (MRESULT)RC_DROP_ERROR );
     ok = _wpAddToLaunchPad( somSelf, obj );
     if( awoken ) _wpUnlockObject( obj );
-    return( (MRESULT)( ok ? RC_DROP_DROPCOMPLETE : RC_DROP_ERROR ) );
+    return( (MRESULT)( ok ? RC_DROP_ITEMCOMPLETE : RC_DROP_ERROR ) );
 }
 
 /* Its default view is the bar (OPEN_CONTENTS), not the Settings notebook

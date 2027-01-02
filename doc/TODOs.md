@@ -205,6 +205,7 @@ The object model is SOM (ADR-0127).
       its GUI thread sees only their pointer input; the desktop server would have to feed the source's program the moves and route `DM_*` as for `DrgDrag`, ADR-0057);
     - `CRA_PICKED` drawn (`CN_PICKUP` / `CN_DROPNOTIFY` are done, ADR-0045 addendum 2026-12-09): no public page shows how a picked record looks.
   - [ ] `DM_DRAGOVERNOTIFY` in a lazy drag.
+  - [ ] A program that dies in a conversation about a dragged file: the other one waits for its messages until it ends itself, and keeps the `DRAGINFO` and the conversation's window (`pm_dragfiles.rs`).
   - [ ] Host drop positions on real displays.
 - [ ] **Backgrounds and wallpapers, what is left** (ADR-0208)
   - [ ] JPEG pictures (no decoder is vendored).

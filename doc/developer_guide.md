@@ -4036,7 +4036,7 @@ IBM's own SOM 3.0 FTP directory (`ftp.software.ibm.com/publications/clubod/som30
   `WM_PICKUP` reaches `container_message`, which queues `CN_PICKUP` through `cnr_init_drag` (an `OwnerCallKind::InitDrag` with the `CNRDRAGINIT`); `lazy_drag_step` calls `drag_step` with `lazy` set, so a container's `DM_DROP` becomes `CN_DROPNOTIFY` with a three-word `CNRLAZYDRAGINFO` block (the container as `hwndTarget`).
 - **Scripts:**
   `rdrag X1 Y1 X2 Y2` drags with the right button (`gui_script.rs`, `Input::MouseDrag { button, .. }`); `ctrl+rdrag …` holds modifiers until the release (`push_with_mods_until`); `drop X Y PATH` drops a host file (`Input::Drop`).
-- **Conversations about files** (`pm_dragfiles.rs`): a `#DragFiles` window answers for a `DrgDragFiles` drag, a `#DropFiles` window waits for the files of a drop on a `DrgAcceptDroppedFiles` window. Both are object windows of the thread that dragged or was dropped on, and go with the last file.
+- **Conversations about files** (`pm_dragfiles.rs`): a `#DragFiles` window answers for a `DrgDragFiles` drag, a `#DropFiles` window waits for the files of a drop on a `DrgAcceptDroppedFiles` window. Both are object windows of the thread that dragged or was dropped on, and go with the last file: by a `WM_CLOSE` to themselves, as the target that just ended the last conversation still uses the `DRAGINFO`.
   What the caller is asked runs as `ChainThen::DragFile`; what it does not answer, because it faulted, fails the file.
 - **`PRINTDEST`** (`pm_printdest.rs`): copied with its strings into a block of the session's arena, laid out for both widths, as the sender does not know the receiver's.
 - **Tests:**

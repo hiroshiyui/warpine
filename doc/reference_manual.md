@@ -1390,7 +1390,6 @@ A program names the calls it needs in its imports. When Warpine lacks one, or a 
   It may then work, or fail later and further from the cause.
 
 A program that can do without a call asks for it with `DosQueryProcAddr`, which finds only what is there, in every module. A stub is there: it answers, mostly with an error.
-Two DLLs that import from each other are not linked both ways: what the one loaded second needs of the first counts as missing.
 
 ## Implemented APIs
 
@@ -3631,7 +3630,8 @@ they are SOM classes in the SDK's `libwps.a`, linked into a program built with G
   `wpDrop(obj, hwndCnr, pInfo, pItem)` returns `RC_DROP_*`:
   a folder moves, copies or shadows the object into itself, takes a moved object's record out of the container it came from and shows the result in `hwndCnr` when that is a view of the folder, at `wpQueryNextIconPos`.
   A folder view starts a drag on `CN_INITDRAG` (`DrgDrag` with the object's icon; every selected record when the dragged one is selected) and answers `CN_DRAGOVER` / `CN_DROP` for the record under the pointer, or for the folder with the drop point as its next icon position.
-  A folder takes a file without a source name too, which its source makes there (`DM_RENDER`, `RC_DROP_RENDERING`), under the target name of the item, which may not be a path.
+  A folder takes a file without a source name too, which its source makes there (`DM_RENDER`, `RC_DROP_RENDERING`), under the target name of the item, numbered where the folder has that name; it may not be a path.
+  The Workplace Shell's views end the conversation about each item (`DM_ENDCONVERSATION`), also one that an earlier item's answer left out.
   The Trash Bin asks the source of items with the mechanism `DRM_DISCARD` once, with `DM_DISCARDOBJECT`, and a printer that of an item with `DRM_PRINT` or `DRM_PRINTOBJECT`, with `DM_PRINTOBJECT` and a `PRINTDEST`:
   `DRR_SOURCE` leaves it to the source, `DRR_TARGET` to the object dropped on, `DRR_ABORT` ends it. `DRR_*` and `RENDERFILE` are in the SDK's `os2/pmstddlg.h`.
   A program object (`WPProgram`) takes file system objects dropped on it (`DOR_DROP` with `DO_UNKNOWN`):
@@ -5437,9 +5437,10 @@ A file item is a `DRAGITEM` with the RMF `<DRM_OS2FILE,DRF_UNKNOWN>`, the file's
 - `DrgDragFiles(hwnd, apszFiles, apszTypes, apszTargets, cFiles, hptrDrag, vkTerminate, fSourceRender, ulRsvd)` drags such items, one per fully qualified file name (types and target names may be NULL), from window `hwnd` as `DrgDrag` does, with pointer `hptrDrag` over a target that accepts; it returns TRUE once the drag began, dropped or not.
   A file's type is the one given, else its `.TYPE` extended attribute's.
   After a drop the system speaks for the caller, by an object window the items name (`hwndItem`), until the target has ended every item's conversation; then the `DRAGINFO` is freed, and `DrgFreeDraginfo` of it changes nothing before.
-  - **The system makes the files** (`fSourceRender` FALSE): a target copies or moves them itself, by their names, or sends `DM_RENDER` and has it done. What cannot be made is told to the caller with `DM_DRAGERROR`, whose answer means what it does for `DrgAcceptDroppedFiles`. Of a file made under another name then, the target's `hstrRenderToName` says so.
+  Before the drop it gives no file away: `DM_RENDER` answers FALSE, `DM_ENDCONVERSATION` changes nothing.
+  - **The system makes the files** (`fSourceRender` FALSE): a target copies or moves them itself, by their names, or sends `DM_RENDER` and has it done. What cannot be made, or is there already, is told to the caller with `DM_DRAGERROR`, whose answer means what it does for `DrgAcceptDroppedFiles` (`DME_REPLACE` replaces the file). Of a file made under another name then, the target's `hstrRenderToName` says so.
   - **The caller makes them** (`fSourceRender` TRUE): the items have no source name, so a target has to ask. The caller is sent `DM_RENDERFILE` (mp1 a `RENDERFILE`: the window to answer, the source file's and the wanted file's string handles, whether it is to be moved).
-    TRUE: it will, and sends or posts `DM_FILERENDERED` to `hwndDragFiles` when the file is there (mp2 TRUE) or cannot be made (FALSE), at once or later. FALSE: the system makes the file.
+    TRUE: it will, and sends or posts `DM_FILERENDERED` to `hwndDragFiles` when the file is there (mp2 TRUE) or cannot be made (FALSE), at once or later; the `RENDERFILE` is there until then. FALSE: the system makes the file.
   - **The end of each file** is sent to the caller as `DM_DRAGFILECOMPLETE`: the source file's string handle, and `DF_SOURCE` with `DF_SUCCESSFUL` and `DF_MOVE`.
 - Host files dropped on the desktop (from a file manager; `drop X Y PATH` in a GUI script) reach the window under the pointer as the same items, with no source window (`hwndSource` NULLHANDLE):
   `DM_DRAGOVER`, then `DM_DROP` if it answers `DOR_DROP`, else `DM_DRAGLEAVE`. They run on the window's own thread, as messages sent from elsewhere.

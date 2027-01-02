@@ -97,6 +97,9 @@ impl Loader {
                 w.mle.margin_drag |= presses(msg);
                 return None;
             }
+            // A new press: the one before it is over, though its release went
+            // elsewhere (to a window that took the capture).
+            if presses(msg) { w.mle.margin_drag = false; }
             let dragging = w.mle.margin_drag || held;
             if releases(msg) { w.mle.margin_drag = false; }
             if dragging { return None; }
@@ -118,6 +121,8 @@ impl Loader {
             .map(|w| w.mle.margin_answered = true).is_some();
         if !there { return ChainEnd::Return(0); }
         let result = self.dispatch_builtin_control(hwnd, msg, mp1, mp2);
+        // For this message only, whoever answered it.
+        if let Some(w) = self.shared.window_mgr.lock_or_recover().get_window_mut(hwnd) { w.mle.margin_answered = false; }
         super::helpmgr::chain_end(result)
     }
 
@@ -213,6 +218,10 @@ mod tests {
             assert!(asked(&f.loader.dispatch_builtin_control(h, WM_BUTTON1UP, at(1, 42), 0)).is_none());
             assert!(asked(&f.loader.dispatch_builtin_control(h, WM_MOUSEMOVE, at(1, 42), 0)).is_some(), "asked again");
             assert!(asked(&f.loader.dispatch_builtin_control(h, WM_MOUSEMOVE, at(60, 40), 0)).is_none(), "in the text");
+            // A drag whose release another window got: the next press asks.
+            f.loader.mle_margin_answered(h, WM_BUTTON1DOWN, (at(1, 40), 0), false);
+            f.loader.shared.window_mgr.lock_or_recover().pressed_control = 0;
+            assert!(asked(&f.loader.dispatch_builtin_control(h, WM_BUTTON1DOWN, at(1, 40), 0)).is_some());
         });
     }
 

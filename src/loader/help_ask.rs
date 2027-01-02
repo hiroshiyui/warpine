@@ -140,7 +140,7 @@ impl Loader {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 let Some(v) = wm.help_views.get_mut(view).filter(|v| v.showing == showing) else { break };
                 let ask = v.asks.pop_front();
-                v.asking = ask;
+                (v.asking, v.asking_thread) = (ask, tid);
                 ask
             };
             let Some(ask) = ask else { break };
@@ -489,6 +489,25 @@ mod tests {
             c.steps.clear();
             c.returned(0, false);
             r = match d.l.finish_chain(&c) { ChainEnd::Next(c) => ApiResult::CallChain(c), other => panic!("{other:?}") };
+        }
+        assert!(d.is_idle());
+    }
+
+    /// A thread ends in its answer to a page's question: the page goes on
+    /// asking when the next one shows it (code review 2027-01-02).
+    #[test]
+    fn a_thread_that_ends_in_a_question_leaves_none() {
+        let d = desk();
+        d.l.shared.window_mgr.lock_or_recover().put_help_page(d.win, d.view, page(), true);
+        let first = d.l.help_page_shown(TID + 1, d.win, d.view, true, 77);
+        assert!(matches!(first, ApiResult::CallChain(_)));
+        {
+            let mut wm = d.l.shared.window_mgr.lock_or_recover();
+            wm.help.ddf.ask(TID + 1, d.help);
+            wm.forget_thread(TID);
+            assert!(wm.help_views.get(d.view).unwrap().asking.is_some(), "another thread's");
+            wm.forget_thread(TID + 1);
+            assert_eq!(wm.help.ddf.asking(TID + 1), 0);
         }
         assert!(d.is_idle());
     }

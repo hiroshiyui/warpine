@@ -1690,7 +1690,7 @@ static void trash_checks( void )
 #define RENDER_AT_ONCE 2            /* done before it answers, as MADE2.TXT */
 static struct {
     ULONG answer;                  /* to DM_RENDER, or a DRR_* value */
-    int   renders, ends, discards, prints;
+    int   renders, ends, taken, discards, prints;
     BOOL  got_file;                /* DM_ENDCONVERSATION said so */
     char  printer[64];
 } source;
@@ -1721,6 +1721,7 @@ static MRESULT EXPENTRY source_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp
     case DM_ENDCONVERSATION:
         source.ends++;
         source.got_file = LONGFROMMP( mp2 ) == DMFL_TARGETSUCCESSFUL;
+        if( source.got_file ) source.taken++;
         return( 0 );
     case DM_DISCARDOBJECT:
         source.discards++;
@@ -1793,6 +1794,14 @@ static void folder_asks_source( HAB hab, HWND from )
     check( "... made in the folder, an object of it, the source told", file_size( "WPSMADE\\MADE.TXT" ) == 18 && made
            && _wpQueryFolder( made ) == (WPFolder *)to && source.ends == 1 && source.got_file );
     if( made ) _wpUnlockObject( made );
+    /* Dropped once more, with the first one changed meanwhile. */
+    make_file( "WPSMADE\\MADE.TXT", "mine" );
+    source.ends = source.renders = 0;
+    dropped( to, pdi );
+    for( i = 0; i < 40 && !source.ends; i++ ) { pump( hab ); DosSleep( 25 ); }
+    check( "... made under a name of its own where the folder has one", source.renders == 1 && source.got_file
+           && file_size( "WPSMADE\\MADE.TXT" ) == 4 && file_size( "WPSMADE\\MADE (2).TXT" ) == 18 );
+    source.renders = 1;
     source.answer = RENDER_AT_ONCE;
     source.ends = 0;
     check( "... a source may be done before it answers", dropped( to, pdi ) == RC_DROP_RENDERING && source.renders == 2 );
@@ -1807,6 +1816,39 @@ static void folder_asks_source( HAB hab, HWND from )
     source.answer = TRUE;
     check( "... or suggests a path, not a name", pdi && dropped( to, pdi ) == RC_DROP_ERROR && source.renders == 3 && !exists( "OUT.TXT" ) );
     if( pdi ) drag_done( pdi );
+}
+
+/* A drop in a folder's view: the source hears of every item, whether it
+ * was taken, refused or not reached. */
+static void view_tells_source( HAB hab, HWND from )
+{
+    WPObject   *to = (WPObject *)_wpclsQueryFolder( _WPObject, "WPSMADE", FALSE );
+    HWND        view = to ? _wpOpen( to, NULLHANDLE, OPEN_CONTENTS, 0 ) : NULLHANDLE;
+    PDRAGINFO   pdi = DrgAllocDraginfo( 3 );
+    CNRDRAGINFO cdi;
+    char        here[CCHMAXPATH];
+    ULONG       i;
+    DosQueryPathInfo( ".", FIL_QUERYFULLNAME, here, sizeof( here ) );
+    if( here[strlen( here ) - 1] != '\\' ) strcat( here, "\\" );
+    make_file( "DROPONE.TXT", "one" );
+    if( !view || !pdi ) { check( "a view's drop: a view, a drag", FALSE ); return; }
+    for( i = 0; i < 3; i++ ) {
+        static const char *const names[] = { "DROPONE.TXT", "NO_SUCH.TXT", "DROPONE.TXT" };
+        PDRAGINFO one = drag_of( from, "<DRM_OS2FILE,DRF_TEXT>", here, names[i], names[i] );
+        DRAGITEM  it;
+        DrgQueryDragitem( one, sizeof( it ), &it, 0 );
+        DrgSetDragitem( pdi, &it, sizeof( it ), i );
+        DrgFreeDraginfo( one );
+    }
+    pdi->hwndSource = from;
+    pdi->usOperation = DO_COPY;
+    source.ends = source.taken = 0;
+    cdi.pDragInfo = pdi;
+    cdi.pRecord = NULL;
+    WinSendMsg( WinWindowFromID( view, FID_CLIENT ), WM_CONTROL, MPFROM2SHORT( 1, CN_DROP ), MPFROMP( &cdi ) );
+    for( i = 0; i < 40 && source.ends < 3; i++ ) { pump( hab ); DosSleep( 25 ); }
+    check( "a view's drop: the source hears of each item", source.ends == 3 && source.taken == 1 && exists( "WPSMADE\\DROPONE.TXT" ) );
+    WinSendMsg( WinWindowFromID( view, FID_CLIENT ), WM_CLOSE, 0, 0 );
 }
 
 /* The Trash Bin asks the source to discard what it dragged. */
@@ -1868,6 +1910,7 @@ static void source_checks( void )
     from = WinCreateWindow( HWND_DESKTOP, "DragSource", "", 0, 0, 0, 10, 10, NULLHANDLE, HWND_TOP, 0, NULL, NULL );
     if( from ) {
         folder_asks_source( hab, from );
+        view_tells_source( hab, from );
         trash_asks_source( from );
         printer_asks_source( from );
         WinDestroyWindow( from );

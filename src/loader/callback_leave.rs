@@ -372,7 +372,7 @@ impl Loader {
                 self.som_free_mem(block);
             }
             // The source hears that this item and the rest failed.
-            ChainThen::DropFileError { pdinfo, item, .. } => self.fail_drop_items_from(pdinfo, item),
+            ChainThen::DropFileError { hwnd, pdinfo, item, .. } => self.give_up_drop(hwnd, pdinfo, item),
             ChainThen::HelpAsked(asked) => self.help_ask_left(asked),
             ChainThen::DropRender { hwnd, pdinfo, item, .. } => self.give_up_drop(hwnd, pdinfo, item),
             ChainThen::DragFile { hwnd, item, ask } => self.drag_file_left(tid, hwnd, item, ask),
