@@ -9,6 +9,10 @@
 //! Every copy of its descriptor, in whatever process, has the same
 //! position, and a relative seek changes it in one step; no memory is
 //! mapped, and nothing another process does to the file can fault here.
+//! (In one step only where the kernel takes the file for a regular one,
+//! which it does when it is opened: one straight from `memfd_create` loses
+//! seeks made at the same time on some kernels from 6.13 on. So the counter
+//! is the memory file opened once more, through `/proc/self/fd`.)
 //!
 //! A peer that is none of Warpine's can make the count wrong. Only the
 //! `DosResetBuffer` of its own pipe then waits too long or too little, and
@@ -16,7 +20,7 @@
 
 use std::fs::File;
 use std::io::{Seek, SeekFrom};
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 
 use crate::desktop::pixmap::{sealed_memory, sealed_size};
 
@@ -44,7 +48,10 @@ pub struct Unread(File);
 
 impl Unread {
     /// The counter of a new connection.
-    pub fn new() -> std::io::Result<Unread> { Ok(Unread(File::from(sealed_memory(0)?))) }
+    pub fn new() -> std::io::Result<Unread> {
+        let memory = sealed_memory(0)?;
+        File::open(format!("/proc/self/fd/{}", memory.as_raw_fd())).map(Unread)
+    }
 
     /// The counter the connection's other end made, or a parent passed on.
     pub fn of(fd: OwnedFd) -> std::io::Result<Unread> {
@@ -105,12 +112,16 @@ mod tests {
     /// Two processes that share an end (here threads) lose no frame.
     #[test]
     fn counts_made_at_the_same_time_all_count() {
-        const EACH: usize = 2000;
+        const EACH: usize = 20_000;
         let count = Unread::new().unwrap();
+        let together = std::sync::Barrier::new(4);
         std::thread::scope(|s| {
             for writer in [Writer::Server, Writer::Client, Writer::Server, Writer::Client] {
-                let count = count.try_clone().unwrap();
-                s.spawn(move || for _ in 0..EACH { count.sent(writer); count.sent(writer); count.done(writer, 1); });
+                let (count, together) = (count.try_clone().unwrap(), &together);
+                s.spawn(move || {
+                    together.wait();
+                    for _ in 0..EACH { count.sent(writer); count.sent(writer); count.done(writer, 1); }
+                });
             }
         });
         assert_eq!((count.left(Writer::Server), count.left(Writer::Client)), (2 * EACH as u32, 2 * EACH as u32));
