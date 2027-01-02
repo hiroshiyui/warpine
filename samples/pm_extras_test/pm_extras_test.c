@@ -16,6 +16,9 @@
  *     DID_READ_ONLY): starts as fl says, and OK tells its state in fl.
  *     With the argument "dialog" only that dialog is shown, and stays.
  *
+ * With the argument "picture" only the picture is shown, without the checks,
+ * which take long on a busy machine.
+ *
  * With the argument "font" only the font dialog is shown, for a colour
  * dragged from the Color Palette: each one told is a line of output, and
  * after OK the two written back.
@@ -379,6 +382,7 @@ static void font_checks( HWND owner )
 /* ---------- the file dialog's read-only box ---------- */
 
 static BOOL show_only = FALSE;      /* the argument "dialog" */
+static BOOL picture_only = FALSE;   /* the argument "picture" */
 static LONG box_at_start = -1;
 
 MRESULT EXPENTRY FileProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
@@ -431,7 +435,11 @@ MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
     switch( msg ) {
     case WM_PAINT:
         hps = WinBeginPaint( hwnd, NULLHANDLE, NULL );
-        if( !checked ) {
+        if( show_only && !checked ) {
+            checked = TRUE;
+            WinPostMsg( hwnd, WM_DIALOGS, 0, 0 );
+        }
+        if( !checked && !picture_only ) {
             checked = TRUE;
             /* A TRUE here would be ERROR_INVALID_FUNCTION's value, 1. */
             check( "DosSysCtl: not being debugged", (LONG)DosSysCtl( DOSSYSCTL_AM_I_DEBUGGED, NULL ), FALSE );
@@ -468,6 +476,7 @@ int main( int argc, char *argv[] )
     ULONG flFrameFlags = FCF_TITLEBAR | FCF_SIZEBORDER | FCF_MINMAX | FCF_SYSMENU | FCF_TASKLIST;
 
     show_only = argc > 1 && strcmp( argv[1], "dialog" ) == 0;
+    picture_only = argc > 1 && strcmp( argv[1], "picture" ) == 0;
     font_only = argc > 1 && strcmp( argv[1], "font" ) == 0;
     hab = WinInitialize( 0 );
     if( hab == 0 ) return 1;

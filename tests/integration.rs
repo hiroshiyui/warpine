@@ -7715,25 +7715,26 @@ fn gui_pm_extras_test_checks_the_calls_warpine_designed() {
 /// The picture of pm_extras_test: the three shapes, filled and framed, and
 /// under them a raised, a sunken and a wide raised border.
 #[test]
-fn gui_pm_extras_test_matches_golden() {
-    check_gui_golden("pm_extras_test", "samples/pm_extras_test/pm_extras_test.exe",
-        "2500 dump {dump}\n2600 quit\n");
-}
+fn gui_pm_extras_test_matches_golden() { check_extras_picture("pm_extras_test", "picture"); }
 
 /// pm_extras_test's Open dialog with the read-only check box (ADR-0218),
 /// checked as its `fl` says, between the lists and the buttons.
 #[test]
-fn gui_pm_extras_test_open_dialog_with_the_read_only_box_matches_golden() {
+fn gui_pm_extras_test_open_dialog_with_the_read_only_box_matches_golden() { check_extras_picture("pm_extras_test_dialog", "dialog"); }
+
+/// What pm_extras_test shows with `argument`, without its checks: they took
+/// longer than a picture is waited for on a busy machine.
+fn check_extras_picture(golden: &str, argument: &str) {
     let sample = "samples/pm_extras_test/pm_extras_test.exe";
     if !kvm_available() || !sample_exists(sample) { return; }
     let dir = tempfile::tempdir().expect("tempdir");
-    let dump = dir.path().join("dialog.ppm");
+    let dump = dir.path().join("picture.ppm");
     let script = dir.path().join("session.script");
-    std::fs::write(&script, format!("2500 dump {}\n2600 quit\n", dump.display())).unwrap();
-    let out = run_gui_script_args(sample, &["dialog"], &script, true, &[]);
+    std::fs::write(&script, format!("3500 dump {}\n3600 quit\n", dump.display())).unwrap();
+    let out = run_gui_script_args(sample, &[argument], &script, true, &[]);
     let ppm = std::fs::read(&dump).unwrap_or_else(|e| panic!("no screen dump: {e}\n{out}"));
     let (w, h, rgb) = parse_ppm(&ppm);
-    assert_matches_golden("pm_extras_test_dialog", w, h, &rgb, true);
+    assert_matches_golden(golden, w, h, &rgb, true);
 }
 
 /// Keyboard steps of the pm_dialog_test session up to the open dialog with a

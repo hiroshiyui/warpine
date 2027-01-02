@@ -1034,7 +1034,7 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
 - **pm_paint_test** — Update rectangles (WinInvalidateRect / WinValidateRect / WinQueryUpdateRect / WinBeginPaint, one WM_PAINT per window), WinScrollWindow, WinDrawBorder; ok/FAIL lines and a picture *Calls:*
   WinInvalidateRect, WinValidateRect, WinQueryUpdateRect, WinBeginPaint, WinScrollWindow, WinDrawBorder, GpiQueryPel
 - **pm_extras_test** — The calls Warpine designed itself (ADR-0218), as a 32-bit and as a WE program (`we.mk`):
-  regions of a shape against the pels the shape paints, raised and sunken borders, `DosSysCtl`, a font dialog whose sample is given palette colours, an Open dialog with the read-only check box (alone with the argument `dialog`; `font`:
+  regions of a shape against the pels the shape paints, raised and sunken borders, `DosSysCtl`, a font dialog whose sample is given palette colours, an Open dialog with the read-only check box (alone with the argument `dialog`; `picture`: the picture alone; `font`:
   the font dialog alone, for a colour dragged from the Color Palette); 45 ok/FAIL checks and two golden pictures *Calls:*
   GpiCreateEllipticRegion, GpiCreateRoundRectRegion, GpiCreatePolygonRegion, WinDrawBorder (DB_RAISED, DB_DEPRESSED), DosSysCtl, WinFontDlg (FNTM_COLORCHANGED), WinFileDlg (WRP_FDS_READONLYBOX)
 - **pm_processes_test** — What the process manager (ADR-0231) lists and ends, Ctrl+Shift+Esc opening it:
