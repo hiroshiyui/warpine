@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.10.0] - 2027-01-02
+
+The second of two versions that prepare 1.0.0, and its trial: from here on, what is marked stable changes only for safety, for soundness, or where a public source shows that OS/2 does otherwise.
+Windows, controls, menus, drag and drop and the help window now know every message their documentation describes, except a few that the reference manual names with the reason.
+Most of Warpine's code was reviewed, and what was found is fixed but for a few items, which are in `doc/TODOs.md`.
+Some calls answer differently than before; *Changed* names each. End every Warpine program before you update.
+
 ### Added
 - **Every stable call is declared.**
   The SDK's headers have the rest of UCONV (`UniMapCpToUcsCp`, `UniStrToUcs`, `UniStrFromUcs`, `UniQueryUconvObject`, `UniSetUconvObject`) and TCPIP32's own calls (`inet_aton`, `socketpair`, `send_file`, `accept_and_recv`, `gethostbyname2`, `os2_ioctl` …).
