@@ -871,6 +871,7 @@ unsafe fn create_instance(asked: &vk::InstanceCreateInfo) -> Result<ash::Instanc
     let least = loader_version(entry)?.min(vk::API_VERSION_1_1);
     application.api_version = application.api_version.clamp(least, API_CAP);
     let info = vk::InstanceCreateInfo { p_next: asked.p_next, ..vk::InstanceCreateInfo::default().application_info(&application) };
+    // SAFETY: `info`, `application` and the caller's `p_next` chain live for the call.
     unsafe { entry.create_instance(&info, None) }
 }
 
@@ -894,7 +895,11 @@ unsafe fn create_device(instance: &ash::Instance, physical: vk::PhysicalDevice, 
     let info = vk::DeviceCreateInfo {
         enabled_extension_count: u32::from(shares), pp_enabled_extension_names: names.as_ptr(), ..*asked
     };
+    // SAFETY: `info` and the names it points to live for the call; `physical`
+    // is the instance's own.
     let device = unsafe { instance.create_device(physical, &info, None) }?;
+    // SAFETY: the device was made from this instance and physical device,
+    // with the extension `sharing` uses.
     let sharing = shares.then(|| unsafe { Sharing::new(instance, physical, &device) });
     Ok((device, sharing))
 }

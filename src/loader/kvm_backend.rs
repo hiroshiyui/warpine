@@ -62,6 +62,8 @@ impl VmBackend for KvmVmBackend {
             userspace_addr:   host_ptr,
             flags:            0,
         };
+        // SAFETY: the host memory at `host_ptr` is the guest's own mapping, which
+        // outlives the VM (`VmBackend`'s contract).
         unsafe { self.vm.set_user_memory_region(region) }.map_err(|e| e.to_string())
     }
 

@@ -156,6 +156,8 @@ impl Heap {
     }
 }
 
+// SAFETY: a block is the heap's own, at least as large and aligned as
+// its layout asks (`class_of`), and nobody else's until it is freed.
 unsafe impl GlobalAlloc for Os2Allocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         match class_of(layout) {

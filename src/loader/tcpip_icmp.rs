@@ -164,6 +164,7 @@ pub fn receive6(fd: i32, max: usize, flags: i32) -> Result<(Vec<u8>, Vec<u8>), i
 /// message, its sender and the TTL it arrived with; the `errno` on failure.
 pub fn receive(fd: i32, max: usize, flags: i32) -> Result<(Vec<u8>, [u8; 4], u8), i32> {
     let mut buf = vec![0u8; max.max(1)];
+    // SAFETY: an all-zero sockaddr_in is valid.
     let mut from: libc::sockaddr_in = unsafe { std::mem::zeroed() };
     let mut control = [0u8; 64];
     let mut iov = libc::iovec { iov_base: buf.as_mut_ptr() as *mut libc::c_void, iov_len: buf.len() };
@@ -198,6 +199,7 @@ pub fn receive(fd: i32, max: usize, flags: i32) -> Result<(Vec<u8>, [u8; 4], u8)
 
 /// The local address of socket `fd` (0.0.0.0 when unbound).
 pub fn local_address(fd: i32) -> [u8; 4] {
+    // SAFETY: an all-zero sockaddr_in is valid.
     let mut addr: libc::sockaddr_in = unsafe { std::mem::zeroed() };
     let mut len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
     // SAFETY: `addr` is a live sockaddr_in whose size is passed.
@@ -274,6 +276,7 @@ mod tests {
         let mut req = vec![ICMP_ECHO, 0, 0, 0, 0x12, 0x34, 0x00, 0x01, b'w', b'a', b'r', b'p'];
         let s = checksum(&req);
         req[2..4].copy_from_slice(&s.to_be_bytes());
+        // SAFETY: an all-zero sockaddr_in is valid.
         let mut to: libc::sockaddr_in = unsafe { std::mem::zeroed() };
         to.sin_family = libc::AF_INET as libc::sa_family_t;
         to.sin_addr.s_addr = u32::from_ne_bytes([127, 0, 0, 1]);

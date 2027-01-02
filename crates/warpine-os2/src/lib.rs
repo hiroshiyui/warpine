@@ -302,6 +302,7 @@ pub mod file {
     /// Internal helper: write `buf` to any open file handle.
     fn write_handle(hfile: sys::HFILE, buf: &[u8]) -> Result<usize, u32> {
         let mut written: sys::ULONG = 0;
+        // SAFETY: the slice is readable for its length, and `written` lives for the call.
         let rc = unsafe {
             sys::DosWrite(
                 hfile,
@@ -508,6 +509,7 @@ pub mod process {
     /// Never returns.
     pub fn exit(code: u32) -> ! {
         // EXIT_PROCESS: the whole process ends, so the call does not return.
+        // SAFETY: takes no pointer.
         unsafe { sys::DosExit(sys::EXIT_PROCESS, code) };
         loop {}
     }
@@ -565,6 +567,7 @@ pub mod thread {
     ///
     /// Returns the OS/2 error code (0 = success).
     pub fn sleep(ms: u32) -> u32 {
+        // SAFETY: takes no pointer.
         unsafe { sys::DosSleep(ms) }
     }
 
@@ -586,6 +589,7 @@ pub mod thread {
         stack_size: u32,
     ) -> Result<u32, u32> {
         let mut tid: sys::ULONG = 0;
+        // SAFETY: `tid` lives for the call; `func` has the signature OS/2 calls.
         let rc = unsafe {
             sys::DosCreateThread(
                 &mut tid,
@@ -604,6 +608,7 @@ pub mod thread {
     /// Returns `Ok(tid_that_exited)` or `Err(rc)` on failure.
     pub fn wait(tid: u32) -> Result<u32, u32> {
         let mut out_tid: sys::ULONG = tid;
+        // SAFETY: `out_tid` lives for the call.
         let rc = unsafe { sys::DosWaitThread(&mut out_tid, 0) }; // DCWW_WAIT
         if rc == 0 { Ok(out_tid) } else { Err(rc) }
     }
@@ -612,6 +617,7 @@ pub mod thread {
     ///
     /// Returns the OS/2 error code (0 = success).
     pub fn kill(tid: u32) -> u32 {
+        // SAFETY: takes no pointer.
         unsafe { sys::DosKillThread(tid) }
     }
 }
@@ -627,6 +633,7 @@ pub mod vio {
     ///
     /// Returns the OS/2 error code (0 = success).
     pub fn write_tty(s: &[u8]) -> u32 {
+        // SAFETY: the slice is readable for the length given.
         u32::from(unsafe { sys::VioWrtTTY(s.as_ptr().cast(), s.len() as sys::USHORT, 0) })
     }
 
@@ -636,6 +643,7 @@ pub mod vio {
     pub fn get_cur_pos() -> Result<(u16, u16), u32> {
         let mut row: sys::USHORT = 0;
         let mut col: sys::USHORT = 0;
+        // SAFETY: both words live for the call.
         let rc = unsafe { sys::VioGetCurPos(&mut row, &mut col, 0) };
         if rc == 0 { Ok((row, col)) } else { Err(u32::from(rc)) }
     }
@@ -655,6 +663,7 @@ pub mod vio {
     ///
     /// Returns the OS/2 error code (0 = success).
     pub fn set_cur_pos(row: u16, col: u16) -> u32 {
+        // SAFETY: takes no pointer.
         u32::from(unsafe { sys::VioSetCurPos(row, col, 0) })
     }
 }
@@ -672,6 +681,7 @@ pub mod kbd {
             fsState: 0, time: 0,
         };
         // IO_WAIT = 0
+        // SAFETY: `info` is a whole `KBDKEYINFO` and lives for the call.
         unsafe { sys::KbdCharIn(&mut info, 0, 0) };
         info
     }
@@ -683,6 +693,7 @@ pub mod kbd {
             cb: core::mem::size_of::<sys::KBDINFO>() as u16,
             fsMask: 0, chTurnAround: 0, fsInterim: 0, fsState: 0,
         };
+        // SAFETY: `info` is a whole `KBDINFO`, its size in `cb`, and lives for the call.
         let rc = unsafe { sys::KbdGetStatus(&mut info, 0) };
         if rc == 0 { Ok(info) } else { Err(u32::from(rc)) }
     }
@@ -3183,6 +3194,7 @@ pub mod net {
             pub unsafe fn gethostname(b: *mut i8, len: usize) -> i32 { unsafe { so::gethostname(b, int(len)) } }
         }
 
+        // SAFETY (every function): as above.
         #[cfg(target_arch = "x86_64")]
         mod imp {
             use super::{so, c_void};

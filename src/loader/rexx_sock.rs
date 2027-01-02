@@ -159,6 +159,7 @@ pub fn perform(shared: &SharedState, stop: &dyn Fn() -> bool, call: SockCall) ->
             let rc = if matches!(call, SockCall::PeerName { .. }) {
                 unsafe { libc::getpeername(fd, p, &mut len) }
             } else {
+                // SAFETY: as above.
                 unsafe { libc::getsockname(fd, p, &mut len) }
             };
             if rc != 0 { return fail(errno()); }
