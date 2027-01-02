@@ -550,6 +550,9 @@ pub fn start_listener(shared: &Arc<SharedState>, path: PathBuf) -> std::io::Resu
     start_listener_with(shared, path, LIMITS)
 }
 
+/// How long the listener rests after a writer it could not take.
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
+
 fn start_listener_with(shared: &Arc<SharedState>, path: PathBuf, limits: Limits) -> std::io::Result<()> {
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path)?;
@@ -557,7 +560,10 @@ fn start_listener_with(shared: &Arc<SharedState>, path: PathBuf, limits: Limits)
     let serving = Arc::new(Mutex::new(Serving::default()));
     let own_ns = mount_namespace(std::process::id());
     std::thread::Builder::new().name("os2-queues".into()).spawn(move || {
-        for s in listener.incoming().flatten() {
+        for s in listener.incoming() {
+            // Out of descriptors, say: the writer still waits, so the next
+            // try fails at once as well.
+            let Ok(s) = s else { std::thread::sleep(ACCEPT_RETRY); continue };
             // Refused connections are closed at once: their writer finds
             // the queue's handle invalid.
             let Some(peer) = peer_pid(&s) else { continue };

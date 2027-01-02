@@ -441,11 +441,20 @@ fn remove_if_stale(path: &std::path::Path, creator: u32, life: &LifeFn) -> bool 
         }
     }
     if records.is_empty() && life(creator).may_live() { return false; }
-    for name in records.iter().map(String::as_str).chain([PID_COUNTER]).chain(TABLES) {
-        l.remove(name);
-    }
+    for name in &records { l.remove(name); }
+    remove_tables(&l);
     remove_guarded(path);
     std::fs::remove_dir(path).is_ok()
+}
+
+/// The process-id counter and the tables of a session that has ended, with
+/// what a process killed while it wrote one left.
+fn remove_tables(l: &Locked) {
+    l.remove(PID_COUNTER);
+    for t in TABLES {
+        l.remove(t);
+        l.remove(&format!("{t}.new"));
+    }
 }
 
 /// The guarded sibling of session directory `path`.
@@ -884,10 +893,7 @@ impl ThreadSession {
             // directory (its anchor does).
             let _ = self.others(&l);
             if !self.any_record(&l) {
-                l.remove(PID_COUNTER);
-                for t in TABLES {
-                    l.remove(t);
-                }
+                remove_tables(&l);
                 remove_guarded(&self.dir.path);
                 super::segment_share::remove_files(&super::npipe::services_dir(&self.dir.path));
                 let _ = std::fs::remove_dir(&self.dir.path);
@@ -1349,6 +1355,8 @@ pub(crate) mod tests {
             s
         };
         let _dead = join(10);
+        // Killed while it wrote a table.
+        std::fs::write(dir(10).join(format!("{SHARED_MEM_TABLE}.new")), b"half").unwrap();
         let _live = join(20);
         let _odd = join(30);
         std::fs::write(dir(30).join("note"), b"not the session's").unwrap();

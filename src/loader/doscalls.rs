@@ -470,15 +470,14 @@ impl super::Loader {
             // signal or the end of the process can interrupt the read; an
             // interrupted read has taken nothing and is made again.
             let obj = super::managers::PipeObject::Host(file.clone());
-            if len > 0 && !self.wait_host_readable(&file, &|| self.pipe_closed(&obj)) {
-                return if self.pipe_closed(&obj) { ERROR_INVALID_HANDLE } else { ERROR_INTERRUPT };
-            }
             // The buffer is checked first: the length is the program's, and
             // a read into a buffer it may not write must not take the data
             // (security audit 2026-11-25).
             if self.guest_slice_mut(buf_ptr, len as usize).is_none() { return ERROR_INVALID_PARAMETER; }
             let mut data = vec![0u8; len as usize];
-            match (&*file).read(&mut data) {
+            // Another reader may take the data that was waited for.
+            use std::os::fd::AsRawFd;
+            match super::wrp_io::read_steps(file.as_raw_fd(), &mut data, &|| self.pipe_closed(&obj) || self.stop_or_restart()) {
                 Ok(n) => {
                     if self.guest_write_bytes(buf_ptr, &data[..n]).is_none() {
                         return ERROR_INVALID_PARAMETER;
@@ -486,6 +485,8 @@ impl super::Loader {
                     if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, n as u32); }
                     NO_ERROR
                 },
+                Err(ERROR_INTERRUPT) if self.pipe_closed(&obj) => ERROR_INVALID_HANDLE,
+                Err(ERROR_INTERRUPT) => ERROR_INTERRUPT,
                 Err(_) => ERROR_ACCESS_DENIED,
             }
         } else {
@@ -694,6 +695,18 @@ impl super::Loader {
         let typed = std::io::IsTerminal::is_terminal(&std::io::stdin());
         // Of a typed line one byte less, as its LF takes two.
         let mut buf = vec![0u8; if typed { room.saturating_sub(1).max(1) } else { room }];
+        if nowait_suits(libc::STDIN_FILENO) {
+            // A pipe that another program may read as well: never waited
+            // for in the read itself.
+            return match super::wrp_io::read_steps(libc::STDIN_FILENO, &mut buf, &|| self.stop_or_restart()) {
+                Ok(n) => {
+                    self.write_out_bytes(buf_ptr, &buf[..n]);
+                    if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, n as u32); }
+                    NO_ERROR
+                }
+                Err(rc) => rc,
+            };
+        }
         loop {
             if self.stop_or_restart() { return ERROR_INTERRUPT; }
             // Wait in steps, so the end of the process (SIGTERM, a kill)

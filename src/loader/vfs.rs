@@ -1304,6 +1304,18 @@ impl DriveManager {
         if inside(&self.guest_read_only) && !inside(&self.guest_writable) { Err(Os2Error::ACCESS_DENIED) } else { Ok(()) }
     }
 
+    /// Whether the guest may give folder `rel` on `drive` another name: not
+    /// one that a folder kept or hidden from it lies in, which would move
+    /// along and leave its place free for the guest's own.
+    fn check_guest_moves(&self, drive: u8, rel: &str) -> VfsResult<()> {
+        if self.guest_read_only.is_empty() && self.guest_hidden.is_empty() { return Ok(()); }
+        let Some(host) = self.backend(drive)?.place_on_host(rel)? else { return Ok(()) };
+        let fold = |p: &Path| p.to_string_lossy().to_ascii_uppercase();
+        let moved = fold(&canonical_as_far_as_exists(&host));
+        let holds = |dir: &PathBuf| fold(dir).strip_prefix(&moved).is_some_and(|rest| rest.starts_with('/'));
+        if self.guest_read_only.iter().chain(&self.guest_hidden).any(holds) { Err(Os2Error::ACCESS_DENIED) } else { Ok(()) }
+    }
+
     /// `check_guest_change_at` for an OS/2 path.
     pub fn check_guest_change(&self, os2_path: &str) -> VfsResult<()> {
         let (drive, rel) = self.resolve_path(os2_path)?;
@@ -1683,6 +1695,11 @@ impl DriveManager {
     pub fn check_device_name(path: &str) -> Option<&'static str> {
         // Extract the filename component
         let filename = path.rsplit(&['\\', '/'][..]).next().unwrap_or(path);
+        // A drive with no folder after it: `C:NUL`.
+        let filename = match filename.as_bytes() {
+            [drive, b':', ..] if drive.is_ascii_alphabetic() => &filename[2..],
+            _ => filename,
+        };
         // Strip extension if present
         let base = filename.split('.').next().unwrap_or(filename);
         match base.to_ascii_uppercase().as_str() {
@@ -2426,6 +2443,7 @@ impl DriveManager {
         }
         self.check_guest_change_at(drive_old, &rel_old)?;
         self.check_guest_change_at(drive_new, &rel_new)?;
+        self.check_guest_moves(drive_old, &rel_old)?;
         if let (Some(old), Some(new)) = (normalize_rel_path(&rel_old), normalize_rel_path(&rel_new)) && !old.is_empty() {
             if renamed_rest(&new, &old).is_some_and(|rest| !rest.is_empty()) {
                 return Err(Os2Error::CIRCULARITY_REQUESTED);
@@ -3342,6 +3360,23 @@ pub(super) mod tests {
         assert_eq!(dm.delete_dir(r"C:\WARPINE\DATA\my.app\NOTES"), Ok(()));
     }
 
+    /// The folders above one kept or hidden from the guest keep their
+    /// names: renamed, they left its place to the guest (full review
+    /// 2027-01-02).
+    #[test]
+    fn a_folder_above_a_kept_one_is_not_renamed() {
+        let c = tempfile::tempdir().unwrap();
+        for d in ["WARPINE/SHELL", "WARPINES", "Secrets/Deep"] { std::fs::create_dir_all(c.path().join(d)).unwrap(); }
+        let mut dm = DriveManager::new();
+        dm.set_drive_config(2, DriveConfig { host_path: c.path().to_path_buf(), label: "T".into(), read_only: false });
+        dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(c.path().to_path_buf()).unwrap()));
+        dm.keep_from_guest(r"C:\WARPINE\SHELL").unwrap();
+        dm.hide_from_guest(r"C:\SECRETS\DEEP").unwrap();
+        assert_eq!(dm.rename_file(r"c:\warpine", r"C:\OLD"), Err(Os2Error::ACCESS_DENIED));
+        assert_eq!(dm.rename_file(r"C:\SECRETS", r"C:\OLD"), Err(Os2Error::ACCESS_DENIED));
+        assert_eq!(dm.rename_file(r"C:\WARPINES", r"C:\OLD"), Ok(()), "a longer name is not above it");
+    }
+
     /// Other packages' data folders hidden from a package's guest (ADR-0165
     /// addendum): nothing below the hidden folder resolves, to read as to
     /// change, but for the folder left to it; another case, `..` and the
@@ -3562,6 +3597,8 @@ pub(super) mod tests {
     #[test]
     fn test_device_name_detection() {
         assert_eq!(DriveManager::check_device_name("NUL"), Some("NUL"));
+        assert_eq!(DriveManager::check_device_name("c:nul.txt"), Some("NUL"));
+        assert_eq!(DriveManager::check_device_name("é:NUL"), None);
         assert_eq!(DriveManager::check_device_name("nul"), Some("NUL"));
         assert_eq!(DriveManager::check_device_name("NUL.TXT"), Some("NUL"));
         assert_eq!(DriveManager::check_device_name("C:\\NUL"), Some("NUL"));

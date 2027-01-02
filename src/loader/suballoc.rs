@@ -118,6 +118,16 @@ impl super::SharedState {
     }
 }
 
+/// `ERROR_DOSSUB_CORRUPTED`, as for no pool, when the one at `base` lies in
+/// memory the process does not hold: another program's blocks are not taken
+/// or given back by who only guesses where its pool is.
+fn check_held(t: &SubAllocTable, base: u32, usable: &dyn Fn(u32, u32) -> bool) -> Result<(), u32> {
+    match t.pool_size(base) {
+        Some(size) if !usable(base, size) => Err(ERROR_DOSSUB_CORRUPTED),
+        _ => Ok(()),
+    }
+}
+
 impl super::Loader {
     /// The end of the guest memory a pool at `base` lies in (a WE
     /// process's high-memory pool's too, ADR-0187).
@@ -128,15 +138,16 @@ impl super::Loader {
     /// Run `f` on the table that keeps the pool at `base`: the session's
     /// shared one for a pool in the shared arena, else the process's own.
     /// `f` gets the table, the process id and whether a pool's memory is
-    /// one the process may use there.
-    fn with_pools<R>(&self, base: u32, f: impl FnOnce(&mut SubAllocTable, u32, &dyn Fn(u32, u32) -> bool) -> R) -> R {
+    /// one the process may use there. `lost` when the shared table could
+    /// not be written: what `f` did is not kept.
+    fn with_pools<R>(&self, base: u32, lost: R, f: impl FnOnce(&mut SubAllocTable, u32, &dyn Fn(u32, u32) -> bool) -> R) -> R {
         if super::shared_arena::in_arena(base) {
             let mut f = Some(f);
             if let Some(r) = self.shared.with_shared_pools(|t, me, ok| (f.take().expect("called once"))(t, me, ok)) {
                 return r;
             }
             // No session table: the arena is not shared; the process's own.
-            let f = f.expect("not called");
+            let Some(f) = f else { return lost };
             return f(&mut self.shared.suballoc.lock_or_recover(), 0, &|_, _| true);
         }
         f(&mut self.shared.suballoc.lock_or_recover(), 0, &|_, _| true)
@@ -148,7 +159,7 @@ impl super::Loader {
         // ADR-0193 rule 3, code review 2026-12-12).
         if self.shared.mem_mgr.lock_or_recover().in_warpine_block(base) { return ERROR_INVALID_PARAMETER; }
         let limit = self.guest_mem_limit(base);
-        let rc = self.with_pools(base, |t, me, usable| {
+        let rc = self.with_pools(base, ERROR_DOSSUB_NOMEM, |t, me, usable| {
             // A new or grown shared pool must lie in one block this process holds.
             let rounded = size & !(DOSSUB_GRANULE - 1);
             if flags & (DOSSUB_INIT | DOSSUB_GROW) != 0 && flags & !VALID_FLAGS == 0 && !usable(base, rounded) {
@@ -169,7 +180,10 @@ impl super::Loader {
         if !self.guest_output_ok(pp_block, 4) {
             return ERROR_INVALID_PARAMETER;
         }
-        match self.with_pools(base, |t, _, _| t.alloc(base, size).map(|block| (block, t.is_sparse(base)))) {
+        match self.with_pools(base, Err(ERROR_DOSSUB_NOMEM), |t, _, usable| {
+            check_held(t, base, usable)?;
+            t.alloc(base, size).map(|block| (block, t.is_sparse(base)))
+        }) {
             Ok((block, sparse)) => {
                 if sparse && !self.commit_missing(block, size) {
                     self.dos_sub_free_mem(base, block, size);
@@ -184,12 +198,12 @@ impl super::Loader {
 
     /// DosSubFreeMem (ordinal 346).
     pub fn dos_sub_free_mem(&self, base: u32, block: u32, size: u32) -> u32 {
-        self.with_pools(base, |t, _, _| t.free(base, block, size))
+        self.with_pools(base, ERROR_DOSSUB_CORRUPTED, |t, _, usable| check_held(t, base, usable).map_or_else(|e| e, |()| t.free(base, block, size)))
     }
 
     /// DosSubUnsetMem (ordinal 347).
     pub fn dos_sub_unset_mem(&self, base: u32) -> u32 {
-        self.with_pools(base, |t, me, _| t.unset(me, base))
+        self.with_pools(base, ERROR_DOSSUB_CORRUPTED, |t, me, _| t.unset(me, base))
     }
 }
 
@@ -347,6 +361,16 @@ mod tests {
         let free = l.shared.suballoc.lock_or_recover().free_bytes(p);
         assert_eq!(free, Some(0x9000 - DOSSUB_CONTROL_SIZE - 2 * 104 - 0x2000), "the block given back");
         assert_eq!(l.dos_sub_set_mem(p, DOSSUB_GROW | DOSSUB_SPARSE_OBJ | DOSSUB_SERIALIZE, 0xA000), ERROR_DOSSUB_BADFLAG);
+    }
+
+    /// A shared pool is used by the processes that hold its memory, no
+    /// other (full review 2027-01-02).
+    #[test]
+    fn a_pool_in_memory_not_held_is_no_pool() {
+        let t = pool(256);
+        assert_eq!(check_held(&t, BASE, &|b, s| (b, s) == (BASE, 256)), Ok(()));
+        assert_eq!(check_held(&t, BASE, &|_, _| false), Err(ERROR_DOSSUB_CORRUPTED));
+        assert_eq!(check_held(&t, BASE + 8, &|_, _| false), Ok(()), "none there: the call itself says so");
     }
 
     #[test]

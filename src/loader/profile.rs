@@ -56,9 +56,9 @@ fn read_start(backend: &dyn VfsBackend, rel: &str, enough: usize) -> Result<Opti
     result.map(|()| Some(data))
 }
 
-/// Replace file `rel` with `data`: write a temporary file next to it, then
-/// rename it over the file.
-fn write_file_atomic(backend: &dyn VfsBackend, rel: &str, data: &[u8]) -> Result<(), StoreError> {
+/// Replace file `rel` with `data`, or with `replace` off make it, leaving
+/// one that is there: write a temporary file next to it, then rename it.
+fn write_file_atomic(backend: &dyn VfsBackend, rel: &str, data: &[u8], replace: bool) -> Result<(), StoreError> {
     let tmp = format!("{rel}{TEMP_SUFFIX}");
     let flags = OpenFlags { exist_action: ExistAction::Replace, new_action: NewAction::Create };
     let (handle, _) = backend.open(&tmp, OpenMode::WriteOnly, SharingMode::DenyReadWrite, flags,
@@ -73,9 +73,13 @@ fn write_file_atomic(backend: &dyn VfsBackend, rel: &str, data: &[u8]) -> Result
     }
     ok &= backend.flush(handle).is_ok();
     ok &= backend.close(handle).is_ok();
-    if ok && backend.rename(&tmp, rel).is_ok() {
-        return Ok(());
-    }
+    let renamed = if !ok { false } else if replace { backend.rename(&tmp, rel).is_ok() } else {
+        match backend.rename_new(&tmp, rel) {
+            Err(super::vfs::Os2Error::FILE_EXISTS) => { let _ = backend.delete(&tmp); return Ok(()); }
+            done => done.is_ok(),
+        }
+    };
+    if renamed { return Ok(()); }
     let _ = backend.delete(&tmp);
     Err(StoreError::Write)
 }
@@ -251,7 +255,14 @@ pub fn save(dm: &DriveManager, os2_path: &str, profile: &Profile, make_parent: b
     {
         let _ = backend.create_dir(&rel[..pos]);
     }
-    write_file_atomic(backend, &rel, &profile.serialize())
+    write_file_atomic(backend, &rel, &profile.serialize(), true)
+}
+
+/// Make an empty profile at OS/2 path `os2_path`, unless another process
+/// has made one there meanwhile: what that one wrote stays.
+pub fn create(dm: &DriveManager, os2_path: &str) -> Result<(), StoreError> {
+    let (backend, rel) = locate(dm, os2_path)?;
+    write_file_atomic(backend, &rel, &Profile::default().serialize(), false)
 }
 
 #[cfg(test)]
@@ -288,6 +299,20 @@ mod tests {
                                              read_only: false });
         dm.mount(2, Box::new(HostDirBackend::new(dir.to_path_buf()).unwrap()));
         dm
+    }
+
+    /// Opening a new profile does not empty one that another process made
+    /// at the same moment.
+    #[test]
+    fn a_profile_made_meanwhile_keeps_what_is_in_it() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dm = drive(tmp.path());
+        create(&dm, "C:\\NEW.INI").unwrap();
+        assert_eq!(load(&dm, "C:\\NEW.INI").unwrap(), Profile::default());
+        save(&dm, "C:\\NEW.INI", &sample(), false).unwrap();
+        create(&dm, "C:\\NEW.INI").unwrap();
+        assert_eq!(load(&dm, "C:\\NEW.INI").unwrap(), sample());
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1, "no temporary file left");
     }
 
     /// Code review 2026-12-12: a package's guest cannot reach the lock

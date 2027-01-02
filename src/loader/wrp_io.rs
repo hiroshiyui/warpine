@@ -630,7 +630,7 @@ fn complete(shared: &super::SharedState, job: &Job, result: u32, count: u32) {
 /// without ever blocking (code review 2026-12-11): wait for data in
 /// slices, then read without waiting (`RWF_NOWAIT`, or the descriptor's
 /// own `O_NONBLOCK`), waiting again when another reader took it first.
-fn read_steps(fd: i32, data: &mut [u8], cancelled: &dyn Fn() -> bool) -> Result<usize, u32> {
+pub(super) fn read_steps(fd: i32, data: &mut [u8], cancelled: &dyn Fn() -> bool) -> Result<usize, u32> {
     if data.is_empty() { return Ok(0); }
     let mut nowait = true;
     loop {

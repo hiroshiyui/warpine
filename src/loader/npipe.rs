@@ -1278,6 +1278,12 @@ impl NamedPipes {
         self.check_open(&key)?;
         if let Some(pipe) = self.pipes.get(&key).and_then(Weak::upgrade) {
             let mut insts = pipe.insts.lock_or_recover();
+            // Its last instance is gone, and its thread has not seen it
+            // yet: this one is a new pipe, with a type of its own.
+            if !insts.closed && insts.live().is_empty() {
+                insts.closed = true;
+                let _ = std::fs::remove_file(&pipe.path);
+            }
             if !insts.closed {
                 let max = pipe.spec.max_instances();
                 if max != NP_UNLIMITED_INSTANCES && insts.live().len() as u32 >= max {
@@ -1388,10 +1394,17 @@ fn accept_loop(pipe: Arc<ServerPipe>, listener: UnixListener) {
             match listener.accept() {
                 Ok((stream, _)) => serve_request(&pipe, stream),
                 Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => {}
-                Err(e) => debug!("named pipe accept: {e}"),
+                // Out of descriptors, say: the client still waits, so the
+                // next look finds it at once.
+                Err(e) => {
+                    debug!("named pipe accept: {e}");
+                    std::thread::sleep(Duration::from_millis(POLL_MS as u64));
+                }
             }
         }
         let mut insts = pipe.insts.lock_or_recover();
+        // Closed already: the socket there may be a newer pipe's.
+        if insts.closed { return; }
         if insts.live().is_empty() {
             insts.closed = true;
             let _ = std::fs::remove_file(&pipe.path);
@@ -2114,6 +2127,20 @@ mod tests {
         assert_eq!(np.create(s, EndMode::default()).err(), Some(ERROR_ACCESS_DENIED), "not served either");
         assert!(np.socket_path("\\PIPE\\WARPINEX").is_ok() && np.socket_path("\\PIPE\\APP\\WARPINE\\X").is_ok());
         assert!(np.create(spec("\\PIPE\\MINE", NP_ACCESS_DUPLEX, NP_TYPE_MESSAGE | 1), EndMode::default()).is_ok());
+    }
+
+    /// A pipe made again at once, before its old thread saw that it was
+    /// gone, is a new one (full review 2027-01-02): of its own type, and
+    /// still there when that thread has ended.
+    #[test]
+    fn a_pipe_made_again_at_once_is_a_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut np = NamedPipes::new(PipeDir::at(dir.path().join("pipes")));
+        drop(np.create(spec("\\PIPE\\AGAIN", NP_ACCESS_DUPLEX, NP_TYPE_MESSAGE | 1), EndMode::default()).unwrap());
+        let inst = np.create(spec("\\PIPE\\AGAIN", NP_ACCESS_INBOUND, 2), EndMode::default()).unwrap();
+        assert_eq!((inst.pipe.spec.open_mode, inst.pipe.spec.pipe_mode), (NP_ACCESS_INBOUND, 2));
+        std::thread::sleep(Duration::from_millis(3 * POLL_MS as u64));
+        assert!(someone_listens(&np.socket_path("\\PIPE\\AGAIN").unwrap()));
     }
 
     #[test]

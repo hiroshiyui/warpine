@@ -125,6 +125,9 @@ struct DirCacheEntry {
 
 /// Time-to-live for cached directory listings (2 seconds).
 const DIR_CACHE_TTL_MS: u128 = 2000;
+/// Most listings kept: a program that walks a large drive needs the last
+/// few, and never all of them.
+const DIR_CACHE_MAX: usize = 256;
 
 /// Thread-safe directory listing cache.
 struct DirCache {
@@ -175,6 +178,10 @@ impl DirCache {
         let names = listed.into_iter().filter_map(|n| Some((n.to_str()?.to_ascii_lowercase(), n))).collect();
         let entry = DirCacheEntry { names, others, created: Instant::now() };
         let result = find(&entry);
+        if cache.len() >= DIR_CACHE_MAX {
+            cache.retain(|_, e| e.created.elapsed().as_millis() < DIR_CACHE_TTL_MS);
+            if cache.len() >= DIR_CACHE_MAX { cache.clear(); }
+        }
         cache.insert(dir.to_path_buf(), entry);
         result
     }

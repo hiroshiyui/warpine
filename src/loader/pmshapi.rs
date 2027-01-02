@@ -138,7 +138,10 @@ struct OpenProfile {
 /// locks the profile table (`take_write_lock`, `ProfileTable::holding`).
 pub struct HeldWrite {
     key: String,
-    lock: profile::ProfileLock,
+    /// `None`: another process did not let go of it in time. The write
+    /// goes on without it, and does not wait again with this process's
+    /// locks held.
+    lock: Option<profile::ProfileLock>,
 }
 
 /// The cross-process lock of the profile `hini` is written to, taken with
@@ -150,7 +153,7 @@ pub fn take_write_lock(profiles: &super::mutex_ext::Ordered<ProfileTable>,
                        drive_mgr: &super::mutex_ext::Ordered<DriveManager>, hini: u32) -> Option<HeldWrite> {
     let path = profiles.lock_or_recover().write_path(hini).ok()?;
     if !profile::lock_folder_exists(&drive_mgr.lock_or_recover()) { return None; }
-    let lock = profile::lock_outside(drive_mgr, &path)?;
+    let lock = profile::lock_outside(drive_mgr, &path);
     Some(HeldWrite { key: path.to_ascii_uppercase(), lock })
 }
 
@@ -247,12 +250,12 @@ impl ProfileTable {
             return Ok(h);
         }
         // Read it now so a file that is not a profile fails here.
-        let existing = profile::load(dm, &abs).map_err(store_error)?;
+        profile::load(dm, &abs).map_err(store_error)?;
         if !profile::exists(dm, &abs) {
             // A file the program names is the program's: not in a folder kept
             // from it (a package's C:\OS2, ADR-0165 addendum).
             dm.check_guest_change(&abs).map_err(|_| PMERR_OPENING_INI_FILE)?;
-            profile::save(dm, &abs, &existing, false).map_err(|_| PMERR_OPENING_INI_FILE)?;
+            profile::create(dm, &abs).map_err(|_| PMERR_OPENING_INI_FILE)?;
         }
         let h = self.next;
         self.next += 1;
@@ -350,7 +353,7 @@ impl ProfileTable {
     /// written) `f` runs as it is, a first write locking in `write`.
     pub fn holding<T>(&self, held: Option<HeldWrite>, f: impl FnOnce() -> T) -> T {
         let Some(HeldWrite { key, lock }) = held else { return f() };
-        self.held.borrow_mut().push((key.clone(), Some(lock), 1));
+        self.held.borrow_mut().push((key.clone(), lock, 1));
         let r = f();
         let released = {
             let mut held = self.held.borrow_mut();
@@ -591,13 +594,15 @@ impl super::Loader {
         let text = |off: u32| -> PrfResult<Option<Vec<u8>>> { self.prf_string(word(off)?) };
         let exe = text(PD_EXECUTABLE)?.filter(|e| !e.is_empty()).ok_or(PMERR_INVALID_PARM)?;
         let mut setup = Vec::new();
+        let cp = self.process_codepage();
+        let is_lead = |b: u8| super::locale::is_dbcs_lead_byte(b, cp);
         let mut item = |key: &[u8], value: &[u8]| {
             if !setup.is_empty() { setup.push(b';'); }
             setup.extend_from_slice(key);
             setup.push(b'=');
             // Escaped, and without carets at its end, which would join
             // the next item to it.
-            setup.extend(super::wps_setup::title_value(value));
+            setup.extend(super::wps_setup::title_value(value, &is_lead));
         };
         item(b"EXENAME", &exe);
         if let Some(v) = text(PD_PARAMETERS)?.filter(|v| !v.is_empty()) { item(b"PARAMETERS", &v); }
@@ -642,9 +647,10 @@ impl super::Loader {
         let r = (|| {
             Self::program_list_profile(hini)?;
             let (mut setup, title) = self.program_setup(p_details)?;
+            let cp = self.process_codepage();
             if !title.is_empty() {
                 setup.extend_from_slice(b"TITLE=");
-                setup.extend(super::wps_setup::title_value(&title));
+                setup.extend(super::wps_setup::title_value(&title, &|b| super::locale::is_dbcs_lead_byte(b, cp)));
                 setup.push(b';');
             }
             if self.workplace().set_object_data(hprog, &setup) { Ok(1) } else { Err(PMERR_INVALID_PROGRAM_HANDLE) }
@@ -696,10 +702,10 @@ impl super::Loader {
                 let (id, abs) = file_id(&dm, &user).ok_or(PMERR_OPENING_INI_FILE)?;
                 if id == sys_id { return Err(PMERR_INI_FILE_IS_SYS_OR_USER); }
                 if abs.len() > MAX_PROFILE_PATH { return Err(PMERR_OPENING_INI_FILE); }
-                let existing = profile::load(&dm, &abs).map_err(|_| PMERR_OPENING_INI_FILE)?;
+                profile::load(&dm, &abs).map_err(|_| PMERR_OPENING_INI_FILE)?;
                 if !profile::exists(&dm, &abs) {
                     dm.check_guest_change(&abs).map_err(|_| PMERR_OPENING_INI_FILE)?;
-                    profile::save(&dm, &abs, &existing, false).map_err(|_| PMERR_OPENING_INI_FILE)?;
+                    profile::create(&dm, &abs).map_err(|_| PMERR_OPENING_INI_FILE)?;
                 }
                 drop(table);
                 abs
@@ -982,6 +988,23 @@ mod tests {
             crate::loader::profile::unlock(held);
             assert!(waiter.join().unwrap(), "b writes once a lets go");
         });
+    }
+
+    /// A lock that another process kept too long is not waited for again
+    /// inside the call, with this process's own locks held.
+    #[test]
+    fn a_lock_waited_for_in_vain_is_not_waited_for_twice() {
+        let (a, _tmp) = loader();
+        let profiles = a.shared.profiles.lock_or_recover();
+        let dm = a.shared.drive_mgr.lock_or_recover();
+        profiles.write(&dm, HINI_USERPROFILE, b"App", Some(b"Key"), Some(b"v")).unwrap();
+        let path = profiles.user_path().to_string();
+        let other = profile::lock(&dm, &path).expect("held by another");
+        let given_up = HeldWrite { key: path.to_ascii_uppercase(), lock: None };
+        let start = std::time::Instant::now();
+        profiles.holding(Some(given_up), || profiles.write(&dm, HINI_USERPROFILE, b"App", Some(b"Key"), Some(b"w"))).unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_secs(3), "waited again");
+        profile::unlock(other);
     }
 
     /// Two processes writing the user profile at once (two loaders on one
