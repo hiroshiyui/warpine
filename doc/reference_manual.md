@@ -4137,14 +4137,15 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `MIS_SEPARATOR` | stable | a line between the items |
 | `MIS_SYSCOMMAND`, `MIS_HELP` | stable | what a choice posts instead of WM_COMMAND |
 | `MIS_STATIC` | stable | not to be chosen |
-| `MIS_OWNERDRAW` | provisional | in a pull-down menu; an item of the bar or of a pop-up menu is drawn as its text |
-| `MIS_BITMAP` | missing | the item is drawn as its text |
-| `MIS_BUTTONSEPARATOR`, `MIS_BREAK`, `MIS_BREAKSEPARATOR` | missing | a menu has one row or one column |
-| `MIS_MULTMENU`, `MIS_GROUP`, `MIS_SINGLE` | provisional | kept with the item, and nothing done with it |
+| `MIS_OWNERDRAW` | stable | the owner measures and draws it, in the bar, a pull-down and a pop-up menu |
+| `MIS_BITMAP` | stable | the item is its bitmap |
+| `MIS_BUTTONSEPARATOR`, `MIS_BREAK`, `MIS_BREAKSEPARATOR` | stable | the columns of a menu and the rows of the bar; the buttons at the end |
+| `MIS_GROUP`, `MIS_SINGLE` | provisional | a choice checks its item and no other of the group; no public page describes them, only the header's names |
+| `MIS_MULTMENU` | provisional | kept with the item, and nothing done with it; no public page says what a multiple-choice submenu does |
 | `MIA_NODISMISS` | stable | the menu stays when it is chosen |
 | `MIA_CHECKED`, `MIA_DISABLED` | stable | how an item stands |
 | `MIA_HILITED` | stable | the one chosen next |
-| `MIA_FRAMED` | missing | no frame is drawn around an item |
+| `MIA_FRAMED` | stable | a frame around an item of the menu bar |
 
 **Multiple-line entry fields**
 
@@ -4233,7 +4234,7 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `CM_INVALIDATEDETAILFIELDINFO` | stable | the columns changed |
 | `CM_HORZSCROLLSPLITWINDOW` | stable | one of the two parts of a split view |
 | `CM_OPENEDIT`, `CM_CLOSEEDIT` | stable | a text is edited where it stands |
-| `CM_ARRANGE` | provisional | the standard arrangement and the patterns of the grid; CMA_ARRANGESELECTED, where the user points at the place, is refused |
+| `CM_ARRANGE` | stable | the standard arrangement, the patterns of the grid, and the selected records where the user points |
 | `CM_SETGRIDINFO`, `CM_QUERYGRIDINFO`, `CM_SNAPTOGRID`, `CV_GRID` | stable | the squares icons keep to |
 | `CM_SETTEXTVISIBILITY` | stable | no texts beside the pictures |
 | `CM_QUERYDRAGIMAGE` | stable | the picture of a record, for a drag |
@@ -4281,7 +4282,7 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `CRA_COLLAPSED`, `CRA_EXPANDED` | stable | a closed or open branch |
 | `CRA_PICKED` | stable | picked up |
 | `CRA_RECORDREADONLY` | stable | its texts are not edited |
-| `CRA_DROPONABLE` | provisional | kept with the record; the owner says in CN_DRAGOVER what may be dropped |
+| `CRA_DROPONABLE` | stable | kept with the record for its owner, who is asked about every record, with or without it |
 
 **Notebooks**
 
@@ -4304,7 +4305,7 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `BKS_MAJORTABRIGHT`, `BKS_MAJORTABTOP`, `BKS_MAJORTABBOTTOM` | stable | the side of the major tabs |
 | `BKS_SQUARETABS`, `BKS_ROUNDEDTABS`, `BKS_POLYGONTABS`, `BKS_SOLIDBIND`, `BKS_SPIRALBIND` | stable | the shape of tabs and binding; not with BKS_TABBEDDIALOG |
 | `BKS_STATUSTEXTLEFT`, `BKS_STATUSTEXTCENTER`, `BKS_STATUSTEXTRIGHT`, `BKS_TABTEXTLEFT`, `BKS_TABTEXTCENTER`, `BKS_TABTEXTRIGHT` | stable | where the texts stand; not with BKS_TABBEDDIALOG |
-| `BKS_TABBEDDIALOG` | provisional | the notebook of Warp 4; the list of all its pages, by button 2, is missing |
+| `BKS_TABBEDDIALOG` | stable | the notebook of Warp 4, with the list of its pages by button 2 |
 
 **Sliders**
 
@@ -4774,6 +4775,9 @@ Programs may send the other values too: `SC_NEXT`, `SC_NEXTFRAME` and `SC_NEXTWI
 Move and Size (also Alt+F7 / Alt+F8; no Size without `FCF_SIZEBORDER` or outside the normal state, no Move when maximized) take the arrow keys — sizing first picks an edge or corner — then Enter keeps and Esc restores.
 While a frame is moved or sized, by the keyboard or by dragging its title bar or sizing border, its text controls draw no caret and its text cursor (`WinCreateCursor`) is hidden.
 `WinPopupMenu` shows a loaded menu's items at a point in the parent window (`PU_POSITIONONITEM`, `PU_SELECTITEM`) and posts `WM_COMMAND` to the owner (`WM_SYSCOMMAND` / `WM_HELP` for `MIS_SYSCOMMAND` / `MIS_HELP` items).
+Menus have columns and rows: `MIS_BREAK` begins a column (in the bar a row), `MIS_BREAKSEPARATOR` one behind a line, and `MIS_BUTTONSEPARATOR` puts an item at the end, apart from the others, where the arrow keys do not go.
+Right and Left go to the next column first. An `MIS_BITMAP` item shows a bitmap: its handle's (`hItem`), or in a template the bitmap resource of the menu's module that its text names (`"#3"`, or a byte 0xFF and the number).
+`MIA_FRAMED` draws a frame around an item of the bar. Of a group (`MIS_GROUP` begins one) the chosen `MIS_SINGLE` item is checked and the others are not.
 A submenu opens as a cascade beside its row, up to three levels deep:
 Right, Enter or the item's mnemonic open it, and so does the pointer resting on the row; Left or Esc closes one level.
 Past an end of a frame's menu bar Left and Right ask the owner for the next menu (`WM_NEXTMENU`): a frame names its system menu, and from there the menu bar again.
@@ -5128,7 +5132,8 @@ The program gets `WM_CHAR` as from any keyboard.
 **Owner drawing.**
 A list box with `LS_OWNERDRAW` asks its owner for the item height with `WM_MEASUREITEM` when items are inserted and has each visible item drawn with `WM_DRAWITEM` (`OWNERITEM`:
 the item's rectangle relative to the list box, index, handle, `fsState` TRUE when selected); a FALSE reply lets the list box draw the item's text, and a TRUE reply with `fsState` ≠ `fsStateOld` makes the list box invert the item.
-Pull-down menu items with `MIS_OWNERDRAW` are drawn by the owner with `WM_DRAWITEM` into a picture of the item when the pull-down opens.
+Menu items with `MIS_OWNERDRAW`, in the bar, a pull-down or a pop-up menu, are measured by the owner (`WM_MEASUREITEM`, height and width, once) and drawn with `WM_DRAWITEM`: when they come into view and when their highlight changes.
+What the owner leaves in the two attribute fields of `OWNERITEM` (the highlight, the check mark, the frame) the menu shows itself.
 A `BS_USERBUTTON` button is painted by its owner on `WM_CONTROL(BN_PAINT)` with a `USERBUTTON` (`BDS_HILITED`, `BDS_DISABLED`, `BDS_DEFAULT`).
 These messages are sent synchronously, before the call that caused the painting returns.
 List boxes also take `LM_QUERYITEMTEXT`, `LM_QUERYITEMTEXTLENGTH`, `LM_SETITEMTEXT`, `LM_SETITEMHANDLE`, `LM_QUERYITEMHANDLE`, `LM_SEARCHSTRING`, `LM_SETTOPINDEX`, `LM_QUERYTOPINDEX`, `LM_SETITEMHEIGHT` and sorted insertion (`LIT_SORTASCENDING` / `LIT_SORTDESCENDING`); a place past the end is `LIT_ERROR`, and a search goes from an item round to it.
@@ -5183,6 +5188,7 @@ Major tabs run down the side the back pages are on (`BKS_MAJORTABRIGHT` / `LEFT`
 The status line (`BKS_STATUSTEXT*` alignment) and two page buttons, previous and next, lie under the page, and back-page edges right of and below it.
 A tab or page-button size of 0 hides the part.
 `BKS_TABBEDDIALOG` puts the major tabs in a row on top, with no minor tabs; when a page is a minor one or has `BKA_STATUSTEXTON`, the status line and the page buttons lie under the page, and minor pages are reached by those buttons (Warpine's reading), else there are none.
+Mouse button 2 on its tabs or border opens the list of its pages, a submenu for a major tab with several; choosing one turns to it. A page is named by its tab text or else its status line.
 Tabs that do not fit their band scroll: two arrows at its end move it by one tab, and the current tab is brought into view at every turn.
 A tab shows its bitmap (`BKM_SETTABBITMAP`, stretched) instead of its text, on its own colour (`BKM_SETTABCOLOR`:
 mp2 an RGB colour, `BKA_AUTOCOLOR` for one of ten in turn). A tab with neither text nor bitmap is drawn by the owner (`WM_DRAWITEM`).
@@ -5340,7 +5346,7 @@ insertion puts them on top, `RECORDINSERT.zOrder` = `CMA_BOTTOM` at the bottom; 
 Warpine's default), or, with `pGrid`, marks the squares (one `GRIDSQUARE` per square of the grid, `ulState` `CMA_AVAIL` or `CMA_UNAVAIL`; a bad number or mark refuses them all); `CM_QUERYGRIDINFO` reports the square, the rows and columns of the work area and the number of squares, and with `pGrid` each square:
 its number (from 1, row by row from the upper left), mark and rectangle in the container window.
 `CM_ARRANGE(CMA_ARRANGEGRID, pattern)` puts the icons in squares from the top (`CMA_TOP`), `CMA_BOTTOM`, `CMA_LEFT` or `CMA_RIGHT`, along three sides (`CMA_PERIMETER`), or only in the available squares and then past the grid (`CMA_USER`).
-Not yet: `CMA_ARRANGESELECTED`, where the user points at the place for the selected records.
+`CM_ARRANGE(CMA_ARRANGESELECTED, CMA_HORIZONTAL)` (or `CMA_VERTICAL`) lets the user point at the place for the selected records: the pointer changes, and a click puts them in a line from there, across or down. Esc, or a press outside the icons' area, ends it with nothing moved.
 With `CV_GRID` an icon that is dropped goes to the nearest square (`CM_SNAPTOGRID` does it from the program).
 `CM_QUERYDRAGIMAGE` gives a record's picture for a drag.
 When a size change gives the grid other rows or columns, every square is available again and the owner gets `WM_CONTROL` `CN_GRIDRESIZED` (mp2 = rows, columns).

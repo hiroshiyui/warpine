@@ -192,13 +192,8 @@ The object model is SOM (ADR-0127).
 - [ ] **Dialogs, menus and controls, left by round 7c** (ADR-0249's addendum):
   - list boxes draw no vertical scroll bar;
   - in an MLE: the wait pointer while drawing is off;
-  - in menus: pictures (`MIS_BITMAP`), several columns (`MIS_BREAK*`), `MIS_BUTTONSEPARATOR`, `MIA_FRAMED`, `MS_VERTICALFLIP`, `MS_TITLEBUTTON`, items of the bar and of pop-up menus drawn by their owner;
+  - in menus: `MS_VERTICALFLIP`, `MS_TITLEBUTTON`;
   - a control's data asked for with `WM_QUERYWINDOWPARAMS` (sliders, value sets and scroll bars have it).
-
-- [ ] **Containers and notebooks, left by round 7d** (ADR-0249's addendum):
-  - `CM_ARRANGE` with `CMA_ARRANGESELECTED`: the user points at the place for the selected records;
-  - the list of all pages of a `BKS_TABBEDDIALOG` notebook, by button 2;
-  - `CRA_DROPONABLE` acted on by the container itself.
 
 **Window effects** (the maintainer's request, 2026-12-19; ADR-0216, accepted 2026-12-23: built in four stages by 2026-12-24)
 - [ ] The effects' frames on an actual graphics card compared with the CPU's (the tests run on SDL's software renderer).

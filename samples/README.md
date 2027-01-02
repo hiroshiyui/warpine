@@ -771,6 +771,9 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   `WM_QUERYCTLTYPE`, `WM_QUERYCONVERTPOS`, a frame's help instance by message, and `WM_NEXTMENU` from the menu bar to the system menu and back.
 - **pm_fields_test** — What controls of text and lists tell and take (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
   a list box that scrolls sideways, overtyping, `ES_SBCS` and `ES_DBCS`, `MLN_MARGIN`, `MLN_SEARCHPAUSE`, what `MLM_QUERYUNDO` names, the sizes in `SBCDATA`, and the styles of spin buttons.
+- **pm_menulook_test** — What menus show (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
+  bitmaps, columns, rows of the bar, a button at the end, a framed item, a group of single choices, and items the program draws in the bar, a pull-down and a pop-up menu;
+  a container's selected icons put in a line where the user points (`CMA_ARRANGESELECTED`), and a notebook's list of pages by button 2.
 - **pm_journal_test** — What a journal holds besides the input (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
   `WM_JOURNALNOTIFY` recorded and played for `WinGetPhysKeyState` and `WinQueryQueueStatus`, and `WM_MOUSEMAP`.
 - **pm_class_test** — Classes, styles and system commands (ADR-0249), as a 32-bit and as a WE program (`we.mk`):

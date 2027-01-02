@@ -450,6 +450,15 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - Alt with a letter is tried after the frame's and the queue's accelerators and before the system's; in a pull-down opened by the pointer the first Down, Up or Enter only shows where the keys are;
   - `MM_SELECTITEM` with the dismiss flag chooses only an enabled command; a command on the bar tells `WM_INITMENU`, `WM_MENUSELECT`, `WM_MENUEND`; after `MM_ENDMENUMODE` with FALSE the pull-down stays for the pointer or `usresumemenu`;
   - `PU_MOUSEBUTTON2DOWN` and `3DOWN` mean the button that chooses; a double click on a menu is a press.
+- **How menus look** (ADR-0249, decision 7; the pages name the styles, not the measures):
+  - the lines between columns and before the buttons, the room around a bitmap, all rows of a menu as high as its highest item; an item higher than 256 pels is cut;
+  - Right and Left go to the nearest row of the next column, and leave the menu from the last; a button is reached by its letter or the pointer;
+  - a group ends at a separator or the next `MIS_GROUP`; `MIS_SINGLE` checks the item before its command is posted; `MIS_MULTMENU` does nothing;
+  - a bitmap a template names stays loaded for the process, one for each resource, and `MM_DELETEITEM` does not delete it; a missing one leaves the text; `WinCreateMenu` loads none, as it has no module;
+  - an owner that returns FALSE gets its item drawn as text.
+- **`CMA_ARRANGESELECTED`** (ADR-0249): the first icon's upper-left corner comes to the pointer, the others follow as far apart as in the standard arrangement, in the grid view in the next squares that are available, occupied or not;
+  a press outside the icons' area moves nothing; FALSE without a selected record, outside the icon view and while another window has the capture.
+- **A notebook's list of pages** (ADR-0249): the top page is checked; a page without any text has an empty row.
 - **Boxes and standard dialogs** (ADR-0249, decision 6):
   - `PMERR_NO_MSG_QUEUE` for a message box without a queue, the default button where no box can be shown;
   - the ids 256 and 300 are set on the built-in dialogs, a `FDS_CUSTOM` / `FNTS_CUSTOM` one keeps its template's; the end of a modeless one is posted;

@@ -281,3 +281,18 @@ Warpine's own choices: `doc/unverified.md`.
 **Breaks:** what a program counted in an MLE with two characters a line break; an entry field's border without `ES_MARGIN`; the slider size in `SBCDATA` without its style.
 
 Warpine's own choices: `doc/unverified.md`.
+
+## Addendum 2027-01-02: menus, containers and notebooks
+
+**Done:** decision 7 for what rounds 7c and 7d left of these.
+
+- **One layout for a menu** (`menu_layout.rs`): renderer, hit tests, messages and the owner's drawing all ask it where an item is, so that columns could not come to lie in one place for the eye and in another for the pointer.
+- **A picture is a property of an item** (`MenuItem::picture`), whoever made it: a bitmap or the owner. The desktop's protocol is as it was.
+- **An owner is asked where it draws:** for the bar when it is attached or changed, for a pop-up menu before it shows, since the menu's size follows from the answer.
+- **The list of a notebook's pages** is an ordinary pop-up menu (`pm_pagelist.rs`).
+
+**Provisional:** `MIS_GROUP`, `MIS_SINGLE` and `MIS_MULTMENU`. Public sources have their names and comments in the header, and no page. A group of single choices is built from that; a multiple-choice submenu is not.
+
+**`CRA_DROPONABLE` stays with the owner:** a container asks about every record, with the attribute or without, as programs hardly ever set it.
+
+Warpine's own choices: `doc/unverified.md`.

@@ -23,6 +23,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **Text controls and lists do the rest of what their pages say:**
   list boxes scroll sideways (`LS_HORZSCROLL`, `LM_SETITEMWIDTH`, `LN_SCROLL`); the Insert key switches to overtyping in entry fields and MLEs; `ES_SBCS`, `ES_DBCS` and `ES_MIXED`;
   an MLE asks its owner (`MLN_MARGIN`, `MLN_SEARCHPAUSE`), tells what failed (`MLN_CLPBDFAIL`, `MLN_MEMERROR`, `MLN_UNDOOVERFLOW`), names what it can undo, and undoes fonts and colours.
+- **Menus show all that their styles say:**
+  bitmaps (`MIS_BITMAP`, from a resource too), several columns and rows (`MIS_BREAK`, `MIS_BREAKSEPARATOR`), a button at the end (`MIS_BUTTONSEPARATOR`), framed items, groups of single choices;
+  a program draws its items in the menu bar and in pop-up menus too (`MIS_OWNERDRAW`), not only in pull-downs.
+- **Containers and notebooks:** the user points at the place for the selected icons (`CMA_ARRANGESELECTED`), and mouse button 2 on a Warp 4 notebook's tabs lists its pages.
 - **The record of what is promised** holds the bodies of the headers' inline functions and the C++ headers too, so that a change of them is seen.
 
 ### Changed
@@ -41,6 +45,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **Text limits count bytes** of the queue's codepage in entry fields and MLEs, as documented. They counted characters.
 - **An entry field without `ES_MARGIN` has no border,** and a spin button with `SPBS_NOBORDER` none either.
 - **`SBCDATA` gives a scroll bar's slider its size only with `SBS_THUMBSIZE` or `SBS_AUTOSIZE`.** `SBM_SETTHUMBSIZE` needs neither.
+- **Right and Left in a menu with columns** go to the next column before they leave the menu.
+- **The menu inverts a highlighted item its program drew**, as the PM Reference says, unless the program makes `fsAttribute` and `fsAttributeOld` of `OWNERITEM` equal: that tells it that the highlight is drawn.
 - `MLM_QUERYUNDO` answers what can be undone or redone, not 1.
 - `MM_INSERTITEM` and `MM_SETITEMTEXT` fail when the item's text is at a bad address. They made an item without a text.
 

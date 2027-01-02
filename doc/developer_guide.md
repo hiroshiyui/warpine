@@ -1143,8 +1143,7 @@ API threads draw into it directly with `DrawOp`s — `Box`, `Line`, `Text` (syst
   client surface, title bar, border, menu bar, pull-down. Frames are shown once they have a surface. Each surface is locked only while it is copied.
   A frame is skipped where an *opaque* frame above — one whose surface covers its whole client area — hides it.
   Pixels are copied a row slice at a time (`blit_clipped`, `fill_clipped`).
-- *Pull-down widths.* `pm_types::pulldown_w(parent, face)` sizes a pull-down to its widest item (text: label, key text and their room; `MIS_OWNERDRAW`:
-  the owner's measured `col_w`), at least `MENU_DROPDOWN_W`; the renderer (`Pulldown::w`, the remote pixmaps), the loader's hit tests (`menu_row_at`), item rectangles (`MM_QUERYITEMRECT`), cascade placement (`cascade_offset` / `cascade_places`, which take the menu's face) and the owner's drawing surface (`pm_menuitems::owner_item_w`) all use it.
+- *Pull-down widths.* `pm_types::pulldown_w(parent, face)` is the width of the menu's layout (below), at least `MENU_DROPDOWN_W`.
 - *Chrome cache.*
   Title bars, menu bars and open pull-downs are rendered into per-frame pixmaps (`ChromeCache`) and re-rendered only when the title, width, flags, focus or menu change; the window state is compared with the cached copy under the lock without allocating.
 - *Upload (software backend).*
@@ -2049,8 +2048,9 @@ a bitmap the size of the control holding a copy of its pels, because Warpine's G
   the owner drew it, and if `fsState` ≠ `fsStateOld` on return the list box inverts the item to show the selection (owners that draw it themselves set both FALSE); FALSE:
   the list box draws the item (`paint_list_item`).
 - Menus with `MIS_OWNERDRAW` pull-down items:
-  opening the pull-down queues a `WM_DRAWITEM` per such item to the menu's owner (a frame's client) with a PS on a bitmap of the item (`owner_menu_item_w()` × `MENU_DROPDOWN_ITEM_H`, the menu face), `fsAttribute` / `fsAttributeOld` = the item's `MIA_*`; TRUE keeps the picture in `MenuItem::image`, which the compositor draws instead of the text.
-  Not yet: `WM_MEASUREITEM` for menus (items have the fixed pull-down size) and redrawing on highlight changes.
+  the owner (a frame's client) measures each item once (`WM_MEASUREITEM`, `MenuItem::measured`) and draws it (`WM_DRAWITEM`) on a bitmap of `WindowManager::owner_item_size`, with `fsAttribute` / `fsAttributeOld` = the item's `MIA_*`.
+  TRUE keeps the picture in `MenuItem::picture`, which is shown instead of the text, with the attributes the owner left to the menu (`MenuPicture::shows`).
+  They are asked when a pull-down or cascade opens (`transition_calls`), when a bar is attached or changed (`ask_about_bar`), before a pop-up menu shows (`pm_sysmenu.rs`), and for a change of the highlight.
 - `BS_USERBUTTON`:
   its paint erases it to the button face and queues `WM_CONTROL(id, BN_PAINT)` with a `USERBUTTON` (`fsState` = `BDS_HILITED` / `BDS_DISABLED` / `BDS_DEFAULT`, `fsStateOld` = the state last painted, `OS2Window::drawn_state`); the reply is not used (owners return 0 from `WM_CONTROL`).
 - A built-in owner (a combination box owning its list) gets no call: the default drawing happens.
@@ -2566,6 +2566,10 @@ the pull-down row, the highlighted row in it), written by `set_menu_mode` from `
 **Menu items and the system menu** (`loader/pm_menuitems.rs`).
 `dispatch_builtin_control` passes `MM_INSERTITEM..=MM_ISITEMVALID` for a `#Menu` to `menu_item_message`, which works on `OS2Window::menu_items` through `item_path` (indices from the top level down; into `children` when `fIncludeSubmenus`) and marks the frame dirty, so the chrome cache redraws (`draw_menu_bar` / `draw_menu_pulldown` grey `MIA_DISABLED` and mark `MIA_CHECKED`).
 The system menu stays the renderer's pop-up; `WindowManager::system_menu_window` makes an invisible `#Menu` with id `FID_SYSMENU` (one `SC_SYSMENU` item whose children are `system_menu_items`, built from `gui/system_menu.rs`) the first time `WinWindowFromID` asks.
+**How a menu is laid out** (`loader/menu_layout.rs`): one module gives every item its rectangle, for the renderer, the hit tests, `MM_QUERYITEMRECT`, the cascades' places and the owner's bitmaps alike.
+`pulldown_layout` makes columns (`MIS_BREAK`, `MIS_BREAKSEPARATOR`), `bar_layout` rows, both put the `MIS_BUTTONSEPARATOR` items last; the pop-up menu's `popup_layout` uses the same `columns`.
+An item shows its `MenuItem::picture`: a `MIS_BITMAP` item's bitmap, taken again when the bitmap has changed (`take_menu_pictures`), or what its owner drew.
+
 `open_frame_menu` folds its attributes into the pop-up (`system_menu_attr`), and `WinDefWindowProc` / `WinDefDlgProc` turn `SC_CLOSE` away when `close_disabled`.
 
 There is no `FID_SYSMENU` window.
@@ -4653,7 +4657,7 @@ The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named
 The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is:
 on a busy disk a session waits for it.
 
-The unit tests (5407: 5111 warpine + 64 `gen_api` + 60 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 23 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (5421: 5125 warpine + 64 `gen_api` + 60 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 23 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -4697,6 +4701,8 @@ The unit tests (5407: 5111 warpine + 64 `gen_api` + 60 `lx_link` + 21 `os2rc` + 
 | `src/loader/pm_clipboard.rs`, `src/desktop/clipboard.rs` | Who has the clipboard open, waiting, owner and viewer, promised data, every format's way to another program, limits, a program that ends |
 | `src/loader/pm_sysbitmap.rs`, `src/loader/pm_pointerinfo.rs`, `src/loader/pm_vislock.rs` | Each system bitmap, pointers stretched and queried back, the lock's owner, count and end |
 | `src/loader/pm_error.rs` | `ERRORID` layout, per-thread last error reset on read, `PMERR_*` from queue, window, window-word, message and dialog-item calls, window-word bounds, `SV_CURSORRATE` / `SV_FIRSTSCROLLRATE` / `SV_SCROLLRATE` and `WinSetSysValue` |
+| `src/loader/menu_layout.rs` | Rows and columns of a bar, a pull-down and a pop-up menu, the buttons at their ends, the nearest row of the next column |
+| `src/loader/pm_pagelist.rs` | The list of a notebook's pages: submenus of major tabs, texts, the mark of the top page |
 | `src/loader/pm_menuitems.rs` | Items found with and without submenus, attributes under their mask, validity, the MM_* replies (text cut to cchMax, positions, MM_QUERYITEM), insert and delete, the system menu's items and a disabled Close |
 | `src/loader/pm_menubar.rs` | Keyboard menu mode: the keys along the bar, in a pull-down and in a cascade (opening, moving, choosing, closing; its placement and owner calls), skipped items, mnemonics, the stored and drawn state, F10 / lone Alt / clicks on a live window manager, WM_INITMENU / WM_MENUSELECT / WM_MENUEND and the reply deciding the post, owner-drawn rows redrawn on a highlight change |
 | `src/loader/pm_list.rs` | List-box selection modes (single, `LS_MULTIPLESEL`, `LS_EXTENDEDSEL`), cursor and anchor, index shifts |
@@ -4905,7 +4911,7 @@ samples/build_sdk.sh gcc && WARPINE_SAMPLES=gcc cargo test --test integration
   - `somidl`, `src/cpp.rs` and `src/somidl/`: `parse_in_memory` preprocesses and parses an IDL file without reading any file, and a parsed file is dumped and given to every emitter (C, C++ and the bus's, ADR-0191);
   - `bitmap`, `src/loader/bitmap_codec.rs` (the byte-slice codec `pm_bitmap.rs` builds surfaces on), with shims for six constants and `MAX_SURFACE_DIM`:
     an `RT_BITMAP` resource is split into its format and pel data, decoded when it has at most 2²⁰ pels;
-  - `res_templates`, `src/loader/res_templates.rs` (the dialog, menu, accelerator, string-bundle and `PRESPARAMS` parsers, taken out of `pm_dialog.rs`, `pm_win.rs`, `pm_winmisc.rs` and `pm_presparam.rs`, which re-export them), with shims for three `MIS_*` constants and a Latin-1 decoder:
+  - `res_templates`, `src/loader/res_templates.rs` (the dialog, menu, accelerator, string-bundle and `PRESPARAMS` parsers, taken out of `pm_dialog.rs`, `pm_win.rs`, `pm_winmisc.rs` and `pm_presparam.rs`, which re-export them), with shims for four `MIS_*` constants and a Latin-1 decoder:
     the first byte picks the parser, and the results are checked against their bounds (items that fit, the focus and parents in range, `MAX_MENU_DEPTH`, `MAX_PRESPARAMS`);
   - `pointer`, `src/loader/pointer_codec.rs` (`WinLoadPointer`'s `RT_POINTER` decoder, out of `pm_pointer.rs`, which re-exports it) on `bitmap_codec.rs`, with shims for the constants and `PointerImage`:
     a decoded image must be at most 256 pels square, four bytes a pel, its hot spot inside;
@@ -5171,7 +5177,7 @@ Ordinal-based and name-based export maps. `DllManager` in `SharedState`. `jpos2d
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 5407 unit tests, 765 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 5421 unit tests, 769 integration tests, compatibility report (`warpine --compat`).
 
 ---
 
