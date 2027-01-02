@@ -24,7 +24,7 @@ They then made eight decisions, each as recommended, from options laid out with 
      - names relative, in `/` form, UTF-8, with no `..`, drive or absolute part;
      - names unique when compared case-insensitively, as OS/2 compares them;
      - no encryption, no multi-disk, no ZIP64.
-   - **Bounds:** at most 65,536 entries, 1 GB uncompressed in all, and a compression ratio of at most 1:100 per entry, so a package cannot expand without bound.
+   - **Bounds:** at most 65,536 entries, 1 GB uncompressed in all, and a compression ratio of at most 1:100 per entry, so a package cannot expand without bound; a name has at most 32 parts, and the folders are at most as many as the entries (addendum 2027-01-02).
    - The reader is a parser of untrusted input, so it gets a fuzz target (ADR-0112).
 2. **Where it appears.**
    While a package's program runs, its contents are a read-only folder, `C:\WARPINE\PACKAGES\<ID>\`, through a VFS backend that reads the archive.

@@ -40,6 +40,12 @@ pub const MAX_TOTAL_SIZE: u64 = 1 << 30;
 pub const MAX_RATIO: u64 = 100;
 /// A name's longest length in bytes.
 pub const MAX_NAME: usize = 1024;
+/// A name's most parts (`A/B/C` has three), and the most folders the names
+/// imply together (Warpine's own): each becomes a folder of the package's
+/// volume, which whoever looks at the package builds outside its
+/// confinement.
+pub const MAX_PARTS: usize = 32;
+const MAX_FOLDERS: usize = MAX_ENTRIES;
 
 const LOCAL_SIG: u32 = 0x0403_4b50;
 const CENTRAL_SIG: u32 = 0x0201_4b50;
@@ -156,7 +162,7 @@ pub fn check_name(name: &str) -> Result<(), ZipError> {
     if name.is_empty() || name.len() > MAX_NAME || name.starts_with('/') { return bad(); }
     if name.chars().any(|c| c.is_control() || c == '\\' || c == ':') { return bad(); }
     let body = name.strip_suffix('/').unwrap_or(name);
-    if body.split('/').any(|part| part.is_empty() || part == "." || part == "..") { return bad(); }
+    if body.split('/').any(|part| part.is_empty() || part == "." || part == "..") || body.split('/').count() > MAX_PARTS { return bad(); }
     Ok(())
 }
 
@@ -210,10 +216,16 @@ impl<'a> Archive<'a> {
         }
         // Nor may a file be another entry's folder (`A` and `A/B`).
         let files: HashSet<String> = entries.iter().filter(|e| !e.is_dir()).map(|e| fold(&e.name)).collect();
+        let mut folders = HashSet::new();
         for e in &entries {
-            let name = e.name.trim_end_matches('/');
-            if let Some(parent) = name.match_indices('/').map(|(i, _)| fold(&name[..i])).find(|p| files.contains(p)) {
-                return Err(ZipError::Inconsistent(format!("{parent:?} is a file and a folder")));
+            let mut name = e.name.trim_end_matches('/');
+            // The folders above one that is known are known.
+            while let Some((parent, _)) = name.rsplit_once('/') {
+                let folded = fold(parent);
+                if files.contains(&folded) { return Err(ZipError::Inconsistent(format!("{folded:?} is a file and a folder"))); }
+                if !folders.insert(folded) { break; }
+                if folders.len() > MAX_FOLDERS { return Err(ZipError::TooLarge(format!("more than {MAX_FOLDERS} folders"))); }
+                name = parent;
             }
         }
         // Local headers and data in file order, none overlapping another or
@@ -478,6 +490,20 @@ mod tests {
         assert_eq!(a.find("TINY").unwrap().method_name(), "stored");
         assert!(a.find("BIN/").unwrap().is_dir());
         assert!(a.find("missing").is_none());
+    }
+
+    /// Folders in folders: a package of a few megabytes took all of the
+    /// session's memory when it was looked at.
+    #[test]
+    fn folders_are_bounded_in_depth_and_number() {
+        let deep = |parts: usize| vec!["a"; parts].join("/");
+        assert!(check_name(&deep(MAX_PARTS)).is_ok());
+        assert_eq!(check_name(&deep(MAX_PARTS + 1)), Err(ZipError::BadName(deep(MAX_PARTS + 1))));
+        assert!(check_name(&format!("{}/", deep(MAX_PARTS))).is_ok(), "a folder's own / is no part");
+        let nested = |n: usize| -> Vec<(String, Vec<u8>)> { (0..n).map(|i| (format!("{i}/{}", deep(MAX_PARTS - 1)), vec![])).collect() };
+        let enough = MAX_FOLDERS / (MAX_PARTS - 1);
+        assert!(Archive::parse(&write(&nested(enough)).unwrap()).is_ok());
+        assert!(matches!(Archive::parse(&write(&nested(enough + 1)).unwrap()), Err(ZipError::TooLarge(_))));
     }
 
     /// CRC-32's check value (the CRC of "123456789").

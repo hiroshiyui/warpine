@@ -222,14 +222,15 @@ pub fn usable_drives<'a>(settings: &'a Settings, drive_c: &Path) -> Vec<(u8, Pat
 
 /// Why no drive may be mapped to host folder `dir` (canonical), if so: it
 /// holds one of Warpine's own, or is inside one that programs must not
-/// share: the crash reports', which every package may write in, or the
-/// engines' words (ADR-0227).
+/// share: the crash reports', which every package may write in, the
+/// packages' keys and allowed grants, or the engines' words (ADR-0227).
 fn warpines_own(dir: &Path) -> Option<String> {
     if let Some(k) = kept_from_guests().iter().find(|k| k.starts_with(dir)) {
         return Some(format!("holds Warpine's own {}", k.display()));
     }
     let crash = crate::loader::crash_dump::crash_dir();
-    crate::input::learned::dir_beside(&crash).into_iter().chain([crash]).filter(|k| k.is_absolute())
+    crate::input::learned::dir_beside(&crash).into_iter()
+        .chain(crate::permission_store::dir_beside(&crash)).chain(crate::loader::vfs_package::package_keys_dir()).chain([crash]).filter(|k| k.is_absolute())
         .map(|k| crate::loader::vfs::canonical_as_far_as_exists(&k)).find(|k| dir.starts_with(k))
         .map(|k| format!("is inside Warpine's own {}", k.display()))
 }
@@ -239,13 +240,14 @@ fn warpines_own(dir: &Path) -> Option<String> {
 /// review 2026-12-16: a drive is granted read-write to its guests, which
 /// could then rewrite these settings, so map any host folder at the next
 /// start, or the package keys and the session's sockets): this file's
-/// folder, the state folder (crash dumps), the package keys and the
-/// engines' words beside it, and the session's runtime folder.
+/// folder, the state folder (crash dumps), the package keys, the grants
+/// allowed and the engines' words beside it, and the session's runtime folder.
 fn kept_from_guests() -> Vec<PathBuf> {
     let mut kept: Vec<PathBuf> = Vec::new();
     if let Some(dir) = file_path().as_deref().and_then(Path::parent) { kept.push(dir.to_path_buf()); }
     kept.push(crate::loader::crash_dump::crash_dir());
     if let Some(keys) = crate::loader::vfs_package::package_keys_dir() { kept.push(keys); }
+    kept.extend(crate::permission_store::dir_beside(&crate::loader::crash_dump::crash_dir()));
     kept.extend(crate::input::learned::dir_beside(&crate::loader::crash_dump::crash_dir()));
     if let Some(run) = std::env::var_os("XDG_RUNTIME_DIR") { kept.push(PathBuf::from(run)); }
     kept.into_iter().filter(|p| p.is_absolute()).map(|p| crate::loader::vfs::canonical_as_far_as_exists(&p)).collect()

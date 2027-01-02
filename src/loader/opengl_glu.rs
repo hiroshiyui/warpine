@@ -482,7 +482,9 @@ impl Loader {
                         let (Some(w), Some(h), Some(to_w), Some(to_h)) = (count(1), count(2), count(5), count(6)) else { return Ok(u64::from(GLU_INVALID_VALUE)) };
                         let from = match c.picture(word(0), word(3), w, h, a[4], program) { Ok(p) => p, Err(e) => return Ok(u64::from(e)) };
                         // Its place is known to be one before it is made.
-                        if let Err(e) = c.check(word(0), word(7), to_w, to_h) { return Ok(u64::from(e)); }
+                        // (So must the one between: the rows are as wide as in the
+                        // new picture, and as many as in the old.)
+                        if let Err(e) = c.check(word(0), word(7), to_w, to_h).and_then(|()| c.check(word(0), word(7), to_w, h)) { return Ok(u64::from(e)); }
                         let tight = encode(&from.scaled(to_w, to_h), word(0), word(7));
                         c.put(word(0), word(7), to_w, to_h, &tight, a[8], program);
                     }

@@ -82,6 +82,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   it has at most 128 connections to the desktop server (all packages 512), starts at most 4 services at once, and what waits for a client is bounded in bytes too; connections that only begin no longer keep everyone else out.
   It becomes active by itself once for each start, not once for each connection.
 - **Ctrl+Alt+Esc also takes the input back** from a menu or other overlay that holds it.
+- **A package's folders are bounded:** a name has at most 32 parts and a package at most 65536 folders. A package of a few megabytes took all of the memory when it was opened.
+- **A grant such as `C:\WARPINE.`** (with a dot or a space at the end) named Warpine's own folder and passed the check.
+- **A drive cannot be mapped to the folder of the grants the user allowed,** and a write grant of something inside Warpine's state directory, or of a program's own permissions file, is refused.
+- `gluScaleImage` bounds the picture it makes between two sizes, as it does the others.
 
 ## [0.9.0] - 2027-01-01
 

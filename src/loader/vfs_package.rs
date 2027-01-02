@@ -594,12 +594,25 @@ pub fn package_keys_dir() -> Option<std::path::PathBuf> {
 }
 
 /// Whether a package's grants (`granted_host_paths`) would let it write
-/// the pinned keys in `keys` (a write grant of a drive holding Warpine's
-/// state directory): such a package is not run.
+/// in folder `keys`, one of Warpine's own (the pinned keys; a write grant
+/// of a drive holding Warpine's state directory, or of something in that
+/// folder): such a package is not run.
 pub fn grants_reach_keys(granted: &[(std::path::PathBuf, bool)], keys: &std::path::Path) -> bool {
     let keys = super::vfs::canonical_as_far_as_exists(keys);
-    granted.iter().any(|(path, read_only)| {
-        !read_only && keys.starts_with(path.canonicalize().unwrap_or_else(|_| path.clone()))
+    granted.iter().filter(|(_, read_only)| !read_only).any(|(path, _)| {
+        let path = path.canonicalize().unwrap_or_else(|_| path.clone());
+        keys.starts_with(&path) || path.starts_with(&keys)
+    })
+}
+
+/// Whether a program's grants would let it write the file `kept` in its own
+/// `folder`, itself or with the folder; what else is in the folder may be
+/// granted.
+pub fn grants_reach_file(granted: &[(std::path::PathBuf, bool)], folder: &std::path::Path, kept: &std::path::Path) -> bool {
+    let (folder, kept) = (super::vfs::canonical_as_far_as_exists(folder), super::vfs::canonical_as_far_as_exists(kept));
+    granted.iter().filter(|(_, read_only)| !read_only).any(|(path, _)| {
+        let path = path.canonicalize().unwrap_or_else(|_| path.clone());
+        folder.starts_with(&path) || path == kept
     })
 }
 
@@ -1490,6 +1503,15 @@ mod tests {
         assert!(!grants_reach_keys(&[docs.clone(), (home.path().to_path_buf(), true)], &keys));
         assert!(grants_reach_keys(&[docs, (home.path().to_path_buf(), false)], &keys), "a drive of $HOME, writable");
         assert!(grants_reach_keys(&[(keys.clone(), false)], &keys.join("org.example.app")), "the folder itself");
+        assert!(grants_reach_keys(&[(keys.join("org.example.app"), false)], &keys), "something in it");
+        // A program's permissions file, in the program's own folder.
+        let (folder, saved) = (home.path().join("docs"), home.path().join("docs/SAVED"));
+        std::fs::create_dir(&saved).unwrap();
+        let kept = folder.join("PROG.PERMISSIONS");
+        std::fs::write(&kept, b"").unwrap();
+        assert!(!grants_reach_file(&[(saved, false), (kept.clone(), true)], &folder, &kept));
+        assert!(grants_reach_file(&[(folder.clone(), false)], &folder, &kept));
+        assert!(grants_reach_file(&[(kept.clone(), false)], &folder, &kept), "the file itself");
     }
 
     #[test]

@@ -16,7 +16,7 @@
 //! - kernel attack surface nothing here uses: `bpf`, `perf_event_open`,
 //!   `userfaultfd`, `io_uring_*`, the key ring, `fanotify_init`;
 //! - administration: modules, `kexec`, mounts, `reboot`, swap, clocks,
-//!   `iopl` / `ioperm`, `syslog`, `acct`, `quotactl`, `open_by_handle_at`;
+//!   `iopl` / `ioperm`, `syslog`, `acct`, `quotactl` / `quotactl_fd`, `open_by_handle_at`;
 //! - injecting input into a terminal (`ioctl` `TIOCSTI`, `TIOCLINUX`).
 //!
 //! The desktop server also refuses `execve` / `execveat` (it starts no
@@ -107,7 +107,7 @@ const DENIED: &[i64] = &[
     libc::SYS_mount, libc::SYS_umount2, libc::SYS_pivot_root, libc::SYS_chroot,
     libc::SYS_move_mount, libc::SYS_open_tree, libc::SYS_fsopen, libc::SYS_fsconfig,
     libc::SYS_fsmount, libc::SYS_fspick, libc::SYS_mount_setattr,
-    libc::SYS_swapon, libc::SYS_swapoff, libc::SYS_acct, libc::SYS_quotactl,
+    libc::SYS_swapon, libc::SYS_swapoff, libc::SYS_acct, libc::SYS_quotactl, libc::SYS_quotactl_fd,
     libc::SYS_settimeofday, libc::SYS_clock_settime, libc::SYS_clock_adjtime, libc::SYS_adjtimex,
     libc::SYS_iopl, libc::SYS_ioperm, libc::SYS_syslog, libc::SYS_vhangup,
     libc::SYS_sethostname, libc::SYS_setdomainname, libc::SYS_open_by_handle_at,

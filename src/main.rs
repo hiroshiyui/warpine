@@ -567,8 +567,9 @@ fn confine_program(loader: &loader::Loader, file_path: &str, args: &[&str], perm
     // Nor the program's own folder: it could rewrite its permissions file
     // for its next start (code review of group A).
     let folder = program.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
-    if loader::vfs_package::grants_reach_keys(&granted, folder) {
-        fail("its write grants reach its own folder, where its permissions file lies".into());
+    let own = permissions_file(program).unwrap_or_else(|| program.to_path_buf());
+    if loader::vfs_package::grants_reach_file(&granted, folder, &own) {
+        fail("its write grants reach its own folder, where its permissions file lies, or that file".into());
     }
     granted.extend(session_dirs(loader));
     if !file.permissions.devices.iter().any(|d| d == "sound") {

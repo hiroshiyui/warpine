@@ -119,7 +119,7 @@ fn confirm_dangerous(before: &permission_store::Store, services: Option<&Path>, 
         return Err(format!("not started: its dangerous grants ({named}) are not allowed yet; {command}"));
     }
     let words = pending.iter().map(|p| wap::manifest::dangerous_in_words(p)).collect::<Vec<_>>().join("\n");
-    match services.and_then(|s| loader::pmwp_objects::confirm_grants_through_shell(s, id, name, &words)) {
+    match services.and_then(|s| loader::pmwp_objects::confirm_grants_through_shell(s, id, &package_trust::as_shown(name, package_trust::MAX_NAME_ASKED), &words)) {
         Some(true) => Ok(pending),
         Some(false) => Err(format!("not started: its dangerous grants ({named}) were not allowed")),
         None => Err(format!("not started: its dangerous grants ({named}) are not allowed yet, and no Workplace Shell asked; {command}")),

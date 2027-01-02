@@ -25,7 +25,7 @@ Warpine has two kinds of process: guest processes (LX and NE programs, CMD.EXE),
    - other processes: `ptrace`, `process_vm_readv` / `writev`, `pidfd_getfd`;
    - namespaces: `unshare`, `setns`, and `clone` with a `CLONE_NEW*` flag; `clone3` answers `ENOSYS`;
    - kernel attack surface: `bpf`, `perf_event_open`, `userfaultfd`, `io_uring_*`, `keyctl` / `add_key` / `request_key`, `fanotify_init`;
-   - administration: modules, `kexec`, `reboot`, mounts (old and new API), `chroot` / `pivot_root`, swap, `acct`, `quotactl`, clocks, `iopl` / `ioperm`, `syslog`, `vhangup`, host and domain names, `open_by_handle_at`;
+   - administration: modules, `kexec`, `reboot`, mounts (old and new API), `chroot` / `pivot_root`, swap, `acct`, `quotactl` / `quotactl_fd`, clocks, `iopl` / `ioperm`, `syslog`, `vhangup`, host and domain names, `open_by_handle_at`;
    - `ioctl` `TIOCSTI` and `TIOCLINUX` (typing into a terminal).
 2. **Roles** (`syscall_filter::Role`):
    - `Guest`: the list above;

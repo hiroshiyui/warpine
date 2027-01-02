@@ -95,7 +95,13 @@ fn start() -> std::io::Result<Conn> {
     use std::process::{Command, Stdio};
     let room = |n: usize| (n < MAX_PROCESSES).then_some(n + 1);
     if PROCESSES.try_update(Ordering::AcqRel, Ordering::Acquire, room).is_err() { return Err(std::io::Error::other("too many graphics processes")); }
-    let started = Conn::pair().and_then(|(ours, theirs)| {
+    // Its reaper first: a process nobody waits for would keep its place.
+    let (give, take) = std::sync::mpsc::channel::<std::process::Child>();
+    std::thread::Builder::new().name("gpu-reaper".into()).spawn(move || {
+        if let Ok(mut child) = take.recv() { let _ = child.wait(); }
+        PROCESSES.fetch_sub(1, Ordering::AcqRel);
+    }).inspect_err(|_| { PROCESSES.fetch_sub(1, Ordering::AcqRel); })?;
+    Conn::pair().and_then(|(ours, theirs)| {
         let mut cmd = Command::new(std::env::current_exe()?);
         // (A group of its own: Ctrl+C at a terminal is the program's.)
         cmd.arg(super::SERVER_SWITCH).stdin(theirs.into_fd()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
@@ -105,14 +111,9 @@ fn start() -> std::io::Result<Conn> {
         // No layer the host adds to every Vulkan program (an overlay, a
         // recorder) runs in it.
         cmd.env("VK_LOADER_LAYERS_DISABLE", "~all~");
-        Ok((ours, cmd.spawn()?))
-    });
-    let (conn, mut child) = started.inspect_err(|_| { PROCESSES.fetch_sub(1, Ordering::AcqRel); })?;
-    std::thread::Builder::new().name("gpu-reaper".into()).spawn(move || {
-        let _ = child.wait();
-        PROCESSES.fetch_sub(1, Ordering::AcqRel);
-    })?;
-    Ok(conn)
+        let _ = give.send(cmd.spawn()?);
+        Ok(ours)
+    })
 }
 
 /// An answer, its outputs and the memory that came with it: a swapchain's

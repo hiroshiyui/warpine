@@ -998,7 +998,9 @@ fn check_os2_path(p: &str) -> Result<(), String> {
     if rest.is_empty() || rest == "\\" { return Ok(()); }
     let Some(rest) = rest.strip_prefix('\\') else { return bad() };
     let rest = rest.strip_suffix('\\').unwrap_or(rest);
-    if rest.split('\\').any(|part| part.is_empty() || part == "." || part == ".."
+    // A dot or space at a part's end is none of its name on OS/2: with one,
+    // `C:\WARPINE.` would pass the comparisons below and name that folder.
+    if rest.split('\\').any(|part| part.is_empty() || part.ends_with(['.', ' '])
         || part.chars().any(|c| c.is_control() || "/:*?\"<>|".contains(c))) {
         return bad();
     }
@@ -1235,6 +1237,10 @@ devices = ["sound"]
         for entry in ["C:\\CONFIG.SYS:rw", "c:\\config.sys", "C:\\CONFIG.SYS:ro"] {
             assert!(parse_file_grant(entry).is_err_and(|e| e.contains("never granted")), "{entry}");
         }
+        for path in ["C:\\CONFIG.SYS.", "C:\\CONFIG.SYS ", "C:\\OS2.\\X", "C:\\WARPINE. .\\DATA", "D:\\A.", "D:\\..", "D:\\."] {
+            assert!(check_os2_path(path).is_err(), "{path:?}");
+        }
+        assert!(check_os2_path("D:\\.A\\B C\\D.E").is_ok());
         assert!(parse_file_grant("D:\\CONFIG.SYS:rw").is_ok(), "another drive's file of that name is a file");
         assert!(dangerous(&Permissions { network: Network::Client, read: vec!["D:".into()], ..Permissions::default() }).is_empty());
         assert!(dangerous_in_words("write D:").contains("drive D:") && dangerous_in_words("network server").contains("accept"));

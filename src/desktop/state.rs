@@ -353,6 +353,19 @@ mod tests {
         assert_eq!(SessionState::decode(&SessionState::default().encode()), Ok(SessionState::default()));
     }
 
+    /// More than a reader takes is left out: the record stays one.
+    #[test]
+    fn a_record_of_too_much_still_reads_back() {
+        let mut s = sample();
+        let n = MAX_STRINGS as u32 + 10;
+        s.tables.strings = (1..=n).map(|h| (h, 1, b"x".to_vec())).collect();
+        s.tables.next_string = n + 1;
+        s.tables.held = [1, n].map(|handle| Held { by: HeldBy::Unnamed, string: true, handle, count: 1 }).into();
+        let back = SessionState::decode(&s.encode()).unwrap();
+        assert_eq!(back.tables.strings.len(), MAX_STRINGS);
+        assert_eq!(back.tables.held.len(), 1, "one of a string that was left out goes too");
+    }
+
     /// Each thing a record may not say makes it none.
     #[test]
     fn a_record_that_contradicts_itself_is_none() {
