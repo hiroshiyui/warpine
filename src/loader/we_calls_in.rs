@@ -258,7 +258,7 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
          INPUT, "WM_DRAWITEM for a value set's item"),
     shared("the font dialog's preview drawn", ("pm_fontdlg.rs", "OwnerCallKind::FontPreview"), "an OWNERITEM",
            "the OWNERITEM of a list box's WM_DRAWITEM, by the same call"),
-    made("WM_INITMENU, WM_MENUSELECT, WM_MENUEND and a menu shown", ("pm_menubar.rs", "OwnerCallKind::MenuInit"), "values",
+    made("WM_INITMENU, WM_MENUSELECT, WM_MENUEND, WM_NEXTMENU and a menu shown", ("pm_menubar.rs", "OwnerCallKind::MenuInit"), "values",
          INPUT, "WM_INITMENU with the pull-down"),
     made("WM_ERASEBACKGROUND and a painted window's WM_PAINT", ("pm_paint_style.rs", "OwnerCallKind::EraseBackground"),
          "a presentation space and a RECTL", INPUT, "WM_ERASEBACKGROUND with a presentation space and a RECTL"),
@@ -371,8 +371,8 @@ pub(crate) fn owner_row(kind: &OwnerCallKind) -> &'static str {
         ValueSet { .. } => "WM_DRAWITEM of a value set's part",
         NotebookTab { .. } => "WM_DRAWITEM of a notebook's tab",
         FontPreview => "the font dialog's preview drawn",
-        MenuInit { .. } | MenuSelect { .. } | MenuEnd { .. } | ShowPopup | RefreshPopup =>
-            "WM_INITMENU, WM_MENUSELECT, WM_MENUEND and a menu shown",
+        MenuInit { .. } | MenuSelect { .. } | MenuEnd { .. } | NextMenu { .. } | ShowPopup | RefreshPopup =>
+            "WM_INITMENU, WM_MENUSELECT, WM_MENUEND, WM_NEXTMENU and a menu shown",
         EraseBackground | SyncPaint => "WM_ERASEBACKGROUND and a painted window's WM_PAINT",
         NotebookPending { .. } | NotebookSelected { .. } | NotebookDeleted { .. } => "a notebook's BKN_ notifications",
         ContainerNotify { .. } => "a container's notifications with a structure",
@@ -512,7 +512,7 @@ mod tests {
         use OwnerCallKind::*;
         let kinds = [
             MeasureList { index: 0 }, DrawListItem { index: 0 }, UserButton, DrawMenuItem { id: 0, hilite: None },
-            MeasureMenuItem { id: 0 }, MenuInit { id: 0 }, MenuSelect { id: 0, post: None }, MenuEnd { id: 0 }, ShowPopup,
+            MeasureMenuItem { id: 0 }, MenuInit { id: 0 }, MenuSelect { id: 0, post: None }, MenuEnd { id: 0 }, NextMenu { previous: false }, ShowPopup,
             RefreshPopup, EraseBackground, SyncPaint, SliderPart { part: 0 }, NotebookPending { cur: 0, new: 0 },
             NotebookSelected { cur: 0, new: 0 }, NotebookDeleted { page: 0, data: 0, bitmap: 0 },
             ContainerNotify { code: 0, block: [0; 3] }, MleOverflow { block: [0; 4] }, FontPreview,

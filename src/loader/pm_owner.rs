@@ -95,6 +95,9 @@ pub enum OwnerCallKind {
     MenuSelect { id: u16, post: Option<(u32, u32, u32)> },
     /// `WM_MENUEND(id, menu)`.
     MenuEnd { id: u16 },
+    /// `WM_NEXTMENU(menu, previous)`: the answer is the menu that comes
+    /// next (`pm_nextmenu.rs`).
+    NextMenu { previous: bool },
     /// Show the pop-up menu `WinPopupMenu` asked for (`pm_sysmenu.rs`),
     /// once its owner had `WM_INITMENU`: no call to the owner.
     ShowPopup,
@@ -444,6 +447,7 @@ impl Loader {
             OwnerCallKind::MenuInit { .. } | OwnerCallKind::MenuSelect { .. } | OwnerCallKind::MenuEnd { .. } => {
                 return self.menu_notify_setup(call);
             }
+            OwnerCallKind::NextMenu { previous } => return self.next_menu_setup(call.control, previous),
             OwnerCallKind::ShowPopup => {
                 self.show_pending_popup(call.control);
                 return OwnerSetup::Skip;
@@ -639,7 +643,7 @@ impl Loader {
             }
             OwnerCallKind::DrawMenuItem { .. } | OwnerCallKind::EraseBackground | OwnerCallKind::MeasureMenuItem { .. }
             | OwnerCallKind::MenuInit { .. } | OwnerCallKind::MenuSelect { .. } | OwnerCallKind::MenuEnd { .. }
-            | OwnerCallKind::ShowPopup | OwnerCallKind::RefreshPopup
+            | OwnerCallKind::NextMenu { .. } | OwnerCallKind::ShowPopup | OwnerCallKind::RefreshPopup
             | OwnerCallKind::SyncPaint | OwnerCallKind::FrameFormat { .. }
             | OwnerCallKind::ContainerBackground | OwnerCallKind::FontPreview | OwnerCallKind::DialogItem => OwnerSetup::Skip,
         }
@@ -787,6 +791,7 @@ impl Loader {
                 if result != 0 { self.post_menu_command(call.control, msg, mp1, mp2); }
                 return;
             }
+            OwnerCallKind::NextMenu { previous } => return self.enter_next_menu(call.control, previous, result),
             OwnerCallKind::MenuInit { .. } | OwnerCallKind::MenuSelect { .. } | OwnerCallKind::MenuEnd { .. }
             | OwnerCallKind::ShowPopup | OwnerCallKind::RefreshPopup => return,
             OwnerCallKind::EraseBackground => {
@@ -873,7 +878,7 @@ impl Loader {
             OwnerCallKind::DropHelp { block, .. } => self.drop_help_default(block[0]),
             OwnerCallKind::UserButton | OwnerCallKind::DrawMenuItem { .. } | OwnerCallKind::MeasureMenuItem { .. }
             | OwnerCallKind::MenuInit { .. } | OwnerCallKind::MenuSelect { .. } | OwnerCallKind::MenuEnd { .. }
-            | OwnerCallKind::ShowPopup | OwnerCallKind::RefreshPopup
+            | OwnerCallKind::NextMenu { .. } | OwnerCallKind::ShowPopup | OwnerCallKind::RefreshPopup
             | OwnerCallKind::EraseBackground | OwnerCallKind::SyncPaint
             | OwnerCallKind::NotebookSelected { .. } | OwnerCallKind::NotebookDeleted { .. }
             | OwnerCallKind::NotebookPending { .. } | OwnerCallKind::NotebookTab { .. }

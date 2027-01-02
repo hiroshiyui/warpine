@@ -73,6 +73,7 @@ mod pm_sysmenu;
 mod pm_sysmodal;
 pub(crate) mod pm_menubar;
 pub(crate) mod pm_menuitems;
+mod pm_nextmenu;
 mod pm_rect;
 mod pm_drawtext;
 mod pm_place;
@@ -182,6 +183,7 @@ pub mod print_pdf;
 mod pm_region;
 pub mod pm_answering;
 pub mod pm_area;
+mod pm_asked;
 pub mod pm_shapes;
 pub mod pm_xform;
 mod pm_coords;
@@ -1319,6 +1321,7 @@ impl Loader {
     ) -> ApiResult {
         // The input method's messages (im32.rs).
         if let Some(r) = self.im_message(hwnd, msg, mp1, mp2) { return ApiResult::Normal(r); }
+        if let Some(r) = self.asked_message(hwnd, msg, mp1) { return ApiResult::Normal(r); }
         // Drop help asked over a built-in window (pm_drag.rs).
         if msg == pm_drag::DM_DROPHELP {
             return self.builtin_drop_help(hwnd, mp1);

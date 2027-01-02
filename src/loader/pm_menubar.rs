@@ -359,6 +359,14 @@ fn enter_item(items: &[MenuItem], item: usize) -> MenuKey {
     }
 }
 
+/// The mode a menu bar of `items` is entered in by the arrow keys: at its
+/// last item when they came from the end (`last`), else at its first, with
+/// its pull-down open when `dropped`.
+pub(super) fn ended_mode(items: &[MenuItem], last: bool, dropped: bool) -> Option<MenuMode> {
+    let item = if last { items.iter().rposition(selectable) } else { first_selectable(items) }?;
+    Some(MenuMode { item, row: first_row(&items[item]).filter(|_| dropped), sub: Path::EMPTY })
+}
+
 /// The effect of virtual key `vk` (0 for a character) or character `ch`
 /// pressed in menu mode `mode` on the menu bar `items`.
 pub fn menu_key(items: &[MenuItem], mode: MenuMode, vk: u32, ch: Option<char>) -> MenuKey {
@@ -1066,7 +1074,10 @@ impl Loader {
         let key = conditional_key(&items, mode, vk, ch, |row| super::pm_menuitems::conditional_choice(style, default, row))
             .unwrap_or_else(|| menu_key(&items, mode, vk, ch));
         match key {
-            MenuKey::Stay(m) => self.set_menu_mode(menu, Some(m)),
+            MenuKey::Stay(m) => match super::pm_nextmenu::past_an_end(mode, m, vk) {
+                Some(previous) => self.ask_next_menu(menu, previous),
+                None => self.set_menu_mode(menu, Some(m)),
+            },
             MenuKey::Leave => self.set_menu_mode(menu, None),
             MenuKey::Choose(item) => {
                 // WM_MENUSELECT(TRUE) first; its reply decides the post.

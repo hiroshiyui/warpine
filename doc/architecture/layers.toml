@@ -166,7 +166,7 @@ modules = [
   "loader/pm_win.rs", "loader/pm_create.rs", "loader/pm_defproc.rs", "loader/pm_msgqueue.rs", "loader/pm_menu.rs", "loader/pm_timer.rs", "loader/pm_sysvalue.rs", "loader/pm_codepage.rs",
   "loader/pm_answering.rs", "loader/pm_types.rs", "loader/pm_window.rs", "loader/pm_words.rs", "loader/pm_winutil.rs", "loader/pm_track.rs", "loader/track.rs", "loader/pm_input.rs", "loader/im32.rs",
   "loader/pm_dialog.rs", "loader/res_templates.rs", "loader/res_file.rs", "loader/translate.rs", "loader/pointer_codec.rs", "loader/pm_msgbox.rs", "loader/pm_destroy.rs", "loader/pm_error.rs",
-  "loader/pm_pointer.rs", "loader/pm_minmax.rs", "loader/pm_place.rs", "loader/pm_notice.rs", "loader/pm_sysmenu.rs", "loader/pm_sysmodal.rs", "loader/pm_menubar.rs", "loader/pm_menuitems.rs", "loader/pm_paint.rs",
+  "loader/pm_pointer.rs", "loader/pm_minmax.rs", "loader/pm_place.rs", "loader/pm_notice.rs", "loader/pm_sysmenu.rs", "loader/pm_sysmodal.rs", "loader/pm_menubar.rs", "loader/pm_menuitems.rs", "loader/pm_nextmenu.rs", "loader/pm_asked.rs", "loader/pm_paint.rs",
   "loader/pm_query.rs", "loader/pm_keystate.rs", "loader/pm_syscolor.rs", "loader/pm_rect.rs",
   "loader/pm_cursor.rs", "loader/pm_message.rs", "loader/pm_hook.rs", "loader/pm_interest.rs", "loader/pm_checkfilter.rs", "loader/pm_clipboard.rs", "loader/clip_picture.rs", "loader/pm_sysbitmap.rs", "loader/pm_pointerinfo.rs", "loader/pm_vislock.rs", "loader/pm_visregion.rs", "loader/pm_ctlcolor.rs", "loader/pm_dlgbuild.rs", "loader/pm_msginput.rs", "loader/pm_journal.rs",
   "loader/pm_focus.rs", "loader/pm_frame.rs", "loader/pm_accel.rs", "loader/pm_winmisc.rs", "loader/pm_remote.rs", "loader/pm_foreign.rs", "loader/pm_capture.rs", "loader/pm_send.rs", "loader/pm_flags.rs", "loader/pm_enum.rs",

@@ -17,6 +17,8 @@ impl super::Loader {
         if let Some(r) = self.window_params_plain_default(hwnd, msg, mp1) { return ApiResult::Normal(r); }
         // The input method's messages (im32.rs).
         if let Some(r) = self.im_message(hwnd, msg, mp1, mp2) { return ApiResult::Normal(r); }
+        // What it answers about itself (pm_asked.rs).
+        if let Some(r) = self.asked_message(hwnd, msg, mp1) { return ApiResult::Normal(r); }
         // A DDEINIT from another program nobody takes up (pm_dde.rs).
         self.dde_default(msg, mp2);
         // DM_DROPHELP: the DRAGINFO's string handles deleted and the

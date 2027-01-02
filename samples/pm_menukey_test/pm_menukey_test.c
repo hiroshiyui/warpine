@@ -18,11 +18,11 @@
  * for the Edit pull-down before it drops, WM_MENUSELECT with the post flag
  * for each chosen item (its TRUE reply lets the command be posted), and
  * WM_MENUEND each time menu mode ends. The View pull-down holds an
- * owner-drawn item: opened with F10, Left, Down, it is measured first
+ * owner-drawn item: opened with F10, Right, Right, Down, it is measured first
  * (WM_MEASUREITEM, answered 28) and then drawn 28 pels high (WM_DRAWITEM).
  * Its Zoom item has a submenu, which opens as a cascade:
  *
- *   F10, Left, Down, Down, Right, Down, Enter -> View / Zoom / Zoom out
+ *   F10, Right, Right, Down, Down, Right, Down, Enter -> View / Zoom / Zoom out
  *                                      (WM_COMMAND 404, WM_INITMENU for
  *                                      Zoom before its cascade opened)
  *   click View, click Zoom, click Zoom in    -> WM_COMMAND 403, by the

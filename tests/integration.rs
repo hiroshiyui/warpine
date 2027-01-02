@@ -6313,12 +6313,14 @@ const MENUKEY_STEPS: &str = "\
     2800 key esc\n\
     2900 text x\n\
     3000 key f10\n\
-    3100 key left\n\
+    3050 key right\n\
+    3100 key right\n\
     3200 key down\n\
     3400 key esc\n\
     3500 key esc\n\
     3600 key f10\n\
-    3700 key left\n\
+    3650 key right\n\
+    3700 key right\n\
     3800 key down\n\
     3900 key down\n\
     4000 key right\n\
@@ -6696,7 +6698,7 @@ fn gui_circslider_matches_golden() {
 /// Keyboard menu mode into a cascade: View dropped, Zoom's cascade open
 /// beside its row with Zoom out highlighted (pm_menukey_test).
 const CASCADE_STEPS: &str =
-    "1000 key f10\n1200 key left\n1400 key down\n1600 key down\n1800 key right\n2000 key down\n2600 dump {dump}\n2700 quit\n";
+    "1000 key f10\n1100 key right\n1200 key right\n1400 key down\n1600 key down\n1800 key right\n2000 key down\n2600 dump {dump}\n2700 quit\n";
 
 /// The cascade, as the desktop server draws it (the other compositors are
 /// held to it by `gui_menu_cascade_is_the_same_in_every_compositor`).
@@ -7323,7 +7325,7 @@ const SIZE_EFFECT_SHOTS: &str = "1400 effects 1000\n1700 key alt+f10\n2400 effec
 /// The steps of the View menu fading in, once more after its highlight has
 /// moved, which must not start it again, then of Zoom's cascade beside it;
 /// the last picture is at rest.
-const MENU_FADE_SHOTS: &str = "1400 effects 1000\n1500 key f10\n1700 key left\n1900 key down\n2300 effects 20\n2400 dump {dump0}\n\
+const MENU_FADE_SHOTS: &str = "1400 effects 1000\n1500 key f10\n1600 key right\n1700 key right\n1900 key down\n2300 effects 20\n2400 dump {dump0}\n\
     2500 key down\n2800 effects 20\n2900 dump {dump1}\n2950 effects 1000\n3000 key right\n3400 effects 30\n3500 dump {dump2}\n\
     3550 effects 1000\n3600 key down\n3900 dump {dump3}\n4000 quit\n";
 
@@ -7502,8 +7504,8 @@ fn gui_a_late_answer_of_the_host_starts_the_effects() {
     own_builds::fake_host_bus(&socket, &["late"]);
     let address = format!("unix:path={}", socket.display());
     let menu = ("samples/pm_menukey_test/pm_menukey_test.exe",
-                "1200 key f10\n1400 key left\n1600 key down\n3400 key down\n3800 dump {dump0}\n3900 key esc\n4100 key esc\n\
-                 4300 key f10\n4500 key left\n4700 key down\n5100 effects 30\n5200 dump {dump1}\n5300 quit\n");
+                "1200 key f10\n1300 key right\n1400 key right\n1600 key down\n3400 key down\n3800 dump {dump0}\n3900 key esc\n4100 key esc\n\
+                 4300 key f10\n4400 key right\n4500 key right\n4700 key down\n5100 effects 30\n5200 dump {dump1}\n5300 quit\n");
     let dialog = ("samples/pm_dialog_test/pm_dialog_test.exe",
                   "2000 dump {dump0}\n3600 key ctrl+d\n4200 effects 40\n4300 dump {dump1}\n4400 quit\n");
     std::thread::scope(|threads| {
@@ -9358,6 +9360,17 @@ fn gui_pm_over_test_paints_over_what_is_gone() {
 fn gui_pm_place_test_asks_and_tells_the_windows() {
     assert_scripted_checks_pass("samples/pm_place_test/pm_place_test.exe", "pm_place_test", 44, "15000 quit\n");
 }
+
+/// pm_asked_test (ADR-0249): what PM's windows answer about themselves, and
+/// the arrow keys from the menu bar to the system menu and back.
+#[test]
+fn gui_pm_asked_test_asks_the_windows() {
+    assert_scripted_checks_pass("samples/pm_asked_test/pm_asked_test.exe", "pm_asked_test", 39, ASKED_STEPS);
+}
+
+/// The keys of pm_asked_test.
+pub(crate) const ASKED_STEPS: &str = "1500 key f10\n1700 key left\n2000 key right\n2300 key enter\n\
+    2700 key f10\n2900 key right\n3100 key right\n3400 key left\n3700 key enter\n9000 quit\n";
 
 /// pm_ctlcolor_test (ADR-0249): the colours of controls, for the application
 /// and globally, and WM_CTLCOLORCHANGE.

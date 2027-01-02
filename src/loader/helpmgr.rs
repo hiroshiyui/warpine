@@ -227,6 +227,15 @@ impl HelpRegistry {
         self.associations.get(&hwnd).copied()
     }
 
+    /// Instance `hwnd_help` is `hwnd`'s from now on, 0 for none any more.
+    /// Whether it is one.
+    pub fn associate(&mut self, hwnd: u32, hwnd_help: u32) -> bool {
+        if hwnd_help == 0 { self.associations.remove(&hwnd); return true; }
+        let known = self.is_instance(hwnd_help);
+        if known { self.associations.insert(hwnd, hwnd_help); }
+        known
+    }
+
     /// The first application window associated with instance `hwnd_help`.
     pub fn associated_window(&self, hwnd_help: u32) -> Option<u32> {
         self.associations.iter().filter(|&(_, &h)| h == hwnd_help).map(|(&app, _)| app).min()
@@ -366,16 +375,11 @@ impl super::Loader {
             return 0;
         }
         let Some(mut wm) = self.checked_hwnd(tid, hwnd_app, false) else { return 0 };
-        if hwnd_help == 0 {
-            wm.help.associations.remove(&hwnd_app);
-            return 1;
-        }
-        if !wm.help.is_instance(hwnd_help) {
+        if !wm.help.associate(hwnd_app, hwnd_help) {
             drop(wm);
             self.pm_error(tid, PMERR_INVALID_HWND);
             return 0;
         }
-        wm.help.associations.insert(hwnd_app, hwnd_help);
         1
     }
 
@@ -1165,7 +1169,7 @@ fn hide_help_window(wm: &mut WindowManager, win: u32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::loader::vm_backend::mock::MockVcpu;
     use crate::loader::{ApiResult, Loader};
@@ -1185,6 +1189,13 @@ mod tests {
         for (i, f) in fields.iter().enumerate() {
             l.guest_write::<u32>(HELPINIT_AT + 4 * i as u32, *f).unwrap();
         }
+    }
+
+    /// A help instance without a library.
+    pub(crate) fn an_instance(l: &Loader) -> u32 {
+        write_helpinit(l, 44);
+        l.guest_write_bytes(LIBRARY_AT, b"\0").unwrap();
+        l.win_create_help_instance(TID, MOCK_HAB, HELPINIT_AT)
     }
 
     fn last_error(l: &Loader) -> u32 {

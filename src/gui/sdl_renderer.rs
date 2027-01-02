@@ -1942,6 +1942,19 @@ impl SdlRenderer {
                 self.close_popup(shared);
                 true
             }
+            // From a frame's system menu to its menu bar (WM_NEXTMENU).
+            PopupAction::Next { previous } => {
+                let PopupOwner::Frame(frame) = self.popup_owner else { return true };
+                let system = {
+                    let wm = shared.window_mgr.lock_or_recover();
+                    wm.get_window(frame).filter(|w| w.menu_hwnd != 0)
+                        .and_then(|_| wm.find_child_by_id(frame, crate::loader::constants::FID_SYSMENU))
+                };
+                let Some(system) = system else { return true };
+                self.close_popup(shared);
+                menu_owner_call(shared, system, OwnerCallKind::NextMenu { previous });
+                true
+            }
             PopupAction::Choose(super::system_menu::CMD_PROCESSES) => {
                 self.close_popup(shared);
                 if let Host::Remote(r) = &self.host { r.link().send(&crate::desktop::proto::ClientMsg::ShowProcesses, None); }

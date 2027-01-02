@@ -211,6 +211,8 @@ pub enum PopupAction {
     Close,
     /// The item with this id was chosen; the menu closes.
     Choose(u32),
+    /// An arrow key went past the menu's beginning (`previous`) or its end.
+    Next { previous: bool },
 }
 
 /// How many cascades can be open below the pop-up menu: as many as below a
@@ -494,11 +496,13 @@ impl PopupMenu {
 
     /// Work the menu with key `key`: it acts on the innermost open menu.
     /// Right opens the highlighted item's cascade, Left and Esc close the
-    /// innermost cascade (Esc closes the pop-up menu when none is open).
+    /// innermost cascade (Esc closes the pop-up menu when none is open);
+    /// where there is none, Right and Left go on to the next menu.
     pub fn key(&mut self, key: PopupKey) -> PopupAction {
         let d = self.levels.len() - 1;
         match key {
             PopupKey::Esc if d == 0 => PopupAction::Close,
+            PopupKey::Left if d == 0 => PopupAction::Next { previous: true },
             PopupKey::Esc | PopupKey::Left => {
                 self.close_below(d.saturating_sub(1));
                 PopupAction::Stay
@@ -507,8 +511,9 @@ impl PopupMenu {
                 if let Some(i) = self.levels[d].selected
                     && self.levels[d].items[i].selectable() && self.levels[d].items[i].cascades {
                     self.open_cascade(d, i, true);
+                    return PopupAction::Stay;
                 }
-                PopupAction::Stay
+                PopupAction::Next { previous: false }
             }
             PopupKey::Enter => match self.levels[d].selected {
                 Some(i) => self.activate(d, i, true),
@@ -932,7 +937,7 @@ mod tests {
     #[test]
     fn the_keyboard_opens_and_closes_cascades() {
         let mut m = cascading();
-        assert_eq!(m.key(PopupKey::Right), PopupAction::Stay, "Open has no cascade");
+        assert_eq!(m.key(PopupKey::Right), PopupAction::Next { previous: false }, "Open has no cascade");
         assert_eq!(m.cascades(), 0);
         m.key(PopupKey::Down);
         assert_eq!(m.key(PopupKey::Right), PopupAction::Stay);
@@ -949,7 +954,7 @@ mod tests {
         assert_eq!(m.cascades(), 1);
         assert_eq!(m.key(PopupKey::Left), PopupAction::Stay);
         assert_eq!(m.cascades(), 0);
-        assert_eq!(m.key(PopupKey::Left), PopupAction::Stay, "nothing to close");
+        assert_eq!(m.key(PopupKey::Left), PopupAction::Next { previous: true }, "nothing to close");
         assert_eq!(m.key(PopupKey::Char('m')), PopupAction::Stay, "a mnemonic opens the cascade");
         assert_eq!(m.key(PopupKey::Char('f')), PopupAction::Choose(20));
         assert_eq!(m.parts().len(), 2);

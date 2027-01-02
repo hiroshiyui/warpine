@@ -3950,15 +3950,15 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `WM_MOVE` | stable | a window moved within its parent, and those in it with CS_MOVENOTIFY |
 | `WM_SIZE` | stable | sent by the default handling of WM_WINDOWPOSCHANGED |
 | `WM_MSGBOXINIT`, `WM_MSGBOXDISMISS` | stable | to the owner of a box of WinMessageBox2 that is not modal |
-| `WM_NEXTMENU` | provisional | a frame answers it; the menu bar goes from menu to menu without asking |
+| `WM_NEXTMENU` | stable | the arrow keys went past an end of the menu bar or the system menu: the frame names the other one |
 | `WM_NULL` | stable | does nothing |
 | `WM_PACTIVATE`, `WM_PCONTROL`, `WM_PPAINT`, `WM_PSETFOCUS`, `WM_PSIZE`, `WM_PSYSCOLORCHANGE` | missing | for languages without callbacks: a class needs a window procedure |
 | `WM_PAINT` | stable | while something of the window is not painted |
 | `WM_PRESPARAMCHANGED` | stable | a presentation parameter was set or removed |
 | `WM_QUERYACCELTABLE`, `WM_SETACCELTABLE`, `WM_TRANSLATEACCEL` | stable | the accelerators of a window and its frame |
-| `WM_QUERYCONVERTPOS` | missing | an input method finds the caret by its cursor (WinCreateCursor) |
-| `WM_QUERYCTLTYPE` | missing | answers 0 |
-| `WM_QUERYHELPINFO`, `WM_SETHELPINFO` | missing | WinAssociateHelpInstance keeps the instance |
+| `WM_QUERYCONVERTPOS` | stable | whether text may be converted there, and where an entry field's cursor is |
+| `WM_QUERYCTLTYPE` | stable | which control a window is, by its `CCT_` number; 0 for no control |
+| `WM_QUERYHELPINFO`, `WM_SETHELPINFO` | stable | a frame's help instance, as `WinAssociateHelpInstance` gives it |
 | `WM_QUERYTRACKINFO`, `WM_TRACKFRAME` | stable | a frame is moved or sized by the user |
 | `WM_QUERYWINDOWPARAMS`, `WM_SETWINDOWPARAMS` | stable | the text, control data and parameters of a window |
 | `WM_QUIT` | stable | WinGetMsg answers FALSE |
@@ -3966,7 +3966,7 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `WM_SAVEAPPLICATION` | provisional | at Shut down, to the programs of the Window List |
 | `WM_SEM1`, `WM_SEM2`, `WM_SEM3`, `WM_SEM4` | stable | one of a kind waits, at its place |
 | `WM_SHOW` | stable | sent by the default handling of WM_WINDOWPOSCHANGED |
-| `WM_SUBSTITUTESTRING` | missing | no text of a dialog is replaced |
+| `WM_SUBSTITUTESTRING` | stable | what stands for %0 to %9 in a text of a dialog template, and for WinSubstituteStrings |
 | `WM_SYSCOLORCHANGE` | stable | posted, to every program |
 | `WM_SYSCOMMAND` | provisional | a frame does not act on every SC_ value |
 | `WM_SYSVALUECHANGED` | missing | for the program to post, which its page asks of it |
@@ -4015,7 +4015,7 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `WM_DDE_REQUEST`, `WM_DDE_DATA`, `WM_DDE_ADVISE`, `WM_DDE_UNADVISE`, `WM_DDE_POKE`, `WM_DDE_EXECUTE`, `WM_DDE_ACK` | stable | posted by WinDdePostMsg, with a DDESTRUCT the receiver frees |
 | `WM_DDE_FIRST`, `WM_DDE_LAST` | stable | WinDdePostMsg posts nothing outside these |
 | `WM_QUERYBORDERSIZE`, `WM_QUERYFRAMEINFO` | stable | a frame tells the size of its border and what it is |
-| `WM_SETBORDERSIZE` | missing | a border has the size of its kind |
+| `WM_SETBORDERSIZE` | provisional | refused: a border has the size of its kind (WM_QUERYBORDERSIZE) |
 | `WM_ERASEBACKGROUND` | stable | to the client before it paints: TRUE has the frame fill it |
 | `WM_QUERYFRAMECTLCOUNT` | stable | how many controls a frame places |
 | `WM_QUERYICON`, `WM_SETICON` | stable | the icon of a frame |

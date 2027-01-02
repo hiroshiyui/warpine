@@ -515,8 +515,7 @@ pub(crate) fn frame_passes_on(msg: u32, mp1: u32) -> bool {
 /// `WM_QUERYFRAMECTLCOUNT`.
 const FRAME_MESSAGES_FIRST: u32 = 0x0040;
 const FRAME_MESSAGES_LAST: u32 = 0x005B;
-/// `WM_QUERYCONVERTPOS`: where the frame has the insertion point.
-const WM_QUERYCONVERTPOS: u32 = 0x00B0;
+use super::pm_asked::WM_QUERYCONVERTPOS;
 /// `DM_*` (`<pmstddlg.h>`).
 const DRAG_MESSAGES_FIRST: u32 = 0x0310;
 const DRAG_MESSAGES_LAST: u32 = 0x032F;

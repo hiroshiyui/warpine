@@ -149,6 +149,8 @@ typedef struct _SIZEL  { LONG cx; LONG cy; } SIZEL, *PSIZEL;
 #define WM_CALCFRAMERECT       0x0053
 #define WM_WINDOWPOSCHANGED    0x0055
 #define WM_QUERYFRAMECTLCOUNT  0x0059
+#define WM_QUERYHELPINFO       0x005B
+#define WM_SETHELPINFO         0x005C
 #define WM_SETICON             0x0047
 #define WM_QUERYICON           0x0048
 /* WM_QUERYFRAMEINFO's answer. */
@@ -169,6 +171,9 @@ typedef struct _SIZEL  { LONG cx; LONG cy; } SIZEL, *PSIZEL;
 #define WM_CHAR                0x007A
 #define WM_VRNDISABLED         0x007E
 #define WM_VRNENABLED          0x007F
+#define WM_QUERYCONVERTPOS     0x00B0
+#define QCP_CONVERT            0x0001
+#define QCP_NOCONVERT          0x0000
 #define WM_CHORD               0x0410
 #define WM_BUTTON1MOTIONSTART  0x0411
 #define WM_BUTTON1MOTIONEND    0x0412
@@ -197,6 +202,7 @@ typedef struct _SIZEL  { LONG cx; LONG cy; } SIZEL, *PSIZEL;
 #define WM_VSCROLLCLIPBOARD    0x0066
 #define WM_DRAWCLIPBOARD       0x0067
 #define WM_CTLCOLORCHANGE      0x0129
+#define WM_QUERYCTLTYPE        0x0130
 #define WM_USER                0x1000
 
 /* Window styles */

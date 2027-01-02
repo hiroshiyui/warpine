@@ -767,6 +767,8 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   every message about places goes into one log, compared with what the messages' pages say: `WM_ADJUSTWINDOWPOS` and `WM_CALCVALIDRECTS` before, `WM_WINDOWPOSCHANGED`, `WM_SIZE`, `WM_SHOW` and `WM_MOVE` before the call returns;
   what each `CVR_` answer keeps of the picture, a subclassed frame maximized and restored, and owned frames that move with their owner;
   the visible region of a window, and `WM_VRNDISABLED` and `WM_VRNENABLED` when it changes.
+- **pm_asked_test** — What PM's windows answer about themselves (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
+  `WM_QUERYCTLTYPE`, `WM_QUERYCONVERTPOS`, a frame's help instance by message, and `WM_NEXTMENU` from the menu bar to the system menu and back.
 - **pm_ctlcolor_test** — The colours of controls (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
   `WinSetControlColors` for the application, globally and for one field, what `WinQueryControlColors` tells and the fields are drawn in, and `WM_CTLCOLORCHANGE`.
 - **pm_clipshare_test** — The clipboard belongs to the session (ADR-0249), as a 32-bit and as a WE program (`we.mk`):

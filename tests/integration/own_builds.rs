@@ -6977,6 +6977,12 @@ fn gui_pm_place_test_runs_as_a_we_program() {
     assert_make_we_passes("pm_place_test", 44, "15000 quit\n");
 }
 
+/// ADR-0249: pm_asked_test as a WE program.
+#[test]
+fn gui_pm_asked_test_runs_as_a_we_program() {
+    assert_make_we_passes("pm_asked_test", 39, ASKED_STEPS);
+}
+
 /// ADR-0249: pm_ctlcolor_test as a WE program.
 #[test]
 fn gui_pm_ctlcolor_test_runs_as_a_we_program() {

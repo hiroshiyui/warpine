@@ -366,7 +366,7 @@ impl WindowManager {
             "WC_LISTBOX" => CCT_LISTBOX,
             "WC_COMBOBOX" => CCT_COMBOBOX,
             "WC_SCROLLBAR" => CCT_SCROLLBAR,
-            "WC_MENU" => CCT_MENU,
+            "WC_MENU" | "#Menu" => CCT_MENU,
             "WC_TITLEBAR" => CCT_TITLEBAR,
             "WC_SPINBUTTON" => CCT_SPINBUTTON,
             "WC_SLIDER" => CCT_SLIDER,

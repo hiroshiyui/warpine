@@ -493,7 +493,7 @@ impl WindowManager {
 const WM_FLASHWINDOW: u32 = 0x0040;
 const WM_SETBORDERSIZE: u32 = 0x0044;
 const WM_QUERYBORDERSIZE: u32 = 0x004D;
-const WM_NEXTMENU: u32 = 0x004E;
+use super::pm_nextmenu::WM_NEXTMENU;
 const WM_QUERYFRAMEINFO: u32 = 0x0050;
 /// `WM_QUERYFRAMEINFO`'s answer.
 const FI_FRAME: u32 = 1;
