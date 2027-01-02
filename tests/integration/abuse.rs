@@ -16,8 +16,10 @@ use std::sync::OnceLock;
 /// Runs whose seeds found a bug.
 const FOUND: &str = include_str!("../abuse_seeds.txt");
 
-/// How long a run may take, and how long what serves its session.
-const RUN: Duration = Duration::from_secs(300);
+/// How long a run may take, and how long what serves its session: a minute
+/// and a half for the longest here, and past five with three others on a
+/// slow machine of the CI.
+const RUN: Duration = Duration::from_secs(900);
 /// How long the witness may take to begin, and to end when it is told.
 const WITNESS_ANSWERS: Duration = Duration::from_secs(60);
 const SESSION_END: Duration = Duration::from_secs(60);

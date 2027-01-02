@@ -7861,10 +7861,11 @@ fn shell_speaks(language: &str, codepage: &str, name: &str, folder_x: i32, we: b
     steps += &format!("{at} click 250 262\n{} key end\n{} text x\n{} key backspace\n{} key alt+f4\n", at + 200, at + 300, at + 1000, at + 2000);
     steps += &format!("{} rclick {folder_x} 55\n{} key c\n{} click 129 566\n{} quit", at + 3000, at + 3800, at + 5400, at + 7000);
     let script = dir.path().join("script");
-    std::fs::write(&script, steps).unwrap();
+    // (A slow machine of the CI had no Settings open after 1.6 s.)
+    std::fs::write(&script, slower(&steps, 2)).unwrap();
     let mut shell = on_the_shells_drive(&home, &shell_dir.join("WPSHELL.EXE"), &["/DESKTOP", "/NOLAUNCHPAD"], Some(&script))
         .env("WARPINE_LANGUAGE", language).env("WARPINE_CODEPAGE", codepage).stdout(Stdio::null()).spawn().expect("start the shell");
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
     while shell.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline { std::thread::sleep(Duration::from_millis(100)); }
     // SAFETY: killpg(2) on the process group this test made.
     unsafe { libc::killpg(shell.id() as i32, libc::SIGKILL); }
