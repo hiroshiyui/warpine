@@ -71,6 +71,12 @@ impl Journalled {
         Some(now)
     }
 
+    /// A record hook was set or taken away: it has heard nothing yet.
+    pub fn recorder_changed(&mut self) { self.recorded.clear(); }
+
+    /// Message queue `hmq` is gone.
+    pub fn forget_queue(&mut self, hmq: u32) { self.recorded.remove(&(JRN_QUEUESTATUS, hmq)); }
+
     /// The playback ended: the calls tell what is.
     pub fn playback_ended(&mut self) { self.restored.clear(); }
 
@@ -98,7 +104,8 @@ impl WindowManager {
     /// What is no input is acted on here.
     pub(super) fn played(&mut self, msg: u32, (mp1, mp2): (u32, u32), x: i32, y: i32) -> Option<InputEvent> {
         match msg {
-            WM_JOURNALNOTIFY => self.journalled.restore(mp1, mp2),
+            // (Given by another hook it says nothing: no playback ends it.)
+            WM_JOURNALNOTIFY => if self.hooks.playback().is_some() { self.journalled.restore(mp1, mp2) },
             WM_MOUSEMAP => self.journalled.map_button(mp1, mp2),
             _ => return played_event(msg, mp1, mp2, x, y),
         }
@@ -212,6 +219,7 @@ mod tests {
     #[test]
     fn a_playback_gives_the_calls_their_answers_again() {
         let l = with_queue();
+        assert!(l.shared.window_mgr.lock_or_recover().hooks.set(0, HK_JOURNALPLAYBACK, 0x7400));
         let play = |mp1, mp2| assert_eq!(l.shared.window_mgr.lock_or_recover().played(WM_JOURNALNOTIFY, (mp1, mp2), 0, 0), None);
         let pressed = KEY_STATE_DOWN | KEY_STATE_TOGGLED;
         play(JRN_PHYSKEYSTATE, SC_A | pressed << 16);
@@ -221,12 +229,28 @@ mod tests {
         assert_eq!(asked(), (pressed, 0x0003_0001));
         assert_eq!(asked(), (KEY_STATE_DOWN, 0x0003_0000), "no more new");
         assert_eq!(answer(&l, l.journalled_key_state(TID, SC_A + 1)).0, 0, "of that key only");
-        // The playback ends with its hook.
-        let mut wm = l.shared.window_mgr.lock_or_recover();
-        assert!(wm.hooks.set(0, HK_JOURNALPLAYBACK, 0x7400) && wm.hooks.release(0, HK_JOURNALPLAYBACK, 0x7400));
-        drop(wm);
-        assert!(l.playback_chain(TID, 915).is_none());
+        // The playback ends with its hook, whoever asks next.
+        assert!(matches!(l.win_release_hook(TID, 0, HK_JOURNALPLAYBACK, 0x7400), ApiResult::Normal(1)));
         assert_eq!(asked(), (0, 0));
+        play(JRN_PHYSKEYSTATE, SC_A | pressed << 16);
+        assert_eq!(asked(), (0, 0), "a message-input hook's is no playback");
+    }
+
+    #[test]
+    fn a_new_recorder_hears_everything_once_more() {
+        let l = with_queue();
+        let set = || assert!(matches!(l.win_set_hook(TID, 0, HK_JOURNALRECORD, RECORDER), ApiResult::Normal(1)));
+        let asked = || answer(&l, l.win_query_queue_status(TID)).1;
+        set();
+        let heard = Some((JRN_QUEUESTATUS, 0));
+        assert_eq!([asked(), asked()], [heard, None]);
+        assert!(matches!(l.win_release_hook(TID, 0, HK_JOURNALRECORD, RECORDER), ApiResult::Normal(1)));
+        set();
+        assert_eq!([asked(), asked()], [heard, None], "another recording");
+        let mut wm = l.shared.window_mgr.lock_or_recover();
+        let hmq = wm.tid_to_hmq[&TID];
+        assert!(!wm.journalled.recorded.is_empty() && wm.destroy_mq(TID, hmq));
+        assert!(wm.journalled.recorded.is_empty(), "a queue's goes with it");
     }
 
     #[test]

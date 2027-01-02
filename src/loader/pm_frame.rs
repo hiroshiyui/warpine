@@ -925,7 +925,7 @@ impl Loader {
         if !matches!(msg, WM_FLASHWINDOW | WM_QUERYFRAMEINFO | WM_QUERYBORDERSIZE | WM_SETBORDERSIZE | WM_NEXTMENU) { return None; }
         let mut wm = self.shared.window_mgr.lock_or_recover();
         if !wm.is_frame_window(hwnd) { return None; }
-        let (flags, owner, style, menu) = wm.get_window(hwnd).map(|w| (w.frame_flags, w.owner, w.style, w.menu_hwnd))?;
+        let (flags, owner, style) = wm.get_window(hwnd).map(|w| (w.frame_flags, w.owner, w.style))?;
         Some(match msg {
             WM_FLASHWINDOW => {
                 wm.frame_flash.set(hwnd, mp1 & 0xFFFF != 0);
@@ -949,6 +949,7 @@ impl Loader {
             }
             WM_NEXTMENU => {
                 let system = wm.find_child_by_id(hwnd, FID_SYSMENU).unwrap_or(0);
+                let menu = wm.find_child_by_id(hwnd, FID_MENU).unwrap_or(0);
                 if mp1 == menu { system } else if mp1 == system { menu } else { 0 }
             }
             _ => 0,

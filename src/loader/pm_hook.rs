@@ -1349,7 +1349,8 @@ impl Loader {
             }
             // A new playback hook starts at its first message (code
             // review: it was skipped past, an advance owed to the last).
-            if kind == HK_JOURNALPLAYBACK { wm.playback.advance = false; }
+            if kind == HK_JOURNALPLAYBACK { wm.playback.advance = false; wm.journalled.playback_ended(); }
+            if kind == HK_JOURNALRECORD { wm.journalled.recorder_changed(); }
             if kind == HK_MSGINPUT { wm.message_input.hook_changed(pfn); }
         }
         ApiResult::Normal(1)
@@ -1368,7 +1369,8 @@ impl Loader {
                 drop(wm);
                 return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
             }
-            if kind == HK_JOURNALPLAYBACK { wm.playback.advance = false; }
+            if kind == HK_JOURNALPLAYBACK { wm.playback.advance = false; wm.journalled.playback_ended(); }
+            if kind == HK_JOURNALRECORD { wm.journalled.recorder_changed(); }
             if kind == HK_MSGINPUT { wm.message_input.hook_changed(pfn); }
         }
         ApiResult::Normal(1)

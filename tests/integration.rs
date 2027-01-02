@@ -9365,7 +9365,7 @@ fn gui_pm_place_test_asks_and_tells_the_windows() {
 /// the arrow keys from the menu bar to the system menu and back.
 #[test]
 fn gui_pm_asked_test_asks_the_windows() {
-    assert_scripted_checks_pass("samples/pm_asked_test/pm_asked_test.exe", "pm_asked_test", 39, ASKED_STEPS);
+    assert_scripted_checks_pass("samples/pm_asked_test/pm_asked_test.exe", "pm_asked_test", 46, ASKED_STEPS);
 }
 
 /// The keys of pm_asked_test.

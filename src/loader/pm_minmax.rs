@@ -573,7 +573,7 @@ impl WindowManager {
     /// reading); in another window they say nothing.
     pub(super) fn made_in_state(&mut self, hwnd: u32) {
         let state = self.minmax_state(hwnd);
-        if state == 0 { return; }
+        if state == 0 || !self.is_frame(hwnd) { return; }
         if let Some(w) = self.get_window_mut(hwnd) { w.style &= !(WS_MINIMIZED | WS_MAXIMIZED); }
         self.set_minmax(hwnd, if state & WS_MINIMIZED != 0 { SWP_MINIMIZE } else { SWP_MAXIMIZE });
     }
@@ -693,6 +693,16 @@ mod tests {
         let mq = wm.get_mq(wm.find_hmq_for_hwnd(client).unwrap()).unwrap();
         let mut mq = mq.lock_or_recover();
         told.chain(mq.messages.drain(..).filter(|m| m.hwnd == client).map(|m| (m.msg, m.mp1, m.mp2))).collect()
+    }
+
+    #[test]
+    fn the_state_bits_of_another_window_are_its_own() {
+        let loader = Loader::new_mock();
+        let (_, client) = minmax_window(&loader);
+        let mut wm = loader.shared.window_mgr.lock_or_recover();
+        wm.get_window_mut(client).unwrap().style |= WS_MINIMIZED | WS_MAXIMIZED;
+        wm.made_in_state(client);
+        assert_eq!(wm.get_window(client).unwrap().style & (WS_MINIMIZED | WS_MAXIMIZED), WS_MINIMIZED | WS_MAXIMIZED);
     }
 
     /// The picture kept for a window's way to its icon is the one the last
@@ -1231,4 +1241,3 @@ mod post_tests {
         assert!(!wm.post_to_queue(0xDEAD, 0, 0x1000, 0, 0), "no such queue");
     }
 }
-

@@ -1947,7 +1947,7 @@ impl SdlRenderer {
                 let PopupOwner::Frame(frame) = self.popup_owner else { return true };
                 let system = {
                     let wm = shared.window_mgr.lock_or_recover();
-                    wm.get_window(frame).filter(|w| w.menu_hwnd != 0)
+                    wm.find_child_by_id(frame, crate::loader::constants::FID_MENU)
                         .and_then(|_| wm.find_child_by_id(frame, crate::loader::constants::FID_SYSMENU))
                 };
                 let Some(system) = system else { return true };
@@ -2505,7 +2505,8 @@ impl SdlRenderer {
         self.field_ask = None;
         // The text as this program has it now: one emptied is not back.
         let (captured, modal, text) = {
-            let wm = shared.window_mgr.lock_or_recover();
+            let mut wm = shared.window_mgr.lock_or_recover();
+            wm.control_colors_new_server();
             (wm.capture.hwnd() != 0, wm.system_modal_held(), if wm.clip.whole { wm.clip.text.clone() } else { String::new() })
         };
         let Host::Remote(r) = &self.host else { return };
@@ -2719,7 +2720,7 @@ impl SdlRenderer {
                     wm.sys_colors.set_all(&colors);
                     wm.broadcast_sys_color_change(options);
                 }
-                ServerMsg::ControlColors(colors) => shared.window_mgr.lock_or_recover().take_control_colors(&colors),
+                ServerMsg::ControlColors { answers, colors } => shared.window_mgr.lock_or_recover().take_control_colors(answers, &colors),
                 // The session's locale changed (ADR-0233): this program's
                 // formats follow from its next call.
                 ServerMsg::Locale { said } => if let Some(said) = crate::settings::locale_names::Said::parse(&said) { shared.set_session_locale(said) },
@@ -3871,7 +3872,7 @@ impl PmRenderer for SdlRenderer {
                 Host::Remote(r) if !crate::loader::inherit::guest_read_only() => {
                     r.link().send(&crate::desktop::proto::ClientMsg::ControlColors(colors), None);
                 }
-                _ => {}
+                _ => shared.window_mgr.lock_or_recover().control_colors_kept(),
             },
             GUIMessage::SysColors { options, pairs } => match &self.host {
                 // A package's process changes its own windows' colours, not

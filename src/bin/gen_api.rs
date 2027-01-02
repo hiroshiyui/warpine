@@ -1788,7 +1788,8 @@ mod tests {
         assert_eq!(resolve_const("TCPIP64_BASE"),   29696);
         assert_eq!(resolve_const("TCPIP32_BASE"),   30720);
         assert_eq!(resolve_const("LIBUNI_BASE"),    36864);
-        assert_eq!(resolve_const("MISSING_BASE"), 37888);
+        assert_eq!(resolve_const("PMMERGE_BASE"),   37888);
+        assert_eq!(resolve_const("MISSING_BASE"),   44032);
     }
 
     #[test]

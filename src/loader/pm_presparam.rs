@@ -364,7 +364,12 @@ impl WindowManager {
     pub(super) fn pres_param_color(&self, hwnd: u32, rgb_id: u32, own_only: bool) -> Option<u32> {
         let flags = QPF_ID2COLORINDEX | if own_only { QPF_NOINHERIT } else { 0 };
         let (_, v) = self.query_pres_param(hwnd, rgb_id, index_attr(rgb_id).unwrap_or(0), flags)?;
-        le_u32(&v).map(|rgb| rgb & 0x00FF_FFFF)
+        let value = le_u32(&v)?;
+        // (`WinSetControlColors` leaves a system colour in a parameter that
+        // has no form for one.)
+        if value == CLR_ERROR as u32 { return None; }
+        if super::pm_syscolor::sys_color_slot(value as i32).is_some() { return self.sys_colors.get(value as i32); }
+        Some(value & 0x00FF_FFFF)
     }
 
     /// `hwnd`'s colour for attribute `rgb_id` (inherited), else `default`.

@@ -1581,6 +1581,7 @@ impl WindowManager {
         self.tid_to_hmq.remove(&tid);
         self.msg_queues.remove(&hmq);
         self.control_colors.forget_queue(hmq);
+        self.journalled.forget_queue(hmq);
         self.queue_leaves_capture(hmq);
         self.key_state.drop_queue(hmq);
         // Its NULLHANDLE timers end with it; their threads end on their own

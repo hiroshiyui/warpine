@@ -330,13 +330,14 @@ impl WindowManager {
         }
         self.recount_places();
         notes.extend(moved);
-        notes.extend(self.region_notes());
+        notes.extend(self.region_notes(own));
         notes
     }
 
-    /// What the windows that asked are to be told of their visible regions.
-    fn region_notes(&mut self) -> Vec<PlaceNote> {
-        self.owed_regions().into_iter().map(|(hwnd, msg, mp1)| PlaceNote { hwnd, what: PlaceMsg::Region(msg, mp1), waits: false }).collect()
+    /// What the windows of queue `own` that asked are to be told of their
+    /// visible regions.
+    fn region_notes(&mut self, own: Option<u32>) -> Vec<PlaceNote> {
+        self.owed_regions(own).into_iter().map(|(hwnd, msg, mp1)| PlaceNote { hwnd, what: PlaceMsg::Region(msg, mp1), waits: false }).collect()
     }
 
     /// What is owed `hwnd` itself (into `notes`), and the windows that hear
@@ -372,12 +373,13 @@ impl WindowManager {
 
     /// What is owed `hwnd` on its own thread, taken.
     fn placed_notes(&mut self, hwnd: u32) -> Vec<PlaceNote> {
-        if self.place.owed.get(&hwnd).is_none_or(|o| o.by != ITS_THREAD) { return self.region_notes(); }
-        let Some(o) = self.place.owed.remove(&hwnd) else { return self.region_notes() };
+        let own = self.find_hmq_for_hwnd(hwnd);
+        if self.place.owed.get(&hwnd).is_none_or(|o| o.by != ITS_THREAD) { return self.region_notes(own); }
+        let Some(o) = self.place.owed.remove(&hwnd) else { return self.region_notes(own) };
         let (mut notes, mut moved) = (Vec::new(), Vec::new());
         self.place_notes(hwnd, &o, &mut notes, &mut moved);
         notes.extend(moved);
-        notes.extend(self.region_notes());
+        notes.extend(self.region_notes(own));
         notes
     }
 
@@ -836,14 +838,17 @@ impl Loader {
                 let (pfn, to) = wm.message_route(hwnd, WM_SHOW, u32::from(on));
                 (pfn != 0).then(|| CallStep::send(pfn, to, WM_SHOW, u32::from(on), 0))
             }
-            PlaceMsg::Moved | PlaceMsg::Region(..) if pfn != 0 => {
-                let (msg, mp1) = if let PlaceMsg::Region(msg, mp1) = what { (msg, mp1) } else { (WM_MOVE, 0) };
+            PlaceMsg::Region(msg, mp1) => {
+                let (pfn, to) = wm.message_route(hwnd, msg, mp1);
+                (pfn != 0).then(|| CallStep::send(pfn, to, msg, mp1, 0))
+            }
+            PlaceMsg::Moved if pfn != 0 => {
                 let own = super::interrupt::own_vcpu().and_then(|tid| wm.thread_queue(tid));
                 if !waits && wm.find_hmq_for_hwnd(hwnd) != own {
-                    wm.post_msg(hwnd, msg, mp1, 0);
+                    wm.post_msg(hwnd, WM_MOVE, 0, 0);
                     return None;
                 }
-                Some(CallStep::send(pfn, hwnd, msg, mp1, 0))
+                Some(CallStep::send(pfn, hwnd, WM_MOVE, 0, 0))
             }
             _ => None,
         }

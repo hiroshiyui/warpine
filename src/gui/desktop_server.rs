@@ -1355,7 +1355,7 @@ impl Server {
                     c.send(&ServerMsg::SysColors { options: 0, colors: self.sys_colors.snapshot() });
                 }
                 if !self.control_colors.is_empty() {
-                    c.send(&ServerMsg::ControlColors(crate::loader::pm_ctlcolor::listed(&self.control_colors)));
+                    c.send(&ServerMsg::ControlColors { answers: false, colors: crate::loader::pm_ctlcolor::listed(&self.control_colors) });
                 }
                 if let Some(said) = &self.locale { c.send(&ServerMsg::Locale { said: said.to_string() }); }
                 // The desktop window may have been resized since Welcome.
@@ -1558,13 +1558,16 @@ impl Server {
             }
             // (And its control colours.)
             ClientMsg::ControlColors(_) if self.is_confined(slot) => {}
-            ClientMsg::ControlColors(changes) => if crate::loader::pm_ctlcolor::change(&mut self.control_colors, &changes) {
-                let all = crate::loader::pm_ctlcolor::listed(&self.control_colors);
+            ClientMsg::ControlColors(changes) => {
+                let changed = crate::loader::pm_ctlcolor::change(&mut self.control_colors, &changes);
+                let colors = crate::loader::pm_ctlcolor::listed(&self.control_colors);
+                // Its sender is answered always: two programs that change
+                // them at once end with the same ones.
                 for (s, c) in &self.clients {
-                    if *s != slot || c.returned { c.send(&ServerMsg::ControlColors(all.clone())); }
+                    if *s == slot || changed { c.send(&ServerMsg::ControlColors { answers: *s == slot, colors: colors.clone() }); }
                 }
-                self.state_due = Instant::now();
-            },
+                if changed { self.state_due = Instant::now(); }
+            }
             // A package keeps the session's locale too.
             ClientMsg::Locale { .. } if self.is_confined(slot) => {}
             ClientMsg::Locale { said } => {

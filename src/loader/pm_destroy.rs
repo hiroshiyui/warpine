@@ -500,8 +500,9 @@ pub(crate) fn frame_passes_on(msg: u32, mp1: u32) -> bool {
         super::pm_place::WM_SHOW => true,
         0..=WM_SETSELECTION | WM_SYSCOMMAND | WM_PAINT | WM_PRESPARAMCHANGED | WM_QUIT
         | WM_QUERYDLGCODE | WM_INITDLG | WM_MATCHMNEMONIC => false,
-        // WM_FLASHWINDOW to WM_QUERYCONVERTPOS (0xB0 apart).
-        FRAME_MESSAGES_FIRST..=FRAME_MESSAGES_LAST | WM_QUERYCONVERTPOS => false,
+        FRAME_MESSAGES_FIRST..=FRAME_MESSAGES_LAST => false,
+        // What a window is asked about itself.
+        WM_QUERYCONVERTPOS | WM_QUERYCTLTYPE => false,
         WM_CHAR | WM_IMECONTROL | WM_IMEREQUEST | WM_IMENOTIFY => false,
         m if super::pm_input::is_pointer_message(m) || m == super::pm_lazydrag::WM_PICKUP => false,
         // A drag's, the help manager's and Warpine's own.
@@ -512,10 +513,10 @@ pub(crate) fn frame_passes_on(msg: u32, mp1: u32) -> bool {
 }
 
 /// The frame control's own messages: `WM_FLASHWINDOW` to
-/// `WM_QUERYFRAMECTLCOUNT`.
+/// `WM_SETHELPINFO`.
 const FRAME_MESSAGES_FIRST: u32 = 0x0040;
-const FRAME_MESSAGES_LAST: u32 = 0x005B;
-use super::pm_asked::WM_QUERYCONVERTPOS;
+const FRAME_MESSAGES_LAST: u32 = 0x005C;
+use super::pm_asked::{WM_QUERYCONVERTPOS, WM_QUERYCTLTYPE};
 /// `DM_*` (`<pmstddlg.h>`).
 const DRAG_MESSAGES_FIRST: u32 = 0x0310;
 const DRAG_MESSAGES_LAST: u32 = 0x032F;
@@ -594,7 +595,9 @@ mod tests {
         let wm = loader.shared.window_mgr.lock_or_recover();
         assert_eq!(wm.message_route(frame, WM_USER, 0), (PROC, client), "not the frame's to process");
         assert_eq!(wm.message_route(frame, WM_TIMER, 0), (PROC, client));
-        for own in [WM_ACTIVATE, WM_PAINT, WM_CHAR, WM_BUTTON1DOWN, WM_FORMATFRAME, crate::loader::bus_api::WM_WRPBUS] {
+        for own in [WM_ACTIVATE, WM_PAINT, WM_CHAR, WM_BUTTON1DOWN, WM_FORMATFRAME, crate::loader::bus_api::WM_WRPBUS,
+                    WM_QUERYCTLTYPE, WM_QUERYCONVERTPOS, crate::loader::pm_asked::WM_QUERYHELPINFO, crate::loader::pm_asked::WM_SETHELPINFO,
+                    crate::loader::pm_nextmenu::WM_NEXTMENU] {
             assert_eq!(wm.message_route(frame, own, 0), (0, frame), "{own:#x} is the frame control's");
         }
         assert_eq!(wm.message_route(frame, WM_SYSCOMMAND, 0), (0, frame));

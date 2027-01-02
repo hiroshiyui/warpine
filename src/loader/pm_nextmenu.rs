@@ -6,7 +6,8 @@
 //!
 //! Warpine's own choices, where the pages are silent (unverified):
 //! * with no other menu the keys go round in the menu bar, and do nothing
-//!   in a system menu;
+//!   in the system menu of a frame without one; where the owner names none
+//!   the system menu is closed;
 //! * the next menu is entered at its first item, or at its last one when
 //!   the keys went past the beginning, with its pull-down open;
 //! * a menu that is no frame's menu bar or system menu is not entered, and
@@ -60,7 +61,8 @@ impl Loader {
         let (from_bar, next_bar, next_system) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let frame = wm.find_frame_for_hwnd(next);
-            let of = |h: u32| wm.get_window(h).map_or(0, |w| w.menu_hwnd);
+            // (As the keys find it: `frame_menu_bar`.)
+            let of = |h: u32| wm.find_child_by_id(h, FID_MENU).unwrap_or(0);
             (of(wm.find_frame_for_hwnd(menu)) == menu,
              (next != 0 && of(frame) == next).then_some(next),
              (next != 0 && wm.find_child_by_id(frame, FID_SYSMENU) == Some(next)).then_some(frame))

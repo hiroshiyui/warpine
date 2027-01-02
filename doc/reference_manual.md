@@ -4917,7 +4917,7 @@ A class registered with a NULL procedure, and a dialog made with one, post what 
 `WM_QUERYCTLTYPE` gives a control's `CCT_*` type, `WM_QUERYCONVERTPOS` a field's cursor for an input method, `WM_QUERYHELPINFO` / `WM_SETHELPINFO` a frame's help instance.
 **Visible regions:** `WinQueryVisibleRegion` gives what of a window can be drawn; after `WinSetVisibleRegionNotify` the window gets `WM_VRNDISABLED` and `WM_VRNENABLED` when that changed (`samples/pm_place_test`).
 **Control colours:**
-`WinSetControlColors` sets the colours of a type of control (`CCT_*`, `CCI_*`) for the program (`CCF_APPLICATION`) or the session (`CCF_GLOBAL`); a presentation parameter comes before both, and every window gets `WM_CTLCOLORCHANGE`.
+`WinSetControlColors` sets the colours of a type of control (`CCT_*`, `CCI_*`) for the calling thread's windows (`CCF_APPLICATION`) or the session (`CCF_GLOBAL`); a presentation parameter comes before both, and every window gets `WM_CTLCOLORCHANGE`.
 `WinQueryControlColors` reads them.
 
 **Input state.**
@@ -6366,7 +6366,7 @@ All addresses are guest physical (GPA = GVA in Warpine's flat model):
 |---------|------|---------|
 | `0x00010000` – `0x00FFFFFF` | — | The program area: a 32-bit program's objects, which must lie wholly inside it and not overlap (ADR-0094) |
 | `0x00F00000` | 64 KB | The 16-bit entry points' thunks, unless a program's objects lie there |
-| `0x01000000` | 21,504 B | LX API thunk stub area (`MAGIC_API_BASE`, `STUB_AREA_SIZE`) |
+| `0x01000000` | 48,128 B | LX API thunk stub area (`MAGIC_API_BASE`, `STUB_AREA_SIZE`) |
 | `0x010003FE` | 1 B | PM callback return trap |
 | `0x010003FF` | 1 B | Exit trap address |
 | `0x01800000` | 256 KB | The system area (ADR-0094): Warpine's own structures, outside every program |

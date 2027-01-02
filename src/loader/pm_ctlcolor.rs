@@ -21,7 +21,10 @@
 //!   it filled;
 //! * a package changes its own programs' colours only (ADR-0165);
 //! * of a window of its own class a program sets and asks the colours of
-//!   the type it names.
+//!   the type it names;
+//! * where two colours share a presentation parameter (a field's text and
+//!   that of one only read), a window has the one that holds for it: the
+//!   other is not set in it, and is asked for as the type's.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -137,7 +140,7 @@ pub const CCV_DEFAULT: u32 = -127i32 as u32;
 pub const WM_CTLCOLORCHANGE: u32 = 0x0129;
 /// The bytes of a `CTLCOLOR`: an index and a value.
 const CTLCOLOR_SIZE: usize = 8;
-/// The most items read of one call.
+/// The most items read of one call; the last for a colour counts.
 const MAX_ITEMS: u32 = 1024;
 
 const WHITE: i32 = 0x00FF_FFFF;
@@ -332,6 +335,9 @@ pub struct ControlColors {
     global: Colors,
     /// By the message queue of the thread that set them.
     own: HashMap<u32, Colors>,
+    /// This program's changes of the global ones the session has not
+    /// answered.
+    unanswered: u32,
 }
 
 impl ControlColors {
@@ -386,6 +392,14 @@ impl WindowManager {
     pub(super) fn control_color(&self, hwnd: u32, pp: u32) -> Option<u32> {
         if self.control_colors.global.is_empty() && self.control_colors.own.is_empty() { return None; }
         let (cct, hmq) = (self.control_type(self.combo_of(hwnd).unwrap_or(hwnd)), self.find_hmq_for_hwnd(hwnd));
+        let value = self.control_colors.get(hmq, cct, self.index_that_holds(hwnd, cct, pp)?)?;
+        // (`CLR_ERROR`, nothing drawn: as if none was set.)
+        if value <= 0x00FF_FFFF { Some(value) } else { self.sys_colors.get(value as i32) }
+    }
+
+    /// Which of the colours of type `cct` that presentation parameter `pp`
+    /// says is `hwnd`'s.
+    fn index_that_holds(&self, hwnd: u32, cct: u32, pp: u32) -> Option<u32> {
         let of_pp = || uses(cct).iter().filter(|u| u.1 == pp).map(|u| u.0);
         let reads_only = match cct {
             CCT_ENTRYFIELD => self.get_window(hwnd)?.style & ES_READONLY != 0,
@@ -398,20 +412,30 @@ impl WindowManager {
             CCI_FOREGROUNDREADONLY | CCI_DISABLEDFOREGROUNDREADONLY => Some(reads_only),
             _ => None,
         };
-        let cci = of_pp().find(|&c| special(c) == Some(true)).or_else(|| of_pp().find(|&c| special(c).is_none()))?;
-        let value = self.control_colors.get(hmq, cct, cci)?;
-        // (`CLR_ERROR`, nothing drawn: as if none was set.)
-        if value <= 0x00FF_FFFF { Some(value) } else { self.sys_colors.get(value as i32) }
+        of_pp().find(|&c| special(c) == Some(true)).or_else(|| of_pp().find(|&c| special(c).is_none()))
     }
 
-    /// The global colours changed to `colors`: another program's doing.
-    pub(crate) fn take_control_colors(&mut self, colors: &[ControlColor]) {
+    /// The global colours are `colors`: another program's doing, or the
+    /// answer to a change of this one's (`answers`). While one of those is
+    /// not answered the session's table may be older than this program's:
+    /// the answer brings what both led to.
+    pub(crate) fn take_control_colors(&mut self, answers: bool, colors: &[ControlColor]) {
+        if answers { self.control_colors.unanswered = self.control_colors.unanswered.saturating_sub(1); }
+        if self.control_colors.unanswered != 0 { return; }
         let mut now = Colors::new();
         change(&mut now, colors);
         if now == self.control_colors.global { return; }
         self.control_colors.global = now;
         for (h, _) in self.control_colors_changed() { self.post_msg(h, WM_CTLCOLORCHANGE, 0, 0); }
     }
+
+    /// A change of this program's was not sent (a package's, or there is no
+    /// session).
+    pub(crate) fn control_colors_kept(&mut self) { self.control_colors.unanswered = self.control_colors.unanswered.saturating_sub(1); }
+
+    /// The server that was to answer is gone; what it had not taken is sent
+    /// to the next one again, and every answer is taken.
+    pub(crate) fn control_colors_new_server(&mut self) { self.control_colors.unanswered = 0; }
 
     /// The controls repaint; the windows that hear of it, with their
     /// procedures.
@@ -478,7 +502,7 @@ impl Loader {
             let hmq = if of_window { wm.find_hmq_for_hwnd(hwnd) } else if flags & CCF_APPLICATION != 0 { wm.thread_queue(tid) } else { None };
             asked.iter().flat_map(|&cci| {
                 let value = used.iter().find(|u| u.0 == cci).map_or(CCV_NOTFOUND, |&(_, pp, default)| {
-                    of_window.then(|| wm.pres_param_color(hwnd, pp, false)).flatten()
+                    (of_window && wm.index_that_holds(hwnd, cct, pp) == Some(cci)).then(|| wm.pres_param_color(hwnd, pp, false)).flatten()
                         .or_else(|| wm.control_colors.get(hmq, cct, cci)).unwrap_or(default as u32)
                 });
                 [cci.to_le_bytes(), value.to_le_bytes()].concat()
@@ -502,10 +526,12 @@ impl Loader {
         let items = match items {
             Some(items) if !used.is_empty() && items.iter().all(|&(cci, v)| {
                 used.iter().any(|u| u.0 == cci) && (matches!(v, CCV_DEFAULT | CCV_IGNORE) || is_color(v))
-            }) => items.into_iter().filter(|&(_, v)| v != CCV_IGNORE).collect::<Vec<_>>(),
+            }) => items.into_iter().filter(|&(_, v)| v != CCV_IGNORE).collect::<BTreeMap<_, _>>(),
             _ => return fail(wm, PMERR_PARAMETER_OUT_OF_RANGE),
         };
         if !is_desktop(hwnd) {
+            let items: Vec<(u32, u32)> = items.into_iter()
+                .filter(|&(cci, _)| used.iter().any(|u| u.0 == cci && wm.index_that_holds(hwnd, cct, u.1) == Some(cci))).collect();
             let changed = wm.get_window_mut(hwnd).map(|w| {
                 let mut params = w.pres_params.clone();
                 let changed = set_params(&mut params, cct, &items);
@@ -524,7 +550,8 @@ impl Loader {
             change(wm.control_colors.own.entry(hmq).or_default(), &changes)
         } else {
             // The session's other programs follow.
-            if let Some(tx) = &wm.gui_tx { let _ = tx.send(crate::gui::GUIMessage::ControlColors(changes.clone())); }
+            let sent = wm.gui_tx.as_ref().is_some_and(|tx| tx.send(crate::gui::GUIMessage::ControlColors(changes.clone())).is_ok());
+            wm.control_colors.unanswered += u32::from(sent);
             change(&mut wm.control_colors.global, &changes)
         };
         if !changed { return ApiResult::Normal(1); }
@@ -711,7 +738,7 @@ mod tests {
         let (_, client) = minmax_window(&l);
         let button = control(&l, client, "WC_BUTTON", BS_PUSHBUTTON);
         let mut wm = l.shared.window_mgr.lock_or_recover();
-        wm.take_control_colors(&[(CCT_PUSHBUTTON, CCI_BACKGROUND, 7), (CCT_PUSHBUTTON, 999, 7), (99, 1, 7), (CCT_MENU, CCI_FOREGROUND, 0x0200_0000)]);
+        wm.take_control_colors(false, &[(CCT_PUSHBUTTON, CCI_BACKGROUND, 7), (CCT_PUSHBUTTON, 999, 7), (99, 1, 7), (CCT_MENU, CCI_FOREGROUND, 0x0200_0000)]);
         assert_eq!(wm.pres_color(button, PP_BACKGROUNDCOLOR, false), Some(7));
         assert_eq!(listed(&wm.control_colors.global), [(CCT_PUSHBUTTON, CCI_BACKGROUND, 7)], "what is no colour is left out");
         let waiting = |wm: &WindowManager| {
@@ -719,7 +746,58 @@ mod tests {
             mq.messages.iter().filter(|m| m.hwnd == client && m.msg == WM_CTLCOLORCHANGE).count()
         };
         assert_eq!(waiting(&wm), 1);
-        wm.take_control_colors(&[(CCT_PUSHBUTTON, CCI_BACKGROUND, 7)]);
+        wm.take_control_colors(false, &[(CCT_PUSHBUTTON, CCI_BACKGROUND, 7)]);
         assert_eq!(waiting(&wm), 1, "the same ones");
+    }
+
+    #[test]
+    fn a_window_takes_the_colours_that_hold_for_it() {
+        let l = Loader::new_mock();
+        let (_, client) = minmax_window(&l);
+        let (field, read) = (control(&l, client, "WC_ENTRYFIELD", 0), control(&l, client, "WC_ENTRYFIELD", ES_READONLY));
+        let both = [(CCI_FOREGROUND, 1), (CCI_FOREGROUNDREADONLY, 2)];
+        for h in [field, read] { assert_eq!(call(&l, true, [h, CCT_ENTRYFIELD, 0], &both).0, 1); }
+        let color = |h| l.shared.window_mgr.lock_or_recover().pres_color(h, PP_FOREGROUNDCOLOR, false);
+        assert_eq!([field, read].map(color), [Some(1), Some(2)]);
+        let default = |cci| uses(CCT_ENTRYFIELD).iter().find(|u| u.0 == cci).unwrap().2 as u32;
+        let asked = call(&l, false, [field, CCT_ENTRYFIELD, 0], &both).1;
+        assert_eq!(asked, [(CCI_FOREGROUND, 1), (CCI_FOREGROUNDREADONLY, default(CCI_FOREGROUNDREADONLY))]);
+        call(&l, true, [field, CCT_ENTRYFIELD, 0], &[(CCI_FOREGROUNDREADONLY, CCV_DEFAULT)]);
+        assert_eq!(color(field), Some(1), "the other's default takes nothing away");
+        // A system colour where the parameter has no form for one.
+        let button = control(&l, client, "WC_BUTTON", BS_PUSHBUTTON);
+        assert!(index_attr(PP_BORDERDEFAULTCOLOR).is_none());
+        let border = || l.shared.window_mgr.lock_or_recover().pres_color(button, PP_BORDERDEFAULTCOLOR, false);
+        call(&l, true, [button, CCT_PUSHBUTTON, 0], &[(CCI_BORDERDEFAULT, SYSCLR_WINDOW as u32)]);
+        assert_eq!(border(), Some(0x00FF_FFFF));
+        call(&l, true, [button, CCT_PUSHBUTTON, 0], &[(CCI_BORDERDEFAULT, CLEAR as u32)]);
+        assert_eq!(border(), None, "nothing drawn");
+    }
+
+    #[test]
+    fn two_programs_that_change_at_once_end_alike() {
+        let l = Loader::new_mock();
+        let (tx, rx) = crate::gui::create_gui_channel();
+        minmax_window(&l);
+        l.shared.window_mgr.lock_or_recover().gui_tx = Some(tx);
+        let set = |v| call(&l, true, [HWND_DESKTOP, CCT_PUSHBUTTON, 0], &[(CCI_BACKGROUND, 9), (CCI_BACKGROUND, v)]);
+        let take = |answers, v| l.shared.window_mgr.lock_or_recover().take_control_colors(answers, &[(CCT_PUSHBUTTON, CCI_BACKGROUND, v)]);
+        let now = || listed(&l.shared.window_mgr.lock_or_recover().control_colors.global)[0].2;
+        set(1);
+        set(2);
+        let sent = rx.try_iter().filter(|m| matches!(m, crate::gui::GUIMessage::ControlColors(c) if c.len() == 1)).count();
+        assert_eq!(sent, 2, "each colour once");
+        // Another's 7 came in between; then another's 8 after both.
+        take(true, 1);
+        take(false, 7);
+        assert_eq!(now(), 2, "older than the change on its way");
+        take(true, 2);
+        take(false, 8);
+        assert_eq!(now(), 8);
+        set(3);
+        take(false, 8);
+        l.shared.window_mgr.lock_or_recover().control_colors_kept();
+        take(false, 8);
+        assert_eq!(now(), 8, "a change that was not sent is not waited for");
     }
 }

@@ -13,7 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **DLLs that import from each other load** (ADR-0253), at either width. Until now a WE pair was refused, and a 32-bit program ended at the call.
 - **Every kind of window gets every message with wrong parameters** in the tests, as every stable call is already made wrongly (ADR-0244).
 - **Programs hear what of their window is to be seen:** `WinSetVisibleRegionNotify` with `WM_VRNDISABLED` and `WM_VRNENABLED`, and `WinQueryVisibleRegion`.
-- **The colours of controls** can be set for a program or for every program: `WinSetControlColors`, `WinQueryControlColors` and `WM_CTLCOLORCHANGE`.
+- **The colours of controls** can be set for a thread's windows or for every program: `WinSetControlColors`, `WinQueryControlColors` and `WM_CTLCOLORCHANGE`.
 - **Windows without a window procedure:** `WinRegisterClass` and `WinDlgBox` take NULL, and what happens is posted to the program's queue (`WM_PPAINT`, `WM_PCONTROL` …).
 - **The rest of PM's general messages:**
   the arrow keys go from the menu bar to the system menu and back (`WM_NEXTMENU`); PM's windows answer `WM_QUERYCTLTYPE`, `WM_QUERYCONVERTPOS`, `WM_QUERYHELPINFO` and `WM_SETHELPINFO`;

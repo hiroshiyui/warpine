@@ -888,8 +888,9 @@ pub enum ServerMsg {
     /// them, from `SYSCLR_SHADOWHILITEBGND` on; `options` those of the
     /// change, for `WM_SYSCOLORCHANGE`.
     SysColors { options: u32, colors: Vec<u32> },
-    /// The session's control colours, all that are set.
-    ControlColors(Vec<ControlColor>),
+    /// The session's control colours, all that are set; `answers` one
+    /// `ClientMsg::ControlColors` of this client, each in turn.
+    ControlColors { answers: bool, colors: Vec<ControlColor> },
     /// The session's locale changed: the program's formats follow.
     Locale { said: String },
     /// One of this program's notifications on the host (ADR-0171
@@ -1829,7 +1830,7 @@ impl ServerMsg {
                 w.u16(colors.len() as u16);
                 for &rgb in colors { w.u32(rgb); }
             }
-            ServerMsg::ControlColors(colors) => { w = Writer::new(tag::S_CONTROL_COLORS); w.control_colors(colors); }
+            ServerMsg::ControlColors { answers, colors } => { w = Writer::new(tag::S_CONTROL_COLORS); w.bool(*answers); w.control_colors(colors); }
             ServerMsg::Locale { said } => { w = Writer::new(tag::S_LOCALE); w.text_max(said, MAX_NAME); }
             ServerMsg::HostNote { hwnd, user, kind, value } => {
                 w = Writer::new(tag::HOST_NOTE);
@@ -1898,7 +1899,7 @@ impl ServerMsg {
                 ServerMsg::SysColors { options, colors }
             }
             tag::HOST_NOTE => ServerMsg::HostNote { hwnd: r.u32()?, user: r.u64()?, kind: r.u16()?, value: r.u16()? },
-            tag::S_CONTROL_COLORS => ServerMsg::ControlColors(r.control_colors()?),
+            tag::S_CONTROL_COLORS => ServerMsg::ControlColors { answers: r.bool()?, colors: r.control_colors()? },
             tag::S_LOCALE => ServerMsg::Locale { said: r.text_max(MAX_NAME)? },
             other => return Err(DecodeError::UnknownTag(other)),
         };
@@ -2056,8 +2057,8 @@ mod tests {
             ServerMsg::WorkArea { x: 0, y: 24, width: 640, height: 456, taskbar: 0x20_1000 },
             ServerMsg::SwitchChanged,
             ServerMsg::SysColors { options: 1, colors: (0..SYS_COLORS as u32).collect() },
-            ServerMsg::ControlColors(vec![(1, 1, 5)]),
-            ServerMsg::ControlColors(Vec::new()),
+            ServerMsg::ControlColors { answers: true, colors: vec![(1, 1, 5)] },
+            ServerMsg::ControlColors { answers: false, colors: Vec::new() },
             ServerMsg::HostNote { hwnd: 0x8000_0002, user: 9 << 40, kind: 2, value: 1 },
             ServerMsg::Locale { said: "COUNTRY=JP;LANG=zh_TW".into() },
         ]

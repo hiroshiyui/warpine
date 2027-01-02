@@ -9,7 +9,10 @@
 //! holds and releases it: "drawing should be suspended", then "drawing can
 //! resume", with whether the region is another one. Like a window's place
 //! (`pm_place.rs`) that follows from comparing what it was told last with
-//! what is so when a call ends, whatever the call was.
+//! what is so when a call ends, whatever the call was. A window of another
+//! thread is told there ([`SentKind::Placed`]).
+//!
+//! [`SentKind::Placed`]: super::pm_remote::SentKind::Placed
 //!
 //! Warpine's own (unverified):
 //! * each window on the desktop has a picture of its own, which a program
@@ -26,6 +29,7 @@ use std::collections::HashMap;
 
 use super::constants::*;
 use super::pm_region::rgn_value;
+use super::pm_remote::{SentKind, SentMessage};
 use super::pm_types::WindowManager;
 use super::{ApiResult, Loader};
 use crate::gui::region::{RRect, Region, SetOp};
@@ -42,6 +46,8 @@ struct Told {
     at: (i32, i32),
     region: Region,
     locked: bool,
+    /// Its thread has been woken to tell it.
+    woken: bool,
 }
 
 /// The windows that asked to be told.
@@ -113,7 +119,7 @@ impl WindowManager {
 
     fn told_now(&self, hwnd: u32) -> Option<Told> {
         let (at, region) = self.visible_at(hwnd)?;
-        Some(Told { at, region, locked: self.is_held(hwnd) })
+        Some(Told { at, region, locked: self.is_held(hwnd), woken: false })
     }
 
     /// `hwnd` is to be told of its visible region from now on, or no more.
@@ -126,15 +132,25 @@ impl WindowManager {
         self.recount_places();
     }
 
-    /// What the windows that asked are owed now, as `(window, message,
-    /// mp1)`; they count as told.
-    pub(super) fn owed_regions(&mut self) -> Vec<(u32, u32, u32)> {
+    /// What the windows of queue `own` that asked are owed now, as `(window,
+    /// message, mp1)`; they count as told. The threads of the others are
+    /// woken to do the same.
+    pub(super) fn owed_regions(&mut self, own: Option<u32>) -> Vec<(u32, u32, u32)> {
         if self.place.watched.0.is_empty() { return Vec::new(); }
         let mut windows: Vec<u32> = self.place.watched.0.keys().copied().collect();
         windows.sort_unstable();
         let mut owed = Vec::new();
         for hwnd in windows {
             let Some(mut now) = self.told_now(hwnd) else { continue };
+            let queue = self.find_hmq_for_hwnd(hwnd);
+            let Some(old) = self.place.watched.0.get(&hwnd) else { continue };
+            if queue != own {
+                if old.woken || messages(old, &now).is_empty() { continue; }
+                // (No room in its queue: tried again at the next call.)
+                let woken = queue.is_some_and(|q| self.queue_sent(q, SentMessage { id: None, hwnd, kind: SentKind::Placed }));
+                if let Some(old) = self.place.watched.0.get_mut(&hwnd) { old.woken = woken; }
+                continue;
+            }
             let Some(old) = self.place.watched.0.get_mut(&hwnd) else { continue };
             owed.extend(messages(old, &now).into_iter().map(|(msg, mp1)| (hwnd, msg, mp1)));
             // What changes under the lock is compared with what was told.
@@ -178,6 +194,7 @@ mod tests {
     use super::super::mutex_ext::MutexExt;
     use super::super::pm_error::error_id;
     use super::super::pm_paint_style::WS_CLIPSIBLINGS;
+    use super::super::pm_hook::CallStep;
     use super::super::pm_place::tests::settled;
     use super::super::pm_win::tests::{call_pmwin, minmax_window};
     use super::super::vm_backend::mock::MockVcpu;
@@ -253,7 +270,11 @@ mod tests {
         let (frame, client) = shown_window(&loader);
         let a = child(&mut loader.shared.window_mgr.lock_or_recover(), client, 10, 10);
         settled(&mut loader.shared.window_mgr.lock_or_recover());
-        let owed = || loader.shared.window_mgr.lock_or_recover().owed_regions();
+        let owed = || {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let own = wm.find_hmq_for_hwnd(client);
+            wm.owed_regions(own)
+        };
         let change = |f: &dyn Fn(&mut WindowManager)| { f(&mut loader.shared.window_mgr.lock_or_recover()); owed() };
         assert!(change(&|wm| wm.get_window_mut(a).unwrap().cx = 50).is_empty(), "nobody asked");
         assert_eq!(call(&loader, NOTIFY, &[a, 1]), 1);
@@ -277,5 +298,46 @@ mod tests {
         loader.shared.window_mgr.lock_or_recover().destroy_window(a);
         assert!(owed().is_empty());
         assert_eq!(loader.shared.window_mgr.lock_or_recover().place.watched.len(), 0);
+    }
+
+    #[test]
+    fn a_window_of_another_thread_is_told_there() {
+        let loader = Loader::new_mock();
+        let (_, client) = shown_window(&loader);
+        let a = child(&mut loader.shared.window_mgr.lock_or_recover(), client, 10, 10);
+        assert_eq!(call(&loader, NOTIFY, &[a, 1]), 1);
+        let mut wm = loader.shared.window_mgr.lock_or_recover();
+        settled(&mut wm);
+        let (its, other) = (wm.find_hmq_for_hwnd(a), wm.create_mq(7));
+        let waiting = |wm: &WindowManager| {
+            let mq = wm.get_mq(its.unwrap()).unwrap();
+            mq.lock_or_recover().sent.iter().filter(|s| s.kind == SentKind::Placed && s.hwnd == a).count()
+        };
+        assert!(wm.owed_regions(Some(other)).is_empty() && waiting(&wm) == 0, "nothing changed");
+        wm.get_window_mut(a).unwrap().cx = 40;
+        assert!(wm.owed_regions(Some(other)).is_empty(), "not by this thread");
+        assert!(wm.owed_regions(Some(other)).is_empty());
+        assert_eq!(waiting(&wm), 1, "woken once");
+        assert_eq!(wm.owed_regions(its), [(a, WM_VRNDISABLED, 0), (a, WM_VRNENABLED, 1)]);
+        wm.get_window_mut(a).unwrap().cx = 50;
+        wm.owed_regions(Some(other));
+        assert_eq!(waiting(&wm), 2, "and for the next change");
+    }
+
+    #[test]
+    fn a_frames_go_where_its_messages_do() {
+        let loader = Loader::new_mock();
+        let (frame, client) = shown_window(&loader);
+        loader.shared.window_mgr.lock_or_recover().get_window_mut(client).unwrap().pfn_wp = 0x4321;
+        assert_eq!(call(&loader, NOTIFY, &[frame, 1]), 1);
+        let notes = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            settled(&mut wm);
+            wm.get_window_mut(frame).unwrap().cx += 5;
+            wm.owed_places(0)
+        };
+        let [_, note] = notes[..] else { panic!("{}", notes.len()) };
+        let Some(CallStep::Guest { proc_addr: 0x4321, args, .. }) = loader.place_step(note) else { panic!() };
+        assert_eq!(args[..3], [client, WM_VRNENABLED, 1]);
     }
 }

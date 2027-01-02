@@ -192,6 +192,9 @@ int main( void )
     add( bar, IDM_FILE, "~File", submenu( IDM_FILE, IDM_OPEN, "~Open" ) );
     add( bar, IDM_EDIT, "~Edit", submenu( IDM_EDIT, IDM_COPY, "~Copy" ) );
     WinSendMsg( frame, WM_UPDATEFRAME, MPFROMLONG( FCF_MENU ), 0 );
+    /* The frame itself answers, subclassed or not. */
+    help();
+    equal( "what a frame is, as it was made", LONGFROMMR( WinSendMsg( frame, WM_QUERYCTLTYPE, 0, 0 ) ), CCT_FRAME );
     frame_proc = WinSubclassWindow( frame, FrameProc );
     WinSetWindowPos( frame, HWND_TOP, 50, 50, 400, 300, SWP_SIZE | SWP_MOVE | SWP_SHOW | SWP_ACTIVATE );
     WinUpdateWindow( frame );

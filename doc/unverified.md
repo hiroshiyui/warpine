@@ -397,7 +397,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **General messages and styles** (ADR-0249, addendum 2027-01-02):
   - visible regions:
     what lies over a frame takes nothing from them, as each window on the desktop has its own picture; both messages come after the change; a region that moved on the screen counts as changed; `WinQueryVisibleRegion` ignores a locked window's lock;
-  - control colours: a thread's end with its message queue; a wrong index, type or value changes nothing, `CLR_ERROR` is taken; what the two calls answer; a package sets its own programs' only;
+  - control colours: a thread's end with its message queue; a wrong index, type or value changes nothing, `CLR_ERROR` is taken; what the two calls answer; where two colours share a presentation parameter a window takes the one that holds for it; a package sets its own programs' only;
   - `WM_NEXTMENU`: the next menu opens at its first item, or its last one when the keys went past the beginning; without another menu the keys go round in the bar; only a frame's menu bar and system menu are entered;
   - `WM_QUERYCONVERTPOS`: an MLE answers as an entry field, a field without a cursor gives its left edge; `WM_SETHELPINFO` with 0 takes the help instance away;
   - journals: a queue's status is recorded with both words in mp2; what was played holds until another is played or the playback ends, its "since the last call" part once; a mapped button holds in the process;
