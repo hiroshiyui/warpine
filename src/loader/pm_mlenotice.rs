@@ -13,7 +13,8 @@
 //! * the margins are as wide as the text's inset from the border. Where an
 //!   MLE without a scroll bar ends, they end;
 //! * a drag that began in the text is no margin's event either;
-//! * the pauses come after every [`SEARCH_PAUSE`] characters, not by the
+//! * the pauses come after every [`SEARCH_PAUSE`] characters, in a long
+//!   text after every sixteenth of it, not by the
 //!   clock ("the interval … is implementation-dependent"): a search takes
 //!   milliseconds here, and a program sees the same pauses each time;
 //! * an owner without a procedure of the program's is asked nothing.
@@ -24,8 +25,11 @@ use super::pm_controls::{edit_pos_at, mouse_pos, CLASS_MLE};
 use super::pm_hook::{CallChain, CallStep, ChainEnd, ChainThen};
 use super::{ApiResult, Loader, MutexExt, CONTROL_TEXT_INSET};
 
-/// The characters searched between two `MLN_SEARCHPAUSE`.
+/// The characters searched between two `MLN_SEARCHPAUSE`, in a text of
+/// less than [`MOST_PAUSES`] times as many.
 pub(super) const SEARCH_PAUSE: usize = 0x1_0000;
+/// The most pauses in a longer one: each begins the search anew.
+const MOST_PAUSES: usize = 16;
 
 /// The margin of a text area `cx` × `cy` whose bottom is at `y` that the
 /// point is in (`MLFMARGIN_*`). The corners belong to the sides.
@@ -38,12 +42,10 @@ fn margin_at((y, cx, cy): (i32, i32, i32), (px, py): (i32, i32)) -> Option<u32> 
     (py >= y + cy - inset).then_some(MLFMARGIN_TOP)
 }
 
-/// Whether `msg` presses a mouse button; releases it.
-fn presses(msg: u32) -> bool {
-    matches!(msg, WM_BUTTON1DOWN | WM_BUTTON1DBLCLK | WM_BUTTON2DOWN | WM_BUTTON2DBLCLK | WM_BUTTON3DOWN | WM_BUTTON3DBLCLK)
-}
+/// Whether `msg` begins a drag in an MLE; ends it.
+fn presses(msg: u32) -> bool { matches!(msg, WM_BUTTON1DOWN | WM_BUTTON1DBLCLK) }
 
-fn releases(msg: u32) -> bool { matches!(msg, WM_BUTTON1UP | WM_BUTTON2UP | WM_BUTTON3UP) }
+fn releases(msg: u32) -> bool { msg == WM_BUTTON1UP }
 
 /// Where a search of a text goes, in the order it goes there.
 pub(super) type Ranges = [std::ops::Range<usize>; 2];
@@ -57,6 +59,12 @@ pub(super) fn cut_ranges([first, second]: Ranges, distance: usize) -> Ranges {
 /// The point `distance` characters after the start of `ranges`.
 pub(super) fn point_at([first, second]: &Ranges, distance: usize) -> usize {
     if distance <= first.len() { first.start + distance } else { (second.start + distance - first.len()).min(second.end) }
+}
+
+/// As [`point_at`], with the beginning of the range it lies in before it.
+pub(super) fn stopped_at(ranges: &Ranges, distance: usize) -> (usize, usize) {
+    let first = distance <= ranges[0].len();
+    (ranges[usize::from(!first)].start, point_at(ranges, distance))
 }
 
 impl Loader {
@@ -122,7 +130,8 @@ impl Loader {
     /// The search goes on after `searched` characters; `owner` is whom it
     /// asks.
     fn mle_search_on(&self, hwnd: u32, flags: u32, data: GuestPtr, searched: usize, owner: Option<(u32, u32, u32, u32)>) -> ApiResult {
-        let distance = searched + SEARCH_PAUSE;
+        let len = self.shared.window_mgr.lock_or_recover().get_window(hwnd).map_or(0, |w| w.text.len());
+        let distance = searched.saturating_add(SEARCH_PAUSE.max(len / MOST_PAUSES));
         let pause = self.mle_search_passes(hwnd, flags, data, distance).and_then(|at| Some((at, owner?)));
         let Some((at, (tid, owner, pfn, id))) = pause else { return ApiResult::Normal(self.mle_search(hwnd, flags, data, None)) };
         let step = CallStep::send(pfn, owner, WM_CONTROL, (MLN_SEARCHPAUSE << 16) | (id & 0xFFFF), at as u32);
@@ -233,7 +242,7 @@ mod tests {
         run_as_vcpu(|| {
             // Stopped: not found, and how far it came.
             assert!(matches!(answered(2 * SEARCH_PAUSE, true), ChainEnd::Return(0)));
-            assert_eq!(start(), Some(2 * SEARCH_PAUSE as i32));
+            assert_eq!(start(), Some(2 * SEARCH_PAUSE as i32 - 5), "a needle may have begun there");
             // The match comes before the next pause.
             assert!(matches!(answered(2 * SEARCH_PAUSE, false), ChainEnd::Return(1)));
             assert_eq!(start(), Some(2 * SEARCH_PAUSE as i32 + 100));

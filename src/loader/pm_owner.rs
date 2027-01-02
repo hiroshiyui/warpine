@@ -815,7 +815,7 @@ impl Loader {
         // What the owner drew goes into the control: the item it drew, the
         // whole user button.
         let drawn = match call.kind {
-            OwnerCallKind::DrawListItem { index } if result != 0 => self.list_item_rect(call.control, index),
+            OwnerCallKind::DrawListItem { index } if result != 0 => self.list_item_shown(call.control, index),
             OwnerCallKind::UserButton => self.shared.window_mgr.lock_or_recover()
                 .get_window(call.control).map(|w| (0, 0, w.cx, w.cy)),
             OwnerCallKind::SliderPart { part } if result != 0 => self.slider_part_rect(call.control, part),
@@ -853,7 +853,7 @@ impl Loader {
                 if result == 0 {
                     self.paint_list_item(&p, call.control, index, rect);
                 } else if block.len() >= 5 && block[2] != block[4]
-                    && let Some((l, b, r, t)) = self.list_item_rect(call.control, index)
+                    && let Some((l, b, r, t)) = self.list_item_shown(call.control, index)
                 {
                     // TRUE with fsState != fsStateOld: the list box shows
                     // the selection by inverting the item.

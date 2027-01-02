@@ -177,6 +177,7 @@ impl WindowManager {
                     &item.ctl_data, codepage, &super::codepage::cp_decode);
             }
             cwin.text = given.as_ref().unwrap_or(&item.text).clone();
+            if cwin.class_name == super::pm_controls::CLASS_MLE { cwin.text = super::pm_mle::joined(&cwin.text); }
             cwin.x = px_x(item.x);
             cwin.y = px_y(item.y);
             // A size of -1 is no number of dialog units: see fit_new_control.
@@ -771,6 +772,7 @@ mod tests {
             of("WC_SPINBUTTON", 71, [20, 5, 1, 9, 70].map(u32::to_le_bytes).concat());
             of("WC_SPINBUTTON", 70, Vec::new());
             of("WC_MLE", 72, [16 | 2 << 16, 7, 1, 3].map(u32::to_le_bytes).concat());
+            t.items.last_mut().unwrap().text = "a\r\nbcd".into();
         });
         assert!(matches!(l.next_dialog_step(dlg), DialogStep::Done { .. }));
         let wm = l.shared.window_mgr.lock_or_recover();
@@ -779,6 +781,7 @@ mod tests {
         assert_eq!((field.text.as_str(), field.text_limit), ("1", 5));
         assert_eq!(wm.get_window(of(71)).unwrap().spin.as_ref().unwrap().master, of(70));
         let mle = wm.get_window(of(72)).unwrap();
+        assert_eq!(mle.text, "a\nbcd", "a line break of a template is one character too");
         assert_eq!((mle.mle.format, mle.text_limit, mle.edit_anchor, mle.edit_caret), (2, 7, 1, 3));
     }
 

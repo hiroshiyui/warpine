@@ -342,7 +342,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   the PM Reference's `MLN_OVERFLOW` page names the messages and says a font, tab stop or word-wrap change "is rejected", not when the owner hears or what a text change does:
   Warpine refuses a text change too, and tells the owner before the message returns;
   a change is refused only when the text passes a limited dimension further than before; `MLM_CLEAR` counted with `MLM_CUT`;
-  `MLM_INSERT` and `MLM_SEARCH`'s change-all not checked against the rectangle (the page does not name them), the second refused silently at the text limit;
+  `MLM_INSERT` and `MLM_SEARCH`'s change-all not checked against the rectangle (the page does not name them);
   the refused undo keeping its step; `MLFEFR_RESIZE` never sent (a rectangle following the window has no limits in Warpine).
 - **MLE tabs, fonts and colours** (`pm_mle.rs`, `pm_controls.rs`, 2026-12-08, Warpine's own):
   the Tab key typing a tab into an MLE without `MLS_IGNORETAB` (the PM guide says only that with it the MLE passes the key to its owner); tab stops counted from each row's start;
@@ -479,7 +479,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - `MLM_SEARCH` with a stop not after the start goes round the end, a match across it is not found; change all writes the end into `iptStart` and leaves the caret at its text;
   - Page Up and Page Down move the caret too; a word is what stands between spaces, Chinese and Japanese too; a double click ends the drag; while drawing is off, keys and clicks beep (`WA_WARNING`) and are dropped;
   - a spin button's limit of 0 is 255; zeros fill it up to its limit, at most 11; a string twice in its array keeps the index; letters pasted into a numeric one are dropped; its limits at the creation count only when low is below high, and nobody is told of them then;
-  - `MLN_MARGIN`: the margins are as wide as the text's inset, a drag that began in the text asks nothing; `MLN_SEARCHPAUSE` comes every 65536 characters;
+  - `MLN_MARGIN`: the margins are as wide as the text's inset, a drag that began in the text asks nothing; `MLN_SEARCHPAUSE` comes every 65536 characters, in a text past a million after every sixteenth of it; where it stopped is given far enough back for a match that began before;
   - `MLM_QUERYUNDO` names the nearest of the page's operations (`MLM_INSERT` as `WM_CHAR`, an import as `MLM_PASTE`); a text above 32 MB is not kept to be undone (`MLN_UNDOOVERFLOW`); the numbers of `MLFCPBD_*`, which no public header has;
   - `SPBS_FASTSPIN` steps twice as far every two seconds; `SBS_THUMBSIZE` and `SBS_AUTOSIZE` both let `SBCDATA` give the slider's size; the parts of a disabled combination box or spin button are disabled.
 - **The system-modal window and physical input** (ADR-0249, decision 3):

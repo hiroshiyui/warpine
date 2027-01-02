@@ -502,11 +502,13 @@ impl Loader {
         let Ok(blob) = Blob::new(text.as_bytes()) else { return Err(MLFCPBD_CLPBDERROR) };
         let tid = super::interrupt::own_vcpu().unwrap_or(0);
         let until = Instant::now() + COPY_WAIT;
-        while matches!(self.clip(ClipCall::Put { tid }, Some(&blob)), Some((ClipReply::Busy, _))) {
-            if Instant::now() >= until { log::warn!("a control's Copy: another program has the clipboard open"); return Err(MLFCPBD_CLPBDERROR); }
-            std::thread::sleep(OPEN_WAIT);
+        loop {
+            match placed(self.clip(ClipCall::Put { tid }, Some(&blob)).map(|(reply, _)| reply)) {
+                Placing::Done => return Ok(()),
+                Placing::Wait if Instant::now() < until => std::thread::sleep(OPEN_WAIT),
+                _ => { log::warn!("a control's Copy: no clipboard to put it in"); return Err(MLFCPBD_CLPBDERROR); }
+            }
         }
-        Ok(())
     }
 
     /// What a control's Paste gets, the clipboard not opened for it. A text
@@ -538,6 +540,20 @@ impl Loader {
         let mut steps = self.clip_steps(tid, (owner, WM_RENDERFMT, CF_TEXT));
         steps.push(CallStep::Builtin { hwnd, msg, mp1, mp2 });
         self.start_chain(CallChain::new(tid, steps, false, ChainThen::ReturnLast))
+    }
+}
+
+/// What became of a text put into the clipboard.
+#[derive(Debug, PartialEq, Eq)]
+enum Placing { Done, Wait, Failed }
+
+/// By the clipboard's `reply`; `None`: it is not there for this process (a
+/// package's that is not active).
+fn placed(reply: Option<ClipReply>) -> Placing {
+    match reply {
+        Some(ClipReply::Placed { .. }) => Placing::Done,
+        Some(ClipReply::Busy) => Placing::Wait,
+        _ => Placing::Failed,
     }
 }
 
@@ -588,6 +604,14 @@ mod tests {
     use super::super::vm_backend::mock::MockVcpu;
     use super::*;
     use std::sync::Arc;
+
+    /// A Cut takes the text away only when the clipboard has it.
+    #[test]
+    fn a_copy_is_done_when_the_clipboard_says_so() {
+        assert_eq!(placed(Some(ClipReply::Placed { serial: 3 })), Placing::Done);
+        assert_eq!(placed(Some(ClipReply::Busy)), Placing::Wait);
+        for other in [None, Some(ClipReply::None), Some(ClipReply::Done)] { assert_eq!(placed(other), Placing::Failed); }
+    }
 
     const PFN: u32 = 0x2_0400;
     const OWN_FORMAT: u32 = 0xC123;

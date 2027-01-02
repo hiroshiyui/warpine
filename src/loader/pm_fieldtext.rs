@@ -53,24 +53,25 @@ pub(super) fn taken(style: u32, text: &str, cp: u32) -> String {
     text.chars().filter(|&ch| takes(style, ch, cp)).collect()
 }
 
-/// How much of the text limit `chars` uses in an entry field of `style`.
-pub(super) fn size(style: u32, chars: impl IntoIterator<Item = char>, cp: u32) -> usize {
-    let mut used = 0;
-    let mut before = None;
-    for ch in chars {
-        let double = is_double(ch, cp);
-        used += cp_encode(ch.encode_utf8(&mut [0; 4]), cp).len();
-        if style & ES_KINDS == ES_MIXED && before.is_some_and(|b| b != double) { used += 1; }
-        before = Some(double);
+/// How much of the text limit `text` uses in an entry field of `style`.
+pub(super) fn size(style: u32, text: &str, cp: u32) -> usize {
+    let bytes = cp_encode(text, cp).len();
+    if style & ES_KINDS != ES_MIXED { return bytes; }
+    // "For every conversion from SBCS to DBCS there must be a corresponding
+    // return": the text begins and ends with single-byte characters.
+    let (mut shifts, mut before) = (0, false);
+    for double in text.chars().map(|ch| is_double(ch, cp)).chain([false]) {
+        shifts += usize::from(double != before);
+        before = double;
     }
-    used
+    bytes + shifts
 }
 
 /// The beginning of `text` that fits a limit of `limit` bytes.
 pub(super) fn fit(style: u32, text: &str, limit: usize, cp: u32) -> String {
     // Longer texts use more, so the last one that fits is found by halves.
     let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).chain([text.len()]).collect();
-    let n = ends.partition_point(|&end| size(style, text[..end].chars(), cp) <= limit);
+    let n = ends.partition_point(|&end| size(style, &text[..end], cp) <= limit);
     text[..ends[n.saturating_sub(1)]].to_string()
 }
 
@@ -157,10 +158,11 @@ mod tests {
 
     #[test]
     fn a_limit_counts_bytes_and_the_shifts_of_a_mixed_text() {
-        let used = |style: u32, text: &str| size(style, text.chars(), DBCS);
+        let used = |style: u32, text: &str| size(style, text, DBCS);
         assert_eq!((used(ES_ANY, "abc"), used(ES_ANY, "a日本b")), (3, 6));
         assert_eq!((used(ES_MIXED, "abc"), used(ES_MIXED, "a日本b")), (3, 8), "from and to double-byte");
-        assert_eq!(size(ES_ANY, "é日".chars(), CP_UTF8), 5);
+        assert_eq!((used(ES_MIXED, "a日"), used(ES_MIXED, "日"), used(ES_MIXED, "日a")), (5, 4, 5), "each shift has its return");
+        assert_eq!(size(ES_ANY, "é日", CP_UTF8), 5);
         assert_eq!(fit(ES_ANY, "a日本b", 4, DBCS), "a日", "no half of a character");
         assert_eq!((fit(ES_ANY, "abc", 5, DBCS).as_str(), fit(ES_ANY, "abc", 0, DBCS).as_str()), ("abc", ""));
         let f = fixture();
@@ -180,6 +182,10 @@ mod tests {
         let h = field(&f, ES_DBCS, "");
         f.type_text(h, "x");
         assert_eq!(f.text(h), "", "refused");
+        f.with(h, |w| (w.text, w.edit_anchor, w.edit_caret) = ("é".into(), 0, 1));
+        assert!(f.loader.edit_clipboard(h, false, super::super::pm_controls::ClipboardCmd::Paste, true, "abc").is_none());
+        assert_eq!(f.text(h), "é", "nothing of it is for the field: the selection stays");
+        f.with(h, |w| (w.text, w.edit_anchor, w.edit_caret) = (String::new(), 0, 0));
         f.with(h, |w| w.style = ES_SBCS | WS_VISIBLE);
         f.type_text(h, "x");
         assert_eq!(f.text(h), "x");

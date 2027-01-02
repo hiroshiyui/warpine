@@ -165,6 +165,17 @@ impl SpinState {
         Some((low + (self.current as i64 - low + steps).rem_euclid(span)) as i32)
     }
 
+    /// The longest step of an arrow: half way round. (A step of as many
+    /// values as there are would stand still.)
+    fn longest_step(&self) -> i64 {
+        let values = match &self.values {
+            SpinValues::None => 0,
+            SpinValues::Range { low, high } => i64::from(*high) - i64::from(*low) + 1,
+            SpinValues::Array(items) => items.len() as i64,
+        };
+        (values / 2).max(1)
+    }
+
     /// `v` pulled into the values' range.
     fn clamped(&self, v: i32) -> i32 {
         match &self.values {
@@ -607,7 +618,8 @@ impl Loader {
             return false;
         }
         let target = self.spin_target(hwnd);
-        self.spin_arrow(hwnd, target, held, step);
+        let most = self.shared.window_mgr.lock_or_recover().spin_state(target).map_or(1, SpinState::longest_step);
+        self.spin_arrow(hwnd, target, held, step.min(most));
         true
     }
 
@@ -1011,6 +1023,14 @@ mod tests {
         fx.loader.shared.window_mgr.lock_or_recover().spin_state_mut(spin).unwrap().repeats = 100_000;
         (1..3).for_each(|_| { fx.send(spin, WM_TIMER, TID_SCROLL, 0); });
         assert_ne!(fx.text(spin), "3", "further than one at a time");
+        // However long it is held, it never stands still.
+        fx.send(spin, SPBM_SETLIMITS, 255, 0);
+        for repeats in [170, 100_000] {
+            fx.loader.shared.window_mgr.lock_or_recover().spin_state_mut(spin).unwrap().repeats = repeats;
+            let before = fx.text(spin);
+            fx.send(spin, WM_TIMER, TID_SCROLL, 0);
+            assert_ne!(fx.text(spin), before, "after {repeats}");
+        }
     }
 
     /// `SPBS_NOBORDER`: "suppresses drawing a border".

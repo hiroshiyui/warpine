@@ -37,6 +37,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **`WinRegisterClass` refuses `CS_PUBLIC`:** public classes are the shell's. It was taken, without effect.
 - **Left at the beginning of a menu bar** opens the system menu, and Right at its end, too. They went round in the menu bar.
 - **A line break in an MLE is one character,** in every insertion point, length and count. It was two. The text a program gets has CR LF, as before.
+  The Text Editor therefore saves a file whose lines ended in several ways with CR LF throughout.
 - **Text limits count bytes** of the queue's codepage in entry fields and MLEs, as documented. They counted characters.
 - **An entry field without `ES_MARGIN` has no border,** and a spin button with `SPBS_NOBORDER` none either.
 - **`SBCDATA` gives a scroll bar's slider its size only with `SBS_THUMBSIZE` or `SBS_AUTOSIZE`.** `SBM_SETTHUMBSIZE` needs neither.

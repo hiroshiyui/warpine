@@ -204,9 +204,9 @@ impl Snapshot {
         Snapshot { text: win.text.clone(), anchor: win.edit_anchor, caret: win.edit_caret, look: None, op: 0 }
     }
 
-    /// [`Self::of`] with the font and colours.
-    fn with_look(win: &OS2Window) -> Snapshot {
-        Snapshot { look: Some(LOOK.map(|id| win.pres_params.get(id).map(<[u8]>::to_vec))), ..Snapshot::of(win) }
+    /// The font and colours alone: a change of those keeps the text.
+    fn look_of(win: &OS2Window) -> Snapshot {
+        Snapshot { look: Some(LOOK.map(|id| win.pres_params.get(id).map(<[u8]>::to_vec))), ..Snapshot::default() }
     }
 }
 
@@ -283,16 +283,22 @@ pub struct MleState {
 }
 
 /// `text` with its line breaks as an MLE has them: one character each.
-pub fn joined(text: &str) -> String { text.replace("\r\n", "\n") }
+/// What is left is no CR LF: of CR CR LF nothing but the break stays.
+pub fn joined(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c == '\n' { while out.ends_with('\r') { out.pop(); } }
+        out.push(c);
+    }
+    out
+}
 
 /// MLE text `text` with its line breaks as a window's text has them, CR LF.
 pub fn broken(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    let (mut i, mut out) = (0, String::with_capacity(text.len()));
-    while i < chars.len() {
-        let (next, piece) = export_piece(&chars, i, MLFIE_CFTEXT);
-        out.push_str(&piece);
-        i = next;
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c == '\n' && !out.ends_with('\r') { out.push('\r'); }
+        out.push(c);
     }
     out
 }
@@ -427,7 +433,7 @@ fn undo_allowed(win: &OS2Window) -> bool {
 /// Put snapshot `s`'s text and selection, or its font and colours, into
 /// `win`. What `win` was, to come back to.
 fn apply(win: &mut OS2Window, s: &Snapshot) -> std::sync::Arc<Snapshot> {
-    let now = if s.look.is_some() { Snapshot::with_look(win) } else { Snapshot::of(win) };
+    let now = if s.look.is_some() { Snapshot::look_of(win) } else { Snapshot::of(win) };
     let now = std::sync::Arc::new(Snapshot { op: s.op, ..now });
     win.mle.typing = false;
     if let Some(look) = &s.look {
@@ -611,16 +617,33 @@ pub struct Replaced {
     /// The caret, still at the text it was at (after the replacement when
     /// it was inside a match).
     pub caret: usize,
+    /// Where the matches began, in the old text.
+    matches: Vec<usize>,
+}
+
+impl Replaced {
+    /// Where a search that stopped after the character before `point`, in
+    /// the old text, goes on in the new one: back by what a match may have
+    /// begun with (not before `from`), and not into a
+    /// replaced match. `pat` and `with` are their lengths.
+    fn goes_on_at(&self, point: usize, from: usize, (pat, with): (usize, usize)) -> usize {
+        let last = self.matches.partition_point(|&m| m < point);
+        let after = last.checked_sub(1).map_or(0, |k| self.matches[k] + pat);
+        let at = point.saturating_sub(pat.saturating_sub(1)).max(from).max(after);
+        at - last * pat + last * with
+    }
 }
 
 /// `chars` with every match of `pat` that lies in one of `ranges` replaced
 /// by `with`. `None` when the result would pass `limit` characters.
 pub fn replace_all(chars: &[char], (pat, with): (&[char], &[char]), ranges: &[std::ops::Range<usize>], case: bool,
                    limit: usize, caret: usize) -> Option<Replaced> {
-    let mut r = Replaced { text: Vec::with_capacity(chars.len()), count: 0, caret: 0 };
+    let mut r = Replaced { text: Vec::with_capacity(chars.len()), count: 0, caret: 0, matches: Vec::new() };
     let mut i = 0;
     let caret = caret.min(chars.len());
-    let mut matches = find_all(chars, pat, ranges, case).into_iter().peekable();
+    let mut found = find_all(chars, pat, ranges, case);
+    found.sort_unstable();
+    let mut matches = found.iter().copied().peekable();
     while i < chars.len() {
         if i == caret { r.caret = r.text.len(); }
         let end = i + pat.len();
@@ -636,6 +659,7 @@ pub fn replace_all(chars: &[char], (pat, with): (&[char], &[char]), ranges: &[st
         }
     }
     if caret == chars.len() { r.caret = r.text.len(); }
+    r.matches = found;
     Some(r)
 }
 
@@ -828,7 +852,7 @@ impl super::Loader {
         {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let Some(w) = wm.get_window_mut(hwnd) else { return 0 };
-            let before = Snapshot::with_look(w);
+            let before = Snapshot::look_of(w);
             w.mle.keep(before, MLM_SETFONT, false);
             match &value {
                 Some(v) => { w.pres_params.set(PP_FONTNAMESIZE, v); }
@@ -948,7 +972,7 @@ impl super::Loader {
             let rgb = if mode == MLE_RGB { color & 0x00FF_FFFF } else { wm.index_rgb(color) };
             let index_id = if rgb_id == PP_FOREGROUNDCOLOR { PP_FOREGROUNDCOLORINDEX } else { PP_BACKGROUNDCOLORINDEX };
             let Some(w) = wm.get_window_mut(hwnd) else { return 0 };
-            let before = Snapshot::with_look(w);
+            let before = Snapshot::look_of(w);
             w.mle.keep(before, MLM_SETTEXTCOLOR, false);
             w.pres_params.remove(index_id);
             w.pres_params.set(rgb_id, &rgb.to_le_bytes());
@@ -1153,7 +1177,8 @@ impl super::Loader {
     pub(super) fn mle_changed(&self, hwnd: u32) {
         self.repaint_control(hwnd);
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        if wm.get_window_mut(hwnd).is_some_and(|w| std::mem::take(&mut w.mle.undo_lost)) {
+        // (One that undoes nothing has nothing to lose.)
+        if wm.get_window_mut(hwnd).is_some_and(|w| std::mem::take(&mut w.mle.undo_lost) && undo_allowed(w)) {
             wm.notify_owner(hwnd, MLN_UNDOOVERFLOW, 0);
         }
         wm.notify_owner(hwnd, MLN_CHANGE, 0);
@@ -1305,24 +1330,36 @@ impl super::Loader {
         if flags & MLFSEARCH_CHANGEALL != 0 {
             // Where it stopped goes into the MLE_SEARCHDATA (ADR-0193 rule 6).
             if !self.output_ok_at(p_start, 4) { return 0; }
-            let (mut len, mut came_to) = (0, None);
+            let (mut len, mut came_to, mut found, mut full) = (0, None, false, false);
             let done = self.mle_edit(hwnd, MLM_PASTE, |chars, (_, caret)| {
-                let new = replace_all(chars, (pat, with), &ranges(chars.len(), caret), case, MAX_MLE_CHARS, caret)?;
+                let Some(new) = replace_all(chars, (pat, with), &ranges(chars.len(), caret), case, MAX_MLE_CHARS, caret) else {
+                    full = true;
+                    return None;
+                };
                 len = new.text.len();
-                came_to = stopped.map(|n| super::pm_mlenotice::point_at(&wanted.ranges(chars.len(), caret), n));
+                found = new.count > 0;
+                came_to = stopped.map(|n| {
+                    let (from, point) = super::pm_mlenotice::stopped_at(&wanted.ranges(chars.len(), caret), n);
+                    new.goes_on_at(point, from, (pat.len(), with.len()))
+                });
                 // The caret stays, a selection goes.
-                (new.count > 0).then_some(Edit { sel: (new.caret, new.caret), text: new.text })
+                found.then_some(Edit { sel: (new.caret, new.caret), text: new.text })
             });
-            // It went to the stop, or to where the owner stopped it.
+            if full { self.notify_owner(hwnd, MLN_MEMERROR, 0); }
+            // It went to the stop, or to where the owner stopped it: not
+            // when the change was refused.
             let stop = came_to.or(stop);
-            if done || came_to.is_some() { let _ = self.write_bytes_at(p_start, &(stop.unwrap_or(len).min(len) as i32).to_le_bytes()); }
+            if done || (came_to.is_some() && !found) { let _ = self.write_bytes_at(p_start, &(stop.unwrap_or(len).min(len) as i32).to_le_bytes()); }
             return done as u32;
         }
         // Where it was found goes into the MLE_SEARCHDATA (ADR-0193 rule 6).
         if !self.output_ok_at(p_start, 4) || !self.output_ok_at(p_found, 2) { return 0; }
         let (chars, caret) = self.with_mle_value(hwnd, |w| (w.text.chars().collect::<Vec<char>>(), w.edit_caret));
         if let Some(n) = stopped {
-            let _ = self.write_bytes_at(p_start, &(super::pm_mlenotice::point_at(&wanted.ranges(chars.len(), caret), n) as i32).to_le_bytes());
+            // A match may have begun before the pause.
+            let (from, point) = super::pm_mlenotice::stopped_at(&wanted.ranges(chars.len(), caret), n);
+            let at = point.saturating_sub(pat.len().saturating_sub(1)).max(from);
+            let _ = self.write_bytes_at(p_start, &(at as i32).to_le_bytes());
             return 0;
         }
         let Some(at) = ranges(chars.len(), caret).into_iter().find_map(|r| find(&chars, pat, r.start, r.end, case)) else { return 0 };
@@ -1746,6 +1783,26 @@ pub(in crate::loader) mod tests {
         assert_eq!(all("aaaa", "xyz", &one(0..4), 10, 0), None, "past the limit");
     }
 
+    /// A change of all that its owner stopped goes on behind what it put
+    /// in, and far enough back for a match that began before the pause.
+    #[test]
+    fn a_stopped_change_goes_on_in_the_new_text() {
+        let all = |text: &str, pat: &str, with: &str, n: usize| {
+            let r = replace_all(&c(text), (&c(pat), &c(with)), &[0..n, 0..0], true, usize::MAX, 0).unwrap();
+            (r.goes_on_at(n, 0, (pat.chars().count(), with.chars().count())), r.text.iter().collect::<String>())
+        };
+        assert_eq!(all("aaaaaa", "a", "aa", 4), (8, "aaaaaaaaaa".into()), "not into what it put in");
+        assert_eq!(all("xxabxx", "ab", "-", 3), (2, "xxabxx".into()), "the a may begin a match");
+        assert_eq!(all("abxabx", "ab", "", 4), (1, "xabx".into()));
+        assert_eq!(all("ababab", "ab", "abab", 4), (8, "abababab".to_string() + "ab"));
+    }
+
+    #[test]
+    fn line_breaks_are_joined_and_broken_again() {
+        for (text, inside) in [("a\r\nb", "a\nb"), ("a\r\r\nb", "a\nb"), ("a\rb\n\n", "a\rb\n\n"), ("\r\n\r\n", "\n\n")] { assert_eq!(joined(text), inside); }
+        assert_eq!((broken("a\n\nb\r").as_str(), broken("a\r\nb").as_str()), ("a\r\n\r\nb\r", "a\r\nb"));
+    }
+
     /// MLM_SEARCH of a WE program reads its MLE_SEARCHDATA at the 64-bit
     /// places (pointers of 8 bytes, packed to 4): found, iptStart and
     /// cchFound written there; then MLFSEARCH_CHANGEALL through pchReplace.
@@ -1962,6 +2019,10 @@ pub(in crate::loader) mod tests {
         f.loader.guest_write_bytes(DATA, b"yy\0").unwrap();
         assert_eq!(f.send(h, MLM_INSERT, DATA, 0), 0);
         assert_eq!(told(), [MLN_MEMERROR]);
+        // A font or a colour loses no text, whatever its length.
+        f.with(h, |w| w.text = "x".repeat(MAX_UNDO_BYTES / 2 + 1));
+        f.send(h, MLM_SETTEXTCOLOR, 0x00FF_0000, MLE_RGB);
+        assert!(f.with(h, |w| !w.mle.undo_lost && w.mle.can_undo()));
         // Another thread has the clipboard open.
         f.with(h, |w| (w.text, w.edit_anchor, w.edit_caret) = ("abc".into(), 0, 3));
         assert!(f.loader.shared.window_mgr.lock_or_recover().open_clipboard_for(7));

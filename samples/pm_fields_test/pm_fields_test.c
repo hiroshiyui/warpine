@@ -234,7 +234,7 @@ static void searches( HWND mle )
     stop_search = TRUE;
     find.iptStart = 0;
     equal( "TRUE stops it", LONGFROMMR( WinSendMsg( mle, MLM_SEARCH, 0, MPFROMP( &find ) ) ), FALSE );
-    equal( "where it was", find.iptStart, paused_at );
+    equal( "where it was, less what a match may begin with", paused_at - find.iptStart, (LONG)strlen( find.pchFind ) - 1 );
     stop_search = FALSE;
 }
 

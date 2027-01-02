@@ -3329,7 +3329,7 @@ impl Loader {
             mle.and_then(|m| wm.get_window_mut(m)).map(|m| {
                 m.visible = false;
                 m.style &= !WS_VISIBLE;
-                std::mem::take(&mut m.text)
+                super::pm_mle::broken(&std::mem::take(&mut m.text))
             }).unwrap_or_default()
         };
         if save {
@@ -6730,7 +6730,7 @@ mod tests {
         assert_eq!(begin, vec![(CN_BEGINEDIT, [CNREDITDATA_SIZE, f.cnr, r[0], 0, r[0] + RC_PSZTEXT, 0, id])]);
         // The user types; CM_CLOSEEDIT keeps it: CN_REALLOCPSZ with the
         // bytes the new text needs.
-        f.loader.shared.window_mgr.lock_or_recover().get_window_mut(mle).unwrap().text = "renamed".into();
+        f.loader.shared.window_mgr.lock_or_recover().get_window_mut(mle).unwrap().text = "re\nmed".into();
         assert_eq!(f.send(CM_CLOSEEDIT, 0, 0), 1);
         let notes = f.notes();
         assert_eq!(notes, vec![(CN_REALLOCPSZ, [CNREDITDATA_SIZE, f.cnr, r[0], 0, r[0] + RC_PSZTEXT, 8, id])]);
@@ -6739,7 +6739,7 @@ mod tests {
         // The owner points pszIcon at a buffer of 8 bytes and says TRUE.
         f.wr(r[0] + RC_PSZTEXT, BUF + 0xA00);
         f.loader.container_realloc_done(f.cnr, 1, notes[0].1);
-        assert_eq!(f.loader.guest_read_bytes(BUF + 0xA00, 8).unwrap(), b"renamed\0");
+        assert_eq!(f.loader.guest_read_bytes(BUF + 0xA00, 8).unwrap(), b"re\r\nmed\0", "a line break is CR LF in a record");
         assert_eq!(f.notes(), vec![(CN_ENDEDIT, [CNREDITDATA_SIZE, f.cnr, r[0], 0, r[0] + RC_PSZTEXT, 8, id])]);
         assert_eq!(f.send(CM_CLOSEEDIT, 0, 0), 0, "nothing open");
         // A record removed and freed before the owner's TRUE: nothing is

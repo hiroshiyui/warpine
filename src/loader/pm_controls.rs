@@ -204,7 +204,7 @@ pub(super) fn list_row_h(wm: &WindowManager, win: &super::pm_types::OS2Window) -
 
 /// First visible item of a list box: the stored scroll position, pulled back
 /// so the view is never scrolled past the end of the list.
-fn listbox_top(top_row: usize, count: usize, visible: usize) -> usize {
+pub(super) fn listbox_top(top_row: usize, count: usize, visible: usize) -> usize {
     top_row.min(count.saturating_sub(visible))
 }
 
@@ -319,12 +319,13 @@ fn typing_overflow(win: &super::pm_types::OS2Window, buf: &EditBuffer, face: Fon
 }
 
 /// How much of its text limit control `win` uses with the text of `buf`,
-/// and with the text it has: bytes, and what `pm_fieldtext.rs` adds.
+/// and with the text it has: bytes, and what `pm_fieldtext.rs` adds. The
+/// second is counted only where the first is past the limit, 0 else.
 fn limit_used(win: &super::pm_types::OS2Window, multiline: bool, buf: &EditBuffer, cp: u32) -> (usize, usize) {
     if win.text_limit == 0 { return (0, 0); }
     let style = if multiline { 0 } else { win.style };
-    let size = |chars: &mut dyn Iterator<Item = char>| super::pm_fieldtext::size(style, chars, cp);
-    (size(&mut buf.chars().iter().copied()), size(&mut win.text.chars()))
+    let used = super::pm_fieldtext::size(style, &buf.text(), cp);
+    (used, if used > win.text_limit { super::pm_fieldtext::size(style, &win.text, cp) } else { 0 })
 }
 
 /// Whether a `WM_CHAR` is the Tab key alone (not Shift+Tab, no Ctrl or Alt).
@@ -914,6 +915,16 @@ impl Loader {
         Some((left, y, (win.cx - 1).max(left.saturating_add(win.list_view.item_width)), y + row_h))
     }
 
+    /// What of [`Self::list_item_rect`] is seen: inside the border, and
+    /// above a scroll bar.
+    pub(super) fn list_item_shown(&self, hwnd: u32, index: usize) -> Option<(i32, i32, i32, i32)> {
+        let (l, b, r, t) = self.list_item_rect(hwnd, index)?;
+        let wm = self.shared.window_mgr.lock_or_recover();
+        let w = wm.get_window(hwnd)?;
+        let seen = (l.max(1), b.max(wm.list_area(w).1), r.min(w.cx - 1), t.min(w.cy - 1));
+        (seen.0 < seen.2 && seen.1 < seen.3).then_some(seen)
+    }
+
     // ── Input ────────────────────────────────────────────────────────────────
 
     /// WM_BUTTON1DOWN on an entry field, MLE or list box: take the keyboard
@@ -1326,7 +1337,11 @@ impl Loader {
     /// read-only control refuses its user (`by_key`), not the program (the
     /// PM Reference: "the insertion interface is still functional").
     pub(super) fn edit_clipboard(&self, hwnd: u32, multiline: bool, cmd: ClipboardCmd, by_key: bool, paste: &str) -> Option<String> {
-        // An empty clipboard replaces nothing.
+        let cp = self.window_codepage(hwnd);
+        let style = self.shared.window_mgr.lock_or_recover().get_window(hwnd)?.style;
+        let paste = &if multiline { super::pm_mle::joined(paste) } else { super::pm_fieldtext::taken(style, paste, cp) };
+        // An empty clipboard, or one with nothing for the field, replaces
+        // nothing.
         if cmd == ClipboardCmd::Paste && paste.is_empty() { return None; }
         // What is copied goes out first: a Cut that fails takes nothing.
         let copied = match self.text_to_copy(hwnd, multiline, cmd, by_key) {
@@ -1340,7 +1355,6 @@ impl Loader {
             None => None,
         };
         let (saved, before) = if multiline { self.mle_before_change(hwnd) } else { (None, (0, 0)) };
-        let cp = self.window_codepage(hwnd);
         let (mut over_limit, mut too_long) = (0, false);
         let moved;
         let changed = {
@@ -1353,8 +1367,7 @@ impl Loader {
             let before = super::pm_mle::Snapshot::of(win);
             let mut changed = match cmd {
                 ClipboardCmd::Cut | ClipboardCmd::Clear => buf.delete_selection(),
-                ClipboardCmd::Paste if multiline => buf.replace_selection(&super::pm_mle::joined(paste)),
-                ClipboardCmd::Paste => buf.replace_selection(&super::pm_fieldtext::taken(win.style, paste, cp)),
+                ClipboardCmd::Paste => buf.replace_selection(paste),
                 ClipboardCmd::Copy => false,
             };
             // The text limit holds for pasting too: an MLE's owner hears
@@ -1593,7 +1606,7 @@ impl Loader {
             };
             // A page key turns the view by a page as well.
             if turned != 0 && let Some(win) = wm.get_window_mut(hwnd) {
-                let before = win.top_row;
+                let before = listbox_top(win.top_row, last + 1, page);
                 win.top_row = listbox_top(win.top_row, last + 1, page).saturating_add_signed(turned).min((last + 1).saturating_sub(page));
                 wm.list_turned(hwnd, before);
             }
@@ -1631,8 +1644,8 @@ impl Loader {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let Some(rows) = wm.get_window(hwnd).map(|w| wm.list_rows(w)) else { return false };
             let Some(win) = wm.get_window_mut(hwnd) else { return false };
-            let before = win.top_row;
             let count = win.listbox_items.len();
+            let before = listbox_top(win.top_row, count, rows);
             if show.is_some_and(|i| i >= count) {
                 return false;
             }
@@ -1832,8 +1845,9 @@ impl Loader {
             LM_SETTOPINDEX => {
                 let ok = {
                     let mut wm = self.shared.window_mgr.lock_or_recover();
+                    let Some(rows) = wm.get_window(hwnd).map(|w| wm.list_rows(w)) else { return ApiResult::Normal(0) };
                     let Some(w) = wm.get_window_mut(hwnd) else { return ApiResult::Normal(0) };
-                    let before = w.top_row;
+                    let before = listbox_top(w.top_row, w.listbox_items.len(), rows);
                     let to = item(w);
                     if let Some(i) = to { w.top_row = i; }
                     wm.list_turned(hwnd, before);
@@ -1858,9 +1872,9 @@ impl Loader {
                         SB_PAGEDOWN => top + page.max(1),
                         _ => top,
                     }.min(hidden);
-                    let before = std::mem::replace(&mut w.top_row, next);
-                    wm.list_turned(hwnd, before);
-                    before != next
+                    w.top_row = next;
+                    wm.list_turned(hwnd, top);
+                    top != next
                 };
                 if moved { self.repaint_control(hwnd); }
                 ApiResult::Normal(0)

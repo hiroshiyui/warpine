@@ -130,10 +130,11 @@ impl WindowManager {
         self.list_view_to(hwnd, offset);
     }
 
-    /// List box `hwnd` now begins with another item than `before`: the
-    /// owner of a combination box is told of its list.
+    /// List box `hwnd` was seen to begin with item `before`: when it now
+    /// begins with another, the owner of a combination box is told.
     pub(super) fn list_turned(&mut self, hwnd: u32, before: usize) {
-        if self.get_window(hwnd).is_some_and(|w| w.top_row != before) && self.combo_of(hwnd).is_some() {
+        let now = self.get_window(hwnd).map(|w| super::pm_controls::listbox_top(w.top_row, w.listbox_items.len(), self.list_rows(w)));
+        if now.is_some_and(|now| now != before) && self.combo_of(hwnd).is_some() {
             self.notify_owner(hwnd, LN_SCROLL, hwnd);
         }
     }
@@ -204,6 +205,25 @@ mod tests {
     fn bar(f: &Fixture, list: u32) -> (i16, i16) {
         let bar = f.with(list, |w| w.list_view.bar);
         f.with(bar, |w| (w.scrollbar.pos, w.scrollbar.last))
+    }
+
+    /// What an owner draws of an item, and the selection, ends at the border
+    /// and above the scroll bar.
+    #[test]
+    fn of_an_item_only_what_is_seen_is_drawn() {
+        let f = fixture();
+        let h = list(&f, LS_HORZSCROLL | LS_NOADJUSTPOS);
+        f.with(h, |w| (w.cy, w.listbox_items, w.list_view.item_width, w.list_view.offset) = (RECT.3 - 5, vec!["x".into(); 30], 400, 50));
+        let (area, drawn) = {
+            let wm = f.loader.shared.window_mgr.lock_or_recover();
+            let w = wm.get_window(h).unwrap();
+            (wm.list_area(w), wm.list_rows_drawn(w))
+        };
+        let whole = f.loader.list_item_rect(h, drawn - 1).unwrap();
+        assert!(whole.0 < 0 && whole.2 > RECT.2 && whole.1 < area.1, "{whole:?}");
+        assert_eq!(f.loader.list_item_shown(h, drawn - 1), Some((1, area.1, RECT.2 - 1, whole.3)));
+        assert_eq!(f.loader.list_item_shown(h, 0).map(|r| (r.0, r.2)), Some((1, RECT.2 - 1)));
+        assert_eq!(f.loader.list_item_shown(h, 29), None);
     }
 
     #[test]

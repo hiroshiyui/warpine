@@ -384,7 +384,7 @@ impl Loader {
         let Some(rest) = l.listbox_items.iter().find_map(|t| rest_of(t, &e.text)) else { return };
         let len = typed + rest.chars().count();
         let cp = wm.queue_codepage(entry).unwrap_or_default();
-        let fits = || e.text_limit == 0 || super::pm_fieldtext::size(e.style, e.text.chars().chain(rest.chars()), cp) <= e.text_limit;
+        let fits = || e.text_limit == 0 || super::pm_fieldtext::size(e.style, &format!("{}{rest}", e.text), cp) <= e.text_limit;
         if len == typed || !fits() { return; }
         let rest = rest.to_string();
         if let Some(e) = wm.get_window_mut(entry) {

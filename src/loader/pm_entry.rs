@@ -40,7 +40,7 @@ pub(super) fn follow_caret(win: &mut OS2Window, buf: &EditBuffer, view_w: i32, f
 pub(super) fn fills_the_field(win: &OS2Window, buf: &EditBuffer, key: EditKey, cp: u32) -> bool {
     let len = buf.chars().len();
     win.style & ES_AUTOTAB != 0 && matches!(key, EditKey::Char(_)) && win.text_limit > 0
-        && buf.caret() == len && super::pm_fieldtext::size(win.style, buf.chars().iter().copied(), cp) == win.text_limit
+        && buf.caret() == len && super::pm_fieldtext::size(win.style, &buf.text(), cp) == win.text_limit
 }
 
 /// `text` as far as entry field `win`'s limit, in codepage `cp`, lets it: "it also limits the
