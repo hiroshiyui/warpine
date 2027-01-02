@@ -607,7 +607,7 @@ exit 0
   `SysCreateObject(class, title, location[, setup][, option])` (`option` "fail" (the default), "replace" or "update", by its first letter), `SysSetObjectData(name, setup)`, `SysDestroyObject(name)`, `SysOpenObject(name, view, flag)` (`view` a number or `DEFAULT`, `ICON`, `SETTINGS`, `HELP`, `RUNNING`, `PROMPTDLG`, `TREE`, `DETAILS`, `PALETTE`;
   `flag` TRUE surfaces an open view), `SysMoveObject` / `SysCopyObject` / `SysCreateShadow(name, folder)`, `SysRegisterObjectClass(class, module)`, `SysDeregisterObjectClass(class)` and `SysQueryClassList(stem)` (entries `class module`, the SDK's classes first):
   each the PMWP call of the same purpose, 1 or 0; an object or folder is named by its object ID or its fully qualified file name.
-  The calls that need the Workplace Shell start it as `WinOpenObject` does, from CMD.EXE too. Round seven K7:
+  The calls that need the Workplace Shell start it as `WinOpenObject` does, from CMD.EXE too.
   `SysSaveObject(name, fAsync)` (`WinSaveObject`, 1 or 0), `SysSetIcon(file, iconfile)` (the icon file's icon made the file's `.ICON` EA, `WinSetFileIcon`'s `ICON_FILE`; 1 or 0), `SysWaitNamedPipe(name[, timeout])` (`DosWaitNPipe`'s return code:
   0 when an instance is free, 231 when none was in time, 2 or 3 for a pipe nobody serves; the timeout in milliseconds, 0 or none the pipe's default, -1 until one is free) and `SysGetMessage(num[, file][, str1 … str9])` (the message of a file in Warpine's format, ADR-0105, `OSO001.MSG` by default (not shipped:
   IBM's), looked for in `C:\`, the current directory and along `DPATH`; `%1` … `%9` replaced; the text `DosGetMessage` gives when the file or message is not there).
@@ -2402,8 +2402,7 @@ Device type: `waveaudio` (WAV files: uncompressed 8/16/24/32-bit PCM or 32-bit f
   `MCI_OPEN` (`MCI_OPEN_ELEMENT`, `MCI_OPEN_ALIAS`, `MCI_OPEN_TYPE_ID`), `MCI_CLOSE`, `MCI_PLAY` (`MCI_FROM`, `MCI_WAIT`, `MCI_NOTIFY` → `MM_MCINOTIFY`:
   mp1 = the notify code and the command's user parameter, mp2 = the device and `MCI_PLAY`), `MCI_STOP`, `MCI_SEEK`, `MCI_SET` (`MCI_SET_AUDIO | MCI_SET_VOLUME` for `MCI_SET_AUDIO_ALL`, `_LEFT` or `_RIGHT`:
   a playing sound's loudness changes at once, the balance between its channels within 200 ms, as the next chunk is fed), `MCI_STATUS` (mode, length, position, `MCI_STATUS_VOLUME`:
-  the left level in the low word, the right in the high), `MCI_RECORD` (round nine C3:
-  `MCI_FROM` / `MCI_TO` in milliseconds, `MCI_RECORD_INSERT` (the default) or `MCI_RECORD_OVERWRITE`, `MCI_WAIT`, `MCI_NOTIFY` with `MCI_RECORD`;
+  the left level in the low word, the right in the high), `MCI_RECORD` (`MCI_FROM` / `MCI_TO` in milliseconds, `MCI_RECORD_INSERT` (the default) or `MCI_RECORD_OVERWRITE`, `MCI_WAIT`, `MCI_NOTIFY` with `MCI_RECORD`;
   into the device's samples in its format (an empty device's is 44.1 kHz 16-bit stereo), from the host's recording device through SDL3 or the file `WARPINE_AUDIO_SOURCE` names, until `MCI_TO`, `MCI_STOP` or 64 MB;
   `MCI_STATUS_MODE` is `MCI_MODE_RECORD` meanwhile;
   `MCIERR_UNSUPPORTED_FUNCTION` with neither, and in a package's processes, whose `sound` grant is for playback), `MCI_SAVE` (`MCI_NOTIFY` posting `MM_MCINOTIFY` once saved) (a WAV file of the device's samples, to `MCI_SAVE_FILE`'s `pszFileName` or the element, which it becomes).
@@ -3651,7 +3650,7 @@ they are SOM classes in the SDK's `libwps.a`, linked into a program built with G
   `wpDisplayMenu(obj, owner, client, &pt, MENU_OBJECTPOPUP, 0)` builds the object's menu — the standard items `wpFilterPopupMenu` leaves (Open, Settings, Help, Copy..., Move..., Create shadow..., Print (`CTXT_PRINT`, which only a plain text file's or a metafile's `WPDataFile` filter adds), Delete, and Close while a view is open; the object's style removes items:
   `OBJSTYLE_NOCOPY` Copy, `OBJSTYLE_NOMOVE` Move, `OBJSTYLE_NOLINK` Create shadow, `OBJSTYLE_NODELETE` Delete …), then the class's own from `wpModifyPopupMenu`, which inserts menu resources with `wpInsertPopupMenuItems(obj, menu, MIT_END, hmod, id, 0)` — and shows it (`WinPopupMenu`; not with `MENU_NODISPLAY`), returning the menu.
   The owner gets `WM_COMMAND` with the item's ID and passes it to `wpMenuItemSelected(obj, frame, id)`:
-  `WPMENUID_OPEN` opens the default view (`wpViewObject`), `WPMENUID_DELETE` deletes the object (`wpDelete`), `WPMENUID_CLOSE` closes its views, `WPMENUID_PRINT` prints it on Warpine's PDF printer (`wpPrintObject` with a `PRINTDEST` of the queue `PDF`, round nine S4:
+  `WPMENUID_OPEN` opens the default view (`wpViewObject`), `WPMENUID_DELETE` deletes the object (`wpDelete`), `WPMENUID_CLOSE` closes its views, `WPMENUID_PRINT` prints it on Warpine's PDF printer (`wpPrintObject` with a `PRINTDEST` of the queue `PDF`:
   `WPObject`'s answers FALSE; `WPDataFile`'s prints a plain text file, its types holding "Plain Text" or none, through `WPFileSystem`'s `wpPrintPlainTextFile`:
   its lines in the default font half an inch from each edge, tabs every 8 columns, long lines wrapped, a form feed starting a page, the document named after the object's title, so the job becomes `C:\SPOOL\<TITLE>-<job>.PDF`; a NULL `PRINTDEST` prints nothing; a metafile, its types holding "Metafile" or none with a name ending in `.MET`, through `wpPrintMetaFile`:
   Warpine's stored form loaded and played on one page, pel for pel, ADR-0212 step 4; a file that is no such metafile prints nothing);
@@ -5191,7 +5190,8 @@ It comes once the control has handled the message, on the owner's thread; a chan
 A text the program sets on an entry field, MLE, combination box or spin button is a change too. Sample `pm_notice_test`.
 
 **Entry fields.**
-- **The limit** (`EM_SETTEXTLIMIT`, `ENTRYFDATA.cchEditLimit`; in bytes of the queue's codepage, 0 none) holds for what is typed, pasted and set. Past it the owner is sent `EN_OVERFLOW`; TRUE, having made room, has the key or paste tried again.
+- **The limit** (`EM_SETTEXTLIMIT`, `ENTRYFDATA.cchEditLimit`; in bytes of the queue's codepage, 0 none) holds for what is typed, pasted and set.
+  Past it the owner is sent `EN_OVERFLOW`; TRUE, having made room, has the key or paste tried again.
 - **`EM_CUT`, `EM_COPY`, `EM_CLEAR`, `EM_PASTE`** answer whether they moved something. A read-only field obeys its program, not its user.
 - **`EM_QUERYCHANGED`** tells whether the text changed since it was last asked, or since the text was last read.
 - **`EM_SETFIRSTCHAR` / `EM_QUERYFIRSTCHAR`** set and tell the first character seen; the owner is sent `EN_SCROLL` when the text moves in the field.
@@ -5444,7 +5444,8 @@ insertion puts them on top, `RECORDINSERT.zOrder` = `CMA_BOTTOM` at the bottom; 
 Warpine's default), or, with `pGrid`, marks the squares (one `GRIDSQUARE` per square of the grid, `ulState` `CMA_AVAIL` or `CMA_UNAVAIL`; a bad number or mark refuses them all); `CM_QUERYGRIDINFO` reports the square, the rows and columns of the work area and the number of squares, and with `pGrid` each square:
 its number (from 1, row by row from the upper left), mark and rectangle in the container window.
 `CM_ARRANGE(CMA_ARRANGEGRID, pattern)` puts the icons in squares from the top (`CMA_TOP`), `CMA_BOTTOM`, `CMA_LEFT` or `CMA_RIGHT`, along three sides (`CMA_PERIMETER`), or only in the available squares and then past the grid (`CMA_USER`).
-`CM_ARRANGE(CMA_ARRANGESELECTED, CMA_HORIZONTAL)` (or `CMA_VERTICAL`) lets the user point at the place for the selected records: the pointer changes, and a click puts them in a line from there, across or down. Esc, or a press outside the icons' area, ends it with nothing moved.
+`CM_ARRANGE(CMA_ARRANGESELECTED, CMA_HORIZONTAL)` (or `CMA_VERTICAL`) lets the user point at the place for the selected records:
+the pointer changes, and a click puts them in a line from there, across or down. Esc, or a press outside the icons' area, ends it with nothing moved.
 With `CV_GRID` an icon that is dropped goes to the nearest square (`CM_SNAPTOGRID` does it from the program).
 `CM_QUERYDRAGIMAGE` gives a record's picture for a drag.
 When a size change gives the grid other rows or columns, every square is available again and the owner gets `WM_CONTROL` `CN_GRIDRESIZED` (mp2 = rows, columns).
@@ -5495,8 +5496,11 @@ A file item is a `DRAGITEM` with the RMF `<DRM_OS2FILE,DRF_UNKNOWN>`, the file's
   A file's type is the one given, else its `.TYPE` extended attribute's.
   After a drop the system speaks for the caller, by an object window the items name (`hwndItem`), until the target has ended every item's conversation; then the `DRAGINFO` is freed, and `DrgFreeDraginfo` of it changes nothing before.
   Before the drop it gives no file away: `DM_RENDER` answers FALSE, `DM_ENDCONVERSATION` changes nothing.
-  - **The system makes the files** (`fSourceRender` FALSE): a target copies or moves them itself, by their names, or sends `DM_RENDER` and has it done. What cannot be made, or is there already, is told to the caller with `DM_DRAGERROR`, whose answer means what it does for `DrgAcceptDroppedFiles` (`DME_REPLACE` replaces the file). Of a file made under another name then, the target's `hstrRenderToName` says so.
-  - **The caller makes them** (`fSourceRender` TRUE): the items have no source name, so a target has to ask. The caller is sent `DM_RENDERFILE` (mp1 a `RENDERFILE`: the window to answer, the source file's and the wanted file's string handles, whether it is to be moved).
+  - **The system makes the files** (`fSourceRender` FALSE): a target copies or moves them itself, by their names, or sends `DM_RENDER` and has it done.
+    What cannot be made, or is there already, is told to the caller with `DM_DRAGERROR`, whose answer means what it does for `DrgAcceptDroppedFiles` (`DME_REPLACE` replaces the file).
+    Of a file made under another name then, the target's `hstrRenderToName` says so.
+  - **The caller makes them** (`fSourceRender` TRUE): the items have no source name, so a target has to ask. The caller is sent `DM_RENDERFILE` (mp1 a `RENDERFILE`:
+    the window to answer, the source file's and the wanted file's string handles, whether it is to be moved).
     TRUE: it will, and sends or posts `DM_FILERENDERED` to `hwndDragFiles` when the file is there (mp2 TRUE) or cannot be made (FALSE), at once or later; the `RENDERFILE` is there until then. FALSE: the system makes the file.
   - **The end of each file** is sent to the caller as `DM_DRAGFILECOMPLETE`: the source file's string handle, and `DF_SOURCE` with `DF_SUCCESSFUL` and `DF_MOVE`.
 - Host files dropped on the desktop (from a file manager; `drop X Y PATH` in a GUI script) reach the window under the pointer as the same items, with no source window (`hwndSource` NULLHANDLE):
@@ -5864,8 +5868,7 @@ At most 16384 rectangles per region (more fails with `PMERR_INSUFFICIENT_MEMORY`
 `GpiCreateEllipticRegion` the ellipse that fills a region's rectangle, `GpiCreateRoundRectRegion` the box `GpiBox` fills from the current position to the point, with its rounding (a negative one is `PMERR_INV_BOX_ROUNDING_PARM`), `GpiCreatePolygonRegion` the polygons `GpiPolygons` fills with the same options.
 
 **Fonts** (ADR-0012, ADR-0205). PM text is drawn in the embedded IBM Plex families, and in the host's fonts:
-those in fontconfig's default directories (`/usr/share/fonts`, `/usr/local/share/fonts`, `$XDG_DATA_HOME/fonts`, `~/.fonts`) and those the host's fontconfig configuration (`FONTCONFIG_FILE`, else `/etc/fonts/fonts.conf`) names with `<dir>`, through its `<include>`s (round nine D1;
-nothing else of it is read), indexed the first time a program names a face that is not Warpine's own or lists the fonts.
+those in fontconfig's default directories (`/usr/share/fonts`, `/usr/local/share/fonts`, `$XDG_DATA_HOME/fonts`, `~/.fonts`) and those the host's fontconfig configuration (`FONTCONFIG_FILE`, else `/etc/fonts/fonts.conf`) names with `<dir>`, through its `<include>`s (nothing else of it is read), indexed the first time a program names a face that is not Warpine's own or lists the fonts.
 A face name picks a host family by that family's own name, optionally with style words ("DejaVu Sans Bold"); OS/2's faces and the PostScript names Warpine aliases (Helv, Tms Rmn, Courier, System Proportional, Times New Roman, Arial …) are always IBM Plex.
 `GpiQueryFonts` lists IBM Plex Mono, Sans and Serif, then the host's families sorted by name, at the system size with `lMatch` numbering them from 1, a host family once per style it has faces of (its regular face by the family's name, the others as "Family Bold", "Family Italic", "Family Bold Italic", which choose them):
 `plReqFonts` comes back as the count returned and the result is the count not returned (`GPI_ALTERROR` for a bad `plReqFonts` or a metrics area too small); a face name selects its family, `QF_PRIVATE` alone gives none.

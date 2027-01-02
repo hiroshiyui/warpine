@@ -1034,9 +1034,8 @@ API threads draw into it directly with `DrawOp`s — `Box`, `Line`, `Text` (syst
 - *Regions and clipping* (`gui/region.rs`, `pm_region.rs`).
   A `Region` is a set of pels as y-bands (`y0..y1`, exclusive at the top, sorted bottom-up, never empty) of sorted, disjoint, non-touching x spans (exclusive at the right); touching bands with equal spans are merged, so equal sets compare equal.
   `Region::combine` sweeps the y breakpoints of both operands and combines the spans of each band (`SetOp` Or / Copy / Xor / And / Diff);
-  `from_rects` (rectangles joined by halves through `combine`, a half within `MAX_BUILD_RECTS`, linear in each join;
-  round seven), `from_rows`, `offset` (saturating at ±2²⁷), `overlap` (`RRGN_*`), `frame` (erosion by the box as erosion of the rows and then of the columns, the columns' by doubling:
-  `run(a + b) = run(a) ∩ run(b)` moved down `a`, O(log d) combinations; round seven) and `rects(RectOrder)` build on it; every result is bounded by `MAX_REGION_RECTS` (16384, else the call fails).
+  `from_rects` (rectangles joined by halves through `combine`, a half within `MAX_BUILD_RECTS`, linear in each join), `from_rows`, `offset` (saturating at ±2²⁷), `overlap` (`RRGN_*`), `frame` (erosion by the box as erosion of the rows and then of the columns, the columns' by doubling:
+  `run(a + b) = run(a) ∩ run(b)` moved down `a`, O(log d) combinations) and `rects(RectOrder)` build on it; every result is bounded by `MAX_REGION_RECTS` (16384, else the call fails).
   `Region::from_figures` clamps the brush to `MAX_BOUNDARY` and scan-converts through `RasterRows`, which merges a row's spans again as they pile up and gives up (`None`, so `PMERR_INSUFFICIENT_MEMORY`) past `MAX_RASTER_SPANS` (4 M) or `MAX_RASTER_STEPS` (64 M steps:
   spans pushed and edge pels walked). A boundary brush is swept along each edge by row runs (`brush_segment`):
   along a Bresenham walk x and y step one way only, so the pels a row's brush reaches lie between the first and last walk rows it covers, one span a row (before, a span per edge pel and brush row, so a 1000-pel brush along four 30 000-pel edges went past the limit).
@@ -1748,7 +1747,7 @@ In real OS/2 PM, `WinCreateStdWindow` dispatches `WM_CREATE` **synchronously** t
 2. The VMEXIT loop saves the original return address (from the call site) as `FrameKind::WmCreate { h_frame, veto, client_out }` on the callback stack, writes the `CREATESTRUCT` (`pm_structs::CreateStruct::words32`, 52 bytes;
    a WE program's `words_we`, 68 bytes, its four pointers 8 bytes each and raised to the program's own addresses) just below the caller's stack, then pushes `WM_CREATE`'s arguments (mp1 the control data, mp2 that structure) and jumps to `wnd_proc`.
 3. The WndProc executes (typically creating child controls via `WinCreateWindow`), then returns to `CALLBACK_RET_TRAP`.
-4. `FrameKind::WmCreate` causes the trap handler to write `h_frame` into guest EAX — the call's return value — or, when the procedure answered TRUE (`veto`, both calls since round twelve P1), to discard the window (`discard_created_window`, no calls into it), write NULLHANDLE to `*phwndClient` and return NULLHANDLE.
+4. `FrameKind::WmCreate` causes the trap handler to write `h_frame` into guest EAX — the call's return value — or, when the procedure answered TRUE (`veto`, both calls), to discard the window (`discard_created_window`, no calls into it), write NULLHANDLE to `*phwndClient` and return NULLHANDLE.
 
 A dialog is made from its template item by item (`pm_dlgbuild.rs`):
 `begin_dialog` makes its window and a `DialogBuild` (`WindowManager::dialog_builds`), `next_dialog_step` makes items until one of the program's own class is to be asked, whose `CREATESTRUCT` points into the template (`res_templates::ItemOffsets`), and at the end the title controls, the Z-order and the focus.
@@ -2373,8 +2372,7 @@ bundle `id / 16 + 1`, entry `id % 16`) laid out as a USHORT codepage and 16 leng
   `queue_update_window` (`WinUpdateWindow`) queues `SyncPaint` owner calls, parents first; `WinShowWindow` invalidates a window it shows.
 - **Keys and focus:**
   `def_window_proc` sends `WM_CHAR` to the owner (`win_send_msg`);
-  `WindowManager::set_focus` defers the `WM_SETFOCUS` owed to windows with a procedure, per thread, when it runs in an API call, and the dispatcher (`api_dispatch.rs`, `we_exec.rs`) sends them through a call chain before that call returns (`send_deferred_focus`, a cross-thread send for another thread's window;
-  round five); outside a call, or past `MAX_DEFERRED_FOCUS`, they are posted.
+  `WindowManager::set_focus` defers the `WM_SETFOCUS` owed to windows with a procedure, per thread, when it runs in an API call, and the dispatcher (`api_dispatch.rs`, `we_exec.rs`) sends them through a call chain before that call returns (`send_deferred_focus`, a cross-thread send for another thread's window); outside a call, or past `MAX_DEFERRED_FOCUS`, they are posted.
   `dialog_items` / `is_guest_control` add the application's controls to Tab, groups and the first focus; `dialog_char_result` asks them `WM_MATCHMNEMONIC` as a chain (`ChainThen::DialogMnemonic`, `dialog_mnemonic_done`).
 - **Threads and interruption:** `end_thread` calls `destroy_queue_windows` before `destroy_mq`, then `free_pending_guest_blocks`.
   The modal loop (`setup_dlg_dispatch`) ends for a killed thread (`queue_thread` → `tid_of_vcpu` → `is_killed`).
@@ -2466,7 +2464,7 @@ No process that runs a guest loads a graphics driver. `src/gpu/` is a program's 
   `glu_tess.rs` works on a grid of integers, so whether two edges cross is decided exactly.
 - **Tests:** `gl_test`, `gl_glu_test` and `gl_pgl_test` (32-bit), each with its `we_` twin of the same source, on Mesa's software renderer (`SOFTWARE_OPENGL` in `tests/integration.rs`), with one golden picture for both widths.
 
-### OpenGL ES and EGL (ADR-0217, round sixty-seven b)
+### OpenGL ES and EGL (ADR-0217)
 
 - **The program's side:**
   `loader/egl.rs` has EGL's objects and rules, `egl_configs.rs` its configurations, `gles.rs` the calls, `gles_arrays.rs` vertex arrays in the program's memory, `gles_map.rs` mapped buffers.
@@ -4036,7 +4034,10 @@ IBM's own SOM 3.0 FTP directory (`ftp.software.ibm.com/publications/clubod/som30
   `WM_PICKUP` reaches `container_message`, which queues `CN_PICKUP` through `cnr_init_drag` (an `OwnerCallKind::InitDrag` with the `CNRDRAGINIT`); `lazy_drag_step` calls `drag_step` with `lazy` set, so a container's `DM_DROP` becomes `CN_DROPNOTIFY` with a three-word `CNRLAZYDRAGINFO` block (the container as `hwndTarget`).
 - **Scripts:**
   `rdrag X1 Y1 X2 Y2` drags with the right button (`gui_script.rs`, `Input::MouseDrag { button, .. }`); `ctrl+rdrag …` holds modifiers until the release (`push_with_mods_until`); `drop X Y PATH` drops a host file (`Input::Drop`).
-- **Conversations about files** (`pm_dragfiles.rs`): a `#DragFiles` window answers for a `DrgDragFiles` drag, a `#DropFiles` window waits for the files of a drop on a `DrgAcceptDroppedFiles` window. Both are object windows of the thread that dragged or was dropped on, and go with the last file: by a `WM_CLOSE` to themselves, as the target that just ended the last conversation still uses the `DRAGINFO`.
+- **Conversations about files** (`pm_dragfiles.rs`):
+  a `#DragFiles` window answers for a `DrgDragFiles` drag, a `#DropFiles` window waits for the files of a drop on a `DrgAcceptDroppedFiles` window.
+  Both are object windows of the thread that dragged or was dropped on, and go with the last file:
+  by a `WM_CLOSE` to themselves, as the target that just ended the last conversation still uses the `DRAGINFO`.
   What the caller is asked runs as `ChainThen::DragFile`; what it does not answer, because it faulted, fails the file.
 - **`PRINTDEST`** (`pm_printdest.rs`): copied with its strings into a block of the session's arena, laid out for both widths, as the sender does not know the receiver's.
 - **Tests:**
@@ -4668,7 +4669,7 @@ The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named
 The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is:
 on a busy disk a session waits for it.
 
-The unit tests (5468: 5172 warpine + 64 `gen_api` + 60 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 23 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (5486: 5190 warpine + 64 `gen_api` + 60 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 23 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -5188,7 +5189,7 @@ Ordinal-based and name-based export maps. `DllManager` in `SharedState`. `jpos2d
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 5468 unit tests, 772 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 5486 unit tests, 772 integration tests, compatibility report (`warpine --compat`).
 
 ---
 
@@ -5498,8 +5499,8 @@ The program is the command line; the compiler is a module of its own, which the 
   - `stdlib.c`:
     `exit`, `atexit` and `__cxa_atexit` / `__cxa_finalize` (one list, newest first), `getenv`, conversions, `qsort`, the runtime's lock (its owner's thread id; one whose owner has ended is taken over), and the thread-local words `crt0` / `dll0` allocate:
     `errno` (`__errno_location`, ADR-0098; a WE program's is a thread-local variable) and two for the C++ runtime (`__libc_cxx_globals`);
-  - `time.c`, `scanf.c` (ADR-0101): `<time.h>` on `DosGetDateTime` (64-bit `time_t`), the scanf family (round nine T3:
-    one engine over a string or a stream, so `fscanf` / `vfscanf` / `scanf` / `vscanf` too; `%[` sets; a number's characters taken while they can make one, a string's unused ones stepped back over, a stream's kept consumed);
+  - `time.c`, `scanf.c` (ADR-0101):
+    `<time.h>` on `DosGetDateTime` (64-bit `time_t`), the scanf family (one engine over a string or a stream, so `fscanf` / `vfscanf` / `scanf` / `vscanf` too; `%[` sets; a number's characters taken while they can make one, a string's unused ones stepped back over, a stream's kept consumed);
   - `msgstub.c`: `__warpine_DosGetMessage`, which adds the message segment MSG.6 takes before its arguments: `__warpine_message_segment`, a weak reference that `lx-link` defines when `.msg` files are bound (ADR-0105), else 0;
   - `setjmp.c` (ADR-0110):
     `setjmp` / `longjmp` in assembly; the buffer keeps EBX, ESI, EDI, EBP, ESP, the return address and `fs:[0]`, and `longjmp` unwinds the handlers registered since with `DosUnwindException( head, NULL, NULL )`; built, like the whole C library, with `-fasynchronous-unwind-tables`;
@@ -5507,7 +5508,7 @@ The program is the command line; the compiler is a module of its own, which the 
   - `stdio.c`:
     streams on OS/2 handles, writes straight through; each public function is `WITH_STREAM(f, …)` around a `do_…` one, which has the stream's recursive lock;
     `exit` closes the streams without their locks, and a `FILE` is never freed, only used again; positions go through `DosSetFilePtrL`;
-    `freopen` (a standard stream keeps its handle number through `DosDupHandle`), `tmpnam` (`T` + four hex digits of the process id + three of a counter `.TMP`, in TMP's or TEMP's folder) and `tmpfile` (made only where no file has the name, removed when it closes), round nine T3;
+    `freopen` (a standard stream keeps its handle number through `DosDupHandle`), `tmpnam` (`T` + four hex digits of the process id + three of a counter `.TMP`, in TMP's or TEMP's folder) and `tmpfile` (made only where no file has the name, removed when it closes);
   - `printf.c`:
     the formatter; doubles are rounded once, ties to even, on the digits `dtoa.c` gives; `%a` / `%A` straight from the bits, as glibc prints them (normalized, subnormals `0x0.…p-1022`, a rounding carry giving `0x2`);
   - `dtoa.c`: the exact decimal digits of a double, from its mantissa and exponent with word-array arithmetic (no floating-point instructions);
@@ -5541,7 +5542,7 @@ The program is the command line; the compiler is a module of its own, which the 
     the callee-saved registers are already right), and in phase 2 `WrpLeaveCallback` drops the call's frames; a call whose API has work left answers `ERROR_NOT_SUPPORTED`, so phase 1 stops there and the program ends through `std::terminate`.
     The personality uses the IP as-is for a signal frame and lets an exception pass a trapping instruction outside every call site;
   - `cxa_exception.cc`: `__cxa_*`, `__gxx_personality_v0` (the LSDA), `std::terminate`, the guards.
-    `__cxa_end_catch` frees through `_Unwind_DeleteException`, so the throwing module's runtime frees its own allocation; a thrown object has a reference count (`std::exception_ptr`, round nine T3:
+    `__cxa_end_catch` frees through `_Unwind_DeleteException`, so the throwing module's runtime frees its own allocation; a thrown object has a reference count (`std::exception_ptr`:
     every reference dropped goes through that cleanup, the object destroyed with the last), and `__cxa_rethrow_primary_exception` throws a dependent exception, a header of its own naming the primary object, so one object may be in flight twice;
     the caught stack and uncaught count come from `__libc_cxx_globals`, in Warpine's per-thread runtime block (`WrpQueryRuntimeBlock`, `RUNTIME_BLOCK` in `constants.rs`), which every module shares;
   - `typeinfo.cc` (with `cxxabi_internal.h`): the ABI's `type_info` classes, catch matching, `__dynamic_cast`; the fundamental types' `type_info` objects are emitted there;
@@ -5588,12 +5589,11 @@ the messages in `ime_wire.rs`, pure code tested on the host), `mod memory` (allo
 `register_class`, `create_std_window`, `paint`, `fill`, `text_at`, `post`, `default`, the message loop `Anchor::run`;
 child windows and controls, `create_child` with a `Class` (a name or a `WC_*`) and a `Place`, `child`, `send`, `set_text` / `text`, `message_box`, the `mp_from_*` / `*_from_mp` helpers, `pm::gpi`'s colour, lines and boxes;
 resources:
-`create_std_window_from` (`FCF_MENU`, `FCF_ICON`, `FCF_ACCELTABLE` from the program's resources), `Menu` (`of_frame`, `load`, `item_count`, `item_text`, `set_checked` / `is_checked`, `set_enabled` / `is_enabled`), `dialog_box`, `load_dialog`, `process_dialog`, `dismiss`, `default_dialog`, `set_item_text` / `item_text`, `send_item`, `destroy`; round thirty-two:
+`create_std_window_from` (`FCF_MENU`, `FCF_ICON`, `FCF_ACCELTABLE` from the program's resources), `Menu` (`of_frame`, `load`, `item_count`, `item_text`, `set_checked` / `is_checked`, `set_enabled` / `is_enabled`), `dialog_box`, `load_dialog`, `process_dialog`, `dismiss`, `default_dialog`, `set_item_text` / `item_text`, `send_item`, `destroy`;
 `Menu`'s `push_item`, `set_item_text`, `delete_item`, `load_popup` and `popup`, `Accelerators` (`load`, `of`, `set_for`, `destroy`), `ValueSet` (`create` with its `VSCDATA`, `set_text`, `text`, `select`, `selected`), `Container`'s records by index (`text_at`, `select`, `selected`, `remove`), `Notebook::tab_text` and `remove_page`, `Clipboard` (open for its scope;
 `clear`, `set_text`, which copies the text into giveable shared memory that `clear` or the next `set_text` frees, `text`), `Help` (`create` from a `HELPINIT` at the program's width, `associate`,
 destroyed when dropped) and `pm::drag` (`Item`, `Info::new` for a source, freed when dropped, one string-handle reference given back for each field, the unsafe `Info::access` for the `DRAGINFO` a `DM_*` message names, `count`, `name`,
 `operations`, `is_kind`, `renders`, `drag`);
-round eighty:
 `Container::set_columns`, `insert` (a `Row`:
 text, icon and a `Cell` for each column, below another `Record` in a tree), `cell` / `set_cell`, `set_view`, `expand`, `first` / `next` / `first_child` / `parent`, `Clipboard::set` (several `Content`s of one thing:
 a text, a `Bitmap`, bytes in a `Format` of the program's own), `bitmap`, `own`, `gpi::with_font` (a `Font` for as long as the closure runs), `text_width`, `Memory` (a presentation space in memory) and `Bitmap` (made of pels, drawn into, drawn, read), and `drag::Transfer` (the target's side of rendering:

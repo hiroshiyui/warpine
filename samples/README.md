@@ -44,7 +44,6 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   and the VIO calls in Pascal order (a hand-made Pascal call checks the callee removes its arguments), `printf` of doubles against correctly rounded results, `strtod` bit for bit and `<math.h>` within an ulp,
   its `float` functions within an ulp and `long double` ones to about 19 digits, C99's other math functions and classification macros, a per-thread `errno`, `DosProtect*`, `DosQuerySysState` / `DosDebug` / `DosFSCtl` as declared,
   `strtof` / `strtold` correctly rounded, `PRId64` and `<wchar.h>`'s functions, `fma` rounded once, the neighbours, `remquo`, `erf` and the gamma functions, `<fenv.h>`'s rounding modes and flags, the extended-attribute layouts;
-  round nine T3:
   `sscanf`'s `%[` sets and step-back, `fscanf` from a file, `freopen` of a stream and of `stderr` (handle 2 kept), `tmpnam` and `tmpfile` (removed at its close), `strcoll` / `strxfrm`, `atoll`, `mblen`, `aligned_alloc`, `timespec_get`, `asctime` / `ctime`, `at_quick_exit`, `system`, `freopen` of stdin and failed `freopen`s giving their slots back; 114 ok/FAIL checks.
   Run it as `c_sdk_test alpha "beta gamma"`; `c_sdk_test tmp` runs only the temporary-file checks in TMP's folder (a package's own, `a_package_has_a_temporary_folder_of_its_own`) *Calls:*
   DosCreateThread, DosRequestMutexSem, DosRaiseException, DosOpen, VioSetCurPos, VioReadCellStr …
@@ -161,15 +160,11 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   A notebook page's data is pointer-sized (ADR-0214):
   the `BOOKPAGEINFO` is 108 bytes, and a pointer into the block and a value that is no address come back whole by the structure and by `BKM_SETPAGEDATA` / `BKM_QUERYPAGEDATA`.
   *Calls:*
-  WinSetHook, WinReleaseHook, WinSetCp, DevOpenDC, SplQmOpen, GpiPolygons, WinInitialize, WinCreateMsgQueue, WinRegisterClass, WinCreateStdWindow, WinSendMsg, WinPostMsg, WinGetMsg, WinDispatchMsg, WinBeginPaint, GpiCharStringAt, WinEndPaint, WinDefWindowProc, WinDestroyWindow Round twenty-four:
+  WinSetHook, WinReleaseHook, WinSetCp, DevOpenDC, SplQmOpen, GpiPolygons, WinInitialize, WinCreateMsgQueue, WinRegisterClass, WinCreateStdWindow, WinSendMsg, WinPostMsg, WinGetMsg, WinDispatchMsg, WinBeginPaint, GpiCharStringAt, WinEndPaint, WinDefWindowProc, WinDestroyWindow.
   `WinCalcFrameRect` through a subclass that passes the message on and `WinQueryWindowText` on a subclassed control, their memory past 4 GB (ADR-0213 stage 5b).
-  Round twenty-five:
   `GpiMove` / `GpiQueryCurrentPosition`, `GpiQueryTextBox`, `PrfQueryProfileString` and `DrgAddStrHandle` / `DrgQueryStrName` with their memory past 4 GB (stage 5c).
-  Round twenty-seven:
   `WinPeekMsg`, `WinDispatchMsg` and `WinQueryClassInfo` with their `QMSG` / `CLASSINFO` past 4 GB, and `DevOpenDC`, `SplQmOpen`, `PrfQueryProfile`, `GpiPolygons` and `WinCreateHelpInstance` with their structures and what those name there (stage 6).
-  Round twenty-nine:
   `WinSetFileIcon` with its `ICONINFO` and file name past 4 GB, `WinCreateWindow` with its control data and presentation parameters there (whole in `WM_CREATE`; a scroll bar's `SBCDATA`), `WinFileDlg` and `WinFontDlg` with their structures, a title and the family name's buffer there.
-  Round thirty-four:
   a notebook page's `BOOKPAGEINFO`, a spin button's array, an MLE's transfer buffer with `MLE_SEARCHDATA`, a slider's scale text with a circular slider's SHORTs and `CSBITMAPDATA`, and `WinBroadcastMsg(BMSG_SEND)` to a built-in window, each below 4 GB and with all its memory in the area; 94 checks.
 - **we_socket_test** — A WE program's sockets through TCPIP64 (ADR-0181), built by GCC or clang with the SDK's headers and C runtime as x86-64 code:
   LP64 record sizes, `inet_pton` / `inet_ntop`, `getaddrinfo`'s 48-byte records, a TCP exchange over 127.0.0.1 and (where the host has it) `::1` waited for with `poll`, `getnameinfo`, `SO_RCVTIMEO` and `select` with a 16-byte `timeval`,
@@ -235,7 +230,8 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   RLE8 / RLE4 backgrounds behind the icon, tree and details views, a stream said to run past its file read within it, a colour table shorter than 2^bits (`cclrUsed`) taken;
   the Desktop's Archive page, archives made (three kept) and one put back; an abstract object dragged from another process copied and shadowed by its handle, not moved nor put in the Trash Bin;
   a folder's Menu page and the system-wide menu bar setting (archives that cannot be made costing no other, a read-only `CONFIG.SYS` archived and put back; key phrases the page cannot hold whole kept; Find...
-  taking the file picked); a recorded and saved metafile printed on one page by `wpPrintMetaFile`, another `.MET` file printing nothing (ADR-0212 step 4)); a drag's source making a file in a folder, discarding and printing its objects itself (`WPPrinter`) (691 checks, also run as `wps_object_test_checked.exe` over the checked libwps, `$(OS2_LIBWPS_CHECKED)`, whose `brokencheck` mode must stop at an object listed as holding a lock it was never given:
+  taking the file picked); a recorded and saved metafile printed on one page by `wpPrintMetaFile`, another `.MET` file printing nothing (ADR-0212 step 4));
+  a drag's source making a file in a folder, discarding and printing its objects itself (`WPPrinter`) (691 checks, also run as `wps_object_test_checked.exe` over the checked libwps, `$(OS2_LIBWPS_CHECKED)`, whose `brokencheck` mode must stop at an object listed as holding a lock it was never given:
   libwps's invariants (`wrp_wps_check_invariants`:
   live objects in every list and view, lists linked both ways, lock counts covering listings) after each group of checks, junk `.ICONPOS` EAs and `WrpWPS:Locations` records refused or read up to the junk;
   the LaunchPad's buttons set up, added and removed, its bar an open view that `wpClose` closes, drawn again only when a button shows something else;
@@ -285,8 +281,9 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   sizes and alignments against the compiler's own `sizeof` / `__alignof__`, parameters as an `any`, the Bounds exception, copies, constants and `TypeCode_print`; `somCheckArgs` and `somConstructClass`;
   an object `somRenew` puts in `DosAllocMem(OBJ_ANY)` memory, above 4 GB in a WE program, given back there and seen there by its class's initializer;
   and SOM calls with their memory anywhere, in the reservation area in a WE program:
-  a class named and derived from there, an object of more than a kilobyte placed there, `somDataResolve` in it, an id from a string there, a `somVaBuf` and a `va_list`'s target there, a string there printed (round twenty-nine:
-  `somSetException`, `somDispatch` / `somApply` of a root method with their result's place, the TypeCode calls and `somBuildClass` from static class information, their memory anywhere (a WE program's in the reservation area); 66 checks);
+  a class named and derived from there, an object of more than a kilobyte placed there, `somDataResolve` in it, an id from a string there, a `somVaBuf` and a `va_list`'s target there, a string there printed (`somSetException`,
+  `somDispatch` / `somApply` of a root method with their result's place, the TypeCode calls and `somBuildClass` from static class information, their memory anywhere (a WE program's in the reservation area);
+  66 checks);
   `make we` builds it as a WE program, SOM's structures in 8-byte words and TypeCodes at LP64's sizes (ADR-0189) The routines a program replaces (both widths):
   `SOMOutCharRoutine`, `SOMError`, `SOMMalloc` / `SOMFree`, `SOMClassInitFuncName`, `SOMLoadModule` / `SOMDeleteModule` with a handle of the token's whole width, a class's own `somDumpSelfInt` and a class manager's own `somLocateClassFile`; sizes no heap has, those that read as an address among them, calling `SOMError`, and values whose low half would pass for another; 80 checks.
   *Calls:*
@@ -337,7 +334,6 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   `std::vector` and `std::sort`, `std::string`, `std::to_string`, `std::map`, `std::unique_ptr` in a vector, `std::optional`, `std::variant`, `std::function`, and `std::out_of_range`,
   `std::bad_function_call` and an exception through `std::function` caught, `std::runtime_error` from a `std::string`, `std::unordered_map`, `std::bad_cast` from a `dynamic_cast` caught, `std::shared_ptr`,
   `std::optional::value()` and `std::any`;
-  round nine T3:
   built by g++ 14 too (`make CC=gcc`; g++ 16 is refused with a message), `std::exception_ptr` kept past its handler, rethrown, copied and destroyed with its last copy, a rethrow inside its own handler, `std::make_exception_ptr`, nested exceptions, `std::tmpfile` and `std::fscanf`; `make we` builds it as a WE program.
   27 checks
 - **alloc_test** — Memory allocation round-trip *Calls:* DosAllocMem, DosFreeMem
@@ -909,8 +905,7 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   DosLoadModule, DosQueryProcAddr, DosFreeModule, _DLL_InitTerm
 - **host_font_test** — The host's fonts (ADR-0205):
   `GpiQueryFonts`' counts (none asked for, all, one, the rest counted), IBM Plex's families first with `lMatch`, pitch and outline flags, `Helv` choosing IBM Plex Sans, `QF_PRIVATE` and an unknown name giving none;
-  with `host`, the test's own font directory's `WRP Test Mono` listed as fixed pitch, its regular and bold faces each listed (the bold one as `WRP Test Mono Bold`, chosen by that name;
-  round nine D1), and drawn by `GpiCreateLogFont` with "Bold"; the test also finds the directory through a fontconfig configuration of its own (`FONTCONFIG_FILE`) (15 checks, an installed IBM Plex listed once among them;
+  with `host`, the test's own font directory's `WRP Test Mono` listed as fixed pitch, its regular and bold faces each listed (the bold one as `WRP Test Mono Bold`, chosen by that name), and drawn by `GpiCreateLogFont` with "Bold"; the test also finds the directory through a fontconfig configuration of its own (`FONTCONFIG_FILE`) (15 checks, an installed IBM Plex listed once among them;
   11 without host fonts) *Calls:*
   GpiQueryFonts, GpiCreateLogFont, GpiQueryFontMetrics
 - **login_session_test** — A program of a Warpine login session (ADR-0206):
@@ -1245,9 +1240,9 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
 - **rust_hello** — Rust no_std guest binary: "Hello from Rust on Warpine!" *Calls:* DosWrite, DosExit (via warpine-os2 crate)
 - **rust_pm_controls** — PM controls, menus, dialogs and GPI from Rust, one source built for 32-bit and WE:
   a push button, an entry field and a static text made with `WinCreateWindow`, the field's text set and read back, the button clicked by message (its `WM_COMMAND` checked), lines and boxes drawn; its menu bar and a dialog from its resources (`controls.rc`, compiled by `os2rc` in its `build.rs` and linked by `lx-link`):
-  menu items' texts, a check mark and a disabled item, the dialog loaded modelessly and its items read and set; scripted, the File menu's Dialog item picked from the keyboard runs the dialog (`WinDlgBox`), a name typed there read back when Enter (OK) ends it; 24 ok/FAIL checks Since round eight T2 the controls' own messages through `pm`'s wrappers too:
+  menu items' texts, a check mark and a disabled item, the dialog loaded modelessly and its items read and set; scripted, the File menu's Dialog item picked from the keyboard runs the dialog (`WinDlgBox`), a name typed there read back when Enter (OK) ends it; 24 ok/FAIL checks.
+  The controls' own messages through `pm`'s wrappers too:
   a list box's items, text and selection, an MLE's insertion, length, selection, deletion and read-only state, an entry field's limit, selection and read-only state, a font set and read back (`PP_FONTNAMESIZE`), and the user profile's strings and data written, read and deleted.
-  Round nine T1:
   a combination box's list and text, a spin button's limits and value (one past them refused), a slider's arm, a notebook's pages, tabs, page window and top page, a container's text records added, read and removed, and after the dialog the standard Save as and font dialogs, each ended by Enter (55 checks).
   *Calls:*
   WinCreateWindow, WinWindowFromID, WinSetWindowText, WinQueryWindowText, WinSendMsg (BM_CLICK, MM_QUERYITEMCOUNT, MM_QUERYITEMTEXT, MM_SETITEMATTR, MM_QUERYITEMATTR), WinCreateStdWindow (FCF_MENU), WinLoadDlg, WinDlgBox, WinDefDlgProc, WinSetDlgItemText, WinQueryDlgItemText, WinSendDlgItemMsg, GpiSetColor, GpiMove, GpiLine, GpiBox, WinStartTimer
