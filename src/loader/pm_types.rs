@@ -662,7 +662,7 @@ impl PresentationSpace {
 }
 
 /// `ACCEL` entries and menu items are parsed in `res_templates.rs`.
-pub use super::res_templates::{AccelEntry, MenuItem};
+pub use super::res_templates::{AccelEntry, MenuItem, MenuPicture};
 
 impl MenuItem {
     /// Whether the item opens a submenu, which may be empty (its owner may
@@ -671,12 +671,10 @@ impl MenuItem {
         !self.children.is_empty() || self.style & super::constants::MIS_SUBMENU != 0
     }
 
-    /// The height of this item's pull-down rows in `face`, the menu's:
-    /// their measured height (owner drawing), never less than a row of
-    /// `face`'s text, itself at least `MENU_DROPDOWN_ITEM_H` (round eight P1: a larger
-    /// `PP_FONTNAMESIZE` grows them).
-    pub fn row_h(&self, face: crate::gui::font::FontSpec) -> i32 {
-        self.row_h.max(pulldown_row_h(face))
+    /// The attributes the menu shows itself on it: all it has, less those
+    /// its owner drew.
+    pub fn shown_attr(&self) -> u16 {
+        self.attr & self.picture.as_ref().map_or(u16::MAX, |p| p.shows)
     }
 }
 
@@ -689,18 +687,11 @@ pub fn pulldown_row_h(face: crate::gui::font::FontSpec) -> i32 {
     super::constants::MENU_DROPDOWN_ITEM_H + taller.max(0)
 }
 
-/// Width of an owner-drawn pull-down item: the pull-down less its edges.
-pub fn owner_menu_item_w() -> i32 {
-    super::constants::MENU_DROPDOWN_W - 2
-}
-
 /// Strip the `~` mnemonic marker from a menu item's text for display.
 pub fn menu_label(text: &str) -> String {
     text.chars().filter(|&c| c != '~').collect()
 }
 
-/// Pixel width a top-level item occupies in the menu bar: its label in
-/// `face` (the menu's, [`menu_face`]) plus padding.
 /// Where a pull-down row's text starts from the pull-down's left edge:
 /// about 6 pels inside the selection's sunken frame (which starts 2 pels
 /// in), as OS/2 Warp 3 leaves room around the selected item's text.
@@ -725,27 +716,10 @@ pub fn pulldown_text(text: &str) -> (&str, &str) {
     text.split_once(['\t', MENU_RIGHT_ALIGN]).unwrap_or((text, ""))
 }
 
-/// The width of the pull-down listing `parent`'s items in `face`: its
-/// widest row, never less than `MENU_DROPDOWN_W` nor more than a surface.
-/// A text row is its label, its accelerator text and their room; an
-/// `MIS_OWNERDRAW` row is the width its owner measured (`parent.col_w`)
-/// and the pull-down's edges. As OS/2 sizes a pull-down to its items; the
-/// room is Warpine's own (unverified).
-pub fn pulldown_w(parent: &crate::loader::res_templates::MenuItem, face: crate::gui::font::FontSpec) -> i32 {
-    use super::constants::{MENU_DROPDOWN_W, MIS_OWNERDRAW, MIS_SEPARATOR};
-    use crate::gui::font::text_width;
-    let widest = parent.children.iter().filter(|c| c.style & MIS_SEPARATOR == 0).map(|c| {
-        if c.style & MIS_OWNERDRAW != 0 { return parent.col_w.saturating_add(2); }
-        let (label, accel) = pulldown_text(&c.text);
-        let accel_w = if accel.is_empty() { 0 } else { PULLDOWN_LABEL_GAP + text_width(accel, face) + PULLDOWN_ACCEL_GAP };
-        PULLDOWN_TEXT_X + text_width(&menu_label(label), face) + accel_w + PULLDOWN_CHECK_X
-    }).max().unwrap_or(0);
-    widest.clamp(MENU_DROPDOWN_W, crate::gui::surface::MAX_SURFACE_DIM as i32)
-}
-
+/// Pixel width an item of text occupies in the menu bar: its label in
+/// `face` (the menu's, [`menu_face`]) plus padding.
 pub fn menu_bar_item_width(text: &str, face: crate::gui::font::FontSpec) -> i32 {
-    use super::constants::MENU_BAR_ITEM_PAD;
-    crate::gui::font::text_width(&menu_label(text), face) + MENU_BAR_ITEM_PAD
+    crate::gui::font::text_width(&menu_label(text), face).saturating_add(super::constants::MENU_BAR_ITEM_PAD)
 }
 
 /// The face a menu's items are drawn and measured in: its
@@ -2463,11 +2437,13 @@ impl WindowManager {
     /// frame so the client area no longer overlaps the bar. Returns the
     /// previously attached menu handle.
     pub fn attach_menu(&mut self, frame: u32, menu: u32) -> u32 {
+        self.take_menu_pictures(menu);
         let Some(win) = self.windows.get_mut(&frame) else { return 0 };
         let prev = win.menu_hwnd;
         win.menu_hwnd = menu;
         let size = (win.cx, win.cy);
         self.frame_laid_out(frame, size, Some(super::pm_place::Valid::NONE));
+        self.ask_about_bar(menu, true);
         prev
     }
 
@@ -3392,29 +3368,6 @@ mod tests {
         assert_eq!(wm.bitmap_host_px, 200 * 100);
     }
 
-    #[test]
-    fn pulldowns_are_as_wide_as_their_items() {
-        use super::*;
-        use crate::gui::font::{text_width, FontSpec};
-        use crate::loader::constants::{MENU_DROPDOWN_W, MIS_OWNERDRAW, MIS_SEPARATOR};
-        use crate::loader::res_templates::MenuItem;
-        let item = |text: &str, style| MenuItem { id: 1, style, attr: 0, text: text.into(), children: vec![], image: None,
-                                                 row_h: 0, col_w: 0, handle: 0 };
-        let parent = |children| MenuItem { children, ..item("P", 0) };
-        let face = FontSpec::system();
-        assert_eq!(pulldown_w(&parent(vec![item("~New", 0)]), face), MENU_DROPDOWN_W, "short items: the least width");
-        let long = "~Replace a long piece of text\tCtrl+Shift+H";
-        let want = PULLDOWN_TEXT_X + text_width("Replace a long piece of text", face) + PULLDOWN_LABEL_GAP
-            + text_width("Ctrl+Shift+H", face) + PULLDOWN_ACCEL_GAP + PULLDOWN_CHECK_X;
-        assert!(want > MENU_DROPDOWN_W);
-        assert_eq!(pulldown_w(&parent(vec![item("~New", 0), item(long, 0)]), face), want);
-        let mut owner = parent(vec![item("", MIS_OWNERDRAW)]);
-        owner.col_w = 300;
-        assert_eq!(pulldown_w(&owner, face), 302, "the owner's width and the two edges");
-        let sep = parent(vec![item("", MIS_SEPARATOR)]);
-        assert_eq!(pulldown_w(&sep, face), MENU_DROPDOWN_W);
-    }
-
     /// Stopping a timer wakes its sleeping thread at once (WinStopTimer used
     /// to block for the rest of the period).
     #[test]
@@ -3986,10 +3939,6 @@ mod tests {
         assert!(super::pulldown_row_h(big) > MENU_DROPDOWN_ITEM_H, "a taller row");
         assert_eq!(menu_bar_height_for(sys.px), i32::from(menu_bar_height()));
         assert!(menu_bar_height_for(big.px) > i32::from(menu_bar_height()), "a taller bar");
-        let mut item = super::MenuItem { id: 1, style: 0, attr: 0, text: "x".into(), children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 };
-        assert_eq!(item.row_h(big), super::pulldown_row_h(big));
-        item.row_h = 40;
-        assert_eq!(item.row_h(big), 40, "the owner's measure");
     }
 
     #[test]

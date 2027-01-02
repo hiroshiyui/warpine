@@ -565,6 +565,10 @@ struct RecView {
     at: (i32, i32),
 }
 
+/// How `CMA_ARRANGESELECTED` lines up the selected records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placing { Across, Down }
+
 /// A container: its heap, the inserted records in item order with their
 /// parents (0 = top level), the inserted field infos, its `CNRINFO`, the
 /// first row shown and the extended-selection anchor.
@@ -608,6 +612,9 @@ pub struct CnrState {
     pub hscroll: [i32; 2],
     /// The split bar is being dragged: where in it the pointer took it.
     pub split_drag: Option<i32>,
+    /// `CM_ARRANGE` with `CMA_ARRANGESELECTED`: button 1 says where the
+    /// selected records go.
+    pub placing: Option<Placing>,
     /// A guest cell holding the container title's `PSZ` while it is
     /// edited (its `ppszText`), made at the first title edit.
     pub title_cell: u32,
@@ -703,7 +710,7 @@ impl CnrState {
             heap: RecordHeap::default(), records: Vec::new(), inserted: HashSet::new(), tree: None, stacked: None, fields: Vec::new(),
             info: CnrInfo::new(),
             top: 0, anchor: None, mini: style & CCS_MINIRECORDCORE != 0, sort: None, next_sort_id: 0, filter: None, edit: None, edit_text: None,
-            hscroll: [0; 2], split_drag: None, title_cell: 0, zorder: Vec::new(), erased: HashSet::new(), grid: None,
+            hscroll: [0; 2], split_drag: None, placing: None, title_cell: 0, zorder: Vec::new(), erased: HashSet::new(), grid: None,
             unavail: HashSet::new(), grid_dims: None,
             target: None, shared_in: HashMap::new(), views: Arc::default(), text_hidden: false, asked_above: false,
         }
@@ -1104,6 +1111,16 @@ fn pattern_square(pattern: Arrange, k: usize, rows: i32, cols: i32) -> (i32, i32
 /// A container's grid (see [`Loader::cnr_grid`]).
 #[derive(Clone, Copy, Debug)]
 struct Grid { square: (i32, i32), rows: i32, cols: i32, height: i32 }
+
+impl Grid {
+    /// The square at a point of the workspace, held to the columns.
+    fn square_at(&self, (x, y): (i64, i64)) -> u32 {
+        let (cx, cy, cols) = (i64::from(self.square.0.max(1)), i64::from(self.square.1.max(1)), i64::from(self.cols.max(1)));
+        let col = x.div_euclid(cx).clamp(0, cols - 1);
+        let row = (i64::from(self.height) - 1 - y).div_euclid(cy).clamp(0, i64::from(MAX_GRID_SQUARES as u32));
+        u32::try_from(row * cols + col + 1).unwrap_or(1)
+    }
+}
 
 /// The grid of a `width` × `height` work area in squares `cx` × `cy`:
 /// (rows, columns), at least one of each.
@@ -1544,6 +1561,24 @@ pub fn arrange_icons(items: &[(i32, usize)], (iw, ih): (i32, i32), width: i32, h
         x = x.saturating_add(w + ARRANGE_GAP);
     }
     out
+}
+
+/// `CMA_ARRANGESELECTED` outside the grid: the `ptlIcon` of each item of
+/// `items` (as for [`arrange_icons`]) in a line from `from`, the upper left
+/// corner of the first one's icon, to the right or down.
+fn line_of_icons(placing: Placing, items: &[(i32, usize)], (iw, ih): (i32, i32), from: (i32, i32), spacing: i32, line_h: i32) -> Vec<(i32, i32)> {
+    let (mut x, mut top) = from;
+    items.iter().enumerate().map(|(i, &(tw, lines))| {
+        // (Its text is centred below the icon and may be wider.)
+        let beside = (tw.saturating_add(2 * CELL_PAD) - iw).max(0) / 2;
+        if placing == Placing::Across && i > 0 { x = x.saturating_add(beside); }
+        let at = (x, top.saturating_sub(ih));
+        match placing {
+            Placing::Across => x = x.saturating_add(iw + beside + ARRANGE_GAP),
+            Placing::Down => top = top.saturating_sub(ih + icon_text_h(lines, line_h) + ARRANGE_GAP + spacing.clamp(0, 64)),
+        }
+        at
+    }).collect()
 }
 
 /// The icon view's vertical scrolling: items spanning workspace heights
@@ -2468,6 +2503,7 @@ impl Loader {
                 ok(!mle_focused && self.cnr_close_edit_keeping_focus(hwnd))
             }
             WM_BUTTON1DOWN => {
+                if self.cnr_place_selected(hwnd, mp1) { return Some(ok(true)); }
                 // A click ends an edit: Alt+click discards it, a plain one
                 // keeps it. Alt+click on a record's text starts one.
                 let alt = (mp2 >> 16) & KC_ALT != 0;
@@ -2946,7 +2982,16 @@ impl Loader {
             },
             // mp1 = CMA_ARRANGESTANDARD, mp2 = 0 (or Warpine's own
             // CMA_ARRANGESELECTED: the selected records alone); mp1 =
-            // CMA_ARRANGEGRID, mp2 = its pattern (0: CMA_TOP).
+            // CMA_ARRANGEGRID, mp2 = its pattern (0: CMA_TOP); mp1 =
+            // CMA_ARRANGESELECTED, mp2 = CMA_HORIZONTAL or CMA_VERTICAL.
+            CM_ARRANGE if mp1 == CMA_ARRANGESELECTED => {
+                let placing = match mp2 {
+                    CMA_HORIZONTAL => Placing::Across,
+                    CMA_VERTICAL => Placing::Down,
+                    _ => return invalid(0),
+                };
+                ok(self.cnr_ask_place(c.vcpu, hwnd, placing))
+            }
             CM_ARRANGE => {
                 let pattern = match (mp1, mp2) {
                     (CMA_ARRANGESTANDARD, 0 | CMA_ARRANGESELECTED) => Arrange::Standard,
@@ -3445,7 +3490,6 @@ impl Loader {
     /// [`arrange_icons`]), writing their `ptlIcon`, and scroll back to the workspace origin.
     fn cnr_arrange(&self, hwnd: u32, pattern: Arrange, selected_only: bool) -> bool {
         let Some(snap) = self.snapshot(hwnd) else { return false };
-        let font = Painter::new(self, 0, hwnd).font();
         let mut recs: Vec<u32> = if snap.view() == View::Icon { snap.rows.iter().map(|&(r, _)| r).collect() } else {
             let all = self.with_cnr(hwnd, |s, _| s.records.clone()).unwrap_or_default();
             all.into_iter().filter(|&(r, p)| p == 0 && snap.attr(r) & CRA_FILTERED == 0).map(|(r, _)| r).collect()
@@ -3453,11 +3497,7 @@ impl Loader {
         if selected_only {
             recs.retain(|&r| snap.attr(r) & CRA_SELECTED != 0);
         }
-        let items: Vec<(i32, usize)> = recs.iter().map(|&r| {
-            let text = if snap.text_hidden { String::new() } else { self.record_text(hwnd, r, View::Icon, snap.mini) };
-            let lines: Vec<&str> = text.split('\n').take(64).collect();
-            (lines.iter().map(|l| crate::gui::font::text_width(l.trim_end_matches('\r'), font)).max().unwrap_or(0), lines.len())
-        }).collect();
+        let items = self.icon_texts(hwnd, &snap, &recs);
         let icon = icon_size(&CnrInfo { window_attr: CV_ICON | (snap.info.window_attr & CV_MINI), ..snap.info }, snap.mini);
         let rows = snap.plain_frame().rows;
         let places = match pattern {
@@ -3486,6 +3526,74 @@ impl Loader {
         true
     }
 
+    /// The width and the number of lines of each of `recs`' texts in the
+    /// icon view.
+    fn icon_texts(&self, hwnd: u32, snap: &Snapshot, recs: &[u32]) -> Vec<(i32, usize)> {
+        let font = Painter::new(self, 0, hwnd).font();
+        recs.iter().map(|&r| {
+            let text = if snap.text_hidden { String::new() } else { self.record_text(hwnd, r, View::Icon, snap.mini) };
+            let lines: Vec<&str> = text.split('\n').take(64).collect();
+            (lines.iter().map(|l| crate::gui::font::text_width(l.trim_end_matches('\r'), font)).max().unwrap_or(0), lines.len())
+        }).collect()
+    }
+
+    /// `CM_ARRANGE(CMA_ARRANGESELECTED)`: the container waits for button 1
+    /// to say where the selected records go; until then it has the capture
+    /// and its pointer shows which way they will lie. FALSE in another
+    /// view than the icon view, without a selected record, and while
+    /// another window has the capture.
+    fn cnr_ask_place(&self, tid: Option<u32>, hwnd: u32, placing: Placing) -> bool {
+        let Some(snap) = self.snapshot(hwnd).filter(|s| s.view() == View::Icon) else { return false };
+        if !snap.rows.iter().any(|&(r, _)| snap.attr(r) & CRA_SELECTED != 0) { return false; }
+        let Some(tid) = tid else { return false };
+        if !matches!(self.win_set_capture(tid, hwnd), ApiResult::Normal(1)) { return false; }
+        self.with_cnr(hwnd, |s, _| s.placing = Some(placing));
+        true
+    }
+
+    /// The pointer container `hwnd` shows while it asks for a place.
+    pub(super) fn container_pointer(&self, hwnd: u32) -> Option<u32> {
+        if self.shared.window_mgr.lock_or_recover().capture.hwnd() != hwnd { return None; }
+        self.with_cnr(hwnd, |s, _| s.placing).flatten().map(|p| match p {
+            Placing::Across => super::constants::SPTR_SIZEWE,
+            Placing::Down => super::constants::SPTR_SIZENS,
+        })
+    }
+
+    /// Button 1 was pressed at `mp1` while container `hwnd` asks for a
+    /// place ([`Self::cnr_ask_place`]): the selected records go there, in
+    /// a line from that point on, or from the square of the grid under it
+    /// (`CV_GRID`). Outside the work area nothing moves. Whether it asked;
+    /// not any more when the capture was lost since.
+    fn cnr_place_selected(&self, hwnd: u32, mp1: u32) -> bool {
+        let Some(placing) = self.with_cnr(hwnd, |s, _| s.placing.take()).flatten() else { return false };
+        {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            if wm.capture.hwnd() != hwnd { return false; }
+            wm.set_capture(0);
+        }
+        let at = ((mp1 & 0xFFFF) as i16 as i32, (mp1 >> 16) as i16 as i32);
+        let Some(snap) = self.snapshot(hwnd).filter(|s| s.view() == View::Icon) else { return true };
+        let (rows, origin) = (snap.frame().rows, snap.origin());
+        let inside = (rows.0..rows.0.saturating_add(rows.2)).contains(&at.0) && (rows.1..rows.1.saturating_add(rows.3)).contains(&at.1);
+        if !inside { return true; }
+        let to = ((at.0 - rows.0).saturating_add(origin.0), (at.1 - rows.1).saturating_add(origin.1));
+        let recs: Vec<u32> = snap.rows.iter().map(|&(r, _)| r).filter(|&r| snap.attr(r) & CRA_SELECTED != 0).collect();
+        let places: Vec<(i32, i32)> = if snap.info.window_attr & CV_GRID != 0 && let Some(g) = self.cnr_grid(hwnd) {
+            let unavail = self.with_cnr(hwnd, |s, _| s.unavail.clone()).unwrap_or_default();
+            let step = match placing { Placing::Across => 1, Placing::Down => g.cols.max(1) as usize };
+            let first = g.square_at((i64::from(to.0), i64::from(to.1)));
+            (first..=u32::MAX).step_by(step).filter(|n| !unavail.contains(n)).take(recs.len()).map(|n| icon_in_square(n, &g, snap.icon())).collect()
+        } else {
+            line_of_icons(placing, &self.icon_texts(hwnd, &snap, &recs), snap.icon(), to, snap.info.line_spacing as i32, snap.line_h)
+        };
+        self.with_cnr(hwnd, |s, _| for (&r, &at) in recs.iter().zip(&places) {
+            if s.is_inserted(r) { self.set_rec_place(s, r, at); }
+        });
+        self.repaint_control(hwnd);
+        true
+    }
+
     /// `CM_SNAPTOGRID`: the records chained from `first` into the free
     /// squares of the grid from the one under `drop` (desktop coordinates)
     /// on, in the squares' order. `false` outside the grid view
@@ -3501,20 +3609,13 @@ impl Loader {
             next = self.guest_read::<u32>(next.wrapping_add(self.rc(RC_NEXT))).unwrap_or(0);
         }
         if recs.is_empty() { return false; }
-        // The square at a point of the workspace, held to the columns.
-        let square_at = |(x, y): (i64, i64)| {
-            let (cx, cy) = (i64::from(g.square.0.max(1)), i64::from(g.square.1.max(1)));
-            let col = x.div_euclid(cx).clamp(0, i64::from(g.cols) - 1);
-            let row = (i64::from(g.height) - 1 - y).div_euclid(cy).clamp(0, i64::from(MAX_GRID_SQUARES as u32));
-            u32::try_from(row * i64::from(g.cols) + col + 1).unwrap_or(1)
-        };
         let icon = snap.icon();
         let mut taken: HashSet<u32> = self.with_cnr(hwnd, |s, _| s.unavail.iter().copied().collect()).unwrap_or_default();
         taken.extend(snap.rows.iter().zip(&snap.icons).filter(|((r, _), _)| !seen.contains(r))
-            .map(|(_, (at, _))| square_at((i64::from(at.0) + i64::from(icon.0 / 2), i64::from(at.1) + i64::from(icon.1 / 2)))));
+            .map(|(_, (at, _))| g.square_at((i64::from(at.0) + i64::from(icon.0 / 2), i64::from(at.1) + i64::from(icon.1 / 2)))));
         let Some((wx, wy)) = self.shared.window_mgr.lock_or_recover().window_origin(hwnd) else { return false };
         let (rows, origin) = (snap.frame().rows, snap.origin());
-        let start = square_at((i64::from(drop.0) - i64::from(wx) - i64::from(rows.0) + i64::from(origin.0),
+        let start = g.square_at((i64::from(drop.0) - i64::from(wx) - i64::from(rows.0) + i64::from(origin.0),
                                i64::from(drop.1) - i64::from(wy) - i64::from(rows.1) + i64::from(origin.1)));
         self.with_cnr(hwnd, |s, _| for (&r, n) in recs.iter().zip((start..=u32::MAX).filter(|n| !taken.contains(n))) {
             if s.is_inserted(r) { self.set_rec_place(s, r, icon_in_square(n, &g, icon)); }
@@ -5176,7 +5277,7 @@ mod tests {
             (CM_SETRECORDEMPHASIS, 0, 1 | CRA_SELECTED << 16, 0), (CM_SETRECORDEMPHASIS, loose, 1 | CRA_SELECTED << 16, 0),
             (CM_SETRECORDEMPHASIS, r[0], CRA_CURSORED << 16, 0),
             (CM_EXPANDTREE, NONE, 0, 0), (CM_COLLAPSETREE, loose, 0, 0), (CM_ERASERECORD, loose, 0, 0),
-            (CM_SCROLLWINDOW, 0x1111, 5, 0), (CM_ARRANGE, 7, 0, 0), (CM_ARRANGE, CMA_ARRANGEGRID, 3, 0), (CM_ARRANGE, CMA_ARRANGESELECTED, 0, 0),
+            (CM_SCROLLWINDOW, 0x1111, 5, 0), (CM_ARRANGE, 7, 0, 0), (CM_ARRANGE, CMA_ARRANGEGRID, 3, 0), (CM_ARRANGE, CMA_ARRANGESELECTED, 0, 0), (CM_ARRANGE, CMA_ARRANGESELECTED, CMA_TOP, 0),
             (CM_SETGRIDINFO, 0, 0, 0), (CM_QUERYGRIDINFO, 0, 0, 0), (CM_QUERYGRIDINFO, BAD, 0, 0),
             (CM_QUERYVIEWPORTRECT, BUF, 0, 0), (CM_QUERYVIEWPORTRECT, BAD, u32::from(CMA_WINDOW), 0),
             (CM_MOVETREE, BAD, 0, 0), (CM_SEARCHSTRING, BAD, CMA_FIRST, M1), (CM_OPENEDIT, BAD, 0, 0),
@@ -5316,6 +5417,68 @@ mod tests {
         let [(top, _), (bottom, next), (right, under)] = seen[..] else { panic!() };
         assert!(bottom.1 < top.1 && bottom.0 == top.0 && next.0 > bottom.0, "{seen:?}");
         assert!(right.0 > top.0 && right.1 == top.1 && under.0 == right.0 && under.1 < right.1, "{seen:?}");
+    }
+
+    /// `CMA_ARRANGESELECTED`: the container takes the capture and shows
+    /// which way the records will lie, until button 1 says where.
+    #[test]
+    fn the_user_shows_where_the_selected_icons_go() {
+        use crate::loader::constants::{SPTR_SIZENS, SPTR_SIZEWE};
+        let f = fixture(CCS_EXTENDSEL);
+        {
+            let mut wm = f.loader.shared.window_mgr.lock_or_recover();
+            if wm.thread_queue(0).is_none() { let q = wm.create_mq(437); wm.tid_to_hmq.insert(0, q); }
+        }
+        let r = f.named(&["a", "b", "c"], 0);
+        assert_eq!(f.send(CM_ARRANGE, CMA_ARRANGESTANDARD, 0), 1);
+        let ask = |flags| {
+            crate::loader::interrupt::begin_call(crate::loader::threads::MAIN_TID, false);
+            let done = f.send(CM_ARRANGE, CMA_ARRANGESELECTED, flags);
+            crate::loader::interrupt::end_call();
+            done
+        };
+        for &rec in &r { f.send(CM_SETRECORDEMPHASIS, rec, CRA_SELECTED << 16); }
+        assert_eq!(ask(CMA_VERTICAL), 0, "nothing is selected");
+        for rec in [r[0], r[2]] { f.send(CM_SETRECORDEMPHASIS, rec, 1 | CRA_SELECTED << 16); }
+        let before = f.ptl(r[1]);
+        let has_it = || f.loader.shared.window_mgr.lock_or_recover().capture.hwnd() == f.cnr;
+        assert_eq!(ask(CMA_VERTICAL), 1);
+        assert!(has_it());
+        assert_eq!(f.loader.container_pointer(f.cnr), Some(SPTR_SIZENS));
+        f.send(WM_BUTTON1DOWN, Fx::at(60, 150), 0);
+        assert!(!has_it() && f.loader.container_pointer(f.cnr).is_none());
+        let (a, c) = (f.ptl(r[0]), f.ptl(r[2]));
+        let ih = f.loader.snapshot(f.cnr).unwrap().icon().1;
+        let inset = f.loader.snapshot(f.cnr).unwrap().frame().rows;
+        assert_eq!(a, (60 - inset.0, 150 - inset.1 - ih), "the first at the point");
+        assert!(c.0 == a.0 && c.1 < a.1, "the next below it: {a:?} {c:?}");
+        assert_eq!(f.ptl(r[1]), before, "what is not selected stays");
+        // Side by side; the pointer outside the work area: nothing moves.
+        assert_eq!(ask(CMA_HORIZONTAL), 1);
+        assert_eq!(f.loader.container_pointer(f.cnr), Some(SPTR_SIZEWE));
+        f.send(WM_BUTTON1DOWN, Fx::at(-5, 150), 0);
+        assert!(!has_it() && f.ptl(r[0]) == a && f.ptl(r[2]) == c);
+        assert_eq!(ask(CMA_HORIZONTAL), 1);
+        f.send(WM_BUTTON1DOWN, Fx::at(20, 100), 0);
+        let (a, c) = (f.ptl(r[0]), f.ptl(r[2]));
+        assert!(c.1 == a.1 && c.0 > a.0, "{a:?} {c:?}");
+        // On the grid: from the square under the point.
+        f.set_view(CV_ICON | CV_GRID);
+        assert_eq!(ask(CMA_HORIZONTAL), 1);
+        f.send(WM_BUTTON1DOWN, Fx::at(20, 150), 0);
+        let g = f.loader.cnr_grid(f.cnr).unwrap();
+        let icon = f.loader.snapshot(f.cnr).unwrap().icon();
+        let first = g.square_at((i64::from(20 - inset.0), i64::from(150 - inset.1)));
+        assert_eq!((f.ptl(r[0]), f.ptl(r[2])), (icon_in_square(first, &g, icon), icon_in_square(first + 1, &g, icon)));
+        // Another window took the capture: the press is a click again.
+        assert_eq!(ask(CMA_VERTICAL), 1);
+        f.loader.shared.window_mgr.lock_or_recover().set_capture(0);
+        let a = f.ptl(r[0]);
+        f.send(WM_BUTTON1DOWN, Fx::at(20, 20), 0);
+        assert_eq!(f.ptl(r[0]), a);
+        // Only in the icon view.
+        f.set_view(CV_TEXT);
+        assert_eq!(ask(CMA_VERTICAL), 0);
     }
 
     /// The function of `CNRINFO.pSortRecord` sorts what is there when it is
@@ -7286,6 +7449,24 @@ mod tests {
         assert_eq!(at(CA_MIXEDTARGETEMPH), [after(1), on, after(0)]);
         assert_eq!(at(0), [on, on, on]);
         assert!(at(CA_ORDEREDTARGETEMPH).iter().all(|t| t.0 == CN_DRAGAFTER));
+    }
+
+    /// `CRA_DROPONABLE` is for the owner to read: it is asked about a
+    /// record without it as about one with it.
+    #[test]
+    fn a_container_asks_its_owner_about_every_record() {
+        const CRA_DROPONABLE: u32 = 0x0020;
+        let f = fixture(0);
+        let r = f.named(&["one", "two"], 0);
+        f.send(CM_SETRECORDEMPHASIS, r[0], 1 | CRA_DROPONABLE << 16);
+        f.set_view(CV_TEXT);
+        let snap = f.loader.snapshot(f.cnr).unwrap();
+        assert_eq!([r[0], r[1]].map(|r| snap.attr(r) & CRA_DROPONABLE), [CRA_DROPONABLE, 0]);
+        let (rows, h) = (snap.frame().rows, snap.frame().row_h);
+        for (i, &rec) in r.iter().enumerate() {
+            let y = rows.1 + rows.3 - (i as i32 + 1) * h + h / 2;
+            assert_eq!(f.loader.container_drag_target(f.cnr, (20, y)), (CN_DRAGOVER, rec, TargetEmph::Record(rec)));
+        }
     }
 
     /// Records a program names are looked for, with `CCS_VERIFYPOINTERS`

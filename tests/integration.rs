@@ -9438,6 +9438,34 @@ fn gui_pm_menus_test_builds_and_works_menus() {
     assert_scripted_checks_pass("samples/pm_menus_test/pm_menus_test.exe", "pm_menus_test", 61, MENUS_STEPS);
 }
 
+/// What the test clicks and types for pm_menulook_test.
+const MENULOOK_STEPS: &str = "1000 key f10\n1200 key down\n1400 key right\n1600 key down\n1800 key enter\n\
+    2200 key alt+f\n2400 key end\n2600 key enter\n3000 key alt+f\n3300 text x\n\
+    3800 click 135 66\n4400 rclick 400 160\n4900 key down\n5100 key right\n5300 key enter\n\
+    6000 click 200 300\n6800 rclick 380 256\n7200 key end\n7400 key enter\n8200 key alt+f4\n10000 quit\n";
+
+/// pm_menulook_test (ADR-0249): pictures, columns, buttons and the owner's
+/// drawing in menus; the place of a container's selected icons; the page
+/// list of a notebook.
+#[test]
+fn gui_pm_menulook_test_lays_out_and_draws_menus() {
+    assert_scripted_checks_pass("samples/pm_menulook_test/pm_menulook_test.exe", "pm_menulook_test", 29, MENULOOK_STEPS);
+}
+
+/// The menus of pm_menulook_test: the bar's two rows, and File open.
+#[test]
+fn gui_pm_menulook_test_matches_golden() {
+    check_gui_golden("pm_menulook_test", "samples/pm_menulook_test/pm_menulook_test.exe",
+        "1000 key f10\n1200 key down\n2000 dump {dump}\n2200 quit\n");
+}
+
+/// Its pop-up menu, the owner's item lit.
+#[test]
+fn gui_pm_menulook_popup_matches_golden() {
+    check_gui_golden("pm_menulook_popup", "samples/pm_menulook_test/pm_menulook_test.exe",
+        "1000 rclick 400 160\n1500 key down\n1700 key right\n2500 dump {dump}\n2700 quit\n");
+}
+
 /// pm_boxes_test (ADR-0249): what message boxes and the standard dialogs
 /// tell the program, and the program them.
 #[test]

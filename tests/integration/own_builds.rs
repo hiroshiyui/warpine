@@ -7031,6 +7031,12 @@ fn gui_pm_menus_test_runs_as_a_we_program() {
     assert_make_we_passes("pm_menus_test", 61, MENUS_STEPS);
 }
 
+/// ADR-0249: pm_menulook_test as a WE program.
+#[test]
+fn gui_pm_menulook_test_runs_as_a_we_program() {
+    assert_make_we_passes("pm_menulook_test", 29, MENULOOK_STEPS);
+}
+
 /// ADR-0249: pm_boxes_test as a WE program.
 #[test]
 fn gui_pm_boxes_test_runs_as_a_we_program() {

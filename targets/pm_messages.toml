@@ -211,14 +211,15 @@ MS_ACTIONBAR = "stable (gui_pm_wcmenu_test_makes_a_menu_bar_from_a_template): a 
 MIS_SEPARATOR = "stable (menus_parse_with_separators): a line between the items"
 [MIS_SYSCOMMAND, MIS_HELP] = "stable (chosen_items_post_their_message): what a choice posts instead of WM_COMMAND"
 MIS_STATIC = "stable (a_bar_item_without_a_submenu_is_a_command): not to be chosen"
-MIS_OWNERDRAW = "provisional (an_owner_drawn_menu_items_owner_item_names_its_handle): in a pull-down menu; an item of the bar or of a pop-up menu is drawn as its text"
-MIS_BITMAP = "missing: the item is drawn as its text"
-[MIS_BUTTONSEPARATOR, MIS_BREAK, MIS_BREAKSEPARATOR] = "missing: a menu has one row or one column"
-[MIS_MULTMENU, MIS_GROUP, MIS_SINGLE] = "provisional: kept with the item, and nothing done with it"
+MIS_OWNERDRAW = "stable (gui_pm_menulook_test_lays_out_and_draws_menus): the owner measures and draws it, in the bar, a pull-down and a pop-up menu"
+MIS_BITMAP = "stable (gui_pm_menulook_test_lays_out_and_draws_menus): the item is its bitmap"
+[MIS_BUTTONSEPARATOR, MIS_BREAK, MIS_BREAKSEPARATOR] = "stable (gui_pm_menulook_test_lays_out_and_draws_menus): the columns of a menu and the rows of the bar; the buttons at the end"
+[MIS_GROUP, MIS_SINGLE] = "provisional: a choice checks its item and no other of the group; no public page describes them, only the header's names"
+MIS_MULTMENU = "provisional: kept with the item, and nothing done with it; no public page says what a multiple-choice submenu does"
 MIA_NODISMISS = "stable (a_nodismiss_item_posts_its_command_and_stays_open): the menu stays when it is chosen"
 [MIA_CHECKED, MIA_DISABLED] = "stable (disabled_items_are_grey_and_checked_ones_marked): how an item stands"
 MIA_HILITED = "stable (gui_pm_menus_test_builds_and_works_menus): the one chosen next"
-MIA_FRAMED = "missing: no frame is drawn around an item"
+MIA_FRAMED = "stable (gui_pm_menulook_test_lays_out_and_draws_menus): a frame around an item of the menu bar"
 
 [Multiple-line entry fields]
 [MLM_SETWRAP, MLM_QUERYWRAP, MLS_WORDWRAP] = "stable (mle_word_wrap_paints_rows_that_fit_and_can_be_switched_off): the rows end at words"
@@ -296,7 +297,7 @@ CM_SEARCHSTRING = "stable (gui_pm_cnrdetail_test_split_scroll_owner_draw_and_tit
 CM_INVALIDATEDETAILFIELDINFO = "stable (columns_place_and_form_their_data_as_their_flags_say): the columns changed"
 CM_HORZSCROLLSPLITWINDOW = "stable (gui_pm_cnrdetail_test_split_scroll_owner_draw_and_title_edits): one of the two parts of a split view"
 [CM_OPENEDIT, CM_CLOSEEDIT] = "stable (gui_pm_cnricon_test_filters_arranges_and_edits): a text is edited where it stands"
-CM_ARRANGE = "provisional (gui_pm_cnrgrid_test_trees_grids_context_menus_and_the_wheel): the standard arrangement and the patterns of the grid; CMA_ARRANGESELECTED, where the user points at the place, is refused"
+CM_ARRANGE = "stable (gui_pm_cnrgrid_test_trees_grids_context_menus_and_the_wheel): the standard arrangement, the patterns of the grid, and the selected records where the user points"
 [CM_SETGRIDINFO, CM_QUERYGRIDINFO, CM_SNAPTOGRID, CV_GRID] = "stable (gui_pm_cnrgrid_test_trees_grids_context_menus_and_the_wheel): the squares icons keep to"
 CM_SETTEXTVISIBILITY = "stable (texts_can_be_hidden): no texts beside the pictures"
 CM_QUERYDRAGIMAGE = "stable (a_records_drag_image_is_the_views_picture): the picture of a record, for a drag"
@@ -344,7 +345,7 @@ CRA_FILTERED = "stable (gui_pm_cnricon_test_filters_arranges_and_edits): hidden 
 [CRA_COLLAPSED, CRA_EXPANDED] = "stable (the_tree_view_expands_collapses_and_notifies): a closed or open branch"
 CRA_PICKED = "stable (gui_pm_cnrlazy_test_picks_up_from_and_drops_on_containers): picked up"
 CRA_RECORDREADONLY = "stable (read_only_text_is_not_edited): its texts are not edited"
-CRA_DROPONABLE = "provisional: kept with the record; the owner says in CN_DRAGOVER what may be dropped"
+CRA_DROPONABLE = "stable (a_container_asks_its_owner_about_every_record): kept with the record for its owner, who is asked about every record, with or without it"
 
 [Notebooks]
 [BKM_INSERTPAGE, BKM_DELETEPAGE, BKM_QUERYPAGECOUNT, BKM_QUERYPAGEID, BKM_QUERYPAGESTYLE, BKM_TURNTOPAGE] = "stable (gui_pm_notebook_test_turns_pages_and_notifies): the pages, their order and the one on top"
@@ -364,7 +365,7 @@ BKS_BACKPAGESTL = "stable (back_pages_take_their_corner_and_room): the same, for
 [BKS_MAJORTABRIGHT, BKS_MAJORTABTOP, BKS_MAJORTABBOTTOM] = "stable (tabs_lie_where_the_styles_say): the side of the major tabs"
 [BKS_SQUARETABS, BKS_ROUNDEDTABS, BKS_POLYGONTABS, BKS_SOLIDBIND, BKS_SPIRALBIND] = "stable (old_styles_place_the_texts_and_shape_the_book): the shape of tabs and binding; not with BKS_TABBEDDIALOG"
 [BKS_STATUSTEXTLEFT, BKS_STATUSTEXTCENTER, BKS_STATUSTEXTRIGHT, BKS_TABTEXTLEFT, BKS_TABTEXTCENTER, BKS_TABTEXTRIGHT] = "stable (old_styles_place_the_texts_and_shape_the_book): where the texts stand; not with BKS_TABBEDDIALOG"
-BKS_TABBEDDIALOG = "provisional (layout_places_tabs_page_and_buttons): the notebook of Warp 4; the list of all its pages, by button 2, is missing"
+BKS_TABBEDDIALOG = "stable (button_2_lists_the_pages_of_a_new_notebook): the notebook of Warp 4, with the list of its pages by button 2"
 
 [Sliders]
 [SLM_ADDDETENT, SLM_QUERYDETENTPOS, SLM_REMOVEDETENT] = "stable (gui_pm_slider_valueset_test_drags_steps_and_selects): marks the arm stops at"

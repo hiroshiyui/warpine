@@ -32,7 +32,8 @@
 //! ones its renderer shows, and the window being made on demand.
 
 use super::constants::*;
-use super::pm_types::{MenuItem, WindowManager};
+use super::menu_layout::{bar_layout, pulldown_layout, MAX_MENU_ROW_H};
+use super::pm_types::{MenuItem, MenuPicture, WindowManager};
 use super::{ApiResult, Loader, MutexExt};
 use super::guest_ptr::GuestPtr;
 use super::we_exec::message_pointer;
@@ -141,51 +142,6 @@ fn list_of<'a>(items: &'a mut Vec<MenuItem>, path: &[usize]) -> Option<(&'a mut 
     Some((list, last))
 }
 
-/// The height of the pull-down rows item `id` sits in, its menu's items
-/// in `face`: its parent's [`MenuItem::row_h`]; a row of `face` for a bar
-/// item or an unknown id.
-pub fn pulldown_row_h(items: &[MenuItem], id: u16, face: crate::gui::font::FontSpec) -> i32 {
-    fn parent_row_h(items: &[MenuItem], id: u16, face: crate::gui::font::FontSpec) -> Option<i32> {
-        items.iter().find_map(|item| if item.children.iter().any(|c| c.id == id) {
-            Some(item.row_h(face))
-        } else {
-            parent_row_h(&item.children, id, face)
-        })
-    }
-    parent_row_h(items, id, face).unwrap_or_else(|| super::pm_types::pulldown_row_h(face))
-}
-
-/// The pull-down item `id` sits in (its parent item), if any.
-pub fn pulldown_of(items: &[MenuItem], id: u16) -> Option<&MenuItem> {
-    items.iter().find_map(|item| if item.children.iter().any(|c| c.id == id) {
-        Some(item)
-    } else {
-        pulldown_of(&item.children, id)
-    })
-}
-
-/// The width an `MIS_OWNERDRAW` item `id` is drawn at: the inside of the
-/// pull-down it sits in (`pm_types::pulldown_w` in `face`, less its two
-/// edges); `owner_menu_item_w()` when it sits in none.
-pub fn owner_item_w(items: &[MenuItem], id: u16, face: crate::gui::font::FontSpec) -> i32 {
-    pulldown_of(items, id).map_or_else(super::pm_types::owner_menu_item_w, |p| super::pm_types::pulldown_w(p, face) - 2)
-}
-
-/// Item `id` measured `h` pels high (`WM_MEASUREITEM`): the rows of the
-/// pull-down it sits in take the tallest measure, never less than the
-/// default (PM Reference: every item of a menu has one height, at least
-/// the font's), and at most [`MAX_MENU_ROW_H`].
-pub fn measured(items: &mut [MenuItem], id: u16, h: i32, w: i32) {
-    for item in items.iter_mut() {
-        if item.children.iter().any(|c| c.id == id) {
-            item.row_h = item.row_h.max(h).clamp(MENU_DROPDOWN_ITEM_H, MAX_MENU_ROW_H);
-            // Its width, as wide as the widest owner-drawn item measured.
-            item.col_w = item.col_w.max(w.clamp(0, crate::gui::surface::MAX_SURFACE_DIM as i32));
-            return;
-        }
-        measured(&mut item.children, id, h, w);
-    }
-}
 
 /// The most items one menu window holds, its pull-downs counted
 /// (code review 2026-12-03: copying a menu into its own pull-down through
@@ -201,9 +157,6 @@ pub fn tree_depth(items: &[MenuItem]) -> usize {
 pub fn tree_count(items: &[MenuItem]) -> usize {
     items.iter().map(|i| 1 + tree_count(&i.children)).sum()
 }
-
-/// The tallest pull-down row an owner can ask for, in pels.
-pub const MAX_MENU_ROW_H: i32 = 256;
 
 /// `MM_SETITEMATTR`: the `mask` bits of item `id` become those of `data`.
 pub fn set_attr(items: &mut [MenuItem], id: u16, deep: bool, mask: u16, data: u16) -> bool {
@@ -233,21 +186,43 @@ pub fn is_valid(items: &[MenuItem], id: u16, deep: bool) -> bool {
 pub fn system_menu_items(frame_flags: u32) -> Vec<MenuItem> {
     let children = crate::gui::system_menu::frame_system_menu_items(frame_flags, 0).into_iter().map(|p| {
         if p.separator {
-            MenuItem { id: 0xFFFF, style: MIS_SEPARATOR, attr: 0, text: String::new(), children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 }
+            MenuItem { id: 0xFFFF, style: MIS_SEPARATOR, attr: 0, text: String::new(), children: vec![], ..Default::default() }
         } else {
             MenuItem { id: p.id as u16, style: MIS_TEXT | MIS_SYSCOMMAND, attr: 0, text: p.text, children: vec![],
-                       image: None, row_h: 0, col_w: 0, handle: 0 }
+                       ..Default::default() }
         }
     }).collect();
     vec![MenuItem { id: SC_SYSMENU as u16, style: MIS_SUBMENU | MIS_BITMAP, attr: 0, text: String::new(), children,
-                    image: None, row_h: 0, col_w: 0, handle: 0 }]
+                    ..Default::default() }]
 }
 
 /// Delete the bitmaps `item` and its submenus' items show
-/// (`MM_DELETEITEM`).
+/// (`MM_DELETEITEM`), but those of resources, which other items may show.
 fn delete_item_bitmaps(wm: &mut WindowManager, item: &MenuItem) {
-    if item.style & MIS_BITMAP != 0 && let Ok(hbm) = u32::try_from(item.handle) && hbm != 0 { wm.delete_bitmap(hbm); }
+    if item.style & MIS_BITMAP != 0 && let Ok(hbm) = u32::try_from(item.handle) && hbm != 0
+        && !wm.named_pictures.values().any(|&named| named == hbm) { wm.delete_bitmap(hbm); }
     for c in &item.children { delete_item_bitmaps(wm, c); }
+}
+
+/// The `MIS_BITMAP` items of `items`, at any depth.
+pub(super) fn each_picture(items: &mut [MenuItem], see: &mut impl FnMut(&mut MenuItem)) {
+    for i in items {
+        if i.style & MIS_BITMAP != 0 { see(i); }
+        each_picture(&mut i.children, see);
+    }
+}
+
+/// Whether an item of `items` has `style`, at any depth.
+fn has_style(items: &[MenuItem], style: u16) -> bool {
+    items.iter().any(|i| i.style & style != 0 || has_style(&i.children, style))
+}
+
+/// What `surface` shows, rows top down, as much as a menu takes.
+pub(super) fn picture_of(surface: &crate::gui::Surface) -> MenuPicture {
+    let (w, h) = (surface.width, surface.height.min(MAX_MENU_ROW_H as u32));
+    let top = surface.height as i32;
+    let pels: Vec<u32> = (top - h as i32..top).rev().filter_map(|y| surface.row_pels(y)).flatten().collect();
+    MenuPicture::new(w, h, pels)
 }
 
 impl WindowManager {
@@ -266,6 +241,125 @@ impl WindowManager {
         let (dw, dh) = self.screen_size();
         let (cx, cy) = crate::gui::popup_menu::popup_extent(&items, (dw as i32, dh as i32), face);
         if let Some(w) = self.get_window_mut(menu) { (w.cx, w.cy) = (cx, cy); }
+    }
+
+    /// The `MIS_BITMAP` items of menu window `menu` show their bitmaps as
+    /// these are now.
+    pub fn take_menu_pictures(&mut self, menu: u32) {
+        let Some(w) = self.get_window_mut(menu) else { return };
+        if !has_style(&w.menu_items, MIS_BITMAP) { return; }
+        let mut items = std::mem::take(&mut w.menu_items);
+        each_picture(&mut items, &mut |i| {
+            let hbm = u32::try_from(i.handle).unwrap_or(0);
+            let Some(b) = self.bitmaps.get(&hbm) else { i.picture = None; return };
+            let s = b.surface.lock_or_recover();
+            let from = (hbm, s.generation());
+            if i.picture.as_ref().is_some_and(|p| p.from == from) { return; }
+            i.picture = Some(MenuPicture { from, ..picture_of(&s) });
+        });
+        if let Some(w) = self.get_window_mut(menu) { w.menu_items = items; }
+    }
+
+    /// Items of menu `root` changed: its pictures are taken, the owner asked
+    /// about the bar items it draws, the pop-up menu sized, and a frame
+    /// whose menu bar became higher or lower laid out again.
+    pub fn menu_changed(&mut self, root: u32) {
+        self.take_menu_pictures(root);
+        self.size_popup_menu(root);
+        let frame = self.find_frame_for_hwnd(root);
+        if self.get_window(frame).is_some_and(|f| f.menu_hwnd == root) {
+            self.ask_about_bar(root, false);
+            self.fit_menu_bar(frame);
+        }
+        self.mark_dirty(frame);
+    }
+
+    /// The owner measures (once) and draws what it draws of menu bar
+    /// `menu`: every such item when `all`, else those it has not drawn.
+    pub fn ask_about_bar(&mut self, menu: u32, all: bool) {
+        let Some(w) = self.get_window(menu) else { return };
+        let new: Vec<MenuItem> = w.menu_items.iter().filter(|i| all || i.picture.is_none())
+            .map(|i| MenuItem { id: i.id, style: i.style, measured: i.measured, ..MenuItem::default() }).collect();
+        for kind in super::pm_menubar::list_owner_calls(&new) {
+            let call = super::pm_owner::OwnerCall { control: menu, kind };
+            if !self.owner_calls.contains(&call) { self.queue_owner_call(call); }
+        }
+    }
+
+    /// `frame` is laid out again when its menu bar's height is another.
+    pub fn fit_menu_bar(&mut self, frame: u32) {
+        let Some(f) = self.get_window(frame) else { return };
+        let (menu, size) = (f.menu_hwnd, (f.cx, f.cy));
+        let Some(had) = self.get_window(menu).map(|m| m.cy) else { return };
+        if had != self.frame_menu_h(frame) { self.frame_laid_out(frame, size, Some(super::pm_place::Valid::NONE)); }
+    }
+
+    /// Whether item `id` of menu `root` is to be seen: one of a bar, or in
+    /// an open menu.
+    fn menu_shows(&self, root: u32, id: u16) -> bool {
+        use super::pm_menubar::{MENU_MODE_KEY, OPEN_ITEM_KEY};
+        let Some(w) = self.get_window(root) else { return false };
+        let in_bar = !self.menu_is_popup(root) && w.menu_items.iter().any(|i| i.id == id);
+        in_bar || [OPEN_ITEM_KEY, MENU_MODE_KEY, POPUP_SELECTED_KEY].iter().any(|k| w.control_state.contains_key(k))
+    }
+
+    /// The items the owner of menu `menu` draws and has not been asked to
+    /// measure, in the pop-up menu's own list.
+    pub fn not_measured(&self, menu: u32) -> bool {
+        self.menu_list(menu).is_some_and(|l| l.iter().any(|i| i.style & MIS_OWNERDRAW != 0 && i.measured.is_none()))
+    }
+
+    /// What the owner of pop-up menu `menu` is asked when the cascade of its
+    /// item `id` opens: to measure and draw the items it draws.
+    pub fn cascade_owner_calls(&self, menu: u32, id: u16) -> Vec<super::pm_owner::OwnerCallKind> {
+        self.menu_list(menu).and_then(|l| item_along(l, &item_path(l, id, true)?))
+            .map(super::pm_menubar::pulldown_owner_calls).unwrap_or_default()
+    }
+
+    /// Whether the owner of menu `menu` draws its item `id`.
+    pub fn owner_draws(&self, menu: u32, id: u16) -> bool {
+        self.menu_list(menu).and_then(|l| item_along(l, &item_path(l, id, true)?)).is_some_and(|i| i.style & MIS_OWNERDRAW != 0)
+    }
+
+    /// The size item `id` of menu window `menu` is drawn at by its owner,
+    /// less the edges of its menu: of the bar, a pull-down or cascade, or a
+    /// pop-up menu. `None` for no such item.
+    pub fn owner_item_size(&self, menu: u32, id: u16) -> Option<(i32, i32)> {
+        let list = self.menu_list(menu)?;
+        let path = item_path(list, id, true)?;
+        let (&last, above) = path.split_last()?;
+        if self.menu_is_popup(menu) {
+            let items = match item_along(list, above) { Some(p) => &p.children, None => list };
+            let items = crate::gui::system_menu::menu_popup_items(items, None);
+            let r = crate::gui::popup_menu::popup_layout(&items, self.popup_menu_face(menu)).items[last];
+            return Some((r.width(), r.height()));
+        }
+        let face = self.menu_face(menu);
+        let Some(parent) = item_along(list, above) else {
+            // (Not the line below the bar.)
+            let r = bar_layout(list, face).items[last];
+            return Some((r.width() - MENU_BAR_ITEM_PAD, r.height() - 1));
+        };
+        let r = pulldown_layout(parent, face).items[last];
+        Some((r.width() - 2, r.height()))
+    }
+
+    /// Item `id` of menu `menu` was chosen: where it is one of a group's
+    /// single choices (`MIS_SINGLE`), it is checked and the others of its
+    /// group are not. A group begins at an item with `MIS_GROUP` and ends
+    /// before the next one or a separator.
+    pub fn single_choice(&mut self, menu: u32, id: u16) {
+        let Some(items) = self.menu_list_mut(menu) else { return };
+        let Some(path) = item_path(items, id, true) else { return };
+        let Some((list, at)) = list_of(items, &path) else { return };
+        if list[at].style & MIS_SINGLE == 0 { return; }
+        let ends = |i: &MenuItem| i.style & MIS_SEPARATOR != 0;
+        let first = (0..=at).rev().find(|&i| list[i].style & MIS_GROUP != 0 || i > 0 && ends(&list[i - 1])).unwrap_or(0);
+        for (i, item) in list.iter_mut().enumerate().skip(first).take_while(|(i, m)| *i <= at || m.style & MIS_GROUP == 0 && !ends(m)) {
+            if item.style & MIS_SINGLE == 0 { continue; }
+            item.attr = if i == at { item.attr | MIA_CHECKED } else { item.attr & !MIA_CHECKED };
+        }
+        self.menu_changed(self.menu_root(menu));
     }
 
     /// The menu window `menu` belongs to: itself, or for a pull-down's
@@ -581,7 +675,13 @@ impl Loader {
             }
             MM_SETITEMATTR => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
-                wm.menu_list_mut(menu).is_some_and(|l| set_attr(l, id, deep, mp2 as u16, (mp2 >> 16) as u16))
+                let done = wm.menu_list_mut(menu).is_some_and(|l| set_attr(l, id, deep, mp2 as u16, (mp2 >> 16) as u16));
+                // "When the checked attribute of an owner-drawn menu item
+                // changes, the system sends a WM_DRAWITEM message".
+                if done && wm.owner_draws(menu, id) && wm.menu_shows(root, id) {
+                    wm.queue_owner_call(super::pm_owner::OwnerCall { control: root, kind: super::pm_owner::OwnerCallKind::DrawMenuItem { id, hilite: None } });
+                }
+                done
             }
             MM_QUERYITEMTEXTLENGTH | MM_QUERYITEMTEXT => {
                 let text = {
@@ -704,19 +804,15 @@ impl Loader {
                         delete_item_bitmaps(&mut wm, &item);
                     }
                 }
-                wm.size_popup_menu(root);
                 wm.prune_pulldown_handles(root);
-                let frame = wm.find_frame_for_hwnd(root);
-                wm.mark_dirty(frame);
+                wm.menu_changed(root);
                 return Some(ApiResult::Normal(left));
             }
             _ => return None,
         };
         if result {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            wm.size_popup_menu(root);
-            let frame = wm.find_frame_for_hwnd(root);
-            wm.mark_dirty(frame);
+            wm.menu_changed(root);
         }
         ok(result)
     }
@@ -740,6 +836,8 @@ impl Loader {
         let Some(l) = wm.menu_list_mut(menu) else { return false };
         let Some(path) = item_path(l, id, deep) else { return false };
         let Some(item) = item_at(l, &path) else { return false };
+        // Another thing to draw: its owner is asked again.
+        if (item.style, item.handle) != (style, handle) { (item.picture, item.measured) = (None, None); }
         (item.style, item.attr, item.handle) = (style, attr, handle);
         // Its submenu goes when another comes, or none is left to it; one
         // the program has the window of lives on there.
@@ -809,43 +907,32 @@ impl Loader {
                 let path = item_path(&w.menu_items, id, deep)?;
                 // A frame's menu bar is one, whatever its style.
                 let bar = w.style & MS_ACTIONBAR != 0 || w.id == FID_MENU;
-                // A bar as its font makes it (round eight P1).
-                let bar_h = super::constants::menu_bar_height_for(wm.menu_face(menu).px);
-                let top = if bar { bar_h } else { w.cy };
+                let face = wm.menu_face(menu);
+                let bar_h = bar_layout(&w.menu_items, face).h;
+                // From the top of the menu window, y down, to its
+                // coordinates.
+                let up = |r: crate::gui::damage::Rect, top: i32| [r.x0, top - r.y1, r.x1, top - r.y0];
+                let in_bar = |i: usize| bar_layout(&w.menu_items, face).items[i];
                 match (bar, path.as_slice()) {
-                    (true, &[i]) => {
-                        let x = self.pulldown_x(&w.menu_items, i, 0, wm.menu_face(menu));
-                        let width = super::pm_types::menu_bar_item_width(&w.menu_items[i].text, wm.menu_face(menu));
-                        Some([x, 0, x + width, top])
-                    }
-                    (true, &[i, r]) => {
-                        let parent = &w.menu_items[i];
-                        let (x, h) = (self.pulldown_x(&w.menu_items, i, 0, wm.menu_face(menu)), parent.row_h(wm.menu_face(menu)));
-                        let y = -(r as i32) * h;
-                        Some([x, y - h, x + super::pm_types::pulldown_w(parent, wm.menu_face(menu)), y])
-                    }
-                    (false, &[r]) => {
-                        // A pop-up's rows grow with its font, as drawn
-                        // (code review 2026-12-16).
-                        let row = crate::gui::popup_menu::popup_row_h(wm.popup_menu_face(menu));
-                        Some([0, top - (r as i32 + 1) * row, w.cx, top - r as i32 * row])
-                    }
-                    (true, &[i, ref rows @ ..]) => {
+                    (true, &[i]) => Some(up(in_bar(i), bar_h)),
+                    (true, &[i, ref above @ .., r]) => {
                         // A cascade's row: where the cascades along the path
                         // open (pm_menubar's placement), from the pull-down's
                         // corner below the bar.
                         let frame = wm.get_window(w.parent).map_or((w.cx, w.cy), |f| (f.cx, f.cy));
-                        let x = self.pulldown_x(&w.menu_items, i, 0, wm.menu_face(menu));
                         let below_bar = frame.1 - (w.y + w.cy) + bar_h;
-                        let (mut parent, mut corner) = (&w.menu_items[i], (w.x + x, below_bar));
-                        for &r in &rows[..rows.len() - 1] {
-                            let (dx, dy) = super::pm_menubar::cascade_offset(corner, parent, r, frame, wm.menu_face(menu));
+                        let (mut parent, mut corner) = (&w.menu_items[i], (w.x + in_bar(i).x0, below_bar));
+                        for &r in above {
+                            let (dx, dy) = super::pm_menubar::cascade_offset(corner, parent, r, frame, face);
                             corner = (corner.0 + dx, corner.1 + dy);
                             parent = parent.children.get(r)?;
                         }
-                        let (h, r) = (parent.row_h(wm.menu_face(menu)), *rows.last()? as i32);
-                        let (left, top) = (corner.0 - w.x, -(corner.1 - below_bar) - r * h);
-                        Some([left, top - h, left + super::pm_types::pulldown_w(parent, wm.menu_face(menu)), top])
+                        let row = pulldown_layout(parent, face).items[r].offset(corner.0 - w.x, corner.1 - below_bar);
+                        Some(up(row, 0))
+                    }
+                    (false, &[r]) => {
+                        let items = crate::gui::system_menu::menu_popup_items(&w.menu_items, None);
+                        Some(up(crate::gui::popup_menu::popup_layout(&items, wm.popup_menu_face(menu)).items[r], w.cy))
                     }
                     _ => None,
                 }
@@ -880,11 +967,9 @@ impl Loader {
         let Some(l) = wm.menu_list_mut(menu) else { return MIT_ERROR_REPLY };
         let at = if pos == MIT_END || pos < 0 { l.len() } else { (pos as usize).min(l.len()) };
         let handle = menuitem_handle(&raw);
-        l.insert(at, MenuItem { id, style, attr, text, children, image: None, row_h: 0, col_w: 0, handle });
+        l.insert(at, MenuItem { id, style, attr, text, children, handle, ..Default::default() });
         if adopt { wm.adopt_submenu(sub, root, id); }
-        let frame = wm.find_frame_for_hwnd(root);
-        wm.mark_dirty(frame);
-        wm.size_popup_menu(root);
+        wm.menu_changed(root);
         at as u32
     }
 }
@@ -896,11 +981,57 @@ mod tests {
 
     fn item(id: u16, attr: u16, children: Vec<MenuItem>) -> MenuItem {
         MenuItem { id, style: MIS_TEXT | if children.is_empty() { 0 } else { MIS_SUBMENU }, attr,
-                   text: format!("~Item {id}"), children, image: None, row_h: 0, col_w: 0, handle: 0 }
+                   text: format!("~Item {id}"), children, ..Default::default() }
     }
 
     fn bar() -> Vec<MenuItem> {
         vec![item(1, 0, vec![item(11, 0, vec![]), item(12, 0, vec![])]), item(2, MIA_DISABLED, vec![item(21, 0, vec![])])]
+    }
+
+    /// Of a group's single choices the one chosen is checked, and no other
+    /// of that group; items of another kind and of other groups stay.
+    #[test]
+    fn a_single_choice_checks_one_item_of_its_group() {
+        let mut wm = WindowManager::new();
+        let menu = wm.create_window("#Menu".into(), HWND_DESKTOP, 0);
+        let of = |id, style: u16, attr| { let mut i = item(id, attr, vec![]); i.style |= style; i };
+        wm.get_window_mut(menu).unwrap().menu_items = vec![
+            of(1, MIS_SINGLE, MIA_CHECKED), of(2, MIS_GROUP | MIS_SINGLE, MIA_CHECKED), of(3, MIS_SINGLE, 0), of(4, 0, MIA_CHECKED),
+            MenuItem { style: MIS_SEPARATOR, text: String::new(), ..item(9, 0, vec![]) }, of(5, MIS_SINGLE, MIA_CHECKED), of(6, MIS_GROUP | MIS_SINGLE, MIA_CHECKED)];
+        let checked = |wm: &WindowManager| wm.get_window(menu).unwrap().menu_items.iter()
+            .filter(|i| i.attr & MIA_CHECKED != 0).map(|i| i.id).collect::<Vec<_>>();
+        wm.single_choice(menu, 3);
+        assert_eq!(checked(&wm), [1, 3, 4, 5, 6]);
+        wm.single_choice(menu, 4);
+        wm.single_choice(menu, 77);
+        assert_eq!(checked(&wm), [1, 3, 4, 5, 6], "no single choice, and none");
+        wm.single_choice(menu, 2);
+        assert_eq!(checked(&wm), [1, 2, 4, 5, 6]);
+    }
+
+    /// The owner of a menu bar measures each item it draws once, and draws
+    /// it; asked again, only those without a picture.
+    #[test]
+    fn the_owner_is_asked_about_the_bar_items_it_draws() {
+        use super::super::pm_owner::OwnerCallKind::{DrawMenuItem, MeasureMenuItem};
+        let mut wm = WindowManager::new();
+        let frame = wm.create_window("F".into(), HWND_DESKTOP, 0);
+        let menu = wm.create_window("#Menu".into(), frame, 0);
+        let drawn = |id, measured| { let mut i = item(id, 0, vec![]); i.style |= MIS_OWNERDRAW; i.measured = measured; i };
+        wm.get_window_mut(menu).unwrap().menu_items = vec![drawn(1, None), item(2, 0, vec![]), drawn(3, Some((40, 20)))];
+        let asked = |wm: &mut WindowManager, all| {
+            wm.owner_calls.clear();
+            wm.ask_about_bar(menu, all);
+            wm.owner_calls.iter().map(|c| c.kind).collect::<Vec<_>>()
+        };
+        let (one, three) = (DrawMenuItem { id: 1, hilite: None }, DrawMenuItem { id: 3, hilite: None });
+        assert_eq!(asked(&mut wm, true), [MeasureMenuItem { id: 1 }, one, three]);
+        let bar = &mut wm.get_window_mut(menu).unwrap().menu_items;
+        (bar[0].measured, bar[2].picture) = (Some((9, 9)), Some(MenuPicture::new(1, 1, vec![0])));
+        assert_eq!(asked(&mut wm, false), [one]);
+        assert_eq!(asked(&mut wm, true), [one, three]);
+        assert_eq!(wm.owner_item_size(menu, 3).map(|(w, _)| w >= 40), Some(true));
+        assert_eq!(wm.owner_item_size(menu, 9), None);
     }
 
     /// Round five S2: a pop-up menu window (on the desktop) takes the size
@@ -930,26 +1061,6 @@ mod tests {
         assert!(row > crate::gui::popup_menu::POPUP_ITEM_H, "{row}");
         assert_eq!(wm.get_window(popup).unwrap().cy, 2 * row + crate::gui::popup_menu::POPUP_SEPARATOR_H + 2 + MENU_BOTTOM_PAD);
         assert!(wm.get_window(popup).unwrap().cy > small);
-    }
-
-    #[test]
-    fn a_pull_downs_rows_take_the_tallest_measure() {
-        let mut b = bar();
-        assert_eq!(pulldown_row_h(&b, 11, crate::gui::font::FontSpec::system()), MENU_DROPDOWN_ITEM_H, "not measured yet");
-        // A measured height below a large font's row does not cut the text
-        // items beside it (code review 2026-12-17).
-        let large = crate::gui::font::FontSpec { px: 48, ..crate::gui::font::FontSpec::system() };
-        let measured_small = MenuItem { row_h: MENU_DROPDOWN_ITEM_H + 1, ..b[0].clone() };
-        assert_eq!(measured_small.row_h(large), super::super::pm_types::pulldown_row_h(large));
-        assert!(measured_small.row_h(large) > MENU_DROPDOWN_ITEM_H + 1);
-        measured(&mut b, 11, 30, 0);
-        measured(&mut b, 12, 24, 0);
-        assert_eq!(pulldown_row_h(&b, 12, crate::gui::font::FontSpec::system()), 30, "every row of the pull-down");
-        assert_eq!(pulldown_row_h(&b, 21, crate::gui::font::FontSpec::system()), MENU_DROPDOWN_ITEM_H, "another pull-down keeps its own");
-        measured(&mut b, 21, 4, 0);
-        assert_eq!(pulldown_row_h(&b, 21, crate::gui::font::FontSpec::system()), MENU_DROPDOWN_ITEM_H, "never below the font's");
-        measured(&mut b, 21, 10_000, 0);
-        assert_eq!(pulldown_row_h(&b, 21, crate::gui::font::FontSpec::system()), MAX_MENU_ROW_H);
     }
 
     #[test]
@@ -1094,7 +1205,7 @@ mod tests {
         assert_eq!(total(&l), before, "no copy of its own menu");
         // A chain of nested items stops at MAX_MENU_DEPTH.
         let deep = (0..40u16).fold(Vec::new(), |inner, i| vec![MenuItem { id: 500 + i, style: MIS_TEXT, attr: 0,
-            text: String::new(), children: inner, image: None, row_h: 0, col_w: 0, handle: 0 }]);
+            text: String::new(), children: inner, ..Default::default() }]);
         {
             let wm = l.shared.window_mgr.lock_or_recover();
             assert!(!wm.menu_has_room(sub, &deep, 1, 0), "too deep");
@@ -1392,7 +1503,7 @@ mod tests {
         assert_eq!(send(&l, menu, MM_ITEMPOSITIONFROMID, 12 | deep, 0), 1, "its place");
         assert_eq!(send(&l, menu, MM_QUERYITEMTEXTLENGTH, 12, 0), 8, "its text");
         // One its owner draws has a text when it says so.
-        for (style, length) in [(MIS_TEXT | MIS_OWNERDRAW, 8), (MIS_OWNERDRAW, 0), (MIS_TEXT | MIS_BREAK, 8)] {
+        for (style, length) in [(MIS_TEXT | MIS_OWNERDRAW, 8), (MIS_OWNERDRAW, 0), (MIS_TEXT, 8)] {
             mi[2..4].copy_from_slice(&style.to_le_bytes());
             l.guest_write_bytes(pitem, &mi).unwrap();
             assert_eq!(send(&l, menu, MM_SETITEM, deep, pitem), 1);

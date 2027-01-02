@@ -21,12 +21,13 @@
 //! with that button and not already in that state, Close and Window list
 //! always (`WinDefWindowProc` shows the window list, `pm_switch.rs`).
 
-use super::popup_menu::PopupItem;
+use super::popup_menu::{ItemPicture, PopupItem};
 use crate::loader::constants::{
     FCF_HIDEBUTTON, FCF_MAXBUTTON, FCF_MINBUTTON, FCF_SIZEBORDER, MIA_CHECKED, MIA_DISABLED,
-    MIS_SEPARATOR, MIS_STATIC, SC_CLOSE, SC_HIDE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE,
+    MIS_BITMAP, MIS_BUTTONSEPARATOR, MIS_OWNERDRAW, MIS_SEPARATOR, MIS_STATIC, SC_CLOSE, SC_HIDE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE,
     SC_SIZE, SC_TASKMANAGER, WS_MAXIMIZED, WS_MINIMIZED,
 };
+use crate::loader::menu_layout::begins;
 use crate::loader::pm_types::MenuItem;
 use crate::texts;
 
@@ -91,10 +92,14 @@ pub fn with_process_manager(mut items: Vec<PopupItem>) -> Vec<PopupItem> {
 pub fn menu_popup_items(items: &[MenuItem], default: Option<u32>) -> Vec<PopupItem> {
     items.iter().map(|m| {
         if m.style & MIS_SEPARATOR != 0 {
-            return PopupItem::separator();
+            return PopupItem { begins: begins(m.style), ..PopupItem::separator() };
         }
         let (text, accel) = crate::loader::pm_types::pulldown_text(&m.text);
-        let item = PopupItem::new(m.id as u32, text, accel, m.attr & MIA_DISABLED == 0)
+        let picture = if m.style & MIS_OWNERDRAW != 0 {
+            m.measured.map(|size| ItemPicture::Owner(m.picture.clone(), size))
+        } else { m.picture.clone().filter(|_| m.style & MIS_BITMAP != 0).map(ItemPicture::Bitmap) };
+        let item = PopupItem { picture, begins: begins(m.style), button: m.style & MIS_BUTTONSEPARATOR != 0,
+                               ..PopupItem::new(m.id as u32, text, accel, m.attr & MIA_DISABLED == 0) }
             .checked(m.attr & MIA_CHECKED != 0).fixed(m.style & MIS_STATIC != 0);
         if !m.has_submenu() { return item; }
         let choice = default.filter(|&d| m.children.iter().any(|c| {
@@ -183,13 +188,13 @@ mod tests {
     }
 
     fn cond_disabled() -> MenuItem {
-        let item = |id, text: &str| MenuItem { id, style: 0, attr: 0, text: text.into(), children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 };
+        let item = |id, text: &str| MenuItem { id, style: 0, attr: 0, text: text.into(), children: vec![], ..Default::default() };
         MenuItem { children: vec![item(30, "~Icon"), item(31, "~Tree")], style: MIS_SUBMENU, ..item(14, "~View") }
     }
 
     #[test]
     fn menu_templates_become_popup_items() {
-        let item = |id, style, attr, text: &str| MenuItem { id, style, attr, text: text.into(), children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 };
+        let item = |id, style, attr, text: &str| MenuItem { id, style, attr, text: text.into(), children: vec![], ..Default::default() };
         let mut more = item(13, MIS_SUBMENU, 0, "~More");
         more.children = vec![item(20, 0, 0, "~First"), item(21, 0, MIA_DISABLED, "~Second")];
         let mut cond = item(14, MIS_SUBMENU, 0, "~View");

@@ -13,6 +13,7 @@ mod constants {
     pub const AF_HELP: u16 = 0x0200;
     pub const WC_STATIC_ATOM: u32 = 0xFFFF_0005;
     pub const MIS_TEXT: u16 = 0x0001;
+    pub const MIS_BITMAP: u16 = 0x0002;
     pub const MIS_SEPARATOR: u16 = 0x0004;
     pub const MIS_BREAK: u16 = 0x0400;
     pub const MIS_BREAKSEPARATOR: u16 = 0x0800;

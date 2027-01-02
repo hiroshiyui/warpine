@@ -137,7 +137,7 @@ impl Loader {
         let cjk = wm.queue_codepage(owner).map_or(crate::gui::font::CjkRegion::Auto, crate::gui::font::CjkRegion::from_codepage);
         let face = crate::gui::font::FontSpec { cjk, ..wm.popup_menu_face(hwnd_menu) };
         let request = PopupRequest {
-            owner, menu: hwnd_menu, items, face, x: ox.saturating_add(x as i32), y: oy.saturating_add(y as i32),
+            owner, menu: hwnd_menu, items: Vec::new(), face, x: ox.saturating_add(x as i32), y: oy.saturating_add(y as i32),
             position_on_item: fs & PU_POSITIONONITEM != 0, item, default,
             buttons: popup_buttons(fs), button_down: button_down(fs) != 0, drops_down: false,
         };
@@ -146,11 +146,12 @@ impl Loader {
         if let Some(m) = wm.get_window_mut(hwnd_menu) { m.owner = owner; }
         // An owner that is not reached any more gets no menu either. One
         // that waits to be shown is shown as asked for now.
+        let drawn = super::pm_menubar::list_owner_calls(&items);
         let mut waits = |kind| {
             let call = OwnerCall { control: hwnd_menu, kind };
             wm.owner_calls.contains(&call) || wm.queue_owner_call(call)
         };
-        if !waits(OwnerCallKind::MenuInit { id }) || !waits(OwnerCallKind::ShowPopup) {
+        if !waits(OwnerCallKind::MenuInit { id }) || drawn.into_iter().any(|kind| !waits(kind)) || !waits(OwnerCallKind::ShowPopup) {
             if let Some(m) = wm.get_window_mut(hwnd_menu) { m.owner = before; }
             return ApiResult::Normal(0);
         }
@@ -164,7 +165,9 @@ impl Loader {
     /// The items of pop-up menu `menu` as they are now, sent to the GUI,
     /// whose open menu of it takes them (round five P6).
     pub(super) fn refresh_open_popup(&self, menu: u32) {
-        let wm = self.shared.window_mgr.lock_or_recover();
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let root = wm.menu_root(menu);
+        wm.take_menu_pictures(root);
         let Some((items, default)) = wm.popup_items(menu) else { return };
         if let Some(tx) = wm.gui_tx.as_ref() {
             let _ = tx.send(GUIMessage::PopupItems { menu, items, default });
@@ -173,6 +176,15 @@ impl Loader {
 
     pub(super) fn show_pending_popup(&self, menu: u32) {
         let mut wm = self.shared.window_mgr.lock_or_recover();
+        // Items that came at WM_INITMENU are measured and drawn first.
+        if wm.pending_popups.contains_key(&menu) && wm.not_measured(menu) {
+            let drawn = wm.menu_list(menu).map(|l| super::pm_menubar::list_owner_calls(l)).unwrap_or_default();
+            let all = drawn.into_iter().chain([OwnerCallKind::ShowPopup])
+                .all(|kind| wm.queue_owner_call(OwnerCall { control: menu, kind }));
+            if all { return; }
+        }
+        let root = wm.menu_root(menu);
+        wm.take_menu_pictures(root);
         let Some(mut request) = wm.pending_popups.remove(&menu) else { return };
         if let Some((items, default)) = wm.popup_items(menu) {
             request.items = items;
@@ -323,8 +335,8 @@ mod tests {
             let hmq = wm.tid_to_hmq[&0];
             let menu = wm.create_window("#Menu".into(), HWND_DESKTOP, hmq);
             wm.get_window_mut(menu).unwrap().menu_items = vec![
-                MenuItem { id: 7, style: 0, attr: 0, text: "~Open".into(), children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 },
-                MenuItem { id: 8, style: 0, attr: 0, text: "~Save".into(), children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 },
+                MenuItem { id: 7, style: 0, attr: 0, text: "~Open".into(), children: vec![], ..Default::default() },
+                MenuItem { id: 8, style: 0, attr: 0, text: "~Save".into(), children: vec![], ..Default::default() },
             ];
             menu
         };
@@ -374,7 +386,7 @@ mod tests {
             let hmq = wm.tid_to_hmq[&0];
             let menu = wm.create_window("#Menu".into(), HWND_DESKTOP, hmq);
             wm.get_window_mut(menu).unwrap().menu_items = vec![
-                MenuItem { id: 7, style: 0, attr: 0, text: "~Open".into(), children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 }];
+                MenuItem { id: 7, style: 0, attr: 0, text: "~Open".into(), children: vec![], ..Default::default() }];
             menu
         };
         for at in [i32::MAX, i32::MIN] {
@@ -403,7 +415,7 @@ mod tests {
     fn popup_menu_carries_cascades_and_the_conditional_default() {
         let loader = Loader::new_mock();
         let (_frame, client, rx) = frame(&loader, STD);
-        let item = |id, text: &str| MenuItem { id, style: 0, attr: 0, text: text.into(), children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 };
+        let item = |id, text: &str| MenuItem { id, style: 0, attr: 0, text: text.into(), children: vec![], ..Default::default() };
         let menu = {
             let mut wm = loader.shared.window_mgr.lock_or_recover();
             let hmq = wm.tid_to_hmq[&0];

@@ -314,7 +314,9 @@ static LONG sys_rgb( LONG sysclr )
 
 /* WM_DRAWITEM: the row as the system draws one (the face, or the
  * highlight with its sunken frame), the picture, the label with its
- * mnemonic underlined and the key text at the right; greyed when disabled. */
+ * mnemonic underlined and the key text at the right; greyed when disabled.
+ * Then no attribute is left changed, which says that the highlight is
+ * drawn: the system would invert the row otherwise. */
 static MRESULT draw_menu_item( POWNERITEM oi )
 {
     char        text[CCHMAXPATH + 8], label[CCHMAXPATH + 8];
@@ -367,6 +369,7 @@ static MRESULT draw_menu_item( POWNERITEM oi )
         pt.y = y;
         GpiCharStringAt( hps, &pt, (LONG)strlen( tab + 1 ), tab + 1 );
     }
+    oi->fsAttributeOld = oi->fsAttribute;
     return( (MRESULT)TRUE );
 }
 

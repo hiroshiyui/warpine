@@ -54,8 +54,6 @@
 
 use super::constants::*;
 use super::pm_types::{MenuItem, PsOrigin, WindowManager};
-#[cfg(test)]
-use super::pm_types::owner_menu_item_w;
 use crate::gui::surface::{Surface, MAX_SURFACE_DIM};
 use super::{Loader, MutexExt, Painter};
 use crate::gui::surface::{DrawOp, Mix};
@@ -198,13 +196,15 @@ pub(crate) fn owner_item_words(we: bool) -> usize {
     OWNERITEM_HEAD_WORDS + if we { 2 } else { 1 }
 }
 
-/// `OWNERITEM.rclItem.yTop`, as a word of an owner call's block.
+/// Fields of an `OWNERITEM`, as words of an owner call's block.
+const OWNERITEM_ATTR: usize = 3;
+const OWNERITEM_ATTR_OLD: usize = 5;
 const OWNERITEM_XRIGHT: usize = 8;
 const OWNERITEM_YTOP: usize = 9;
 
-/// The items of menu window `menu`.
+/// The items of menu window `menu`, or of the submenu it stands for.
 fn m_items(wm: &WindowManager, menu: u32) -> Vec<MenuItem> {
-    wm.get_window(menu).map(|w| w.menu_items.clone()).unwrap_or_default()
+    wm.menu_list(menu).cloned().unwrap_or_default()
 }
 
 /// The menu item `id` in `items` (searched through the submenus).
@@ -218,6 +218,16 @@ fn find_menu_item(items: &mut [MenuItem], id: u16) -> Option<&mut MenuItem> {
         }
     }
     None
+}
+
+/// Every item `id` of `items` its owner draws is measured as `size`: of
+/// items with one identity only the first is found again, and none may be
+/// asked about for ever.
+fn measured(items: &mut [MenuItem], id: u16, size: (i32, i32)) {
+    for item in items {
+        if item.id == id && item.style & MIS_OWNERDRAW != 0 { item.measured = Some(size); }
+        measured(&mut item.children, id, size);
+    }
 }
 
 /// One owner call waiting to be made: `kind` for control `control`.
@@ -653,25 +663,28 @@ impl Loader {
     /// `WM_DRAWITEM` for pull-down item `id` of menu `menu`: sent to the
     /// menu's owner — a frame's client for a frame's menu — with a
     /// presentation space on a bitmap the size of the item
-    /// (the pull-down's inside, `pm_menuitems::owner_item_w`, × the row height, the menu's face),
+    /// (`WindowManager::owner_item_size`),
     /// `rclItem` = the bitmap, `fsAttribute` / `fsAttributeOld` = the item's
     /// `MIA_*` attributes, `idItem` = its id.
     fn menu_item_setup(&self, menu: u32, id: u16, hilite: Option<bool>) -> OwnerSetup {
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        let Some(m) = wm.get_window_mut(menu) else { return OwnerSetup::Skip };
-        let Some((attr, handle)) = find_menu_item(&mut m.menu_items, id).map(|i| (i.attr as u32, i.handle)) else { return OwnerSetup::Skip };
+        let Some(items) = wm.menu_list_mut(menu) else { return OwnerSetup::Skip };
+        let Some((attr, handle, had)) = find_menu_item(items, id)
+            .map(|i| (i.attr as u32, i.handle, i.picture.clone())) else { return OwnerSetup::Skip };
         let owner = wm.notify_target(menu);
         let owner = wm.frame_to_client.get(&owner).copied().unwrap_or(owner);
         let wnd_proc = wm.get_window(owner).map_or(0, |o| o.pfn_wp);
         if wnd_proc == 0 {
             return OwnerSetup::Skip;
         }
-        let face = wm.menu_face(menu);
-        let (w, h) = (super::pm_menuitems::owner_item_w(&m_items(&wm, menu), id, face),
-                      super::pm_menuitems::pulldown_row_h(&m_items(&wm, menu), id, face));
+        let Some((w, h)) = wm.owner_item_size(menu, id).filter(|&(w, h)| w > 0 && h > 0) else { return OwnerSetup::Skip };
         let mut surface = Surface::new(w as u32, h as u32);
         surface.draw(DrawOp::Box { x1: 0, y1: 0, x2: w - 1, y2: h - 1, color: super::CONTROL_FACE_COLOR,
                                    fill: true, mix: Mix::Overpaint });
+        // When only the highlight changes, the owner finds what it drew.
+        if hilite.is_some() && let Some(p) = had.filter(|p| (p.w, p.h) == (w as u32, h as u32)) {
+            for (y, row) in p.pels.chunks_exact(p.w as usize).enumerate() { surface.put_row(h - 1 - y as i32, row); }
+        }
         let hbm = wm.create_bitmap(surface, 24, 1);
         let hps = wm.create_ps(0);
         if let Some(ps) = wm.ps_map.get_mut(&hps) {
@@ -690,25 +703,39 @@ impl Loader {
     }
 
     /// A `WM_DRAWITEM` for menu item `id` of `menu` returned `result`: TRUE
-    /// keeps what the owner drew in its bitmap as the item's picture,
-    /// FALSE leaves the item to be drawn as text. The bitmap and its
-    /// presentation space go.
-    fn menu_item_finish(&self, menu: u32, id: u16, hps: u32, result: u32) {
+    /// keeps what the owner drew in its bitmap as the item's picture, with
+    /// what it left to the menu (`block`, its `OWNERITEM`): an attribute it
+    /// did not clear, and the highlight while the new and the old
+    /// attributes differ ("if you do not alter these two fields, the system
+    /// performs its default highlighting operation"). FALSE leaves the item
+    /// to be drawn as text, or for a change of the highlight (`hilite`) as
+    /// it is. The bitmap and its presentation space go.
+    fn menu_item_finish(&self, menu: u32, (id, hilite): (u16, Option<bool>), hps: u32, result: u32, block: &[u32]) {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let hbm = wm.ps_map.get(&hps).map_or(0, |ps| ps.bitmap);
         wm.remove_ps(hps);
-        let h = super::pm_menuitems::pulldown_row_h(&m_items(&wm, menu), id, wm.menu_face(menu));
-        let image = wm.remove_bitmap(hbm).and_then(|b| {
-            let s = b.surface.lock_or_recover();
-            let rows: Option<Vec<Vec<u32>>> = (0..h).rev().map(|y| s.row_pels(y)).collect();
-            rows.map(|r| r.concat())
-        });
-        let frame = wm.notify_target(menu);
-        if let Some(m) = wm.get_window_mut(menu)
-            && let Some(item) = find_menu_item(&mut m.menu_items, id) {
-            item.image = if result != 0 { image.map(std::sync::Arc::new) } else { None };
+        let drawn = wm.remove_bitmap(hbm).map(|b| super::pm_menuitems::picture_of(&b.surface.lock_or_recover()));
+        let word = |at: usize| block.get(at).map_or(0, |&v| v as u16);
+        let (now, old) = (word(OWNERITEM_ATTR), word(OWNERITEM_ATTR_OLD));
+        if let Some(items) = wm.menu_list_mut(menu)
+            && let Some(item) = find_menu_item(items, id) {
+            // Who shows the highlight is known once it has changed.
+            let lit = match hilite {
+                Some(_) => (now ^ old) & MIA_HILITED,
+                None => item.picture.as_ref().map_or(MIA_HILITED, |p| p.shows & MIA_HILITED),
+            };
+            let shows = lit | now & (MIA_CHECKED | MIA_FRAMED);
+            if result != 0 {
+                item.picture = drawn.map(|p| super::pm_types::MenuPicture { shows, ..p });
+            } else if hilite.is_none() {
+                item.picture = None;
+            }
         }
+        let frame = wm.notify_target(menu);
         wm.mark_dirty(frame);
+        let popup = wm.menu_is_popup(menu);
+        drop(wm);
+        if popup { self.refresh_open_popup(menu); }
     }
 
     /// `WM_MEASUREITEM` for menu item `id` of `menu`: mp1 = the menu's id,
@@ -721,14 +748,11 @@ impl Loader {
         let wnd_proc = wm.get_window(owner).map_or(0, |o| o.pfn_wp);
         let menu_id = wm.get_window(menu).map_or(0, |m| m.id);
         if wnd_proc == 0 { return OwnerSetup::Skip; }
-        let face = wm.menu_face(menu);
+        let Some((w, h)) = wm.owner_item_size(menu, id) else { return OwnerSetup::Skip };
         let mut items = m_items(&wm, menu);
-        let w = super::pm_menuitems::owner_item_w(&items, id, face);
         // hItem: the item's handle, as WM_DRAWITEM's (code review
         // 2026-12-21: a program reading its data there found 0).
         let handle = find_menu_item(&mut items, id).map_or(0, |i| i.handle);
-        // The default row in the menu's font (round eight P1).
-        let h = super::pm_types::pulldown_row_h(face);
         let block = self.owner_item([menu, 0, 0, 0, 0, 0, 0, 0, w as u32, h as u32, id as u32], handle);
         OwnerSetup::Call { wnd_proc, owner, msg: WM_MEASUREITEM, mp1: menu_id & 0xFFFF, mp2: 0, block, hps: 0 }
     }
@@ -746,9 +770,9 @@ impl Loader {
         // The width: rclItem.xRight as the owner left it ("the height and
         // width of an item", PM Reference).
         let w = block.get(OWNERITEM_XRIGHT).map_or(0, |&v| v as i32);
-        if h > 0 && let Some(m) = wm.get_window_mut(menu) {
-            super::pm_menuitems::measured(&mut m.menu_items, id, h, w);
-        }
+        let size = (w.clamp(0, MAX_SURFACE_DIM as i32), h.clamp(0, super::menu_layout::MAX_MENU_ROW_H));
+        if let Some(items) = wm.menu_list_mut(menu) { measured(items, id, size); }
+        wm.fit_menu_bar(frame);
         wm.mark_dirty(frame);
     }
 
@@ -786,10 +810,13 @@ impl Loader {
     /// passed, as the owner left it); `hps` is freed.
     pub(crate) fn owner_call_finish(&self, call: &OwnerCall, hps: u32, result: u32, block: &[u32]) {
         match call.kind {
-            OwnerCallKind::DrawMenuItem { id, .. } => return self.menu_item_finish(call.control, id, hps, result),
+            OwnerCallKind::DrawMenuItem { id, hilite } => return self.menu_item_finish(call.control, (id, hilite), hps, result, block),
             OwnerCallKind::MeasureMenuItem { id } => return self.menu_measure_finish(call.control, id, result, block),
-            OwnerCallKind::MenuSelect { post: Some((msg, mp1, mp2)), .. } => {
-                if result != 0 { self.post_menu_command(call.control, msg, mp1, mp2); }
+            OwnerCallKind::MenuSelect { id, post: Some((msg, mp1, mp2)) } => {
+                if result != 0 {
+                    self.shared.window_mgr.lock_or_recover().single_choice(call.control, id);
+                    self.post_menu_command(call.control, msg, mp1, mp2);
+                }
                 return;
             }
             OwnerCallKind::NextMenu { previous } => return self.enter_next_menu(call.control, previous, result),
@@ -1005,7 +1032,7 @@ mod tests {
         let button = f.control("#3", BS_USERBUTTON, (0, 0, 20, 10), 1);
         let left = || f.loader.shared.window_mgr.lock_or_recover().dcs.len();
         let before = left();
-        let ended: [&dyn Fn(u32); 2] = [&|hps| f.loader.release_owner_ps(button, hps, None), &|hps| f.loader.menu_item_finish(button, 1, hps, 0)];
+        let ended: [&dyn Fn(u32); 2] = [&|hps| f.loader.release_owner_ps(button, hps, None), &|hps| f.loader.menu_item_finish(button, (1, None), hps, 0, &[])];
         for end in ended {
             let hps = f.loader.owner_ps(button);
             assert_ne!(crate::loader::pm_region::testing::gpi(&f.loader, QUERY_DEVICE, &[hps]), 0);
@@ -1047,7 +1074,7 @@ mod tests {
         let l = &fx.loader;
         let menu = fx.control("#Menu", 0, (0, 0, 100, 20), FID_MENU);
         let item = |handle: u64| MenuItem { id: 5, style: MIS_OWNERDRAW, attr: 0, text: String::new(), children: vec![],
-                                           image: None, row_h: 0, col_w: 0, handle };
+                                           handle, measured: Some((30, 20)), ..Default::default() };
         let draw = OwnerCall { control: menu, kind: OwnerCallKind::DrawMenuItem { id: 5, hilite: None } };
         let block = |handle: u64| {
             l.shared.window_mgr.lock_or_recover().get_window_mut(menu).unwrap().menu_items = vec![item(handle)];
@@ -1202,7 +1229,7 @@ mod tests {
             let mut wm = fx.loader.shared.window_mgr.lock_or_recover();
             let frame = wm.get_window(fx.client).unwrap().parent;
             let menu = wm.create_window("#Menu".into(), frame, 0);
-            let item = |id, style| MenuItem { id, style, attr: 0, text: "x".into(), children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 };
+            let item = |id, style| MenuItem { id, style, attr: 0, text: "x".into(), children: vec![], ..Default::default() };
             let mut file = item(10, MIS_SUBMENU);
             file.children = vec![item(11, MIS_OWNERDRAW), item(12, 0)];
             let m = wm.get_window_mut(menu).unwrap();
@@ -1231,13 +1258,13 @@ mod tests {
         assert_eq!(sent.len(), 1, "{sent:?}");
         let (owner, msg, mp1, b) = &sent[0];
         assert_eq!((*owner, *msg, *mp1), (fx.client, WM_DRAWITEM, FID_MENU));
-        assert_eq!((b[0], b[8], b[9], b[10]), (menu, owner_menu_item_w() as u32, MENU_DROPDOWN_ITEM_H as u32, 11));
+        assert_eq!((b[0], b[8], b[9], b[10]), (menu, (MENU_DROPDOWN_W - 2) as u32, MENU_DROPDOWN_ITEM_H as u32, 11));
         let wm = fx.loader.shared.window_mgr.lock_or_recover();
         let items = &wm.get_window(menu).unwrap().menu_items[0].children;
-        let image = items[0].image.as_ref().expect("the owner's picture");
-        assert_eq!(image.len(), (owner_menu_item_w() * MENU_DROPDOWN_ITEM_H) as usize);
+        let image = &items[0].picture.as_ref().expect("the owner's picture").pels;
+        assert_eq!(image.len(), ((MENU_DROPDOWN_W - 2) * MENU_DROPDOWN_ITEM_H) as usize);
         assert!(image.iter().all(|&p| p == 0));
-        assert!(items[1].image.is_none());
+        assert!(items[1].picture.is_none());
         assert!(wm.bitmaps.is_empty() && wm.ps_map.is_empty(), "bitmap and PS freed");
     }
 
@@ -1288,7 +1315,7 @@ mod tests {
             let mut wm = fx.loader.shared.window_mgr.lock_or_recover();
             let frame = wm.get_window(fx.client).unwrap().parent;
             let menu = wm.create_window("#Menu".into(), frame, 0);
-            let item = |id, style| MenuItem { id, style, attr: 0, text: "x".into(), children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 };
+            let item = |id, style| MenuItem { id, style, attr: 0, text: "x".into(), children: vec![], ..Default::default() };
             let mut file = item(10, MIS_SUBMENU);
             file.children = vec![item(11, MIS_OWNERDRAW), item(12, 0)];
             let m = wm.get_window_mut(menu).unwrap();
@@ -1303,9 +1330,10 @@ mod tests {
         assert_eq!(order, vec![WM_MEASUREITEM, WM_DRAWITEM], "measured first");
         let wm = fx.loader.shared.window_mgr.lock_or_recover();
         let file = &wm.get_window(menu).unwrap().menu_items[0];
-        assert_eq!(file.row_h(crate::gui::font::FontSpec::system()), 30, "every row of the pull-down is 30 pels");
-        let image = file.children[0].image.as_ref().expect("drawn");
-        assert_eq!(image.len(), (owner_menu_item_w() * 30) as usize, "a picture of the measured row");
+        let rows = super::super::menu_layout::pulldown_layout(file, crate::gui::font::FontSpec::system()).items;
+        assert_eq!(rows.iter().map(|r| r.height()).collect::<Vec<_>>(), [30, 30], "every row of the pull-down is 30 pels");
+        let image = &file.children[0].picture.as_ref().expect("drawn").pels;
+        assert_eq!(image.len(), ((MENU_DROPDOWN_W - 2) * 30) as usize, "a picture of the measured row");
         drop(wm);
         // Measured once: dropping it again draws without measuring.
         fx.send(menu, WM_BUTTON1DOWN, (MENU_BAR_ITEM_INSET as u32 + 2) | (2 << 16), 0);

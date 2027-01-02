@@ -18,8 +18,9 @@ use super::canvas::Canvas;
 use super::damage::Rect;
 use super::font::{self, FontSpec};
 use super::surface::MAX_SURFACE_DIM;
-use crate::loader::constants::MENU_DROPDOWN_ITEM_H;
-use crate::loader::pm_types::menu_label;
+use crate::loader::constants::{MENU_DROPDOWN_ITEM_H, MIA_CHECKED, MIA_HILITED};
+use crate::loader::menu_layout::{columns, next_column, Begins, Cell, Layout, PICTURE_PAD};
+use crate::loader::pm_types::{menu_label, MenuPicture};
 
 /// Menu background, edge, text and highlight colours (shared with the menu
 /// bar and its pull-downs).
@@ -124,7 +125,7 @@ pub const POPUP_ACCEL_GAP: i32 = 24;
 const POPUP_EDGE: i32 = 1;
 
 /// One item of a [`PopupMenu`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PopupItem {
     /// What choosing the item reports.
     pub id: u32,
@@ -146,13 +147,31 @@ pub struct PopupItem {
     /// the item (a click, Enter, its mnemonic) chooses this item of its
     /// cascade instead of opening it.
     pub default: Option<u32>,
+    /// What it shows in place of its text.
+    pub picture: Option<ItemPicture>,
+    /// How it begins (`MIS_BREAK`, `MIS_BREAKSEPARATOR`).
+    pub begins: Begins,
+    /// One of the menu's buttons (`MIS_BUTTONSEPARATOR`), which the cursor
+    /// does not go to.
+    pub button: bool,
+}
+
+/// An item's picture.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ItemPicture {
+    /// A bitmap in the text's place.
+    Bitmap(MenuPicture),
+    /// What the item's owner drew of the whole item, measured as this wide
+    /// and high.
+    Owner(Option<MenuPicture>, (i32, i32)),
 }
 
 impl PopupItem {
     /// An item that can be chosen when `enabled`.
     pub fn new(id: u32, text: &str, accel: &str, enabled: bool) -> PopupItem {
         PopupItem { id, text: text.into(), accel: accel.into(), enabled, checked: false, separator: false,
-                    submenu: Vec::new(), cascades: false, fixed: false, default: None }
+                    submenu: Vec::new(), cascades: false, fixed: false, default: None,
+                    picture: None, begins: Begins::Next, button: false }
     }
 
     /// A horizontal rule between groups of items.
@@ -181,6 +200,11 @@ impl PopupItem {
         self.enabled && !self.separator && !self.fixed
     }
 
+    /// Whether the cursor stops at it.
+    fn cursor_stops(&self) -> bool {
+        self.selectable() && !self.button
+    }
+
     /// The mnemonic letter (after `~`), lowercase.
     fn mnemonic(&self) -> Option<char> {
         let mut chars = self.text.chars();
@@ -192,10 +216,6 @@ impl PopupItem {
         None
     }
 
-    /// Its height in a menu whose rows are `row_h` high.
-    fn height(&self, row_h: i32) -> i32 {
-        if self.separator { POPUP_SEPARATOR_H } else { row_h }
-    }
 }
 
 /// A key that works an open pop-up menu.
@@ -228,24 +248,19 @@ struct Level {
     selected: Option<usize>,
     /// The row of the level above that opened it (0 for the pop-up menu).
     from: usize,
-    /// Its rows' height ([`popup_row_h`] of the menu's face).
-    row_h: i32,
+    /// Where its items lie within it.
+    at: Layout,
 }
 
 impl Level {
     /// Top of item `index` relative to the level's top edge.
     fn item_top(&self, index: usize) -> i32 {
-        POPUP_EDGE + self.items[..index].iter().map(|i| i.height(self.row_h)).sum::<i32>()
+        self.at.items.get(index).map_or(POPUP_EDGE, |r| r.y0)
     }
 
-    /// The item under screen row `y` (the point lying on the level).
-    fn item_at_row(&self, y: i32) -> Option<usize> {
-        let mut top = self.rect.y0 + POPUP_EDGE;
-        for (i, item) in self.items.iter().enumerate() {
-            if y >= top && y < top + item.height(self.row_h) { return Some(i); }
-            top += item.height(self.row_h);
-        }
-        None
+    /// The item under screen point `(x, y)`.
+    fn item_at(&self, x: i32, y: i32) -> Option<usize> {
+        self.at.at(x - self.rect.x0, y - self.rect.y0)
     }
 
     /// The next item that can be chosen after (`step` 1) or before
@@ -255,7 +270,7 @@ impl Level {
         if n == 0 { return None; }
         let start = self.selected.map_or(if step > 0 { -1 } else { n }, |s| s as isize);
         (1..=n).map(|k| (start + k * step).rem_euclid(n) as usize)
-            .find(|&i| self.items[i].selectable())
+            .find(|&i| self.items[i].cursor_stops())
     }
 }
 
@@ -271,17 +286,39 @@ pub fn popup_extent(items: &[PopupItem], desktop: (i32, i32), face: FontSpec) ->
     menu_size(items, desktop, popup_face(face))
 }
 
-fn menu_size(items: &[PopupItem], desktop: (i32, i32), spec: FontSpec) -> (i32, i32) {
-    let text_w = items.iter().filter(|i| !i.separator)
-        .map(|i| font::text_width(&menu_label(&i.text), spec)).max().unwrap_or(0);
+/// Where `items` lie in a pop-up menu in `face`, from its top-left corner,
+/// its edges counted.
+pub fn popup_layout(items: &[PopupItem], face: FontSpec) -> Layout {
+    let spec = popup_face(face);
     let accel_w = items.iter().map(|i| font::text_width(&i.accel, spec)).max().unwrap_or(0);
     let arrow_w = if items.iter().any(|i| i.cascades) { SUBMENU_ARROW_X } else { 0 };
-    let w = 2 * POPUP_EDGE + POPUP_CHECK_W + text_w
-        + if accel_w > 0 { POPUP_ACCEL_GAP + accel_w } else { 0 } + POPUP_RIGHT_PAD + arrow_w;
-    let row_h = popup_row_h(spec);
-    let h = items.iter().fold(2 * POPUP_EDGE + MENU_BOTTOM_PAD, |h, i| h.saturating_add(i.height(row_h)));
+    let around = POPUP_CHECK_W + if accel_w > 0 { POPUP_ACCEL_GAP + accel_w } else { 0 } + POPUP_RIGHT_PAD + arrow_w;
+    // All items have one height (menu_layout.rs); a separator is lower.
+    let row_h = items.iter().map(|i| match &i.picture {
+        Some(ItemPicture::Bitmap(p)) => p.h as i32 + 2 * PICTURE_PAD,
+        Some(ItemPicture::Owner(_, (_, h))) => *h,
+        None => 0,
+    }).fold(popup_row_h(spec), i32::max);
+    let cells: Vec<Cell> = items.iter().map(|i| {
+        let (w, h) = match &i.picture {
+            _ if i.separator => (0, POPUP_SEPARATOR_H),
+            Some(ItemPicture::Bitmap(p)) => ((p.w as i32).saturating_add(around), row_h),
+            Some(ItemPicture::Owner(_, (w, _))) if *w > 0 => (*w, row_h),
+            _ => (font::text_width(&menu_label(&i.text), spec).saturating_add(around), row_h),
+        };
+        Cell { w, h, begins: i.begins, button: i.button }
+    }).collect();
+    columns(&cells, 0).grown((POPUP_EDGE, POPUP_EDGE), (2 * POPUP_EDGE, 2 * POPUP_EDGE + MENU_BOTTOM_PAD))
+}
+
+fn menu_size(items: &[PopupItem], desktop: (i32, i32), spec: FontSpec) -> (i32, i32) {
+    fitted(&popup_layout(items, spec), desktop)
+}
+
+/// The size of `layout` on a `desktop`.
+fn fitted(layout: &Layout, desktop: (i32, i32)) -> (i32, i32) {
     let (max_w, max_h) = menu_limit(desktop);
-    (w.min(max_w), h.min(max_h))
+    (layout.w.min(max_w), layout.h.min(max_h))
 }
 
 /// The largest menu level on a `desktop` (width, height): the desktop,
@@ -328,11 +365,12 @@ impl PopupMenu {
     pub fn with_face(items: Vec<PopupItem>, x: i32, y: i32, desktop: (i32, i32), select_first: bool,
                      face: FontSpec) -> PopupMenu {
         let face = popup_face(face);
-        let (w, h) = menu_size(&items, desktop, face);
+        let at = popup_layout(&items, face);
+        let (w, h) = fitted(&at, desktop);
         let x = x.min(desktop.0 - w).max(0);
         let y = y.min(desktop.1 - h).max(0);
-        let selected = if select_first { items.iter().position(PopupItem::selectable) } else { None };
-        let level = Level { items, rect: Rect::at(x, y, w, h), selected, from: 0, row_h: popup_row_h(face) };
+        let selected = if select_first { items.iter().position(PopupItem::cursor_stops) } else { None };
+        let level = Level { items, rect: Rect::at(x, y, w, h), selected, from: 0, at };
         PopupMenu { levels: vec![level], desktop, pressed: false, pixels: Vec::new(), stale: true, hires: None,
                     colors: MenuColors::default(), face }
     }
@@ -391,7 +429,7 @@ impl PopupMenu {
     /// The middle of item `id`'s row, relative to the menu's top edge.
     pub fn item_middle(&self, id: u32) -> Option<i32> {
         let l = &self.levels[0];
-        self.index_of(id).map(|i| l.item_top(i) + l.items[i].height(l.row_h) / 2)
+        self.index_of(id).map(|i| (l.at.items[i].y0 + l.at.items[i].y1) / 2)
     }
 
     /// Highlight item `id` of the pop-up menu when it can be chosen.
@@ -406,7 +444,7 @@ impl PopupMenu {
     fn hit(&self, x: i32, y: i32) -> Option<(usize, Option<usize>)> {
         self.levels.iter().enumerate().rev()
             .find(|(_, l)| l.rect.contains(&Rect::at(x, y, 1, 1)))
-            .map(|(n, l)| (n, l.item_at_row(y)))
+            .map(|(n, l)| (n, l.item_at(x, y)))
     }
 
     /// The level and item under screen point `(x, y)`, if any.
@@ -459,11 +497,12 @@ impl PopupMenu {
     /// `level` with `items`, its size measured again where it is (kept on
     /// the desktop), its highlight kept if it still falls on an item.
     fn resized(&self, level: Level, items: Vec<PopupItem>) -> Level {
-        let (w, h) = menu_size(&items, self.desktop, self.face);
+        let at = popup_layout(&items, self.face);
+        let (w, h) = fitted(&at, self.desktop);
         let x = level.rect.x0.min(self.desktop.0 - w).max(0);
         let y = level.rect.y0.min(self.desktop.1 - h).max(0);
         let selected = level.selected.filter(|&i| items.get(i).is_some_and(PopupItem::selectable));
-        Level { items, rect: Rect::at(x, y, w, h), selected, from: level.from, row_h: popup_row_h(self.face) }
+        Level { items, rect: Rect::at(x, y, w, h), selected, from: level.from, at }
     }
 
     fn open_cascade(&mut self, level: usize, index: usize, select_first: bool) {
@@ -472,13 +511,17 @@ impl PopupMenu {
         let parent = &self.levels[level];
         let items = parent.items[index].submenu.clone();
         if !parent.items[index].cascades || level >= POPUP_MAX_CASCADES { return; }
-        let (w, h) = menu_size(&items, self.desktop, self.face);
-        let mut x = parent.rect.x1;
-        if x + w > self.desktop.0 { x = parent.rect.x0 - w; }
+        let at = popup_layout(&items, self.face);
+        let (w, h) = fitted(&at, self.desktop);
+        // Beside the item's column: the menu's edge when it is the last.
+        let item = parent.at.items[index];
+        let edge = |x: i32, end: i32, out: i32| if x == end { out } else { x };
+        let mut x = parent.rect.x0 + edge(item.x1, parent.at.w - POPUP_EDGE, parent.at.w).min(parent.rect.width());
+        if x + w > self.desktop.0 { x = parent.rect.x0 + edge(item.x0, POPUP_EDGE, 0) - w; }
         let x = x.min(self.desktop.0 - w).max(0);
         let y = (parent.rect.y0 + parent.item_top(index) - POPUP_EDGE).min(self.desktop.1 - h).max(0);
-        let selected = if select_first { items.iter().position(PopupItem::selectable) } else { None };
-        self.levels.push(Level { items, rect: Rect::at(x, y, w, h), selected, from: index, row_h: popup_row_h(self.face) });
+        let selected = if select_first { items.iter().position(PopupItem::cursor_stops) } else { None };
+        self.levels.push(Level { items, rect: Rect::at(x, y, w, h), selected, from: index, at });
         self.stale = true;
     }
 
@@ -494,6 +537,15 @@ impl PopupMenu {
         PopupAction::Stay
     }
 
+    /// The item of level `d` in the next column (or the one before), as far
+    /// down as the highlighted one, where Right opens no cascade.
+    fn beside(&self, d: usize, back: bool) -> Option<usize> {
+        let l = &self.levels[d];
+        let from = l.selected?;
+        if !back && l.items[from].cascades && l.items[from].selectable() { return None; }
+        next_column(l.items.len(), |i| l.items[i].begins, from, back, |i| l.items[i].cursor_stops())
+    }
+
     /// Work the menu with key `key`: it acts on the innermost open menu.
     /// Right opens the highlighted item's cascade, Left and Esc close the
     /// innermost cascade (Esc closes the pop-up menu when none is open);
@@ -502,6 +554,10 @@ impl PopupMenu {
         let d = self.levels.len() - 1;
         match key {
             PopupKey::Esc if d == 0 => PopupAction::Close,
+            PopupKey::Left | PopupKey::Right if let Some(i) = self.beside(d, key == PopupKey::Left) => {
+                self.select(d, Some(i));
+                PopupAction::Stay
+            }
             PopupKey::Left if d == 0 => PopupAction::Next { previous: true },
             PopupKey::Esc | PopupKey::Left => {
                 self.close_below(d.saturating_sub(1));
@@ -527,9 +583,9 @@ impl PopupMenu {
             PopupKey::Home | PopupKey::End => {
                 let items = &self.levels[d].items;
                 let found = if key == PopupKey::Home {
-                    items.iter().position(PopupItem::selectable)
+                    items.iter().position(PopupItem::cursor_stops)
                 } else {
-                    items.iter().rposition(PopupItem::selectable)
+                    items.iter().rposition(PopupItem::cursor_stops)
                 };
                 self.select(d, found.or(self.levels[d].selected));
                 PopupAction::Stay
@@ -660,42 +716,77 @@ fn render_level(cv: &mut Canvas, level: &Level, at: (i32, i32), colors: &MenuCol
     };
     fill(cv, Rect::new(0, 0, w, h), MENU_EDGE_COLOR);
     fill(cv, Rect::new(POPUP_EDGE, POPUP_EDGE, w - POPUP_EDGE, h - POPUP_EDGE), colors.bg);
-    // A running top (not `item_top` per item, quadratic in the items), and
-    // nothing drawn below the level's bottom edge: a menu clipped to the
+    for r in &level.at.rules { fill(cv, r.intersect(&Rect::new(0, 0, w, h)), MENU_EDGE_COLOR); }
+    // Nothing is drawn below the level's bottom edge: a menu clipped to the
     // desktop (`menu_size`) may list far more items than show.
-    let mut next_top = POPUP_EDGE;
-    for (i, item) in level.items.iter().enumerate() {
-        let top = next_top;
-        next_top = next_top.saturating_add(item.height(level.row_h));
-        if top >= h { break; }
+    for (i, (item, &at)) in level.items.iter().zip(&level.at.items).enumerate() {
+        if at.y0 >= h || at.x0 >= w { continue; }
+        // (The last column ends with the menu, which may be cut.)
+        let at = Rect::new(at.x0, at.y0, at.x1.min(w - POPUP_EDGE), at.y1);
+        let middle = oy + (at.y0 + at.y1) / 2;
         if item.separator {
-            let y = top + POPUP_SEPARATOR_H / 2;
-            fill(cv, Rect::new(POPUP_EDGE + 2, y, w - POPUP_EDGE - 2, y + 1), MENU_EDGE_COLOR);
+            let y = at.y0 + POPUP_SEPARATOR_H / 2;
+            fill(cv, Rect::new(at.x0 + 2, y, at.x1 - 2, y + 1), MENU_EDGE_COLOR);
             continue;
         }
         let hilite = level.selected == Some(i);
         if hilite {
             // One pel of the menu's colour between the edge and the
             // selection's frame, as in OS/2 Warp 3.
-            for (r, c) in selection_parts(Rect::new(POPUP_EDGE + 1, top, w - POPUP_EDGE - 1, top + level.row_h), colors) {
+            for (r, c) in selection_parts(Rect::new(at.x0 + 1, at.y0, at.x1 - 1, at.y1), colors) {
                 fill(cv, r, c);
             }
         }
         let color = if !item.enabled { colors.disabled }
             else if hilite { colors.hilite_text } else { colors.text };
-        if item.checked {
-            draw_check(cv, ox + POPUP_EDGE + 4, oy + top + level.row_h / 2, color);
+        let mut checked = item.checked;
+        let text_left = ox + at.x0 + POPUP_CHECK_W;
+        match &item.picture {
+            Some(ItemPicture::Owner(Some(p), _)) => {
+                draw_picture(cv, p, at.offset(ox, oy), Look { inverted: hilite && p.shows & MIA_HILITED != 0, faded: None });
+                checked &= p.shows & MIA_CHECKED != 0;
+            }
+            Some(ItemPicture::Bitmap(p)) => {
+                let y = oy + at.y0 + (at.height() - p.h as i32) / 2;
+                draw_picture(cv, p, Rect::new(text_left, y, ox + at.x1, oy + at.y1),
+                             Look { inverted: false, faded: (!item.enabled).then_some(colors.bg) });
+            }
+            _ => {
+                let text_top = oy + at.y0 + (at.height() - font::metrics(spec).line_height) / 2;
+                cv.text(text_left, text_top, &menu_label(&item.text), color, spec);
+                let right = at.x1 - POPUP_RIGHT_PAD - if item.cascades { SUBMENU_ARROW_X } else { 0 };
+                if !item.accel.is_empty() {
+                    let ax = right - font::text_width(&item.accel, spec);
+                    cv.text(ox + ax, text_top, &item.accel, color, spec);
+                }
+            }
         }
-        let text_top = oy + top + (level.row_h - font::metrics(spec).line_height) / 2;
-        cv.text(ox + POPUP_EDGE + POPUP_CHECK_W, text_top, &menu_label(&item.text), color, spec);
-        let mut right = w - POPUP_EDGE - POPUP_RIGHT_PAD;
-        if item.cascades {
-            draw_submenu_arrow(cv, ox + w - POPUP_EDGE - SUBMENU_ARROW_X, oy + top + level.row_h / 2, color);
-            right -= SUBMENU_ARROW_X;
-        }
-        if !item.accel.is_empty() {
-            let ax = right - font::text_width(&item.accel, spec);
-            cv.text(ox + ax, text_top, &item.accel, color, spec);
+        if checked { draw_check(cv, ox + at.x0 + 4, middle, color); }
+        if item.cascades { draw_submenu_arrow(cv, ox + at.x1 - SUBMENU_ARROW_X, middle, color); }
+    }
+}
+
+/// How an item's picture is drawn.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Look {
+    /// Lit, as a menu shows an item its owner drew: "inverting the bits in
+    /// the item rectangle".
+    pub inverted: bool,
+    /// Of an item that cannot be chosen: every second pel in this colour.
+    pub faded: Option<u32>,
+}
+
+/// Draw `p` at the top left of `within`, as much as fits.
+pub(super) fn draw_picture(cv: &mut Canvas, p: &MenuPicture, within: Rect, look: Look) {
+    const RGB: u32 = 0x00FF_FFFF;
+    for (y, row) in p.pels.chunks_exact(p.w.max(1) as usize).enumerate().take(within.height() as usize) {
+        for (x, &pel) in row.iter().enumerate().take(within.width() as usize) {
+            let pel = match look.faded {
+                Some(bg) if (x + y) % 2 == 1 => bg,
+                _ if look.inverted => pel ^ RGB,
+                _ => pel,
+            };
+            cv.pel(within.x0 + x as i32, within.y0 + y as i32, pel);
         }
     }
 }

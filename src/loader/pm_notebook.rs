@@ -353,6 +353,8 @@ pub struct NotebookState {
     pub minor_first: usize,
     /// `BKM_SETNOTEBOOKBUTTONS`.
     pub buttons: Vec<NotebookButton>,
+    /// The pages of the page list last shown (pm_pagelist.rs).
+    pub listed: Vec<u32>,
 }
 
 impl Default for NotebookState {
@@ -361,7 +363,7 @@ impl Default for NotebookState {
             pages: Vec::new(), next_id: FIRST_PAGE_ID, top: 0, major_tab: None, minor_tab: None,
             page_button: DEFAULT_PAGE_BUTTON, colors: [None; NOTEBOOK_COLORS], auto_colors: false,
             cursor: Cursor::Tab(0), laid_out: (0, 0), page_area: (0, 0, 0, 0),
-            major_first: 0, minor_first: 0, buttons: Vec::new(),
+            major_first: 0, minor_first: 0, buttons: Vec::new(), listed: Vec::new(),
         }
     }
 }
@@ -1051,6 +1053,16 @@ impl Loader {
                     self.notebook_turn(hwnd, id);
                 }
                 ok(true)
+            }
+            // On a tab or the border of a new notebook: the page list.
+            WM_BUTTON2CLICK if style & BKS_TABBEDDIALOG != 0 && style & WS_DISABLED == 0 => {
+                let at = ((mp1 & 0xFFFF) as i16 as i32, (mp1 >> 16) as i16 as i32);
+                let (x, y, w, h) = self.notebook_layout(hwnd, &s, style, cx, cy).page;
+                let on_page = (x..x + w).contains(&at.0) && (y..y + h).contains(&at.1);
+                ok(!on_page && self.show_page_list(hwnd, &s, at))
+            }
+            WM_SYSCOMMAND if !s.listed.is_empty() => {
+                ok(self.listed_page(hwnd, mp1 & 0xFFFF).is_some_and(|id| self.notebook_turn(hwnd, id)))
             }
             WM_SIZE => {
                 self.notebook_place_pages(hwnd);
@@ -2141,6 +2153,39 @@ mod tests {
         fx.send(BKM_TURNTOPAGE, a, 0);
         fx.answer(|blk| blk.to_vec());
         assert_eq!(fx.top(), a);
+    }
+
+    /// Button 2 on a tab or the border lists the pages, and a choice turns
+    /// to one as its tab would.
+    #[test]
+    fn button_2_lists_the_pages_of_a_new_notebook() {
+        let click = |fx: &Fx, x: i32, y: i32| fx.send(WM_BUTTON2CLICK, (x as u32 & 0xFFFF) | (y as u32) << 16, 0);
+        let old = fixture(0);
+        old.insert(BKA_MAJOR);
+        let fx = fixture(BKS_TABBEDDIALOG);
+        let (tx, rx) = crate::gui::message::create_gui_channel();
+        for f in [&old, &fx] { f.loader.shared.window_mgr.lock_or_recover().gui_tx = Some(tx.clone()); }
+        let (a, b) = (fx.insert(BKA_MAJOR), fx.insert(BKA_MAJOR));
+        fx.tab_text(a, "One");
+        fx.tab_text(b, "Two");
+        while rx.try_recv().is_ok() {}
+        let popup = || std::iter::from_fn(|| rx.try_recv().ok()).find_map(|m| match m {
+            crate::gui::GUIMessage::PopupMenu(r) => Some(r), _ => None });
+        assert!(click(&old, 1, 1) == 0 && popup().is_none(), "an old notebook has none");
+        let s = fx.state();
+        let lay = fx.loader.notebook_layout(fx.nb, &s, BKS_TABBEDDIALOG, 380, 250);
+        assert!(click(&fx, lay.page.0 + 5, lay.page.1 + 5) == 0 && popup().is_none(), "not on the page");
+        let (_, (tx0, ty, ..)) = lay.major.tabs[1];
+        assert_eq!(click(&fx, tx0 + 2, ty + 2), 1);
+        let list = popup().expect("the page list");
+        assert_eq!(list.owner, fx.nb);
+        assert_eq!(list.items.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), ["One", "Two"]);
+        fx.calls();
+        assert_eq!(fx.send(WM_SYSCOMMAND, u32::from(list.items[1].id), 0), 1);
+        fx.answer(|blk| blk.to_vec());
+        assert_eq!(fx.top(), b);
+        assert_eq!(fx.send(WM_SYSCOMMAND, 1, 0), 0, "no list is open");
+        assert_eq!(fx.top(), b);
     }
 
     #[test]

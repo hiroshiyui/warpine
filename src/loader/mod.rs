@@ -45,6 +45,7 @@ mod pm_slider;
 mod pm_circslider;
 mod pm_valueset;
 mod pm_notebook;
+mod pm_pagelist;
 mod pm_notice;
 mod pm_container;
 pub mod pm_drag;
@@ -76,6 +77,8 @@ pub mod pm_minmax;
 mod pm_syscommand;
 mod pm_sysmenu;
 mod pm_sysmodal;
+pub(crate) mod menu_layout;
+
 pub(crate) mod pm_menubar;
 pub(crate) mod pm_menuitems;
 mod pm_nextmenu;
@@ -1682,17 +1685,7 @@ impl Loader {
                 // Menu bar spans [y, y+cy] in OS/2 coords (y/cy from abs_rect).
                 if click_y >= y && click_y < y + cy {
                     // Click is in the menu bar — find which top-level item was hit.
-                    let mut item_x = x + MENU_BAR_ITEM_INSET;
-                    let mut hit_idx: Option<usize> = None;
-                    for (i, item) in items.iter().enumerate() {
-                        if item.style & MIS_SEPARATOR != 0 { continue; }
-                        let label_w = pm_types::menu_bar_item_width(&item.text, face);
-                        if click_x >= item_x && click_x < item_x + label_w {
-                            hit_idx = Some(i);
-                            break;
-                        }
-                        item_x += label_w;
-                    }
+                    let hit_idx = menu_layout::bar_layout(&items, face).at(click_x - x, y + cy - 1 - click_y);
                     // An item without a submenu is a command; "if the action
                     // bar item is not enabled, the user cannot display the
                     // submenu" (MM_ISITEMVALID).
@@ -1734,6 +1727,7 @@ impl Loader {
                                 }
                             }
                         }
+                        self.tell_lit_bar_item(hwnd);
                         // Repaint the menu bar (and dropdown if newly opened).
                         return self.dispatch_builtin_control(hwnd, WM_PAINT, 0, 0);
                     } else if open_item > 0 {
@@ -1746,7 +1740,7 @@ impl Loader {
                     // Click below the menu bar — check if it's in the open dropdown.
                     let idx = (open_item - 1) as usize;
                     if let Some(parent_item) = items.get(idx) {
-                        let drop_x = self.pulldown_x(&items, idx, x, face);
+                        let drop = self.pulldown_corner(&items, idx, (x, y, cy), face);
                         let chain = {
                             let wm = self.shared.window_mgr.lock_or_recover();
                             wm.get_window(hwnd).map(|w| pm_menubar::cascade_chain(&w.control_state)).unwrap_or_default()
@@ -1754,7 +1748,7 @@ impl Loader {
                         // The deepest open menu under the click (pm_menubar.rs):
                         // a row with a submenu opens or closes it, another
                         // row chooses.
-                        if let Some((depth, row)) = self.menu_row_at(hwnd, parent_item, &chain, (drop_x, y), (click_x, click_y)) {
+                        if let Some((depth, row)) = self.menu_row_at(hwnd, parent_item, &chain, drop, (click_x, click_y)) {
                             let level = pm_menubar::menu_at(parent_item, &chain, depth);
                             let Some(child) = row.and_then(|r| level?.children.get(r)) else { return ApiResult::Normal(0) };
                             // A conditional cascade's row chooses its default.

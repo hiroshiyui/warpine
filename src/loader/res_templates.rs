@@ -11,7 +11,7 @@
 // #[path] as bitmap.rs includes bitmap_codec.rs. Callers keep their names:
 // `pm_dialog`, `pm_types`, `pm_winmisc` and `pm_presparam` re-export.
 
-use super::constants::{MIS_END, MIS_SEPARATOR, MIS_SUBMENU};
+use super::constants::{MIS_BITMAP, MIS_END, MIS_SEPARATOR, MIS_SUBMENU};
 
 /// A string decoder: the bytes and the code page they are in.
 pub type Decode<'a> = &'a dyn Fn(&[u8], u32) -> String;
@@ -384,6 +384,29 @@ pub fn parse_presparams(block: &[u8]) -> Vec<(u32, Vec<u8>)> {
 
 // ── MENUTEMPLATE ─────────────────────────────────────────────────────────────
 
+/// What a menu item shows in place of its text: a `MIS_BITMAP` item's
+/// bitmap as it was when the menu was last shown, or what the owner drew
+/// for a `MIS_OWNERDRAW` one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuPicture {
+    pub w: u32,
+    pub h: u32,
+    /// 0x00RRGGBB, rows top down.
+    pub pels: std::sync::Arc<Vec<u32>>,
+    /// The `MIA_*` attributes the menu still shows itself: an owner clears
+    /// those it drew (`MIA_CHECKED`, `MIA_FRAMED`, `MIA_HILITED`).
+    pub shows: u16,
+    /// The bitmap it was taken from, and its state then.
+    pub from: (u32, u64),
+}
+
+impl MenuPicture {
+    /// A picture whose attributes the menu shows.
+    pub fn new(w: u32, h: u32, pels: Vec<u32>) -> MenuPicture {
+        MenuPicture { w, h, pels: std::sync::Arc::new(pels), shows: u16::MAX, from: (0, 0) }
+    }
+}
+
 /// A single item from a parsed OS/2 MENUTEMPLATE binary resource.
 ///
 /// Stored in `OS2Window::menu_items` for WC_MENU windows created by
@@ -398,18 +421,11 @@ pub struct MenuItem {
     pub text: String,
     /// Nested items for `MIS_SUBMENU` entries.
     pub children: Vec<MenuItem>,
-    /// What the owner drew for a `MIS_OWNERDRAW` pull-down item
-    /// (`pm_owner.rs`): the pull-down's inside × its row height
-    /// pels, rows top down; `None` = drawn as text.
-    pub image: Option<std::sync::Arc<Vec<u32>>>,
-    /// For an item with a submenu: the height of its pull-down's rows, as
-    /// the owner measured its `MIS_OWNERDRAW` items (`WM_MEASUREITEM`,
-    /// `pm_owner.rs`); 0 = not measured, the default height.
-    pub row_h: i32,
-    /// For an item with a submenu: the widest of its `MIS_OWNERDRAW` items,
-    /// as the owner measured them (`WM_MEASUREITEM`'s `rclItem.xRight`,
-    /// `pm_owner.rs`); 0 = not measured.
-    pub col_w: i32,
+    /// What it shows in place of its text; `None`: the text.
+    pub picture: Option<MenuPicture>,
+    /// The width and height the owner of a `MIS_OWNERDRAW` item answered
+    /// to `WM_MEASUREITEM`; `None`: not asked yet (`pm_owner.rs`).
+    pub measured: Option<(i32, i32)>,
     /// The item handle (`hItem`): a bitmap for `MIS_BITMAP`, the
     /// program's own value for `MIS_OWNERDRAW` (`MM_SETITEMHANDLE`); a WE
     /// program's is pointer-sized (ADR-0214).
@@ -424,6 +440,9 @@ const MENU_CODEPAGE: usize = 4;
 const MENU_COUNT: usize = 8;
 /// `afStyle`, `afAttribute`, `id`: the fixed part of an item.
 const MENU_ITEM_FIXED: usize = 6;
+/// The byte before a resource's number in place of a text, as in dialog
+/// templates.
+const RESOURCE_MARK: u8 = 0xFF;
 /// The deepest submenu nesting read; deeper submenus are left empty, so
 /// a hostile template cannot recurse without end.
 pub const MAX_MENU_DEPTH: usize = 16;
@@ -461,8 +480,18 @@ fn parse_menu_items(data: &[u8], offset: &mut usize, count: usize, codepage: u32
         let text = if style & MIS_SEPARATOR == 0 {
             let rest = data.get(*offset..).unwrap_or(&[]);
             let len = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
-            *offset += (len + 1).min(rest.len());
-            decode(&rest[..len], codepage)
+            match rest {
+                // A resource's number (`MIS_BITMAP`) may have a zero in it.
+                [RESOURCE_MARK, lo, hi, ..] if style & MIS_BITMAP != 0 => {
+                    let end = 3 + usize::from(rest.get(3) == Some(&0));
+                    *offset += end;
+                    format!("#{}", u16::from_le_bytes([*lo, *hi]))
+                }
+                _ => {
+                    *offset += (len + 1).min(rest.len());
+                    decode(&rest[..len], codepage)
+                }
+            }
         } else {
             String::new()
         };
@@ -479,7 +508,7 @@ fn parse_menu_items(data: &[u8], offset: &mut usize, count: usize, codepage: u32
             Vec::new()
         };
 
-        items.push(MenuItem { id, style, attr, text, children, image: None, row_h: 0, col_w: 0, handle: 0 });
+        items.push(MenuItem { id, style, attr, text, children, ..Default::default() });
         if use_count { remaining -= 1; }
         if is_last { break; }
     }

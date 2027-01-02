@@ -50,6 +50,7 @@
 //! `control_state[-2]` ([`MenuMode::encode`]), which the renderer draws.
 
 use super::constants::*;
+use super::menu_layout::{bar_layout, in_next_column, pulldown_layout};
 use super::pm_owner::{OwnerCall, OwnerCallKind, OwnerSetup};
 use super::pm_types::{MenuItem, OS2Message, WindowManager};
 use super::{Loader, MutexExt};
@@ -158,6 +159,9 @@ impl Path {
 /// `control_state` key of the pull-down row the pointer highlights
 /// (1-based; [`Loader::mouse_menu_hover`]).
 pub const HOVER_ROW_KEY: i32 = PRIVATE_KEY_BASE - 4;
+/// `control_state` key of the bar item (1-based) the owner last drew as
+/// lit, for `MIS_OWNERDRAW` ones.
+const LIT_ITEM_KEY: i32 = PRIVATE_KEY_BASE - 9;
 
 /// How far a cascade overlaps the pull-down it opens from (pels).
 pub const CASCADE_OVERLAP: i32 = 2;
@@ -249,14 +253,13 @@ impl Cascade {
 pub fn cascade_offset(at: (i32, i32), parent: &MenuItem, row: usize, frame: (i32, i32),
                       face: crate::gui::font::FontSpec) -> (i32, i32) {
     let Some(sub) = parent.children.get(row) else { return (0, 0) };
-    let (parent_w, sub_w) = (super::pm_types::pulldown_w(parent, face), super::pm_types::pulldown_w(sub, face));
-    let (right, left) = (parent_w - CASCADE_OVERLAP, sub_w - CASCADE_OVERLAP);
+    let (from, sub) = (pulldown_layout(parent, face), pulldown_layout(sub, face));
+    let item = from.items.get(row).copied().unwrap_or(crate::gui::damage::Rect::EMPTY);
+    let sub_w = sub.w;
+    // Beside the row's own column.
+    let (right, left) = (item.x1 - CASCADE_OVERLAP, sub_w - CASCADE_OVERLAP - item.x0);
     let dx = if at.0 + right + sub_w <= frame.0 || at.0 < left { right } else { -left };
-    // Its rows, the pad below them and the bottom edge (the renderer's
-    // pull-down height).
-    let h = sub.children.len() as i32 * sub.row_h(face) + MENU_BOTTOM_PAD + 1;
-    let top = at.1 + row as i32 * parent.row_h(face);
-    let dy = top.min(frame.1 - h).max(at.1) - at.1;
+    let dy = at.1.saturating_add(item.y0).min(frame.1 - sub.h).max(at.1) - at.1;
     (dx, dy)
 }
 
@@ -299,6 +302,9 @@ pub fn drawn_row(state: u32) -> Option<usize> {
 pub enum MenuKey {
     /// Stay in menu mode, in this state.
     Stay(MenuMode),
+    /// The same, in another column of the same menu: not past an end of
+    /// the bar.
+    Beside(MenuMode),
     /// Leave menu mode.
     Leave,
     /// Leave menu mode, choosing this item.
@@ -320,6 +326,12 @@ pub fn keeps_open(items: &[MenuItem], id: u16) -> bool {
                          || keeps_open(&i.children, id))
 }
 
+/// Whether the cursor stops at `item`: not at a menu's buttons
+/// (`MIS_BUTTONSEPARATOR`), which the pointer and their own key choose.
+fn cursor_stops(item: &MenuItem) -> bool {
+    selectable(item) && item.style & MIS_BUTTONSEPARATOR == 0
+}
+
 pub(super) fn selectable(item: &MenuItem) -> bool {
     item.style & (MIS_SEPARATOR | MIS_STATIC) == 0 && item.attr & MIA_DISABLED == 0
 }
@@ -336,12 +348,16 @@ fn first_row(item: &MenuItem) -> Option<usize> {
 fn step_in(items: &[MenuItem], from: usize, step: isize) -> usize {
     let n = items.len() as isize;
     (1..=n).map(|k| (from as isize + step * k).rem_euclid(n) as usize)
-        .find(|&i| selectable(&items[i]))
+        .find(|&i| cursor_stops(&items[i]))
         .unwrap_or(from)
 }
 
 fn first_selectable(items: &[MenuItem]) -> Option<usize> {
-    items.iter().position(selectable)
+    items.iter().position(cursor_stops)
+}
+
+fn last_selectable(items: &[MenuItem]) -> Option<usize> {
+    items.iter().rposition(cursor_stops)
 }
 
 fn mnemonic_of(items: &[MenuItem], ch: char) -> Option<usize> {
@@ -363,7 +379,7 @@ fn enter_item(items: &[MenuItem], item: usize) -> MenuKey {
 /// last item when they came from the end (`last`), else at its first, with
 /// its pull-down open when `dropped`.
 pub(super) fn ended_mode(items: &[MenuItem], last: bool, dropped: bool) -> Option<MenuMode> {
-    let item = if last { items.iter().rposition(selectable) } else { first_selectable(items) }?;
+    let item = if last { last_selectable(items) } else { first_selectable(items) }?;
     Some(MenuMode { item, row: first_row(&items[item]).filter(|_| dropped), sub: Path::EMPTY })
 }
 
@@ -390,6 +406,9 @@ pub fn menu_key(items: &[MenuItem], mode: MenuMode, vk: u32, ch: Option<char>) -
     match (mode.row, vk) {
         (_, VK_F10) => MenuKey::Leave,
         (Some(row), VK_RIGHT) if has_cascade(row) => open(row),
+        // Right and Left go from column to column first.
+        (Some(row), VK_LEFT | VK_RIGHT) if let Some(row) = in_next_column(&bar.children, row, vk == VK_LEFT, cursor_stops) =>
+            MenuKey::Beside(MenuMode { row: Some(row), ..mode }),
         (_, VK_LEFT) => along(-1),
         (_, VK_RIGHT) => along(1),
         (None, VK_ESC) => MenuKey::Leave,
@@ -401,7 +420,7 @@ pub fn menu_key(items: &[MenuItem], mode: MenuMode, vk: u32, ch: Option<char>) -
         }
         (Some(_), VK_HOME) => MenuKey::Stay(MenuMode { row: first_selectable(&bar.children), ..mode }),
         (Some(_), VK_END) => MenuKey::Stay(MenuMode {
-            row: bar.children.iter().rposition(selectable).or(mode.row), ..mode
+            row: last_selectable(&bar.children).or(mode.row), ..mode
         }),
         (Some(row), VK_ENTER | VK_NEWLINE) if has_cascade(row) => open(row),
         (Some(row), VK_ENTER | VK_NEWLINE) => match bar.children.get(row) {
@@ -453,12 +472,14 @@ fn cascade_key(bar: &MenuItem, mode: MenuMode, row: usize, vk: u32, ch: Option<c
     };
     match vk {
         VK_F10 => MenuKey::Leave,
-        VK_LEFT | VK_ESC => close,
         VK_RIGHT if can_open(sub) => open(sub),
+        VK_LEFT | VK_RIGHT if let Some(s) = in_next_column(items, sub, vk == VK_LEFT, cursor_stops) =>
+            MenuKey::Beside(MenuMode { sub: mode.sub.with_last(s), ..mode }),
+        VK_LEFT | VK_ESC => close,
         VK_RIGHT => along(1),
         VK_DOWN | VK_UP => stay(step_in(items, sub, if vk == VK_DOWN { 1 } else { -1 })),
         VK_HOME => stay(first_selectable(items).unwrap_or(sub)),
-        VK_END => stay(items.iter().rposition(selectable).unwrap_or(sub)),
+        VK_END => stay(last_selectable(items).unwrap_or(sub)),
         VK_ENTER | VK_NEWLINE => choose(sub),
         _ => match ch.and_then(|ch| mnemonic_of(items, ch)) {
             Some(i) => choose(i),
@@ -510,10 +531,15 @@ fn highlighted(items: &[MenuItem], mode: MenuMode) -> Option<&MenuItem> {
 /// `MIS_OWNERDRAW` items are measured (`WM_MEASUREITEM`) the first time,
 /// then drawn (`WM_DRAWITEM`).
 pub fn pulldown_owner_calls(parent: &MenuItem) -> Vec<OwnerCallKind> {
-    let drawn: Vec<u16> = parent.children.iter().filter(|c| c.style & MIS_OWNERDRAW != 0).map(|c| c.id).collect();
-    let measure = parent.row_h == 0;
-    drawn.iter().filter(|_| measure).map(|&id| OwnerCallKind::MeasureMenuItem { id })
-        .chain(drawn.iter().map(|&id| OwnerCallKind::DrawMenuItem { id, hilite: None }))
+    list_owner_calls(&parent.children)
+}
+
+/// [`pulldown_owner_calls`] of the `items` of a menu: a bar's or a pop-up
+/// menu's own.
+pub fn list_owner_calls(items: &[MenuItem]) -> Vec<OwnerCallKind> {
+    let drawn = || items.iter().filter(|c| c.style & MIS_OWNERDRAW != 0);
+    drawn().filter(|c| c.measured.is_none()).map(|c| OwnerCallKind::MeasureMenuItem { id: c.id })
+        .chain(drawn().map(|c| OwnerCallKind::DrawMenuItem { id: c.id, hilite: None }))
         .collect()
 }
 
@@ -581,7 +607,8 @@ impl Loader {
         let menu = call.control;
         let (owner, wnd_proc) = self.menu_owner(menu);
         if wnd_proc == 0 || owner == 0 {
-            if let OwnerCallKind::MenuSelect { post: Some((msg, mp1, mp2)), .. } = call.kind {
+            if let OwnerCallKind::MenuSelect { id, post: Some((msg, mp1, mp2)) } = call.kind {
+                self.shared.window_mgr.lock_or_recover().single_choice(menu, id);
                 self.post_menu_command(menu, msg, mp1, mp2);
             }
             return OwnerSetup::Skip;
@@ -643,6 +670,24 @@ impl Loader {
             set_cascade_chain(&mut w.control_state, &[]);
             w.control_state.remove(&HOVER_ROW_KEY);
         }
+        self.tell_lit_bar_item(menu);
+    }
+
+    /// The bar item of `menu` that is lit has changed, perhaps: the owner
+    /// draws what it drew again, in its new state.
+    pub(super) fn tell_lit_bar_item(&self, menu: u32) {
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let Some(w) = wm.get_window_mut(menu) else { return };
+        let state = |k| w.control_state.get(&k).copied().unwrap_or(0);
+        let lit = drawn_item(draw_state(state(OPEN_ITEM_KEY), state(MENU_MODE_KEY), 0)).map_or(0, |i| i as u32 + 1);
+        let before = state(LIT_ITEM_KEY);
+        if lit == before { return; }
+        w.control_state.insert(LIT_ITEM_KEY, lit);
+        let drawn = |at: u32| w.menu_items.get((at as usize).checked_sub(1)?).filter(|i| i.style & MIS_OWNERDRAW != 0).map(|i| i.id);
+        for (id, on) in [(drawn(before), false), (drawn(lit), true)] {
+            let Some(id) = id else { continue };
+            wm.queue_owner_call(OwnerCall { control: menu, kind: OwnerCallKind::DrawMenuItem { id, hilite: Some(on) } });
+        }
     }
 
     /// The pointer moved to `(px, py)` (frame coordinates, y up) over
@@ -659,18 +704,18 @@ impl Loader {
     /// sends `WM_INITMENU` first. Elsewhere, or over a separator or a
     /// disabled item, nothing changes.
     pub(super) fn mouse_menu_hover(&self, menu: u32, px: i32, py: i32) {
-        let (items, open, hover, chain, (x, y), face) = {
+        let (items, open, hover, chain, (x, y, cy), face) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let Some(w) = wm.get_window(menu) else { return };
             let ul = |k| w.control_state.get(&k).copied().unwrap_or(0);
-            let (ax, ay, _, _) = wm.get_abs_rect_in_frame(menu);
-            (w.menu_items.clone(), ul(OPEN_ITEM_KEY), ul(HOVER_ROW_KEY), cascade_chain(&w.control_state), (ax, ay),
+            let (ax, ay, _, acy) = wm.get_abs_rect_in_frame(menu);
+            (w.menu_items.clone(), ul(OPEN_ITEM_KEY), ul(HOVER_ROW_KEY), cascade_chain(&w.control_state), (ax, ay, acy),
              wm.menu_face(menu))
         };
         let stop_waiting = || { self.shared.window_mgr.lock_or_recover().menu_hover_wait = None; };
         let Some(parent) = (open as usize).checked_sub(1).and_then(|i| items.get(i)) else { return stop_waiting() };
-        let drop_x = self.pulldown_x(&items, open as usize - 1, x, face);
-        let Some((depth, Some(row))) = self.menu_row_at(menu, parent, &chain, (drop_x, y), (px, py)) else { return stop_waiting() };
+        let drop = self.pulldown_corner(&items, open as usize - 1, (x, y, cy), face);
+        let Some((depth, Some(row))) = self.menu_row_at(menu, parent, &chain, drop, (px, py)) else { return stop_waiting() };
         let Some(level_menu) = menu_at(parent, &chain, depth) else { return stop_waiting() };
         // The delays count only while button 1 is down (the PM Reference:
         // "when the button is already down as the pointer moves").
@@ -757,12 +802,12 @@ impl Loader {
         self.queue_menu_calls(menu, calls);
     }
 
-    /// The left edge (frame coordinates) of bar item `index`'s pull-down,
-    /// for a menu bar whose left edge is at `x` and items in `face`.
-    pub(super) fn pulldown_x(&self, items: &[MenuItem], index: usize, x: i32, face: crate::gui::font::FontSpec) -> i32 {
-        x + MENU_BAR_ITEM_INSET + items.iter().take(index)
-            .filter(|i| i.style & MIS_SEPARATOR == 0)
-            .map(|i| super::pm_types::menu_bar_item_width(&i.text, face)).sum::<i32>()
+    /// The top-left corner (frame coordinates, y up) of bar item `index`'s
+    /// pull-down, below the whole bar, whose bottom-left corner is at
+    /// `(x, y)`, `cy` high, its items in `face`.
+    pub(super) fn pulldown_corner(&self, items: &[MenuItem], index: usize, (x, y, _): (i32, i32, i32),
+                                  face: crate::gui::font::FontSpec) -> (i32, i32) {
+        (x + bar_layout(items, face).items.get(index).map_or(0, |r| r.x0), y)
     }
 
     /// What lies under `(px, py)` (frame coordinates, y up) of `menu`'s
@@ -774,13 +819,10 @@ impl Loader {
                               (px, py): (i32, i32)) -> Option<(usize, Option<usize>)> {
         let face = self.shared.window_mgr.lock_or_recover().menu_face(menu);
         let row_at = |p: &MenuItem, left: i32, top: i32| -> Option<Option<usize>> {
-            let h = p.row_h(face);
-            let bottom = top - p.children.len() as i32 * h;
-            if h <= 0 || px < left || px >= left + super::pm_types::pulldown_w(p, face) || py >= top || py < bottom {
-                return None;
-            }
-            let r = ((top - 1 - py) / h) as usize;
-            Some(p.children.get(r).filter(|c| selectable(c)).map(|_| r))
+            let l = pulldown_layout(p, face);
+            let (x, y) = (px - left, top - 1 - py);
+            if x < 0 || y < 0 || x >= l.w || y >= l.h { return None; }
+            Some(l.at(x, y).filter(|&r| p.children.get(r).is_some_and(selectable)))
         };
         let places = self.open_cascades(menu, parent, chain, drop);
         for (k, &(left, top, m)) in places.iter().enumerate().rev() {
@@ -880,6 +922,7 @@ impl Loader {
             let frame = wm.find_frame_for_hwnd(menu);
             wm.mark_dirty(frame);
         }
+        self.tell_lit_bar_item(menu);
     }
 
     /// `MM_STARTMENUMODE` to menu `menu` (or `SC_APPMENU` to its frame):
@@ -975,7 +1018,7 @@ impl Loader {
         let Some(i) = mnemonic_of(&items, ch) else { return false };
         self.end_menu_mode(menu, true);
         match enter_item(&items, i) {
-            MenuKey::Stay(m) => self.set_menu_mode(menu, Some(m)),
+            MenuKey::Stay(m) | MenuKey::Beside(m) => self.set_menu_mode(menu, Some(m)),
             MenuKey::Choose(item) => self.choose_from_bar(menu, item, false),
             MenuKey::Leave => {}
         }
@@ -1078,6 +1121,7 @@ impl Loader {
                 Some(previous) => self.ask_next_menu(menu, previous),
                 None => self.set_menu_mode(menu, Some(m)),
             },
+            MenuKey::Beside(m) => self.set_menu_mode(menu, Some(m)),
             MenuKey::Leave => self.set_menu_mode(menu, None),
             MenuKey::Choose(item) => {
                 // WM_MENUSELECT(TRUE) first; its reply decides the post.
@@ -1153,7 +1197,7 @@ mod tests {
 
     fn item(id: u16, text: &str, children: Vec<MenuItem>) -> MenuItem {
         MenuItem { id, style: MIS_TEXT | if children.is_empty() { 0 } else { MIS_SUBMENU }, attr: 0,
-                   text: text.into(), children, image: None, row_h: 0, col_w: 0, handle: 0 }
+                   text: text.into(), children, ..Default::default() }
     }
 
     fn bar() -> Vec<MenuItem> {
@@ -1188,6 +1232,29 @@ mod tests {
     }
 
     fn sub(item: usize, row: usize, sub: usize) -> MenuMode { MenuMode { item, row: Some(row), sub: Path::of(&[sub]) } }
+
+    /// Right and Left go through a menu's columns before they leave it, and
+    /// no key but its own goes to a button.
+    #[test]
+    fn the_keys_go_through_the_columns() {
+        let mut b = cascading();
+        for (at, style) in [(0, MIS_BREAK), (1, MIS_BUTTONSEPARATOR)] {
+            let mut more = item(50 + at as u16, if at == 0 { "~Column" } else { "~Button" }, vec![]);
+            more.style |= style;
+            b[0].children.push(more);
+        }
+        assert_eq!(menu_key(&b, at(0, Some(0)), VK_RIGHT, None), MenuKey::Beside(at(0, Some(1))));
+        assert_eq!(menu_key(&b, at(0, Some(1)), VK_RIGHT, None), MenuKey::Stay(at(1, Some(0))), "past the last column");
+        assert_eq!(menu_key(&b, at(0, Some(1)), VK_LEFT, None), MenuKey::Beside(at(0, Some(0))));
+        assert_eq!(menu_key(&b, at(0, Some(1)), VK_DOWN, None), MenuKey::Stay(at(0, Some(0))), "not to the button");
+        assert_eq!(menu_key(&b, at(0, Some(0)), VK_END, None), MenuKey::Stay(at(0, Some(1))));
+        assert_eq!(menu_key(&b, at(0, Some(0)), 0, Some('b')), MenuKey::Choose(MenuItemRef { id: 51, style: MIS_TEXT | MIS_BUTTONSEPARATOR }));
+        // In a cascade.
+        b[1].children[1].children[1].style |= MIS_BREAK;
+        assert_eq!(menu_key(&b, sub(1, 1, 0), VK_RIGHT, None), MenuKey::Beside(sub(1, 1, 1)));
+        assert_eq!(menu_key(&b, sub(1, 1, 1), VK_LEFT, None), MenuKey::Beside(sub(1, 1, 0)));
+        assert_eq!(menu_key(&b, sub(1, 1, 0), VK_LEFT, None), MenuKey::Stay(at(1, Some(1))), "closes it");
+    }
 
     #[test]
     fn cascades_open_move_choose_and_close() {
@@ -1232,10 +1299,11 @@ mod tests {
                    "the second level asks its owner first");
         assert_eq!(highlighted(&b, deep(&[2, 1])).map(|i| i.id), Some(47));
         let view = &b[1];
+        let row = crate::loader::pm_types::pulldown_row_h(crate::gui::font::FontSpec::system());
         let places = cascade_places(view, &deep(&[2, 1]).chain(), (50, 40), (640, 480), crate::gui::font::FontSpec::system());
         let w = MENU_DROPDOWN_W - CASCADE_OVERLAP;
         assert_eq!(places.iter().map(|(at, m)| (*at, m.id)).collect::<Vec<_>>(),
-                   vec![((50 + w, 40 + view.row_h(crate::gui::font::FontSpec::system())), 42), ((50 + 2 * w, 40 + view.row_h(crate::gui::font::FontSpec::system()) + 2 * view.children[1].row_h(crate::gui::font::FontSpec::system())), 45)]);
+                   vec![((50 + w, 40 + row), 42), ((50 + 2 * w, 40 + row + 2 * row), 45)]);
         assert_eq!(menu_at(view, &deep(&[2, 1]).chain(), 2).map(|m| m.id), Some(45));
     }
 
@@ -1252,11 +1320,12 @@ mod tests {
     fn a_cascade_opens_beside_its_row_inside_the_frame() {
         let b = cascading();
         let view = &b[1];
-        let (w, rh) = (MENU_DROPDOWN_W - CASCADE_OVERLAP, view.row_h(crate::gui::font::FontSpec::system()));
+        let row = crate::loader::pm_types::pulldown_row_h(crate::gui::font::FontSpec::system());
+        let (w, rh) = (MENU_DROPDOWN_W - CASCADE_OVERLAP, row);
         assert_eq!(cascade_offset((50, 40), view, 1, (640, 480), crate::gui::font::FontSpec::system()), (w, rh), "right, level with its row");
         assert_eq!(cascade_offset((500, 40), view, 1, (640, 480), crate::gui::font::FontSpec::system()), (-w, rh), "left without room on the right");
         // Its height: two rows, the pad below them and the bottom edge.
-        let h = 2 * view.children[1].row_h(crate::gui::font::FontSpec::system()) + MENU_BOTTOM_PAD + 1;
+        let h = 2 * row + MENU_BOTTOM_PAD + 1;
         assert_eq!(cascade_offset((50, 40), view, 1, (640, 40 + rh + h - 5), crate::gui::font::FontSpec::system()), (w, rh - 5),
                    "moved up to stay inside the frame");
         assert_eq!(cascade_offset((50, 40), view, 1, (640, 41), crate::gui::font::FontSpec::system()), (w, 0), "but never above the pull-down");
@@ -1654,10 +1723,10 @@ mod tests {
                 id: 200, style: MIS_TEXT | MIS_SUBMENU, attr: 0,
                 text: "~File".to_string(),
                 children: vec![
-                    MenuItem { id: 201, style: MIS_TEXT, attr: 0, text: "~About".to_string(), children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 },
-                    MenuItem { id: 202, style: exit_style, attr: exit_attr, text: "Exit".to_string(), children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 },
+                    MenuItem { id: 201, style: MIS_TEXT, attr: 0, text: "~About".to_string(), children: vec![], ..Default::default() },
+                    MenuItem { id: 202, style: exit_style, attr: exit_attr, text: "Exit".to_string(), children: vec![], ..Default::default() },
                 ],
-                image: None, row_h: 0, col_w: 0, handle: 0,
+                ..Default::default()
             };
             wm.get_window_mut(menu).unwrap().menu_items = vec![file_item];
             (frame, menu, client, hmq)

@@ -292,11 +292,13 @@ impl WindowManager {
     }
 
     /// Frame `frame`'s menu bar height with a menu (else 0): it grows with
-    /// the menu's font (round eight P1).
+    /// the menu's font (round eight P1), its items' pictures and its rows.
     pub fn frame_menu_h(&self, frame: u32) -> i32 {
         let Some(w) = self.get_window(frame) else { return 0 };
         if w.menu_hwnd == 0 { return 0; }
-        super::constants::menu_bar_height_for(self.menu_face(w.menu_hwnd).px)
+        let face = self.menu_face(w.menu_hwnd);
+        let items = self.get_window(w.menu_hwnd).map_or(&[][..], |m| &m.menu_items);
+        super::menu_layout::bar_layout(items, face).h
     }
 
     /// The face pop-up menu `menu` (`WinPopupMenu`) draws its items in:

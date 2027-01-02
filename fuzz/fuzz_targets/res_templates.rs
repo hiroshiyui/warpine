@@ -12,6 +12,7 @@ use libfuzzer_sys::fuzz_target;
 /// items, with the same values. The parser is included at the root, so its
 /// `super::` is the root too.
 mod constants {
+    pub const MIS_BITMAP: u16 = 0x0002;
     pub const MIS_SEPARATOR: u16 = 0x0004;
     pub const MIS_SUBMENU: u16 = 0x0010;
     pub const MIS_END: u16 = 0x8000;

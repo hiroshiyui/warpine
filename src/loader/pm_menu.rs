@@ -10,7 +10,7 @@ use super::guest_ptr::GuestPtr;
 use super::mutex_ext::MutexExt;
 use super::pm_types::MenuItem;
 use super::ApiResult;
-use crate::lx::header::RT_MENU;
+use crate::lx::header::{RT_BITMAP, RT_MENU};
 
 /// A `WinCreateMenu` template's size field below a header (10 bytes)
 /// reads 4096 bytes; no template is read past 64 KB.
@@ -62,7 +62,12 @@ impl super::Loader {
         let res = u16::try_from(id_menu).ok().and_then(|id| self.shared.resource_mgr.lock_or_recover().find(hmod, RT_MENU, id));
         match res {
             Some((guest_addr, size)) => {
-                let parsed = self.parse_menu_template(guest_addr, size);
+                let mut parsed = self.parse_menu_template(guest_addr, size);
+                // A `MIS_BITMAP` item's text names a bitmap of the module.
+                super::pm_menuitems::each_picture(&mut parsed, &mut |item| {
+                    let Some(id) = super::pm_static::resource_id(&item.text) else { return };
+                    if let Some(hbm) = self.named_picture(RT_BITMAP, hmod, id) { item.handle = u64::from(hbm); }
+                });
                 debug!("  [VCPU {}] RT_MENU id={}: parsed {} top-level items",
                        vcpu_id, id_menu, parsed.len());
                 Some(parsed)
@@ -214,6 +219,55 @@ mod tests {
         assert_eq!(parse(&menu(850)), "éá");
         loader.shared.active_codepage.store(932, Ordering::Relaxed);
         assert_eq!(parse(&menu(0)), "あ", "codepage 0: the process codepage");
+    }
+
+    /// A `MIS_BITMAP` item of a template shows the bitmap resource its text
+    /// names, as `"#1"` or by the number after a byte 0xFF, of the menu's
+    /// own module. Deleting an item leaves the bitmap to the others.
+    #[test]
+    fn a_templates_bitmap_items_show_the_bitmaps_of_their_module() {
+        use super::super::constants::*;
+        use super::super::managers::EXE_RESOURCE_MODULE;
+        use crate::lx::header::{RT_BITMAP, RT_MENU};
+        let l = Loader::new_mock();
+        let (frame, _, _, _) = window_with_entry(&l);
+        // A 1×1 24-bit bitmap, and a template of four items.
+        let mut bitmap = BFT_BMAP.to_le_bytes().to_vec();
+        bitmap.extend([0u8; 8]);
+        bitmap.extend(30u32.to_le_bytes());
+        bitmap.extend(16u32.to_le_bytes());
+        for v in [1u32, 1] { bitmap.extend(v.to_le_bytes()); }
+        for v in [1u16, 24] { bitmap.extend(v.to_le_bytes()); }
+        bitmap.extend([0, 0, 0xFF, 0]);
+        let mut menu = vec![0u8; 10];
+        menu[8] = 4;
+        for (id, style, text) in [(1u16, MIS_BITMAP, &b"#1\0"[..]), (2, MIS_BITMAP, &[0xFF, 1, 0, 0]), (3, MIS_BITMAP, b"#9\0"), (4, MIS_TEXT, b"#1\0")] {
+            for v in [style, 0, id] { menu.extend(v.to_le_bytes()); }
+            menu.extend(text);
+        }
+        let dll = 9;
+        l.guest_write_bytes(0x5000, &bitmap).unwrap();
+        l.guest_write_bytes(0x5100, &menu).unwrap();
+        {
+            let mut res = l.shared.resource_mgr.lock_or_recover();
+            res.add(dll, RT_BITMAP, 1, 0x5000, bitmap.len() as u32);
+            for module in [dll, EXE_RESOURCE_MODULE] { res.add(module, RT_MENU, 7, 0x5100, menu.len() as u32); }
+        }
+        let shown = |items: &[crate::loader::MenuItem]| items.iter().map(|i| i.picture.as_ref().map(|p| p.pels[0])).collect::<Vec<_>>();
+        let of = |module| {
+            let items = l.load_menu_resource(module, 7, 1).unwrap();
+            let h = l.create_menu_window(1, frame, items);
+            l.attach_menu_to_frame(frame, h);
+            (h, shown(&l.shared.window_mgr.lock_or_recover().get_window(h).unwrap().menu_items))
+        };
+        let (menu, pictures) = of(dll);
+        assert_eq!(pictures, [Some(0x00FF_0000), Some(0x00FF_0000), None, None]);
+        assert_eq!(of(0).1, [None; 4], "the executable has no such bitmap");
+        let mut vcpu = MockVcpu::new();
+        call_pmwin(&l, &mut vcpu, 920, &[menu, MM_DELETEITEM, 1, 0]);
+        let mut wm = l.shared.window_mgr.lock_or_recover();
+        wm.take_menu_pictures(menu);
+        assert_eq!(shown(&wm.get_window(menu).unwrap().menu_items)[0], Some(0x00FF_0000), "item 2 keeps it");
     }
 
     /// Replacing a frame's menu as the PM reference describes: WinLoadMenu /

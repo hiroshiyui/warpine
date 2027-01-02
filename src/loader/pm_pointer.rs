@@ -721,7 +721,7 @@ impl super::Loader {
     /// `WM_CONTROLPOINTER` whether it wants another (pm_owner.rs). No-op for
     /// windows that are not controls.
     pub(super) fn control_mouse_pointer(&self, hwnd: u32, class: &str) {
-        let Some(sptr) = control_sptr(class) else { return };
+        let Some(sptr) = self.container_pointer(hwnd).or_else(|| control_sptr(class)) else { return };
         let hptr = PointerManager::system_handle(sptr);
         {
             let mut mgr = self.shared.pointers.lock_or_recover();
