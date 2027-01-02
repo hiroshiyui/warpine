@@ -874,6 +874,14 @@ impl super::Loader {
                 // WinLockWindowUpdate(HWND hwndDesktop, HWND hwndLockUpdate) -> BOOL (pm_paint.rs)
                 self.win_lock_window_update(vcpu_id, read_stack(4), read_stack(8))
             }
+            1000 => {
+                // WinQueryVisibleRegion(HWND hwnd, HRGN hrgn) -> ULONG (pm_visregion.rs)
+                self.win_query_visible_region(vcpu_id, read_stack(4), read_stack(8))
+            }
+            1001 => {
+                // WinSetVisibleRegionNotify(HWND hwnd, BOOL fEnable) -> BOOL
+                self.win_set_visible_region_notify(vcpu_id, read_stack(4), read_stack(8) != 0)
+            }
             736 => {
                 // WinEnableWindowUpdate(HWND hwnd, BOOL fEnable) (pm_paint_style.rs)
                 self.win_enable_window_update(vcpu_id, read_stack(4), read_stack(8) != 0)

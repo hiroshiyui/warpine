@@ -19,12 +19,16 @@ static void regions(HPS hps)
     P(WinValidateRegion, PMERR_INV_HRGN, "no such region", !WinValidateRegion(client, (HRGN)BAD, FALSE));
     P(WinQueryUpdateRegion, PMERR_INVALID_HWND, "no such window", WinQueryUpdateRegion(BAD_HWND, region) == RGN_ERROR);
     P(WinQueryUpdateRegion, PMERR_INV_HRGN, "no such region", WinQueryUpdateRegion(client, (HRGN)BAD) == RGN_ERROR);
+    P(WinQueryVisibleRegion, PMERR_INVALID_HWND, "no such window", WinQueryVisibleRegion(BAD_HWND, region) == RGN_ERROR);
+    P(WinQueryVisibleRegion, PMERR_INV_HRGN, "no such region", WinQueryVisibleRegion(client, (HRGN)BAD) == RGN_ERROR);
+    P(WinSetVisibleRegionNotify, PMERR_INVALID_HWND, "no such window", !WinSetVisibleRegionNotify(BAD_HWND, TRUE));
     P(WinScrollWindow, PMERR_INV_HRGN, "no such region", WinScrollWindow(client, 1, 0, NULL, NULL, (HRGN)BAD, NULL, 0) == RGN_ERROR);
 
     needs("a clip region", GpiSetClipRegion(hps, clip, &old) != RGN_ERROR);
     P(WinInvalidateRegion, PMERR_HRGN_BUSY, "it clips a space", !WinInvalidateRegion(client, clip, FALSE));
     P(WinValidateRegion, PMERR_HRGN_BUSY, "it clips a space", !WinValidateRegion(client, clip, FALSE));
     P(WinQueryUpdateRegion, PMERR_HRGN_BUSY, "it clips a space", WinQueryUpdateRegion(client, clip) == RGN_ERROR);
+    P(WinQueryVisibleRegion, PMERR_HRGN_BUSY, "it clips a space", WinQueryVisibleRegion(client, clip) == RGN_ERROR);
     P(WinScrollWindow, PMERR_HRGN_BUSY, "it clips a space", WinScrollWindow(client, 1, 0, NULL, NULL, clip, NULL, 0) == RGN_ERROR);
     GpiSetClipRegion(hps, NULLHANDLE, &old);
     GpiDestroyRegion(hps, clip);

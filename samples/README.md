@@ -765,7 +765,8 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   a hidden or destroyed child is painted over, `WS_CLIPCHILDREN`, `WS_CLIPSIBLINGS` and `WinGetClipPS` keep drawing out, empty rectangles, a presentation space given to `WinBeginPaint`, `WinScrollWindow` and `WinDrawBitmap`'s flags, all read back with `GpiQueryPel`.
 - **pm_place_test** — What windows are asked and told when they are placed (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
   every message about places goes into one log, compared with what the messages' pages say: `WM_ADJUSTWINDOWPOS` and `WM_CALCVALIDRECTS` before, `WM_WINDOWPOSCHANGED`, `WM_SIZE`, `WM_SHOW` and `WM_MOVE` before the call returns;
-  what each `CVR_` answer keeps of the picture, a subclassed frame maximized and restored, and owned frames that move with their owner.
+  what each `CVR_` answer keeps of the picture, a subclassed frame maximized and restored, and owned frames that move with their owner;
+  the visible region of a window, and `WM_VRNDISABLED` and `WM_VRNENABLED` when it changes.
 - **pm_clipshare_test** — The clipboard belongs to the session (ADR-0249), as a 32-bit and as a WE program (`we.mk`):
   the program starts itself a second time; a text of 100000 characters, a bitmap and a format of its own reach the other program;
   data promised for later (`WM_RENDERFMT`, `WM_RENDERALLFMTS`), `WinOpenClipbrd` waiting for the other, `WM_DESTROYCLIPBOARD` to the owner and `WM_DRAWCLIPBOARD` to the viewer before the call returns.

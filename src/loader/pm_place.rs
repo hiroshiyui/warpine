@@ -121,8 +121,9 @@ struct Owed {
 pub struct PlaceState {
     owed: HashMap<u32, Owed>,
     next: u64,
-    /// How many of them a thread's call is to tell. Read without the window
-    /// manager's lock at the end of every call.
+    /// How many of them a thread's call is to tell, with the windows told of
+    /// their visible region, which any call may change. Read without the
+    /// window manager's lock at the end of every call.
     to_tell: Arc<AtomicU32>,
     /// The size a window had when its frame was minimized, by which its
     /// children follow when it is a window again.
@@ -130,6 +131,8 @@ pub struct PlaceState {
     /// Standard frames made without a place that nobody has sized yet, with
     /// their number in the shell's cascade.
     unplaced: Vec<(u32, usize)>,
+    /// The windows told of their visible region (`pm_visregion.rs`).
+    pub(super) watched: super::pm_visregion::Watched,
 }
 
 /// A message a change of place owes a window.
@@ -143,6 +146,8 @@ pub enum PlaceMsg {
     Shown(bool),
     /// `WM_MOVE`.
     Moved,
+    /// `WM_VRNDISABLED` or `WM_VRNENABLED` (`pm_visregion.rs`) and its mp1.
+    Region(u32, u32),
 }
 
 /// [`PlaceMsg`] `what` owed window `hwnd`.
@@ -234,8 +239,8 @@ impl WindowManager {
         Some(Place { at: WinRect { x: w.x, y: w.y, cx: w.cx, cy: w.cy }, shown: self.ws_visible(hwnd) })
     }
 
-    fn recount_places(&self) {
-        let n = self.place.owed.values().filter(|o| o.by != ITS_THREAD).count();
+    pub(super) fn recount_places(&self) {
+        let n = self.place.owed.values().filter(|o| o.by != ITS_THREAD).count() + self.place.watched.len();
         self.place.to_tell.store(n as u32, Ordering::Relaxed);
     }
 
@@ -325,7 +330,13 @@ impl WindowManager {
         }
         self.recount_places();
         notes.extend(moved);
+        notes.extend(self.region_notes());
         notes
+    }
+
+    /// What the windows that asked are to be told of their visible regions.
+    fn region_notes(&mut self) -> Vec<PlaceNote> {
+        self.owed_regions().into_iter().map(|(hwnd, msg, mp1)| PlaceNote { hwnd, what: PlaceMsg::Region(msg, mp1), waits: false }).collect()
     }
 
     /// What is owed `hwnd` itself (into `notes`), and the windows that hear
@@ -361,11 +372,12 @@ impl WindowManager {
 
     /// What is owed `hwnd` on its own thread, taken.
     fn placed_notes(&mut self, hwnd: u32) -> Vec<PlaceNote> {
-        if self.place.owed.get(&hwnd).is_none_or(|o| o.by != ITS_THREAD) { return Vec::new(); }
-        let Some(o) = self.place.owed.remove(&hwnd) else { return Vec::new() };
+        if self.place.owed.get(&hwnd).is_none_or(|o| o.by != ITS_THREAD) { return self.region_notes(); }
+        let Some(o) = self.place.owed.remove(&hwnd) else { return self.region_notes() };
         let (mut notes, mut moved) = (Vec::new(), Vec::new());
         self.place_notes(hwnd, &o, &mut notes, &mut moved);
         notes.extend(moved);
+        notes.extend(self.region_notes());
         notes
     }
 
@@ -386,6 +398,7 @@ impl WindowManager {
         self.place.owed.retain(|h, _| !gone(h));
         self.place.before_minimized.retain(|h, _| !gone(h));
         self.place.unplaced.retain(|(h, _)| !gone(h));
+        self.place.watched.forget(gone);
         self.recount_places();
     }
 
@@ -823,13 +836,14 @@ impl Loader {
                 let (pfn, to) = wm.message_route(hwnd, WM_SHOW, u32::from(on));
                 (pfn != 0).then(|| CallStep::send(pfn, to, WM_SHOW, u32::from(on), 0))
             }
-            PlaceMsg::Moved if pfn != 0 => {
+            PlaceMsg::Moved | PlaceMsg::Region(..) if pfn != 0 => {
+                let (msg, mp1) = if let PlaceMsg::Region(msg, mp1) = what { (msg, mp1) } else { (WM_MOVE, 0) };
                 let own = super::interrupt::own_vcpu().and_then(|tid| wm.thread_queue(tid));
                 if !waits && wm.find_hmq_for_hwnd(hwnd) != own {
-                    wm.post_msg(hwnd, WM_MOVE, 0, 0);
+                    wm.post_msg(hwnd, msg, mp1, 0);
                     return None;
                 }
-                Some(CallStep::send(pfn, hwnd, WM_MOVE, 0, 0))
+                Some(CallStep::send(pfn, hwnd, msg, mp1, 0))
             }
             _ => None,
         }
@@ -933,6 +947,7 @@ pub(crate) mod tests {
                     PlaceMsg::Sized { old, new } => all.push((hwnd, WM_SIZE, pack_size(old), pack_size(new))),
                     PlaceMsg::Shown(on) => all.push((wm.frame_msg_target(hwnd), WM_SHOW, u32::from(on), 0)),
                     PlaceMsg::Moved => all.push((hwnd, WM_MOVE, 0, 0)),
+                    PlaceMsg::Region(msg, mp1) => all.push((hwnd, msg, mp1, 0)),
                 }
             }
         }

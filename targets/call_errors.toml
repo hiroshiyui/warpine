@@ -1338,7 +1338,7 @@ PMERR_INVALID_HWND = "own: no such window"
 PMERR_INVALID_FLAG = "own: a flag PM does not define"
 PMERR_CANNOT_SET_FOCUS = "own: another thread is changing the focus, or the window is kept from input by a system-modal one"
 
-[WinGetMaxPosition, WinGetMinPosition, WinLockWindowUpdate]
+[WinGetMaxPosition, WinGetMinPosition, WinLockWindowUpdate, WinSetVisibleRegionNotify]
 PMERR_INVALID_HWND = "own: no such window"
 
 [WinBroadcastMsg]
@@ -1560,6 +1560,11 @@ PMERR_INV_HRGN = "own: no such region"
 [WinQueryUpdateRegion]
 PMERR_INVALID_HWND = "answers: no such window"
 PMERR_HRGN_BUSY = "answers: the region clips a presentation space"
+PMERR_INV_HRGN = "own: no such region"
+
+[WinQueryVisibleRegion]
+PMERR_INVALID_HWND = "own: no such window"
+PMERR_HRGN_BUSY = "own: the region clips a presentation space"
 PMERR_INV_HRGN = "own: no such region"
 
 [WinExcludeUpdateRegion]

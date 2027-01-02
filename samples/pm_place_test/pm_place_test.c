@@ -8,6 +8,8 @@
  *     call returns.
  *   - What the answer to WM_CALCVALIDRECTS keeps of the picture.
  *   - Owned frames move with their owner.
+ *   - WM_VRNDISABLED and WM_VRNENABLED when what of a window is to be seen
+ *     changes, for one that asked (WinSetVisibleRegionNotify).
  *
  * Every window writes what it gets into one log, which is compared with
  * what the messages' pages say. Each check is written to stdout as
@@ -104,6 +106,12 @@ static void journal_msg( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         break;
     case WM_MOVE:
         sprintf( line, "%s:move", who );
+        break;
+    case WM_VRNDISABLED:
+        sprintf( line, "%s:stop", who );
+        break;
+    case WM_VRNENABLED:
+        sprintf( line, "%s:go(%ld)", who, (long)LONGFROMMP( mp1 ) );
         break;
     default:
         return;
@@ -298,6 +306,43 @@ static void owned( void )
     WinDestroyWindow( without );
 }
 
+/* The bounds of the kid's visible region, as x0 y0 x1 y1, two digits each. */
+static LONG seen( HPS hps, HRGN region, ULONG want )
+{
+    RECTL rcl;
+    equal( "WinQueryVisibleRegion", WinQueryVisibleRegion( kid, region ), want );
+    GpiQueryRegionBox( hps, region, &rcl );
+    return ( ( rcl.xLeft * 100 + rcl.yBottom ) * 100 + rcl.xRight ) * 100 + rcl.yTop;
+}
+
+static void regions( void )
+{
+    HPS  hps = WinGetPS( client );
+    HRGN region = GpiCreateRegion( hps, 0, NULL );
+
+    WinSetWindowPos( kid, NULLHANDLE, 10, 10, 40, 40, SWP_SIZE | SWP_MOVE );
+    equal( "all of the kid is to be seen", seen( hps, region, RGN_RECT ), 4040 );
+    equal( "WinSetVisibleRegionNotify", WinSetVisibleRegionNotify( kid, TRUE ), TRUE );
+    journal[0] = '\0';
+    WinSetWindowPos( kid, NULLHANDLE, -15, -5, 0, 0, SWP_MOVE | SWP_NOADJUST );
+    told( "a window moved partly out of its parent hears it", "kid:changed(2,0) kid:move kid:stop kid:go(1)" );
+    equal( "what its parent leaves of it", seen( hps, region, RGN_RECT ), 15054040 );
+    WinShowWindow( client, FALSE );
+    told( "its parent was hidden", "client:changed(10,0) client:show(0) kid:stop kid:go(1)" );
+    equal( "nothing of it is to be seen", seen( hps, region, RGN_NULL ), 0 );
+    WinShowWindow( client, TRUE );
+    told( "and shown", "client:changed(8,0) client:show(1) kid:stop kid:go(1)" );
+    WinLockWindowUpdate( HWND_DESKTOP, client );
+    told( "WinLockWindowUpdate", "kid:stop" );
+    WinLockWindowUpdate( HWND_DESKTOP, NULLHANDLE );
+    told( "and its end: nothing changed", "kid:go(0)" );
+    WinSetVisibleRegionNotify( kid, FALSE );
+    WinSetWindowPos( kid, NULLHANDLE, 10, 10, 0, 0, SWP_MOVE | SWP_NOADJUST );
+    told( "one that no longer asks is not told", "kid:changed(2,0) kid:move" );
+    GpiDestroyRegion( hps, region );
+    WinReleasePS( hps );
+}
+
 int main( void )
 {
     HMQ   hmq;
@@ -321,6 +366,7 @@ int main( void )
     pictures();
     frames();
     owned();
+    regions();
 
     printf( "pm_place_test: done %d/%d\n", n_passed, n_checks );
     fflush( stdout );

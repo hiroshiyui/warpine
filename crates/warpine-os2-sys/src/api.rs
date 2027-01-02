@@ -4937,6 +4937,14 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    pub fn WinQueryVisibleRegion(hwnd: HWND, hrgn: HRGN) -> ULONG;
+}
+
+unsafe extern "C" {
+    pub fn WinSetVisibleRegionNotify(hwnd: HWND, fEnable: BOOL) -> BOOL;
+}
+
+unsafe extern "C" {
     pub fn WinQueryActiveWindow(hwndDesktop: HWND) -> HWND;
 }
 
@@ -14155,6 +14163,8 @@ pub const WM_BUTTON3DOWN: ULONG = 0x77;
 pub const WM_BUTTON3UP: ULONG = 0x78;
 pub const WM_BUTTON3DBLCLK: ULONG = 0x79;
 pub const WM_CHAR: ULONG = 0x7a;
+pub const WM_VRNDISABLED: ULONG = 0x7e;
+pub const WM_VRNENABLED: ULONG = 0x7f;
 pub const WM_CHORD: ULONG = 0x410;
 pub const WM_BUTTON1MOTIONSTART: ULONG = 0x411;
 pub const WM_BUTTON1MOTIONEND: ULONG = 0x412;

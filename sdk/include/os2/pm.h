@@ -167,6 +167,8 @@ typedef struct _SIZEL  { LONG cx; LONG cy; } SIZEL, *PSIZEL;
 #define WM_BUTTON3UP           0x0078
 #define WM_BUTTON3DBLCLK       0x0079
 #define WM_CHAR                0x007A
+#define WM_VRNDISABLED         0x007E
+#define WM_VRNENABLED          0x007F
 #define WM_CHORD               0x0410
 #define WM_BUTTON1MOTIONSTART  0x0411
 #define WM_BUTTON1MOTIONEND    0x0412
@@ -1234,6 +1236,8 @@ ULONG   APIENTRY WinQueryPresParam(HWND hwnd, ULONG id1, ULONG id2, PULONG pulId
 BOOL    APIENTRY WinRemovePresParam(HWND hwnd, ULONG id);
 BOOL    APIENTRY WinFlashWindow(HWND hwndFrame, BOOL fFlash);
 BOOL    APIENTRY WinLockWindowUpdate(HWND hwndDesktop, HWND hwndLockUpdate);
+ULONG   APIENTRY WinQueryVisibleRegion(HWND hwnd, HRGN hrgn);
+BOOL    APIENTRY WinSetVisibleRegionNotify(HWND hwnd, BOOL fEnable);
 
 /* Focus, activation, capture, timers */
 HWND    APIENTRY WinQueryActiveWindow(HWND hwndDesktop);

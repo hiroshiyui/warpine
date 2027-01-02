@@ -3030,7 +3030,7 @@ const KBDCALLS_ORDINALS: u32 = 20;
 const MOUCALLS_ORDINALS: u32 = 27;
 /// PMWIN ordinals dispatched by `pm_win.rs` and `pm_winutil.rs` (checked
 /// against their `N => { // WinName(` arms by a test).
-const PMWIN_ORDINALS: u32 = 236;
+const PMWIN_ORDINALS: u32 = 238;
 /// PMGPI ordinals dispatched by `pm_gpi.rs`, `pm_region.rs`, `pm_area.rs`,
 /// `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs`, `pm_palette.rs`, `pm_metafile.rs`, `pm_segment.rs`, `pm_drawctl.rs`, `pm_marker.rs`, `pm_setids.rs`, `pm_color.rs` and `pm_image.rs` (checked against
 /// their arms by a test), of which `PMGPI_STUBS` are stubs (`GpiLoadFonts`,

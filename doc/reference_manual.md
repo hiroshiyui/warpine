@@ -1276,7 +1276,7 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 | VIOCALLS | 50 | stable |  |
 | KBDCALLS | 18 | stable | **provisional**, no public page describes the table, so that it is kept and not used: `KbdSetCustXt` |
 | MOUCALLS | 27 | stable |  |
-| PMWIN | 236 | stable | **provisional**, the types it registers are not used: `WinRegisterUserMsg`, `WinRegisterUserDatatype`; **provisional**, no message is held back for it: `WinSetMsgInterest`, `WinSetClassMsgInterest`, `WinSetMsgMode`, `WinSetSynchroMode`; **provisional**, what is drawn through it is not shown: `WinGetScreenPS`; **provisional**, it holds within the program: `WinLockVisRegions`; **provisional**, every screen has 16 million colours: `WinRealizePalette` |
+| PMWIN | 238 | stable | **provisional**, the types it registers are not used: `WinRegisterUserMsg`, `WinRegisterUserDatatype`; **provisional**, no message is held back for it: `WinSetMsgInterest`, `WinSetClassMsgInterest`, `WinSetMsgMode`, `WinSetSynchroMode`; **provisional**, what is drawn through it is not shown: `WinGetScreenPS`; **provisional**, it holds within the program: `WinLockVisRegions`; **provisional**, every screen has 16 million colours: `WinRealizePalette` |
 | PMGPI | 238 | stable | **provisional**, a stub: `GpiLoadFonts`, `GpiLoadPublicFonts`, `GpiUnloadPublicFonts` |
 | PMSHAPI | 29 | stable |  |
 | PMCTLS | 6 | stable |  |
@@ -1300,7 +1300,7 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 | VULKAN | 217 | provisional |  |
 | WARPINE | 57 | provisional | **stable**, time: `WrpTime64`, `WrpGetDateTime64`, `WrpLocalTime64`, `WrpMakeTime64`; **stable**, memory: `WrpAllocMem`, `WrpSetMem`, `WrpQueryMem`; **stable**, the user's locale: `WrpQueryLocale`, `WrpQueryLanguages`; **stable**, which Warpine a program runs on: `WrpQueryVersion`; **stable**, a thread's end: `WrpAtThreadEnd`; **stable**, asynchronous I/O: `WrpIoOpenQueue`, `WrpIoStart`, `WrpIoCollect`, `WrpIoCloseQueue`; **stable**, a notification on the host's desktop: `WrpNotifyHost`; **stable**, what a window takes of the input method: `WrpSetWindowInputType`; **stable**, for language runtimes only: `WrpRegisterUnwindTables`, `WrpDeregisterUnwindTables`, `WrpQueryUnwindTables`, `WrpQueryRuntimeBlock`, `WrpQueryCallbackCaller`, `WrpLeaveCallback`; **private**, the Workplace Shell's: `WrpSetTaskbarWindow`, `WrpSetTaskbarButtonRect`, `WrpQueryPipeClient`, `WrpGrantFile`; **private**, System Setup's: `WrpSetSessionLocale`, `WrpQueryLocaleInfo`, `WrpQueryHostLocale`, `WrpApplyInputMethods`, `WrpClearEngineData`, `WrpQueryEngineLanguages`, `WrpQueryPackageGrants`; **private**, programs get its address from PM: `WrpBuiltinWindowProc`; **retired**, WrpQueryPackage: `WrpQueryPackageInfo`; **retired**, WrpBusGetMessage: `WrpBusReceive`; **retired**, WrpSetSessionLocale: `WrpSetSessionCountry`; **retired**, WrpNotifyHost: `WrpShowHostNotification`, `WrpShowHostNotificationIcon`, `WrpShowHostNotificationEx`; **retired**, WrpIoStart: `WrpIoSubmit`, `WrpIoSubmit2`; **retired**, WrpIoCollect: `WrpIoWait` |
 
-In all 2,524 calls: 1,088 stable, 1,424 provisional, 12 private. Retired: 9.
+In all 2,526 calls: 1,090 stable, 1,424 provisional, 12 private. Retired: 9.
 
 Headers:
 
@@ -1359,13 +1359,13 @@ Each public call of OS/2 up to Warp 4 that is missing, or is a stub, has an answ
 | PMGPI |  | 38 | 17 |
 | PMSHAPI |  |  | 1 |
 | PMSPL |  | 18 | 15 |
-| PMWIN |  | 10 | 12 |
+| PMWIN |  | 8 | 12 |
 | PMWP |  | 6 | 9 |
 | REXXAPI |  | 7 | 5 |
 | SOM |  | 9 | 2 |
 | TCP32DLL |  | 1 | 6 |
 | VIOCALLS |  | 4 | 3 |
-| **All** |  | 259 | 124 |
+| **All** |  | 257 | 124 |
 
 <!-- missing-calls:end -->
 
@@ -3751,7 +3751,7 @@ For the time calls a null pointer, or a time whose year is outside 1–9999, is 
 
 Ordinals 7–10 serve the SDK's run-time libraries, which import them directly (`os2/warpine.h`); sample: `cxx_test` with `cxxdll.dll`.
 
-### PMWIN (236 APIs)
+### PMWIN (238 APIs)
 
 **Errors** (ADR-0249): what `WinGetLastError` gives after a call that failed, without `PMERR_`, from [`targets/call_errors.toml`](../targets/call_errors.toml).
 The sample `pm_errors` shows them at both widths; those *in italics* are not on the call's page in the *Presentation Manager Programming Reference*.
@@ -3774,7 +3774,7 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `DrgGetPS` | `INVALID_HWND`, `NOT_DRAGGING` |
 | `DrgLazyDrag` | *`ALREADY_DRAGGING`*, *`INVALID_HWND`*, *`INVALID_PARAMETERS`* |
 | `DrgLazyDrop` | *`INVALID_HWND`*, *`INVALID_PARAMETERS`*, *`NOT_DRAGGING`* |
-| `DrgPostTransferMsg`, `WinAssociateHelpInstance`, `WinDestroyHelpInstance`, `WinEnablePhysInput`, `WinGetMaxPosition`, `WinGetMinPosition`, `WinIsPhysInputEnabled`, `WinLoadHelpTable`, `WinLockWindowUpdate`, `WinPopupMenu`, `WinQueryDlgItemTextLength` | *`INVALID_HWND`* |
+| `DrgPostTransferMsg`, `WinAssociateHelpInstance`, `WinDestroyHelpInstance`, `WinEnablePhysInput`, `WinGetMaxPosition`, `WinGetMinPosition`, `WinIsPhysInputEnabled`, `WinLoadHelpTable`, `WinLockWindowUpdate`, `WinPopupMenu`, `WinQueryDlgItemTextLength`, `WinSetVisibleRegionNotify` | *`INVALID_HWND`* |
 | `DrgPushDraginfo` | `ACCESS_DENIED`, *`INVALID_HWND`* |
 | `DrgQueryDragStatus`, `DrgQueryDraginfoPtr`, `DrgQueryDraginfoPtrFromHwnd`, `WinCheckInput`, `WinCloseClipbrd`, `WinCopyRect`, `WinCreateAtomTable`, `WinDefFileDlgProc`, `WinDefFontDlgProc`, `WinDeleteLibrary`, `WinDeleteProcedure`, `WinEmptyClipbrd`, `WinEnumClipbrdFmts`, `WinEqualRect`, `WinFreeErrorInfo`, `WinFreeFileDlgList`, `WinGetCurrentTime`, `WinGetErrorInfo`, `WinGetLastError`, `WinInSendMsg`, `WinInflateRect`, `WinInitialize`, `WinIntersectRect`, `WinIsRectEmpty`, `WinIsThreadActive`, `WinLoadLibrary`, `WinLoadProcedure`, `WinMakePoints`, `WinMakeRect`, `WinOffsetRect`, `WinOpenClipbrd`, `WinPtInRect`, `WinQueryClipbrdData`, `WinQueryClipbrdFmtInfo`, `WinQueryClipbrdOwner`, `WinQueryClipbrdViewer`, `WinQueryHelpInstance`, `WinQueryQueueStatus`, `WinQuerySystemAtomTable`, `WinQueryVersion`, `WinRegisterCircularSlider`, `WinRequestMutexSem`, `WinSetRect`, `WinSetRectEmpty`, `WinSubtractRect`, `WinTerminate`, `WinUnionRect`, `WinWaitEventSem`, `WinWaitMuxWaitSem` | none |
 | `DrgQueryDraginfoPtrFromDragitem`, `DrgQueryDragitem`, `DrgQueryDragitemCount`, `DrgQueryDragitemPtr`, `DrgSetDragitem`, `DrgVerifyNativeRMF`, `DrgVerifyRMF`, `DrgVerifyTrueType`, `DrgVerifyTypeSet`, `WinQueryCpList` | *`INVALID_PARAMETERS`* |
@@ -3875,6 +3875,7 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `WinQuerySysPointer` | *`HEAP_OUT_OF_MEMORY`*, `INVALID_HWND`, `PARAMETER_OUT_OF_RANGE` |
 | `WinQueryTaskSizePos` | *`INVALID_PARAMETERS`*, *`INVALID_SESSION_ID`* |
 | `WinQueryUpdateRegion` | `HRGN_BUSY`, `INVALID_HWND`, *`INV_HRGN`* |
+| `WinQueryVisibleRegion` | *`HRGN_BUSY`*, *`INVALID_HWND`*, *`INV_HRGN`* |
 | `WinRegisterClass` | `INVALID_ATOM_NAME`, `INVALID_FLAG`, *`PARAMETER_OUT_OF_RANGE`* |
 | `WinReleaseHook` | `INVALID_HMQ`, `PARAMETER_OUT_OF_RANGE` |
 | `WinRemoveSwitchEntry` | `INVALID_SWITCH_HANDLE` |
@@ -3969,7 +3970,7 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `WM_TIMER` | stable | a stopped timer sends no more |
 | `WM_TRANSLATEMNEMONIC` | missing | a frame looks its mnemonics up itself |
 | `WM_UPDATEFRAME` | stable | a frame control was made or destroyed; the client is asked first |
-| `WM_VRNDISABLED`, `WM_VRNENABLED` | missing | WinSetVisibleRegionNotify is missing |
+| `WM_VRNDISABLED`, `WM_VRNENABLED` | stable | WinSetVisibleRegionNotify: what of the window is to be seen changed |
 | `WM_WINDOWPOSCHANGED` | stable | a window was moved, sized, shown, hidden or put elsewhere among the others |
 
 **Window class styles**
@@ -5528,7 +5529,7 @@ Samples: `pm_send_test`, `pm_focus_test`, `pm_input_test`, `pm_queue_test`, `pm_
 
 ### PMGPI (238 APIs: 235 implemented, 3 stub)
 
-**Errors** (ADR-0250): what `WinGetLastError` gives after a call that failed, written as [PMWIN's](#pmwin-236-apis) are; *in italics*, those not on the call's page in the *Graphics Programming Interface Programming Reference*.
+**Errors** (ADR-0250): what `WinGetLastError` gives after a call that failed, written as [PMWIN's](#pmwin-238-apis) are; *in italics*, those not on the call's page in the *Graphics Programming Interface Programming Reference*.
 "an element's" is the error of a call kept in a segment, met when the segment is drawn.
 
 <!-- gpi-errors:begin (gen_compat render) -->
@@ -5872,7 +5873,7 @@ VIOCALLS and KBDCALLS by the refused register calls, WARPINE by the thunk progra
 | REXX (the REXX API) | registry | 5 | 0 | 5 |
 | REXXAPI (registrations, queues; no macro space) | registry | 17 | 7 | 24 |
 | PMWP (window positions, Workplace objects and classes) | registry | 19 | 0 | 19 |
-| PMWIN | sub-dispatcher | 236 | 0 | 236 |
+| PMWIN | sub-dispatcher | 238 | 0 | 238 |
 | PMGPI | sub-dispatcher | 235 | 3 | 238 |
 | TCPIP32 (TCP/IP 4.21's socket module) | registry | 17 | 0 | 17 |
 | TCPIP64 (WE programs' sockets) | registry | 28 | 0 | 28 |
@@ -5882,7 +5883,7 @@ VIOCALLS and KBDCALLS by the refused register calls, WARPINE by the thunk progra
 | EGL (WE programs' EGL 1.5) | registry | 44 | 0 | 44 |
 | GLESV2 (WE programs' OpenGL ES) | registry | 358 | 0 | 358 |
 | LIBUNI (locales, characters, strings) | registry | 69 | 0 | 69 |
-| **Total** | | **2422** | **30** | **2452** |
+| **Total** | | **2424** | **30** | **2454** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 

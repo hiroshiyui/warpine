@@ -1740,6 +1740,8 @@ PMWIN.980 WinWaitMuxWaitSem
 PMWIN.986 WinLoadProcedure
 PMWIN.987 WinDeleteProcedure
 PMWIN.998 WinCheckInput
+PMWIN.1000 WinQueryVisibleRegion
+PMWIN.1001 WinSetVisibleRegionNotify
 PMWIN.1015 WinMessageBox2
 PMWP.200 WinRegisterObjectClass
 PMWP.201 WinDeregisterObjectClass
@@ -3255,6 +3257,7 @@ mark PMWIN.WinQuerySystemAtomTable = stable
 mark PMWIN.WinQueryUpdateRect = stable
 mark PMWIN.WinQueryUpdateRegion = stable
 mark PMWIN.WinQueryVersion = stable
+mark PMWIN.WinQueryVisibleRegion = stable
 mark PMWIN.WinQueryWindow = stable
 mark PMWIN.WinQueryWindowDC = stable
 mark PMWIN.WinQueryWindowPos = stable
@@ -3297,6 +3300,7 @@ mark PMWIN.WinSetRectEmpty = stable
 mark PMWIN.WinSetSysColors = stable
 mark PMWIN.WinSetSysModalWindow = stable
 mark PMWIN.WinSetSysValue = stable
+mark PMWIN.WinSetVisibleRegionNotify = stable
 mark PMWIN.WinSetWindowBits = stable
 mark PMWIN.WinSetWindowPos = stable
 mark PMWIN.WinSetWindowPtr = stable
@@ -4485,6 +4489,7 @@ call WinQueryTaskTitle = (u32, *char, u32) -> u32
 call WinQueryUpdateRect = (u32, *struct _RECTL) -> u32
 call WinQueryUpdateRegion = (u32, u32) -> i32
 call WinQueryVersion = (u32) -> u32
+call WinQueryVisibleRegion = (u32, u32) -> u32
 call WinQueryWindow = (u32, i32) -> u32
 call WinQueryWindowDC = (u32) -> u32
 call WinQueryWindowPos = (u32, *struct _SWP) -> u32
@@ -4529,6 +4534,7 @@ call WinSetRectEmpty = (u32, *struct _RECTL) -> u32
 call WinSetSysColors = (u32, u32, u32, i32, u32, *i32) -> u32
 call WinSetSysModalWindow = (u32, u32) -> u32
 call WinSetSysValue = (u32, i32, i32) -> u32
+call WinSetVisibleRegionNotify = (u32, u32) -> u32
 call WinSetWindowBits = (u32, i32, u32, u32) -> u32
 call WinSetWindowPos = (u32, u32, i32, i32, i32, i32, u32) -> u32
 call WinSetWindowPtr = (u32, i32, *void) -> u32
@@ -11462,6 +11468,8 @@ const WM_TRACKFRAME = 69 i32
 const WM_TRANSLATEACCEL = 75 i32
 const WM_UPDATEFRAME = 66 i32
 const WM_USER = 4096 i32
+const WM_VRNDISABLED = 126 i32
+const WM_VRNENABLED = 127 i32
 const WM_VSCROLL = 49 i32
 const WM_VSCROLLCLIPBOARD = 102 i32
 const WM_WINDOWPOSCHANGED = 85 i32

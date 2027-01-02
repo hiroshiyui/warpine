@@ -322,6 +322,8 @@ H(UconvObject)
     { "WinLoadProcedure", F(WinLoadProcedure), M_PMWIN, R_POINTER, T_NONE, 3, { { K_HANDLE, T_HAB, 0, "hab" }, { K_HANDLE, T_HLIB, 0, "libhandle" }, { K_TEXT, T_NONE, 0, "procname" }, } },
     { "WinDeleteProcedure", F(WinDeleteProcedure), M_PMWIN, R_VALUE, T_NONE, 2, { { K_HANDLE, T_HAB, 0, "hab" }, { K_FUNCTION, T_NONE, 0, "wndproc" }, } },
     { "WinCheckInput", F(WinCheckInput), M_PMWIN, R_VALUE, T_NONE, 1, { { K_HANDLE, T_HAB, 0, "hab" }, } },
+    { "WinQueryVisibleRegion", F(WinQueryVisibleRegion), M_PMWIN, R_VALUE, T_NONE, 2, { { K_HANDLE, T_HWND, 0, "hwnd" }, { K_HANDLE, T_HRGN, 0, "hrgn" }, } },
+    { "WinSetVisibleRegionNotify", F(WinSetVisibleRegionNotify), M_PMWIN, R_VALUE, T_NONE, 2, { { K_HANDLE, T_HWND, 0, "hwnd" }, { K_FLAGS, T_NONE, 0, "fEnable" }, } },
     { "WinMessageBox2", F(WinMessageBox2), M_PMWIN, R_VALUE, T_NONE, 6, { { K_HANDLE, T_HWND, 0, "hwndParent" }, { K_HANDLE, T_HWND, 0, "hwndOwner" }, { K_TEXT, T_NONE, 0, "pszText" }, { K_TEXT, T_NONE, 0, "pszTitle" }, { K_VALUE, T_NONE, 0, "ulWindow" }, { K_DATA, T_NONE, sizeof(*(PMB2INFO)0), "pmb2info" }, } },
     { "GpiAssociate", F(GpiAssociate), M_PMGPI, R_VALUE, T_NONE, 2, { { K_HANDLE, T_HPS, 0, "hps" }, { K_HANDLE, T_HDC, 0, "hdc" }, } },
     { "GpiBeginArea", F(GpiBeginArea), M_PMGPI, R_VALUE, T_NONE, 2, { { K_HANDLE, T_HPS, 0, "hps" }, { K_FLAGS, T_NONE, 0, "flOptions" }, } },

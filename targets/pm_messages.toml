@@ -76,7 +76,7 @@ WM_SYSVALUECHANGED = "missing: for the program to post, which its page asks of i
 WM_TIMER = "stable (gui_pm_queue_test_keeps_the_queues_order_and_words): a stopped timer sends no more"
 WM_TRANSLATEMNEMONIC = "missing: a frame looks its mnemonics up itself"
 WM_UPDATEFRAME = "stable (gui_pm_newwin_test_makes_windows_and_frames): a frame control was made or destroyed; the client is asked first"
-[WM_VRNDISABLED, WM_VRNENABLED] = "missing: WinSetVisibleRegionNotify is missing"
+[WM_VRNDISABLED, WM_VRNENABLED] = "stable (gui_pm_place_test_asks_and_tells_the_windows): WinSetVisibleRegionNotify: what of the window is to be seen changed"
 WM_WINDOWPOSCHANGED = "stable (gui_pm_place_test_asks_and_tells_the_windows): a window was moved, sized, shown, hidden or put elsewhere among the others"
 
 [Window class styles]

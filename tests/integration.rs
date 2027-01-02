@@ -9356,7 +9356,7 @@ fn gui_pm_over_test_paints_over_what_is_gone() {
 /// and told before the call returns, and what stays of their picture.
 #[test]
 fn gui_pm_place_test_asks_and_tells_the_windows() {
-    assert_scripted_checks_pass("samples/pm_place_test/pm_place_test.exe", "pm_place_test", 31, "15000 quit\n");
+    assert_scripted_checks_pass("samples/pm_place_test/pm_place_test.exe", "pm_place_test", 44, "15000 quit\n");
 }
 
 /// pm_notice_test (ADR-0249): a control's owner hears WM_CONTROL before the
