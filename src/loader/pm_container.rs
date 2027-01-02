@@ -2513,6 +2513,7 @@ impl Loader {
                 ok(self.cnr_click(hwnd, style, mp1, mp2))
             }
             WM_BUTTON1DBLCLK => {
+                if self.cnr_place_selected(hwnd, mp1) { return Some(ok(true)); }
                 self.cnr_click(hwnd, style, mp1, mp2);
                 let rec = self.snapshot(hwnd).and_then(|snap| {
                     let at = ((mp1 & 0xFFFF) as i16 as i32, (mp1 >> 16) as i16 as i32);
@@ -3549,6 +3550,17 @@ impl Loader {
         if !matches!(self.win_set_capture(tid, hwnd), ApiResult::Normal(1)) { return false; }
         self.with_cnr(hwnd, |s, _| s.placing = Some(placing));
         true
+    }
+
+    /// Esc ends a container's asking for a place ([`Self::cnr_ask_place`]),
+    /// whichever window the key goes to: nothing moves. Whether the key
+    /// (`mp1`, `mp2` of its `WM_CHAR`) was that.
+    pub(super) fn container_key_ends_placing(&self, mp1: u32, mp2: u32) -> bool {
+        if mp1 & (KC_VIRTUALKEY | KC_KEYUP) != KC_VIRTUALKEY || mp2 >> WM_CHAR_VKEY_SHIFT != VK_ESC { return false; }
+        let hwnd = self.shared.window_mgr.lock_or_recover().capture.hwnd();
+        let asked = hwnd != 0 && self.with_cnr(hwnd, |s, _| s.placing.take()).flatten().is_some();
+        if asked { self.shared.window_mgr.lock_or_recover().set_capture(0); }
+        asked
     }
 
     /// The pointer container `hwnd` shows while it asks for a place.
@@ -5470,6 +5482,27 @@ mod tests {
         let icon = f.loader.snapshot(f.cnr).unwrap().icon();
         let first = g.square_at((i64::from(20 - inset.0), i64::from(150 - inset.1)));
         assert_eq!((f.ptl(r[0]), f.ptl(r[2])), (icon_in_square(first, &g, icon), icon_in_square(first + 1, &g, icon)));
+        // Esc ends it, and only then is a key taken.
+        let was = f.ptl(r[0]);
+        assert_eq!(ask(CMA_VERTICAL), 1);
+        let key = |vk: u32, up: u32| {
+            let (mp1, mp2) = (KC_VIRTUALKEY | up, vk << 16);
+            let mut msg = crate::loader::OS2Message { hwnd: f.cnr, msg: WM_CHAR, mp1, mp2, time: 0, x: 0, y: 0, wide: None };
+            f.loader.menu_mode_message(&mut msg);
+            msg.msg
+        };
+        assert_eq!((key(VK_DOWN, 0), key(VK_ESC, KC_KEYUP), has_it()), (WM_CHAR, WM_CHAR, true));
+        assert_eq!((key(VK_ESC, 0), has_it()), (WM_NULL, false));
+        assert!(f.loader.container_pointer(f.cnr).is_none());
+        assert_eq!(key(VK_ESC, 0), WM_CHAR, "the program's again");
+        f.send(WM_BUTTON1DOWN, Fx::at(20, 20), 0);
+        assert_eq!(f.ptl(r[0]), was);
+        // The press may be the second of a double click.
+        for rec in [r[0], r[2]] { f.send(CM_SETRECORDEMPHASIS, rec, 1 | CRA_SELECTED << 16); }
+        assert_eq!(ask(CMA_HORIZONTAL), 1);
+        f.send(WM_BUTTON1DBLCLK, Fx::at(20, 150), 0);
+        assert!(!has_it());
+        for rec in [r[0], r[2]] { f.send(CM_SETRECORDEMPHASIS, rec, 1 | CRA_SELECTED << 16); }
         // Another window took the capture: the press is a click again.
         assert_eq!(ask(CMA_VERTICAL), 1);
         f.loader.shared.window_mgr.lock_or_recover().set_capture(0);

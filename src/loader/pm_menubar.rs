@@ -159,8 +159,8 @@ impl Path {
 /// `control_state` key of the pull-down row the pointer highlights
 /// (1-based; [`Loader::mouse_menu_hover`]).
 pub const HOVER_ROW_KEY: i32 = PRIVATE_KEY_BASE - 4;
-/// `control_state` key of the bar item (1-based) the owner last drew as
-/// lit, for `MIS_OWNERDRAW` ones.
+/// `control_state` key of the bar item (its identity and one) the owner
+/// last drew as lit, for `MIS_OWNERDRAW` ones.
 const LIT_ITEM_KEY: i32 = PRIVATE_KEY_BASE - 9;
 
 /// How far a cascade overlaps the pull-down it opens from (pels).
@@ -679,11 +679,15 @@ impl Loader {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let Some(w) = wm.get_window_mut(menu) else { return };
         let state = |k| w.control_state.get(&k).copied().unwrap_or(0);
-        let lit = drawn_item(draw_state(state(OPEN_ITEM_KEY), state(MENU_MODE_KEY), 0)).map_or(0, |i| i as u32 + 1);
+        let lit = drawn_item(draw_state(state(OPEN_ITEM_KEY), state(MENU_MODE_KEY), 0))
+            .and_then(|i| w.menu_items.get(i)).map_or(0, |i| u32::from(i.id) + 1);
         let before = state(LIT_ITEM_KEY);
         if lit == before { return; }
         w.control_state.insert(LIT_ITEM_KEY, lit);
-        let drawn = |at: u32| w.menu_items.get((at as usize).checked_sub(1)?).filter(|i| i.style & MIS_OWNERDRAW != 0).map(|i| i.id);
+        let drawn = |lit: u32| {
+            let id = lit.checked_sub(1)?;
+            w.menu_items.iter().find(|i| u32::from(i.id) == id).filter(|i| i.style & MIS_OWNERDRAW != 0).map(|i| i.id)
+        };
         for (id, on) in [(drawn(before), false), (drawn(lit), true)] {
             let Some(id) = id else { continue };
             wm.queue_owner_call(OwnerCall { control: menu, kind: OwnerCallKind::DrawMenuItem { id, hilite: Some(on) } });
@@ -1057,6 +1061,7 @@ impl Loader {
         if msg.msg != WM_CHAR && !is_down {
             return false;
         }
+        if !is_down && self.container_key_ends_placing(msg.mp1, msg.mp2) { return swallow(msg); }
         let (frame, client) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let frame = wm.find_frame_for_hwnd(msg.hwnd);
@@ -1650,6 +1655,36 @@ mod tests {
     #[test]
     fn a_nodismiss_item_posts_its_command_and_stays_open() {
         menu_click_posts_command(super::super::constants::MIA_NODISMISS);
+    }
+
+    /// A click on the bar ends the keyboard's menu mode: the item that was
+    /// lit is drawn plain by its owner, found by its identity though an
+    /// item came before it.
+    #[test]
+    fn a_click_on_the_bar_unlights_the_keyboards_item() {
+        use super::super::constants::{MIS_OWNERDRAW, MIS_TEXT, WM_BUTTON1DOWN};
+        use super::super::mutex_ext::MutexExt;
+        let loader = Loader::new_mock();
+        let (_frame, menu, _client, _hmq) = menu_fixture(&loader, MIS_TEXT, 0);
+        let id = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let first = &mut wm.get_window_mut(menu).unwrap().menu_items[0];
+            first.style |= MIS_OWNERDRAW;
+            first.id
+        };
+        let drawn = || {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            std::mem::take(&mut wm.owner_calls).into_iter().filter(|c| matches!(c.kind, OwnerCallKind::DrawMenuItem { hilite: Some(_), .. })).map(|c| c.kind).collect::<Vec<_>>()
+        };
+        loader.start_menu_mode(menu, false);
+        assert_eq!(drawn(), [OwnerCallKind::DrawMenuItem { id, hilite: Some(true) }]);
+        {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let items = &mut wm.get_window_mut(menu).unwrap().menu_items;
+            items.insert(0, MenuItem { id: 999, style: MIS_TEXT, text: "New".into(), ..MenuItem::default() });
+        }
+        loader.dispatch_builtin_control(menu, WM_BUTTON1DOWN, 395 | 5 << 16, 0);
+        assert_eq!(drawn(), [OwnerCallKind::DrawMenuItem { id, hilite: Some(false) }]);
     }
 
     /// The pointer over an open pull-down highlights the row under it:

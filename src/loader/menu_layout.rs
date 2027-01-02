@@ -44,6 +44,8 @@ const BUTTON_RULE_H: i32 = 8;
 const CHECK_GAP: i32 = 6;
 /// How far a bar's vertical line keeps from the row's ends.
 const BAR_RULE_INSET: i32 = 3;
+/// The line below a bar.
+pub const BAR_LINE_H: i32 = 1;
 /// How many items of `MIS_BUTTONSEPARATOR` a menu can have.
 const MAX_BUTTONS: usize = 2;
 /// The tallest row of a menu, in pels (Warpine's own bound: an owner or a
@@ -193,11 +195,11 @@ fn rows(cells: &[Cell], inset: i32) -> Layout {
 }
 
 /// The height of the rows of a menu of `items` whose text rows are `text`
-/// high.
-fn row_h(items: &[MenuItem], text: i32) -> i32 {
+/// high, `line` pels of each not the owner's.
+fn row_h(items: &[MenuItem], text: i32, line: i32) -> i32 {
     items.iter().map(|i| {
         let picture = i.picture.as_ref().filter(|_| i.style & MIS_BITMAP != 0).map_or(0, |p| p.h as i32 + 2 * PICTURE_PAD);
-        let measured = i.measured.filter(|_| i.style & MIS_OWNERDRAW != 0).map_or(0, |(_, h)| h);
+        let measured = i.measured.filter(|_| i.style & MIS_OWNERDRAW != 0).map_or(0, |(_, h)| h.saturating_add(line));
         picture.max(measured)
     }).fold(text, i32::max).min(MAX_MENU_ROW_H.max(text))
 }
@@ -211,7 +213,7 @@ fn drawn_w(item: &MenuItem) -> Option<i32> {
 
 /// Where the rows of `parent`'s pull-down or cascade lie, in `face`.
 pub fn pulldown_layout(parent: &MenuItem, face: FontSpec) -> Layout {
-    let h = row_h(&parent.children, pulldown_row_h(face));
+    let h = row_h(&parent.children, pulldown_row_h(face), 0);
     let cells: Vec<Cell> = parent.children.iter().map(|c| {
         let w = if c.style & MIS_SEPARATOR != 0 { 0 } else {
             match drawn_w(c) {
@@ -239,7 +241,7 @@ pub fn pulldown_w(parent: &MenuItem, face: FontSpec) -> i32 { pulldown_layout(pa
 /// last pel row the line below it.
 pub fn bar_layout(items: &[MenuItem], face: FontSpec) -> Layout {
     let text = menu_bar_height_for(face.px);
-    let h = row_h(items, text);
+    let h = row_h(items, text, BAR_LINE_H);
     let cells: Vec<Cell> = items.iter().map(|i| {
         let w = if i.style & MIS_SEPARATOR != 0 { 0 } else {
             drawn_w(i).map_or_else(|| menu_bar_item_width(&i.text, face), |w| w.saturating_add(MENU_BAR_ITEM_PAD))
@@ -258,15 +260,17 @@ pub fn in_next_column(items: &[MenuItem], from: usize, back: bool, goes: impl Fn
 
 /// The item beside item `from` of `n` in the next column (or the one
 /// before, `back`), as far down as `from` is, among those the cursor `goes`
-/// to: where Right (Left) goes in a menu of several columns. `None` past
-/// the last.
+/// to: where Right (Left) goes in a menu of several columns. A column
+/// without one is passed over. `None` past the last.
 pub fn next_column(n: usize, begins: impl Fn(usize) -> Begins, from: usize, back: bool, goes: impl Fn(usize) -> bool) -> Option<usize> {
     let starts: Vec<usize> = (0..n).filter(|&i| i == 0 || begins(i) != Begins::Next).collect();
     let column = starts.iter().rposition(|&s| s <= from)?;
-    let to = if back { column.checked_sub(1)? } else { column + 1 };
-    let (first, end) = (*starts.get(to)?, starts.get(to + 1).copied().unwrap_or(n));
-    let wanted = first + (from - starts[column]);
-    (first..end).filter(|&i| goes(i)).min_by_key(|&i| i.abs_diff(wanted))
+    let nearest = |to: usize| {
+        let (first, end) = (starts[to], starts.get(to + 1).copied().unwrap_or(n));
+        let wanted = first + (from - starts[column]);
+        (first..end).filter(|&i| goes(i)).min_by_key(|&i| i.abs_diff(wanted))
+    };
+    if back { (0..column).rev().find_map(nearest) } else { (column + 1..starts.len()).find_map(nearest) }
 }
 
 #[cfg(test)]
@@ -323,6 +327,8 @@ mod tests {
         let two = bar_layout(&[item("File", MIS_TEXT), item("Edit", MIS_TEXT | MIS_BREAK)], face);
         assert_eq!((two.h, two.items[1].x0, two.items[1].y0), (2 * h, MENU_BAR_ITEM_INSET, h));
         assert_eq!(bar_layout(&[], face).h, h, "an empty bar is a row high");
+        let drawn = MenuItem { measured: Some((20, h + 4)), ..item("", MIS_OWNERDRAW) };
+        assert_eq!(bar_layout(&[drawn], face).h, h + 4 + BAR_LINE_H, "the owner gets the height it asked for");
     }
 
     #[test]
@@ -356,6 +362,9 @@ mod tests {
         assert_eq!((next(0, false), next(1, false), next(2, false)), (Some(2), Some(2), Some(4)), "the nearest the cursor goes to");
         assert_eq!((next(4, false), next(4, true), next(0, true)), (None, Some(2), None));
         assert_eq!(in_next_column(&[], 0, false, goes), None);
+        // A column of separators alone lies between two others.
+        let items = [item("a", 0), item("", MIS_BREAK | MIS_SEPARATOR), item("c", MIS_BREAK)];
+        assert_eq!((in_next_column(&items, 0, false, goes), in_next_column(&items, 2, true, goes)), (Some(2), Some(0)));
     }
 
     #[test]

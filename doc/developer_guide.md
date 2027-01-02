@@ -2566,11 +2566,12 @@ the pull-down row, the highlighted row in it), written by `set_menu_mode` from `
 **Menu items and the system menu** (`loader/pm_menuitems.rs`).
 `dispatch_builtin_control` passes `MM_INSERTITEM..=MM_ISITEMVALID` for a `#Menu` to `menu_item_message`, which works on `OS2Window::menu_items` through `item_path` (indices from the top level down; into `children` when `fIncludeSubmenus`) and marks the frame dirty, so the chrome cache redraws (`draw_menu_bar` / `draw_menu_pulldown` grey `MIA_DISABLED` and mark `MIA_CHECKED`).
 The system menu stays the renderer's pop-up; `WindowManager::system_menu_window` makes an invisible `#Menu` with id `FID_SYSMENU` (one `SC_SYSMENU` item whose children are `system_menu_items`, built from `gui/system_menu.rs`) the first time `WinWindowFromID` asks.
+`open_frame_menu` folds its attributes into the pop-up (`system_menu_attr`), and `WinDefWindowProc` / `WinDefDlgProc` turn `SC_CLOSE` away when `close_disabled`.
+
 **How a menu is laid out** (`loader/menu_layout.rs`): one module gives every item its rectangle, for the renderer, the hit tests, `MM_QUERYITEMRECT`, the cascades' places and the owner's bitmaps alike.
 `pulldown_layout` makes columns (`MIS_BREAK`, `MIS_BREAKSEPARATOR`), `bar_layout` rows, both put the `MIS_BUTTONSEPARATOR` items last; the pop-up menu's `popup_layout` uses the same `columns`.
-An item shows its `MenuItem::picture`: a `MIS_BITMAP` item's bitmap, taken again when the bitmap has changed (`take_menu_pictures`), or what its owner drew.
-
-`open_frame_menu` folds its attributes into the pop-up (`system_menu_attr`), and `WinDefWindowProc` / `WinDefDlgProc` turn `SC_CLOSE` away when `close_disabled`.
+An item shows its `MenuItem::picture`: a `MIS_BITMAP` item's bitmap as it is once its menu's owner answered `WM_INITMENU` (`take_menu_pictures`), or what its owner drew.
+`MenuPictures` holds each bitmap's picture once, and at most 64 MB of pictures a process; an item past that is its text.
 
 There is no `FID_SYSMENU` window.
 `WinDefWindowProc` / `WinDefDlgProc` turn `WM_SYSCOMMAND(SC_SYSMENU)` into `GUIMessage::SystemMenu` (`loader/pm_sysmenu.rs`, `Loader::frame_syscommand`), and the renderer opens a `PopupMenu` built by `system_menu::frame_system_menu_items(frame_flags, state)` below the icon; a click on the icon opens it directly, and Alt+Space / Shift+Esc are in `SYSTEM_ACCELS`.
@@ -4657,7 +4658,7 @@ The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named
 The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is:
 on a busy disk a session waits for it.
 
-The unit tests (5421: 5125 warpine + 64 `gen_api` + 60 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 23 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (5429: 5133 warpine + 64 `gen_api` + 60 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 23 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -5177,7 +5178,7 @@ Ordinal-based and name-based export maps. `DllManager` in `SharedState`. `jpos2d
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 5421 unit tests, 769 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 5429 unit tests, 769 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

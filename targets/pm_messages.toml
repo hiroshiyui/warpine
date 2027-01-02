@@ -219,7 +219,7 @@ MIS_MULTMENU = "provisional: kept with the item, and nothing done with it; no pu
 MIA_NODISMISS = "stable (a_nodismiss_item_posts_its_command_and_stays_open): the menu stays when it is chosen"
 [MIA_CHECKED, MIA_DISABLED] = "stable (disabled_items_are_grey_and_checked_ones_marked): how an item stands"
 MIA_HILITED = "stable (gui_pm_menus_test_builds_and_works_menus): the one chosen next"
-MIA_FRAMED = "stable (gui_pm_menulook_test_lays_out_and_draws_menus): a frame around an item of the menu bar"
+MIA_FRAMED = "stable (gui_pm_menulook_test_matches_golden): a frame around an item of the menu bar"
 
 [Multiple-line entry fields]
 [MLM_SETWRAP, MLM_QUERYWRAP, MLS_WORDWRAP] = "stable (mle_word_wrap_paints_rows_that_fit_and_can_be_switched_off): the rows end at words"

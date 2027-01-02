@@ -691,7 +691,8 @@ impl Loader {
             ps.bitmap = hbm;
         }
         let hl = MIA_HILITED as u32;
-        let (now, old) = match hilite {
+        // A lit item drawn anew: who shows the highlight is asked again.
+        let (now, old) = match hilite.or_else(|| wm.menu_item_is_lit(menu, id).then_some(true)) {
             Some(on) => (if on { attr | hl } else { attr & !hl }, if on { attr & !hl } else { attr | hl }),
             None => (attr, attr),
         };
@@ -714,15 +715,16 @@ impl Loader {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let hbm = wm.ps_map.get(&hps).map_or(0, |ps| ps.bitmap);
         wm.remove_ps(hps);
-        let drawn = wm.remove_bitmap(hbm).map(|b| super::pm_menuitems::picture_of(&b.surface.lock_or_recover()));
+        let drawn = wm.remove_bitmap(hbm).and_then(|b| wm.menu_pictures.take((0, 0), &b.surface.lock_or_recover()));
+        let asked = hilite.is_some() || wm.menu_item_is_lit(menu, id);
         let word = |at: usize| block.get(at).map_or(0, |&v| v as u16);
         let (now, old) = (word(OWNERITEM_ATTR), word(OWNERITEM_ATTR_OLD));
         if let Some(items) = wm.menu_list_mut(menu)
             && let Some(item) = find_menu_item(items, id) {
             // Who shows the highlight is known once it has changed.
-            let lit = match hilite {
-                Some(_) => (now ^ old) & MIA_HILITED,
-                None => item.picture.as_ref().map_or(MIA_HILITED, |p| p.shows & MIA_HILITED),
+            let lit = match asked {
+                true => (now ^ old) & MIA_HILITED,
+                false => item.picture.as_ref().map_or(MIA_HILITED, |p| p.shows & MIA_HILITED),
             };
             let shows = lit | now & (MIA_CHECKED | MIA_FRAMED);
             if result != 0 {
@@ -820,7 +822,17 @@ impl Loader {
                 return;
             }
             OwnerCallKind::NextMenu { previous } => return self.enter_next_menu(call.control, previous, result),
-            OwnerCallKind::MenuInit { .. } | OwnerCallKind::MenuSelect { .. } | OwnerCallKind::MenuEnd { .. }
+            // A menu opens: its bitmaps are shown as they are now.
+            OwnerCallKind::MenuInit { .. } => {
+                let mut wm = self.shared.window_mgr.lock_or_recover();
+                let root = wm.menu_root(call.control);
+                if wm.take_menu_pictures(root) {
+                    let frame = wm.find_frame_for_hwnd(root);
+                    wm.mark_dirty(frame);
+                }
+                return;
+            }
+            OwnerCallKind::MenuSelect { .. } | OwnerCallKind::MenuEnd { .. }
             | OwnerCallKind::ShowPopup | OwnerCallKind::RefreshPopup => return,
             OwnerCallKind::EraseBackground => {
                 return self.erase_background_finish(call.control, hps, result, block);
@@ -1220,6 +1232,78 @@ mod tests {
         wm.destroy_window(page);
         let gone = OwnerCall { control: page, kind: OwnerCallKind::UserButton };
         assert!(!wm.queue_owner_call(gone) && !wm.queue_dialog_item(page) && wm.check_invariants().is_ok());
+    }
+
+    /// Who shows an item's highlight: the menu by inverting it while the
+    /// owner leaves the two attribute fields apart, else the owner. An item
+    /// that is lit when it is drawn anew is asked for lit.
+    #[test]
+    fn what_the_owner_leaves_of_an_items_state_the_menu_shows() {
+        use crate::loader::pm_menubar::{OPEN_ITEM_KEY, HOVER_ROW_KEY};
+        let fx = fixture();
+        let l = &fx.loader;
+        let menu = fx.control("#Menu", 0, (0, 0, 100, 20), FID_MENU);
+        let own = MenuItem { id: 11, style: MIS_OWNERDRAW, attr: MIA_CHECKED, measured: Some((30, 20)), ..Default::default() };
+        l.shared.window_mgr.lock_or_recover().get_window_mut(menu).unwrap().menu_items =
+            vec![MenuItem { id: 10, style: MIS_SUBMENU, children: vec![own], ..Default::default() }];
+        // Draw it; `leaves` says what the owner makes of (new, old).
+        let draw = |hilite, leaves: &dyn Fn(u16, u16) -> (u16, u16)| {
+            let call = OwnerCall { control: menu, kind: OwnerCallKind::DrawMenuItem { id: 11, hilite } };
+            let OwnerSetup::Call { mut block, hps, .. } = l.owner_call_setup(&call) else { panic!() };
+            let asked = (block[OWNERITEM_ATTR] as u16, block[OWNERITEM_ATTR_OLD] as u16);
+            let (now, old) = leaves(asked.0, asked.1);
+            (block[OWNERITEM_ATTR], block[OWNERITEM_ATTR_OLD]) = (now.into(), old.into());
+            l.owner_call_finish(&call, hps, 1, &block);
+            let wm = l.shared.window_mgr.lock_or_recover();
+            (asked, wm.get_window(menu).unwrap().menu_items[0].children[0].picture.as_ref().unwrap().shows)
+        };
+        let (lit, check) = (MIA_HILITED, MIA_CHECKED);
+        fn untouched(now: u16, old: u16) -> (u16, u16) { (now, old) }
+        assert_eq!(draw(None, &untouched), ((check, check), lit | check), "the menu shows both");
+        assert_eq!(draw(Some(true), &untouched), ((check | lit, check), lit | check));
+        assert_eq!(draw(Some(true), &|n, _| (n, n)), ((check | lit, check), check), "made equal: the highlight is drawn");
+        assert_eq!(draw(None, &untouched), ((check, check), check), "and that is remembered");
+        assert_eq!(draw(Some(false), &|_, _| (0, 0)), ((check, check | lit), 0));
+        // The pointer is at it.
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let state = &mut wm.get_window_mut(menu).unwrap().control_state;
+            state.insert(OPEN_ITEM_KEY, 1);
+            state.insert(HOVER_ROW_KEY, 1);
+        }
+        assert_eq!(draw(None, &|n, _| (n, n)), ((check | lit, check), check), "asked for as lit");
+        assert_eq!(draw(None, &untouched), ((check | lit, check), lit | check));
+        // While the owner has still to hear of it, it is asked once.
+        l.shared.window_mgr.lock_or_recover().queue_owner_call(OwnerCall { control: menu, kind: OwnerCallKind::DrawMenuItem { id: 11, hilite: Some(true) } });
+        assert_eq!(draw(None, &untouched).0, (check, check));
+    }
+
+    /// A bitmap the owner changes as its menu opens (`WM_INITMENU`) shows
+    /// so.
+    #[test]
+    fn a_menus_bitmaps_are_taken_again_as_it_opens() {
+        let fx = fixture();
+        let l = &fx.loader;
+        let menu = fx.control("#Menu", 0, (0, 0, 100, 20), FID_MENU);
+        let hbm = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hbm = wm.create_bitmap(Surface::new(4, 4), 24, 1);
+            let shows = MenuItem { id: 11, style: MIS_BITMAP, handle: hbm.into(), ..Default::default() };
+            wm.get_window_mut(menu).unwrap().menu_items = vec![MenuItem { id: 10, style: MIS_SUBMENU, children: vec![shows], ..Default::default() }];
+            wm.take_menu_pictures(menu);
+            hbm
+        };
+        let pel = || l.shared.window_mgr.lock_or_recover().get_window(menu).unwrap().menu_items[0].children[0].picture.as_ref().map(|p| p.pels[0]);
+        let before = pel();
+        {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            wm.bitmaps[&hbm].surface.lock_or_recover().draw(DrawOp::Box { x1: 0, y1: 0, x2: 3, y2: 3, color: 0x12_3456, fill: true, mix: Mix::Overpaint });
+        }
+        l.owner_call_finish(&OwnerCall { control: menu, kind: OwnerCallKind::MenuInit { id: 10 } }, 0, 0, &[]);
+        assert_eq!((before.is_some_and(|p| p != 0x12_3456), pel()), (true, Some(0x12_3456)));
+        l.shared.window_mgr.lock_or_recover().delete_bitmap(hbm);
+        l.owner_call_finish(&OwnerCall { control: menu, kind: OwnerCallKind::MenuInit { id: 10 } }, 0, 0, &[]);
+        assert_eq!(pel(), None, "gone with its bitmap");
     }
 
     #[test]

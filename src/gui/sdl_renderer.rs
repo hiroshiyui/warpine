@@ -1940,14 +1940,12 @@ impl SdlRenderer {
         if now == self.popup_selected { return; }
         let before = std::mem::replace(&mut self.popup_selected, now);
         if let PopupOwner::Menu { menu, .. } = self.popup_owner {
+            shared.window_mgr.lock_or_recover().popup_menu_selected(menu, now);
             for (id, on) in [(before, false), (now, true)] {
                 let Some(id) = id.map(|id| id as u16) else { continue };
                 if !shared.window_mgr.lock_or_recover().owner_draws(menu, id) { continue; }
                 menu_owner_call(shared, menu, OwnerCallKind::DrawMenuItem { id, hilite: Some(on) });
             }
-        }
-        if let PopupOwner::Menu { menu, .. } = self.popup_owner {
-            shared.window_mgr.lock_or_recover().popup_menu_selected(menu, now);
         }
         if let (Some(id), PopupOwner::Menu { menu, .. }) = (now, &self.popup_owner) {
             menu_owner_call(shared, *menu, OwnerCallKind::MenuSelect { id: id as u16, post: None });
@@ -3863,8 +3861,14 @@ impl PmRenderer for SdlRenderer {
             GUIMessage::PopupMenu(req) => {
                 self.end_frame_track(shared);
                 self.close_popup(shared);
-                shared.window_mgr.lock_or_recover().popup_menu_selected(req.menu, req.item);
+                let menu = req.menu;
                 self.open_popup_request(req);
+                let lit = self.popup_selected;
+                shared.window_mgr.lock_or_recover().popup_menu_selected(menu, lit);
+                // The item it opens at is highlighted by who drew it.
+                if let Some(id) = lit.map(|id| id as u16) && shared.window_mgr.lock_or_recover().owner_draws(menu, id) {
+                    menu_owner_call(shared, menu, OwnerCallKind::DrawMenuItem { id, hilite: Some(true) });
+                }
             }
             GUIMessage::PopupSelect { menu, item } => {
                 if let (Some(popup), PopupOwner::Menu { menu: open, .. }) = (self.popup.as_mut(), &self.popup_owner)

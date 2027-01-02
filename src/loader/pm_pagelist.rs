@@ -76,10 +76,19 @@ impl Loader {
         true
     }
 
-    /// The page entry `n` of the last list of notebook `hwnd` stands for.
+    /// The page entry `n` of the last list of notebook `hwnd` stands for;
+    /// the list is done with then.
     pub(super) fn listed_page(&self, hwnd: u32, n: u32) -> Option<u32> {
-        let listed = std::mem::take(&mut self.shared.window_mgr.lock_or_recover().get_window_mut(hwnd)?.notebook.as_deref_mut()?.listed);
-        listed.get((n as usize).checked_sub(1)?).copied()
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let listed = &mut wm.get_window_mut(hwnd)?.notebook.as_deref_mut()?.listed;
+        let page = listed.get((n as usize).checked_sub(1)?).copied()?;
+        listed.clear();
+        Some(page)
+    }
+
+    /// Other input reached notebook `hwnd`: its page list is closed.
+    pub(super) fn page_list_closed(&self, hwnd: u32) {
+        if let Some(n) = self.shared.window_mgr.lock_or_recover().get_window_mut(hwnd).and_then(|w| w.notebook.as_deref_mut()) { n.listed.clear(); }
     }
 }
 

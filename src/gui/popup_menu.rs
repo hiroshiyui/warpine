@@ -894,6 +894,67 @@ mod tests {
         PopupMenu::new(items(), 100, 50, (1024, 768), true)
     }
 
+    /// Columns: a point of the second column finds its item there, Right
+    /// and Left go between them, and a cascade of an inner column opens
+    /// beside that column.
+    #[test]
+    fn a_menu_has_columns() {
+        let sub = vec![PopupItem::new(9, "Inside", "", true)];
+        let second = PopupItem { begins: Begins::LinedColumn, ..PopupItem::new(3, "Three", "", true) };
+        let third = PopupItem { begins: Begins::Column, ..PopupItem::new(5, "Five", "", true) };
+        let items = vec![PopupItem::new(1, "One", "", true), PopupItem::new(2, "Two", "", true).with_submenu(sub, None),
+                         second, PopupItem::new(4, "Four", "", true), third];
+        let mut m = PopupMenu::new(items, 100, 50, (1024, 768), true);
+        let cells = m.levels[0].at.items.clone();
+        for (i, c) in cells.iter().enumerate() {
+            assert_eq!(m.item_at(100 + c.x0 + 1, 50 + c.y0 + 1), Some((0, i)), "{c:?}");
+        }
+        assert!(cells[2].x0 >= cells[1].x1 && cells[2].y0 == cells[0].y0 && cells[4].x0 == cells[3].x1);
+        let w = m.rect().width() as usize;
+        let rule = m.levels[0].at.rules[0];
+        let px = m.pixels();
+        assert_ne!(px[(cells[3].y1 - 2) as usize * w + rule.x0 as usize], px[(cells[3].y1 - 2) as usize * w + rule.x0 as usize - 1], "the line");
+        m.key(PopupKey::Right);
+        assert_eq!(m.selected_id(), Some(3));
+        m.key(PopupKey::Right);
+        assert_eq!(m.selected_id(), Some(5));
+        assert_eq!(m.key(PopupKey::Right), PopupAction::Next { previous: false });
+        m.key(PopupKey::Left);
+        m.key(PopupKey::Left);
+        m.key(PopupKey::Down);
+        m.key(PopupKey::Right);
+        assert_eq!((m.cascades(), m.parts()[1].x0), (1, cells[1].x1), "beside its own column");
+    }
+
+    /// A bitmap and what an owner drew are in the picture as they are; lit,
+    /// what the owner drew is inverted where it leaves that to the menu.
+    #[test]
+    fn items_show_their_pictures() {
+        const DRAWN: u32 = 0x0012_3456;
+        let (w, h) = (20, POPUP_ITEM_H as u32 + 8);
+        let of = |shows| {
+            let p = MenuPicture { shows, ..MenuPicture::new(w, h, vec![DRAWN; (w * h) as usize]) };
+            let own = PopupItem { picture: Some(ItemPicture::Owner(Some(p), (w as i32, h as i32))), ..PopupItem::new(1, "", "", true) };
+            let bitmap = PopupItem { picture: Some(ItemPicture::Bitmap(MenuPicture::new(4, 4, vec![0x00AB_CDEF; 16]))), ..PopupItem::new(2, "", "", true) };
+            PopupMenu::new(vec![own, bitmap], 0, 0, (800, 600), false)
+        };
+        let pel = |m: &mut PopupMenu, i: usize, (dx, dy): (i32, i32)| {
+            let (c, w) = (m.levels[0].at.items[i], m.rect().width());
+            m.pixels()[((c.y0 + dy) * w + c.x0 + dx) as usize]
+        };
+        let mut m = of(MIA_HILITED);
+        assert_eq!(m.levels[0].at.items[0].height(), h as i32);
+        let last = (w as i32 - 1, h as i32 - 1);
+        assert_eq!((pel(&mut m, 0, (0, 0)), pel(&mut m, 0, last)), (DRAWN, DRAWN), "to its last row");
+        let c = m.levels[0].at.items[1];
+        assert!((0..c.height()).any(|y| pel(&mut m, 1, (POPUP_CHECK_W, y)) == 0x00AB_CDEF));
+        m.highlight(1);
+        assert_eq!(pel(&mut m, 0, (0, 0)), DRAWN ^ 0x00FF_FFFF, "the menu lights it");
+        let mut m = of(0);
+        m.highlight(1);
+        assert_eq!(pel(&mut m, 0, (0, 0)), DRAWN, "its owner does");
+    }
+
     #[test]
     fn the_menu_is_as_large_as_its_items_and_stays_on_the_desktop() {
         let m = menu();

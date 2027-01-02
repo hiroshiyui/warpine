@@ -933,6 +933,8 @@ pub struct WindowManager {
     /// by resource type, module and id: one for each resource
     /// (`pm_static.rs`).
     pub named_pictures: HashMap<(u16, u32, u16), u32>,
+    /// What the items of menus show (`pm_menuitems.rs`).
+    pub menu_pictures: super::pm_menuitems::MenuPictures,
     /// The pels of `bitmaps`, at most [`MAX_PROCESS_BITMAP_PELS`] when
     /// made by the guest (`bitmap_room`).
     bitmap_pels: u64,
@@ -1245,6 +1247,7 @@ impl WindowManager {
             minimized_surfaces: HashMap::new(),
             bitmaps: HashMap::new(),
             named_pictures: HashMap::new(),
+            menu_pictures: Default::default(),
             bitmap_pels: 0,
             bitmap_host_px: 0,
             regions: Default::default(),
@@ -3423,7 +3426,7 @@ mod tests {
             accel_tables: _, accel_codepages: _,
             keep_minimized: _, next_hwnd: _, next_hps: _, next_hmq: _, next_haccel: _, drag_pointer: _, cursor_rate_ms: _,
             first_scroll_rate_ms: _, scroll_rate_ms: _, sys_values: _, alt_alone: _, cursor_blink_off: _,
-            bitmaps: _, named_pictures: _, bitmap_pels: _, bitmap_host_px: _, regions: _, palettes: _, next_hbm: _, next_hdc: _, input: _,
+            bitmaps: _, named_pictures: _, menu_pictures: _, bitmap_pels: _, bitmap_host_px: _, regions: _, palettes: _, next_hbm: _, next_hdc: _, input: _,
             input_seq: _, session_work_area: _, handle_slot: _, activation_claimed: _, remote_sends: _, own_sends: _,
             session_link: _, input_tag: _, input_tag_used: _, input_ack: _, handling: _, vio_screen: _, vio_cell: _, vio_screen_cell_h: _,
             session_scale: _, system_modal: _, sys_colors: _, control_colors: _, key_state: _, pending_guest_frees: _, pending_pointer_frees: _, frame_resources: _, destroyed: _, owner_drawing: _,

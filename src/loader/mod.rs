@@ -1669,6 +1669,7 @@ impl Loader {
                 if let Some(w) = self.shared.window_mgr.lock_or_recover().get_window_mut(hwnd) {
                     w.control_state.remove(&pm_menubar::MENU_MODE_KEY);
                 }
+                self.tell_lit_bar_item(hwnd);
                 // Hit-test: is click in the menu bar or in an open dropdown?
                 // The menu's own coordinates in mp1, the frame's from here on.
                 let click_x = x + (mp1 & 0xFFFF) as i16 as i32;

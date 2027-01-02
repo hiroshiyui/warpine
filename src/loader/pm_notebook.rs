@@ -1029,6 +1029,8 @@ impl Loader {
         let (style, cx, cy, s) = self.notebook_info(hwnd)?;
         let ok = |b: bool| ApiResult::Normal(b as u32);
         let err = ApiResult::Normal(BOOKERR_INVALID_PARAMETERS);
+        // Input goes to an open page list, not here.
+        if !s.listed.is_empty() && (msg == WM_BUTTON1DOWN || msg == WM_CHAR && mp1 & KC_KEYUP == 0) { self.page_list_closed(hwnd); }
         Some(match msg {
             WM_BUTTON1DOWN => {
                 if style & WS_DISABLED != 0 { return Some(ok(false)); }
@@ -1061,9 +1063,7 @@ impl Loader {
                 let on_page = (x..x + w).contains(&at.0) && (y..y + h).contains(&at.1);
                 ok(!on_page && self.show_page_list(hwnd, &s, at))
             }
-            WM_SYSCOMMAND if !s.listed.is_empty() => {
-                ok(self.listed_page(hwnd, mp1 & 0xFFFF).is_some_and(|id| self.notebook_turn(hwnd, id)))
-            }
+            WM_SYSCOMMAND if let Some(id) = self.listed_page(hwnd, mp1 & 0xFFFF) => ok(self.notebook_turn(hwnd, id)),
             WM_SIZE => {
                 self.notebook_place_pages(hwnd);
                 ApiResult::Normal(0)
@@ -2186,6 +2186,13 @@ mod tests {
         assert_eq!(fx.top(), b);
         assert_eq!(fx.send(WM_SYSCOMMAND, 1, 0), 0, "no list is open");
         assert_eq!(fx.top(), b);
+        // A command that is none of the list's goes on, and a list closed
+        // without a choice takes none later.
+        click(&fx, tx0 + 2, ty + 2);
+        assert!(fx.loader.notebook_message(fx.nb, WM_SYSCOMMAND, SC_CLOSE, 0).is_none());
+        assert!(!fx.state().listed.is_empty());
+        fx.send(WM_BUTTON1DOWN, 1, 0);
+        assert!(fx.state().listed.is_empty());
     }
 
     #[test]

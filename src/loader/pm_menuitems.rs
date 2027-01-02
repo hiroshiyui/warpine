@@ -217,12 +217,55 @@ fn has_style(items: &[MenuItem], style: u16) -> bool {
     items.iter().any(|i| i.style & style != 0 || has_style(&i.children, style))
 }
 
+/// How much of `surface` a menu takes.
+fn picture_size(surface: &crate::gui::Surface) -> (u32, u32) {
+    (surface.width, surface.height.min(MAX_MENU_ROW_H as u32))
+}
+
 /// What `surface` shows, rows top down, as much as a menu takes.
-pub(super) fn picture_of(surface: &crate::gui::Surface) -> MenuPicture {
-    let (w, h) = (surface.width, surface.height.min(MAX_MENU_ROW_H as u32));
+fn picture_of(surface: &crate::gui::Surface) -> MenuPicture {
+    let (w, h) = picture_size(surface);
     let top = surface.height as i32;
     let pels: Vec<u32> = (top - h as i32..top).rev().filter_map(|y| surface.row_pels(y)).flatten().collect();
     MenuPicture::new(w, h, pels)
+}
+
+/// The most pels the pictures of a process's menus hold (64 MB), beside
+/// its bitmaps: every item of a menu may show a large one. Past it an item
+/// is its text (Warpine's own bound).
+const MAX_MENU_PICTURE_PELS: usize = 16 << 20;
+
+/// The pictures menus show, so that one bitmap is taken once for all the
+/// items that show it, and all of them stay within
+/// [`MAX_MENU_PICTURE_PELS`].
+#[derive(Debug, Default)]
+pub struct MenuPictures {
+    taken: Vec<Taken>,
+}
+
+/// A picture that was taken, gone when no item shows it any more.
+#[derive(Debug)]
+struct Taken {
+    from: (u32, u64),
+    size: (u32, u32),
+    pels: std::sync::Weak<Vec<u32>>,
+}
+
+impl MenuPictures {
+    /// The picture of `surface`, as it is `from` a bitmap ((0, 0): what an
+    /// owner drew); `None` when there is no room for it.
+    pub(super) fn take(&mut self, from: (u32, u64), surface: &crate::gui::Surface) -> Option<MenuPicture> {
+        if from != (0, 0) && let Some((t, pels)) = self.taken.iter().filter(|t| t.from == from).find_map(|t| Some((t, t.pels.upgrade()?))) {
+            return Some(MenuPicture { w: t.size.0, h: t.size.1, pels, shows: u16::MAX, from });
+        }
+        self.taken.retain(|t| t.pels.strong_count() > 0);
+        let pels = |(w, h): (u32, u32)| w as usize * h as usize;
+        let held: usize = self.taken.iter().map(|t| pels(t.size)).sum();
+        if held + pels(picture_size(surface)) > MAX_MENU_PICTURE_PELS { return None; }
+        let p = MenuPicture { from, ..picture_of(surface) };
+        self.taken.push(Taken { from, size: (p.w, p.h), pels: std::sync::Arc::downgrade(&p.pels) });
+        Some(p)
+    }
 }
 
 impl WindowManager {
@@ -244,20 +287,28 @@ impl WindowManager {
     }
 
     /// The `MIS_BITMAP` items of menu window `menu` show their bitmaps as
-    /// these are now.
-    pub fn take_menu_pictures(&mut self, menu: u32) {
-        let Some(w) = self.get_window_mut(menu) else { return };
-        if !has_style(&w.menu_items, MIS_BITMAP) { return; }
+    /// these are now. Whether one shows another picture.
+    pub fn take_menu_pictures(&mut self, menu: u32) -> bool {
+        let Some(w) = self.get_window_mut(menu) else { return false };
+        if !has_style(&w.menu_items, MIS_BITMAP) { return false; }
+        let mut changed = false;
         let mut items = std::mem::take(&mut w.menu_items);
+        let WindowManager { bitmaps, menu_pictures, .. } = self;
         each_picture(&mut items, &mut |i| {
             let hbm = u32::try_from(i.handle).unwrap_or(0);
-            let Some(b) = self.bitmaps.get(&hbm) else { i.picture = None; return };
+            let Some(b) = bitmaps.get(&hbm) else {
+                changed |= i.picture.take().is_some();
+                return;
+            };
             let s = b.surface.lock_or_recover();
             let from = (hbm, s.generation());
             if i.picture.as_ref().is_some_and(|p| p.from == from) { return; }
-            i.picture = Some(MenuPicture { from, ..picture_of(&s) });
+            i.picture = None;
+            i.picture = menu_pictures.take(from, &s);
+            changed = true;
         });
         if let Some(w) = self.get_window_mut(menu) { w.menu_items = items; }
+        changed
     }
 
     /// Items of menu `root` changed: its pictures are taken, the owner asked
@@ -275,10 +326,12 @@ impl WindowManager {
     }
 
     /// The owner measures (once) and draws what it draws of menu bar
-    /// `menu`: every such item when `all`, else those it has not drawn.
+    /// `menu`: every such item when `all`, else those it has not drawn, or
+    /// not at the size they have now.
     pub fn ask_about_bar(&mut self, menu: u32, all: bool) {
         let Some(w) = self.get_window(menu) else { return };
-        let new: Vec<MenuItem> = w.menu_items.iter().filter(|i| all || i.picture.is_none())
+        let drawn = |i: &MenuItem| i.picture.as_ref().is_some_and(|p| self.owner_item_size(menu, i.id) == Some((p.w as i32, p.h as i32)));
+        let new: Vec<MenuItem> = w.menu_items.iter().filter(|i| all || !drawn(i))
             .map(|i| MenuItem { id: i.id, style: i.style, measured: i.measured, ..MenuItem::default() }).collect();
         for kind in super::pm_menubar::list_owner_calls(&new) {
             let call = super::pm_owner::OwnerCall { control: menu, kind };
@@ -292,6 +345,28 @@ impl WindowManager {
         let (menu, size) = (f.menu_hwnd, (f.cx, f.cy));
         let Some(had) = self.get_window(menu).map(|m| m.cy) else { return };
         if had != self.frame_menu_h(frame) { self.frame_laid_out(frame, size, Some(super::pm_place::Valid::NONE)); }
+    }
+
+    /// Whether item `id` of menu `menu` is highlighted, and its owner knows:
+    /// the one the user is at, or the bar item whose pull-down that is in.
+    pub(super) fn menu_item_is_lit(&self, menu: u32, id: u16) -> bool {
+        use super::pm_owner::OwnerCallKind::DrawMenuItem;
+        let root = self.menu_root(menu);
+        let untold = |c: &super::pm_owner::OwnerCall| (c.control == menu || c.control == root)
+            && matches!(c.kind, DrawMenuItem { id: of, hilite: Some(_) } if of == id);
+        if self.owner_calls.iter().any(untold) { return false; }
+        self.menu_selection(root).is_some_and(|sel| self.get_window(root)
+            .and_then(|w| item_path(&w.menu_items, id, true)).is_some_and(|p| sel == p || p.len() == 1 && sel[0] == p[0] && !self.menu_is_popup(root)))
+    }
+
+    /// Item `id` of menu `menu` changed: its owner draws it again where it
+    /// draws it and it is to be seen.
+    fn draw_owned_item(&mut self, menu: u32, id: u16) {
+        let root = self.menu_root(menu);
+        if self.owner_draws(menu, id) && self.menu_shows(root, id) {
+            let call = super::pm_owner::OwnerCall { control: root, kind: super::pm_owner::OwnerCallKind::DrawMenuItem { id, hilite: None } };
+            if !self.owner_calls.contains(&call) { self.queue_owner_call(call); }
+        }
     }
 
     /// Whether item `id` of menu `root` is to be seen: one of a bar, or in
@@ -328,7 +403,7 @@ impl WindowManager {
         let list = self.menu_list(menu)?;
         let path = item_path(list, id, true)?;
         let (&last, above) = path.split_last()?;
-        if self.menu_is_popup(menu) {
+        if self.menu_is_popup(menu) || self.pending_popups.contains_key(&menu) {
             let items = match item_along(list, above) { Some(p) => &p.children, None => list };
             let items = crate::gui::system_menu::menu_popup_items(items, None);
             let r = crate::gui::popup_menu::popup_layout(&items, self.popup_menu_face(menu)).items[last];
@@ -338,7 +413,7 @@ impl WindowManager {
         let Some(parent) = item_along(list, above) else {
             // (Not the line below the bar.)
             let r = bar_layout(list, face).items[last];
-            return Some((r.width() - MENU_BAR_ITEM_PAD, r.height() - 1));
+            return Some((r.width() - MENU_BAR_ITEM_PAD, r.height() - super::menu_layout::BAR_LINE_H));
         };
         let r = pulldown_layout(parent, face).items[last];
         Some((r.width() - 2, r.height()))
@@ -355,10 +430,14 @@ impl WindowManager {
         if list[at].style & MIS_SINGLE == 0 { return; }
         let ends = |i: &MenuItem| i.style & MIS_SEPARATOR != 0;
         let first = (0..=at).rev().find(|&i| list[i].style & MIS_GROUP != 0 || i > 0 && ends(&list[i - 1])).unwrap_or(0);
+        let mut changed = Vec::new();
         for (i, item) in list.iter_mut().enumerate().skip(first).take_while(|(i, m)| *i <= at || m.style & MIS_GROUP == 0 && !ends(m)) {
             if item.style & MIS_SINGLE == 0 { continue; }
+            let had = item.attr;
             item.attr = if i == at { item.attr | MIA_CHECKED } else { item.attr & !MIA_CHECKED };
+            if item.attr != had { changed.push(item.id); }
         }
+        for id in changed { self.draw_owned_item(menu, id); }
         self.menu_changed(self.menu_root(menu));
     }
 
@@ -678,9 +757,7 @@ impl Loader {
                 let done = wm.menu_list_mut(menu).is_some_and(|l| set_attr(l, id, deep, mp2 as u16, (mp2 >> 16) as u16));
                 // "When the checked attribute of an owner-drawn menu item
                 // changes, the system sends a WM_DRAWITEM message".
-                if done && wm.owner_draws(menu, id) && wm.menu_shows(root, id) {
-                    wm.queue_owner_call(super::pm_owner::OwnerCall { control: root, kind: super::pm_owner::OwnerCallKind::DrawMenuItem { id, hilite: None } });
-                }
+                if done { wm.draw_owned_item(menu, id); }
                 done
             }
             MM_QUERYITEMTEXTLENGTH | MM_QUERYITEMTEXT => {
@@ -708,10 +785,12 @@ impl Loader {
                 if mp2 == 0 { return ok(false); }
                 let Some(text) = self.given_text(super::we_exec::message_pointer(2, mp2), cp) else { return ok(false) };
                 let mut wm = self.shared.window_mgr.lock_or_recover();
-                wm.menu_list_mut(menu).is_some_and(|l| {
+                let done = wm.menu_list_mut(menu).is_some_and(|l| {
                     let Some(path) = item_path(l, id, true) else { return false };
                     item_at(l, &path).map(|i| i.text = text).is_some()
-                })
+                });
+                if done { wm.draw_owned_item(menu, id); }
+                done
             }
             MM_ITEMPOSITIONFROMID => {
                 let wm = self.shared.window_mgr.lock_or_recover();
@@ -750,12 +829,14 @@ impl Loader {
             MM_SETITEM => self.menu_set_item(menu, deep, message_pointer(2, mp2)),
             MM_SETITEMHANDLE => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
-                wm.menu_list_mut(menu).is_some_and(|l| {
+                let done = wm.menu_list_mut(menu).is_some_and(|l| {
                     let Some(path) = item_path(l, id, true) else { return false };
                     // The program's value as given, a WE program's whole
                     // (ADR-0214).
                     item_at(l, &path).map(|i| i.handle = super::we_exec::message_value(2, mp2)).is_some()
-                })
+                });
+                if done { wm.draw_owned_item(menu, id); }
+                done
             }
             MM_SELECTITEM => return ok(self.menu_select_item(root, id, root_deep, (mp2 >> 16) as u16 != 0)),
             MM_QUERYSELITEMID => {
@@ -880,6 +961,7 @@ impl Loader {
             self.end_menu_mode(menu, true);
             if !command { return true; }
             let (msg, mp1, _) = chosen_message(MenuItemRef { id, style });
+            self.shared.window_mgr.lock_or_recover().single_choice(menu, id);
             self.post_menu_command(menu, msg, mp1, super::pm_dialog::command_mp2(CMDSRC_MENU, false));
             return true;
         }
@@ -1027,11 +1109,81 @@ mod tests {
         let (one, three) = (DrawMenuItem { id: 1, hilite: None }, DrawMenuItem { id: 3, hilite: None });
         assert_eq!(asked(&mut wm, true), [MeasureMenuItem { id: 1 }, one, three]);
         let bar = &mut wm.get_window_mut(menu).unwrap().menu_items;
-        (bar[0].measured, bar[2].picture) = (Some((9, 9)), Some(MenuPicture::new(1, 1, vec![0])));
+        bar[0].measured = Some((9, 9));
+        let (w, h) = wm.owner_item_size(menu, 3).map(|(w, h)| (w as u32, h as u32)).unwrap();
+        wm.get_window_mut(menu).unwrap().menu_items[2].picture = Some(MenuPicture::new(w, h, vec![0; (w * h) as usize]));
         assert_eq!(asked(&mut wm, false), [one]);
         assert_eq!(asked(&mut wm, true), [one, three]);
+        // A taller item comes: what was drawn for lower ones is asked for again.
+        wm.get_window_mut(menu).unwrap().menu_items.push(drawn(4, Some((10, 60))));
+        assert_eq!(asked(&mut wm, false), [one, three, DrawMenuItem { id: 4, hilite: None }]);
+        assert_eq!(wm.owner_item_size(menu, 4).map(|s| s.1), Some(60), "as high as its owner said");
         assert_eq!(wm.owner_item_size(menu, 3).map(|(w, _)| w >= 40), Some(true));
         assert_eq!(wm.owner_item_size(menu, 9), None);
+    }
+
+    /// A pop-up menu that waits to be shown has its items drawn at the size
+    /// they will have in it, not in a menu bar.
+    #[test]
+    fn a_waiting_popup_menus_items_are_drawn_at_its_sizes() {
+        let mut wm = WindowManager::new();
+        let menu = wm.create_window("#Menu".into(), HWND_DESKTOP, 0);
+        let mut own = item(1, 0, vec![]);
+        (own.style, own.measured) = (own.style | MIS_OWNERDRAW, Some((40, 28)));
+        let wide = MenuItem { text: "A much wider item than the other".into(), ..item(2, 0, vec![]) };
+        wm.get_window_mut(menu).unwrap().menu_items = vec![own, wide];
+        let asked = crate::gui::message::PopupRequest {
+            owner: menu, menu, items: Vec::new(), face: wm.popup_menu_face(menu), x: 0, y: 0, position_on_item: false, item: None, default: None,
+            buttons: 0, button_down: false, drops_down: false,
+        };
+        wm.pending_popups.insert(menu, asked);
+        let waiting = wm.owner_item_size(menu, 1).unwrap();
+        wm.pending_popups.clear();
+        wm.popup_menu_selected(menu, None);
+        assert_eq!(Some(waiting), wm.owner_item_size(menu, 1), "as when it is open");
+        assert!(waiting.1 == 28 && waiting.0 > 40, "{waiting:?}");
+    }
+
+    /// One bitmap is held once for all the items that show it, and a menu's
+    /// pictures end at the bound: the items past it are their texts.
+    #[test]
+    fn the_pictures_of_menus_are_shared_and_bounded() {
+        let surface = |w, h| crate::gui::Surface::new(w, h);
+        let mut wm = WindowManager::new();
+        let menu = wm.create_window("#Menu".into(), HWND_DESKTOP, 0);
+        let big = (8192, MAX_MENU_ROW_H as u32);
+        let fit = MAX_MENU_PICTURE_PELS / (big.0 as usize * big.1 as usize);
+        let shows = |hbm: u32| MenuItem { id: hbm as u16, style: MIS_BITMAP, handle: hbm.into(), ..MenuItem::default() };
+        let one = wm.create_bitmap(surface(big.0, big.1), 24, 1);
+        wm.get_window_mut(menu).unwrap().menu_items = vec![shows(one); 4 * fit];
+        assert!(wm.take_menu_pictures(menu) && !wm.take_menu_pictures(menu), "taken once");
+        let pictures = |wm: &WindowManager| wm.get_window(menu).unwrap().menu_items.iter().map(|i| i.picture.clone()).collect::<Vec<_>>();
+        let all = pictures(&wm);
+        assert!(all.iter().all(|p| std::sync::Arc::ptr_eq(&p.as_ref().unwrap().pels, &all[0].as_ref().unwrap().pels)));
+        drop(all);
+        // As many others as fit beside it, then none.
+        let others: Vec<u32> = (0..fit).map(|_| wm.create_bitmap(surface(big.0, big.1), 24, 1)).collect();
+        wm.get_window_mut(menu).unwrap().menu_items.extend(others.into_iter().map(shows));
+        wm.take_menu_pictures(menu);
+        let shown = pictures(&wm)[4 * fit..].iter().filter(|p| p.is_some()).count();
+        assert_eq!(shown, fit - 1);
+        // Those gone make room again.
+        wm.get_window_mut(menu).unwrap().menu_items.drain(..4 * fit);
+        wm.take_menu_pictures(menu);
+        assert!(pictures(&wm).iter().all(Option::is_some));
+    }
+
+    /// `MM_SELECTITEM` with its dismiss flag chooses, so a single choice is
+    /// checked with it.
+    #[test]
+    fn choosing_by_message_checks_a_single_choice() {
+        let (l, _, menu) = fixture();
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            for i in &mut wm.get_window_mut(menu).unwrap().menu_items[0].children { i.style |= MIS_SINGLE; }
+        }
+        assert_eq!(send(&l, menu, MM_SELECTITEM, 11 | 1 << 16, 1 << 16), 1);
+        assert_eq!(send(&l, menu, MM_QUERYITEMATTR, 11 | 1 << 16, MIA_CHECKED.into()), u32::from(MIA_CHECKED));
     }
 
     /// Round five S2: a pop-up menu window (on the desktop) takes the size
