@@ -106,7 +106,7 @@ ERROR_INVALID_PARAMETER = "answers: fewer handles than are open, or more than 32
 # Reading and writing.
 
 [DosRead]
-ERROR_INVALID_FUNCTION = "unsaid: never"
+ERROR_INVALID_FUNCTION = "unsaid: no handle is of a kind that cannot be read"
 ERROR_ACCESS_DENIED = "answers: a handle opened only to write, or a pipe's writing end"
 ERROR_INVALID_HANDLE = "answers: the handle is not open"
 ERROR_LOCK_VIOLATION = "answers: another handle has part of the range locked for itself"
@@ -153,7 +153,7 @@ ERROR_DISK_FULL = "own (a_full_disk_takes_nothing): the disk has no room for an 
 like = "DosListIO"
 
 [DosResetBuffer]
-ERROR_FILE_NOT_FOUND = "unsaid: never"
+ERROR_FILE_NOT_FOUND = "unsaid: the call names no file, and a handle is `ERROR_INVALID_HANDLE`"
 ERROR_ACCESS_DENIED = "answers (host_errors_have_their_os2_ones): the disk fails"
 ERROR_DISK_FULL = "own (host_errors_have_their_os2_ones): a host that finds only now that the disk is full"
 ERROR_INVALID_HANDLE = "answers: the handle is not open"
@@ -195,7 +195,7 @@ like = "DosSetFileSize"
 like = "DosSetFileSize"
 
 [DosSetFileLocks]
-ERROR_INVALID_FUNCTION = "unsaid: never"
+ERROR_INVALID_FUNCTION = "unsaid: a handle that is no file's is `ERROR_INVALID_HANDLE`"
 ERROR_INVALID_HANDLE = "answers: the handle is not an open file's"
 ERROR_LOCK_VIOLATION = "answers: another handle has part of the range; no range to lock or unlock; a range to unlock that is not locked so"
 ERROR_INVALID_PARAMETER = "answers: a reserved flag, or an atomic change of two different ranges"
@@ -236,7 +236,7 @@ ERROR_EA_LIST_INCONSISTENT = "answers: a list whose lengths do not fit"
 like = "DosQueryFileInfo"
 
 [DosSetFileInfo]
-ERROR_INVALID_FUNCTION = "unsaid: never"
+ERROR_INVALID_FUNCTION = "unsaid: a wrong level is `ERROR_INVALID_LEVEL`"
 ERROR_ACCESS_DENIED = "answers: a handle opened only to read"
 ERROR_INVALID_HANDLE = "answers: the handle is not an open file's"
 ERROR_INVALID_PARAMETER = "answers: a date or a time that is none"

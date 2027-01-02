@@ -14,8 +14,9 @@
 # the manual's list is not made from this file:
 # `-- gen-marks` writes that. `warpine --compat` shows the marks.
 #
-# Until 1.0.0 the marks are the goal: a call that is not robust and sound
-# by then is released as provisional (ADR-0243 rule 6).
+# A call that is not robust and sound is not stable, however much programs
+# need it (ADR-0243 rule 6): a stable one has its errors in call_errors.toml
+# and is made wrongly by samples/api_abuse.
 
 [DOSCALLS]
 mark = "stable"
@@ -253,10 +254,10 @@ WrpIoWait = "retired: WrpIoCollect"
 "os2im.h" = "provisional: OS/2's input method calls"
 "os2/unidef.h" = "provisional: LIBUNI, mixed, the C library's calls are stable"
 "os2/ulsitem.h" = "provisional: LIBUNI"
-"os2/ulserrno.h" = "provisional: LIBUNI"
+"os2/ulserrno.h" = "stable: the codes of UCONV's calls and of LIBUNI's"
 "unidef.h" = "provisional: LIBUNI"
 "ulsitem.h" = "provisional: LIBUNI"
-"ulserrno.h" = "provisional: LIBUNI"
+"ulserrno.h" = "stable: the codes of UCONV's calls and of LIBUNI's"
 "os2me.h" = "provisional: multimedia"
 "rexxsaa.h" = "provisional: REXX"
 "som*" = "provisional: SOM"
@@ -301,5 +302,5 @@ WRP_INPUT_ADDRESS = "stable: WrpSetWindowInputType"
 XCPT_RET_TRAP = "stable: the C runtime"
 CALLBACK_RET_TRAP = "stable: the C runtime"
 "WRP_RUNTIME_*" = "stable: WrpQueryRuntimeBlock"
-WRP_RT_FLAGS = "stable: WrpQueryRuntimeBlock"
-WRP_FLAG_UTF8 = "stable: WrpQueryRuntimeBlock"
+WRP_RT_FLAGS = "stable: how a program says that its strings are UTF-8"
+WRP_FLAG_UTF8 = "stable: how a program says that its strings are UTF-8"

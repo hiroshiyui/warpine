@@ -1186,7 +1186,7 @@ fn split_dir(dir: &str) -> Vec<String> {
 pub const FDS_ERR_INVALID_DIALOG: u32 = 3;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::loader::names::wildcard_match;
     use crate::loader::vfs_hostdir::HostDirBackend;
@@ -1915,9 +1915,9 @@ mod tests {
     }
 
     /// The About dialog of `pm_dialog.rs`'s tests (Open Watcom `wrc`
-    /// output) with its label turned into the file-name entry field
-    /// (`WC_ENTRYFIELD`, id `DID_FILENAME_ED`) next to its OK button.
-    fn custom_template() -> Vec<u8> {
+    /// output) with its label turned into a control of predefined class
+    /// `class` and id `id` next to its OK button.
+    pub(crate) fn custom_template(class: u8, id: u32) -> Vec<u8> {
         let mut t: Vec<u8> = vec![
             0xa7, 0x00, 0x00, 0x00, 0x52, 0x03, 0x0e, 0x00, 0x01, 0x00, 0xff, 0xff, 0x00, 0x00,
             0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x00, 0x19, 0x00, 0x68, 0x00,
@@ -1931,10 +1931,9 @@ mod tests {
             0x01, 0x00, 0xff, 0xff, 0xff, 0xff,
         ];
         t.extend_from_slice(b"About PM Menu/Dialog Test\0\x03\0\0\0Warpine PM Menu & Dialog Test\0OK\0");
-        // Item 1: predefined class 6 (WC_ENTRYFIELD), id DID_FILENAME_ED.
         let item1 = 14 + 30;
-        t[item1 + 6] = 6;
-        t[item1 + 24..item1 + 26].copy_from_slice(&(DID_FILENAME_ED as u16).to_le_bytes());
+        t[item1 + 6] = class;
+        t[item1 + 24..item1 + 26].copy_from_slice(&(id as u16).to_le_bytes());
         t
     }
 
@@ -1943,7 +1942,7 @@ mod tests {
         const RES: u32 = 0x0009_0000;
         const DLG_ID: u16 = 300;
         let (l, frame, _tmp) = session();
-        let t = custom_template();
+        let t = custom_template(6, DID_FILENAME_ED); // WC_ENTRYFIELD
         l.guest_write_bytes(RES, &t).unwrap();
         l.shared.resource_mgr.lock_or_recover().add(0, crate::lx::header::RT_DIALOG, DLG_ID, RES, t.len() as u32);
         filedlg(&l, FDS_OPEN_DIALOG | FDS_CUSTOM | FDS_CENTER, "D:\\alpha.txt");

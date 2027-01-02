@@ -5913,6 +5913,25 @@ mod tests {
         assert_eq!(f.enter_notes(), vec![[f.cnr, 0, r[0]]]);
     }
 
+    /// Each click chooses a record or lets it go, whatever else is chosen.
+    #[test]
+    fn a_click_toggles_a_record_of_several() {
+        for (style, after) in [(CCS_MULTIPLESEL, [vec![1], vec![0, 1], vec![0]]), (CCS_EXTENDSEL, [vec![1], vec![0], vec![1]])] {
+            let f = fixture(style);
+            let r = f.alloc(4, 0);
+            f.insert(r[0], 4, CMA_END, 0);
+            for i in 0..23 { f.wr(BUF + 0x200 + 4 * i, 0); }
+            f.wr(BUF + 0x200 + 20, CV_TEXT);
+            f.send(CM_SETCNRINFO, BUF + 0x200, CMA_FLWINDOWATTR);
+            for (y, want) in [170, 190, 170].into_iter().zip(after) {
+                f.send(WM_BUTTON1DOWN, Fx::at(20, y), 0);
+                f.send(WM_BUTTON1UP, Fx::at(20, y), 0);
+                let chosen: Vec<i32> = (0..4).filter(|&i| f.rd(r[i as usize] + RC_ATTR) & CRA_SELECTED != 0).collect();
+                assert_eq!(chosen, want, "{style:#x}");
+            }
+        }
+    }
+
     #[test]
     fn cnrinfo_and_detail_fields_through_messages() {
         let f = fixture(0);

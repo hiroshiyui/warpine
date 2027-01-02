@@ -415,9 +415,10 @@ mod tests {
         let wm = loader.shared.window_mgr.lock_or_recover();
         assert_eq!(wm.class_window_style("App"), WS_SYNCPAINT | WS_CLIPCHILDREN);
         assert_eq!(wm.class_window_style("Unknown"), 0);
-        assert_eq!(CS_CLIPSIBLINGS, WS_CLIPSIBLINGS);
-        assert_eq!((CS_PARENTCLIP, CS_SAVEBITS), (WS_PARENTCLIP, WS_SAVEBITS));
         drop(wm);
+        for (class, window) in [(CS_CLIPSIBLINGS, WS_CLIPSIBLINGS), (CS_PARENTCLIP, WS_PARENTCLIP), (CS_SAVEBITS, WS_SAVEBITS)] {
+            assert_eq!(setup(class).0.shared.window_mgr.lock_or_recover().class_window_style("App"), window);
+        }
         // WS_CLIPSIBLINGS: a child is clipped to itself less the visible
         // sibling above it.
         {

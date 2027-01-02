@@ -1318,7 +1318,10 @@ Headers:
 - **provisional**, mixed, each call by its own mark: `os2/warpine.h`
 - **provisional**, OS/2's input method calls: `os2/im.h`, `os2im.h`
 - **provisional**, LIBUNI, mixed, the C library's calls are stable: `os2/unidef.h`
-- **provisional**, LIBUNI: `os2/ulsitem.h`, `os2/ulserrno.h`, `unidef.h`, `ulsitem.h`, `ulserrno.h`
+- **provisional**, LIBUNI: `os2/ulsitem.h`
+- **stable**, the codes of UCONV's calls and of LIBUNI's: `os2/ulserrno.h`
+- **provisional**, LIBUNI: `unidef.h`, `ulsitem.h`
+- **stable**, the codes of UCONV's calls and of LIBUNI's: `ulserrno.h`
 - **provisional**, multimedia: `os2me.h`
 - **provisional**, REXX: `rexxsaa.h`
 - **provisional**, SOM: `som*`, `attribdf.idl`, `constdef.idl`, `containd.idl`, `containr.idl`, `excptdef.idl`, `intfacdf.idl`, `moduledf.idl`, `operatdf.idl`, `paramdef.idl`, `repostry.idl`, `typedef.idl`
@@ -4451,11 +4454,14 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `FDS_OPEN_DIALOG`, `FDS_SAVEAS_DIALOG`, `FDS_CENTER`, `FNTS_CENTER`, `FNTS_RESETBUTTON`, `FDS_SUCCESSFUL` | stable | the kinds, where they are, how they ended |
 | `FDS_MODELESS`, `FDS_HELPBUTTON`, `FNTS_MODELESS`, `FNTS_HELPBUTTON` | stable | the program goes on meanwhile; WM_HELP to the owner |
 | `FDS_MULTIPLESEL` | stable | several files, in a list to free |
-| `FDS_APPLYBUTTON`, `FNTS_APPLYBUTTON`, `FDS_ENABLEFILELB` | stable | the choice told without the dialog's end; the list of files, to use when saving too |
+| `FDS_APPLYBUTTON` | stable | the choice told without the dialog's end |
+| `FNTS_APPLYBUTTON` | stable | the same |
+| `FDS_ENABLEFILELB` | stable | the list of files, to use when saving too |
 | `FDS_CUSTOM` | stable | the program's own template, by the ids of the controls |
 | `FDS_ERR_INVALID_DRIVE`, `FDS_ERR_INVALID_PATHFILE` | stable | in FDM_ERROR |
 | `FDS_ERR_INVALID_DIALOG`, `FDS_ERR_INVALID_VERSION`, `FDS_ERR_DIALOG_LOAD_ERROR` | stable | in lSRC |
-| `FNTS_SUCCESSFUL`, `FNTS_CUSTOM`, `FNTS_ERR_INVALID_DIALOG`, `FNTS_ERR_INVALID_VERSION`, `FNTS_ERR_DIALOG_LOAD_ERROR` | stable | as those of the file dialog |
+| `FNTS_CUSTOM` | stable | a dialog of the program's own template |
+| `FNTS_SUCCESSFUL`, `FNTS_ERR_INVALID_DIALOG`, `FNTS_ERR_INVALID_VERSION`, `FNTS_ERR_DIALOG_LOAD_ERROR` | stable | as those of the file dialog |
 | `FNTS_OWNERDRAWPREVIEW` | stable | the owner draws the sample |
 | `FNTS_INITFROMFATTRS` | stable | the first choice |
 | `FNTS_FIXEDWIDTHONLY`, `FNTS_PROPORTIONALONLY` | stable | the fonts offered |

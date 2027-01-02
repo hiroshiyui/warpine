@@ -32,6 +32,7 @@
 #include <os2/pmstddlg.h>
 #include <os2/sub.h>
 #include <os2/uconv.h>
+#include <os2/ulserrno.h>
 #include <os2/unidef.h>
 #include <os2/warpine.h>
 #include <pmerr.h>
@@ -50,6 +51,7 @@
 #include <types.h>
 #include <uchar.h>
 #include <uconv.h>
+#include <ulserrno.h>
 #include <unistd.h>
 #include <unwind.h>
 #include <wchar.h>

@@ -1471,6 +1471,39 @@ mod tests {
         assert!(matches!(l.font_dlg_message(dlg, FNTM_FILTERLIST, 0, 0), ApiResult::Normal(1)));
     }
 
+    /// A program's own template has the controls it has: the sample of this
+    /// one is filled, and OK writes the font.
+    #[test]
+    fn a_custom_template_is_the_font_dialog() {
+        const RES: u32 = 0x0009_0000;
+        const DLG_ID: u16 = 300;
+        let (l, frame) = session();
+        let t = super::super::pm_filedlg::tests::custom_template(5, DID_SAMPLE); // WC_STATIC
+        l.guest_write_bytes(RES, &t).unwrap();
+        l.shared.resource_mgr.lock_or_recover().add(0, crate::lx::header::RT_DIALOG, DLG_ID, RES, t.len() as u32);
+        fontdlg(&l, FNTS_CUSTOM, "Courier", 14, 0);
+        l.guest_write::<u16>(FD + FN_US_DLG_ID as u32, DLG_ID).unwrap();
+        let dlg = open(&l, frame);
+        assert_eq!(sample_font(&l, dlg), b"14.IBM Plex Mono\0");
+        assert_eq!(l.shared.window_mgr.lock_or_recover().find_child_by_id(dlg, DID_NAME), None, "no list of names in this one");
+        l.font_dlg_message(dlg, WM_COMMAND, DID_OK, 0);
+        assert_eq!(l.guest_read::<u32>(FD + FN_LRETURN), Some(DID_OK));
+        assert_eq!(l.read_guest_string(FD + FN_FATTRS as u32 + FA_FACENAME as u32), "IBM Plex Mono");
+    }
+
+    /// The font of `fAttrs` counts, not the name and styles beside it.
+    #[test]
+    fn a_dialog_begins_with_the_font_of_its_fattrs() {
+        let (l, frame) = session();
+        for (fl, family, bold, italic) in [(FNTS_INITFROMFATTRS, FontFamily::Mono, false, true), (0, FontFamily::Serif, true, false)] {
+            fontdlg(&l, fl, "Times New Roman", 14, FATTR_SEL_BOLD);
+            l.guest_write_bytes(FD + FN_FATTRS as u32 + FA_FACENAME as u32, b"Courier\0").unwrap();
+            l.guest_write::<u16>(FD + FN_FATTRS as u32 + FA_SELECTION as u32, FATTR_SEL_ITALIC).unwrap();
+            let c = choice(&l, open(&l, frame));
+            assert_eq!((c.family, c.bold, c.italic, c.points), (family, bold, italic, 14));
+        }
+    }
+
     /// ADR-0218: a palette's colour on the sample is told to the dialog
     /// procedure, shown, written back by OK, taken back by "DEFAULT" and by
     /// Reset, and not kept for the program.
@@ -1480,7 +1513,7 @@ mod tests {
         use super::super::pm_userpres::{WM_WRPAPPLYPALETTE, WRP_PALETTE_FOREGROUND};
         const PROC: u32 = 0x0002_0000;
         let (l, frame) = session();
-        fontdlg(&l, FNTS_RESETBUTTON, "Courier", 12, 0);
+        fontdlg(&l, FNTS_RESETBUTTON | FNTS_APPLYBUTTON, "Courier", 12, 0);
         // Colours left zero: black on white.
         l.guest_write::<u32>(FD + FN_CLR_FORE as u32, 0).unwrap();
         l.guest_write::<u32>(FD + FN_CLR_BACK as u32, 0).unwrap();
