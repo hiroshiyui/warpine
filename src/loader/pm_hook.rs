@@ -679,6 +679,13 @@ pub(crate) enum ChainThen {
     /// whether item `item` is tried again (`tries` so far) and whether the
     /// drop goes on.
     DropFileError { hwnd: u32, pdinfo: u32, item: u32, tries: u32 },
+    /// The source of item `item` of `pdinfo`, dropped on
+    /// `DrgAcceptDroppedFiles` window `hwnd`, was asked to make its file
+    /// (`pm_dragfiles.rs`): window `drop` waits for it if it will.
+    DropRender { hwnd: u32, drop: u32, pdinfo: u32, item: u32 },
+    /// The caller of `DrgDragFiles` was sent a message about file `item` of
+    /// the drag of window `hwnd` (`pm_dragfiles.rs`).
+    DragFile { hwnd: u32, item: u32, ask: super::pm_dragfiles::DragFileAsk },
     /// The Help Manager sent `HM_QUERY_KEYS_HELP` (`helpmgr.rs`): show the
     /// panel it gave.
     HelpKeys { help: u32 },
@@ -736,7 +743,7 @@ impl ChainThen {
         match *self {
             ChainThen::ContainerSort { hwnd, .. } | ChainThen::ContainerFilter { hwnd, .. }
             | ChainThen::EditOverflow { hwnd, .. } | ChainThen::MleMargin { hwnd, .. } | ChainThen::MleSearch { hwnd, .. }
-            | ChainThen::HelpAfterHooks { hwnd, .. } => Some(hwnd),
+            | ChainThen::HelpAfterHooks { hwnd, .. } | ChainThen::DragFile { hwnd, .. } => Some(hwnd),
             ChainThen::DialogMnemonic { dlg } => Some(dlg),
             _ => None,
         }
@@ -749,7 +756,7 @@ impl ChainThen {
     /// addendum, round four).
     pub(crate) fn holding_window(&self) -> Option<u32> {
         match *self {
-            ChainThen::StdDialog { hwnd, .. } | ChainThen::DropFileError { hwnd, .. } | ChainThen::HitTest { hwnd, .. } => Some(hwnd),
+            ChainThen::StdDialog { hwnd, .. } | ChainThen::DropFileError { hwnd, .. } | ChainThen::DropRender { hwnd, .. } | ChainThen::HitTest { hwnd, .. } => Some(hwnd),
             ChainThen::ModalLoop { hwnd_dlg, .. } => Some(hwnd_dlg),
             _ => None,
         }
@@ -1161,6 +1168,8 @@ impl Loader {
             ChainThen::HelpSubitemNotFound { help, active, extended } => self.help_subitem_answered(chain, help, active, extended),
             ChainThen::HelpKeys { help } => self.help_keys_answered(chain, help),
             ChainThen::DropFileError { hwnd, pdinfo, item, tries } => self.drop_file_answered(chain, hwnd, pdinfo, item, tries),
+            ChainThen::DropRender { hwnd, drop, pdinfo, item } => self.drop_render_answered(chain, hwnd, drop, (pdinfo, item)),
+            ChainThen::DragFile { hwnd, item, ask } => self.drag_file_answered(chain, hwnd, item, ask),
             ChainThen::HelpAfterHooks { hwnd, mode, topic, sub } => {
                 if chain.stopped { ChainEnd::Return(0) } else { super::helpmgr::chain_end(self.help_request(chain.tid, hwnd, mode, topic, sub)) }
             }
@@ -1202,6 +1211,10 @@ impl Loader {
             // this item and the rest failed.
             ChainThen::DropFileError { pdinfo, item, .. } => {
                 self.fail_drop_items_from(pdinfo, item);
+                ChainEnd::Return(0)
+            }
+            ChainThen::DropRender { hwnd, pdinfo, item, .. } => {
+                self.give_up_drop(hwnd, pdinfo, item);
                 ChainEnd::Return(0)
             }
             // The press goes to whatever lies under the pointer now, as if

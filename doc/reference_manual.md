@@ -1281,7 +1281,7 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 | PMSHAPI | 29 | stable |  |
 | PMCTLS | 6 | stable |  |
 | PMMERGE | 2 | stable |  |
-| PMDRAG | 41 | stable | **provisional**, the program is not asked to render the files (`DM_RENDERFILE`), nor told what became of each: `DrgDragFiles` |
+| PMDRAG | 41 | stable |  |
 | PMSPL | 15 | stable |  |
 | HELPMGR | 6 | stable |  |
 | SO32DLL | 30 | stable | **provisional**, no public page or header describes it: `bsdselect` |
@@ -1301,7 +1301,7 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 | VULKAN | 217 | provisional |  |
 | WARPINE | 57 | provisional | **stable**, time: `WrpTime64`, `WrpGetDateTime64`, `WrpLocalTime64`, `WrpMakeTime64`; **stable**, memory: `WrpAllocMem`, `WrpSetMem`, `WrpQueryMem`; **stable**, the user's locale: `WrpQueryLocale`, `WrpQueryLanguages`; **stable**, which Warpine a program runs on: `WrpQueryVersion`; **stable**, a thread's end: `WrpAtThreadEnd`; **stable**, asynchronous I/O: `WrpIoOpenQueue`, `WrpIoStart`, `WrpIoCollect`, `WrpIoCloseQueue`; **stable**, a notification on the host's desktop: `WrpNotifyHost`; **stable**, what a window takes of the input method: `WrpSetWindowInputType`; **stable**, for language runtimes only: `WrpRegisterUnwindTables`, `WrpDeregisterUnwindTables`, `WrpQueryUnwindTables`, `WrpQueryRuntimeBlock`, `WrpQueryCallbackCaller`, `WrpLeaveCallback`; **private**, the Workplace Shell's: `WrpSetTaskbarWindow`, `WrpSetTaskbarButtonRect`, `WrpQueryPipeClient`, `WrpGrantFile`; **private**, System Setup's: `WrpSetSessionLocale`, `WrpQueryLocaleInfo`, `WrpQueryHostLocale`, `WrpApplyInputMethods`, `WrpClearEngineData`, `WrpQueryEngineLanguages`, `WrpQueryPackageGrants`; **private**, programs get its address from PM: `WrpBuiltinWindowProc`; **retired**, WrpQueryPackage: `WrpQueryPackageInfo`; **retired**, WrpBusGetMessage: `WrpBusReceive`; **retired**, WrpSetSessionLocale: `WrpSetSessionCountry`; **retired**, WrpNotifyHost: `WrpShowHostNotification`, `WrpShowHostNotificationIcon`, `WrpShowHostNotificationEx`; **retired**, WrpIoStart: `WrpIoSubmit`, `WrpIoSubmit2`; **retired**, WrpIoCollect: `WrpIoWait` |
 
-In all 2,528 calls: 1,092 stable, 1,424 provisional, 12 private. Retired: 9.
+In all 2,528 calls: 1,093 stable, 1,423 provisional, 12 private. Retired: 9.
 
 Headers:
 
@@ -1311,9 +1311,7 @@ Headers:
 - **stable**, mixed, KbdSetCustXt is provisional: `os2/sub.h`
 - **stable**, mixed, the stubs are provisional: `os2/pm.h`
 - **stable**, mixed, the Workplace Shell's calls (PMWP) are provisional: `os2/pmctl.h`
-- **stable**: `os2/pmhelp.h`, `os2/pmshl.h`, `os2/pmspl.h`
-- **stable**, mixed, DrgDragFiles is provisional: `os2/pmstddlg.h`
-- **stable**: `os2/uconv.h`, `pmerr.h`, `uconv.h`
+- **stable**: `os2/pmhelp.h`, `os2/pmshl.h`, `os2/pmspl.h`, `os2/pmstddlg.h`, `os2/uconv.h`, `pmerr.h`, `uconv.h`
 - **stable**, the C library: `assert.h`, `ctype.h`, `errno.h`, `fenv.h`, `inttypes.h`, `limits.h`, `locale.h`, `math.h`, `setjmp.h`, `stdint.h`, `stdio.h`, `stdlib.h`, `string.h`, `time.h`, `uchar.h`, `unistd.h`, `wchar.h`
 - **stable**, the C++ runtime: `c++/`, `unwind.h`
 - **stable**, sockets: `arpa/`, `net/`, `netinet/`, `sys/`, `netdb.h`, `nerrno.h`, `poll.h`, `resolv.h`, `types.h`
@@ -3423,7 +3421,7 @@ WinRegisterObjectClass (200), WinDeregisterObjectClass (201), WinEnumObjectClass
 the session's class registry, in the user profile (`WrpWPS:Classes`, the class name to its DLL's name).
 Registering records the DLL, which need not be present yet (the Reference); a class registered again takes the new DLL.
 When a stored object of a class the process has not got is asked for (`wpclsQueryObject`, a file object's class), `libwps` loads the class from its registered DLL (`somFindClsInFile`).
-The SDK's fourteen classes are always registered and listed first with the module `PMWP`; they cannot be registered or removed.
+The SDK's fifteen classes are always registered and listed first with the module `PMWP`; they cannot be registered or removed.
 `WinEnumObjectClasses(pObjClass, pulSize)` fills a chain of `OBJCLASS` (the last `pNext` NULL) and the names after it, all inside the buffer; a NULL buffer gives the size needed in `*pulSize`, and too small a buffer gives FALSE with the size needed.
 Names are at most 259 bytes without control characters, and at most 1024 classes are registered.
 A class DLL derived from a Workplace class loads when it and the program both link `WPSCLS.DLL`, the SDK's classes as a DLL (ADR-0162; `samples/wps_dll_test`):
@@ -3603,6 +3601,8 @@ they are SOM classes in the SDK's `libwps.a`, linked into a program built with G
   a file object copies its file into the folder under its name (`DosCopy`, EAs too; a folder with everything in it, its subfolders without their own saved state);
   a name the folder has is numbered, `Name (2).ext`, `Name (3).ext` … (the first free one; a directory's number at its end), the copy titled by it; NULL for a folder copied into itself.
   `wpMoveObject(obj, folder)` moves an object into a folder's content, a file object its file or directory (`DosMove`), the awake objects inside following (as they do a `wpSetRealName` rename); FALSE for `OBJSTYLE_NOMOVE`.
+- **`WPPrinter`** (`<wpprint.h>`): a printer object, for Warpine's one printer, the PDF printer; `<WP_PRINTER>` ("Printer") is made in `<WP_OS2SYS>`.
+  An object dropped on it is printed by its source (below) or its own `wpPrintObject`; one that has no Print in its menu is refused (`DOR_NODROP`). Opened, it shows the finished jobs, `C:\SPOOL`.
 - **Drag and drop** (ADR-0129): `wpFormatDragItem(obj, pItem)` describes an object being dragged:
   `ulItemID` a record from which `OBJECT_FROM_PREC` gives the object in the process the drag started in (NULL once the object went), `<DRM_OBJECT,DRF_OBJECT>` its rendering, its title the source name, `DO_MOVEABLE` / `DO_COPYABLE` as its style allows; a file system object adds `<DRM_OS2FILE,DRF_UNKNOWN>` with its directory and name, so programs taking files take it; an abstract object (`WPAbstract`:
   programs, shadows …) names its handle in the container name, `WRPHOBJECT:` and eight hexadecimal digits, saved first.
@@ -3612,6 +3612,9 @@ they are SOM classes in the SDK's `libwps.a`, linked into a program built with G
   `wpDrop(obj, hwndCnr, pInfo, pItem)` returns `RC_DROP_*`:
   a folder moves, copies or shadows the object into itself, takes a moved object's record out of the container it came from and shows the result in `hwndCnr` when that is a view of the folder, at `wpQueryNextIconPos`.
   A folder view starts a drag on `CN_INITDRAG` (`DrgDrag` with the object's icon; every selected record when the dragged one is selected) and answers `CN_DRAGOVER` / `CN_DROP` for the record under the pointer, or for the folder with the drop point as its next icon position.
+  A folder takes a file without a source name too, which its source makes there (`DM_RENDER`, `RC_DROP_RENDERING`), under the target name of the item, which may not be a path.
+  The Trash Bin asks the source of items with the mechanism `DRM_DISCARD` once, with `DM_DISCARDOBJECT`, and a printer that of an item with `DRM_PRINT` or `DRM_PRINTOBJECT`, with `DM_PRINTOBJECT` and a `PRINTDEST`:
+  `DRR_SOURCE` leaves it to the source, `DRR_TARGET` to the object dropped on, `DRR_ABORT` ends it. `DRR_*` and `RENDERFILE` are in the SDK's `os2/pmstddlg.h`.
   A program object (`WPProgram`) takes file system objects dropped on it (`DOR_DROP` with `DO_UNKNOWN`):
   each starts the program with the file's fully qualified name in place of every `%*` of its parameters, else after them, quoted when it holds a space.
   A shadow passes `wpDragOver` and `wpDrop` to its object. A data file's default view is `OPEN_RUNNING`:
@@ -4386,9 +4389,10 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `DM_RENDERPREPARE`, `DM_RENDER` | stable | the target asks the source for an item, by DrgSendTransferMsg |
 | `DM_RENDERCOMPLETE`, `DM_ENDCONVERSATION` | stable | the source made the item, and the target is done with it; a DM_RENDERCOMPLETE left to the default ends the conversation as failed |
 | `DM_EMPHASIZETARGET`, `DM_DRAGERROR`, `DM_DRAGFILECOMPLETE` | stable | to a window of DrgAcceptDroppedFiles: show or hide the target emphasis, a file could not be taken, a file was |
-| `DM_RENDERFILE`, `DM_FILERENDERED` | missing | DrgDragFiles does not ask the program to make the files (`fSourceRender`) |
-| `DM_DISCARDOBJECT`, `DM_PRINTOBJECT` | missing | the Trash Bin and the printers take files, and ask no source to do it itself |
-| `DM_PRINT` | missing | the older form of DM_PRINTOBJECT |
+| `DM_RENDERFILE`, `DM_FILERENDERED` | stable | DrgDragFiles with `fSourceRender`: the program is asked to make a file, and says when it is there, or that it could not |
+| `DM_DISCARDOBJECT` | stable | the Trash Bin asks the source of `DRM_DISCARD` items, once for all of them, who discards them |
+| `DM_PRINTOBJECT` | stable | a printer object asks the source of a `DRM_PRINT` item who prints it, and describes the printer |
+| `DM_PRINT` | never | no public page describes it, and the header calls DM_PRINTOBJECT its successor; the printer objects send that |
 
 **Help**
 
@@ -5393,8 +5397,13 @@ The `DRAGINFO` stays readable until both the source and the target have freed it
 
 **Files** (ADR-0068).
 A file item is a `DRAGITEM` with the RMF `<DRM_OS2FILE,DRF_UNKNOWN>`, the file's directory (with its trailing backslash) as the container name, its name as source and target name, type `Unknown` unless given, `fsSupportedOps` = `DO_COPYABLE | DO_MOVEABLE`, and `DC_CONTAINER` for a directory; a target reads the file itself by the two names.
-- `DrgDragFiles(hwnd, apszFiles, apszTypes, apszTargets, cFiles, hptrDrag, vkTerminate, fSourceRender, ulRsvd)` drags such items, one per fully qualified file name (types and target names may be NULL), from window `hwnd` as `DrgDrag` does, with pointer `hptrDrag` over a target that accepts; it frees the `DRAGINFO` and returns TRUE once the drag began, dropped or not.
-  It is provisional: `fSourceRender` changes nothing (no `DM_RENDERFILE`), and the caller is not told what became of each file.
+- `DrgDragFiles(hwnd, apszFiles, apszTypes, apszTargets, cFiles, hptrDrag, vkTerminate, fSourceRender, ulRsvd)` drags such items, one per fully qualified file name (types and target names may be NULL), from window `hwnd` as `DrgDrag` does, with pointer `hptrDrag` over a target that accepts; it returns TRUE once the drag began, dropped or not.
+  A file's type is the one given, else its `.TYPE` extended attribute's.
+  After a drop the system speaks for the caller, by an object window the items name (`hwndItem`), until the target has ended every item's conversation; then the `DRAGINFO` is freed, and `DrgFreeDraginfo` of it changes nothing before.
+  - **The system makes the files** (`fSourceRender` FALSE): a target copies or moves them itself, by their names, or sends `DM_RENDER` and has it done. What cannot be made is told to the caller with `DM_DRAGERROR`, whose answer means what it does for `DrgAcceptDroppedFiles`.
+  - **The caller makes them** (`fSourceRender` TRUE): the items have no source name, so a target has to ask. The caller is sent `DM_RENDERFILE` (mp1 a `RENDERFILE`: the window to answer, the source file's and the wanted file's string handles, whether it is to be moved).
+    TRUE: it will, and sends or posts `DM_FILERENDERED` to `hwndDragFiles` when the file is there (mp2 TRUE) or cannot be made (FALSE), at once or later. FALSE: the system makes the file.
+  - **The end of each file** is sent to the caller as `DM_DRAGFILECOMPLETE`: the source file's string handle, and `DF_SOURCE` with `DF_SUCCESSFUL` and `DF_MOVE`.
 - Host files dropped on the desktop (from a file manager; `drop X Y PATH` in a GUI script) reach the window under the pointer as the same items, with no source window (`hwndSource` NULLHANDLE):
   `DM_DRAGOVER`, then `DM_DROP` if it answers `DOR_DROP`, else `DM_DRAGLEAVE`. They run on the window's own thread, as messages sent from elsewhere.
   From `DM_DROP` on the `DRAGINFO` is the target's to free (`DrgDeleteDraginfoStrHandles`, `DrgFreeDraginfo`); before it both calls answer TRUE and leave it as it is, the system being its source.
@@ -5406,6 +5415,7 @@ A file item is a `DRAGITEM` with the RMF `<DRM_OS2FILE,DRF_UNKNOWN>`, the file's
   any), `DOR_NODROPOP` for a link, else `DOR_NEVERDROP`; `DM_DROP` copies or moves each such file into `pszPath` (NULL:
   the current directory) under its target name (else its own), showing and hiding its emphasis (`DM_EMPHASIZETARGET`) and sending the window `DM_DRAGFILECOMPLETE` (the target file's string handle, `DF_SUCCESSFUL`, `DF_MOVE` for a move) or `DM_DRAGERROR` (the error, `DFF_COPY` / `DFF_MOVE`, the file's handle; the window's answer decides what follows:
   `DME_IGNORECONTINUE` the next file, `DME_IGNOREABORT` none, `DME_RETRY` the same again, `DME_REPLACE` the same over the file at the destination, another value the HSTR of a new target name), and posting the source `DM_ENDCONVERSATION` for each item (`DMFL_TARGETFAIL` for one not taken).
+  A file whose item has no source name is asked for with `DM_RENDER`, and the window hears of it once the source's `DM_RENDERCOMPLETE` came.
   FALSE for a window that is not one, or an operation other than `DO_COPY` / `DO_MOVE`. `DrgQueryFormat` has no public description and is not there.
 - `DrgQueryDraginfoPtr(pdinfo)` walks the program's `DRAGINFO`s (NULL:
   the first; NULL after the last), `DrgQueryDraginfoPtrFromHwnd(hwnd)` finds the one whose source is `hwnd`, and `DrgReallocDraginfo(pdinfo, cditem)` returns a `DRAGINFO` for `cditem` items with the old header and the items that fit, freeing the old one (not while it is dragged).
@@ -5429,6 +5439,7 @@ The constants and `CNRLAZYDRAGINFO` are in the SDK's `os2/pmctl.h`.
 **Between programs** (on the session's desktop, ADR-0057), the window under the pointer may be another program's:
 it gets `DM_DRAGOVER` / `DM_DRAGLEAVE` / `DM_DROP` on its own thread, as a message sent from another program (`WinInSendMsg` TRUE), and a container there asks its owner with `CN_*`.
 `DrgDrag` waits for each reply and meanwhile runs the messages sent to its thread, so a target's `DM_RENDER` reaches the source during `DM_DROP`.
+The `PRINTDEST` of a `DM_PRINTOBJECT` goes to another program as a copy, of its own width, which stays readable there until the program ends; strings in it end at 1024 bytes and the driver's data at 32 KB, else the call fails (`PMERR_INVALID_PARAMETERS`).
 `DrgAllocDraginfo` and `DrgAllocDragtransfer` then allocate in the session's shared memory:
 the source's `DRAGINFO` is given to the target's process before it is sent there (`DrgAccessDraginfo` succeeds in the target, whose `DrgFreeDraginfo` lets its access go), `DrgPushDraginfo` gives it to a window's process, and `DrgSendTransferMsg` / `DrgPostTransferMsg` to another program's window give it the `DRAGTRANSFER` array (`DrgFreeDragtransfer` lets it go).
 String handles are the session's:

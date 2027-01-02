@@ -1185,6 +1185,7 @@ impl Loader {
                 // A DRAGTRANSFER of the other width, copied at this one's;
                 // a DDEINIT of the other width, rewritten at this one's.
                 let mp1 = self.transfer_for_receiver(msg, mp1);
+                let mp2 = self.print_dest_for_receiver(msg, mp2);
                 self.ddeinit_for_receiver(msg, mp2);
                 let wm = self.shared.window_mgr.lock_or_recover();
                 let queued = wm.find_hmq_for_hwnd(hwnd)
@@ -1230,6 +1231,7 @@ impl Loader {
         match *call {
             WinCall::Post { msg, mp1, mp2 } => {
                 let mp1 = self.transfer_for_receiver(msg, mp1);
+                let mp2 = self.print_dest_for_receiver(msg, mp2);
                 let wm = self.shared.window_mgr.lock_or_recover();
                 // The Task Bar's window list (ADR-0192) goes to its frame's
                 // window procedure: the client's, as for local posts.

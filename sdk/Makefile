@@ -154,7 +154,7 @@ endif
 # The Workplace Shell classes: each one's IDL in include/, its C in wps/;
 # usage bindings into $(OS2_BUILD)/include, implementation bindings into
 # $(OS2_BUILD)/wps, then the library.
-WPS_CLASSES = wpobject wpabstract wptrans wpfsys wpdataf wpfolder wppgm wpshadow wpdesk wprootf wpdisk wpdrives wptrash wplaunch
+WPS_CLASSES = wpobject wpabstract wptrans wpfsys wpdataf wpfolder wppgm wpshadow wpdesk wprootf wpdisk wpdrives wptrash wplaunch wpprint
 WPS_IDLS    = $(WPS_CLASSES:%=include/%.idl) include/wptypes.idl $(wildcard include/som*.idl)
 WPS_HEADERS = $(WPS_CLASSES:%=$(OS2_BUILD)/include/%.h)
 WPS_CFLAGS  = $(OS2_CFLAGS) -std=gnu11 -Wall -Wextra -Werror -I$(OS2_BUILD)/wps
@@ -174,9 +174,9 @@ $(OS2_BUILD)/wps/%.o: wps/%.c $(OS2_BUILD)/wps/%.ih $(WPS_HEADERS) wps/wpsint.h 
 # libwps code that is not a class (no bindings of its own): the folder
 # picker of the pop-up menu, the Settings notebook (wpsettings.c), a
 # folder's Find... (wpfind.c, round six), the desktop's archives
-# (wparchive.c, round eight S7), printing a text file (wpprint.c, round
+# (wparchive.c, round eight S7), printing a text file (wpprfile.c, round
 # nine S4), the classes' texts (wptexts.c, ADR-0237).
-WPS_EXTRA = wppick wpsettings wpfind wparchive wpprint wptexts
+WPS_EXTRA = wppick wpsettings wpfind wparchive wpprfile wpdrag wptexts
 $(WPS_EXTRA:%=$(OS2_BUILD)/wps/%.o): $(OS2_BUILD)/wps/%.o: wps/%.c $(WPS_HEADERS) wps/wpsint.h $(HEADERS)
 	$(CC) $(WPS_CFLAGS) -c $< -o $@
 
@@ -210,7 +210,7 @@ ifneq ($(and $(wildcard $(SOMIDL)),$(wildcard $(LX_LINK)),$(wildcard $(OS2_RC)))
 all: $(OS2_WPS_DLL)
 wps: $(OS2_WPS_DLL)
 endif
-WPS_EXPORTS = WPObjectNewClass,WPObjectClassData,WPObjectCClassData,M_WPObjectNewClass,M_WPObjectClassData,M_WPObjectCClassData,WPAbstractNewClass,WPAbstractClassData,WPAbstractCClassData,M_WPAbstractNewClass,M_WPAbstractClassData,M_WPAbstractCClassData,WPTransientNewClass,WPTransientClassData,WPTransientCClassData,WPFileSystemNewClass,WPFileSystemClassData,WPFileSystemCClassData,M_WPFileSystemNewClass,M_WPFileSystemClassData,M_WPFileSystemCClassData,WPDataFileNewClass,WPDataFileClassData,WPDataFileCClassData,M_WPDataFileNewClass,M_WPDataFileClassData,M_WPDataFileCClassData,WPFolderNewClass,WPFolderClassData,WPFolderCClassData,M_WPFolderNewClass,M_WPFolderClassData,M_WPFolderCClassData,WPProgramNewClass,WPProgramClassData,WPProgramCClassData,M_WPProgramNewClass,M_WPProgramClassData,M_WPProgramCClassData,WPShadowNewClass,WPShadowClassData,WPShadowCClassData,WPDesktopNewClass,WPDesktopClassData,WPDesktopCClassData,M_WPDesktopNewClass,M_WPDesktopClassData,M_WPDesktopCClassData,WPRootFolderNewClass,WPRootFolderClassData,WPRootFolderCClassData,WPDiskNewClass,WPDiskClassData,WPDiskCClassData,M_WPDiskNewClass,M_WPDiskClassData,M_WPDiskCClassData,WPDrivesNewClass,WPDrivesClassData,WPDrivesCClassData,M_WPDrivesNewClass,M_WPDrivesClassData,M_WPDrivesCClassData,WPTrashBinNewClass,WPTrashBinClassData,WPTrashBinCClassData,M_WPTrashBinNewClass,M_WPTrashBinClassData,M_WPTrashBinCClassData,WPLaunchPadNewClass,WPLaunchPadClassData,WPLaunchPadCClassData,M_WPLaunchPadNewClass,M_WPLaunchPadClassData,M_WPLaunchPadCClassData,wrp_wps_start_with_file,wrp_wps_program_by_name,wrp_wps_programs_by_name,wrp_wps_set_desktop_inset,wrp_wps_mark_session,wrp_wps_quit_after_programs,wrp_wps_close_programs,wrp_wps_shut_down,wrp_wps_archive_settings,wrp_wps_archive_now,wrp_wps_archive_list,wrp_wps_restore_archive,wrp_wps_shown_title
+WPS_EXPORTS = WPObjectNewClass,WPObjectClassData,WPObjectCClassData,M_WPObjectNewClass,M_WPObjectClassData,M_WPObjectCClassData,WPAbstractNewClass,WPAbstractClassData,WPAbstractCClassData,M_WPAbstractNewClass,M_WPAbstractClassData,M_WPAbstractCClassData,WPTransientNewClass,WPTransientClassData,WPTransientCClassData,WPFileSystemNewClass,WPFileSystemClassData,WPFileSystemCClassData,M_WPFileSystemNewClass,M_WPFileSystemClassData,M_WPFileSystemCClassData,WPDataFileNewClass,WPDataFileClassData,WPDataFileCClassData,M_WPDataFileNewClass,M_WPDataFileClassData,M_WPDataFileCClassData,WPFolderNewClass,WPFolderClassData,WPFolderCClassData,M_WPFolderNewClass,M_WPFolderClassData,M_WPFolderCClassData,WPProgramNewClass,WPProgramClassData,WPProgramCClassData,M_WPProgramNewClass,M_WPProgramClassData,M_WPProgramCClassData,WPShadowNewClass,WPShadowClassData,WPShadowCClassData,WPDesktopNewClass,WPDesktopClassData,WPDesktopCClassData,M_WPDesktopNewClass,M_WPDesktopClassData,M_WPDesktopCClassData,WPRootFolderNewClass,WPRootFolderClassData,WPRootFolderCClassData,WPDiskNewClass,WPDiskClassData,WPDiskCClassData,M_WPDiskNewClass,M_WPDiskClassData,M_WPDiskCClassData,WPDrivesNewClass,WPDrivesClassData,WPDrivesCClassData,M_WPDrivesNewClass,M_WPDrivesClassData,M_WPDrivesCClassData,WPTrashBinNewClass,WPTrashBinClassData,WPTrashBinCClassData,M_WPTrashBinNewClass,M_WPTrashBinClassData,M_WPTrashBinCClassData,WPLaunchPadNewClass,WPLaunchPadClassData,WPLaunchPadCClassData,M_WPLaunchPadNewClass,M_WPLaunchPadClassData,M_WPLaunchPadCClassData,WPPrinterNewClass,WPPrinterClassData,WPPrinterCClassData,M_WPPrinterNewClass,M_WPPrinterClassData,M_WPPrinterCClassData,wrp_wps_start_with_file,wrp_wps_program_by_name,wrp_wps_programs_by_name,wrp_wps_set_desktop_inset,wrp_wps_mark_session,wrp_wps_quit_after_programs,wrp_wps_close_programs,wrp_wps_shut_down,wrp_wps_archive_settings,wrp_wps_archive_now,wrp_wps_archive_list,wrp_wps_restore_archive,wrp_wps_shown_title
 WPS_RES = $(OS2_BUILD)/wps/wpscls.res
 $(WPS_RES): wps/wpscls.rc wps/wptexts.def $(OS2_RC)
 	@mkdir -p $(OS2_BUILD)/wps

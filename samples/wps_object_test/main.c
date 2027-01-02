@@ -65,6 +65,7 @@
 #include <wpshadow.h>
 #include <wpdesk.h>
 #include <wplaunch.h>
+#include <wpprint.h>
 #include <wpdrives.h>
 #include "note.h"
 #include "note_res.h"
@@ -1620,6 +1621,9 @@ static BOOL file_there( const char *path )
     return( DosQueryPathInfo( (PSZ)path, FIL_STANDARD, &st, sizeof( st ) ) == NO_ERROR );
 }
 
+static void pump( HAB hab );
+static ULONG spooled( const char *pattern, ULONG *pages );
+
 static void trash_checks( void )
 {
     WPObject *file, *card, *bin;
@@ -1679,6 +1683,179 @@ static void trash_checks( void )
     check( "trash: emptied for good", bin && wrp_wps_trash_object( file ) && wrp_wps_empty_trash( bin, NULLHANDLE, FALSE ) >= 1
            && !file_there( "C:\\Trash Bin\\WPSTRASH.TXT" ) && !file_there( "WPSTRASH.TXT" ) );
     if( card ) _wpFree( card );
+}
+
+/* A program's own window as the source of a drag: what it was asked, and
+ * what it answers. */
+static struct {
+    ULONG answer;                  /* to DM_RENDER, or a DRR_* value */
+    int   renders, ends, discards, prints;
+    BOOL  got_file;                /* DM_ENDCONVERSATION said so */
+    char  printer[64];
+} source;
+
+static MRESULT EXPENTRY source_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    char to[CCHMAXPATH];
+    switch( msg ) {
+    case DM_RENDER: {
+        PDRAGTRANSFER t = (PDRAGTRANSFER)PVOIDFROMMP( mp1 );
+        source.renders++;
+        if( !source.answer ) return( (MRESULT)FALSE );
+        DrgQueryStrName( t->hstrRenderToName, sizeof( to ), to );
+        WinPostMsg( t->hwndClient, DM_RENDERCOMPLETE, MPFROMP( t ),
+                    MPFROMSHORT( make_file( to, "made by its source" ) ? DMFL_RENDEROK : DMFL_RENDERFAIL ) );
+        return( (MRESULT)TRUE );
+    }
+    case DM_ENDCONVERSATION:
+        source.ends++;
+        source.got_file = LONGFROMMP( mp2 ) == DMFL_TARGETSUCCESSFUL;
+        return( 0 );
+    case DM_DISCARDOBJECT:
+        source.discards++;
+        return( MRFROMLONG( source.answer ) );
+    case DM_PRINTOBJECT:
+        source.prints++;
+        source.printer[0] = '\0';
+        strncat( source.printer, ( (PPRINTDEST)PVOIDFROMMP( mp2 ) )->pszPrinter, sizeof( source.printer ) - 1 );
+        return( MRFROMLONG( source.answer ) );
+    }
+    return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
+}
+
+/* One item dragged from `from`: its mechanisms, the name its source gives
+ * it or NULL, and the name it suggests. */
+static PDRAGINFO drag_of( HWND from, const char *rmf, const char *dir, const char *name, const char *suggested )
+{
+    PDRAGINFO pdi = DrgAllocDraginfo( 1 );
+    DRAGITEM  it;
+    if( !pdi ) return( NULL );
+    memset( &it, 0, sizeof( it ) );
+    it.hwndItem = from;
+    it.ulItemID = 7;
+    it.hstrType = DrgAddStrHandle( "Plain Text" );
+    it.hstrRMF = DrgAddStrHandle( rmf );
+    if( dir ) it.hstrContainerName = DrgAddStrHandle( dir );
+    if( name ) it.hstrSourceName = DrgAddStrHandle( name );
+    if( suggested ) it.hstrTargetName = DrgAddStrHandle( suggested );
+    it.fsSupportedOps = DO_MOVEABLE | DO_COPYABLE;
+    DrgSetDragitem( pdi, &it, sizeof( it ), 0 );
+    pdi->hwndSource = from;
+    pdi->usOperation = DO_COPY;
+    return( pdi );
+}
+
+static void drag_done( PDRAGINFO pdi )
+{
+    DrgDeleteDraginfoStrHandles( pdi );
+    DrgFreeDraginfo( pdi );
+}
+
+static USHORT over( WPObject *target, PDRAGINFO pdi )
+{
+    return( SHORT1FROMMR( _wpDragOver( target, NULLHANDLE, pdi ) ) );
+}
+
+static LONG dropped( WPObject *target, PDRAGINFO pdi )
+{
+    return( (LONG)LONGFROMMR( _wpDrop( target, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) ) );
+}
+
+/* A folder asks for a file that is not there yet (DM_RENDER). */
+static void folder_asks_source( HAB hab, HWND from )
+{
+    WPObject *to, *made;
+    PDRAGINFO pdi;
+    int       i;
+    DosCreateDir( "WPSMADE", NULL );
+    to = (WPObject *)_wpclsQueryFolder( _WPObject, "WPSMADE", FALSE );
+    pdi = drag_of( from, "<DRM_OS2FILE,DRF_TEXT>", NULL, NULL, "MADE.TXT" );
+    if( !to || !pdi ) { check( "a file its source makes: a folder, a drag", FALSE ); return; }
+    check( "a file its source makes: a folder takes it", over( to, pdi ) == DOR_DROP );
+    pdi->usOperation = DO_LINK;
+    check( "... but makes no shadow of it", over( to, pdi ) == DOR_NODROPOP );
+    pdi->usOperation = DO_COPY;
+    source.answer = TRUE;
+    check( "... dropped, the source is asked for it", dropped( to, pdi ) == RC_DROP_RENDERING && source.renders == 1 );
+    for( i = 0; i < 40 && !source.ends; i++ ) { pump( hab ); DosSleep( 25 ); }
+    made = _wpclsQueryObjectFromPath( _WPFileSystem, "WPSMADE\\MADE.TXT" );
+    check( "... made in the folder, an object of it, the source told", file_size( "WPSMADE\\MADE.TXT" ) == 18 && made
+           && _wpQueryFolder( made ) == (WPFolder *)to && source.ends == 1 && source.got_file );
+    if( made ) _wpUnlockObject( made );
+    source.answer = FALSE;
+    check( "... and refused when the source makes none", dropped( to, pdi ) == RC_DROP_ERROR && source.renders == 2 );
+    drag_done( pdi );
+    pdi = drag_of( from, "<DRM_OS2FILE,DRF_TEXT>", NULL, NULL, "..\\OUT.TXT" );
+    source.answer = TRUE;
+    check( "... or suggests a path, not a name", pdi && dropped( to, pdi ) == RC_DROP_ERROR && source.renders == 2 && !exists( "OUT.TXT" ) );
+    if( pdi ) drag_done( pdi );
+}
+
+/* The Trash Bin asks the source to discard what it dragged. */
+static void trash_asks_source( HWND from )
+{
+    WPObject *bin = (WPObject *)_wpclsQueryFolder( _WPObject, "<WP_TRASH>", FALSE );
+    PDRAGINFO pdi = drag_of( from, "<DRM_DISCARD,DRF_UNKNOWN>", NULL, "a record", NULL );
+    if( !bin || !pdi ) { check( "discard: a Trash Bin, a drag", FALSE ); return; }
+    check( "discard: the Trash Bin takes what its source discards", over( bin, pdi ) == DOR_DROP );
+    source.answer = DRR_SOURCE;
+    check( "... and asks it, for all items at once", dropped( bin, pdi ) == RC_DROP_DROPCOMPLETE && source.discards == 1 );
+    source.answer = DRR_ABORT;
+    check( "... a source may stop it", dropped( bin, pdi ) == RC_DROP_ERROR && source.discards == 2 );
+    source.answer = DRR_TARGET;
+    check( "... or leave it to the Trash Bin, which has no object here", dropped( bin, pdi ) == RC_DROP_ERROR && source.discards == 3 );
+    drag_done( pdi );
+}
+
+/* The printer asks the source to print, or prints the object itself. */
+static void printer_asks_source( HWND from )
+{
+    WPObject *printer, *other;
+    PDRAGINFO pdi = drag_of( from, "<DRM_PRINT,DRF_UNKNOWN>", NULL, "a record", NULL );
+    char      here[CCHMAXPATH];
+    ULONG     pages;
+    WPPrinterNewClass( WPPrinter_MajorVersion, WPPrinter_MinorVersion );
+    printer = (WPObject *)_wpclsNew( _WPPrinter, "Printer", "", NULL, FALSE );
+    if( !printer || !pdi ) { check( "printer: an object, a drag", FALSE ); return; }
+    check( "printer: it takes what prints itself", over( printer, pdi ) == DOR_DROP );
+    source.answer = DRR_SOURCE;
+    check( "... and gives its source the printer", dropped( printer, pdi ) == RC_DROP_ITEMCOMPLETE && source.prints == 1
+           && strcmp( source.printer, "PDF" ) == 0 );
+    source.answer = DRR_ABORT;
+    check( "... which may stop it", dropped( printer, pdi ) == RC_DROP_ERROR && source.prints == 2 );
+    drag_done( pdi );
+    DosQueryPathInfo( ".", FIL_QUERYFULLNAME, here, sizeof( here ) );
+    if( here[strlen( here ) - 1] != '\\' ) strcat( here, "\\" );
+    make_file( "DROPPRT.TXT", "one line\r\n" );
+    make_file( "DROPPRT.CBL", "no text" );
+    pdi = drag_of( from, "<DRM_OS2FILE,DRF_TEXT>", here, "DROPPRT.TXT", NULL );
+    check( "... a text file dropped on it is printed", pdi && over( printer, pdi ) == DOR_DROP
+           && dropped( printer, pdi ) == RC_DROP_ITEMCOMPLETE && spooled( "C:\\SPOOL\\DROPPRT_TXT-*.PDF", &pages ) == 1 && source.prints == 2 );
+    if( pdi ) drag_done( pdi );
+    pdi = drag_of( from, "<DRM_OS2FILE,DRF_UNKNOWN>", here, "DROPPRT.CBL", NULL );
+    other = _wpclsQueryObjectFromPath( _WPFileSystem, "DROPPRT.CBL" );
+    if( other ) _wpSetType( (WPFileSystem *)other, "COBOL Code", NULL );
+    check( "... a file with no Print is not taken", pdi && other && over( printer, pdi ) == DOR_NODROP );
+    if( other ) _wpUnlockObject( other );
+    if( pdi ) drag_done( pdi );
+    _wpFree( printer );
+}
+
+static void source_checks( void )
+{
+    HAB  hab = WinInitialize( 0 );
+    HMQ  hmq = WinCreateMsgQueue( hab, 0 );
+    HWND from;
+    WinRegisterClass( hab, "DragSource", source_proc, 0, 0 );
+    from = WinCreateWindow( HWND_DESKTOP, "DragSource", "", 0, 0, 0, 10, 10, NULLHANDLE, HWND_TOP, 0, NULL, NULL );
+    if( from ) {
+        folder_asks_source( hab, from );
+        trash_asks_source( from );
+        printer_asks_source( from );
+        WinDestroyWindow( from );
+    } else check( "a drag's source", FALSE );
+    WinDestroyMsgQueue( hmq );
+    WinTerminate( hab );
 }
 
 /* The LaunchPad (ADR-0192): buttons set up by OBJECTS=, added, not
@@ -5602,7 +5779,7 @@ int main( int argc, char **argv )
             { "listing locks", listing_lock_checks }, { "kept pointers", kept_pointer_checks },
             { "dormant", dormant_checks }, { "added content", added_content_checks }, { "view thread", view_thread_checks }, { "threads", threads_checks }, { "details thread", details_thread_checks }, { "free waits", free_wait_checks }, { "find", find_checks }, { "location", location_checks }, { "same file", same_file_checks }, { "same handle", same_handle_checks },
             { "corrupt records", corrupt_checks }, { "junk records", junk_checks }, { "trash", trash_checks },
-            { "LaunchPad", launchpad_checks }, { "drag", drag_checks }, { "DosMove", dos_move_checks },
+            { "LaunchPad", launchpad_checks }, { "drag", drag_checks }, { "drag source", source_checks }, { "DosMove", dos_move_checks },
             { "picker", picker_checks }, { "help", help_checks }, { "drives", drives_checks },
             { "settings", settings_checks },
         };

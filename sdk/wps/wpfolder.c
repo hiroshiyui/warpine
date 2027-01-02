@@ -822,13 +822,15 @@ SOM_Scope MRESULT SOMLINK wpfo_wpDragOver( WPFolder *somSelf, HWND hwndCnr, PDRA
         BOOL      awoken;
         WPObject *obj = wrp_wps_drag_object( pdrgInfo, it, &awoken );
         USHORT    reply = DOR_DROP;
-        if( !obj ) return( MRFROM2SHORT( DOR_NEVERDROP, 0 ) );
-        if( obj == (WPObject *)somSelf ) reply = DOR_NODROP;
+        if( !obj && !wrp_wps_is_rendered_by_source( it ) ) return( MRFROM2SHORT( DOR_NEVERDROP, 0 ) );
+        /* A file its source makes has no object to shadow yet. */
+        if( !obj && op == DO_LINK ) reply = DOR_NODROPOP;
+        else if( obj == (WPObject *)somSelf ) reply = DOR_NODROP;
         /* Another process's object: copied or shadowed (round eight S8). */
         else if( op == DO_MOVE && wrp_wps_drag_is_foreign( pdrgInfo, it ) ) reply = DOR_NODROPOP;
         else if( ( op == DO_MOVE && !( it->fsSupportedOps & DO_MOVEABLE ) )
                  || ( op == DO_COPY && !( it->fsSupportedOps & DO_COPYABLE ) ) ) reply = DOR_NODROPOP;
-        if( awoken ) _wpUnlockObject( obj );
+        if( obj && awoken ) _wpUnlockObject( obj );
         if( reply != DOR_DROP ) return( MRFROM2SHORT( reply, op ) );
     }
     return( MRFROM2SHORT( DOR_DROP, op ) );
@@ -845,6 +847,12 @@ static BOOL view_shows( HWND cnr, WPFolder *folder, WPObject *obj )
     return( WinQueryWindowULong( client, QW_VIEW ) != OPEN_TREE || _somIsA( obj, _WPFolder ) );
 }
 
+void wrp_wps_show_in_view( HWND cnr, WPFolder *folder, WPObject *obj )
+{
+    if( cnr && WinIsWindow( 0, cnr ) && view_shows( cnr, folder, obj ) )
+        _wpCnrInsertObject( obj, cnr, _wpQueryNextIconPos( folder ), NULL, NULL );
+}
+
 /* An object dropped on the folder: moved, copied or shadowed into it. A
  * moved object leaves the container it was dragged from; the result shows
  * in hwndCnr when that is a view of this folder, at the next icon position
@@ -854,6 +862,11 @@ SOM_Scope MRESULT SOMLINK wpfo_wpDrop( WPFolder *somSelf, HWND hwndCnr, PDRAGINF
     BOOL      awoken;
     WPObject *obj = wrp_wps_drag_object( pdrgInfo, pdrgItem, &awoken ), *result = NULL;
     USHORT    op;
+    if( !obj && wrp_wps_is_rendered_by_source( pdrgItem ) ) {
+        /* Its source makes the file, or names it now. */
+        if( wrp_wps_ask_to_render( somSelf, hwndCnr, pdrgItem, drag_operation( pdrgInfo ) ) ) return( (MRESULT)RC_DROP_RENDERING );
+        obj = wrp_wps_drag_object( pdrgInfo, pdrgItem, &awoken );
+    }
     if( !obj ) return( (MRESULT)RC_DROP_ERROR );
     if( obj == (WPObject *)somSelf ) {
         if( awoken ) _wpUnlockObject( obj );

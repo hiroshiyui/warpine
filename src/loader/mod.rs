@@ -49,6 +49,7 @@ mod pm_pagelist;
 mod pm_notice;
 mod pm_container;
 pub mod pm_drag;
+pub mod pm_dragfiles;
 pub mod pm_dragimage;
 pub mod pm_lazydrag;
 pub mod pm_scrollbar;
@@ -56,6 +57,7 @@ pub(crate) mod pm_touch;
 pub mod pm_cursor;
 mod pm_destroy;
 pub mod pm_pointer;
+pub mod pm_printdest;
 mod pm_window;
 mod pm_winutil;
 pub mod pm_words;
@@ -1370,6 +1372,13 @@ impl Loader {
         if class_name == helpmgr::HELP_INSTANCE_CLASS {
             let tid = interrupt::current_vcpu().unwrap_or(0);
             return self.help_instance_message(tid, hwnd, msg, mp1, mp2);
+        }
+        // The conversations about dragged files (pm_dragfiles.rs).
+        if class_name == pm_dragfiles::DRAG_FILES_CLASS {
+            return self.drag_files_message(interrupt::current_vcpu().unwrap_or(0), hwnd, msg, mp1, mp2);
+        }
+        if class_name == pm_dragfiles::DROP_FILES_CLASS {
+            return self.drop_files_message(interrupt::current_vcpu().unwrap_or(0), hwnd, msg, mp1, mp2);
         }
         // A help window's viewer (pm_helpview.rs): links, scrolling.
         if class_name == pm_helpview::HELP_VIEW_CLASS

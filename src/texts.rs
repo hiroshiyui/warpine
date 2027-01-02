@@ -553,7 +553,7 @@ mod tests {
             ("textedit", &["Recent", "Encoding", "Toolbar", "IBM Plex Mono"]),
             ("config", &["(warpine --settings deny-grant, allow-grant, forget-grant)\\r\\n"]),
             ("wpshell", &["Colors", "Wallpapers", "Aa", "Unknown", "Recording", "Restore", "IBM Plex Serif Bold Italic", "Warpine",
-                          "Text Editor", "System Setup", "Trash Bin", "S%lu", ", archived (%lu)", "%lu programs of the last session not restored (Restore=never)",
+                          "Text Editor", "System Setup", "Trash Bin", "Printer", "S%lu", ", archived (%lu)", "%lu programs of the last session not restored (Restore=never)",
                           "%lu programs of the last session not restored", "%lu of %lu programs of the last session restored"]),
             // The classes' names, which name new files, and what the
             // .TYPE attribute holds.
@@ -606,7 +606,7 @@ mod tests {
         }
         assert!(plain.is_empty(), "shown in English only:\n{}", plain.join("\n"));
         // The titles of objects the Shell makes, and wpsint.h's.
-        let unused: Vec<_> = listed.iter().filter(|t| !found.contains(*t) && !["Text Editor", "Drive %c", "Find results"].contains(&t.as_str())).collect();
+        let unused: Vec<_> = listed.iter().filter(|t| !found.contains(*t) && !["Text Editor", "Drive %c", "Find results", "Printer"].contains(&t.as_str())).collect();
         assert!(unused.is_empty(), "in {} but not in the code: {unused:#?}", module.list);
     }
 

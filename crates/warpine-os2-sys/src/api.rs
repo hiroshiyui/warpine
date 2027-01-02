@@ -7896,6 +7896,29 @@ pub type PHSTR = *mut LHANDLE;
 
 #[repr(C, packed(2))]
 #[derive(Clone, Copy)]
+pub struct _RENDERFILE {
+    pub hwndDragFiles: HWND,
+    pub hstrSource: HSTR,
+    pub hstrTarget: HSTR,
+    pub fMove: USHORT,
+    pub usRsvd: USHORT,
+}
+const _: () = {
+    assert!(size_of::<_RENDERFILE>() == 16);
+    assert!(align_of::<_RENDERFILE>() == 2);
+    assert!(offset_of!(_RENDERFILE, hwndDragFiles) == 0);
+    assert!(offset_of!(_RENDERFILE, hstrSource) == 4);
+    assert!(offset_of!(_RENDERFILE, hstrTarget) == 8);
+    assert!(offset_of!(_RENDERFILE, fMove) == 12);
+    assert!(offset_of!(_RENDERFILE, usRsvd) == 14);
+};
+
+pub type RENDERFILE = _RENDERFILE;
+
+pub type PRENDERFILE = *mut _RENDERFILE;
+
+#[repr(C, packed(2))]
+#[derive(Clone, Copy)]
 pub struct _DRAGITEM {
     pub hwndItem: HWND,
     pub ulItemID: ULONG,
@@ -15529,6 +15552,9 @@ pub const DMFL_NATIVERENDER: ULONG = 0x4;
 pub const DMFL_RENDERRETRY: ULONG = 0x8;
 pub const DMFL_RENDEROK: ULONG = 0x10;
 pub const DMFL_RENDERFAIL: ULONG = 0x20;
+pub const DRR_SOURCE: ULONG = 1;
+pub const DRR_TARGET: ULONG = 2;
+pub const DRR_ABORT: ULONG = 3;
 pub const DF_MOVE: ULONG = 0x1;
 pub const DF_SOURCE: ULONG = 0x2;
 pub const DF_SUCCESSFUL: ULONG = 0x4;

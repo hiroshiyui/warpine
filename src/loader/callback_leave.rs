@@ -101,6 +101,7 @@ fn leave_of_chain(then: &ChainThen) -> Leave {
         | ChainThen::SomReturnScratch { .. } | ChainThen::LoadLibrary { .. }
         | ChainThen::SomModuleLoaded { .. } | ChainThen::FreeModule { .. } | ChainThen::SomWalkDone { .. } | ChainThen::SomClassLoaded { .. }
         | ChainThen::SomIrClassLoaded { .. } | ChainThen::SomDllName { .. } | ChainThen::DropFileError { .. }
+        | ChainThen::DropRender { .. } | ChainThen::DragFile { .. }
         // The pointer event that waited for the answer is dropped.
         | ChainThen::HitTest { .. }
         // The sender is answered, as failed or as a window that takes no
@@ -370,6 +371,8 @@ impl Loader {
             }
             // The source hears that this item and the rest failed.
             ChainThen::DropFileError { pdinfo, item, .. } => self.fail_drop_items_from(pdinfo, item),
+            ChainThen::DropRender { hwnd, pdinfo, item, .. } => self.give_up_drop(hwnd, pdinfo, item),
+            ChainThen::DragFile { hwnd, item, ask } => self.drag_file_left(tid, hwnd, item, ask),
             // The pointer event that waited for the answer is dropped.
             ChainThen::HitTest { hwnd, after } => {
                 self.shared.window_mgr.lock_or_recover().hit_test_answered(hwnd, super::pm_input::HT_DISCARD);

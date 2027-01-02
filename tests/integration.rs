@@ -9719,12 +9719,13 @@ fn gui_pm_paint_input_test_routes_pointer_input_and_paints_regions() {
 /// DM_DRAGOVER nor DM_DRAGLEAVE (a flake seen 2026-12-05). A second drag
 /// the same way, with F1 pressed near its end over the child's client,
 /// ends with drop help: DrgDrag returns NULLHANDLE and the child is
-/// posted DM_DROPHELP with a DRAGINFO it can still read.
+/// posted DM_DROPHELP with a DRAGINFO it can still read. A third one is
+/// DrgDragFiles', whose file the parent makes when the child asks for it.
 #[test]
 fn gui_pm_xdrag_test_drags_between_programs() {
-    assert_scripted_checks_pass("samples/pm_xdrag_test/pm_xdrag_test.exe", "pm_xdrag_test", 36,
+    assert_scripted_checks_pass("samples/pm_xdrag_test/pm_xdrag_test.exe", "pm_xdrag_test", 42,
                                 "7000 rdrag 190 290 650 290 2000\n11000 rdrag 190 290 650 290 2000\n\
-                                 12800 dragkey f1\n25000 quit\n");
+                                 12800 dragkey f1\n16000 rdrag 190 290 650 290 2000\n30000 quit\n");
 }
 
 /// Round nine follow-ups: pm_xdrag_test's drags between a 32-bit and a WE
@@ -9754,13 +9755,13 @@ fn gui_pm_xdrag_test_drags_between_widths() {
         std::fs::copy(build.path().join("pm_xdrag_test_we.exe"), dir.join("pm_xdrag_test_we.exe")).unwrap();
         let script = home.path().join("session.script");
         std::fs::write(&script, "7000 rdrag 190 290 650 290 2000\n11000 rdrag 190 290 650 290 2000\n\
-                                 12800 dragkey f1\n25000 quit\n").unwrap();
+                                 12800 dragkey f1\n16000 rdrag 190 290 650 290 2000\n30000 quit\n").unwrap();
         let exe = dir.join(parent);
         let data_home = home.path().to_str().unwrap();
         let out = run_gui_script_args(exe.to_str().unwrap(), &[child], &script, true, &[("XDG_DATA_HOME", data_home)]);
         let failed: Vec<&str> = out.lines().filter(|l| l.starts_with("pm_xdrag_test: ") && l.contains("FAIL")).collect();
         assert!(failed.is_empty(), "{parent} with {child}: {failed:#?}\n{out}");
-        assert!(out.contains("pm_xdrag_test: done 36/36"), "{parent} with {child}:\n{out}");
+        assert!(out.contains("pm_xdrag_test: done 42/42"), "{parent} with {child}:\n{out}");
     }
 }
 
@@ -10471,7 +10472,9 @@ fn gui_pm_drag_test_matches_golden() {
 /// DO_COPY, TRUE); click button 2 on a child window and drag inside it
 /// (WM_CONTEXTMENU, WM_BEGINDRAG and WM_ENDDRAG passed on to its owner by
 /// WinDefWindowProc); press Alt+F8, set as SV_BEGINDRAGKB (WM_BEGINDRAG
-/// with fPointer FALSE). `{c}` is drive C's host directory.
+/// with fPointer FALSE); drag twice with DrgDragFiles' fSourceRender
+/// (DM_RENDERFILE, DM_FILERENDERED, DM_DRAGFILECOMPLETE with DF_SOURCE).
+/// `{c}` is drive C's host directory.
 const DROPFILES_STEPS: &str = "\
     1000 drop 352 467 {c}/DROPME.TXT\n\
     1300 drop 352 467 /etc\n\
@@ -10479,7 +10482,9 @@ const DROPFILES_STEPS: &str = "\
     2000 ctrl+rdrag 152 467 352 467\n\
     2600 rclick 170 340\n\
     2900 rdrag 150 340 200 335\n\
-    3300 key alt+f8\n";
+    3300 key alt+f8\n\
+    3700 rdrag 152 467 352 467\n\
+    4700 rdrag 152 467 352 467\n";
 
 /// Run pm_dropfiles_test's session with drive C holding DROPME.TXT, with
 /// extra environment `env`.
@@ -10489,10 +10494,10 @@ fn run_dropfiles_session(env: &[(&str, &str)]) {
     std::fs::create_dir_all(&drive_c).unwrap();
     std::fs::write(drive_c.join("DROPME.TXT"), "dropped!").unwrap();
     let steps = DROPFILES_STEPS.replace("{c}", drive_c.to_str().unwrap());
-    let steps = format!("{steps}3700 key alt+f4\n5700 quit\n");
+    let steps = format!("{steps}5700 key alt+f4\n7700 quit\n");
     let mut env = env.to_vec();
     env.push(("XDG_DATA_HOME", home.path().to_str().unwrap()));
-    assert_scripted_checks_pass_env("samples/pm_dropfiles_test/pm_dropfiles_test.exe", "pm_dropfiles_test", 65,
+    assert_scripted_checks_pass_env("samples/pm_dropfiles_test/pm_dropfiles_test.exe", "pm_dropfiles_test", 71,
                                     &steps, &env);
 }
 

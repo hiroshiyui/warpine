@@ -235,7 +235,7 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   RLE8 / RLE4 backgrounds behind the icon, tree and details views, a stream said to run past its file read within it, a colour table shorter than 2^bits (`cclrUsed`) taken;
   the Desktop's Archive page, archives made (three kept) and one put back; an abstract object dragged from another process copied and shadowed by its handle, not moved nor put in the Trash Bin;
   a folder's Menu page and the system-wide menu bar setting (archives that cannot be made costing no other, a read-only `CONFIG.SYS` archived and put back; key phrases the page cannot hold whole kept; Find...
-  taking the file picked); a recorded and saved metafile printed on one page by `wpPrintMetaFile`, another `.MET` file printing nothing (ADR-0212 step 4)) (669 checks, also run as `wps_object_test_checked.exe` over the checked libwps, `$(OS2_LIBWPS_CHECKED)`, whose `brokencheck` mode must stop at an object listed as holding a lock it was never given:
+  taking the file picked); a recorded and saved metafile printed on one page by `wpPrintMetaFile`, another `.MET` file printing nothing (ADR-0212 step 4)); a drag's source making a file in a folder, discarding and printing its objects itself (`WPPrinter`) (687 checks, also run as `wps_object_test_checked.exe` over the checked libwps, `$(OS2_LIBWPS_CHECKED)`, whose `brokencheck` mode must stop at an object listed as holding a lock it was never given:
   libwps's invariants (`wrp_wps_check_invariants`:
   live objects in every list and view, lists linked both ways, lock counts covering listings) after each group of checks, junk `.ICONPOS` EAs and `WrpWPS:Locations` records refused or read up to the junk;
   the LaunchPad's buttons set up, added and removed, its bar an open view that `wpClose` closes, drawn again only when a button shows something else;
@@ -1150,9 +1150,9 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
 - **pm_dropfiles_test** — Files dragged and dropped (ADR-0068):
   `DrgAcceptDroppedFiles` on an object window (DM_DRAGOVER / DM_DROP left to WinDefWindowProc copying C:\DROPME.TXT into C:\INBOX, DM_DRAGFILECOMPLETE, a refused type, DM_DRAGERROR);
   DrgQueryDraginfoPtr / DrgQueryDraginfoPtrFromHwnd / DrgReallocDraginfo, then a scripted session drops a host file inside drive C on the client (DM_DRAGOVER, DM_DROP, the file read by its container and source names), a host directory outside the drives (nothing arrives) and the file on a refusing half (DM_DRAGLEAVE);
-  drags with Ctrl held (DrgDragFiles, DO_COPY, TRUE); clicks and drags with button 2 on a child that leaves them to WinDefWindowProc (WM_CONTEXTMENU, WM_BEGINDRAG, WM_ENDDRAG reach its owner);
+  drags with Ctrl held (DrgDragFiles, DO_COPY, TRUE), its files made by the sample, later or not at all, by the system, and refused, with DM_DRAGFILECOMPLETE for each; clicks and drags with button 2 on a child that leaves them to WinDefWindowProc (WM_CONTEXTMENU, WM_BEGINDRAG, WM_ENDDRAG reach its owner);
   `DM_DRAGERROR` answered `DME_REPLACE` and with a new name; Alt+F8 set as `SV_BEGINDRAGKB` (WM_BEGINDRAG with fPointer FALSE); ok/FAIL lines, a golden picture *Calls:*
-  DrgDragFiles, WinSetSysValue (SV_BEGINDRAGKB), DrgQueryDraginfoPtr, DrgQueryDraginfoPtrFromHwnd, DrgReallocDraginfo, DM_DRAGOVER / DM_DROP / DM_DRAGLEAVE, WM_ENDDRAG, WinDefWindowProc
+  DrgDragFiles, DM_RENDERFILE / DM_FILERENDERED / DM_RENDER / DM_RENDERCOMPLETE, WinSetSysValue (SV_BEGINDRAGKB), DrgQueryDraginfoPtr, DrgQueryDraginfoPtrFromHwnd, DrgReallocDraginfo, DM_DRAGOVER / DM_DROP / DM_DRAGLEAVE, WM_ENDDRAG, WinDefWindowProc
 - **pm_cnrtree_test** — WC_CONTAINER, stage 2a:
   CM_SORTRECORD calling the guest comparison function with pStorage, sorting each tree level, a CNRINFO pSortRecord placing an insertion, CM_EXPANDTREE / CM_COLLAPSETREE with CN_EXPANDTREE / CN_COLLAPSETREE, a click on the expander, the scroll bar's down arrow with CN_SCROLL (golden picture) *Calls:*
   CM_SORTRECORD, CM_EXPANDTREE, CM_COLLAPSETREE, CN_SCROLL, WinWindowFromID(CID_VSCROLL)

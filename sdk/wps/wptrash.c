@@ -401,7 +401,8 @@ SOM_Scope BOOL SOMLINK wptr_wpPopulate( WPTrashBin *somSelf, ULONG ulReserved, P
     return( TRUE );
 }
 
-/* Anything but itself may be dropped on it: always a move into it. */
+/* Anything but itself may be dropped on it: always a move into it, or
+ * discarded by its source where that offers it (DRM_DISCARD). */
 SOM_Scope MRESULT SOMLINK wptr_wpDragOver( WPTrashBin *somSelf, HWND hwndCnr, PDRAGINFO pdrgInfo )
 {
     USHORT i, n;
@@ -409,7 +410,9 @@ SOM_Scope MRESULT SOMLINK wptr_wpDragOver( WPTrashBin *somSelf, HWND hwndCnr, PD
     if( !pdrgInfo || !( n = (USHORT)DrgQueryDragitemCount( pdrgInfo ) ) ) return( MRFROM2SHORT( DOR_NEVERDROP, 0 ) );
     for( i = 0; i < n; i++ ) {
         BOOL      awoken;
-        WPObject *obj = wrp_wps_drag_object( pdrgInfo, DrgQueryDragitemPtr( pdrgInfo, i ), &awoken );
+        WPObject *obj;
+        if( DrgVerifyRMF( DrgQueryDragitemPtr( pdrgInfo, i ), "DRM_DISCARD", NULL ) ) continue;
+        obj = wrp_wps_drag_object( pdrgInfo, DrgQueryDragitemPtr( pdrgInfo, i ), &awoken );
         /* Another process's object is never moved here: that process keeps
          * its own awake copy, whose next save would undo it (code review
          * 2026-12-16; as folders refuse its moves, wpfolder.c). */
@@ -424,8 +427,14 @@ SOM_Scope MRESULT SOMLINK wptr_wpDragOver( WPTrashBin *somSelf, HWND hwndCnr, PD
 SOM_Scope MRESULT SOMLINK wptr_wpDrop( WPTrashBin *somSelf, HWND hwndCnr, PDRAGINFO pdrgInfo, PDRAGITEM pdrgItem )
 {
     BOOL      awoken, ok;
-    WPObject *obj = wrp_wps_drag_object( pdrgInfo, pdrgItem, &awoken );
+    WPObject *obj;
     (void)somSelf; (void)hwndCnr;
+    /* Asked once, for all of the drag's items. */
+    if( pdrgItem && pdrgItem == DrgQueryDragitemPtr( pdrgInfo, 0 ) ) {
+        ULONG who = wrp_wps_ask_to_discard( pdrgInfo );
+        if( who != DRR_TARGET ) return( (MRESULT)( who == DRR_SOURCE ? RC_DROP_DROPCOMPLETE : RC_DROP_ERROR ) );
+    }
+    obj = wrp_wps_drag_object( pdrgInfo, pdrgItem, &awoken );
     if( !obj ) return( (MRESULT)RC_DROP_ERROR );
     ok = !wrp_wps_drag_is_foreign( pdrgInfo, pdrgItem ) && wrp_wps_trash_object( obj );
     if( awoken ) _wpUnlockObject( obj );

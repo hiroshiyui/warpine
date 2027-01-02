@@ -38,6 +38,12 @@
  *   7. presses Alt+F8, which main() made the begin-drag key
  *      (SV_BEGINDRAGKB, no key at first): WM_BEGINDRAG for the client with
  *      fPointer FALSE;
+ *   8. drags twice more from the left half to the right, which takes files
+ *      into C:\INBOX by DrgAcceptDroppedFiles now, with DrgDragFiles'
+ *      fSourceRender: the client is sent DM_RENDERFILE, makes the first
+ *      file itself (DM_FILERENDERED) and leaves the second to DrgDragFiles;
+ *      DM_DRAGFILECOMPLETE comes for the target and, with DF_SOURCE, for
+ *      the source;
  *
  * and closes the window with Alt+F4: the counts and results are checked.
  * Each check is written to stdout:
@@ -75,6 +81,10 @@ static int   n_child_ctx = 0, n_client_ctx = 0, n_child_begin = 0, n_begin_forwa
 static int   n_child_end = 0, n_end_forwarded = 0;
 static int   child_forwarding = 0;
 static int   n_kb_begin = 0;
+/* The drags whose files the source makes: which one (0: none yet). */
+static int   making = 0;
+static int   n_render = 0, render_names = 0, n_target_done = 0, n_source_done = 0;
+static int   target_flags = -1, source_flags = -1;
 
 static char *append_str( char *p, const char *s )
 {
@@ -136,8 +146,35 @@ static void read_file( const char *path, char *buf, ULONG cb )
     DosClose( h );
 }
 
+/* `path` written with `text`. */
+static void write_file( const char *path, const char *text )
+{
+    HFILE f;
+    ULONG action, n;
+    if( DosOpen( (PSZ)path, &f, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                 OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL ) == 0 ) {
+        DosWrite( f, (PVOID)text, strlen( text ), &n );
+        DosClose( f );
+    }
+}
+
+/* The files the source was asked to make. */
+static void render_checks( void )
+{
+    char buf[16];
+    check( "fSourceRender: DM_RENDERFILE for each file", n_render, 2 );
+    check( "... with the source's and the target's names", render_names, 2 );
+    read_file( "C:\\INBOX\\MADE.TXT", buf, sizeof( buf ) );
+    check( "the file the source made", strcmp( buf, "made here!" ), 0 );
+    read_file( "C:\\INBOX\\LEFT.TXT", buf, sizeof( buf ) );
+    check( "the file it left to DrgDragFiles", strcmp( buf, "dropped!" ), 0 );
+    check( "DM_DRAGFILECOMPLETE for the target", n_target_done == 2 && target_flags == DF_SUCCESSFUL, TRUE );
+    check( "... and for the source", n_source_done == 2 && source_flags == ( DF_SUCCESSFUL | DF_SOURCE ), TRUE );
+}
+
 static void final_checks( void )
 {
+    render_checks();
     check( "host drop: DM_DRAGOVER", n_host_over, 1 );
     check( "... the type is Unknown", host_type_ok, 1 );
     check( "... DRM_OS2FILE is the native RMF", host_rmf_ok, 1 );
@@ -152,7 +189,7 @@ static void final_checks( void )
     check( "a directory outside the drives never arrives", n_host_over + n_left_over, 2 );
     check( "a refused host drop: DM_DRAGOVER on the left half", n_left_over, 1 );
     check( "... and DM_DRAGLEAVE", n_host_leave, 1 );
-    check( "WM_BEGINDRAG on the client", n_begin, 1 );
+    check( "WM_BEGINDRAG on the client", n_begin, 3 );
     check( "DrgDragFiles: DM_DRAGOVER", n_files_over > 0, TRUE );
     check( "... Ctrl held is DO_COPY", files_op, DO_COPY );
     check( "... the client is the source", files_source == client, TRUE );
@@ -202,10 +239,47 @@ static MRESULT files_over( PDRAGINFO pdi, MPARAM mp2 )
     return MRFROM2SHORT( DOR_DROP, DO_COPY );
 }
 
+/* Drag C:\\DROPME.TXT, the file made when the target asks for it: the
+ * first time as MADE.TXT, by DM_RENDERFILE, then as LEFT.TXT. */
+static void drag_made_file( HWND hwnd )
+{
+    PCSZ files[1], targets[1];
+    files[0] = "C:\\DROPME.TXT";
+    targets[0] = ++making == 1 ? "MADE.TXT" : "LEFT.TXT";
+    if( making == 1 ) DrgAcceptDroppedFiles( hwnd, "C:\\INBOX", NULL, DO_COPY, 0 );
+    DrgDragFiles( hwnd, files, NULL, targets, 1, NULLHANDLE, VK_ENDDRAG, TRUE, 0 );
+}
+
+static MRESULT render_file( PRENDERFILE prf )
+{
+    char source[64], target[64];
+    DrgQueryStrName( prf->hstrSource, sizeof( source ), source );
+    DrgQueryStrName( prf->hstrTarget, sizeof( target ), target );
+    n_render++;
+    if( strcmp( source, "C:\\DROPME.TXT" ) == 0 && !prf->fMove
+        && strcmp( target, making == 1 ? "C:\\INBOX\\MADE.TXT" : "C:\\INBOX\\LEFT.TXT" ) == 0 ) render_names++;
+    if( making != 1 ) return (MRESULT)FALSE;
+    write_file( target, "made here!" );
+    WinPostMsg( prf->hwndDragFiles, DM_FILERENDERED, MPFROMP( prf ), MPFROMLONG( TRUE ) );
+    return (MRESULT)TRUE;
+}
+
 static MRESULT EXPENTRY ClientProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     static int dragging_files = 0;
+    if( making && ( msg == DM_DRAGOVER || msg == DM_DRAGLEAVE || msg == DM_DROP ) ) return WinDefWindowProc( hwnd, msg, mp1, mp2 );
     switch( msg ) {
+    case DM_RENDERFILE:
+        return render_file( (PRENDERFILE)mp1 );
+    case DM_DRAGFILECOMPLETE:
+        if( SHORT1FROMMP( mp2 ) & DF_SOURCE ) {
+            n_source_done++;
+            source_flags = SHORT1FROMMP( mp2 );
+        } else {
+            n_target_done++;
+            target_flags = SHORT1FROMMP( mp2 );
+        }
+        return 0;
     case WM_PAINT: {
         RECTL r;
         HPS   hps = WinBeginPaint( hwnd, NULLHANDLE, &r );
@@ -226,7 +300,10 @@ static MRESULT EXPENTRY ClientProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
             n_kb_begin++;
             return (MRESULT)TRUE;
         }
-        n_begin++;
+        if( ++n_begin > 1 ) {
+            drag_made_file( hwnd );
+            return (MRESULT)TRUE;
+        }
         files[0] = "C:\\DROPME.TXT";
         types[0] = "Plain Text";
         dragging_files = 1;
@@ -340,18 +417,6 @@ static PDRAGINFO file_info( const char *type, const char *dir, const char *name,
     DrgSetDragitem( pd, &di, sizeof( di ), 0 );
     pd->usOperation = DO_DEFAULT;
     return pd;
-}
-
-/* `path` written with `text`. */
-static void write_file( const char *path, const char *text )
-{
-    HFILE f;
-    ULONG action, n;
-    if( DosOpen( (PSZ)path, &f, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
-                 OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL ) == 0 ) {
-        DosWrite( f, (PVOID)text, strlen( text ), &n );
-        DosClose( f );
-    }
 }
 
 /* A move onto C:\INBOX\COPY.TXT, which is there: DM_DRAGERROR, then the

@@ -343,11 +343,23 @@ pub fn list_directory(dm: &DriveManager, drive: u8, dir: &[String], pattern: &st
 /// The first type of the `.TYPE` extended attribute of file `name` in
 /// directory `dir` of `drive`.
 pub fn file_type(dm: &DriveManager, drive: u8, dir: &[String], name: &str) -> Option<String> {
-    let backend = dm.backend(drive).ok()?;
     let r = rel(dir);
     let path = if r.is_empty() { name.to_string() } else { format!("{r}/{name}") };
-    let ea = backend.get_ea(&path, TYPE_EA).ok()?;
-    type_names(&ea.value).into_iter().next()
+    types_at(dm, drive, &path).into_iter().next()
+}
+
+/// The types of the `.TYPE` extended attribute of file `full`, a fully
+/// qualified name.
+pub fn file_types(dm: &DriveManager, full: &str) -> Vec<String> {
+    let Some((&letter, rest)) = full.as_bytes().split_first().filter(|(d, r)| d.is_ascii_alphabetic() && r.starts_with(b":\\")) else {
+        return Vec::new();
+    };
+    let path = String::from_utf8_lossy(&rest[2..]).replace('\\', "/");
+    types_at(dm, letter.to_ascii_uppercase() - b'A', &path)
+}
+
+fn types_at(dm: &DriveManager, drive: u8, path: &str) -> Vec<String> {
+    dm.backend(drive).ok().and_then(|b| b.get_ea(path, TYPE_EA).ok()).map(|ea| type_names(&ea.value)).unwrap_or_default()
 }
 
 /// Existing directory `dir` of `drive` with each name in the case it has

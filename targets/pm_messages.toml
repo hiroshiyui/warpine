@@ -433,9 +433,10 @@ DM_DROPNOTIFY = "stable (gui_pm_lazydrag_test_picks_up_and_drops): a lazy drag e
 [DM_RENDERPREPARE, DM_RENDER] = "stable (gui_pm_xdrag_test_drags_between_programs): the target asks the source for an item, by DrgSendTransferMsg"
 [DM_RENDERCOMPLETE, DM_ENDCONVERSATION] = "stable (the_default_procedure_lets_go_of_a_drop): the source made the item, and the target is done with it; a DM_RENDERCOMPLETE left to the default ends the conversation as failed"
 [DM_EMPHASIZETARGET, DM_DRAGERROR, DM_DRAGFILECOMPLETE] = "stable (gui_pm_dropfiles_test_drops_files_on_the_sessions_desktop): to a window of DrgAcceptDroppedFiles: show or hide the target emphasis, a file could not be taken, a file was"
-[DM_RENDERFILE, DM_FILERENDERED] = "missing: DrgDragFiles does not ask the program to make the files (`fSourceRender`)"
-[DM_DISCARDOBJECT, DM_PRINTOBJECT] = "missing: the Trash Bin and the printers take files, and ask no source to do it itself"
-DM_PRINT = "missing: the older form of DM_PRINTOBJECT"
+[DM_RENDERFILE, DM_FILERENDERED] = "stable (gui_pm_dropfiles_test_drops_files_on_the_sessions_desktop): DrgDragFiles with `fSourceRender`: the program is asked to make a file, and says when it is there, or that it could not"
+DM_DISCARDOBJECT = "stable (wps_object_classes_run): the Trash Bin asks the source of `DRM_DISCARD` items, once for all of them, who discards them"
+DM_PRINTOBJECT = "stable (wps_object_classes_run): a printer object asks the source of a `DRM_PRINT` item who prints it, and describes the printer"
+DM_PRINT = "never: no public page describes it, and the header calls DM_PRINTOBJECT its successor; the printer objects send that"
 
 [Help]
 [HM_DISPLAY_HELP, HM_DISMISS_WINDOW] = "stable (gui_pm_help_test_follows_the_help_tables): show a panel, by its number or name, and take the help window away; HMERR_PANEL_NOT_FOUND where there is none"

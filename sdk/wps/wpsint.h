@@ -216,14 +216,14 @@ BOOL  wrp_wps_lock_details( void );
 void  wrp_wps_unlock_details( BOOL locked );
 ULONG wrp_wps_details_size( SOMClass *cls );
 
-/* Printing a plain text file (wpprint.c, round nine S4): the PDF
+/* Printing a plain text file (wpprfile.c, round nine S4): the PDF
  * printer's queue (ADR-0202) as a PRINTDEST, `dop` holding its open data;
  * the file at `path` printed on `pd`, the document named `title`. */
 #define WRP_WPS_PDF_QUEUE "PDF"
 void      wrp_wps_default_printer( PRINTDEST *pd, DEVOPENSTRUC *dop );
 BOOL      wrp_wps_print_text( PPRINTDEST pd, const char *path, const char *title );
 /* Codepage `cp`'s lead-byte ranges, ended by two zeros (none for UTF-8);
- * the bytes and columns of the character at `s` (wpprint.c); a title's
+ * the bytes and columns of the character at `s` (wpprfile.c); a title's
  * characters no file name can have made '_' (wpfsys.c). */
 #define WRP_WPS_LEAD_BYTES 14
 void      wrp_wps_lead_bytes( ULONG cp, UCHAR *lead );
@@ -461,6 +461,17 @@ void wrp_wps_quit_after_programs( HWND frame );
  * desktop's and the Task Bar's alike. */
 void wrp_wps_close_programs( HWND frame );
 void wrp_wps_shut_down( HWND frame );
+/* What is asked of a drag's source (wpdrag.c). */
+BOOL  wrp_wps_is_rendered_by_source( PDRAGITEM it );
+BOOL  wrp_wps_ask_to_render( WPFolder *folder, HWND cnr, PDRAGITEM it, USHORT op );
+ULONG wrp_wps_ask_to_discard( PDRAGINFO pdi );
+BOOL  wrp_wps_prints_itself( PDRAGITEM it );
+ULONG wrp_wps_ask_to_print( PDRAGINFO pdi, PDRAGITEM it, PPRINTDEST dest );
+/* `obj`, just made in `folder`, put into `cnr` where that is a view of the
+ * folder that shows it (wpfolder.c). */
+void  wrp_wps_show_in_view( HWND cnr, WPFolder *folder, WPObject *obj );
+/* The printer object's title (wpprint.c), translated where it is shown. */
+#define WRP_WPS_PRINTER_TITLE "Printer"
 /* The Trash Bin (ADR-0192, wptrash.c): an object's Restore, the Trash
  * Bin's Empty Trash Bin (Warpine's own ids). */
 #define WRP_WPS_MENUID_RESTORE    0x4E01UL

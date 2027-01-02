@@ -27,6 +27,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   bitmaps (`MIS_BITMAP`, from a resource too), several columns and rows (`MIS_BREAK`, `MIS_BREAKSEPARATOR`), a button at the end (`MIS_BUTTONSEPARATOR`), framed items, groups of single choices;
   a program draws its items in the menu bar and in pop-up menus too (`MIS_OWNERDRAW`), not only in pull-downs.
 - **Containers and notebooks:** the user points at the place for the selected icons (`CMA_ARRANGESELECTED`), and mouse button 2 on a Warp 4 notebook's tabs lists its pages.
+- **Files that a program makes when they are dropped:** `DrgDragFiles` does all its page says and is stable.
+  With `fSourceRender` the program is asked for each file (`DM_RENDERFILE`, `DM_FILERENDERED`), and it hears what became of every one (`DM_DRAGFILECOMPLETE`, `DM_DRAGERROR`). Folders and `DrgAcceptDroppedFiles` ask for such files.
+- **A printer on the desktop:** the System folder has a Printer, and what is dropped on it is printed as a PDF file.
+  A program whose objects are dropped on it or on the Trash Bin can print or discard them itself (`DM_PRINTOBJECT`, `DM_DISCARDOBJECT`).
 - **The record of what is promised** holds the bodies of the headers' inline functions and the C++ headers too, so that a change of them is seen.
 
 ### Changed
@@ -47,6 +51,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **`SBCDATA` gives a scroll bar's slider its size only with `SBS_THUMBSIZE` or `SBS_AUTOSIZE`.** `SBM_SETTHUMBSIZE` needs neither.
 - **Right and Left in a menu with columns** go to the next column before they leave the menu.
 - **The menu inverts a highlighted item its program drew**, as the PM Reference says, unless the program makes `fsAttribute` and `fsAttributeOld` of `OWNERITEM` equal: that tells it that the highlight is drawn.
+- **The files of `DrgDragFiles` with `fSourceRender` have no source name,** so that a target asks for them. A target that read them by name without asking gets none.
 - `MLM_QUERYUNDO` answers what can be undone or redone, not 1.
 - `MM_INSERTITEM` and `MM_SETITEMTEXT` fail when the item's text is at a bad address. They made an item without a text.
 
@@ -54,6 +59,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **`h_errno` in a program built with Open Watcom** read address 1 after a failed look-up: TCPIP32's `tcp_h_errno1` gave the number instead of its place.
 - **A program built with Warpine's SDK that used one of TCPIP32's own calls** got its next socket addresses in another layout.
 - **A negative number in a message of a WE program,** such as `LIT_END`, was refused by the built-in controls when C had widened it to 64 bits.
+- **The source of a drag in another program never heard `DM_ENDCONVERSATION`** from a `DrgAcceptDroppedFiles` window.
 - A control that another thread ended could still ask its owner for something.
 
 ## [0.9.0] - 2027-01-01

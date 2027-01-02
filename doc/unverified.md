@@ -1447,6 +1447,11 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   the drop messages answered before the window's procedure in a drag and before `WinDefWindowProc`'s owner forwarding; any acceptable item making the window take the drop; `DOR_NODROPOP` for `DO_LINK`; the target name used when the item has one; `DM_DRAGFILECOMPLETE` sent in one chain after the files handled up to a failure, `DM_DRAGERROR` sent at the failure and its answer awaited (2026-12-03):
   FALSE taken as `DME_IGNORECONTINUE`, `DME_REPLACE` deleting the file at the destination before the retry, a new name replacing the target name only, the same file tried at most 16 more times (`MAX_DROP_RETRIES`) and then given up, `DME_IGNOREABORT` posting `DMFL_TARGETFAIL` for the item and every later one;
   `DM_ENDCONVERSATION` posted, also with `DMFL_TARGETSUCCESSFUL`; FALSE without `PMERR_*` for a bad window, `PMERR_INVALID_PARAMETERS` for another default operation; the registration kept until the program changes it.
+- **Conversations about dragged files** (ADR-0249 addendum 2027-01-02):
+  `DrgDragFiles` with `fSourceRender` naming no source files, so that a target must ask (the page says only that the caller receives a `DM_RENDERFILE` for each file); `hwndSource` the caller's window and `hwndItem` the conversation's;
+  the file made by the system where the caller answers FALSE; a file that is being made already not asked for twice; `DF_MOVE` of a `DO_DEFAULT` drag from whether the source file is gone; `DME_IGNOREABORT` refusing every later file;
+  a file dropped on a folder taking the item's target name, a name with a path refused; the sizes at which a `PRINTDEST` is refused.
+- **Printer objects** (Warpine's own): one, in the System folder, opening `C:\SPOOL`; what has a Print item in its menu can be dropped; `DM_DISCARDOBJECT` sent once a drag, for the first item's mechanisms.
 - **Message boxes** (2026-12-02):
   `MB_SYSTEMMODAL` keeping the user's input from the process's other windows and, through the desktop server, from other programs while the box is drawn:
   other programs' clicks dropped, keys to the box's program; not for a package's process, ended by the box's end, its frame no longer drawn, its program's disconnection or the user's Ctrl+Alt+Esc (Warpine's own escape, 2026-12-14;
@@ -2031,7 +2036,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **Printing a plain text file** (Warpine's own layout):
   the default font, half an inch (48 pels at 96 dpi) from each edge, tabs every 8 columns, a line longer than the page wrapped at its average character width between two characters (a double-byte one takes two columns, as one of three or four bytes in UTF-8 does;
   at most 256 columns), a form feed starting a page, at most 4 MB of text, printed synchronously (the Reference calls `wpPrintPlainTextFile` "normally asynchronously"); "plain text" is a file whose types hold "Plain Text" or that has none;
-  the menu's Print always uses the PDF printer, as Warpine has no printer objects.
+  the menu's Print always uses the PDF printer.
 - **A file's Type and Attributes details fields** (Warpine's own):
   Type is `wpQueryType`'s text (types separated by a line break) with a comparison equal when one type matches the criterion's pattern; Attributes is the letters R, H, S, A of the set attributes, in that order;
   the File page's Add dates its entry `YYYY-MM-DD` after the typed person and action; the Sort page offers WPFileSystem, WPDataFile, WPFolder and the folder's details and sort classes, with a choice of views laid out as three radio buttons.

@@ -36,6 +36,8 @@ use super::pm_remote::{AfterSent, SentFinish, SentKind, SentMessage};
 use super::pm_types::WindowManager;
 use super::threads::tid_of_vcpu;
 use super::{ApiResult, Loader};
+use crate::desktop::client::CallState;
+use crate::desktop::proto::{WinCall, WinReply};
 
 /// How long a sender waits at a time before it looks at its stop conditions
 /// (an answer or a message sent to it wakes it at once).
@@ -87,6 +89,8 @@ struct OwnSend {
     /// Set with the answer: looked at without the window manager's lock.
     done: Arc<AtomicBool>,
     wake: Wake,
+    /// The call to the desktop server that carries it to another program.
+    foreign: Option<u32>,
 }
 
 /// The sends between this program's threads.
@@ -158,17 +162,22 @@ impl WindowManager {
         self.queue_thread(hmq).filter(|&t| t != tid).map(|_| hmq)
     }
 
+    /// What wakes thread `tid` where it waits for an answer.
+    fn wake_of(&self, tid: u32) -> Wake {
+        self.thread_queue(tid).and_then(|h| self.get_mq(h)).map_or_else(Default::default, |mq| {
+            let q = mq.lock_or_recover();
+            (Arc::clone(&q.cond), Arc::clone(&q.lock))
+        })
+    }
+
     /// Queue `what` for the thread of queue `hmq`, its sender `tid`: the
     /// send's number.
     fn begin_own_send(&mut self, tid: u32, hmq: u32, hwnd: u32, what: OwnSent) -> u64 {
-        let wake = self.thread_queue(tid).and_then(|h| self.get_mq(h)).map_or_else(Default::default, |mq| {
-            let q = mq.lock_or_recover();
-            (Arc::clone(&q.cond), Arc::clone(&q.lock))
-        });
+        let wake = self.wake_of(tid);
         let s = &mut self.own_sends;
         s.next += 1;
         let send = s.next;
-        s.sends.insert(send, OwnSend { from: Some(tid), begun: false, what, answer: None, done: Default::default(), wake });
+        s.sends.insert(send, OwnSend { from: Some(tid), begun: false, what, answer: None, done: Default::default(), wake, foreign: None });
         self.queue_sent(hmq, SentMessage { id: None, hwnd, kind: SentKind::Own { send } });
         send
     }
@@ -224,6 +233,10 @@ impl Loader {
     /// runs here.
     pub(super) fn step_elsewhere(&self, tid: u32, step: CallStep) -> Result<CallStep, CallStep> {
         let window = step.window();
+        if let CallStep::Message { hwnd, msg, mp1, mp2 } = step
+            && self.shared.window_mgr.lock_or_recover().is_foreign(hwnd) {
+            return Ok(self.step_to_program(tid, hwnd, WinCall::Send { msg, mp1, mp2 }));
+        }
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let hmq = if window == 0 { None } else { wm.elsewhere(tid, window) };
         let stops = step.stops();
@@ -236,10 +249,54 @@ impl Loader {
         Ok(CallStep::Await { send, window, stops })
     }
 
+    /// The message `call` of a chain sent to another program's window
+    /// `hwnd`: the step that waits for the answer, which the thread is woken
+    /// for as for one of this program's.
+    fn step_to_program(&self, tid: u32, hwnd: u32, call: WinCall) -> CallStep {
+        let what = OwnSent::Message { hwnd, msg: 0, mp1: 0, mp2: 0 };
+        let (send, done, (cond, lock)) = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let wake = wm.wake_of(tid);
+            let s = &mut wm.own_sends;
+            s.next += 1;
+            let (send, done) = (s.next, Arc::<AtomicBool>::default());
+            s.sends.insert(send, OwnSend { from: Some(tid), begun: true, what, answer: None, done: Arc::clone(&done), wake: wake.clone(), foreign: None });
+            (send, done, wake)
+        };
+        let waker: crate::desktop::client::CallWaker = Arc::new(move || {
+            done.store(true, Ordering::Release);
+            let _g = lock.lock_or_recover();
+            cond.notify_all();
+        });
+        let id = self.shared.desktop_link.get().and_then(|l| l.begin_call(hwnd, call, Some(waker)));
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        match id {
+            Some(_) => if let Some(s) = wm.own_sends.sends.get_mut(&send) { s.foreign = id; },
+            None => wm.answer_own(send, OwnAnswer::gone()),
+        }
+        CallStep::Await { send, window: hwnd, stops: false }
+    }
+
+    /// The answer another program gave to `send`, once it came.
+    fn take_foreign_answer(&self, send: u64) {
+        let id = self.shared.window_mgr.lock_or_recover().own_sends.sends.get(&send).and_then(|s| s.foreign);
+        let (Some(id), Some(link)) = (id, self.shared.desktop_link.get()) else { return };
+        let answer = match link.poll_call(id) {
+            CallState::Waiting => return,
+            CallState::Answered(WinReply::Value(v)) => OwnAnswer { taken: true, wide: v.into(), value: v, error: 0, block: Vec::new() },
+            CallState::Answered(WinReply::Wide(v)) => OwnAnswer { taken: true, wide: v, value: v as u32, error: 0, block: Vec::new() },
+            CallState::Answered(_) | CallState::Gone => OwnAnswer::gone(),
+        };
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        if let Some(s) = wm.own_sends.sends.get_mut(&send) { s.foreign = None; }
+        wm.answer_own(send, answer);
+    }
+
     /// Wait for the answer to `send` on its sender's thread `tid`, or for a
     /// message sent to that thread.
     pub(super) fn await_own(&self, tid: u32, send: u64) -> Awaited {
         loop {
+            self.take_foreign_answer(send);
             let (done, (cond, lock), queue) = {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 let (done, wake) = match wm.own_answer(send) {
@@ -265,7 +322,8 @@ impl Loader {
 
     /// The sender of `send` waits no more: its answer is nobody's.
     pub(super) fn forget_own_send(&self, send: u64) {
-        self.shared.window_mgr.lock_or_recover().own_sends.sends.remove(&send);
+        let gone = self.shared.window_mgr.lock_or_recover().own_sends.sends.remove(&send);
+        if let (Some(id), Some(link)) = (gone.and_then(|s| s.foreign), self.shared.desktop_link.get()) { link.abandon_call(id); }
     }
 
     /// Answer `send` (`pm_remote.rs`'s `answer_sent`).
@@ -354,7 +412,7 @@ impl Loader {
             s.next += 1;
             let send = s.next;
             let what = OwnSent::Message { hwnd, msg: 0, mp1: 0, mp2: 0 };
-            s.sends.insert(send, OwnSend { from: None, begun: true, what, answer: None, done: Default::default(), wake: Default::default() });
+            s.sends.insert(send, OwnSend { from: None, begun: true, what, answer: None, done: Default::default(), wake: Default::default(), foreign: None });
             send
         };
         let mut goes_on = self.result_chain(tid, result);

@@ -65,6 +65,7 @@
 #include <wprootf.h>
 #include <wptrash.h>
 #include <wplaunch.h>
+#include <wpprint.h>
 #include <wppgm.h>
 #include <wpshadow.h>
 #include <wptrans.h>
@@ -2185,6 +2186,8 @@ static const char *open_desktop( BOOL launchpad )
     _wpclsQueryFolder( _WPFolder, "<WP_DRIVES>", FALSE );
     WinCreateObject( "WPLaunchPad", "LaunchPad", "OBJECTS=<WARPINE_APP_TEXTEDIT>,<WP_DRIVES>,<WP_TRASH>;OBJECTID=<WP_LAUNCHPAD>",
                      "<WP_DESKTOP>", CO_FAILIFEXISTS );
+    /* The printer: Warpine's PDF printer. */
+    WinCreateObject( "WPPrinter", "Printer", "OBJECTID=<WP_PRINTER>", "<WP_OS2SYS>", CO_FAILIFEXISTS );
     if( launchpad ) {
         /* Opened through the class library: in the shell's own process,
          * WinOpenObject changes only the records. */
@@ -2251,6 +2254,7 @@ int main( int argc, char **argv )
     WPDesktopNewClass( WPDesktop_MajorVersion, WPDesktop_MinorVersion );
     WPTrashBinNewClass( WPTrashBin_MajorVersion, WPTrashBin_MinorVersion );
     WPLaunchPadNewClass( WPLaunchPad_MajorVersion, WPLaunchPad_MinorVersion );
+    WPPrinterNewClass( WPPrinter_MajorVersion, WPPrinter_MinorVersion );
     made = awaken_all();
     removed = stale_app_objects();
     apps = app_objects();

@@ -17,6 +17,7 @@
 #include <wpdrives.h>
 #include <wpdisk.h>
 #include <wpshadow.h>
+#include <wpprint.h>
 #include "wpsint.h"
 
 static int same_name( const char *a, const char *b )
@@ -212,6 +213,7 @@ PSZ wrp_wps_shown_title( WPObject *obj )
         if( of ) _wpUnlockObject( of );
         return( shown == its ? title : shown );
     }
+    if( _WPPrinter && _somIsA( obj, _WPPrinter ) ) return( strcmp( title, WRP_WPS_PRINTER_TITLE ) == 0 ? TR( WRP_WPS_PRINTER_TITLE ) : title );
     if( _WPDisk && _somIsA( obj, _WPDisk ) ) return( drive_title( (WPDisk *)obj, title ) );
     if( _WPFileSystem && _somIsA( obj, _WPFileSystem ) ) {
         if( _WPTrashBin && _somIsA( obj, _WPTrashBin ) && strcmp( title, "Trash Bin" ) == 0 ) return( TR( title ) );

@@ -312,8 +312,8 @@ impl super::Loader {
     pub(super) fn dde_send_steps(&self, tid: u32, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> Vec<CallStep> {
         let (pfn, to, hmq) = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            // Another thread's window: run there, its hooks too.
-            if wm.elsewhere(tid, hwnd).is_some() {
+            // Another thread's or program's window: run there, its hooks too.
+            if wm.is_foreign(hwnd) || wm.elsewhere(tid, hwnd).is_some() {
                 return vec![CallStep::Message { hwnd, msg, mp1: mp1.into(), mp2: mp2.into() }];
             }
             // A frame not subclassed passes DDE's messages to its client

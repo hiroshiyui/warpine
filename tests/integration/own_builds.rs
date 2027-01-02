@@ -5785,7 +5785,7 @@ fn checked_wps_classes_keep_their_invariants(compiler: &str) {
         .stdin(Stdio::null()).output().expect("run warpine");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains("broke an invariant") && !text.contains("FAIL"), "{compiler}, checked libwps:\n{text}");
-    assert!(text.contains("wps_object_test: done 671/671"), "{compiler}, checked libwps:\n{text}");
+    assert!(text.contains("wps_object_test: done 687/687"), "{compiler}, checked libwps:\n{text}");
     // And it stops at a break: an object listed as holding a lock it
     // was never given.
     let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_object_test_checked.exe"))
@@ -5825,7 +5825,7 @@ fn wps_object_classes_run(compiler: &str) {
         .output().expect("run warpine");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-    assert!(text.contains("wps_object_test: done 671/671"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains("wps_object_test: done 687/687"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
     let data = dir.path().join("warpine/drive_c/WARPINE/DATA");
     assert!(data.join("org.warpine.tests.icons/OPENED.TXT").exists(), "{compiler}: the package opened from a folder ran");

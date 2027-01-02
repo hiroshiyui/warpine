@@ -259,3 +259,6 @@ WPS_TEXT( 1229, "Display recovery choices at every system restart" )
 WPS_TEXT( 1230, "Recovery choices wait (seconds):" )
 WPS_TEXT( 1231, "Archives kept:" )
 WPS_TEXT( 1232, "No archive made yet." )
+
+/* The printer object */
+WPS_TEXT( 1233, "Printer" )

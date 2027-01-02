@@ -158,6 +158,20 @@ typedef LHANDLE HSTR, *PHSTR;
 #define DMFL_RENDERRETRY      0x0008
 #define DMFL_RENDEROK         0x0010
 #define DMFL_RENDERFAIL       0x0020
+
+/* The answers to DM_DISCARDOBJECT and DM_PRINTOBJECT: who does it. */
+#define DRR_SOURCE 1
+#define DRR_TARGET 2
+#define DRR_ABORT  3
+
+/* DM_RENDERFILE's and DM_FILERENDERED's mp1 (DrgDragFiles). */
+typedef struct _RENDERFILE {
+    HWND   hwndDragFiles;
+    HSTR   hstrSource;
+    HSTR   hstrTarget;
+    USHORT fMove;
+    USHORT usRsvd;
+} RENDERFILE, *PRENDERFILE;
 #define DF_MOVE       0x0001
 #define DF_SOURCE     0x0002
 #define DF_SUCCESSFUL 0x0004

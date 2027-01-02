@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// wpprint.idl - WPPrinter, a printer object (<WP_PRINTER>, "Printer" in the
+// System folder). An object dropped on it is printed: by the drag's source
+// where it offers that (DRM_PRINT: DM_PRINTOBJECT), else by the object's own
+// wpPrintObject. Opened, it shows the PDF files its jobs became. The class
+// is the Workplace Shell Programming Reference's, without its methods: the
+// one printer there is, is Warpine's PDF printer (ADR-0202).
+#ifndef wpprint_idl
+#define wpprint_idl
+
+#include <wpabstract.idl>
+
+interface M_WPPrinter;
+
+interface WPPrinter : WPAbstract
+{
+#ifdef __SOMIDL__
+    implementation {
+        callstyle = oidl;
+        filestem = wpprint;
+        functionprefix = wppr_;
+        metaclass = M_WPPrinter;
+        wpOpen: override;
+        wpDragOver: override;
+        wpDrop: override;
+    };
+#endif
+};
+
+interface M_WPPrinter : M_WPAbstract
+{
+#ifdef __SOMIDL__
+    implementation {
+        callstyle = oidl;
+        filestem = wpprint;
+        functionprefix = wpprM_;
+        wpclsQueryIcon: override;
+        wpclsQueryTitle: override;
+        wpclsQueryDefaultView: override;
+    };
+#endif
+};
+
+#endif

@@ -73,7 +73,7 @@ when it ends, the `DRAGINFO` and its handles go, and the call returns whether th
 
 - **File items.**
   - `fsSupportedOps` of file items, and type `Unknown` for host files.
-  - `fSourceRender` of `DrgDragFiles` not being used.
+  - `fSourceRender` of `DrgDragFiles` not being used (it is since ADR-0249's addendum on direct manipulation).
   - `DrgDragFiles` returning TRUE only for a drop.
 - **Host drops.**
   - No source window, and the target freeing the `DRAGINFO` after `DM_DROP`.

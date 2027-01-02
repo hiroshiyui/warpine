@@ -108,8 +108,7 @@ The object model is SOM (ADR-0127).
 - [ ] **Texts cut inside a character** (review of round fifty-two):
   the Text Editor's printed lines (`fit_chars`), and what the Shell and libwps shorten for display (program titles in the Menu page's list, a chooser's caption, notifications), are cut by bytes; and a path's last `\` is looked for by bytes, where codepages 932, 936 and 950 have it as a trail byte.
 - [ ] **WPS classes** (ADR-0129: guest code in the SDK's `libwps.a`)
-  - [ ] Pop-up menus: Print for objects other than plain text files (a folder's contents, a program's details), and a choice of printer (no printer objects:
-    Print uses the PDF printer); a plain text file's long lines are wrapped by bytes, so a DBCS character at the edge can be split between two lines.
+  - [ ] Pop-up menus: Print for objects other than plain text files (a folder's contents, a program's details); a plain text file's long lines are wrapped by bytes, so a DBCS character at the edge can be split between two lines.
   - [ ] `WPDataFile`'s own methods left:
     the Settings notebook's Type and Become pages (`wpAddFileTypePage`, `wpAddBecomePage`), and printing other than plain text and Warpine's metafiles (`wpPrintPifFile`, `wpPrintPrinterSpecificFile`, `wpPrintUnknownFile`); `wpRenderFromClipboard` writes text formats only.
   - [ ] `WPFolder`'s views:
@@ -205,8 +204,6 @@ The object model is SOM (ADR-0127).
     - over another program's windows (today only the program's own windows are targets:
       its GUI thread sees only their pointer input; the desktop server would have to feed the source's program the moves and route `DM_*` as for `DrgDrag`, ADR-0057);
     - `CRA_PICKED` drawn (`CN_PICKUP` / `CN_DROPNOTIFY` are done, ADR-0045 addendum 2026-12-09): no public page shows how a picked record looks.
-  - [ ] `DrgDragFiles` (provisional):
-    files the source makes on demand (`fSourceRender`, `DM_RENDERFILE`, `DM_FILERENDERED`), `DM_DRAGFILECOMPLETE` and `DM_DRAGERROR` to its caller, an object window of its own for them; a file's type from its `.TYPE` attribute.
   - [ ] `DM_DRAGOVERNOTIFY` in a lazy drag.
   - [ ] Host drop positions on real displays.
 - [ ] **Backgrounds and wallpapers, what is left** (ADR-0208)

@@ -4029,8 +4029,11 @@ IBM's own SOM 3.0 FTP directory (`ftp.software.ibm.com/publications/clubod/som30
   `WM_PICKUP` reaches `container_message`, which queues `CN_PICKUP` through `cnr_init_drag` (an `OwnerCallKind::InitDrag` with the `CNRDRAGINIT`); `lazy_drag_step` calls `drag_step` with `lazy` set, so a container's `DM_DROP` becomes `CN_DROPNOTIFY` with a three-word `CNRLAZYDRAGINFO` block (the container as `hwndTarget`).
 - **Scripts:**
   `rdrag X1 Y1 X2 Y2` drags with the right button (`gui_script.rs`, `Input::MouseDrag { button, .. }`); `ctrl+rdrag …` holds modifiers until the release (`push_with_mods_until`); `drop X Y PATH` drops a host file (`Input::Drop`).
+- **Conversations about files** (`pm_dragfiles.rs`): a `#DragFiles` window answers for a `DrgDragFiles` drag, a `#DropFiles` window waits for the files of a drop on a `DrgAcceptDroppedFiles` window. Both are object windows of the thread that dragged or was dropped on, and go with the last file.
+  What the caller is asked runs as `ChainThen::DragFile`; what it does not answer, because it faulted, fails the file.
+- **`PRINTDEST`** (`pm_printdest.rs`): copied with its strings into a block of the session's arena, laid out for both widths, as the sender does not know the receiver's.
 - **Tests:**
-  `pm_dragimage.rs` (layer placement, stacking, the "no" sign, clipping and stretching);
+  `pm_dragfiles.rs`, `pm_printdest.rs`; `pm_dragimage.rs` (layer placement, stacking, the "no" sign, clipping and stretching);
   `pm_drag.rs` (strings, RMF parsing, the data calls, `window_under`, drags over a client, a container and a value set run through their chains, the drag picture's life, target emphasis, the feed, operation keys, file `DRAGINFO`s,
   `DrgDragFiles`, enumeration and reallocation, host drops through their sent steps), `pm_window.rs` (the owner gets the gestures), `proto.rs` / `desktop_events.rs` / `gui_script.rs` (the drop input),
   `samples/pm_drag_test` with a golden picture, `samples/pm_dropfiles_test` (both desktops) with a golden picture.

@@ -1177,7 +1177,7 @@ static LONG EXPENTRY types_compare( PVOID types, PVOID wanted )
     return( stricmp( types ? (const char *)types : "", w ) < 0 ? CMP_LESS : CMP_GREATER );
 }
 
-/* The Reference's plain text printing; wpprint.c lays it out. */
+/* The Reference's plain text printing; wpprfile.c lays it out. */
 SOM_Scope BOOL SOMLINK wpfs_wpPrintPlainTextFile( WPFileSystem *somSelf, PPRINTDEST pPrintDest )
 {
     char name[CCHMAXPATH];
@@ -1186,7 +1186,7 @@ SOM_Scope BOOL SOMLINK wpfs_wpPrintPlainTextFile( WPFileSystem *somSelf, PPRINTD
 }
 
 /* The Reference's metafile printing, over Warpine's metafiles (ADR-0212
- * step 4); wpprint.c plays it on a page. */
+ * step 4); wpprfile.c plays it on a page. */
 SOM_Scope BOOL SOMLINK wpfs_wpPrintMetaFile( WPFileSystem *somSelf, PPRINTDEST pPrintDest )
 {
     char name[CCHMAXPATH];

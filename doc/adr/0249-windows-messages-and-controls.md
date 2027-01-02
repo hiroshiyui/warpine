@@ -296,3 +296,17 @@ Warpine's own choices: `doc/unverified.md`.
 **`CRA_DROPONABLE` stays with the owner:** a container asks about every record, with the attribute or without, as programs hardly ever set it.
 
 Warpine's own choices: `doc/unverified.md`.
+
+## Addendum 2027-01-02: direct manipulation
+
+**Done:** decision 7 for the chapter *Direct manipulation*; none of its lines in `targets/pm_messages.toml` is `missing`, and `DrgDragFiles` is stable.
+
+- **A conversation about files has a window of its own** (`pm_dragfiles.rs`), on the source's side, as `DrgDragFiles`' page says, and on the target's, which has to wait for what the source makes.
+- **With `fSourceRender` the items name no source files.** The PM Guide names this as the way a source keeps a target from making the file itself. Else whether the program is asked would depend on the target.
+- **A printer is an object** (`WPPrinter`), since `DM_PRINTOBJECT` comes from one. It stands for the one printer there is (ADR-0202).
+
+**An entry of the kind `never`:** `DM_PRINT`, which the header has and no page.
+
+**Breaks:** a target that reads the files of a `DrgDragFiles` drag with `fSourceRender` by name.
+
+Warpine's own choices: `doc/unverified.md`.

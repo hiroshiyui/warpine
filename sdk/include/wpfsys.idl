@@ -54,7 +54,7 @@ interface WPFileSystem : WPObject
     // types it WPFileSystem *.
     ULONG wpAddFileMenuPage(in HWND hwndNotebook);
     BOOL wpPrintPlainTextFile(in PPRINTDEST pPrintDest);
-    // The file printed as plain text on pPrintDest (wpprint.c's layout,
+    // The file printed as plain text on pPrintDest (wpprfile.c's layout,
     // round nine S4); TRUE once the job is queued.
     BOOL wpPrintMetaFile(in PPRINTDEST pPrintDest);
     // The file, a metafile in Warpine's stored form (GpiSaveMetaFile's,

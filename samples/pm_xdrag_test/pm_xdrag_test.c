@@ -29,6 +29,15 @@
  * DM_DROPHELP with the drag's DRAGINFO, which it can still read after A
  * freed it; WinDefWindowProc frees it there.
  *
+ * In the first drop B also asks A to discard what was dragged
+ * (DM_DISCARDOBJECT, as the Trash Bin does) and to print it
+ * (DM_PRINTOBJECT, as a printer object does): A reads the DRAGINFO, and
+ * the PRINTDEST at its own width.
+ *
+ * A third drag is DrgDragFiles' with fSourceRender: B takes files into
+ * C:\XIN (DrgAcceptDroppedFiles), its DM_RENDER reaches A's drag, A is sent
+ * DM_RENDERFILE and makes the file, and both hear DM_DRAGFILECOMPLETE.
+ *
  * Each check is written to stdout:
  *
  *   pm_xdrag_test: <name>: ok
@@ -59,6 +68,10 @@
 #define RMF         "<DRM_OS2FILE,DRF_TEXT>"
 #define SOURCE_NAME "hello.txt"
 #define RENDER_TO   "C:\\target.txt"
+#define PRINTER     "PDF"
+#define FILE_SOURCE "C:\\XSOURCE.TXT"
+#define FILE_TARGET "C:\\XIN\\XSOURCE.TXT"
+#define FILE_TEXT   "made by the source"
 #define PREPARED    0x1234        /* what the source's DM_RENDERPREPARE writes */
 
 typedef struct {
@@ -94,6 +107,12 @@ typedef struct {
     /* DM_RENDERPREPARE before DM_RENDER (round nine follow-ups). */
     LONG  prepare_reply;
     ULONG prepare_info;
+    /* DM_DISCARDOBJECT's and DM_PRINTOBJECT's answers. */
+    LONG  discard_reply;
+    LONG  print_reply;
+    /* The third drag: B takes files, and what it heard. */
+    LONG  taking;
+    LONG  file_flags;
 } SHARED;
 
 static HAB     hab;
@@ -257,6 +276,75 @@ static void begin_help_drag( HWND hwnd )
     help_free_ok = DrgFreeDraginfo( pdinfo );
 }
 
+/* The third WM_BEGINDRAG: a file A makes when B asks for it. */
+static int  file_dragged = 0, render_file_ok = 0;
+static LONG source_flags = 0;
+
+static void begin_file_drag( HWND hwnd )
+{
+    PCSZ files[1];
+    files[0] = FILE_SOURCE;
+    file_dragged = 1;
+    DrgDragFiles( hwnd, files, NULL, NULL, 1, NULLHANDLE, VK_ENDDRAG, TRUE, 0 );
+}
+
+/* A's DM_RENDERFILE: the file written where B wants it. */
+static MRESULT render_file( PRENDERFILE prf )
+{
+    char  source[64], target[64];
+    HFILE f;
+    ULONG action, n;
+
+    source[0] = target[0] = '\0';
+    DrgQueryStrName( prf->hstrSource, sizeof( source ), source );
+    DrgQueryStrName( prf->hstrTarget, sizeof( target ), target );
+    render_file_ok = strcmp( source, FILE_SOURCE ) == 0 && strcmp( target, FILE_TARGET ) == 0;
+    if( DosOpen( target, &f, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                 OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL ) != NO_ERROR ) return (MRESULT)FALSE;
+    DosWrite( f, FILE_TEXT, strlen( FILE_TEXT ), &n );
+    DosClose( f );
+    WinPostMsg( prf->hwndDragFiles, DM_FILERENDERED, MPFROMP( prf ), MPFROMLONG( TRUE ) );
+    return (MRESULT)TRUE;
+}
+
+/* A's DM_DISCARDOBJECT: it does it itself, when it can read what. */
+static ULONG discard( PDRAGINFO pdinfo )
+{
+    char name[32];
+    name[0] = '\0';
+    DrgQueryStrName( DrgQueryDragitemPtr( pdinfo, 0 )->hstrSourceName, sizeof( name ), name );
+    return DrgQueryDragitemCount( pdinfo ) == 1 && strcmp( name, SOURCE_NAME ) == 0 ? DRR_SOURCE : 0;
+}
+
+/* A's DM_PRINTOBJECT: stops the drop, when it can read which printer. */
+static ULONG print( PDRAGITEM item, PPRINTDEST dest )
+{
+    PSZ *fields = (PSZ *)dest->pdopData;
+    return item->ulItemID == 1 && dest->cb == sizeof( *dest ) && dest->lType == OD_QUEUED && dest->lCount == 2
+           && strcmp( dest->pszPrinter, PRINTER ) == 0 && strcmp( dest->pszToken, "*" ) == 0
+           && strcmp( fields[0], PRINTER ) == 0 && strcmp( fields[1], "" ) == 0 ? DRR_ABORT : 0;
+}
+
+/* B's drop: A asked to discard and to print what it dragged. The printer's
+ * description lies behind SHARED, below 4 GB as a message's pointer must. */
+static void ask_for_more( PDRAGINFO pdinfo, PDRAGITEM item )
+{
+    PRINTDEST *dest = (PRINTDEST *)( sh + 1 );
+    PSZ       *fields = (PSZ *)( dest + 1 );
+    char      *text = (char *)( fields + 2 );
+
+    sh->discard_reply = LONGFROMMR( DrgSendTransferMsg( pdinfo->hwndSource, DM_DISCARDOBJECT, (MPARAM)pdinfo, 0 ) );
+    memset( dest, 0, sizeof( *dest ) );
+    dest->cb         = sizeof( *dest );
+    dest->lType      = OD_QUEUED;
+    dest->pszPrinter = fields[0] = strcpy( text, PRINTER );
+    dest->pszToken   = strcpy( text + 8, "*" );
+    fields[1]        = text + 9;
+    dest->lCount     = 2;
+    dest->pdopData   = (PDEVOPENDATA)fields;
+    sh->print_reply = LONGFROMMR( DrgSendTransferMsg( pdinfo->hwndSource, DM_PRINTOBJECT, (MPARAM)item, (MPARAM)dest ) );
+}
+
 /* B's DM_DROPHELP: the DRAGINFO is still readable here. */
 static void drop_help( PDRAGINFO pdinfo )
 {
@@ -338,10 +426,24 @@ static void drop( HWND hwnd, PDRAGINFO pdinfo )
         DrgDeleteStrHandle( pdxfer->hstrSelectedRMF );
         DrgDeleteStrHandle( pdxfer->hstrRenderToName );
         sh->transfer_freed = DrgFreeDragtransfer( pdxfer );
+        ask_for_more( pdinfo, item );
     }
     DrgDeleteDraginfoStrHandles( pdinfo );
     sh->info_freed = DrgFreeDraginfo( pdinfo );
     sh->dropped = 1;
+}
+
+static BOOL made_file( void )
+{
+    HFILE f;
+    ULONG action, got = 0;
+    char  text[32];
+    memset( text, 0, sizeof( text ) );
+    if( DosOpen( FILE_TARGET, &f, &action, 0, FILE_NORMAL, OPEN_ACTION_FAIL_IF_NEW | OPEN_ACTION_OPEN_IF_EXISTS,
+                 OPEN_ACCESS_READONLY | OPEN_SHARE_DENYNONE, NULL ) != NO_ERROR ) return FALSE;
+    DosRead( f, text, sizeof( text ) - 1, &got );
+    DosClose( f );
+    return strcmp( text, FILE_TEXT ) == 0;
 }
 
 /* The parent's steps, one poll at a time. */
@@ -385,6 +487,8 @@ static void parent_poll( void )
         check( "  DrgSendTransferMsg returned the source's reply", sh->render_reply, TRUE );
         check( "DM_RENDERPREPARE's answer and what the source wrote came back",
                sh->prepare_reply == TRUE && sh->prepare_info == PREPARED, TRUE );
+        check( "DM_DISCARDOBJECT: the source reads the DRAGINFO and answers", sh->discard_reply, DRR_SOURCE );
+        check( "DM_PRINTOBJECT: it reads the item and the PRINTDEST", sh->print_reply, DRR_ABORT );
         check( "the target freed the DRAGTRANSFER", sh->transfer_freed, TRUE );
         check( "the target freed its access to the DRAGINFO", sh->info_freed, TRUE );
         check( "the item's string handles are gone for the source too", (LONG)type_len_after, 0 );
@@ -403,11 +507,21 @@ static void parent_poll( void )
         check( "  DrgAccessDraginfo on the source's DRAGINFO", sh->help_access, TRUE );
         check( "  DrgQueryDragitemCount", sh->help_items, 1 );
         check( "  hwndSource is another process's window", sh->help_source_foreign, TRUE );
-        sh->stop = 1;
+        sh->taking = 1;
         step = 3;
         waited = 0;
         return;
-    case 3:                                     /* the child ends */
+    case 3:                                     /* the script drags a third time */
+        if( !( source_flags && sh->file_flags ) && waited <= DRAG_POLLS ) return;
+        check( "DrgDragFiles: DM_RENDERFILE names both files", render_file_ok, TRUE );
+        check( "  the target's DM_DRAGFILECOMPLETE", sh->file_flags, DF_SUCCESSFUL );
+        check( "  the source's", source_flags, DF_SUCCESSFUL | DF_SOURCE );
+        check( "  the file the source made is there", made_file(), TRUE );
+        sh->stop = 1;
+        step = 4;
+        waited = 0;
+        return;
+    case 4:                                     /* the child ends */
         if( !sh->child_done && waited <= WAIT_POLLS ) return;
         check( "the child ended", sh->child_done, 1 );
         finish();
@@ -417,10 +531,24 @@ static void parent_poll( void )
 
 MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
+    /* The third drag is the default procedure's, in B. */
+    if( is_child && sh->taking && ( msg == DM_DRAGOVER || msg == DM_DRAGLEAVE || msg == DM_DROP ) )
+        return WinDefWindowProc( hwnd, msg, mp1, mp2 );
     switch( msg ) {
+    case DM_RENDERFILE:
+        return render_file( (PRENDERFILE)mp1 );
+    case DM_DRAGFILECOMPLETE:
+        if( is_child ) sh->file_flags = SHORT1FROMMP( mp2 );
+        else source_flags = SHORT1FROMMP( mp2 );
+        return 0;
+    case DM_DISCARDOBJECT:
+        return (MRESULT)( is_child ? 0 : discard( (PDRAGINFO)mp1 ) );
+    case DM_PRINTOBJECT:
+        return (MRESULT)( is_child ? 0 : print( (PDRAGITEM)mp1, (PPRINTDEST)mp2 ) );
     case WM_BEGINDRAG:
         if( !is_child && !dragged ) begin_drag( hwnd );
         else if( !is_child && step == 2 && !help_dragged ) begin_help_drag( hwnd );
+        else if( !is_child && step == 3 && !file_dragged ) begin_file_drag( hwnd );
         return (MRESULT)TRUE;
     case DM_DRAGOVER:
         if( !is_child ) {
@@ -461,6 +589,10 @@ MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         } else if( sh->stop ) {
             sh->child_done = 1;
             WinPostMsg( hwnd, WM_QUIT, 0, 0 );
+        } else if( sh->taking == 1 ) {          /* from here on B takes files */
+            DosCreateDir( "C:\\XIN", NULL );
+            DrgAcceptDroppedFiles( hwnd, "C:\\XIN", NULL, DO_COPY, 0 );
+            sh->taking = 2;
         }
         return 0;
 
@@ -487,7 +619,7 @@ int main( void )
     if( is_child ) {
         if( DosGetNamedSharedMem( &mem, (PSZ)SHARED_NAME, PAG_READ | PAG_WRITE ) != NO_ERROR ) return 2;
     } else {
-        if( DosAllocSharedMem( &mem, (PSZ)SHARED_NAME, sizeof( SHARED ),
+        if( DosAllocSharedMem( &mem, (PSZ)SHARED_NAME, sizeof( SHARED ) + 128,
                                PAG_COMMIT | PAG_READ | PAG_WRITE ) != NO_ERROR ) return 2;
         memset( mem, 0, sizeof( SHARED ) );
     }

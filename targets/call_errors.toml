@@ -2124,7 +2124,7 @@ any = "a window's that the drag passes"
 
 [DrgDragFiles]
 PMERR_INVALID_HWND = "own: no such window"
-PMERR_INVALID_PARAMETERS = "own: no files, or too many; a key that ends no drag"
+PMERR_INVALID_PARAMETERS = "own: no files, or too many; names that cannot be read; a key that ends no drag"
 PMERR_ALREADY_DRAGGING = "own: a drag is in progress, or another window has the mouse"
 any = "a window's that the drag passes"
 
