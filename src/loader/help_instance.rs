@@ -75,11 +75,11 @@ pub(super) fn help_caption(inst: &HelpInstance, page: &ViewPage) -> String {
 fn asked_for(mp1: u32) -> u32 { if mp1 == HMQW_INSTANCE { HMQW_INSTANCE } else { mp1 >> 16 } }
 
 impl WindowManager {
-    /// What the desktop window answers to `HM_QUERY`: the help instance
-    /// that waits for a text from the program, which finds it by climbing
+    /// What the desktop window answers thread `tid`'s `HM_QUERY`: the help
+    /// instance that waits for a text from the program, which finds it by climbing
     /// from its own window (the samples of the `Ddf…` pages); else 0.
-    pub(super) fn help_asked_of_desktop(&self, mp1: u32) -> u32 {
-        if asked_for(mp1) == HMQW_INSTANCE { self.help.asking } else { 0 }
+    pub(super) fn help_asked_of_desktop(&self, tid: u32, mp1: u32) -> u32 {
+        if asked_for(mp1) == HMQW_INSTANCE { self.help.ddf.asking(tid) } else { 0 }
     }
 
     /// Give help window `win` the caption of the page its viewer shows.

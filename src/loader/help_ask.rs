@@ -23,9 +23,8 @@
 //! another is `SWAP_PAGE`, the first one `OPEN_PAGE`.
 
 use super::constants::*;
-use super::help_page::DdfPart;
 use super::helpmgr::chain_end;
-use super::ipf_file::lines_text;
+use super::ipf_file::{lines_text, TextKind};
 use super::mutex_ext::MutexExt;
 use super::pm_helpview::{Shows, ViewPage};
 use super::pm_hook::{CallChain, ChainEnd, ChainThen};
@@ -73,6 +72,8 @@ pub struct Asked {
     /// Which showing of a page it is about.
     showing: u32,
     ask: Ask,
+    /// For a text: which question it is (`DdfTexts::ask`).
+    question: u32,
     /// What the call that shows the page returns.
     ret: u32,
 }
@@ -91,7 +92,8 @@ impl WindowManager {
         let Some(v) = self.help_views.get_mut(view) else { return };
         v.selected = None;
         v.width = 0;
-        let text = super::codepage::cp_decode(&lines_text(&v.page.lines), v.page.codepage);
+        let kind = if v.page.ddf.is_some() { TextKind::Utf8 } else { TextKind::Codepage };
+        let text = super::codepage::cp_decode(&lines_text(&v.page.lines, kind), v.page.codepage);
         if let Some(w) = self.get_window_mut(view) { w.text = text; }
         self.caption_help_window(win);
         self.invalidate(view, None, false);
@@ -102,9 +104,6 @@ impl WindowManager {
     /// whether the help window was shown before.
     fn queue_help_asks(&mut self, win: u32, view: u32, is_open: bool) {
         let Some(v) = self.help_views.get_mut(view) else { return };
-        v.showing = v.showing.wrapping_add(1);
-        v.asking = None;
-        v.asks.clear();
         if !is_open { v.asks.push_back(Ask::Opened { event: OPEN_COVERPAGE, hwnd: win }); }
         let event = match v.page.shows {
             Shows::Contents => OPEN_TOC,
@@ -145,14 +144,13 @@ impl Loader {
                 ask
             };
             let Some(ask) = ask else { break };
-            if let Some(r) = self.help_ask(tid, Asked { view, showing, ask, ret }) { return r; }
-            self.help_take_answer(view, ask, 0);
+            if let Some(r) = self.help_ask(tid, Asked { view, showing, ask, question: 0, ret }) { return r; }
         }
         ApiResult::Normal(ret)
     }
 
     /// Ask `asked`; `None` when there is no window to ask.
-    fn help_ask(&self, tid: u32, asked: Asked) -> Option<ApiResult> {
+    fn help_ask(&self, tid: u32, mut asked: Asked) -> Option<ApiResult> {
         let help = self.shared.window_mgr.lock_or_recover().help_views.get(asked.view)?.instance;
         let application = || self.help_active(help, 0);
         let notify = |event: u16, res: u16| u32::from(res) | u32::from(event) << 16;
@@ -165,7 +163,7 @@ impl Loader {
             Ask::Tutorial { name } => (application(), HM_TUTORIAL, name, 0),
         };
         if to == 0 { return None; }
-        if matches!(asked.ask, Ask::Text { .. }) { self.shared.window_mgr.lock_or_recover().help.asking = help; }
+        if matches!(asked.ask, Ask::Text { .. }) { asked.question = self.shared.window_mgr.lock_or_recover().help.ddf.ask(tid, help); }
         let steps = self.dde_send_steps(tid, to, msg, mp1, mp2);
         Some(self.start_chain(CallChain::new(tid, steps, false, ChainThen::HelpAsked(asked))))
     }
@@ -182,56 +180,49 @@ impl Loader {
 
     /// A question was answered (the chain's result).
     pub(crate) fn help_asked(&self, chain: &CallChain, asked: Asked) -> ChainEnd {
-        let Asked { view, showing, ask, ret } = asked;
+        let Asked { view, showing, ask, ret, .. } = asked;
         let is_handled = chain.last != 0;
         match ask {
             Ask::Opened { .. } | Ask::Control(_) | Ask::Text { .. } => {
-                let is_current = self.shared.window_mgr.lock_or_recover().help_views.get(view).is_some_and(|v| v.showing == showing);
-                if is_current { self.help_take_answer(view, ask, chain.last); } else { self.help_drop_answer(ask, chain.last); }
+                self.help_take_answer(asked, chain.last);
                 chain_end(self.help_ask_next(chain.tid, view, showing, ret))
             }
             Ask::Pressed { .. } | Ask::HelpRequested if is_handled => ChainEnd::Return(ret),
             Ask::Pressed { res, .. } => chain_end(self.help_button_acts(chain.tid, view, res)),
             Ask::HelpRequested => chain_end(self.help_command(chain.tid, view, super::help_controls::Command::Using)),
-            Ask::Tutorial { .. } => {
-                self.help_ask_left(asked);
+            Ask::Tutorial { name } => {
+                self.shared.mem_mgr.lock_or_recover().free(name);
                 ChainEnd::Return(ret)
             }
         }
     }
 
-    /// What `answer` to `ask` does to the page viewer `view` shows.
-    fn help_take_answer(&self, view: u32, ask: Ask, answer: u32) {
+    /// What `answer` to `asked` does to the page its viewer shows, if that
+    /// is still the one asked about.
+    fn help_take_answer(&self, asked: Asked, answer: u32) {
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        match ask {
+        // The program's text is no longer its own, whatever becomes of it.
+        let part = wm.help.ddf.answered(asked.question, answer);
+        let Some(v) = wm.help_views.get_mut(asked.view).filter(|v| v.showing == asked.showing) else { return };
+        match asked.ask {
             // "IPF will not format the controls and re-size the window."
-            Ask::Opened { .. } if answer != 0 => {
-                if let Some(v) = wm.help_views.get_mut(view) { v.asks.retain(|a| !matches!(a, Ask::Control(_))); }
-            }
-            Ask::Text { place, .. } => {
-                wm.help.asking = 0;
-                let Some(part) = wm.help.ddf.take(answer) else { return };
-                wm.change_help_texts(view, |page| page.fill(place, Some(part)));
-            }
+            Ask::Opened { .. } if answer != 0 => v.asks.retain(|a| !matches!(a, Ask::Control(_))),
+            Ask::Text { place, .. } => if let Some(part) = part { wm.change_help_texts(asked.view, |page| page.fill(place, part)); },
             _ => {}
         }
     }
 
-    /// The page `answer` was for is no longer shown.
-    fn help_drop_answer(&self, ask: Ask, answer: u32) {
-        if matches!(ask, Ask::Text { .. }) {
-            let mut wm = self.shared.window_mgr.lock_or_recover();
-            wm.help.asking = 0;
-            let _unused: Option<DdfPart> = wm.help.ddf.take(answer);
-        }
-    }
-
     /// The program left the question `asked` without an answer (an
-    /// exception, ADR-0207): what was kept for it goes.
+    /// exception, ADR-0207): what was kept for it goes, and the questions
+    /// about the page that would have followed.
     pub(crate) fn help_ask_left(&self, asked: Asked) {
-        if let Ask::Tutorial { name } = asked.ask { self.shared.mem_mgr.lock_or_recover().free(name); }
+        match asked.ask {
+            Ask::Tutorial { name } => { self.shared.mem_mgr.lock_or_recover().free(name); return }
+            Ask::Pressed { .. } | Ask::HelpRequested => return,
+            Ask::Opened { .. } | Ask::Control(_) | Ask::Text { .. } => {}
+        }
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        wm.help.asking = 0;
+        wm.help.ddf.answered(asked.question, 0);
         if let Some(v) = wm.help_views.get_mut(asked.view).filter(|v| v.showing == asked.showing) {
             v.asks.clear();
             v.asking = None;
@@ -251,7 +242,7 @@ impl Loader {
 
     fn help_ask_now(&self, tid: u32, view: u32, ask: Ask) -> Option<ApiResult> {
         let showing = self.shared.window_mgr.lock_or_recover().help_views.get(view)?.showing;
-        self.help_ask(tid, Asked { view, showing, ask, ret: 0 })
+        self.help_ask(tid, Asked { view, showing, ask, question: 0, ret: 0 })
     }
 
     /// The Tutorial choice: `HM_TUTORIAL` with the instance's tutorial.
@@ -392,7 +383,7 @@ mod tests {
         fn is_idle(&self) -> bool {
             let wm = self.l.shared.window_mgr.lock_or_recover();
             let v = wm.help_views.get(self.view).unwrap();
-            wm.help.asking == 0 && v.asks.is_empty() && v.asking.is_none()
+            wm.help.ddf.asking(TID) == 0 && v.asks.is_empty() && v.asking.is_none()
         }
     }
 
@@ -405,7 +396,7 @@ mod tests {
             heard.borrow_mut().push((to, msg, mp1, mp2));
             (msg == HM_QUERY_DDF_DATA).then(|| {
                 texts.set(texts.get() + 1);
-                assert_eq!(d.l.shared.window_mgr.lock_or_recover().help.asking, d.help, "the desktop knows who asks");
+                assert_eq!(d.l.shared.window_mgr.lock_or_recover().help.ddf.asking(TID), d.help, "the desktop knows who asks");
                 d.text(&format!("text {}", texts.get()))
             })
         });
@@ -506,13 +497,15 @@ mod tests {
     #[test]
     fn an_answer_for_a_window_that_is_gone_is_dropped() {
         let d = desk();
+        let late = Cell::new(0);
         let r = d.show(true, &|_, msg, _, _| (msg == HM_QUERY_DDF_DATA).then(|| {
-            let text = d.text("late");
+            late.set(d.text("late"));
             d.l.shared.window_mgr.lock_or_recover().destroy_window(d.win);
-            text
+            late.get()
         }));
         assert_eq!(r, 77);
-        assert_eq!(d.l.shared.window_mgr.lock_or_recover().help.asking, 0);
+        assert!(d.l.shared.window_mgr.lock_or_recover().help.ddf.take(late.get()).is_none(), "the text is gone");
+        assert_eq!(d.l.shared.window_mgr.lock_or_recover().help.ddf.asking(TID), 0);
     }
 
     #[test]
@@ -529,6 +522,48 @@ mod tests {
             }), wants);
         }
         assert_eq!(heard.get(), 2);
+        // Previous goes back, unless the program took the button for itself.
+        let shown = d.shown();
+        let press = |answer: u32| run(&d.l, d.l.help_button_pressed(TID, d.view, CTRL_PREVIOUS_RES, button), &|_, msg, _, _| (msg == HM_NOTIFY).then_some(answer));
+        press(1);
+        assert_eq!(d.shown(), shown);
+        press(0);
+        assert_ne!(d.shown(), shown);
+    }
+
+    /// A choice of the program's own menu bar may have the number of a push
+    /// button: it is the choice.
+    #[test]
+    fn a_choice_with_a_buttons_number_is_the_choice() {
+        let d = desk();
+        d.show(true, &|_, _, _, _| None);
+        d.l.shared.window_mgr.lock_or_recover().help_views.get_mut(d.view).unwrap().has_own_bar = true;
+        let id = 0x4000;
+        assert!(d.l.help_button(d.view, id).is_some());
+        for (source, expected) in [(CMDSRC_MENU, HM_ACTIONBAR_COMMAND), (CMDSRC_PUSHBUTTON, HM_NOTIFY)] {
+            let heard = RefCell::new(Vec::new());
+            run(&d.l, d.l.help_window_message(d.win, WM_COMMAND, id, source).unwrap(), &|_, msg, _, _| { heard.borrow_mut().push(msg); Some(1) });
+            assert_eq!(*heard.borrow(), [expected], "{source}");
+        }
+    }
+
+    /// The user can choose the tutorial, or press a button, while the
+    /// program is still asked about the page: that ends no question.
+    #[test]
+    fn what_the_user_asks_for_meanwhile_ends_no_question() {
+        let d = desk();
+        let n = Cell::new(0);
+        d.show(true, &|_, msg, _, res| (msg == HM_QUERY_DDF_DATA).then(|| {
+            n.set(n.get() + 1);
+            run(&d.l, d.l.help_tutorial(TID, d.view), &|_, _, _, _| Some(0));
+            let pressed = Asked { view: d.view, showing: 0, ask: Ask::Pressed { res: MORE, button: 1 }, question: 0, ret: 0 };
+            d.l.help_ask_left(pressed);
+            assert_eq!(d.l.shared.window_mgr.lock_or_recover().help.ddf.asking(TID), d.help, "it still asks");
+            d.text(&format!("{res}"))
+        }));
+        assert_eq!(n.get(), 2);
+        assert!(d.shown().starts_with("101|between|102"), "{}", d.shown());
+        assert!(d.is_idle());
     }
 
     #[test]

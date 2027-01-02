@@ -7,7 +7,7 @@
 //! Behaviour follows the PM Reference's pages of the calls. The errors are
 //! the numbers of `<pmhelp.h>`.
 
-use super::ipf_file::{Align, ImageRef, Line, LineBuilder, Link, ART_CENTER, ART_LEFT, ART_RIGHT, ART_RUNIN, COLOR_BLACK,
+use super::ipf_file::{Align, ImageRef, Line, LineBuilder, Link, TextKind, ART_CENTER, ART_LEFT, ART_RIGHT, ART_RUNIN, COLOR_BLACK,
                       MAX_COLOR_INDEX, MAX_PANEL_LINES, STYLE_BOLD, STYLE_ITALIC, STYLE_MONO, STYLE_UNDERLINE};
 
 // What a `Ddf…` call reports with WinGetLastError.
@@ -100,7 +100,7 @@ impl Default for DdfText {
     /// "The default for dynamic data display is that text aligned on the
     /// left, and formatting is turned on".
     fn default() -> Self {
-        DdfText { b: LineBuilder::default(), align: Align::Left, formats: true, list: None, fonts: Vec::new(), pictures: 0 }
+        DdfText { b: LineBuilder::new(TextKind::Utf8), align: Align::Left, formats: true, list: None, fonts: Vec::new(), pictures: 0 }
     }
 }
 
@@ -111,10 +111,11 @@ impl DdfText {
     /// How many pictures it has.
     pub fn pictures(&self) -> u32 { self.pictures }
 
-    /// `HMERR_DDF_MEMORY` when `text` is more than fits.
+    /// `HMERR_DDF_MEMORY` when `text`, each of whose lines has a link of
+    /// `link` bytes, is more than fits.
     fn room_for(&self, text: &[u8], link: usize) -> Done {
         let breaks = text.iter().filter(|&&c| c == b'\n').count();
-        if self.b.fits(text.len() + link, breaks + 1) { Ok(()) } else { Err(HMERR_DDF_MEMORY) }
+        if self.b.fits(text.len().saturating_add(link.saturating_mul(breaks + 1)), breaks + 1) { Ok(()) } else { Err(HMERR_DDF_MEMORY) }
     }
 
     /// Put `text` at the end: a new-line character ends its line.
@@ -267,6 +268,8 @@ impl DdfText {
         // The term's and the description's lines, and the blank one.
         let breaks = term.iter().chain(description).filter(|&&c| c == b'\n').count();
         if !self.b.fits(term.len() + description.len(), breaks + 3) { return Err(HMERR_DDF_MEMORY); }
+        // A term begins a line, whatever text came before it.
+        self.b.begin_line();
         if list.is_double && list.has_items { self.b.end_paragraph(); }
         self.push(term);
         let is_long = self.b.column() > list.width as usize;
@@ -317,7 +320,7 @@ mod tests {
     use super::*;
     use super::super::ipf_file::{lines_text, MAX_PANEL_TEXT};
 
-    fn shown(t: DdfText) -> String { String::from_utf8(lines_text(&t.finish().lines)).unwrap().replace("\r\n", "|") }
+    fn shown(t: DdfText) -> String { String::from_utf8(lines_text(&t.finish().lines, TextKind::Utf8)).unwrap().replace("\r\n", "|") }
 
     #[test]
     fn texts_join_and_new_lines_and_paragraphs_break_them() {
@@ -398,6 +401,17 @@ mod tests {
             t.end_list().unwrap();
             assert_eq!(shown(t), expected);
         }
+        // Columns are characters, not bytes, a double-width one two.
+        let mut t = DdfText::default();
+        t.begin_list(6, HMBT_FIT, HMLS_SINGLELINE).unwrap();
+        for term in ["Größe", "中文", "中文字字"] { t.list_item(term.as_bytes(), b"x").unwrap(); }
+        assert_eq!(shown(t), "Größe x|中文  x|中文字字|      x|");
+        // Text put into the list stays apart from the next term.
+        let mut t = DdfText::default();
+        t.begin_list(4, HMBT_NONE, HMLS_SINGLELINE).unwrap();
+        t.text(b"note").unwrap();
+        t.list_item(b"a", b"b").unwrap();
+        assert_eq!(shown(t), "note|a   b|");
         let mut t = DdfText::default();
         assert_eq!(t.list_item(b"a", b"b"), Err(HMERR_DDF_LIST_UNINITIALIZED));
         assert_eq!(t.end_list(), Err(HMERR_DDF_LIST_UNINITIALIZED));
@@ -432,6 +446,12 @@ mod tests {
         t.text(&big).unwrap();
         assert_eq!(t.text(&big), Err(HMERR_DDF_MEMORY));
         t.text(b"still room for this").unwrap();
+        // A link counts once for each line it is on.
+        let mut t = DdfText::default();
+        let long = vec![b'n'; MAX_PANEL_TEXT / 4];
+        assert_eq!(t.hyper_text(b"a\nb\nc\nd", &long, REFERENCE_BY_ID), Err(HMERR_DDF_MEMORY));
+        t.hyper_text(b"a\nb", &long, REFERENCE_BY_ID).unwrap();
+        assert!(t.finish().lines.iter().map(Line::cost).sum::<usize>() <= MAX_PANEL_TEXT);
         let mut t = DdfText::default();
         let lines = b"a\n".repeat(MAX_PANEL_LINES);
         assert_eq!(t.text(&lines), Err(HMERR_DDF_MEMORY));

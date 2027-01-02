@@ -39,10 +39,12 @@ const LAST_HDDF: u32 = 0xDFFF;
 /// A metafile's page, where nothing is drawn.
 const PAGE_WHITE: u32 = 0x00FF_FFFF;
 
-/// A text being made.
+/// A text being made, by thread `tid`, the `begun`th of all.
 #[derive(Debug)]
 struct Making {
     help: u32,
+    tid: u32,
+    begun: u64,
     text: DdfText,
     pictures: Vec<Arc<HelpBitmap>>,
 }
@@ -53,21 +55,63 @@ impl Making {
 
 fn pels(width: u32, height: u32) -> u64 { u64::from(width) * u64::from(height) }
 
-/// The texts being made, by `HDDF`.
+/// An open question for a text (`HM_QUERY_DDF_DATA`): which instance
+/// asks, on which thread, and how many texts were begun before it.
+#[derive(Debug, Clone, Copy)]
+struct Question {
+    id: u32,
+    help: u32,
+    tid: u32,
+    begun: u64,
+}
+
+/// The texts being made, by `HDDF`, and the questions open for them, the
+/// innermost last.
 #[derive(Debug, Default)]
 pub struct DdfTexts {
     texts: HashMap<u32, Making>,
     last: u32,
+    begun: u64,
+    questions: Vec<Question>,
+    last_question: u32,
 }
 
 impl DdfTexts {
-    fn begin(&mut self, help: u32) -> Option<u32> {
+    /// Instance `help` asks the program for a text, on thread `tid`: the
+    /// question's number, never 0.
+    pub(super) fn ask(&mut self, tid: u32, help: u32) -> u32 {
+        self.last_question = self.last_question.wrapping_add(1).max(1);
+        self.questions.push(Question { id: self.last_question, help, tid, begun: self.begun });
+        self.last_question
+    }
+
+    /// The instance whose question thread `tid` is answering: its own
+    /// innermost one, else another thread's, whose window this thread has.
+    /// 0: none.
+    pub(super) fn asking(&self, tid: u32) -> u32 {
+        let innermost = |of: &dyn Fn(&Question) -> bool| self.questions.iter().rev().find(|q| of(q)).map(|q| q.help);
+        innermost(&|q| q.tid == tid).or_else(|| innermost(&|_| true)).unwrap_or(0)
+    }
+
+    /// Question `id` ended with `hddf` for its answer (0: with none): that
+    /// text, when it is one of the instance's. What else its thread began
+    /// for the instance meanwhile goes: nobody could free it any more.
+    pub(super) fn answered(&mut self, id: u32, hddf: u32) -> Option<DdfPart> {
+        let at = self.questions.iter().rposition(|q| q.id == id)?;
+        let q = self.questions.remove(at);
+        let part = if self.texts.get(&hddf).is_some_and(|t| t.help == q.help) { self.take(hddf) } else { None };
+        self.texts.retain(|_, t| !(t.help == q.help && t.tid == q.tid && t.begun > q.begun));
+        part
+    }
+
+    fn begin(&mut self, tid: u32, help: u32) -> Option<u32> {
         if self.texts.len() >= MAX_TEXTS { return None; }
         let next = |h: u32| if (FIRST_HDDF..LAST_HDDF).contains(&h) { h + 1 } else { FIRST_HDDF };
         let mut h = next(self.last);
         while self.texts.contains_key(&h) { h = next(h); }
         self.last = h;
-        self.texts.insert(h, Making { help, text: DdfText::default(), pictures: Vec::new() });
+        self.begun += 1;
+        self.texts.insert(h, Making { help, tid, begun: self.begun, text: DdfText::default(), pictures: Vec::new() });
         Some(h)
     }
 
@@ -84,6 +128,7 @@ impl DdfTexts {
     /// The help instances `doomed` are gone.
     pub(super) fn forget_windows(&mut self, doomed: &[u32]) {
         self.texts.retain(|_, t| !doomed.contains(&t.help));
+        self.questions.retain(|q| !doomed.contains(&q.help));
     }
 }
 
@@ -156,7 +201,7 @@ impl Loader {
             if !wm.help.is_instance(help) { Err(HMERR_DDF_HINSTANCE) }
             else if buffer > MAX_BUFFER { Err(HMERR_DDF_EXCEED_MAX_LENGTH) }
             else if increment > MAX_BUFFER { Err(HMERR_DDF_EXCEED_MAX_INC) }
-            else { wm.help.ddf.begin(help).ok_or(HMERR_DDF_MEMORY) }
+            else { wm.help.ddf.begin(tid, help).ok_or(HMERR_DDF_MEMORY) }
         };
         begun.unwrap_or_else(|code| self.pm_fail_value(tid, code, 0))
     }
@@ -327,6 +372,31 @@ mod tests {
         assert!(l.shared.window_mgr.lock_or_recover().help.ddf.texts.is_empty());
     }
 
+    /// A question is its thread's and its instance's; what was begun for it
+    /// ends with it.
+    #[test]
+    fn a_question_takes_its_own_text_and_leaves_none() {
+        let (one, two) = (10, 20);
+        let mut d = DdfTexts::default();
+        let early = d.begin(TID, one).unwrap();
+        let (outer, inner) = (d.ask(TID, one), d.ask(TID, two));
+        let other = d.ask(TID + 1, one);
+        assert_eq!((d.asking(TID), d.asking(TID + 1), d.asking(TID + 2)), (two, one, one));
+        let of = |d: &mut DdfTexts, tid: u32, help: u32| d.begin(tid, help).unwrap();
+        let (outers, inners, left, others) = (of(&mut d, TID, one), of(&mut d, TID, two), of(&mut d, TID, two), of(&mut d, TID + 1, one));
+        assert!(d.answered(inner, outers).is_none(), "another instance's");
+        assert!(d.texts.contains_key(&outers) && !d.texts.contains_key(&inners) && !d.texts.contains_key(&left));
+        assert_eq!(d.asking(TID), one);
+        assert!(d.answered(outer, outers).is_some() && d.answered(outer, early).is_none(), "once");
+        assert_eq!(d.asking(TID), one, "another thread's, whose window this one may have");
+        assert!(d.texts.contains_key(&early) && d.texts.contains_key(&others));
+        assert!(d.answered(other, 0).is_none());
+        assert_eq!((d.asking(TID), d.texts.len()), (0, 1), "the one begun before any question is the program's yet");
+        d.ask(TID, one);
+        d.forget_windows(&[one]);
+        assert_eq!((d.asking(TID), d.texts.len()), (0, 0));
+    }
+
     #[test]
     fn every_call_reaches_its_text() {
         let l = Loader::new_mock();
@@ -345,7 +415,7 @@ mod tests {
         assert_eq!((l.ddf_end_list(TID, h), error(&l)), (0, HMERR_DDF_LIST_UNINITIALIZED));
         let part = l.shared.window_mgr.lock_or_recover().help.ddf.take(h).unwrap();
         assert_eq!(part.fonts.len(), 1);
-        assert_eq!(super::super::ipf_file::lines_text(&part.lines), b"oneone\r\none       12\r\n");
+        assert_eq!(super::super::ipf_file::lines_text(&part.lines, super::super::ipf_file::TextKind::Utf8), b"oneone\r\none       12\r\n");
     }
 
     #[test]

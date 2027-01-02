@@ -1687,6 +1687,7 @@ static void trash_checks( void )
 
 /* A program's own window as the source of a drag: what it was asked, and
  * what it answers. */
+#define RENDER_AT_ONCE 2            /* done before it answers, as MADE2.TXT */
 static struct {
     ULONG answer;                  /* to DM_RENDER, or a DRR_* value */
     int   renders, ends, discards, prints;
@@ -1703,6 +1704,16 @@ static MRESULT EXPENTRY source_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp
         source.renders++;
         if( !source.answer ) return( (MRESULT)FALSE );
         DrgQueryStrName( t->hstrRenderToName, sizeof( to ), to );
+        if( source.answer == RENDER_AT_ONCE ) {
+            strcpy( strrchr( to, '\\' ) + 1, "MADE2.TXT" );
+            DrgDeleteStrHandle( t->hstrRenderToName );
+            t->hstrRenderToName = DrgAddStrHandle( to );
+            make_file( to, "made by its source" );
+            /* Of nothing that was asked; then the end, sent, not posted. */
+            WinSendMsg( t->hwndClient, DM_RENDERCOMPLETE, MPFROMP( &source ), MPFROMSHORT( DMFL_RENDEROK ) );
+            WinSendMsg( t->hwndClient, DM_RENDERCOMPLETE, MPFROMP( t ), MPFROMSHORT( DMFL_RENDEROK ) );
+            return( (MRESULT)FALSE );
+        }
         WinPostMsg( t->hwndClient, DM_RENDERCOMPLETE, MPFROMP( t ),
                     MPFROMSHORT( make_file( to, "made by its source" ) ? DMFL_RENDEROK : DMFL_RENDERFAIL ) );
         return( (MRESULT)TRUE );
@@ -1782,12 +1793,19 @@ static void folder_asks_source( HAB hab, HWND from )
     check( "... made in the folder, an object of it, the source told", file_size( "WPSMADE\\MADE.TXT" ) == 18 && made
            && _wpQueryFolder( made ) == (WPFolder *)to && source.ends == 1 && source.got_file );
     if( made ) _wpUnlockObject( made );
+    source.answer = RENDER_AT_ONCE;
+    source.ends = 0;
+    check( "... a source may be done before it answers", dropped( to, pdi ) == RC_DROP_RENDERING && source.renders == 2 );
+    for( i = 0; i < 40 && !source.ends; i++ ) { pump( hab ); DosSleep( 25 ); }
+    made = _wpclsQueryObjectFromPath( _WPFileSystem, "WPSMADE\\MADE2.TXT" );
+    check( "... and name the file itself", made && _wpQueryFolder( made ) == (WPFolder *)to && source.ends == 1 && source.got_file );
+    if( made ) _wpUnlockObject( made );
     source.answer = FALSE;
-    check( "... and refused when the source makes none", dropped( to, pdi ) == RC_DROP_ERROR && source.renders == 2 );
+    check( "... and refused when the source makes none", dropped( to, pdi ) == RC_DROP_ERROR && source.renders == 3 );
     drag_done( pdi );
     pdi = drag_of( from, "<DRM_OS2FILE,DRF_TEXT>", NULL, NULL, "..\\OUT.TXT" );
     source.answer = TRUE;
-    check( "... or suggests a path, not a name", pdi && dropped( to, pdi ) == RC_DROP_ERROR && source.renders == 2 && !exists( "OUT.TXT" ) );
+    check( "... or suggests a path, not a name", pdi && dropped( to, pdi ) == RC_DROP_ERROR && source.renders == 3 && !exists( "OUT.TXT" ) );
     if( pdi ) drag_done( pdi );
 }
 

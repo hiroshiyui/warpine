@@ -64,6 +64,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use super::constants::*;
+use super::pm_dragfiles::LostConversation;
 use super::pm_hook::{CallChain, CallStep, ChainEnd, ChainThen};
 use super::pm_printdest::carries_print_dest;
 use super::pm_types::WindowManager;
@@ -307,6 +308,9 @@ impl StrHandles {
     }
 
     /// The table [`Self::all`] told of.
+    #[cfg(test)]
+    pub fn count(&self) -> usize { self.strings.len() }
+
     pub fn restored(next: u32, strings: &[(u32, u32, Vec<u8>)]) -> StrHandles {
         StrHandles { next, strings: strings.iter().map(|(h, n, t)| (*h, (t.clone(), *n))).collect(),
                      by_text: strings.iter().map(|(h, _, t)| (t.clone(), *h)).collect() }
@@ -492,6 +496,8 @@ pub struct DragTable {
     /// by their conversation windows (`pm_dragfiles.rs`).
     pub(super) file_drags: HashMap<u32, super::pm_dragfiles::DragFiles>,
     pub(super) file_drops: HashMap<u32, super::pm_dragfiles::DropFiles>,
+    /// Those whose window went first.
+    pub(super) lost: Vec<LostConversation>,
     pub infos: HashMap<u32, DragInfoBlock>,
     /// `DRAGTRANSFER` arrays: address → count.
     pub transfers: HashMap<u32, u32>,
@@ -724,8 +730,10 @@ impl DragTable {
     pub fn forget_windows(&mut self, doomed: &[u32]) {
         self.accept_files.retain(|h, _| !doomed.contains(h));
         self.host_drops.retain(|h, _| !doomed.contains(h));
-        self.file_drags.retain(|h, _| !doomed.contains(h));
-        self.file_drops.retain(|h, _| !doomed.contains(h));
+        for h in doomed {
+            self.lost.extend(self.file_drags.remove(h).map(LostConversation::Source));
+            self.lost.extend(self.file_drops.remove(h).map(LostConversation::Target));
+        }
         if self.cnr_pending.as_ref().is_some_and(|(h, _)| doomed.contains(h)) { self.cnr_pending = None; }
         if self.heard.is_some_and(|m| doomed.contains(&m.hwnd)) { self.heard = None; }
         if self.accept_emphasis.is_some_and(|h| doomed.contains(&h)) { self.accept_emphasis = None; }
@@ -759,6 +767,9 @@ impl DragTable {
         self.session.is_some_and(|s| s.pdinfo == pdinfo)
             || self.late_leaves.get(&pdinfo).is_some_and(|l| l.is_running)
     }
+
+    /// Whether `pdinfo` is what is dragged now.
+    pub(super) fn is_dragged(&self, pdinfo: u32) -> bool { self.session.is_some_and(|s| s.pdinfo == pdinfo) }
 
     /// The queued `DM_DRAGLEAVE` for `pdinfo` is about to run.
     pub fn late_leave_runs(&mut self, pdinfo: u32) {
@@ -1090,7 +1101,7 @@ impl Loader {
     }
 
     /// The string handles of the items of `pdinfo`, each once.
-    fn item_strings(&self, pdinfo: u32) -> Vec<u32> {
+    pub(super) fn item_strings(&self, pdinfo: u32) -> Vec<u32> {
         let mut handles = Vec::new();
         let n = self.info_items(pdinfo).unwrap_or(0);
         for i in 0..n {
@@ -1581,6 +1592,9 @@ impl Loader {
         self.write_transfer(p, &self.transfer_layout().0, &r);
     }
 
+    /// The `DRAGTRANSFER` at `p` says what `r` does from now on.
+    pub(super) fn rewrite_transfer(&self, p: u32, r: &TransferRecord) { self.write_transfer(p, &self.transfer_layout().0, r); }
+
     /// Give the `DRAGTRANSFER` at `p` to the program of window `to`, when
     /// that is another one.
     pub(super) fn give_transfer(&self, tid: u32, to: u32, p: u32) {
@@ -1722,6 +1736,7 @@ impl Loader {
         // reading 32 bits took the reserved word too and walked past the
         // block).
         self.fail_drop_items_from(pdinfo, item);
+        self.stop_waiting_for(hwnd, pdinfo, item);
         if self.all_files_asked_for(hwnd, pdinfo) { self.drop_taken(pdinfo); }
     }
 

@@ -1054,7 +1054,9 @@ impl super::Loader {
         match msg {
             // A combination box passes the message to its list.
             LM_SETITEMHANDLE if class == super::pm_controls::CLASS_LISTBOX || class == super::pm_combo::CLASS_COMBOBOX => MP2,
-            super::constants::HM_SET_USERDATA if class == super::helpmgr::HELP_INSTANCE_CLASS => MP2,
+            // Its help window and the viewer in it pass it to the instance.
+            super::constants::HM_SET_USERDATA if [super::helpmgr::HELP_INSTANCE_CLASS, super::pm_helpview::HELP_VIEW_CLASS].contains(&class)
+                || wm.help.is_help_window(hwnd) => MP2,
             super::pm_notebook::BKM_SETPAGEDATA if class == super::pm_notebook::CLASS_NOTEBOOK => MP2,
             MM_SETITEMHANDLE if class == "#Menu" => MP2,
             _ => 0,
@@ -2594,6 +2596,17 @@ mod tests {
                 other => panic!("{data:#x}: {other:?}"),
             }
         }
+        // Sent to its help window or the viewer in it, it is as whole.
+        let (win, view) = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.thread_queue(TID).unwrap();
+            let win = wm.create_window("WC_FRAME".to_string(), HWND_DESKTOP, hmq);
+            (win, wm.create_window(crate::loader::pm_helpview::HELP_VIEW_CLASS.to_string(), win, hmq))
+        };
+        assert_eq!(l.value_mparams(win, HM_SET_USERDATA, 0, 0xFEDC_BA98_7654_3210), 0, "a frame that is none");
+        assert_eq!(l.value_mparams(view, HM_SET_USERDATA, 0, 0xFEDC_BA98_7654_3210), 0b10);
+        crate::loader::helpmgr::tests::with_help_window(&l, help, win);
+        assert_eq!(l.value_mparams(win, HM_SET_USERDATA, 0, 0xFEDC_BA98_7654_3210), 0b10);
         // A posted query's note is dropped: a later taker gets its own.
         note_whole_result(0x1_0000_0005);
         drop_whole_result();

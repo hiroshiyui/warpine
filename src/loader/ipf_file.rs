@@ -718,10 +718,39 @@ const SPAN_COST: usize = 64;
 /// The most `:ddf.` places read of one panel.
 pub const MAX_PANEL_DDFS: usize = 64;
 
+/// How the text of spans is encoded, which says how many character cells
+/// it takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextKind {
+    /// A file's codepage: a byte takes a cell, a double-byte character two.
+    #[default]
+    Codepage,
+    /// What the program made.
+    Utf8,
+}
+
+impl TextKind {
+    pub fn columns(self, text: &[u8]) -> usize {
+        match self {
+            TextKind::Codepage => text.len(),
+            TextKind::Utf8 => String::from_utf8_lossy(text).chars().map(|c| if is_double_width(c) { 2 } else { 1 }).sum(),
+        }
+    }
+}
+
+/// Whether `c` is as wide as two others, as the double-byte codepages have
+/// it: the blocks of East Asian Width W and F (UAX #11), as a whole.
+fn is_double_width(c: char) -> bool {
+    matches!(u32::from(c), 0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE6F | 0xFF01..=0xFF60 | 0xFFE0..=0xFFE6 | 0x1_F300..=0x1_F64F | 0x1_F900..=0x1_F9FF | 0x2_0000..=0x3_FFFD)
+}
+
 /// Builds a panel's lines while its cells are decoded, or those of a text
 /// the program makes (`ddf_text.rs`).
 #[derive(Debug, Default)]
 pub struct LineBuilder {
+    /// What the text pushed is encoded in.
+    kind: TextKind,
     lines: Vec<Line>,
     cur: Line,
     /// The header's image offset, which bitmaps' offsets count from.
@@ -750,6 +779,8 @@ pub struct LineBuilder {
 
 /// What `ddf_text.rs` builds with, besides what the cells of a file use.
 impl LineBuilder {
+    pub fn new(kind: TextKind) -> LineBuilder { LineBuilder { kind, ..LineBuilder::default() } }
+
     pub fn used(&self) -> usize { self.used }
 
     /// Whether `text` more bytes, in `lines` more lines at most, fit.
@@ -810,7 +841,7 @@ impl Line {
 impl LineBuilder {
     /// The character cell the line has reached.
     pub fn column(&self) -> usize {
-        self.cur.indent as usize + self.cur.spans.iter().map(|s| s.text.len()).sum::<usize>()
+        self.cur.indent as usize + self.cur.spans.iter().map(|s| self.kind.columns(&s.text)).sum::<usize>()
     }
 
     /// Give the hypergraphic bitmap just pushed the link `link`.
@@ -910,17 +941,19 @@ pub fn panel_lines(data: &[u8], header: &IpfHeader, dict: &[&[u8]], entry: &TocE
 /// The text of `lines`: each line's margin as spaces, its spans' text (a
 /// tabbed one's after spaces up to its tab, one at least), CR LF after
 /// each.
-pub fn lines_text(lines: &[Line]) -> Vec<u8> {
+pub fn lines_text(lines: &[Line], kind: TextKind) -> Vec<u8> {
     let mut out = Vec::new();
     for l in lines {
-        let start = out.len();
-        out.extend(std::iter::repeat_n(b' ', l.indent as usize));
+        let mut column = l.indent as usize;
+        out.extend(std::iter::repeat_n(b' ', column));
         for s in &l.spans {
-            let column = out.len() - start;
             if s.is_tabbed && column > 0 {
-                out.extend(std::iter::repeat_n(b' ', (l.tab as usize).saturating_sub(column).max(1)));
+                let gap = (l.tab as usize).saturating_sub(column).max(1);
+                out.extend(std::iter::repeat_n(b' ', gap));
+                column += gap;
             }
             out.extend_from_slice(&s.text);
+            column += kind.columns(&s.text);
         }
         out.extend_from_slice(b"\r\n");
     }
@@ -1180,7 +1213,7 @@ mod tests {
         assert!(matches!(links[1].link, Link::Footnote(_)));
         assert_eq!(links[2], ArtLink { area: None, link: Link::Panel(two) });
         // The text after the links is read as text again.
-        assert!(String::from_utf8(lines_text(&lines)).unwrap().contains("After."));
+        assert!(String::from_utf8(lines_text(&lines, TextKind::Codepage)).unwrap().contains("After."));
     }
 
     #[test]
@@ -1205,7 +1238,7 @@ mod tests {
         assert_eq!(images.len(), 1, "{lines:?}");
         let (at, image) = images[0];
         assert_eq!(image, ImageRef { offset: header.image_offset, flags: ART_CENTER });
-        let text = |r: std::ops::Range<usize>| String::from_utf8(lines_text(&lines[r])).unwrap();
+        let text = |r: std::ops::Range<usize>| String::from_utf8(lines_text(&lines[r], TextKind::Codepage)).unwrap();
         assert!(text(0..at).contains("Before the picture.") && text(at + 1..lines.len()).contains("After the picture."));
         assert!(super::super::ipf_bitmap::read_bitmap(data, image.offset as usize).is_ok());
     }
@@ -1335,7 +1368,7 @@ mod tests {
         let mut b = LineBuilder::default();
         format_cell(&cell, &dict, &mut b).unwrap();
         b.end_line();
-        let shown = String::from_utf8(lines_text(&b.lines)).unwrap();
+        let shown = String::from_utf8(lines_text(&b.lines, TextKind::Codepage)).unwrap();
         assert_eq!(shown, "Plain bold\r\n\r\n    Plain\r\ntwo  kept\r\n\r\nSee it\r\n\r\nNote: more\r\n      more\r\n\r\nmore\r\n");
         let first = &b.lines[0].spans;
         assert_eq!((first[0].style, first[1].style, first[1].text.as_slice()), (0, STYLE_BOLD, &b"bold"[..]));
@@ -1468,7 +1501,7 @@ mod tests {
         let entry = TocEntry { level: 1, hidden: false, has_children: false, extended: false, window: PanelWindow::default(), cells: vec![0], title: vec![] };
         let lines = panel_lines(&f, &h, &dict, &entry).unwrap();
         // 0x0B begins an example: a line of its own.
-        assert_eq!(lines_text(&lines), b"Hello World\r\n\r\na.b\r\nWorld\r\nHello\r\n");
+        assert_eq!(lines_text(&lines, TextKind::Codepage), b"Hello World\r\n\r\na.b\r\nWorld\r\nHello\r\n");
         // Hostile: a word past the local dictionary, a cell past the table,
         // a dictionary past the end, a zero-length word.
         let mut g = f.clone();

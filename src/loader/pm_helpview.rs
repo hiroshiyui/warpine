@@ -392,8 +392,11 @@ pub const MAX_HISTORY_PELS: u64 = 2 * MAX_PAGE_PELS;
 
 /// The pels of `images`.
 pub fn image_pels(images: &[(u32, std::sync::Arc<super::ipf_bitmap::HelpBitmap>)]) -> u64 {
-    images.iter().map(|(_, b)| u64::from(b.width) * u64::from(b.height)).sum()
+    images.iter().map(|(_, b)| picture_pels(b)).sum()
 }
+
+/// A picture's pels.
+pub fn picture_pels(b: &super::ipf_bitmap::HelpBitmap) -> u64 { u64::from(b.width) * u64::from(b.height) }
 /// Pels above and below a bitmap's row.
 const IMAGE_GAP: i32 = 4;
 
@@ -444,9 +447,17 @@ impl HelpView {
             let mut pels = 0u64;
             for p in self.history.iter_mut().rev() {
                 pels = pels.saturating_add(image_pels(&p.images));
-                if pels > MAX_HISTORY_PELS { p.images = Vec::new(); }
+                if pels > MAX_HISTORY_PELS { p.forget_pictures(); }
             }
         }
+        self.begin_showing();
+    }
+
+    /// Another page is shown: the questions about the one before end.
+    fn begin_showing(&mut self) {
+        self.showing = self.showing.wrapping_add(1);
+        self.asking = None;
+        self.asks.clear();
         self.selected = None;
         self.width = 0;
     }
@@ -455,8 +466,7 @@ impl HelpView {
     pub fn back(&mut self) -> bool {
         let Some(page) = self.history.pop() else { return false };
         self.page = page;
-        self.selected = None;
-        self.width = 0;
+        self.begin_showing();
         true
     }
 

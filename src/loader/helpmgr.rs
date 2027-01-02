@@ -114,7 +114,7 @@ pub struct Panel {
 impl Panel {
     /// A panel of `lines`, its text taken from them.
     fn new(title: Vec<u8>, lines: Vec<super::ipf_file::Line>, codepage: u32, shows: Shows) -> Panel {
-        let text = super::ipf_file::lines_text(&lines);
+        let text = super::ipf_file::lines_text(&lines, super::ipf_file::TextKind::Codepage);
         Panel { title, lines, text, codepage, library: None, shows, window: Default::default() }
     }
 }
@@ -210,10 +210,9 @@ pub struct HelpRegistry {
     associations: HashMap<u32, u32>,
     /// Help instance → its help window (made on its first panel).
     windows: HashMap<u32, u32>,
-    /// The texts the program is making (`pm_ddf.rs`).
+    /// The texts the program is making, and who waits for one
+    /// (`pm_ddf.rs`).
     pub(super) ddf: super::pm_ddf::DdfTexts,
-    /// The instance that waits for one (`HM_QUERY_DDF_DATA`), 0: none.
-    pub(super) asking: u32,
 }
 
 impl HelpRegistry {
@@ -271,7 +270,6 @@ impl HelpRegistry {
         self.associations.retain(|app, help| !doomed.contains(app) && !doomed.contains(help));
         self.windows.retain(|help, win| !doomed.contains(help) && !doomed.contains(win));
         self.ddf.forget_windows(doomed);
-        if doomed.contains(&self.asking) { self.asking = 0; }
     }
 }
 
@@ -673,9 +671,12 @@ impl super::Loader {
         if msg == WM_HELP { return Some(self.help_on_help(tid, view)); }
         if msg == WM_COMMAND {
             let id = mp1 & 0xFFFF;
-            if let Some((res, button)) = self.help_button(view, id) { return Some(self.help_button_pressed(tid, view, res, button)); }
-            let has_own_bar = self.shared.window_mgr.lock_or_recover().help_views.get(view).is_some_and(|v| v.has_own_bar);
+            // A choice of the program's own bar may have a button's number.
             let is_choice = matches!(mp2 & 0xFFFF, CMDSRC_MENU | CMDSRC_ACCELERATOR);
+            if !is_choice && let Some((res, button)) = self.help_button(view, id) {
+                return Some(self.help_button_pressed(tid, view, res, button));
+            }
+            let has_own_bar = self.shared.window_mgr.lock_or_recover().help_views.get(view).is_some_and(|v| v.has_own_bar);
             if has_own_bar && is_choice { return Some(self.help_own_bar_command(tid, view, id as u16)); }
             if let Some(command) = Command::of_menu(id).filter(|_| !has_own_bar) { return Some(self.help_command(tid, view, command)); }
         }
@@ -778,7 +779,7 @@ impl super::Loader {
             let index = ipf::parse_index(&data, &header).unwrap_or_default();
             let dict = ipf::parse_dictionary(&data, &header).unwrap_or_default();
             codepage = ipf::text_codepage(&data);
-            let text = |i: usize| ipf::panel_lines(&data, &header, &dict, toc.get(i)?).ok().map(|l| ipf::lines_text(&l));
+            let text = |i: usize| ipf::panel_lines(&data, &header, &dict, toc.get(i)?).ok().map(|l| ipf::lines_text(&l, ipf::TextKind::Codepage));
             // A query the library's codepage cannot hold matches nothing:
             // its '?'s would match any '?'.
             let (query_bytes, lost) = super::codepage::cp_encode_counted(query, codepage);
@@ -1378,6 +1379,11 @@ pub(crate) mod tests {
     }
 
     /// An instance with library list `libs`.
+    /// Window `win` is instance `help`'s help window.
+    pub(crate) fn with_help_window(l: &Loader, help: u32, win: u32) {
+        l.shared.window_mgr.lock_or_recover().help.windows.insert(help, win);
+    }
+
     pub(crate) fn instance_with(l: &Loader, libs: &[u8]) -> u32 {
         write_helpinit(l, HELPINIT_SIZE);
         let mut name = libs.to_vec();

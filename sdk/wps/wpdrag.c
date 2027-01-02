@@ -28,6 +28,7 @@ typedef struct {
     HWND      cnr;      /* the view it is shown in, or NULLHANDLE */
     HWND      source;   /* DRAGITEM's hwndItem and ulItemID */
     ULONG     item;
+    PDRAGTRANSFER transfer;  /* what the source was asked with, or NULL */
     char      path[CCHMAXPATH];
 } RENDER;
 
@@ -38,12 +39,6 @@ BOOL wrp_wps_is_rendered_by_source( PDRAGITEM it )
     return( it && it->hwndItem && !it->hstrSourceName && DrgVerifyRMF( it, "DRM_OS2FILE", NULL ) );
 }
 
-static void forget_render( RENDER *r )
-{
-    _wpUnlockObject( r->folder );
-    free( r );
-}
-
 static void free_transfer( PDRAGTRANSFER t )
 {
     if( t->hstrSelectedRMF ) DrgDeleteStrHandle( t->hstrSelectedRMF );
@@ -51,17 +46,35 @@ static void free_transfer( PDRAGTRANSFER t )
     DrgFreeDragtransfer( t );
 }
 
-/* The source is done: the file's object made and shown, the source told. */
-static void rendered( HWND hwnd, RENDER *r, PDRAGTRANSFER t, USHORT flags )
+static void forget_render( RENDER *r )
 {
-    WPObject *obj = flags & DMFL_RENDEROK ? _wpclsQueryObjectFromPath( _WPFileSystem, r->path ) : NULL;
+    if( r->transfer ) free_transfer( r->transfer );
+    _wpUnlockObject( r->folder );
+    free( r );
+}
+
+/* The file's name as the source made it: another one than it was asked
+ * for, when the user chose that, but in the same folder. */
+static void take_rendered_name( RENDER *r )
+{
+    char  path[CCHMAXPATH];
+    ULONG dir = (ULONG)( strrchr( r->path, '\\' ) - r->path ) + 1;
+    if( !DrgQueryStrName( r->transfer->hstrRenderToName, sizeof( path ), path ) ) return;
+    if( strnicmp( path, r->path, dir ) == 0 && path[dir] && !strpbrk( path + dir, "\\/:" ) ) strcpy( r->path, path );
+}
+
+/* The source is done: the file's object made and shown, the source told. */
+static void rendered( HWND hwnd, RENDER *r, USHORT flags )
+{
+    WPObject *obj;
+    take_rendered_name( r );
+    obj = flags & DMFL_RENDEROK ? _wpclsQueryObjectFromPath( _WPFileSystem, r->path ) : NULL;
     if( obj ) {
         wrp_wps_show_in_view( r->cnr, r->folder, obj );
         _wpUnlockObject( obj );
     }
     DrgSendTransferMsg( r->source, DM_ENDCONVERSATION, MPFROMLONG( r->item ),
                         MPFROMLONG( obj ? DMFL_TARGETSUCCESSFUL : DMFL_TARGETFAIL ) );
-    if( t ) free_transfer( t );
     WinDestroyWindow( hwnd );
 }
 
@@ -70,7 +83,8 @@ static MRESULT EXPENTRY render_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp
     RENDER *r = (RENDER *)WinQueryWindowPtr( hwnd, QW_RENDER );
     switch( msg ) {
     case DM_RENDERCOMPLETE:
-        if( r ) rendered( hwnd, r, (PDRAGTRANSFER)PVOIDFROMMP( mp1 ), SHORT1FROMMP( mp2 ) );
+        /* Only for what was asked, whatever else a program sends. */
+        if( r && r->transfer && PVOIDFROMMP( mp1 ) == (PVOID)r->transfer ) rendered( hwnd, r, SHORT1FROMMP( mp2 ) );
         return( 0 );
     case WM_DESTROY:
         WinSetWindowPtr( hwnd, QW_RENDER, NULL );
@@ -90,8 +104,9 @@ static BOOL target_path( WPFolder *folder, PDRAGITEM it, char *path )
     if( strpbrk( name, "\\/:" ) ) return( FALSE );
     if( !_wpQueryFilename( (WPFileSystem *)folder, path, TRUE ) ) return( FALSE );
     n = (ULONG)strlen( path );
+    if( !n ) return( FALSE );
     if( n + strlen( name ) + 2 > CCHMAXPATH ) return( FALSE );
-    if( n && path[n - 1] != '\\' ) strcat( path, "\\" );
+    if( path[n - 1] != '\\' ) strcat( path, "\\" );
     strcat( path, name );
     return( TRUE );
 }
@@ -105,6 +120,7 @@ BOOL wrp_wps_ask_to_render( WPFolder *folder, HWND cnr, PDRAGITEM it, USHORT op 
     RENDER       *r;
     PDRAGTRANSFER t;
     HWND          hwnd;
+    BOOL          is_coming;
     if( !( r = (RENDER *)calloc( 1, sizeof( *r ) ) ) ) return( FALSE );
     if( !target_path( folder, it, r->path ) ) {
         free( r );
@@ -128,8 +144,11 @@ BOOL wrp_wps_ask_to_render( WPFolder *folder, HWND cnr, PDRAGITEM it, USHORT op 
         t->hstrSelectedRMF = DrgAddStrHandle( RENDER_RMF );
         t->hstrRenderToName = DrgAddStrHandle( r->path );
         t->usOperation = op;
-        if( LONGFROMMR( DrgSendTransferMsg( it->hwndItem, DM_RENDER, MPFROMP( t ), 0 ) ) ) return( TRUE );
-        free_transfer( t );
+        r->transfer = t;
+        is_coming = LONGFROMMR( DrgSendTransferMsg( it->hwndItem, DM_RENDER, MPFROMP( t ), 0 ) ) != 0;
+        /* The window is gone when the source was done before it answered,
+         * whatever it says then. */
+        if( is_coming || !WinIsWindow( 0, hwnd ) ) return( TRUE );
     }
     WinDestroyWindow( hwnd );
     return( FALSE );

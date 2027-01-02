@@ -2815,7 +2815,7 @@ No table: `HM_ERROR(HMERR_HELPTABLE_UNDEFINE)`; no entry: `HM_ERROR(HMERR_HELPIT
 **Help text a program makes** (ADR-0254): a panel's `:ddf res=N.` is a place whose text the program gives.
 When the panel is shown, the help window sends `HM_QUERY_DDF_DATA` for each place (mp1 the page's window, mp2 `N`) to the window `HM_SET_OBJCOM_WINDOW` names, else to the active window.
 The program calls `DdfInitialize`, adds paragraphs, text, fonts, colours, links, lists and pictures with the other `Ddf…` calls, and answers with the `HDDF`; 0 leaves the place empty.
-- A text has the limits of a help file's panel: a call past them fails with `HMERR_DDF_MEMORY`. An `HDDF` ends when it is the answer, or with its help instance.
+- A text has the limits of a help file's panel: a call past them fails with `HMERR_DDF_MEMORY`. An `HDDF` ends when it is the answer, with the question it was begun during, or with its help instance.
 - A bitmap or metafile is copied by the call, so it may be deleted after it.
 - `HM_INVALIDATE_DDF_DATA` makes the window ask again, for the places it names or for all. Going back to a page does not.
 - `DdfInform` makes a link that posts `HM_INFORM` to the window that makes the texts; `DdfHyperText` one that shows a panel, by number or name.
@@ -5437,7 +5437,7 @@ A file item is a `DRAGITEM` with the RMF `<DRM_OS2FILE,DRF_UNKNOWN>`, the file's
 - `DrgDragFiles(hwnd, apszFiles, apszTypes, apszTargets, cFiles, hptrDrag, vkTerminate, fSourceRender, ulRsvd)` drags such items, one per fully qualified file name (types and target names may be NULL), from window `hwnd` as `DrgDrag` does, with pointer `hptrDrag` over a target that accepts; it returns TRUE once the drag began, dropped or not.
   A file's type is the one given, else its `.TYPE` extended attribute's.
   After a drop the system speaks for the caller, by an object window the items name (`hwndItem`), until the target has ended every item's conversation; then the `DRAGINFO` is freed, and `DrgFreeDraginfo` of it changes nothing before.
-  - **The system makes the files** (`fSourceRender` FALSE): a target copies or moves them itself, by their names, or sends `DM_RENDER` and has it done. What cannot be made is told to the caller with `DM_DRAGERROR`, whose answer means what it does for `DrgAcceptDroppedFiles`.
+  - **The system makes the files** (`fSourceRender` FALSE): a target copies or moves them itself, by their names, or sends `DM_RENDER` and has it done. What cannot be made is told to the caller with `DM_DRAGERROR`, whose answer means what it does for `DrgAcceptDroppedFiles`. Of a file made under another name then, the target's `hstrRenderToName` says so.
   - **The caller makes them** (`fSourceRender` TRUE): the items have no source name, so a target has to ask. The caller is sent `DM_RENDERFILE` (mp1 a `RENDERFILE`: the window to answer, the source file's and the wanted file's string handles, whether it is to be moved).
     TRUE: it will, and sends or posts `DM_FILERENDERED` to `hwndDragFiles` when the file is there (mp2 TRUE) or cannot be made (FALSE), at once or later. FALSE: the system makes the file.
   - **The end of each file** is sent to the caller as `DM_DRAGFILECOMPLETE`: the source file's string handle, and `DF_SOURCE` with `DF_SUCCESSFUL` and `DF_MOVE`.

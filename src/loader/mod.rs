@@ -1338,7 +1338,8 @@ impl Loader {
         // The desktop window, which a program that makes help text climbs
         // to, answers for the help instance that waits (help_instance.rs).
         if hwnd == HWND_DESKTOP && msg == HM_QUERY {
-            return ApiResult::Normal(self.shared.window_mgr.lock_or_recover().help_asked_of_desktop(mp1));
+            let tid = interrupt::current_vcpu().unwrap_or(0);
+            return ApiResult::Normal(self.shared.window_mgr.lock_or_recover().help_asked_of_desktop(tid, mp1));
         }
         // The input method's messages (im32.rs).
         if let Some(r) = self.im_message(hwnd, msg, mp1, mp2) { return ApiResult::Normal(r); }

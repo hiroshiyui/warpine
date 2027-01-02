@@ -2187,7 +2187,7 @@ PMERR_INVALID_HWND = "own: no such help instance"
 HMERR_DDF_HINSTANCE = "own: no such help instance"
 HMERR_DDF_EXCEED_MAX_LENGTH = "own: a first length over 61440 bytes, which the page names as the most"
 HMERR_DDF_EXCEED_MAX_INC = "own: an increment over 61440 bytes, which the page names as the most"
-HMERR_DDF_MEMORY = "own (a_text_is_made_by_handle_and_ends_with_its_instance): more texts at a time than the instance may have"
+HMERR_DDF_MEMORY = "own (a_text_is_made_by_handle_and_ends_with_its_instance): more texts at a time than a program may have"
 
 [DdfText]
 HMERR_DDF_INVALID_DDF = "own: no text of this handle: another, ended, or already given to the page"

@@ -26,7 +26,8 @@ The text comes from the program, but it is drawn by the same code as a help file
    It makes the lines the reader of help files makes (`ipf_file::Line`), so one viewer draws both.
 2. **The limits are a help panel's:** its text, its lines, its pictures. A call past them fails with `HMERR_DDF_MEMORY` and adds nothing.
    A page as a whole has them too: a text that no longer fits it is left out.
-3. **An `HDDF` is a number, not an address.** It belongs to its help instance, which may have a bounded number of texts at a time, and ends when the program gives it as its answer, or with the instance.
+3. **An `HDDF` is a number, not an address.** It belongs to its help instance, and ends when the program gives it as its answer, or with the instance.
+   A program may have a bounded number at a time. One it began while it was asked for a text and did not give as its answer ends with the question, as no call frees one.
    Any other is `HMERR_DDF_INVALID_DDF`.
 4. **Pictures are copied when the call is made,** so the program may delete its bitmap or metafile after it, as the example does.
 5. **A page is shown first, then the program is asked,** one question after another (`help_ask.rs`): that the page was opened, each push button, each place. Each answer changes the page at once.

@@ -2439,6 +2439,7 @@ impl Loader {
     /// thirty-six).
     pub(crate) fn free_pending_guest_blocks(&self) {
         self.release_kept_by_destroyed();
+        self.end_lost_conversations();
         let (blocks, icons) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             (std::mem::take(&mut wm.pending_guest_frees), std::mem::take(&mut wm.pending_pointer_frees))

@@ -1804,7 +1804,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **The help window's menu bar** (ADR-0146, replacing round six's row of buttons):
   Services (Search, Print), Options (Previous, Contents, Index) and Help (Using help, WPHELP.HLP's own panel 300, whatever the instance's libraries), with the search field kept below the viewer; their IDs and labels Warpine's own; at most 200 results; Print writing plain text to `C:\HELP.TXT` (or the next free `HELPn.TXT`).
 - **Help text a program makes, and what the help window tells it** (ADR-0254):
-  - at most 64 texts at a time, of 32 M pels of pictures together, and 64 fonts in each; an `HDDF` is a number from D000h to DFFFh; `DdfInitialize` takes a buffer size up to 61440 and does not use it;
+  - at most 64 texts at a time, of 32 M pels of pictures together, and 64 fonts in each; one begun while a text is asked for and not given as the answer ends with the question; an `HDDF` is a number from D000h to DFFFh; `DdfInitialize` takes a buffer size up to 61440 and does not use it;
   - a page is shown before its texts are asked for, one after the other; a page gone back to keeps them; what no longer fits the page's limits is left out;
   - the first page of a help window is `OPEN_PAGE`, each later one `SWAP_PAGE`; `OPEN_HISTORY` and `OPEN_LIBRARY` are never sent;
   - two `DdfText` calls stand side by side, with nothing between them; the width of a list's terms is counted in characters of the system font; a metafile's rectangle is in pels;

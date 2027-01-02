@@ -89,6 +89,15 @@ pub struct DropFiles {
     is_asked: bool,
 }
 
+/// A conversation whose window is gone before its end, with its queue or
+/// its thread: what it held waits here until the locks are free
+/// (`Loader::end_lost_conversations`).
+#[derive(Debug)]
+pub enum LostConversation {
+    Source(DragFiles),
+    Target(DropFiles),
+}
+
 /// What [`ChainThen::DragFile`]'s chain asked the caller of `DrgDragFiles`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DragFileAsk {
@@ -138,30 +147,57 @@ impl Loader {
     /// hears from the target yet; else it goes, and the strings with it.
     pub(super) fn drag_files_over(&self, pdinfo: u32, is_dropped: bool) {
         if is_dropped { return; }
-        let hwnd = {
-            let mut wm = self.shared.window_mgr.lock_or_recover();
-            let Some((&hwnd, drag)) = wm.drag.file_drags.iter_mut().find(|(_, d)| d.is_of(pdinfo)) else { return };
+        let hwnd = self.shared.window_mgr.lock_or_recover().drag.file_drags.iter_mut().find(|(_, d)| d.is_of(pdinfo)).map(|(&hwnd, drag)| {
             // Freed here, or by the window it was posted to for drop help.
             drag.pdinfo = 0;
             hwnd
-        };
+        });
         self.discard_draginfo(pdinfo);
-        self.end_file_drag(hwnd);
+        if let Some(hwnd) = hwnd { self.end_file_drag(hwnd); }
     }
 
     /// Window `hwnd`'s conversations are over: its `DRAGINFO`, its string
     /// handles and the window go.
     pub(super) fn end_file_drag(&self, hwnd: u32) {
-        let (drag, is_freed) = {
+        let drag = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let Some(drag) = wm.drag.file_drags.remove(&hwnd) else { return };
-            let is_freed = wm.forget_draginfo(drag.pdinfo);
             wm.destroy_window(hwnd);
-            (drag, is_freed)
+            drag
         };
-        if is_freed { self.drag_block_free(drag.pdinfo); }
+        if self.shared.window_mgr.lock_or_recover().forget_draginfo(drag.pdinfo) { self.drag_block_free(drag.pdinfo); }
         for f in &drag.files { self.forget_file_names(f); }
         self.release_kept_by_destroyed();
+    }
+
+    /// Conversations whose window is gone end: whoever waits at the other
+    /// end hears that no file comes, or that none is taken, and what they
+    /// held goes. Called with no lock held.
+    pub(super) fn end_lost_conversations(&self) {
+        let lost = std::mem::take(&mut self.shared.window_mgr.lock_or_recover().drag.lost);
+        let tid = super::interrupt::current_vcpu().unwrap_or(0);
+        for conversation in lost {
+            match conversation {
+                LostConversation::Source(drag) => {
+                    for f in drag.files.iter().filter(|f| f.transfer != 0) {
+                        self.tell_render_complete(tid, f.client, f.transfer, DMFL_RENDERFAIL);
+                    }
+                    for f in &drag.files { self.forget_file_names(f); }
+                    // While it is dragged yet, its end frees it
+                    // ([`Self::drag_files_over`]).
+                    let is_dragged = self.shared.window_mgr.lock_or_recover().drag.is_dragged(drag.pdinfo);
+                    if !is_dragged { self.discard_draginfo(drag.pdinfo); }
+                }
+                LostConversation::Target(drop) => {
+                    for &(i, transfer) in &drop.waiting {
+                        self.forget_asked(transfer);
+                        self.end_conversation(drop.pdinfo, i, DMFL_TARGETFAIL);
+                    }
+                    // While items are still asked for, that ends the drop.
+                    if drop.is_asked { self.drop_taken(drop.pdinfo); }
+                }
+            }
+        }
     }
 
     fn forget_file_names(&self, f: &DragFile) {
@@ -218,6 +254,8 @@ impl Loader {
             && let Some(path) = self.hstr_bytes(tid, source)
             && let Some((_, name)) = split_file_path(&path)
             && let Some(h) = self.hstr_add(tid, name) {
+            // Each distinct handle of a DRAGINFO is deleted once.
+            if self.item_strings(info).contains(&h) { self.hstr_delete(h); }
             self.write_out::<u32>(t.pditem.wrapping_add(DIT_SOURCE), h);
         }
         if !caller_makes { return self.make_dragged_file(tid, hwnd, i, None, 0); }
@@ -245,12 +283,23 @@ impl Loader {
         if let Some(DropRetry::Name(new)) = &retry { target.clone_from(new); }
         let rc = self.make_file(&source, &target, f.is_move, retry == Some(DropRetry::Replace));
         if rc == NO_ERROR {
+            if matches!(retry, Some(DropRetry::Name(_))) { self.rename_rendered(tid, f.transfer, &target); }
             self.tell_rendered(tid, hwnd, i, true);
             return ApiResult::Normal(1);
         }
         let op = if f.is_move { DFF_MOVE } else { DFF_COPY };
         let steps = self.dde_send_steps(tid, caller, DM_DRAGERROR, (rc & 0xFFFF) | op << 16, f.source);
         self.start_chain(CallChain::new(tid, steps, false, ChainThen::DragFile { hwnd, item: i, ask: DragFileAsk::Error { tries } }))
+    }
+
+    /// The file of the `DRAGTRANSFER` at `transfer` was made as `name`, as
+    /// the caller answered `DM_DRAGERROR`: its `hstrRenderToName` says so,
+    /// where the target looks for the file's name.
+    fn rename_rendered(&self, tid: u32, transfer: u32, name: &str) {
+        let (Some(mut t), Some(h)) = (self.transfer_at(transfer), self.hstr_add_text(tid, name)) else { return };
+        let asked = std::mem::replace(&mut t.render_to, h);
+        self.rewrite_transfer(transfer, &t);
+        self.hstr_delete(asked);
     }
 
     /// Copy or move file `source` to `target`, a file there first deleted
@@ -270,6 +319,9 @@ impl Loader {
         let tid = chain.tid;
         match ask {
             DragFileAsk::Render if chain.last != 0 => ChainEnd::Return(1),
+            // FALSE, after it said all the same that it made the file, or
+            // could not: the target was told.
+            DragFileAsk::Render if self.shared.window_mgr.lock_or_recover().drag_file(hwnd, item).is_some_and(|f| f.transfer == 0) => ChainEnd::Return(1),
             DragFileAsk::Render => super::helpmgr::chain_end(self.make_dragged_file(tid, hwnd, item, None, 0)),
             DragFileAsk::Error { tries } => {
                 let retry = self.drop_retry(chain.last).filter(|_| !chain.stopped && tries < MAX_DROP_RETRIES);
@@ -412,11 +464,30 @@ impl Loader {
             let at = waiting.iter().position(|w| w.1 == transfer)?;
             waiting.swap_remove(at).0
         };
+        self.forget_asked(transfer);
+        Some(i)
+    }
+
+    /// The `DRAGTRANSFER` of an item that was asked for goes, with its
+    /// strings.
+    fn forget_asked(&self, transfer: u32) {
         if let Some(t) = self.transfer_at(transfer) {
             for h in [t.rmf, t.render_to] { self.hstr_delete(h); }
         }
+        // best effort: the program may have freed it itself.
         let _ = self.drg_free_dragtransfer(0, transfer);
-        Some(i)
+    }
+
+    /// Item `i` of `pdinfo`'s drop on `accept` is no longer waited for.
+    pub(super) fn stop_waiting_for(&self, accept: u32, pdinfo: u32, i: u32) {
+        let asked = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            wm.drop_window(accept, pdinfo).and_then(|drop| {
+                let (_, transfer) = wm.drag.file_drops.get(&drop)?.waiting.iter().find(|w| w.0 == i)?;
+                Some((drop, *transfer))
+            })
+        };
+        if let Some((drop, transfer)) = asked { self.file_came(drop, transfer); }
     }
 
     /// Every item of `pdinfo`'s drop on `accept` was asked for. TRUE when
@@ -557,8 +628,58 @@ mod tests {
         fn nothing_left(&self) {
             let wm = self.l.shared.window_mgr.lock_or_recover();
             let d = &wm.drag;
-            assert!(d.file_drags.is_empty() && d.file_drops.is_empty() && d.infos.is_empty() && d.transfers.is_empty(), "windows and blocks");
+            assert_eq!(d.strings.count(), 0, "{:?}", d.strings);
+            assert!(d.file_drags.is_empty() && d.file_drops.is_empty() && d.infos.is_empty() && d.transfers.is_empty() && d.lost.is_empty(), "windows and blocks");
         }
+    }
+
+    /// The caller says that it made the file, and answers FALSE then.
+    #[test]
+    fn a_file_told_of_is_not_made_twice() {
+        let d = desk();
+        let (pd, hwnd) = d.dropped(true, DO_COPY);
+        let item = pd + DRAGINFO_SIZE;
+        let t = ok(d.l.drg_alloc_dragtransfer(TID, 1));
+        let name = d.l.hstr_add(TID, b"C:\\IN\\A.TXT").unwrap();
+        d.l.fill_transfer(t, d.target, item, (0, name), DO_COPY);
+        let told = |_: u32, msg: u32, mp1: u32, _: u32| {
+            if msg == DM_RENDERFILE { d.l.dispatch_builtin_control(hwnd, DM_FILERENDERED, mp1, 1); }
+            0
+        };
+        assert_eq!(d.run(d.l.dispatch_builtin_control(hwnd, DM_RENDER, t, 0), &told), 1, "DM_RENDERCOMPLETE comes");
+        assert!(!d.dir.path().join("IN/A.TXT").exists(), "the caller's business");
+    }
+
+    /// Either side's window goes with its queue before the other is done:
+    /// what it held goes too, and the other side hears of it.
+    #[test]
+    fn a_conversation_whose_window_goes_leaves_nothing() {
+        let waits = |_: u32, msg: u32, _: u32, _: u32| u32::from(msg == DM_RENDERFILE);
+        let d = desk();
+        for source_goes in [true, false] {
+            let (pd, hwnd) = d.dropped(true, DO_COPY);
+            d.run(d.drop(pd), &waits);
+            let gone = if source_goes { hwnd } else { *d.l.shared.window_mgr.lock_or_recover().drag.file_drops.keys().next().unwrap() };
+            d.l.shared.window_mgr.lock_or_recover().destroy_window(gone);
+            d.l.free_pending_guest_blocks();
+            let told = if source_goes { DM_RENDERCOMPLETE } else { DM_ENDCONVERSATION };
+            assert_eq!(d.pump(&waits).first(), Some(&told));
+            d.nothing_left();
+        }
+    }
+
+    /// The source left the question by an exception: the item is not waited
+    /// for any longer.
+    #[test]
+    fn a_question_left_ends_the_drop() {
+        let d = desk();
+        let (pd, _) = d.dropped(true, DO_COPY);
+        let ApiResult::CallChain(chain) = d.drop(pd) else { panic!() };
+        let ChainThen::DropRender { hwnd, pdinfo, item, .. } = chain.then else { panic!("{:?}", chain.then) };
+        d.l.give_up_drop(hwnd, pdinfo, item);
+        assert!(d.l.shared.window_mgr.lock_or_recover().drag.file_drops.is_empty());
+        d.pump(&|_, _, _, _| 0);
+        d.nothing_left();
     }
 
     /// `fSourceRender`: the target must ask, the caller makes the file, says
@@ -583,6 +704,8 @@ mod tests {
                 DM_DRAGFILECOMPLETE => {
                     let (name, flags) = if proc == SOURCE_PROC { ("C:\\A.TXT", DF_SOURCE | DF_SUCCESSFUL) } else { ("C:\\IN\\A.TXT", DF_SUCCESSFUL) };
                     assert_eq!((d.l.hstr_text(mp1).as_str(), mp2), (name, flags));
+                    // The name the target is given is its own.
+                    if proc == TARGET_PROC { d.l.hstr_delete(mp1); }
                     0
                 }
                 _ => 0,
@@ -604,7 +727,9 @@ mod tests {
         let (pd, _) = d.dropped(true, DO_MOVE);
         let other = d.l.hstr_add(TID, b"C:\\IN\\B.TXT").unwrap();
         let errors = std::cell::Cell::new(0);
-        let told = |_: u32, msg: u32, mp1: u32, _: u32| match msg {
+        let named = std::cell::RefCell::new(Vec::new());
+        let told = |proc: u32, msg: u32, mp1: u32, _: u32| match msg {
+            DM_DRAGFILECOMPLETE if proc == TARGET_PROC => { named.borrow_mut().push(d.l.hstr_text(mp1)); d.l.hstr_delete(mp1); 0 }
             DM_DRAGERROR => {
                 assert_eq!(mp1 >> 16, DFF_MOVE);
                 errors.set(errors.get() + 1);
@@ -615,8 +740,10 @@ mod tests {
         d.run(d.drop(pd), &told);
         d.pump(&told);
         assert_eq!(errors.get(), 1);
+        assert_eq!(*named.borrow(), ["C:\\IN\\B.TXT"], "the target hears the name it got");
         assert_eq!(std::fs::read(d.dir.path().join("IN/B.TXT")).unwrap(), b"a");
         assert!(!d.dir.path().join("A.TXT").exists(), "moved");
+        d.l.hstr_delete(other);
         d.nothing_left();
     }
 
