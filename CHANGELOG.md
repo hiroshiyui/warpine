@@ -96,6 +96,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A failed write of the session's table of shared memory pools** no longer ends the program, and a pool is used only by programs that hold its memory.
 - `C:NUL` and the other devices are found with a drive before them. They made a file.
 - A session's folder is removed although a program was killed while it wrote there, and a busy host no longer makes a pipe's server use a whole processor.
+- **A system DLL that a program loaded and freed** was lost: its next load gave another handle, and the old one was no longer known.
+- **A text window of a PM program whose output set a smaller mode** (`ESC[=1h`) ended the program when its first cell lay outside that mode.
+- **REXX:**
+  `OVERLAY` at a position far past a string ended the program; a routine's compound variables counted after it had ended, until no more could be set; `SysFileTree` gave half of what it may; `LASTPOS` found a match that ends past its start position.
+- **MCI:** `MCI_PLAY` goes as far as `MCI_TO`, and its position can be asked for while it plays; `play … from … to …`, `seek … to start` and `status … position` as strings.
+  A sound that is stopped early no longer says it was successful, `MCI_WAIT` no longer stops what another thread started, and a full disk no longer costs the file that `MCI_SAVE` replaces.
+- **A long wide line** (`GpiStrokePath`) is drawn to its end; `GpiStrokePath` and `GpiOutlinePath` of a modified path fail without losing it.
+- **`KbdStringIn` edits double-byte characters whole** in the code pages that have them, as it does UTF-8's.
+- **Text that begins with the bytes of a byte-order mark** is read in the program's code page.
+- **More than eight threads may look up a host's name at once,** and `gethostbyaddr` follows a `CNAME` to the name.
+- `XCOPY /S` into a folder of the source itself ends: it does not copy the target.
+- **The resource compiler** takes negative coordinates in dialogs, and it and the IDL compiler refuse dialogs nested without end and macros that expand to nothing without end.
 - **Text with a zero character in it, copied to the host's clipboard,** ended the desktop server. It is cut there.
 
 ### Security
@@ -104,7 +116,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   It becomes active by itself once for each start, not once for each connection.
 - **Ctrl+Alt+Esc also takes the input back** from a menu or other overlay that holds it.
 - **A message from another program** to a built-in window names only shared memory in eleven more messages (`WM_QUERYCONVERTPOS`, `WM_WINDOWPOSCHANGED`, `HM_SET_HELP_WINDOW_TITLE` …). Their pointers were followed wherever they led.
-- **A package cannot rename the user's files** through its own shadows: creating one again (`CO_UPDATEIFEXISTS`) let it change the title, and so the file's name. A shadow never leads to another shadow now, which could hide what is opened or end the shell.
+- **A thread's first guest instruction runs with page tables loaded afresh.** Memory that another thread gave up while the thread was being made could still be reached by it.
+- **A package cannot rename the user's files** through its own shadows: creating one again (`CO_UPDATEIFEXISTS`) let it change the title, and so the file's name.
+  A shadow never leads to another shadow now, which could hide what is opened or end the shell.
 - **A folder that holds one kept from programs** is not renamed by them, such as `C:\WARPINE` with the shell in it.
 - **A package's folders are bounded:** a name has at most 32 parts and a package at most 65536 folders. A package of a few megabytes took all of the memory when it was opened.
 - **A grant such as `C:\WARPINE.`** (with a dot or a space at the end) named Warpine's own folder and passed the check.

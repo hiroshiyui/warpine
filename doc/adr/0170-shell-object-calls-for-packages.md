@@ -293,3 +293,9 @@ it gave the Shell `PROGTYPE`, which step 2 refuses to packages, as it does `STAR
 Tests: `pmwp_objects.rs`'s `a_shell_string_sequence_is_read_back`; `wps_shell_test buspkg` (77 checks, as a 32-bit and a WE Shell):
 `PrfAddProgram` on the desktop through the Shell, its details and its title among the desktop's read back, none for another group, and `PrfRemoveProgram`.
 The Shell's log is checked for `bus query program … in <WP_DESKTOP>`.
+
+## Addendum 2027-01-02: what creating again may change
+
+`CreateObject` for an object the package has already (`CO_UPDATEIFEXISTS`) changes its setup but not its title or its class: a shadow's title is the name of the user's file.
+A shadow made for a package never stands for another shadow: a chain could hide what is opened, and a circle ended the Shell.
+The Shell itself follows at most 16 shadows (`SHD_DEPTH_MAX`) to the object meant.

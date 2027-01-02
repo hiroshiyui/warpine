@@ -231,7 +231,7 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   the Desktop's Archive page, archives made (three kept) and one put back; an abstract object dragged from another process copied and shadowed by its handle, not moved nor put in the Trash Bin;
   a folder's Menu page and the system-wide menu bar setting (archives that cannot be made costing no other, a read-only `CONFIG.SYS` archived and put back; key phrases the page cannot hold whole kept; Find...
   taking the file picked); a recorded and saved metafile printed on one page by `wpPrintMetaFile`, another `.MET` file printing nothing (ADR-0212 step 4));
-  a drag's source making a file in a folder, discarding and printing its objects itself (`WPPrinter`) (692 checks, also run as `wps_object_test_checked.exe` over the checked libwps, `$(OS2_LIBWPS_CHECKED)`, whose `brokencheck` mode must stop at an object listed as holding a lock it was never given:
+  a drag's source making a file in a folder, discarding and printing its objects itself (`WPPrinter`) (694 checks, also run as `wps_object_test_checked.exe` over the checked libwps, `$(OS2_LIBWPS_CHECKED)`, whose `brokencheck` mode must stop at an object listed as holding a lock it was never given:
   libwps's invariants (`wrp_wps_check_invariants`:
   live objects in every list and view, lists linked both ways, lock counts covering listings) after each group of checks, junk `.ICONPOS` EAs and `WrpWPS:Locations` records refused or read up to the junk;
   the LaunchPad's buttons set up, added and removed, its bar an open view that `wpClose` closes, drawn again only when a button shows something else;
@@ -310,7 +310,7 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   static constructors and destructors, new / delete, virtual calls, typeid and dynamic_cast, exceptions through three frames with destructors, rethrow, catch by base and by pointer, std::bad_alloc and std::bad_cast, a static local, an exception on a second thread, an exception passing a DosSetExceptionHandler registration (whose handler is called with EH_UNWINDING, then leaves the chain);
   an access violation an OS/2 handler throws as a C++ exception, caught above the frames that trapped after their destructors ran, three times over (ADR-0110);
   exceptions between the program and `cxxdll.dll`, a C++ DLL with its own runtime (ADR-0107):
-  thrown and caught both ways, through a DLL frame's destructor, rethrown, 200 in a row, both uncaught counts, `getenv` in the DLL; 47 checks.
+  thrown and caught both ways, through a DLL frame's destructor, rethrown, 200 in a row, both uncaught counts, `getenv` in the DLL; 54 checks.
   `cxx_test uncaught` ends through std::terminate with exit code 3 *Calls:* DosSetExceptionHandler, DosCreateThread, DosWaitThread, DosAllocMem …
 - **cxx_callback_test** — C++ exceptions through Warpine's calls into a program (ADR-0207), built by g++ or clang++:
   thrown in a window procedure (`WinSendMsg`, `WinDispatchMsg`, a send inside another procedure) or a message-filter hook (`WinCallMsgFilter`) and caught by the API's caller, destructors run, later sends answered;

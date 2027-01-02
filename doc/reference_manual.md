@@ -2399,7 +2399,7 @@ mciSendCommand (10241), mciSendString (10242), mciGetErrorString (10243), mciSet
 Device type: `waveaudio` (WAV files: uncompressed 8/16/24/32-bit PCM or 32-bit float). Constants, parameter blocks and error codes follow `<mcios2.h>` / `<meerror.h>`.
 
 - **`mciSendCommand`:**
-  `MCI_OPEN` (`MCI_OPEN_ELEMENT`, `MCI_OPEN_ALIAS`, `MCI_OPEN_TYPE_ID`), `MCI_CLOSE`, `MCI_PLAY` (`MCI_FROM`, `MCI_WAIT`, `MCI_NOTIFY` → `MM_MCINOTIFY`:
+  `MCI_OPEN` (`MCI_OPEN_ELEMENT`, `MCI_OPEN_ALIAS`, `MCI_OPEN_TYPE_ID`), `MCI_CLOSE`, `MCI_PLAY` (`MCI_FROM`, `MCI_TO`, `MCI_WAIT`, `MCI_NOTIFY` → `MM_MCINOTIFY`:
   mp1 = the notify code and the command's user parameter, mp2 = the device and `MCI_PLAY`), `MCI_STOP`, `MCI_SEEK`, `MCI_SET` (`MCI_SET_AUDIO | MCI_SET_VOLUME` for `MCI_SET_AUDIO_ALL`, `_LEFT` or `_RIGHT`:
   a playing sound's loudness changes at once, the balance between its channels within 200 ms, as the next chunk is fed), `MCI_STATUS` (mode, length, position, `MCI_STATUS_VOLUME`:
   the left level in the low word, the right in the high), `MCI_RECORD` (`MCI_FROM` / `MCI_TO` in milliseconds, `MCI_RECORD_INSERT` (the default) or `MCI_RECORD_OVERWRITE`, `MCI_WAIT`, `MCI_NOTIFY` with `MCI_RECORD`;
@@ -2407,7 +2407,7 @@ Device type: `waveaudio` (WAV files: uncompressed 8/16/24/32-bit PCM or 32-bit f
   `MCI_STATUS_MODE` is `MCI_MODE_RECORD` meanwhile;
   `MCIERR_UNSUPPORTED_FUNCTION` with neither, and in a package's processes, whose `sound` grant is for playback), `MCI_SAVE` (`MCI_NOTIFY` posting `MM_MCINOTIFY` once saved) (a WAV file of the device's samples, to `MCI_SAVE_FILE`'s `pszFileName` or the element, which it becomes).
 - **`mciSendString`:**
-  `open <file | waveaudio> [type t] [alias a] [wait]`, `play <a> [wait] [notify]`, `stop`, `close`, `seek <a> to <ms>`, `set <a> audio volume to <n>`, `status <a> mode`, `capability <a | waveaudio> <item>` (`can play`, `can setvolume`, `has audio`, `uses files`, `compound device` TRUE;
+  `open <file | waveaudio> [type t] [alias a] [wait]`, `play <a> [from <ms>] [to <ms>] [wait] [notify]`, `stop`, `close`, `seek <a> to <ms | start | end>`, `set <a> audio volume to <n>`, `status <a> <mode | length | position>`, `capability <a | waveaudio> <item>` (`can play`, `can setvolume`, `has audio`, `uses files`, `compound device` TRUE;
   `can record`, `can save`, `can eject`, `can lockeject`, `has video` FALSE; `device type` waveaudio; `preroll type` none, `preroll time` 0; `message <command>` TRUE for the commands above; an unknown item `MCIERR_UNRECOGNIZED_KEYWORD`);
   devices are named by alias, element name or device ID.
 - **`mciGetErrorString(ulError, pszBuffer, usLength)`:**
@@ -2628,6 +2628,7 @@ KbdSetCustXt (1), KbdGetCp (3), KbdCharIn (4), KbdSetCp (5), KbdSynch (7), KbdSt
 - **UTF-8 keys** (codepage 1208, ADR-0184, Warpine's own):
   a typed character comes as its UTF-8 bytes, one key packet each (the first in `chChar`, the rest with scan code 0), from the VIO window's composed text and from standard input alike;
   `KbdStringIn` edits by character in ASCII mode — Backspace takes a whole character back and rubs out the cells it took, F1 / F3 / Del copy and skip the template a character at a time, and a character that does not fit in the buffer is dropped whole.
+  In a double-byte code page it does the same with that page's characters.
   Character 0xE0 with scan code 0 is a character byte (a UTF-8 or DBCS lead byte, CP437's α), not an extended key's prefix:
   extended keys have a scan code (in every codepage).
 - **`KbdSetCp` / `KbdGetCp`:** the keyboard codepage, 0 (the default table) or one Warpine knows (`ERROR_KBD_INVALID_CODEPAGE`); it does not change the process or display codepage.

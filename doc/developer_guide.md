@@ -4669,7 +4669,7 @@ The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named
 The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is:
 on a busy disk a session waits for it.
 
-The unit tests (5491: 5195 warpine + 64 `gen_api` + 60 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 23 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (5529: 5231 warpine + 64 `gen_api` + 60 `lx_link` + 22 `os2rc` + 32 `somidl` + 6 `os2msg` + 59 `wap` + 6 `gen_arch` + 23 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -5189,7 +5189,7 @@ Ordinal-based and name-based export maps. `DllManager` in `SharedState`. `jpos2d
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 5491 unit tests, 772 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 5529 unit tests, 772 integration tests, compatibility report (`warpine --compat`).
 
 ---
 
@@ -5500,7 +5500,7 @@ The program is the command line; the compiler is a module of its own, which the 
     `exit`, `atexit` and `__cxa_atexit` / `__cxa_finalize` (one list, newest first), `getenv`, conversions, `qsort`, the runtime's lock (its owner's thread id; one whose owner has ended is taken over), and the thread-local words `crt0` / `dll0` allocate:
     `errno` (`__errno_location`, ADR-0098; a WE program's is a thread-local variable) and two for the C++ runtime (`__libc_cxx_globals`);
   - `time.c`, `scanf.c` (ADR-0101):
-    `<time.h>` on `DosGetDateTime` (64-bit `time_t`), the scanf family (one engine over a string or a stream, so `fscanf` / `vfscanf` / `scanf` / `vscanf` too; `%[` sets; a number's characters taken while they can make one, a string's unused ones stepped back over, a stream's kept consumed);
+    `<time.h>` on `DosGetDateTime` (64-bit `time_t`), the scanf family (one engine over a string or a stream, so `fscanf` / `vfscanf` / `scanf` / `vscanf` too; `%[` sets; a number's characters taken while they can make one, a string's unused ones stepped back over, a stream's kept consumed; a number of any length in a buffer that grows);
   - `msgstub.c`: `__warpine_DosGetMessage`, which adds the message segment MSG.6 takes before its arguments: `__warpine_message_segment`, a weak reference that `lx-link` defines when `.msg` files are bound (ADR-0105), else 0;
   - `setjmp.c` (ADR-0110):
     `setjmp` / `longjmp` in assembly; the buffer keeps EBX, ESI, EDI, EBP, ESP, the return address and `fs:[0]`, and `longjmp` unwinds the handlers registered since with `DosUnwindException( head, NULL, NULL )`; built, like the whole C library, with `-fasynchronous-unwind-tables`;

@@ -28,6 +28,8 @@ ADR-0243 says what 1.0 promises, and `targets/api_marks.toml` marks each call. W
 
 ## Security
 
+- [ ] **One program can use up the session's shared memory and its 256 shared pools** (full review, 2027-01-02):
+  a limit for each process is got round by starting more of them, so it has to hold for a package as a whole, as its connections to the desktop server do.
 - [ ] **Namespaces for packages** (ADR-0169; steps 1, 2 and 4 done and on by default, `WARPINE_NAMESPACES=off` turns them off)
   - [ ] `ci/check_desktop.sh` on X11 and other GPUs (passed on Wayland with PipeWire and NVIDIA, 2026-12-07).
   - [ ] Step 3: the desktop server and the Workplace Shell on the same check.
@@ -367,6 +369,8 @@ stage 7, the on-screen keyboard)
 - [ ] **A character typed at a terminal is not turned into the program's codepage**: output is UTF-8 there, input goes in as it is (`é` at codepage 437 is two characters).
 - [ ] **A child in another codepage than its parent's** (a `--utf8` program started from CMD at 437): its output is shown in the parent's codepage.
 
+- [ ] **MCI, what is left** (full review, 2027-01-02): a play or stop leaves the position where the play began, so that the next play repeats it; the MMPM/2 reference lets it go on from there.
+  `MCI_TO_START` / `MCI_TO_END` of `MCI_SEEK` and the time formats of `MCI_SET` are taken without effect.
 - [ ] **Recording**:
   SDL3's recording device path (`SdlAudio`'s `Record` streams) has no test, CI having no device; a package records nothing until a manifest grant for the microphone exists (a new grant needs a manifest format).
 - [ ] **CMD.EXE** (ADR-0075–0080, 0082)

@@ -2151,3 +2151,6 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   the sizes of a thread's area and the room for DLLs in it; the two fixup sources and the two fields of the WE extension's version 2; `%fs:8`; `ERROR_BAD_DYNALINK` for a module of the other version; `WrpAtThreadEnd`, when it runs and its 1024 routines.
 - **The C library's own errors** (`own:` in `targets/libc_errors.toml`):
   `EIO` for what OS/2 answers and no `errno` fits; `EOVERFLOW` for a size times a count past a `size_t`; `EINVAL` from `fgets` without room and from `setvbuf`; `EEXIST` when `tmpnam` finds no free name; the numbers, which are BSD's.
+- **Limits found by the full review** (2027-01-02):
+  the answers of one `RexxVariablePool` call at about 64 MB, the rest getting `RXSHV_MEMFL`; 32 levels of dialog items in a resource script; a derived metaclass's name cut at 255 bytes;
+  `XCOPY /S` leaving out its own target where it lies in the source (OS/2 is said to refuse such a copy).
