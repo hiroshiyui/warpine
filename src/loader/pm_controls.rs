@@ -40,7 +40,7 @@ const CONTROL_SELECT_COLOR: u32 = super::CONTROL_HILITE_COLOR;
 #[cfg(test)]
 const CONTROL_SELECT_TEXT_COLOR: u32 = super::CONTROL_HILITE_TEXT_COLOR;
 /// Gap between a control's top border and its first text row.
-const CONTROL_ROWS_TOP_INSET: i32 = 2;
+pub(super) const CONTROL_ROWS_TOP_INSET: i32 = 2;
 /// Gap between a button's border and the focus mark drawn inside it.
 const BUTTON_FOCUS_INSET: i32 = 3;
 /// How far a held-down button's label moves right and down.
@@ -166,8 +166,11 @@ pub(super) fn row_at_of(cy: i32, local_y: i32, h: i32) -> Option<usize> {
 /// The item of list box `w` shown at `local_y`, `None` where there is none.
 pub(super) fn list_item_at(wm: &super::pm_types::WindowManager, w: &super::pm_types::OS2Window, local_y: i32) -> Option<usize> {
     let (count, h) = (w.listbox_items.len(), list_row_h(wm, w));
-    let top = listbox_top(w.top_row, count, rows_of(w.cy, h));
-    row_at_of(w.cy, local_y, h).map(|row| top + row).filter(|&i| i < count)
+    let top = listbox_top(w.top_row, count, wm.list_rows(w));
+    let from_top = w.cy - CONTROL_ROWS_TOP_INSET - 1 - local_y;
+    if local_y < 0 || from_top < 0 { return None; }
+    let row = (from_top / h.max(1)) as usize;
+    (row < wm.list_rows_drawn(w) && top + row < count).then_some(top + row)
 }
 
 /// `LM_SEARCHSTRING`: the first item of `items` after `start` (`None` =
@@ -210,15 +213,35 @@ pub(super) fn mouse_pos(mp1: u32) -> (i32, i32) {
     ((mp1 & 0xFFFF) as i16 as i32, (mp1 >> 16) as i16 as i32)
 }
 
+/// How the caret of a text control looks now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CaretLook {
+    /// Not at all: out of its blink, or while its frame is moved.
+    Hidden,
+    /// A bar before the character.
+    Bar,
+    /// A line under the character that typing replaces (`pm_fieldtext.rs`).
+    Under,
+}
+
+impl CaretLook {
+    fn of(shown: bool, overtypes: bool) -> CaretLook {
+        match (shown, overtypes) { (false, _) => CaretLook::Hidden, (_, true) => CaretLook::Under, _ => CaretLook::Bar }
+    }
+}
+
+/// The height of the line [`CaretLook::Under`] is.
+const CARET_UNDER_H: i32 = 2;
+
 /// Draw one line of an edit control: `chars` clipped to `view_w` pixels with
 /// its line box bottom-left at `(x, y)`, the characters `selected` (indices
-/// into `chars`) highlighted, and the caret bar before `chars[caret]` when
-/// `caret` is given and `caret_on` (the blink phase). Highlight and caret are
+/// into `chars`) highlighted, and the caret at `chars[caret]` when `caret`
+/// is given, as `look` (the blink phase) has it. Highlight and caret are
 /// clipped vertically to `(clip_lo, clip_hi)`. Returns the x of the caret
 /// (whether or not it is drawn) when `caret` is given.
 #[allow(clippy::too_many_arguments)]
 fn draw_edit_line(p: &Painter, (x, y): (i32, i32), view_w: i32, chars: &[char],
-                  selected: std::ops::Range<usize>, caret: Option<usize>, caret_on: bool,
+                  selected: std::ops::Range<usize>, caret: Option<usize>, look: CaretLook,
                   (clip_lo, clip_hi): (i32, i32), (stop, row_h): (i32, i32)) -> Option<i32> {
     let width = measure_tabbed(p.font(), stop);
     let prefix_w = |n: usize| width(&chars[..n.min(chars.len())].iter().collect::<String>());
@@ -251,9 +274,17 @@ fn draw_edit_line(p: &Painter, (x, y): (i32, i32), view_w: i32, chars: &[char],
             }
         }
     }
-    let caret_x = x + prefix_w(caret?);
-    if caret_on && y1 <= y2 {
-        p.fill((caret_x, y1, caret_x + CARET_W - 1, y2), CONTROL_CARET_COLOR);
+    let caret = caret?;
+    let caret_x = x + prefix_w(caret);
+    match look {
+        _ if y1 > y2 => {}
+        CaretLook::Hidden => {}
+        CaretLook::Under if caret < chars.len() => {
+            let end = (x + prefix_w(caret + 1)).max(caret_x + CARET_W);
+            p.fill((caret_x, y1, end - 1, (y1 + CARET_UNDER_H - 1).min(y2)), CONTROL_CARET_COLOR);
+        }
+        // At the end of the line there is nothing to replace.
+        CaretLook::Bar | CaretLook::Under => p.fill((caret_x, y1, caret_x + CARET_W - 1, y2), CONTROL_CARET_COLOR),
     }
     Some(caret_x)
 }
@@ -285,6 +316,15 @@ fn typing_overflow(win: &super::pm_types::OS2Window, buf: &EditBuffer, face: Fon
     // The text's widest line, without the caret's room after it.
     let widest = mle_widest(buf, face, super::pm_mle::tab_stop(win)) - CARET_W;
     (widest > widest_before && widest > limit).then(|| (MLN_PIXHORZOVERFLOW, (widest - limit) as u32))
+}
+
+/// How much of its text limit control `win` uses with the text of `buf`,
+/// and with the text it has: bytes, and what `pm_fieldtext.rs` adds.
+fn limit_used(win: &super::pm_types::OS2Window, multiline: bool, buf: &EditBuffer, cp: u32) -> (usize, usize) {
+    if win.text_limit == 0 { return (0, 0); }
+    let style = if multiline { 0 } else { win.style };
+    let size = |chars: &mut dyn Iterator<Item = char>| super::pm_fieldtext::size(style, chars, cp);
+    (size(&mut buf.chars().iter().copied()), size(&mut win.text.chars()))
 }
 
 /// Whether a `WM_CHAR` is the Tab key alone (not Shift+Tab, no Ctrl or Alt).
@@ -464,7 +504,7 @@ impl Loader {
 
     /// Post `WM_CONTROL` to the owner of control `hwnd`:
     /// mp1 = MPFROM2SHORT(control id, notify code), mp2 = `data`.
-    fn notify_owner(&self, hwnd: u32, code: u32, data: u32) {
+    pub(super) fn notify_owner(&self, hwnd: u32, code: u32, data: u32) {
         self.shared.window_mgr.lock_or_recover().notify_owner(hwnd, code, data);
     }
 
@@ -678,7 +718,7 @@ impl Loader {
             store_selection(win, &buf);
             let shift = align_offset(win, p.font(), view_w);
             let caret_on = focused && !win.caret_off;
-            let caret_on = caret_on && !wm.in_tracked_frame(hwnd);
+            let caret_on = CaretLook::of(caret_on && !wm.in_tracked_frame(hwnd), wm.overtypes());
             (buf, shown, first, focused, caret_on, hilite, shift)
         };
         // The selection shows while the field has the focus.
@@ -729,7 +769,7 @@ impl Loader {
         let (style, buf, top, h, focused, caret_on, bars, stop) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let focused = wm.focus_hwnd() == hwnd;
-            let in_track = wm.in_tracked_frame(hwnd);
+            let (in_track, overtypes) = (wm.in_tracked_frame(hwnd), wm.overtypes());
             let Some(win) = wm.get_window_mut(hwnd) else { return };
             let style = win.style;
             let [(_, _, tcx, tcy), ..] = super::pm_mle::mle_layout(style, cx, cy);
@@ -756,7 +796,7 @@ impl Loader {
             (win.top_row, win.mle.h_offset) = (top, h);
             store_selection(win, &buf);
             let bars = (win.mle.vbar, win.mle.hbar, max, widest);
-            let caret_on = focused && !win.caret_off && !in_track;
+            let caret_on = CaretLook::of(focused && !win.caret_off && !in_track, overtypes);
             (style, buf, top, h, focused, caret_on, bars, stop)
         };
         let [(_, ty, tcx, tcy), vrect, hrect] = super::pm_mle::mle_layout(style, cx, cy);
@@ -803,15 +843,15 @@ impl Loader {
     /// visible item gets a `WM_DRAWITEM` (`pm_owner.rs`).
     pub(super) fn paint_listbox(&self, p: &Painter, hwnd: u32,
                                 (x, y, cx, cy): (i32, i32, i32, i32)) {
-        let (count, top_row, row_h, owner_draw) = {
-            let wm = self.shared.window_mgr.lock_or_recover();
+        let (count, top_row, rows, drawn, owner_draw) = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            wm.sync_list_bar(hwnd);
             let Some(win) = wm.get_window(hwnd) else { return };
-            (win.listbox_items.len(), win.top_row, list_row_h(&wm, win), win.style & LS_OWNERDRAW != 0)
+            (win.listbox_items.len(), win.top_row, wm.list_rows(win), wm.list_rows_drawn(win), win.style & LS_OWNERDRAW != 0)
         };
-        let rows = rows_of(cy, row_h);
         let top = listbox_top(top_row, count, rows);
         self.sunken_field(p, hwnd, (x, y, cx, cy), p.own_bg.unwrap_or_else(|| p.field_color()));
-        let visible = top..(top + rows).min(count);
+        let visible = top..(top + drawn).min(count);
         if owner_draw {
             self.queue_list_item_draws(hwnd, visible);
             return;
@@ -827,16 +867,18 @@ impl Loader {
     /// centred in rows taller than the font. Nothing for an item out of view.
     pub(super) fn paint_list_item(&self, p: &Painter, hwnd: u32, index: usize,
                                   (x, y, cx, cy): (i32, i32, i32, i32)) {
-        let (item, selected, cursor, focused, row_h, top) = {
+        let (item, selected, cursor, focused, row_h, top, area, sideways, rows) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let Some(win) = wm.get_window(hwnd) else { return };
             let Some(item) = win.listbox_items.get(index) else { return };
             let row_h = list_row_h(&wm, win);
-            let top = listbox_top(win.top_row, win.listbox_items.len(), rows_of(cy, row_h));
+            let top = listbox_top(win.top_row, win.listbox_items.len(), wm.list_rows(win));
             (item.clone(), win.listbox_sel.is_selected(index), win.listbox_sel.cursor() == Some(index),
-             wm.focus_hwnd() == hwnd, row_h, top)
+             wm.focus_hwnd() == hwnd, row_h, top, wm.list_area(win), win.list_view.offset, wm.list_rows_drawn(win))
         };
-        let Some(row) = index.checked_sub(top).filter(|&r| r < rows_of(cy, row_h)) else { return };
+        let Some(row) = index.checked_sub(top).filter(|&r| r < rows) else { return };
+        // A part of a row, or of an item, ends at the border.
+        let p = &p.clone_clipped((x + area.0, y + area.1, area.2, area.3));
         let row_y = y + row_y_of(cy, row, row_h);
         // Inside the sunken border's two rings (ADR-0140 addendum).
         let rect = (x + 2, row_y, x + cx - 2, row_y + row_h - 1);
@@ -850,9 +892,9 @@ impl Loader {
             let color = if selected { p.hilite_fg } else { CONTROL_EMPHASIS_COLOR };
             super::pm_button::focus_mark(p, (x + 2, row_y, x + cx - 3, row_y + row_h - 1), color);
         }
-        let label = font::fit_text(&item, cx - 2 * CONTROL_TEXT_INSET, p.font());
+        let label = font::fit_text(&item, cx - 2 * CONTROL_TEXT_INSET + sideways, p.font());
         if !label.is_empty() {
-            p.text(x + CONTROL_TEXT_INSET, row_y + (row_h - CONTROL_LINE_H).max(0) / 2, label,
+            p.text(x + CONTROL_TEXT_INSET - sideways, row_y + (row_h - CONTROL_LINE_H).max(0) / 2, label,
                    if selected { p.hilite_fg } else { p.fg });
         }
     }
@@ -864,11 +906,12 @@ impl Loader {
         let wm = self.shared.window_mgr.lock_or_recover();
         let win = wm.get_window(hwnd)?;
         let row_h = list_row_h(&wm, win);
-        let rows = rows_of(win.cy, row_h);
-        let top = listbox_top(win.top_row, win.listbox_items.len(), rows);
-        let row = index.checked_sub(top).filter(|&r| r < rows && index < win.listbox_items.len())?;
+        let top = listbox_top(win.top_row, win.listbox_items.len(), wm.list_rows(win));
+        let row = index.checked_sub(top).filter(|&r| r < wm.list_rows_drawn(win) && index < win.listbox_items.len())?;
         let y = row_y_of(win.cy, row, row_h);
-        Some((1, y, win.cx - 1, y + row_h))
+        // A list that scrolls sideways: the whole item, seen or not.
+        let left = 1 - win.list_view.offset;
+        Some((left, y, (win.cx - 1).max(left.saturating_add(win.list_view.item_width)), y + row_h))
     }
 
     // ── Input ────────────────────────────────────────────────────────────────
@@ -969,7 +1012,7 @@ impl Loader {
                 wm.get_window(hwnd).and_then(|w| {
                     let count = w.listbox_items.len();
                     let h = list_row_h(&wm, w);
-                    let top = listbox_top(w.top_row, count, rows_of(cy, h));
+                    let top = listbox_top(w.top_row, count, wm.list_rows(w));
                     let last = count.checked_sub(1)?;
                     Some(row_under_pointer_of(top, cy, local_y, h).unwrap_or(0).min(last))
                 })
@@ -1209,6 +1252,9 @@ impl Loader {
                 self.edit_clipboard(hwnd, class == CLASS_MLE, cmd, true, &self.spin_takes(hwnd, paste));
             }
             true
+        } else if class != CLASS_LISTBOX && super::pm_fieldtext::is_insert_key(mp1, mp2) {
+            if mp1 & KC_KEYUP == 0 { self.insert_key(hwnd, class == CLASS_MLE); }
+            true
         } else if let Some(page) = super::pm_mle::side_page_key(class, mp1, mp2) {
             if mp1 & KC_KEYUP == 0 { self.mle_scroll(hwnd, WM_HSCROLL, page << 16); }
             true
@@ -1282,52 +1328,64 @@ impl Loader {
     pub(super) fn edit_clipboard(&self, hwnd: u32, multiline: bool, cmd: ClipboardCmd, by_key: bool, paste: &str) -> Option<String> {
         // An empty clipboard replaces nothing.
         if cmd == ClipboardCmd::Paste && paste.is_empty() { return None; }
+        // What is copied goes out first: a Cut that fails takes nothing.
+        let copied = match self.text_to_copy(hwnd, multiline, cmd, by_key) {
+            Some(text) => match self.clip_copy(&if multiline { super::pm_mle::broken(&text) } else { text.clone() }) {
+                Ok(()) => Some(text),
+                Err(why) => {
+                    if multiline { self.notify_owner(hwnd, MLN_CLPBDFAIL, why); }
+                    return None;
+                }
+            },
+            None => None,
+        };
         let (saved, before) = if multiline { self.mle_before_change(hwnd) } else { (None, (0, 0)) };
-        let mut over_limit = 0;
-        let (copied_out, moved);
+        let cp = self.window_codepage(hwnd);
+        let (mut over_limit, mut too_long) = (0, false);
+        let moved;
         let changed = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let face = self.control_face(&wm, hwnd);
             let win = wm.get_window_mut(hwnd)?;
             if by_key && is_read_only(win) && cmd != ClipboardCmd::Copy { return None; }
             let mut buf = edit_buffer(win, multiline, face);
-            // A password's characters do not leave it (Warpine's choice):
-            // Cut deletes them, Copy does nothing.
             let selected = buf.selected_text();
-            let copied = (!unreadable(win) && matches!(cmd, ClipboardCmd::Cut | ClipboardCmd::Copy))
-                .then(|| selected.clone()).filter(|t| !t.is_empty());
             let before = super::pm_mle::Snapshot::of(win);
             let mut changed = match cmd {
                 ClipboardCmd::Cut | ClipboardCmd::Clear => buf.delete_selection(),
-                ClipboardCmd::Paste => buf.replace_selection(paste),
+                ClipboardCmd::Paste if multiline => buf.replace_selection(&super::pm_mle::joined(paste)),
+                ClipboardCmd::Paste => buf.replace_selection(&super::pm_fieldtext::taken(win.style, paste, cp)),
                 ClipboardCmd::Copy => false,
             };
             // The text limit holds for pasting too: an MLE's owner hears
             // by how much (MLN_TEXTOVERFLOW for Shift+Ins, MLN_OVERFLOW for
             // MLM_PASTE), an entry field's EN_OVERFLOW.
-            let (len, old) = (buf.chars().len(), win.text.chars().count());
+            let (len, old) = limit_used(win, multiline, &buf, cp);
             if changed && win.text_limit > 0 && len > win.text_limit && len > old {
                 over_limit = len - win.text_limit;
                 changed = false;
                 buf = edit_buffer(win, multiline, face);
             }
+            if changed && multiline && buf.chars().len() > super::pm_mle::MAX_MLE_CHARS {
+                (changed, too_long) = (false, true);
+                buf = edit_buffer(win, multiline, face);
+            }
             if changed {
                 win.text = buf.text();
-                win.mle.changed(before, false);
+                let op = match cmd { ClipboardCmd::Cut => MLM_CUT, ClipboardCmd::Paste => MLM_PASTE, _ => MLM_CLEAR };
+                win.mle.changed(before, op, false);
             }
             store_selection(win, &buf);
             moved = match cmd {
-                ClipboardCmd::Copy => copied.clone(),
+                ClipboardCmd::Copy => copied,
                 ClipboardCmd::Cut => changed.then_some(selected),
                 // Nothing selected is nothing left of it.
                 ClipboardCmd::Clear => Some(selected),
-                ClipboardCmd::Paste => (over_limit == 0).then(|| paste.to_string()),
+                ClipboardCmd::Paste => (over_limit == 0 && !too_long).then(|| paste.to_string()),
             };
-            copied_out = copied;
             changed
         };
-        // Taken by the desktop server outside the window manager's lock.
-        if let Some(text) = copied_out { self.clip_copy(&text); }
+        if too_long { self.notify_owner(hwnd, MLN_MEMERROR, 0); }
         if over_limit > 0 {
             if by_key || !multiline {
                 if let Some(w) = self.shared.window_mgr.lock_or_recover().get_window_mut(hwnd) {
@@ -1357,14 +1415,25 @@ impl Loader {
         }
         if changed {
             self.field_moved(hwnd);
-            self.repaint_control(hwnd);
-            if multiline {
-                self.notify_owner(hwnd, MLN_CHANGE, 0);
-            } else {
+            if multiline { self.mle_changed(hwnd); } else {
+                self.repaint_control(hwnd);
                 self.notify_owner(hwnd, EN_CHANGE, hwnd);
             }
         }
         moved
+    }
+
+    /// The text `cmd` puts on the clipboard from field `hwnd`: its
+    /// selection, unless there is none. A password's characters do not leave
+    /// it (Warpine's choice): Cut deletes them, Copy does nothing. `by_key`:
+    /// the user's Cut, which a read-only field refuses.
+    fn text_to_copy(&self, hwnd: u32, multiline: bool, cmd: ClipboardCmd, by_key: bool) -> Option<String> {
+        if !matches!(cmd, ClipboardCmd::Cut | ClipboardCmd::Copy) { return None; }
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let face = self.control_face(&wm, hwnd);
+        let win = wm.get_window_mut(hwnd)?;
+        if unreadable(win) || (by_key && is_read_only(win) && cmd == ClipboardCmd::Cut) { return None; }
+        Some(edit_buffer(win, multiline, face).selected_text()).filter(|t| !t.is_empty())
     }
 
     /// EM_SETSEL (mp1 = MPFROM2SHORT(first, last)) / MLM_SETSEL (mp1 =
@@ -1398,11 +1467,21 @@ impl Loader {
     /// belongs to the control (its key-up is then swallowed too).
     fn edit_key(&self, hwnd: u32, multiline: bool, key: EditKey, extend: bool, key_up: bool) -> bool {
         let typed = matches!(key, EditKey::Char(_)) && !multiline;
+        let cp = self.window_codepage(hwnd);
+        // ES_SBCS, ES_DBCS: "the alarm sounds and the last character entered
+        // is ignored".
+        if let EditKey::Char(ch) = key && !multiline
+            && self.shared.window_mgr.lock_or_recover().get_window(hwnd).is_some_and(|w| !super::pm_fieldtext::takes(w.style, ch, cp)) {
+            if !key_up { self.sound_alarm(WA_WARNING); }
+            return true;
+        }
         let (changed, filled) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let face = self.control_face(&wm, hwnd);
+            let overtypes = wm.overtypes();
             let Some(win) = wm.get_window_mut(hwnd) else { return false };
             let mut buf = edit_buffer(win, multiline, face);
+            if overtypes && matches!(key, EditKey::Char(_) | EditKey::Tab) { super::pm_fieldtext::overtype(&mut buf); }
             let (line_before, _) = buf.caret_line();
             let rows_before = buf.lines().len();
             let widest_before = if multiline && horizontal_limit(win).is_some() {
@@ -1427,18 +1506,18 @@ impl Loader {
             }
             // EM_SETTEXTLIMIT: typing stops at the limit, and the owner
             // hears it, an MLE's by how much (control_char).
-            if changed && win.text_limit > 0 && buf.chars().len() > win.text_limit
-                && buf.chars().len() > win.text.chars().count() {
+            let (len, old) = limit_used(win, multiline, &buf, cp);
+            if changed && win.text_limit > 0 && len > win.text_limit && len > old {
                 win.mle.overflow = Some(if multiline {
-                    (MLN_TEXTOVERFLOW, (buf.chars().len() - win.text_limit) as u32)
+                    (MLN_TEXTOVERFLOW, (len - win.text_limit) as u32)
                 } else { (EN_OVERFLOW, hwnd) });
                 return true;
             }
-            let filled = !multiline && changed && super::pm_entry::fills_the_field(win, &buf, key);
+            let filled = !multiline && changed && super::pm_entry::fills_the_field(win, &buf, key, cp);
             if changed {
                 let before = super::pm_mle::Snapshot::of(win);
                 win.text = buf.text();
-                win.mle.changed(before, matches!(key, EditKey::Char(_)));
+                win.mle.changed(before, WM_CHAR, matches!(key, EditKey::Char(_)));
             }
             store_selection(win, &buf);
             let (line_after, _) = buf.caret_line();
@@ -1458,13 +1537,9 @@ impl Loader {
         // The field of a combination box: the closest item (pm_combo.rs).
         if typed && changed { self.combo_complete(hwnd); }
         self.field_moved(hwnd);
-        self.repaint_control(hwnd);
-        if changed {
-            if multiline {
-                self.notify_owner(hwnd, MLN_CHANGE, 0);
-            } else {
-                self.notify_owner(hwnd, EN_CHANGE, hwnd);
-            }
+        if changed && multiline { self.mle_changed(hwnd); } else {
+            self.repaint_control(hwnd);
+            if changed { self.notify_owner(hwnd, EN_CHANGE, hwnd); }
         }
         if filled { self.tab_on(hwnd); }
         true
@@ -1505,7 +1580,7 @@ impl Loader {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let Some(win) = wm.get_window(hwnd) else { return false };
             let Some(last) = win.listbox_items.len().checked_sub(1) else { return true };
-            let page = rows_of(win.cy, list_row_h(&wm, win)).max(1);
+            let page = wm.list_rows(win).max(1);
             let turned = match key { EditKey::PageUp => -(page as isize), EditKey::PageDown => page as isize, _ => 0 };
             let to = match (key, win.listbox_sel.cursor()) {
                 (EditKey::End, _) => last,
@@ -1518,7 +1593,9 @@ impl Loader {
             };
             // A page key turns the view by a page as well.
             if turned != 0 && let Some(win) = wm.get_window_mut(hwnd) {
+                let before = win.top_row;
                 win.top_row = listbox_top(win.top_row, last + 1, page).saturating_add_signed(turned).min((last + 1).saturating_sub(page));
+                wm.list_turned(hwnd, before);
             }
             to
         };
@@ -1552,17 +1629,19 @@ impl Loader {
                                  change: impl FnOnce(&mut ListSelection, ListMode) -> bool) -> bool {
         let changed = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            let row_h = match wm.get_window(hwnd) { Some(w) => list_row_h(&wm, w), None => return false };
+            let Some(rows) = wm.get_window(hwnd).map(|w| wm.list_rows(w)) else { return false };
             let Some(win) = wm.get_window_mut(hwnd) else { return false };
+            let before = win.top_row;
             let count = win.listbox_items.len();
             if show.is_some_and(|i| i >= count) {
                 return false;
             }
             if let Some(i) = show {
-                win.top_row = pm_edit::scroll_to_row(
-                    i, win.top_row, rows_of(win.cy, row_h), count);
+                win.top_row = pm_edit::scroll_to_row(i, win.top_row, rows, count);
             }
-            change(&mut win.listbox_sel, ListMode::from_style(win.style))
+            let changed = change(&mut win.listbox_sel, ListMode::from_style(win.style));
+            wm.list_turned(hwnd, before);
+            changed
         };
         // The cursor outline may have moved even when the selection did not.
         self.repaint_control(hwnd);
@@ -1614,6 +1693,7 @@ impl Loader {
             // a later item answered with the deleted one's handle).
             if index < win.item_handles.len() { win.item_handles.remove(index); }
             win.listbox_sel.removed(index);
+            win.list_view.widest = None;
             win.listbox_items.len()
         };
         self.repaint_control(hwnd);
@@ -1627,6 +1707,7 @@ impl Loader {
             let Some(win) = wm.get_window_mut(hwnd) else { return ApiResult::Normal(0) };
             win.listbox_items.clear();
             win.item_handles.clear();
+            win.list_view.widest = None;
             win.listbox_sel = ListSelection::default();
             win.top_row = 0;
         }
@@ -1678,7 +1759,7 @@ impl Loader {
     ///   `LSS_SUBSTRING` the whole text must match; without
     ///   `LSS_CASESENSITIVE` case is ignored.
     /// * `LM_SETTOPINDEX` / `LM_QUERYTOPINDEX`: the first visible item.
-    /// * `LM_SETITEMHEIGHT`: mp1 = height in pels.
+    /// * `LM_SETITEMHEIGHT`: mp1 = height in pels (`LM_SETITEMWIDTH`: `pm_listscroll.rs`).
     ///
     /// An index out of range, `LSS_PREFIX` with `LSS_SUBSTRING`, and a text
     /// that cannot be read answer `LIT_ERROR` (the queries) or FALSE.
@@ -1710,7 +1791,7 @@ impl Loader {
                     let mut wm = self.shared.window_mgr.lock_or_recover();
                     let Some(w) = wm.get_window_mut(hwnd) else { return ApiResult::Normal(0) };
                     match item(w) {
-                        Some(i) => { w.listbox_items[i] = text; true }
+                        Some(i) => { (w.listbox_items[i], w.list_view.widest) = (text, None); true }
                         None => false,
                     }
                 };
@@ -1752,19 +1833,20 @@ impl Loader {
                 let ok = {
                     let mut wm = self.shared.window_mgr.lock_or_recover();
                     let Some(w) = wm.get_window_mut(hwnd) else { return ApiResult::Normal(0) };
-                    match item(w) {
-                        Some(i) => { w.top_row = i; true }
-                        None => false,
-                    }
+                    let before = w.top_row;
+                    let to = item(w);
+                    if let Some(i) = to { w.top_row = i; }
+                    wm.list_turned(hwnd, before);
+                    to.is_some()
                 };
                 if ok { self.repaint_control(hwnd); }
                 ApiResult::Normal(ok as u32)
             }
-            // The wheel and fingers (it draws no scroll bar).
+            // The wheel and fingers (it draws no scroll bar for that way).
             WM_VSCROLL => {
                 let moved = {
                     let mut wm = self.shared.window_mgr.lock_or_recover();
-                    let Some((hidden, page)) = wm.get_window(hwnd).map(|w| (wm.list_rows_hidden(w), rows_of(w.cy, list_row_h(&wm, w)))) else {
+                    let Some((hidden, page)) = wm.get_window(hwnd).map(|w| (wm.list_rows_hidden(w), wm.list_rows(w))) else {
                         return ApiResult::Normal(0)
                     };
                     let Some(w) = wm.get_window_mut(hwnd) else { return ApiResult::Normal(0) };
@@ -1776,7 +1858,9 @@ impl Loader {
                         SB_PAGEDOWN => top + page.max(1),
                         _ => top,
                     }.min(hidden);
-                    std::mem::replace(&mut w.top_row, next) != next
+                    let before = std::mem::replace(&mut w.top_row, next);
+                    wm.list_turned(hwnd, before);
+                    before != next
                 };
                 if moved { self.repaint_control(hwnd); }
                 ApiResult::Normal(0)
@@ -1787,7 +1871,7 @@ impl Loader {
                 if w.listbox_items.is_empty() {
                     return ApiResult::Normal(LIT_NONE as u32);
                 }
-                ApiResult::Normal(listbox_top(w.top_row, w.listbox_items.len(), rows_of(w.cy, list_row_h(&wm, w))) as u32)
+                ApiResult::Normal(listbox_top(w.top_row, w.listbox_items.len(), wm.list_rows(w)) as u32)
             }
             LM_SETITEMHEIGHT => {
                 let h = (mp1 as i32).clamp(0, super::pm_owner::MAX_ITEM_HEIGHT);
@@ -1997,6 +2081,7 @@ pub(super) mod tests {
     fn fields_have_warp_3_borders() {
         let fx = fixture();
         let entry = fx.add(CLASS_ENTRYFIELD, ID_ENTRY, ENTRY_RECT, "");
+        fx.with(entry, |w| w.style |= ES_MARGIN);
         let ops = fx.paint(entry);
         let lines = |c: u32| ops.iter().filter(|o| matches!(o, DrawOp::Line { color, .. } if *color == c)).count();
         assert_eq!(lines(0x0080_8080), 4, "the dark ring: {ops:?}");
@@ -2534,7 +2619,7 @@ pub(super) mod tests {
         assert_eq!(fx.send(mle, MLM_UNDO, 0, 0), 0);
         assert_eq!(fx.text(mle), "");
         assert_eq!(mle_overflows(&fx, mle), [[MLFETL_TEXTBYTES, 2, 0, 0]]);
-        assert_eq!(fx.send(mle, MLM_QUERYUNDO, 0, 0), 1, "the undo step is kept");
+        assert_eq!(fx.send(mle, MLM_QUERYUNDO, 0, 0), MLM_CLEAR | 1 << 16, "the undo step is kept");
         // An entry field refuses a paste past its limit too.
         let ef = fx.add(CLASS_ENTRYFIELD, 77, (10, 100, 100, 20), "ab");
         fx.with(ef, |w| w.text_limit = 3);

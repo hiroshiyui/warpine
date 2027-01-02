@@ -22,7 +22,9 @@ mod pm_gpi_rules;
 mod pm_element;
 mod pm_error;
 mod pm_entry;
+mod pm_fieldtext;
 mod pm_listbox;
+mod pm_listscroll;
 mod pm_button;
 mod pm_owner;
 pub(crate) use pm_owner::{OwnerCall, OwnerCallKind};
@@ -89,6 +91,7 @@ mod pm_paint_style;
 mod pm_static;
 mod pm_helpview;
 mod pm_mle;
+mod pm_mlenotice;
 mod pm_query;
 mod pm_remote;
 mod pm_send;
@@ -1464,6 +1467,12 @@ impl Loader {
             return r;
         }
 
+        // A mouse message in an MLE's margin: its owner's first.
+        if (WM_MOUSEMOVE..=WM_BUTTON3DBLCLK).contains(&msg) && class_name == pm_controls::CLASS_MLE
+            && let Some(r) = self.mle_margin_message(hwnd, msg, (mp1, mp2)) {
+            return r;
+        }
+
         // The second press of a double click: a list box selects and tells
         // its owner LN_ENTER; every other built-in control treats it as a press.
         if msg == WM_BUTTON1DBLCLK {
@@ -1880,6 +1889,7 @@ impl Loader {
                 })
             }
 
+            MLM_SEARCH if class_name == pm_controls::CLASS_MLE => self.mle_search_message(hwnd, mp1, we_exec::message_pointer(2, mp2)),
             EM_SETREADONLY if class_name == pm_controls::CLASS_ENTRYFIELD => {
                 self.edit_set_read_only(hwnd, mp1 & 0xFFFF != 0)
             }
@@ -1895,7 +1905,7 @@ impl Loader {
 
             // The MLE's text messages (pm_mle.rs).
             MLM_QUERYCHANGED | MLM_SETCHANGED | MLM_QUERYUNDO | MLM_UNDO | MLM_RESETUNDO | MLM_QUERYTEXTLENGTH
-            | MLM_SETTEXTLIMIT | MLM_QUERYTEXTLIMIT | MLM_INSERT | MLM_DELETE | MLM_SEARCH
+            | MLM_SETTEXTLIMIT | MLM_QUERYTEXTLIMIT | MLM_INSERT | MLM_DELETE
             | MLM_SETIMPORTEXPORT | MLM_QUERYIMPORTEXPORT | MLM_FORMAT | MLM_IMPORT | MLM_EXPORT
             | MLM_QUERYFORMATTEXTLENGTH | MLM_QUERYFORMATLINELENGTH | MLM_QUERYSELTEXT | MLM_SETTABSTOP
             | MLM_QUERYTABSTOP | MLM_DISABLEREFRESH | MLM_ENABLEREFRESH | MLM_SETFORMATRECT | MLM_QUERYFORMATRECT
@@ -1949,6 +1959,11 @@ impl Loader {
             | LM_SETITEMHEIGHT | WM_VSCROLL if class_name == pm_controls::CLASS_LISTBOX => {
                 self.listbox_message(hwnd, msg, mp1, mp2)
             }
+
+            EM_SETINSERTMODE if class_name == pm_controls::CLASS_ENTRYFIELD => ApiResult::Normal(self.entry_set_insert_mode(hwnd, mp1 & 0xFFFF != 0)),
+
+            LM_SETITEMWIDTH if class_name == pm_controls::CLASS_LISTBOX => self.list_set_item_width(hwnd, mp1),
+            WM_HSCROLL if class_name == pm_controls::CLASS_LISTBOX => self.list_hscroll(hwnd, mp2),
 
             EM_SETTEXTLIMIT | EM_QUERYCHANGED | EM_QUERYFIRSTCHAR | EM_SETFIRSTCHAR
                 if class_name == pm_controls::CLASS_ENTRYFIELD => ApiResult::Normal(self.entry_message(hwnd, msg, mp1)),

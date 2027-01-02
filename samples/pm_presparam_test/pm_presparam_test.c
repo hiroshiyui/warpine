@@ -190,7 +190,7 @@ static void create_controls( void )
     sSysIcon  = control( WC_STATIC, "#11", SS_SYSICON | SS_AUTOSIZE, 370, 440, 0, 0, 5, NULL );
     sBitmap   = control( WC_STATIC, "#10", SS_BITMAP, 420, 440, 0, 0, 6, NULL );
     btn       = control( WC_BUTTON, "Button", BS_PUSHBUTTON, 10, 340, 80, 30, 7, NULL );
-    entry     = control( WC_ENTRYFIELD, "Entry", 0, 100, 340, 120, 24, 8, NULL );
+    entry     = control( WC_ENTRYFIELD, "Entry", ES_MARGIN, 100, 340, 120, 24, 8, NULL );
     group     = control( WC_STATIC, "Group", SS_GROUPBOX, 240, 300, 200, 80, 9, NULL );
     set_rgb( sFgRect, PP_FOREGROUNDCOLOR, 0x000000FF );
     set_rgb( sHalftone, PP_FOREGROUNDCOLOR, 0x00000000 );

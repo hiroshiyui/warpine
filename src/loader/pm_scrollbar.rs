@@ -112,6 +112,12 @@ impl ScrollBarState {
         self.pos = pos.clamp(self.first, self.last);
     }
 
+    /// The `SBCDATA` that says this; sizes of 0 for a square slider.
+    pub fn control_data(&self) -> Vec<u8> {
+        let (visible, total) = self.thumb_size.unwrap_or_default();
+        [SBCDATA_SIZE as u16, 0, self.first as u16, self.last as u16, self.pos as u16, visible, total].iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+
     /// Whether the scroll bar can be used: it has a range, and the visible
     /// part (`SBM_SETTHUMBSIZE`) is less than the whole.
     pub fn enabled(&self) -> bool {
@@ -292,9 +298,11 @@ impl Loader {
         let Some(cb) = self.read_at::<u16>(pctl) else { return };
         let (Some(first), Some(last), Some(pos)) =
             (read(SBCDATA_POS_FIRST), read(SBCDATA_POS_LAST), read(SBCDATA_POS_THUMB)) else { return };
-        let size = if cb as u32 >= SBCDATA_SIZE {
-            // A total of 0 sets no thumb size (TODO(unverified): the
-            // references do not say what zeroed SBCDATA sizes mean).
+        // The styles say that the two sizes are there.
+        let sized = self.shared.window_mgr.lock_or_recover().get_window(hwnd)
+            .is_some_and(|w| w.style & (SBS_THUMBSIZE | SBS_AUTOSIZE) != 0);
+        let size = if sized && cb as u32 >= SBCDATA_SIZE {
+            // (None for a total of 0.)
             read(SBCDATA_C_VISIBLE).zip(read(SBCDATA_C_TOTAL))
                 .filter(|&(_, t)| t != 0)
                 .map(|(v, t)| (v as u16, t as u16))
@@ -721,6 +729,25 @@ mod tests {
         assert_eq!(f.send(f.vbar, SBM_SETTHUMBSIZE, (100 << 16) | 25, 0), 1);
         let wm = f.loader.shared.window_mgr.lock_or_recover();
         assert_eq!(wm.get_window(f.vbar).unwrap().scrollbar.thumb_size, Some((25, 100)));
+    }
+
+    #[test]
+    fn the_styles_say_that_the_data_has_sizes() {
+        let f = fixture();
+        const AT: u32 = 0x3000;
+        let data = [14u16, 0, 0, 10, 2, 5, 20].map(u16::to_le_bytes).concat();
+        f.loader.guest_write_bytes(AT, &data).unwrap();
+        for (style, size) in [(0, None), (SBS_THUMBSIZE, Some((5, 20))), (SBS_AUTOSIZE, Some((5, 20)))] {
+            let state = || f.loader.shared.window_mgr.lock_or_recover().get_window(f.vbar).unwrap().scrollbar.clone();
+            {
+                let mut wm = f.loader.shared.window_mgr.lock_or_recover();
+                let w = wm.get_window_mut(f.vbar).unwrap();
+                (w.style, w.scrollbar) = (WS_VISIBLE | SBS_VERT | style, ScrollBarState::default());
+            }
+            f.loader.scrollbar_init(f.vbar, GuestPtr::narrow(AT));
+            let s = state();
+            assert_eq!((s.first, s.last, s.pos, s.thumb_size), (0, 10, 2, size), "{style:#x}");
+        }
     }
 
     #[test]

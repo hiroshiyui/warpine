@@ -479,7 +479,7 @@ impl super::Loader {
             // CS_CLIPCHILDREN & co. are window styles too (pm_paint_style.rs).
             let class_style = wm.class_window_style(&class_name);
             if let Some(win) = wm.get_window_mut(h) {
-                win.text = text;
+                win.text = if class_name == super::pm_controls::CLASS_MLE { super::pm_mle::joined(&text) } else { text };
                 win.x = x; win.y = y;
                 win.cx = cx; win.cy = cy;
                 win.id = id;

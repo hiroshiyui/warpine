@@ -64,6 +64,7 @@
 
 static HWND frame = NULLHANDLE, client = NULLHANDLE, mle = NULLHANDLE;
 static char file_name[CCHMAXPATH] = "";
+static BOOL unix_lines = FALSE;   /* the file ends its lines with LF alone, and keeps doing so */
 static char find_text[256] = "";
 static char replace_text[256] = "";
 static BOOL find_case = FALSE;
@@ -170,7 +171,7 @@ static HWND tool_button( USHORT id )
 static void update_undo( void )
 {
     HWND menu = WinWindowFromID( frame, FID_MENU );
-    BOOL can_undo = (BOOL)LONGFROMMR( WinSendMsg( mle, MLM_QUERYUNDO, 0, 0 ) );
+    BOOL can_undo = SHORT2FROMMR( WinSendMsg( mle, MLM_QUERYUNDO, 0, 0 ) ) != 0;
     BOOL can_redo = (BOOL)LONGFROMMR( WinSendMsg( mle, MLM_WRPQUERYREDO, 0, 0 ) );
     WinEnableMenuItem( menu, IDM_UNDO, can_undo );
     WinEnableMenuItem( menu, IDM_REDO, can_redo );
@@ -632,6 +633,7 @@ static BOOL load_file( const char *name )
             return( FALSE );
         }
     }
+    unix_lines = strchr( text, '\n' ) != NULL && strstr( text, "\r\n" ) == NULL;
     WinSetWindowText( mle, text );
     free( text );
     WinSendMsg( mle, MLM_SETSEL, 0, 0 );
@@ -641,6 +643,16 @@ static BOOL load_file( const char *name )
     update_title();
     add_recent( file_name );
     return( TRUE );
+}
+
+/* The CR LFs of `text` made LFs: its length then. */
+static size_t drop_crs( char *text )
+{
+    const char *from = text;
+    char       *to = text;
+    for( ; *from; from++ ) if( from[0] != '\r' || from[1] != '\n' ) *to++ = *from;
+    *to = '\0';
+    return( (size_t)( to - text ) );
 }
 
 /* ---- Printing ---- */
@@ -767,6 +779,7 @@ static BOOL save_file( const char *name )
     if( !text ) return( FALSE );
     WinQueryWindowText( mle, len + 1, text );
     size = (size_t)len;
+    if( unix_lines ) size = drop_crs( text );
     {
         size_t lost;
         if( !recode( &text, &size, TRUE, &lost ) ) {
@@ -1015,6 +1028,7 @@ static void command( USHORT id )
     case IDM_NEW:
         if( !may_discard() ) return;
         WinSetWindowText( mle, "" );
+        unix_lines = FALSE;
         WinSendMsg( mle, MLM_SETCHANGED, MPFROMSHORT( FALSE ), 0 );
         reset_undo();
         file_name[0] = '\0';

@@ -9372,6 +9372,14 @@ fn gui_pm_asked_test_asks_the_windows() {
 pub(crate) const ASKED_STEPS: &str = "1500 key f10\n1700 key left\n2000 key right\n2300 key enter\n\
     2700 key f10\n2900 key right\n3100 key right\n3400 key left\n3700 key enter\n9000 quit\n";
 
+/// pm_fields_test (ADR-0249): list boxes that scroll sideways, overtyping,
+/// the characters an entry field takes, what an MLE asks its owner and can
+/// undo, the styles of scroll bars and spin buttons.
+#[test]
+fn gui_pm_fields_test_tells_and_takes() {
+    assert_sample_checks_pass("samples/pm_fields_test/pm_fields_test.exe", "pm_fields_test", 45);
+}
+
 /// pm_journal_test (ADR-0249): what WinGetPhysKeyState and
 /// WinQueryQueueStatus tell is recorded and played, and the buttons of the
 /// mouse are mapped.

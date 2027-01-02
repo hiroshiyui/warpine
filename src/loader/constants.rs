@@ -490,6 +490,9 @@ pub const LIT_CURSOR: i32 = -4;
 pub const LS_MULTIPLESEL: u32 = 0x0001;
 /// List box style: Shift selects ranges and Ctrl+click toggles items.
 pub const LS_EXTENDEDSEL: u32 = 0x0010;
+/// The items scroll sideways; a part of an item is shown (`pm_listscroll.rs`).
+pub const LS_HORZSCROLL:  u32 = 0x0008;
+pub const LS_NOADJUSTPOS: u32 = 0x0004;
 /// "No item": `LM_QUERYSELECTION` result and `LM_SELECTITEM` deselect-all index.
 pub const LIT_NONE:  i32 = -1;
 /// `LM_QUERYSELECTION` start index meaning "search from the first item".
@@ -561,7 +564,15 @@ pub const EM_SETREADONLY:   u32 = 0x014b;
 /// The first and last `EM_*` message.
 pub const EM_QUERYCHANGED:  u32 = 0x0140;
 pub const EM_SETINSERTMODE: u32 = 0x014c;
-/// mp1 = maximum number of characters (`EM_SETTEXTLIMIT`); returns TRUE.
+/// The insert mode was changed with the Insert key (`pm_fieldtext.rs`).
+pub const EN_INSERTMODETOGGLE: u32 = 0x0040;
+/// Which characters an entry field takes (`pm_fieldtext.rs`).
+#[cfg(test)]
+pub const ES_ANY:   u32 = 0x0000;
+pub const ES_SBCS:  u32 = 0x1000;
+pub const ES_DBCS:  u32 = 0x2000;
+pub const ES_MIXED: u32 = 0x3000;
+/// mp1 = the most bytes of text (`EM_SETTEXTLIMIT`); returns TRUE.
 pub const EM_SETTEXTLIMIT: u32 = 0x0143;
 /// Entry field styles: text alignment (`ES_LEFT` is 0).
 pub const ES_LEFT: u32 = 0;
@@ -583,6 +594,7 @@ pub const LM_QUERYTOPINDEX:       u32 = 0x016d;
 /// mp1 = `PLBOXINFO`, mp2 = an array of string pointers, or NULL for empty
 /// items; returns how many were inserted.
 pub const LM_INSERTMULTITEMS:     u32 = 0x016f;
+pub const LM_SETITEMWIDTH:        u32 = 0x0660;
 /// `LM_*` error results.
 pub const LIT_ERROR: i32 = -3;
 pub const LIT_MEMERROR: i32 = -2;
@@ -920,6 +932,25 @@ pub const MLN_HSCROLL:   u32 = 0x0006;
 pub const MLN_CHANGE:    u32 = 0x0007;
 pub const MLN_SETFOCUS:  u32 = 0x0008;
 pub const MLN_KILLFOCUS: u32 = 0x0009;
+/// A mouse message in a margin; mp2 points to an `MLEMARGSTRUCT`.
+pub const MLN_MARGIN:    u32 = 0x000A;
+/// `MLM_SEARCH` came to the point mp2.
+pub const MLN_SEARCHPAUSE: u32 = 0x000B;
+/// A text longer than an MLE holds was refused.
+pub const MLN_MEMERROR:  u32 = 0x000C;
+/// A change is too large to be undone.
+pub const MLN_UNDOOVERFLOW: u32 = 0x000D;
+/// A Cut or Copy failed; mp2 the reason (`MLFCPBD_*`).
+pub const MLN_CLPBDFAIL: u32 = 0x000F;
+/// More text than the clipboard takes; any other failure. No public header
+/// has their numbers: Warpine's own.
+pub const MLFCPBD_TOOMUCHTEXT: u32 = 1;
+pub const MLFCPBD_CLPBDERROR:  u32 = 2;
+// MLEMARGSTRUCT.afMargins.
+pub const MLFMARGIN_LEFT:   u32 = 1;
+pub const MLFMARGIN_BOTTOM: u32 = 2;
+pub const MLFMARGIN_RIGHT:  u32 = 3;
+pub const MLFMARGIN_TOP:    u32 = 4;
 // MLEOVERFLOW.afErrInd: what an MLN_OVERFLOW was caused by.
 /// The window's resizing (a format rectangle following the window).
 pub const MLFEFR_RESIZE:    u32 = 0x01;

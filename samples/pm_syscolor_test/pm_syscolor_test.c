@@ -183,7 +183,7 @@ int main( void )
     sbc.posThumb = 0;
     sbc.cVisible = 2;
     sbc.cTotal = 12;
-    scroll = WinCreateWindow( client, WC_SCROLLBAR, "", WS_VISIBLE | SBS_VERT, 375, 40, 18, 170,
+    scroll = WinCreateWindow( client, WC_SCROLLBAR, "", WS_VISIBLE | SBS_VERT | SBS_THUMBSIZE, 375, 40, 18, 170,
                               client, HWND_TOP, ID_SCROLL, &sbc, NULL );
     WinSetFocus( HWND_DESKTOP, list );
     change_colours();

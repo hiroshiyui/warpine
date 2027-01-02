@@ -17,7 +17,8 @@
 //! control, before the API's result reaches the caller.
 //!
 //! * `WM_MEASUREITEM` (list box): mp1 = list box id, mp2 = item index; the
-//!   low word of the result is the item height (0 keeps the system font's).
+//!   low word of the result is the item height (0 keeps the system font's), the
+//!   high word the width when the list scrolls sideways (`LS_HORZSCROLL`).
 //!   Sent when an item is inserted (the reference: "when items are inserted
 //!   or deleted"; Warpine sends it on insertion only, and once for a burst
 //!   of insertions not yet drawn).
@@ -834,14 +835,14 @@ impl Loader {
         }
         match call.kind {
             OwnerCallKind::MeasureList { .. } => {
-                let h = result as u16 as i16 as i32;
-                if h > 0 {
-                    let changed = self.shared.window_mgr.lock_or_recover().get_window_mut(call.control)
-                        .map(|w| std::mem::replace(&mut w.item_height, h.min(MAX_ITEM_HEIGHT)) != w.item_height);
-                    if changed == Some(true) {
-                        self.repaint_control(call.control);
-                    }
-                }
+                let (h, width) = (i32::from(result as u16 as i16), i32::from((result >> 16) as u16 as i16));
+                let changed = self.shared.window_mgr.lock_or_recover().get_window_mut(call.control).map(|w| {
+                    let before = (w.item_height, w.list_view.item_width);
+                    if h > 0 { w.item_height = h.min(MAX_ITEM_HEIGHT); }
+                    if width > 0 && w.list_view.bar != 0 { w.list_view.item_width = width; }
+                    before != (w.item_height, w.list_view.item_width)
+                });
+                if changed == Some(true) { self.repaint_control(call.control); }
             }
             OwnerCallKind::DrawListItem { index } => {
                 let (frame, rect) = {

@@ -68,6 +68,9 @@ fn sort_all(win: &mut OS2Window, order: &Collation, descending: bool) {
 fn insert_at(win: &mut OS2Window, at: usize, texts: Vec<String>) {
     let n = texts.len();
     if at < win.item_handles.len() { win.item_handles.splice(at..at, std::iter::repeat_n(0, n)); }
+    if let Some((face, widest)) = &mut win.list_view.widest {
+        *widest = texts.iter().map(|t| crate::gui::font::text_width(t, *face)).fold(*widest, i32::max);
+    }
     win.listbox_items.splice(at..at, texts);
     win.listbox_sel.inserted(at, n);
 }

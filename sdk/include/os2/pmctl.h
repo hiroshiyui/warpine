@@ -524,6 +524,18 @@ typedef struct _MLEOVERFLOW {
     LONG  pixHorzOver;
     LONG  pixVertOver;
 } MLEOVERFLOW, *POVERFLOW;
+/* MLN_MARGIN (mp2) and MLN_CLPBDFAIL (mp2; the values are Warpine's own). */
+#define MLFMARGIN_LEFT     1
+#define MLFMARGIN_BOTTOM   2
+#define MLFMARGIN_RIGHT    3
+#define MLFMARGIN_TOP      4
+typedef struct _MLEMARGSTRUCT {
+    USHORT afMargins;
+    USHORT usMouMsg;
+    IPT    iptNear;
+} MLEMARGSTRUCT, *PMARGSTRUCT;
+#define MLFCPBD_TOOMUCHTEXT 1
+#define MLFCPBD_CLPBDERROR  2
 #define SBM_SETSCROLLBAR   0x01A0
 #define SBM_SETPOS         0x01A1
 #define SBM_QUERYPOS       0x01A2

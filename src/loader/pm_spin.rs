@@ -27,9 +27,9 @@
 //! (the field's `ES_LEFT` / `ES_RIGHT` / `ES_CENTER`), `SPBS_PADWITHZEROS`
 //! (numbers padded with zeros to the text limit, `SPBM_SETTEXTLIMIT`, at
 //! most 11 characters),
-//! `SPBS_FASTSPIN` (a held arrow steps twice as far every
-//! `FAST_SPIN_REPEATS` repeats, up to `FAST_SPIN_MAX_STEP` — Warpine's
-//! own rates). `SPBS_NOBORDER` is accepted and not drawn differently.
+//! `SPBS_FASTSPIN` (a held arrow steps twice as far every two seconds: "the
+//! speed doubles every two seconds"). `SPBS_NOBORDER`: its field has no
+//! border (`pm_fieldtext.rs`).
 //!
 //! Notifications (`WM_CONTROL` to the owner, from the spin button):
 //! `SPBN_UPARROW` / `SPBN_DOWNARROW` when an arrow is pressed or Up / Down
@@ -58,10 +58,17 @@ const MAX_PADDED: usize = 11;
 /// `SPBCDATA` before its pointer: cbSize, ulTextLimit, lLowerLimit,
 /// lUpperLimit, idMasterSpb.
 const SPBCDATA_FIELDS_SIZE: usize = 20;
-/// `SPBS_FASTSPIN`: repeats of a held arrow before its step doubles.
-const FAST_SPIN_REPEATS: u32 = 10;
-/// `SPBS_FASTSPIN`: the largest step of a held arrow.
-const FAST_SPIN_MAX_STEP: i64 = 64;
+/// `SPBS_FASTSPIN`: the milliseconds a held arrow's step takes to double.
+const FAST_SPIN_DOUBLES_MS: u32 = 2000;
+/// The most often it doubles: past every number there is.
+const FAST_SPIN_MAX_DOUBLES: u32 = 32;
+
+/// The step of an arrow held for `repeats` repeats, the first after `first`
+/// and each other after `rate` milliseconds, with `SPBS_FASTSPIN`.
+fn fast_step(repeats: u32, first: u32, rate: u32) -> i64 {
+    let held = repeats.saturating_sub(1).saturating_mul(rate).saturating_add(first);
+    1 << (held / FAST_SPIN_DOUBLES_MS).min(FAST_SPIN_MAX_DOUBLES)
+}
 
 /// The values of a spin button.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -586,21 +593,19 @@ impl Loader {
     /// `WM_TIMER(TID_SCROLL)`: a held arrow repeats while the pointer is on
     /// it, faster and faster with `SPBS_FASTSPIN`.
     fn spin_repeat(&self, hwnd: u32, style: u32, size: (i32, i32)) -> bool {
-        let (held, at, repeats) = {
+        let (held, at, step) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             if wm.pressed_control != hwnd { return false; }
             let at = wm.drag_pointer;
             let Some(s) = wm.spin_state_mut(hwnd) else { return false };
             let Some(held) = s.held else { return false };
-            s.repeats += 1;
-            (held, at, s.repeats)
+            s.repeats = s.repeats.saturating_add(1);
+            let repeats = s.repeats;
+            (held, at, if style & SPBS_FASTSPIN != 0 { fast_step(repeats, wm.first_scroll_rate_ms, wm.scroll_rate_ms) } else { 1 })
         };
         if Self::arrow_at(style, size, at) != Some(held) {
             return false;
         }
-        let step = if style & SPBS_FASTSPIN != 0 {
-            (1i64 << (repeats / FAST_SPIN_REPEATS).min(6)).min(FAST_SPIN_MAX_STEP)
-        } else { 1 };
         let target = self.spin_target(hwnd);
         self.spin_arrow(hwnd, target, held, step);
         true
@@ -992,6 +997,31 @@ mod tests {
         assert_eq!(notes.last().map(|n| n.1), Some(SPBN_ENDSPIN));
         fx.send(spin, WM_BUTTON1DOWN, pos(95, 3), 0);
         assert_eq!(fx.text(spin), "2", "the down arrow");
+    }
+
+    /// `SPBS_FASTSPIN`: "the speed doubles every two seconds".
+    #[test]
+    fn a_fast_spin_doubles_every_two_seconds() {
+        assert_eq!([1, 17, 18, 37, 38, 58].map(|n| fast_step(n, 300, 100)), [1, 1, 2, 2, 4, 8].map(i64::from));
+        assert_eq!(fast_step(u32::MAX, 300, 100), 1 << FAST_SPIN_MAX_DOUBLES);
+        let fx = fixture();
+        let (spin, _) = fx.spin(SPBS_MASTER | SPBS_FASTSPIN, 1);
+        fx.send(spin, SPBM_SETLIMITS, 1000, 0);
+        fx.send(spin, WM_BUTTON1DOWN, pos(95, 18), 0);
+        fx.loader.shared.window_mgr.lock_or_recover().spin_state_mut(spin).unwrap().repeats = 100_000;
+        (1..3).for_each(|_| { fx.send(spin, WM_TIMER, TID_SCROLL, 0); });
+        assert_ne!(fx.text(spin), "3", "further than one at a time");
+    }
+
+    /// `SPBS_NOBORDER`: "suppresses drawing a border".
+    #[test]
+    fn a_spin_button_without_a_border() {
+        let fx = fixture();
+        let border = |style: u32| {
+            let (_, field) = fx.spin(SPBS_MASTER | style, 1);
+            fx.loader.shared.window_mgr.lock_or_recover().has_field_border(field)
+        };
+        assert_eq!((border(0), border(SPBS_NOBORDER)), (true, false));
     }
 
     #[test]

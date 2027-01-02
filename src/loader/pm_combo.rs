@@ -143,13 +143,14 @@ impl WindowManager {
         self.layout_combo(hwnd);
     }
 
-    /// Create the parts of a new combination box, spin button or MLE
+    /// Create the parts of a new combination box, spin button, list box or MLE
     /// `hwnd` (nothing for other windows).
     pub fn build_combo_or_spin(&mut self, hwnd: u32) {
         match self.get_window(hwnd).map(|w| w.class_name.as_str()) {
             Some(CLASS_COMBOBOX) => self.build_combo(hwnd),
             Some(super::pm_spin::CLASS_SPINBUTTON) => self.build_spin(hwnd),
             Some(super::pm_controls::CLASS_MLE) => self.build_mle_bars(hwnd),
+            Some(super::pm_controls::CLASS_LISTBOX) => self.build_list_bar(hwnd),
             _ => {}
         }
     }
@@ -382,7 +383,9 @@ impl Loader {
         if e.edit_caret != typed || e.edit_anchor != typed { return; }
         let Some(rest) = l.listbox_items.iter().find_map(|t| rest_of(t, &e.text)) else { return };
         let len = typed + rest.chars().count();
-        if len == typed || (e.text_limit > 0 && len > e.text_limit) { return; }
+        let cp = wm.queue_codepage(entry).unwrap_or_default();
+        let fits = || e.text_limit == 0 || super::pm_fieldtext::size(e.style, e.text.chars().chain(rest.chars()), cp) <= e.text_limit;
+        if len == typed || !fits() { return; }
         let rest = rest.to_string();
         if let Some(e) = wm.get_window_mut(entry) {
             e.text.push_str(&rest);

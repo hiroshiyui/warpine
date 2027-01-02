@@ -114,6 +114,14 @@ static char *load_text( void )
     return out;
 }
 
+/* The text as the MLE counts it, a line break as one character. */
+static void join_line_breaks( void )
+{
+    char *from = text, *to = text;
+    for( ; *from; from++ ) if( *from != '\r' ) *to++ = *from;
+    *to = '\0';
+}
+
 /* The line (counted from 0) that offset `at` is in: the line breaks before it. */
 static LONG hard_line_of( LONG at )
 {
@@ -122,11 +130,11 @@ static LONG hard_line_of( LONG at )
     return n;
 }
 
-/* The length of the line starting at `at`, without its CR LF. */
+/* The length of the line starting at `at`, without its break. */
 static LONG hard_line_len( LONG at )
 {
     LONG n = 0;
-    while( text[at + n] && text[at + n] != '\r' ) n++;
+    while( text[at + n] && text[at + n] != '\n' ) n++;
     return n;
 }
 
@@ -140,23 +148,23 @@ static void line_checks( void )
 {
     LONG len = (LONG)strlen( text );
     LONG lines = hard_line_of( len ) + 1;
-    LONG a30 = offset_of( "Article 30\r" );
-    LONG a15 = offset_of( "Article 15\r" );
-    LONG body30 = a30 + (LONG)strlen( "Article 30\r\n\r\n" );
+    LONG a30 = offset_of( "Article 30\n" );
+    LONG a15 = offset_of( "Article 15\n" );
+    LONG body30 = a30 + (LONG)strlen( "Article 30\n\n" );
     LONG l30 = hard_line_of( a30 );
     LONG preamble = offset_of( "Whereas recognition" );
     LONG wrapped_lines, row, row_start;
 
-    at_article1 = offset_of( "Article 1\r" );
+    at_article1 = offset_of( "Article 1\n" );
     check( "the text loaded", text != NULL && len > 10000, TRUE );
     check( "MLM_QUERYTEXTLENGTH: all of it", SEND( MLM_QUERYTEXTLENGTH, 0, 0 ), len );
     check( "MLM_QUERYLINECOUNT: one per line", SEND( MLM_QUERYLINECOUNT, 0, 0 ), lines );
     check( "MLM_CHARFROMLINE: Article 30", SEND( MLM_CHARFROMLINE, l30, 0 ), a30 );
     check( "MLM_LINEFROMCHAR: within its title", SEND( MLM_LINEFROMCHAR, a30 + 3, 0 ), l30 );
-    check( "MLM_QUERYLINELENGTH: the title and CR LF", SEND( MLM_QUERYLINELENGTH, a30, 0 ),
-           (LONG)strlen( "Article 30" ) + 2 );
+    check( "MLM_QUERYLINELENGTH: the title and its break", SEND( MLM_QUERYLINELENGTH, a30, 0 ),
+           (LONG)strlen( "Article 30" ) + 1 );
     check( "MLM_QUERYLINELENGTH: a long line, from a point in it", SEND( MLM_QUERYLINELENGTH, body30 + 10, 0 ),
-           hard_line_len( body30 ) - 10 + 2 );
+           hard_line_len( body30 ) - 10 + 1 );
     SEND( MLM_SETSEL, a15, a15 );
     check( "MLM_LINEFROMCHAR(-1): the cursor's line", SEND( MLM_LINEFROMCHAR, -1, 0 ), hard_line_of( a15 ) );
 
@@ -247,6 +255,7 @@ int main( void )
     text = load_text();
     if( text ) {
         WinSetWindowText( mle, text );
+        join_line_breaks();
         line_checks();
     }
     WinSetFocus( HWND_DESKTOP, mle );

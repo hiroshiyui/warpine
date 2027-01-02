@@ -55,8 +55,8 @@ pub(super) fn is_desktop(hwnd: u32) -> bool {
 }
 
 /// The control data of window `w`, as it was created with: a slider's
-/// `SLDCDATA` or a value set's `VSCDATA` (without pointers, so alike at both
-/// widths).
+/// `SLDCDATA` or a value set's `VSCDATA`; a scroll bar's `SBCDATA` as it
+/// stands (all without pointers, so alike at both widths).
 fn control_data(w: &super::pm_types::OS2Window) -> Option<Vec<u8>> {
     let data = |size: usize, words: &[u16]| {
         let mut b = (size as u32).to_le_bytes().to_vec();
@@ -67,6 +67,7 @@ fn control_data(w: &super::pm_types::OS2Window) -> Option<Vec<u8>> {
         let [a, b] = s.scales;
         return Some(data(SLDCDATA_SIZE, &[a.increments, a.spacing, b.increments, b.spacing]));
     }
+    if w.class_name == super::pm_scrollbar::CLASS_SCROLLBAR { return Some(w.scrollbar.control_data()); }
     w.valueset.as_ref().map(|v| data(VSCDATA_SIZE, &[v.rows, v.cols]))
 }
 
@@ -717,7 +718,8 @@ impl super::Loader {
         let process_cp = self.process_codepage();
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let target = wm.text_window(hwnd);
-        let text = wm.get_window(target).map_or_else(|| text.clone(), |w| super::pm_entry::within_limit(w, &text));
+        let cp = wm.queue_codepage(target).unwrap_or(process_cp);
+        let text = wm.get_window(target).map_or_else(|| text.clone(), |w| super::pm_entry::within_limit(w, &text, cp));
         // A FCF_TASKLIST frame's switch entry follows its title (PM Guide:
         // the Window List shows the frame's title; round five P2).
         // The frame named, not its title bar the text goes to.
@@ -1008,6 +1010,12 @@ mod tests {
             assert_eq!(ask(h, WPM_CTLDATA, n - 1, out), (Some(0), WPM_CTLDATA, n - 1), "a buffer too small");
             assert_eq!(ask(h, WPM_CTLDATA, n, 0).0, Some(0), "no buffer");
         }
+        // A scroll bar's as it stands: the range, the position, the sizes.
+        let bar = make("WC_SCROLLBAR", &[]);
+        loader.shared.window_mgr.lock_or_recover().get_window_mut(bar).unwrap().scrollbar =
+            super::super::pm_scrollbar::ScrollBarState { pos: 3, first: 1, last: 9, thumb_size: Some((5, 20)), held: None };
+        assert_eq!(ask(bar, WPM_CTLDATA | WPM_CBCTLDATA, SBCDATA_SIZE, out), (Some(1), 0, SBCDATA_SIZE));
+        assert_eq!(loader.guest_read_bytes(out, SBCDATA_SIZE as usize).unwrap(), [14, 0, 0, 0, 1, 0, 9, 0, 3, 0, 5, 0, 20, 0]);
         let dial = make("WC_CIRCULARSLIDER", &[]);
         assert_eq!(ask(dial, WPM_CCHTEXT, 0, 0), (Some(1), WPM_CCHTEXT, 0));
         loader.guest_write_bytes(out, b"Dial").unwrap();

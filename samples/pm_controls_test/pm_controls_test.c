@@ -89,7 +89,7 @@ MRESULT EXPENTRY ClientWndProc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
             hwnd, HWND_TOP, ID_BUTTON, NULL, NULL);
 
         g_hwndEntry = WinCreateWindow(hwnd, WC_ENTRYFIELD, "initial text",
-            WS_VISIBLE | ES_AUTOSCROLL, 10, 200, 200, 25,
+            WS_VISIBLE | ES_MARGIN | ES_AUTOSCROLL, 10, 200, 200, 25,
             hwnd, HWND_TOP, ID_ENTRY, NULL, NULL);
 
         g_hwndScroll = WinCreateWindow(hwnd, WC_SCROLLBAR, NULL,

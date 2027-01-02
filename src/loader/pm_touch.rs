@@ -104,7 +104,7 @@ impl WindowManager {
 
     /// The rows of list box `w` that its box has no room for.
     pub(super) fn list_rows_hidden(&self, w: &OS2Window) -> usize {
-        w.listbox_items.len().saturating_sub(pm_controls::rows_of(w.cy, pm_controls::list_row_h(self, w)))
+        w.listbox_items.len().saturating_sub(self.list_rows(w))
     }
 
     /// The point a tap at desktop point `(x, y)` means: on the nearest

@@ -8,8 +8,13 @@
 //!   it replaces.
 //! * `MLM_QUERYUNDO` / `MLM_UNDO` / `MLM_RESETUNDO`: one level of undo.
 //!   `MLM_UNDO` puts back the text and selection from before the last
-//!   change; undoing again redoes it. Characters typed one after another are
-//!   one change.
+//!   change, or the font or colour; undoing again redoes it. Characters
+//!   typed one after another are one change. `MLM_QUERYUNDO` names the
+//!   change in its low word, and whether it is to be undone (TRUE) or redone
+//!   in its high one. Changes of no name there get the nearest (Warpine's
+//!   own): `MLM_INSERT` `WM_CHAR`, `MLM_DELETE` `MLM_CLEAR`, `MLM_IMPORT` and
+//!   `MLFSEARCH_CHANGEALL` `MLM_PASTE`. A change whose text and its redo's
+//!   are more than `MAX_UNDO_BYTES` cannot be undone: `MLN_UNDOOVERFLOW`.
 //! * Warpine's own (ADR-0174, `<os2/warpine.h>`): `MLM_WRPSETUNDOLEVELS`
 //!   (mp1 the levels, 1 to `MAX_UNDO_LEVELS`; returns the previous) keeps a
 //!   history of that many changes: `MLM_UNDO` then steps back one change at
@@ -18,11 +23,16 @@
 //!   could be redone. `MLM_WRPQUERYUNDOLEVELS` gives the levels. The history
 //!   keeps at most `MAX_UNDO_BYTES` of text; the oldest changes go first. One
 //!   level, the default, is OS/2's undo above.
+//! * A line break is one character, an LF, whatever it came as, and counts
+//!   as one in every insertion point, length and limit. It is CR LF in the
+//!   window's text, `CF_TEXT` and the formats that say so. (A CR LF that
+//!   came with `MLFIE_NOTRANS` stays two characters: text imported in that
+//!   format "can be recovered in exactly the same form on export".)
 //! * `MLM_QUERYTEXTLENGTH`: the text's length in bytes of the window's
-//!   codepage, line ends as stored.
-//! * `MLM_SETTEXTLIMIT` / `MLM_QUERYTEXTLIMIT`: the most characters the
-//!   text may hold (0: no limit, Warpine's default). Typing stops at it;
-//!   one below the text is refused with the characters over it.
+//!   codepage.
+//! * `MLM_SETTEXTLIMIT` / `MLM_QUERYTEXTLIMIT`: the most bytes the text may
+//!   have (0: no limit, Warpine's default). Typing stops at it; one below
+//!   the text is refused with the bytes over it.
 //! * `MLM_INSERT`: the NUL-terminated text at mp1 replaces the selection;
 //!   the result is the number of bytes inserted. Past the limit nothing is.
 //! * `MLM_DELETE`: mp2 characters from insertion point mp1 go; the result
@@ -170,17 +180,33 @@ pub const MAX_UNDO_LEVELS: usize = 1000;
 /// the oldest changes go first (ADR-0174).
 pub const MAX_UNDO_BYTES: usize = 64 << 20;
 
+/// The presentation parameters `MLM_SETFONT` and the colour messages set.
+const LOOK: [u32; 5] =
+    [PP_FONTNAMESIZE, PP_FOREGROUNDCOLOR, PP_FOREGROUNDCOLORINDEX, PP_BACKGROUNDCOLOR, PP_BACKGROUNDCOLORINDEX];
+
+/// An MLE's own values of [`LOOK`].
+type Look = [Option<Vec<u8>>; LOOK.len()];
+
 /// The text and selection before a change.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Snapshot {
     text: String,
     anchor: usize,
     caret: usize,
+    /// The font and colours, before a change of those.
+    look: Option<Look>,
+    /// The change, as `MLM_QUERYUNDO` names it.
+    op: u32,
 }
 
 impl Snapshot {
     pub fn of(win: &OS2Window) -> Snapshot {
-        Snapshot { text: win.text.clone(), anchor: win.edit_anchor, caret: win.edit_caret }
+        Snapshot { text: win.text.clone(), anchor: win.edit_anchor, caret: win.edit_caret, look: None, op: 0 }
+    }
+
+    /// [`Self::of`] with the font and colours.
+    fn with_look(win: &OS2Window) -> Snapshot {
+        Snapshot { look: Some(LOOK.map(|id| win.pres_params.get(id).map(<[u8]>::to_vec))), ..Snapshot::of(win) }
     }
 }
 
@@ -245,15 +271,39 @@ pub struct MleState {
     /// The character the last key gave whose bytes came one by one
     /// (codepage 1208): its last byte alone does not make it again.
     pub typed: Option<char>,
+    /// The last change was undone, with one level: undoing redoes it.
+    undone: bool,
+    /// A change could not be kept to be undone, until the owner is told.
+    pub undo_lost: bool,
+    /// A press in a margin was left to the MLE and the button is not up
+    /// yet; the owner has just left it the message that comes next
+    /// (`pm_mlenotice.rs`).
+    pub margin_drag: bool,
+    pub margin_answered: bool,
+}
+
+/// `text` with its line breaks as an MLE has them: one character each.
+pub fn joined(text: &str) -> String { text.replace("\r\n", "\n") }
+
+/// MLE text `text` with its line breaks as a window's text has them, CR LF.
+pub fn broken(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let (mut i, mut out) = (0, String::with_capacity(text.len()));
+    while i < chars.len() {
+        let (next, piece) = export_piece(&chars, i, MLFIE_CFTEXT);
+        out.push_str(&piece);
+        i = next;
+    }
+    out
 }
 
 /// The text `MLM_EXPORT` writes for the stored character at `i` (a CR LF
 /// pair as one line end) in `format`: the text and the next index.
 pub fn export_piece(chars: &[char], i: usize, format: u32) -> (usize, String) {
-    let eol = if format == MLFIE_NOTRANS { "\n" } else { "\r\n" };
+    let pair = chars[i..].starts_with(&['\r', '\n']);
     match chars[i] {
-        '\r' if chars.get(i + 1) == Some(&'\n') => (i + 2, eol.to_string()),
-        '\n' => (i + 1, eol.to_string()),
+        _ if pair => (i + 2, "\r\n".to_string()),
+        '\n' if format != MLFIE_NOTRANS => (i + 1, "\r\n".to_string()),
         c => (i + 1, c.to_string()),
     }
 }
@@ -271,9 +321,13 @@ fn export_unit(chars: &[char], i: usize, format: u32, soft: &std::collections::H
 const SOFT_BREAK: &str = "\r\r\n";
 
 /// Imported text in `format` as the MLE keeps it: `MLFIE_WINFMT`'s soft
-/// line breaks (CR CR LF) dropped; line ends kept as they come.
+/// line breaks (CR CR LF) dropped, line ends joined but for `MLFIE_NOTRANS`.
 pub fn import_text(text: &str, format: u32) -> String {
-    if format == MLFIE_WINFMT { text.replace(SOFT_BREAK, "") } else { text.to_string() }
+    match format {
+        MLFIE_WINFMT => joined(&text.replace(SOFT_BREAK, "")),
+        MLFIE_NOTRANS => text.to_string(),
+        _ => joined(text),
+    }
 }
 
 /// Where word wrap breaks a line without a line end: the first character
@@ -302,17 +356,37 @@ impl MleState {
         old
     }
 
-    /// The text changed from `before`; `typed` for a typed character, which
-    /// joins a run of them in one undo step. A new change ends what could be
-    /// redone.
-    pub fn changed(&mut self, before: Snapshot, typed: bool) {
+    /// The text changed from `before` by `op` (as `MLM_QUERYUNDO` names
+    /// it); `typed` for a typed character, which joins a run of them in one
+    /// undo step. A new change ends what could be redone.
+    pub fn changed(&mut self, before: Snapshot, op: u32, typed: bool) {
         self.changed = true;
+        self.keep(before, op, typed);
+    }
+
+    /// Keep `before`, as it was before `op`, to be undone.
+    fn keep(&mut self, before: Snapshot, op: u32, typed: bool) {
+        if before.text.len() > MAX_UNDO_BYTES / 2 {
+            self.reset_undo();
+            self.undo_lost = true;
+            return;
+        }
         if !(typed && self.typing && !self.undo.is_empty()) {
-            self.undo.push(std::sync::Arc::new(before));
+            self.undo.push(std::sync::Arc::new(Snapshot { op, ..before }));
             self.redo.clear();
             self.trim();
         }
-        self.typing = typed;
+        (self.typing, self.undone) = (typed, false);
+    }
+
+    /// `MLM_QUERYUNDO`: the change that can be undone or redone, and which.
+    fn names(&self) -> u32 {
+        let (change, undo) = match (self.undo.last(), self.redo.last()) {
+            (Some(s), _) => (s.op, !self.undone),
+            (None, Some(s)) => (s.op, false),
+            _ => return 0,
+        };
+        change | u32::from(undo) << 16
     }
 
     /// The histories within their levels and `MAX_UNDO_BYTES`, the oldest
@@ -341,7 +415,7 @@ impl MleState {
     pub fn reset_undo(&mut self) {
         self.undo.clear();
         self.redo.clear();
-        self.typing = false;
+        (self.typing, self.undone) = (false, false);
     }
 }
 
@@ -350,13 +424,28 @@ fn undo_allowed(win: &OS2Window) -> bool {
     win.style & MLS_DISABLEUNDO == 0
 }
 
-/// Put snapshot `s`'s text and selection into `win`.
-fn apply(win: &mut OS2Window, s: &Snapshot) {
+/// Put snapshot `s`'s text and selection, or its font and colours, into
+/// `win`. What `win` was, to come back to.
+fn apply(win: &mut OS2Window, s: &Snapshot) -> std::sync::Arc<Snapshot> {
+    let now = if s.look.is_some() { Snapshot::with_look(win) } else { Snapshot::of(win) };
+    let now = std::sync::Arc::new(Snapshot { op: s.op, ..now });
+    win.mle.typing = false;
+    if let Some(look) = &s.look {
+        for (id, value) in LOOK.into_iter().zip(look) {
+            match value {
+                Some(v) => { win.pres_params.set(id, v); }
+                None => { win.pres_params.remove(id); }
+            }
+        }
+        // The rows follow the font: the view is placed again.
+        win.mle.followed = None;
+        return now;
+    }
     win.text = s.text.clone();
     win.edit_anchor = s.anchor;
     win.edit_caret = s.caret;
-    win.mle.typing = false;
     win.mle.changed = true;
+    now
 }
 
 /// Undo `win`'s last change: its text and selection as before it. With one
@@ -366,9 +455,13 @@ fn apply(win: &mut OS2Window, s: &Snapshot) {
 pub fn undo(win: &mut OS2Window) -> bool {
     if !undo_allowed(win) { return false; }
     let Some(before) = win.mle.undo.pop() else { return false };
-    let now = std::sync::Arc::new(Snapshot::of(win));
-    apply(win, &before);
-    if win.mle.levels() == 1 { win.mle.undo.push(now) } else { win.mle.redo.push(now) }
+    let now = apply(win, &before);
+    if win.mle.levels() == 1 {
+        win.mle.undo.push(now);
+        win.mle.undone = !win.mle.undone;
+    } else {
+        win.mle.redo.push(now);
+    }
     true
 }
 
@@ -377,8 +470,7 @@ pub fn undo(win: &mut OS2Window) -> bool {
 pub fn redo(win: &mut OS2Window) -> bool {
     if !undo_allowed(win) { return false; }
     let Some(after) = win.mle.redo.pop() else { return false };
-    let now = std::sync::Arc::new(Snapshot::of(win));
-    apply(win, &after);
+    let now = apply(win, &after);
     win.mle.undo.push(now);
     true
 }
@@ -549,14 +641,7 @@ pub fn replace_all(chars: &[char], (pat, with): (&[char], &[char]), ranges: &[st
 
 /// `text` as `CF_TEXT` in codepage `cp`: its line ends as CR LF.
 pub fn cf_text(text: &str, cp: u32) -> Vec<u8> {
-    let chars: Vec<char> = text.chars().collect();
-    let (mut i, mut out) = (0, String::with_capacity(text.len()));
-    while i < chars.len() {
-        let (next, piece) = export_piece(&chars, i, MLFIE_CFTEXT);
-        out.push_str(&piece);
-        i = next;
-    }
-    super::codepage::cp_encode(&out, cp)
+    super::codepage::cp_encode(&broken(text), cp)
 }
 
 /// How many of `bytes` `MLM_IMPORT` takes: no character and no line break
@@ -622,7 +707,7 @@ impl super::Loader {
             MLM_SETCHANGED => self.with_mle(hwnd, |w| {
                 std::mem::replace(&mut w.mle.changed, mp1 & 0xFFFF != 0) as u32
             }),
-            MLM_QUERYUNDO => self.with_mle(hwnd, |w| (undo_allowed(w) && w.mle.can_undo()) as u32),
+            MLM_QUERYUNDO => self.with_mle(hwnd, |w| if undo_allowed(w) { w.mle.names() } else { 0 }),
             MLM_RESETUNDO => self.with_mle(hwnd, |w| { w.mle.reset_undo(); 1 }),
             MLM_UNDO => self.mle_undo(hwnd, false),
             MLM_WRPREDO => self.mle_undo(hwnd, true),
@@ -635,17 +720,19 @@ impl super::Loader {
             }
             // Not below the text there is: by how much it would pass is the
             // answer. None for a limit of 0 or less.
-            MLM_SETTEXTLIMIT => self.with_mle(hwnd, |w| {
-                let limit = usize::try_from(mp1 as i32).unwrap_or(0);
-                let over = w.text.chars().count().saturating_sub(limit);
-                if limit > 0 && over > 0 { return over as u32; }
-                w.text_limit = limit;
-                0
-            }),
+            MLM_SETTEXTLIMIT => {
+                let cp = self.window_codepage(hwnd);
+                self.with_mle(hwnd, |w| {
+                    let limit = usize::try_from(mp1 as i32).unwrap_or(0);
+                    let over = super::codepage::cp_encode(&w.text, cp).len().saturating_sub(limit);
+                    if limit > 0 && over > 0 { return over as u32; }
+                    w.text_limit = limit;
+                    0
+                })
+            }
             MLM_QUERYTEXTLIMIT => self.with_mle(hwnd, |w| w.text_limit as u32),
             MLM_INSERT => self.mle_insert(hwnd, message_pointer(1, mp1)),
             MLM_DELETE => self.mle_delete(hwnd, mp1 as i32, mp2 as usize),
-            MLM_SEARCH => self.mle_search(hwnd, mp1, message_pointer(2, mp2)),
             MLM_SETIMPORTEXPORT => {
                 // The buffer's address as the word Warpine keeps: a WE
                 // program's in the reservation area as a stand-in, which
@@ -741,6 +828,8 @@ impl super::Loader {
         {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let Some(w) = wm.get_window_mut(hwnd) else { return 0 };
+            let before = Snapshot::with_look(w);
+            w.mle.keep(before, MLM_SETFONT, false);
             match &value {
                 Some(v) => { w.pres_params.set(PP_FONTNAMESIZE, v); }
                 None => { w.pres_params.remove(PP_FONTNAMESIZE); }
@@ -803,11 +892,14 @@ impl super::Loader {
     /// (`MLFEFR_TEXT`): then it stays and the owner is told `MLN_OVERFLOW`.
     fn mle_undo(&self, hwnd: u32, redo_it: bool) -> u32 {
         let (Some(saved), before) = self.mle_before_change(hwnd) else { return 0 };
+        let text = saved.text.clone();
+        let cp = self.window_codepage(hwnd);
+        let bytes = |w: &OS2Window| if w.text_limit > 0 { super::codepage::cp_encode(&w.text, cp).len() } else { 0 };
         let over = std::cell::Cell::new(0);
         let done = self.with_mle(hwnd, |w| {
-            let len = w.text.chars().count();
+            let len = bytes(w);
             if !(if redo_it { redo(w) } else { undo(w) }) { return 0; }
-            let now = w.text.chars().count();
+            let now = bytes(w);
             if w.text_limit > 0 && now > w.text_limit && now > len {
                 over.set(now - w.text_limit);
             }
@@ -824,7 +916,8 @@ impl super::Loader {
         if !self.mle_change_fits(hwnd, saved, before, MLFEFR_TEXT) {
             return 0;
         }
-        self.mle_changed(hwnd);
+        // (A font or a colour is no change of the text.)
+        if self.with_mle(hwnd, |w| (w.text != text) as u32) != 0 { self.mle_changed(hwnd); } else { self.repaint_control(hwnd); }
         1
     }
 
@@ -855,6 +948,8 @@ impl super::Loader {
             let rgb = if mode == MLE_RGB { color & 0x00FF_FFFF } else { wm.index_rgb(color) };
             let index_id = if rgb_id == PP_FOREGROUNDCOLOR { PP_FOREGROUNDCOLORINDEX } else { PP_BACKGROUNDCOLORINDEX };
             let Some(w) = wm.get_window_mut(hwnd) else { return 0 };
+            let before = Snapshot::with_look(w);
+            w.mle.keep(before, MLM_SETTEXTCOLOR, false);
             w.pres_params.remove(index_id);
             w.pres_params.set(rgb_id, &rgb.to_le_bytes());
         }
@@ -932,7 +1027,7 @@ impl super::Loader {
         let taken = match importable(&bytes, cp) { 0 => bytes.len(), n => n };
         let text: Vec<char> = import_text(&super::codepage::cp_decode(&bytes[..taken], cp), format).chars().collect();
         let mut after = 0;
-        let done = self.mle_edit(hwnd, |chars, (a, c)| {
+        let done = self.mle_edit(hwnd, MLM_PASTE, |chars, (a, c)| {
             let at = round_point(chars, usize::try_from(at as i32).unwrap_or(c));
             after = at + text.len();
             // The selection stays on its text, moved past the import when after it.
@@ -1055,9 +1150,13 @@ impl super::Loader {
     }
 
     /// The MLE's text changed: repaint it and tell its owner.
-    fn mle_changed(&self, hwnd: u32) {
+    pub(super) fn mle_changed(&self, hwnd: u32) {
         self.repaint_control(hwnd);
-        self.shared.window_mgr.lock_or_recover().notify_owner(hwnd, MLN_CHANGE, 0);
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        if wm.get_window_mut(hwnd).is_some_and(|w| std::mem::take(&mut w.mle.undo_lost)) {
+            wm.notify_owner(hwnd, MLN_UNDOOVERFLOW, 0);
+        }
+        wm.notify_owner(hwnd, MLN_CHANGE, 0);
     }
 
     /// Change MLE `hwnd`'s text for a message, as one change: `f` is given
@@ -1066,25 +1165,34 @@ impl super::Loader {
     /// taking the text past the format rectangle's limits is refused and
     /// the owner told `MLN_OVERFLOW`. A read-only MLE refuses its user, not
     /// these messages (the PM Reference: "the API insertion interface,
-    /// however, is still functional"). Whether the change was made.
-    fn mle_edit(&self, hwnd: u32, f: impl FnOnce(&[char], (usize, usize)) -> Option<Edit>) -> bool {
+    /// however, is still functional"). A text longer than an MLE holds is
+    /// refused with `MLN_MEMERROR`. `op`: the change as `MLM_QUERYUNDO`
+    /// names it. Whether the change was made.
+    fn mle_edit(&self, hwnd: u32, op: u32, f: impl FnOnce(&[char], (usize, usize)) -> Option<Edit>) -> bool {
         let (saved, before) = self.mle_before_change(hwnd);
-        let mut over = 0;
+        let cp = self.window_codepage(hwnd);
+        let (mut over, mut too_long) = (0, false);
         let done = self.with_mle(hwnd, |w| {
             let chars: Vec<char> = w.text.chars().collect();
             let sel = (w.edit_anchor.min(chars.len()), w.edit_caret.min(chars.len()));
             let Some(Edit { text, sel }) = f(&chars, sel) else { return 0 };
-            if w.text_limit > 0 && text.len() > w.text_limit && text.len() > chars.len() {
-                over = text.len() - w.text_limit;
-                return 0;
+            too_long = text.len() > MAX_MLE_CHARS && text.len() > chars.len();
+            if too_long { return 0; }
+            let (len, text) = (text.len(), text.into_iter().collect::<String>());
+            if w.text_limit > 0 {
+                let bytes = super::codepage::cp_encode(&text, cp).len();
+                if bytes > w.text_limit && bytes > super::codepage::cp_encode(&w.text, cp).len() {
+                    over = bytes - w.text_limit;
+                    return 0;
+                }
             }
-            if text.len() > MAX_MLE_CHARS && text.len() > chars.len() { return 0; }
             let before = Snapshot::of(w);
-            (w.edit_anchor, w.edit_caret) = (sel.0.min(text.len()), sel.1.min(text.len()));
-            w.text = text.into_iter().collect();
-            w.mle.changed(before, false);
+            (w.edit_anchor, w.edit_caret) = (sel.0.min(len), sel.1.min(len));
+            w.text = text;
+            w.mle.changed(before, op, false);
             1
         }) != 0;
+        if too_long { self.notify_owner(hwnd, MLN_MEMERROR, 0); }
         if over > 0 {
             self.mle_overflow_message(hwnd, MLFETL_TEXTBYTES, over as u32, (0, 0));
         }
@@ -1096,19 +1204,23 @@ impl super::Loader {
     /// `MLM_INSERT`: the text at `psz` replaces the selection; bytes inserted.
     fn mle_insert(&self, hwnd: u32, psz: GuestPtr) -> u32 {
         let Some(bytes) = self.cstr_at(psz, MAX_MLE_TEXT) else { return 0 };
-        let text: Vec<char> = super::codepage::cp_decode(&bytes, self.window_codepage(hwnd)).chars().collect();
-        let done = self.mle_edit(hwnd, |chars, (a, c)| {
+        let cp = self.window_codepage(hwnd);
+        // "The line-break (CR LF, LF, and so on) is counted as one byte".
+        let text = joined(&super::codepage::cp_decode(&bytes, cp));
+        let inserted = super::codepage::cp_encode(&text, cp).len();
+        let text: Vec<char> = text.chars().collect();
+        let done = self.mle_edit(hwnd, WM_CHAR, |chars, (a, c)| {
             let end = a.min(c) + text.len();
             Some(Edit { text: spliced(chars, a.min(c)..a.max(c), &text), sel: (end, end) })
         });
-        if done { bytes.len() as u32 } else { 0 }
+        if done { inserted as u32 } else { 0 }
     }
 
     /// `MLM_DELETE`: `count` characters from `at`, or the selection for an
     /// `at` of -1; how many went.
     fn mle_delete(&self, hwnd: u32, at: i32, count: usize) -> u32 {
         let mut gone = 0;
-        let done = self.mle_edit(hwnd, |chars, (a, c)| {
+        let done = self.mle_edit(hwnd, MLM_CLEAR, |chars, (a, c)| {
             let range = match usize::try_from(at) {
                 Ok(at) => {
                     let at = round_point(chars, at);
@@ -1127,11 +1239,12 @@ impl super::Loader {
     /// when `cch` is -1.
     fn search_string(&self, ptr: GuestPtr, cch: i16, cp: u32) -> Option<Vec<char>> {
         let bytes = if cch < 0 { self.cstr_at(ptr, MAX_MLE_TEXT)? } else { self.read_bytes_at(ptr, cch as usize)? };
-        Some(super::codepage::cp_decode(&bytes, cp).chars().collect())
+        Some(joined(&super::codepage::cp_decode(&bytes, cp)).chars().collect())
     }
 
-    /// `MLM_SEARCH`: see the module comment.
-    fn mle_search(&self, hwnd: u32, flags: u32, pdata: GuestPtr) -> u32 {
+    /// What `MLM_SEARCH`'s `MLE_SEARCHDATA` at `pdata` asks for; `None` when
+    /// it cannot be read.
+    fn search_wanted(&self, hwnd: u32, flags: u32, pdata: GuestPtr) -> Option<Wanted> {
         let layout = if self.is_we() { SEARCH_64 } else { SEARCH_32 };
         let member = |off: u32| pdata.checked_add(u64::from(off));
         let read = |off: u32| self.read_bytes_at(member(off)?, 4);
@@ -1144,48 +1257,75 @@ impl super::Loader {
                 Some(GuestPtr::narrow(self.read_at::<u32>(member(off)?)?))
             }
         };
-        let (Some(find_p), Some(cch)) = (pointer(layout.find), read(layout.cch_find)) else { return 0 };
+        let (find_p, cch) = (pointer(layout.find)?, read(layout.cch_find)?);
         let cch_find = i16::from_le_bytes([cch[0], cch[1]]);
         let cch_replace = i16::from_le_bytes([cch[2], cch[3]]);
         let word = |off: u32| read(off).map_or(0, |b| i32::from_le_bytes(b.try_into().unwrap_or([0; 4])));
         // A negative start is the caret, a negative stop the text's end.
         let (start, stop) = (usize::try_from(word(layout.start)).ok(), usize::try_from(word(layout.stop)).ok());
         let cp = self.window_codepage(hwnd);
-        let Some(pat) = self.search_string(find_p, cch_find, cp) else { return 0 };
-        let case = flags & MLFSEARCH_CASESENSITIVE != 0;
-        // Where it is looked for, in this order: up to the stop, or round
-        // the text's end when the stop is not after the start.
+        let replaces = flags & MLFSEARCH_CHANGEALL != 0;
+        let with = if replaces { self.search_string(pointer(layout.replace)?, cch_replace, cp)? } else { Vec::new() };
+        Some(Wanted {
+            pat: self.search_string(find_p, cch_find, cp)?,
+            with, start, stop,
+            case: flags & MLFSEARCH_CASESENSITIVE != 0,
+            p_start: member(layout.start)?,
+            p_found: member(layout.cch_found)?,
+        })
+    }
+
+    /// The point a search comes to after `distance` characters, when it goes
+    /// that far without a match.
+    pub(super) fn mle_search_passes(&self, hwnd: u32, flags: u32, pdata: GuestPtr, distance: usize) -> Option<usize> {
+        let len = self.with_mle_value(hwnd, |w| w.text.len());
+        // (At most as many characters as bytes.)
+        if len <= distance { return None; }
+        let wanted = self.search_wanted(hwnd, flags, pdata)?;
+        let (chars, caret) = self.with_mle_value(hwnd, |w| (w.text.chars().collect::<Vec<char>>(), w.edit_caret));
+        let ranges = wanted.ranges(chars.len(), caret);
+        if ranges.iter().map(|r| r.len()).sum::<usize>() <= distance { return None; }
+        let there = super::pm_mlenotice::point_at(&ranges, distance);
+        let met = flags & MLFSEARCH_CHANGEALL == 0
+            && super::pm_mlenotice::cut_ranges(ranges, distance).into_iter()
+                .any(|r| find(&chars, &wanted.pat, r.start, r.end, wanted.case).is_some());
+        (!met).then_some(there)
+    }
+
+    /// `MLM_SEARCH`: see the module comment. `stopped`: the owner ended it
+    /// after that many characters (`MLN_SEARCHPAUSE`), whose place goes into
+    /// `iptStart`.
+    pub(super) fn mle_search(&self, hwnd: u32, flags: u32, pdata: GuestPtr, stopped: Option<usize>) -> u32 {
+        let Some(wanted) = self.search_wanted(hwnd, flags, pdata) else { return 0 };
+        let Wanted { ref pat, ref with, stop, case, p_start, p_found, .. } = wanted;
         let ranges = |len: usize, caret: usize| {
-            let (from, to) = (start.unwrap_or(caret).min(len), stop.unwrap_or(len).min(len));
-            if to > from { [from..to, 0..0] } else { [from..len, 0..to] }
+            let all = wanted.ranges(len, caret);
+            match stopped { Some(n) => super::pm_mlenotice::cut_ranges(all, n), None => all }
         };
-        let Some(p_start) = member(layout.start) else { return 0 };
         if flags & MLFSEARCH_CHANGEALL != 0 {
-            let Some(replace_p) = pointer(layout.replace) else { return 0 };
-            let Some(with) = self.search_string(replace_p, cch_replace, cp) else { return 0 };
-            let limit = {
-                let wm = self.shared.window_mgr.lock_or_recover();
-                wm.get_window(hwnd).map_or(0, |w| w.text_limit)
-            };
-            let limit = if limit == 0 { MAX_MLE_CHARS } else { limit.min(MAX_MLE_CHARS) };
             // Where it stopped goes into the MLE_SEARCHDATA (ADR-0193 rule 6).
             if !self.output_ok_at(p_start, 4) { return 0; }
-            let mut len = 0;
-            let done = self.mle_edit(hwnd, |chars, (_, caret)| {
-                let new = replace_all(chars, (&pat, &with), &ranges(chars.len(), caret), case, limit, caret)?;
+            let (mut len, mut came_to) = (0, None);
+            let done = self.mle_edit(hwnd, MLM_PASTE, |chars, (_, caret)| {
+                let new = replace_all(chars, (pat, with), &ranges(chars.len(), caret), case, MAX_MLE_CHARS, caret)?;
                 len = new.text.len();
+                came_to = stopped.map(|n| super::pm_mlenotice::point_at(&wanted.ranges(chars.len(), caret), n));
                 // The caret stays, a selection goes.
                 (new.count > 0).then_some(Edit { sel: (new.caret, new.caret), text: new.text })
             });
-            // It went to the stop.
-            if done { let _ = self.write_bytes_at(p_start, &(stop.unwrap_or(len).min(len) as i32).to_le_bytes()); }
+            // It went to the stop, or to where the owner stopped it.
+            let stop = came_to.or(stop);
+            if done || came_to.is_some() { let _ = self.write_bytes_at(p_start, &(stop.unwrap_or(len).min(len) as i32).to_le_bytes()); }
             return done as u32;
         }
         // Where it was found goes into the MLE_SEARCHDATA (ADR-0193 rule 6).
-        let Some(p_found) = member(layout.cch_found) else { return 0 };
         if !self.output_ok_at(p_start, 4) || !self.output_ok_at(p_found, 2) { return 0; }
         let (chars, caret) = self.with_mle_value(hwnd, |w| (w.text.chars().collect::<Vec<char>>(), w.edit_caret));
-        let Some(at) = ranges(chars.len(), caret).into_iter().find_map(|r| find(&chars, &pat, r.start, r.end, case)) else { return 0 };
+        if let Some(n) = stopped {
+            let _ = self.write_bytes_at(p_start, &(super::pm_mlenotice::point_at(&wanted.ranges(chars.len(), caret), n) as i32).to_le_bytes());
+            return 0;
+        }
+        let Some(at) = ranges(chars.len(), caret).into_iter().find_map(|r| find(&chars, pat, r.start, r.end, case)) else { return 0 };
         // Both writable, as checked above.
         let _ = self.write_bytes_at(p_start, &(at as i32).to_le_bytes());
         let _ = self.write_bytes_at(p_found, &(pat.len() as u16).to_le_bytes());
@@ -1193,6 +1333,30 @@ impl super::Loader {
             self.edit_set_selection(hwnd, true, at, at + pat.len());
         }
         1
+    }
+}
+
+/// What an `MLM_SEARCH` asks for.
+struct Wanted {
+    pat: Vec<char>,
+    /// `MLFSEARCH_CHANGEALL`: what goes in its place.
+    with: Vec<char>,
+    /// `iptStart`, `None` for the caret, and `iptStop`, `None` for the end.
+    start: Option<usize>,
+    stop: Option<usize>,
+    case: bool,
+    /// Where its `iptStart` and `cchFound` are.
+    p_start: GuestPtr,
+    p_found: GuestPtr,
+}
+
+impl Wanted {
+    /// Where it is looked for in a text of `len` characters, in this order:
+    /// up to the stop, or round the text's end when the stop is not after
+    /// the start.
+    fn ranges(&self, len: usize, caret: usize) -> super::pm_mlenotice::Ranges {
+        let (from, to) = (self.start.unwrap_or(caret).min(len), self.stop.unwrap_or(len).min(len));
+        if to > from { [from..to, 0..0] } else { [from..len, 0..to] }
     }
 }
 
@@ -1501,7 +1665,7 @@ pub fn mle_view_w(cx: i32) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::loader) mod tests {
     use super::*;
 
     fn c(s: &str) -> Vec<char> { s.chars().collect() }
@@ -1521,14 +1685,16 @@ mod tests {
             out
         };
         assert_eq!(export(MLFIE_CFTEXT, &[]), "a\r\nb\r\nc");
-        assert_eq!(export(MLFIE_NOTRANS, &[]), "a\nb\nc");
+        assert_eq!(export(MLFIE_NOTRANS, &[]), "a\r\nb\nc", "as it was imported");
         assert_eq!(export(MLFIE_WINFMT, &[5]), "a\r\nb\r\n\r\r\nc");
         // Read in two parts, the break is in the first and only once.
         let soft = [3].into_iter().collect();
         let part = |i: usize| export_unit(&c("abcdef"), i, MLFIE_WINFMT, &soft).1;
         assert_eq!((part(2).as_str(), part(3).as_str()), ("c\r\r\n", "d"));
-        assert_eq!(import_text("ab\r\r\ncd\r\ne", MLFIE_WINFMT), "abcd\r\ne");
-        assert_eq!(import_text("ab\r\r\ncd", MLFIE_CFTEXT), "ab\r\r\ncd");
+        assert_eq!(import_text("ab\r\r\ncd\r\ne", MLFIE_WINFMT), "abcd\ne");
+        assert_eq!(import_text("a\r\nb\nc", MLFIE_CFTEXT), "a\nb\nc");
+        assert_eq!(import_text("a\r\nb\nc", MLFIE_NOTRANS), "a\r\nb\nc");
+        assert_eq!((joined("a\r\nb"), broken("a\nb\r\nc")), ("a\nb".into(), "a\r\nb\r\nc".into()));
     }
 
     /// A soft break is a display row starting where the one before ended,
@@ -1608,11 +1774,11 @@ mod tests {
         b[24..28].copy_from_slice(&3i32.to_le_bytes());
         b[28..32].copy_from_slice(&(-1i32).to_le_bytes());
         l.guest_write_bytes(DATA, &b).unwrap();
-        assert_eq!(l.mle_search(h, 0, GuestPtr::narrow(DATA)), 1, "found past iptStart");
+        assert_eq!(l.mle_search(h, 0, GuestPtr::narrow(DATA), None), 1, "found past iptStart");
         assert_eq!(l.guest_read::<i32>(DATA + 24), Some(12), "iptStart at 24");
         assert_eq!(l.guest_read::<u16>(DATA + 32), Some(3), "cchFound at 32");
         l.guest_write_bytes(DATA + 24, &0i32.to_le_bytes()).unwrap();
-        assert_eq!(l.mle_search(h, MLFSEARCH_CHANGEALL, GuestPtr::narrow(DATA)), 1);
+        assert_eq!(l.mle_search(h, MLFSEARCH_CHANGEALL, GuestPtr::narrow(DATA), None), 1);
         let text = l.shared.window_mgr.lock_or_recover().get_window(h).unwrap().text.clone();
         assert_eq!(text, "a dog and a dog", "pchReplace through its 8-byte place");
         assert_eq!((SEARCH_32.replace, SEARCH_32.cch_found), (8, 24), "the 32-bit layout");
@@ -1646,7 +1812,7 @@ mod tests {
         let mut b = Vec::new();
         for v in [28, BUFFER, BUFFER + 4, 0xFFFF_FFFF, 0, 100, 0] { b.extend_from_slice(&u32::to_le_bytes(v)); }
         l.guest_write_bytes(POINT, &b).unwrap();
-        assert_eq!((l.mle_search(h, MLFSEARCH_CHANGEALL, GuestPtr::narrow(POINT)), text().as_str()), (1, "dog dog"));
+        assert_eq!((l.mle_search(h, MLFSEARCH_CHANGEALL, GuestPtr::narrow(POINT), None), text().as_str()), (1, "dog dog"));
         assert_eq!(l.guest_read::<i32>(POINT + 16), Some(7));
     }
 
@@ -1672,7 +1838,14 @@ mod tests {
         };
         let put = |at: u64, bytes: &[u8]| l.write_bytes_at(GuestPtr::wide(at), bytes).unwrap();
         let get = |at: u64, n: usize| l.read_bytes_at(GuestPtr::wide(at), n).unwrap();
-        let send = |msg: u32, mp1: u64, mp2: u64| l.with_builtin_mparams(mp1, mp2, |a, b| l.mle_message(h, msg, a, b)).unwrap().unwrap();
+        let send = |msg: u32, mp1: u64, mp2: u64| {
+            // (As the window procedure: it may ask the owner.)
+            if msg == MLM_SEARCH {
+                let crate::loader::ApiResult::Normal(r) = l.mle_search_message(h, mp1 as u32, GuestPtr::wide(mp2)) else { panic!("no owner to ask") };
+                return r;
+            }
+            l.with_builtin_mparams(mp1, mp2, |a, b| l.mle_message(h, msg, a, b)).unwrap().unwrap()
+        };
         let text = || l.shared.window_mgr.lock_or_recover().get_window(h).unwrap().text.clone();
         // The transfer buffer at far + 0x1000, 64 bytes.
         let buf = far + 0x1000;
@@ -1730,6 +1903,73 @@ mod tests {
         assert_eq!(send(MLM_SETFONT, far + 0x800, 0), 1);
     }
 
+    /// Where [`search_data`] puts its `MLE_SEARCHDATA`.
+    pub(in crate::loader) const SEARCH_AT: u32 = 0x0003_1000;
+
+    /// A 32-bit program's `MLE_SEARCHDATA` at [`SEARCH_AT`]: `find` from `from` to
+    /// `to`, `with` in its place.
+    pub(in crate::loader) fn search_data(f: &Fixture, find: &str, with: Option<&str>, (from, to): (i32, i32)) {
+        let (p_find, p_with) = (SEARCH_AT + 0x100, SEARCH_AT + 0x200);
+        f.loader.guest_write_bytes(p_find, format!("{find}\0").as_bytes()).unwrap();
+        f.loader.guest_write_bytes(p_with, format!("{}\0", with.unwrap_or("")).as_bytes()).unwrap();
+        let mut b = [0u8; 28];
+        b[..2].copy_from_slice(&28u16.to_le_bytes());
+        for (at, v) in [(SEARCH_32.find, p_find), (SEARCH_32.replace, p_with), (SEARCH_32.start, from as u32), (SEARCH_32.stop, to as u32)] {
+            b[at as usize..at as usize + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        b[SEARCH_32.cch_find as usize..SEARCH_32.cch_find as usize + 4].fill(0xFF);
+        f.loader.guest_write_bytes(SEARCH_AT, &b).unwrap();
+    }
+
+    /// `MLM_QUERYUNDO` names the change and whether it is undone or redone;
+    /// a font and a colour are undone too, without `MLN_CHANGE`.
+    #[test]
+    fn undo_is_named_and_undoes_fonts_and_colours() {
+        let f = fixture();
+        let h = mle(&f, "abc");
+        let named = || (f.send(h, MLM_QUERYUNDO, 0, 0) & 0xFFFF, f.send(h, MLM_QUERYUNDO, 0, 0) >> 16);
+        assert_eq!(named(), (0, 0));
+        f.type_text(h, "x");
+        assert_eq!(named(), (WM_CHAR, 1));
+        assert_eq!((f.send(h, MLM_UNDO, 0, 0), named()), (1, (WM_CHAR, 0)), "to redo");
+        assert_eq!((f.send(h, MLM_UNDO, 0, 0), named()), (1, (WM_CHAR, 1)));
+        f.send(h, MLM_SETSEL, 0, 1);
+        f.send(h, MLM_CLEAR, 0, 0);
+        assert_eq!(named(), (MLM_CLEAR, 1));
+        f.posted();
+        let red = 0xFF_0000;
+        let was = f.send(h, MLM_SETTEXTCOLOR, red, MLE_RGB);
+        assert_eq!(named(), (MLM_SETTEXTCOLOR, 1));
+        assert_eq!((f.send(h, MLM_UNDO, 0, 0), f.send(h, MLM_QUERYTEXTCOLOR, MLE_RGB, 0)), (1, was));
+        assert_eq!((f.send(h, MLM_UNDO, 0, 0), f.send(h, MLM_QUERYTEXTCOLOR, MLE_RGB, 0)), (1, red));
+        assert!(!f.posted().iter().any(|m| m.1 == WM_CONTROL && m.2 >> 16 == MLN_CHANGE), "the text is the same");
+        f.send(h, MLM_RESETUNDO, 0, 0);
+        assert_eq!(named(), (0, 0));
+    }
+
+    /// `MLN_UNDOOVERFLOW`, `MLN_MEMERROR` and `MLN_CLPBDFAIL` reach the
+    /// owner.
+    #[test]
+    fn an_owner_hears_what_cannot_be_undone_or_held() {
+        let f = fixture();
+        let h = mle(&f, "abc");
+        f.posted();
+        let told = || f.posted().into_iter().filter(|m| m.1 == WM_CONTROL).map(|m| m.2 >> 16).collect::<Vec<_>>();
+        f.with(h, |w| w.mle.undo_lost = true);
+        f.loader.mle_changed(h);
+        assert_eq!(told(), [MLN_UNDOOVERFLOW, MLN_CHANGE]);
+        f.with(h, |w| w.text = "x".repeat(MAX_MLE_CHARS));
+        f.loader.guest_write_bytes(DATA, b"yy\0").unwrap();
+        assert_eq!(f.send(h, MLM_INSERT, DATA, 0), 0);
+        assert_eq!(told(), [MLN_MEMERROR]);
+        // Another thread has the clipboard open.
+        f.with(h, |w| (w.text, w.edit_anchor, w.edit_caret) = ("abc".into(), 0, 3));
+        assert!(f.loader.shared.window_mgr.lock_or_recover().open_clipboard_for(7));
+        assert_eq!((f.send(h, MLM_CUT, 0, 0), f.text(h).as_str()), (0, "abc"), "nothing is cut");
+        let failed: Vec<_> = f.posted().into_iter().filter(|m| m.1 == WM_CONTROL).map(|m| (m.2 >> 16, m.3)).collect();
+        assert_eq!(failed, [(MLN_CLPBDFAIL, MLFCPBD_CLPBDERROR)]);
+    }
+
     #[test]
     fn typing_is_one_undo_step_and_undo_redoes() {
         let l = super::super::Loader::new_mock();
@@ -1739,10 +1979,10 @@ mod tests {
         w.text = "ab".into();
         let before = Snapshot::of(w);
         w.text = "abc".into();
-        w.mle.changed(before, true);
+        w.mle.changed(before, WM_CHAR, true);
         let before = Snapshot::of(w);
         w.text = "abcd".into();
-        w.mle.changed(before, true);
+        w.mle.changed(before, WM_CHAR, true);
         assert!(w.mle.changed && w.mle.can_undo());
         assert!(undo(w));
         assert_eq!(w.text, "ab", "both typed characters at once");
@@ -1765,7 +2005,7 @@ mod tests {
         let edit = |w: &mut OS2Window, t: &str| {
             let before = Snapshot::of(w);
             w.text = t.into();
-            w.mle.changed(before, false);
+            w.mle.changed(before, MLM_PASTE, false);
         };
         for t in ["a", "ab", "abc", "abcd"] { edit(w, t); }
         assert!(undo(w) && undo(w) && undo(w));
@@ -1791,11 +2031,12 @@ mod tests {
     fn the_undo_history_is_bounded_in_bytes() {
         let mut m = MleState::default();
         m.set_levels(100);
-        let big = "x".repeat(MAX_UNDO_BYTES / 3 + 1);
-        for _ in 0..5 { m.changed(Snapshot { text: big.clone(), anchor: 0, caret: 0 }, false); }
-        assert_eq!(m.undo.len(), 2, "two fit in the bytes allowed");
-        m.changed(Snapshot { text: "x".repeat(MAX_UNDO_BYTES + 1), anchor: 0, caret: 0 }, false);
-        assert_eq!(m.undo.len(), 1, "the last change stays, however large");
+        let big = "x".repeat(MAX_UNDO_BYTES / 5 + 1);
+        for _ in 0..5 { m.changed(Snapshot { text: big.clone(), ..Default::default() }, MLM_PASTE, false); }
+        assert_eq!(m.undo.len(), 4, "four fit in the bytes allowed");
+        assert!(!m.undo_lost);
+        m.changed(Snapshot { text: "x".repeat(MAX_UNDO_BYTES / 2 + 1), ..Default::default() }, MLM_PASTE, false);
+        assert!(m.undo_lost && !m.can_undo(), "no room for it and its redo: MLN_UNDOOVERFLOW");
     }
 
     #[test]

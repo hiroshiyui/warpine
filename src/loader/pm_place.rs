@@ -624,10 +624,11 @@ impl WindowManager {
         if let Some(w) = self.get_window_mut(hwnd) { (w.x, w.y, w.cx, w.cy) = (at.x, at.y, at.cx, at.cy); }
         let (old, new) = ((was.cx, was.cy), (at.cx, at.cy));
         if old != new {
-            // Combination boxes, spin buttons and MLEs place their parts.
+            // Combination boxes, spin buttons, list boxes and MLEs place their parts.
             self.layout_combo(hwnd);
             self.layout_spin(hwnd);
             self.layout_mle_bars(hwnd);
+            self.layout_list_bar(hwnd);
             if self.surfaces.contains_key(&hwnd) { self.resize_surface(hwnd, at.cx, at.cy); }
         }
         let mut kept = match old == new {

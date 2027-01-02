@@ -3285,8 +3285,8 @@ impl Loader {
             (m.x, m.y, m.cx, m.cy, m.visible) = (left, y, cx, h.max(LINE_H + 4), true);
             m.style |= WS_VISIBLE;
             m.edit_anchor = 0;
-            m.edit_caret = text.chars().count();
-            m.text = text;
+            m.text = super::pm_mle::joined(&text);
+            m.edit_caret = m.text.chars().count();
             mle
         };
         let s = EditSession { rec, fi, ppsz, id };

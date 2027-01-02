@@ -9,7 +9,7 @@
 use super::constants::*;
 use super::guest_ptr::GuestPtr;
 use super::mutex_ext::MutexExt;
-use super::pm_controls::{measure_in, shown_chars, CLASS_ENTRYFIELD};
+use super::pm_controls::{measure_in, shown_chars, CLASS_ENTRYFIELD, CLASS_MLE};
 use super::pm_edit::{self, EditBuffer, EditKey, CARET_W};
 use super::pm_types::{OS2Window, WindowManager};
 use super::{Loader, CONTROL_LINE_H, CONTROL_TEXT_INSET};
@@ -37,19 +37,22 @@ pub(super) fn follow_caret(win: &mut OS2Window, buf: &EditBuffer, view_w: i32, f
 /// Whether `key`, just typed into field `win` (its text now `buf`'s), fills
 /// it at its end, with `ES_AUTOTAB`: "inserting or replacing a character in
 /// the middle of the text does not result in an autotab".
-pub(super) fn fills_the_field(win: &OS2Window, buf: &EditBuffer, key: EditKey) -> bool {
+pub(super) fn fills_the_field(win: &OS2Window, buf: &EditBuffer, key: EditKey, cp: u32) -> bool {
     let len = buf.chars().len();
     win.style & ES_AUTOTAB != 0 && matches!(key, EditKey::Char(_)) && win.text_limit > 0
-        && len == win.text_limit && buf.caret() == len
+        && buf.caret() == len && super::pm_fieldtext::size(win.style, buf.chars().iter().copied(), cp) == win.text_limit
 }
 
-/// `text` as far as entry field `win`'s limit lets it: "it also limits the
+/// `text` as far as entry field `win`'s limit, in codepage `cp`, lets it: "it also limits the
 /// length of text that can result from sending a WM_SETWINDOWPARAMS
-/// message". Other windows take all of it.
-pub(super) fn within_limit(win: &OS2Window, text: &str) -> String {
+/// message". Other windows take all of it, an MLE its line breaks as one
+/// character each (`pm_mle.rs`).
+pub(super) fn within_limit(win: &OS2Window, text: &str, cp: u32) -> String {
     match win.text_limit {
-        n if n > 0 && win.class_name == CLASS_ENTRYFIELD => text.chars().take(n).collect(),
-        _ => text.to_string(),
+        _ if win.class_name == CLASS_MLE => super::pm_mle::joined(text),
+        _ if win.class_name != CLASS_ENTRYFIELD => text.to_string(),
+        0 => super::pm_fieldtext::taken(win.style, text, cp),
+        limit => super::pm_fieldtext::fit(win.style, &super::pm_fieldtext::taken(win.style, text, cp), limit, cp),
     }
 }
 
@@ -75,7 +78,7 @@ impl WindowManager {
         let target = self.text_window(hwnd);
         let Some(w) = self.get_window_mut(target) else { return String::new() };
         if w.class_name == CLASS_ENTRYFIELD { w.mle.changed = false; }
-        w.text.clone()
+        if w.class_name == CLASS_MLE { super::pm_mle::broken(&w.text) } else { w.text.clone() }
     }
 }
 

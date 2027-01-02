@@ -496,15 +496,17 @@ impl Loader {
     }
 
     /// A control's Copy or Cut: `text` in place of all there is, once
-    /// nobody has the clipboard open.
-    pub(super) fn clip_copy(&self, text: &str) {
-        let Ok(blob) = Blob::new(text.as_bytes()) else { return };
+    /// nobody has the clipboard open. The error: `MLFCPBD_*`.
+    pub(super) fn clip_copy(&self, text: &str) -> Result<(), u32> {
+        if text.len() as u64 > MAX_CLIP_BYTES { return Err(MLFCPBD_TOOMUCHTEXT); }
+        let Ok(blob) = Blob::new(text.as_bytes()) else { return Err(MLFCPBD_CLPBDERROR) };
         let tid = super::interrupt::own_vcpu().unwrap_or(0);
         let until = Instant::now() + COPY_WAIT;
         while matches!(self.clip(ClipCall::Put { tid }, Some(&blob)), Some((ClipReply::Busy, _))) {
-            if Instant::now() >= until { log::warn!("a control's Copy: another program has the clipboard open"); return; }
+            if Instant::now() >= until { log::warn!("a control's Copy: another program has the clipboard open"); return Err(MLFCPBD_CLPBDERROR); }
             std::thread::sleep(OPEN_WAIT);
         }
+        Ok(())
     }
 
     /// What a control's Paste gets, the clipboard not opened for it. A text
@@ -569,6 +571,14 @@ impl WindowManager {
         let done = self.clip.local.from_host(text, false);
         self.clip_told(&done.told);
         if done.text_changed { (self.clip.text, self.clip.whole) = (text.to_string(), true); }
+    }
+}
+
+#[cfg(test)]
+impl super::pm_types::WindowManager {
+    /// Thread `tid` of this program opens the clipboard.
+    pub(super) fn open_clipboard_for(&mut self, tid: u32) -> bool {
+        matches!(self.clip.local.serve(LOCAL_SLOT, &ClipCall::Open { tid }, None, Instant::now()).0, ClipReply::Formats(_))
     }
 }
 
@@ -782,7 +792,7 @@ mod tests {
     #[test]
     fn a_control_pastes_what_the_clipboard_has() {
         let (l, hwnd) = program();
-        l.clip_copy("from a control");
+        assert_eq!(l.clip_copy("from a control"), Ok(()));
         assert!(matches!(l.clip_paste(), Paste::Text(t) if t == "from a control"));
         assert_eq!(call(&l, 793, &[]), 1);
         assert_eq!(call(&l, 733, &[]), 1);

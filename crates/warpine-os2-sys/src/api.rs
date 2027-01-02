@@ -9010,6 +9010,25 @@ pub type POVERFLOW = *mut _MLEOVERFLOW;
 
 #[repr(C, packed(2))]
 #[derive(Clone, Copy)]
+pub struct _MLEMARGSTRUCT {
+    pub afMargins: USHORT,
+    pub usMouMsg: USHORT,
+    pub iptNear: IPT,
+}
+const _: () = {
+    assert!(size_of::<_MLEMARGSTRUCT>() == 8);
+    assert!(align_of::<_MLEMARGSTRUCT>() == 2);
+    assert!(offset_of!(_MLEMARGSTRUCT, afMargins) == 0);
+    assert!(offset_of!(_MLEMARGSTRUCT, usMouMsg) == 2);
+    assert!(offset_of!(_MLEMARGSTRUCT, iptNear) == 4);
+};
+
+pub type MLEMARGSTRUCT = _MLEMARGSTRUCT;
+
+pub type PMARGSTRUCT = *mut _MLEMARGSTRUCT;
+
+#[repr(C, packed(2))]
+#[derive(Clone, Copy)]
 pub struct _TREEITEMDESC {
     pub hbmExpanded: HBITMAP,
     pub hbmCollapsed: HBITMAP,
@@ -16040,6 +16059,12 @@ pub const MLFEFR_FONT: ULONG = 0x4;
 pub const MLFEFR_TEXT: ULONG = 0x8;
 pub const MLFEFR_WORDWRAP: ULONG = 0x10;
 pub const MLFETL_TEXTBYTES: ULONG = 0x20;
+pub const MLFMARGIN_LEFT: ULONG = 1;
+pub const MLFMARGIN_BOTTOM: ULONG = 2;
+pub const MLFMARGIN_RIGHT: ULONG = 3;
+pub const MLFMARGIN_TOP: ULONG = 4;
+pub const MLFCPBD_TOOMUCHTEXT: ULONG = 1;
+pub const MLFCPBD_CLPBDERROR: ULONG = 2;
 pub const SBM_SETSCROLLBAR: ULONG = 0x1a0;
 pub const SBM_SETPOS: ULONG = 0x1a1;
 pub const SBM_QUERYPOS: ULONG = 0x1a2;

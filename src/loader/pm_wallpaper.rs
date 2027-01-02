@@ -122,6 +122,11 @@ impl Loader {
     /// A field's sunken box `(x, y, cx, cy)` filled with `fill`, and its
     /// own wallpaper inside the border (ADR-0208).
     pub(crate) fn sunken_field(&self, p: &Painter, hwnd: u32, (x, y, cx, cy): (i32, i32, i32, i32), fill: u32) {
+        // (An entry field may have none: `pm_fieldtext.rs`.)
+        if !self.shared.window_mgr.lock_or_recover().has_field_border(hwnd) {
+            self.fill_background(p, hwnd, (x, y, x + cx - 1, y + cy - 1), fill, true);
+            return;
+        }
         super::sunken_box(p, (x, y, cx, cy), fill);
         if cx > 4 && cy > 4 && self.wallpaper_of(hwnd, true).is_some() {
             self.fill_background(p, hwnd, (x + 2, y + 2, x + cx - 2, y + cy - 2), fill, true);

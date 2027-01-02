@@ -892,12 +892,13 @@ impl Loader {
     /// repaint it and tell the owner.
     pub(crate) fn set_field_directly(&self, field: FieldText) {
         {
+            let cp = self.window_codepage(field.entry);
             let mut wm = self.shared.window_mgr.lock_or_recover();
             // (The limit of a spin button's field is for what is typed: a
             // number cut would be another one.)
             let cut = !wm.is_spin(field.control);
             let Some(e) = wm.get_window_mut(field.entry) else { return };
-            e.text = if cut { super::pm_entry::within_limit(e, &field.text) } else { field.text };
+            e.text = if cut { super::pm_entry::within_limit(e, &field.text, cp) } else { field.text };
             e.mle.changed = true;
         }
         self.field_text_settled(field.entry, field.control, field.code, field.select_all);

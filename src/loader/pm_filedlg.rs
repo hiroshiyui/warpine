@@ -423,7 +423,7 @@ pub fn layout(fl: u32, ok_text: &str) -> ((i32, i32), Vec<StdControl>) {
     y += l + STD_ROW_GAP;
     v.push(StdControl::new("WC_STATIC", "", (x0, y, full_w, l), FILEDLG_PATH_ID, label));
     y += l + STD_ROW_GAP;
-    v.push(StdControl::new("WC_ENTRYFIELD", "", (x0, y, full_w, e), DID_FILENAME_ED, WS_TABSTOP | WS_GROUP));
+    v.push(StdControl::new("WC_ENTRYFIELD", "", (x0, y, full_w, e), DID_FILENAME_ED, ES_MARGIN | WS_TABSTOP | WS_GROUP));
     y += e;
     let caption = if save_as { texts::FILE_SAVE_NAME } else { texts::FILE_OPEN_NAME }.shown();
     v.push(StdControl::new("WC_STATIC", caption, (x0, y, full_w, l), DID_FILENAME_TXT, label));
