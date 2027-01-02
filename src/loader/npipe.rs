@@ -24,7 +24,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -1127,7 +1127,9 @@ struct PipeInsts {
 impl PipeInsts {
     fn live(&mut self) -> Vec<Arc<ServerInstance>> {
         self.list.retain(|w| w.strong_count() > 0);
-        self.list.iter().filter_map(Weak::upgrade).collect()
+        // One that the accept thread or a call that ends still holds is
+        // closed all the same.
+        self.list.iter().filter_map(Weak::upgrade).filter(|i| !i.closed.load(Ordering::Acquire)).collect()
     }
 }
 
@@ -1165,6 +1167,8 @@ pub struct ServerInstance {
     pub cond: Condvar,
     /// Threads blocked in a call on this end.
     pub blocked: AtomicU32,
+    /// The last handle is closed ([`close`](Self::close)).
+    closed: AtomicBool,
 }
 
 impl ServerInstance {
@@ -1181,6 +1185,7 @@ impl ServerInstance {
     pub(super) fn close(&self) {
         let conn = {
             let mut st = self.st.lock_or_recover();
+            self.closed.store(true, Ordering::Release);
             st.state = NP_STATE_DISCONNECTED;
             st.conn.take()
         };
@@ -1395,6 +1400,7 @@ fn new_instance(pipe: &Arc<ServerPipe>, mode: EndMode) -> Arc<ServerInstance> {
         st: Mutex::new(InstState { state: NP_STATE_DISCONNECTED, conn: None, mode, client_program: None }),
         cond: Condvar::new(),
         blocked: AtomicU32::new(0),
+        closed: AtomicBool::new(false),
     })
 }
 
@@ -1479,7 +1485,11 @@ fn serve_request(pipe: &Arc<ServerPipe>, mut stream: UnixStream) {
             // The reply fits into the new socket and never waits.
             let mut st = inst.st.lock_or_recover();
             if st.state == NP_STATE_LISTENING {
-                if link.send(&[REPLY_OK], Some(unread.as_fd())).is_err() || stream.write_all(&reply).is_err() { return; }
+                let sent = link.send(&[REPLY_OK], Some(unread.as_fd()));
+                // The connection's own descriptor is the only one left when
+                // the client gets its end: a close is one then.
+                drop(link);
+                if sent.is_err() || stream.write_all(&reply).is_err() { return; }
                 let Ok(conn) = Conn::servers(stream, unread) else { return };
                 st.conn = Some(Arc::new(conn));
                 st.client_program = Some(program);

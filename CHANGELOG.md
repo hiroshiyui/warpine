@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 - A private session leaves no services directory behind.
+- A named pipe's server that closes right after its client came is closed at once: `DosTransactNPipe` could still send and then say `ERROR_PIPE_NOT_CONNECTED`, and `DosCreateNPipe` with the name say `ERROR_PIPE_BUSY`.
 - A program that the message bus starts (the Workplace Shell, a package with a service) no longer has the restrictions of the program that used the bus first.
 
 ## [0.10.0] - 2027-01-02

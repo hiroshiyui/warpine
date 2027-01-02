@@ -1259,6 +1259,35 @@ mod tests {
         drop(held);
     }
 
+    /// Nothing else keeps the connection open once the client has its end: the
+    /// thread that accepted it had a second descriptor for a moment more, and
+    /// a question asked after the server closed went out (CI, 2027-01-02).
+    /// Nor does the closed end count as one that is there: the name was taken.
+    #[test]
+    fn a_server_end_closed_at_once_is_closed() {
+        // On one core, where the client goes on before that thread does, and
+        // in a process of its own: one that another test starts has a copy of
+        // every socket until it runs.
+        const ALONE: &str = "NPIPE_TEST_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let status = std::fs::read_to_string("/proc/self/status").unwrap();
+            let cores = status.lines().find_map(|l| l.strip_prefix("Cpus_allowed_list:")).unwrap().trim();
+            let core = cores.split(['-', ',']).next().unwrap();
+            let out = std::process::Command::new("taskset").args(["-c", core]).arg(std::env::current_exe().unwrap())
+                .args(["--exact", "loader::npipe_api::tests::a_server_end_closed_at_once_is_closed"]).env(ALONE, "1").output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && text.contains("1 passed"), "{text}");
+            return;
+        }
+        let (l, _d) = loader();
+        for i in 0..300 {
+            let (hs, hc) = message_pair(&l, "\\PIPE\\C\\ATONCE", NP_ACCESS_DUPLEX);
+            assert_eq!(l.dos_close(hs), NO_ERROR);
+            assert_eq!(l.dos_transact_npipe(hc, BUF, 1, BUF2, 64, PCB), ERROR_BROKEN_PIPE, "pipe {i}");
+            assert_eq!(l.dos_close(hc), NO_ERROR);
+        }
+    }
+
     /// Review of round 6c: DosDisConnectNPipe hung as long as another thread
     /// waited to write to the client.
     #[test]
