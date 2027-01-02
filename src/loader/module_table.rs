@@ -459,6 +459,9 @@ impl DllManager {
             *loads -= 1;
             if *loads == 0 { self.loads.remove(&handle); }
         }
+        // A load of a built-in module is no use of its table entry
+        // ([`Self::count_load`]): the one it has is its own.
+        if self.find_by_handle(handle).is_some_and(|d| d.is_builtin) { return Vec::new(); }
         self.release(handle)
     }
 
@@ -554,6 +557,18 @@ mod tests {
         LoadedDll { name: name.into(), handle, object_bases: bases, object_sizes: Vec::new(),
                     exports_by_ordinal: HashMap::new(), exports_by_name: HashMap::new(),
                     ref_count: 1, initterm_addr: None, is_builtin: builtin, imports: Vec::new() }
+    }
+
+    /// A built-in module's loads are given back, but it stays, with its
+    /// handle, as OS/2's own modules do.
+    #[test]
+    fn a_built_in_module_stays_when_its_loads_are_over() {
+        let mut m = DllManager::new();
+        m.register(user_dll("UCONV", 0x1002, vec![], true));
+        m.count_load(0x1002);
+        assert!(m.free_load(0x1002).is_some_and(|gone| gone.is_empty()));
+        assert_eq!(m.find_by_name("UCONV").map(|d| (d.handle, d.ref_count)), Some((0x1002, 1)));
+        assert!(m.free_load(0x1002).is_none(), "no load is left");
     }
 
     #[test]

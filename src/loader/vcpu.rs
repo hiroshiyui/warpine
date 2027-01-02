@@ -663,8 +663,10 @@ impl super::Loader {
         // The TLB epoch this vCPU's TLB is clean for (ADR-0114 addendum).
         let tlb = self.shared.tlb.register();
         let mut tlb_epoch = self.shared.tlb.current();
-        // This thread freed memory since its TLB was last flushed.
-        let mut freed_since_flush = false;
+        // This thread freed memory since its TLB was last flushed. It starts
+        // so: its page table can have changed since the vCPU was set up, or
+        // since an earlier loop on it registered (an exit-list routine's).
+        let mut freed_since_flush = true;
         // Exits to memory past guest RAM in a row (see MMIO_STORM_LIMIT).
         let mut mmio_run: u32 = 0;
 
@@ -3742,6 +3744,18 @@ pub(super) mod tests {
         // A state KVM refuses (the mock refuses this one too).
         vcpu.sregs.ss = GuestSegment { limit: 0xFFFF_FFFF, g: 0, present: 1, s: 1, type_: 3, ..Default::default() };
         assert!(flush_tlb(&mut vcpu).is_err(), "the failure comes back");
+    }
+
+    /// A vCPU starts dirty: its paging is loaded anew before guest code
+    /// runs, as its page table can have changed since it was set up.
+    #[test]
+    fn a_vcpu_reloads_its_paging_before_it_first_runs() {
+        let loader = super::super::Loader::new_mock();
+        let mut vcpu = vcpu_at(EXIT_TRAP_ADDR, 0);
+        vcpu.sregs.cr0 |= super::super::paging::CR0_PG;
+        vcpu.sregs.cr3 = 0x1000;
+        loader.vcpu_loop(&mut *vcpu, MAIN_VCPU_ID, STACK_TOP, true);
+        assert_eq!(vcpu.sregs.cr3, 0x1000 ^ super::super::paging::CR3_PWT);
     }
 
     /// Every message the modal loop dispatches is called at the same stack
