@@ -94,9 +94,38 @@ fn utf8_len(b: u8) -> usize {
 
 fn is_continuation(b: u8) -> bool { (0x80..=0xBF).contains(&b) }
 
+/// How the bytes of a line make characters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Chars {
+    /// A byte each.
+    Bytes,
+    Utf8,
+    /// A double-byte code page (this one), each character as many cells
+    /// wide as it has bytes.
+    Dbcs(u32),
+}
+
+impl Chars {
+    fn of(cp: u32) -> Self {
+        if cp == super::codepage::CP_UTF8 { Chars::Utf8 }
+        else if super::locale::dbcs_lead_ranges(cp).is_empty() { Chars::Bytes }
+        else { Chars::Dbcs(cp) }
+    }
+
+    /// The bytes of the character `b` starts.
+    fn len(self, b: u8) -> usize {
+        match self {
+            Chars::Bytes => 1,
+            Chars::Utf8 => utf8_len(b),
+            Chars::Dbcs(cp) => 1 + usize::from(super::locale::is_dbcs_lead_byte(b, cp)),
+        }
+    }
+}
+
 /// A line being typed in ASCII mode.
 ///
-/// In UTF-8 (codepage 1208, ADR-0184) it works by character: a character's
+/// In UTF-8 (codepage 1208, ADR-0184) and the double-byte code pages it
+/// works by character: a character's
 /// bytes go in whole or not at all (one that does not fit is dropped),
 /// Backspace takes a whole character back and the template is copied and
 /// skipped a character at a time; echoes rub out as many cells as the
@@ -112,20 +141,19 @@ pub struct LineEditor {
     inserting: bool,
     /// Per byte of `line`: how far it moved the template position.
     advanced: Vec<usize>,
-    /// Characters are UTF-8.
-    utf8: bool,
-    /// UTF-8: continuation bytes still to drop of a character that did not fit.
+    chars: Chars,
+    /// Continuation bytes still to drop of a character that did not fit.
     dropping: usize,
 }
 
 impl LineEditor {
     pub fn new(template: Vec<u8>, max: usize) -> Self {
-        LineEditor { line: Vec::new(), template, pos: 0, max, inserting: false, advanced: Vec::new(), utf8: false, dropping: 0 }
+        LineEditor { line: Vec::new(), template, pos: 0, max, inserting: false, advanced: Vec::new(), chars: Chars::Bytes, dropping: 0 }
     }
 
-    /// Characters in UTF-8 (`on`) instead of a byte each.
-    pub fn utf8(mut self, on: bool) -> Self {
-        self.utf8 = on;
+    /// Characters as codepage `cp` has them, instead of a byte each.
+    pub fn codepage(mut self, cp: u32) -> Self {
+        self.chars = Chars::of(cp);
         self
     }
 
@@ -134,8 +162,8 @@ impl LineEditor {
     /// The bytes of the template's character at `pos`.
     fn template_char_len(&self) -> usize {
         let Some(&b) = self.template.get(self.pos) else { return 0 };
-        if !self.utf8 { return 1; }
-        let n = utf8_len(b);
+        let n = self.chars.len(b);
+        if self.chars != Chars::Utf8 { return n.min(self.template.len() - self.pos); }
         let whole = self.template[self.pos..].iter().take(n).skip(1).take_while(|&&c| is_continuation(c)).count() + 1;
         whole.min(n)
     }
@@ -152,30 +180,46 @@ impl LineEditor {
     /// A character typed; what to echo.
     pub fn char(&mut self, b: u8) -> Vec<u8> {
         let mut echo = Vec::new();
-        if self.utf8 {
-            if is_continuation(b) {
-                if self.dropping > 0 {
-                    self.dropping -= 1;
-                } else {
-                    self.push(b, 0, &mut echo);
-                }
-                return echo;
+        let goes_on = match self.chars {
+            Chars::Bytes => false,
+            Chars::Utf8 => is_continuation(b),
+            // A trail byte can be one that starts a character elsewhere.
+            Chars::Dbcs(_) => self.dropping > 0 || self.half_a_character(),
+        };
+        if goes_on {
+            if self.dropping > 0 {
+                self.dropping -= 1;
+            } else {
+                self.push(b, 0, &mut echo);
             }
-            self.dropping = 0;
-            let n = utf8_len(b);
-            if self.line.len() + n > self.max {
-                self.dropping = n - 1;
-                return echo;
-            }
+            return echo;
+        }
+        self.dropping = 0;
+        let n = self.chars.len(b);
+        if self.line.len() + n > self.max {
+            self.dropping = n - 1;
+            return echo;
         }
         let advance = if self.inserting { 0 } else { self.template_char_len().max(1) };
         self.push(b, advance, &mut echo);
         echo
     }
 
+    /// Where the characters of the line start, the last one perhaps without
+    /// its trail byte (double-byte code pages).
+    fn starts(&self) -> impl Iterator<Item = usize> {
+        std::iter::successors(Some(0), |&at| self.line.get(at).map(|&b| at + self.chars.len(b)))
+            .take_while(|&at| at < self.line.len())
+    }
+
+    /// Whether the line ends in a lead byte whose trail byte is to come.
+    fn half_a_character(&self) -> bool {
+        self.starts().last().is_some_and(|at| at + self.chars.len(self.line[at]) > self.line.len())
+    }
+
     /// The cells the last character of the line takes on the screen.
     fn last_char_cells(&self, bytes: &[u8]) -> usize {
-        if !self.utf8 { return 1; }
+        if self.chars != Chars::Utf8 { return bytes.len(); }
         std::str::from_utf8(bytes).ok().and_then(|s| s.chars().next())
             .map_or(1, super::vio_utf8::char_cells)
     }
@@ -192,10 +236,15 @@ impl LineEditor {
     /// Backspace; what to echo.
     pub fn backspace(&mut self) -> Vec<u8> {
         if self.line.is_empty() { return Vec::new(); }
-        let mut n = 1;
-        if self.utf8 {
-            while n < self.line.len() && n < 4 && is_continuation(self.line[self.line.len() - n]) { n += 1; }
-        }
+        let n = match self.chars {
+            Chars::Bytes => 1,
+            Chars::Utf8 => {
+                let mut n = 1;
+                while n < self.line.len() && n < 4 && is_continuation(self.line[self.line.len() - n]) { n += 1; }
+                n
+            }
+            Chars::Dbcs(_) => self.line.len() - self.starts().last().unwrap_or(0),
+        };
         let start = self.line.len() - n;
         let cells = self.last_char_cells(&self.line[start..]);
         self.line.truncate(start);
@@ -225,7 +274,7 @@ impl LineEditor {
             EditKey::Skip => self.pos += self.template_char_len(),
             EditKey::Insert => self.inserting = !self.inserting,
             EditKey::Cancel => {
-                let cells = if self.utf8 {
+                let cells = if self.chars == Chars::Utf8 {
                     String::from_utf8_lossy(&self.line).chars().map(super::vio_utf8::char_cells).sum()
                 } else {
                     self.line.len()
@@ -293,7 +342,7 @@ mod tests {
 
     #[test]
     fn utf8_lines_are_edited_by_character() {
-        let mut e = LineEditor::new("é日x".as_bytes().to_vec(), 40).utf8(true);
+        let mut e = LineEditor::new("é日x".as_bytes().to_vec(), 40).codepage(super::super::codepage::CP_UTF8);
         assert_eq!(e.edit(EditKey::CopyOne), "é".as_bytes(), "a whole character");
         for &b in "本".as_bytes() { e.char(b); }
         assert_eq!(e.line, "é本".as_bytes());
@@ -304,13 +353,29 @@ mod tests {
         assert_eq!(e.edit(EditKey::CopyRest), "日x".as_bytes(), "the template position went back with it");
         assert_eq!(e.edit(EditKey::Cancel).len(), 4 * 3, "é, 日 (two cells) and x");
         // A character that does not fit is dropped whole.
-        let mut e = LineEditor::new(Vec::new(), 3).utf8(true);
+        let mut e = LineEditor::new(Vec::new(), 3).codepage(super::super::codepage::CP_UTF8);
         e.char(b'a');
         for &b in "日".as_bytes() { e.char(b); }
         assert_eq!(e.line, b"a");
         for &b in "é".as_bytes() { e.char(b); }
         assert_eq!(e.line, "aé".as_bytes());
         assert!(e.full());
+    }
+
+    /// A double-byte character is one, whatever its trail byte is.
+    #[test]
+    fn dbcs_lines_are_edited_by_character() {
+        // Shift-JIS: U+8868 is 95 5C, its trail byte a backslash.
+        let mut e = LineEditor::new(b"\x95\x5Cx".to_vec(), 6).codepage(932);
+        assert_eq!(e.edit(EditKey::CopyOne), b"\x95\x5C", "a whole character");
+        for b in *b"a\x83\x81" { e.char(b); }
+        assert_eq!(e.line, b"\x95\x5Ca\x83\x81", "a trail byte that is a lead byte elsewhere");
+        for b in *b"\x95\x5C" { e.char(b); }
+        assert_eq!(e.line, b"\x95\x5Ca\x83\x81", "one that does not fit is dropped whole");
+        assert_eq!(e.backspace(), b"\x08\x08  \x08\x08");
+        assert_eq!(e.backspace(), b"\x08 \x08");
+        assert_eq!(e.line, b"\x95\x5C");
+        assert_eq!(e.edit(EditKey::Cancel).len(), 2 * 3);
     }
 
     #[test]

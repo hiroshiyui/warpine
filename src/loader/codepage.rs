@@ -204,7 +204,7 @@ const CP1004_C0: [(u8, char); 7] = [
 ];
 
 fn decode_cp1004(bytes: &[u8]) -> String {
-    let (decoded, _, _) = encoding_rs::WINDOWS_1252.decode(bytes);
+    let (decoded, _) = encoding_rs::WINDOWS_1252.decode_without_bom_handling(bytes);
     decoded.chars().map(|c| {
         CP1004_C0.iter().find(|&&(b, _)| b as u32 == c as u32).map_or(c, |&(_, d)| d)
     }).collect()
@@ -349,7 +349,9 @@ pub fn cp_decode(bytes: &[u8], cp: u32) -> String {
         950 => decode_cp950(bytes),
         _ => {
             if let Some(enc) = cp_to_encoding(cp) {
-                let (decoded, _, _) = enc.decode(bytes);
+                // The code page is the program's: bytes like a byte-order
+                // mark are characters of it.
+                let (decoded, _) = enc.decode_without_bom_handling(bytes);
                 decoded.into_owned()
             } else {
                 // Unknown codepage: fall back to Latin-1 (byte value = codepoint).
@@ -686,6 +688,13 @@ mod tests {
         // HKSCS pairs (one outside the BMP) are no longer decoded as such.
         assert_eq!(cp_decode(&[0x87, 0x40], 950), char::from_u32(0xEEB8 + 6 * 157).unwrap().to_string());
         assert!(cp_decode(&[0xC8, 0x7A], 950).chars().all(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)));
+    }
+
+    /// Bytes like a byte-order mark are characters of the code page.
+    #[test]
+    fn no_byte_order_mark_changes_the_code_page() {
+        assert_eq!(cp_decode(&[0xEF, 0xBB, 0xBF, b'a'], 1252), "ï»¿a");
+        assert_eq!(cp_decode(&[0xFF, 0xFE, b'a'], CP1004), "ÿþa");
     }
 
     #[test]

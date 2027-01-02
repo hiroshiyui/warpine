@@ -574,8 +574,7 @@ impl super::Loader {
         let template = if binary || template_len == 0 { Vec::new() } else {
             self.guest_read_bytes(p_buf, template_len).unwrap_or_default()
         };
-        let utf8 = self.shared.active_codepage.load(Ordering::Relaxed) == super::codepage::CP_UTF8;
-        let mut line = LineEditor::new(template, max_len).utf8(utf8);
+        let mut line = LineEditor::new(template, max_len).codepage(self.shared.active_codepage.load(Ordering::Relaxed));
         let show = |bytes: &[u8]| {
             if echo && !bytes.is_empty() {
                 let cp = self.shared.active_codepage.load(Ordering::Relaxed);

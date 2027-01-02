@@ -452,14 +452,17 @@ fn sys_file_tree(i: &mut Interp, n: &[u8], a: Args) -> R<Vec<u8>> {
 /// SysFileTree's search of `dir` (and, with `S`, its subdirectories).
 /// Returns false when it stopped at the limit.
 fn walk(i: &mut Interp, dir: &[u8], pattern: &[u8], opts: &TreeOptions, depth: usize, found: &mut Vec<Vec<u8>>) -> bool {
-    let room = MAX_FOUND.min(MAX_STEM_ENTRIES / 2).saturating_sub(found.len());
+    let most = MAX_FOUND.min(MAX_STEM_ENTRIES / 2);
+    let room = most.saturating_sub(found.len());
     let entries = i.host.file_find(&[dir, pattern].concat(), room + 1).unwrap_or_default();
     for e in &entries {
         let is_dir = e.attributes & ATTR_DIRECTORY != 0;
         if (is_dir && !opts.dirs) || (!is_dir && !opts.files) || !mask_fits(&opts.mask, e.attributes) { continue; }
-        if found.len() >= room.min(MAX_FOUND) { return false; }
+        if found.len() >= most { return false; }
         found.push(tree_line(dir, e, opts));
     }
+    // More entries than were asked for.
+    if entries.len() > room { return false; }
     if opts.recurse && depth < MAX_TREE_DEPTH {
         let subdirs = i.host.file_find(&[dir, b"*"].concat(), MAX_FOUND).unwrap_or_default();
         for d in subdirs.iter().filter(|d| d.attributes & ATTR_DIRECTORY != 0) {

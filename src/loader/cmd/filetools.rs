@@ -136,8 +136,10 @@ pub fn parse_xcopy(args: &[&str], fmt: u32) -> Result<(String, Option<String>, X
 
 /// What an XCOPY did: files copied, failed and asked about (`/P`), and
 /// whether the user ended it.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 struct XcopyTally {
+    /// The target directory's full name.
+    target: String,
     copied: usize,
     failed: usize,
     asked: usize,
@@ -293,7 +295,9 @@ impl CmdShell {
             self.fail(texts::CMD_CANNOT_CREATE_WHY, &[("target", &target), ("why", &format_args!("{e:?}"))]);
             return XCOPY_ERROR;
         }
-        let mut tally = XcopyTally::default();
+        let full = |p: &str| self.shared.drive_mgr.lock_or_recover().qualified_name(p).unwrap_or_else(|_| p.to_string());
+        let mut tally = XcopyTally { target: full(&target).trim_end_matches('\\').to_string(), ..Default::default() };
+        let dir = full(&dir);
         self.xcopy_dir(&dir, &pattern, &target, &o, 0, &mut tally);
         self.say(texts::CMD_COPIED, &[("count", &format!("{:>9}", tally.copied))]);
         match tally {
@@ -409,6 +413,9 @@ impl CmdShell {
         if !o.subdirs || depth >= MAX_DEPTH { return; }
         for (name, st) in self.dir_entries(dir) {
             if !st.attributes.contains(FileAttribute::DIRECTORY) { continue; }
+            // A copy into the source itself would copy its own copies, one
+            // level deeper each time: the target is not copied.
+            if join(dir, &name).eq_ignore_ascii_case(&tally.target) { continue; }
             if !o.hidden && st.attributes.0 & FileAttribute::HIDDEN.0 != 0 { continue; }
             let (from, to) = (join(dir, &name), join(target, &name));
             if tally.ended { return; }

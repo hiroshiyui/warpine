@@ -1068,6 +1068,7 @@ impl super::Loader {
         debug!("listen(s=0x{:X}, backlog={})", s, backlog);
         let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
         let fd = sock.as_raw_fd();
+        // SAFETY: takes no pointer; `sock` keeps the descriptor open.
         let rc = unsafe { libc::listen(fd, backlog as i32) };
         self.translate_rc(rc, SOCK_SUCCESS)
     }
@@ -1340,6 +1341,7 @@ impl super::Loader {
         debug!("shutdown(s=0x{:X}, how={})", s, how);
         let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
         let fd = sock.as_raw_fd();
+        // SAFETY: takes no pointer; `sock` keeps the descriptor open.
         let rc = unsafe { libc::shutdown(fd, how as i32) };
         self.translate_rc(rc, SOCK_SUCCESS)
     }
@@ -1353,8 +1355,10 @@ impl super::Loader {
         let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
         if !self.sockaddr_out_ok(name_ptr, namelen_ptr) { return self.so_fail(SOCE_FAULT); }
         let fd = sock.as_raw_fd();
+        // SAFETY: an all-zero sockaddr_storage is valid.
         let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
         let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+        // SAFETY: `storage` is as long as `len` says, and both live for the call.
         let rc = unsafe {
             libc::getsockname(fd, &mut storage as *mut _ as *mut libc::sockaddr, &mut len)
         };
@@ -1376,8 +1380,10 @@ impl super::Loader {
         let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
         if !self.sockaddr_out_ok(name_ptr, namelen_ptr) { return self.so_fail(SOCE_FAULT); }
         let fd = sock.as_raw_fd();
+        // SAFETY: an all-zero sockaddr_storage is valid.
         let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
         let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+        // SAFETY: `storage` is as long as `len` says, and both live for the call.
         let rc = unsafe {
             libc::getpeername(fd, &mut storage as *mut _ as *mut libc::sockaddr, &mut len)
         };
@@ -1483,6 +1489,8 @@ impl super::Loader {
             return SOCK_ERROR;
         };
         let mut actual_len = buf_len as libc::socklen_t;
+        // SAFETY: `buf` is the guest's memory, checked and pinned for
+        // `actual_len` bytes.
         let rc = unsafe {
             libc::getsockopt(fd, level, optname,
                 buf.as_mut_ptr() as *mut libc::c_void,
@@ -1786,6 +1794,7 @@ impl super::Loader {
 
     pub fn so_gethostid(&self) -> u32 {
         debug!("gethostid()");
+        // SAFETY: takes no pointer.
         let id = unsafe { libc::gethostid() };
         id as u32
     }
@@ -1800,6 +1809,7 @@ impl super::Loader {
             set_sock_error(SOCE_FAULT);
             return SOCK_ERROR;
         };
+        // SAFETY: `buf` is the guest's memory, checked for `namelen` bytes.
         let rc = unsafe {
             libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, namelen as libc::size_t)
         };
@@ -1912,8 +1922,7 @@ impl super::Loader {
             // review: a timeout read as no such host).
             let mut error = super::tcpip_util::HOST_NOT_FOUND;
             let mut dns = || match self.dns_ask(&servers, &[], &format!("{asked}."), super::resolver::TYPE_PTR) {
-                Ok((_, records)) => records.ptrs.into_iter().find(|(owner, _)| owner.eq_ignore_ascii_case(asked.as_bytes()))
-                    .map(|(_, name)| (String::from_utf8_lossy(&name).into_owned(), Vec::new())),
+                Ok((_, records)) => super::resolver::pointer_from_answers(&asked, &records).map(|name| (name, Vec::new())),
                 Err(e) => { error = e; None }
             };
             let found = if self.hosts_first() { etc_hosts().or_else(dns) } else { dns().or_else(etc_hosts) };
@@ -2615,6 +2624,7 @@ mod tests {
     fn test_so_bind_and_getsockname() {
         let loader = Loader::new_mock();
         // Create a real TCP socket via libc and insert into SocketManager.
+        // SAFETY: takes no pointer.
         let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
         assert!(fd >= 0, "libc::socket failed");
         let h = loader.shared.socket_mgr.lock_or_recover().alloc(fd).unwrap();
@@ -3047,7 +3057,9 @@ mod tests {
         addr.sin_family = libc::AF_INET as libc::sa_family_t;
         addr.sin_addr.s_addr = u32::from_ne_bytes([127, 0, 0, 1]);
         let len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+        // SAFETY: `addr` is a sockaddr_in and lives for the call.
         assert_eq!(unsafe { libc::bind(fd, &addr as *const _ as *const libc::sockaddr, len) }, 0);
+        // SAFETY: takes no pointer.
         assert_eq!(unsafe { libc::listen(fd, 1) }, 0);
         let h = loader.shared.socket_mgr.lock_or_recover().alloc(fd).unwrap();
         // A signal waits for thread 1, which is in a call.

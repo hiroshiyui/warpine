@@ -2329,7 +2329,9 @@ impl Loader {
         };
         // A derived metaclass: both as parents, no data of its own.
         let Some(d) = self.som_new_instance(som_class) else { return 0 };
-        let name = format!("{}+{}", names[0], names[1]);
+        // Of bounded length: a derived metaclass's own parents can be ones.
+        let mut name = format!("{}+{}", names[0], names[1]);
+        name.truncate(name.floor_char_boundary(MAX_NAME));
         let name_addr = self.som_string(&name);
         {
             let mut rt = self.shared.som.lock_or_recover();
@@ -4558,6 +4560,15 @@ mod tests {
         assert!(derived != 0 && derived != kennel && derived != m_animal);
         assert_eq!(ok(call(&l, SOM_METACLASS_FOR, &[kennel, animal])), derived);
         assert_eq!(l.read_guest_string(ok(call(&l, 3302, &[derived]))), "Kennel+M_Animal");
+        // Names do not grow without bound as derived ones are derived from.
+        let (mut meta, mut base) = (derived, animal);
+        for i in 0..6 {
+            let other = new_class(&l, som_class, &format!("M_{}{i}", "x".repeat(80)), &[som_class], 0, &[]);
+            meta = ok(call(&l, SOM_METACLASS_FOR, &[other, base]));
+            assert!(meta != 0);
+            base = new_class(&l, meta, &format!("C{i}"), &[base], 0, &[]);
+        }
+        assert!(l.read_guest_string(ok(call(&l, 3302, &[meta]))).len() <= MAX_NAME);
         let dog = new_class(&l, derived, "Dog", &[animal], 8, &[]);
         assert_eq!(ok(call(&l, SOM_RESOLVE, &[dog, token(&l, kennel, "newDog")])), 0x8000);
         assert_eq!(ok(call(&l, SOM_RESOLVE, &[dog, token(&l, m_animal, "newAnimal")])), 0x7000);

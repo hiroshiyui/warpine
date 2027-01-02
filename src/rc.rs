@@ -327,7 +327,11 @@ impl<'a> Parser<'a> {
     }
 
     fn word(&mut self, what: &str) -> Result<u16> { self.number(what, -0x8000, 0xFFFF) }
-    fn coord(&mut self) -> Result<i16> { Ok(self.number::<u16>("a coordinate", -0x8000, 0x7FFF)? as i16) }
+    fn coord(&mut self) -> Result<i16> {
+        let loc = self.loc();
+        let (v, _) = self.expr()?;
+        i16::try_from(v).map_err(|_| RcError { loc: Some(loc), msg: format!("a coordinate {v} is out of range") })
+    }
 
     fn long(&mut self, what: &str) -> Result<u32> { self.number(what, -0x8000_0000, 0xFFFF_FFFF) }
 
@@ -512,7 +516,7 @@ impl<'a> Parser<'a> {
                     let name = self.word("a resource id")?;
                     let flags = self.options(DEFAULT_FLAGS);
                     self.begin()?;
-                    let item = self.dlg_item()?;
+                    let item = self.dlg_item(0)?;
                     if !self.at_end() {
                         return err(self.loc(), "a dialog template holds one top-level window");
                     }
@@ -737,8 +741,9 @@ impl<'a> Parser<'a> {
 
     /// One dialog item (DIALOG, FRAME, WINDOW, CONTROL or a control
     /// statement), with its attributes and children.
-    fn dlg_item(&mut self) -> Result<DlgItem> {
+    fn dlg_item(&mut self, depth: usize) -> Result<DlgItem> {
         let loc = self.loc();
+        if depth >= MAX_DIALOG_DEPTH { return err(loc, "dialog items nested too deeply"); }
         let k = self.keyword()?;
         let frame_like = matches!(k.as_str(), "DIALOG" | "FRAME" | "WINDOW");
         let control = CONTROLS.iter().find(|c| c.keyword == k);
@@ -815,7 +820,7 @@ impl<'a> Parser<'a> {
         if self.at_keyword("BEGIN") || self.at("{") {
             self.pos += 1;
             while !self.at_end() {
-                children.push(self.dlg_item()?);
+                children.push(self.dlg_item(depth + 1)?);
             }
             self.end()?;
         }
@@ -837,6 +842,9 @@ impl<'a> Parser<'a> {
         self.out
     }
 }
+
+/// The deepest nesting of a dialog's items (Warpine's limit).
+const MAX_DIALOG_DEPTH: usize = 32;
 
 /// The deepest submenu nesting a menu template may have: Warpine's PM
 /// loads no deeper (`pm_menuitems::MAX_MENU_DEPTH`, ADR-0155 addendum).
@@ -1022,5 +1030,23 @@ fn compile_source(text: &[u8], input: &Path, include_dirs: &[PathBuf], defines: 
             _ => Ok(parser.finish()),
         },
         Err(e) => Err(describe(e, &pre.files)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dialog_coordinates_may_be_negative_and_items_nest_to_a_bound() {
+        let dialog = |x: &str, inner: &str| compile_in_memory(
+            format!("DLGTEMPLATE 1\nBEGIN\nDIALOG \"\", 1, {x}, 5, 10, 20\nBEGIN\n{inner}END\nEND\n").as_bytes());
+        let res = dialog("-3", "").unwrap();
+        let at = res.windows(8).position(|w| w == [0xFD, 0xFF, 5, 0, 10, 0, 20, 0]);
+        assert!(at.is_some(), "-3 is stored as a SHORT: {res:x?}");
+        assert!(dialog("40000", "").is_err());
+        let nested = |n: usize| format!("{}{}", "DIALOG \"\", 2, 0, 0, 1, 1\nBEGIN\n".repeat(n), "END\n".repeat(n));
+        assert!(dialog("0", &nested(MAX_DIALOG_DEPTH - 1)).is_ok());
+        assert!(dialog("0", &nested(MAX_DIALOG_DEPTH)).is_err_and(|e| e.contains("nested too deeply")));
     }
 }

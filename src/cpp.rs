@@ -189,6 +189,8 @@ pub struct Preprocessor {
     /// A statement that includes a file as `#include` does (os2rc's
     /// `RCINCLUDE`).
     pub include_keyword: Option<&'static str>,
+    /// Macros expanded to nothing so far (bounded by [`MAX_EMPTY_EXPANSIONS`]).
+    pub empty: std::cell::Cell<usize>,
     /// Bytes read so far, from every file (bounded by [`MAX_INPUT`]).
     pub read: usize,
 }
@@ -198,6 +200,9 @@ pub const MAX_INPUT: usize = 16 << 20;
 
 pub const MAX_INCLUDE_DEPTH: usize = 32;
 pub const MAX_EXPANSION_DEPTH: usize = 64;
+/// Most macros of one run that expand to nothing: ones that double at each
+/// level and end in an empty one take time without giving tokens.
+pub const MAX_EMPTY_EXPANSIONS: usize = 1 << 20;
 /// Most tokens one expansion may give (code review 2026-12-03: macros
 /// doubling at each level reached 2^41 tokens).
 pub const MAX_EXPANDED_TOKENS: usize = 1 << 20;
@@ -276,7 +281,7 @@ impl Preprocessor {
             macros.insert(name.to_string(), Macro { params: None,
                 body: vec![Tok { kind: Kind::Num(1, false), text: "1".into(), loc: Loc::default(), space_before: true }] });
         }
-        Preprocessor { macros, include_dirs, files: Vec::new(), out: Vec::new(), depth: 0, reads_files: true,
+        Preprocessor { macros, include_dirs, files: Vec::new(), out: Vec::new(), depth: 0, empty: Default::default(), reads_files: true,
                        emits: |_| true, include_keyword: None, read: 0 }
     }
 
@@ -510,6 +515,10 @@ impl Preprocessor {
             hidden.pop();
             let mut expanded = expanded?;
             if let Some(first) = expanded.first_mut() { first.space_before = t.space_before; }
+            if expanded.is_empty() {
+                self.empty.set(self.empty.get() + 1);
+                if self.empty.get() > MAX_EMPTY_EXPANSIONS { return err(t.loc, "macro expansion takes too long"); }
+            }
             if out.len() + expanded.len() > MAX_EXPANDED_TOKENS {
                 return err(t.loc, "macro expansion too large");
             }
@@ -721,6 +730,10 @@ mod tests {
         text += "M40\n";
         let mut pre = Preprocessor::new(Vec::new(), &[]);
         assert!(pre.run_text(text.as_bytes(), Path::new("t"), true, None).is_err(), "too large");
+        // Ones that end in nothing double the work, not the tokens.
+        let mut pre = Preprocessor::new(Vec::new(), &[]);
+        let text = text.replacen("x x", "", 1);
+        assert!(pre.run_text(text.as_bytes(), Path::new("t"), true, None).is_err_and(|e| e.msg.contains("too long")));
         // Deep expressions are errors, not stack overflows.
         let mut pre = Preprocessor::new(Vec::new(), &[]);
         let deep = format!("#if {}1{}\n#endif\n", "(".repeat(100_000), ")".repeat(100_000));

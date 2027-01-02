@@ -83,6 +83,10 @@ pub const RXSHV_BADN: u8 = 0x08;
 pub const RXSHV_MEMFL: u8 = 0x10;
 pub const RXSHV_BADF: u8 = 0x80;
 
+/// The names and values one RexxVariablePool call answers with, at about
+/// most (Warpine's limit): past it the other requests get `RXSHV_MEMFL`.
+pub const MAX_POOL_ANSWER_BYTES: usize = 64 * 1024 * 1024;
+
 /// One SHVBLOCK's request: its function code, name and (to set) value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PoolRequest {
@@ -159,7 +163,16 @@ impl Interp<'_> {
     /// Answer a handler's RexxVariablePool requests, in the scope of the
     /// routine that is running.
     pub fn variable_pool(&mut self, requests: Vec<PoolRequest>) -> Vec<PoolAnswer> {
-        requests.into_iter().map(|r| self.pool_request(r)).collect()
+        let mut left = MAX_POOL_ANSWER_BYTES;
+        requests.into_iter().map(|r| {
+            // A long variable asked for again and again is answered only as
+            // far as the whole call may reach.
+            if left == 0 { return PoolAnswer { ret: RXSHV_MEMFL, ..Default::default() }; }
+            let answer = self.pool_request(r);
+            let bytes = answer.name.as_ref().map_or(0, Vec::len) + answer.value.as_ref().map_or(0, Vec::len);
+            left = left.saturating_sub(bytes);
+            answer
+        }).collect()
     }
 
     fn pool_request(&mut self, r: PoolRequest) -> PoolAnswer {

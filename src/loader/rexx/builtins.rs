@@ -209,8 +209,8 @@ fn lastpos(i: &mut Interp, n: &[u8], a: Args, _: &Rc<Program>) -> R<Vec<u8>> {
     count(n, a, 2, 3)?;
     let (needle, hay) = (req(a, 0), req(a, 1));
     let start = whole_arg(i, n, a, 2, 1, hay.len() as i64)? as usize;
-    if needle.is_empty() || needle.len() > hay.len() { return Ok(b"0".to_vec()); }
-    let last = (start.min(hay.len())).saturating_sub(needle.len());
+    // The match ends at `start` or before it.
+    let Some(last) = start.min(hay.len()).checked_sub(needle.len()).filter(|_| !needle.is_empty()) else { return Ok(b"0".to_vec()) };
     let found = (0..=last).rev().find(|&k| &hay[k..k + needle.len()] == needle);
     Ok(whole_out(found.map_or(0, |k| k as i64 + 1)))
 }
@@ -242,7 +242,9 @@ fn length(_: &mut Interp, n: &[u8], a: Args, _: &Rc<Program>) -> R<Vec<u8>> {
 fn overlay(i: &mut Interp, n: &[u8], a: Args, _: &Rc<Program>) -> R<Vec<u8>> {
     count(n, a, 2, 5)?;
     let (new, target) = (req(a, 0), req(a, 1));
-    let at = whole_arg(i, n, a, 2, 1, 1)? as usize - 1;
+    let at = whole_arg(i, n, a, 2, 1, 1)? as u64 - 1;
+    if at > MAX_STRING as u64 { return Err(RexxError::with(5, "a string is too long")); }
+    let at = at as usize;
     let len = len_arg(i, n, a, 3, new.len())?;
     let pad = pad_arg(n, a, 4)?;
     let mut out = padded(target.to_vec(), at.max(target.len()), pad);

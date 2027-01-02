@@ -1423,6 +1423,12 @@ mod tests {
         assert!(!drive.path().join("DST/EMPTY").exists(), "no empty directory without /E");
         shell.execute_line("XCOPY C:\\SRC C:\\DST2 /S /E");
         assert!(drive.path().join("DST2/EMPTY").is_dir(), "/E keeps it");
+        // Into itself: the target is not copied into itself over and over.
+        shell.execute_line("CD C:\\SRC");
+        shell.execute_line("XCOPY C:\\SRC COPY /S");
+        assert_eq!(std::fs::read_to_string(drive.path().join("SRC/COPY/SUB/B.TXT")).unwrap(), "b");
+        assert!(!drive.path().join("SRC/COPY/COPY").exists());
+        shell.execute_line("CD C:\\");
         shell.execute_line("XCOPY C:\\SRC\\*.NONE C:\\DST3");
         assert_eq!(shell.last_rc.get(), 1, "no files found");
         shell.execute_line("XCOPY C:\\SRC C:\\DST4 /E");

@@ -466,10 +466,17 @@ fn run_command_shell(args: &[&str]) {
         *shared.exe_name.lock_or_recover() = "CMD.EXE".to_string();
         let responder: Arc<dyn desktop::client::Responder> = loader.clone();
         run_vio_session(shared, "Warpine — CMD.EXE", responder, move || {
-            std::thread::spawn(move || loader.run_builtin_cmd_sdl(host_args));
+            if let Err(e) = std::thread::Builder::new().name("cmd".into()).stack_size(SHELL_STACK).spawn(move || loader.run_builtin_cmd_sdl(host_args)) {
+                eprintln!("Cannot start the command processor: {e}");
+                std::process::exit(1);
+            }
         });
     }
 }
+
+/// The stack of the built-in CMD.EXE's thread: its groups, commands inside
+/// commands and scripts nest on it, each to a bound of its own.
+const SHELL_STACK: usize = 64 * 1024 * 1024;
 
 /// Run the LX or WE program `file_path`.
 fn run_executable(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, args: &[&str]) {

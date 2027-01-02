@@ -1015,7 +1015,7 @@ impl Interp<'_> {
             let mut act = Activation { args, call_type, procedure_allowed: true, own_scope: false };
             let outcome = self.run(prog, label + 1, &mut act, true);
             self.args_stack.pop();
-            if act.own_scope { self.scopes.pop(); }
+            if act.own_scope && let Some(ended) = self.scopes.pop() { self.forget_entries(&[ended]); }
             self.settings = saved;
             return match outcome? {
                 Outcome::Return(v) => Ok(v),
@@ -1051,11 +1051,19 @@ impl Interp<'_> {
                 Rc::new(source.split(|&b| b == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l).to_vec()).collect()));
             let result = self.run_external(&source, &path, args, call_type);
             self.source_lines = saved_lines;
-            self.scopes = saved_scopes;
+            let ended = std::mem::replace(&mut self.scopes, saved_scopes);
+            self.forget_entries(&ended);
             self.settings = saved_settings;
             return result;
         }
         Err(RexxError::with(43, String::from_utf8_lossy(name)))
+    }
+
+    /// The compound variables of scopes that ended no longer count against
+    /// [`MAX_STEM_ENTRIES`].
+    fn forget_entries(&mut self, ended: &[Scope]) {
+        let n: usize = ended.iter().flat_map(|s| s.stems.values()).map(|st| st.items.len()).sum();
+        self.stem_entries = self.stem_entries.saturating_sub(n);
     }
 
     /// PROCEDURE [EXPOSE names]: a new variable scope; the exposed names
@@ -1330,12 +1338,7 @@ impl Interp<'_> {
             Target::Compound(e) => {
                 let full = self.compound_name(e)?;
                 let Expr::Compound { stem, .. } = e else { unreachable!() };
-                let s = self.owner(&full, Some(stem));
-                let tail = full[stem.len()..].to_vec();
-                let entries = &mut self.stem_entries;
-                let st = self.scopes[s].stems.entry(stem.clone()).or_default();
-                if !st.items.contains_key(&tail) { *entries += 1; }
-                st.items.insert(tail, None);
+                self.drop_compound(&full, stem.len())?;
             }
         }
         Ok(())

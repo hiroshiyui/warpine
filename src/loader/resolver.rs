@@ -163,6 +163,20 @@ pub fn host_from_answers(asked: &str, a: &Answers) -> Option<(String, Vec<String
     Some((text(&name), aliases, addrs))
 }
 
+/// The name an answer to a PTR query for `asked` gives: of that name or,
+/// for a delegated part of a network (RFC 2317), of the one its CNAME
+/// records lead to.
+pub fn pointer_from_answers(asked: &str, a: &Answers) -> Option<String> {
+    let mut name = asked.as_bytes().to_vec();
+    for _ in 0..=a.cnames.len() {
+        if let Some((_, host)) = a.ptrs.iter().find(|(owner, _)| owner.eq_ignore_ascii_case(&name)) {
+            return Some(String::from_utf8_lossy(host).into_owned());
+        }
+        name = a.cnames.iter().find(|(owner, _)| owner.eq_ignore_ascii_case(&name))?.1.clone();
+    }
+    None
+}
+
 /// `name` as an address when it is one in dotted-decimal form, four parts
 /// each 0–255, no trailing dot: such a name is its own host.
 pub fn dotted_quad(name: &str) -> Option<[u8; 4]> {
@@ -493,7 +507,9 @@ const MAX_ABANDONED_LOOKUPS: usize = 8;
 /// How often a waiting resolver call checks `stop`.
 const LOOKUP_SLICE: Duration = Duration::from_millis(50);
 
-static RUNNING_LOOKUPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Those left running: callers that still wait are as many as the
+/// program's own threads.
+static ABANDONED_LOOKUPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Run `lookup`, a call into the host's resolver (`getaddrinfo`,
 /// `getnameinfo`), which can take minutes and no signal stops, on a thread
@@ -502,24 +518,25 @@ static RUNNING_LOOKUPS: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 /// gethostbyname could not be interrupted).
 pub fn interruptible<T: Send + 'static>(lookup: impl FnOnce() -> T + Send + 'static, stop: &dyn Fn() -> bool) -> Option<T> {
     use std::sync::atomic::Ordering;
-    if RUNNING_LOOKUPS.fetch_add(1, Ordering::AcqRel) >= MAX_ABANDONED_LOOKUPS {
-        RUNNING_LOOKUPS.fetch_sub(1, Ordering::AcqRel);
-        return None;
-    }
+    if ABANDONED_LOOKUPS.load(Ordering::Acquire) >= MAX_ABANDONED_LOOKUPS { return None; }
     let (tx, rx) = std::sync::mpsc::channel();
-    let spawned = std::thread::Builder::new().name("resolver".into()).spawn(move || {
+    // Set by whichever of the two comes first, the lookup's end or its
+    // caller's giving up; the second then knows of the first.
+    let first = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let over = std::sync::Arc::clone(&first);
+    std::thread::Builder::new().name("resolver".into()).spawn(move || {
         let _ = tx.send(lookup());
-        RUNNING_LOOKUPS.fetch_sub(1, Ordering::AcqRel);
-    });
-    if spawned.is_err() {
-        RUNNING_LOOKUPS.fetch_sub(1, Ordering::AcqRel);
-        return None;
-    }
+        if over.swap(true, Ordering::AcqRel) { ABANDONED_LOOKUPS.fetch_sub(1, Ordering::AcqRel); }
+    }).ok()?;
+    let abandon = || {
+        ABANDONED_LOOKUPS.fetch_add(1, Ordering::AcqRel);
+        if first.swap(true, Ordering::AcqRel) { ABANDONED_LOOKUPS.fetch_sub(1, Ordering::AcqRel); }
+    };
     loop {
         match rx.recv_timeout(LOOKUP_SLICE) {
             Ok(v) => return Some(v),
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if stop() => return None,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if stop() => { abandon(); return None; }
             Err(_) => {}
         }
     }
@@ -1011,6 +1028,29 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(1));
         assert_eq!(interruptible(|| 7, &|| false), Some(7));
         assert_eq!(host_address("127.0.0.1"), Some([127, 0, 0, 1]));
+    }
+
+    /// Lookups that are waited for are not counted against those left
+    /// running.
+    #[test]
+    fn many_lookups_at_once_all_answer() {
+        std::thread::scope(|s| {
+            let all: Vec<_> = (0..3 * MAX_ABANDONED_LOOKUPS)
+                .map(|i| s.spawn(move || interruptible(move || { std::thread::sleep(Duration::from_millis(100)); i }, &|| false))).collect();
+            for (i, t) in all.into_iter().enumerate() { assert_eq!(t.join().unwrap(), Some(i)); }
+        });
+    }
+
+    /// RFC 2317: a delegated part of a network answers through a CNAME.
+    #[test]
+    fn a_pointer_is_found_through_its_cname() {
+        let pair = |a: &str, b: &str| (a.as_bytes().to_vec(), b.as_bytes().to_vec());
+        let a = Answers { cnames: vec![pair("5.2.0.192.in-addr.arpa", "5.0/25.2.0.192.in-addr.arpa")],
+                          ptrs: vec![pair("5.0/25.2.0.192.in-addr.arpa", "host.example")], ..Answers::default() };
+        assert_eq!(pointer_from_answers("5.2.0.192.IN-ADDR.ARPA", &a).as_deref(), Some("host.example"));
+        assert_eq!(pointer_from_answers("6.2.0.192.in-addr.arpa", &a), None);
+        let round = Answers { cnames: vec![pair("a", "b"), pair("b", "a")], ..Answers::default() };
+        assert_eq!(pointer_from_answers("a", &round), None, "a circle ends");
     }
 
     /// A reply from a local server answers; one with another id does not.

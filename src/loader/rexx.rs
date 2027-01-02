@@ -305,6 +305,20 @@ mod tests {
     }
 
     #[test]
+    fn overlay_and_lastpos_keep_to_their_bounds() {
+        let over = "numeric digits 20; signal on syntax; say overlay('x', 'abc', 9223372036854775807); exit; syntax: say 'E' rc";
+        assert_eq!(say(over), ["E 5"]);
+        assert_eq!(say("say overlay('x', 'abc', 5) lastpos('ab', 'abab', 3) lastpos('ab', 'abab', 1)"), ["abc x 1 0"]);
+    }
+
+    /// A routine's compound variables count only while it runs.
+    #[test]
+    fn a_finished_routine_gives_its_compound_variables_back() {
+        let src = "do k = 1 to 6; call fill; end; say 'done'; exit\nfill: procedure; do i = 1 to 200000; a.i = ''; end; return";
+        assert_eq!(say(src), ["done"]);
+    }
+
+    #[test]
     fn commands_go_to_the_environment() {
         let mut h = TestHost::default();
         run_with(&mut h, "'dir /w'; say rc; 'exit 3'; say rc; address cmd 'ver'; address other 'x'; say rc; address; say address()", "").unwrap();
@@ -446,6 +460,21 @@ mod tests {
         assert_eq!(h.answers[0], [answer(RXSHV_NEWV, None), answer(RXSHV_OK, Some("5")), answer(RXSHV_OK, Some("two")),
                                   answer(RXSHV_OK, Some("two")), answer(RXSHV_OK, Some("1")), answer(RXSHV_OK, None),
                                   answer(RXSHV_BADN, None), answer(RXSHV_NEWV, Some("NEVER")), answer(RXSHV_BADF, None)]);
+    }
+
+    /// One pool call's answers are bounded together.
+    #[test]
+    fn the_pool_answers_only_so_much_at_once() {
+        let mut h = TestHost { accepts: vec!["SUBCOM:TEST"], ..Default::default() };
+        let asked = 2 * crate::loader::rexx::embed::MAX_POOL_ANSWER_BYTES / 1_000_000;
+        h.script = VecDeque::from([
+            CallbackEvent::Pool((0..asked).map(|_| req(RXSHV_FETCH, "A", "")).collect()),
+            CallbackEvent::Done(CallbackResult::Command { rc: b"0".to_vec(), error: false, failure: false }),
+        ]);
+        run_with(&mut h, "a = copies('x', 1000000); address test 'x'", "").unwrap();
+        let bytes: usize = h.answers[0].iter().filter_map(|a| a.value.as_ref()).map(Vec::len).sum();
+        assert!(bytes <= crate::loader::rexx::embed::MAX_POOL_ANSWER_BYTES + 1_000_000, "{bytes}");
+        assert_eq!(h.answers[0].last(), Some(&answer(RXSHV_MEMFL, None)));
     }
 
     #[test]
