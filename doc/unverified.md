@@ -418,7 +418,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - an answer of 0 with rectangles moves the picture from the bottom-left corners; a child's picture under another window is painted again instead of moved;
   - `WinStartApp`'s place counts also without `FCF_SHELLPOSITION`; a visible frame never sized gets the shell's place (`place_unplaced`).
 - **Making windows, and frames** (ADR-0249, decision 4):
-  - at most 32 built-in windows pass one message on; at the frame stay `WM_CHAR`, buttons, gestures, input methods, `DM_*`, `HM_*`, Warpine's own and the dialogs' messages; the rest goes to the client;
+  - at most 32 built-in windows pass one message on; at the frame stay `WM_CHAR`, buttons, gestures, input methods, `DM_*`, Warpine's own and the dialogs' messages; the rest goes to the client (`HM_*` by the example of `DdfInitialize`);
   - `WM_FORMATFRAME` is asked of a client only for `WM_UPDATEFRAME`; `WM_SETBORDERSIZE` is refused; `FI_OWNERHIDE` means that the frame has an owner; `hwndInsertBehind` 0 is the top;
   - a window that another thread made hears `WM_DESTROY` on the thread that destroys its parent or owner;
   - a window counts as visible during its `WM_CREATE`; a client whose frame has no size hears no `WM_SIZE`, one the shell placed hears it after `WM_CREATE`;
@@ -1803,6 +1803,14 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **TYPE inside a package** (ADR-0170): a file only the drive reaches is read whole, up to 64 MB.
 - **The help window's menu bar** (ADR-0146, replacing round six's row of buttons):
   Services (Search, Print), Options (Previous, Contents, Index) and Help (Using help, WPHELP.HLP's own panel 300, whatever the instance's libraries), with the search field kept below the viewer; their IDs and labels Warpine's own; at most 200 results; Print writing plain text to `C:\HELP.TXT` (or the next free `HELPn.TXT`).
+- **Help text a program makes, and what the help window tells it** (ADR-0254):
+  - at most 64 texts at a time, of 32 M pels of pictures together, and 64 fonts in each; an `HDDF` is a number from D000h to DFFFh; `DdfInitialize` takes a buffer size up to 61440 and does not use it;
+  - a page is shown before its texts are asked for, one after the other; a page gone back to keeps them; what no longer fits the page's limits is left out;
+  - the first page of a help window is `OPEN_PAGE`, each later one `SWAP_PAGE`; `OPEN_HISTORY` and `OPEN_LIBRARY` are never sent;
+  - two `DdfText` calls stand side by side, with nothing between them; the width of a list's terms is counted in characters of the system font; a metafile's rectangle is in pels;
+  - the push buttons are rows in a strip at the bottom, there only when the library defines a control area or the instance has a tutorial; Back and Forward are the panel before and after in the contents;
+  - the numbers of some `HMERR_DDF_` errors come from the Toolkit's header alone, no page says which call gives them (marked *own* in the lists of errors);
+  - a desktop window answers `HM_QUERY` for `HMQW_INSTANCE` while a text is asked for, as the example of `DdfInitialize` needs.
 - **A DBCS library's search**: a match starts on a character of the library's code page (its lead bytes from `locale::is_dbcs_lead_byte`, not the library's own NLS table), and a pair matches byte for byte, never case aside.
 - **A pull-down over controls** (`pm_input.rs` `pulldown_open`):
   while a frame's or a dialog's menu bar has a pull-down open, the pointer goes to the frame, whose default processing hands it to the menu, not to the control under the pull-down.

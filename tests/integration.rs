@@ -4566,7 +4566,7 @@ const WE_AREA_GAPS: &str = "tests/we_area_gaps.txt";
 /// (its calls.inc, which `loader::we_places` writes; a call that becomes
 /// native joins it, and these counts with it).
 const WE_PLACES_DOS_CALLS: usize = 206;
-const WE_PLACES_PM_CALLS: usize = 304;
+const WE_PLACES_PM_CALLS: usize = 310;
 
 /// The resources of a classic OS/2 .res file, by (type, name): memory
 /// flags and data.
@@ -7905,6 +7905,28 @@ fn gui_pm_error_test_reports_last_errors() {
 #[test]
 fn gui_pm_help_test_follows_the_help_tables() {
     assert_scripted_checks_pass_env("samples/pm_help_test/pm_help_test.exe", "pm_help_test", 60, "8000 quit\n", &[]);
+}
+
+/// pm_ddf_test (ADR-0254): help text the program makes itself
+/// (HM_QUERY_DDF_DATA, HM_INVALIDATE_DDF_DATA, HM_SET_OBJCOM_WINDOW), what
+/// the help window tells it (HM_NOTIFY, HM_CONTROL), its own menu bar and
+/// keys (HM_ACTIONBAR_COMMAND, HM_TUTORIAL), HM_SET_USERDATA.
+#[test]
+fn gui_pm_ddf_test_makes_its_help_text() {
+    assert_scripted_checks_pass("samples/pm_ddf_test/pm_ddf_test.exe", "pm_ddf_test", 36, "6000 key f7\n9000 quit\n");
+}
+
+/// The program's text among the help file's, and the push buttons below.
+#[test]
+fn gui_pm_ddf_test_matches_golden() {
+    let sample = "samples/pm_ddf_test/pm_ddf_test.exe";
+    if !kvm_available() || !sample_exists(sample) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (script, dump) = (dir.path().join("session.script"), dir.path().join("desktop.ppm"));
+    std::fs::write(&script, format!("3000 dump {}\n3200 quit\n", dump.display())).unwrap();
+    run_gui_script_args(sample, &["look"], &script, false, &[]);
+    let (w, h, rgb) = parse_ppm(&std::fs::read(&dump).expect("the desktop's dump"));
+    assert_matches_golden("pm_ddf_test", w, h, &rgb, true);
 }
 
 /// pm_wcmenu_test: `WinCreateWindow(WC_MENU)` makes a menu from the

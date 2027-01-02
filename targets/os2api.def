@@ -968,6 +968,22 @@ HELPMGR.53    WinQueryHelpInstance
 HELPMGR.54    WinAssociateHelpInstance
 HELPMGR.55    WinLoadHelpTable
 HELPMGR.56    WinCreateHelpTable
+# The program's own help text (ADR-0254; ordinals from Free Pascal's pmhelp.pas).
+HELPMGR.74    DdfInitialize
+HELPMGR.75    DdfPara
+HELPMGR.76    DdfSetFormat
+HELPMGR.77    DdfSetTextAlign
+HELPMGR.78    DdfSetColor
+HELPMGR.79    DdfInform
+HELPMGR.80    DdfSetFontStyle
+HELPMGR.81    DdfHyperText
+HELPMGR.82    DdfBeginList
+HELPMGR.83    DdfListItem
+HELPMGR.84    DdfEndList
+HELPMGR.85    DdfText
+HELPMGR.86    DdfMetafile
+HELPMGR.87    DdfSetFont
+HELPMGR.88    DdfBitmap
 
 # ── PMSPL (spooler; ordinals from Open Watcom os2386.lib) ───────────────────
 PMSPL.301     SplQmOpen

@@ -584,7 +584,7 @@ const PARTLY: &[(&str, &str, &str)] = &[];
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages brought down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 386), (Reach::Whole, 762)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 395), (Reach::Whole, 768)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and the
 /// tables that say which of its pointers are taken where they are.
@@ -1054,6 +1054,7 @@ impl super::Loader {
         match msg {
             // A combination box passes the message to its list.
             LM_SETITEMHANDLE if class == super::pm_controls::CLASS_LISTBOX || class == super::pm_combo::CLASS_COMBOBOX => MP2,
+            super::constants::HM_SET_USERDATA if class == super::helpmgr::HELP_INSTANCE_CLASS => MP2,
             super::pm_notebook::BKM_SETPAGEDATA if class == super::pm_notebook::CLASS_NOTEBOOK => MP2,
             MM_SETITEMHANDLE if class == "#Menu" => MP2,
             _ => 0,
@@ -2547,7 +2548,8 @@ mod tests {
     /// next call's.
     #[test]
     fn a_kept_value_returns_from_the_boundary_as_it_was_set() {
-        use crate::loader::constants::{LIT_END, LM_INSERTITEM, LM_QUERYITEMCOUNT, LM_QUERYITEMHANDLE, LM_SETITEMHANDLE, WE_POOL_BASE};
+        use crate::loader::constants::{HM_QUERY, HM_SET_USERDATA, LIT_END, LM_INSERTITEM, LM_QUERYITEMCOUNT, LM_QUERYITEMHANDLE, LM_SETITEMHANDLE, WE_POOL_BASE};
+        const HMQW_USERDATA: u64 = 0xF3;
         const TID: u32 = 1;
         let l = crate::loader::Loader::new_mock();
         l.shared.we_program.store(true, Ordering::Relaxed);
@@ -2581,6 +2583,16 @@ mod tests {
             }
             // The next call's result is its own.
             assert!(matches!(call("WinSendMsg", &[u64::from(list), u64::from(LM_QUERYITEMCOUNT), 0, 0]), (ApiResult::Normal(2), None)));
+        }
+        // A help instance's user data, too.
+        let help = crate::loader::helpmgr::tests::an_instance(&l);
+        assert_ne!(help, 0);
+        for data in [pool, 0xFEDC_BA98_7654_3210] {
+            assert!(matches!(call("WinSendMsg", &[u64::from(help), u64::from(HM_SET_USERDATA), 0, data]), (ApiResult::Normal(1), None)), "{data:#x}");
+            match call("WinSendMsg", &[u64::from(help), u64::from(HM_QUERY), HMQW_USERDATA << 16, 0]) {
+                (ApiResult::Normal(low), Some(whole)) => assert_eq!((low, whole), (data as u32, data)),
+                other => panic!("{data:#x}: {other:?}"),
+            }
         }
         // A posted query's note is dropped: a later taker gets its own.
         note_whole_result(0x1_0000_0005);

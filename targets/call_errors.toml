@@ -2181,6 +2181,87 @@ PMERR_INVALID_HWND = "own: no such window; no such help instance"
 PMERR_INVALID_PARM = "own: no table"
 PMERR_INVALID_HWND = "own: no such help instance"
 
+# A program's own help text (ADR-0254). Errors under `own` are numbered in
+# the Toolkit's header, and no page says which call gives them.
+[DdfInitialize]
+HMERR_DDF_HINSTANCE = "own: no such help instance"
+HMERR_DDF_EXCEED_MAX_LENGTH = "own: a first length over 61440 bytes, which the page names as the most"
+HMERR_DDF_EXCEED_MAX_INC = "own: an increment over 61440 bytes, which the page names as the most"
+HMERR_DDF_MEMORY = "own (a_text_is_made_by_handle_and_ends_with_its_instance): more texts at a time than the instance may have"
+
+[DdfText]
+HMERR_DDF_INVALID_DDF = "own: no text of this handle: another, ended, or already given to the page"
+HMERR_DDF_MEMORY = "own (a_text_is_bounded_as_a_help_files_panel_is): the text is longer than a help panel may be"
+HMERR_DDF_INVALID_PARM = "own: a pointer the program has no string at"
+
+[DdfPara]
+HMERR_DDF_INVALID_DDF = "own: no text of this handle: another, ended, or already given to the page"
+HMERR_DDF_MEMORY = "answers (a_text_is_bounded_as_a_help_files_panel_is): the text is longer than a help panel may be"
+
+[DdfSetFormat]
+HMERR_DDF_MEMORY = "never: what it switches takes no room of its own"
+HMERR_DDF_INVALID_DDF = "own: no text of this handle: another, ended, or already given to the page"
+
+[DdfSetTextAlign]
+HMERR_DDF_ALIGN_TYPE = "answers: no such alignment"
+HMERR_DDF_INVALID_DDF = "own: no text of this handle: another, ended, or already given to the page"
+
+[DdfSetColor]
+HMERR_DDF_BACKCOLOR = "answers: no such background colour"
+HMERR_DDF_FORECOLOR = "answers: no such text colour"
+HMERR_DDF_MEMORY = "never: a colour takes no room of its own"
+HMERR_DDF_INVALID_DDF = "own: no text of this handle: another, ended, or already given to the page"
+
+[DdfSetFontStyle]
+HMERR_DDF_FONTSTYLE = "answers: a bit that is no style"
+HMERR_DDF_MEMORY = "never: a style takes no room of its own"
+HMERR_DDF_INVALID_DDF = "own: no text of this handle: another, ended, or already given to the page"
+
+[DdfSetFont]
+HMERR_DDF_FONTSTYLE = "never: the call has no style"
+HMERR_DDF_MEMORY = "answers (a_text_is_bounded_as_a_help_files_panel_is): more fonts than a text may have"
+HMERR_DDF_INVALID_DDF = "own: no text of this handle: another, ended, or already given to the page"
+HMERR_DDF_INVALID_PARM = "own: a pointer the program has no string at, or a face name over 128 bytes"
+
+[DdfInform]
+HMERR_DDF_MEMORY = "answers (a_text_is_bounded_as_a_help_files_panel_is): the text is longer than a help panel may be"
+HMERR_DDF_INVALID_DDF = "own: no text of this handle: another, ended, or already given to the page"
+HMERR_DDF_INVALID_PARM = "own: a pointer the program has no string at, or a number that is not 1 to 64000"
+
+[DdfHyperText]
+HMERR_DDF_REFTYPE = "answers: the reference is neither by number nor by name"
+HMERR_DDF_MEMORY = "answers (a_text_is_bounded_as_a_help_files_panel_is): the text is longer than a help panel may be"
+HMERR_DDF_INVALID_DDF = "own: no text of this handle: another, ended, or already given to the page"
+HMERR_DDF_INVALID_PARM = "own: a pointer the program has no string at"
+
+[DdfBeginList]
+HMERR_DDF_LIST_UNCLOSED = "answers: a list is open"
+HMERR_DDF_LIST_BREAKTYPE = "answers: no such break type"
+HMERR_DDF_LIST_SPACING = "answers: no such spacing"
+HMERR_DDF_MEMORY = "answers (a_text_is_bounded_as_a_help_files_panel_is): the text is longer than a help panel may be"
+HMERR_DDF_INVALID_DDF = "own: no text of this handle: another, ended, or already given to the page"
+
+[DdfListItem]
+HMERR_DDF_LIST_UNINITIALIZED = "answers: no list is open"
+HMERR_DDF_MEMORY = "answers (a_text_is_bounded_as_a_help_files_panel_is): the text is longer than a help panel may be"
+HMERR_DDF_INVALID_DDF = "own: no text of this handle: another, ended, or already given to the page"
+HMERR_DDF_INVALID_PARM = "own: a pointer the program has no string at"
+
+[DdfEndList]
+HMERR_DDF_LIST_UNINITIALIZED = "answers: no list is open"
+HMERR_DDF_INVALID_DDF = "own: no text of this handle: another, ended, or already given to the page"
+
+[DdfBitmap]
+HMERR_DDF_ALIGN_TYPE = "answers: no such alignment"
+HMERR_DDF_MEMORY = "answers (pictures_are_copied_top_row_first): more or larger pictures than a page may have"
+HMERR_DDF_INVALID_DDF = "own: no text of this handle: another, ended, or already given to the page"
+HMERR_DDF_INVALID_PARM = "own: no such bitmap"
+
+[DdfMetafile]
+HMERR_DDF_MEMORY = "answers (pictures_are_copied_top_row_first): more or larger pictures than a page may have"
+HMERR_DDF_INVALID_DDF = "own: no text of this handle: another, ended, or already given to the page"
+HMERR_DDF_INVALID_PARM = "own: no such metafile, or a rectangle that is empty or too large"
+
 # GPI's calls (ADR-0250), as the Graphics Programming Interface Programming
 # Reference lists their errors. The same sample shows them.
 [every GPI call]

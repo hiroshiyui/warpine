@@ -177,9 +177,6 @@ SplDeleteDevice = "later: a print queue that keeps jobs, which Warpine does not 
 SplPurgeQueue = "later: a print queue that keeps jobs, which Warpine does not have yet; changes no other call"
 SplCopyJob = "later: a print queue that keeps jobs, which Warpine does not have yet; changes no other call"
 
-[HELPMGR]
-answer = "later: building help text at run time (Ddf): described publicly, changes no other call"
-
 [TCP32DLL]
 answer = "never: SOCKS versions of the socket calls: obsolete"
 rexec = "later: runs a command on another host: obsolete, but described"

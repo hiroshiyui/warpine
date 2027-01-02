@@ -26,6 +26,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::constants::*;
+use super::help_controls::Command;
 use super::help_instance::shows_panel_id;
 use super::help_table::{self, HelpItem};
 use super::pm_hook::{CallChain, ChainEnd, ChainThen};
@@ -64,6 +65,7 @@ const HELP_PRINT_ID: u32 = 6;
 const HELP_CONTENTS_ID: u32 = 7;
 const HELP_INDEX_ID: u32 = 8;
 const HELP_USING_ID: u32 = 9;
+const HELP_TUTORIAL_ID: u32 = 10;
 /// The menu bar's pull-downs' own IDs.
 const HELP_SERVICES_MENU_ID: u16 = 0x100;
 const HELP_OPTIONS_MENU_ID: u16 = 0x101;
@@ -105,13 +107,15 @@ pub struct Panel {
     pub library: Option<String>,
     /// Which panel or list it is.
     pub shows: Shows,
+    /// What its heading says of its window.
+    pub window: super::ipf_file::PanelWindow,
 }
 
 impl Panel {
     /// A panel of `lines`, its text taken from them.
     fn new(title: Vec<u8>, lines: Vec<super::ipf_file::Line>, codepage: u32, shows: Shows) -> Panel {
         let text = super::ipf_file::lines_text(&lines);
-        Panel { title, lines, text, codepage, library: None, shows }
+        Panel { title, lines, text, codepage, library: None, shows, window: Default::default() }
     }
 }
 
@@ -132,7 +136,7 @@ pub fn find_panel(data: &[u8], key: &PanelKey) -> Result<Option<Panel>, u32> {
     // Its formatted lines (ADR-0146).
     let lines = ipf::panel_lines(data, &header, &dict, entry).map_err(bad)?;
     let shows = Shows::panel(data, &header, i);
-    Ok(Some(Panel::new(entry.title.clone(), lines, ipf::text_codepage(data), shows)))
+    Ok(Some(Panel { window: entry.window, ..Panel::new(entry.title.clone(), lines, ipf::text_codepage(data), shows) }))
 }
 
 /// Built-in help library `name` (compared without case), if Warpine has it.
@@ -192,6 +196,10 @@ pub struct HelpInstance {
     /// Help tables in the order given: HELPINIT's, then `WinLoadHelpTable`
     /// / `WinCreateHelpTable`.
     pub tables: Vec<HelpTable>,
+    /// The communication object (`HM_SET_OBJCOM_WINDOW`), 0: none.
+    pub communicator: u32,
+    /// `HM_SET_USERDATA`'s value, a WE program's whole (ADR-0214).
+    pub user_data: u64,
 }
 
 /// Help instances (by window handle) and associations.
@@ -202,6 +210,10 @@ pub struct HelpRegistry {
     associations: HashMap<u32, u32>,
     /// Help instance → its help window (made on its first panel).
     windows: HashMap<u32, u32>,
+    /// The texts the program is making (`pm_ddf.rs`).
+    pub(super) ddf: super::pm_ddf::DdfTexts,
+    /// The instance that waits for one (`HM_QUERY_DDF_DATA`), 0: none.
+    pub(super) asking: u32,
 }
 
 impl HelpRegistry {
@@ -258,6 +270,8 @@ impl HelpRegistry {
         }
         self.associations.retain(|app, help| !doomed.contains(app) && !doomed.contains(help));
         self.windows.retain(|help, win| !doomed.contains(help) && !doomed.contains(win));
+        self.ddf.forget_windows(doomed);
+        if doomed.contains(&self.asking) { self.asking = 0; }
     }
 }
 
@@ -322,6 +336,8 @@ impl super::Loader {
             active: 0,
             relative: 0,
             tables: Vec::new(),
+            communicator: 0,
+            user_data: 0,
         };
         let table = self.helpinit_field(phinit, cb, HELPINIT_HELP_TABLE);
         if table >> 16 == HELP_TABLE_RESOURCE_MARK {
@@ -442,34 +458,42 @@ impl super::Loader {
                 let steps = self.dde_send_steps(tid, active, HM_QUERY_KEYS_HELP, 0, 0);
                 self.start_chain(CallChain::new(tid, steps, false, ChainThen::HelpKeys { help: hwnd_help }))
             }
-            HM_HELP_CONTENTS => ok(match self.help_contents(hwnd_help) {
-                Ok(panel) => { self.show_help_window(tid, hwnd_help, &panel); 0 }
-                Err(code) => code,
-            }),
-            HM_HELP_INDEX => ok(match self.help_index(hwnd_help) {
-                Ok(panel) => { self.show_help_window(tid, hwnd_help, &panel); 0 }
-                Err(code) => code,
-            }),
-            _ => ok(self.help_instance_simple(tid, hwnd_help, msg, mp1, mp2)),
-        }
-    }
-
-    fn help_instance_simple(&self, tid: u32, hwnd_help: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
-        match msg {
+            HM_HELP_CONTENTS => match self.help_contents(hwnd_help) {
+                Ok(panel) => self.show_help_window(tid, hwnd_help, &panel, 0),
+                Err(code) => ok(code),
+            },
+            HM_HELP_INDEX => match self.help_index(hwnd_help) {
+                Ok(panel) => self.show_help_window(tid, hwnd_help, &panel, 0),
+                Err(code) => ok(code),
+            },
             HM_DISPLAY_HELP => {
                 let key = if mp2 & 0xFFFF == HM_PANELNAME {
                     match self.cstr_at(super::we_exec::message_pointer(1, mp1), MAX_PANEL_NAME) {
                         Some(name) if !name.is_empty() => PanelKey::Name(name),
-                        _ => return HMERR_PANEL_NOT_FOUND,
+                        _ => return ok(HMERR_PANEL_NOT_FOUND),
                     }
                 } else {
                     PanelKey::Number(mp1 as u16)
                 };
                 match self.help_panel(hwnd_help, &key) {
-                    Ok(panel) => { self.show_help_window(tid, hwnd_help, &panel); 0 }
-                    Err(code) => code,
+                    Ok(panel) => self.show_help_window(tid, hwnd_help, &panel, 0),
+                    Err(code) => ok(code),
                 }
             }
+            // For the page shown (its viewer's own message).
+            HM_INVALIDATE_DDF_DATA => {
+                let view = {
+                    let wm = self.shared.window_mgr.lock_or_recover();
+                    wm.help.help_window(hwnd_help).and_then(|w| wm.help_view_of(w)).unwrap_or(0)
+                };
+                self.help_invalidate_texts(tid, view, mp1, mp2)
+            }
+            _ => ok(self.help_instance_simple(hwnd_help, msg, mp1, mp2)),
+        }
+    }
+
+    fn help_instance_simple(&self, hwnd_help: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
+        match msg {
             HM_DISMISS_WINDOW => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 match wm.help.help_window(hwnd_help) {
@@ -528,19 +552,21 @@ impl super::Loader {
     /// use: a window on the desktop with the panel's title as its caption
     /// and the panel in its viewer (`pm_helpview.rs`; nothing without a PM
     /// desktop). A panel shown over another keeps that one to go back to.
-    fn show_help_window(&self, tid: u32, hwnd_help: u32, panel: &Panel) {
-        let cp = panel.codepage;
-        let fonts = panel.library.as_deref().map(|l| self.help_library_fonts(l)).unwrap_or_default();
-        let images = panel.library.as_deref().map(|l| self.help_library_images(l, &panel.lines)).unwrap_or_default();
-        let page = super::pm_helpview::ViewPage {
-            title: panel.title.clone(), lines: panel.lines.clone(), codepage: cp, library: panel.library.clone(), top: 0,
-            fonts, images, shows: panel.shows,
+    /// The program is asked about it (`help_ask.rs`), then `ret` returned.
+    fn show_help_window(&self, tid: u32, hwnd_help: u32, panel: &Panel, ret: u32) -> ApiResult {
+        let done = ApiResult::Normal(ret);
+        let page = self.furnished_page(hwnd_help, self.help_panel_page(panel));
+        let is_made = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            wm.help.help_window(hwnd_help).is_some_and(|w| wm.is_window(w))
         };
+        let (own_bar, own_keys) = if is_made { (None, None) } else { self.help_own_bar(tid, hwnd_help) };
         let shown = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            if wm.gui_tx.is_none() { return; }
-            let Some(hmq) = wm.thread_queue(tid) else { return };
+            if wm.gui_tx.is_none() { return done; }
+            let Some(hmq) = wm.thread_queue(tid) else { return done };
             let existing = wm.help.help_window(hwnd_help).filter(|&w| wm.is_window(w));
+            let is_open = existing.and_then(|w| wm.get_window(w)).is_some_and(|w| w.visible);
             let (win, new) = match existing {
                 Some(w) => (w, false),
                 None => {
@@ -555,12 +581,15 @@ impl super::Loader {
                     }
                     // The menu bar below the title bar (round nine P8).
                     let menu = wm.create_window("#Menu".to_string(), w, hmq);
+                    let has_tutorial = wm.help.instance(hwnd_help).is_some_and(|i| !i.tutorial.is_empty());
+                    let has_own_bar = own_bar.is_some();
                     if let Some(m) = wm.get_window_mut(menu) {
-                        m.menu_items = help_menu_items();
+                        m.menu_items = own_bar.unwrap_or_else(|| help_menu_items(has_tutorial));
                         m.id = FID_MENU;
                         m.owner = w;
                     }
                     wm.attach_menu(w, menu);
+                    if let Some(table) = own_keys { wm.set_window_accel(w, table); }
                     // The viewer, and a vertical scroll bar at its right
                     // whose notifications reach it through the window.
                     // The search text takes the bottom.
@@ -577,7 +606,7 @@ impl super::Loader {
                         }
                         if id == HELP_TEXT_ID { m = c; }
                     }
-                    wm.help_views.insert(m, super::pm_helpview::HelpView { instance: hwnd_help, ..Default::default() });
+                    wm.help_views.insert(m, super::pm_helpview::HelpView { instance: hwnd_help, has_own_bar, ..Default::default() });
                     wm.help.windows.insert(hwnd_help, w);
                     (w, true)
                 }
@@ -587,29 +616,33 @@ impl super::Loader {
                 f.visible = true;
                 f.style |= WS_VISIBLE;
             }
-            // The panel's plain text stays the viewer's window text.
-            if let Some(c) = wm.get_window_mut(mle) {
-                c.text = super::codepage::cp_decode(&panel.text, cp);
-            }
-            if let Some(v) = wm.help_views.get_mut(mle) {
-                v.show(page, true);
-            }
-            wm.caption_help_window(win);
-            wm.invalidate(mle, None, false);
+            wm.put_help_page(win, mle, page, true);
             wm.z_push_top(win);
             wm.put_active(win);
             // The window that had the focus hears it lost it, and repaints
             // without its caret.
             let old_focus = wm.set_focus(mle);
             wm.mark_dirty(win);
-            (win, hmq, mle, new, old_focus)
+            (win, hmq, mle, new, old_focus, is_open)
         };
-        let (win, hmq, mle, new, old_focus) = shown;
+        let (win, hmq, mle, new, old_focus, is_open) = shown;
         if old_focus != mle {
             self.repaint_control(old_focus);
         }
         if new {
             self.queue_dialog_start(win, hmq, mle, 0);
+        }
+        self.help_page_shown(tid, win, mle, is_open, ret)
+    }
+
+    /// `panel` as a page of the viewer.
+    pub(super) fn help_panel_page(&self, panel: &Panel) -> super::pm_helpview::ViewPage {
+        let library = panel.library.as_deref();
+        super::pm_helpview::ViewPage {
+            title: panel.title.clone(), lines: panel.lines.clone(), codepage: panel.codepage, library: panel.library.clone(),
+            fonts: library.map(|l| self.help_library_fonts(l)).unwrap_or_default(),
+            images: library.map(|l| self.help_library_images(l, &panel.lines)).unwrap_or_default(),
+            shows: panel.shows, window: panel.window, ..Default::default()
         }
     }
 
@@ -630,65 +663,82 @@ impl super::Loader {
             self.help_view_message(view, WM_VSCROLL, mp1, mp2);
             return Some(ApiResult::Normal(0));
         }
-        // The menu bar's commands (round nine P8): Previous goes back
-        // without hiding the window, Search lists what matches the search
-        // text, Print writes the panel shown to a file, Contents and Index
-        // show the library's, Using help WPHELP.HLP's panel on the viewer.
-        let command = if msg == WM_COMMAND { Some(mp1 & 0xFFFF) } else { None };
-        if matches!(command, Some(HELP_PREV_ID | HELP_SEARCH_ID | HELP_PRINT_ID | HELP_CONTENTS_ID | HELP_INDEX_ID | HELP_USING_ID)) {
-            let (help, view, query) = {
-                let wm = self.shared.window_mgr.lock_or_recover();
-                if !wm.help.is_help_window(hwnd) { return None; }
-                let help = wm.help.windows.iter().find(|&(_, &w)| w == hwnd).map(|(&h, _)| h).unwrap_or(0);
-                let view = wm.find_child_by_id(hwnd, HELP_TEXT_ID).unwrap_or(0);
-                let query = wm.find_child_by_id(hwnd, HELP_FIND_ID).and_then(|f| wm.get_window(f))
-                    .map(|f| f.text.chars().take(MAX_SEARCH_TEXT).collect::<String>()).unwrap_or_default();
-                (help, view, query)
-            };
-            match command {
-                Some(HELP_PREV_ID) => { self.help_go_back(hwnd, view); }
-                Some(HELP_SEARCH_ID) => {
-                    let tid = super::interrupt::current_vcpu().unwrap_or(0);
-                    if let Ok(panel) = self.help_search(help, query.trim()) { self.show_help_window(tid, help, &panel); }
-                }
-                Some(id @ (HELP_CONTENTS_ID | HELP_INDEX_ID | HELP_USING_ID)) => {
-                    let tid = super::interrupt::current_vcpu().unwrap_or(0);
-                    let panel = match id {
-                        HELP_CONTENTS_ID => self.help_contents(help),
-                        HELP_INDEX_ID => self.help_index(help),
-                        _ => self.help_for_help(help),
-                    };
-                    match panel {
-                        Ok(panel) => self.show_help_window(tid, help, &panel),
-                        // The user asked, so the program hears of it.
-                        Err(code) => return Some(self.help_notify(tid, self.help_active(help, 0), HM_ERROR, code, 0, 0)),
-                    }
-                }
-                _ => { let _ = self.help_print(view); }
-            }
-            return Some(ApiResult::Normal(0));
+        let (help, view) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            (wm.help.instance_of(hwnd)?, wm.help_view_of(hwnd).unwrap_or(0))
+        };
+        let tid = super::interrupt::current_vcpu().unwrap_or(0);
+        // What a program sends the help window is for its instance.
+        if (HM_DISMISS_WINDOW..=HM_SET_USERDATA).contains(&msg) { return Some(self.help_instance_message(tid, help, msg, mp1, mp2)); }
+        if msg == WM_HELP { return Some(self.help_on_help(tid, view)); }
+        if msg == WM_COMMAND {
+            let id = mp1 & 0xFFFF;
+            if let Some((res, button)) = self.help_button(view, id) { return Some(self.help_button_pressed(tid, view, res, button)); }
+            let has_own_bar = self.shared.window_mgr.lock_or_recover().help_views.get(view).is_some_and(|v| v.has_own_bar);
+            let is_choice = matches!(mp2 & 0xFFFF, CMDSRC_MENU | CMDSRC_ACCELERATOR);
+            if has_own_bar && is_choice { return Some(self.help_own_bar_command(tid, view, id as u16)); }
+            if let Some(command) = Command::of_menu(id).filter(|_| !has_own_bar) { return Some(self.help_command(tid, view, command)); }
         }
         if msg != WM_CLOSE && !cancel { return None; }
-        let view = {
-            let wm = self.shared.window_mgr.lock_or_recover();
-            if !wm.help.is_help_window(hwnd) { return None; }
-            wm.help_view_of(hwnd).unwrap_or(0)
-        };
-        if cancel && self.help_go_back(hwnd, view) { return Some(ApiResult::Normal(0)); }
+        if cancel && let Some(r) = self.help_go_back(tid, view, 0) { return Some(r); }
         hide_help_window(&mut self.shared.window_mgr.lock_or_recover(), hwnd);
         Some(ApiResult::Normal(0))
     }
 }
 
 impl super::Loader {
-    /// Previous: help window `win`'s viewer `view` shows the panel before;
-    /// false (nothing done) when there is none.
-    fn help_go_back(&self, win: u32, view: u32) -> bool {
-        let mut wm = self.shared.window_mgr.lock_or_recover();
-        if !wm.help_views.get_mut(view).is_some_and(|v| v.back()) { return false; }
-        wm.caption_help_window(win);
-        wm.invalidate(view, None, false);
-        true
+    /// A choice of the help window whose viewer is `view`: Previous goes
+    /// back without hiding the window, Search lists what matches the search
+    /// text, Print writes the panel shown to a file, Contents and Index
+    /// show the library's, Using help its own panel, Back and Forward the
+    /// panels beside this one.
+    pub(super) fn help_command(&self, tid: u32, view: u32, command: Command) -> ApiResult {
+        let done = ApiResult::Normal(0);
+        let (help, query) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let Some(v) = wm.help_views.get(view) else { return done };
+            let win = wm.get_window(view).map_or(0, |w| w.parent);
+            let query = wm.find_child_by_id(win, HELP_FIND_ID).and_then(|f| wm.get_window(f))
+                .map(|f| f.text.chars().take(MAX_SEARCH_TEXT).collect::<String>()).unwrap_or_default();
+            (v.instance, query)
+        };
+        let panel = match command {
+            Command::Previous => return self.help_go_back(tid, view, 0).unwrap_or(done),
+            Command::Print => {
+                let _ = self.help_print(view);
+                return done;
+            }
+            Command::General => return self.help_instance_message(tid, help, HM_EXT_HELP, 0, 0),
+            Command::Keys => return self.help_instance_message(tid, help, HM_KEYS_HELP, 0, 0),
+            Command::Tutorial => return self.help_tutorial(tid, view),
+            Command::Back | Command::Forward => {
+                let page = self.help_neighbour(view, command == Command::Forward)
+                    .and_then(|(library, toc)| self.help_page_by_toc(&library, toc));
+                return page.map_or(done, |page| self.show_help_page(tid, view, page, 0));
+            }
+            Command::Search => self.help_search(help, query.trim()),
+            Command::Contents => self.help_contents(help),
+            Command::Index => self.help_index(help),
+            Command::Using => self.help_for_help(help),
+        };
+        match panel {
+            Ok(panel) => self.show_help_window(tid, help, &panel, 0),
+            // The user asked, so the program hears of it.
+            Err(code) => self.help_notify(tid, self.help_active(help, 0), HM_ERROR, code, 0, 0),
+        }
+    }
+
+    /// Previous: viewer `view` shows the panel before, then `ret` is
+    /// returned; `None` (nothing done) when there is none.
+    pub(super) fn help_go_back(&self, tid: u32, view: u32, ret: u32) -> Option<ApiResult> {
+        let win = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            if !wm.help_views.get_mut(view)?.back() { return None; }
+            let win = wm.get_window(view).map_or(0, |w| w.parent);
+            wm.help_page_changed(win, view);
+            win
+        };
+        Some(self.help_page_shown(tid, win, view, true, ret))
     }
 
     /// The panel for Using help: the one the program put in its place
@@ -702,9 +752,11 @@ impl super::Loader {
     pub(super) fn lay_out_help_window(&self, win: u32) {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let places = help_window_places(&wm, win);
-        for (_, id, _) in HELP_WINDOW_PARTS {
-            let Some(hwnd) = wm.find_child_by_id(win, id) else { continue };
-            let (x, y, cx, cy) = places(id);
+        let parts = HELP_WINDOW_PARTS.into_iter().filter_map(|(_, id, _)| Some((wm.find_child_by_id(win, id)?, places(id))));
+        let inset = CHROME_BORDER_W + HELP_WINDOW_MARGIN;
+        let (buttons, _) = wm.help_button_places(win, wm.get_window(win).map_or(0, |w| w.cx) - 2 * inset);
+        let buttons = buttons.into_iter().map(|(hwnd, [x, y, cx, cy])| (hwnd, (inset + x, inset + y, cx, cy)));
+        for (hwnd, (x, y, cx, cy)) in parts.chain(buttons).collect::<Vec<_>>() {
             wm.put_window(&super::pm_frame::Swp { fl: SWP_MOVE | SWP_SIZE, x, y, cx, cy, behind: 0, hwnd }, 0, None);
             wm.invalidate(hwnd, None, false);
         }
@@ -736,8 +788,8 @@ impl super::Loader {
             let panel = Panel::new(text_bytes(texts::HELP_RESULTS, codepage), lines, codepage, Shows::Results);
             return Ok(Panel { library: Some(name.to_string()), ..panel });
         }
-        let none = ipf::Line { image: None, art_links: Vec::new(), indent: 0,
-            spans: vec![ipf::Span { text: super::codepage::cp_encode(&texts::fill(texts::HELP_NO_MATCH.written(&|t| written(t, codepage).is_some()), &[("query", &query)]), codepage), ..Default::default() }] };
+        let none = ipf::Line {
+            spans: vec![ipf::Span { text: super::codepage::cp_encode(&texts::fill(texts::HELP_NO_MATCH.written(&|t| written(t, codepage).is_some()), &[("query", &query)]), codepage), ..Default::default() }], ..ipf::Line::default() };
         Ok(Panel::new(text_bytes(texts::HELP_RESULTS, codepage), vec![none], codepage, Shows::Results))
     }
 
@@ -849,7 +901,7 @@ impl super::Loader {
     /// The window instance `help` serves: `HM_SET_ACTIVE_WINDOW`'s while
     /// it exists, else `app` (the associated window help was asked from),
     /// else the first window associated with it.
-    fn help_active(&self, help: u32, app: u32) -> u32 {
+    pub(super) fn help_active(&self, help: u32, app: u32) -> u32 {
         let wm = self.shared.window_mgr.lock_or_recover();
         let set = wm.help.instance(help).map_or(0, |i| i.active);
         if set != 0 && wm.is_window(set) { return set; }
@@ -867,17 +919,16 @@ impl super::Loader {
         items.into_iter().find(|(i, _)| i.window == id).ok_or(HMERR_HELPITEM_NOT_FOUND)
     }
 
-    /// Show panel `panel` of instance `help`: 0, or the `HMERR_*` code.
-    fn help_show(&self, tid: u32, help: u32, panel: u16) -> u32 {
-        match self.help_panel(help, &PanelKey::Number(panel)) {
-            Ok(p) => { self.show_help_window(tid, help, &p); 0 }
-            Err(code) => code,
-        }
+    /// Show panel `panel` of instance `help` and return 0; `Err` with the
+    /// `HMERR_*` code for one it has not.
+    fn help_show(&self, tid: u32, help: u32, panel: u16) -> Result<ApiResult, u32> {
+        let panel = self.help_panel(help, &PanelKey::Number(panel))?;
+        Ok(self.show_help_window(tid, help, &panel, 0))
     }
 
     /// Send `msg` to `active` and return `ret` (the Help Manager's
     /// notifications: their answers are not used).
-    fn help_notify(&self, tid: u32, active: u32, msg: u32, mp1: u32, mp2: u32, ret: u32) -> ApiResult {
+    pub(super) fn help_notify(&self, tid: u32, active: u32, msg: u32, mp1: u32, mp2: u32, ret: u32) -> ApiResult {
         if active == 0 { return ApiResult::Normal(ret); }
         let steps = self.dde_send_steps(tid, active, msg, mp1, mp2);
         self.start_chain(CallChain::new(tid, steps, false, ChainThen::Return(ret)))
@@ -887,10 +938,7 @@ impl super::Loader {
     /// `HM_EXT_HELP_UNDEFINED` sent to it.
     fn help_extended(&self, tid: u32, help: u32, active: u32, extended: u16) -> ApiResult {
         if extended == 0 { return self.help_notify(tid, active, HM_EXT_HELP_UNDEFINED, 0, 0, 0); }
-        match self.help_show(tid, help, extended) {
-            0 => ApiResult::Normal(0),
-            code => self.help_notify(tid, active, HM_ERROR, code, 0, code),
-        }
+        self.help_show(tid, help, extended).unwrap_or_else(|code| self.help_notify(tid, active, HM_ERROR, code, 0, code))
     }
 
     /// A help request (F1, a Help item or button: `WM_HELP` reaching a
@@ -913,10 +961,7 @@ impl super::Loader {
             Err(code) => return self.help_notify(tid, active, HM_ERROR, code, 0, 0),
         };
         if let Some(&(_, panel)) = items.iter().find(|&&(field, _)| field == sub as u16) {
-            return match self.help_show(tid, help, panel) {
-                0 => ApiResult::Normal(0),
-                code => self.help_notify(tid, active, HM_ERROR, code, 0, 0),
-            };
+            return self.help_show(tid, help, panel).unwrap_or_else(|code| self.help_notify(tid, active, HM_ERROR, code, 0, 0));
         }
         let mp2 = (topic & 0xFFFF) | (sub << 16);
         let steps = self.dde_send_steps(tid, active, HM_HELPSUBITEM_NOT_FOUND, mode as u16 as u32, mp2);
@@ -935,7 +980,8 @@ impl super::Loader {
     /// nothing).
     pub(crate) fn help_keys_answered(&self, chain: &CallChain, help: u32) -> ChainEnd {
         let panel = chain.last as u16;
-        ChainEnd::Return(if panel == 0 { 0 } else { self.help_show(chain.tid, help, panel) })
+        if panel == 0 { return ChainEnd::Return(0); }
+        self.help_show(chain.tid, help, panel).map_or_else(ChainEnd::Return, chain_end)
     }
 
     /// The contents of instance `help`'s first library that has one: its
@@ -951,10 +997,9 @@ impl super::Loader {
             let Ok(toc) = toc else { error = HMERR_INVALID_LIB_FILE; continue };
             if toc.is_empty() { error = HMERR_CONTENT_NOT_FOUND; continue; }
             // Each heading links to its panel.
-            let lines = toc.iter().enumerate().filter(|(_, e)| !e.hidden).map(|(i, e)| ipf::Line { image: None, art_links: Vec::new(),
+            let lines = toc.iter().enumerate().filter(|(_, e)| !e.hidden).map(|(i, e)| ipf::Line {
                 indent: e.level.saturating_sub(1).saturating_mul(2),
-                spans: vec![ipf::Span { text: e.title.clone(), link: Some(ipf::Link::Panel(i as u16)), ..Default::default() }],
-            }).collect();
+                spans: vec![ipf::Span { text: e.title.clone(), link: Some(ipf::Link::Panel(i as u16)), ..Default::default() }], ..ipf::Line::default() }).collect();
             let panel = Panel::new(text_bytes(texts::HELP_CONTENTS, ipf::text_codepage(&data)), lines, ipf::text_codepage(&data), Shows::Contents);
             return Ok(Panel { library: Some(name.to_string()), ..panel });
         }
@@ -1021,8 +1066,8 @@ pub(super) fn search_lines(index: &[super::ipf_file::IndexEntry], toc: &[super::
     use super::ipf_file::{Line, Link, Span};
     if query.is_empty() { return Vec::new(); }
     let holds = |text: &[u8]| holds_text(text, query, codepage);
-    let line = |text: Vec<u8>, at: u16| Line { image: None, art_links: Vec::new(), indent: 0,
-        spans: vec![Span { text, link: Some(Link::Panel(at)), ..Default::default() }] };
+    let line = |text: Vec<u8>, at: u16| Line { 
+        spans: vec![Span { text, link: Some(Link::Panel(at)), ..Default::default() }], ..Line::default() };
     let mut listed = std::collections::HashSet::new();
     let mut lines = Vec::new();
     for (i, t) in toc.iter().enumerate().filter(|(_, t)| !t.hidden && holds(&t.title)) {
@@ -1054,20 +1099,39 @@ pub(super) fn search_lines(index: &[super::ipf_file::IndexEntry], toc: &[super::
 
 /// The help window's menu bar (round nine P8; unverified: IPF's viewer's
 /// menus, reduced to what Warpine's viewer does): Services (Search,
-/// Print), Options (Previous, Contents, Index) and Help (Using help).
-fn help_menu_items() -> Vec<super::pm_types::MenuItem> {
+/// Print), Options (Previous, Contents, Index) and Help (Using help, and
+/// Tutorial when the instance names one).
+fn help_menu_items(has_tutorial: bool) -> Vec<super::pm_types::MenuItem> {
     use super::pm_types::MenuItem;
     let item = |text: Text, id: u32| MenuItem { id: id as u16, style: MIS_TEXT, text: text.shown().into(), ..Default::default() };
     let submenu = |text: Text, id: u16, children: Vec<MenuItem>| MenuItem {
         id, style: MIS_TEXT | MIS_SUBMENU, text: text.shown().into(), children, ..Default::default()
     };
+    let mut help_choices = vec![item(texts::HELP_USING, HELP_USING_ID)];
+    if has_tutorial { help_choices.push(item(texts::HELP_TUTORIAL, HELP_TUTORIAL_ID)); }
     vec![
         submenu(texts::HELP_SERVICES, HELP_SERVICES_MENU_ID, vec![item(texts::HELP_SEARCH, HELP_SEARCH_ID), item(texts::HELP_PRINT, HELP_PRINT_ID)]),
         submenu(texts::HELP_OPTIONS, HELP_OPTIONS_MENU_ID, vec![
             item(texts::HELP_PREVIOUS, HELP_PREV_ID), item(texts::HELP_SHOW_CONTENTS, HELP_CONTENTS_ID), item(texts::HELP_SHOW_INDEX, HELP_INDEX_ID),
         ]),
-        submenu(texts::HELP_MENU, HELP_HELP_MENU_ID, vec![item(texts::HELP_USING, HELP_USING_ID)]),
+        submenu(texts::HELP_MENU, HELP_HELP_MENU_ID, help_choices),
     ]
+}
+
+impl Command {
+    /// What the choice `id` of Warpine's own bar does.
+    fn of_menu(id: u32) -> Option<Command> {
+        Some(match id {
+            HELP_PREV_ID => Command::Previous,
+            HELP_SEARCH_ID => Command::Search,
+            HELP_PRINT_ID => Command::Print,
+            HELP_CONTENTS_ID => Command::Contents,
+            HELP_INDEX_ID => Command::Index,
+            HELP_USING_ID => Command::Using,
+            HELP_TUTORIAL_ID => Command::Tutorial,
+            _ => return None,
+        })
+    }
 }
 
 /// WPHELP.HLP's "Using help" panel, whatever the instance's libraries.
@@ -1117,7 +1181,7 @@ fn index_lines(entries: &[&super::ipf_file::IndexEntry], toc: &[super::ipf_file:
         if let Some(t) = toc.get(e.toc as usize).filter(|t| !t.title.eq_ignore_ascii_case(&e.text)) {
             spans.push(Span { text: [b" - ".as_slice(), &t.title].concat(), ..Default::default() });
         }
-        Line { image: None, art_links: Vec::new(), indent: if e.secondary { 2 } else { 0 }, spans }
+        Line { indent: if e.secondary { 2 } else { 0 }, spans, ..Line::default() }
     }).collect()
 }
 
@@ -1138,15 +1202,16 @@ const HELP_WINDOW_PARTS: [(&str, u32, u32); 3] = [
 ];
 
 /// Where each of [`HELP_WINDOW_PARTS`] goes in help window `win`, by its
-/// id: `(x, y, cx, cy)`.
+/// id: `(x, y, cx, cy)`. The control area's push buttons are below them.
 fn help_window_places(wm: &WindowManager, win: u32) -> impl Fn(u32) -> (i32, i32, i32, i32) + use<> {
     let (cx, cy) = wm.get_window(win).map_or((0, 0), |w| (w.cx, w.cy));
     let inset = CHROME_BORDER_W + HELP_WINDOW_MARGIN;
     let bar_w = super::pm_frame::FRAME_SCROLLBAR_W;
-    let row_top = inset + HELP_ROW_CY + HELP_WINDOW_MARGIN;
-    let text_cy = cy - inset - row_top - chrome_title_height() - wm.frame_menu_h(win);
+    let row = inset + wm.help_button_places(win, cx - 2 * inset).1;
+    let row_top = row + HELP_ROW_CY + HELP_WINDOW_MARGIN;
+    let text_cy = (cy - inset - row_top - chrome_title_height() - wm.frame_menu_h(win)).max(0);
     move |id| match id {
-        HELP_FIND_ID => (inset, inset, cx - 2 * inset, HELP_ROW_CY),
+        HELP_FIND_ID => (inset, row, cx - 2 * inset, HELP_ROW_CY),
         HELP_SCROLL_ID => (cx - inset - bar_w, row_top, bar_w, text_cy),
         _ => (inset, row_top, cx - 2 * inset - bar_w, text_cy),
     }
@@ -1313,7 +1378,7 @@ pub(crate) mod tests {
     }
 
     /// An instance with library list `libs`.
-    fn instance_with(l: &Loader, libs: &[u8]) -> u32 {
+    pub(crate) fn instance_with(l: &Loader, libs: &[u8]) -> u32 {
         write_helpinit(l, HELPINIT_SIZE);
         let mut name = libs.to_vec();
         name.push(0);
@@ -1480,20 +1545,49 @@ pub(crate) mod tests {
         let help = instance_with(&l, b"WPHELP.HLP");
         assert_eq!(l.win_associate_help_instance(TID, help, app), 1);
         let send = |msg: u32, mp1: u32| l.dispatch_builtin_control(help, msg, mp1, 0);
-        assert!(matches!(send(HM_DISPLAY_HELP, 100), ApiResult::Normal(0)));
+        assert_eq!(run(&l, send(HM_DISPLAY_HELP, 100), &|_, _, _, _| None), 0);
         let win = l.shared.window_mgr.lock_or_recover().help.help_window(help).unwrap();
         let using = |own: u32| {
             assert!(matches!(send(HM_REPLACE_HELP_FOR_HELP, own), ApiResult::Normal(0)));
-            let r = l.dispatch_builtin_control(win, WM_COMMAND, HELP_USING_ID, 0);
-            (r, l.shared.window_mgr.lock_or_recover().get_window(win).unwrap().text.clone())
+            let told = std::cell::RefCell::new(Vec::new());
+            run(&l, l.dispatch_builtin_control(win, WM_COMMAND, HELP_USING_ID, 0),
+                &|hwnd, msg, mp1, _| { if msg == HM_ERROR { told.borrow_mut().push((hwnd, mp1)); } None });
+            (told.into_inner(), l.shared.window_mgr.lock_or_recover().get_window(win).unwrap().text.clone())
         };
         assert_eq!(HM_REPLACE_USING_HELP, HM_REPLACE_HELP_FOR_HELP, "the other name of the message");
         assert_eq!(using(140).1, "Programs");
         assert_eq!(using(0).1, "Using help");
         let (told, title) = using(999);
         assert_eq!(title, "Using help", "nothing else is shown");
-        let ApiResult::CallChain(c) = told else { panic!("{told:?}") };
-        assert!(matches!(c.steps.front(), Some(super::super::pm_hook::CallStep::Builtin { hwnd, msg: HM_ERROR, mp1: HMERR_PANEL_NOT_FOUND, .. }) if *hwnd == app), "{c:?}");
+        assert_eq!(told, [(app, HMERR_PANEL_NOT_FOUND)]);
+    }
+
+    /// Run the calls of `r`. Each message is given to `answer` (window or
+    /// procedure, message, parameters); `None`: Warpine's own window takes
+    /// it, a program's answers 0.
+    pub(crate) fn run(l: &Loader, mut r: ApiResult, answer: &dyn Fn(u32, u32, u32, u32) -> Option<u32>) -> u32 {
+        use super::super::pm_hook::CallStep;
+        loop {
+            let mut chain = match r {
+                ApiResult::Normal(v) => return v,
+                ApiResult::CallChain(c) => c,
+                other => panic!("{other:?}"),
+            };
+            while let Some(step) = chain.steps.pop_front() {
+                let v = match step {
+                    CallStep::Guest { proc_addr, args, .. } => answer(proc_addr, args[1], args[2], args[3]).unwrap_or(0),
+                    CallStep::Builtin { hwnd, msg, mp1, mp2 } => answer(hwnd, msg, mp1, mp2)
+                        .unwrap_or_else(|| run(l, l.dispatch_builtin_control(hwnd, msg, mp1, mp2), answer)),
+                    other => panic!("{other:?}"),
+                };
+                chain.returned(v, false);
+            }
+            r = match l.finish_chain(&chain) {
+                ChainEnd::Next(c) => ApiResult::CallChain(c),
+                ChainEnd::Return(v) => ApiResult::Normal(v),
+                other => panic!("{other:?}"),
+            };
+        }
     }
 
     /// A link of the kind `reftype=inform` posts its number to the window
@@ -1513,13 +1607,13 @@ pub(crate) mod tests {
         };
         let help = instance_with(&l, b"WPHELP.HLP");
         assert_eq!(l.win_associate_help_instance(TID, help, windows[0]), 1);
-        assert!(matches!(l.dispatch_builtin_control(help, HM_DISPLAY_HELP, 100, 0), ApiResult::Normal(0)));
+        assert_eq!(run(&l, l.dispatch_builtin_control(help, HM_DISPLAY_HELP, 100, 0), &|_, _, _, _| None), 0);
         let view = {
             let mut wm = l.shared.window_mgr.lock_or_recover();
             let view = wm.help.help_window(help).and_then(|w| wm.help_view_of(w)).unwrap();
             let spans = vec![Span { text: b"Tell".to_vec(), link: Some(Link::Inform(7)), ..Default::default() }];
             let v = wm.help_views.get_mut(view).unwrap();
-            v.show(ViewPage { lines: vec![Line { image: None, art_links: Vec::new(), indent: 0, spans }], codepage: 850, ..Default::default() }, false);
+            v.show(ViewPage { lines: vec![Line { spans, ..Line::default() }], codepage: 850, ..Default::default() }, false);
             v.relayout(400);
             view
         };
@@ -1550,7 +1644,7 @@ pub(crate) mod tests {
     #[test]
     fn search_lines_match_titles_then_index_entries() {
         use super::super::ipf_file::{IndexEntry, Link, TocEntry};
-        let toc = |title: &[u8], hidden: bool| TocEntry { level: 1, hidden, has_children: false, extended: false,
+        let toc = |title: &[u8], hidden: bool| TocEntry { level: 1, hidden, has_children: false, extended: false, window: Default::default(),
                                                           cells: Vec::new(), title: title.to_vec() };
         let toc = vec![toc(b"Folders", false), toc(b"Hidden folder", true), toc(b"Printing", false)];
         let entry = |text: &[u8], at: u16| IndexEntry { primary: true, secondary: false, global: false, toc: at,
@@ -1578,7 +1672,7 @@ pub(crate) mod tests {
     #[test]
     fn full_text_search_decodes_a_bounded_amount() {
         use super::super::ipf_file::TocEntry;
-        let toc: Vec<TocEntry> = (0..1000).map(|_| TocEntry { level: 1, hidden: false, has_children: false, extended: false,
+        let toc: Vec<TocEntry> = (0..1000).map(|_| TocEntry { level: 1, hidden: false, has_children: false, extended: false, window: Default::default(),
                                                              cells: Vec::new(), title: b"T".to_vec() }).collect();
         let decoded = std::cell::Cell::new(0usize);
         let big = |_| { decoded.set(decoded.get() + 1); Some(vec![b'x'; 4 << 20]) };

@@ -3420,6 +3420,14 @@ pub const HM_QUERY_KEYS_HELP:       u32 = HM_MSG_BASE + 0x0010;
 pub const HM_EXT_HELP_UNDEFINED:    u32 = HM_MSG_BASE + 0x0012;
 /// A help link's `reftype=inform` (mp1: its `res=` number).
 pub const HM_INFORM:                u32 = HM_MSG_BASE + 0x0014;
+pub const HM_TUTORIAL:              u32 = HM_MSG_BASE + 0x0011;
+pub const HM_ACTIONBAR_COMMAND:     u32 = HM_MSG_BASE + 0x0013;
+pub const HM_QUERY_DDF_DATA:        u32 = HM_MSG_BASE + 0x001A;
+pub const HM_NOTIFY:                u32 = HM_MSG_BASE + 0x0022;
+// The program's own text and the communication object (ADR-0254).
+pub const HM_SET_OBJCOM_WINDOW: u32 = HM_MSG_BASE + 0x0018;
+pub const HM_INVALIDATE_DDF_DATA: u32 = HM_MSG_BASE + 0x001B;
+pub const HM_SET_USERDATA:      u32 = HM_MSG_BASE + 0x0023;
 pub const HM_CONTROL:           u32 = HM_MSG_BASE + 0x0024;
 // HM_DISPLAY_HELP's mp2: mp1 is a panel number, or a panel name.
 pub const HM_RESOURCEID: u32 = 0;

@@ -1344,3 +1344,4 @@ Rounds 7b and 7c make it `Values` 358, `Whole` 733: `WinGetSysBitmap`, `WinWindo
 Round 8 makes it `Values` 384, `Whole` 755: the 48 GPI calls of ADR-0250.
 Round 11 makes it `Whole` 760: the rest of UCONV.
 Round 13 makes it `Values` 386, `Whole` 762: `WinQueryVisibleRegion`, `WinSetVisibleRegionNotify`; `WinQueryControlColors`, `WinSetControlColors`.
+Round 16 makes it `Values` 395, `Whole` 768: the 15 `Ddf…` calls of ADR-0254.

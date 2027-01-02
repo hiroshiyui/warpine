@@ -31,6 +31,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   With `fSourceRender` the program is asked for each file (`DM_RENDERFILE`, `DM_FILERENDERED`), and it hears what became of every one (`DM_DRAGFILECOMPLETE`, `DM_DRAGERROR`). Folders and `DrgAcceptDroppedFiles` ask for such files.
 - **A printer on the desktop:** the System folder has a Printer, and what is dropped on it is printed as a PDF file.
   A program whose objects are dropped on it or on the Trash Bin can print or discard them itself (`DM_PRINTOBJECT`, `DM_DISCARDOBJECT`).
+- **Help text that a program makes** (ADR-0254): the `Ddf…` calls fill the places a help panel leaves for it (`:ddf.`), with text, fonts, lists, links and pictures (`HM_QUERY_DDF_DATA`, `HM_INVALIDATE_DDF_DATA`, `HM_SET_OBJCOM_WINDOW`).
+- **The help window tells its program what happens** (`HM_NOTIFY`), has the help file's push buttons (`HM_CONTROL`), takes a menu bar of the program's own (`HM_ACTIONBAR_COMMAND`) and offers its tutorial (`HM_TUTORIAL`). `HM_SET_USERDATA` keeps a value with it.
 - **The record of what is promised** holds the bodies of the headers' inline functions and the C++ headers too, so that a change of them is seen.
 
 ### Changed
@@ -55,7 +57,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - `MLM_QUERYUNDO` answers what can be undone or redone, not 1.
 - `MM_INSERTITEM` and `MM_SETITEMTEXT` fail when the item's text is at a bad address. They made an item without a text.
 
+- **A frame passes the help manager's messages (`HM_…`) on to its client.** They ended at the frame, unless the client was the window the program named.
+
 ### Fixed
+- **The help window's Print** wrote the panel before, after a link was followed, and going back left the caption of the panel left.
+- **A program that subclassed the help window's page** ended at address 0 when it called the old procedure.
 - **`h_errno` in a program built with Open Watcom** read address 1 after a failed look-up: TCPIP32's `tcp_h_errno1` gave the number instead of its place.
 - **A program built with Warpine's SDK that used one of TCPIP32's own calls** got its next socket addresses in another layout.
 - **A negative number in a message of a WE program,** such as `LIT_END`, was refused by the built-in controls when C had widened it to 64 bits.

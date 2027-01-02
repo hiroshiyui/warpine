@@ -1026,6 +1026,10 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   extended help, `HM_EXT_HELP_UNDEFINED`), `HM_EXT_HELP`, `HM_KEYS_HELP` / `HM_QUERY_KEYS_HELP`, `HM_HELP_CONTENTS`, `HM_HELP_INDEX` (`WPHELP.HLP`'s index); a non-modal message box's Help (the `HK_HELP` hook with `HLPM_WINDOW` and its id, then its subtable item); panels of `WPHELP.HLP` read back as the help window's title;
   a help instance set up while it runs: title, panel numbers, libraries, tables, the panel for *Using help*, size, and `HM_QUERY` (60 checks) *Calls:*
   WinCreateHelpInstance, WinAssociateHelpInstance, HM_SET_ACTIVE_WINDOW, HM_EXT_HELP, HM_KEYS_HELP, HM_HELP_CONTENTS, HM_HELP_INDEX
+- **pm_ddf_test** — Help text a program makes, and what the help window tells it (ADR-0254), as a 32-bit and as a WE program (`we.mk`):
+  two places of a panel (`:ddf.`) filled by the program with text, fonts, colours, lists, links, a bitmap and a metafile; asked for again, and by another window (`HM_SET_OBJCOM_WINDOW`);
+  push buttons added, kept out and pressed; a menu bar and keys of the program's own, and a tutorial. With `look` it shows the page and waits.
+  *Calls:* DdfInitialize … DdfBitmap, HM_QUERY_DDF_DATA, HM_INVALIDATE_DDF_DATA, HM_NOTIFY, HM_CONTROL, HM_ACTIONBAR_COMMAND, HM_TUTORIAL, HM_SET_USERDATA
 - **kept_data_test** — what a user has on drive C, left by one Warpine and checked by another (ADR-0252):
   values in the user profile and a private one, a window's place, a folder and a program object, a file's extended attribute and attributes, a metafile, a message file; with `package`, a package's profile and folder.
   `tools/old_data.sh` runs `make` with an older release, the integration tests `check` what it left

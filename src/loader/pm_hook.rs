@@ -689,6 +689,9 @@ pub(crate) enum ChainThen {
     /// The Help Manager sent `HM_QUERY_KEYS_HELP` (`helpmgr.rs`): show the
     /// panel it gave.
     HelpKeys { help: u32 },
+    /// A help window asked the program about its page (`help_ask.rs`): its
+    /// answer is taken and the next question asked.
+    HelpAsked(super::help_ask::Asked),
     /// The `HK_HELP` hooks ran (`pm_message.rs`): unless one returned
     /// TRUE, the Help Manager answers the request.
     HelpAfterHooks { hwnd: u32, mode: i32, topic: u32, sub: u32 },
@@ -1167,6 +1170,7 @@ impl Loader {
             ChainThen::SomIrRepository { id, why } => self.som_ir_repository_made(chain, id, why),
             ChainThen::HelpSubitemNotFound { help, active, extended } => self.help_subitem_answered(chain, help, active, extended),
             ChainThen::HelpKeys { help } => self.help_keys_answered(chain, help),
+            ChainThen::HelpAsked(asked) => self.help_asked(chain, asked),
             ChainThen::DropFileError { hwnd, pdinfo, item, tries } => self.drop_file_answered(chain, hwnd, pdinfo, item, tries),
             ChainThen::DropRender { hwnd, drop, pdinfo, item } => self.drop_render_answered(chain, hwnd, drop, (pdinfo, item)),
             ChainThen::DragFile { hwnd, item, ask } => self.drag_file_answered(chain, hwnd, item, ask),

@@ -29,7 +29,7 @@ fn marks(name: &str) -> (String, String) {
 /// The errors a call gives, those its page does not list in italics.
 fn given(call: &Call) -> String {
     let names: Vec<String> = call.errors.iter().filter(|(_, e)| e.fate.is_given()).map(|(name, e)| {
-        let name = ["PMERR_", "ERROR_", "SOC"].iter().find_map(|p| name.strip_prefix(p)).unwrap_or(name);
+        let name = ["HMERR_DDF_", "PMERR_", "ERROR_", "SOC"].iter().find_map(|p| name.strip_prefix(p)).unwrap_or(name);
         if e.fate == Fate::Own { format!("*`{name}`*") } else { format!("`{name}`") }
     }).collect();
     let any = call.any.map(str::to_string);

@@ -13,11 +13,11 @@
 # console output with escape sequences for ansi,
 # the samples' REXX scripts for rexx_compile, and
 # the samples' first pages and small programs whole for lx_exepack.
-# desktop_proto, desktop_model, input_engine, gpi_region, loader_runtime, page_map, we_args and we_structs start from nothing;
+# ddf_text, desktop_proto, desktop_model, input_engine, gpi_region, loader_runtime, page_map, we_args and we_structs start from nothing;
 # libFuzzer finds its tags quickly.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
-mkdir -p corpus/lx_parse corpus/lx_fixup corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/somir_file corpus/help_table corpus/lx_link corpus/bitmap corpus/print_forms corpus/wallpaper_value corpus/res_templates corpus/translate corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/ipf_bitmap corpus/lx_exepack corpus/suballoc_table corpus/ansi corpus/rexx_compile corpus/wap_pgp corpus/wap_zip corpus/wap_manifest corpus/wap_imports corpus/cpp corpus/bus_proto corpus/gpu_proto corpus/hostbus_message corpus/input_engine corpus/svc_file corpus/host_settings corpus/host_font corpus/fontconfig_conf corpus/font_face corpus/net_tables corpus/package_starter corpus/desktop_model corpus/desktop_state corpus/gpi_region corpus/pm_records corpus/session_records corpus/keeper_proto corpus/pm_structs corpus/lx_resources corpus/loader_image corpus/loader_runtime corpus/page_map corpus/we_args corpus/we_structs
+mkdir -p corpus/lx_parse corpus/ddf_text corpus/lx_fixup corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/somir_file corpus/help_table corpus/lx_link corpus/bitmap corpus/print_forms corpus/wallpaper_value corpus/res_templates corpus/translate corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/ipf_bitmap corpus/lx_exepack corpus/suballoc_table corpus/ansi corpus/rexx_compile corpus/wap_pgp corpus/wap_zip corpus/wap_manifest corpus/wap_imports corpus/cpp corpus/bus_proto corpus/gpu_proto corpus/hostbus_message corpus/input_engine corpus/svc_file corpus/host_settings corpus/host_font corpus/fontconfig_conf corpus/font_face corpus/net_tables corpus/package_starter corpus/desktop_model corpus/desktop_state corpus/gpi_region corpus/pm_records corpus/session_records corpus/keeper_proto corpus/pm_structs corpus/lx_resources corpus/loader_image corpus/loader_runtime corpus/page_map corpus/we_args corpus/we_structs
 n=0
 while IFS= read -r -d '' f; do
     case $(head -c 2 "$f" | od -An -c | tr -d ' ') in
@@ -245,6 +245,8 @@ while IFS= read -r -d '' f; do
     { printf '\2'; cat -- "$f"; } > "corpus/lx_exepack/repack-$(sha256sum -- "$f" | cut -c1-16)"
 done < <(find ../samples -maxdepth 2 -type f -name '*.exe' -size -64k -print0)
 cp -- "$ROOT/tests/ipf/artlink.hlp" corpus/ipf_file/artlink.hlp
+# One with a place for the program's text and a control area.
+cp -- "$ROOT/samples/pm_ddf_test/pm_ddf_test.hlp" corpus/ipf_file/ddf.hlp
 # A shared suballocation table: two pools, two processes, free ranges.
 printf 'warpine-suballoc 1\n234881024 4096 0 1:1,2:3 234881152:3968\n234889216 72 1 5:1 -\n' > corpus/suballoc_table/seed
 printf '\033[2J\033[1;31mred\033[0m\033[0;68;"dir";13p\033["k";"OK"p\033[=7l\033[6n' > corpus/ansi/seed

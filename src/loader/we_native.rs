@@ -807,6 +807,38 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
                        low(l, &[(a[2], read(len.min(THROUGH_LOW_MAX))), (a[4], written(room)), (a[6], PLACE)], |p| l.dos_insert_message(table, count, p[0], len, p[1], room, p[2]))
                    }))
                } },
+    // The program's own help text (`pm_ddf.rs`, ADR-0254). An HDDF is a
+    // number, whatever its type says.
+    WeNative { module: "HELPMGR", name: "DdfInitialize",
+               handler: |l, _v, i, a| ApiResult::Normal(l.ddf_initialize(i, value(a[0]), value(a[1]), value(a[2]))) },
+    WeNative { module: "HELPMGR", name: "DdfPara",
+               handler: |l, _v, i, a| ApiResult::Normal(l.ddf_para(i, value(a[0]))) },
+    WeNative { module: "HELPMGR", name: "DdfSetFormat",
+               handler: |l, _v, i, a| ApiResult::Normal(l.ddf_set_format(i, value(a[0]), value(a[1]))) },
+    WeNative { module: "HELPMGR", name: "DdfSetTextAlign",
+               handler: |l, _v, i, a| ApiResult::Normal(l.ddf_set_text_align(i, value(a[0]), value(a[1]))) },
+    WeNative { module: "HELPMGR", name: "DdfSetColor",
+               handler: |l, _v, i, a| ApiResult::Normal(l.ddf_set_color(i, value(a[0]), value(a[1]), value(a[2]))) },
+    WeNative { module: "HELPMGR", name: "DdfInform",
+               handler: |l, _v, i, a| ApiResult::Normal(l.ddf_inform(i, value(a[0]), GuestPtr::wide(a[1]), value(a[2]))) },
+    WeNative { module: "HELPMGR", name: "DdfSetFontStyle",
+               handler: |l, _v, i, a| ApiResult::Normal(l.ddf_set_font_style(i, value(a[0]), value(a[1]))) },
+    WeNative { module: "HELPMGR", name: "DdfHyperText",
+               handler: |l, _v, i, a| ApiResult::Normal(l.ddf_hyper_text(i, value(a[0]), GuestPtr::wide(a[1]), GuestPtr::wide(a[2]), value(a[3]))) },
+    WeNative { module: "HELPMGR", name: "DdfBeginList",
+               handler: |l, _v, i, a| ApiResult::Normal(l.ddf_begin_list(i, value(a[0]), value(a[1]), (value(a[2]), value(a[3])))) },
+    WeNative { module: "HELPMGR", name: "DdfListItem",
+               handler: |l, _v, i, a| ApiResult::Normal(l.ddf_list_item(i, value(a[0]), GuestPtr::wide(a[1]), GuestPtr::wide(a[2]))) },
+    WeNative { module: "HELPMGR", name: "DdfEndList",
+               handler: |l, _v, i, a| ApiResult::Normal(l.ddf_end_list(i, value(a[0]))) },
+    WeNative { module: "HELPMGR", name: "DdfText",
+               handler: |l, _v, i, a| ApiResult::Normal(l.ddf_text(i, value(a[0]), GuestPtr::wide(a[1]))) },
+    WeNative { module: "HELPMGR", name: "DdfMetafile",
+               handler: |l, _v, i, a| ApiResult::Normal(l.ddf_metafile(i, value(a[0]), value(a[1]), GuestPtr::wide(a[2]))) },
+    WeNative { module: "HELPMGR", name: "DdfSetFont",
+               handler: |l, _v, i, a| ApiResult::Normal(l.ddf_set_font(i, value(a[0]), GuestPtr::wide(a[1]), (value(a[2]), value(a[3])))) },
+    WeNative { module: "HELPMGR", name: "DdfBitmap",
+               handler: |l, _v, i, a| ApiResult::Normal(l.ddf_bitmap(i, value(a[0]), value(a[1]), value(a[2]))) },
     // UCONV: UniCreateUconvObject(ucsName, puobj), the object a pointer's
     // place; the conversions' places and buffers at the program's width,
     // read and written where they are (`uconv::Conversion`).

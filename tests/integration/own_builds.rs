@@ -6983,6 +6983,12 @@ fn gui_pm_asked_test_runs_as_a_we_program() {
     assert_make_we_passes("pm_asked_test", 46, ASKED_STEPS);
 }
 
+/// ADR-0254: pm_ddf_test as a WE program.
+#[test]
+fn gui_pm_ddf_test_runs_as_a_we_program() {
+    assert_make_we_passes("pm_ddf_test", 36, "6000 key f7\n9000 quit\n");
+}
+
 /// ADR-0249: pm_fields_test as a WE program.
 #[test]
 fn gui_pm_fields_test_runs_as_a_we_program() {

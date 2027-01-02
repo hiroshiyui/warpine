@@ -200,6 +200,9 @@ own_texts! {
     HELP_SHOW_INDEX = "~Index";
     HELP_MENU = "~Help";
     HELP_USING = "~Using help";
+    HELP_TUTORIAL = "~Tutorial";
+    HELP_BACK = "~Back";
+    HELP_FORWARD = "~Forward";
     HELP_CONTENTS = "Contents";
     HELP_INDEX = "Index";
     HELP_RESULTS = "Search results";

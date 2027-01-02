@@ -633,8 +633,15 @@ The instance's procedure (`help_instance_message`, called from `dispatch_builtin
 `assets/src/help.sh` recompiles the library with the pinned `wipfc`; `wphelp_hlp_matches_its_ipf_source` checks the committed bytes.
 `WinAssociateHelpInstance` maps an application window to an instance (NULLHANDLE removes it), `WinQueryHelpInstance` searches the window's parent chain and then its owner chains (`find_help_instance`), `WinLoadHelpTable` / `WinCreateHelpTable` append to the instance's tables, `WinDestroyHelpInstance` destroys the window;
 `WindowManager::destroy_window` forgets the instances and associations of destroyed windows.
-A viewer would need:
-an INF/HLP reader (the IPF compiled format is not publicly documented by IBM; the osFree / NewView descriptions would have to be checked for clean-room use), parsing of `RT_HELPTABLE` / `RT_HELPSUBTABLE` resources, F1 → `WM_HELP` routing through the help table to a panel, and the `HM_*` notifications (`HM_HELPSUBITEM_NOT_FOUND`, `HM_INFORM`, `HM_ERROR`) back to the application.
+
+**Text a program makes** (ADR-0254) has a module for each step:
+- `pm_ddf.rs`: the `Ddf…` calls, the table of texts being made (`HDDF` to text) and the pictures copied for them;
+- `ddf_text.rs`: what each call adds, as the lines `ipf_file.rs` makes. It knows nothing of guests or windows, and the fuzz target `ddf_text` drives it;
+- `help_page.rs`: a panel's own lines and the program's texts put together into one page, in UTF-8, under a panel's limits;
+- `help_ask.rs`: what the help window asks or tells, a queue of `Ask`s for each page, sent one after the other (`ChainThen::HelpAsked`). `showing` counts pages, so that an answer for a page that is gone is dropped;
+- `help_controls.rs`: the push buttons, and the commands of Warpine's menu bar and of a program's own.
+
+`help_page_changed` is what every change of the page ends with: a new layout, the caption, and the plain text that Print writes.
 
 ### Standard dialogs (PMCTLS, src/loader/pm_stddlg.rs, pm_filedlg.rs, pm_fontdlg.rs)
 
@@ -4661,7 +4668,7 @@ The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named
 The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is:
 on a busy disk a session waits for it.
 
-The unit tests (5429: 5133 warpine + 64 `gen_api` + 60 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 23 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (5461: 5165 warpine + 64 `gen_api` + 60 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 23 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -5181,7 +5188,7 @@ Ordinal-based and name-based export maps. `DllManager` in `SharedState`. `jpos2d
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 5429 unit tests, 769 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 5461 unit tests, 772 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

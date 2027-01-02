@@ -1283,7 +1283,7 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 | PMMERGE | 2 | stable |  |
 | PMDRAG | 41 | stable |  |
 | PMSPL | 15 | stable |  |
-| HELPMGR | 6 | stable |  |
+| HELPMGR | 21 | stable |  |
 | SO32DLL | 30 | stable | **provisional**, no public page or header describes it: `bsdselect` |
 | TCP32DLL | 54 | stable |  |
 | TCPIP32 | 95 | stable | **provisional**, no public page or header describes it: `tcpip32_set_errno` |
@@ -1301,7 +1301,7 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 | VULKAN | 217 | provisional |  |
 | WARPINE | 57 | provisional | **stable**, time: `WrpTime64`, `WrpGetDateTime64`, `WrpLocalTime64`, `WrpMakeTime64`; **stable**, memory: `WrpAllocMem`, `WrpSetMem`, `WrpQueryMem`; **stable**, the user's locale: `WrpQueryLocale`, `WrpQueryLanguages`; **stable**, which Warpine a program runs on: `WrpQueryVersion`; **stable**, a thread's end: `WrpAtThreadEnd`; **stable**, asynchronous I/O: `WrpIoOpenQueue`, `WrpIoStart`, `WrpIoCollect`, `WrpIoCloseQueue`; **stable**, a notification on the host's desktop: `WrpNotifyHost`; **stable**, what a window takes of the input method: `WrpSetWindowInputType`; **stable**, for language runtimes only: `WrpRegisterUnwindTables`, `WrpDeregisterUnwindTables`, `WrpQueryUnwindTables`, `WrpQueryRuntimeBlock`, `WrpQueryCallbackCaller`, `WrpLeaveCallback`; **private**, the Workplace Shell's: `WrpSetTaskbarWindow`, `WrpSetTaskbarButtonRect`, `WrpQueryPipeClient`, `WrpGrantFile`; **private**, System Setup's: `WrpSetSessionLocale`, `WrpQueryLocaleInfo`, `WrpQueryHostLocale`, `WrpApplyInputMethods`, `WrpClearEngineData`, `WrpQueryEngineLanguages`, `WrpQueryPackageGrants`; **private**, programs get its address from PM: `WrpBuiltinWindowProc`; **retired**, WrpQueryPackage: `WrpQueryPackageInfo`; **retired**, WrpBusGetMessage: `WrpBusReceive`; **retired**, WrpSetSessionLocale: `WrpSetSessionCountry`; **retired**, WrpNotifyHost: `WrpShowHostNotification`, `WrpShowHostNotificationIcon`, `WrpShowHostNotificationEx`; **retired**, WrpIoStart: `WrpIoSubmit`, `WrpIoSubmit2`; **retired**, WrpIoCollect: `WrpIoWait` |
 
-In all 2,528 calls: 1,093 stable, 1,423 provisional, 12 private. Retired: 9.
+In all 2,543 calls: 1,108 stable, 1,423 provisional, 12 private. Retired: 9.
 
 Headers:
 
@@ -1347,7 +1347,6 @@ Each public call of OS/2 up to Warp 4 that is missing, or is a stub, has an answ
 |---|---:|---:|---:|
 | DIVE |  | 19 |  |
 | DOSCALLS |  | 9 | 32 |
-| HELPMGR |  | 15 |  |
 | KBDCALLS |  |  | 2 |
 | LIBUNI |  |  | 9 |
 | MCIAPI |  | 16 | 5 |
@@ -1364,7 +1363,7 @@ Each public call of OS/2 up to Warp 4 that is missing, or is a stub, has an answ
 | SOM |  | 9 | 2 |
 | TCP32DLL |  | 1 | 6 |
 | VIOCALLS |  | 4 | 3 |
-| **All** |  | 257 | 124 |
+| **All** |  | 242 | 124 |
 
 <!-- missing-calls:end -->
 
@@ -2763,9 +2762,10 @@ WinStartApp (119), WinAddSwitchEntry (120), WinCreateSwitchEntry (121), WinQuery
   An entry's window must be a frame of the program's own (`PMERR_INVALID_WINDOW`) and its session one there is; a title loses the blanks at its ends when it is changed.
   The calls returning a `ULONG` return 0 or the `PMERR_*` code, also kept for `WinGetLastError`.
 
-### HELPMGR — Help Manager (6 APIs)
+### HELPMGR — Help Manager (21 APIs)
 
-WinCreateHelpInstance (51), WinDestroyHelpInstance (52), WinQueryHelpInstance (53), WinAssociateHelpInstance (54), WinLoadHelpTable (55), WinCreateHelpTable (56)
+WinCreateHelpInstance (51), WinDestroyHelpInstance (52), WinQueryHelpInstance (53), WinAssociateHelpInstance (54), WinLoadHelpTable (55), WinCreateHelpTable (56);
+DdfInitialize (74), DdfPara, DdfSetFormat, DdfSetTextAlign, DdfSetColor, DdfInform, DdfSetFontStyle, DdfHyperText, DdfBeginList, DdfListItem, DdfEndList, DdfText, DdfMetafile, DdfSetFont, DdfBitmap (88)
 
 Programs can create, associate and destroy help instances and load help tables. `WinQueryHelpInstance` searches the window's parent chain, then its owner chain.
 
@@ -2794,7 +2794,7 @@ A help instance answers these messages (ADR-0143 and its addendum):
   - `HM_SET_COVERPAGE_SIZE` the help window's size, at least 200 × 160 pels and at most the desktop's (its position is not taken).
 - **`HM_QUERY`** gives the window that shows the contents, the index, the search's results or a panel: the one viewer while it shows that, else 0.
 - **The help window's menu bar:**
-  Services (Search, Print), Options (Previous, Contents, Index) and Help (Using help), with a search field below the panel.
+  Services (Search, Print), Options (Previous, Contents, Index) and Help (Using help, and Tutorial when `HELPINIT.pszTutorialName` names one), with a search field below the panel.
   Search lists the headings and index entries holding the text, then the panels whose text holds it, as links; Previous goes back one panel; Print writes the panel as plain text to the first of `C:\HELP.TXT`, `C:\HELP1.TXT` … `C:\HELP999.TXT` that does not exist yet, never replacing a file.
   What an item cannot show, the active window hears of (`HM_ERROR`).
 - **`HM_SET_ACTIVE_WINDOW`** (mp1 the window help is for, mp2 the one to place help next to) makes mp1 the active window until another; without one, the window associated with the instance is active.
@@ -2812,7 +2812,26 @@ No table: `HM_ERROR(HMERR_HELPTABLE_UNDEFINE)`; no entry: `HM_ERROR(HMERR_HELPIT
 `HM_ERROR(HMERR_INVALID_HELPSUBITEM_SIZE)`.
 `os2rc` compiles `HELPTABLE` / `HELPITEM` and `HELPSUBTABLE` / `SUBITEMSIZE` / `HELPSUBITEM` as Open Watcom's `wrc` does.
 
-Still missing: the `Ddf*` calls and the messages of panels a program makes; `HM_TUTORIAL`, `HM_ACTIONBAR_COMMAND`, `HM_CONTROL` and `HM_NOTIFY`. PMWIN's list *Messages and styles* has them all.
+**Help text a program makes** (ADR-0254): a panel's `:ddf res=N.` is a place whose text the program gives.
+When the panel is shown, the help window sends `HM_QUERY_DDF_DATA` for each place (mp1 the page's window, mp2 `N`) to the window `HM_SET_OBJCOM_WINDOW` names, else to the active window.
+The program calls `DdfInitialize`, adds paragraphs, text, fonts, colours, links, lists and pictures with the other `Ddf…` calls, and answers with the `HDDF`; 0 leaves the place empty.
+- A text has the limits of a help file's panel: a call past them fails with `HMERR_DDF_MEMORY`. An `HDDF` ends when it is the answer, or with its help instance.
+- A bitmap or metafile is copied by the call, so it may be deleted after it.
+- `HM_INVALIDATE_DDF_DATA` makes the window ask again, for the places it names or for all. Going back to a page does not.
+- `DdfInform` makes a link that posts `HM_INFORM` to the window that makes the texts; `DdfHyperText` one that shows a panel, by number or name.
+
+**What the help window tells the program:**
+- `HM_NOTIFY` when it and each page are opened, when a push button is pressed, and when F1 asks for help in it. TRUE keeps it from doing its own part.
+- `HM_CONTROL`, to the page's own window, for each push button of the strip below the panel: a program that subclasses the page can keep one out or add its own.
+  Previous, Search, Print, Index, Contents, Back and Forward are the help window's own; Back and Forward go by the order of the contents.
+  The strip is there when the help file defines a control area (`:ctrldef.`) or the instance has a tutorial.
+- `HM_TUTORIAL` with the tutorial's name when Tutorial is chosen: starting it is the program's part.
+- `HM_ACTIONBAR_COMMAND` for the program's own items in its own menu bar (`HELPINIT.idActionBar`, with `idAccelTable`'s keys). The numbers of the Toolkit's `hmtailor.h` do what Warpine's menu does.
+- `HM_SET_USERDATA` keeps a value with the instance, which `HM_QUERY` gives back for `HMQW_USERDATA`.
+
+A frame passes the help manager's messages on to its client.
+
+Left out: windows of a program's own inside a panel (`:acviewport.`), and a communication DLL that the help file names (`:docprof dll=`).
 
 ### PMSPL — spooler (15 APIs, the PDF printer's queue)
 
@@ -3764,6 +3783,19 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 
 | Calls | Errors |
 |---|---|
+| `DdfBeginList` | *`INVALID_DDF`*, `LIST_BREAKTYPE`, `LIST_SPACING`, `LIST_UNCLOSED`, `MEMORY` |
+| `DdfBitmap` | `ALIGN_TYPE`, *`INVALID_DDF`*, *`INVALID_PARM`*, `MEMORY` |
+| `DdfEndList` | *`INVALID_DDF`*, `LIST_UNINITIALIZED` |
+| `DdfHyperText` | *`INVALID_DDF`*, *`INVALID_PARM`*, `MEMORY`, `REFTYPE` |
+| `DdfInform`, `DdfMetafile`, `DdfSetFont` | *`INVALID_DDF`*, *`INVALID_PARM`*, `MEMORY` |
+| `DdfInitialize` | *`EXCEED_MAX_INC`*, *`EXCEED_MAX_LENGTH`*, *`HINSTANCE`*, *`MEMORY`* |
+| `DdfListItem` | *`INVALID_DDF`*, *`INVALID_PARM`*, `LIST_UNINITIALIZED`, `MEMORY` |
+| `DdfPara` | *`INVALID_DDF`*, `MEMORY` |
+| `DdfSetColor` | `BACKCOLOR`, `FORECOLOR`, *`INVALID_DDF`* |
+| `DdfSetFontStyle` | `FONTSTYLE`, *`INVALID_DDF`* |
+| `DdfSetFormat` | *`INVALID_DDF`* |
+| `DdfSetTextAlign` | `ALIGN_TYPE`, *`INVALID_DDF`* |
+| `DdfText` | *`INVALID_DDF`*, *`INVALID_PARM`*, *`MEMORY`* |
 | `DrgAcceptDroppedFiles`, `WinFileDlg`, `WinFontDlg` | *`INVALID_HWND`*, *`INVALID_PARAMETERS`* |
 | `DrgAccessDraginfo` | `ACCESS_DENIED` |
 | `DrgAddStrHandle` | `INVALID_PARAMETERS`, `RESOURCE_DEPLETION` |
@@ -4410,10 +4442,15 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `HM_ERROR` | stable | help the user asked for could not be shown: sent to the active window |
 | `HM_HELPSUBITEM_NOT_FOUND`, `HM_QUERY_KEYS_HELP`, `HM_EXT_HELP_UNDEFINED`, `HM_GENERAL_HELP_UNDEFINED` | stable | what the help tables do not say is asked of the active window |
 | `HM_INFORM` | stable | a link of the kind `reftype=inform` was chosen: posted |
-| `HM_TUTORIAL`, `HM_ACTIONBAR_COMMAND` | missing | the help window's menu bar has neither a Tutorial nor items of the program's (`HELPINIT.idActionBar`) |
-| `HM_CONTROL`, `HM_NOTIFY` | missing | the help window has no push buttons, and does not tell what it shows |
-| `HM_SET_OBJCOM_WINDOW`, `HM_UPDATE_OBJCOM_WINDOW_CHAIN`, `HM_QUERY_DDF_DATA`, `HM_INVALIDATE_DDF_DATA` | missing | a program does not make panels itself (the Ddf* calls) |
-| `HM_SET_USERDATA` | missing | the value is not kept for HM_QUERY with USERDATA |
+| `HM_TUTORIAL` | stable | the Tutorial choice of an instance that names a tutorial; a heading's own `tutorial=` is not looked at |
+| `HM_ACTIONBAR_COMMAND` | stable | a choice of the program's own menu bar (`HELPINIT.idActionBar`) that is not the help window's |
+| `HM_CONTROL` | stable | a push button of the page's control area is to be added: sent to the page, whose own handling adds it |
+| `HM_NOTIFY` | stable | the help window or a page was opened, a push button pressed, help asked for: TRUE keeps the help window from doing its part. OPEN_HISTORY and OPEN_LIBRARY do not happen |
+| `HM_QUERY_DDF_DATA` | stable | the program is to make the text of a place (`:ddf.`) of the page |
+| `HM_INVALIDATE_DDF_DATA` | stable | the program's text of some places, or of all, is asked for again |
+| `HM_SET_OBJCOM_WINDOW` | stable | the window that is asked for the texts, and told of links; the one before it is given back |
+| `HM_UPDATE_OBJCOM_WINDOW_CHAIN` | never | its page has one communication object send it to another: it arrives as it was sent |
+| `HM_SET_USERDATA` | stable | the value HM_QUERY gives for HMQW_USERDATA |
 
 <!-- pm-messages:end -->
 
@@ -5884,7 +5921,7 @@ GpiLoadFonts (400), GpiLoadPublicFonts (622), GpiUnloadPublicFonts (623)
 
 ### Summary
 
-Counts are taken from the static registry (`api_registry.rs`, 1880 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 511 ordinals;
+Counts are taken from the static registry (`api_registry.rs`, 1895 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 511 ordinals;
 `--compat` prints the same counts, and unit tests check this table against them and the PM ones against the dispatch arms).
 A stub accepts the call and does nothing; most return success.
 The counts of *What Stays the Same* are of the calls programs can link (`targets/os2api.def`), so four modules differ there:
@@ -5905,7 +5942,7 @@ VIOCALLS and KBDCALLS by the refused register calls, WARPINE by the thunk progra
 | KBDCALLS | sub-dispatcher | 20 | 0 | 20 |
 | MOUCALLS | sub-dispatcher | 27 | 0 | 27 |
 | PMSHAPI (profiles, applications, switch list) | registry | 29 | 0 | 29 |
-| HELPMGR (a first help window) | registry | 6 | 0 | 6 |
+| HELPMGR (the help window, help text a program makes) | registry | 21 | 0 | 21 |
 | PMSPL (the PDF printer's queue) | registry | 15 | 0 | 15 |
 | PMCTLS (standard dialogs, circular slider) | registry | 6 | 0 | 6 |
 | WARPINE (Warpine's own extensions) | registry | 58 | 0 | 58 |
@@ -5925,7 +5962,7 @@ VIOCALLS and KBDCALLS by the refused register calls, WARPINE by the thunk progra
 | EGL (WE programs' EGL 1.5) | registry | 44 | 0 | 44 |
 | GLESV2 (WE programs' OpenGL ES) | registry | 358 | 0 | 358 |
 | LIBUNI (locales, characters, strings) | registry | 69 | 0 | 69 |
-| **Total** | | **2426** | **30** | **2456** |
+| **Total** | | **2441** | **30** | **2471** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 

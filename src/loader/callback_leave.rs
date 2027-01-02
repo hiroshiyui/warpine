@@ -102,6 +102,8 @@ fn leave_of_chain(then: &ChainThen) -> Leave {
         | ChainThen::SomModuleLoaded { .. } | ChainThen::FreeModule { .. } | ChainThen::SomWalkDone { .. } | ChainThen::SomClassLoaded { .. }
         | ChainThen::SomIrClassLoaded { .. } | ChainThen::SomDllName { .. } | ChainThen::DropFileError { .. }
         | ChainThen::DropRender { .. } | ChainThen::DragFile { .. }
+        // The page keeps what it has; the questions about it end.
+        | ChainThen::HelpAsked(_)
         // The pointer event that waited for the answer is dropped.
         | ChainThen::HitTest { .. }
         // The sender is answered, as failed or as a window that takes no
@@ -371,6 +373,7 @@ impl Loader {
             }
             // The source hears that this item and the rest failed.
             ChainThen::DropFileError { pdinfo, item, .. } => self.fail_drop_items_from(pdinfo, item),
+            ChainThen::HelpAsked(asked) => self.help_ask_left(asked),
             ChainThen::DropRender { hwnd, pdinfo, item, .. } => self.give_up_drop(hwnd, pdinfo, item),
             ChainThen::DragFile { hwnd, item, ask } => self.drag_file_left(tid, hwnd, item, ask),
             // The pointer event that waited for the answer is dropped.

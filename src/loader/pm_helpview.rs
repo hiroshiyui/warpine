@@ -37,8 +37,9 @@ use std::collections::HashMap;
 
 use super::constants::*;
 use super::mutex_ext::MutexExt;
-use super::ipf_file::{Line, Link, ART_CENTER, ART_FIT, ART_RIGHT, ART_RUNIN, STYLE_BOLD, STYLE_ITALIC, STYLE_MONO, STYLE_UNDERLINE};
+use super::ipf_file::{Align, Line, Link, COLOR_BLACK, ART_CENTER, ART_FIT, ART_RIGHT, ART_RUNIN, STYLE_BOLD, STYLE_ITALIC, STYLE_MONO, STYLE_UNDERLINE};
 use super::pm_types::default_color;
+use super::ApiResult;
 use crate::gui::font::{self, FontFamily, FontSpec};
 
 /// The viewer's window class.
@@ -124,8 +125,13 @@ pub fn run_color(run: &Run) -> u32 {
     match run.fg {
         0 if run.link.is_some() => LINK_COLOR,
         0 => TEXT_COLOR,
-        fg => default_color(fg as u32),
+        fg => span_color(fg),
     }
+}
+
+/// A span's colour index as a colour.
+fn span_color(index: u8) -> u32 {
+    if index == COLOR_BLACK { TEXT_COLOR } else { default_color(index.into()) }
 }
 
 /// The face a span's style is drawn in.
@@ -152,10 +158,12 @@ pub fn run_font(style: u8, font: u8, fonts: &[FontSpec]) -> FontSpec {
 pub fn library_fonts(fonts: &[super::ipf_file::IpfFont], codepage: u32) -> Vec<FontSpec> {
     fonts.iter().map(|f| {
         let face = super::codepage::cp_decode(&f.face, codepage);
-        let px = (f.height as u32 * POINTS_TO_PX_NUM).div_ceil(POINTS_TO_PX_DEN);
-        FontSpec::from_facename(&face, false, false, px)
+        FontSpec::from_facename(&face, false, false, points_to_px(f.height))
     }).collect()
 }
+
+/// A font size in points as pels at 96 dpi.
+pub fn points_to_px(points: u16) -> u32 { (u32::from(points) * POINTS_TO_PX_NUM).div_ceil(POINTS_TO_PX_DEN) }
 
 /// Pels per point at 96 dpi: 4 / 3.
 const POINTS_TO_PX_NUM: u32 = 4;
@@ -210,7 +218,9 @@ pub fn layout_with(lines: &[Line], width: i32, cell: i32, decode: &dyn Fn(&[u8])
         }
     };
     for line in lines {
-        let base = line.indent as i32 * cell;
+        // The place of a text that is not there.
+        if line.ddf.is_some() { continue; }
+        let mut base = line.indent as i32 * cell;
         if let Some(image) = line.image {
             fill_float(&mut rows, &mut float);
             let margin = base;
@@ -225,8 +235,15 @@ pub fn layout_with(lines: &[Line], width: i32, cell: i32, decode: &dyn Fn(&[u8])
             }
             continue;
         }
-        let margin_now = |float: &Option<(i32, i32)>| float.map_or(base, |(indent, _)| indent.max(base));
-        let mut margin = margin_now(&float);
+        let margin_now = |float: &Option<(i32, i32)>, base: i32| float.map_or(base, |(indent, _)| indent.max(base));
+        // A row that ends at `end`, where its line stands.
+        let stands = |mut row: Row, end: i32| {
+            let free = (width - end).max(0);
+            let by = match line.align { Align::Left => 0, Align::Center => free / 2, Align::Right => free };
+            for r in &mut row.runs { r.x += by; }
+            row
+        };
+        let mut margin = margin_now(&float, base);
         let mono = !line.spans.is_empty() && line.spans.iter().all(|s| s.style & STYLE_MONO != 0);
         let mut row = Row::default();
         let mut x = margin;
@@ -235,6 +252,11 @@ pub fn layout_with(lines: &[Line], width: i32, cell: i32, decode: &dyn Fn(&[u8])
                 links.push(l);
                 links.len() - 1
             });
+            if span.is_tabbed {
+                // After a longer term, one cell on.
+                base = i32::from(line.tab) * cell;
+                x = if row.runs.is_empty() { margin_now(&float, base) } else { (x + cell).max(base) };
+            }
             let text = decode(&span.text);
             // Words with the spaces after them; a monospaced line is one piece.
             let pieces: Vec<&str> = if mono { vec![text.as_str()] } else { text.split_inclusive(' ').collect() };
@@ -243,8 +265,8 @@ pub fn layout_with(lines: &[Line], width: i32, cell: i32, decode: &dyn Fn(&[u8])
                 let w = measure(piece, span.style, span.font);
                 let word_w = measure(word, span.style, span.font);
                 if !mono && !row.runs.is_empty() && x + word_w > width {
-                    push(&mut rows, finish_row(std::mem::take(&mut row), measure), &mut float);
-                    margin = margin_now(&float);
+                    push(&mut rows, finish_row(stands(std::mem::take(&mut row), x), measure), &mut float);
+                    margin = margin_now(&float, base);
                     x = margin;
                     if word.is_empty() { continue; }
                 }
@@ -261,7 +283,7 @@ pub fn layout_with(lines: &[Line], width: i32, cell: i32, decode: &dyn Fn(&[u8])
                 x += w;
             }
         }
-        push(&mut rows, finish_row(row, measure), &mut float);
+        push(&mut rows, finish_row(stands(row, x), measure), &mut float);
     }
     fill_float(&mut rows, &mut float);
     (rows, links)
@@ -298,10 +320,19 @@ pub struct ViewPage {
     /// The library's fonts (`library_fonts`), by `:font.` index.
     pub fonts: Vec<FontSpec>,
     /// The bitmaps its lines show, by file offset (`page_images`).
-    pub images: Vec<(u32, std::sync::Arc<super::ipf_bitmap::HelpBitmap>)>,
+    pub images: PageImages,
     /// Which panel or list it is.
     pub shows: Shows,
+    /// What the panel's heading says of its window.
+    pub window: super::ipf_file::PanelWindow,
+    /// The push buttons its control area has (`help_controls.rs`).
+    pub controls: Vec<super::help_controls::Control>,
+    /// The texts of the program's among its lines (`help_page.rs`).
+    pub ddf: Option<std::sync::Arc<super::help_page::DdfPage>>,
 }
+
+/// A page's bitmaps, by the offset its lines name them by.
+pub type PageImages = Vec<(u32, std::sync::Arc<super::ipf_bitmap::HelpBitmap>)>;
 
 /// What a page is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -350,7 +381,7 @@ pub fn page_images(data: &[u8], lines: &[Line]) -> Vec<(u32, std::sync::Arc<supe
 }
 
 /// The most bitmaps decoded for one page (Warpine's own bound).
-const MAX_PAGE_IMAGES: usize = 64;
+pub const MAX_PAGE_IMAGES: usize = 64;
 /// The most pels of one page's bitmaps together: one picture of the
 /// largest size (`ipf_bitmap::MAX_SIDE` squared), 64 MB (code review
 /// 2026-12-08: 64 such pictures took about 4 GB; Warpine's own bound).
@@ -360,7 +391,7 @@ pub const MAX_PAGE_PELS: u64 = 1 << 24;
 pub const MAX_HISTORY_PELS: u64 = 2 * MAX_PAGE_PELS;
 
 /// The pels of `images`.
-fn image_pels(images: &[(u32, std::sync::Arc<super::ipf_bitmap::HelpBitmap>)]) -> u64 {
+pub fn image_pels(images: &[(u32, std::sync::Arc<super::ipf_bitmap::HelpBitmap>)]) -> u64 {
     images.iter().map(|(_, b)| u64::from(b.width) * u64::from(b.height)).sum()
 }
 /// Pels above and below a bitmap's row.
@@ -389,6 +420,16 @@ pub struct HelpView {
     pub avail: i32,
     /// The `avail` the layout was made for (fitted pictures follow it).
     pub laid_avail: i32,
+    /// Its window's menu bar is the program's.
+    pub has_own_bar: bool,
+    /// The push buttons its control area shows: window and `res=`.
+    pub buttons: Vec<(u32, u16)>,
+    /// What the program is still to be asked about the page
+    /// (`help_ask.rs`), and which showing of a page that is.
+    pub asks: std::collections::VecDeque<super::help_ask::Ask>,
+    /// A question was sent and not answered yet.
+    pub asking: Option<super::help_ask::Ask>,
+    pub showing: u32,
 }
 
 impl HelpView {
@@ -702,7 +743,7 @@ impl super::Loader {
                 let rx = left + run.x;
                 if rx >= x + cx { continue; }
                 if run.bg != 0 {
-                    p.fill((rx, bottom, (rx + run.w - 1).min(x + cx - 1), row_top - 1), default_color(run.bg as u32));
+                    p.fill((rx, bottom, (rx + run.w - 1).min(x + cx - 1), row_top - 1), span_color(run.bg));
                 }
                 // The row's baseline, shared by its faces.
                 let baseline = bottom + if row.descent > 0 { row.descent } else { font::metrics(font).descent };
@@ -729,7 +770,9 @@ impl super::Loader {
 
     /// A message for viewer `hwnd`; `None` for messages it leaves to the
     /// default processing.
-    pub(super) fn help_view_message(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> Option<u32> {
+    pub(super) fn help_view_message(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> Option<ApiResult> {
+        let tid = super::interrupt::current_vcpu().unwrap_or(0);
+        let done = |v: u32| Some(ApiResult::Normal(v));
         let (cy, visible) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let cy = wm.get_window(hwnd).map_or(0, |w| w.cy);
@@ -738,6 +781,16 @@ impl super::Loader {
             (cy, v.visible_rows(cy))
         };
         match msg {
+            HM_CONTROL => {
+                self.help_add_control(hwnd, (mp1 >> 16) as u16);
+                done(0)
+            }
+            HM_INVALIDATE_DDF_DATA => Some(self.help_invalidate_texts(tid, hwnd, mp1, mp2)),
+            // What a program sends the viewer is for its instance.
+            HM_DISMISS_WINDOW..=HM_SET_USERDATA => {
+                let help = self.shared.window_mgr.lock_or_recover().help_views.get(hwnd)?.instance;
+                Some(self.help_instance_message(tid, help, msg, mp1, mp2))
+            }
             WM_BUTTON1DOWN => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 wm.put_focus(hwnd);
@@ -749,8 +802,10 @@ impl super::Loader {
                     let wm = self.shared.window_mgr.lock_or_recover();
                     wm.help_views.get(hwnd).and_then(|v| v.link_at(px - HELP_VIEW_PAD, cy - HELP_VIEW_PAD - 1 - py))
                 };
-                if let Some(i) = link { self.follow_help_link(hwnd, i); }
-                Some(1)
+                match link {
+                    Some(i) => Some(self.follow_help_link(tid, hwnd, i, 1)),
+                    None => done(1),
+                }
             }
             WM_VSCROLL => {
                 let delta = match (mp2 >> 16) as u16 as u32 {
@@ -762,12 +817,12 @@ impl super::Loader {
                     SB_SLIDERTRACK | SB_SLIDERPOSITION => {
                         let row = (mp2 & 0xFFFF) as u16 as i16 as i32;
                         self.with_help_view(hwnd, |v| v.scroll(row - v.page.top as i32, visible));
-                        return Some(0);
+                        return done(0);
                     }
-                    _ => return Some(0),
+                    _ => return done(0),
                 };
                 self.with_help_view(hwnd, |v| v.scroll(delta, visible));
-                Some(0)
+                done(0)
             }
             WM_CHAR => {
                 let flags = mp1 & 0xFFFF;
@@ -780,14 +835,14 @@ impl super::Loader {
                     if owner != 0 && owner != hwnd {
                         self.post_control_message(owner, WM_CHAR, mp1, mp2);
                     }
-                    return Some(0);
+                    return done(0);
                 };
                 match key {
                     ViewKey::Follow => {
                         let sel = self.shared.window_mgr.lock_or_recover().help_views.get(hwnd).and_then(|v| v.selected);
-                        if let Some(i) = sel { self.follow_help_link(hwnd, i); }
+                        if let Some(i) = sel { return Some(self.follow_help_link(tid, hwnd, i, 1)); }
                     }
-                    ViewKey::Back => self.with_help_view(hwnd, |v| { v.back(); }),
+                    ViewKey::Back => if let Some(r) = self.help_go_back(tid, hwnd, 1) { return Some(r); },
                     key => self.with_help_view(hwnd, |v| match key {
                         ViewKey::LineUp => v.scroll(-1, visible),
                         ViewKey::LineDown => v.scroll(1, visible),
@@ -800,7 +855,7 @@ impl super::Loader {
                         ViewKey::Follow | ViewKey::Back => {}
                     }),
                 }
-                Some(1)
+                done(1)
             }
             _ => None,
         }
@@ -820,34 +875,31 @@ impl super::Loader {
         wm.mark_dirty(frame);
     }
 
-    /// Follow link `index` of viewer `hwnd`.
-    fn follow_help_link(&self, hwnd: u32, index: usize) {
+    /// Follow link `index` of viewer `hwnd`, then return `ret`.
+    fn follow_help_link(&self, tid: u32, hwnd: u32, index: usize, ret: u32) -> ApiResult {
+        let done = ApiResult::Normal(ret);
         let (link, library, instance) = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            let Some(v) = wm.help_views.get(hwnd) else { return };
+            let Some(v) = wm.help_views.get(hwnd) else { return done };
             (v.links.get(index).cloned(), v.page.library.clone(), v.instance)
         };
         match link {
             Some(Link::Panel(toc) | Link::Footnote(toc)) => {
-                let Some(library) = library else { return };
-                let Some(page) = self.help_page_by_toc(&library, toc) else { return };
-                self.show_help_page(hwnd, page);
+                let Some(library) = library else { return done };
+                let Some(page) = self.help_page_by_toc(&library, toc) else { return done };
+                return self.show_help_page(tid, hwnd, page, ret);
             }
+            Some(Link::Number(n)) => return self.follow_help_key(tid, hwnd, &super::helpmgr::PanelKey::Number(n), ret),
+            Some(Link::Name(name)) => return self.follow_help_key(tid, hwnd, &super::helpmgr::PanelKey::Name(name), ret),
             Some(Link::Inform(res)) => {
-                // The active window HM_SET_ACTIVE_WINDOW set, else the
-                // associated one.
-                let active = {
-                    let wm = self.shared.window_mgr.lock_or_recover();
-                    let set = wm.help.instance(instance).map_or(0, |i| i.active);
-                    if set != 0 { set } else { wm.help.associated_window(instance).unwrap_or(0) }
-                };
-                if active != 0 {
-                    self.shared.window_mgr.lock_or_recover().post_msg(active, HM_INFORM, res as u32, 0);
+                let to = self.help_communicator(instance);
+                if to != 0 {
+                    self.shared.window_mgr.lock_or_recover().post_msg(to, HM_INFORM, res as u32, 0);
                 }
             }
             Some(Link::Launch(command)) => {
                 let (exe, params) = launch_command(&command);
-                if exe.is_empty() { return; }
+                if exe.is_empty() { return done; }
                 let app = super::pm_startapp::AppLaunch {
                     notify: 0, exe, params, start_dir: None,
                     start: Default::default(), extra_env: Vec::new(),
@@ -859,21 +911,35 @@ impl super::Loader {
             Some(Link::External { database, id }) => {
                 // The other library is named in this one's database table;
                 // the panel there by its name (refid=).
-                let Some(library) = library else { return };
-                let Some(other) = self.help_database_name(&library, database) else { return };
-                let Some(page) = self.help_page_by_name(&other, &id) else { return };
-                self.show_help_page(hwnd, page);
+                let Some(library) = library else { return done };
+                let Some(other) = self.help_database_name(&library, database) else { return done };
+                let Some(page) = self.help_page_by_name(&other, &id) else { return done };
+                return self.show_help_page(tid, hwnd, page, ret);
             }
             None => {}
         }
+        done
     }
 
-    /// Viewer `hwnd` shows `page`; its window's caption follows.
-    fn show_help_page(&self, hwnd: u32, page: ViewPage) {
-        self.with_help_view(hwnd, |v| v.show(page, true));
-        let mut wm = self.shared.window_mgr.lock_or_recover();
-        let win = wm.get_window(hwnd).map_or(0, |w| w.parent);
-        wm.caption_help_window(win);
+    /// Viewer `view` shows `page` in place of the one it has, then `ret` is
+    /// returned.
+    pub(super) fn show_help_page(&self, tid: u32, view: u32, page: ViewPage, ret: u32) -> ApiResult {
+        let help = self.shared.window_mgr.lock_or_recover().help_views.get(view).map_or(0, |v| v.instance);
+        let page = self.furnished_page(help, page);
+        let win = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let win = wm.get_window(view).map_or(0, |w| w.parent);
+            wm.put_help_page(win, view, page, true);
+            win
+        };
+        self.help_page_shown(tid, win, view, true, ret)
+    }
+
+    /// `page` with the push buttons of its control area and the places for
+    /// what the program adds.
+    pub(super) fn furnished_page(&self, help: u32, page: ViewPage) -> ViewPage {
+        let controls = self.help_page_controls(help, page.library.as_deref(), page.window.control);
+        ViewPage { controls, ..page }.with_places()
     }
 
     /// The panel at TOC index `toc` of library `name`, as a page.
@@ -889,7 +955,8 @@ impl super::Loader {
         let fonts = library_fonts(&ipf::parse_fonts(&data).unwrap_or_default(), codepage);
         let images = page_images(&data, &lines);
         let shows = Shows::panel(&data, &header, toc);
-        Some(ViewPage { title: entry.title.clone(), lines, codepage, library: Some(name.to_string()), top: 0, fonts, images, shows })
+        Some(ViewPage { title: entry.title.clone(), lines, codepage, library: Some(name.to_string()), top: 0, fonts, images, shows,
+                        window: entry.window, ..Default::default() })
     }
 
     /// The panel named `id` (`name=` / `id=`) of library `name`, as a page.
@@ -953,8 +1020,8 @@ mod tests {
     #[test]
     fn a_run_in_pictures_text_runs_beside_it() {
         use super::super::ipf_file::ImageRef;
-        let pic = |flags| Line { image: Some(ImageRef { offset: 0, flags }), art_links: Vec::new(), indent: 0, spans: vec![] };
-        let words = Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![span("aa bb cc dd ee ff gg hh", 0, None)] };
+        let pic = |flags| Line { image: Some(ImageRef { offset: 0, flags }), ..Line::default() };
+        let words = Line { spans: vec![span("aa bb cc dd ee ff gg hh", 0, None)], ..Line::default() };
         let decode = |b: &[u8]| b.iter().map(|&c| c as char).collect::<String>();
         let measure = |t: &str, _, _| 10 * t.chars().count() as i32;
         let runin = |i: ImageRef| (i.flags & ART_RUNIN != 0).then_some((40, 2 * row_height() - 2 * IMAGE_GAP));
@@ -964,7 +1031,7 @@ mod tests {
         assert_eq!(&xs[..2], &[40 + IMAGE_GAP, 40 + IMAGE_GAP], "beside the picture for its height");
         assert!(xs[2..].iter().all(|&x| x == 0), "then at the margin: {xs:?}");
         // Text shorter than the picture: empty rows up to the next one.
-        let short = Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![span("aa", 0, None)] };
+        let short = Line { spans: vec![span("aa", 0, None)], ..Line::default() };
         let (rows, _) = layout_with(&[pic(ART_RUNIN), short, pic(0)], 100, 10, &decode, &measure, &runin);
         assert_eq!(rows.len(), 4, "the picture, its text, an empty row, the next picture");
         assert!(rows[2].runs.is_empty() && rows[3].image.is_some() && !rows[3].beside);
@@ -1099,7 +1166,7 @@ mod tests {
 
     #[test]
     fn words_wrap_at_the_width_and_keep_the_margin() {
-        let line = Line { image: None, art_links: Vec::new(), indent: 2, spans: vec![span("one two three four", 0, None)] };
+        let line = Line { indent: 2, spans: vec![span("one two three four", 0, None)], ..Line::default() };
         let (rows, links) = lay(&[line], 120);
         assert_eq!(texts(&rows), vec!["one two", "three four"]);
         assert!(links.is_empty());
@@ -1110,9 +1177,9 @@ mod tests {
 
     #[test]
     fn styles_and_links_are_runs_of_their_own() {
-        let line = Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![
+        let line = Line { spans: vec![
             span("See ", 0, None), span("the other panel", STYLE_BOLD, Some(Link::Panel(3))), span(" now.", 0, None),
-        ] };
+        ], ..Line::default() };
         let (rows, links) = lay(&[line], 140);
         assert_eq!(links, vec![Link::Panel(3)]);
         assert_eq!(texts(&rows), vec!["See |the other", "panel| now."]);
@@ -1124,7 +1191,7 @@ mod tests {
 
     #[test]
     fn monospaced_lines_keep_their_spaces_and_do_not_wrap() {
-        let lines = [Line { image: None, art_links: Vec::new(), indent: 1, spans: vec![span("a   b    c  d e f g", STYLE_MONO, None)] }, Line::default()];
+        let lines = [Line { indent: 1, spans: vec![span("a   b    c  d e f g", STYLE_MONO, None)], ..Line::default() }, Line::default()];
         let (rows, _) = lay(&lines, 60);
         assert_eq!(texts(&rows), vec!["a   b    c  d e f g", ""], "one row, cut when drawn; then a blank row");
     }
@@ -1132,9 +1199,9 @@ mod tests {
     #[test]
     fn links_are_hit_and_selected_in_turn() {
         let lines = [
-            Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![span("First", 0, Some(Link::Panel(1)))] },
-            Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![span("plain", 0, None)] },
-            Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![span("Second", 0, Some(Link::Footnote(2)))] },
+            Line { spans: vec![span("First", 0, Some(Link::Panel(1)))], ..Line::default() },
+            Line { spans: vec![span("plain", 0, None)], ..Line::default() },
+            Line { spans: vec![span("Second", 0, Some(Link::Footnote(2)))], ..Line::default() },
         ];
         let mut v = HelpView::default();
         v.show(ViewPage { lines: lines.to_vec(), codepage: 850, ..Default::default() }, false);
@@ -1190,7 +1257,7 @@ mod tests {
         for _ in 0..3 {
             let offset = data.len() as u32;
             data.extend_from_slice(&one);
-            lines.push(Line { image: Some(ImageRef { offset, flags: 0 }), art_links: Vec::new(), indent: 0, spans: Vec::new() });
+            lines.push(Line { image: Some(ImageRef { offset, flags: 0 }), ..Line::default() });
         }
         let images = page_images(&data, &lines);
         assert_eq!(images.len(), 2, "the third is past the bound");
@@ -1207,7 +1274,7 @@ mod tests {
 
     #[test]
     fn scrolling_stays_in_the_panel_and_history_goes_back() {
-        let many: Vec<Line> = (0..10).map(|i| Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![span(&format!("row {i}"), 0, None)] }).collect();
+        let many: Vec<Line> = (0..10).map(|i| Line { spans: vec![span(&format!("row {i}"), 0, None)], ..Line::default() }).collect();
         let mut v = HelpView::default();
         v.show(ViewPage { title: b"A".to_vec(), lines: many.clone(), codepage: 850, ..Default::default() }, true);
         assert!(v.history.is_empty(), "nothing was shown before");
@@ -1228,11 +1295,11 @@ mod tests {
 
     #[test]
     fn colours_split_runs_and_choose_the_text_colour() {
-        let lines = [Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![
+        let lines = [Line { spans: vec![
             span("plain ", 0, None),
             Span { text: b"red".to_vec(), fg: 2, bg: 6, ..Default::default() },
             span(" link", 0, Some(Link::Panel(1))),
-        ] }];
+        ], ..Line::default() }];
         let (rows, _) = lay(&lines, 400);
         assert_eq!(texts(&rows), vec!["plain |red| link"]);
         let red = &rows[0].runs[1];
@@ -1256,7 +1323,7 @@ mod tests {
             wm.get_window_mut(sb).unwrap().id = super::super::helpmgr::HELP_SCROLL_ID;
             let view = wm.create_window(HELP_VIEW_CLASS.into(), win, 0);
             wm.get_window_mut(view).unwrap().cy = 2 * HELP_VIEW_PAD + 4 * row_height();
-            let many: Vec<Line> = (0..10).map(|i| Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![span(&format!("row {i}"), 0, None)] }).collect();
+            let many: Vec<Line> = (0..10).map(|i| Line { spans: vec![span(&format!("row {i}"), 0, None)], ..Line::default() }).collect();
             let mut v = HelpView::default();
             v.show(ViewPage { lines: many, codepage: 850, ..Default::default() }, false);
             v.relayout(300);
@@ -1296,9 +1363,9 @@ mod tests {
         assert!(bold.bold && bold.family == FontFamily::Serif);
         assert_eq!(run_font(0, 0, &fonts), style_font(0), "index 0: the style's face");
         assert_eq!(run_font(0, 9, &fonts), style_font(0), "an unknown index too");
-        let lines = vec![Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![span("small ", 0, None),
-                                                        Span { text: b"BIG".to_vec(), font: 2, ..Default::default() }] },
-                         Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![span("small again", 0, None)] }];
+        let lines = vec![Line { spans: vec![span("small ", 0, None),
+                                                        Span { text: b"BIG".to_vec(), font: 2, ..Default::default() }], ..Line::default() },
+                         Line { spans: vec![span("small again", 0, None)], ..Line::default() }];
         let mut v = HelpView::default();
         v.show(ViewPage { lines, codepage: 850, fonts: fonts.clone(), ..Default::default() }, false);
         v.relayout(400);
@@ -1317,8 +1384,8 @@ mod tests {
         use super::super::ipf_file::IpfFont;
         let fonts = library_fonts(&[IpfFont { face: b"System Proportional".to_vec(), height: 0, width: 0, codepage: 850 },
                                     IpfFont { face: b"Tms Rmn".to_vec(), height: 36, width: 0, codepage: 850 }], 850);
-        let tall = |t: &str, link| Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![Span { text: t.as_bytes().to_vec(), font: 1, link, ..Default::default() }] };
-        let small = |t: &str| Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![span(t, 0, None)] };
+        let tall = |t: &str, link| Line { spans: vec![Span { text: t.as_bytes().to_vec(), font: 1, link, ..Default::default() }], ..Line::default() };
+        let small = |t: &str| Line { spans: vec![span(t, 0, None)], ..Line::default() };
         let lines = vec![tall("Title", None), small("a"), small("b"), tall("Big link", Some(Link::Panel(7))), small("c")];
         let mut v = HelpView::default();
         v.show(ViewPage { lines, codepage: 850, fonts, ..Default::default() }, false);

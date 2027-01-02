@@ -8363,6 +8363,68 @@ unsafe extern "C" {
     pub fn WinCreateHelpTable(hwndHelpInstance: HWND, phtHelpTable: PHELPTABLE) -> BOOL;
 }
 
+pub type HDDF = *mut core::ffi::c_void;
+
+unsafe extern "C" {
+    pub fn DdfInitialize(hwndHelpInstance: HWND, cbBuffer: ULONG, ulIncrement: ULONG) -> HDDF;
+}
+
+unsafe extern "C" {
+    pub fn DdfPara(hddf: HDDF) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn DdfSetFormat(hddf: HDDF, fFormatType: ULONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn DdfSetTextAlign(hddf: HDDF, fAlign: ULONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn DdfSetColor(hddf: HDDF, fBackColor: COLOR, fForColor: COLOR) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn DdfInform(hddf: HDDF, pszText: PCSZ, resInformNumber: ULONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn DdfSetFontStyle(hddf: HDDF, fFontStyle: ULONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn DdfHyperText(hddf: HDDF, pszText: PCSZ, pszReference: PCSZ, fReferenceType: ULONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn DdfBeginList(hddf: HDDF, ulWidthDT: ULONG, fBreakType: ULONG, fSpacing: ULONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn DdfListItem(hddf: HDDF, pszTerm: PCSZ, pszDescription: PCSZ) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn DdfEndList(hddf: HDDF) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn DdfText(hddf: HDDF, pszText: PCSZ) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn DdfMetafile(hddf: HDDF, hmf: HMF, prclRect: PRECTL) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn DdfSetFont(hddf: HDDF, pszFaceName: PCSZ, ulWidth: ULONG, ulHeight: ULONG) -> BOOL;
+}
+
+unsafe extern "C" {
+    pub fn DdfBitmap(hddf: HDDF, hbm: HBITMAP, fAlign: ULONG) -> BOOL;
+}
+
 pub type HSPL = LHANDLE;
 
 pub type PQMOPENDATA = *mut PSZ;
@@ -15607,6 +15669,7 @@ pub const HMQW_INSTANCE: ULONG = 9;
 pub const HMQW_ACTIVEVIEWPORT: ULONG = 10;
 pub const HMQW_GROUP_VIEWPORT: ULONG = 0xf1;
 pub const HMQW_RES_VIEWPORT: ULONG = 0xf2;
+pub const HMQW_USERDATA: ULONG = 0xf3;
 pub const HMQVP_NUMBER: ULONG = 1;
 pub const HMQVP_NAME: ULONG = 2;
 pub const HMQVP_GROUP: ULONG = 3;
@@ -15619,6 +15682,25 @@ pub const HM_GENERAL_HELP_UNDEFINED: ULONG = 562;
 pub const HM_ACTIONBAR_COMMAND: ULONG = 0x233;
 pub const HM_INFORM: ULONG = 0x234;
 pub const HM_NOTIFY: ULONG = 0x242;
+pub const OPEN_COVERPAGE: ULONG = 0x1;
+pub const OPEN_PAGE: ULONG = 0x2;
+pub const SWAP_PAGE: ULONG = 0x3;
+pub const OPEN_TOC: ULONG = 0x4;
+pub const OPEN_INDEX: ULONG = 0x5;
+pub const OPEN_HISTORY: ULONG = 0x6;
+pub const OPEN_SEARCH_HIT_LIST: ULONG = 0x7;
+pub const OPEN_LIBRARY: ULONG = 0x8;
+pub const HELP_REQUESTED: ULONG = 0x9;
+pub const CONTROL_SELECTED: ULONG = 0xb;
+pub const CTRL_PREVIOUS_ID: ULONG = 1;
+pub const CTRL_SEARCH_ID: ULONG = 2;
+pub const CTRL_PRINT_ID: ULONG = 3;
+pub const CTRL_INDEX_ID: ULONG = 4;
+pub const CTRL_CONTENTS_ID: ULONG = 5;
+pub const CTRL_BACK_ID: ULONG = 6;
+pub const CTRL_FORWARD_ID: ULONG = 7;
+pub const CTRL_TUTORIAL_ID: ULONG = 0xff;
+pub const CTRL_USER_ID_BASE: ULONG = 257;
 pub const HLPM_FRAME: LONG = -1;
 pub const HLPM_WINDOW: LONG = -2;
 pub const HLPM_MENU: LONG = -3;
@@ -15632,6 +15714,36 @@ pub const HMERR_OPEN_LIB_FILE: ULONG = 0x2003;
 pub const HMERR_INVALID_LIB_FILE: ULONG = 0x2006;
 pub const HMERR_NO_MEMORY: ULONG = 0x2007;
 pub const HMERR_PANEL_NOT_FOUND: ULONG = 0x2010;
+pub const REFERENCE_BY_ID: ULONG = 0;
+pub const REFERENCE_BY_RES: ULONG = 1;
+pub const HMBT_NONE: ULONG = 1;
+pub const HMBT_ALL: ULONG = 2;
+pub const HMBT_FIT: ULONG = 3;
+pub const HMLS_SINGLELINE: ULONG = 1;
+pub const HMLS_DOUBLELINE: ULONG = 2;
+pub const ART_LEFT: ULONG = 0x1;
+pub const ART_RIGHT: ULONG = 0x2;
+pub const ART_CENTER: ULONG = 0x4;
+pub const ART_RUNIN: ULONG = 0x10;
+pub const CLR_UNCHANGED: LONG = -6;
+pub const HMERR_DDF_MEMORY: ULONG = 0x3001;
+pub const HMERR_DDF_ALIGN_TYPE: ULONG = 0x3002;
+pub const HMERR_DDF_BACKCOLOR: ULONG = 0x3003;
+pub const HMERR_DDF_FORECOLOR: ULONG = 0x3004;
+pub const HMERR_DDF_FONTSTYLE: ULONG = 0x3005;
+pub const HMERR_DDF_REFTYPE: ULONG = 0x3006;
+pub const HMERR_DDF_LIST_UNCLOSED: ULONG = 0x3007;
+pub const HMERR_DDF_LIST_UNINITIALIZED: ULONG = 0x3008;
+pub const HMERR_DDF_LIST_BREAKTYPE: ULONG = 0x3009;
+pub const HMERR_DDF_LIST_SPACING: ULONG = 0x300a;
+pub const HMERR_DDF_HINSTANCE: ULONG = 0x300b;
+pub const HMERR_DDF_EXCEED_MAX_LENGTH: ULONG = 0x300c;
+pub const HMERR_DDF_EXCEED_MAX_INC: ULONG = 0x300d;
+pub const HMERR_DDF_INVALID_DDF: ULONG = 0x300e;
+pub const HMERR_DDF_FORMAT_TYPE: ULONG = 0x300f;
+pub const HMERR_DDF_INVALID_PARM: ULONG = 0x3010;
+pub const HMERR_DDF_INVALID_FONT: ULONG = 0x3011;
+pub const HMERR_DDF_SEVERE: ULONG = 0x3012;
 pub const SPL_ERROR: ULONG = 0;
 pub const PDLEN: ULONG = 8;
 pub const QNLEN: ULONG = 12;

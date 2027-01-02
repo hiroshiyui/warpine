@@ -61,6 +61,7 @@ H(HAPP)
 H(HATOMTABLE)
 H(HBITMAP)
 H(HDC)
+H(HDDF)
 H(HDIR)
 H(HENUM)
 H(HEV)
@@ -595,6 +596,21 @@ H(UconvObject)
     { "WinAssociateHelpInstance", F(WinAssociateHelpInstance), M_HELPMGR, R_VALUE, T_NONE, 2, { { K_HANDLE, T_HWND, 0, "hwndHelpInstance" }, { K_HANDLE, T_HWND, 0, "hwndApp" }, } },
     { "WinLoadHelpTable", F(WinLoadHelpTable), M_HELPMGR, R_VALUE, T_NONE, 3, { { K_HANDLE, T_HWND, 0, "hwndHelpInstance" }, { K_VALUE, T_NONE, 0, "idHelpTable" }, { K_HANDLE, T_HMODULE, 0, "Module" }, } },
     { "WinCreateHelpTable", F(WinCreateHelpTable), M_HELPMGR, R_VALUE, T_NONE, 2, { { K_HANDLE, T_HWND, 0, "hwndHelpInstance" }, { K_DATA, T_NONE, sizeof(*(PHELPTABLE)0), "phtHelpTable" }, } },
+    { "DdfInitialize", F(DdfInitialize), M_HELPMGR, R_HANDLE, T_HDDF, 3, { { K_HANDLE, T_HWND, 0, "hwndHelpInstance" }, { K_SIZE, T_NONE, 0, "cbBuffer" }, { K_VALUE, T_NONE, 0, "ulIncrement" }, } },
+    { "DdfPara", F(DdfPara), M_HELPMGR, R_VALUE, T_NONE, 1, { { K_HANDLE, T_HDDF, 0, "hddf" }, } },
+    { "DdfSetFormat", F(DdfSetFormat), M_HELPMGR, R_VALUE, T_NONE, 2, { { K_HANDLE, T_HDDF, 0, "hddf" }, { K_FLAGS, T_NONE, 0, "fFormatType" }, } },
+    { "DdfSetTextAlign", F(DdfSetTextAlign), M_HELPMGR, R_VALUE, T_NONE, 2, { { K_HANDLE, T_HDDF, 0, "hddf" }, { K_FLAGS, T_NONE, 0, "fAlign" }, } },
+    { "DdfSetColor", F(DdfSetColor), M_HELPMGR, R_VALUE, T_NONE, 3, { { K_HANDLE, T_HDDF, 0, "hddf" }, { K_FLAGS, T_NONE, 0, "fBackColor" }, { K_FLAGS, T_NONE, 0, "fForColor" }, } },
+    { "DdfInform", F(DdfInform), M_HELPMGR, R_VALUE, T_NONE, 3, { { K_HANDLE, T_HDDF, 0, "hddf" }, { K_TEXT, T_NONE, 0, "pszText" }, { K_VALUE, T_NONE, 0, "resInformNumber" }, } },
+    { "DdfSetFontStyle", F(DdfSetFontStyle), M_HELPMGR, R_VALUE, T_NONE, 2, { { K_HANDLE, T_HDDF, 0, "hddf" }, { K_FLAGS, T_NONE, 0, "fFontStyle" }, } },
+    { "DdfHyperText", F(DdfHyperText), M_HELPMGR, R_VALUE, T_NONE, 4, { { K_HANDLE, T_HDDF, 0, "hddf" }, { K_TEXT, T_NONE, 0, "pszText" }, { K_TEXT, T_NONE, 0, "pszReference" }, { K_FLAGS, T_NONE, 0, "fReferenceType" }, } },
+    { "DdfBeginList", F(DdfBeginList), M_HELPMGR, R_VALUE, T_NONE, 4, { { K_HANDLE, T_HDDF, 0, "hddf" }, { K_VALUE, T_NONE, 0, "ulWidthDT" }, { K_FLAGS, T_NONE, 0, "fBreakType" }, { K_FLAGS, T_NONE, 0, "fSpacing" }, } },
+    { "DdfListItem", F(DdfListItem), M_HELPMGR, R_VALUE, T_NONE, 3, { { K_HANDLE, T_HDDF, 0, "hddf" }, { K_TEXT, T_NONE, 0, "pszTerm" }, { K_TEXT, T_NONE, 0, "pszDescription" }, } },
+    { "DdfEndList", F(DdfEndList), M_HELPMGR, R_VALUE, T_NONE, 1, { { K_HANDLE, T_HDDF, 0, "hddf" }, } },
+    { "DdfText", F(DdfText), M_HELPMGR, R_VALUE, T_NONE, 2, { { K_HANDLE, T_HDDF, 0, "hddf" }, { K_TEXT, T_NONE, 0, "pszText" }, } },
+    { "DdfMetafile", F(DdfMetafile), M_HELPMGR, R_VALUE, T_NONE, 3, { { K_HANDLE, T_HDDF, 0, "hddf" }, { K_HANDLE, T_HMF, 0, "hmf" }, { K_DATA, T_NONE, sizeof(*(PRECTL)0), "prclRect" }, } },
+    { "DdfSetFont", F(DdfSetFont), M_HELPMGR, R_VALUE, T_NONE, 4, { { K_HANDLE, T_HDDF, 0, "hddf" }, { K_TEXT, T_NONE, 0, "pszFaceName" }, { K_VALUE, T_NONE, 0, "ulWidth" }, { K_VALUE, T_NONE, 0, "ulHeight" }, } },
+    { "DdfBitmap", F(DdfBitmap), M_HELPMGR, R_VALUE, T_NONE, 3, { { K_HANDLE, T_HDDF, 0, "hddf" }, { K_HANDLE, T_HBITMAP, 0, "hbm" }, { K_FLAGS, T_NONE, 0, "fAlign" }, } },
     { "SplQmOpen", F(SplQmOpen), M_PMSPL, R_HANDLE, T_HSPL, 3, { { K_TEXT, T_NONE, 0, "pszToken" }, { K_SIZE, T_NONE, 0, "lCount" }, { K_POINTER_OUT, T_NONE, sizeof(*(PQMOPENDATA)0), "pqmdopData" }, } },
     { "SplQmStartDoc", F(SplQmStartDoc), M_PMSPL, R_VALUE, T_NONE, 2, { { K_HANDLE, T_HSPL, 0, "hspl" }, { K_TEXT, T_NONE, 0, "pszDocName" }, } },
     { "SplQmEndDoc", F(SplQmEndDoc), M_PMSPL, R_VALUE, T_NONE, 1, { { K_HANDLE, T_HSPL, 0, "hspl" }, } },

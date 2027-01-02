@@ -253,7 +253,7 @@ impl WindowManager {
     /// (round nine P3).
     pub(crate) fn subclass_proc(&self, hwnd: u32) -> Option<u32> {
         let w = self.get_window(hwnd)?;
-        (w.pfn_wp != 0 && WindowManager::is_builtin_class(&w.class_name)).then_some(w.pfn_wp)
+        (w.pfn_wp != 0 && WindowManager::has_hosts_procedure(&w.class_name)).then_some(w.pfn_wp)
     }
 
     /// Where message `msg` (`mp1` its first parameter) to window `hwnd`
@@ -483,7 +483,8 @@ impl Loader {
 /// controls and the Shell send the frame for the program to answer
 /// (unverified): their notifications (`WM_CONTROL`, `WM_HELP`, the scroll
 /// bars', `WM_CONTROLPOINTER`, `WM_MENUEND`) and `WM_SAVEAPPLICATION`;
-/// `WM_MENUSELECT` whichever menu sent it, and DDE's messages.
+/// `WM_MENUSELECT` whichever menu sent it, DDE's messages, and the help
+/// manager's (`HM_*`, as in the example of `DdfInitialize`).
 ///
 /// So everything but what is a frame's own: what the frame procedure
 /// handles, and what is about one window (its making and end, its place,
@@ -505,9 +506,10 @@ pub(crate) fn frame_passes_on(msg: u32, mp1: u32) -> bool {
         WM_QUERYCONVERTPOS | WM_QUERYCTLTYPE => false,
         WM_CHAR | WM_IMECONTROL | WM_IMEREQUEST | WM_IMENOTIFY => false,
         m if super::pm_input::is_pointer_message(m) || m == super::pm_lazydrag::WM_PICKUP => false,
-        // A drag's, the help manager's and Warpine's own.
-        DRAG_MESSAGES_FIRST..=DRAG_MESSAGES_LAST | HELP_MESSAGES_FIRST..=HELP_MESSAGES_LAST
-        | OWN_MESSAGES_FIRST..=OWN_MESSAGES_LAST => false,
+        // A drag's and Warpine's own. (The help manager's go on: the
+        // example of `DdfInitialize` names a frame to it and answers in
+        // the client.)
+        DRAG_MESSAGES_FIRST..=DRAG_MESSAGES_LAST | OWN_MESSAGES_FIRST..=OWN_MESSAGES_LAST => false,
         _ => true,
     }
 }
@@ -520,9 +522,6 @@ use super::pm_asked::{WM_QUERYCONVERTPOS, WM_QUERYCTLTYPE};
 /// `DM_*` (`<pmstddlg.h>`).
 const DRAG_MESSAGES_FIRST: u32 = 0x0310;
 const DRAG_MESSAGES_LAST: u32 = 0x032F;
-/// `HM_*` (`<pmhelp.h>`).
-const HELP_MESSAGES_FIRST: u32 = 0x0220;
-const HELP_MESSAGES_LAST: u32 = 0x024F;
 /// Warpine's own (`WM_WRP*`).
 const OWN_MESSAGES_FIRST: u32 = 0x0FB0;
 const OWN_MESSAGES_LAST: u32 = 0x0FBF;
@@ -602,6 +601,9 @@ mod tests {
         }
         assert_eq!(wm.message_route(frame, WM_SYSCOMMAND, 0), (0, frame));
         assert_eq!(wm.message_route(frame, WM_COMMAND, 7), (PROC, client), "passed on to the client");
+        for help in [HM_QUERY_DDF_DATA, HM_QUERY_KEYS_HELP, HM_ERROR, HM_NOTIFY] {
+            assert_eq!(wm.message_route(frame, help, 0), (PROC, client), "{help:#x}: the help manager's");
+        }
         assert_eq!(wm.message_route(frame, WM_INITMENU, FID_MENU), (PROC, client), "the action bar's");
         assert_eq!(wm.message_route(frame, WM_INITMENU, FID_SYSMENU), (0, frame), "the system menu's");
         assert_eq!(wm.message_route(frame, super::super::pm_dde::WM_DDE_INITIATE, 0), (PROC, client));

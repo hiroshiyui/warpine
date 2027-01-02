@@ -221,8 +221,8 @@ The object model is SOM (ADR-0127).
 - [ ] **Help viewer** (ADR-0146 phase 2: the viewer draws a panel's styles, colours and fonts and follows its links)
   - [ ] Links into other libraries by panel number (wipfc crashes on `res=` with `database=`).
   - [ ] The rest of the INF / HLP reader (ADR-0132): the NLS table's DBCS ranges and grammar, the index's synonyms and `:icmd.` entries.
-  - [ ] `HM_TUTORIAL` (a Tutorial item on the help window's Help menu, its program's name kept from the caller's memory), a program's own menu items (`HM_ACTIONBAR_COMMAND`), `HM_CONTROL`, `HM_NOTIFY`.
-  - [ ] Panels a program makes: `Ddf*` and their messages, `HM_SET_USERDATA`.
+  - [ ] Windows of a program's own inside a panel (`:acviewport.`) and the communication DLL a help file names (`:docprof dll=`): left out by ADR-0254.
+  - [ ] A heading's own `tutorial=`.
   - [ ] The help window beside the window `HM_SET_ACTIVE_WINDOW` names, and `HM_SET_COVERPAGE_SIZE`'s position.
 
 **Frames, input, messages**

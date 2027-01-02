@@ -110,7 +110,7 @@ pub struct Call<'a> {
 impl Call<'_> {
     /// Whether it is a call of PM's that answers its error (the spooler's
     /// queries), instead of leaving it for `WinGetLastError`.
-    pub fn answers_codes(&self) -> bool { self.kind == Kind::Pm && self.errors.keys().any(|e| !e.starts_with("PMERR_")) }
+    pub fn answers_codes(&self) -> bool { self.kind == Kind::Pm && self.errors.keys().any(|e| !e.starts_with("PMERR_") && !e.starts_with(DDF_ERROR)) }
 }
 
 /// The tables, by their calls.
@@ -207,9 +207,14 @@ pub fn is_for_all(name: &str) -> bool { Kind::ALL.iter().any(|k| k.every() == na
 /// without it here, as Warpine keeps them.
 const SOCKET_BASE: &str = "(SOCBASEERR+";
 
-/// Whether a header's `name` is an error's.
+/// What the errors of the `Ddf…` calls begin with.
+const DDF_ERROR: &str = "HMERR_DDF_";
+
+/// Whether a header's `name` is an error's. (Of the help manager's those of
+/// the `Ddf…` calls: the others are what its messages answer, and share
+/// PM's numbers.)
 fn is_error(name: &str) -> bool {
-    ["ERROR_", "PMERR_", "NERR_", "SOCE", "EAI_"].iter().any(|p| name.starts_with(p))
+    ["ERROR_", "PMERR_", DDF_ERROR, "NERR_", "SOCE", "EAI_"].iter().any(|p| name.starts_with(p))
         || ["HOST_NOT_FOUND", "TRY_AGAIN", "NO_RECOVERY", "NO_DATA"].contains(&name)
         || (name.starts_with('E') && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
 }

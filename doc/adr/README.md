@@ -261,3 +261,4 @@ A changed decision gets a new record that supersedes the old one; the old record
 | [0251](0251-the-text-console-and-sockets.md) | The text console and sockets: their errors, waits and promises | Accepted | 2027-01-01 |
 | [0252](0252-files-outlive-a-version.md) | Files outlive a version | Accepted | 2027-01-01 |
 | [0253](0253-modules-that-import-each-other.md) | Modules that import each other | Accepted | 2027-01-02 |
+| [0254](0254-help-text-a-program-makes.md) | Help text a program makes | Accepted | 2027-01-02 |

@@ -1609,6 +1609,13 @@ impl WindowManager {
         super::pm_query::class_atom_of_window_class(class_name).is_some()
     }
 
+    /// Whether Warpine has the procedure of `class_name`'s windows: the
+    /// built-in classes, and the page of a help window, which a program
+    /// subclasses to hear `HM_CONTROL`.
+    pub fn has_hosts_procedure(class_name: &str) -> bool {
+        Self::is_builtin_class(class_name) || class_name == super::pm_helpview::HELP_VIEW_CLASS
+    }
+
     /// Reverse lookup: given a client hwnd, find the frame hwnd.
     /// Returns the client hwnd itself if no mapping exists.
     pub fn client_to_frame(&self, client_hwnd: u32) -> u32 {

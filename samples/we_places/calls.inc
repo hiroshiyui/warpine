@@ -479,6 +479,12 @@
     { "WinQueryTaskTitle", F(WinQueryTaskTitle), 3, 1, B_NONE, R_SAME, { VALUE(0), DATA(16, 0), VALUE(0x10) }, 0, { { 0, 0, 0, 0 } } },
     /* WinCreateHelpInstance: not made, its structure is laid out by the program: we_pm_test makes it past 4 GB. */
     /* WinCreateHelpTable: not made, it needs a help instance; a unit test reads a table past 4 GB (a_help_table_past_4_gb_is_read_where_it_is). */
+    { "DdfInform", F(DdfInform), 3, 1, B_NONE, R_SAME, { VALUE(0), STRING("NOSUCH.TMP", 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
+    { "DdfHyperText", F(DdfHyperText), 4, 1, B_NONE, R_SAME, { VALUE(0), STRING("NOSUCH.TMP", 0), STRING("NOSUCH.TMP", 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
+    { "DdfListItem", F(DdfListItem), 3, 1, B_NONE, R_SAME, { VALUE(0), STRING("NOSUCH.TMP", 0), STRING("NOSUCH.TMP", 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "DdfText", F(DdfText), 2, 1, B_NONE, R_SAME, { VALUE(0), STRING("NOSUCH.TMP", 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "DdfMetafile", F(DdfMetafile), 3, 1, B_NONE, R_SAME, { VALUE(0), VALUE(0), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "DdfSetFont", F(DdfSetFont), 4, 1, B_NONE, R_SAME, { VALUE(0), STRING("NOSUCH.TMP", 0), VALUE(0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     /* SplQmOpen: not made, its structure is laid out by the program: we_pm_test makes it past 4 GB. */
     /* SplQmStartDoc: not made, no spooler handle. */
     /* SplQmWrite: not made, no spooler handle. */

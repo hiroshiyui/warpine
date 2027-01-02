@@ -309,6 +309,7 @@ ULONG_PTR make_pm_thing(THREAD *t, int kind)
         if (help) WinAssociateHelpInstance(help, (HWND)thing(t, T_FRAME));
         return (ULONG_PTR)help;
     }
+    case T_HDDF: return (ULONG_PTR)DdfInitialize((HWND)thing(t, T_HELP), 0, 0);
     default: return 0;
     }
 }

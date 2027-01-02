@@ -17,7 +17,11 @@ static CALL_ERRORS: std::sync::LazyLock<Result<CallErrors<'static>, String>> =
 static ERROR_NUMBERS: std::sync::LazyLock<std::collections::BTreeMap<&str, u32>> =
     std::sync::LazyLock::new(|| super::call_errors::numbers(include_str!("../../sdk/include/os2/errors.h")));
 static PM_ERROR_NUMBERS: std::sync::LazyLock<std::collections::BTreeMap<&str, u32>> =
-    std::sync::LazyLock::new(|| super::call_errors::numbers(include_str!("../../sdk/include/os2/pmctl.h")));
+    std::sync::LazyLock::new(|| {
+        let mut all = super::call_errors::numbers(include_str!("../../sdk/include/os2/pmctl.h"));
+        all.extend(super::call_errors::numbers(include_str!("../../sdk/include/os2/pmhelp.h")));
+        all
+    });
 
 /// The sockets' errors (`sock_errno`'s, without `SOCBASEERR`), POSIX's names
 /// of them, and the resolver's (`h_errno`'s, and `getaddrinfo`'s).

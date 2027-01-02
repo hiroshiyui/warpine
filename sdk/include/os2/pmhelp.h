@@ -53,6 +53,7 @@ extern "C" {
 #define HMQW_ACTIVEVIEWPORT    10
 #define HMQW_GROUP_VIEWPORT    0x00F1
 #define HMQW_RES_VIEWPORT      0x00F2
+#define HMQW_USERDATA          0x00F3
 #define HMQVP_NUMBER           1
 #define HMQVP_NAME             2
 #define HMQVP_GROUP            3
@@ -67,6 +68,30 @@ extern "C" {
 #define HM_ACTIONBAR_COMMAND     0x0233
 #define HM_INFORM                0x0234
 #define HM_NOTIFY                0x0242
+
+/* HM_NOTIFY: what happened, and the numbers of the predefined push buttons
+ * (HM_CONTROL's too). Warpine's help window has no history window and opens
+ * no library by itself. */
+#define OPEN_COVERPAGE           0x0001
+#define OPEN_PAGE                0x0002
+#define SWAP_PAGE                0x0003
+#define OPEN_TOC                 0x0004
+#define OPEN_INDEX               0x0005
+#define OPEN_HISTORY             0x0006
+#define OPEN_SEARCH_HIT_LIST     0x0007
+#define OPEN_LIBRARY             0x0008
+#define HELP_REQUESTED           0x0009
+#define CONTROL_SELECTED         0x000B
+
+#define CTRL_PREVIOUS_ID         1
+#define CTRL_SEARCH_ID           2
+#define CTRL_PRINT_ID            3
+#define CTRL_INDEX_ID            4
+#define CTRL_CONTENTS_ID         5
+#define CTRL_BACK_ID             6
+#define CTRL_FORWARD_ID          7
+#define CTRL_TUTORIAL_ID         0x00FF
+#define CTRL_USER_ID_BASE        257
 
 /* HM_HELPSUBITEM_NOT_FOUND's context (mp1) and the HK_HELP modes. */
 #define HLPM_FRAME   (-1)
@@ -114,6 +139,65 @@ HWND    APIENTRY WinQueryHelpInstance(HWND hwndApp);
 BOOL    APIENTRY WinAssociateHelpInstance(HWND hwndHelpInstance, HWND hwndApp);
 BOOL    APIENTRY WinLoadHelpTable(HWND hwndHelpInstance, ULONG idHelpTable, HMODULE Module);
 BOOL    APIENTRY WinCreateHelpTable(HWND hwndHelpInstance, PHELPTABLE phtHelpTable);
+
+/* What a program makes its own help text with (ADR-0254), when its window
+ * is sent HM_QUERY_DDF_DATA. An HDDF is a number, not an address. */
+typedef VOID *HDDF;
+
+#define REFERENCE_BY_ID        0
+#define REFERENCE_BY_RES       1
+
+/* DdfBeginList: when the description begins on the next line, and the
+ * space between the items. */
+#define HMBT_NONE              1
+#define HMBT_ALL               2
+#define HMBT_FIT               3
+#define HMLS_SINGLELINE        1
+#define HMLS_DOUBLELINE        2
+
+/* DdfBitmap. */
+#define ART_LEFT               0x01
+#define ART_RIGHT              0x02
+#define ART_CENTER             0x04
+#define ART_RUNIN              0x10
+
+/* DdfSetColor: the colour as it is. */
+#define CLR_UNCHANGED          (-6)
+
+#define HMERR_DDF_MEMORY             0x3001
+#define HMERR_DDF_ALIGN_TYPE         0x3002
+#define HMERR_DDF_BACKCOLOR          0x3003
+#define HMERR_DDF_FORECOLOR          0x3004
+#define HMERR_DDF_FONTSTYLE          0x3005
+#define HMERR_DDF_REFTYPE            0x3006
+#define HMERR_DDF_LIST_UNCLOSED      0x3007
+#define HMERR_DDF_LIST_UNINITIALIZED 0x3008
+#define HMERR_DDF_LIST_BREAKTYPE     0x3009
+#define HMERR_DDF_LIST_SPACING       0x300A
+#define HMERR_DDF_HINSTANCE          0x300B
+#define HMERR_DDF_EXCEED_MAX_LENGTH  0x300C
+#define HMERR_DDF_EXCEED_MAX_INC     0x300D
+#define HMERR_DDF_INVALID_DDF        0x300E
+#define HMERR_DDF_FORMAT_TYPE        0x300F
+#define HMERR_DDF_INVALID_PARM       0x3010
+#define HMERR_DDF_INVALID_FONT       0x3011
+#define HMERR_DDF_SEVERE             0x3012
+
+HDDF    APIENTRY DdfInitialize(HWND hwndHelpInstance, ULONG cbBuffer, ULONG ulIncrement);
+BOOL    APIENTRY DdfPara(HDDF hddf);
+BOOL    APIENTRY DdfSetFormat(HDDF hddf, ULONG fFormatType);
+BOOL    APIENTRY DdfSetTextAlign(HDDF hddf, ULONG fAlign);
+BOOL    APIENTRY DdfSetColor(HDDF hddf, COLOR fBackColor, COLOR fForColor);
+BOOL    APIENTRY DdfInform(HDDF hddf, PCSZ pszText, ULONG resInformNumber);
+BOOL    APIENTRY DdfSetFontStyle(HDDF hddf, ULONG fFontStyle);
+BOOL    APIENTRY DdfHyperText(HDDF hddf, PCSZ pszText, PCSZ pszReference, ULONG fReferenceType);
+BOOL    APIENTRY DdfBeginList(HDDF hddf, ULONG ulWidthDT, ULONG fBreakType, ULONG fSpacing);
+BOOL    APIENTRY DdfListItem(HDDF hddf, PCSZ pszTerm, PCSZ pszDescription);
+BOOL    APIENTRY DdfEndList(HDDF hddf);
+BOOL    APIENTRY DdfText(HDDF hddf, PCSZ pszText);
+BOOL    APIENTRY DdfMetafile(HDDF hddf, HMF hmf, PRECTL prclRect);
+BOOL    APIENTRY DdfSetFont(HDDF hddf, PCSZ pszFaceName, ULONG ulWidth, ULONG ulHeight);
+BOOL    APIENTRY DdfBitmap(HDDF hddf, HBITMAP hbm, ULONG fAlign);
 
 #pragma pack(pop)
 

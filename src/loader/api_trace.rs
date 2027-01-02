@@ -517,6 +517,21 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             54 => "WinAssociateHelpInstance",
             55 => "WinLoadHelpTable",
             56 => "WinCreateHelpTable",
+            74 => "DdfInitialize",
+            75 => "DdfPara",
+            76 => "DdfSetFormat",
+            77 => "DdfSetTextAlign",
+            78 => "DdfSetColor",
+            79 => "DdfInform",
+            80 => "DdfSetFontStyle",
+            81 => "DdfHyperText",
+            82 => "DdfBeginList",
+            83 => "DdfListItem",
+            84 => "DdfEndList",
+            85 => "DdfText",
+            86 => "DdfMetafile",
+            87 => "DdfSetFont",
+            88 => "DdfBitmap",
             _  => "?",
         },
 
@@ -1927,7 +1942,7 @@ mod tests {
         assert_eq!(ordinal_to_name(PMSHAPI_BASE + 105), "?");
         assert_eq!(ordinal_to_name(HELPMGR_BASE + 51), "WinCreateHelpInstance");
         assert_eq!(ordinal_to_name(HELPMGR_BASE + 56), "WinCreateHelpTable");
-        assert_eq!(ordinal_to_name(HELPMGR_BASE + 74), "?");
+        assert_eq!(ordinal_to_name(HELPMGR_BASE + 99), "?");
         // MOUCALLS ends where PMSHAPI begins.
         assert_eq!(ordinal_to_name(MOUCALLS_BASE + 26), "MouDrawPtr");
         assert_eq!(arg_names_for_ordinal(PMSHAPI_BASE + 115).len(), 6);

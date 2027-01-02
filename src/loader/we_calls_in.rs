@@ -192,6 +192,8 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
     shared("a control's WM_CONTROL", ("pm_notice.rs", "CallStep::send"), "values", VALUES),
     shared("a dialog's WM_MATCHMNEMONIC, BM_CLICK and BM_SETCHECK to the program's controls", ("pm_dialog.rs", "CallStep::send"),
            "values", VALUES),
+    made("what a help window asks: HM_NOTIFY, HM_QUERY_DDF_DATA, HM_TUTORIAL", ("help_ask.rs", "ChainThen::HelpAsked"),
+         "values, or the tutorial's name in Warpine's memory below 4 GB", "pm_ddf_test/pm_ddf_test.c", "HM_QUERY_DDF_DATA for both places"),
     shared("help's messages to the active window", ("helpmgr.rs", "HM_ERROR"), "values", VALUES),
     shared("a message box's messages", ("pm_msgbox.rs", "dlg_proc: 0"), "none: the box has no procedure of the program's",
            "its hooks and its owner's repaint are the rows of those kinds"),
@@ -581,7 +583,7 @@ mod tests {
     #[test]
     fn the_kinds_stand_as_counted() {
         let count = |f: fn(&We) -> bool| CALLS_IN.iter().filter(|r| f(&r.we)).count();
-        assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 89);
+        assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 90);
         assert_eq!(count(|w| matches!(w, We::Made(Check::Shared(_)))), 14);
         assert_eq!(count(|w| matches!(w, We::Refused(_))), 7);
         assert_eq!(count(|w| matches!(w, We::NotReached(_))), 2);

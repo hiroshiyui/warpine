@@ -295,6 +295,11 @@ pub mod helpmgr;
 pub mod im32;
 pub mod libuni;
 mod help_instance;
+mod help_ask;
+mod help_controls;
+mod help_page;
+pub mod ddf_text;
+mod pm_ddf;
 pub mod help_table;
 mod metafile_codec;
 mod pm_metafile;
@@ -1330,6 +1335,11 @@ impl Loader {
         mp1: u32,
         mp2: u32,
     ) -> ApiResult {
+        // The desktop window, which a program that makes help text climbs
+        // to, answers for the help instance that waits (help_instance.rs).
+        if hwnd == HWND_DESKTOP && msg == HM_QUERY {
+            return ApiResult::Normal(self.shared.window_mgr.lock_or_recover().help_asked_of_desktop(mp1));
+        }
         // The input method's messages (im32.rs).
         if let Some(r) = self.im_message(hwnd, msg, mp1, mp2) { return ApiResult::Normal(r); }
         if let Some(r) = self.asked_message(hwnd, msg, mp1) { return ApiResult::Normal(r); }
@@ -1383,7 +1393,7 @@ impl Loader {
         // A help window's viewer (pm_helpview.rs): links, scrolling.
         if class_name == pm_helpview::HELP_VIEW_CLASS
             && let Some(r) = self.help_view_message(hwnd, msg, mp1, mp2) {
-            return ApiResult::Normal(r);
+            return r;
         }
         // A standard frame: the frame control's procedure (pm_defproc.rs).
         let std_frame = {

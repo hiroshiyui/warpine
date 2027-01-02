@@ -515,6 +515,8 @@ impl Types {
             [name] => match *name {
                 "int8_t" | "uint8_t" | "int16_t" | "uint16_t" | "int32_t" | "uint32_t" => Ty::Scalar,
                 "int64_t" | "uint64_t" => Ty::Wide,
+                // IBM's header calls it a `VOID *`; Warpine's is a number (ADR-0254).
+                "HDDF" => Ty::Scalar,
                 // Pointer-sized: whole in either model.
                 "intptr_t" | "uintptr_t" | "size_t" | "ssize_t" | "ptrdiff_t" | "__INTPTR_TYPE__" | "__UINTPTR_TYPE__" =>
                     Ty::Ptr(Box::new(Ty::Void)),

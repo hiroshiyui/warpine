@@ -9,6 +9,8 @@
 #define INCL_WINERRORS
 #define INCL_GPIERRORS
 #define INCL_SHLERRORS
+#define INCL_WINHELP
+#define INCL_DDF
 #include <os2.h>
 
 /* One error provoked: "ok   CALL ERROR: when" when `fails`, an expression

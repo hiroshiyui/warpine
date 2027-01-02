@@ -23,6 +23,10 @@ fuzz_target!(|data: &[u8]| {
         assert!(fonts.len() <= u16::MAX as usize);
         assert!(fonts.iter().all(|f| f.face.len() <= 33), "a face fits its field");
     }
+    if let Ok(controls) = ipf_file::parse_controls(data) {
+        let words: usize = controls.groups.iter().map(|g| g.len() + 1).sum();
+        assert!(5 * controls.buttons.len() + 2 * words <= data.len(), "a control area is inside the file");
+    }
     if let Ok(names) = ipf_file::parse_databases(data) {
         assert!(names.iter().all(|n| n.len() < 256), "a name fits its size byte");
     }

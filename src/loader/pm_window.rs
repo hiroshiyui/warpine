@@ -547,7 +547,7 @@ impl super::Loader {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let frame = wm.is_frame(hwnd);
         let w = wm.get_window_mut(hwnd)?;
-        let is_builtin = WindowManager::is_builtin_class(&w.class_name) || frame;
+        let is_builtin = WindowManager::has_hosts_procedure(&w.class_name) || frame;
         let old = if w.pfn_wp == 0 && is_builtin { builtin } else { w.pfn_wp };
         w.pfn_wp = if pfn == builtin && is_builtin && !w.no_procedure { 0 } else { pfn };
         Some(old)
@@ -588,7 +588,7 @@ impl super::Loader {
     pub(super) fn win_query_window_ptr(&self, tid: u32, hwnd: u32, index: i32) -> ApiResult {
         let Some(wm) = self.checked_window_ptr(tid, hwnd, index) else { return ApiResult::Normal(0) };
         let Some(w) = wm.get_window(hwnd) else { return ApiResult::Normal(0) };
-        let builtin = WindowManager::is_builtin_class(&w.class_name) || wm.is_frame(hwnd);
+        let builtin = WindowManager::has_hosts_procedure(&w.class_name) || wm.is_frame(hwnd);
         ApiResult::Normal(if index == QWP_PFNWP {
             if w.pfn_wp == 0 && builtin { self.builtin_window_proc() } else { w.pfn_wp }
         } else {

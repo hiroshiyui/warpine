@@ -145,6 +145,17 @@ pub struct TocEntry {
     pub cells: Vec<u16>,
     /// Its title (codepage text).
     pub title: Vec<u8>,
+    pub window: PanelWindow,
+}
+
+/// What a heading says of the window its panel is shown in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PanelWindow {
+    /// Its group number (`group=`).
+    pub group: Option<u16>,
+    /// The control area of its own (`ctrlarea=page`): [`DEFAULT_CONTROLS`],
+    /// [`NO_CONTROLS`], else a group of [`Controls`] counted from 1.
+    pub control: Option<u16>,
 }
 
 fn u16_at(b: &[u8], at: usize) -> Option<u16> {
@@ -237,6 +248,10 @@ const EXT_DB_COUNT: usize = 6;
 const EXT_DB_OFFSET: usize = 8;
 const EXT_DB_SIZE: usize = 12;
 const EXT_FIXED: usize = 16;
+/// Where it has the control areas' table: its offset and size (wipfc's
+/// output for `:ctrldef.`).
+const EXT_CTRL_OFFSET: usize = 40;
+const EXT_CTRL_SIZE: usize = 44;
 /// A font entry: a NUL-padded face name, then height, width and codepage.
 const FONT_FACE_SIZE: usize = 33;
 const FONT_ENTRY_SIZE: usize = FONT_FACE_SIZE + 6;
@@ -298,6 +313,68 @@ pub fn parse_databases(data: &[u8]) -> Result<Vec<Vec<u8>>, IpfError> {
     Ok(names)
 }
 
+/// A push button the author defined (`:pbutton.`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthorButton {
+    pub res: u16,
+    /// Its text, `~` before the mnemonic (codepage text).
+    pub text: Vec<u8>,
+}
+
+/// A file's control areas (`:ctrldef.`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Controls {
+    /// The author's push buttons.
+    pub buttons: Vec<AuthorButton>,
+    /// The groups (`:ctrl.`): numbers of buttons, those of Warpine's first
+    /// (see [`OWN_BUTTONS`]).
+    pub groups: Vec<Vec<u16>>,
+    /// The cover page's group, as [`PanelWindow::control`] counts them.
+    pub cover: u16,
+}
+
+/// A control area with no push buttons, and the default one.
+pub const NO_CONTROLS: u16 = 0xFFFF;
+pub const DEFAULT_CONTROLS: u16 = 0;
+/// How many of a group's numbers stand for the predefined push buttons:
+/// ESC, SEARCH, PRINT, INDEX, CONTENTS, BACK, FORWARD. The author's follow.
+pub const OWN_BUTTONS: u16 = 7;
+
+/// A button's fixed part: its type (1), number and text's length.
+const BUTTON_FIXED: usize = 5;
+const CONTROLS_FIXED: usize = 8;
+
+/// The control areas of the file in `data`; the default for one without.
+pub fn parse_controls(data: &[u8]) -> Result<Controls, IpfError> {
+    let bad = IpfError::Malformed("control area table");
+    let none = Ok(Controls::default());
+    if extended_header(data).is_none() { return none; }
+    let ext = u32_at(data, EXT_OFFSET_AT).unwrap_or(0) as usize;
+    let (Some(at), Some(size)) = (u32_at(data, ext.saturating_add(EXT_CTRL_OFFSET)), u32_at(data, ext.saturating_add(EXT_CTRL_SIZE))) else { return none };
+    if at == 0 || size == 0 { return none; }
+    // The size does not count the fixed part in every file: the table is
+    // read as far as its counts say, inside the file.
+    let table = data.get(at as usize..).ok_or(bad.clone())?;
+    let word = |o: usize| u16_at(table, o).ok_or(bad.clone());
+    let (buttons, groups, cover) = (word(0)?, word(2)?, word(4)?);
+    let mut pos = CONTROLS_FIXED;
+    let mut out = Controls { cover, ..Controls::default() };
+    for _ in 0..buttons {
+        let res = word(pos + 2)?;
+        let len = *table.get(pos + BUTTON_FIXED - 1).ok_or(bad.clone())? as usize;
+        let text = table.get(pos + BUTTON_FIXED..pos + BUTTON_FIXED + len).ok_or(bad.clone())?.to_vec();
+        out.buttons.push(AuthorButton { res, text });
+        pos += BUTTON_FIXED + len;
+    }
+    for _ in 0..groups {
+        let n = word(pos)? as usize;
+        let items = table.get(pos + 2..pos + 2 + 2 * n).ok_or(bad.clone())?;
+        out.groups.push(items.as_chunks::<2>().0.iter().map(|&w| u16::from_le_bytes(w)).collect());
+        pos += 2 + 2 * n;
+    }
+    Ok(out)
+}
+
 /// The table of contents of the file in `data`, whose header is `header`.
 pub fn parse_toc(data: &[u8], header: &IpfHeader) -> Result<Vec<TocEntry>, IpfError> {
     let count = header.toc_count as usize;
@@ -317,10 +394,18 @@ fn parse_toc_entry(data: &[u8], at: usize) -> Result<TocEntry, IpfError> {
     let (size, flags, cell_count) = (fixed[0] as usize, fixed[1], fixed[2] as usize);
     let entry = data.get(at..at + size).filter(|_| size >= TOC_FIXED).ok_or(IpfError::Malformed("TOC entry size"))?;
     let mut pos = TOC_FIXED;
+    let mut window = PanelWindow::default();
     if flags & TOC_EXTENDED != 0 {
         let ext = u16_at(entry, pos).ok_or(IpfError::Malformed("extended TOC entry"))?;
         pos += 2;
-        pos += EXT_PARTS.iter().filter(|(bit, _)| ext & bit != 0).map(|(_, n)| n).sum::<usize>();
+        for (bit, n) in EXT_PARTS.into_iter().filter(|(bit, _)| ext & bit != 0) {
+            match bit {
+                EXT_SET_GROUP => window.group = u16_at(entry, pos),
+                EXT_SET_CTRL => window.control = u16_at(entry, pos),
+                _ => {}
+            }
+            pos += n;
+        }
     }
     let cells_end = pos + 2 * cell_count;
     if cells_end > entry.len() {
@@ -334,6 +419,7 @@ fn parse_toc_entry(data: &[u8], at: usize) -> Result<TocEntry, IpfError> {
         extended: flags & TOC_EXTENDED != 0,
         cells,
         title: entry[cells_end..].to_vec(),
+        window,
     })
 }
 
@@ -492,6 +578,9 @@ const ESC_FONT: u8 = 0x19;
 /// A link into another library (`database=`): the database's index, the
 /// target's `refid=` length and text.
 const ESC_EXTERNAL: u8 = 0x1F;
+/// A text of the program's (`:ddf res=`): its number, a word (wipfc's
+/// `ddf.cpp`, checked against its output).
+const ESC_DDF: u8 = 0x20;
 /// `:color fc=` / `bc=`: a colour index (wipfc writes PM's `CLR_*`
 /// indices, 0 for `default`).
 const ESC_FOREGROUND: u8 = 0x13;
@@ -499,6 +588,9 @@ const ESC_BACKGROUND: u8 = 0x14;
 /// The highest colour index (`CLR_PALEGRAY`); larger ones are read as the
 /// default.
 pub const MAX_COLOR_INDEX: u8 = 15;
+/// Black, which has no such index of its own: a program's own text can ask
+/// for it (`DdfSetColor`).
+pub const COLOR_BLACK: u8 = 16;
 
 /// Style bits of a [`Span`]: `ESC_STYLE`'s argument is italic (1), bold
 /// (2) and underscored (4) combined; monospace is Warpine's own bit.
@@ -522,6 +614,19 @@ pub enum Link {
     /// A panel of another library: the database table's entry and the
     /// panel's name (`refid=`).
     External { database: u8, id: Vec<u8> },
+    /// A panel of this file by its number, or by its name: of a text the
+    /// program made, which knows of no TOC index (`DdfHyperText`).
+    Number(u16),
+    Name(Vec<u8>),
+}
+
+/// Where a line's text stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Align {
+    #[default]
+    Left,
+    Center,
+    Right,
 }
 
 impl Link {
@@ -529,7 +634,7 @@ impl Link {
     fn payload_len(&self) -> usize {
         match self {
             Link::Launch(c) => c.len(),
-            Link::External { id, .. } => id.len(),
+            Link::External { id, .. } | Link::Name(id) => id.len(),
             _ => 0,
         }
     }
@@ -547,6 +652,8 @@ pub struct Span {
     pub bg: u8,
     /// `:font.`'s font table index, 0 the default.
     pub font: u8,
+    /// It begins at the line's `tab`.
+    pub is_tabbed: bool,
 }
 
 /// One line of a formatted panel: its left margin (in character cells)
@@ -559,6 +666,13 @@ pub struct Line {
     pub image: Option<ImageRef>,
     /// A hypergraphic bitmap's links (`:artlink.`), in file order.
     pub art_links: Vec<ArtLink>,
+    pub align: Align,
+    /// The margin cell a tabbed span begins at (a term is before it), and
+    /// every further row of the line.
+    pub tab: u8,
+    /// The place of a text the program makes when the panel is shown
+    /// (`:ddf.`): its `res=` number. The line has nothing else.
+    pub ddf: Option<u16>,
 }
 
 /// A link on a hypergraphic bitmap (`:link.` in `:artlink.`): its hot
@@ -601,9 +715,13 @@ pub const MAX_PANEL_TEXT: usize = 4 << 20;
 /// What a span costs besides its text, against [`MAX_PANEL_TEXT`].
 const SPAN_COST: usize = 64;
 
-/// Builds a panel's lines while its cells are decoded.
-#[derive(Default)]
-struct LineBuilder {
+/// The most `:ddf.` places read of one panel.
+pub const MAX_PANEL_DDFS: usize = 64;
+
+/// Builds a panel's lines while its cells are decoded, or those of a text
+/// the program makes (`ddf_text.rs`).
+#[derive(Debug, Default)]
+pub struct LineBuilder {
     lines: Vec<Line>,
     cur: Line,
     /// The header's image offset, which bitmaps' offsets count from.
@@ -621,10 +739,77 @@ struct LineBuilder {
     art: bool,
     /// Bytes of text and spans made so far, up to [`MAX_PANEL_TEXT`].
     used: usize,
+    align: Align,
+    /// The next span begins at the line's tab.
+    is_tabbed: bool,
+    /// The spaces at a line's end stay (a line that is not formatted).
+    keeps_spaces: bool,
+    /// `:ddf.` places so far.
+    ddfs: usize,
+}
+
+/// What `ddf_text.rs` builds with, besides what the cells of a file use.
+impl LineBuilder {
+    pub fn used(&self) -> usize { self.used }
+
+    /// Whether `text` more bytes, in `lines` more lines at most, fit.
+    pub fn fits(&self, text: usize, lines: usize) -> bool {
+        // A span for each line, and one for the term of a list.
+        let spans = lines.saturating_add(1).saturating_mul(SPAN_COST);
+        self.used.saturating_add(text).saturating_add(spans) <= MAX_PANEL_TEXT
+            && self.lines.len().saturating_add(lines) < MAX_PANEL_LINES
+    }
+
+    /// A line that has text ends.
+    pub fn begin_line(&mut self) {
+        if !self.cur.spans.is_empty() { self.end_line(); }
+    }
+
+    /// The line ends, an empty one too.
+    pub fn break_line(&mut self) { self.end_line(); }
+
+    pub fn set_link(&mut self, link: Option<Link>) { self.link = link; }
+
+    /// The style's bits of `mask` are `style`'s from here on.
+    pub fn set_style(&mut self, mask: u8, style: u8) {
+        self.style = (self.style & !mask) | style;
+        self.keeps_spaces = self.style & STYLE_MONO != 0;
+    }
+
+    /// Lines stand there, the one begun too.
+    pub fn set_align(&mut self, align: Align) { (self.align, self.cur.align) = (align, align); }
+
+    /// `None`: the colour as it is.
+    pub fn set_colors(&mut self, fg: Option<u8>, bg: Option<u8>) {
+        (self.fg, self.bg) = (fg.unwrap_or(self.fg), bg.unwrap_or(self.bg));
+    }
+
+    pub fn set_font(&mut self, font: u8) { self.font = font; }
+
+    /// What comes next in this line begins at margin cell `at`.
+    pub fn tab(&mut self, at: u8) { (self.cur.tab, self.is_tabbed) = (at, true); }
+
+    /// The lines made.
+    pub fn finish(mut self) -> Vec<Line> {
+        self.end_line();
+        while self.lines.last().is_some_and(Line::is_blank) { self.lines.pop(); }
+        self.lines
+    }
+}
+
+impl Line {
+    /// What it takes of [`MAX_PANEL_TEXT`].
+    pub fn cost(&self) -> usize {
+        self.spans.iter().map(|s| s.text.len() + SPAN_COST + s.link.as_ref().map_or(0, Link::payload_len)).sum()
+    }
+
+    /// Nothing is shown in it, nor ever will be.
+    fn is_blank(&self) -> bool { self.spans.is_empty() && self.image.is_none() && self.ddf.is_none() }
 }
 
 impl LineBuilder {
-    fn column(&self) -> usize {
+    /// The character cell the line has reached.
+    pub fn column(&self) -> usize {
         self.cur.indent as usize + self.cur.spans.iter().map(|s| s.text.len()).sum::<usize>()
     }
 
@@ -644,9 +829,9 @@ impl LineBuilder {
         self.used >= MAX_PANEL_TEXT
     }
 
-    fn push_text(&mut self, text: &[u8]) {
+    pub fn push_text(&mut self, text: &[u8]) {
         self.art = false;
-        let same = self.cur.spans.last()
+        let same = !self.is_tabbed && self.cur.spans.last()
             .is_some_and(|s| s.style == self.style && s.link == self.link && s.fg == self.fg && s.bg == self.bg
                 && s.font == self.font);
         let cost = text.len() + if same { 0 } else { SPAN_COST + self.link.as_ref().map_or(0, Link::payload_len) };
@@ -657,41 +842,50 @@ impl LineBuilder {
         self.used += cost;
         if !same {
             self.cur.spans.push(Span { text: Vec::new(), style: self.style, link: self.link.clone(), fg: self.fg,
-                                       bg: self.bg, font: self.font });
+                                       bg: self.bg, font: self.font, is_tabbed: std::mem::take(&mut self.is_tabbed) });
         }
         if let Some(s) = self.cur.spans.last_mut() { s.text.extend_from_slice(text); }
     }
 
     fn end_line(&mut self) {
-        if let Some(s) = self.cur.spans.last_mut() {
+        self.is_tabbed = false;
+        if let Some(s) = self.cur.spans.last_mut().filter(|_| !self.keeps_spaces) {
             while s.text.last() == Some(&b' ') { s.text.pop(); }
         }
         self.cur.spans.retain(|s| !s.text.is_empty());
-        let next = Line { image: None, art_links: Vec::new(), indent: self.note_margin.unwrap_or(self.margin), spans: Vec::new() };
+        let next = Line { indent: self.note_margin.unwrap_or(self.margin), align: self.align, ..Line::default() };
         let done = std::mem::replace(&mut self.cur, next);
-        let shown = |l: &Line| !l.spans.is_empty() || l.image.is_some();
+        let shown = |l: &Line| !l.is_blank();
         if (shown(&done) || self.lines.last().is_some_and(shown)) && self.lines.len() < MAX_PANEL_LINES {
             self.lines.push(done);
         }
     }
 
-    fn end_paragraph(&mut self) {
+    pub fn end_paragraph(&mut self) {
         let had = !self.cur.spans.is_empty();
         self.end_line();
         self.note_margin = None;
         self.cur.indent = self.margin;
-        if had && self.lines.len() < MAX_PANEL_LINES { self.lines.push(Line { image: None, art_links: Vec::new(), indent: 0, spans: Vec::new() }); }
+        if had && self.lines.len() < MAX_PANEL_LINES { self.lines.push(Line::default()); }
+    }
+
+    /// The place of the program's text `res`, a line of its own.
+    fn push_ddf(&mut self, res: u16) {
+        self.begin_line();
+        if self.ddfs == MAX_PANEL_DDFS || self.lines.len() >= MAX_PANEL_LINES { return; }
+        self.ddfs += 1;
+        self.lines.push(Line { ddf: Some(res), ..Line::default() });
     }
 
     /// A bitmap on a line of its own.
-    fn push_image(&mut self, image: ImageRef) {
+    pub fn push_image(&mut self, image: ImageRef) {
         if !self.cur.spans.is_empty() { self.end_line(); }
         if self.lines.len() < MAX_PANEL_LINES {
-            self.lines.push(Line { indent: self.cur.indent, spans: Vec::new(), image: Some(image), art_links: Vec::new() });
+            self.lines.push(Line { indent: self.cur.indent, image: Some(image), ..Line::default() });
         }
     }
 
-    fn set_margin(&mut self, m: u8, new_line: bool) {
+    pub fn set_margin(&mut self, m: u8, new_line: bool) {
         if new_line && !self.cur.spans.is_empty() { self.end_line(); }
         self.margin = m;
         if self.cur.spans.is_empty() { self.cur.indent = m; }
@@ -710,18 +904,24 @@ pub fn panel_lines(data: &[u8], header: &IpfHeader, dict: &[&[u8]], entry: &TocE
         let cell = parse_cell(data, header, index)?;
         format_cell(&cell, dict, &mut b)?;
     }
-    b.end_line();
-    while b.lines.last().is_some_and(|l| l.spans.is_empty() && l.image.is_none()) { b.lines.pop(); }
-    Ok(b.lines)
+    Ok(b.finish())
 }
 
-/// The text of `lines`: each line's margin as spaces, its spans' text,
-/// CR LF after each.
+/// The text of `lines`: each line's margin as spaces, its spans' text (a
+/// tabbed one's after spaces up to its tab, one at least), CR LF after
+/// each.
 pub fn lines_text(lines: &[Line]) -> Vec<u8> {
     let mut out = Vec::new();
     for l in lines {
+        let start = out.len();
         out.extend(std::iter::repeat_n(b' ', l.indent as usize));
-        for s in &l.spans { out.extend_from_slice(&s.text); }
+        for s in &l.spans {
+            let column = out.len() - start;
+            if s.is_tabbed && column > 0 {
+                out.extend(std::iter::repeat_n(b' ', (l.tab as usize).saturating_sub(column).max(1)));
+            }
+            out.extend_from_slice(&s.text);
+        }
         out.extend_from_slice(b"\r\n");
     }
     out
@@ -871,6 +1071,7 @@ fn escape(b: &mut LineBuilder, ty: u8, args: &[u8], hidden: &mut bool) {
         ESC_HIDE => *hidden = true,
         ESC_FOREGROUND => b.fg = if byte <= MAX_COLOR_INDEX { byte } else { 0 },
         ESC_BACKGROUND => b.bg = if byte <= MAX_COLOR_INDEX { byte } else { 0 },
+        ESC_DDF if args.len() >= 2 => b.push_ddf(word),
         ESC_RIGHT_MARGIN => {}
         _ => {}
     }
@@ -914,8 +1115,47 @@ mod tests {
         e
     }
 
-    /// Index entries as wipfc's `index.cpp` writes them: an `:i1.`, an
-    /// `:i2.` with a sort key and a synonym, a global `:i1.`.
+    /// `:ddf.`, `:pbutton.` and `:ctrl.` of `samples/pm_ddf_test`'s library,
+    /// compiled by wipfc.
+    #[test]
+    fn places_and_control_areas_come_from_the_file() {
+        let data = include_bytes!("../../samples/pm_ddf_test/pm_ddf_test.hlp");
+        let header = parse_header(data).unwrap();
+        let (toc, dict) = (parse_toc(data, &header).unwrap(), parse_dictionary(data, &header).unwrap());
+        let lines = panel_lines(data, &header, &dict, &toc[0]).unwrap();
+        let places: Vec<(usize, u16)> = lines.iter().enumerate().filter_map(|(i, l)| l.ddf.map(|r| (i, r))).collect();
+        let between = lines.iter().position(|l| l.spans.iter().any(|s| s.text.starts_with(b"Between"))).unwrap();
+        assert_eq!(places.iter().map(|p| p.1).collect::<Vec<_>>(), [101, 102]);
+        assert!(places[0].0 < between && between < places[1].0, "{lines:?}");
+        assert!(places.iter().all(|&(i, _)| lines[i].spans.is_empty()), "a line of its own");
+        let controls = parse_controls(data).unwrap();
+        assert_eq!(controls, Controls {
+            buttons: vec![AuthorButton { res: 300, text: b"~More".to_vec() }], groups: vec![vec![0, 1, 2, 5, 6, 7]], cover: 1,
+        });
+        // A table that ends early, and a file without an extended header.
+        let ext = u32_at(data, EXT_OFFSET_AT).unwrap() as usize;
+        let at = u32_at(data, ext + EXT_CTRL_OFFSET).unwrap() as usize;
+        for (word, value) in [(0, 0xFFFFu16), (2, 0xFFFF)] {
+            let mut bad = data.to_vec();
+            bad[at + word..at + word + 2].copy_from_slice(&value.to_le_bytes());
+            assert!(parse_controls(&bad).is_err(), "{word}");
+        }
+        assert_eq!(parse_controls(&file(FLAG_HLP, b"", &[])), Ok(Controls::default()));
+    }
+
+    #[test]
+    fn a_heading_names_its_group_and_control_area() {
+        let words = EXT_SET_GROUP | EXT_SET_CTRL;
+        let mut e = entry(TOC_EXTENDED | 1, &[5], Some((words, 4)), b"Own");
+        let at = TOC_FIXED + 2;
+        e[at..at + 4].copy_from_slice(&[7, 0, 2, 0]);
+        let f = file(FLAG_HLP, b"", &[e, entry(1, &[], None, b"Plain")]);
+        let toc = parse_toc(&f, &parse_header(&f).unwrap()).unwrap();
+        assert_eq!(toc[0].window, PanelWindow { group: Some(7), control: Some(2) });
+        assert_eq!((toc[0].cells.as_slice(), toc[0].title.as_slice()), (&[5][..], &b"Own"[..]));
+        assert_eq!(toc[1].window, PanelWindow::default());
+    }
+
     /// `:artwork name='quadrants.bmp' align=center.` between two paragraphs
     /// (`tests/ipf/artwork.ipf`, compiled by wipfc): a line of its own with
     /// the bitmap's file offset (the image offset plus the panel's 0) and
@@ -970,6 +1210,8 @@ mod tests {
         assert!(super::super::ipf_bitmap::read_bitmap(data, image.offset as usize).is_ok());
     }
 
+    /// Index entries as wipfc's `index.cpp` writes them: an `:i1.`, an
+    /// `:i2.` with a sort key and a synonym, a global `:i1.`.
     #[test]
     fn index_entries_parse() {
         let mut f = file(FLAG_HLP, b"Idx", &[entry(1, &[], None, b"A")]);
@@ -1223,7 +1465,7 @@ mod tests {
         let h = parse_header(&f).unwrap();
         let dict = parse_dictionary(&f, &h).unwrap();
         assert_eq!(dict, vec![&b"Hello"[..], b"World", b"a.b"]);
-        let entry = TocEntry { level: 1, hidden: false, has_children: false, extended: false, cells: vec![0], title: vec![] };
+        let entry = TocEntry { level: 1, hidden: false, has_children: false, extended: false, window: PanelWindow::default(), cells: vec![0], title: vec![] };
         let lines = panel_lines(&f, &h, &dict, &entry).unwrap();
         // 0x0B begins an example: a line of its own.
         assert_eq!(lines_text(&lines), b"Hello World\r\n\r\na.b\r\nWorld\r\nHello\r\n");
@@ -1251,7 +1493,7 @@ mod tests {
         let h = parse_header(&f).unwrap();
         let dict = parse_dictionary(&f, &h).unwrap();
         // The most cells a TOC entry's size byte allows, all the same one.
-        let entry = TocEntry { level: 1, hidden: false, has_children: false, extended: false, cells: vec![0; 126], title: vec![] };
+        let entry = TocEntry { level: 1, hidden: false, has_children: false, extended: false, window: PanelWindow::default(), cells: vec![0; 126], title: vec![] };
         let lines = panel_lines(&f, &h, &dict, &entry).unwrap();
         let bytes: usize = lines.iter().flat_map(|l| &l.spans).map(|s| s.text.len()).sum();
         assert!(bytes > 0 && bytes <= MAX_PANEL_TEXT, "{bytes} bytes");

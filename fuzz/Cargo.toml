@@ -214,6 +214,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "ddf_text"
+path = "fuzz_targets/ddf_text.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "ipf_file"
 path = "fuzz_targets/ipf_file.rs"
 test = false
