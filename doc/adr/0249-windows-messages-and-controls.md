@@ -246,3 +246,22 @@ every stable call of PMSHAPI, PMSPL, PMDRAG and HELPMGR, and PMGPI's three on pr
 **Provisional:** `DrgDragFiles`, which makes no files on demand and tells its caller nothing about them.
 
 **Left open:** `doc/TODOs.md`, *Drag and drop* and *Help viewer*; Warpine's own choices: `doc/unverified.md`.
+
+## Addendum 2027-01-02: the general messages and styles that were left
+
+**Done:** decision 7 for the chapter *General window messages* and for the styles of windows and classes; every line of them in `targets/pm_messages.toml` is settled.
+
+- **What a window is told of itself follows from a comparison** at the end of each call, whatever the call was: its place (`pm_place.rs`) and now its visible region (`pm_visregion.rs`).
+- **Control colours have three layers** (`pm_ctlcolor.rs`): a presentation parameter, the application's colour, the global one. The global ones are the session's, kept by the desktop server (protocol 53).
+- **Two calls are of PMMERGE,** Warp 4's PM: `WinQueryControlColors` and `WinSetControlColors` have a public ordinal only there.
+- **A class or a dialog without a procedure** gets the one of Warpine's own windows, which posts the `WM_P…` messages (`pm_language.rs`). The program can query and subclass it like any other.
+- **A new kind of entry, `never`:** a message that Warpine does not send or act on, and will not.
+  Programs send it and not PM (`WM_SYSVALUECHANGED`, a clipboard viewer's four messages);
+  its page describes nothing that could be built (`WM_ERROR`), or no public header has its number (`WM_TRANSLATEMNEMONIC`);
+  there is nothing to tell (`WM_REALIZEPALETTE`). `missing` is left for what is still to come.
+
+**Other than decided:** `WM_SETBORDERSIZE` is refused and stays provisional. A frame's border has the size of its kind, which the desktop's title bar, its hit areas and the saved places of windows rely on.
+
+**Breaks:** `WinRegisterClass` refuses `CS_PUBLIC` with `PMERR_INVALID_FLAG`, as its page reserves it for the shell process.
+
+Warpine's own choices: `doc/unverified.md`.

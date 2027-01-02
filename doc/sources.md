@@ -159,7 +159,8 @@ the segment calls' prototypes, `DM_*`, `GPIT_*` and the segment errors, ADR-0201
   [`SOMCDEV.H`](https://github.com/OS2World/DEV-SAMPLES-IBM_OS2_2-0_Toolkit/blob/eefd859f3f9a73c27387641ffb1e47c3dbd3970f/C/OS2H/SOMCDEV.H) `somCheckArgs`'s prototype;
   the SDK declares both after them (round eight W6, `somClassDataStructure` and `somTD_classInitRoutine` too); no header gives `somSaveMetrics` / `somWriteMetrics` one;
   only the headers are read.
-- [osFree](https://github.com/osfree-project/osfree) (BSD-3-Clause) — its `SOM/som/makefile` exports give `SOM.DLL`'s ordinals 1–47 ([ADR-0070](adr/0070-som-ordinals-from-osfree.md)); nothing else of it is used.
+- [osFree](https://github.com/osfree-project/osfree) (BSD-3-Clause) — its `SOM/som/makefile` exports give `SOM.DLL`'s ordinals 1–47 ([ADR-0070](adr/0070-som-ordinals-from-osfree.md)),
+  its [PMMERGE makefile](https://github.com/osfree-project/osfree/blob/a2ac02f91d5549a44ac4119a50a3df9ab47a6552/OS2/PM/Client/PMMERGE/makefile) the ordinals of `WinQueryControlColors` and `WinSetControlColors`, which 2ine's [`os2imports.pl`](https://github.com/icculus/2ine/blob/1ca194f39b6322d5c6cc1006616ed6a62f74c193/os2imports.pl) (zlib) gives too; nothing else of it is used.
 - IBM's rxSock documentation, `RXSOCK.DOC` (1.0, in the [archive EDM/2 links](https://www.edm2.com/index.php/RxSock)) — REXX sockets (ADR-0153); only the documentation is read.
 - IBM's [*OS/2 Procedures Language 2/REXX* reference](https://www.os2.kr/komh/os2books/rexx/index.html) (os2.kr) — REXXUTIL's screen, keyboard, EA, INI and Workplace Shell functions (ADR-0084 addenda),
   and [SysSaveObject](https://www.os2.kr/komh/os2books/rexx/063_L2_SysSaveObject.html), [SysSetIcon](https://www.os2.kr/komh/os2books/rexx/065_L2_SysSetIcon.html),

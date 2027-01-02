@@ -12,6 +12,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **WE programs have the whole of UCONV.**
 - **DLLs that import from each other load** (ADR-0253), at either width. Until now a WE pair was refused, and a 32-bit program ended at the call.
 - **Every kind of window gets every message with wrong parameters** in the tests, as every stable call is already made wrongly (ADR-0244).
+- **Programs hear what of their window is to be seen:** `WinSetVisibleRegionNotify` with `WM_VRNDISABLED` and `WM_VRNENABLED`, and `WinQueryVisibleRegion`.
+- **The colours of controls** can be set for a program or for every program: `WinSetControlColors`, `WinQueryControlColors` and `WM_CTLCOLORCHANGE`.
+- **Windows without a window procedure:** `WinRegisterClass` and `WinDlgBox` take NULL, and what happens is posted to the program's queue (`WM_PPAINT`, `WM_PCONTROL` …).
+- **The rest of PM's general messages:**
+  the arrow keys go from the menu bar to the system menu and back (`WM_NEXTMENU`); PM's windows answer `WM_QUERYCTLTYPE`, `WM_QUERYCONVERTPOS`, `WM_QUERYHELPINFO` and `WM_SETHELPINFO`;
+  journals record and play what `WinGetPhysKeyState` and `WinQueryQueueStatus` told (`WM_JOURNALNOTIFY`), and `WM_MOUSEMAP`;
+  a frame does what every `SC_` value of `WM_SYSCOMMAND` says.
+- **Frames can be made maximized or minimized** (`WS_MAXIMIZED`, `WS_MINIMIZED`), and windows of a class with `CS_FRAME` count as frames for broadcasts and DDE.
 - **The record of what is promised** holds the bodies of the headers' inline functions and the C++ headers too, so that a change of them is seen.
 
 ### Changed
@@ -23,6 +31,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **`DosResetBuffer` on a named pipe waits** until the other end has read everything. It returned at once, so that a server could disconnect before its client had the answer.
 - **A handle to another program's queue ends with that queue:** `ERROR_QUE_INVALID_HANDLE`, also when a new queue has the same name.
 - **DLLs are terminated in the reverse order of their initialization** when `DosFreeModule` unloads several.
+- **`WinRegisterClass` refuses `CS_PUBLIC`:** public classes are the shell's. It was taken, without effect.
+- **Left at the beginning of a menu bar** opens the system menu, and Right at its end, too. They went round in the menu bar.
 - `MM_INSERTITEM` and `MM_SETITEMTEXT` fail when the item's text is at a bad address. They made an item without a text.
 
 ### Fixed

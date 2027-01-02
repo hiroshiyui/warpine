@@ -175,7 +175,7 @@ The object model is SOM (ADR-0127).
 ## Presentation Manager
 
 - [ ] **Messages and input, left by round 7** (ADR-0249's addendum):
-  `WM_TRANSLATEMNEMONIC`, `WM_JOURNALNOTIFY` and `WM_MOUSEMAP`; `WM_TRANSLATEACCEL` in the loops of modal dialogs and menus; an error for a full queue;
+  `WM_TRANSLATEACCEL` in the loops of modal dialogs and menus; an error for a full queue;
   a posted message whose built-in handling minimizes or maximizes a frame is dropped in a modal dialog's loop; a send to another program that a signal interrupts begins again from its start.
   The other messages: `targets/pm_messages.toml`, `open`.
 
@@ -185,13 +185,13 @@ The object model is SOM (ADR-0127).
 
 - [ ] **Windows, left by round 7b** (ADR-0249's addendum):
   - these calls do not know another program's window yet: `WinMapWindowPoints`, `WinIsChild`, `WinInvalidateRect`, `WinInvalidateRegion`, `WinEnableWindow`, `WinFlashWindow`;
-  - `WM_ADJUSTFRAMEPOS`, `WM_OWNERPOSCHANGE`; `WM_NEXTMENU` asked by the menu itself;
+  - `WM_ADJUSTFRAMEPOS`, `WM_OWNERPOSCHANGE`;
   - `WinTrackRect` and `WinIsWindow` with `HWND_DESKTOP`, `WinGetMaxPosition` leaving room for the Task Bar, `WinQueryClassInfo`'s window words of the built-in classes, an error of `WinCreateStdWindow` without a queue;
   - drawing through `WinGetScreenPS` shown on the screen.
 
 - [ ] **Dialogs, menus and controls, left by round 7c** (ADR-0249's addendum):
   - list boxes that scroll sideways (`LS_HORZSCROLL`, `LM_SETITEMWIDTH`, `LN_SCROLL`), `CBN_LBSCROLL`, `LS_NOADJUSTPOS`;
-  - overtyping (`EM_SETINSERTMODE`, `EN_INSERTMODETOGGLE`), `ES_SBCS` / `ES_DBCS` / `ES_MIXED`, `ES_COMMAND`, `WM_QUERYCONVERTPOS` of the fields;
+  - overtyping (`EM_SETINSERTMODE`, `EN_INSERTMODETOGGLE`), `ES_SBCS` / `ES_DBCS` / `ES_MIXED`, `ES_COMMAND`;
   - in an MLE: a line break as one character, `MLN_MARGIN`, `MLN_SEARCHPAUSE`, what `MLM_QUERYUNDO` names, the wait pointer while drawing is off;
   - in menus: pictures (`MIS_BITMAP`), several columns (`MIS_BREAK*`), `MIS_BUTTONSEPARATOR`, `MIA_FRAMED`, `MS_VERTICALFLIP`, `MS_TITLEBUTTON`, items of the bar and of pop-up menus drawn by their owner;
   - a control's data asked for with `WM_QUERYWINDOWPARAMS` (sliders and value sets have it);

@@ -1343,3 +1343,4 @@ A `LONGLONG` by value is one register, which the generated table's 32-bit rows c
 Rounds 7b and 7c make it `Values` 358, `Whole` 733: `WinGetSysBitmap`, `WinWindowFromDC`, `WinLockVisRegions`; `WinSubstituteStrings` and `WinCreateDlg`, whose template is read where it is.
 Round 8 makes it `Values` 384, `Whole` 755: the 48 GPI calls of ADR-0250.
 Round 11 makes it `Whole` 760: the rest of UCONV.
+Round 13 makes it `Values` 386, `Whole` 762: `WinQueryVisibleRegion`, `WinSetVisibleRegionNotify`; `WinQueryControlColors`, `WinSetControlColors`.

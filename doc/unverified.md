@@ -382,7 +382,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - `WinQueryCapture` gives NULLHANDLE for a capture of another thread; `WinSetCapture` that fails for another holder leaves no error; between programs only the server refuses, the call still answers TRUE, and the program gets the pointer after the holder if it is the active one then; Ctrl+Alt+Esc ends a capture;
   - a bad template of `WinCreateDlg` is `PMERR_INVALID_PARAMETERS`; icons are shown within ±2^24 pels; a refused message of another program answers 0, and posting one fails;
   - a thread that waits for its send also runs messages sent to it; the error of a built-in window goes to the sender; messages run in a semaphore wait do not lengthen its time; `WM_QUIT` passes every filter;
-  - any window or NULLHANDLE is taken as the desktop argument of the calls that only want one; an id of -1 is 0xFFFF; `CS_PUBLIC` has no effect; `WinCpTranslateString` still writes what fits; system value numbers without a name are accepted; memory reserved but not committed reads as zeros;
+  - any window or NULLHANDLE is taken as the desktop argument of the calls that only want one; an id of -1 is 0xFFFF; `WinCpTranslateString` still writes what fits; system value numbers without a name are accepted; memory reserved but not committed reads as zeros;
   - every `own` and `unsaid` entry of `targets/call_errors.toml`.
 - **Focus and activation** (ADR-0249, decision 3):
   - Warpine sends the messages after `WM_FOCUSCHANGE` itself, whatever a procedure does with that one; `WinQueryFocus` and `WinQueryActiveWindow` give the new state during all of them; two changes in one call are told as one;
@@ -393,7 +393,15 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - what a program sets holds for that program only; values kept without effect:
     the sounds' frequencies, `SV_SETLIGHTS`, `SV_EXTRAKEYBEEP`, `SV_PRINTSCREEN`, `SV_LOCKSTARTINPUT`, `SV_TASKLISTMOUSEACCESS`, `SV_MONOICONS`, `SV_ALTMNEMONIC`, `SV_KBDALTERED`, `SV_CONTEXTHELP(KB)`; the sizing border's cannot be set;
   - a made message that a filter keeps out is read after the reader's own; a frame is activated at the press, before its procedure sees it;
-  - a release carries its character without `KC_CHAR` (none for one of several UTF-8 bytes); a key waits up to 20 ms for its text; `KC_DEADKEY`, `KC_COMPOSITE` and `KC_INVALIDCOMP` are never set; `WM_MOUSEMAP` and `WM_JOURNALNOTIFY` are not acted on.
+  - a release carries its character without `KC_CHAR` (none for one of several UTF-8 bytes); a key waits up to 20 ms for its text; `KC_DEADKEY`, `KC_COMPOSITE` and `KC_INVALIDCOMP` are never set.
+- **General messages and styles** (ADR-0249, addendum 2027-01-02):
+  - visible regions:
+    what lies over a frame takes nothing from them, as each window on the desktop has its own picture; both messages come after the change; a region that moved on the screen counts as changed; `WinQueryVisibleRegion` ignores a locked window's lock;
+  - control colours: a thread's end with its message queue; a wrong index, type or value changes nothing, `CLR_ERROR` is taken; what the two calls answer; a package sets its own programs' only;
+  - `WM_NEXTMENU`: the next menu opens at its first item, or its last one when the keys went past the beginning; without another menu the keys go round in the bar; only a frame's menu bar and system menu are entered;
+  - `WM_QUERYCONVERTPOS`: an MLE answers as an entry field, a field without a cursor gives its left edge; `WM_SETHELPINFO` with 0 takes the help instance away;
+  - journals: a queue's status is recorded with both words in mp2; what was played holds until another is played or the playback ends, its "since the last call" part once; a mapped button holds in the process;
+  - `SC_NEXT` goes round in the Window List, `SC_NEXTFRAME` and `SC_NEXTWINDOW` among the program's own frames, to the one at the bottom.
 - **Queues, timers and accelerators** (ADR-0249, decision 3):
   - the errors of refused hooks, of `WinDispatchMsg` and of `WinSetAccelTable`; input a program posts is `QS_POSTMSG`; `WM_SEMn` merged keeps the time of the first; `QWL_HMQ` of another program's window also names that program;
   - a frame's procedure that answers FALSE to `WM_TRANSLATEACCEL` ends the search, another window's FALSE goes on to its parent, at most 64 of them; the system's accelerators are part of the frame's default;
