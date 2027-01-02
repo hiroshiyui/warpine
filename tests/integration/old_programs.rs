@@ -91,8 +91,42 @@ const V0_9_0: &[Old] = &[
     Old { code: 1, ..old("we_xcpt_test", "done 29/29") },
 ];
 
+/// What v0.10.0's programs say, the first release whose stable calls are
+/// frozen (ADR-0243).
+const V0_10_0: &[Old] = &[
+    // 32-bit.
+    old("kernel2_test", "done 96/96"),
+    old("fs_ops_test", "done 21/21"),
+    old("npipe_test", "done 88/88"),
+    old("semquery_test", "done 84/84"),
+    old("shmem_test", "done 51/51"),
+    old("xcpt_unwind_test", "done 28/28"),
+    old("pm_profile_test", "done 110/110"),
+    old("c_pm_test", "done 54/54"),
+    old("c_socket_test", "done 36/36"),
+    old("cxx_test", "the global's destructor ran at exit"),
+    old("we_dll_lx", "we_dll_lx: done"),
+    Old { args: &["alpha", "\"beta gamma\""], ..old("c_sdk_test", "done 128/128") },
+    Old { env: IN_JAPAN, ..old("c_locale_test", "done 27/27") },
+    // WE.
+    Old { env: IN_JAPAN, ..old("c_locale_test_we", "done 27/27") },
+    old("cxx_test_we", "the global's destructor ran at exit"),
+    old("we_callin_test", "done 33/33"),
+    old("we_cnr_test", "done 28/28"),
+    old("we_dll_test", "we_dll_test: done"),
+    old("we_places", "0 failed"),
+    Old { args: &["pm"], ..old("we_places", "0 failed") },
+    old("we_pm_controls", "done 27/27"),
+    old("we_pm_test", "done 96/96"),
+    old("we_socket_test", "done 43/43"),
+    old("we_struct_test", "done 19/19"),
+    old("we_vio_test", "done 20/20"),
+    // It ends as a trap, on purpose.
+    Old { code: 1, ..old("we_xcpt_test", "done 29/29") },
+];
+
 /// The releases whose programs are kept, each a folder of [`KEPT`].
-const RELEASES: &[(&str, &[Old])] = &[("v0.7.0", V0_7_0), ("v0.9.0", V0_9_0)];
+const RELEASES: &[(&str, &[Old])] = &[("v0.7.0", V0_7_0), ("v0.9.0", V0_9_0), ("v0.10.0", V0_10_0)];
 const KEPT: &str = "tests/old_programs";
 
 /// Checks of old programs that fail and break no promise, with the reason.
@@ -153,11 +187,16 @@ fn old_programs_still_run() {
     for (release, programs) in RELEASES { still_run(release, programs); }
 }
 
+/// A release's tag as numbers, in whose order 0.10.0 comes after 0.9.0.
+pub fn version(tag: &str) -> Vec<u32> {
+    tag.trim_start_matches('v').split('.').map(|n| n.parse().unwrap_or_else(|_| panic!("{tag} is no release's tag"))).collect()
+}
+
 /// Every folder of kept programs has its table here.
 #[test]
 fn every_release_kept_is_run() {
     let mut folders: Vec<String> = std::fs::read_dir(KEPT).unwrap().map(|e| e.unwrap()).filter(|e| e.path().is_dir())
         .map(|e| e.file_name().into_string().unwrap()).collect();
-    folders.sort();
+    folders.sort_by_key(|f| version(f));
     assert_eq!(folders, RELEASES.iter().map(|r| r.0).collect::<Vec<_>>());
 }
