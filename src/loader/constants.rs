@@ -172,11 +172,16 @@ pub const EGL_BASE: u32      = OPENGL_BASE + 1024; // 34816
 pub const GLESV2_BASE: u32   = EGL_BASE + 1024; // 35840
 /// LIBUNI, locales and characters (ADR-0234, `libuni.rs`).
 pub const LIBUNI_BASE: u32   = GLESV2_BASE + 1024; // 36864
+/// PMMERGE, where Warp 4 has PM's calls itself: those no other module has
+/// a public ordinal for (`pm_ctlcolor.rs`).
+pub const PMMERGE_BASE: u32  = LIBUNI_BASE + 1024; // 37888
+/// Its ordinals go past 5000.
+pub const PMMERGE_ORDINALS: u32 = 6144;
 /// The thunks of what programs import and Warpine does not have, one each
 /// (ADR-0245, `missing.rs`).
-pub const MISSING_BASE: u32  = LIBUNI_BASE + 1024; // 37888
+pub const MISSING_BASE: u32  = PMMERGE_BASE + PMMERGE_ORDINALS; // 44032
 pub const MISSING_SLOTS: u32 = 4096;
-pub const STUB_AREA_SIZE: u32 = MISSING_BASE + MISSING_SLOTS; // 41984
+pub const STUB_AREA_SIZE: u32 = MISSING_BASE + MISSING_SLOTS; // 48128
 /// QUECALLS ordinals follow DOSCALLS' 1024.
 pub const QUECALLS_BASE: u32 = 1024;
 /// QUECALLS's 16-bit entry points (in the 16-bit thunk tile's DOSCALLS
@@ -230,12 +235,13 @@ pub fn module_base(module: &str) -> Option<u32> {
         "EGL"      => EGL_BASE,
         "GLESV2"   => GLESV2_BASE,
         "LIBUNI"   => LIBUNI_BASE,
+        "PMMERGE"  => PMMERGE_BASE,
         _ => return None,
     })
 }
 
 // Compile-time bounds checks: each module range is 1024 ordinals wide,
-// except SOM (SOM_ORDINALS); the missing imports' follow.
+// except SOM (SOM_ORDINALS) and PMMERGE (PMMERGE_ORDINALS); the missing imports' follow.
 const _: () = assert!(TCP32DLL_BASE + 1024 <= MOUCALLS_BASE);
 const _: () = assert!(MOUCALLS_BASE + 1024 <= PMSHAPI_BASE);
 const _: () = assert!(PMSHAPI_BASE + 1024 <= HELPMGR_BASE);
@@ -255,7 +261,8 @@ const _: () = assert!(VULKAN_BASE + 1024 <= OPENGL_BASE);
 const _: () = assert!(OPENGL_BASE + 1024 <= EGL_BASE);
 const _: () = assert!(EGL_BASE + 1024 <= GLESV2_BASE);
 const _: () = assert!(GLESV2_BASE + 1024 <= LIBUNI_BASE);
-const _: () = assert!(LIBUNI_BASE + 1024 <= MISSING_BASE);
+const _: () = assert!(LIBUNI_BASE + 1024 <= PMMERGE_BASE);
+const _: () = assert!(PMMERGE_BASE + PMMERGE_ORDINALS <= MISSING_BASE);
 // The INT 3 stub area must not reach the dynamic allocation pool.
 const _: () = assert!(MAGIC_API_BASE + STUB_AREA_SIZE as u64 <= DYNAMIC_ALLOC_BASE as u64);
 // A Far16 call addresses its stub with a 16-bit offset.

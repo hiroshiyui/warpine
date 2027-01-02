@@ -196,6 +196,7 @@ typedef struct _SIZEL  { LONG cx; LONG cy; } SIZEL, *PSIZEL;
 #define WM_HSCROLLCLIPBOARD    0x0065
 #define WM_VSCROLLCLIPBOARD    0x0066
 #define WM_DRAWCLIPBOARD       0x0067
+#define WM_CTLCOLORCHANGE      0x0129
 #define WM_USER                0x1000
 
 /* Window styles */
@@ -1234,6 +1235,91 @@ BOOL    APIENTRY WinSetPresParam(HWND hwnd, ULONG id, ULONG cbParam, PVOID pbPar
 ULONG   APIENTRY WinQueryPresParam(HWND hwnd, ULONG id1, ULONG id2, PULONG pulId, ULONG cbBuf, PVOID pbBuf,
                                    ULONG fs);
 BOOL    APIENTRY WinRemovePresParam(HWND hwnd, ULONG id);
+/* The colours of controls (PMMERGE) */
+typedef struct _CTLCOLOR {
+    LONG clrIndex;
+    LONG clrValue;
+} CTLCOLOR, *PCTLCOLOR;
+LONG    APIENTRY WinQueryControlColors(HWND hwnd, LONG clrType, ULONG fCtlColor, ULONG cCtlColor, PCTLCOLOR pCtlColor);
+LONG    APIENTRY WinSetControlColors(HWND hwnd, LONG clrType, ULONG fCtlColor, ULONG cCtlColor, PCTLCOLOR pCtlColor);
+#define CCT_STATIC                      1
+#define CCT_STATICTEXT                  2
+#define CCT_GROUPBOX                    3
+#define CCT_PUSHBUTTON                  4
+#define CCT_CHECKBOX                    5
+#define CCT_RADIOBUTTON                 6
+#define CCT_ENTRYFIELD                  7
+#define CCT_LISTBOX                     8
+#define CCT_COMBOBOX                    9
+#define CCT_SCROLLBAR                   10
+#define CCT_FRAME                       11
+#define CCT_MENU                        12
+#define CCT_TITLEBAR                    13
+#define CCT_SPINBUTTON                  14
+#define CCT_SLIDER                      15
+#define CCT_CIRCULARSLIDER              16
+#define CCT_VALUESET                    17
+#define CCT_MLE                         18
+#define CCT_CONTAINER                   19
+#define CCT_NOTEBOOK                    20
+#define CCT_MAXTYPE                     20
+#define CCI_FOREGROUND                  1
+#define CCI_FOREGROUNDREADONLY          2
+#define CCI_BACKGROUND                  3
+#define CCI_BACKGROUNDDIALOG            4
+#define CCI_DISABLEDFOREGROUND          5
+#define CCI_DISABLEDFOREGROUNDREADONLY  6
+#define CCI_DISABLEDBACKGROUND          7
+#define CCI_DISABLEDBACKGROUNDDIALOG    8
+#define CCI_HIGHLIGHTFOREGROUND         9
+#define CCI_HIGHLIGHTBACKGROUND         10
+#define CCI_HIGHLIGHTBACKGROUNDDIALOG   11
+#define CCI_INACTIVEFOREGROUND          12
+#define CCI_INACTIVEFOREGROUNDDIALOG    13
+#define CCI_INACTIVEBACKGROUND          14
+#define CCI_INACTIVEBACKGROUNDTEXT      15
+#define CCI_ACTIVEFOREGROUND            16
+#define CCI_ACTIVEFOREGROUNDDIALOG      17
+#define CCI_ACTIVEBACKGROUND            18
+#define CCI_ACTIVEBACKGROUNDTEXT        19
+#define CCI_PAGEBACKGROUND              20
+#define CCI_PAGEFOREGROUND              21
+#define CCI_FIELDBACKGROUND             22
+#define CCI_BORDER                      23
+#define CCI_BORDERLIGHT                 24
+#define CCI_BORDERDARK                  25
+#define CCI_BORDER2                     26
+#define CCI_BORDER2LIGHT                27
+#define CCI_BORDER2DARK                 28
+#define CCI_BORDERDEFAULT               29
+#define CCI_BUTTONBACKGROUND            30
+#define CCI_BUTTONFOREGROUND            31
+#define CCI_BUTTONBORDERLIGHT           32
+#define CCI_BUTTONBORDERDARK            33
+#define CCI_ARROW                       34
+#define CCI_DISABLEDARROW               35
+#define CCI_ARROWBORDERLIGHT            36
+#define CCI_ARROWBORDERDARK             37
+#define CCI_CHECKLIGHT                  38
+#define CCI_CHECKMIDDLE                 39
+#define CCI_CHECKDARK                   40
+#define CCI_ICONFOREGROUND              41
+#define CCI_ICONBACKGROUND              42
+#define CCI_ICONBACKGROUNDDESKTOP       43
+#define CCI_ICONHILITEFOREGROUND        44
+#define CCI_ICONHILITEBACKGROUND        45
+#define CCI_MAJORTABFOREGROUND          46
+#define CCI_MAJORTABBACKGROUND          47
+#define CCI_MINORTABFOREGROUND          48
+#define CCI_MINORTABBACKGROUND          49
+#define CCI_MAXINDEX                    49
+#define CCF_GLOBAL                      0x0000
+#define CCF_APPLICATION                 0x0001
+#define CCF_COUNTCOLORS                 0x0010
+#define CCF_ALLCOLORS                   0x0020
+#define CCV_NOTFOUND                    (-125)
+#define CCV_IGNORE                      (-126)
+#define CCV_DEFAULT                     (-127)
 BOOL    APIENTRY WinFlashWindow(HWND hwndFrame, BOOL fFlash);
 BOOL    APIENTRY WinLockWindowUpdate(HWND hwndDesktop, HWND hwndLockUpdate);
 ULONG   APIENTRY WinQueryVisibleRegion(HWND hwnd, HRGN hrgn);

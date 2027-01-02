@@ -28,6 +28,7 @@
 #   REXXAPI   base 27648    (MAGIC_API_BASE + 27648 + ordinal)
 #   OS2IM     base 31744    (MAGIC_API_BASE + 31744 + ordinal) — the DBCS editions' input method calls (ADR-0215)
 #   LIBUNI    base 36864    (MAGIC_API_BASE + 36864 + ordinal) — locales and characters (ADR-0234)
+#   PMMERGE   base 37888    (MAGIC_API_BASE + 37888 + ordinal) — PM's calls that only it has a public ordinal for
 #   PMWP      base 28672    (MAGIC_API_BASE + 28672 + ordinal) — window positions and Workplace objects so far
 
 # ── DOSCALLS ─────────────────────────────────────────────────────────────────
@@ -2646,3 +2647,9 @@ LIBUNI.156   UniQueryLocaleValue
 LIBUNI.157   UniQueryLocaleList
 LIBUNI.158   UniQueryLanguageName
 LIBUNI.159   UniQueryCountryName
+
+# ── PMMERGE (Warp 4's PM; 6144 ordinals wide) ────────────────────────────────
+# The ordinals are in osFree's PMMERGE makefile and in 2ine's list of imports
+# (doc/sources.md); no list of PMWIN has these calls.
+PMMERGE.5470  WinQueryControlColors # NOTE: from osFree's PMMERGE makefile
+PMMERGE.5471  WinSetControlColors   # NOTE: from osFree's PMMERGE makefile

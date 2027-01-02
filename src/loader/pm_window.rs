@@ -50,7 +50,7 @@ use super::ApiResult;
 
 /// Whether `hwnd` stands for the desktop as a parent: `HWND_DESKTOP`, or 0
 /// for windows created before a parent was recorded.
-fn is_desktop(hwnd: u32) -> bool {
+pub(super) fn is_desktop(hwnd: u32) -> bool {
     hwnd == 0 || hwnd == HWND_DESKTOP
 }
 

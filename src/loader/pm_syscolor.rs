@@ -185,6 +185,11 @@ impl WindowManager {
             self.invalidate_window_only(h);
         }
         // The built-in controls draw in the system colours: they repaint.
+        self.redraw_controls();
+    }
+
+    /// Every visible built-in control repaints.
+    pub(super) fn redraw_controls(&mut self) {
         let mut controls: Vec<u32> = self.windows()
             .filter(|w| w.visible && w.class_name.starts_with("WC_")).map(|w| w.handle).collect();
         controls.sort_unstable();

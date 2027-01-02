@@ -26,7 +26,7 @@ use tracing::debug;
 
 use super::constants::{SESMGR_BASE, NLS_BASE, MSG_BASE, MDM_BASE, UCONV_BASE, SO32DLL_BASE, TCP32DLL_BASE,
                        PMSHAPI_BASE, HELPMGR_BASE, PMSPL_BASE, PMCTLS_BASE, WARPINE_BASE, PMDRAG_BASE, SOM_BASE,
-                       REXX_BASE, REXXAPI_BASE, PMWP_BASE, TCPIP64_BASE, TCPIP32_BASE, OS2IM_BASE, VULKAN_BASE, OPENGL_BASE, EGL_BASE, GLESV2_BASE, LIBUNI_BASE,
+                       REXX_BASE, REXXAPI_BASE, PMWP_BASE, TCPIP64_BASE, TCPIP32_BASE, OS2IM_BASE, VULKAN_BASE, OPENGL_BASE, EGL_BASE, GLESV2_BASE, LIBUNI_BASE, PMMERGE_BASE,
                        module_base};
 use super::spl_records::SplObject;
 use super::rexxapi::{Kind, RexxSignal};
@@ -2990,6 +2990,11 @@ static REGISTRY: &[ApiEntry] = &[
     libuni(157, "UniQueryLocaleList", 3),
     libuni(158, "UniQueryLanguageName", 3),
     libuni(159, "UniQueryCountryName", 3),
+    // ── PMMERGE — the colours of controls (pm_ctlcolor.rs)
+    ApiEntry { ordinal: PMMERGE_BASE + 5470, module: "PMMERGE", name: "WinQueryControlColors", argc: 5,
+               handler: |l,_v,i,a| l.win_query_control_colors(i,[a[0],a[1],a[2],a[3]],GuestPtr::narrow(a[4])) },
+    ApiEntry { ordinal: PMMERGE_BASE + 5471, module: "PMMERGE", name: "WinSetControlColors", argc: 5,
+               handler: |l,_v,i,a| l.win_set_control_colors(i,[a[0],a[1],a[2],a[3]],GuestPtr::narrow(a[4])) },
 ];
 
 // ── Compatibility report ──────────────────────────────────────────────────────

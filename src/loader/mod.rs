@@ -93,6 +93,7 @@ pub mod pm_keystate;
 mod pm_pointerinfo;
 mod pm_sysbitmap;
 mod pm_vislock;
+pub(crate) mod pm_ctlcolor;
 mod pm_visregion;
 pub mod pm_syscolor;
 pub mod queue_remote;

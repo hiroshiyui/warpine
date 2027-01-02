@@ -533,7 +533,7 @@ pub(crate) fn route(ordinal: u32) -> Route {
     if ordinal.checked_sub(VULKAN_BASE).and_then(super::vulkan::call).is_some() { return Route::Vulkan; }
     if (OPENGL_BASE..EGL_BASE).contains(&ordinal) && api_registry::find(ordinal).is_some() { return Route::OpenGl; }
     if (EGL_BASE..LIBUNI_BASE).contains(&ordinal) && api_registry::find(ordinal).is_some() { return Route::Egl; }
-    if (LIBUNI_BASE..MISSING_BASE).contains(&ordinal) && api_registry::find(ordinal).is_some() { return Route::LibUni; }
+    if (LIBUNI_BASE..PMMERGE_BASE).contains(&ordinal) && api_registry::find(ordinal).is_some() { return Route::LibUni; }
     let entry = api_registry::find(ordinal);
     let named = |module: &str, names: &[&str]| entry.is_some_and(|e| e.module == module && names.contains(&e.name));
     if named("DOSCALLS", EXCEPTION_CALLS) { return Route::Exception; }
@@ -584,7 +584,7 @@ const PARTLY: &[(&str, &str, &str)] = &[];
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages brought down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 386), (Reach::Whole, 760)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 386), (Reach::Whole, 762)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and the
 /// tables that say which of its pointers are taken where they are.

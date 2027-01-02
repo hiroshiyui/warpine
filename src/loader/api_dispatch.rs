@@ -57,7 +57,7 @@ impl super::Loader {
         }
 
         let entry = api_registry::find(ordinal);
-        let result = if ordinal >= LIBUNI_BASE && entry.is_some() {
+        let result = if (LIBUNI_BASE..PMMERGE_BASE).contains(&ordinal) && entry.is_some() {
             // One handler takes both widths' arguments (ADR-0234).
             let mut words = [0u64; super::libuni::ARGS];
             for (word, arg) in words.iter_mut().zip(args) { *word = u64::from(arg); }

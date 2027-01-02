@@ -537,6 +537,8 @@ struct Server {
     /// The session's system colours (ADR-0154): what programs set with
     /// `WinSetSysColors`; the desktop is drawn in `SYSCLR_BACKGROUND`.
     sys_colors: crate::loader::pm_syscolor::SysColorTable,
+    /// The session's control colours (`WinSetControlColors`).
+    control_colors: crate::loader::pm_ctlcolor::Colors,
     /// The session's locale, once a program changed it
     /// (`WrpSetSessionLocale`, ADR-0233): given to every program that
     /// connects after.
@@ -717,7 +719,7 @@ impl Server {
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: random_start(), damage: Vec::new(), full: true, veil: None, veiled_for: None, effects: animated.then(|| effects::ServerEffects::new(stepped)), motion, backlog: false,
             next_frame: now, frame_period,
-            clipboard: clipboard::SessionClipboard::new(clipboard_serial, now), sys_colors: Default::default(), first_locale, locale: left.as_ref().and_then(|s| Said::parse(s.locale.as_ref()?)), settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None, let_go: VecDeque::new(),
+            clipboard: clipboard::SessionClipboard::new(clipboard_serial, now), sys_colors: Default::default(), control_colors: Default::default(), first_locale, locale: left.as_ref().and_then(|s| Said::parse(s.locale.as_ref()?)), settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None, let_go: VecDeque::new(),
             started: now, ever_connected: false, last_gone: None,
             slots, state_due: now, state_len: 0, state: None, deaths: left.as_ref().map(|s| s.deaths.clone()).unwrap_or_default(),
             script_began, returning_due: now,
@@ -735,7 +737,10 @@ impl Server {
         }
         server.speak();
         match left {
-            Some(s) => if let Some(colors) = s.colors { server.set_colors(&colors); },
+            Some(s) => {
+                if let Some(colors) = s.colors { server.set_colors(&colors); }
+                crate::loader::pm_ctlcolor::change(&mut server.control_colors, &s.control_colors);
+            }
             None => server.take_starting_colors(),
         }
         Ok(server)
@@ -787,6 +792,7 @@ impl Server {
             input_off, input_on, deaths: self.deaths.clone(), script_began: self.script_began,
             scale: (SCALE_MILLI.load(Ordering::Relaxed), TEXT_SCALE_MILLI.load(Ordering::Relaxed)),
             size: self.comp.size(), locale: self.locale.as_ref().map(Said::to_string), colors: (!self.sys_colors.is_default()).then(|| self.sys_colors.snapshot()),
+            control_colors: crate::loader::pm_ctlcolor::listed(&self.control_colors),
             clipboard: self.clipboard.serial(),
             stacking, active: self.model.active().map(|(_, f)| f).filter(framed).unwrap_or(0),
             tables, clients,
@@ -1348,6 +1354,9 @@ impl Server {
                 if !self.sys_colors.is_default() {
                     c.send(&ServerMsg::SysColors { options: 0, colors: self.sys_colors.snapshot() });
                 }
+                if !self.control_colors.is_empty() {
+                    c.send(&ServerMsg::ControlColors(crate::loader::pm_ctlcolor::listed(&self.control_colors)));
+                }
                 if let Some(said) = &self.locale { c.send(&ServerMsg::Locale { said: said.to_string() }); }
                 // The desktop window may have been resized since Welcome.
                 let (w, h) = self.comp.size();
@@ -1547,6 +1556,15 @@ impl Server {
                 self.state_due = Instant::now();
                 self.settings_signal(SETTINGS_COLORS_CHANGED);
             }
+            // (And its control colours.)
+            ClientMsg::ControlColors(_) if self.is_confined(slot) => {}
+            ClientMsg::ControlColors(changes) => if crate::loader::pm_ctlcolor::change(&mut self.control_colors, &changes) {
+                let all = crate::loader::pm_ctlcolor::listed(&self.control_colors);
+                for (s, c) in &self.clients {
+                    if *s != slot || c.returned { c.send(&ServerMsg::ControlColors(all.clone())); }
+                }
+                self.state_due = Instant::now();
+            },
             // A package keeps the session's locale too.
             ClientMsg::Locale { .. } if self.is_confined(slot) => {}
             ClientMsg::Locale { said } => {

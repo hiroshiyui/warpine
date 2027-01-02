@@ -1610,6 +1610,17 @@ PMERR_NO_MSG_QUEUE = "own: the thread has no message queue"
 PMERR_INVALID_HWND = "answers: no such window"
 PMERR_INVALID_FLAG = "own: a flag PM does not define"
 
+[WinQueryControlColors]
+PMERR_INVALID_HWND = "own: no such window"
+PMERR_INVALID_FLAG = "own: a flag PM does not define"
+PMERR_PARAMETER_OUT_OF_RANGE = "own: no such type of control, more than 1024 colours, or no memory at them"
+
+[WinSetControlColors]
+PMERR_INVALID_HWND = "own: no such window"
+PMERR_INVALID_FLAG = "own: a flag PM does not define"
+PMERR_PARAMETER_OUT_OF_RANGE = "own: no such type of control, one that does not use the colour, a value that is no colour, more than 1024 colours, or no memory at them"
+PMERR_NO_MSG_QUEUE = "own: the application's colours, on a thread without a message queue"
+
 [WinRemovePresParam, WinSetPresParam]
 PMERR_INVALID_HWND = "answers: no such window"
 

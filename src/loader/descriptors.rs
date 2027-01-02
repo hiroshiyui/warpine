@@ -73,7 +73,7 @@ pub(crate) fn pm_ordinal_by_name(module: &str, name: &str) -> Option<u32> {
 }
 
 /// Ordinals of the built-in modules: each has 1024 thunks from its base
-/// (SOM `SOM_ORDINALS`), ordinal 0 unused; DOSCALLS' last thunk is the exit
+/// (SOM `SOM_ORDINALS`, PMMERGE `PMMERGE_ORDINALS`), ordinal 0 unused; DOSCALLS' last thunk is the exit
 /// trap (`EXIT_TRAP_ADDR`), no ordinal. An import at or past the limit
 /// names no API of its module.
 pub(crate) fn builtin_ordinal_limit(module: &str) -> u32 {
@@ -82,6 +82,7 @@ pub(crate) fn builtin_ordinal_limit(module: &str) -> u32 {
     const _: () = assert!(DOSCALLS_LAST == MODULE_ORDINALS - 1);
     match module {
         "SOM" => SOM_ORDINALS,
+        "PMMERGE" => PMMERGE_ORDINALS,
         "DOSCALLS" => DOSCALLS_LAST,
         _ => MODULE_ORDINALS,
     }
@@ -317,7 +318,8 @@ mod tests {
         assert_eq!(l.resolve_import("DOSCALLS", 1024 + 1), 0, "QUECALLS' range");
         assert_eq!(l.resolve_import("PMWIN", 1024 + 356), 0, "PMGPI's range");
         assert_eq!(l.resolve_import("PMWIN", 0), 0);
-        assert_eq!(l.resolve_import("LIBUNI", 1024), 0, "the missing imports' thunks");
+        assert_eq!(l.resolve_import("LIBUNI", 1024), 0, "PMMERGE's thunks");
+        assert_eq!(l.resolve_import("PMMERGE", PMMERGE_ORDINALS), 0, "the missing imports' thunks");
         assert_eq!(l.resolve_import("TCPIP32", 1023), MAGIC_API_BASE + (TCPIP32_BASE + 1023) as u64, "TCPIP32 has all 1024 now");
         assert_eq!(l.resolve_import("TCPIP64", 1023), MAGIC_API_BASE + (TCPIP64_BASE + 1023) as u64, "TCPIP64 has all 1024 now");
         assert_eq!(l.resolve_import("PMWP", 1023), MAGIC_API_BASE + (PMWP_BASE + 1023) as u64, "PMWP has all 1024 now");

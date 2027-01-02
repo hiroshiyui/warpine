@@ -658,6 +658,8 @@ H(UconvObject)
     { "DrgQueryDraginfoPtrFromDragitem", F(DrgQueryDraginfoPtrFromDragitem), M_PMDRAG, R_POINTER, T_NONE, 1, { { K_DATA, T_NONE, sizeof(*(PDRAGITEM)0), "pditem" }, } },
     { "DrgQueryDragStatus", F(DrgQueryDragStatus), M_PMDRAG, R_VALUE, T_NONE, 0, { { 0, 0, 0, 0 } } },
     { "DrgReallocDraginfo", F(DrgReallocDraginfo), M_PMDRAG, R_POINTER, T_NONE, 2, { { K_DATA, T_NONE, sizeof(*(PDRAGINFO)0), "pdinfoOld" }, { K_VALUE, T_NONE, 0, "cditem" }, } },
+    { "WinQueryControlColors", F(WinQueryControlColors), M_PMMERGE, R_VALUE, T_NONE, 5, { { K_HANDLE, T_HWND, 0, "hwnd" }, { K_VALUE, T_NONE, 0, "clrType" }, { K_FLAGS, T_NONE, 0, "fCtlColor" }, { K_VALUE, T_NONE, 0, "cCtlColor" }, { K_DATA, T_NONE, sizeof(*(PCTLCOLOR)0), "pCtlColor" }, } },
+    { "WinSetControlColors", F(WinSetControlColors), M_PMMERGE, R_VALUE, T_NONE, 5, { { K_HANDLE, T_HWND, 0, "hwnd" }, { K_VALUE, T_NONE, 0, "clrType" }, { K_FLAGS, T_NONE, 0, "fCtlColor" }, { K_VALUE, T_NONE, 0, "cCtlColor" }, { K_DATA, T_NONE, sizeof(*(PCTLCOLOR)0), "pCtlColor" }, } },
 #else
     { "DosGetInfoSeg", F(DosGetInfoSeg), M_DOSCALLS, R_CODE, T_NONE, 2, { { K_DATA, T_NONE, sizeof(*(PSEL)0), "pselGlobal" }, { K_DATA, T_NONE, sizeof(*(PSEL)0), "pselLocal" }, } },
     { "DosSetFileMode", F(DosSetFileMode), M_DOSCALLS, R_CODE, T_NONE, 3, { { K_TEXT, T_NONE, 0, "pszFileName" }, { K_FLAGS, T_NONE, 0, "usAttr" }, { K_VALUE, T_NONE, 0, "ulReserved" }, } },

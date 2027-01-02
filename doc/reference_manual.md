@@ -1280,6 +1280,7 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 | PMGPI | 238 | stable | **provisional**, a stub: `GpiLoadFonts`, `GpiLoadPublicFonts`, `GpiUnloadPublicFonts` |
 | PMSHAPI | 29 | stable |  |
 | PMCTLS | 6 | stable |  |
+| PMMERGE | 2 | stable |  |
 | PMDRAG | 41 | stable | **provisional**, the program is not asked to render the files (`DM_RENDERFILE`), nor told what became of each: `DrgDragFiles` |
 | PMSPL | 15 | stable |  |
 | HELPMGR | 6 | stable |  |
@@ -1300,7 +1301,7 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 | VULKAN | 217 | provisional |  |
 | WARPINE | 57 | provisional | **stable**, time: `WrpTime64`, `WrpGetDateTime64`, `WrpLocalTime64`, `WrpMakeTime64`; **stable**, memory: `WrpAllocMem`, `WrpSetMem`, `WrpQueryMem`; **stable**, the user's locale: `WrpQueryLocale`, `WrpQueryLanguages`; **stable**, which Warpine a program runs on: `WrpQueryVersion`; **stable**, a thread's end: `WrpAtThreadEnd`; **stable**, asynchronous I/O: `WrpIoOpenQueue`, `WrpIoStart`, `WrpIoCollect`, `WrpIoCloseQueue`; **stable**, a notification on the host's desktop: `WrpNotifyHost`; **stable**, what a window takes of the input method: `WrpSetWindowInputType`; **stable**, for language runtimes only: `WrpRegisterUnwindTables`, `WrpDeregisterUnwindTables`, `WrpQueryUnwindTables`, `WrpQueryRuntimeBlock`, `WrpQueryCallbackCaller`, `WrpLeaveCallback`; **private**, the Workplace Shell's: `WrpSetTaskbarWindow`, `WrpSetTaskbarButtonRect`, `WrpQueryPipeClient`, `WrpGrantFile`; **private**, System Setup's: `WrpSetSessionLocale`, `WrpQueryLocaleInfo`, `WrpQueryHostLocale`, `WrpApplyInputMethods`, `WrpClearEngineData`, `WrpQueryEngineLanguages`, `WrpQueryPackageGrants`; **private**, programs get its address from PM: `WrpBuiltinWindowProc`; **retired**, WrpQueryPackage: `WrpQueryPackageInfo`; **retired**, WrpBusGetMessage: `WrpBusReceive`; **retired**, WrpSetSessionLocale: `WrpSetSessionCountry`; **retired**, WrpNotifyHost: `WrpShowHostNotification`, `WrpShowHostNotificationIcon`, `WrpShowHostNotificationEx`; **retired**, WrpIoStart: `WrpIoSubmit`, `WrpIoSubmit2`; **retired**, WrpIoCollect: `WrpIoWait` |
 
-In all 2,526 calls: 1,090 stable, 1,424 provisional, 12 private. Retired: 9.
+In all 2,528 calls: 1,092 stable, 1,424 provisional, 12 private. Retired: 9.
 
 Headers:
 
@@ -3865,6 +3866,7 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `WinQueryAtomName` | `INVALID_ATOM`, `INVALID_HATOMTBL`, `INVALID_STRING_PARM` |
 | `WinQueryClassInfo` | `ATOM_NAME_NOT_FOUND`, `INVALID_ATOM_NAME`, `INVALID_INTEGER_ATOM` |
 | `WinQueryClassName` | `INVALID_HWND`, `INVALID_STRING_PARM` |
+| `WinQueryControlColors` | *`INVALID_FLAG`*, *`INVALID_HWND`*, *`PARAMETER_OUT_OF_RANGE`* |
 | `WinQueryDesktopWindow`, `WinWindowFromDC` | `INV_HDC` |
 | `WinQueryPresParam` | *`INVALID_FLAG`*, `INVALID_HWND` |
 | `WinQuerySessionTitle`, `WinQueryTaskTitle` | *`INVALID_PARAMETERS`*, *`INVALID_SESSION_ID`*, *`NO_HANDLE`* |
@@ -3883,6 +3885,7 @@ The sample `pm_errors` shows them at both widths; those *in italics* are not on 
 | `WinSendMsg` | `INVALID_HWND`, the window's own |
 | `WinSetAccelTable` | `INVALID_HACCEL`, `INVALID_HWND`, *`NO_MSG_QUEUE`* |
 | `WinSetClipbrdData` | `INVALID_FLAG`, `INVALID_INTEGER_ATOM`, *`INV_HBITMAP`*, *`INV_HMF`*, *`INV_HPAL`* |
+| `WinSetControlColors` | *`INVALID_FLAG`*, *`INVALID_HWND`*, *`NO_MSG_QUEUE`*, *`PARAMETER_OUT_OF_RANGE`* |
 | `WinSetCp` | `INVALID_HMQ`, `RESOURCE_NOT_FOUND` |
 | `WinSetErrorInfo` | the one it is given |
 | `WinSetFocus` | `CANNOT_SET_FOCUS`, `INVALID_HWND` |
@@ -3926,7 +3929,7 @@ The chapters of the controls, dialogs, dynamic data exchange and dragging are no
 | `WM_CONTROL` | stable | a control tells its owner |
 | `WM_CONTROLPOINTER` | stable | the owner chooses the pointer over a control |
 | `WM_CREATE` | stable | TRUE ends the creation |
-| `WM_CTLCOLORCHANGE` | missing | the controls follow WM_SYSCOLORCHANGE |
+| `WM_CTLCOLORCHANGE` | stable | WinSetControlColors changed the application's or the global colours: sent to every window |
 | `WM_DESTROY` | stable | sent to the window and what belongs to it |
 | `WM_DRAWITEM`, `WM_MEASUREITEM` | stable | owner drawing |
 | `WM_ENABLE` | stable | a window was enabled or disabled |
@@ -5843,7 +5846,7 @@ GpiLoadFonts (400), GpiLoadPublicFonts (622), GpiUnloadPublicFonts (623)
 
 ### Summary
 
-Counts are taken from the static registry (`api_registry.rs`, 1878 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 511 ordinals;
+Counts are taken from the static registry (`api_registry.rs`, 1880 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 511 ordinals;
 `--compat` prints the same counts, and unit tests check this table against them and the PM ones against the dispatch arms).
 A stub accepts the call and does nothing; most return success.
 The counts of *What Stays the Same* are of the calls programs can link (`targets/os2api.def`), so four modules differ there:
@@ -5869,6 +5872,7 @@ VIOCALLS and KBDCALLS by the refused register calls, WARPINE by the thunk progra
 | PMCTLS (standard dialogs, circular slider) | registry | 6 | 0 | 6 |
 | WARPINE (Warpine's own extensions) | registry | 58 | 0 | 58 |
 | PMDRAG (drag and drop, lazy drag) | registry | 41 | 0 | 41 |
+| PMMERGE (the colours of controls) | registry | 2 | 0 | 2 |
 | SOM (the SOM runtime kernel) | registry | 185 | 2 | 187 |
 | REXX (the REXX API) | registry | 5 | 0 | 5 |
 | REXXAPI (registrations, queues; no macro space) | registry | 17 | 7 | 24 |
@@ -5883,7 +5887,7 @@ VIOCALLS and KBDCALLS by the refused register calls, WARPINE by the thunk progra
 | EGL (WE programs' EGL 1.5) | registry | 44 | 0 | 44 |
 | GLESV2 (WE programs' OpenGL ES) | registry | 358 | 0 | 358 |
 | LIBUNI (locales, characters, strings) | registry | 69 | 0 | 69 |
-| **Total** | | **2424** | **30** | **2454** |
+| **Total** | | **2426** | **30** | **2456** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 
@@ -5984,7 +5988,7 @@ It is the way to find them: FS belongs to the thread-local variables ([below](#t
 | TCPIP64 (under *Implemented APIs*; not SO32DLL / TCP32DLL) | its own table | where they are; in the area as copies for the call |
 | VIOCALLS, KBDCALLS, MOUCALLS | 95 | where they are; one in the area as a copy for the call |
 | PMWIN | 219 | strings, buffers, records and message parameters where they are |
-| PMGPI, PMSHAPI, PMSPL, PMDRAG, PMWP, PMCTLS, HELPMGR | 306 | in the area as copies as long as the call reads or writes; a bitmap's and a metafile's bits, a profile's data, the program list's queries and the spooler's where they are; help tables and the standard dialogs' structures through stand-ins |
+| PMGPI, PMSHAPI, PMSPL, PMDRAG, PMMERGE, PMWP, PMCTLS, HELPMGR | 308 | in the area as copies as long as the call reads or writes; a bitmap's and a metafile's bits, a profile's data, the program list's queries and the spooler's where they are; help tables and the standard dialogs' structures through stand-ins |
 | SOM | 160 | in the area through stand-ins the kernel follows to the program's own address |
 | OS2IM | 46 | in the area as copies for the call |
 | WARPINE | 56 | the bus calls as SOM's; the memory calls with 64-bit sizes whole; the others as copies |

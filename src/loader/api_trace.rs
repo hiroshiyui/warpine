@@ -923,8 +923,11 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             _ => "?",
         },
 
+        // ── PMMERGE ────────────────────────────────────────────
+        o if (PMMERGE_BASE..MISSING_BASE).contains(&o) => super::api_registry::find(o).map_or("?", |e| e.name),
+
         // ── LIBUNI ─────────────────────────────────────────────
-        o if (LIBUNI_BASE..MISSING_BASE).contains(&o) => super::api_registry::find(o).map_or("?", |e| e.name),
+        o if (LIBUNI_BASE..PMMERGE_BASE).contains(&o) => super::api_registry::find(o).map_or("?", |e| e.name),
 
         // ── EGL and GLESV2 ─────────────────────────────────────
         o if (EGL_BASE..LIBUNI_BASE).contains(&o) => super::api_registry::find(o).map_or("?", |e| e.name),
@@ -1158,7 +1161,8 @@ pub fn module_for_ordinal(ordinal: u32) -> &'static str {
     else if ordinal < EGL_BASE     { "OPENGL" }    // 33792–34815
     else if ordinal < GLESV2_BASE  { "EGL" }       // 34816–35839
     else if ordinal < LIBUNI_BASE  { "GLESV2" }    // 35840–36863
-    else if ordinal < MISSING_BASE { "LIBUNI" }    // 36864–37887
+    else if ordinal < PMMERGE_BASE { "LIBUNI" }    // 36864–37887
+    else if ordinal < MISSING_BASE { "PMMERGE" }   // 37888–44031 (PMMERGE_ORDINALS wide)
     else                            { "?" }
 }
 
@@ -1527,6 +1531,12 @@ pub fn arg_names_for_ordinal(ordinal: u32) -> &'static [&'static str] {
                 &["pszComputerName", "ulLevel", "pBuf", "cbBuf", "pcReturned", "pcTotal", "pcbNeeded", "pReserved"],
             441 => &["pszComputerName", "uLevel", "flType", "pBuf", "cbbuf", "pcReturned", "pcTotal",
                      "pcbNeeded", "pReserved"],
+            _ => &[],
+        },
+
+        // ── PMMERGE ───────────────────────────────────────────────────────
+        o if (PMMERGE_BASE..MISSING_BASE).contains(&o) => match o - PMMERGE_BASE {
+            5470 | 5471 => &["hwnd", "clrType", "fCtlColor", "cCtlColor", "pCtlColor"],
             _ => &[],
         },
 
@@ -1903,7 +1913,8 @@ mod tests {
         assert_eq!(module_for_ordinal(EGL_BASE - 1), "OPENGL");
         assert_eq!(module_for_ordinal(GLESV2_BASE - 1), "EGL");
         assert_eq!(module_for_ordinal(LIBUNI_BASE - 1), "GLESV2");
-        assert_eq!(module_for_ordinal(MISSING_BASE - 1), "LIBUNI");
+        assert_eq!(module_for_ordinal(PMMERGE_BASE - 1), "LIBUNI");
+        assert_eq!(module_for_ordinal(MISSING_BASE - 1), "PMMERGE");
         assert_eq!(module_for_ordinal(MISSING_BASE),     "?");
     }
 

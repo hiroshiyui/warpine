@@ -2706,6 +2706,7 @@ impl SdlRenderer {
                     wm.sys_colors.set_all(&colors);
                     wm.broadcast_sys_color_change(options);
                 }
+                ServerMsg::ControlColors(colors) => shared.window_mgr.lock_or_recover().take_control_colors(&colors),
                 // The session's locale changed (ADR-0233): this program's
                 // formats follow from its next call.
                 ServerMsg::Locale { said } => if let Some(said) = crate::settings::locale_names::Said::parse(&said) { shared.set_session_locale(said) },
@@ -3852,6 +3853,13 @@ impl PmRenderer for SdlRenderer {
                 if text != self.cached_clipboard { self.set_host_clipboard(&text); }
                 self.cached_clipboard = text;
             }
+            GUIMessage::ControlColors(colors) => match &self.host {
+                // (A package's are its own, as its system colours are.)
+                Host::Remote(r) if !crate::loader::inherit::guest_read_only() => {
+                    r.link().send(&crate::desktop::proto::ClientMsg::ControlColors(colors), None);
+                }
+                _ => {}
+            },
             GUIMessage::SysColors { options, pairs } => match &self.host {
                 // A package's process changes its own windows' colours, not
                 // the session's (code review 2026-12-06): every program's

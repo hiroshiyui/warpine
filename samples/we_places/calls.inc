@@ -623,3 +623,5 @@
     { "ImQueryIMEID", F(ImQueryIMEID), 2, 1, B_NONE, R_SAME, { STRING("WARPINE", 0), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "ImQueryDefaultIME", F(ImQueryDefaultIME), 2, 1, B_NONE, R_SAME, { VALUE(0), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "ImGetStatusString", F(ImGetStatusString), 4, 1, B_NONE, R_SAME, { SETUP(S_HIMI), VALUE(0x20), DATA(16, 0), DATA(4, 0) }, 1, { { 3, 0, 0, 0x10 } } },
+    { "WinQueryControlColors", F(WinQueryControlColors), 5, 1, B_NONE, R_SAME, { VALUE(0), VALUE(0), VALUE(0), VALUE(0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "WinSetControlColors", F(WinSetControlColors), 5, 1, B_NONE, R_SAME, { VALUE(0), VALUE(0), VALUE(0), VALUE(0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },

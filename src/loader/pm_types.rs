@@ -1088,6 +1088,8 @@ pub struct WindowManager {
     /// The system colours (`WinQuerySysColor` / `WinSetSysColors`,
     /// `pm_syscolor.rs`); presentation spaces share it.
     pub sys_colors: Arc<super::pm_syscolor::SysColorTable>,
+    /// The colours set for types of controls (`pm_ctlcolor.rs`).
+    pub(super) control_colors: super::pm_ctlcolor::ControlColors,
     /// Key, button and pointer state (`WinGetKeyState`,
     /// `WinGetPhysKeyState`, `WinQueryPointerPos`; `pm_keystate.rs`).
     pub key_state: super::pm_keystate::InputState,
@@ -1310,6 +1312,7 @@ impl WindowManager {
             help_views: Default::default(),
             tracked_frame: None,
             sys_colors: Default::default(),
+            control_colors: Default::default(),
             key_state: Default::default(),
             owner_calls: VecDeque::new(),
             pending_popups: HashMap::new(),
@@ -1564,6 +1567,7 @@ impl WindowManager {
         }
         self.tid_to_hmq.remove(&tid);
         self.msg_queues.remove(&hmq);
+        self.control_colors.forget_queue(hmq);
         self.queue_leaves_capture(hmq);
         self.key_state.drop_queue(hmq);
         // Its NULLHANDLE timers end with it; their threads end on their own
@@ -3452,7 +3456,7 @@ mod tests {
             bitmaps: _, named_pictures: _, bitmap_pels: _, bitmap_host_px: _, regions: _, palettes: _, next_hbm: _, next_hdc: _, input: _,
             input_seq: _, session_work_area: _, handle_slot: _, activation_claimed: _, remote_sends: _, own_sends: _,
             session_link: _, input_tag: _, input_tag_used: _, input_ack: _, handling: _, vio_screen: _, vio_cell: _, vio_screen_cell_h: _,
-            session_scale: _, system_modal: _, sys_colors: _, key_state: _, pending_guest_frees: _, pending_pointer_frees: _, frame_resources: _, destroyed: _, owner_drawing: _,
+            session_scale: _, system_modal: _, sys_colors: _, control_colors: _, key_state: _, pending_guest_frees: _, pending_pointer_frees: _, frame_resources: _, destroyed: _, owner_drawing: _,
             loaded_procedures: _, hooks: _, atoms: _, vis_lock: _, start_options: _, start_given: _, playback: _, queue_accel: _, dde_inits: _,
         } = &wm;
     }

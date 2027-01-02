@@ -81,6 +81,9 @@ mark = "stable"
 [PMCTLS]
 mark = "stable"
 
+[PMMERGE]
+mark = "stable"
+
 [PMDRAG]
 mark = "stable"
 DrgDragFiles = "provisional: the program is not asked to render the files (`DM_RENDERFILE`), nor told what became of each"

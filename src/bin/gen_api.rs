@@ -94,8 +94,9 @@ const MODULES: &[(&str, u32)] = &[
     ("EGL",      34816),
     ("GLESV2",   35840),
     ("LIBUNI",   36864),
+    ("PMMERGE",  37888),
 ];
-const MISSING_BASE: u32 = 37888; // past the last module, LIBUNI_BASE + 1024 (SOM is SOM_ORDINALS = 4096 wide, ADR-0070)
+const MISSING_BASE: u32 = 44032; // past the last module, PMMERGE_BASE + PMMERGE_ORDINALS = 6144 (SOM is SOM_ORDINALS = 4096 wide, ADR-0070)
 
 // Rust constant name used for each module's base in generated code.
 // Must match src/loader/constants.rs exactly.
@@ -133,6 +134,7 @@ fn base_const(module: &str) -> &'static str {
         "EGL"      => "EGL_BASE",
         "GLESV2"   => "GLESV2_BASE",
         "LIBUNI"   => "LIBUNI_BASE",
+        "PMMERGE"  => "PMMERGE_BASE",
         _          => "?",
     }
 }
@@ -171,7 +173,8 @@ fn upper_const(module: &str) -> &'static str {
         "OPENGL"   => "EGL_BASE",
         "EGL"      => "GLESV2_BASE",
         "GLESV2"   => "LIBUNI_BASE",
-        "LIBUNI"   => "MISSING_BASE",
+        "LIBUNI"   => "PMMERGE_BASE",
+        "PMMERGE"  => "MISSING_BASE",
         _          => "?",
     }
 }
@@ -382,7 +385,8 @@ fn resolve_const(name: &str) -> u32 {
         "EGL_BASE"      => 34816,
         "GLESV2_BASE"   => 35840,
         "LIBUNI_BASE"   => 36864,
-        "MISSING_BASE"  => 37888,
+        "PMMERGE_BASE"  => 37888,
+        "MISSING_BASE"  => 44032,
         other => other.parse().unwrap_or(0),
     }
 }
@@ -490,7 +494,7 @@ fn cmd_check(entries: &[OrdEntry], trace_path: &Path) -> bool {
     // Excludes PMWIN, PMGPI, SESMGR which return "?" and use sub-dispatchers.
     let trace_covered_modules = [
         "DOSCALLS", "QUECALLS", "KBDCALLS", "VIOCALLS", "SESMGR", "NLS", "MSG", "MDM", "UCONV",
-        "SO32DLL", "TCP32DLL", "MOUCALLS", "PMSHAPI", "HELPMGR", "PMSPL", "PMCTLS", "WARPINE", "PMDRAG", "SOM", "REXX", "REXXAPI", "PMWP", "TCPIP64", "TCPIP32", "OS2IM",
+        "SO32DLL", "TCP32DLL", "MOUCALLS", "PMSHAPI", "HELPMGR", "PMSPL", "PMCTLS", "WARPINE", "PMDRAG", "SOM", "REXX", "REXXAPI", "PMWP", "TCPIP64", "TCPIP32", "OS2IM", "PMMERGE",
     ];
     let def_in_trace: Vec<&OrdEntry> = entries
         .iter()
@@ -1292,7 +1296,7 @@ fn cmd_check_headers(entries: &[OrdEntry], include_dir: &Path, src_dir: &Path) -
     }
     let declared: std::collections::HashSet<&str> = decls.iter().map(|d| d.name.as_str()).collect();
     let covered_modules = ["DOSCALLS", "QUECALLS", "VIOCALLS", "KBDCALLS", "MOUCALLS", "PMWIN", "PMGPI",
-                           "PMSHAPI", "PMCTLS", "HELPMGR", "PMSPL", "PMDRAG", "OS2IM"];
+                           "PMSHAPI", "PMCTLS", "HELPMGR", "PMSPL", "PMDRAG", "OS2IM", "PMMERGE"];
     let missing = entries.iter()
         .filter(|e| covered_modules.contains(&e.module.as_str()) && !declared.contains(e.name.as_str()))
         .count();
@@ -1661,7 +1665,8 @@ mod tests {
         assert_eq!(module_upper("OPENGL"),    34816); // EGL_BASE
         assert_eq!(module_upper("EGL"),       35840); // GLESV2_BASE
         assert_eq!(module_upper("GLESV2"),    36864); // LIBUNI_BASE
-        assert_eq!(module_upper("LIBUNI"),    MISSING_BASE);
+        assert_eq!(module_upper("LIBUNI"),    37888); // PMMERGE_BASE
+        assert_eq!(module_upper("PMMERGE"),   MISSING_BASE);
     }
 
     #[test]
@@ -1753,7 +1758,8 @@ mod tests {
         assert_eq!(upper_const("OPENGL"),    "EGL_BASE");
         assert_eq!(upper_const("EGL"),       "GLESV2_BASE");
         assert_eq!(upper_const("GLESV2"),    "LIBUNI_BASE");
-        assert_eq!(upper_const("LIBUNI"),    "MISSING_BASE");
+        assert_eq!(upper_const("LIBUNI"),    "PMMERGE_BASE");
+        assert_eq!(upper_const("PMMERGE"),   "MISSING_BASE");
     }
 
     #[test]

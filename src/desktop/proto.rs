@@ -49,7 +49,7 @@
 /// `HostNote::user` of 64 bits, ADR-0246; 50 `PostQueue`, and `Clip` in
 /// place of the calls of 28, 33 and 34, ADR-0249; 51 `DragLook` and
 /// `StrGive`, ADR-0249).
-pub const PROTOCOL_VERSION: u32 = 52;
+pub const PROTOCOL_VERSION: u32 = 53;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -186,6 +186,10 @@ pub const MAX_SWITCHES: usize = 256;
 /// The session's system colour table (ADR-0154): its `SYSCLR_CSYSCOLORS`
 /// entries, the most index–colour pairs a change carries.
 pub const SYS_COLORS: usize = crate::loader::constants::SYSCLR_CSYSCOLORS as usize;
+/// A control colour: the type of control, the colour's index and its value.
+pub type ControlColor = (u32, u32, u32);
+/// The most control colours there are: 20 types with 49 indexes.
+pub const CONTROL_COLORS: usize = 20 * 49;
 
 /// Longest window class name, in bytes.
 pub const MAX_NAME: usize = 256;
@@ -694,6 +698,9 @@ pub enum ClientMsg {
     /// (ADR-0154): `options` as it gave them (`LCOL_RESET` first), then
     /// each changed `(SYSCLR_* index, RGB)`, at most [`SYS_COLORS`].
     SysColors { options: u32, pairs: Vec<(i32, u32)> },
+    /// `WinSetControlColors` changed the session's: at most
+    /// [`CONTROL_COLORS`], `CCV_DEFAULT` taking one away.
+    ControlColors(Vec<ControlColor>),
     /// `WrpSetSessionLocale`: the session's new
     /// locale for the other programs, as `Said`'s text (ADR-0233; at most
     /// [`MAX_NAME`] bytes, which are `MAX_SAID`).
@@ -881,6 +888,8 @@ pub enum ServerMsg {
     /// them, from `SYSCLR_SHADOWHILITEBGND` on; `options` those of the
     /// change, for `WM_SYSCOLORCHANGE`.
     SysColors { options: u32, colors: Vec<u32> },
+    /// The session's control colours, all that are set.
+    ControlColors(Vec<ControlColor>),
     /// The session's locale changed: the program's formats follow.
     Locale { said: String },
     /// One of this program's notifications on the host (ADR-0171
@@ -942,6 +951,11 @@ impl Writer {
         let b = if b.len() > max { &[][..] } else { b };
         self.u32(b.len() as u32);
         self.0.extend_from_slice(b);
+    }
+    pub(super) fn control_colors(&mut self, colors: &[ControlColor]) {
+        let colors = &colors[..colors.len().min(CONTROL_COLORS)];
+        self.u16(colors.len() as u16);
+        for &(cct, cci, value) in colors { self.u32(cct); self.u32(cci); self.u32(value); }
     }
     fn compose_detail(&mut self, d: &ComposeDetail) {
         let parts = &d.parts[..d.parts.len().min(MAX_PARTS_COMPOSED)];
@@ -1206,6 +1220,9 @@ impl<'a> Reader<'a> {
         let n = self.u16()? as usize;
         if n > max { return Err(DecodeError::TooMany); }
         Ok(n)
+    }
+    pub(super) fn control_colors(&mut self) -> Result<Vec<ControlColor>, DecodeError> {
+        (0..self.count(CONTROL_COLORS)?).map(|_| Ok((self.u32()?, self.u32()?, self.u32()?))).collect()
     }
     fn compose_detail(&mut self) -> Result<ComposeDetail, DecodeError> {
         let mut parts = Vec::new();
@@ -1483,6 +1500,7 @@ mod tag {
     pub const INPUT_METHOD: u16 = 22;
     pub const UNREAD: u16 = 23;
     pub const SHOW_PROCESSES: u16 = 24;
+    pub const CONTROL_COLORS: u16 = 25;
 
     pub const WELCOME: u16 = 100;
     pub const INPUT: u16 = 101;
@@ -1506,6 +1524,7 @@ mod tag {
     pub const CLOSE_WINDOWS: u16 = 119;
     pub const S_SYSTEM_MODAL: u16 = 120;
     pub const S_SYSTEM_MODAL_ENDED: u16 = 121;
+    pub const S_CONTROL_COLORS: u16 = 122;
 
     pub const CALL_POST: u8 = 1;
     pub const CALL_DESCRIBE: u8 = 2;
@@ -1634,6 +1653,7 @@ impl ClientMsg {
                 w.u16(pairs.len() as u16);
                 for &(clr, rgb) in pairs { w.i32(clr); w.u32(rgb); }
             }
+            ClientMsg::ControlColors(colors) => { w = Writer::new(tag::CONTROL_COLORS); w.control_colors(colors); }
             ClientMsg::Locale { said } => { w = Writer::new(tag::LOCALE); w.text_max(said, MAX_NAME); }
             ClientMsg::Confine => w = Writer::new(tag::CONFINE),
             ClientMsg::SystemModal { frame, window } => { w = Writer::new(tag::SYSTEM_MODAL); w.u32(*frame); w.u32(*window); }
@@ -1702,6 +1722,7 @@ impl ClientMsg {
                 let pairs = (0..n).map(|_| Ok((r.i32()?, r.u32()?))).collect::<Result<_, _>>()?;
                 ClientMsg::SysColors { options, pairs }
             }
+            tag::CONTROL_COLORS => ClientMsg::ControlColors(r.control_colors()?),
             tag::LOCALE => ClientMsg::Locale { said: r.text_max(MAX_NAME)? },
             tag::CONFINE => ClientMsg::Confine,
             tag::SYSTEM_MODAL => ClientMsg::SystemModal { frame: r.u32()?, window: r.u32()? },
@@ -1808,6 +1829,7 @@ impl ServerMsg {
                 w.u16(colors.len() as u16);
                 for &rgb in colors { w.u32(rgb); }
             }
+            ServerMsg::ControlColors(colors) => { w = Writer::new(tag::S_CONTROL_COLORS); w.control_colors(colors); }
             ServerMsg::Locale { said } => { w = Writer::new(tag::S_LOCALE); w.text_max(said, MAX_NAME); }
             ServerMsg::HostNote { hwnd, user, kind, value } => {
                 w = Writer::new(tag::HOST_NOTE);
@@ -1876,6 +1898,7 @@ impl ServerMsg {
                 ServerMsg::SysColors { options, colors }
             }
             tag::HOST_NOTE => ServerMsg::HostNote { hwnd: r.u32()?, user: r.u64()?, kind: r.u16()?, value: r.u16()? },
+            tag::S_CONTROL_COLORS => ServerMsg::ControlColors(r.control_colors()?),
             tag::S_LOCALE => ServerMsg::Locale { said: r.text_max(MAX_NAME)? },
             other => return Err(DecodeError::UnknownTag(other)),
         };
@@ -1984,6 +2007,7 @@ mod tests {
             ClientMsg::Answer { id: 8, reply: WinReply::Value(9) },
             ClientMsg::SysColors { options: 0, pairs: vec![(1, 0x40_5060), (-3, 0x00FF_FFFF)] },
             ClientMsg::SysColors { options: 1, pairs: Vec::new() },
+            ClientMsg::ControlColors(vec![(4, 3, 0x00FF_0000), (20, 49, -127i32 as u32)]),
             ClientMsg::Locale { said: "COUNTRY=JP;LANG=zh_TW".into() },
             ClientMsg::Answer { id: 9, reply: WinReply::Info(Box::new(info())) },
             ClientMsg::Answer { id: 10, reply: WinReply::Handles(vec![0x20_1000, 0x20_1001]) },
@@ -2032,6 +2056,8 @@ mod tests {
             ServerMsg::WorkArea { x: 0, y: 24, width: 640, height: 456, taskbar: 0x20_1000 },
             ServerMsg::SwitchChanged,
             ServerMsg::SysColors { options: 1, colors: (0..SYS_COLORS as u32).collect() },
+            ServerMsg::ControlColors(vec![(1, 1, 5)]),
+            ServerMsg::ControlColors(Vec::new()),
             ServerMsg::HostNote { hwnd: 0x8000_0002, user: 9 << 40, kind: 2, value: 1 },
             ServerMsg::Locale { said: "COUNTRY=JP;LANG=zh_TW".into() },
         ]

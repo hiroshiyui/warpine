@@ -175,7 +175,7 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
          "mp1 a 64-bit WNDPARAMS in Warpine's memory", PM, "WinSetWindowText sends a 64-bit WNDPARAMS, refused by the procedure"),
     made("WM_CALCFRAMERECT to a subclassed frame", ("pm_frame.rs", "self.mparam_of(prcl)"), "mp1 the program's own RECTL, whole",
          PM, "WinCalcFrameRect through a subclass, its rectangle past 4 GB"),
-    made("WM_PRESPARAMCHANGED", ("pm_presparam.rs", "WM_PRESPARAMCHANGED, id, 0"), "the parameter's id",
+    made("WM_PRESPARAMCHANGED", ("pm_presparam.rs", "(h, pfn, WM_PRESPARAMCHANGED, id)"), "the parameter's id",
          CALLIN, "WinSetPresParam tells the window: WM_PRESPARAMCHANGED with the parameter's id"),
     made("WM_QUERYTRACKINFO", ("pm_track.rs", "WM_QUERYTRACKINFO"), "mp2 a TRACKINFO in Warpine's memory",
          INPUT, "WM_QUERYTRACKINFO with its TRACKINFO"),
@@ -184,6 +184,7 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
     shared("WM_HITTEST from another program", ("pm_remote.rs", "fn hit_test_chain"), "values", VALUES),
     shared("a format rectangle's WM_CONTROL", ("pm_controls.rs", "CallStep::send"), "values", VALUES),
     shared("a focus change's WM_FOCUSCHANGE, WM_SETFOCUS, WM_SETSELECTION and WM_ACTIVATE", ("pm_focus.rs", "CallStep::send"), "values", VALUES),
+    shared("WM_CTLCOLORCHANGE and the windows told of a colour or a parameter", ("pm_ctlcolor.rs", "CallStep::send"), "values", VALUES),
     shared("a control's WM_CONTROL", ("pm_notice.rs", "CallStep::send"), "values", VALUES),
     shared("a dialog's WM_MATCHMNEMONIC, BM_CLICK and BM_SETCHECK to the program's controls", ("pm_dialog.rs", "CallStep::send"),
            "values", VALUES),
@@ -565,7 +566,7 @@ mod tests {
         // (code review: cutting at the first test-only item saw none in
         // six of them).
         assert!(seen >= 20, "{seen} modules seen building a call step");
-        for file in ["vcpu.rs", "module_load.rs", "pm_frame.rs", "pm_presparam.rs", "pm_controls.rs"] {
+        for file in ["vcpu.rs", "module_load.rs", "pm_frame.rs", "pm_ctlcolor.rs", "pm_controls.rs"] {
             let text = source(file);
             assert!(BUILDERS.iter().any(|b| before_tests(&text).contains(b)), "{file}: its call steps are not seen");
         }
@@ -577,7 +578,7 @@ mod tests {
     fn the_kinds_stand_as_counted() {
         let count = |f: fn(&We) -> bool| CALLS_IN.iter().filter(|r| f(&r.we)).count();
         assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 89);
-        assert_eq!(count(|w| matches!(w, We::Made(Check::Shared(_)))), 11);
+        assert_eq!(count(|w| matches!(w, We::Made(Check::Shared(_)))), 12);
         assert_eq!(count(|w| matches!(w, We::Refused(_))), 7);
         assert_eq!(count(|w| matches!(w, We::NotReached(_))), 2);
     }

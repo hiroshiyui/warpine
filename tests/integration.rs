@@ -4566,7 +4566,7 @@ const WE_AREA_GAPS: &str = "tests/we_area_gaps.txt";
 /// (its calls.inc, which `loader::we_places` writes; a call that becomes
 /// native joins it, and these counts with it).
 const WE_PLACES_DOS_CALLS: usize = 206;
-const WE_PLACES_PM_CALLS: usize = 302;
+const WE_PLACES_PM_CALLS: usize = 304;
 
 /// The resources of a classic OS/2 .res file, by (type, name): memory
 /// flags and data.
@@ -9357,6 +9357,13 @@ fn gui_pm_over_test_paints_over_what_is_gone() {
 #[test]
 fn gui_pm_place_test_asks_and_tells_the_windows() {
     assert_scripted_checks_pass("samples/pm_place_test/pm_place_test.exe", "pm_place_test", 44, "15000 quit\n");
+}
+
+/// pm_ctlcolor_test (ADR-0249): the colours of controls, for the application
+/// and globally, and WM_CTLCOLORCHANGE.
+#[test]
+fn gui_pm_ctlcolor_test_sets_the_colours_of_controls() {
+    assert_scripted_checks_pass("samples/pm_ctlcolor_test/pm_ctlcolor_test.exe", "pm_ctlcolor_test", 28, "15000 quit\n");
 }
 
 /// pm_notice_test (ADR-0249): a control's owner hears WM_CONTROL before the

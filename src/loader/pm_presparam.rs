@@ -188,7 +188,7 @@ pub use super::pm_records::font_emphasis;
 
 /// The `*INDEX` attribute that goes with RGB colour attribute `id`, for the
 /// pairs the built-in controls use.
-fn index_attr(id: u32) -> Option<u32> {
+pub(super) fn index_attr(id: u32) -> Option<u32> {
     match id {
         PP_FOREGROUNDCOLOR => Some(PP_FOREGROUNDCOLORINDEX),
         PP_BACKGROUNDCOLOR => Some(PP_BACKGROUNDCOLORINDEX),
@@ -354,7 +354,14 @@ impl WindowManager {
 
     /// The RGB colour of `hwnd` for colour attribute `rgb_id` (or its index
     /// form), inherited unless `own_only`.
+    /// A control colour set for controls such as it (`pm_ctlcolor.rs`)
+    /// counts where there is no such parameter.
     pub fn pres_color(&self, hwnd: u32, rgb_id: u32, own_only: bool) -> Option<u32> {
+        self.pres_param_color(hwnd, rgb_id, own_only).or_else(|| self.control_color(hwnd, rgb_id))
+    }
+
+    /// The same, of the presentation parameters only.
+    pub(super) fn pres_param_color(&self, hwnd: u32, rgb_id: u32, own_only: bool) -> Option<u32> {
         let flags = QPF_ID2COLORINDEX | if own_only { QPF_NOINHERIT } else { 0 };
         let (_, v) = self.query_pres_param(hwnd, rgb_id, index_attr(rgb_id).unwrap_or(0), flags)?;
         le_u32(&v).map(|rgb| rgb & 0x00FF_FFFF)
@@ -479,28 +486,9 @@ impl Loader {
     /// `WM_PRESPARAMCHANGED(id)` for the windows `told` (window, procedure):
     /// sent before the call returns `ret`, as the Reference describes, to
     /// another thread's windows too as a send across threads (round five
-    /// P6, as `WinSetFocus` sends `WM_SETFOCUS`); a window without a queue
-    /// (being made or gone) is posted to.
+    /// P6, as `WinSetFocus` sends `WM_SETFOCUS`).
     fn pres_param_changed(&self, tid: u32, id: u32, told: Vec<(u32, u32)>, ret: u32) -> ApiResult {
-        let mut steps = Vec::new();
-        let mut across = false;
-        {
-            let wm = self.shared.window_mgr.lock_or_recover();
-            let own = wm.tid_to_hmq.get(&tid).copied();
-            for (h, pfn) in told {
-                let queue = wm.find_hmq_for_hwnd(h);
-                if pfn != 0 && queue.is_some() {
-                    across |= queue != own;
-                    steps.push(super::pm_hook::CallStep::send(pfn, h, WM_PRESPARAMCHANGED, id, 0));
-                } else {
-                    wm.post_msg(h, WM_PRESPARAMCHANGED, id, 0);
-                }
-            }
-        }
-        if steps.is_empty() { return ApiResult::Normal(ret); }
-        let mut chain = super::pm_hook::CallChain::new(tid, steps, false, super::pm_hook::ChainThen::Return(ret));
-        chain.inter_thread_send = across;
-        self.start_chain(chain)
+        self.tell_windows(tid, told.into_iter().map(|(h, pfn)| (h, pfn, WM_PRESPARAMCHANGED, id)).collect(), ret)
     }
 
     /// WinQueryPresParam(HWND hwnd, ULONG id1, ULONG id2, PULONG pulId,

@@ -62,7 +62,7 @@ pub const SS_AUTOSIZE: u32 = 0x0040;
 
 /// The bits of the style that hold the `SS_*` kind (the kinds run from 1 to
 /// `SS_SYSICON`; `SS_AUTOSIZE` and the `DT_*` bits lie above).
-const SS_KIND_MASK: u32 = 0x003F;
+pub(super) const SS_KIND_MASK: u32 = 0x003F;
 /// Grey of `DT_HALFTONE` text.
 const HALFTONE_TEXT_COLOR: u32 = 0x0080_8080;
 /// The 50 % checkerboard of the halftone styles.

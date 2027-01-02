@@ -67,7 +67,7 @@ pub(crate) struct Watched {
 /// PM's modules whose calls are in the registry: what they leave for
 /// `WinGetLastError` is looked at after each. PMWIN's and PMGPI's
 /// sub-dispatchers look at theirs themselves ([`super::Loader::pm_checked`]).
-const PM_MODULES: [&str; 5] = ["PMCTLS", "PMSHAPI", "PMSPL", "PMDRAG", "HELPMGR"];
+const PM_MODULES: [&str; 6] = ["PMCTLS", "PMMERGE", "PMSHAPI", "PMSPL", "PMDRAG", "HELPMGR"];
 
 /// The text console's modules: their calls are not in the registry.
 const CONSOLE_MODULES: [&str; 3] = ["VIOCALLS", "KBDCALLS", "MOUCALLS"];
@@ -310,7 +310,7 @@ mod tests {
                           [B]\nlike = \"A\"\nERROR_Y = \"own (a_test): there\"\n";
 
     /// The modules in the registry, besides the kernel's, whose stable calls have their tables.
-    const COVERED: [&str; 9] = ["HELPMGR", "PMCTLS", "PMDRAG", "PMSHAPI", "PMSPL", "SO32DLL", "TCP32DLL", "TCPIP32", "TCPIP64"];
+    const COVERED: [&str; 10] = ["HELPMGR", "PMCTLS", "PMDRAG", "PMMERGE", "PMSHAPI", "PMSPL", "SO32DLL", "TCP32DLL", "TCPIP32", "TCPIP64"];
 
     #[test]
     fn gpis_calls_have_their_own_errors_for_all() {

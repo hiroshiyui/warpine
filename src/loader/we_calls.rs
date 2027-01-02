@@ -1171,7 +1171,9 @@ pub(super) static WE_CALLS: &[WeCall] = &[
     WeCall { module: "OS2IM", name: "ImQueryDefaultIME", ordinal: 31891, args: 2, pointers: 0b0010, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, strings: 0b0000, buffers: &[], fixed: &[(1, 4, true)], result: WeResult::Plain, refused: WeRefused::Code },
     WeCall { module: "OS2IM", name: "ImSetDefaultIME", ordinal: 31892, args: 2, pointers: 0b0000, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, strings: 0b0000, buffers: &[], fixed: &[], result: WeResult::Plain, refused: WeRefused::Code },
     WeCall { module: "OS2IM", name: "ImGetStatusString", ordinal: 31893, args: 4, pointers: 0b1100, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, strings: 0b0000, buffers: &[], fixed: &[(3, 4, true)], result: WeResult::Plain, refused: WeRefused::Code },
+    WeCall { module: "PMMERGE", name: "WinQueryControlColors", ordinal: 43358, args: 5, pointers: 0b10000, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, strings: 0b0000, buffers: &[], fixed: &[(4, 8, true)], result: WeResult::Signed, refused: WeRefused::PmFailure },
+    WeCall { module: "PMMERGE", name: "WinSetControlColors", ordinal: 43359, args: 5, pointers: 0b10000, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, strings: 0b0000, buffers: &[], fixed: &[(4, 8, true)], result: WeResult::Signed, refused: WeRefused::PmFailure },
 ];
 
 /// The modules whose calls fail as PM's do (0 with the PM error set).
-pub(super) const PM_FAILURE_MODULES: &[&str] = &["PMWIN", "PMGPI", "PMSHAPI", "HELPMGR", "PMSPL", "PMCTLS", "PMDRAG", "PMWP"];
+pub(super) const PM_FAILURE_MODULES: &[&str] = &["PMWIN", "PMGPI", "PMSHAPI", "HELPMGR", "PMSPL", "PMCTLS", "PMDRAG", "PMWP", "PMMERGE"];

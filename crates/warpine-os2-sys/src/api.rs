@@ -4928,6 +4928,31 @@ unsafe extern "C" {
     pub fn WinRemovePresParam(hwnd: HWND, id: ULONG) -> BOOL;
 }
 
+#[repr(C, packed(2))]
+#[derive(Clone, Copy)]
+pub struct _CTLCOLOR {
+    pub clrIndex: LONG,
+    pub clrValue: LONG,
+}
+const _: () = {
+    assert!(size_of::<_CTLCOLOR>() == 8);
+    assert!(align_of::<_CTLCOLOR>() == 2);
+    assert!(offset_of!(_CTLCOLOR, clrIndex) == 0);
+    assert!(offset_of!(_CTLCOLOR, clrValue) == 4);
+};
+
+pub type CTLCOLOR = _CTLCOLOR;
+
+pub type PCTLCOLOR = *mut _CTLCOLOR;
+
+unsafe extern "C" {
+    pub fn WinQueryControlColors(hwnd: HWND, clrType: LONG, fCtlColor: ULONG, cCtlColor: ULONG, pCtlColor: PCTLCOLOR) -> LONG;
+}
+
+unsafe extern "C" {
+    pub fn WinSetControlColors(hwnd: HWND, clrType: LONG, fCtlColor: ULONG, cCtlColor: ULONG, pCtlColor: PCTLCOLOR) -> LONG;
+}
+
 unsafe extern "C" {
     pub fn WinFlashWindow(hwndFrame: HWND, fFlash: BOOL) -> BOOL;
 }
@@ -14192,6 +14217,7 @@ pub const WM_SIZECLIPBOARD: ULONG = 0x64;
 pub const WM_HSCROLLCLIPBOARD: ULONG = 0x65;
 pub const WM_VSCROLLCLIPBOARD: ULONG = 0x66;
 pub const WM_DRAWCLIPBOARD: ULONG = 0x67;
+pub const WM_CTLCOLORCHANGE: ULONG = 0x129;
 pub const WM_USER: ULONG = 0x1000;
 pub const WS_VISIBLE: ULONG = 0x80000000;
 pub const WS_DISABLED: ULONG = 0x40000000;
@@ -14907,6 +14933,84 @@ pub const WPM_PRESPARAMS: ULONG = 0x4;
 pub const WPM_CCHTEXT: ULONG = 0x8;
 pub const WPM_CBCTLDATA: ULONG = 0x10;
 pub const WPM_CBPRESPARAMS: ULONG = 0x20;
+pub const CCT_STATIC: ULONG = 1;
+pub const CCT_STATICTEXT: ULONG = 2;
+pub const CCT_GROUPBOX: ULONG = 3;
+pub const CCT_PUSHBUTTON: ULONG = 4;
+pub const CCT_CHECKBOX: ULONG = 5;
+pub const CCT_RADIOBUTTON: ULONG = 6;
+pub const CCT_ENTRYFIELD: ULONG = 7;
+pub const CCT_LISTBOX: ULONG = 8;
+pub const CCT_COMBOBOX: ULONG = 9;
+pub const CCT_SCROLLBAR: ULONG = 10;
+pub const CCT_FRAME: ULONG = 11;
+pub const CCT_MENU: ULONG = 12;
+pub const CCT_TITLEBAR: ULONG = 13;
+pub const CCT_SPINBUTTON: ULONG = 14;
+pub const CCT_SLIDER: ULONG = 15;
+pub const CCT_CIRCULARSLIDER: ULONG = 16;
+pub const CCT_VALUESET: ULONG = 17;
+pub const CCT_MLE: ULONG = 18;
+pub const CCT_CONTAINER: ULONG = 19;
+pub const CCT_NOTEBOOK: ULONG = 20;
+pub const CCT_MAXTYPE: ULONG = 20;
+pub const CCI_FOREGROUND: ULONG = 1;
+pub const CCI_FOREGROUNDREADONLY: ULONG = 2;
+pub const CCI_BACKGROUND: ULONG = 3;
+pub const CCI_BACKGROUNDDIALOG: ULONG = 4;
+pub const CCI_DISABLEDFOREGROUND: ULONG = 5;
+pub const CCI_DISABLEDFOREGROUNDREADONLY: ULONG = 6;
+pub const CCI_DISABLEDBACKGROUND: ULONG = 7;
+pub const CCI_DISABLEDBACKGROUNDDIALOG: ULONG = 8;
+pub const CCI_HIGHLIGHTFOREGROUND: ULONG = 9;
+pub const CCI_HIGHLIGHTBACKGROUND: ULONG = 10;
+pub const CCI_HIGHLIGHTBACKGROUNDDIALOG: ULONG = 11;
+pub const CCI_INACTIVEFOREGROUND: ULONG = 12;
+pub const CCI_INACTIVEFOREGROUNDDIALOG: ULONG = 13;
+pub const CCI_INACTIVEBACKGROUND: ULONG = 14;
+pub const CCI_INACTIVEBACKGROUNDTEXT: ULONG = 15;
+pub const CCI_ACTIVEFOREGROUND: ULONG = 16;
+pub const CCI_ACTIVEFOREGROUNDDIALOG: ULONG = 17;
+pub const CCI_ACTIVEBACKGROUND: ULONG = 18;
+pub const CCI_ACTIVEBACKGROUNDTEXT: ULONG = 19;
+pub const CCI_PAGEBACKGROUND: ULONG = 20;
+pub const CCI_PAGEFOREGROUND: ULONG = 21;
+pub const CCI_FIELDBACKGROUND: ULONG = 22;
+pub const CCI_BORDER: ULONG = 23;
+pub const CCI_BORDERLIGHT: ULONG = 24;
+pub const CCI_BORDERDARK: ULONG = 25;
+pub const CCI_BORDER2: ULONG = 26;
+pub const CCI_BORDER2LIGHT: ULONG = 27;
+pub const CCI_BORDER2DARK: ULONG = 28;
+pub const CCI_BORDERDEFAULT: ULONG = 29;
+pub const CCI_BUTTONBACKGROUND: ULONG = 30;
+pub const CCI_BUTTONFOREGROUND: ULONG = 31;
+pub const CCI_BUTTONBORDERLIGHT: ULONG = 32;
+pub const CCI_BUTTONBORDERDARK: ULONG = 33;
+pub const CCI_ARROW: ULONG = 34;
+pub const CCI_DISABLEDARROW: ULONG = 35;
+pub const CCI_ARROWBORDERLIGHT: ULONG = 36;
+pub const CCI_ARROWBORDERDARK: ULONG = 37;
+pub const CCI_CHECKLIGHT: ULONG = 38;
+pub const CCI_CHECKMIDDLE: ULONG = 39;
+pub const CCI_CHECKDARK: ULONG = 40;
+pub const CCI_ICONFOREGROUND: ULONG = 41;
+pub const CCI_ICONBACKGROUND: ULONG = 42;
+pub const CCI_ICONBACKGROUNDDESKTOP: ULONG = 43;
+pub const CCI_ICONHILITEFOREGROUND: ULONG = 44;
+pub const CCI_ICONHILITEBACKGROUND: ULONG = 45;
+pub const CCI_MAJORTABFOREGROUND: ULONG = 46;
+pub const CCI_MAJORTABBACKGROUND: ULONG = 47;
+pub const CCI_MINORTABFOREGROUND: ULONG = 48;
+pub const CCI_MINORTABBACKGROUND: ULONG = 49;
+pub const CCI_MAXINDEX: ULONG = 49;
+pub const CCF_GLOBAL: ULONG = 0x0;
+pub const CCF_APPLICATION: ULONG = 0x1;
+pub const CCF_COUNTCOLORS: ULONG = 0x10;
+pub const CCF_ALLCOLORS: ULONG = 0x20;
+pub const CCV_NOTFOUND: LONG = -125;
+pub const CCV_IGNORE: LONG = -126;
+pub const CCV_DEFAULT: LONG = -127;
 pub const FC_NOSETFOCUS: ULONG = 0x1;
 pub const FC_NOBRINGTOTOP: ULONG = 1;
 pub const FC_NOLOSEFOCUS: ULONG = 0x2;

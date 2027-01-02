@@ -13,7 +13,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use super::proto::{DecodeError, Reader, SwitchEntry, Writer, MAX_NAME, MAX_SWITCHES, SYS_COLORS};
+use super::proto::{ControlColor, DecodeError, Reader, SwitchEntry, Writer, MAX_NAME, MAX_SWITCHES, SYS_COLORS};
 use crate::loader::pm_types::{handle_slot, MAX_HANDLE_SLOTS};
 
 /// The record's file in the services directory.
@@ -29,7 +29,7 @@ const MAX_SIDE: u32 = 16_384;
 /// wait should it be a pipe.
 const NO_FOLLOW: i32 = 0o400000 | 0o4000;
 /// First bytes of a record, its layout's version in the last.
-const MAGIC: u32 = 0x5344_5706;
+const MAGIC: u32 = 0x5344_5707;
 /// The largest record kept or read; a session with more in its tables has
 /// none, and its programs end with the server (Warpine's own).
 pub const MAX_STATE: usize = 8 * 1024 * 1024;
@@ -111,6 +111,8 @@ pub struct SessionState {
     pub locale: Option<String>,
     /// The system colours, when not the default ones.
     pub colors: Option<Vec<u32>>,
+    /// The control colours set.
+    pub control_colors: Vec<ControlColor>,
     /// The last serial of the clipboard's data.
     pub clipboard: u32,
     pub clients: Vec<Known>,
@@ -180,6 +182,7 @@ impl SessionState {
         if let Some(l) = &self.locale { w.text_max(l, MAX_NAME); }
         w.bool(self.colors.is_some());
         for c in self.colors.iter().flatten() { w.u32(*c); }
+        w.control_colors(&self.control_colors);
         w.u32(self.clipboard);
         w.u32(self.clients.len() as u32);
         for c in &self.clients {
@@ -241,6 +244,7 @@ impl SessionState {
         if r.bool()? {
             s.colors = Some((0..SYS_COLORS).map(|_| r.u32()).collect::<Result<_, _>>()?);
         }
+        s.control_colors = r.control_colors()?;
         s.clipboard = r.u32()?;
         let mut slots = HashSet::new();
         for _ in 0..count(&mut r, MAX_HANDLE_SLOTS as usize)? {
@@ -315,7 +319,7 @@ mod tests {
         let frame = |slot: u32, n: u32| super::super::proto::slot_address(slot) | n;
         SessionState {
             deaths: vec![5_000, 9_000], script_began: 4_000, scale: (1500, 1000), size: (1280, 900), locale: Some("COUNTRY=JP;LANG=zh_TW".into()),
-            colors: Some((0..SYS_COLORS as u32).collect()), clipboard: 7,
+            colors: Some((0..SYS_COLORS as u32).collect()), control_colors: vec![(4, 3, 7)], clipboard: 7,
             clients: vec![Known { slot: 0, pid: 100, start: 77, confined: false, namespace: Some((4, 1)) },
                           Known { slot: 3, pid: 101, start: 78, confined: true, namespace: Some((4, 9)) },
                           Known { slot: 5, pid: 102, start: 79, confined: true, namespace: None }],

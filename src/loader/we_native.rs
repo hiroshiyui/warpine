@@ -305,6 +305,11 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
     // program's width, its pointers the buffer's own addresses (stage 5b).
     WeNative { module: "PMWP", name: "WinEnumObjectClasses",
                handler: |l, _v, _i, a| ApiResult::Normal(l.win_enum_object_classes_at(GuestPtr::wide(a[0]), GuestPtr::wide(a[1]))) },
+    // The colours of controls: an array of CTLCOLOR, two LONGs each.
+    WeNative { module: "PMMERGE", name: "WinQueryControlColors",
+               handler: |l, _v, i, a| l.win_query_control_colors(i, [0, 1, 2, 3].map(|n| value(a[n])), GuestPtr::wide(a[4])) },
+    WeNative { module: "PMMERGE", name: "WinSetControlColors",
+               handler: |l, _v, i, a| l.win_set_control_colors(i, [0, 1, 2, 3].map(|n| value(a[n])), GuestPtr::wide(a[4])) },
     // The spooler's queries (`pmspl.rs`, ADR-0238): records at the program's
     // width, with pointers into its own buffer.
     // SplEnum…(pszComputerName, ulLevel, pBuf, cbBuf, pcReturned, pcTotal, pcbNeeded, pReserved).
@@ -903,7 +908,7 @@ mod tests {
             let c = crate::loader::we_calls::WE_CALLS.iter().find(|c| c.module == n.module && c.name == n.name).expect(n.name);
             // A native call of another kind says first how it answers.
             // (UCONV's calls answer an `int`, a ULS code, 0 for success.)
-            let plain = c.result == WeResult::Plain || (c.result == WeResult::Signed && c.module == "UCONV");
+            let plain = c.result == WeResult::Plain || (c.result == WeResult::Signed && matches!(c.module, "UCONV" | "PMMERGE"));
             // (A PM call answers FALSE.)
             let pm = c.refused == WeRefused::PmFailure;
             assert!((pm || c.refused == WeRefused::Code) && plain && c.narrow_values | c.mparams == 0, "{}", n.name);

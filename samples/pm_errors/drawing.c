@@ -111,6 +111,13 @@ static void looks(void)
     P(WinQueryCursorInfo, PMERR_INVALID_HWND, "no such desktop", !WinQueryCursorInfo(BAD_HWND, &info));
     P(WinQueryPresParam, PMERR_INVALID_HWND, "no such window", WinQueryPresParam(BAD_HWND, PP_FONTNAMESIZE, 0, &found, sizeof font, font, 0) == 0);
     P(WinQueryPresParam, PMERR_INVALID_FLAG, "a flag PM does not define", WinQueryPresParam(client, PP_FONTNAMESIZE, 0, &found, sizeof font, font, 0x4000) == 0);
+    CTLCOLOR ctl = { CCI_BACKGROUND, 0 };
+    P(WinQueryControlColors, PMERR_INVALID_HWND, "no such window", !WinQueryControlColors(BAD_HWND, CCT_MENU, 0, 1, &ctl));
+    P(WinQueryControlColors, PMERR_INVALID_FLAG, "a flag PM does not define", !WinQueryControlColors(client, CCT_MENU, 2, 1, &ctl));
+    P(WinQueryControlColors, PMERR_PARAMETER_OUT_OF_RANGE, "no type of control", !WinQueryControlColors(client, CCT_MAXTYPE + 1, 0, 1, &ctl));
+    P(WinSetControlColors, PMERR_INVALID_HWND, "no such window", !WinSetControlColors(BAD_HWND, CCT_MENU, 0, 1, &ctl));
+    P(WinSetControlColors, PMERR_INVALID_FLAG, "a flag PM does not define", !WinSetControlColors(client, CCT_MENU, 2, 1, &ctl));
+    P(WinSetControlColors, PMERR_PARAMETER_OUT_OF_RANGE, "no memory at the colours", !WinSetControlColors(client, CCT_MENU, 0, 1, NOWHERE));
     P(WinSetPresParam, PMERR_INVALID_HWND, "no such window", !WinSetPresParam(BAD_HWND, PP_FOREGROUNDCOLOR, sizeof colour, &colour));
     P(WinRemovePresParam, PMERR_INVALID_HWND, "no such window", !WinRemovePresParam(BAD_HWND, PP_FOREGROUNDCOLOR));
     (void)name;
@@ -129,6 +136,8 @@ void drawing(void)
 
 void drawing_without_queue(void)
 {
+    CTLCOLOR color = { CCI_BACKGROUND, CCV_DEFAULT };
+    P(WinSetControlColors, PMERR_NO_MSG_QUEUE, "no message queue", !WinSetControlColors(HWND_DESKTOP, CCT_MENU, CCF_APPLICATION, 1, &color));
     CURSORINFO info;
     P(WinCreateCursor, PMERR_NO_MSG_QUEUE, "a thread without a queue", !WinCreateCursor(client, 0, 0, 1, 1, CURSOR_SOLID, NULL));
     P(WinDestroyCursor, PMERR_NO_MSG_QUEUE, "a thread without a queue", !WinDestroyCursor(client));

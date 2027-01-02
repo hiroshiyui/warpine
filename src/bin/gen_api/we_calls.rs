@@ -129,7 +129,7 @@ pub enum RetKind {
 /// NULLHANDLE, `GPI_ERROR`: all 0) with the thread's PM error set, read by
 /// `WinGetLastError`. A refused call of theirs answers so (ADR-0188
 /// addendum 7), but for those returning an error code ([`CODE_RESULTS`]).
-pub const PM_FAILURE_MODULES: &[&str] = &["PMWIN", "PMGPI", "PMSHAPI", "HELPMGR", "PMSPL", "PMCTLS", "PMDRAG", "PMWP"];
+pub const PM_FAILURE_MODULES: &[&str] = &["PMWIN", "PMGPI", "PMSHAPI", "HELPMGR", "PMSPL", "PMCTLS", "PMDRAG", "PMWP", "PMMERGE"];
 
 /// Calls of other modules that fail as PM's do: window procedures, whose
 /// answer is an `MRESULT` that an error code would read as TRUE or an
