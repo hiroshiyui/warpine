@@ -291,14 +291,20 @@ struct Probe {
     mark: Option<CellRect>,
 }
 
-/// Where the client area was last written: the surface (by address), its
-/// height and the client's width. Rows are written again
-/// only into the same place.
-#[derive(Default, PartialEq, Eq, Clone, Copy)]
+/// Where the client area was last written: the surface, its height and the
+/// client's width. Rows are written again only into the same place. The
+/// surface is held weakly, so that a new one cannot have its address.
+#[derive(Default, Clone)]
 struct WrittenTo {
-    surface: usize,
+    surface: std::sync::Weak<std::sync::Mutex<super::surface::Surface>>,
     height: u32,
     width: usize,
+}
+
+impl PartialEq for WrittenTo {
+    fn eq(&self, other: &Self) -> bool {
+        self.surface.ptr_eq(&other.surface) && (self.height, self.width) == (other.height, other.width)
+    }
 }
 
 /// A drag with button 1 that the window itself handles.
@@ -575,7 +581,7 @@ impl VioWindow {
             // the title bar, inside the left border); PM rows count from the
             // bottom.
             let top = s.height as i32 - 1;
-            let to = WrittenTo { surface: std::sync::Arc::as_ptr(&surface) as usize, height: s.height, width: cw };
+            let to = WrittenTo { surface: std::sync::Arc::downgrade(&surface), height: s.height, width: cw };
             let same = self.written.0 == to && self.written.1.len() == self.client_px.len();
             for (r, row) in self.client_px.chunks(cw).enumerate() {
                 if same && self.written.1[r * cw..(r + 1) * cw] == *row { continue; }

@@ -57,9 +57,14 @@ pub const SOLID_LINE: u16 = 0xFFFF;
 /// (`GpiSetLineWidth`); this bounds the work per pel of a line.
 pub const MAX_STROKE_WIDTH: u32 = 32;
 
-/// Most points in one [`DrawOp::Shape`]; longer paths are cut off. Arcs
-/// are generated with far fewer.
+/// Most points a program gives for one shape: a bracket with more fails.
+/// Arcs are generated with far fewer.
 pub const MAX_SHAPE_POINTS: usize = 8192;
+
+/// Most points in one [`DrawOp::Shape`] or [`DrawOp::Figures`]; longer ones
+/// are cut off. The outline of a wide line has a polygon for each of its
+/// up to [`MAX_SHAPE_POINTS`] segments and joins.
+pub const MAX_FIGURE_POINTS: usize = 16 * MAX_SHAPE_POINTS;
 
 /// Widest boundary brush of a [`DrawOp::Figures`] (the geometric width of
 /// `GpiStrokePath`), in pels; bounds the work per pel of the outline.
@@ -253,7 +258,7 @@ pub enum DrawOp {
     /// in pels) with its points before they were rounded to pels (arcs',
     /// in PM coordinates), one list per figure: a surface at a display
     /// scale draws the shape again through these, smooth curves rather than
-    /// the pels' polygons (ADR-0159 addenda). At most [`MAX_SHAPE_POINTS`]
+    /// the pels' polygons (ADR-0159 addenda). At most [`MAX_FIGURE_POINTS`]
     /// of them are used.
     Fine { shape: Box<DrawOp>, points: Vec<Vec<(f32, f32)>> },
     /// Several figures drawn as one area (GPI areas, paths, polygons):
@@ -263,7 +268,7 @@ pub enum DrawOp {
     /// `boundary`-wide square brush covers along the outlines (0: none, and
     /// the inside leaves out the bottom and right edges), is painted with
     /// `fill`; the outlines with `stroke`. Each pel is painted once, the
-    /// stroke winning. At most [`MAX_SHAPE_POINTS`] points in all.
+    /// stroke winning. At most [`MAX_FIGURE_POINTS`] points in all.
     Figures {
         figures: Vec<(Vec<(i32, i32)>, bool)>,
         rule: Option<FillRule>,
@@ -1109,7 +1114,7 @@ impl Surface {
                     (clamp((x * h.dp).round()) as i32, clamp(((y + 1.0) * h.dp).round()) as i32 - 1)
                 }
             };
-            let mut left = MAX_SHAPE_POINTS;
+            let mut left = MAX_FIGURE_POINTS;
             for ((pts, _), e) in mapped.iter_mut().zip(exact) {
                 let take = e.len().min(left);
                 left -= take;
@@ -1659,11 +1664,11 @@ impl Surface {
         }
     }
 
-    /// The figures of a shape as used: at most [`MAX_SHAPE_POINTS`] points
+    /// The figures of a shape as used: at most [`MAX_FIGURE_POINTS`] points
     /// in all, each clamped to ±[`SHAPE_COORD_LIMIT`].
     fn shape_figures(figures: &[(&[(i32, i32)], bool)]) -> Vec<(Vec<(i32, i32)>, bool)> {
         let lim = |v: i32| v.clamp(-SHAPE_COORD_LIMIT, SHAPE_COORD_LIMIT);
-        let mut left = MAX_SHAPE_POINTS;
+        let mut left = MAX_FIGURE_POINTS;
         let mut out = Vec::new();
         for (pts, closed) in figures {
             if left == 0 { break; }
@@ -1680,7 +1685,7 @@ impl Surface {
         let reach = |w: u32| w.clamp(1, MAX_BOUNDARY_WIDTH) as i32 / 2 + 1;
         let reach = stroke.map_or(0, |s| reach(s.width.min(MAX_STROKE_WIDTH)))
             .max(if boundary > 0 { reach(boundary) } else { 0 });
-        let mut it = figures.iter().flat_map(|(p, _)| p.iter().copied()).take(MAX_SHAPE_POINTS);
+        let mut it = figures.iter().flat_map(|(p, _)| p.iter().copied()).take(MAX_FIGURE_POINTS);
         let lim = |v: i32| v.clamp(-SHAPE_COORD_LIMIT, SHAPE_COORD_LIMIT);
         let Some((x, y)) = it.next() else { return Rect::EMPTY };
         let (mut x0, mut x1, mut y0, mut y1) = (lim(x), lim(x), lim(y), lim(y));

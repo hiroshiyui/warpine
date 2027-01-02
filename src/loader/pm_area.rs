@@ -681,8 +681,12 @@ impl Loader {
             (PathUse::Outline, PathState::Defined(f, exact)) => with_exact_figures(DrawOp::Figures {
                 figures: f, rule: None, boundary: 0, fill: None, stroke: t.stroke(),
             }, exact),
-            // A modified path can only be filled or made a clip path or region.
-            (_, PathState::Stroked(..)) => return Err(PMERR_PATH_UNKNOWN),
+            // A modified path can only be filled or made a clip path or
+            // region: it is put back.
+            (_, path @ PathState::Stroked(..)) => {
+                if let Some(ps) = self.shared.window_mgr.lock_or_recover().ps_map.get_mut(&hps) { ps.path = Some(path); }
+                return Err(PMERR_PATH_UNKNOWN);
+            }
             (_, PathState::Open(_)) => unreachable!("take_path returns defined paths"),
         };
         self.draw_ps(&t, op);
@@ -1337,6 +1341,22 @@ mod tests {
         assert_eq!(last_error(&l), PMERR_INV_IN_PATH);
     }
 
+    /// Every segment of a long wide line is drawn: its outline has far more
+    /// points than the path.
+    #[test]
+    fn a_long_wide_line_is_drawn_to_its_end() {
+        let (l, _, hps) = setup();
+        gpi(&l, SET_COLOR, &[hps, CLR_RED]);
+        gpi(&l, SET_LINE_WIDTH_GEOM, &[hps, 4]);
+        gpi(&l, BEGIN_PATH, &[hps, 1]);
+        move_to(&l, hps, (10, 10));
+        for i in 0..6000 { poly_line(&l, hps, &[(10 + i % 2 * 5, 10 + i % 3)]); }
+        poly_line(&l, hps, &[(150, 80)]);
+        gpi(&l, END_PATH, &[hps]);
+        assert_eq!(gpi(&l, STROKE_PATH, &[hps, 1, 0]), GPI_OK);
+        assert_eq!(pel(&l, hps, 149, 79), CLR_RED);
+    }
+
     #[test]
     fn modified_paths_and_clip_paths() {
         let (l, _, hps) = setup();
@@ -1346,6 +1366,10 @@ mod tests {
         assert_eq!(last_error(&l), PMERR_INV_MODIFY_PATH_MODE);
         assert_eq!(gpi(&l, MODIFY_PATH, &[hps, 1, MPATH_STROKE]), 1);
         assert_eq!(gpi(&l, MODIFY_PATH, &[hps, 1, MPATH_STROKE]), 0, "only once");
+        for call in [STROKE_PATH, OUTLINE_PATH] {
+            assert_eq!(gpi(&l, call, &[hps, 1, 0]), GPI_ERROR, "it can only be filled or clip");
+            assert_eq!(last_error(&l), PMERR_PATH_UNKNOWN);
+        }
         // A modified path as a clip path: only the wide line's pels draw.
         assert_eq!(gpi(&l, SET_CLIP_PATH, &[hps, 1, SCP_WINDING | SCP_AND]), 1);
         gpi(&l, SET_COLOR, &[hps, CLR_RED]);

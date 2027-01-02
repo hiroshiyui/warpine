@@ -392,7 +392,7 @@ fn figures_drawing(figures: &[(&[(i32, i32)], bool)], exact: Option<&Vec<Vec<(f3
     };
     // The points, each moved from its pel's lower left corner by `by`.
     let moved = |by: (f32, f32)| -> Vec<Figure> {
-        let mut left = super::surface::MAX_SHAPE_POINTS;
+        let mut left = super::surface::MAX_FIGURE_POINTS;
         figures.iter().enumerate().map(|(i, (pels, closed))| {
             let points: Vec<(f32, f32)> = match exact.filter(|e| e.len() == figures.len()) {
                 Some(e) => e[i].iter().take(left).map(|&(x, y)| (x + by.0, y + by.1)).collect(),

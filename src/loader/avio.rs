@@ -386,6 +386,9 @@ impl Loader {
                 s.shown = None;
                 return;
             };
+            // A mode the program's output set (ESC[=0h) may have left the
+            // origin past the space.
+            s.origin = (s.origin.0.min(s.vio.rows.saturating_sub(1)), s.origin.1.min(s.vio.cols.saturating_sub(1)));
             let rows = (cy.max(0) as u32).div_ceil(u32::from(CELL.1)).min(u32::from(s.vio.rows - s.origin.0)) as u16;
             let cols = (cx.max(0) as u32).div_ceil(u32::from(CELL.0)).min(u32::from(s.vio.cols - s.origin.1)) as u16;
             if rows == 0 || cols == 0 { s.shown = None; return; }
@@ -439,6 +442,29 @@ mod tests {
         assert_eq!(l.vio_associate(0, a), NO_ERROR);
         assert_eq!(l.vio_destroy_ps(a), NO_ERROR);
         assert_eq!(l.vio_associate(first, b), NO_ERROR);
+    }
+
+    /// Output can set a smaller mode than the origin was given for.
+    #[test]
+    fn a_smaller_mode_moves_the_origin_into_the_space() {
+        const AT: u32 = 0x0020_0000;
+        let l = super::super::Loader::new_mock();
+        assert_eq!(l.vio_create_ps(AT, 25, 80, 0, 1, 0), NO_ERROR);
+        let h = u32::from(l.guest_read::<u16>(AT).unwrap());
+        let hdc = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            wm.set_handle_slot(1);
+            wm.register_class("App".into(), 0x1000, 0);
+            let hmq = wm.create_mq(437);
+            let hwnd = wm.create_window("App".into(), HWND_DESKTOP, hmq);
+            if let Some(w) = wm.get_window_mut(hwnd) { (w.cx, w.cy) = (100, 100); }
+            wm.open_dc(DeviceContext::Window(hwnd))
+        };
+        assert_eq!(l.vio_associate(hdc, h), NO_ERROR);
+        assert_eq!(l.vio_set_org(20, 70, h), NO_ERROR);
+        l.shared.avio.lock_or_recover().get_mut(h as u16).unwrap().vio.set_text_mode(10, 40, None);
+        l.avio_paint(h as u16);
+        assert_eq!(l.shared.avio.lock_or_recover().get(h as u16).unwrap().origin, (9, 39));
     }
 
     #[test]
