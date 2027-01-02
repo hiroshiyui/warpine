@@ -375,6 +375,8 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   integer atoms anyone's), and loses them when its last client leaves, each name only while its handle still names the same text, so uses other programs deleted and names that took the handle since are left alone (an unconfined program's stay, as in PM).
   A confined client gets the clipboard only while it is active, and again each time it becomes active. A package's process becomes active by itself only once:
   its first report of an active window within 5 s of its `Hello`, if no click or key went to another program since.
+  Once for each start of the package, however many connections it makes.
+  At most 128 connections a package and 512 for all of them; clients whose namespace is not known share one holder's limits.
   Otherwise only by the user's click or key, or another program's activating call. Warpine's choice. A refused report is answered with `Deactivate`.
   Its pointer capture and pop-up overlay go once it is neither active nor holding a button.
 
@@ -397,7 +399,8 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **General messages and styles** (ADR-0249, addendum 2027-01-02):
   - visible regions:
     what lies over a frame takes nothing from them, as each window on the desktop has its own picture; both messages come after the change; a region that moved on the screen counts as changed; `WinQueryVisibleRegion` ignores a locked window's lock;
-  - control colours: a thread's end with its message queue; a wrong index, type or value changes nothing, `CLR_ERROR` is taken; what the two calls answer; where two colours share a presentation parameter a window takes the one that holds for it; a package sets its own programs' only;
+  - control colours:
+    a thread's end with its message queue; a wrong index, type or value changes nothing, `CLR_ERROR` is taken; what the two calls answer; where two colours share a presentation parameter a window takes the one that holds for it; a package sets its own programs' only;
   - `WM_NEXTMENU`: the next menu opens at its first item, or its last one when the keys went past the beginning; without another menu the keys go round in the bar; only a frame's menu bar and system menu are entered;
   - `WM_QUERYCONVERTPOS`: an MLE answers as an entry field, a field without a cursor gives its left edge; `WM_SETHELPINFO` with 0 takes the help instance away;
   - journals: a queue's status is recorded with both words in mp2; what was played holds until another is played or the playback ends, its "since the last call" part once; a mapped button holds in the process;
@@ -476,7 +479,8 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - what `EM_SETFIRSTCHAR` shows stays until the caret or the text moves; without `ES_AUTOSCROLL` the field still follows the caret, just far enough;
   - `ES_AUTOTAB` gives the owner a Tab key when the limit is reached at the end of the text;
   - in the UTF-8 codepage a double-byte character is a wide one; what is pasted or set loses the characters an `ES_SBCS` or `ES_DBCS` field does not take, without a sound;
-  - overtyping: the Insert key is taken by the field with the focus; a line under the character to be replaced shows the mode, in an MLE too, whose page has that character selected; `EM_SETINSERTMODE` and the key set the system's mode (`SV_INSERTMODE`).
+  - overtyping:
+    the Insert key is taken by the field with the focus; a line under the character to be replaced shows the mode, in an MLE too, whose page has that character selected; `EM_SETINSERTMODE` and the key set the system's mode (`SV_INSERTMODE`).
 - **List and combination boxes** (ADR-0249, decision 7):
   - an item put at the place after the last is appended, past it is `LIT_ERROR`; NULL is an empty text; items equal in the collating order go behind those there; `LM_INSERTMULTITEMS` stops at the first text it cannot read; a search in an empty list is `LIT_NONE`;
   - `LM_SELECTITEM` to a combination box does not drop its list, against its page;
@@ -488,7 +492,8 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - `MLM_SEARCH` with a stop not after the start goes round the end, a match across it is not found; change all writes the end into `iptStart` and leaves the caret at its text;
   - Page Up and Page Down move the caret too; a word is what stands between spaces, Chinese and Japanese too; a double click ends the drag; while drawing is off, keys and clicks beep (`WA_WARNING`) and are dropped;
   - a spin button's limit of 0 is 255; zeros fill it up to its limit, at most 11; a string twice in its array keeps the index; letters pasted into a numeric one are dropped; its limits at the creation count only when low is below high, and nobody is told of them then;
-  - `MLN_MARGIN`: the margins are as wide as the text's inset, a drag that began in the text asks nothing; `MLN_SEARCHPAUSE` comes every 65536 characters, in a text past a million after every sixteenth of it; where it stopped is given far enough back for a match that began before;
+  - `MLN_MARGIN`:
+    the margins are as wide as the text's inset, a drag that began in the text asks nothing; `MLN_SEARCHPAUSE` comes every 65536 characters, in a text past a million after every sixteenth of it; where it stopped is given far enough back for a match that began before;
   - `MLM_QUERYUNDO` names the nearest of the page's operations (`MLM_INSERT` as `WM_CHAR`, an import as `MLM_PASTE`); a text above 32 MB is not kept to be undone (`MLN_UNDOOVERFLOW`); the numbers of `MLFCPBD_*`, which no public header has;
   - `SPBS_FASTSPIN` steps twice as far every two seconds; `SBS_THUMBSIZE` and `SBS_AUTOSIZE` both let `SBCDATA` give the slider's size; the parts of a disabled combination box or spin button are disabled.
 - **The system-modal window and physical input** (ADR-0249, decision 3):
@@ -1446,7 +1451,8 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   `WinQueryObject` (PMWP 252) giving a handle only while its record exists.
 - **`DrgAcceptDroppedFiles`** (2026-12-02):
   the drop messages answered before the window's procedure in a drag and before `WinDefWindowProc`'s owner forwarding; any acceptable item making the window take the drop; `DOR_NODROPOP` for `DO_LINK`; the target name used when the item has one; `DM_DRAGFILECOMPLETE` sent in one chain after the files handled up to a failure, `DM_DRAGERROR` sent at the failure and its answer awaited (2026-12-03):
-  FALSE taken as `DME_IGNORECONTINUE`, `DME_REPLACE` copying over the file at the destination, or moving there with that file put back when the move fails, and refused (`ERROR_ACCESS_DENIED`) for a file dropped where it is, a new name replacing the target name only, the same file tried at most 16 more times (`MAX_DROP_RETRIES`) and then given up, `DME_IGNOREABORT` posting `DMFL_TARGETFAIL` for the item and every later one;
+  FALSE taken as `DME_IGNORECONTINUE`, `DME_REPLACE` copying over the file at the destination, or moving there with that file put back when the move fails, and refused (`ERROR_ACCESS_DENIED`) for a file dropped where it is,
+  a new name replacing the target name only, the same file tried at most 16 more times (`MAX_DROP_RETRIES`) and then given up, `DME_IGNOREABORT` posting `DMFL_TARGETFAIL` for the item and every later one;
   `DM_ENDCONVERSATION` posted, also with `DMFL_TARGETSUCCESSFUL`; FALSE without `PMERR_*` for a bad window, `PMERR_INVALID_PARAMETERS` for another default operation; the registration kept until the program changes it.
 - **Conversations about dragged files** (ADR-0249 addendum 2027-01-02):
   `DrgDragFiles` with `fSourceRender` naming no source files, so that a target must ask (the page says only that the caller receives a `DM_RENDERFILE` for each file); `hwndSource` the caller's window and `hwndItem` the conversation's;

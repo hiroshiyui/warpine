@@ -30,7 +30,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
 use super::broker::{Broker, ClientId, Effects, Namespace};
@@ -47,6 +48,10 @@ pub const MAX_QUEUED: usize = 256;
 pub const IDLE_GRACE: Duration = Duration::from_secs(10);
 /// The most clients at once.
 pub const MAX_CLIENTS: usize = 1024;
+/// The bytes queued for one client at most: a program's outside packages,
+/// and a package's (Warpine's own; the session's memory is shared).
+const MAX_QUEUED_BYTES: usize = 8 << 20;
+const MAX_PACKAGE_QUEUED_BYTES: usize = 1 << 20;
 /// The pause after a failed accept.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 /// The events waiting for the broker at most; past it, the readers wait.
@@ -56,7 +61,7 @@ pub const MAX_EVENTS: usize = 4096;
 type Out = (Vec<u8>, Option<std::os::fd::OwnedFd>);
 
 enum Event {
-    Connected(ClientId, Arc<Conn>, SyncSender<Out>),
+    Connected(ClientId, Arc<Conn>, Outbox),
     /// A message, and the mount namespace whose descriptor came with it
     /// (`Hello`, `RegisterNamespace`; ADR-0169 step 2).
     Message(ClientId, ClientMsg, Option<Namespace>),
@@ -113,25 +118,47 @@ fn accept_loop(listener: &Listener, tx: SyncSender<Event>, ids: &std::sync::atom
     }
 }
 
+/// What waits to be written to one client.
+struct Outbox {
+    queue: SyncSender<Out>,
+    /// The bytes waiting, which the writer counts down.
+    bytes: Arc<AtomicUsize>,
+}
+
+impl Outbox {
+    /// Queue `packet`, of which at most `max` bytes may wait; false when
+    /// there is no room, or nobody writes any more.
+    fn push(&self, packet: Vec<u8>, fd: Option<std::os::fd::OwnedFd>, max: usize) -> bool {
+        let len = packet.len();
+        if self.bytes.fetch_add(len, Ordering::AcqRel).saturating_add(len) > max || self.queue.try_send((packet, fd)).is_err() {
+            self.bytes.fetch_sub(len, Ordering::AcqRel);
+            return false;
+        }
+        true
+    }
+}
+
 /// A client's writer thread; its connection and its queue. Its reader
 /// starts with `spawn_reader` once the broker knows the client.
-fn spawn_client(conn: Conn) -> (Arc<Conn>, SyncSender<Out>) {
+fn spawn_client(conn: Conn) -> (Arc<Conn>, Outbox) {
     let conn = Arc::new(conn);
     let (out_tx, out_rx) = mpsc::sync_channel::<Out>(MAX_QUEUED);
-    let writer = conn.clone();
+    let (writer, bytes) = (conn.clone(), Arc::new(AtomicUsize::new(0)));
+    let sent = bytes.clone();
     let _ = std::thread::Builder::new().name("bus-write".into()).spawn(move || {
         use std::os::fd::AsFd;
         for (packet, fd) in out_rx {
             if writer.send(&packet, fd.as_ref().map(|f| f.as_fd())).is_err() { writer.shutdown(); return; }
+            sent.fetch_sub(packet.len(), Ordering::AcqRel);
         }
     });
-    (conn, out_tx)
+    (conn, Outbox { queue: out_tx, bytes })
 }
 
 /// A client's reader thread, passing its messages to the broker.
 fn spawn_reader(reader: Arc<Conn>, id: ClientId, tx: &SyncSender<Event>) {
-    let reader_tx = tx.clone();
-    let _ = std::thread::Builder::new().name("bus-read".into()).spawn(move || {
+    let (reader_tx, failed) = (tx.clone(), (tx.clone(), reader.clone()));
+    let started = std::thread::Builder::new().name("bus-read".into()).spawn(move || {
         loop {
             // Only `Hello` and `RegisterNamespace` carry a descriptor: a
             // mount namespace's (ADR-0169 step 2).
@@ -152,6 +179,12 @@ fn spawn_reader(reader: Arc<Conn>, id: ClientId, tx: &SyncSender<Event>) {
             }
         }
     });
+    // No thread to be had: the client cannot be served, and finds out.
+    if let Err(e) = started {
+        log::warn!("[bus] nothing reads client {id}: {e}");
+        failed.1.shutdown();
+        let _ = failed.0.try_send(Event::Gone(id));
+    }
 }
 
 /// Read the launcher's answers; anything else ends the pair.
@@ -173,23 +206,35 @@ fn spawn_launcher_reader(conn: Arc<Conn>, tx: SyncSender<Event>) {
 
 struct Peer {
     conn: Arc<Conn>,
-    out: SyncSender<Out>,
+    out: Outbox,
 }
 
 /// `NS_GET_NSTYPE` (`_IO(0xb7, 0x3)`): a namespace descriptor's kind.
 const NS_GET_NSTYPE: libc::c_ulong = 0xb703;
+/// `NS_GET_MNTNS_ID` (`_IOR(0xb7, 0x5, __u64)`, `<linux/nsfs.h>`): a mount
+/// namespace's number, which no other ever has.
+const NS_GET_MNTNS_ID: libc::c_ulong = 0x8008_b705;
+/// The device in the [`Namespace`] of one known by that number: no file
+/// system's.
+const BY_NUMBER: u64 = 0;
 
-/// The mount namespace a descriptor names (ADR-0169 step 2): its device
-/// and inode, when it is a mount namespace's (`NS_GET_NSTYPE`). A client
+/// Whether the host gave `namespace` a number of its own; else the inode
+/// names it, which a later namespace may get again.
+pub fn is_numbered(namespace: Namespace) -> bool { namespace.0 == BY_NUMBER }
+
+/// The mount namespace a descriptor names (ADR-0169 step 2): its number
+/// (Linux 6.11), else its device and inode, when it is a mount namespace's (`NS_GET_NSTYPE`). A client
 /// sends its own (`/proc/self/ns/mnt`); a process can send only one it
 /// may open, which Landlock limits to its own domain's processes, so a
 /// package's cannot show the broker's namespace.
 pub fn namespace_of_fd(fd: &std::os::fd::OwnedFd) -> Option<Namespace> {
     use std::os::fd::AsRawFd;
-    // SAFETY: an ioctl without argument on an open descriptor; fstat
-    // writes one stat into `st`.
+    // SAFETY: an ioctl without argument on an open descriptor; one that
+    // writes a u64 into `number`; fstat writes one stat into `st`.
     unsafe {
         if libc::ioctl(fd.as_raw_fd(), NS_GET_NSTYPE as _) != libc::CLONE_NEWNS { return None; }
+        let mut number = 0u64;
+        if libc::ioctl(fd.as_raw_fd(), NS_GET_MNTNS_ID as _, &raw mut number) == 0 { return Some((BY_NUMBER, number)); }
         let mut st: libc::stat = std::mem::zeroed();
         if libc::fstat(fd.as_raw_fd(), &mut st) != 0 { return None; }
         Some((st.st_dev, st.st_ino))
@@ -241,8 +286,8 @@ fn serve(dir: &Path, rx: Receiver<Event>, tx: SyncSender<Event>, ids: &std::sync
                             peers.insert(new, Peer { conn: conn.clone(), out });
                             spawn_reader(conn, new, &tx);
                             if let Some(p) = peers.get(&id) {
-                                let _ = p.out.try_send((super::proto::ServerMsg::Done { serial, code: super::proto::DONE_OK }.encode(),
-                                                        Some(theirs.into_fd())));
+                                p.out.push(super::proto::ServerMsg::Done { serial, code: super::proto::DONE_OK }.encode(),
+                                           Some(theirs.into_fd()), MAX_QUEUED_BYTES);
                             }
                             None
                         } else { Some(code) }
@@ -295,10 +340,8 @@ fn deliver(broker: &mut Broker, peers: &mut HashMap<ClientId, Peer>, mut fx: Eff
         let mut dropped = std::mem::take(&mut fx.drop);
         for (id, m) in fx.send.drain(..) {
             let Some(p) = peers.get(&id) else { continue };
-            match p.out.try_send((m.encode(), None)) {
-                Ok(()) => {}
-                Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => dropped.push(id),
-            }
+            let max = if broker.is_package(id) { MAX_PACKAGE_QUEUED_BYTES } else { MAX_QUEUED_BYTES };
+            if !p.out.push(m.encode(), None, max) { dropped.push(id); }
         }
         if dropped.is_empty() { return; }
         let mut more = Effects::default();
@@ -394,6 +437,18 @@ mod tests {
     /// The old order failed only when the accept thread was preempted
     /// between the two (a loaded CI runner), so this rarely catches a
     /// regression on an idle machine.
+    #[test]
+    fn what_waits_for_a_client_is_bounded_in_bytes() {
+        let (queue, waiting) = mpsc::sync_channel(8);
+        let out = Outbox { queue, bytes: Arc::default() };
+        assert!(out.push(vec![0; 60], None, 100));
+        assert!(!out.push(vec![0; 60], None, 100), "no room");
+        assert!(out.push(vec![0; 40], None, 100), "the refused one does not count");
+        assert_eq!(waiting.try_iter().count(), 2);
+        drop(waiting);
+        assert!(!out.push(vec![], None, 100), "nobody writes");
+    }
+
     #[test]
     fn a_client_is_known_before_its_first_message() {
         let name = format!("warpine-bus-test-{}-{:?}", std::process::id(), std::time::Instant::now());

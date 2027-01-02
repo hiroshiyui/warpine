@@ -63,8 +63,9 @@ pub type Namespace = crate::bus::broker::Namespace;
 enum Holder {
     /// A package's processes, by their mount namespace.
     Package(Namespace),
-    /// A confined client whose namespace is not known.
-    Client(ClientId),
+    /// Every confined client whose namespace is not known, together: one
+    /// that left it out would have bounds of its own at each connection.
+    Unnamed,
 }
 
 /// A session-wide name: a system atom, or a drag string handle (`true`).
@@ -121,7 +122,7 @@ impl Services {
     pub fn tables(&self) -> Tables {
         let (next_string, strings) = self.strings.all();
         let mut held: Vec<Held> = self.held.iter().flat_map(|(holder, names)| {
-            let by = match *holder { Holder::Package(ns) => HeldBy::Package(ns), Holder::Client(c) => HeldBy::Client(c) };
+            let by = match *holder { Holder::Package(ns) => HeldBy::Package(ns), Holder::Unnamed => HeldBy::Unnamed };
             // A name gone, or another's by now, is held by nobody.
             names.iter().filter(|((string, h), (_, text))| {
                 let now = if *string { self.strings.get(*h).map(<[u8]>::to_vec) } else { self.atoms.name(*h).ok() };
@@ -142,7 +143,7 @@ impl Services {
         for (c, ns) in confined { s.confine(c, ns); }
         for h in &t.held {
             let text = if h.string { s.strings.get(h.handle).map(<[u8]>::to_vec) } else { s.atoms.name(h.handle).ok() };
-            let holder = match h.by { HeldBy::Package(ns) => Holder::Package(ns), HeldBy::Client(c) => Holder::Client(c) };
+            let holder = match h.by { HeldBy::Package(ns) => Holder::Package(ns), HeldBy::Unnamed => Holder::Unnamed };
             s.held.entry(holder).or_default().insert((h.string, h.handle), (h.count, text.unwrap_or_default()));
         }
         s
@@ -151,7 +152,7 @@ impl Services {
     /// Client `c` is confined from now on, a process of the package of
     /// mount namespace `namespace` when it is known.
     pub fn confine(&mut self, c: ClientId, namespace: Option<Namespace>) {
-        self.confined.entry(c).or_insert(namespace.map_or(Holder::Client(c), Holder::Package));
+        self.confined.entry(c).or_insert(namespace.map_or(Holder::Unnamed, Holder::Package));
     }
 
     /// Answer client `caller`'s `call` on the session's services; `Failed`

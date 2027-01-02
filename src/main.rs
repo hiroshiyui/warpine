@@ -8,6 +8,7 @@ pub mod lx;
 pub mod loader;
 pub mod api;
 pub mod gui;
+mod sdl_clipboard;
 mod sdl_images;
 pub mod desktop;
 pub mod bus;

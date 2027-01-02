@@ -2475,7 +2475,7 @@ impl SdlRenderer {
     /// Put `text` on the host's clipboard, which without a desktop server
     /// is this process's to keep.
     fn set_host_clipboard(&self, text: &str) {
-        if let Host::Local(l) = &self.host && let Err(e) = l.video.clipboard().set_clipboard_text(text) {
+        if let Host::Local(l) = &self.host && let Err(e) = crate::sdl_clipboard::set_text(&l.video, text) {
             log::warn!("[GUI] cannot set the host clipboard: {e}");
         }
     }
@@ -2788,7 +2788,7 @@ impl SdlRenderer {
     fn sync_host_clipboard(&mut self, shared: &Arc<SharedState>) {
         self.clipboard_synced = true;
         if let Host::Local(l) = &self.host
-            && let Ok(text) = l.video.clipboard().clipboard_text()
+            && let Some(text) = crate::sdl_clipboard::text(&l.video)
             && text != self.cached_clipboard {
                 shared.window_mgr.lock_or_recover().local_clip_text(&text);
                 self.cached_clipboard = text;

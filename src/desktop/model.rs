@@ -78,7 +78,7 @@ pub struct Effects {
 }
 
 /// One picture as drawn, for damage tracking.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Drawn {
     client: ClientId,
     item: Item,
@@ -94,6 +94,9 @@ pub struct DesktopModel {
     overlay: Option<(ClientId, Item)>,
     /// Whether it takes all input (`Update::overlay_takes_input`).
     overlay_takes_input: bool,
+    /// The client whose overlay the user took the input from: it takes none
+    /// until the client has shown itself without one.
+    overlay_let_go: Option<ClientId>,
     /// The desktop's size, once the server set it: an overlay must show on
     /// it to take the session's input.
     screen: Option<(i32, i32)>,
@@ -304,6 +307,7 @@ impl DesktopModel {
         let entitled = self.may_take_pointer(c) || (self.active.is_none() && self.input_owner == Some(c));
         let overlay = u.overlay.as_ref().filter(|o| shows(o) && entitled);
         if overlay.is_some() { self.overlay_takes_input = u.overlay_takes_input; }
+        if u.overlay.is_none() && self.overlay_let_go == Some(c) { self.overlay_let_go = None; }
         self.overlay = match (self.overlay.take(), overlay) {
             // No frame's, whatever it says: one that named a frame of the
             // client was drawn in that frame's effect (review of round
@@ -499,6 +503,7 @@ impl DesktopModel {
         if self.wants_capture == Some(c) { self.wants_capture = None; }
         if self.capture == Some(c) { self.hand_capture_on(); }
         if self.newly_let_go == Some(c) { self.newly_let_go = None; }
+        if self.overlay_let_go == Some(c) { self.overlay_let_go = None; }
         self.confined.remove(&c);
         self.returning.remove(&c);
         self.asked.remove(&c);
@@ -568,6 +573,20 @@ impl DesktopModel {
         let held = self.capture?;
         self.hand_capture_on();
         Some(held)
+    }
+
+    /// The user takes the input back from an overlay that takes all of it
+    /// (Ctrl+Alt+Esc): the client that showed it, if one did.
+    pub fn release_overlay(&mut self) -> Option<ClientId> {
+        let held = self.input_overlay()?;
+        self.overlay_let_go = Some(held);
+        Some(held)
+    }
+
+    /// The clients the user is at work in: the active one, and the one the
+    /// last press or key went to.
+    pub fn in_use(&self) -> impl Iterator<Item = ClientId> {
+        self.active.map(|(c, _)| c).into_iter().chain(self.input_owner)
     }
 
     /// The capture's holder has it no more: it goes to the client that asked
@@ -672,6 +691,9 @@ impl DesktopModel {
     /// Take what a confined client may no longer hold (`revoke_pointer`),
     /// after input was routed: the damage, and whether the capture went.
     pub fn revoke_confined(&mut self) -> Effects {
+        // (After every input event: nothing is compared for nothing.)
+        let holds = self.overlay.iter().map(|(c, _)| *c).chain(self.capture).any(|c| self.confined.contains(&c));
+        if !holds { return Effects::default(); }
         let before = self.drawn();
         let capture_lost = self.revoke_pointer();
         Effects { deactivate: None, damage: changed_extents(&before, &self.drawn()), capture_lost }
@@ -741,7 +763,7 @@ impl DesktopModel {
     /// composes takes none (review of round fifty-five: a click on another
     /// program while composing went to the composing one, and was lost).
     fn input_overlay(&self) -> Option<ClientId> {
-        self.overlay.as_ref().filter(|_| self.overlay_takes_input).map(|(c, _)| *c)
+        self.overlay.as_ref().filter(|_| self.overlay_takes_input).map(|(c, _)| *c).filter(|&c| self.overlay_let_go != Some(c))
     }
 
     /// Where Ctrl+Esc goes: the key target, else (no frame active, as when
@@ -803,11 +825,15 @@ impl DesktopModel {
 /// Desktop areas covered by pictures that appeared, went, moved, changed or
 /// changed depth between `before` and `after`.
 fn changed_extents(before: &[Drawn], after: &[Drawn]) -> Vec<Area> {
+    use std::collections::HashSet;
     let mut out = Vec::new();
-    for d in before.iter().filter(|d| !after.contains(d)) {
+    // A client may show hundreds of pictures, and there may be hundreds of
+    // clients: no list is searched for each picture of the other.
+    let (were, are): (HashSet<&Drawn>, HashSet<&Drawn>) = (before.iter().collect(), after.iter().collect());
+    for d in before.iter().filter(|d| !are.contains(d)) {
         out.extend(item_damage(&d.item));
     }
-    for d in after.iter().filter(|d| !before.contains(d)) {
+    for d in after.iter().filter(|d| !were.contains(d)) {
         out.extend(item_damage(&d.item));
     }
     out
@@ -1201,6 +1227,25 @@ mod tests {
         assert_eq!(order(&m).last(), Some(&0), "drawn last");
         m.update(2, &upd(B1, &[], vec![item(B1, 50)]), owner(2));
         assert_eq!(m.route_pointer(10, 10, None, None), Some(1));
+    }
+
+    /// Ctrl+Alt+Esc: an overlay that took all input takes none until its
+    /// client has shown itself without one.
+    #[test]
+    fn the_user_takes_the_input_back_from_an_overlay() {
+        let mut m = DesktopModel::new();
+        m.update(1, &upd(A1, &[], vec![item(A1, 0)]), owner(1));
+        assert_eq!(m.release_overlay(), None, "none shown");
+        let mut u = upd(B1, &[], vec![item(B1, 50)]);
+        u.overlay = Some(popup(300));
+        m.update(2, &u, owner(2));
+        assert_eq!((m.pointer_target(10, 10), m.release_overlay()), (Some(2), Some(2)));
+        assert_eq!(m.pointer_target(10, 10), Some(1), "the client under the pointer");
+        m.update(2, &u, owner(2));
+        assert_eq!((m.pointer_target(10, 10), m.release_overlay()), (Some(1), None), "shown again at once");
+        m.update(2, &Update { overlay: None, ..u.clone() }, owner(2));
+        m.update(2, &u, owner(2));
+        assert_eq!(m.pointer_target(10, 10), Some(2), "another menu");
     }
 
     #[test]

@@ -5660,6 +5660,7 @@ A key and the character it typed are one `WM_CHAR`, with `KC_CHAR`, the scan cod
   Making another window active passes the state on to it. It ends with `NULLHANDLE` or the end of the window.
 - **In the session** the desktop server grants it, not to a package. Ctrl+Alt+Esc ends it, and the program gets none again; its window stays system-modal among its own.
   Without a system-modal window Ctrl+Alt+Esc ends another program's capture of the pointer.
+  It also takes the input from a pop-up menu or another overlay, until its program shows none or another one.
 - **`WinQuerySysModalWindow`** names this program's system-modal window, else the session's.
 - **`WinEnablePhysInput(…, FALSE)`** throws the program's keyboard and mouse input away; what programs post still comes. `WinSetKeyboardStateTable` sets the key states that `WinGetKeyState` gives. Both hold for the calling program only.
 - **`WinQueryQueueInfo`** gives the process, the thread and the number of messages (4096) a queue of this program holds; `WinCancelShutdown` takes `WM_QUIT` out of a queue.

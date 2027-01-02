@@ -32,7 +32,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A printer on the desktop:** the System folder has a Printer, and what is dropped on it is printed as a PDF file.
   A program whose objects are dropped on it or on the Trash Bin can print or discard them itself (`DM_PRINTOBJECT`, `DM_DISCARDOBJECT`).
 - **Help text that a program makes** (ADR-0254): the `Ddf…` calls fill the places a help panel leaves for it (`:ddf.`), with text, fonts, lists, links and pictures (`HM_QUERY_DDF_DATA`, `HM_INVALIDATE_DDF_DATA`, `HM_SET_OBJCOM_WINDOW`).
-- **The help window tells its program what happens** (`HM_NOTIFY`), has the help file's push buttons (`HM_CONTROL`), takes a menu bar of the program's own (`HM_ACTIONBAR_COMMAND`) and offers its tutorial (`HM_TUTORIAL`). `HM_SET_USERDATA` keeps a value with it.
+- **The help window tells its program what happens** (`HM_NOTIFY`), has the help file's push buttons (`HM_CONTROL`), takes a menu bar of the program's own (`HM_ACTIONBAR_COMMAND`) and offers its tutorial (`HM_TUTORIAL`).
+  `HM_SET_USERDATA` keeps a value with it.
 - **The errors of Warpine's own calls, of UCONV's and of LIBUNI's stable ones are listed** and shown by a sample, as those of all other stable calls.
 - **The record of what is promised** holds the bodies of the headers' inline functions and the C++ headers too, so that a change of them is seen.
 
@@ -57,7 +58,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **Right and Left in a menu with columns** go to the next column before they leave the menu.
 - **The menu inverts a highlighted item its program drew**, as the PM Reference says, unless the program makes `fsAttribute` and `fsAttributeOld` of `OWNERITEM` equal: that tells it that the highlight is drawn.
 - **The files of `DrgDragFiles` with `fSourceRender` have no source name,** so that a target asks for them. A target that read them by name without asking gets none.
-- **A dropped file no longer replaces one of its name without a word,** whether the target or `DrgDragFiles` makes it: the program is asked (`DM_DRAGERROR`), and `DME_REPLACE` does it. A file that a folder has its source make gets a name of its own there, `NAME (2).EXT`.
+- **A dropped file no longer replaces one of its name without a word,** whether the target or `DrgDragFiles` makes it:
+  the program is asked (`DM_DRAGERROR`), and `DME_REPLACE` does it. A file that a folder has its source make gets a name of its own there, `NAME (2).EXT`.
 - **Programs of 0.9.0 and of this version do not run in one session.** End every Warpine program before you update.
 - `MLM_QUERYUNDO` answers what can be undone or redone, not 1.
 - `MM_INSERTITEM` and `MM_SETITEMTEXT` fail when the item's text is at a bad address. They made an item without a text.
@@ -73,6 +75,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **Several things dropped at once on the icon of the Trash Bin or the LaunchPad:** only the first was taken.
 - **`DME_REPLACE` deleted the only copy of a file** that was dropped on the folder it is in.
 - A control that another thread ended could still ask its owner for something.
+- **Text with a zero character in it, copied to the host's clipboard,** ended the desktop server. It is cut there.
+
+### Security
+- **A package shares the session's desktop and bus with others:**
+  it has at most 128 connections to the desktop server (all packages 512), starts at most 4 services at once, and what waits for a client is bounded in bytes too; connections that only begin no longer keep everyone else out.
+  It becomes active by itself once for each start, not once for each connection.
+- **Ctrl+Alt+Esc also takes the input back** from a menu or other overlay that holds it.
 
 ## [0.9.0] - 2027-01-01
 

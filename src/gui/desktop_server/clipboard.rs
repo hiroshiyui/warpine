@@ -223,10 +223,12 @@ impl Server {
             if read_due { self.sync_clipboard(); }
             return;
         }
-        let text = self.clipboard.rules.text(MAX_HOST_TEXT).unwrap_or_default();
-        if text == self.clipboard.host { return; }
+        // Reading a long one takes its time too, the same one or not.
         self.clipboard.host_next = Instant::now() + HOST_TEXT_PERIOD;
-        match self.video.clipboard().set_clipboard_text(&text) {
+        let mut text = self.clipboard.rules.text(MAX_HOST_TEXT).unwrap_or_default();
+        text.truncate(crate::sdl_clipboard::up_to_nul(&text).len());
+        if text == self.clipboard.host { return; }
+        match crate::sdl_clipboard::set_text(&self.video, &text) {
             Ok(()) => self.clipboard.watch.set_by_us(Instant::now()),
             Err(e) => warn!("[desktop] cannot set the host clipboard: {e}"),
         }
@@ -266,7 +268,7 @@ impl Server {
         // What a program is just putting there stays until it is done.
         if self.clipboard.rules.opener().is_some() { self.clipboard.read_due = true; return; }
         self.clipboard.watch.was_read(Instant::now());
-        let Ok(text) = self.video.clipboard().clipboard_text() else { return };
+        let Some(text) = crate::sdl_clipboard::text(&self.video) else { return };
         if text == self.clipboard.host { return; }
         let back = self.clipboard.watch.is_put_back(&text);
         let done = self.clipboard.rules.from_host(&text, back);

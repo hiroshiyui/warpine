@@ -126,7 +126,7 @@ OS/2 had no such bus, and DSOM (distributed SOM) has no public specification War
   - DSOM's API, which stays blocked without a public specification.
 - **Warpine's choices (unverified):**
   - the whole design: the names, the broker, the CDR subset;
-  - the limits (64 KB, 256 messages, 64 names, 5 s, 15 s);
+  - the limits (64 KB, 256 messages, 64 names, 5 s, 15 s; of what waits for a client 8 MB, for a package's 1 MB; 32 services starting at once, 4 for a package);
   - `WM_WRPBUS`;
   - the `[bus]` keys and their defaults;
   - the services and which are safe for every package.

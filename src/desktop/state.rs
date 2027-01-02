@@ -29,7 +29,7 @@ const MAX_SIDE: u32 = 16_384;
 /// wait should it be a pipe.
 const NO_FOLLOW: i32 = 0o400000 | 0o4000;
 /// First bytes of a record, its layout's version in the last.
-const MAGIC: u32 = 0x5344_5707;
+const MAGIC: u32 = 0x5344_5708;
 /// The largest record kept or read; a session with more in its tables has
 /// none, and its programs end with the server (Warpine's own).
 pub const MAX_STATE: usize = 8 * 1024 * 1024;
@@ -67,7 +67,8 @@ pub struct Known {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HeldBy {
     Package((u64, u64)),
-    Client(u32),
+    /// Clients whose namespace is not known.
+    Unnamed,
 }
 
 /// One such name: an atom, or a drag string (`string`), added `count` times.
@@ -193,8 +194,11 @@ impl SessionState {
             w.bool(c.namespace.is_some());
             if let Some((dev, ino)) = c.namespace { w.u64(dev); w.u64(ino); }
         }
-        w.u32(self.stacking.len() as u32);
-        for f in &self.stacking { w.u32(*f); }
+        // Past what a reader takes, the rest is left out: a record refused
+        // would end every program with the server.
+        let stacking = &self.stacking[self.stacking.len().saturating_sub(MAX_STACK)..];
+        w.u32(stacking.len() as u32);
+        for f in stacking { w.u32(*f); }
         w.u32(self.active);
         w.bool(self.input_off);
         w.u32(self.input_on.len() as u32);
@@ -209,13 +213,16 @@ impl SessionState {
         w.u32(t.atoms.len() as u32);
         for (h, n, name) in &t.atoms { w.u32(*h); w.u32(*n); w.bytes_max(name, MAX_ATOM_NAME); }
         w.u32(t.next_string);
-        w.u32(t.strings.len() as u32);
-        for (h, n, text) in &t.strings { w.u32(*h); w.u32(*n); w.bytes_max(text, MAX_STRING); }
-        w.u32(t.held.len() as u32);
-        for h in &t.held {
+        let strings = &t.strings[..t.strings.len().min(MAX_STRINGS)];
+        w.u32(strings.len() as u32);
+        for (h, n, text) in strings { w.u32(*h); w.u32(*n); w.bytes_max(text, MAX_STRING); }
+        let kept: std::collections::HashSet<u32> = strings.iter().map(|(h, ..)| *h).collect();
+        let held: Vec<&Held> = t.held.iter().filter(|h| !h.string || kept.contains(&h.handle)).take(MAX_HELD).collect();
+        w.u32(held.len() as u32);
+        for h in held {
             match h.by {
                 HeldBy::Package((dev, ino)) => { w.bool(true); w.u64(dev); w.u64(ino); }
-                HeldBy::Client(c) => { w.bool(false); w.u32(c); }
+                HeldBy::Unnamed => w.bool(false),
             }
             w.bool(h.string);
             w.u32(h.handle);
@@ -296,12 +303,12 @@ impl SessionState {
         }
         let mut held = HashSet::new();
         for _ in 0..count(&mut r, MAX_HELD)? {
-            let by = if r.bool()? { HeldBy::Package((r.u64()?, r.u64()?)) } else { HeldBy::Client(r.u32()?) };
+            let by = if r.bool()? { HeldBy::Package((r.u64()?, r.u64()?)) } else { HeldBy::Unnamed };
             let h = Held { by, string: r.bool()?, handle: r.u32()?, count: r.u32()? };
             let there = if h.string { strings.contains(&h.handle) } else { atoms.contains(&h.handle) };
             let holder = s.clients.iter().any(|c| c.confined && match by {
                 HeldBy::Package(ns) => c.namespace == Some(ns),
-                HeldBy::Client(slot) => c.slot == slot,
+                HeldBy::Unnamed => c.namespace.is_none(),
             });
             if !there || !holder || h.count == 0 || !held.insert((by, h.string, h.handle)) { return Err(bad); }
             t.held.push(h);
@@ -331,7 +338,7 @@ mod tests {
                 atoms: vec![(0xC000, 2, b"One".to_vec()), (0xC005, 1, b"Two".to_vec())],
                 next_string: 9, strings: vec![(4, 1, b"DRM_OBJECT".to_vec())],
                 held: vec![Held { by: HeldBy::Package((4, 9)), string: false, handle: 0xC005, count: 1 },
-                           Held { by: HeldBy::Client(5), string: true, handle: 4, count: 1 }],
+                           Held { by: HeldBy::Unnamed, string: true, handle: 4, count: 1 }],
             },
         }
     }
@@ -366,7 +373,7 @@ mod tests {
         wrong("a name twice", &|s| s.tables.atoms[1].2 = b"ONE".to_vec());
         wrong("a string without a count", &|s| s.tables.strings[0].1 = 0);
         wrong("a name held that is not there", &|s| s.tables.held[0].handle = 0xC001);
-        wrong("a holder outside packages", &|s| s.tables.held[1].by = HeldBy::Client(0));
+        wrong("a holder outside packages", &|s| s.clients[2].namespace = Some((4, 2)));
         wrong("a desktop without height", &|s| s.size.1 = 0);
         wrong("a desktop too wide", &|s| s.size.0 = MAX_SIDE + 1);
         wrong("too many deaths", &|s| s.deaths = vec![1; MAX_DEATHS + 1]);

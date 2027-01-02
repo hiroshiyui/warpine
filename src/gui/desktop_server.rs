@@ -73,7 +73,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -147,6 +147,10 @@ const IDLE_WAIT: Duration = Duration::from_millis(100);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Most connections in their handshake at once (ADR-0156).
 const MAX_HANDSHAKES: usize = 16;
+/// Of them one process's, and all packages' processes' together: nobody
+/// keeps the others out by saying nothing.
+const MAX_PROCESS_HANDSHAKES: usize = 4;
+const MAX_PACKAGES_HANDSHAKES: usize = 8;
 /// Most bytes of messages a client may leave unread before it is
 /// disconnected (ADR-0156).
 const MAX_OUTBOX_BYTES: usize = 8 << 20;
@@ -156,6 +160,13 @@ const MAX_OUTBOX_DESCRIPTORS: usize = 256;
 /// Most messages of one client waiting for the main thread; its reader
 /// stops reading until they are handled (ADR-0156).
 const MAX_QUEUED_MESSAGES: usize = 256;
+/// And at most so many bytes of them: the session's memory is shared by
+/// all its programs (Warpine's own, as the limits below).
+const MAX_QUEUED_BYTES: usize = 2 << 20;
+/// The connections one package's processes have at once, and all packages'
+/// together (half of the server's).
+const MAX_PACKAGE_CLIENTS: usize = 128;
+const MAX_PACKAGES_CLIENTS: usize = 512;
 /// How often to retry sending to a client whose queue was full.
 const OUTBOX_RETRY: Duration = Duration::from_millis(5);
 /// How long the acceptor pauses after `accept` ran out of resources.
@@ -201,12 +212,16 @@ struct Slots {
     returning: HashMap<u32, Known>,
     /// Back, but not among the server's clients yet: in its record still.
     arriving: HashMap<u32, Known>,
+    /// The connected packages' clients, each with its mount namespace.
+    packages: HashMap<u32, Option<Namespace>>,
 }
 
 impl Slots {
     /// The slot of a client that says `Hello`: the lowest free one, or for
     /// a program that comes back its own, if it is the process that had it.
-    fn give(&mut self, rejoin: Option<u32>, who: Option<Identity>) -> Option<(u32, Option<Known>)> {
+    /// `package`: the namespace of a package's client, which finds only so
+    /// many places, all its processes' together.
+    fn give(&mut self, rejoin: Option<u32>, who: Option<Identity>, package: Option<Option<Namespace>>) -> Option<(u32, Option<Known>)> {
         let known = match rejoin {
             Some(slot) => {
                 let k = *self.returning.get(&slot)?;
@@ -217,12 +232,24 @@ impl Slots {
             }
             None => None,
         };
+        if let (None, Some(ns)) = (known, package)
+            && (self.packages.len() >= MAX_PACKAGES_CLIENTS || self.packages.values().filter(|n| **n == ns).count() >= MAX_PACKAGE_CLIENTS) {
+            warn!("[desktop] a package has too many connections; refused one");
+            return None;
+        }
         let slot = match known {
             Some(k) => k.slot,
             None => (0..MAX_HANDLE_SLOTS).find(|s| !self.used.contains(s) && !self.returning.contains_key(s))?,
         };
         self.used.insert(slot);
+        if let Some(ns) = package { self.packages.insert(slot, ns); }
         Some((slot, known))
+    }
+
+    /// Client `slot` is gone: the next may have its slot.
+    fn free(&mut self, slot: u32) {
+        self.used.remove(&slot);
+        self.packages.remove(&slot);
     }
 }
 
@@ -243,7 +270,7 @@ enum Incoming {
     /// A client said `Hello`.
     Connected { peer: Peer, conn: Arc<Conn> },
     /// A message; `credit` goes back to the reader once it is handled.
-    Message { slot: u32, msg: ClientMsg, fd: Option<OwnedFd>, credit: Arc<Credit> },
+    Message { slot: u32, msg: ClientMsg, fd: Option<OwnedFd>, len: usize, credit: Arc<Credit> },
     /// The reader ended. Its slot is free again only after this, so a new
     /// client never takes a slot an old reader still reports for.
     Gone { slot: u32 },
@@ -279,24 +306,25 @@ type NoteJob = (u32, u32, NoteTarget, Vec<String>);
 /// stops at `MAX_QUEUED_MESSAGES` until the main thread catches up.
 #[derive(Default)]
 struct Credit {
-    queued: Mutex<usize>,
+    /// The messages and their bytes.
+    queued: Mutex<(usize, usize)>,
     freed: Condvar,
 }
 
 impl Credit {
-    /// Wait for room for one more message.
-    fn take(&self) {
+    /// Wait for room for one more message, of `len` bytes.
+    fn take(&self, len: usize) {
         let mut n = self.queued.lock_or_recover();
-        while *n >= MAX_QUEUED_MESSAGES {
+        while n.0 >= MAX_QUEUED_MESSAGES || (n.0 > 0 && n.1.saturating_add(len) > MAX_QUEUED_BYTES) {
             n = self.freed.wait(n).unwrap_or_else(|e| e.into_inner());
         }
-        *n += 1;
+        *n = (n.0 + 1, n.1.saturating_add(len));
     }
 
-    /// One message was handled.
-    fn give(&self) {
+    /// A message of `len` bytes was handled.
+    fn give(&self, len: usize) {
         let mut n = self.queued.lock_or_recover();
-        *n = n.saturating_sub(1);
+        *n = (n.0.saturating_sub(1), n.1.saturating_sub(len));
         self.freed.notify_one();
     }
 }
@@ -567,6 +595,7 @@ struct Server {
     /// The processes whose hold on the session's input the user ended: on a
     /// new connection they get none again either.
     let_go: VecDeque<Identity>,
+    starts: PackageStarts,
     started: Instant,
     ever_connected: bool,
     last_gone: Option<Instant>,
@@ -719,7 +748,7 @@ impl Server {
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: random_start(), damage: Vec::new(), full: true, veil: None, veiled_for: None, effects: animated.then(|| effects::ServerEffects::new(stepped)), motion, backlog: false,
             next_frame: now, frame_period,
-            clipboard: clipboard::SessionClipboard::new(clipboard_serial, now), sys_colors: Default::default(), control_colors: Default::default(), first_locale, locale: left.as_ref().and_then(|s| Said::parse(s.locale.as_ref()?)), settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None, let_go: VecDeque::new(),
+            clipboard: clipboard::SessionClipboard::new(clipboard_serial, now), sys_colors: Default::default(), control_colors: Default::default(), first_locale, locale: left.as_ref().and_then(|s| Said::parse(s.locale.as_ref()?)), settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None, let_go: VecDeque::new(), starts: PackageStarts::default(),
             started: now, ever_connected: false, last_gone: None,
             slots, state_due: now, state_len: 0, state: None, deaths: left.as_ref().map(|s| s.deaths.clone()).unwrap_or_default(),
             script_began, returning_due: now,
@@ -779,7 +808,7 @@ impl Server {
         tables.switches.retain(|(owner, ..)| known(*owner));
         tables.held.retain(|h| clients.iter().any(|c| c.confined && match h.by {
             HeldBy::Package(ns) => c.namespace == Some(ns),
-            HeldBy::Client(slot) => c.slot == slot,
+            HeldBy::Unnamed => c.namespace.is_none(),
         }));
         let mut stacking = self.model.stacking();
         stacking.reverse();
@@ -1372,7 +1401,10 @@ impl Server {
                 if known.is_some() { c.send(&ServerMsg::SwitchChanged); }
                 if self.quitting.is_some() { c.send(&ServerMsg::Quit); }
                 // Its first window may become active as it starts.
-                if known.is_none() { self.model.connected(slot, Instant::now() + crate::desktop::model::STARTUP_ACTIVATION); }
+                let at_work = self.model.in_use().any(|c| self.clients.get(&c).is_some_and(|c| c.confined && c.namespace == namespace));
+                if (!confined || self.starts.grant(namespace, known.is_some(), at_work)) && known.is_none() {
+                    self.model.connected(slot, Instant::now() + crate::desktop::model::STARTUP_ACTIVATION);
+                }
                 self.clients.insert(slot, c);
                 self.state_due = Instant::now();
                 self.ever_connected = true;
@@ -1431,8 +1463,8 @@ impl Server {
                     c.send(&ServerMsg::HostNote { hwnd, user, kind, value });
                 }
             }
-            Incoming::Message { slot, msg, fd, credit } => {
-                credit.give();
+            Incoming::Message { slot, msg, fd, len, credit } => {
+                credit.give(len);
                 if !self.clients.contains_key(&slot) { return; }
                 if let Err(why) = self.on_message(slot, msg, fd) {
                     warn!("[desktop] client {slot}: {why}; disconnecting it");
@@ -1612,9 +1644,11 @@ impl Server {
             }
             ClientMsg::TextArea { area, cursor, composing } => {
                 self.overlays.cursor(slot, area, cursor, composing);
-                if self.is_active(slot) { self.typing.cursor_moved(slot); }
-                self.hosts_list_at = Some((area, cursor));
-                self.place_hosts_list();
+                if self.is_active(slot) {
+                    self.typing.cursor_moved(slot);
+                    self.hosts_list_at = Some((area, cursor));
+                    self.place_hosts_list();
+                }
             }
             // A package reaches the host's desktop only through the
             // Workplace Shell (ADR-0171).
@@ -1857,6 +1891,7 @@ impl Server {
     /// `Gone`).
     fn remove_client(&mut self, slot: u32) {
         let Some(c) = self.clients.remove(&slot) else { return };
+        if c.confined && !self.clients.values().any(|o| o.confined && o.namespace == c.namespace) { self.starts.left(c.namespace); }
         self.owners.gone(slot);
         self.notifying.retain(|&(s, _)| s != slot);
         self.input_calls.retain(|_, (s, _)| *s != slot);
@@ -2094,7 +2129,7 @@ fn spawn_acceptor(listener: Arc<Listener>, tx: Sender<Incoming>, slots: Arc<Mute
                   wake: Arc<GuiWake>) -> std::io::Result<()> {
     std::thread::Builder::new().name("desktop-accept".into()).spawn(move || {
         let me = own_uid();
-        let handshakes = Arc::new(AtomicUsize::new(0));
+        let handshakes = Arc::new(Handshakes::default());
         loop {
             let conn = match listener.accept() {
                 Ok(c) => c,
@@ -2112,23 +2147,53 @@ fn spawn_acceptor(listener: Arc<Listener>, tx: Sender<Incoming>, slots: Arc<Mute
                 warn!("[desktop] refused a connection from another user");
                 continue;
             }
-            if handshakes.fetch_add(1, Ordering::AcqRel) >= MAX_HANDSHAKES {
-                handshakes.fetch_sub(1, Ordering::AcqRel);
+            let pid = conn.peer_pid().unwrap_or(0);
+            let confined = peer_confined(own_namespace(), crate::bus::server::namespace_of(pid));
+            let Some(place) = handshakes.place(pid, confined) else {
                 warn!("[desktop] too many connections in their handshake; refused one");
                 continue;
-            }
-            let (tx, wake, slots, handshakes) = (tx.clone(), wake.clone(), slots.clone(), handshakes.clone());
+            };
+            let (tx, wake, slots) = (tx.clone(), wake.clone(), slots.clone());
             let spawned = std::thread::Builder::new().name("desktop-client".into()).spawn(move || {
-                client_thread(conn, &slots, HANDSHAKE_TIMEOUT, &tx, &wake, || {
-                    handshakes.fetch_sub(1, Ordering::AcqRel);
-                });
+                client_thread(conn, &slots, HANDSHAKE_TIMEOUT, &tx, &wake, || drop(place));
             });
+            // (Its place went with the closure.)
             if spawned.is_err() {
                 warn!("[desktop] cannot start a client thread");
             }
         }
     })?;
     Ok(())
+}
+
+/// The connections in their handshake: each one's process, and whether it is
+/// a package's.
+#[derive(Default)]
+struct Handshakes(Mutex<Vec<(u32, bool)>>);
+
+impl Handshakes {
+    /// A place for one more connection of process `pid`, if there is one.
+    fn place(self: &Arc<Self>, pid: u32, confined: bool) -> Option<HandshakePlace> {
+        let mut all = self.0.lock_or_recover();
+        if all.len() >= MAX_HANDSHAKES || all.iter().filter(|(p, _)| *p == pid).count() >= MAX_PROCESS_HANDSHAKES
+            || (confined && all.iter().filter(|(_, c)| *c).count() >= MAX_PACKAGES_HANDSHAKES) { return None; }
+        all.push((pid, confined));
+        Some(HandshakePlace { all: self.clone(), of: (pid, confined) })
+    }
+}
+
+/// One of them, given back when it is dropped: also when its thread could
+/// not be started.
+struct HandshakePlace {
+    all: Arc<Handshakes>,
+    of: (u32, bool),
+}
+
+impl Drop for HandshakePlace {
+    fn drop(&mut self) {
+        let mut all = self.all.0.lock_or_recover();
+        if let Some(i) = all.iter().position(|p| *p == self.of) { all.swap_remove(i); }
+    }
 }
 
 /// One connection: its handshake (`handshake_done` runs after it), its
@@ -2142,7 +2207,7 @@ fn client_thread(conn: Conn, slots: &Mutex<Slots>, timeout: Duration, tx: &Sende
     handshake_done();
     let Some(peer) = said else { return };
     serve_client(Arc::new(conn), peer, tx, wake);
-    slots.lock_or_recover().used.remove(&peer.slot);
+    slots.lock_or_recover().free(peer.slot);
 }
 
 /// Read client `slot`'s messages until its connection ends, then report
@@ -2154,17 +2219,47 @@ fn serve_client(conn: Arc<Conn>, peer: Peer, tx: &Sender<Incoming>, wake: &GuiWa
     let credit = Arc::new(Credit::default());
     loop {
         let msg = match conn.recv() {
-            Ok(Some((packet, fd))) => ClientMsg::decode(&packet).map(|m| (m, fd)).ok(),
+            Ok(Some((packet, fd))) => ClientMsg::decode(&packet).map(|m| (m, fd, packet.len())).ok(),
             _ => None,
         };
-        let Some((msg, fd)) = msg else { break };
-        credit.take();
-        if tx.send(Incoming::Message { slot, msg, fd, credit: credit.clone() }).is_err() { break; }
+        let Some((msg, fd, len)) = msg else { break };
+        credit.take(len);
+        if tx.send(Incoming::Message { slot, msg, fd, len, credit: credit.clone() }).is_err() { break; }
         wake.wake();
     }
     conn.shutdown();
     let _ = tx.send(Incoming::Gone { slot });
     wake.wake();
+}
+
+/// The packages whose first window had its chance to become active by itself
+/// (the model's rule): once for each start of a package, however many
+/// processes and connections it makes. A process the user starts from within
+/// the package they work in has one too.
+#[derive(Default)]
+struct PackageStarts(VecDeque<Option<Namespace>>);
+
+/// The package starts remembered (Warpine's own).
+const MAX_PACKAGE_STARTS: usize = 4096;
+
+impl PackageStarts {
+    /// Whether a new client of the package in `namespace` may have it.
+    /// `returned`: it is a client of the server before this one;
+    /// `at_work`: the user is at work in the package.
+    fn grant(&mut self, namespace: Option<Namespace>, returned: bool, at_work: bool) -> bool {
+        let first = !self.0.contains(&namespace);
+        if first {
+            if self.0.len() >= MAX_PACKAGE_STARTS { self.0.pop_front(); }
+            self.0.push_back(namespace);
+        }
+        !returned && (first || at_work)
+    }
+
+    /// The last client of the package in `namespace` left. On a host that
+    /// does not number its namespaces, the next one may look the same.
+    fn left(&mut self, namespace: Option<Namespace>) {
+        if namespace.is_some_and(|ns| !crate::bus::server::is_numbered(ns)) { self.0.retain(|n| *n != namespace); }
+    }
 }
 
 /// The desktop's frame period in nanoseconds, which `Welcome` tells each
@@ -2226,10 +2321,10 @@ fn handshake(conn: &Conn, slots: &Mutex<Slots>, timeout: Duration) -> Option<Pee
     }
     // The process at the other end, as the kernel knows it.
     let process = conn.peer_pid().ok().and_then(|pid| proc_start_time(pid).map(|start| Identity { pid, start }));
-    let (slot, known) = slots.lock_or_recover().give(rejoin, process)?;
+    let (slot, known) = slots.lock_or_recover().give(rejoin, process, peer_confined(own_namespace(), namespace).then_some(namespace))?;
     if !matches!(conn.try_send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot, width: w, height: h, frame_ns, scale, text_scale }.encode()), Ok(true)) {
         let mut s = slots.lock_or_recover();
-        s.used.remove(&slot);
+        s.free(slot);
         if let Some(k) = s.arriving.remove(&slot) { s.returning.insert(slot, k); }
         return None;
     }
@@ -2260,6 +2355,11 @@ fn next_input(queue: &mut VecDeque<Input>, model: &mut DesktopModel, in_flight: 
         warn!("[desktop] the user let go of client {m}'s system-modal hold");
         let input = queue.pop_front()?;
         return Some((input, None));
+    }
+    if let (None, Some(Input::Key { down: true, scancode, mods, .. })) = (modal, queue.front())
+        && is_modal_escape(*scancode, *mods) && let Some(c) = model.release_overlay() {
+        warn!("[desktop] the user took the input from client {c}'s menu");
+        return Some((queue.pop_front()?, None));
     }
     if let (None, Some(Input::Key { down: true, scancode, mods, .. })) = (modal, queue.front())
         && is_modal_escape(*scancode, *mods) && let Some(c) = model.release_capture() {
@@ -2581,6 +2681,58 @@ mod tests {
         assert_eq!(ask(&server, &client, Some(1)), None, "once");
         assert_eq!(slots.lock_or_recover().returning.len(), 1, "the other still waited for");
         assert!(slots.lock_or_recover().arriving.contains_key(&1), "in the record until the server has it as a client");
+    }
+
+    /// One package finds only so many places, whatever processes it has;
+    /// another still has its own.
+    #[test]
+    fn a_package_has_only_so_many_connections() {
+        let mut s = Slots::default();
+        let ns = |n| Some(Some((0, n)));
+        for _ in 0..MAX_PACKAGE_CLIENTS { assert!(s.give(None, None, ns(1)).is_some()); }
+        assert!(s.give(None, None, ns(1)).is_none());
+        let (other, _) = s.give(None, None, ns(2)).expect("another package");
+        assert!(s.give(None, None, None).is_some(), "a program outside packages");
+        s.free(3);
+        assert_eq!(s.give(None, None, ns(1)), Some((3, None)));
+        s.free(other);
+        let mut n = 10;
+        while s.packages.len() < MAX_PACKAGES_CLIENTS { assert!(s.give(None, None, ns(n)).is_some()); n += 1; }
+        assert!(s.give(None, None, ns(9)).is_none(), "all packages together");
+        assert!(s.give(None, None, None).is_some());
+    }
+
+    /// The places of the handshake come back, also from a thread that did
+    /// not start, and neither a process nor the packages take them all.
+    #[test]
+    fn handshake_places_are_shared_and_come_back() {
+        let all = Arc::new(Handshakes::default());
+        let held: Vec<_> = (0..MAX_PROCESS_HANDSHAKES).map(|_| all.place(1, false).expect("a place")).collect();
+        assert!(all.place(1, false).is_none(), "one process");
+        let packages: Vec<_> = (0..MAX_PACKAGES_HANDSHAKES as u32).map(|p| all.place(10 + p, true).expect("a place")).collect();
+        assert!(all.place(99, true).is_none(), "the packages");
+        let rest: Vec<_> = (0..(MAX_HANDSHAKES - held.len() - packages.len()) as u32).map(|p| all.place(200 + p, false).expect("a place")).collect();
+        assert!(all.place(300, false).is_none(), "all of them");
+        drop((held, packages, rest));
+        assert!(all.0.lock_or_recover().is_empty());
+    }
+
+    /// A package's window becomes active by itself once for each start of
+    /// the package: not again for each connection it makes.
+    #[test]
+    fn a_package_has_one_start_however_often_it_connects() {
+        let mut s = PackageStarts::default();
+        let (numbered, old) = (Some((0, 7)), Some((4, 7)));
+        assert!(s.grant(numbered, false, false));
+        s.left(numbered);
+        assert!(!s.grant(numbered, false, false), "after it was gone");
+        assert!(s.grant(numbered, false, true), "started from its own active window");
+        assert!(s.grant(old, false, false));
+        assert!(!s.grant(old, false, false));
+        s.left(old);
+        assert!(s.grant(old, false, false), "another one may look the same");
+        assert!(!s.grant(Some((0, 8)), true, false), "back from the last server");
+        assert!(!s.grant(Some((0, 8)), false, false));
     }
 
     #[test]
@@ -2961,12 +3113,21 @@ mod tests {
     #[test]
     fn a_flooding_reader_waits_for_credit() {
         let credit = Arc::new(Credit::default());
-        for _ in 0..MAX_QUEUED_MESSAGES { credit.take(); }
+        for _ in 0..MAX_QUEUED_MESSAGES { credit.take(1); }
         let c2 = credit.clone();
-        let t = std::thread::spawn(move || { c2.take(); });
+        let t = std::thread::spawn(move || { c2.take(1); });
         std::thread::sleep(Duration::from_millis(50));
         assert!(!t.is_finished(), "the reader waits at the limit");
-        credit.give();
+        credit.give(1);
+        t.join().unwrap();
+        // By their bytes too; a large one alone always goes.
+        let credit = Arc::new(Credit::default());
+        credit.take(2 * MAX_QUEUED_BYTES);
+        let c2 = credit.clone();
+        let t = std::thread::spawn(move || { c2.take(1); });
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!t.is_finished(), "the reader waits at the bytes' limit");
+        credit.give(2 * MAX_QUEUED_BYTES);
         t.join().unwrap();
     }
 }

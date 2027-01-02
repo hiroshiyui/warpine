@@ -90,7 +90,7 @@ struct Client {
     namespace: Option<Namespace>,
 }
 
-/// A mount namespace: the device and inode of `/proc/<pid>/ns/mnt`.
+/// A mount namespace, as `server::namespace_of_fd` tells it.
 pub type Namespace = (u64, u64);
 
 /// The most namespaces one client registers.
@@ -145,6 +145,9 @@ pub struct Broker {
     held: Vec<Held>,
     /// The names the launcher was asked to start and has not answered.
     starting: HashSet<String>,
+    /// What the launcher was asked and has not answered: the name, and the
+    /// package that asked (empty: a program outside packages).
+    asked: Vec<(String, String)>,
     /// The broker's own mount namespace (ADR-0169 step 2): its peers'
     /// there are programs outside packages; `None` turns the check off
     /// (it could not be read, or unit tests).
@@ -167,6 +170,12 @@ pub fn matches(pattern: &str, name: &str) -> bool {
 fn under(id: &str, name: &str) -> bool {
     name == id || matches(&format!("{id}.*"), name)
 }
+
+/// The starts the launcher is asked for at once: all, and one package's. It
+/// reads every installed package for each, one after another, so that a
+/// package calling names nobody provides held up everybody's.
+const MAX_STARTS: usize = 32;
+const MAX_PACKAGE_STARTS: usize = 4;
 
 /// The most clients one package's processes are at once.
 const MAX_PACKAGE_CLIENTS: usize = 256;
@@ -196,6 +205,7 @@ impl Broker {
         self.launcher_gone = true;
         let mut fx = Effects::default();
         self.starting.clear();
+        self.asked.clear();
         for h in std::mem::take(&mut self.held) {
             fx.send.push((h.caller, ServerMsg::Done { serial: h.serial, code: proto::DONE_NO_LAUNCHER }));
         }
@@ -213,9 +223,11 @@ impl Broker {
         if code == proto::LAUNCH_ENDED {
             if self.activates && self.held.iter().any(|h| h.destination == name) && self.starting.insert(name.to_string()) {
                 fx.start.push(name.to_string());
+                self.asked.push((name.to_string(), String::new()));
             }
             return fx;
         }
+        if let Some(i) = self.asked.iter().position(|(n, _)| n == name) { self.asked.remove(i); }
         self.starting.remove(name);
         if code != proto::LAUNCH_STARTED {
             let code = if code == proto::LAUNCH_NONE { proto::DONE_NO_SUCH_NAME } else { proto::DONE_NOT_STARTED };
@@ -241,6 +253,18 @@ impl Broker {
             Some(p) => !dest.starts_with(':')
                 && (p.talk.iter().any(|t| matches(t, dest)) || SAFE_FOR_PACKAGES.iter().any(|s| under(s, dest))),
         }
+    }
+
+    /// Whether a call of `caller` has the provider of `dest` started, were
+    /// it missing: one of Warpine's own only by its very name.
+    fn may_start(&self, caller: ClientId, dest: &str) -> bool {
+        self.policy(caller).is_none_or(|p| SAFE_FOR_PACKAGES.contains(&dest) || p.talk.iter().any(|t| matches(t, dest)))
+    }
+
+    /// Whether the launcher may be asked for one more name for `package`.
+    fn start_has_room(&self, package: &str) -> bool {
+        self.asked.len() < MAX_STARTS
+            && (package.is_empty() || self.asked.iter().filter(|(_, p)| p == package).count() < MAX_PACKAGE_STARTS)
     }
 
     /// A client connected; it is heard once it says `Hello`.
@@ -326,6 +350,9 @@ impl Broker {
     pub fn client_count(&self) -> usize { self.clients.len() }
 
     /// Client `id`'s package ID; empty outside packages.
+    /// Whether client `id` is a package's process.
+    pub fn is_package(&self, id: ClientId) -> bool { self.policy(id).is_some() }
+
     fn package_of(&self, id: ClientId) -> String {
         self.policy(id).map(|p| p.package.clone()).unwrap_or_default()
     }
@@ -471,9 +498,14 @@ impl Broker {
                     else {
                         match callee {
                             // Held while the launcher starts its provider.
-                            None if self.activates && !destination.starts_with(':') && self.may_ask(id, &destination) => {
-                                if waiting >= MAX_PENDING { Some(proto::DONE_FULL) } else {
-                                    if self.starting.insert(destination.clone()) { fx.start.push(destination.clone()); }
+                            None if self.activates && !destination.starts_with(':') && self.may_start(id, &destination) => {
+                                let package = self.package_of(id);
+                                let known = self.starting.contains(&destination);
+                                if waiting >= MAX_PENDING || (!known && !self.start_has_room(&package)) { Some(proto::DONE_FULL) } else {
+                                    if self.starting.insert(destination.clone()) {
+                                        fx.start.push(destination.clone());
+                                        self.asked.push((destination.clone(), package));
+                                    }
                                     self.held.push(Held { caller: id, serial, destination: destination.clone(), path: path.clone(),
                                                           interface: interface.clone(), member: member.clone(), args: args.clone(),
                                                           since: Instant::now() });
@@ -951,6 +983,27 @@ mod tests {
         assert_eq!(code(&b.launcher_lost()), proto::DONE_NO_LAUNCHER);
         assert_eq!(code(&b.handle(1, call("org.example.x"))), proto::DONE_NO_LAUNCHER);
         assert_eq!(code(&b.handle(3, call("org.example.other"))), proto::DONE_NO_SUCH_NAME, "not said of what it may not ask for");
+    }
+
+    /// The launcher looks for one name after another: a package keeps it
+    /// busy with a few at most, and with none below Warpine's own names.
+    #[test]
+    fn a_package_has_only_so_many_starts_under_way() {
+        let mut b = Broker::with_launcher();
+        hello(&mut b, 1, None);
+        hello(&mut b, 2, package("org.example.pkg", &["org.example.s.*"], &[]));
+        assert_eq!(code(&b.handle(2, call("org.warpine.Settings.x1"))), proto::DONE_NO_SUCH_NAME);
+        assert_eq!(code(&b.handle(2, call("org.warpine.Settings"))), proto::DONE_STARTING);
+        for i in 1..MAX_PACKAGE_STARTS { assert_eq!(code(&b.handle(2, call(&format!("org.example.s.n{i}")))), proto::DONE_STARTING); }
+        assert_eq!(code(&b.handle(2, call("org.example.s.more"))), proto::DONE_FULL);
+        // Gone and back, its starts are still under way.
+        b.gone(2);
+        b.expire(Instant::now());
+        hello(&mut b, 3, package("org.example.pkg", &["org.example.s.*"], &[]));
+        assert_eq!(code(&b.handle(3, call("org.example.s.more"))), proto::DONE_FULL);
+        assert_eq!(code(&b.handle(1, call("org.example.other"))), proto::DONE_STARTING, "others have theirs");
+        b.launched("org.example.s.n1", proto::LAUNCH_NONE);
+        assert_eq!(code(&b.handle(3, call("org.example.s.more"))), proto::DONE_STARTING, "one was answered");
     }
 
     /// Code review of round 64: a package's processes take a part of the

@@ -215,7 +215,7 @@ pub const MAX_POINTER_SIDE: u32 = 128;
 pub const MAX_COORD: i32 = 1 << 24;
 
 /// A rectangle in pels: `x`, `y` of its top-left corner, width and height.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Area {
     pub x: i32,
     pub y: i32,
@@ -243,7 +243,7 @@ impl Area {
 /// open pull-down, held in pixmap `pixmap` and shown with its top-left pel
 /// at desktop point `(x, y)` (top-left origin). Only the `parts` (pixmap
 /// coordinates) are painted; the rest shows what lies below.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct Item {
     /// The frame window it belongs to (a pull-down: its frame).
     pub frame: u32,
